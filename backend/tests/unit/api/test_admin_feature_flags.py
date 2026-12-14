@@ -851,6 +851,35 @@ class TestToggleFeatureFlag:
         assert body["name"] == "webhook_trigger"
         assert "overridden" in body
 
+    def test_toggle_reports_inactive_when_catalog_instance_kills_flag(self, client: TestClient) -> None:
+        """FAR-3323: an org enable cannot report active for an instance-killed flag."""
+        registry = _mock_registry()
+        flag = registry.get_flag("system_maps")
+        assert flag is not None
+        flag.instance_available = False
+        org = _org_with_overrides()
+        redis_mock = AsyncMock()
+        redis_mock.get.return_value = None
+        with (
+            patch(
+                "farna.api.routes.admin_feature_flags._build_registry",
+                return_value=registry,
+            ),
+            patch(
+                "farna.api.routes.admin_feature_flags.get_organisation",
+                new_callable=AsyncMock,
+                return_value=org,
+            ),
+            patch(
+                "farna.api.routes.admin_feature_flags.Redis.from_url",
+                new_callable=MagicMock,
+                return_value=redis_mock,
+            ),
+        ):
+            resp = client.put("/api/v1/admin/feature-flags/system_maps", json={"enabled": True})
+        assert resp.status_code == 200
+        assert resp.json()["currently_active"] is False
+
     def test_toggle_unknown_flag_returns_404(self, client: TestClient) -> None:
         with patch(
             "farna.api.routes.admin_feature_flags._build_registry",

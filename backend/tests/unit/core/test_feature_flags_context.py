@@ -21,6 +21,7 @@ from farna.core.feature_flags import (
     DbPlanContext,
     FeatureFlagRegistry,
     LicenseKeyTier,
+    catalog_instance_availability,
     effective_feature_flags,
     effective_flag_resolutions,
     get_registry,
@@ -759,3 +760,174 @@ class TestFeatureFlagRegistryDb:
         flag = registry.get_flag("pro_flag")
         assert flag is not None
         assert flag.currently_active is True
+
+
+class _CatalogSession:
+    """Minimal session double for the catalog availability reader."""
+
+    def __init__(self, *, in_txn: bool = False, async_flag: bool = False) -> None:
+        self._in_txn = in_txn
+        self._async_flag = async_flag
+        self.begin_calls = 0
+
+    def in_transaction(self) -> object:
+        if self._async_flag:
+
+            async def _value() -> bool:
+                return self._in_txn
+
+            return _value()
+        return self._in_txn
+
+    def begin(self) -> "_CatalogTxn":
+        self.begin_calls += 1
+        return _CatalogTxn()
+
+
+class _CatalogTxn:
+    async def __aenter__(self) -> None:
+        return None
+
+    async def __aexit__(self, *exc: object) -> bool:
+        return False
+
+
+class TestCatalogInstanceAvailability:
+    async def test_killed_row_opens_transaction_when_needed(self) -> None:
+        session = _CatalogSession(in_txn=False)
+        rows = [{"name": "analytics_page", "is_active": False}]
+        with patch("farna.db.crud.tier_catalog.list_feature_flags", new_callable=AsyncMock, return_value=rows):
+            assert await catalog_instance_availability(session, "analytics_page") is False
+        assert session.begin_calls == 1
+
+    async def test_active_row_in_active_transaction_skips_begin(self) -> None:
+        session = _CatalogSession(in_txn=True)
+        rows = [{"name": "analytics_page", "is_active": True}]
+        with patch("farna.db.crud.tier_catalog.list_feature_flags", new_callable=AsyncMock, return_value=rows):
+            assert await catalog_instance_availability(session, "analytics_page") is True
+        assert session.begin_calls == 0
+
+    async def test_missing_row_is_available_and_async_in_transaction_is_awaited(self) -> None:
+        session = _CatalogSession(in_txn=True, async_flag=True)
+        rows = [{"name": "another_flag", "is_active": False}]
+        with patch("farna.db.crud.tier_catalog.list_feature_flags", new_callable=AsyncMock, return_value=rows):
+            assert await catalog_instance_availability(session, "analytics_page") is True
+        assert session.begin_calls == 0
+
+
+class TestGlobalRegistryCatalogKill:
+    async def test_resolve_flag_refreshes_catalog_kill_and_skips_org_override(self) -> None:
+        import farna.core.feature_flags as ff
+
+        saved = ff._registry
+        ff._registry = None
+        try:
+            registry = get_registry()
+            rows = [
+                {
+                    "name": "library_collection",
+                    "description": "Collections",
+                    "tier_id": "community",
+                    "depends_on": None,
+                    "is_active": False,
+                }
+            ]
+            session = _AutobeginFalseSession(_ExpiringEntity("settings_json", None))
+            with (
+                patch("sqlalchemy.ext.asyncio.AsyncSession", return_value=session),
+                patch("farna.api.dependencies.get_or_create_engine", return_value=MagicMock()),
+                patch("farna.settings.get_settings", return_value=MagicMock()),
+                patch("farna.db.crud.tier_catalog.list_feature_flags", new_callable=AsyncMock, return_value=rows),
+                patch.object(registry, "_get_org_override", new=AsyncMock(return_value=True)) as org_lookup,
+            ):
+                result = await registry.resolve_flag("library_collection", org_id=uuid.uuid4())
+            assert result is False
+            org_lookup.assert_not_awaited()
+            assert registry.is_instance_available("library_collection") is False
+            flag = registry.get_flag("library_collection")
+            assert flag is not None
+            assert flag.instance_available is False
+        finally:
+            ff._registry = saved
+
+    async def test_resolve_flag_restores_availability_when_catalog_row_is_active(self) -> None:
+        import farna.core.feature_flags as ff
+
+        saved = ff._registry
+        ff._registry = None
+        try:
+            registry = get_registry()
+            registry._inactive_flags.add("dashboard_charts")
+            rows = [
+                {
+                    "name": "dashboard_charts",
+                    "description": "Charts",
+                    "tier_id": "community",
+                    "depends_on": None,
+                    "is_active": True,
+                }
+            ]
+            session = _AutobeginFalseSession(_ExpiringEntity("settings_json", None))
+            with (
+                patch("sqlalchemy.ext.asyncio.AsyncSession", return_value=session),
+                patch("farna.api.dependencies.get_or_create_engine", return_value=MagicMock()),
+                patch("farna.settings.get_settings", return_value=MagicMock()),
+                patch("farna.db.crud.tier_catalog.list_feature_flags", new_callable=AsyncMock, return_value=rows),
+            ):
+                assert await registry.resolve_flag("dashboard_charts") is True
+            assert registry.is_instance_available("dashboard_charts") is True
+            flag = registry.get_flag("dashboard_charts")
+            assert flag is not None
+            assert flag.instance_available is True
+        finally:
+            ff._registry = saved
+
+
+class TestGlobalRegistryCatalogFailures:
+    async def _registry(self) -> FeatureFlagRegistry:
+        import farna.core.feature_flags as ff
+
+        saved = ff._registry
+        ff._registry = None
+
+        def restore() -> None:
+            ff._registry = saved
+
+        registry = get_registry()
+        # Caller restores ff._registry in a finally after the assertions.
+        registry._test_restore = restore  # type: ignore[attr-defined]
+        return registry
+
+    async def test_unreadable_catalog_warns_and_keeps_existing_instance_layer(self) -> None:
+        registry = await self._registry()
+        try:
+            with (
+                patch("farna.core.feature_flags._catalog_rows", new_callable=AsyncMock, side_effect=RuntimeError("db down")),
+                patch.object(registry, "_get_org_override", new=AsyncMock(return_value=True)),
+            ):
+                assert await registry.resolve_flag("library_collection", org_id=uuid.uuid4()) is True
+            assert registry.is_instance_available("library_collection") is True
+        finally:
+            registry._test_restore()  # type: ignore[attr-defined]
+
+    async def test_unreadable_catalog_raises_on_strict_enforcement_path(self) -> None:
+        registry = await self._registry()
+        try:
+            with (
+                patch("farna.core.feature_flags._catalog_rows", new_callable=AsyncMock, side_effect=RuntimeError("db down")),
+                pytest.raises(RuntimeError),
+            ):
+                await registry.resolve_flag("mcp_human_linked_hitl_authority", org_id=uuid.uuid4(), raise_on_error=True)
+        finally:
+            registry._test_restore()  # type: ignore[attr-defined]
+
+    async def test_cancelled_catalog_refresh_propagates(self) -> None:
+        registry = await self._registry()
+        try:
+            with (
+                patch("farna.core.feature_flags._catalog_rows", new_callable=AsyncMock, side_effect=asyncio.CancelledError()),
+                pytest.raises(asyncio.CancelledError),
+            ):
+                await registry.refresh_catalog_availability()
+        finally:
+            registry._test_restore()  # type: ignore[attr-defined]

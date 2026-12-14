@@ -693,7 +693,7 @@ async def toggle_feature_flag(
             "name": flag.name,
             "description": flag.description,
             "tier": flag.tier,
-            "currently_active": req.enabled,
+            "currently_active": resolve_flag_for_flag(flag, req.enabled).active,
             "depends_on": flag.depends_on,
             "overridden": True,
         }

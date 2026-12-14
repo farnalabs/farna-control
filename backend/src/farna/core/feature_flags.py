@@ -984,6 +984,38 @@ def resolve_flag_for_plan(
     )
 
 
+async def _catalog_rows(session: Any) -> list[dict[str, Any]]:
+    """Read the feature-flag catalog rows, honouring an active transaction.
+
+    Callers using ``autobegin=False`` sessions (the DI default) must not issue
+    a bare ``session.execute``; wrap the read in an explicit transaction unless
+    the caller already opened one.
+    """
+    from farna.db.crud.tier_catalog import list_feature_flags
+
+    in_transaction = session.in_transaction()
+    if asyncio.iscoroutine(in_transaction):
+        in_transaction = await in_transaction
+    if in_transaction:
+        return await list_feature_flags(session)
+    async with session.begin():
+        return await list_feature_flags(session)
+
+
+async def catalog_instance_availability(session: Any, flag_name: str) -> bool:
+    """Whether the durable catalog leaves ``flag_name`` available on this install.
+
+    Reads ``feature_flag_catalog.is_active`` (the instance kill switch). A
+    missing catalog row is treated as available, matching the hardcoded-catalog
+    fallback in ``FeatureFlagRegistry.load_from_db``; only an explicit
+    ``is_active=false`` row kills the flag.
+    """
+    for row in await _catalog_rows(session):
+        if row["name"] == flag_name:
+            return bool(row["is_active"])
+    return True
+
+
 def effective_flag_resolutions(
     plan_ctx: PlanContext,
     org_overrides: Mapping[str, bool] | None = None,
@@ -1102,6 +1134,11 @@ class FeatureFlagRegistry:
         self._entitlements = frozenset(entitlements) if entitlements is not None else granted_entitlements(current_tier)
         self._flags = [FeatureFlag(**asdict(f)) for f in _KNOWN_FLAGS]
         self._inactive_flags: set[str] = set()
+        # The process-global registry is used by readers that hold only a flag
+        # name (no request-scoped PlanContext). Those readers must still see
+        # the durable catalog instance kill switch, so resolve_flag_resolution
+        # refreshes the catalog availability from the DB before composing.
+        self._catalog_backed = False
         self._refresh()
 
     @property
@@ -1175,6 +1212,44 @@ class FeatureFlagRegistry:
             async with session.begin():
                 await self._load_catalog(session)
         self._refresh()
+
+    def _apply_catalog_availability(self, catalog_rows: list[dict[str, Any]]) -> None:
+        """Apply the catalog kill switch to this registry's instance layer."""
+        killed = {row["name"] for row in catalog_rows if not row["is_active"]}
+        self._inactive_flags = killed
+        for flag in self._flags:
+            flag.instance_available = flag.name not in killed
+        self._refresh()
+
+    async def refresh_catalog_availability(self, *, raise_on_error: bool = False) -> None:
+        """Re-read the catalog kill switch from the DB for a global registry.
+
+        The global registry has no request-scoped session and must not serve a
+        stale instance layer: a kill written by another worker takes effect on
+        the next resolution. Returns after updating ``_inactive_flags`` and each
+        flag's ``instance_available`` / ``currently_active``.
+
+        An unreadable catalog is a best-effort fallback to the code registry
+        with a warning, EXCEPT on strict enforcement paths (``raise_on_error``)
+        where the error propagates so the caller can fail closed.
+        """
+        from sqlalchemy.ext.asyncio import AsyncSession
+
+        from farna.api.dependencies import get_or_create_engine
+        from farna.settings import get_settings
+
+        try:
+            engine = get_or_create_engine(get_settings())
+            async with AsyncSession(engine, autobegin=False) as session:
+                rows = await _catalog_rows(session)
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            logger.warning("feature_flags.catalog_availability_refresh_failed", exc_info=True)
+            if raise_on_error:
+                raise
+            return
+        self._apply_catalog_availability(rows)
 
     @classmethod
     async def from_db(
@@ -1376,6 +1451,8 @@ class FeatureFlagRegistry:
         system_override = self._overrides.get(flag_name)
         hard_disabled = flag_name in HARD_DISABLED_FLAGS
         org_overridable = flag_name not in NON_ORG_OVERRIDABLE_FLAGS
+        if self._catalog_backed:
+            await self.refresh_catalog_availability(raise_on_error=raise_on_error)
         instance_killed = not self.is_instance_available(flag_name)
 
         # The org layer can only change the outcome when the instance has not
@@ -1492,6 +1569,7 @@ def get_registry() -> FeatureFlagRegistry:
     global _registry
     if _registry is None:
         _registry = FeatureFlagRegistry(current_tier="community")
+        _registry._catalog_backed = True
     return _registry
 
 

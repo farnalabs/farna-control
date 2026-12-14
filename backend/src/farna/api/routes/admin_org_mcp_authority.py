@@ -26,7 +26,7 @@ System admins keep the feature-flags page for the instance-wide view.
 from __future__ import annotations
 
 import logging
-from typing import Annotated
+from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, HTTPException, status
 from fastapi.responses import JSONResponse
@@ -46,6 +46,7 @@ from farna.auth.jwt import TenantPrincipal
 from farna.core.audit_coverage import audited
 from farna.core.feature_flags import (
     FlagResolution,
+    catalog_instance_availability,
     feature_overrides_from_settings,
     get_registry,
     resolve_flag_state,
@@ -90,32 +91,36 @@ class McpAuthorityUpdateRequest(BaseModel):
     enabled: bool
 
 
-def _default_enabled() -> bool:
+def _default_enabled(flag: Any | None = None) -> bool:
     """The flag's default, read from the registry when it is registered.
 
     FAR-1957 registers ``mcp_human_linked_hitl_authority`` as default-OFF. The
     registry is authoritative; an absent flag is also treated as OFF so the
     admin surface cannot accidentally report or grant permissive authority.
     """
-    flag = get_registry().get_flag(MCP_HUMAN_LINKED_HITL_AUTHORITY_FLAG)
+    if flag is None:
+        flag = get_registry().get_flag(MCP_HUMAN_LINKED_HITL_AUTHORITY_FLAG)
     if flag is None:
         return False
     return bool(flag.currently_active)
 
 
-def _resolve_enabled(org_override: bool | None) -> FlagResolution:
+def _resolve_enabled(org_override: bool | None, *, instance_killed: bool = False) -> FlagResolution:
     """Compose the instance layer with the organisation's position.
 
-    Routes through the single resolver so a system kill switch disables the
-    flag for every organisation and an org override can never report it
-    enabled while the instance has killed it. Without a system override the org
-    position still decides (and with no org position the instance value stands),
-    preserving the previous behaviour.
+    Routes through the single resolver so a system kill switch or a durable
+    catalog instance kill disables the flag for every organisation and an org
+    override can never report it enabled while the instance has killed it.
+    Without an instance kill the org position still decides (and with no org
+    position the instance value stands), preserving the previous behaviour.
     """
+    flag = get_registry().get_flag(MCP_HUMAN_LINKED_HITL_AUTHORITY_FLAG)
+    killed = instance_killed or (flag is not None and getattr(flag, "instance_available", True) is False)
     return resolve_flag_state(
         MCP_HUMAN_LINKED_HITL_AUTHORITY_FLAG,
-        _default_enabled(),
+        _default_enabled(flag),
         org_override,
+        instance_killed=killed,
     )
 
 
@@ -130,12 +135,13 @@ async def get_org_mcp_authority(
         async with session.begin():
             await set_rls_org(session, current_user.organisation_id)
             org = await get_organisation(session, current_user.organisation_id)
+            instance_available = await catalog_instance_availability(session, MCP_HUMAN_LINKED_HITL_AUTHORITY_FLAG)
         if org is None:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=_MSG_ORG_NOT_FOUND)
         overrides = feature_overrides_from_settings(getattr(org, "settings_json", None))
         overridden = MCP_HUMAN_LINKED_HITL_AUTHORITY_FLAG in overrides
         org_override = overrides[MCP_HUMAN_LINKED_HITL_AUTHORITY_FLAG] if overridden else None
-        enabled = _resolve_enabled(org_override).active
+        enabled = _resolve_enabled(org_override, instance_killed=not instance_available).active
         return McpAuthorityResponse(enabled=enabled, overridden=overridden)
     except HTTPException:
         raise
@@ -187,7 +193,8 @@ async def set_org_mcp_authority(
                 current_user.organisation_id,
                 nested_patch={"feature_overrides": {MCP_HUMAN_LINKED_HITL_AUTHORITY_FLAG: req.enabled}},
             )
-        enabled = _resolve_enabled(req.enabled).active
+            instance_available = await catalog_instance_availability(session, MCP_HUMAN_LINKED_HITL_AUTHORITY_FLAG)
+        enabled = _resolve_enabled(req.enabled, instance_killed=not instance_available).active
         return McpAuthorityResponse(enabled=enabled, overridden=True)
     except HTTPException:
         raise
