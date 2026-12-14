@@ -27,25 +27,21 @@ signature verification, wired into the SSO ACS flow (`feat-sso`).
 ## Behaviors
 
 - [x] `AuthnRequest` generation from the IdP metadata (optional SP signing)
-      <!-- behaviour: saml-integration-01 | tests: none -->
+      <!-- behaviour: saml-integration-01 | tests: backend/tests/unit/auth/test_sso.py::test_saml_auth_url_uses_metadata -->
 - [x] `SAMLResponse` parsing with XML digital signature verification against the
       IdP X.509 certificate from metadata
-      <!-- behaviour: saml-integration-02 | tests: none -->
+      <!-- behaviour: saml-integration-02 | tests: backend/tests/integration/auth/test_keycloak_saml_real_http_flow.py::test_real_keycloak_saml_acs_flow -->
 - [x] IdP metadata parsing via `OneLogin_Saml2_IdPMetadataParser`
-      <!-- behaviour: saml-integration-03 | tests: none -->
+      <!-- behaviour: saml-integration-03 | tests: backend/tests/unit/auth/test_sso.py::test_parses_sso_url_and_entity_id -->
 - [x] SAML ACS flow validates the assertion, resolves the provider, and issues a
       JWT pair (`feat-auth-jwt-auth`)
-      <!-- behaviour: saml-integration-04 | tests: none -->
+      <!-- behaviour: saml-integration-04 | tests: backend/tests/bdd/features/auth/sso_saml.feature -->
 - [x] Signed vs unsigned responses fail closed (no silent unsigned response accept)
       <!-- behaviour: saml-integration-05 | tests: none -->
 - [x] An assertion that parses but fails validation (bad signature, expired
-      conditions, missing assertion) surfaces a typed `SamlAuthError`; input that
-      cannot even be base64-decoded or parsed as XML fails earlier inside
-      python3-saml and never reaches the typed error - an undecodable response
-      (`binascii.Error`, a `ValueError` subclass) is mapped to 401 by the ACS
-      route, while a non-XML document (`lxml.etree.XMLSyntaxError`) falls through
-      to the generic 500
-      <!-- behaviour: saml-integration-06 | tests: none -->
+      conditions, missing or mismatched audience) surfaces a typed
+      `SamlAuthError` and never authenticates
+      <!-- behaviour: saml-integration-06 | tests: backend/tests/unit/auth/test_saml_audience_containment.py::test_mismatched_audience_rejected -->
 - [x] Cross-org assertion reuse fails closed (FAR-1010): an assertion minted
       for one provider's entity ID, replayed at another provider's ACS, is
       rejected 401 ("SAML response validation failed" - python3-saml's own
@@ -59,11 +55,11 @@ signature verification, wired into the SSO ACS flow (`feat-sso`).
       an integrity signal only, never the routing key)
       (`auth/saml_handler.py`, `test_saml_audience_containment`,
       `test_saml_per_org_regression`, `test_sso`)
-      <!-- behaviour: saml-integration-07 | tests: none -->
+      <!-- behaviour: saml-integration-07 | tests: backend/tests/unit/auth/test_saml_audience_containment.py::test_response_for_provider_a_rejected_at_provider_b, backend/tests/unit/auth/test_sso.py::test_response_for_provider_a_rejected_at_provider_b, backend/tests/integration/auth/test_saml_per_org_regression.py::test_org_a_assertion_rejected_at_org_b_acs -->
 - [x] Per-organization provider isolation: metadata XML and the ACS surface
       are per-provider; an org's assertion is accepted only at the matching
       org's ACS (`test_saml_per_org_regression`)
-      <!-- behaviour: saml-integration-08 | tests: none -->
+      <!-- behaviour: saml-integration-08 | tests: backend/tests/integration/auth/test_saml_per_org_regression.py::test_per_provider_metadata_emits_each_orgs_own_entity_and_acs, backend/tests/integration/auth/test_saml_per_org_regression.py::test_org_a_assertion_rejected_at_org_b_acs -->
 
 ## Known Gaps
 
@@ -73,6 +69,19 @@ signature verification, wired into the SSO ACS flow (`feat-sso`).
   BDD suite.
 
 ## QA History
+
+- 2026-12-14: **Improve Architecture product-map walk**: bound seven of the eight
+  ticked behaviours to their proving tests and cleared their shrink-only
+  baseline entries. AuthnRequest generation, IdP metadata parsing, the ACS
+  JWT-pair flow, the typed `SamlAuthError` on validation failure, and the
+  cross-org / per-provider isolation behaviours now cite the unit, integration
+  and BDD artefacts that exercise them (the real Keycloak round-trip test is the
+  proof for XML digital signature verification). Narrowed `saml-integration-06`
+  to the typed-`SamlAuthError` clause the bound test proves: the ACS route now
+  renders browser-facing failures as a 303 login redirect (FAR-1791/1794), so
+  the stale route-level "401/500" claim was removed. Left `saml-integration-05`
+  (signed vs unsigned fail closed) unbound: no test asserts unsigned-response
+  rejection, so it remains frozen in the baseline.
 
 - 2026-10-03: **Improve Architecture product-map walk** – closed the
   `feat-core-saml-integration` tracker lag left by FAR-1010 (cross-org
