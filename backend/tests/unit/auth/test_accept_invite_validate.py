@@ -8,6 +8,7 @@ app, mirroring ``tests/unit/auth/test_accept_invite.py``'s fixture shape.
 import logging
 import uuid
 from collections.abc import AsyncGenerator
+from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from unittest.mock import ANY, AsyncMock, MagicMock, patch
 
@@ -21,6 +22,7 @@ from farna.api.dependencies import _get_engine, get_db_session
 from farna.api.routes.auth import router as auth_router
 from farna.core.rate_limiter import AuthRateLimiter
 from farna.settings import Settings, get_settings
+from tests.unit.api.mock_session import configure_mock_session
 
 _VALID_32 = "a" * 32
 # A normal tenant id: the all-zeros/000001 ids are the system/registry sentinels,
@@ -81,6 +83,24 @@ def _set_env(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("SECRET_KEY", _VALID_32)
     monkeypatch.setenv("FERNET_KEY", _VALID_32)
     get_settings.cache_clear()
+
+
+@pytest.fixture(autouse=True)
+def _stub_audit_session(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The ``audited_system(...)`` probe dependency writes its event on a fresh
+    ``audit_session`` (a real engine — no database in the unit tier), so stub that
+    seam; the dependency itself still runs."""
+    session = configure_mock_session(AsyncMock(), allow_empty_execute=True)
+    begin_cm = AsyncMock()
+    begin_cm.__aenter__ = AsyncMock(return_value=None)
+    begin_cm.__aexit__ = AsyncMock(return_value=False)
+    session.begin = MagicMock(return_value=begin_cm)
+
+    @asynccontextmanager
+    async def _factory() -> AsyncGenerator[AsyncMock, None]:
+        yield session
+
+    monkeypatch.setattr("farna.core.audit_coverage._shared_session_factory", lambda: _factory)
 
 
 @pytest.fixture
@@ -258,6 +278,38 @@ class TestValidateStates:
         _assert_no_identity_leak(body)
 
 
+class TestValidateNaiveExpiry:
+    """SQLite does not round-trip ``DateTime(timezone=True)``, so ``expires_at``
+    arrives naive there. The route normalises a naive value to UTC before
+    comparing; these cases exercise that branch in both directions."""
+
+    def test_naive_future_expires_at_reports_valid(self, client: TestClient) -> None:
+        invitation = _make_invitation()
+        # Naive ON PURPOSE (the SQLite shape): build it from an aware value so
+        # the test-style scanner's naive datetime.now() ban still holds.
+        invitation.expires_at = datetime.now(UTC).replace(tzinfo=None) + timedelta(days=1)
+        with patch.dict(
+            "farna.api.routes.auth.__dict__",
+            _validate_patches(invitation, organisation=_make_organisation()),
+        ):
+            resp = _post(client)
+
+        assert resp.status_code == 200
+        assert resp.json()["state"] == "valid"
+
+    def test_naive_past_expires_at_reports_expired(self, client: TestClient) -> None:
+        invitation = _make_invitation()
+        invitation.expires_at = datetime.now(UTC).replace(tzinfo=None) - timedelta(seconds=60)
+        with patch.dict(
+            "farna.api.routes.auth.__dict__",
+            _validate_patches(invitation, organisation=_make_organisation()),
+        ):
+            resp = _post(client)
+
+        assert resp.status_code == 200
+        assert resp.json()["state"] == "expired"
+
+
 class TestValidatePrecedence:
     def test_consumed_and_expired_reports_used(self, client: TestClient) -> None:
         invitation = _make_invitation(
@@ -284,6 +336,19 @@ class TestValidatePrecedence:
             resp = _post(client)
 
         assert resp.json()["state"] == "revoked"
+
+    def test_consumed_and_revoked_reports_used(self, client: TestClient) -> None:
+        invitation = _make_invitation(
+            consumed_at=datetime.now(UTC) - timedelta(days=1),
+            revoked_at=datetime.now(UTC) - timedelta(hours=1),
+        )
+        with patch.dict(
+            "farna.api.routes.auth.__dict__",
+            _validate_patches(invitation, organisation=_make_organisation()),
+        ):
+            resp = _post(client)
+
+        assert resp.json()["state"] == "used"
 
 
 class TestValidateReadOnly:

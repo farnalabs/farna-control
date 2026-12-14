@@ -128,12 +128,12 @@ async def get_valid_by_token_hash(session: AsyncSession, token_hash: str) -> Inv
     Rejects consumed, revoked, and expired rows. Row-locks so two concurrent
     accepts cannot both read the same still-valid row before the CAS.
 
-    This is the accept path's pre-authenticated read of ``invitations`` (the
-    accept page's read-only probe uses the non-locking :func:`get_by_token_hash`
-    instead). It runs before the caller holds an organisation context, so it
-    MUST be called inside ``farna.db.rls.bootstrap_read`` (ADR 070 §2/§3,
-    migration 0368). The ``token_hash`` equality is the exact key the grant
-    authorises — never widen this to a table scan.
+    This is one of TWO pre-authenticated reads of ``invitations`` (the other is
+    :func:`get_by_token_hash`, the accept page's non-locking liveness probe). It
+    runs before the caller holds an organisation context, so it MUST be called
+    inside ``farna.db.rls.bootstrap_read`` (ADR 070 §2/§3, migration 0368). The
+    ``token_hash`` equality is the exact key the grant authorises — never widen
+    this to a table scan.
 
     FAR-1825: bounded because this is the accept-invite transaction's first row
     lock. A contended invitation row expires as 55P03 (the route's DB-error arm

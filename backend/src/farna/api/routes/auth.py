@@ -1168,12 +1168,15 @@ def _invite_validation_state(invitation: Invitation | None) -> Literal["valid", 
     return "valid"
 
 
-# FAR-1472 exemption (read-only POST): classifies an invite token and returns a
-# verdict; it consumes nothing and writes nothing, so an audit event per accept
-# page mount would only add chain noise (same precedent as
-# parameter_schemas.py:validate_parameter_values_endpoint). Its IP rate-limit
-# failures go to a bucket separate from the login budget.
-@router.post("/accept-invite/validate", response_model_exclude_none=True)
+@router.post(
+    "/accept-invite/validate",
+    response_model_exclude_none=True,
+    dependencies=[
+        Depends(
+            audited_system("invite_validate_attempted", "invitation", actor_source="pre_auth"),
+        )
+    ],
+)
 @handle_db_errors(_CODE_AUTH_ACCEPT_INVITE_VALIDATE)
 async def accept_invite_validate(
     req: AcceptInviteValidateRequest,
@@ -1185,9 +1188,11 @@ async def accept_invite_validate(
 
     Unauthenticated by design — the token IS the credential, so this route must
     never depend on an authenticated principal and never answers 401. It is
-    READ-ONLY: it neither consumes the invitation, nor extends ``expires_at``,
-    nor writes anything, so the accept page can report a problem the moment it
-    opens.
+    READ-ONLY for business state: it neither consumes the invitation, nor
+    extends ``expires_at``, nor mutates any row. Its only side effects are the
+    coarse ``audited_system`` event (the pre-auth probe is a security event, like
+    ``login_attempted``) and, for an unusable token, a rate-limit failure — so
+    the accept page can report a problem the moment it opens.
 
     ``state`` is one of ``valid`` / ``expired`` / ``used`` / ``revoked`` /
     ``not_found``, resolved in that precedence (used before revoked before
@@ -1207,8 +1212,13 @@ async def accept_invite_validate(
     taken in the body and is never logged.
     """
     ip = _client_ip(request)
+    # The probe has its OWN failure budget, never the login / accept one, so a
+    # reloaded expired link cannot lock anyone out of signing in.
     limiter = get_invite_validate_rate_limiter(settings)
     await _check_invite_validate_rate_limit(limiter, ip)
+    # Pre-auth: no tenant is known yet, so attribute the audited_system event to
+    # the unattributed sentinel org (mirrors the login/demo/refresh paths).
+    bind_audit_org(request, SYSTEM_ORG_ID)
 
     # Pre-auth: no principal and no org context exist yet. The grant is scoped
     # to this one pinned lookup and cleared as the bootstrap_read block exits.

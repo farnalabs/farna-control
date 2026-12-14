@@ -1632,9 +1632,11 @@ export interface paths {
          *
          *     Unauthenticated by design — the token IS the credential, so this route must
          *     never depend on an authenticated principal and never answers 401. It is
-         *     READ-ONLY: it neither consumes the invitation, nor extends ``expires_at``,
-         *     nor writes anything, so the accept page can report a problem the moment it
-         *     opens.
+         *     READ-ONLY for business state: it neither consumes the invitation, nor
+         *     extends ``expires_at``, nor mutates any row. Its only side effects are the
+         *     coarse ``audited_system`` event (the pre-auth probe is a security event, like
+         *     ``login_attempted``) and, for an unusable token, a rate-limit failure — so
+         *     the accept page can report a problem the moment it opens.
          *
          *     ``state`` is one of ``valid`` / ``expired`` / ``used`` / ``revoked`` /
          *     ``not_found``, resolved in that precedence (used before revoked before
@@ -20426,6 +20428,14 @@ export interface components {
          *     Mirrors the admin feature-flag list's ``flags[]`` vocabulary
          *     (``currently_active`` / ``depends_on`` included) so a client reading
          *     either endpoint maps the same field names.
+         *
+         *     FAR-3311: ``source`` records WHERE the effective ``currently_active`` came
+         *     from — ``instance`` (a system-level override decided it), ``organisation``
+         *     (an org ``feature_overrides`` entry decided it) or ``default`` (the
+         *     tier/entitlement/default state stands). ``currently_active`` folds the org
+         *     override in, so without ``source`` a client could not tell "disabled on this
+         *     instance" from "disabled for this organisation"; the remedies differ. It is
+         *     derived from the same single resolver that produces ``currently_active``.
          */
         PlanFlagInfo: {
             /** Name */
@@ -20438,6 +20448,8 @@ export interface components {
             currently_active: boolean;
             /** Depends On */
             depends_on?: string[] | null;
+            /** Source */
+            source: string;
         };
         /** PlanInfo */
         PlanInfo: {

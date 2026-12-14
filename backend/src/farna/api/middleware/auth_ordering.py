@@ -159,7 +159,11 @@ PRE_AUTH_API_ROUTES: Final[tuple[PreAuthRoute, ...]] = (
     # FAR-3325: the accept page's READ-ONLY liveness probe. It redeems nothing,
     # and no principal can exist before enrollment, so the invite token in the
     # body is the only credential — exactly like ``accept-invite`` above.
-    PreAuthRoute("POST", "/api/v1/auth/accept-invite/validate", "pre-enrollment invite token liveness probe (read-only; the token IS the credential)"),
+    PreAuthRoute(
+        "POST",
+        "/api/v1/auth/accept-invite/validate",
+        "pre-enrollment read-only invite token probe (the token IS the credential; never answers 401)",
+    ),
     PreAuthRoute("POST", "/api/v1/auth/refresh", "refresh-token rotation (httpOnly refresh cookie is the credential)"),
     PreAuthRoute("POST", "/api/v1/auth/logout", "logout (httpOnly refresh cookie is the credential; nothing to authorise)"),
     PreAuthRoute("POST", "/api/v1/auth/saml/acs", "SAML assertion consumer service (IdP-authenticated via the assertion)"),
