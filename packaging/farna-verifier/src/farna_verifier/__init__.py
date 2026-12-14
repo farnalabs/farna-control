@@ -7,8 +7,9 @@ the platform. Its only runtime dependency is ``cryptography``.
 
 from __future__ import annotations
 
-#: Mirrors the product release version (backend/pyproject.toml). Kept in step by
+#: Mirrors the verifier's own TOOL_VERSION (scripts/verify_evidence_pack.py), not
+#: the product release version. Kept in step by
 #: backend/tests/unit/scripts/test_farna_verifier_package_parity.py.
-__version__ = "0.4.10"
+__version__ = "1.1.1"
 
 __all__ = ["__version__"]

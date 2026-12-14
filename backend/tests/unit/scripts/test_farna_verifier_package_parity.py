@@ -1,8 +1,8 @@
 """Parity tests for the standalone ``farna-verifier`` distribution (FAR-3264).
 
 The distribution is only trustworthy while it ships the canonical verifier
-unchanged and while its version tracks the product release, so these tests pin
-both, plus the dependency and entry-point contract.
+unchanged and while its version tracks the verifier's own ``TOOL_VERSION``, so
+these tests pin both, plus the dependency and entry-point contract.
 """
 
 from __future__ import annotations
@@ -33,7 +33,6 @@ PACKAGE_PYPROJECT = PACKAGE_ROOT / "pyproject.toml"
 SYNC_SCRIPT = PACKAGE_ROOT / "sync_verify_script.py"
 CANONICAL_SCRIPT = REPO_ROOT / "scripts" / "verify_evidence_pack.py"
 SHIPPED_MODULE = PACKAGE_ROOT / "src" / "farna_verifier" / "_verify.py"
-PRODUCT_PYPROJECT = REPO_ROOT / "backend" / "pyproject.toml"
 
 
 def _load_toml(path: Path) -> dict:
@@ -74,12 +73,25 @@ def test_shipped_verifier_is_byte_identical_to_the_canonical_script() -> None:
     assert shipped == canonical, f"packaging/farna-verifier/src/farna_verifier/_verify.py is not byte-identical to scripts/verify_evidence_pack.py (shipped sha256={_sha256(shipped)}, canonical sha256={_sha256(canonical)}). Fix: run `python {sync_script}` and commit the regenerated copy."
 
 
-def test_package_version_tracks_the_product_version(package_import: Callable[[str], ModuleType]) -> None:
-    product_version = _load_toml(PRODUCT_PYPROJECT)["project"]["version"]
+def _canonical_tool_version() -> str:
+    tree = ast.parse(CANONICAL_SCRIPT.read_text(encoding="utf-8"), filename=str(CANONICAL_SCRIPT))
+    for node in tree.body:
+        if isinstance(node, ast.Assign):
+            targets = [target.id for target in node.targets if isinstance(target, ast.Name)]
+            if "TOOL_VERSION" in targets:
+                value = ast.literal_eval(node.value)
+                if not isinstance(value, str):
+                    raise AssertionError(f"scripts/verify_evidence_pack.py TOOL_VERSION must be a string, got {type(value).__name__}")
+                return value
+    raise AssertionError("scripts/verify_evidence_pack.py defines no top-level TOOL_VERSION literal")
+
+
+def test_package_version_tracks_the_verifier_tool_version(package_import: Callable[[str], ModuleType]) -> None:
+    tool_version = _canonical_tool_version()
     package_version = _load_toml(PACKAGE_PYPROJECT)["project"]["version"]
-    assert package_version == product_version, f"packaging/farna-verifier/pyproject.toml declares version {package_version!r} but the product release is {product_version!r}; update packaging/farna-verifier/pyproject.toml"
+    assert package_version == tool_version, f"packaging/farna-verifier/pyproject.toml declares version {package_version!r} but the verifier's TOOL_VERSION is {tool_version!r}; update packaging/farna-verifier/pyproject.toml"
     module = package_import("farna_verifier")
-    assert module.__version__ == product_version, f"packaging/farna-verifier/src/farna_verifier/__init__.py declares __version__ {module.__version__!r} but the product release is {product_version!r}"
+    assert module.__version__ == tool_version, f"packaging/farna-verifier/src/farna_verifier/__init__.py declares __version__ {module.__version__!r} but the verifier's TOOL_VERSION is {tool_version!r}"
 
 
 def test_only_runtime_dependency_is_cryptography() -> None:
