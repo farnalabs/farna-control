@@ -4285,3 +4285,159 @@ def test_every_release_triggered_workflow_also_declares_workflow_dispatch() -> N
         release_triggered.append(path.name)
         assert "workflow_dispatch" in triggers, f"{path.name} runs on release but declares no workflow_dispatch"
     assert release_triggered, f"no release-triggered workflow was found under {WORKFLOWS_DIR}"
+
+
+# ---------------------------------------------------------------------------
+# FAR-3268: the release-signing action must be resolved from the commit of the
+# workflow file that DEFINES the job, never from the tree the job checks out.
+#
+# A job that checks out a tag (a release being repaired, an RC resumed, a GA
+# re-run, a manual RC deploy) has that tag's tree in the workspace, and a tag
+# cut before the action existed has no
+# .github/actions/sign-release-checksums at all. A second checkout of the job's
+# own workflow commit into .actions-src, used as ./.actions-src/..., makes the
+# action available whatever the checked-out tree is. Deleting those second
+# checkouts, or resolving the action from the workspace again, must fail here.
+# ---------------------------------------------------------------------------
+_SRC_ACTION = "sign-release-checksums"
+_SIGNING_ACTION_USES = f"./.actions-src/.github/actions/{_SRC_ACTION}"
+_WORKSPACE_ACTION_USES = f"./.github/actions/{_SRC_ACTION}"
+_WORKFLOW_SHA_REF = "${{ job.workflow_sha }}"
+
+# Actions that predate every release tag, so a tag job may still resolve them
+# from its checked-out tree: they are never absent from a tag, and moving them
+# into .actions-src would add a full checkout to the deploy Docker build
+# context (.actions-src is not excluded by .dockerignore). The FAR-3268 signing
+# action is deliberately NOT here.
+_TAG_TREE_SAFE_ACTIONS = frozenset({"capture-git-metadata", "verify-deployment"})
+
+# The workflows whose jobs must obey the invariant.
+_SIGNING_WORKFLOW_FILES = (
+    "release-unified.yml",
+    "macos-staple-retry.yml",
+    "bundle-release.yml",
+    "deploy.yml",
+    "ci.yml",
+    "merge-validate.yml",
+)
+
+# A checkout ref is historical (may be a release tag) when it can resolve to a
+# tag: an rc/ga/release tag output, the release event's tag_name, a caller's
+# inputs.ref, or deploy's requested_ref.
+_TAG_REF_PATTERN = re.compile(r"(?:\w+_tag\b|github\.event\.release\.tag_name|\binputs\.ref\b|requested_ref)")
+
+_ACTION_FILE = REPO_ROOT / ".github" / "actions" / _SRC_ACTION / "action.yml"
+
+
+def _signing_workflows() -> list[tuple[str, dict[str, Any]]]:
+    loaded: list[tuple[str, dict[str, Any]]] = []
+    for name in _SIGNING_WORKFLOW_FILES:
+        path = WORKFLOWS_DIR / name
+        loaded.append((name, yaml.safe_load(path.read_text(encoding="utf-8"))))
+    return loaded
+
+
+def _job_steps(job: dict[str, Any]) -> list[dict[str, Any]]:
+    steps = job.get("steps")
+    return steps if isinstance(steps, list) else []
+
+
+def _uses_of(step: dict[str, Any]) -> str:
+    return str(step.get("uses", ""))
+
+
+def _checkout_ref(step: dict[str, Any]) -> str:
+    return str((step.get("with") or {}).get("ref", "")).strip()
+
+
+def _checkout_path(step: dict[str, Any]) -> str:
+    return str((step.get("with") or {}).get("path", "")).strip()
+
+
+def _is_actions_src_checkout(step: dict[str, Any]) -> bool:
+    return _uses_of(step).startswith("actions/checkout@") and _checkout_path(step) == ".actions-src"
+
+
+def _job_checks_out_a_tag(job: dict[str, Any]) -> bool:
+    return any(_uses_of(step).startswith("actions/checkout@") and _TAG_REF_PATTERN.search(_checkout_ref(step)) for step in _job_steps(job))
+
+
+def test_signing_action_is_loaded_from_a_job_workflow_sha_checkout() -> None:
+    """Bullet 1: every ./.actions-src signing use has a job.workflow_sha checkout before it.
+
+    The action is loaded from ./.actions-src, so the checkout that populates
+    .actions-src must exist earlier in the same job, and it must pin the job's own
+    workflow commit (ref: ${{ job.workflow_sha }}) - never github.workflow_sha,
+    which inside a reusable workflow is the CALLER's commit, not this file's.
+    """
+    global_checked = 0
+    for name, workflow in _signing_workflows():
+        for job_id, job in workflow.get("jobs", {}).items():
+            steps = _job_steps(job)
+            # Every .actions-src checkout pins the job's own workflow commit.
+            for step in steps:
+                if not _is_actions_src_checkout(step):
+                    continue
+                global_checked += 1
+                assert _checkout_ref(step) == _WORKFLOW_SHA_REF, f"{name}:{job_id} .actions-src checkout must use ref: {_WORKFLOW_SHA_REF}, got {_checkout_ref(step)!r}"
+            # A ./.actions-src signing use is preceded by an .actions-src checkout.
+            for index, step in enumerate(steps):
+                if _uses_of(step) != _SIGNING_ACTION_USES:
+                    continue
+                good = [prior for prior in steps[:index] if _is_actions_src_checkout(prior) and _checkout_ref(prior) == _WORKFLOW_SHA_REF]
+                assert good, f"{name}:{job_id} uses {_SIGNING_ACTION_USES} with no preceding actions/checkout (ref: {_WORKFLOW_SHA_REF}, path: .actions-src)"
+    assert global_checked >= 5, f"expected several .actions-src checkouts across the signing workflows, found {global_checked}"
+
+
+def test_historical_ref_jobs_do_not_resolve_the_signing_action_from_the_tag_tree() -> None:
+    """Bullet 2: a job on a historical (tag) tree must not use the workspace signing action.
+
+    A tag job resolves any ./.github/actions/... action from the checked-out tag,
+    which may predate it. The FAR-3268 signing action must be ./.actions-src; the
+    only workspace-local actions a tag job may keep are the fixed set that
+    predates every release tag (_TAG_TREE_SAFE_ACTIONS).
+    """
+    safe_use_count = 0
+    for name, workflow in _signing_workflows():
+        for job_id, job in workflow.get("jobs", {}).items():
+            if not _job_checks_out_a_tag(job):
+                continue
+            for step in _job_steps(job):
+                uses = _uses_of(step)
+                if not uses.startswith("./.github/actions/"):
+                    continue
+                action = uses.split("/")[3]
+                assert action in _TAG_TREE_SAFE_ACTIONS, f"{name}:{job_id} resolves local action {uses} from a historical tag tree; the FAR-3268 action must be {_SIGNING_ACTION_USES}, and only {sorted(_TAG_TREE_SAFE_ACTIONS)} may stay on the tag tree"
+                safe_use_count += 1
+    # Non-vacuous: the deploy tag jobs use the two safe actions, so a broken
+    # tag-detection (that found no tag job) would make this zero.
+    assert safe_use_count >= 2, f"expected tag jobs using the safe workspace actions, found {safe_use_count}"
+
+
+def test_verify_mode_derives_the_verifier_from_the_actions_own_tree() -> None:
+    """Bullet 3: mode: verify must never resolve the verifier from github.workspace.
+
+    A caller on a historical tag has that tag's tree in ${{ github.workspace }};
+    resolving the verifier there runs an old (or absent) scripts/ directory. The
+    one shared action must derive the repository root from $GITHUB_ACTION_PATH via
+    git (depth-independent), and at least one workflow must actually call it in
+    verify mode, so this proof is not vacuous.
+    """
+    action = yaml.safe_load(_ACTION_FILE.read_text(encoding="utf-8"))
+    verify_steps = [step for step in action["runs"]["steps"] if str(step.get("if", "")).strip() == "inputs.mode == 'verify'"]
+    assert len(verify_steps) == 1, f"expected exactly one mode: verify step, found {len(verify_steps)}"
+    script = verify_steps[0]["run"]
+    # Judge the COMMAND lines, not the prose: the comment above the command names
+    # ${{ github.workspace }} precisely to explain why it is NOT used.
+    command = "\n".join(line for line in script.splitlines() if not line.lstrip().startswith("#"))
+    assert "github.workspace" not in command
+    assert "GITHUB_ACTION_PATH" in command
+    assert "rev-parse --show-toplevel" in command
+
+    verify_call_sites = 0
+    for _name, workflow in _signing_workflows():
+        for job in workflow.get("jobs", {}).values():
+            for step in _job_steps(job):
+                if _uses_of(step) in (_SIGNING_ACTION_USES, _WORKSPACE_ACTION_USES) and str((step.get("with") or {}).get("mode")) == "verify":
+                    verify_call_sites += 1
+    assert verify_call_sites >= 1, "no mode: verify call site found across the signing workflows"
