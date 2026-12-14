@@ -35,6 +35,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import re
 import subprocess
 import sys
 import tempfile
@@ -173,13 +174,37 @@ def _release_asset_inventory(repo: str, tag: str, run: RunCommand) -> set[str]:
     return {str(asset["name"]) for asset in assets if isinstance(asset, dict) and asset.get("name")}
 
 
-def _listed_assets(sums: Path) -> list[str]:
-    """Every file name the ``SHA256SUMS`` list covers, in order."""
-    names: list[str] = []
+_SHA256_HEX = re.compile(r"\A[0-9a-fA-F]{64}\Z")
+
+
+def _iter_sums_entries(sums: Path) -> list[tuple[str, str]]:
+    """Parse ``SHA256SUMS`` into ``(digest, name)`` pairs, text or binary mode.
+
+    GNU ``sha256sum`` writes ``<digest>  <name>`` (two spaces); Git-for-Windows
+    writes a binary-mode ``<digest> *<name>`` instead. Split on the single first
+    space and strip a leading ``*`` from the name so both forms parse the same.
+    Only a 64-hex digest counts as an entry, so a stray comment or header line is
+    never mistaken for a file name.
+    """
+    entries: list[tuple[str, str]] = []
     for line in sums.read_text(encoding="utf-8").splitlines():
-        _digest, separator, name = line.partition("  ")
-        if separator and name.strip():
-            names.append(name.strip())
+        digest, separator, rest = line.partition(" ")
+        name = rest.strip().removeprefix("*")
+        if separator and _SHA256_HEX.match(digest) and name:
+            entries.append((digest, name))
+    return entries
+
+
+def _listed_assets(sums: Path) -> list[str]:
+    """Every file name the ``SHA256SUMS`` list covers, in order.
+
+    Fails closed on a list that names nothing: an empty parse would make the
+    auditor check zero files and pass, so a release whose ``SHA256SUMS`` could
+    not be read as at least one entry is refused here rather than certified.
+    """
+    names = [name for _digest, name in _iter_sums_entries(sums)]
+    if not names:
+        raise BundleStateError(f"{sums.name} names no files; refusing to verify a release against an empty checksum list")
     return names
 
 
@@ -238,9 +263,8 @@ def _require_published_assets(tag: str, *assets: Path) -> None:
 
 def _expected_tarball_digest(sums: Path, tarball_name: str) -> str | None:
     """Return the tarball's digest from SHA256SUMS, or None when it is not covered."""
-    for line in sums.read_text(encoding="utf-8").splitlines():
-        digest, _, name = line.partition("  ")
-        if name.strip() == tarball_name:
+    for digest, name in _iter_sums_entries(sums):
+        if name == tarball_name:
             return digest
     return None
 
@@ -263,6 +287,22 @@ def _verify_attestation(repo: str, tarball: Path, tarball_name: str, run: RunCom
     )
     if attestation.returncode != 0:
         raise BundleStateError(f"no verifiable build-provenance attestation for {tarball_name}: {attestation.stderr.strip()}")
+
+
+def _verify_published_key_matches_committed(tag: str, published_key: Path) -> None:
+    """Fail closed unless the published key is the repository's committed key.
+
+    The shipped auditor trusts ``<dir>/minisign.pub`` as its trust anchor, so a
+    release re-signed under a throwaway key with its own public key would pass the
+    auditor while every CI verification - which anchors on the committed
+    ``release/minisign.pub`` - rejects it. Compare the bytes BEFORE the auditor
+    runs, so the recovery cannot certify a swapped-key release.
+    """
+    committed = _REPO_ROOT / "release" / "minisign.pub"
+    if not committed.is_file():
+        raise BundleStateError(f"the repository has no committed release/minisign.pub to trust; refusing to verify {tag}")
+    if published_key.read_bytes() != committed.read_bytes():
+        raise BundleStateError(f"{tag} publishes a minisign.pub that does not match the committed release/minisign.pub; refusing to certify a swapped-key release")
 
 
 def _run_auditor(verify_dir: Path, run: RunCommand) -> None:
@@ -337,6 +377,10 @@ def verify_published_bundle(
     # asset the list covers was downloaded above; a pre-FAR-3268 release was
     # reported as unsigned and is proven by the checks above alone.
     if signed:
+        # The auditor trusts the published key, so prove that key is the committed
+        # one first: a re-signed-with-a-throwaway-key release passes the auditor but
+        # is rejected by every CI verification, and the recovery must agree with CI.
+        _verify_published_key_matches_committed(tag, dest / "minisign.pub")
         _run_auditor(dest, run)
 
 
