@@ -21,6 +21,8 @@ from farna.core.feature_flags import (
     DbPlanContext,
     FeatureFlagRegistry,
     LicenseKeyTier,
+    effective_feature_flags,
+    effective_flag_resolutions,
     get_registry,
     resolve_plan_context,
 )
@@ -284,20 +286,40 @@ class TestResolveFlag:
         registry._get_org_override = AsyncMock(return_value=None)
         return registry
 
-    async def test_system_override_wins_over_all(self) -> None:
+    async def test_system_force_on_does_not_erase_an_org_off(self) -> None:
+        """FAR-3312: a system force-ON no longer silently erases an org OFF.
+
+        The instance gate is open (a system override of True), so the org's
+        position (Off) decides — the effective state is OFF. Before the fix,
+        ``resolve_flag`` short-circuited on the system override and returned
+        True while the admin list and plan payload reported False.
+        """
         registry = self._registry()
         registry.set_override("sso", True)
         registry._get_org_override = AsyncMock(return_value=False)
         try:
-            assert (
-                await registry.resolve_flag(
-                    "sso",
-                    org_id=uuid.uuid4(),
-                )
-                is True
-            )
+            assert await registry.resolve_flag("sso", org_id=uuid.uuid4()) is False
         finally:
             registry.clear_override("sso")
+
+    async def test_system_force_on_with_no_org_position_stays_on(self) -> None:
+        registry = self._registry()
+        registry.set_override("sso", True)
+        registry._get_org_override = AsyncMock(return_value=None)
+        try:
+            assert await registry.resolve_flag("sso", org_id=uuid.uuid4()) is True
+        finally:
+            registry.clear_override("sso")
+
+    async def test_system_kill_switch_turns_off_for_everyone(self) -> None:
+        """A system kill switch closes the instance gate whatever the org chose."""
+        registry = self._registry()
+        registry.set_override("dashboard_charts", False)
+        registry._get_org_override = AsyncMock(return_value=True)
+        try:
+            assert await registry.resolve_flag("dashboard_charts", org_id=uuid.uuid4()) is False
+        finally:
+            registry.clear_override("dashboard_charts")
 
     async def test_org_override_used_when_no_system_override(self) -> None:
         registry = self._registry()
@@ -318,6 +340,70 @@ class TestResolveFlag:
         with patch.object(registry, "_get_org_override", new_callable=AsyncMock) as org:
             assert await registry.resolve_flag("dashboard_charts") is True
         org.assert_not_awaited()
+
+
+class TestReadersAgreeOnConflictingOverrides:
+    """FAR-3312: a conflicting system + org override yields ONE state and ONE
+    reason, and every reader (the engine ``resolve_flag``, the org-admin list's
+    resolution, and the plan payload's per-flag resolution) agrees.
+
+    ``analytics_page`` is a default-ON community flag, so both a system off and
+    an org off are meaningful against it.
+    """
+
+    _FLAG = "analytics_page"
+
+    def _registry(self, system_override: bool) -> FeatureFlagRegistry:
+        FeatureFlagRegistry._overrides.clear()
+        registry = FeatureFlagRegistry(current_tier="community")
+        registry.set_override(self._FLAG, system_override)
+        return registry
+
+    async def _assert_all_readers(
+        self,
+        *,
+        system_override: bool,
+        org_override: bool,
+        expected_active: bool,
+        expected_source: str,
+    ) -> None:
+        registry = self._registry(system_override)
+        try:
+            # ``resolve_flag`` reads the org layer from the DB; patch the seam so
+            # it sees the same org value the payload helpers are given.
+            with patch.object(registry, "_get_org_override", new=AsyncMock(return_value=org_override)):
+                engine = await registry.resolve_flag(self._FLAG, org_id=uuid.uuid4())
+
+            plan_ctx = DbPlanContext(registry)
+            resolutions = {flag.name: (flag, resolution) for flag, resolution in effective_flag_resolutions(plan_ctx, {self._FLAG: org_override})}
+            payload_flag, resolution = resolutions[self._FLAG]
+
+            effective_flags = {flag.name: flag for flag in effective_feature_flags(plan_ctx, {self._FLAG: org_override})}
+            viewmodel_flag = effective_flags[self._FLAG]
+
+            assert engine is expected_active
+            assert resolution.active is expected_active
+            assert resolution.source == expected_source
+            assert payload_flag.currently_active is expected_active
+            assert viewmodel_flag.currently_active is expected_active
+        finally:
+            registry.clear_override(self._FLAG)
+
+    async def test_system_kill_beats_an_org_on(self) -> None:
+        await self._assert_all_readers(
+            system_override=False,
+            org_override=True,
+            expected_active=False,
+            expected_source="instance",
+        )
+
+    async def test_org_off_beats_a_system_force_on(self) -> None:
+        await self._assert_all_readers(
+            system_override=True,
+            org_override=False,
+            expected_active=False,
+            expected_source="organisation",
+        )
 
 
 class TestOverrideDbLookups:

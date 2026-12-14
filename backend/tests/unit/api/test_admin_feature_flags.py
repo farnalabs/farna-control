@@ -444,6 +444,33 @@ class TestListFeatureFlags:
         sso = next(f for f in body["flags"] if f["name"] == "sso")
         assert sso["currently_active"] is True
 
+    def test_system_kill_switch_beats_an_org_enable(self, client: TestClient) -> None:
+        """FAR-3312: a system kill switch disables the flag for everyone, so an
+        org override must NOT re-enable it in this list - the payload the whole
+        app reads.
+
+        Regression: the list overlaid the org override on the registry value, so
+        a system-killed flag with an org enable reported ON here while
+        ``resolve_flag`` and ``GET /api/v1/plan`` reported OFF - the silent
+        divergence FAR-3312 exists to remove.
+        """
+        FeatureFlagRegistry._overrides["sso"] = False
+        org = _org_with_overrides(sso=True)
+        with (
+            patch(
+                "farna.api.routes.admin_feature_flags._build_registry",
+                return_value=_mock_registry(),
+            ),
+            patch(
+                "farna.api.routes.admin_feature_flags.get_organisation",
+                new=AsyncMock(return_value=org),
+            ),
+        ):
+            resp = client.get("/api/v1/admin/feature-flags")
+        assert resp.status_code == 200
+        sso = next(f for f in resp.json()["flags"] if f["name"] == "sso")
+        assert sso["currently_active"] is False
+
     def test_org_override_excluded_from_would_activate(self, client: TestClient) -> None:
         """An org override (either direction) supersedes the tier-gap suggestion.
 
@@ -600,6 +627,27 @@ class TestGetFeatureFlag:
         # sso is a team-tier flag, inactive on the community mock registry —
         # the org override flips it to True in the single-flag payload too.
         assert resp.json()["currently_active"] is True
+
+    def test_system_kill_switch_beats_an_org_enable(self, client: TestClient) -> None:
+        """FAR-3312: the single-flag GET composes through the shared resolver, so
+        a system kill switch wins over an org enable - it agrees with the list
+        and ``GET /api/v1/plan`` instead of re-enabling a killed flag."""
+        FeatureFlagRegistry._overrides["sso"] = False
+        org = _org_with_overrides(sso=True)
+        with (
+            patch(
+                "farna.api.routes.admin_feature_flags._build_registry",
+                return_value=_mock_registry(),
+            ),
+            patch(
+                "farna.api.routes.admin_feature_flags.get_organisation",
+                new_callable=AsyncMock,
+                return_value=org,
+            ),
+        ):
+            resp = client.get("/api/v1/admin/feature-flags/sso")
+        assert resp.status_code == 200
+        assert resp.json()["currently_active"] is False
 
     def test_org_override_false_wins_in_single_flag_payload(self, client: TestClient) -> None:
         """A persisted org override of False must hide a flag that is active by
