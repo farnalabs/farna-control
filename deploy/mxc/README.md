@@ -216,6 +216,13 @@ get an executor is refused, not downgraded to unsandboxed execution.
   promise covers the executor binary, not the container image; an air-gapped
   host must pre-seed the container image or use a policy that reuses an existing
   container.
+- **A release can drop out of the image index.** `images.linuxcontainers.org`
+  lists only the releases it still builds: `alpine` `3.20` was gone on
+  2026-12-14 and `lxc-create` answered `Couldn't find a matching image` for it.
+  The executor is unaffected; only a policy that names a retired release fails,
+  and it fails at container creation. The CI smoke test names `alpine` `3.21`
+  and records the releases the index carries for that distribution, so an
+  ageing pin is visible in the run rather than unexplained.
 
 ### macOS
 

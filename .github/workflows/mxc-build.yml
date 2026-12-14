@@ -379,7 +379,17 @@ jobs:
           record "smoke=${SMOKE}"
           record "uname=$(uname -a)"
 
+          # The one LXC image the smoke test creates. images.linuxcontainers.org
+          # drops a release from its index once it ages out (alpine 3.20 is gone
+          # as of 2026-12-14), which surfaces as "Couldn't find a matching
+          # image", so the diagnostic below prints the releases the index does
+          # carry for this distribution.
+          lxc_distribution=""
+          lxc_release=""
+
           if [ "${SMOKE}" = "linux-lxc" ]; then
+            lxc_distribution="alpine"
+            lxc_release="3.21"
             if ! command -v lxc-ls >/dev/null 2>&1; then
               record "installing lxc (runtime dependency of the LXC backend)"
               if sudo -n true >/dev/null 2>&1; then
@@ -397,8 +407,10 @@ jobs:
             arch="$(dpkg --print-architecture 2>/dev/null || echo amd64)"
             record "lxc-create=$(command -v lxc-create || echo missing)"
             record "lxc-templates=$(find /usr/share/lxc/templates -maxdepth 1 -type f -printf '%f ' 2>/dev/null | cut -c1-1000)"
+            releases="$(timeout 30 curl -fsSL https://images.linuxcontainers.org/meta/1.0/index-system 2>/dev/null | awk -F';' -v d="${lxc_distribution}" '$1 == d { print $2 }' | sort -u | tr '\n' ' ')"
+            record "index-releases-${lxc_distribution}=${releases}"
             diag_name="mxc-diag-$$"
-            diag="$(timeout 300 sudo lxc-create -n "${diag_name}" -t download -- -d alpine -r 3.20 -a "${arch}" 2>&1 | tr '\n' ' ' | cut -c1-2000)"
+            diag="$(timeout 300 sudo lxc-create -n "${diag_name}" -t download -- -d "${lxc_distribution}" -r "${lxc_release}" -a "${arch}" 2>&1 | tr '\n' ' ' | cut -c1-2000)"
             record "lxc-create-download-probe=${diag}"
             sudo lxc-destroy -n "${diag_name}" >/dev/null 2>&1 || true
           else
@@ -439,7 +451,7 @@ jobs:
               printf '  "process": { "commandLine": "%s", "cwd": "%s" },\n' "${command}" "${ws}"
               if [ "${containment}" = "lxc" ]; then
                 printf '  "lifecycle": { "destroyOnExit": true },\n'
-                printf '  "lxc": { "distribution": "alpine", "release": "3.20" },\n'
+                printf '  "lxc": { "distribution": "%s", "release": "%s" },\n' "${lxc_distribution}" "${lxc_release}"
               fi
               printf '  "filesystem": { "readwritePaths": ["%s"] }' "${ws}"
               if [ "${containment}" = "lxc" ]; then
