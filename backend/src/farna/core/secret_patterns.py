@@ -39,7 +39,7 @@ from typing import Any
 SENSITIVE_VALUE_MASK = "\u2022\u2022\u2022\u2022\u2022\u2022"
 
 # ---------------------------------------------------------------------------
-# Corrupted credential-mask detection (FAR-3206)
+# Corrupted credential-mask detection
 # ---------------------------------------------------------------------------
 # The mask is exactly six U+2022 BULLET codepoints. Mask detection elsewhere
 # (``_is_masked_echo`` / ``find_mask_sentinel_values``) is the EXACT canonical
@@ -82,7 +82,7 @@ def _normalise_bullet_mojibake(value: str) -> str:
 def is_corrupted_mask_echo(value: object) -> bool:
     """True when *value* IS a corrupted credential mask, NOT a genuine new value.
 
-    Fail-closed guard (FAR-3206). The canonical sentinel is exactly
+    Fail-closed guard. The canonical sentinel is exactly
     :data:`SENSITIVE_VALUE_MASK` (six U+2022 bullets). A mask corrupted in transit
     — truncated, an altered codepoint, a U+FFFD substitution, or the classic
     UTF-8 -> legacy code-page mojibake of U+2022 — no longer contains the exact

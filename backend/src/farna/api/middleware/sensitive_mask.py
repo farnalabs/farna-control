@@ -603,7 +603,7 @@ def _iter_corrupted_mask_paths(value: Any, path: tuple[str | int, ...]) -> Itera
 
 
 def _reject_corrupted_mask_echoes(node: dict[str, Any]) -> None:
-    """Fail closed on a CORRUPTED credential mask anywhere on *node* (FAR-3206).
+    """Fail closed on a CORRUPTED credential mask anywhere on *node*.
 
     The exact-substring sentinel detector cannot see a mask whose codepoints
     changed in transit (a truncated run, an altered codepoint, a U+FFFD
@@ -691,7 +691,7 @@ def merge_masked_graph_nodes(
     CORRUPTED mask echo (:func:`_reject_corrupted_mask_echoes`): a value that
     looks like the read-side mask but is not the exact canonical sentinel
     (truncated, a wrong codepoint, U+FFFD, or a mojibake decode) is rejected
-    with a 422 rather than persisted as a new credential (FAR-3206).
+    with a 422 rather than persisted as a new credential.
     """
     stored_by_id: dict[str, dict[str, Any]] = {}
     for stored_node in stored_nodes or []:
