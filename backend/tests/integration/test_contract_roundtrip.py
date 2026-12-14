@@ -62,6 +62,7 @@ import time
 import uuid
 from collections.abc import Generator
 from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 from unittest.mock import AsyncMock, patch
@@ -352,6 +353,19 @@ SAMPLED_ROUTES: tuple[dict[str, Any], ...] = (
         "operation_id": "refresh_api_v1_auth_refresh_post",
         "seed": "refresh_session",
         "no_request_body": True,
+        "expected_status": 200,
+    },
+    {
+        # FAR-3325 added the read-only invite-token probe. An unusable token makes
+        # the live call deterministic with no seeding: the terminal ``not_found``
+        # verdict the accept page renders IS the live body, checked against both
+        # the OpenAPI schema and the generated frontend type. The ``valid`` wire
+        # shape (which carries identity) is asserted live, against a real seeded
+        # invitation, by ``test_live_valid_invite_token_reports_the_invited_identity``.
+        "path": "/api/v1/auth/accept-invite/validate",
+        "method": "post",
+        "operation_id": "accept_invite_validate_api_v1_auth_accept_invite_validate_post",
+        "request_json": {"token": "contract-roundtrip-unusable-invite-token"},
         "expected_status": 200,
     },
 )
@@ -1012,6 +1026,22 @@ CONTRACT_SAMPLED_ROUTES: tuple[dict[str, str], ...] = (
         "operation_id": "get_feature_flag_api_v1_admin_feature_flags__flag_name__get",
     },
     {
+        # FAR-3341 changed ``get_org_mcp_authority`` to compose the flag through
+        # the single resolver. Its response shape is deterministic
+        # (``McpAuthorityResponse``), so pin it here against the named model.
+        "path": "/api/v1/admin/org/mcp-human-linked-hitl-authority",
+        "method": "get",
+        "operation_id": "get_org_mcp_authority_api_v1_admin_org_mcp_human_linked_hitl_authority_get",
+    },
+    {
+        # FAR-3341 changed ``set_org_mcp_authority`` to resolve the PUT response
+        # through the single resolver. Its response shape is deterministic
+        # (``McpAuthorityResponse``), so pin it here against the named model.
+        "path": "/api/v1/admin/org/mcp-human-linked-hitl-authority",
+        "method": "put",
+        "operation_id": "set_org_mcp_authority_api_v1_admin_org_mcp_human_linked_hitl_authority_put",
+    },
+    {
         "path": "/api/v1/plan",
         "method": "get",
         "operation_id": "plan_bootstrap_api_v1_plan_get",
@@ -1196,6 +1226,15 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
     "/api/v1/auth/refresh": {
         "access_token": "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJ1c2VyIn0.c2lnbmF0dXJl",
         "token_type": "bearer",
+    },
+    # FAR-3325: the invite-token probe's VALID verdict is the only state that
+    # carries identity, so it is the representative payload the deterministic
+    # checks pin against ``AcceptInviteValidateResponse`` and the generated
+    # frontend type (the unusable states carry ``state`` alone).
+    "post /api/v1/auth/accept-invite/validate": {
+        "state": "valid",
+        "email": "invited@example.com",
+        "organisation_name": "Acme Corp",
     },
     # FAR-3152 ``submit_manual_output`` declares an inline ``{ [key: string]:
     # string }`` 200 body; the success payload is the status and run id.
@@ -2145,6 +2184,17 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
         "enabled": True,
         "overridden": True,
         "default": True,
+    },
+    # FAR-3341 changed the human-linked MCP HITL authority read and write to
+    # resolve the flag through the single resolver; the wire shape is
+    # ``McpAuthorityResponse``.
+    "/api/v1/admin/org/mcp-human-linked-hitl-authority": {
+        "enabled": False,
+        "overridden": False,
+    },
+    "put /api/v1/admin/org/mcp-human-linked-hitl-authority": {
+        "enabled": True,
+        "overridden": True,
     },
     # The system-admin flag readers. Both serve an inline ``dict[str, Any]``
     # body (no named schema), so the contract-only sample pins the shape the
@@ -3949,6 +3999,58 @@ async def test_live_response_matches_openapi_and_generated_type(
         principal = decode_principal(access_token, _VALID_32)
         assert principal.account_id == account_id, f"rotated token is for {principal.account_id}, not {account_id}"
         assert principal.is_system_admin is False, "the sample account is not a system admin"
+
+
+async def test_live_valid_invite_token_reports_the_invited_identity(
+    integration_client: AsyncClient,
+    db_engine: Any,
+    test_org: uuid.UUID,
+    test_user: uuid.UUID,
+) -> None:
+    """The probe's ``valid`` wire shape, from a REAL seeded invitation.
+
+    The unit tests mock the session, so they cannot prove the live body: that the
+    verdict, the invited email and the inviting organisation's name all survive
+    the bootstrap-scoped reads and the ``exclude_none`` serialisation, and that
+    probing left the invitation redeemable (it is READ-ONLY). The terminal
+    states' wire shape is the live ``SAMPLED_ROUTES`` case for the same path; the
+    unusable one is pinned exactly here too, because "no identity leak" is a
+    claim about ABSENT keys that a schema check cannot make.
+    """
+    from farna.db.crud.invitations import hash_invitation_token
+
+    token = f"contract-roundtrip-live-invite-{uuid.uuid4().hex}"
+    invitation_id = uuid.uuid4()
+    async with db_engine.connect() as conn, conn.begin():
+        org_name = (await conn.execute(text("SELECT name FROM organisations WHERE id = :id"), {"id": str(test_org)})).scalar_one()
+        await conn.execute(
+            text(
+                "INSERT INTO invitations (id, organisation_id, email, display_name, org_role, token_hash, invited_by, expires_at) VALUES (:id, :oid, :email, :name, 'runner', :hash, :by, :exp)",
+            ),
+            {
+                "id": str(invitation_id),
+                "oid": str(test_org),
+                "email": "live-invite@example.com",
+                "name": "Live Invite",
+                "hash": hash_invitation_token(token),
+                "by": str(test_user),
+                "exp": datetime.now(UTC) + timedelta(hours=1),
+            },
+        )
+
+    response = await integration_client.post("/api/v1/auth/accept-invite/validate", json={"token": token})
+
+    assert response.status_code == 200, response.text
+    assert response.json() == {"state": "valid", "email": "live-invite@example.com", "organisation_name": org_name}
+
+    # The probe must not have consumed what it only inspected.
+    async with db_engine.connect() as conn:
+        consumed_at = (await conn.execute(text("SELECT consumed_at FROM invitations WHERE id = :id"), {"id": str(invitation_id)})).scalar_one()
+    assert consumed_at is None, "the read-only probe consumed the invitation it inspected"
+
+    unusable = await integration_client.post("/api/v1/auth/accept-invite/validate", json={"token": f"unusable-{uuid.uuid4().hex}"})
+    assert unusable.status_code == 200, unusable.text
+    assert unusable.json() == {"state": "not_found"}, "an unusable token must not disclose the invited identity"
 
 
 async def test_verification_key_not_configured_is_a_rendered_problem_detail(

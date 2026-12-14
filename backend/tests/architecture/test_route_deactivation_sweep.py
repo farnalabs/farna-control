@@ -30,7 +30,7 @@ be in ``DEACTIVATED_ROUTES``. This is the FAR-2993 shape.
 
 Out of scope (runtime-dependent, not structurally knowable at PR time):
 ``required_roles`` / ``required_entitlement`` / ``required_permissions`` /
-``private_preview`` / ``in_dev``. A route carrying those still *renders* for the
+``unreleased``. A route carrying it still *renders* for the
 sweep identities while the role/permission/plan/dev-mode facts allow it, and the
 sweep itself (FAR-1850) fails any route that redirects without a map entry.
 They are therefore a "proven-renderable sweep path": if one genuinely starts
@@ -128,10 +128,8 @@ def _declared_gate_signals(entry: dict, groups: dict) -> set[str]:
         signals.add("required_roles")
     if entry.get("required_permissions"):
         signals.add("required_permissions")
-    if entry.get("visibility") == "private_preview":
-        signals.add("private_preview")
-    if entry.get("visibility") == "in_dev":
-        signals.add("in_dev")
+    if entry.get("visibility") == "unreleased":
+        signals.add("unreleased")
     if entry.get("system_admin_only"):
         signals.add("system_admin_only")
     if _sidebar_system_admin(entry, groups):
@@ -283,7 +281,7 @@ def test_detection_does_not_require_renderable_gated_routes() -> None:
         "/admin/users": {"name": "u", "required_roles": ["admin"]},
         "/analytics": {"name": "a", "required_permissions": ["analytics.query"]},
         "/settings/teams": {"name": "t", "required_entitlement": "team"},
-        "/risk-assessment": {"name": "r", "visibility": "private_preview"},
+        "/risk-assessment": {"name": "r", "visibility": "unreleased"},
         "/admin/notification-delivery": {"name": "n", "feature_flag": "webhook_notification_log"},
     }
     missing = _missing_deactivations(routes, {}, {}, HARD_DISABLED_FLAGS)

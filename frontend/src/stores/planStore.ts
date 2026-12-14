@@ -51,7 +51,7 @@ interface PlanPayload {
     org_id?: string | null;
   };
   dev_mode?: boolean;
-  flags: Array<{ name: string; currently_active: boolean }>;
+  flags: Array<{ name: string; currently_active: boolean; source?: string }>;
   entitlements?: PlanEntitlement[];
 }
 
@@ -73,6 +73,30 @@ export type FeatureFlagReason =
   | "disabled-by-instance"
   | "disabled-by-organisation"
   | "unknown";
+
+/**
+ * FAR-3311: WHERE a flag's effective `currently_active` came from, as the plan
+ * payload reports it. The backend folds the organisation overlay into the
+ * boolean, so the boolean alone cannot say whether an OFF flag was turned off
+ * on this instance or for this organisation — and the two remedies differ.
+ *
+ * - `instance` — an instance-level switch decided it (a system kill/enable
+ *   override on this deployment).
+ * - `organisation` — an org `feature_overrides` entry decided it.
+ * - `default` — the flag's tier/entitlement/default state stands, i.e. nothing
+ *   above the flag itself decided it.
+ */
+type FeatureFlagSource = "instance" | "organisation" | "default";
+
+/**
+ * Narrow the payload's untyped `source` to the known vocabulary. Anything else
+ * (an older payload without the field, or a value this build does not know) is
+ * treated as absent so the resolver falls back rather than guessing a
+ * provenance it cannot justify.
+ */
+function isFlagSource(value: unknown): value is FeatureFlagSource {
+  return value === "instance" || value === "organisation" || value === "default";
+}
 
 /** One behaviour flag, resolved, with the reason it is on or off. */
 export interface ResolvedFeatureFlag {
@@ -216,6 +240,13 @@ export const usePlanStore = defineStore("plan", () => {
   const flagsSource = ref<"none" | "cache" | "server" | "unavailable">(
     cachedFlags ? "cache" : "none",
   );
+  // FAR-3311: per-flag provenance, read from the plan payload's own `source`
+  // field. Keyed by flag name; a name is ABSENT when the payload did not
+  // resolve that flag — either because the map came from the first-paint
+  // boolean cache (which persists values, never provenance) or because an
+  // older payload predates the field. Absence is the signal to fall back to
+  // the pre-FAR-3311 inference for that one flag, never to guess.
+  const flagSourceByName = ref<Record<string, FeatureFlagSource>>({});
   // FAR-2665: the commercial grant set, read from the SAME plan payload as the
   // tier and flags. Deliberately NOT persisted to the flag cache (that cache is
   // a first-paint boolean map); an entitlement-gated item stays hidden until the
@@ -238,35 +269,36 @@ export const usePlanStore = defineStore("plan", () => {
   const isTeam = computed(() => isAtMinimumTier("team"));
 
   /**
-   * FAR-3298: the resolved answer for ONE behaviour flag, with the reason.
+   * FAR-3298, reworked in FAR-3311: the resolved answer for ONE behaviour
+   * flag, with the reason.
    *
-   * The reason is DERIVED from the evidence the SPA actually holds, never
-   * guessed:
+   * An enabled flag is always `entitled` — the single enabled reason, whatever
+   * layer granted it. A DISABLED flag's reason comes from the payload's
+   * per-flag `source` field, which records where the folded
+   * `currently_active` came from:
    *
-   * - `entitled` — the effective value is true (an explicit org override, the
-   *   server payload, or the first-paint cache).
-   * - `disabled-by-organisation` — an explicit org override of `false` is
-   *   recorded. The org override is the only org-level disable path the
-   *   frontend ever sees, so it is the only thing that may be attributed to
-   *   the organisation.
-   * - `disabled-by-instance` — the flag is off (or absent from a settled
-   *   server payload) with no org override recorded, so the disable came from
-   *   above the organisation: the instance's operator kill switch, a
-   *   default-OFF flag, or a flag this instance's catalogue does not carry.
-   * - `unknown` — no value has EVER resolved for this flag: the plan request
-   *   settled without a payload, nothing is cached, or a cached map predates
-   *   the flag. This is the state that used to be indistinguishable from
-   *   `false`, which is what made a transient plan failure read as a
-   *   disabled feature.
+   * - `organisation` — an org `feature_overrides` entry decided it, so
+   *   `disabled-by-organisation` for every caller. Before the field existed the
+   *   SPA could only say this when the admin-gated org-override map happened to
+   *   be loaded, which for a non-admin was never.
+   * - `instance` — an instance-level switch (a system kill override) decided
+   *   it, so `disabled-by-instance`.
+   * - `default` — the flag's tier/entitlement/default state is off. Nothing
+   *   above the organisation turned it off, so it belongs in the same
+   *   non-organisation bucket as `instance` (there is no separate "off by
+   *   default" reason, and `unknown` would wrongly imply the value is unread).
    *
-   * Known limitation (reported as follow-up work rather than papered over):
-   * `GET /api/v1/plan` folds the org `feature_overrides` overlay into
-   * `currently_active` and exposes no per-flag source, and the org-override
-   * read is itself admin-gated. A caller who has not loaded the overrides
-   * (every non-admin) therefore cannot see WHY a flag is off and is told
-   * `disabled-by-instance`. Telling the two apart for every caller needs a
-   * per-flag source field on the plan payload — a backend change, out of scope
-   * here.
+   * Two things deliberately are NOT inferred from the source:
+   *
+   * - A live `orgOverrides` entry (written by this session's own
+   *   `setOrgFlagOverride`) is fresher than the payload it was written after,
+   *   so it is checked first. It is an observation of the org position, not a
+   *   guess.
+   * - A flag the payload did not resolve has no `source`, so the FAR-3298
+   *   inference still answers for it: the first-paint boolean cache carries no
+   *   provenance and an older payload predates the field. `unknown` is the
+   *   answer ONLY when nothing resolved for the flag at all (a settled request
+   *   with no payload, a cache hit that predates the flag).
    */
   function resolveFeatureFlag(name: string): ResolvedFeatureFlag {
     const override = orgOverrides.value[name];
@@ -274,9 +306,37 @@ export const usePlanStore = defineStore("plan", () => {
     if (override === false) {
       return { name, enabled: false, reason: "disabled-by-organisation" };
     }
+
+    const source = flagSourceByName.value[name];
+    if (source === undefined) return inferFeatureFlagWithoutSource(name);
+
+    if (features.value[name] === true) {
+      return { name, enabled: true, reason: "entitled" };
+    }
+    // The payload resolved the flag and its effective value is off, so the
+    // source is authoritative: only an organisation decision may be blamed on
+    // the organisation, and `instance`/`default` are both above the org.
+    if (source === "organisation") {
+      return { name, enabled: false, reason: "disabled-by-organisation" };
+    }
+    return { name, enabled: false, reason: "disabled-by-instance" };
+  }
+
+  /**
+   * The FAR-3298 inference, kept for a flag whose payload carried no `source`:
+   * the first-paint flag cache persists booleans only (see `flagCache`), and a
+   * payload from an older instance predates the field. Falling back per-flag
+   * means a missing field can never silently produce the wrong reason for a
+   * flag the server DID resolve — it only means the provenance is unknown for
+   * that one flag, and the conservative answer (an org disable is only claimed
+   * when an org override is actually loaded) is used.
+   */
+  function inferFeatureFlagWithoutSource(name: string): ResolvedFeatureFlag {
     const value = features.value[name];
     if (value === true) return { name, enabled: true, reason: "entitled" };
     if (value === false) {
+      // Off with no recorded org override: the disable came from above the
+      // organisation, but without a source we cannot say which layer.
       return { name, enabled: false, reason: "disabled-by-instance" };
     }
     // No value for this flag at all. A settled server payload lists the FULL
@@ -374,10 +434,18 @@ export const usePlanStore = defineStore("plan", () => {
       expiresAt.value = res.data.license.expires_at ?? null;
       orgId.value = res.data.license.org_id ?? null;
       const map: Record<string, boolean> = {};
+      // FAR-3311: replace the provenance map WHOLESALE with what this payload
+      // reported, so a source from a previous payload can never linger against
+      // a flag the new payload did not resolve.
+      const sources: Record<string, FeatureFlagSource> = {};
       for (const flag of res.data.flags) {
         map[flag.name] = flag.currently_active;
+        if (isFlagSource(flag.source)) {
+          sources[flag.name] = flag.source;
+        }
       }
       features.value = map;
+      flagSourceByName.value = sources;
       entitlements.value = res.data.entitlements ?? [];
       flagsSource.value = "server";
       loaded.value = true;

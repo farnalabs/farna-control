@@ -250,8 +250,8 @@ def test_rerun_completed_and_failed_sources_return_202(client: TestClient, sourc
 
     with (
         patch("farna.api.routes.runs.get_run", return_value=source_run),
-        patch("farna.api.routes.runs.get_pipeline", return_value=_make_pipeline()),
-        patch("farna.api.routes.runs.create_run", return_value=rerun),
+        patch("farna.api.services.run_application.get_pipeline", return_value=_make_pipeline()),
+        patch("farna.api.services.run_application.create_run", return_value=rerun),
         patch("farna.api.routes.runs.set_rls_org"),
         patch("farna.api.routes.runs.set_rls_user_context"),
         patch("farna.api.routes.runs.dispatch_run", new_callable=AsyncMock) as dispatch,
@@ -279,8 +279,8 @@ def test_rerun_pins_source_snapshot_and_copies_payload(client: TestClient) -> No
 
     with (
         patch("farna.api.routes.runs.get_run", return_value=source_run),
-        patch("farna.api.routes.runs.get_pipeline", return_value=_make_pipeline()) as get_pipeline_mock,
-        patch("farna.api.routes.runs.create_run", return_value=rerun) as create_run_mock,
+        patch("farna.api.services.run_application.get_pipeline", return_value=_make_pipeline()) as get_pipeline_mock,
+        patch("farna.api.services.run_application.create_run", return_value=rerun) as create_run_mock,
         patch("farna.api.routes.runs.set_rls_org"),
         patch("farna.api.routes.runs.set_rls_user_context"),
         patch("farna.api.routes.runs.dispatch_run", new_callable=AsyncMock),
@@ -312,8 +312,8 @@ def test_rerun_payload_copy_isolated_from_source(client: TestClient) -> None:
 
     with (
         patch("farna.api.routes.runs.get_run", return_value=source_run),
-        patch("farna.api.routes.runs.get_pipeline", return_value=_make_pipeline()),
-        patch("farna.api.routes.runs.create_run", return_value=rerun) as create_run_mock,
+        patch("farna.api.services.run_application.get_pipeline", return_value=_make_pipeline()),
+        patch("farna.api.services.run_application.create_run", return_value=rerun) as create_run_mock,
         patch("farna.api.routes.runs.set_rls_org"),
         patch("farna.api.routes.runs.set_rls_user_context"),
         patch("farna.api.routes.runs.dispatch_run", new_callable=AsyncMock),
@@ -336,9 +336,9 @@ def test_rerun_bypasses_pipeline_rate_limit(client: TestClient) -> None:
 
     with (
         patch("farna.api.routes.runs.get_run", return_value=source_run),
-        patch("farna.api.routes.runs.get_pipeline", return_value=pipeline),
-        patch("farna.api.routes.runs.create_run", return_value=rerun),
-        patch("farna.api.routes.runs._enforce_trigger_rate_limit") as rate_limit_mock,
+        patch("farna.api.services.run_application.get_pipeline", return_value=pipeline),
+        patch("farna.api.services.run_application.create_run", return_value=rerun),
+        patch("farna.api.services.run_application._enforce_trigger_rate_limit") as rate_limit_mock,
         patch("farna.api.routes.runs.set_rls_org"),
         patch("farna.api.routes.runs.set_rls_user_context"),
         patch("farna.api.routes.runs.dispatch_run", new_callable=AsyncMock),
@@ -355,8 +355,8 @@ def test_rerun_response_carries_lineage(client: TestClient) -> None:
 
     with (
         patch("farna.api.routes.runs.get_run", return_value=source_run),
-        patch("farna.api.routes.runs.get_pipeline", return_value=_make_pipeline()),
-        patch("farna.api.routes.runs.create_run", return_value=rerun),
+        patch("farna.api.services.run_application.get_pipeline", return_value=_make_pipeline()),
+        patch("farna.api.services.run_application.create_run", return_value=rerun),
         patch("farna.api.routes.runs.set_rls_org"),
         patch("farna.api.routes.runs.set_rls_user_context"),
         patch("farna.api.routes.runs.dispatch_run", new_callable=AsyncMock),
@@ -383,7 +383,7 @@ def test_rerun_non_terminal_source_returns_409(client: TestClient, non_terminal_
 
     with (
         patch("farna.api.routes.runs.get_run", return_value=source_run),
-        patch("farna.api.routes.runs.create_run") as create_run_mock,
+        patch("farna.api.services.run_application.create_run") as create_run_mock,
         patch("farna.api.routes.runs.set_rls_org"),
         patch("farna.api.routes.runs.set_rls_user_context"),
     ):
@@ -413,9 +413,9 @@ def test_rerun_org_deleted_mapping(client: TestClient, deleted: bool, expected: 
 
     with (
         patch("farna.api.routes.runs.get_run", return_value=source_run),
-        patch("farna.api.routes.runs.get_pipeline", return_value=_make_pipeline()),
+        patch("farna.api.services.run_application.get_pipeline", return_value=_make_pipeline()),
         patch(
-            "farna.api.routes.runs.create_run",
+            "farna.api.services.run_application.create_run",
             new_callable=AsyncMock,
             side_effect=OrgDeletedError(org_id=_ORG_ID, deleted=deleted),
         ),
@@ -432,7 +432,7 @@ def test_rerun_pipeline_missing_returns_404(client: TestClient) -> None:
 
     with (
         patch("farna.api.routes.runs.get_run", return_value=source_run),
-        patch("farna.api.routes.runs.get_pipeline", return_value=None),
+        patch("farna.api.services.run_application.get_pipeline", return_value=None),
         patch("farna.api.routes.runs.set_rls_org"),
         patch("farna.api.routes.runs.set_rls_user_context"),
     ):
@@ -448,7 +448,7 @@ def test_rerun_snapshot_missing_on_source_returns_409(client: TestClient) -> Non
 
     with (
         patch("farna.api.routes.runs.get_run", return_value=source_run),
-        patch("farna.api.routes.runs.create_run") as create_run_mock,
+        patch("farna.api.services.run_application.create_run") as create_run_mock,
         patch("farna.api.routes.runs.set_rls_org"),
         patch("farna.api.routes.runs.set_rls_user_context"),
     ):
@@ -468,8 +468,8 @@ def test_rerun_snapshot_row_missing_returns_409(client: TestClient, mock_session
 
     with (
         patch("farna.api.routes.runs.get_run", return_value=source_run),
-        patch("farna.api.routes.runs.get_pipeline", return_value=_make_pipeline()),
-        patch("farna.api.routes.runs.create_run") as create_run_mock,
+        patch("farna.api.services.run_application.get_pipeline", return_value=_make_pipeline()),
+        patch("farna.api.services.run_application.create_run") as create_run_mock,
         patch("farna.api.routes.runs.set_rls_org"),
         patch("farna.api.routes.runs.set_rls_user_context"),
     ):
@@ -488,9 +488,9 @@ def test_rerun_non_runnable_pipeline_returns_409(client: TestClient, state: str)
 
     with (
         patch("farna.api.routes.runs.get_run", return_value=source_run),
-        patch("farna.api.routes.runs.get_pipeline", return_value=_make_pipeline()),
+        patch("farna.api.services.run_application.get_pipeline", return_value=_make_pipeline()),
         patch(
-            "farna.api.routes.runs.create_run",
+            "farna.api.services.run_application.create_run",
             side_effect=PipelineNotRunnableError(pipeline_id=_PIPELINE_ID, state=state),
         ),
         patch("farna.api.routes.runs.set_rls_org"),
@@ -508,9 +508,9 @@ def test_rerun_deployment_drain_returns_typed_409(client: TestClient) -> None:
 
     with (
         patch("farna.api.routes.runs.get_run", return_value=source_run),
-        patch("farna.api.routes.runs.get_pipeline", return_value=_make_pipeline()),
+        patch("farna.api.services.run_application.get_pipeline", return_value=_make_pipeline()),
         patch(
-            "farna.api.routes.runs.create_run",
+            "farna.api.services.run_application.create_run",
             side_effect=DeploymentDrainError(),
         ),
         patch("farna.api.routes.runs.set_rls_org"),

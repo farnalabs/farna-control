@@ -2,7 +2,7 @@ import { test, expect, loginForSystemRoute, isDevModeTarget } from './setup/fixt
 
 test.describe('Feature Flags', { tag: "@regression" }, () => {
   test('feature flags page loads', { tag: "@regression" }, async ({ page, env }) => {
-    test.skip(!isDevModeTarget(env), 'Route is dev-mode-gated (private_preview); only runs on a dev-mode target')
+    test.skip(!isDevModeTarget(env), 'Route is dev-mode-gated (unreleased); only runs on a dev-mode target')
     await loginForSystemRoute(page, env)
     await page.goto('/admin/feature-flags')
 

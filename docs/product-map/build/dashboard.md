@@ -85,7 +85,7 @@ org/`days` to keep the landing page fast.
   `GET/POST/PATCH/DELETE /api/v1/views` API (gated by the `view_modes` feature),
   covered by `views.feature` BDD + `test_view_endpoint.py` + the manifest `elements:`
   inventory. The registry entry is now `status: covered`; the deferral is narrowed to
-  the actual remaining limitations: the route is a `private_preview` surface hidden
+  the actual remaining limitations: the route is an `unreleased` surface hidden
   from the sidebar nav (FAR-546), the plan `saved_views` toggle is default-off, and
   the shipped-but-orphaned `ViewToggle` component is not yet wired into the
   runs/pipelines list pages (saved views are created/edited from `/admin/views` rather

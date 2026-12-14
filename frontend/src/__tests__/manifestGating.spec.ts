@@ -163,12 +163,12 @@ describe('manifest merge-key gating (js-yaml regression guard)', () => {
     // FAR-2363 made these published reads viewer-readable rather than
     // anonymous. FAR-2638 then moved System Maps to Beta and hid it from
     // customers and the read-only demo, so BOTH the list and the detail route
-    // are now `private_preview` (a public detail page for a release-gated
+    // are now `unreleased` (a public detail page for a release-gated
     // feature would still be reachable by URL). The tier/role/permission floor
     // is unchanged on both.
     const expectedVisibility: Record<string, string> = {
-      '/system-maps': 'private_preview',
-      '/system-maps/:id': 'private_preview',
+      '/system-maps': 'unreleased',
+      '/system-maps/:id': 'unreleased',
     }
     for (const path of ['/system-maps', '/system-maps/:id']) {
       const route = routes[path]
@@ -235,7 +235,7 @@ describe('manifest merge-key gating (js-yaml regression guard)', () => {
 describe('release-gated surfaces stay out of the alpha nav (FAR-2638)', () => {
   // The canonical release list puts System Maps in Beta and Determination in
   // GA, so neither may render in an alpha instance's sidebar. Both are gated
-  // the same way the other preview routes are: `visibility: private_preview`,
+  // the same way the other preview routes are: `visibility: unreleased`,
   // which the sidebar (isNavItemVisible) and the router
   // (enforceRoleTierVisibility) both read — hidden for every customer and for
   // the read-only demo, reachable only with developer mode on. They are
@@ -258,13 +258,13 @@ describe('release-gated surfaces stay out of the alpha nav (FAR-2638)', () => {
   ] as const
 
   for (const { path, release } of RELEASE_GATED_ROUTES) {
-    it(`${path} is declared private_preview until ${release}`, () => {
+    it(`${path} is declared unreleased until ${release}`, () => {
       const route = routes[path]
       expect(route, `${path} must exist in the manifest`).toBeDefined()
       expect(
         route.visibility,
-        `${path} ships at ${release} and must be private_preview so it stays out of the alpha nav (FAR-2638)`,
-      ).toBe('private_preview')
+        `${path} ships at ${release} and must be unreleased so it stays out of the alpha nav (FAR-2638)`,
+      ).toBe('unreleased')
     })
 
     it(`${path} is hidden while developer mode is off and reachable with it on`, () => {
@@ -282,7 +282,7 @@ describe('release-gated surfaces stay out of the alpha nav (FAR-2638)', () => {
       ).toBe(true)
     })
 
-    it(`${path} hydrates the router's visibility gate as private_preview`, () => {
+    it(`${path} hydrates the router's visibility gate as unreleased`, () => {
       const routeName = routes[path].name
       expect(typeof routeName, `${path} must carry a route name`).toBe('string')
       const route = { name: routeName, meta: {} as Record<string, unknown> }
@@ -290,7 +290,7 @@ describe('release-gated surfaces stay out of the alpha nav (FAR-2638)', () => {
       expect(
         route.meta.visibility,
         `${path} must bounce to the dashboard while developer mode is off (FAR-2638)`,
-      ).toBe('private_preview')
+      ).toBe('unreleased')
     })
   }
 })
@@ -299,7 +299,7 @@ describe('Beta surfaces stay out of the alpha nav (FAR-2615)', () => {
   // Risk Assessment and Compliance Evidence Index were ratified as BETA
   // surfaces, so neither may appear in an alpha instance's nav. Both are
   // gated the same way the other preview routes are: `visibility:
-  // private_preview`, which the sidebar (isNavItemVisible) and the router
+  // unreleased`, which the sidebar (isNavItemVisible) and the router
   // (enforceRoleTierVisibility) both read — hidden for every customer and the
   // read-only demo, reachable only with developer mode on. They are promoted
   // to `public` when Beta enables them.
@@ -311,13 +311,13 @@ describe('Beta surfaces stay out of the alpha nav (FAR-2615)', () => {
   const BETA_PREVIEW_ROUTES = ['/risk-assessment', '/admin/compliance/evidence-index'] as const
 
   for (const path of BETA_PREVIEW_ROUTES) {
-    it(`${path} is declared private_preview in the manifest`, () => {
+    it(`${path} is declared unreleased in the manifest`, () => {
       const route = routes[path]
       expect(route, `${path} must exist in the manifest`).toBeDefined()
       expect(
         route.visibility,
-        `${path} must be private_preview so it stays out of the alpha nav (FAR-2615)`,
-      ).toBe('private_preview')
+        `${path} must be unreleased so it stays out of the alpha nav (FAR-2615)`,
+      ).toBe('unreleased')
     })
 
     it(`${path} is hidden from the sidebar while developer mode is off`, () => {
@@ -335,7 +335,7 @@ describe('Beta surfaces stay out of the alpha nav (FAR-2615)', () => {
       ).toBe(true)
     })
 
-    it(`${path} hydrates the router's visibility gate as private_preview`, () => {
+    it(`${path} hydrates the router's visibility gate as unreleased`, () => {
       const routeName = routes[path].name
       expect(typeof routeName, `${path} must carry a route name`).toBe('string')
       const route = { name: routeName, meta: {} as Record<string, unknown> }
@@ -343,7 +343,7 @@ describe('Beta surfaces stay out of the alpha nav (FAR-2615)', () => {
       expect(
         route.meta.visibility,
         `${path} must bounce to the dashboard while developer mode is off (FAR-2615)`,
-      ).toBe('private_preview')
+      ).toBe('unreleased')
     })
   }
 })

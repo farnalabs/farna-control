@@ -24,7 +24,7 @@ function adminJwt(): string {
 test.describe('Assistant-only mode at /assistant', { tag: '@smoke' }, () => {
   test('sidebar shows the dev-mode /admin/assistant control and hides /assistant; /assistant renders behind auth', { tag: '@smoke' }, async ({ page, env }) => {
     test.setTimeout(120_000)
-    test.skip(!isDevModeTarget(env), 'Assistant is dev-mode-gated (private_preview); only runs on a dev-mode target')
+    test.skip(!isDevModeTarget(env), 'Assistant is dev-mode-gated (unreleased); only runs on a dev-mode target')
 
     await authenticateSmoke(page, env)
 
@@ -54,7 +54,7 @@ test.describe('Assistant-only mode at /assistant', { tag: '@smoke' }, () => {
     await page.goto('/')
     await expect(page.locator('button[aria-controls="sidebar-group-configuration"]').first()).toBeVisible({ timeout: 30000 })
 
-    // Positive control: the private_preview /admin/assistant item IS in the sidebar
+    // Positive control: the unreleased /admin/assistant item IS in the sidebar
     // when dev mode is on. /admin/assistant is declared
     // `sidebar_group: configuration` in the product map, and that group starts
     // collapsed — expand THAT group (clicking another group toggles a different
@@ -67,7 +67,7 @@ test.describe('Assistant-only mode at /assistant', { tag: '@smoke' }, () => {
     await expect(page.locator('a[href="/assistant"]')).toHaveCount(0)
 
     // Direct navigation to /assistant renders the view behind the auth guard
-    // (dev mode is on, so the private_preview guard passes).
+    // (dev mode is on, so the unreleased guard passes).
     await page.goto('/assistant')
     await expect(page.locator('[data-testid="assistant-only-view"]')).toBeVisible()
     await expect(page.locator('[data-testid="assistant-only-banner"]')).toBeVisible()

@@ -19,8 +19,8 @@ const mockManifest = vi.hoisted(() => ({
     '/library': { name: 'library', breadcrumb: 'Library', sidebar_group: 'core', sidebar_order: 4, type: 'list_page', required_entitlement: null, required_roles: null, required_permissions: null },
     '/runs': { name: 'runs-list', breadcrumb: 'Runs', sidebar_group: 'core', sidebar_order: 5, type: 'list_page', required_entitlement: null, required_roles: null, required_permissions: null, exact: true },
     '/runs/:id': { name: 'run-detail', breadcrumb: 'Run Detail', sidebar_group: 'core', sidebar_order: 8, type: 'detail_page', required_entitlement: null, required_roles: null, required_permissions: null },
-     '/lifecycle-maps': { name: 'lifecycle-maps', breadcrumb: 'Lifecycle Maps', sidebar_group: null, sidebar_order: null, type: 'list_page', required_entitlement: null, required_roles: null, required_permissions: null, visibility: 'in_dev', exact: true },
-     '/lifecycle-maps/:id': { name: 'lifecycle-map-detail', breadcrumb: 'Lifecycle Map', sidebar_group: null, sidebar_order: null, type: 'detail_page', required_entitlement: null, required_roles: null, required_permissions: null, visibility: 'in_dev' },
+     '/lifecycle-maps': { name: 'lifecycle-maps', breadcrumb: 'Lifecycle Maps', sidebar_group: null, sidebar_order: null, type: 'list_page', required_entitlement: null, required_roles: null, required_permissions: null, visibility: 'unreleased', exact: true },
+     '/lifecycle-maps/:id': { name: 'lifecycle-map-detail', breadcrumb: 'Lifecycle Map', sidebar_group: null, sidebar_order: null, type: 'detail_page', required_entitlement: null, required_roles: null, required_permissions: null, visibility: 'unreleased' },
 
     '/runs/diff': { name: 'runs-diff', breadcrumb: 'Output Diff', sidebar_group: 'monitor', sidebar_order: 2, type: 'page', required_entitlement: null, required_roles: null, required_permissions: null },
     '/evals': { name: 'evals-list', breadcrumb: 'Evals', sidebar_group: 'monitor', sidebar_order: 18, type: 'list_page', required_entitlement: null, required_roles: null, required_permissions: null, exact: true },
@@ -55,7 +55,7 @@ const mockManifest = vi.hoisted(() => ({
     '/settings/license': { name: 'settings-license', breadcrumb: 'License', sidebar_group: 'admin', sidebar_order: 12, type: 'form_page', required_entitlement: null, required_roles: null, required_permissions: ['org.license.manage'] },
     '/settings/teams': { name: 'settings-teams', breadcrumb: 'Teams', sidebar_group: 'admin', sidebar_order: 2, type: 'list_page', required_entitlement: 'identity', required_roles: ['admin'], required_permissions: null },
     '/settings/sso': { name: 'settings-sso', breadcrumb: 'SSO', sidebar_group: 'admin', sidebar_order: 3, type: 'form_page', required_entitlement: 'identity', required_roles: ['admin'], required_permissions: null },
-    '/settings/hitl-review': { name: 'settings-hitl-review', breadcrumb: 'HITL Review', sidebar_group: 'admin', sidebar_order: 4, type: 'page', required_entitlement: null, required_roles: null, required_permissions: null, visibility: 'private_preview' },
+    '/settings/hitl-review': { name: 'settings-hitl-review', breadcrumb: 'HITL Review', sidebar_group: 'admin', sidebar_order: 4, type: 'page', required_entitlement: null, required_roles: null, required_permissions: null, visibility: 'unreleased' },
     '/settings/error-forwarders': { name: 'settings-error-forwarders', breadcrumb: 'Error Forwarders', sidebar_group: 'system', sidebar_order: 2, type: 'form_page', required_entitlement: null, required_roles: ['admin'], required_permissions: null },
     '/settings/email': { name: 'settings-email', breadcrumb: 'Email', sidebar_group: 'admin', sidebar_order: 13, type: 'form_page', required_entitlement: null, required_roles: ['admin'], required_permissions: null },
     '/admin/assistant': { name: 'admin-assistant', breadcrumb: 'Assistant config', sidebar_group: 'admin', sidebar_order: 7, type: 'form_page', required_entitlement: null, required_roles: ['admin'], required_permissions: null },
@@ -78,7 +78,7 @@ vi.mock('@/manifest.yaml', () => ({
   default: mockManifest,
 }))
 
-import { getNavGroups, canSeeItem, isNavItemVisible, getVisibleNavGroups } from '../config/navigation'
+import { getNavGroups, canSeeItem, isNavItemVisible, getVisibleNavGroups, getManifestRouteCandidates } from '../config/navigation'
 const navGroups = getNavGroups()
 import type { NavItem, NavVisibilityContext } from '../config/navigation'
 
@@ -106,6 +106,83 @@ describe('navigation.ts', () => {
     expect(navGroups).toHaveLength(5)
     const groupIds = navGroups.map((g) => g.id)
     expect(groupIds).toEqual(['core', 'monitor', 'configure', 'admin', 'system'])
+  })
+
+  it('builds palette candidates from every concrete manifest route, not the sidebar list', () => {
+    const candidates = getManifestRouteCandidates()
+    const byPath = new Map(candidates.map((candidate) => [candidate.path, candidate]))
+
+    // sidebar_group: null routes are still candidates (the sidebar does not list them).
+    expect(byPath.has('/admin/my-profile')).toBe(true)
+    expect(byPath.has('/lifecycle-maps')).toBe(true)
+    expect(navGroups.flatMap((group) => group.items).some((item) => item.to === '/lifecycle-maps')).toBe(false)
+
+    // Parameterised route templates are not navigable destinations.
+    expect(byPath.has('/runs/:id')).toBe(false)
+
+    // Gate metadata is hydrated the same way the router hydrates it.
+    expect(byPath.get('/lifecycle-maps')?.meta.visibility).toBe('unreleased')
+    expect(byPath.get('/admin/secret-tool')?.meta.requiresSystemAdmin).toBe(true)
+    expect(byPath.get('/admin/notification-delivery')?.meta.featureFlag).toBe('webhook_notification_log')
+
+    // A route with no routeConfigMap entry carries the breadcrumb fallback and
+    // no labelKey, so the palette never renders a blank row.
+    expect(byPath.get('/admin/my-profile')).toMatchObject({ label: 'My Profile', icon: 'File' })
+    expect(byPath.get('/admin/my-profile')?.labelKey).toBeUndefined()
+    // A route with a missing breadcrumb falls back to its manifest name.
+    expect(byPath.get('/no-breadcrumb')?.label).toBe('no-breadcrumb')
+  })
+
+  it('resolves a palette candidate section from its group and falls back when ungrouped', () => {
+    const candidates = getManifestRouteCandidates()
+    const byPath = new Map(candidates.map((candidate) => [candidate.path, candidate]))
+
+    expect(byPath.get('/schemas')?.section).toBe('CONFIGURATION')
+    expect(byPath.get('/admin/my-profile')?.section).toBeUndefined()
+  })
+
+  it('tolerates orphaned parents and empty breadcrumb and name in manifest candidates', () => {
+    const routes = mockManifest.routes as Record<string, unknown>
+    routes['/orphan-child'] = {
+      name: 'orphan-child',
+      breadcrumb: 'Orphan',
+      parent: '/missing-parent',
+      sidebar_group: null,
+      sidebar_order: null,
+      type: 'page',
+      required_entitlement: null,
+      required_roles: null,
+      required_permissions: null,
+    }
+    routes['/nameless'] = {
+      name: '',
+      breadcrumb: '',
+      sidebar_group: null,
+      sidebar_order: null,
+      type: 'page',
+      required_entitlement: null,
+      required_roles: null,
+      required_permissions: null,
+    }
+    try {
+      const candidates = getManifestRouteCandidates()
+      const byPath = new Map(candidates.map((candidate) => [candidate.path, candidate]))
+      expect(byPath.get('/orphan-child')?.section).toBeUndefined()
+      expect(byPath.get('/nameless')?.label).toBe('/nameless')
+    } finally {
+      delete routes['/orphan-child']
+      delete routes['/nameless']
+    }
+  })
+
+  it('returns no palette candidates when the manifest fails its shape check', () => {
+    const originalRoutes = mockManifest.routes
+    ;(mockManifest as unknown as { routes: unknown }).routes = null
+    try {
+      expect(getManifestRouteCandidates()).toEqual([])
+    } finally {
+      ;(mockManifest as unknown as { routes: unknown }).routes = originalRoutes
+    }
   })
 
   it('sets defaultCollapsed based on default_expanded', () => {
@@ -168,13 +245,13 @@ describe('navigation.ts', () => {
     expect(teams.requiredEntitlement).toBe('identity')
   })
 
-   it('hides in_dev navigation items when dev mode is off', () => {
+   it('hides unreleased navigation items when dev mode is off', () => {
      const item: NavItem = {
        to: '/lifecycle-maps',
        icon: 'Map',
        label: 'Lifecycle Maps',
        labelKey: 'item_dashboard',
-       visibility: 'in_dev',
+       visibility: 'unreleased',
      }
      expect(isNavItemVisible(item, visibilityContext())).toBe(false)
      expect(isNavItemVisible(item, visibilityContext({ devMode: true }))).toBe(true)

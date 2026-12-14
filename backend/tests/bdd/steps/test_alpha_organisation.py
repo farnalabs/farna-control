@@ -134,7 +134,7 @@ def trigger_cross_org_run(pipeline_name: str, client, request):
     # Cross-org run creation: the pipeline is not visible, so the current
     # trigger endpoint (POST /api/v1/runs) resolves it to 404.
     with (
-        patch("farna.api.routes.runs.get_pipeline", return_value=None),
+        patch("farna.api.services.run_application.get_pipeline", return_value=None),
         patch("farna.api.routes.runs.set_rls_org"),
     ):
         resp = client.post(

@@ -73,7 +73,7 @@ const statusMessage = ref('')
  * "The assistant is enabled" reuses the existing signals rather than a new
  * endpoint: the `assistant` feature flag (planStore.featureEnabled) plus
  * dev mode, which is what actually gates every Assistant surface (the
- * floating panel and the /assistant route are private_preview).
+ * floating panel and the /assistant route are unreleased).
  */
 const assistantEnabled = computed(() => planStore.featureEnabled('assistant') && planStore.devMode)
 
