@@ -35,7 +35,7 @@ from farna.db.bundled_runner_template import BUNDLED_RUNNER_PROVIDER_TYPE
 from farna.db.crud.runner_probe import list_runner_probe_cache
 from farna.db.models.environment_profile import EnvironmentProfile
 from farna.db.models.model_backend import ModelBackend
-from farna.db.models.onboarding_progress import OnboardingProgress
+from farna.db.models.onboarding_dismissal import OnboardingDismissal
 from farna.db.models.pipeline import Pipeline
 from farna.db.models.run import Run
 from farna.db.models.runner_probe_cache import RunnerProbeCache
@@ -141,11 +141,15 @@ def resolve_runner_readiness(
     return RunnerReadiness(state="unknown", runner=runner_names, reason=_REASON_UNKNOWN, fix=_FIX_UNKNOWN)
 
 
-async def read_onboarding_dismissed(session: AsyncSession, org_id: uuid.UUID) -> bool:
-    """Current org-level wizard dismissal (a per-user dismissal is a later capability)."""
-    result = await session.execute(select(OnboardingProgress.dismissed).where(OnboardingProgress.organisation_id == org_id))
-    row = result.first()
-    return bool(row[0]) if row is not None else False
+async def read_onboarding_dismissed(session: AsyncSession, org_id: uuid.UUID, account_id: uuid.UUID) -> bool:
+    """The caller's own per-account wizard dismissal."""
+    result = await session.execute(
+        select(OnboardingDismissal.id).where(
+            OnboardingDismissal.organisation_id == org_id,
+            OnboardingDismissal.account_id == account_id,
+        )
+    )
+    return result.first() is not None
 
 
 async def _model_backend_configured(session: AsyncSession, org_id: uuid.UUID) -> bool:
@@ -200,6 +204,7 @@ async def build_first_run_readiness(
     session: AsyncSession,
     *,
     org_id: uuid.UUID,
+    account_id: uuid.UUID,
     org_role: str | None,
     key_grants: frozenset[str] | None,
     engine_configured: bool,
@@ -210,7 +215,7 @@ async def build_first_run_readiness(
     model_backend_configured = await _model_backend_configured(session, org_id)
     pipeline_exists = await _pipeline_exists(session, org_id)
     successful_run = await _successful_terminal_run_exists(session, org_id)
-    dismissed = await read_onboarding_dismissed(session, org_id)
+    dismissed = await read_onboarding_dismissed(session, org_id, account_id)
     runner_readiness = resolve_runner_readiness(
         engine_configured=engine_configured,
         runner_profiles=await _runner_profiles(session, org_id),
