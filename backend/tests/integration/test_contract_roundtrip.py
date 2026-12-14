@@ -62,6 +62,7 @@ import time
 import uuid
 from collections.abc import Generator
 from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 from unittest.mock import AsyncMock, patch
@@ -157,6 +158,14 @@ SAMPLED_ROUTES: tuple[dict[str, Any], ...] = (
     {"path": "/api/v1/me", "method": "get", "operation_id": "me_api_v1_me_get"},
     {"path": "/api/v1/auth/me", "method": "get", "operation_id": "me_api_v1_auth_me_get"},
     {"path": "/api/v1/me/settings", "method": "get", "operation_id": "get_user_settings_api_v1_me_settings_get"},
+    {
+        # FAR-3283 added ``get_first_run_readiness``. A fresh org answers 200
+        # with an honest not-ready readiness body, so the live case needs no
+        # seeding beyond the shared admin principal.
+        "path": "/api/v1/onboarding/first-run",
+        "method": "get",
+        "operation_id": "get_first_run_readiness_api_v1_onboarding_first_run_get",
+    },
     {
         "path": "/api/v1/admin/audit/evidence-pack",
         "method": "get",
@@ -344,6 +353,19 @@ SAMPLED_ROUTES: tuple[dict[str, Any], ...] = (
         "operation_id": "refresh_api_v1_auth_refresh_post",
         "seed": "refresh_session",
         "no_request_body": True,
+        "expected_status": 200,
+    },
+    {
+        # FAR-3325 added the read-only invite-token probe. An unusable token makes
+        # the live call deterministic with no seeding: the terminal ``not_found``
+        # verdict the accept page renders IS the live body, checked against both
+        # the OpenAPI schema and the generated frontend type. The ``valid`` wire
+        # shape (which carries identity) is asserted live, against a real seeded
+        # invitation, by ``test_live_valid_invite_token_reports_the_invited_identity``.
+        "path": "/api/v1/auth/accept-invite/validate",
+        "method": "post",
+        "operation_id": "accept_invite_validate_api_v1_auth_accept_invite_validate_post",
+        "request_json": {"token": "contract-roundtrip-unusable-invite-token"},
         "expected_status": 200,
     },
 )
@@ -969,6 +991,45 @@ CONTRACT_SAMPLED_ROUTES: tuple[dict[str, str], ...] = (
         "method": "post",
         "operation_id": "create_service_account_key_endpoint_api_v1_service_accounts__service_account_id__keys_post",
     },
+    # FAR-3311/FAR-3312 routed the org feature-flag governance surface, the
+    # system-admin feature-flag readers and the ``/api/v1/plan`` bootstrap
+    # through the ONE shared flag resolver, so the effective state (and its
+    # ``source``) is composed once instead of per caller. A live call needs a
+    # seeded admin principal plus a persisted org ``feature_overrides`` map (and
+    # an instance system override to prove the composition, plus the caller's
+    # resolved plan context for ``/plan``), which a fixed-sample harness cannot
+    # seed without a per-route fixture, so each success wire shape is pinned
+    # deterministically here against its named model.
+    {
+        "path": "/api/v1/admin/org/feature-flags",
+        "method": "get",
+        "operation_id": "list_org_feature_flags_api_v1_admin_org_feature_flags_get",
+    },
+    {
+        "path": "/api/v1/admin/org/feature-flags/{flag_name}",
+        "method": "put",
+        "operation_id": "set_org_feature_flag_api_v1_admin_org_feature_flags__flag_name__put",
+    },
+    {
+        "path": "/api/v1/admin/org/feature-flags/{flag_name}",
+        "method": "delete",
+        "operation_id": "clear_org_feature_flag_api_v1_admin_org_feature_flags__flag_name__delete",
+    },
+    {
+        "path": "/api/v1/admin/feature-flags",
+        "method": "get",
+        "operation_id": "list_feature_flags_api_v1_admin_feature_flags_get",
+    },
+    {
+        "path": "/api/v1/admin/feature-flags/{flag_name}",
+        "method": "get",
+        "operation_id": "get_feature_flag_api_v1_admin_feature_flags__flag_name__get",
+    },
+    {
+        "path": "/api/v1/plan",
+        "method": "get",
+        "operation_id": "plan_bootstrap_api_v1_plan_get",
+    },
 )
 
 #: REFUSAL samples: routes that carry NO success JSON body - they always refuse
@@ -1106,6 +1167,24 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
         "max_autonomy_level": None,
         "run_context_defaults": None,
     },
+    # FAR-3283 ``get_first_run_readiness`` returns every required
+    # ``FirstRunReadiness`` key: a fresh org with no Docker engine reads an
+    # honest ``not_ready`` runner answer and no completed step.
+    "/api/v1/onboarding/first-run": {
+        "model_backend_configured": False,
+        "pipeline_exists": False,
+        "successful_terminal_run_exists": False,
+        "runner_readiness": {
+            "state": "not_ready",
+            "runner": None,
+            "reason": "No Docker engine endpoint is configured on this deployment, so the bundled runner cannot dispatch.",
+            "fix": "Point FARNA_CONTROL_DOCKER_HOST (or DOCKER_HOST) at a reachable Docker engine, then re-check the Runners page.",
+            "required_for_first_run": False,
+        },
+        "actionable_steps": ["model_backend", "pipeline", "first_run"],
+        "dismissed": False,
+        "should_show": True,
+    },
     "/api/v1/me": {
         "user": {"username": "someone"},
         "org": {"org_id": "00000000-0000-0000-0000-000000000001", "org_name": "Org", "settings": {}},
@@ -1131,6 +1210,15 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
     "/api/v1/auth/refresh": {
         "access_token": "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJ1c2VyIn0.c2lnbmF0dXJl",
         "token_type": "bearer",
+    },
+    # FAR-3325: the invite-token probe's VALID verdict is the only state that
+    # carries identity, so it is the representative payload the deterministic
+    # checks pin against ``AcceptInviteValidateResponse`` and the generated
+    # frontend type (the unusable states carry ``state`` alone).
+    "post /api/v1/auth/accept-invite/validate": {
+        "state": "valid",
+        "email": "invited@example.com",
+        "organisation_name": "Acme Corp",
     },
     # FAR-3152 ``submit_manual_output`` declares an inline ``{ [key: string]:
     # string }`` 200 body; the success payload is the status and run id.
@@ -2059,6 +2147,76 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
         "owner_account_id": "00000000-0000-0000-0000-0000000000c1",
         "scope": "org",
         "grants": None,
+    },
+    # FAR-3311/FAR-3312 org feature-flag governance + plan bootstrap. The list
+    # read wraps one ``OrgFeatureFlagItem``; the PUT and DELETE share the bare
+    # path key because both serve the same single-item body.
+    "/api/v1/admin/org/feature-flags": {
+        "flags": [
+            {
+                "name": "assistant",
+                "description": "The assistant surface",
+                "enabled": True,
+                "overridden": False,
+                "default": True,
+            }
+        ]
+    },
+    "/api/v1/admin/org/feature-flags/{flag_name}": {
+        "name": "assistant",
+        "description": "The assistant surface",
+        "enabled": True,
+        "overridden": True,
+        "default": True,
+    },
+    # The system-admin flag readers. Both serve an inline ``dict[str, Any]``
+    # body (no named schema), so the contract-only sample pins the shape the
+    # handler builds. Only the GET is sampled on the ``{flag_name}`` path, so
+    # the bare path key carries the single-flag body the GET serves.
+    "/api/v1/admin/feature-flags": {
+        "license": {"tier": "community", "has_license_key": False, "is_valid": False},
+        "dev_mode": False,
+        "flags": [
+            {
+                "name": "sso",
+                "description": "Single sign-on",
+                "tier": "team",
+                "currently_active": False,
+                "depends_on": None,
+            }
+        ],
+        "would_activate": [
+            {"name": "sso", "description": "Single sign-on", "tier": "team", "depends_on": None},
+        ],
+    },
+    "/api/v1/admin/feature-flags/{flag_name}": {
+        "name": "sso",
+        "description": "Single sign-on",
+        "tier": "team",
+        "currently_active": False,
+        "depends_on": None,
+    },
+    "/api/v1/plan": {
+        "license": {"tier": "community"},
+        "dev_mode": False,
+        "flags": [
+            {
+                "name": "assistant",
+                "description": "The assistant surface",
+                "tier": "community",
+                "currently_active": True,
+                "source": "default",
+            }
+        ],
+        "entitlements": [
+            {
+                "key": "identity",
+                "name": "Identity",
+                "description": "Single sign-on and user lifecycle",
+                "granted": True,
+                "flags": ["assistant"],
+            }
+        ],
     },
 }
 
@@ -3814,6 +3972,58 @@ async def test_live_response_matches_openapi_and_generated_type(
         principal = decode_principal(access_token, _VALID_32)
         assert principal.account_id == account_id, f"rotated token is for {principal.account_id}, not {account_id}"
         assert principal.is_system_admin is False, "the sample account is not a system admin"
+
+
+async def test_live_valid_invite_token_reports_the_invited_identity(
+    integration_client: AsyncClient,
+    db_engine: Any,
+    test_org: uuid.UUID,
+    test_user: uuid.UUID,
+) -> None:
+    """The probe's ``valid`` wire shape, from a REAL seeded invitation.
+
+    The unit tests mock the session, so they cannot prove the live body: that the
+    verdict, the invited email and the inviting organisation's name all survive
+    the bootstrap-scoped reads and the ``exclude_none`` serialisation, and that
+    probing left the invitation redeemable (it is READ-ONLY). The terminal
+    states' wire shape is the live ``SAMPLED_ROUTES`` case for the same path; the
+    unusable one is pinned exactly here too, because "no identity leak" is a
+    claim about ABSENT keys that a schema check cannot make.
+    """
+    from farna.db.crud.invitations import hash_invitation_token
+
+    token = f"contract-roundtrip-live-invite-{uuid.uuid4().hex}"
+    invitation_id = uuid.uuid4()
+    async with db_engine.connect() as conn, conn.begin():
+        org_name = (await conn.execute(text("SELECT name FROM organisations WHERE id = :id"), {"id": str(test_org)})).scalar_one()
+        await conn.execute(
+            text(
+                "INSERT INTO invitations (id, organisation_id, email, display_name, org_role, token_hash, invited_by, expires_at) VALUES (:id, :oid, :email, :name, 'runner', :hash, :by, :exp)",
+            ),
+            {
+                "id": str(invitation_id),
+                "oid": str(test_org),
+                "email": "live-invite@example.com",
+                "name": "Live Invite",
+                "hash": hash_invitation_token(token),
+                "by": str(test_user),
+                "exp": datetime.now(UTC) + timedelta(hours=1),
+            },
+        )
+
+    response = await integration_client.post("/api/v1/auth/accept-invite/validate", json={"token": token})
+
+    assert response.status_code == 200, response.text
+    assert response.json() == {"state": "valid", "email": "live-invite@example.com", "organisation_name": org_name}
+
+    # The probe must not have consumed what it only inspected.
+    async with db_engine.connect() as conn:
+        consumed_at = (await conn.execute(text("SELECT consumed_at FROM invitations WHERE id = :id"), {"id": str(invitation_id)})).scalar_one()
+    assert consumed_at is None, "the read-only probe consumed the invitation it inspected"
+
+    unusable = await integration_client.post("/api/v1/auth/accept-invite/validate", json={"token": f"unusable-{uuid.uuid4().hex}"})
+    assert unusable.status_code == 200, unusable.text
+    assert unusable.json() == {"state": "not_found"}, "an unusable token must not disclose the invited identity"
 
 
 async def test_verification_key_not_configured_is_a_rendered_problem_detail(

@@ -20,8 +20,20 @@
               @update:search="search = $event"
             />
           </div>
-          <Button :class="allPipelines.length > 0 && !loading ? '' : 'invisible'" as="router-link" to="/library" data-testid="pipeline-list-new-pipeline">
-            {{ $t('views.PipelineListView.new_pipeline') }}
+          <!-- FAR-3223: create a blank pipeline and open its editor. The header
+               renders it in the loading, list-load-error and rows states; the
+               empty state owns it only after a successful load with zero rows
+               (`showEmptyStateCreate`), so exactly one
+               `pipeline-list-new-pipeline` exists whenever the role may create.
+               Never the old `invisible` class trick. -->
+          <Button
+            v-if="canCreatePipeline && !showEmptyStateCreate"
+            type="button"
+            :disabled="creating"
+            data-testid="pipeline-list-new-pipeline"
+            @click="createPipeline"
+          >
+            {{ creating ? $t('views.PipelineListView.creating') : $t('views.PipelineListView.new_pipeline') }}
           </Button>
         </div>
       </template>
@@ -51,6 +63,17 @@
           gated
           class="mb-4"
           :data-testid="'pipeline-list-folder-error'"
+        />
+        <!-- FAR-3223: a failed blank-pipeline create is an inline banner, never
+             the list-load `error` (which replaces the table) and never inside
+             the loading branch. The retry re-runs the create. -->
+        <ErrorAlert
+          v-if="createError"
+          :message="createError"
+          :on-retry="createPipeline"
+          :retryable="createRetryable"
+          data-testid="pipeline-list-create-error"
+          class="mb-4"
         />
         <!-- retry = re-drop / re-save the move; banner is dismissible, no separate loader -->
         <ErrorAlert
@@ -107,7 +130,7 @@
         />
 
         <EmptyState
-          v-else-if="allPipelines.length === 0 && !search"
+          v-else-if="showEmptyStateCreate"
           :title="$t('views.PipelineListView.no_pipelines_yet')"
           :description="$t('views.PipelineListView.empty_description')"
         >
@@ -115,8 +138,14 @@
             <FileStack :size="48" class="mx-auto mb-4 text-muted-foreground/40" aria-hidden="true" />
           </template>
           <div class="flex items-center justify-center gap-3">
-            <Button as="router-link" to="/library" data-testid="pipeline-list-new-pipeline">
-              {{ $t('views.PipelineListView.new_pipeline') }}
+            <Button
+              v-if="canCreatePipeline"
+              type="button"
+              :disabled="creating"
+              data-testid="pipeline-list-new-pipeline"
+              @click="createPipeline"
+            >
+              {{ creating ? $t('views.PipelineListView.creating') : $t('views.PipelineListView.new_pipeline') }}
             </Button>
             <Button severity="secondary" outlined as="router-link" to="/library" data-testid="pipeline-list-browse-library">
               {{ $t('views.PipelineListView.browse_library') }}
@@ -428,6 +457,9 @@ import Menu from 'primevue/menu'
 import { api } from '../lib/api/client'
 import type { paths } from '../lib/api/schema'
 import { useApi } from '../composables/useApi'
+import { usePipelineEditorPermissions } from '../composables/usePipelineEditorPermissions'
+import { useProductAnalytics } from '../composables/useProductAnalytics'
+import { ANALYTICS_EVENTS } from '../composables/productAnalyticsEvents'
 import { withTimeout } from '../lib/asyncUtils'
 import { formatDateShort } from '../lib/formatDate'
 
@@ -478,6 +510,8 @@ interface RunListItem {
 const router = useRouter()
 const { t } = useI18n()
 const { get, patch: patchUntyped } = useApi()
+const { canCreatePipeline } = usePipelineEditorPermissions()
+const { track } = useProductAnalytics()
 
 // The legacy useApi `post` helper aborted every request after 30s; the typed
 // client has no deadline of its own, so the archive/pause toggles keep the
@@ -701,6 +735,112 @@ function closeRename() { showRenameDialog.value = false }
 function closeDelete() { showDeleteConfirm.value = false }
 
 const search = ref('')
+
+// FAR-3223: "New Pipeline" creates a blank pipeline and opens its editor; the
+// empty state's separate "Browse Library" action stays the unfiltered /library
+// route. The header and empty-state create buttons are complements (see
+// `showEmptyStateCreate`): the empty state owns the create action only when the
+// list loaded successfully with zero rows; the header renders it in every other
+// state (loading, list-load error, rows), so exactly one
+// `pipeline-list-new-pipeline` element exists whenever the role may create — and
+// none when it may not.
+const creating = ref(false)
+const createError = ref<string | null>(null)
+// Whether the create-failure banner offers a retry. A transient failure can be
+// retried; an exhausted name-conflict run cannot (the same names are taken), so
+// it hides the control rather than inviting a futile click.
+const createRetryable = ref(true)
+const CREATE_NAME_ATTEMPTS = 5
+
+const showEmptyStateCreate = computed(
+  () =>
+    !loading.value &&
+    !error.value &&
+    foldersReady.value &&
+    allPipelines.value.length === 0 &&
+    !search.value,
+)
+
+function isConflict(err: unknown, response: Response | undefined): boolean {
+  if (response?.status === 409) return true
+  return (err as { status?: number } | undefined)?.status === 409
+}
+
+async function createPipeline() {
+  if (creating.value || !canCreatePipeline.value) return
+  creating.value = true
+  createError.value = null
+  createRetryable.value = true
+  // The POST loop only creates. Navigation happens afterwards, so a failed
+  // push is reported as "created but not opened" rather than a create failure
+  // that would invite a retry and a duplicate pipeline.
+  let createdId: string | null = null
+  try {
+    for (let attempt = 1; attempt <= CREATE_NAME_ATTEMPTS; attempt += 1) {
+      const name = attempt === 1
+        ? t('views.PipelineListView.untitled_pipeline')
+        : t('views.PipelineListView.untitled_pipeline_numbered', { n: attempt })
+      // Same blank-pipeline body shape as OnboardingWizard.createPipeline(),
+      // filed into the folder the empty state is scoped to. Bounded like the
+      // row-action toggles so a stalled create surfaces an error.
+      const { data, error: err, response } = await withTimeout(
+        api.POST('/api/v1/pipelines', {
+          body: {
+            name,
+            description: null,
+            visibility: 'org',
+            folder_id: selectedFolderId.value ?? null,
+            max_concurrent_runs: 10,
+            lock_wait_timeout_seconds: 30,
+            node_timeout_seconds: 300,
+            default_autonomy_level: 'manual_approval',
+            max_duration_seconds: 3600,
+            stale_run_timeout_minutes: 30,
+          },
+        }),
+        TOGGLE_REQUEST_TIMEOUT_MS,
+        'Create pipeline',
+      )
+      if (data?.id) {
+        createdId = data.id
+        break
+      }
+      // A name collision is expected (another "Untitled pipeline" exists) and
+      // retries with the next numbered name. A non-name 409 cannot be
+      // distinguished client-side, so every conflict retries — the attempt cap
+      // bounds that. Any other failure is surfaced, never navigated past.
+      const conflicted = isConflict(err, response)
+      if (!conflicted || attempt === CREATE_NAME_ATTEMPTS) {
+        createError.value = t('views.PipelineListView.create_failed', { error: formatApiError(err) })
+        createRetryable.value = !conflicted
+        return
+      }
+    }
+  } catch (e: unknown) {
+    createError.value = t('views.PipelineListView.create_failed', { error: formatApiError(e) })
+    return
+  } finally {
+    creating.value = false
+  }
+  if (createdId) {
+    // FAR-3292: pipelines created from this primary CTA were missing from the
+    // `pipeline_created` metric. Mirror the onboarding blank-pipeline path:
+    // emit AFTER the POST succeeds (never on a failed create or a denied role,
+    // both of which return above) and BEFORE navigating, so the event is
+    // attributed even when the navigation itself fails. The loop retries name
+    // conflicts, so emitting inside it would double-count a retried create.
+    track(ANALYTICS_EVENTS.PIPELINE_CREATED, { pipeline_id: createdId })
+    try {
+      await router.push(`/pipelines/${createdId}/editor`)
+    } catch (e) {
+      // The pipeline exists; say so and do not offer a retry that would create
+      // another one. Reload the list so the new row is visible.
+      createError.value = t('views.PipelineListView.open_failed', { error: formatApiError(e) })
+      createRetryable.value = false
+      await loadPipelines()
+    }
+  }
+}
 
 const FOLDERS_STORAGE_KEY = 'modulo.pipelines.expandedFolders'
 

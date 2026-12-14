@@ -259,8 +259,8 @@ curl -X POST http://localhost:8000/api/v1/model-backends \
 
 **3. Build a pipeline**
 
-1. Go to **Pipelines** (`/pipelines`) and click **New Pipeline**. This takes you to the **Library** (`/library`). Pick a template and click **Create Pipeline**; the wizard creates the pipeline in your workspace.
-2. Open it in the editor (`/pipelines/:id/editor`). Click **Add Node** to drop a node onto the canvas, then select it to open the **Node Properties** panel. A node runs as an **Agent** bound to a model backend with input/output schemas; bind it to an agent via the agent picker (agents and connectors are defined through the API: `POST /api/v1/agents`, `POST /api/v1/connectors`).
+1. Go to **Pipelines** (`/pipelines`) and click **New Pipeline**. This creates a blank pipeline and opens it in the editor (`/pipelines/:id/editor`). To start from a template instead, click **Browse Library** (`/library`) and use its **Create Pipeline** wizard.
+2. In the editor, click **Add Node** to drop a node onto the canvas, then select it to open the **Node Properties** panel. A node runs as an **Agent** bound to a model backend with input/output schemas; bind it to an agent via the agent picker (agents and connectors are defined through the API: `POST /api/v1/agents`, `POST /api/v1/connectors`).
 3. Add a second node the same way, then connect the two by dragging between the nodes' ports. To add a human-in-the-loop gate, select the edge between them and enable the **HITL Gate** section with a label (e.g. "Review before deploy"). The edge is the form the editor authors today. The graph model also carries an equivalent `hitl` node type, which compiles to the same gate, so a pipeline imported with one runs the same way; both forms pause the run at the same point.
 4. Click **Save** to persist the graph (`PUT /api/v1/pipelines/{pipeline_id}/graph`).
 

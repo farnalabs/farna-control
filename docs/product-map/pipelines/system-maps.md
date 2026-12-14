@@ -80,7 +80,7 @@ per-organisation `system_maps` feature flag (resolved with the organisation's
 `feature_overrides` applied, so an admin toggle really unlocks the API) plus
 the operator/admin role and `system_maps_access` grant. Those two classes are
 API gates. The UI is release-gated separately (FAR-2638): System Maps ships at
-Beta, so both `/system-maps` and `/system-maps/:id` are `private_preview`
+Beta, so both `/system-maps` and `/system-maps/:id` are `unreleased`
 routes in the product manifest, so the surface is reachable only when developer
 mode is enabled. The demo gate is enforced at the entry points that consult the
 demo flag: the sidebar entry and the dashboard System Overview card are hidden
@@ -104,7 +104,7 @@ a 404 to a viewer. The authoring routes keep the operator gate: the operator
 role floor, the `system_maps_access` grant, and the `system_maps` feature flag
 (`require_org_feature_any_credential`), all resolved server-side on each
 request. Developer mode is deliberately NOT part of this API gate (FAR-2595);
-the `private_preview` route visibility described above is a separate UI release
+the `unreleased` route visibility described above is a separate UI release
 gate, not an API one.
 Legacy JWTs and callers with no grant set keep the role-based behavior rather
 than being refused for the missing grant. Nothing publishes automatically.
@@ -194,7 +194,7 @@ point in time.
       through the same permission, while writes still 403. The sidebar entry
       and the dashboard System Overview card are hidden in a demo session until
       Beta even when developer mode is on (FAR-2638, FAR-535). The route itself
-      is `private_preview`, so it needs developer mode, but the router guard
+      is `unreleased`, so it needs developer mode, but the router guard
       does not additionally consult the demo flag: a demo session on a
       dev-mode instance can still open `/system-maps` by direct URL until Beta
       <!-- behaviour: system-maps-03 | tests: backend/tests/unit/api/test_system_maps_routes.py, backend/tests/unit/auth/test_permissions.py, backend/tests/unit/core/test_feature_flag_registry.py -->
@@ -407,7 +407,7 @@ point in time.
       (or first) published map, with loading, empty, error and retry states,
       and only after the store access probe settles with the flag enabled AND
       the manifest release gate permits the surface (`systemMapsReleased`:
-      `private_preview` needs developer mode and is never shown in a demo
+      `unreleased` needs developer mode and is never shown in a demo
       session, FAR-2638)
       (`frontend/src/components/dashboard/DashboardSystemOverview.vue`,
       `frontend/src/views/DashboardView.vue`;

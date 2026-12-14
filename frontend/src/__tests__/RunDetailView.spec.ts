@@ -8,6 +8,7 @@ import { resetHitlReviewState } from '../composables/useHitlReviewState'
 
 let mockRunStatus = 'complete'
 let mockErrorCode: string | null = null
+let mockOutputsJson: Record<string, unknown> | null = null
 let mockModelBackends: { items: Array<{ has_credentials: boolean }> } | null = null
 let mockInputPayload: Record<string, unknown> | null = null
 let mockTriggerActor: string | null = null
@@ -101,7 +102,7 @@ vi.mock('../lib/api/client', () => {
         if (url === '/api/v1/runs/{run_id}/io') {
           return Promise.resolve({
             data: {
-              outputs_json: { 'node-a': { input: { q: 'hello' }, output: 'response' } },
+              outputs_json: mockOutputsJson ?? { 'node-a': { input: { q: 'hello' }, output: 'response' } },
               input_payload: mockInputPayload,
               node_labels: mockNodeLabels,
               node_telemetry: {
@@ -201,6 +202,7 @@ describe('RunDetailView', () => {
     vi.clearAllMocks()
     mockRunStatus = 'complete'
     mockErrorCode = null
+    mockOutputsJson = null
     mockModelBackends = null
     mockInputPayload = null
     mockTriggerActor = null
@@ -254,6 +256,34 @@ describe('RunDetailView', () => {
     await flushPromises()
     expect(wrapper.exists()).toBe(true)
     expect(wrapper.text()).toContain('Run Detail')
+    wrapper.unmount()
+  })
+
+  it('surfaces the enforced-versus-advisory forge check state (FAR-2916)', async () => {
+    mockOutputsJson = {
+      'publish-failure': {
+        check: { context: 'farna-control/verdict', state: 'failure' },
+        enforcement: {
+          context: 'farna-control/verdict',
+          branch: 'main',
+          protected: true,
+          status_checks_required: true,
+          enforced: false,
+          state: 'advisory',
+          reason: 'required_by_app_only',
+        },
+      },
+    }
+    router.push('/runs/test-run-id')
+    await router.isReady()
+    const wrapper = createWrapper()
+    await nextTick()
+    await flushPromises()
+
+    const notice = wrapper.find('[data-testid="run-detail-forge-enforcement"]')
+    expect(notice.exists()).toBe(true)
+    expect(notice.attributes('data-forge-enforcement-state')).toBe('app_pinned')
+    expect(wrapper.get('[data-testid="run-detail-forge-enforcement-remediation"]').text()).toContain('farna-control/verdict')
     wrapper.unmount()
   })
 

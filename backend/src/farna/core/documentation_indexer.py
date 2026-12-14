@@ -145,6 +145,6 @@ def _summarise(entry: dict[Any, Any]) -> str:
     summary = " · ".join(parts)
     if entry.get("deprecated"):
         summary += " (deprecated)"
-    if _as_str(entry.get("visibility")) in ("private_preview", "in_dev"):
+    if _as_str(entry.get("visibility")) == "unreleased":
         summary += " (dev-mode preview)"
     return summary

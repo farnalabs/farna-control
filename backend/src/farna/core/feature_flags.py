@@ -56,6 +56,30 @@ class FeatureFlag:
         return "team" if entitlement_key_for_flag(self.name) is not None else "community"
 
 
+# FAR-3311: where an effective flag state came from. Served per-flag on the
+# ``GET /api/v1/plan`` payload so a client can tell "disabled on this instance"
+# (``instance``) from "disabled for this organisation" (``organisation``) — the
+# remedies differ — and "off by default" (``default``).
+FLAG_SOURCE_INSTANCE = "instance"
+FLAG_SOURCE_ORGANISATION = "organisation"
+FLAG_SOURCE_DEFAULT = "default"
+
+
+@dataclass(frozen=True)
+class FlagResolution:
+    """The single authoritative effective state of one flag, with provenance.
+
+    ``active`` is the effective on/off; ``source`` is one of
+    ``FLAG_SOURCE_INSTANCE`` (the instance layer decided it — a system-level
+    override), ``FLAG_SOURCE_ORGANISATION`` (an organisation
+    ``feature_overrides`` entry decided it), or ``FLAG_SOURCE_DEFAULT``
+    (neither override applies; the tier/entitlement/default state stands).
+    """
+
+    active: bool
+    source: str
+
+
 _KNOWN_FLAGS: list[FeatureFlag] = [
     # ── Community tier ─────────────────────────────────────────────────
     FeatureFlag(
@@ -768,6 +792,121 @@ def feature_overrides_from_settings(settings_json: Any) -> dict[str, bool]:
     return {key: bool(value) for key, value in overrides.items() if isinstance(value, bool)}
 
 
+def resolve_flag_layers(
+    *,
+    instance_active: bool,
+    system_override: bool | None,
+    org_override: bool | None,
+    hard_disabled: bool = False,
+    org_overridable: bool = True,
+) -> FlagResolution:
+    """The ONE flag resolver: compose the two layers rather than chain them.
+
+    FAR-3312. Before this, three readers answered the same question differently:
+    ``resolve_flag`` short-circuited on ANY system override (ignoring the org
+    override), while the org-admin list and the plan payload let the org
+    override win. With a system override and an org override both set, the
+    admin page and the navigation reported the organisation's value while the
+    engine enforced the system's value — a silent disagreement.
+
+    The two layers COMPOSE:
+
+    * The **instance** layer is a gate (``instance_active`` / ``system_override``
+      — is the flag available on this instance at all). A system kill switch
+      (``system_override is False``) turns the flag off for EVERYONE, whatever
+      the organisation has chosen.
+    * The **organisation** layer is a position (Off / Available / On). Within an
+      available instance an explicit org override decides the outcome, so an
+      org can still turn a feature off (and can still opt a default-OFF flag on).
+    * With no org position (``org_override is None``, "Available") the instance
+      value stands.
+
+    ``hard_disabled`` (Alpha-scope flags such as ``assistant``) wins over every
+    layer, and ``org_overridable is False`` (``NON_ORG_OVERRIDABLE_FLAGS``)
+    ignores the org position so the payload keeps the flag's default state.
+
+    One sentence: a system kill switch disables the flag for everyone,
+    otherwise an organisation position decides Off or On within the instance,
+    and with no organisation position the instance value stands.
+    """
+    if hard_disabled:
+        return FlagResolution(active=False, source=FLAG_SOURCE_DEFAULT)
+    if system_override is False:
+        return FlagResolution(active=False, source=FLAG_SOURCE_INSTANCE)
+    if org_overridable and org_override is not None:
+        return FlagResolution(active=org_override, source=FLAG_SOURCE_ORGANISATION)
+    if system_override is True:
+        return FlagResolution(active=True, source=FLAG_SOURCE_INSTANCE)
+    return FlagResolution(active=instance_active, source=FLAG_SOURCE_DEFAULT)
+
+
+def system_override_for(flag_name: str) -> bool | None:
+    """The current SYSTEM-level (instance) override for a flag, or ``None``.
+
+    Reads the registry's process-global ``_overrides`` map (a ``ClassVar``,
+    shared across every registry instance) so a context-only reader — the plan
+    bootstrap and the org-admin list hold a ``PlanContext``, not a registry —
+    can still see the instance layer the same resolver composes. ``set_override``
+    writes this same map, so the value here and ``flag.currently_active`` (which
+    ``_refresh`` already folds the override into) agree.
+    """
+    return FeatureFlagRegistry._overrides.get(flag_name)
+
+
+def resolve_flag_state(
+    flag_name: str,
+    instance_active: bool,
+    org_override: bool | None,
+) -> FlagResolution:
+    """Compose ONE named flag's instance state with an org position.
+
+    The shared entry point for every reader that holds only a flag name plus an
+    already-resolved instance value — the system-admin list, the MCP gate and the
+    MCP list — so they compose the two layers EXACTLY as the plan payload and
+    ``resolve_flag`` do, per FAR-3312, so every reader composes the layers the same
+    way. ``instance_active`` is the registry's folded
+    value (a system override already applied); the layer is re-applied here so a
+    system kill switch still wins over an organisation position, closing the
+    silent divergence where an org override re-enabled a system-killed flag.
+    """
+    return resolve_flag_layers(
+        instance_active=instance_active,
+        system_override=system_override_for(flag_name),
+        org_override=org_override,
+        hard_disabled=flag_name in HARD_DISABLED_FLAGS,
+        org_overridable=flag_name not in NON_ORG_OVERRIDABLE_FLAGS,
+    )
+
+
+def effective_flag_resolutions(
+    plan_ctx: PlanContext,
+    org_overrides: Mapping[str, bool] | None = None,
+) -> list[tuple[FeatureFlag, FlagResolution]]:
+    """The full known flag set, each with its effective state AND provenance.
+
+    Same filtered set and org-overlay semantics as :func:`effective_feature_flags`
+    (which is derived from this), but each element also carries the
+    :class:`FlagResolution` so the ``GET /api/v1/plan`` payload can expose a
+    per-flag ``source``. Every flag goes through the single resolver
+    :func:`resolve_flag_layers`, so this payload, the org-admin list and
+    ``resolve_flag`` can never disagree.
+    """
+    internal_and_retired = RETIRED_INTERNAL_FLAGS | INTERNAL_FLAGS
+    out: list[tuple[FeatureFlag, FlagResolution]] = []
+    for flag in plan_ctx.list_all_features():
+        if flag.name in internal_and_retired:
+            continue
+        org_override = org_overrides.get(flag.name) if org_overrides and flag.name in org_overrides else None
+        resolution = resolve_flag_state(flag.name, flag.currently_active, org_override)
+        # Keep the original flag object when the resolver leaves its state
+        # unchanged (the pre-FAR-3312 no-override path did), and copy only when
+        # the effective value differs so the plan context's registry state is
+        # never mutated.
+        resolved_flag = flag if resolution.active == flag.currently_active else replace(flag, currently_active=resolution.active)
+        out.append((resolved_flag, resolution))
+    return out
+
+
 def effective_feature_flags(
     plan_ctx: PlanContext,
     org_overrides: Mapping[str, bool] | None = None,
@@ -792,10 +931,11 @@ def effective_feature_flags(
     Overlay entries naming unknown flags are ignored (matching the admin
     list); inactive flags stay present with ``currently_active=False``.
 
-    Precedence note: the org overlay lands ON TOP of the plan context's state,
-    mirroring the admin list — any system-level registry override
-    (``FeatureFlagRegistry.set_override``) is already folded into each flag's
-    ``currently_active`` by the registry before this overlay applies.
+    FAR-3312: the two layers COMPOSE via :func:`resolve_flag_layers` — the
+    instance value is a gate and the org override is a position within it — so
+    a system override no longer silently erases an organisation's own override,
+    and every reader agrees. Derived from :func:`effective_flag_resolutions`,
+    which also carries the per-flag provenance the plan payload serves.
 
     ``NON_ORG_OVERRIDABLE_FLAGS`` are the exception: an org override naming one
     of them is ignored, so the payload keeps the flag's default-OFF state. This
@@ -812,20 +952,10 @@ def effective_feature_flags(
     payload disagree with the plan-only gate (which would otherwise show the
     assistant in the UI while the API answers 402).
 
-    Returns copies (``dataclasses.replace``) for overlaid flags so the plan
-    context's own registry state is never mutated.
+    Returns copies (``dataclasses.replace``) so the plan context's own registry
+    state is never mutated.
     """
-    internal_and_retired = RETIRED_INTERNAL_FLAGS | INTERNAL_FLAGS
-    flags = [flag for flag in plan_ctx.list_all_features() if flag.name not in internal_and_retired]
-    result: list[FeatureFlag] = []
-    for flag in flags:
-        if flag.name in HARD_DISABLED_FLAGS:
-            result.append(replace(flag, currently_active=False))
-        elif org_overrides and flag.name in org_overrides and flag.name not in NON_ORG_OVERRIDABLE_FLAGS:
-            result.append(replace(flag, currently_active=org_overrides[flag.name]))
-        else:
-            result.append(flag)
-    return result
+    return [flag for flag, _resolution in effective_flag_resolutions(plan_ctx, org_overrides)]
 
 
 class FeatureFlagRegistry:
@@ -1051,36 +1181,78 @@ class FeatureFlagRegistry:
         *,
         raise_on_error: bool = False,
     ) -> bool:
-        """Resolve a flag from two layers: system override > org override > tier default.
+        """Resolve a flag by COMPOSING the instance layer with the org layer.
+
+        FAR-3312: one resolver for every reader. The instance value is a gate
+        (a system override or the tier/entitlement/default state) and the org
+        override is a position within it (Off / Available / On), composed by
+        :func:`resolve_flag_layers` — not chained as ``system > org > default``
+        the old way, which silently erased an organisation's own override when a
+        system override was set.
+
+        A system kill switch (``set_override(name, False)``) still turns the flag
+        off for everyone; within an available instance an explicit org override
+        decides; with no org override the instance value stands.
 
         ``raise_on_error=True`` (strict, for enforcement callers that must not
         mistake a transient DB failure for "flag OFF") propagates the org
-        override read error instead of falling through to the tier default.
-        Default behaviour (swallow + log, fall through) is unchanged.
+        override read error instead of falling through to the instance value.
 
-        Team-level and user-level overrides were removed (FAR-927). The
-        resolution order is now:
-            system override > org override > tier default.
+        Team-level and user-level overrides were removed (FAR-927).
 
-        FAR-2993: a ``HARD_DISABLED_FLAGS`` member short-circuits to False
-        before any override layer, so no system or org override can enable it.
+        FAR-2993: a ``HARD_DISABLED_FLAGS`` member resolves False before any
+        override layer, so no system or org override can enable it.
+
+        Provenance (WHY the flag is on or off) is available from
+        :meth:`resolve_flag_resolution`, which this method is a thin view over.
         """
-        if flag_name in HARD_DISABLED_FLAGS:
-            return False
+        resolution = await self.resolve_flag_resolution(flag_name, org_id=org_id, raise_on_error=raise_on_error)
+        return resolution.active
 
-        sys_override = self._overrides.get(flag_name)
-        if sys_override is not None:
-            return sys_override
+    async def resolve_flag_resolution(
+        self,
+        flag_name: str,
+        org_id: uuid.UUID | None = None,
+        *,
+        raise_on_error: bool = False,
+    ) -> FlagResolution:
+        """The engine's authoritative decision for one flag, WITH provenance.
 
-        if org_id is not None:
-            org_val = await self._get_org_override(flag_name, org_id, raise_on_error=raise_on_error)
-            if org_val is not None:
-                return org_val
+        The one composition :meth:`resolve_flag` is a view over, split out so a
+        reader that must report WHY a flag is off — and a test proving every
+        reader agrees on the reason as well as the state — can read ``source``
+        instead of re-deriving the layers. ``source`` is one of
+        ``FLAG_SOURCE_INSTANCE`` / ``FLAG_SOURCE_ORGANISATION`` /
+        ``FLAG_SOURCE_DEFAULT`` (:func:`resolve_flag_layers`).
 
-        for flag in self._flags:
-            if flag.name == flag_name:
-                return flag.currently_active
-        return False
+        Argument and error semantics are identical to :meth:`resolve_flag`:
+        ``raise_on_error=True`` propagates a failed org-override read instead of
+        falling through to the instance value, and the org layer is read only
+        when it can still change the outcome (not hard-disabled, and no system
+        kill switch) so the strict path never raises for a flag the instance has
+        definitively resolved.
+        """
+        system_override = self._overrides.get(flag_name)
+        hard_disabled = flag_name in HARD_DISABLED_FLAGS
+        org_overridable = flag_name not in NON_ORG_OVERRIDABLE_FLAGS
+
+        # The org layer can only change the outcome when the instance has not
+        # already decided it (hard-disabled or a system kill switch). Reading it
+        # only then keeps the strict ``raise_on_error`` path from raising for a
+        # flag the instance has definitively resolved.
+        org_override: bool | None = None
+        if org_id is not None and org_overridable and not hard_disabled and system_override is not False:
+            org_override = await self._get_org_override(flag_name, org_id, raise_on_error=raise_on_error)
+
+        flag = next((f for f in self._flags if f.name == flag_name), None)
+        instance_active = flag.currently_active if flag is not None else False
+        return resolve_flag_layers(
+            instance_active=instance_active,
+            system_override=system_override,
+            org_override=org_override,
+            hard_disabled=hard_disabled,
+            org_overridable=org_overridable,
+        )
 
     async def _override_from_entity(
         self,

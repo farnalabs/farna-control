@@ -1617,6 +1617,51 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/auth/accept-invite/validate": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Accept Invite Validate
+         * @description Report whether an invite token is usable, without redeeming it.
+         *
+         *     Unauthenticated by design — the token IS the credential, so this route must
+         *     never depend on an authenticated principal and never answers 401. It is
+         *     READ-ONLY for business state: it neither consumes the invitation, nor
+         *     extends ``expires_at``, nor mutates any row. Its only side effects are the
+         *     coarse ``audited_system`` event (the pre-auth probe is a security event, like
+         *     ``login_attempted``) and, for an unusable token, a rate-limit failure — so
+         *     the accept page can report a problem the moment it opens.
+         *
+         *     ``state`` is one of ``valid`` / ``expired`` / ``used`` / ``revoked`` /
+         *     ``not_found``, resolved in that precedence (used before revoked before
+         *     expired). ``email`` and ``organisation_name`` are returned ONLY for
+         *     ``state == "valid"``, never for an unusable token, and the response reveals
+         *     nothing about whether the invited email already has an account.
+         *
+         *     The non-locking token lookup runs inside ``bootstrap_read`` — the scoped
+         *     ``app.bootstrap_context`` grant ADR 070 §2 requires for the ``invitations``
+         *     RLS policy (migration 0368) — because no organisation context exists yet.
+         *     Unlike the accept path it uses neither the live-only read nor a row lock: a
+         *     probe must not lock the row it only inspects. Unusable tokens record an
+         *     IP-based rate-limit failure, and the probe is refused once ITS OWN budget is
+         *     exhausted — a bucket separate from the login / accept-invite one, so a burst
+         *     of probes (the page validates on every mount) can never lock anyone out of
+         *     signing in. A valid probe records nothing and clears nothing. The token is
+         *     taken in the body and is never logged.
+         */
+        post: operations["accept_invite_validate_api_v1_auth_accept_invite_validate_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/auth/refresh": {
         parameters: {
             query?: never;
@@ -10818,6 +10863,35 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/onboarding/first-run": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get First Run Readiness
+         * @description Per-step readiness for the first-run setup wizard.
+         *
+         *     Reports whether an active model backend, a runnable pipeline and a
+         *     successful run exist, plus the bundled runner's readiness as an explicit
+         *     ``ready`` / ``not_ready`` / ``unknown`` (never an invented green) and a
+         *     per-caller ``should_show`` that is true only when this caller can complete
+         *     at least one outstanding step and has not dismissed the wizard. The first
+         *     run is the in-process workflow, so runner readiness is reported but is not
+         *     required to complete it. Every action behind these steps stays authorised
+         *     by its own route.
+         */
+        get: operations["get_first_run_readiness_api_v1_onboarding_first_run_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/onboarding/actions/{action_id}/complete": {
         parameters: {
             query?: never;
@@ -11850,6 +11924,32 @@ export interface components {
              */
             existing_account: boolean;
         };
+        /** AcceptInviteValidateRequest */
+        AcceptInviteValidateRequest: {
+            /** Token */
+            token: string;
+        };
+        /**
+         * AcceptInviteValidateResponse
+         * @description Read-only verdict on an invite token.
+         *
+         *     ``email`` and ``organisation_name`` are populated ONLY for
+         *     ``state == "valid"``; the route serialises with ``exclude_none`` so the
+         *     unusable states (``expired`` / ``used`` / ``revoked`` / ``not_found``) carry
+         *     just ``state`` on the wire. The fields are declared optional here because a
+         *     single response model serves every state; that is the documented contract.
+         */
+        AcceptInviteValidateResponse: {
+            /**
+             * State
+             * @enum {string}
+             */
+            state: "valid" | "expired" | "used" | "revoked" | "not_found";
+            /** Email */
+            email?: string | null;
+            /** Organisation Name */
+            organisation_name?: string | null;
+        };
         /** AcceptanceRateResponse */
         AcceptanceRateResponse: {
             /**
@@ -12177,6 +12277,8 @@ export interface components {
             agent_commands?: string[] | null;
             /** Schema Profile */
             schema_profile?: ("verbatim" | "provider-strict" | "runtime-sdk") | null;
+            /** Parameter Schema Id */
+            parameter_schema_id?: string | null;
         };
         /** AgentListResponse */
         AgentListResponse: {
@@ -12249,6 +12351,8 @@ export interface components {
             template_id: string | null;
             /** Agent Commands */
             agent_commands: string[] | null;
+            /** Parameter Schema Id */
+            parameter_schema_id?: string | null;
             /** Schema Profile */
             schema_profile?: string | null;
             /**
@@ -12313,6 +12417,8 @@ export interface components {
             output_schema_id?: string | null;
             /** Output Schema Version */
             output_schema_version?: string | null;
+            /** Parameter Schema Id */
+            parameter_schema_id?: string | null;
         };
         /**
          * AirGapCategoryReadiness
@@ -16336,6 +16442,25 @@ export interface components {
             /** Related Connector */
             related_connector?: string | null;
         };
+        /**
+         * FirstRunReadiness
+         * @description Per-step readiness for the first-run wizard.
+         */
+        FirstRunReadiness: {
+            /** Model Backend Configured */
+            model_backend_configured: boolean;
+            /** Pipeline Exists */
+            pipeline_exists: boolean;
+            /** Successful Terminal Run Exists */
+            successful_terminal_run_exists: boolean;
+            runner_readiness: components["schemas"]["RunnerReadiness"];
+            /** Actionable Steps */
+            actionable_steps?: string[];
+            /** Dismissed */
+            dismissed: boolean;
+            /** Should Show */
+            should_show: boolean;
+        };
         /** FixtureExportResponse */
         FixtureExportResponse: {
             /** Fixture Name */
@@ -20307,6 +20432,14 @@ export interface components {
          *     Mirrors the admin feature-flag list's ``flags[]`` vocabulary
          *     (``currently_active`` / ``depends_on`` included) so a client reading
          *     either endpoint maps the same field names.
+         *
+         *     FAR-3311: ``source`` records WHERE the effective ``currently_active`` came
+         *     from — ``instance`` (a system-level override decided it), ``organisation``
+         *     (an org ``feature_overrides`` entry decided it) or ``default`` (the
+         *     tier/entitlement/default state stands). ``currently_active`` folds the org
+         *     override in, so without ``source`` a client could not tell "disabled on this
+         *     instance" from "disabled for this organisation"; the remedies differ. It is
+         *     derived from the same single resolver that produces ``currently_active``.
          */
         PlanFlagInfo: {
             /** Name */
@@ -20319,6 +20452,8 @@ export interface components {
             currently_active: boolean;
             /** Depends On */
             depends_on?: string[] | null;
+            /** Source */
+            source: string;
         };
         /** PlanInfo */
         PlanInfo: {
@@ -22334,6 +22469,28 @@ export interface components {
             merged_payload: {
                 [key: string]: unknown;
             };
+        };
+        /**
+         * RunnerReadiness
+         * @description Honest runner answer: ``ready``, ``not_ready`` (with a reason and fix) or ``unknown``.
+         */
+        RunnerReadiness: {
+            /**
+             * State
+             * @enum {string}
+             */
+            state: "ready" | "not_ready" | "unknown";
+            /** Runner */
+            runner?: string | null;
+            /** Reason */
+            reason?: string | null;
+            /** Fix */
+            fix?: string | null;
+            /**
+             * Required For First Run
+             * @default false
+             */
+            required_for_first_run: boolean;
         };
         /** RunnersStatusResponse */
         RunnersStatusResponse: {
@@ -29423,6 +29580,41 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["AcceptInviteResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProblemDetail"];
+                };
+            };
+        };
+    };
+    accept_invite_validate_api_v1_auth_accept_invite_validate_post: {
+        parameters: {
+            query?: {
+                _fresh?: boolean;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AcceptInviteValidateRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AcceptInviteValidateResponse"];
                 };
             };
             /** @description Validation Error */
@@ -48874,6 +49066,37 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["OnboardingStatusResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProblemDetail"];
+                };
+            };
+        };
+    };
+    get_first_run_readiness_api_v1_onboarding_first_run_get: {
+        parameters: {
+            query?: {
+                _fresh?: boolean;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FirstRunReadiness"];
                 };
             };
             /** @description Validation Error */

@@ -753,37 +753,9 @@
       "entry": "docs/product-map/core/runtime-provider-core.md",
       "reason": "behaviour text names no test; only code paths (or nothing) are cited"
     },
-    "saml-integration-01": {
-      "entry": "docs/product-map/auth/saml-integration.md",
-      "reason": "behaviour text names no test; only code paths (or nothing) are cited"
-    },
-    "saml-integration-02": {
-      "entry": "docs/product-map/auth/saml-integration.md",
-      "reason": "behaviour text names no test; only code paths (or nothing) are cited"
-    },
-    "saml-integration-03": {
-      "entry": "docs/product-map/auth/saml-integration.md",
-      "reason": "behaviour text names no test; only code paths (or nothing) are cited"
-    },
-    "saml-integration-04": {
-      "entry": "docs/product-map/auth/saml-integration.md",
-      "reason": "behaviour text names no test; only code paths (or nothing) are cited"
-    },
     "saml-integration-05": {
       "entry": "docs/product-map/auth/saml-integration.md",
       "reason": "behaviour text names no test; only code paths (or nothing) are cited"
-    },
-    "saml-integration-06": {
-      "entry": "docs/product-map/auth/saml-integration.md",
-      "reason": "behaviour text names no test; only code paths (or nothing) are cited"
-    },
-    "saml-integration-07": {
-      "entry": "docs/product-map/auth/saml-integration.md",
-      "reason": "behaviour text cites a test artefact that does not resolve to a proving test"
-    },
-    "saml-integration-08": {
-      "entry": "docs/product-map/auth/saml-integration.md",
-      "reason": "behaviour text cites a test artefact that does not resolve to a proving test"
     },
     "scim-provisioning-02": {
       "entry": "docs/product-map/auth/scim-provisioning.md",
@@ -841,63 +813,7 @@
       "entry": "docs/product-map/pipelines/snapshot-versioning.md",
       "reason": "behaviour text cites a test artefact that does not resolve to a proving test"
     },
-    "sso-provider-ui-01": {
-      "entry": "docs/product-map/auth/sso-provider-ui.md",
-      "reason": "behaviour text names no test; only code paths (or nothing) are cited"
-    },
-    "sso-provider-ui-02": {
-      "entry": "docs/product-map/auth/sso-provider-ui.md",
-      "reason": "behaviour text names no test; only code paths (or nothing) are cited"
-    },
-    "sso-provider-ui-03": {
-      "entry": "docs/product-map/auth/sso-provider-ui.md",
-      "reason": "behaviour text names no test; only code paths (or nothing) are cited"
-    },
-    "sso-provider-ui-04": {
-      "entry": "docs/product-map/auth/sso-provider-ui.md",
-      "reason": "behaviour text names no test; only code paths (or nothing) are cited"
-    },
-    "sso-provider-ui-05": {
-      "entry": "docs/product-map/auth/sso-provider-ui.md",
-      "reason": "behaviour text names no test; only code paths (or nothing) are cited"
-    },
-    "sso-provider-ui-06": {
-      "entry": "docs/product-map/auth/sso-provider-ui.md",
-      "reason": "behaviour text names no test; only code paths (or nothing) are cited"
-    },
-    "sso-provider-ui-07": {
-      "entry": "docs/product-map/auth/sso-provider-ui.md",
-      "reason": "behaviour text names no test; only code paths (or nothing) are cited"
-    },
     "sso-provider-ui-08": {
-      "entry": "docs/product-map/auth/sso-provider-ui.md",
-      "reason": "behaviour text names no test; only code paths (or nothing) are cited"
-    },
-    "sso-provider-ui-09": {
-      "entry": "docs/product-map/auth/sso-provider-ui.md",
-      "reason": "behaviour text names no test; only code paths (or nothing) are cited"
-    },
-    "sso-provider-ui-10": {
-      "entry": "docs/product-map/auth/sso-provider-ui.md",
-      "reason": "behaviour text names no test; only code paths (or nothing) are cited"
-    },
-    "sso-provider-ui-11": {
-      "entry": "docs/product-map/auth/sso-provider-ui.md",
-      "reason": "behaviour text names no test; only code paths (or nothing) are cited"
-    },
-    "sso-provider-ui-12": {
-      "entry": "docs/product-map/auth/sso-provider-ui.md",
-      "reason": "behaviour text names no test; only code paths (or nothing) are cited"
-    },
-    "sso-provider-ui-13": {
-      "entry": "docs/product-map/auth/sso-provider-ui.md",
-      "reason": "behaviour text names no test; only code paths (or nothing) are cited"
-    },
-    "sso-provider-ui-14": {
-      "entry": "docs/product-map/auth/sso-provider-ui.md",
-      "reason": "behaviour text names no test; only code paths (or nothing) are cited"
-    },
-    "sso-provider-ui-15": {
       "entry": "docs/product-map/auth/sso-provider-ui.md",
       "reason": "behaviour text names no test; only code paths (or nothing) are cited"
     },
@@ -1656,7 +1572,7 @@
     "license-18": "479cdc9b5630f9dc",
     "license-19": "de29cf3836919bd8",
     "license-20": "a6428a0bfabee2b5",
-    "lifecycle-maps-01": "a6f92dec868fd541",
+    "lifecycle-maps-01": "62a655724586979c",
     "lifecycle-maps-02": "7358cd74d467ea2f",
     "lifecycle-maps-03": "f04862cd66336e4e",
     "lifecycle-maps-04": "e6443d78cbb5c7ad",
@@ -1665,7 +1581,7 @@
     "lifecycle-maps-07": "5a13797b741579e1",
     "lifecycle-maps-08": "61db468073b95a19",
     "lifecycle-maps-09": "3870f1f12b413e84",
-    "lifecycle-maps-10": "fd55c86266910bc3",
+    "lifecycle-maps-10": "892376ba08af1978",
     "mcp-01": "72b78726c35e1347",
     "mcp-02": "74b27aee733d1aeb",
     "mcp-03": "23506dc39dbf8c47",
@@ -1978,7 +1894,7 @@
     "saml-integration-03": "3c0cdf68ea18bfc9",
     "saml-integration-04": "892a90f228b5244b",
     "saml-integration-05": "0323b7f011de75d1",
-    "saml-integration-06": "aa03d59c7038129b",
+    "saml-integration-06": "4ab530cee1767bc3",
     "saml-integration-07": "6c5366d9a245c39d",
     "saml-integration-08": "40e438cb8ea487fa",
     "schemas-01": "8ae273e80a2dc8c5",
@@ -2084,7 +2000,7 @@
     "system-config-04": "f5cfe0a0b34c9a51",
     "system-maps-01": "51b521ad8289d854",
     "system-maps-02": "ce83c68e6f27f87d",
-    "system-maps-03": "5f47bbcaf5b5417a",
+    "system-maps-03": "e800d2a10d04b231",
     "system-maps-04": "5167f01cb9c25443",
     "system-maps-05": "c09ce7c598db37cb",
     "system-maps-06": "0c9fd838350a6218",
@@ -2106,7 +2022,7 @@
     "system-maps-22": "8cfb9536994c6659",
     "system-maps-23": "b4ecfca6bc1096b2",
     "system-maps-24": "2830c9553bc62e98",
-    "system-maps-25": "ebfa5a6835127b53",
+    "system-maps-25": "7fd6d08bbe3722a2",
     "system-maps-26": "e2bd1d3fc30bda25",
     "system-maps-27": "04ba79c374020d1e",
     "system-maps-28": "467a4278a3a70fe5",
@@ -2164,6 +2080,8 @@
     "trigger-engine-23": "a94b08cb60121568",
     "trigger-engine-24": "8577af8edbeb261c",
     "trigger-engine-25": "40ab9cb2ce6c034d",
+    "update-check-01": "7e5cafcf845eb7ec",
+    "update-check-02": "24ba502917d49416",
     "variants-01": "055b5510384bf6ec",
     "variants-02": "56724bfac8732b92",
     "variants-03": "a167798de737175a",

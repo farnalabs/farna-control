@@ -3602,6 +3602,121 @@ def test_frontend_lint_runs_the_frontend_ratchet_guards() -> None:
     assert not violations, "ci.yml no longer runs the frontend ratchet guards on every frontend PR:\n" + "\n".join(violations)
 
 
+# --- The changed-lines coverage gate runs on frontend changes at PR tier -----
+#
+# Measured over 28 completed merge-train runs on 2026-12-14: 17 failed, and
+# changed-lines coverage was the most common failing job (10 of the 17). Every
+# one of those was JavaScript branch coverage (run 49204910858: 92.2% line /
+# 72.3% branch; 49228722020: 96.8% branch; 49242089122: 99.1% line / 93.7%
+# branch with 23 uncovered entries in useModelBackendForm.ts and
+# modelbackendformfields.vue). None of those PRs ran a frontend unit test at PR
+# tier, so the culprit surfaced only in a ~28 minute train and was then held for
+# an hour. The gate now runs on the PR that caused it - ENFORCED, never
+# advisory - and the train keeps its own run on the composed tree.
+
+FRONTEND_COVERAGE_STEP = "Unit tests with coverage (source for the changed-lines gate)"
+FRONTEND_COVERAGE_GATE_STEP = "Changed-lines coverage gate (frontend)"
+FRONTEND_CHANGE_CONDITION = "needs.changes.outputs.frontend == 'true'"
+
+
+def test_frontend_lint_enforces_the_changed_lines_coverage_gate() -> None:
+    """`frontend-lint` must produce vitest coverage and enforce the gate on it.
+
+    Both steps live in the existing ``frontend-lint`` job (no new job: this one
+    already pays the checkout, pnpm and node cost, and the documented convention
+    in ci.yml is that a gated job skips at STEP level so its check still reports
+    success) and both must carry the same frontend-change step gate as its
+    siblings, so a backend-only PR pays nothing extra.
+
+    The gate is the repo's own ``scripts/run_coverage_gate.py`` reading
+    ``frontend/coverage/lcov.info``, which is why it needs ``fetch-depth: 0``
+    (three-dot diff to the base) and a ``main`` fallback for ``github.base_ref``
+    (empty on ``workflow_dispatch``). ``--allow-missing-reports`` is correct
+    here (no Python report is produced at PR tier), but it would also tolerate a
+    missing JS report, so the step must additionally fail closed on the lcov
+    file. Advisory is not acceptable: no ``continue-on-error``. The throwaway
+    uv invocation must keep ``--no-project --no-sync --no-build`` and the exact
+    ``diff-cover==10.5.1`` pin, matching merge-validate.yml's supply-chain
+    boundary (SonarCloud S8541/S8544).
+    """
+    jobs = _load_yaml(CI_YML).get("jobs") or {}
+    job = jobs.get("frontend-lint")
+    assert isinstance(job, dict), "ci.yml: `frontend-lint` job missing - the PR-tier changed-lines coverage gate has no home"
+    steps = [step for step in (job.get("steps") or []) if isinstance(step, dict)]
+    violations: list[str] = []
+
+    def _unique_step(name: str) -> dict | None:
+        found = [step for step in steps if step.get("name") == name]
+        if len(found) != 1:
+            violations.append(f"  frontend-lint: expected exactly one {name!r} step, found {len(found)} - the coverage gate moved; update this test deliberately")
+            return None
+        return found[0]
+
+    coverage_step = _unique_step(FRONTEND_COVERAGE_STEP)
+    gate_step = _unique_step(FRONTEND_COVERAGE_GATE_STEP)
+
+    if coverage_step is not None:
+        coverage_run = str(coverage_step.get("run") or "")
+        if "pnpm run test:unit:coverage" not in coverage_run:
+            violations.append("  frontend-lint: the coverage step does not run `pnpm run test:unit:coverage` - the JS report the gate reads would never be produced")
+        if FRONTEND_CHANGE_CONDITION not in str(coverage_step.get("if") or ""):
+            violations.append(f"  frontend-lint: the coverage step is not gated on a frontend change (`if:` = {coverage_step.get('if')!r}) - a backend-only PR would run the whole vitest suite")
+        if coverage_step.get("continue-on-error"):
+            violations.append("  frontend-lint: the coverage step is advisory (continue-on-error) - its exit code carries the whole-project coverage thresholds")
+
+    if gate_step is not None:
+        gate_run = str(gate_step.get("run") or "")
+        for needle in (
+            "scripts/run_coverage_gate.py",
+            "--js-report frontend/coverage/lcov.info",
+            "--allow-missing-reports",
+        ):
+            if needle not in gate_run:
+                violations.append(f"  frontend-lint: the coverage gate step does not run {needle!r}")
+        for needle in (
+            "--no-project",
+            "--no-sync",
+            "--no-build",
+            "diff-cover==10.5.1",
+        ):
+            if needle not in gate_run:
+                violations.append(f"  frontend-lint: the coverage gate step must keep the supply-chain-safe uv invocation ({needle!r} missing) - unlocked transitive deps without `--no-build` trip the SonarCloud S8541/S8544 security gates")
+        if "test -f frontend/coverage/lcov.info" not in gate_run:
+            violations.append("  frontend-lint: the coverage gate step does not fail closed when the JS report is missing - `--allow-missing-reports` would then pass with nothing checked")
+        if "${BASE_REF:-main}" not in gate_run:
+            violations.append("  frontend-lint: the coverage gate step has no `main` fallback for an empty github.base_ref (workflow_dispatch would compare against an empty ref)")
+        if FRONTEND_CHANGE_CONDITION not in str(gate_step.get("if") or ""):
+            violations.append(f"  frontend-lint: the coverage gate step is not gated on a frontend change (`if:` = {gate_step.get('if')!r})")
+        if gate_step.get("continue-on-error"):
+            violations.append("  frontend-lint: the coverage gate step is advisory (continue-on-error) - the PR tier must ENFORCE it")
+        working_directory = str(gate_step.get("working-directory") or "")
+        if working_directory not in (".", "./"):
+            violations.append(f"  frontend-lint: the coverage gate step must run from the repo root (`working-directory: .`), got {working_directory!r} - the job default is `frontend`, where scripts/run_coverage_gate.py does not exist")
+
+    if coverage_step is not None and gate_step is not None and steps.index(gate_step) < steps.index(coverage_step):
+        violations.append("  frontend-lint: the coverage gate runs before the step that produces its JS report")
+
+    checkouts = [step for step in steps if str(step.get("uses") or "").startswith("actions/checkout@")]
+    if len(checkouts) != 1 or str((checkouts[0].get("with") or {}).get("fetch-depth")) != "0":
+        violations.append("  frontend-lint: the job checkout must set `fetch-depth: 0`, or the three-dot diff to the base does not resolve and the gate fails closed")
+
+    uv_steps = [step for step in steps if str(step.get("uses") or "").startswith("astral-sh/setup-uv@")]
+    if len(uv_steps) != 1:
+        violations.append(f"  frontend-lint: expected exactly one `astral-sh/setup-uv` step (the gate installs diff-cover through uv), found {len(uv_steps)}")
+    else:
+        if FRONTEND_CHANGE_CONDITION not in str(uv_steps[0].get("if") or ""):
+            violations.append(f"  frontend-lint: the setup-uv step is not gated on a frontend change (`if:` = {uv_steps[0].get('if')!r})")
+        file_wide_uv = {str(step.get("uses")) for candidate in jobs.values() if isinstance(candidate, dict) for step in (candidate.get("steps") or []) if isinstance(step, dict) and str(step.get("uses") or "").startswith("astral-sh/setup-uv@")}
+        if len(file_wide_uv) != 1:
+            violations.append(f"  ci.yml: setup-uv is pinned to more than one ref ({sorted(file_wide_uv)}) - the frontend-lint step must match the file-wide pin")
+
+    timeout = job.get("timeout-minutes")
+    if not isinstance(timeout, int) or timeout < 22:
+        violations.append(f"  frontend-lint: `timeout-minutes` must be at least 22 once the vitest coverage run is in this job (the type-check and lint alone justified 10), got {timeout!r}")
+
+    assert not violations, "ci.yml no longer enforces the changed-lines coverage gate on frontend changes at PR tier:\n" + "\n".join(violations)
+
+
 # --- The backend architecture suite runs on every backend PR ----------------
 #
 # 11 of the last 14 merge-train runs failed, and two classes dominated:
@@ -3892,6 +4007,110 @@ def test_brand_consistency_runs_on_every_pr_from_the_fast_lint_job() -> None:
     assert not violations, "ci.yml no longer runs the whole-tree brand scan as a blocking gate on every PR:\n" + "\n".join(violations)
 
 
+# --- The repo-wide ticket-id scanner must run on EVERY PR -------------------
+#
+# `scripts/run_check_ticket_id_comments.py` fails on a NEW bracketed Linear
+# ticket id in a production comment or docstring, and its real-tree test walks
+# BOTH `backend/src` and `frontend/src`. It lived only in the pre-commit hook
+# (which a contributor need not have installed) and in the merge train's
+# `backend-unit` job, so a bracketed id passed every PR check and failed a whole
+# ~45-minute composed batch: PR #4299 (a frontend-only change adding one to
+# `frontend/src/components/FeatureGate.vue`) and PR #4300 (a backend one, in
+# `backend/src/farna/api/middleware/sensitive_mask.py`) both died in train runs
+# 49216830878 and 49223255224. It must therefore run in the unconditional
+# `backend-lint` job, not in `backend-architecture` (that job's `if:` requires a
+# BACKEND change, and `backend` is false for a frontend-only PR - so #4299 would
+# still have skipped it). Same reasoning as the FAR-3187 brand scan above.
+
+
+def _ticket_id_scan_violations(job: dict) -> list[str]:
+    """Every way the repo-wide ticket-id scanner can be made non-blocking or unreachable.
+
+    Shares ``gate_step_violations`` with the brand, behaviour-bindings,
+    product-map and merge-train pins (FAR-3257), so a fix to one rejection arm
+    lands for all of them. The scanner must run the ONE file, never the whole
+    ``tests/unit/scripts/`` directory - that is the merge train's job, and
+    running it here would add minutes to every PR.
+    """
+    return gate_step_violations(
+        job,
+        gate_label="ticket-id scanner",
+        token="tests/unit/scripts/test_run_check_ticket_id_comments.py",
+        job_label="the `backend-lint` job",
+        step_condition_consequence="can skip the repo-wide ticket-id scan on some PRs",
+        required_fragments=[("uv run --no-build --no-sync", "does not run against the synced venv via `uv run --no-build --no-sync`")],
+        required_run_tokens=[("tests/unit/scripts/test_run_check_ticket_id_comments.py", "does not name `tests/unit/scripts/test_run_check_ticket_id_comments.py` explicitly")],
+        forbidden_run_tokens=[("tests/unit/scripts/", "runs the whole `tests/unit/scripts/` directory, not the single ticket-id scanner file")],
+    )
+
+
+#: A blocking ticket-id-scanner step - passes every arm of
+#: ``_ticket_id_scan_violations``.
+_TICKET_ID_STEP_RUN = "uv run --no-build --no-sync python -m pytest tests/unit/scripts/test_run_check_ticket_id_comments.py -q --timeout=300"
+
+
+def _synthetic_ticket_id_job(step_overrides: dict | None = None) -> dict:
+    """A minimal ``backend-lint``-shaped job carrying one ticket-id scanner step."""
+    step: dict = {"name": "Ticket-id comment scanner (repo-wide)", "run": _TICKET_ID_STEP_RUN}
+    step.update(step_overrides or {})
+    return {"steps": [step]}
+
+
+def test_ticket_id_scan_guard_flags_an_advisory_step() -> None:
+    """A scanner step whose failure cannot fail the job is not a gate."""
+    violations = _ticket_id_scan_violations(_synthetic_ticket_id_job({"continue-on-error": True}))
+    assert any("advisory" in violation and "continue-on-error" in violation for violation in violations), "guard did not flag an advisory ticket-id scanner step:\n" + "\n".join(violations)
+
+
+def test_ticket_id_scan_guard_flags_a_swallowed_exit() -> None:
+    """A `|| true` suffix discards the scanner's non-zero exit."""
+    violations = _ticket_id_scan_violations(_synthetic_ticket_id_job({"run": _TICKET_ID_STEP_RUN + " || true"}))
+    assert any("no-op fallback" in violation for violation in violations), "guard did not flag a `|| true` no-op fallback on the ticket-id scanner:\n" + "\n".join(violations)
+
+
+def test_ticket_id_scan_guard_flags_a_step_condition() -> None:
+    """A step-level `if:` can skip the repo-wide scan on some PRs."""
+    violations = _ticket_id_scan_violations(_synthetic_ticket_id_job({"if": "false"}))
+    assert any("step carries an `if:`" in violation for violation in violations), "guard did not flag a step-level `if:` on the ticket-id scanner:\n" + "\n".join(violations)
+
+
+def test_ticket_id_scan_guard_flags_a_commented_out_gate() -> None:
+    """Commenting out the scanner is the most likely way it gets disabled."""
+    violations = _ticket_id_scan_violations(_synthetic_ticket_id_job({"run": "# " + _TICKET_ID_STEP_RUN}))
+    assert any("as a shell statement" in violation for violation in violations), "guard did not flag a commented-out ticket-id scanner:\n" + "\n".join(violations)
+
+
+def test_ticket_id_scan_guard_flags_the_whole_scripts_directory() -> None:
+    """Running the whole `tests/unit/scripts/` directory is the merge train's job, not the PR tier's."""
+    violations = _ticket_id_scan_violations(_synthetic_ticket_id_job({"run": _TICKET_ID_STEP_RUN + " tests/unit/scripts/"}))
+    assert any("tests/unit/scripts/" in violation for violation in violations), "guard did not flag a whole-directory scan:\n" + "\n".join(violations)
+
+
+def test_ticket_id_scan_guard_accepts_a_clean_blocking_step() -> None:
+    """The blocking form passes: unconditional, non-advisory, single file, no swallowed exit."""
+    violations = _ticket_id_scan_violations(_synthetic_ticket_id_job())
+    assert not violations, "guard must pass on a clean blocking ticket-id scanner step:\n" + "\n".join(violations)
+
+
+def test_ticket_id_comment_scanner_runs_on_every_pr_from_the_fast_lint_job() -> None:
+    """The repo-wide ticket-id scan must run as a blocking gate on every PR.
+
+    ``test_repository_tree_has_no_new_bracketed_ticket_ids`` scans BOTH
+    ``backend/src`` and ``frontend/src``, so the backend-only
+    ``backend-architecture`` job would skip a frontend-only PR that adds a
+    bracketed id (PR #4299) while a backend one (PR #4300) was covered. Both
+    passed every PR check and failed train runs 49216830878 and 49223255224.
+    The unconditional ``backend-lint`` job is the fast-tier home, running the ONE
+    scanner file so every PR pays seconds while the merge train still runs the
+    whole ``tests/unit/scripts/`` package on the composed tree.
+    """
+    jobs = _load_yaml(CI_YML).get("jobs") or {}
+    job = jobs.get("backend-lint")
+    assert isinstance(job, dict), "ci.yml: `backend-lint` job missing - the repo-wide ticket-id scan has no fast-tier home"
+    violations = _ticket_id_scan_violations(job)
+    assert not violations, "ci.yml no longer runs the repo-wide ticket-id scanner as a blocking gate on every PR:\n" + "\n".join(violations)
+
+
 # --- FAR-2949: a coverage-only train failure holds ONLY the culprit PR ------
 #
 # The changed-lines coverage gate is one of the two dominant merge-train
@@ -4022,3 +4241,109 @@ def test_generic_triage_is_skipped_when_the_coverage_culprit_path_handles_it() -
     if "!= 'true'" not in condition:
         violations.append(f"  {TRIAGE_FAILURE_STEP_NAME!r}: `if:` does not skip when handled == 'true'")
     assert not violations, "merge-queue.yml runs the whole-batch triage on a handled coverage failure (FAR-2949):\n" + "\n".join(violations)
+
+
+# --- FAR-3314: train changed-lines coverage advisory is safe and loud ---------
+#
+# Duncan asked for the train's changed-lines coverage gate to be ADVISORY so the
+# queue can drain, while the DEFAULT stays enforced and the downgrade can never
+# happen silently. These pins close the two review findings on the first attempt:
+# (1) the advisory lives at the *job* level (a step `continue-on-error`), so the
+# reusable validate workflow can actually conclude success and the train
+# proceeds - suppressing it in the summary job left `needs.validate.result ==
+# 'failure'` (the coverage job still failed) and every merge step gated on
+# `success`; and (2) the summary always reports coverage from the job result, so
+# a coverage-only failure names `coverage` and never empties `failed_jobs`
+# (which merge-queue.yml turns into a `build` misattribution via
+# `FAILING="${FAILED_JOBS:-build}"` and a degraded whole-batch hold).
+
+COVERAGE_ADVISORY_VAR = "COVERAGE_TRAIN_ADVISORY"
+COVERAGE_GATE_STEP_ID = "changed_lines_gate"
+
+
+def _one_line(value: object) -> str:
+    """Collapse whitespace so an expression matches regardless of spacing."""
+    return " ".join(str(value).split())
+
+
+def test_train_changed_lines_coverage_gate_is_advisory_only_behind_the_exact_variable() -> None:
+    """The changed-lines gate blocks by DEFAULT and only softens on the exact var.
+
+    ``continue-on-error`` must be the exact-string expression
+    ``${{ vars.COVERAGE_TRAIN_ADVISORY == 'true' }}``, so an absent, empty,
+    mistyped or ``false`` variable leaves the gate ENFORCED. A literal ``true``
+    (or any unconditional truthy) is rejected: it would make coverage advisory
+    for EVERY train and silently weaken the gate.
+    """
+    job = _coverage_job()
+    steps = [step for step in job.get("steps") or [] if isinstance(step, dict)]
+    gate = _step_with_run_prefix(steps, "run_coverage_gate.py")
+    violations: list[str] = []
+    if len(gate) != 1:
+        violations.append(f"  expected exactly one changed-lines gate step, found {len(gate)}")
+    else:
+        step = gate[0]
+        if step.get("id") != COVERAGE_GATE_STEP_ID:
+            violations.append(f"  gate step id is {step.get('id')!r}, expected {COVERAGE_GATE_STEP_ID!r} (the advisory reporter references it)")
+        coe = step.get("continue-on-error")
+        expr = _one_line(coe)
+        if coe is True or expr.lower() == "true":
+            violations.append(f"  gate step `continue-on-error` is an unconditional truthy ({coe!r}) - coverage would be advisory for EVERY train, not only when the operator opts in")
+        elif not (expr.startswith("${{") and COVERAGE_ADVISORY_VAR in expr and "== 'true'" in expr):
+            violations.append(f"  gate step `continue-on-error` is {coe!r}, expected the exact-variable expression `${{{{ vars.{COVERAGE_ADVISORY_VAR} == 'true' }}}}` so the default (unset) stays enforced")
+    assert not violations, "merge-validate.yml train changed-lines coverage advisory is not default-enforced on the exact variable (FAR-3314):\n" + "\n".join(violations)
+
+
+def test_train_coverage_advisory_is_loud_and_cannot_silently_downgrade() -> None:
+    """A downgraded coverage failure must emit a warning AND a run-summary block.
+
+    ``continue-on-error`` makes the job green, so without an explicit report the
+    train would proceed with the failure invisible. Pin a reporting step gated on
+    the SAME exact variable and on the gate step's real ``outcome == 'failure'``
+    that emits a ``::warning`` annotation and writes ``$GITHUB_STEP_SUMMARY``,
+    and states honestly that coverage is not enforced while the variable is set.
+    """
+    job = _coverage_job()
+    steps = [step for step in job.get("steps") or [] if isinstance(step, dict)]
+    violations: list[str] = []
+    reporters = [step for step in steps if COVERAGE_ADVISORY_VAR in _one_line(step.get("if")) and "outcome == 'failure'" in _one_line(step.get("if")) and f"steps.{COVERAGE_GATE_STEP_ID}" in _one_line(step.get("if"))]
+    if len(reporters) != 1:
+        violations.append(f"  expected exactly one advisory reporter gated on {COVERAGE_ADVISORY_VAR} == 'true' and steps.{COVERAGE_GATE_STEP_ID}.outcome == 'failure', found {len(reporters)}")
+    else:
+        run = str(reporters[0].get("run") or "")
+        if "::warning" not in run:
+            violations.append("  the advisory reporter does not emit a ::warning annotation - the downgrade would be silent")
+        if "GITHUB_STEP_SUMMARY" not in run:
+            violations.append("  the advisory reporter does not write $GITHUB_STEP_SUMMARY - the downgrade would not be in the run summary")
+        if "not enforced" not in run.lower():
+            violations.append("  the advisory reporter does not state honestly that coverage is not enforced while the variable is set")
+    assert not violations, "merge-validate.yml does not loudly report the coverage advisory downgrade (FAR-3314):\n" + "\n".join(violations)
+
+
+def test_summary_reports_coverage_from_the_job_result_and_never_empties_failed_jobs() -> None:
+    """The summary records coverage from the job result, never suppresses it.
+
+    Advisory lives at the coverage-job level now. If the summary instead skipped
+    ``record coverage`` on a coverage-only failure it would emit an empty
+    ``failed_jobs``; merge-queue.yml then falls back to
+    ``FAILING="${FAILED_JOBS:-build}"`` (misattributing to `build`) and the
+    FAR-2949 coverage-culprit step can no longer match, degrading to a
+    whole-batch hold.
+    """
+    summary_job = (_load_yaml(VALIDATE_YML).get("jobs") or {}).get("summary")
+    assert isinstance(summary_job, dict), "merge-validate.yml: `summary` job missing"
+    steps = [step for step in summary_job.get("steps") or [] if isinstance(step, dict)]
+    report_step = next((s for s in steps if s.get("id") == "report"), None)
+    violations: list[str] = []
+    if report_step is None:
+        violations.append("  the summary `Report failed jobs` step (id: report) is missing")
+    else:
+        run = str(report_step.get("run") or "")
+        if 'record coverage "$R_COVERAGE"' not in run:
+            violations.append("  the summary does not unconditionally record coverage from the job result - a coverage-only failure would empty failed_jobs")
+        if 'if [ "$R_COVERAGE"' in run:
+            violations.append("  the summary still special-cases coverage with a shell `if` guard - it can suppress coverage and empty failed_jobs")
+        env_blob = str(report_step.get("env") or "")
+        if COVERAGE_ADVISORY_VAR in env_blob or COVERAGE_ADVISORY_VAR in run:
+            violations.append("  the summary still consults the advisory variable - advisory belongs in the coverage job, not the summary")
+    assert not violations, "merge-validate.yml summary can empty failed_jobs or hide a coverage failure (FAR-3314):\n" + "\n".join(violations)

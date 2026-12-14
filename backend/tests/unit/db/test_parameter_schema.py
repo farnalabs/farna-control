@@ -1,6 +1,7 @@
 """Unit tests for parameter schema and parameter set data model."""
 
 import uuid
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -147,6 +148,48 @@ class TestParameterSchemaCRUD:
 
         result = await get_schema(mock_session, uuid.uuid4())
         assert result is None
+
+    @pytest.mark.asyncio
+    async def test_get_owned_schema_missing_returns_none(self, mock_session) -> None:
+        from farna.db.crud.parameter_schema import get_owned_schema
+
+        result = await get_owned_schema(mock_session, uuid.uuid4(), uuid.uuid4())
+        assert result is None
+
+    @pytest.mark.asyncio
+    async def test_get_owned_schema_owned_returns_schema(self) -> None:
+        from farna.db.crud.parameter_schema import get_owned_schema
+
+        org_id = uuid.uuid4()
+        session = MagicMock()
+        session.flush = AsyncMock()
+        result_mock = MagicMock()
+        result_mock.scalar_one_or_none.return_value = SimpleNamespace(organisation_id=org_id)
+        session.execute = AsyncMock(return_value=result_mock)
+
+        result = await get_owned_schema(session, uuid.uuid4(), org_id)
+        assert result is not None
+
+    @pytest.mark.asyncio
+    async def test_get_owned_schema_foreign_org_returns_none(self) -> None:
+        from farna.db.crud.parameter_schema import get_owned_schema
+
+        session = MagicMock()
+        session.flush = AsyncMock()
+        result_mock = MagicMock()
+        result_mock.scalar_one_or_none.return_value = SimpleNamespace(organisation_id=uuid.uuid4())
+        session.execute = AsyncMock(return_value=result_mock)
+
+        result = await get_owned_schema(session, uuid.uuid4(), uuid.uuid4())
+        assert result is None
+
+    def test_schema_is_owned_by_predicate(self) -> None:
+        from farna.db.crud.parameter_schema import schema_is_owned_by
+
+        org_id = uuid.uuid4()
+        assert schema_is_owned_by(SimpleNamespace(organisation_id=org_id), org_id) is True
+        assert schema_is_owned_by(SimpleNamespace(organisation_id=uuid.uuid4()), org_id) is False
+        assert schema_is_owned_by(None, org_id) is False
 
     @pytest.mark.asyncio
     async def test_list_schemas(self, mock_session) -> None:

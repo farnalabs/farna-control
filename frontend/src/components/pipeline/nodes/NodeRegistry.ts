@@ -12,6 +12,18 @@ export const PIPELINE_TEAM_NAMES_KEY: InjectionKey<ComputedRef<Record<string, st
   Symbol('pipelineTeamNames')
 
 /**
+ * The connector fields a semantic node badge resolves from.
+ *
+ * The editor loads whole `ConnectorResponse` records; the badges only read an
+ * instance's id and its allowed operations, so the injection key carries this
+ * narrower view rather than the full API record.
+ */
+export interface ConnectorBadgeSource {
+  id: string
+  allowed_operations?: string[]
+}
+
+/**
  * Injection key for the editor's already-loaded connector list.
  *
  * Semantic node badges (FAR-2462) resolve a bound node's connector by
@@ -20,7 +32,7 @@ export const PIPELINE_TEAM_NAMES_KEY: InjectionKey<ComputedRef<Record<string, st
  * the list and the cards inject it; isolated renders resolve no connector
  * rather than inventing one.
  */
-export const PIPELINE_CONNECTORS_KEY: InjectionKey<Ref<Array<Record<string, any>>>> =
+export const PIPELINE_CONNECTORS_KEY: InjectionKey<Ref<Array<ConnectorBadgeSource>>> =
   Symbol('pipelineConnectors')
 
 /**

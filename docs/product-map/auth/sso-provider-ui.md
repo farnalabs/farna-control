@@ -44,49 +44,49 @@ incident-response playbook as the prevention control for IdP-initiated SSO valid
 ## Behaviors
 
 - [x] Admin can view the list of all configured SSO providers with type badges (O / S)
-      <!-- behaviour: sso-provider-ui-01 | tests: none -->
+      <!-- behaviour: sso-provider-ui-01 | tests: backend/tests/bdd/features/auth/sso_admin_crud.feature -->
 - [x] Admin can add an OIDC provider (client ID, client secret, discovery URL, scopes)
-      <!-- behaviour: sso-provider-ui-02 | tests: none -->
+      <!-- behaviour: sso-provider-ui-02 | tests: backend/tests/bdd/features/auth/sso_admin_crud.feature -->
 - [x] Admin can add a SAML 2.0 provider (metadata URL, metadata XML, entity ID)
-      <!-- behaviour: sso-provider-ui-03 | tests: none -->
+      <!-- behaviour: sso-provider-ui-03 | tests: backend/tests/bdd/features/auth/sso_admin_crud.feature -->
 - [x] Provider form shows conditional fields based on selected type (OIDC vs SAML)
-      <!-- behaviour: sso-provider-ui-04 | tests: none -->
+      <!-- behaviour: sso-provider-ui-04 | tests: frontend/src/__tests__/SettingsSsoView.spec.ts::creates a SAML provider carrying metadata fields instead of OIDC fields -->
 - [x] Common fields per provider: name, auto-provision toggle, default role
       (operator/runner); group-to-team mappings are managed through the admin API
       (`PUT`/`GET /api/v1/admin/sso/providers/{provider_id}/group-mappings`), not
       the provider form
-      <!-- behaviour: sso-provider-ui-05 | tests: none -->
+      <!-- behaviour: sso-provider-ui-05 | tests: backend/tests/unit/api/test_admin_sso.py::test_create_oidc_provider, backend/tests/unit/api/test_admin_sso.py::test_create_saml_provider -->
 - [x] Admin can edit, enable/disable, and delete an SSO provider (confirmation dialog)
-      <!-- behaviour: sso-provider-ui-06 | tests: none -->
+      <!-- behaviour: sso-provider-ui-06 | tests: backend/tests/bdd/features/auth/sso_admin_crud.feature, frontend/src/__tests__/SettingsSsoView.spec.ts::asks for confirmation then DELETEs and removes the card -->
 - [x] Admin can test an SSO provider connection – OIDC resolves the discovery URL,
       SAML parses the metadata XML
-      <!-- behaviour: sso-provider-ui-07 | tests: none -->
+      <!-- behaviour: sso-provider-ui-07 | tests: backend/tests/bdd/features/auth/sso_admin_crud.feature -->
 - [x] Adds/edits/deletes/toggles raise audit events
       <!-- behaviour: sso-provider-ui-08 | tests: none -->
 - [x] SSO provider management is admin-only (403 for non-admin)
-      <!-- behaviour: sso-provider-ui-09 | tests: none -->
+      <!-- behaviour: sso-provider-ui-09 | tests: backend/tests/bdd/features/auth/sso_admin_crud.feature, backend/tests/unit/api/test_admin_sso.py::test_requires_admin -->
 - [x] Duplicate provider name → 409 (with FOR UPDATE lock); empty update body → 400;
       invalid provider type/default role → 422; provider not found → 404
-      <!-- behaviour: sso-provider-ui-10 | tests: none -->
+      <!-- behaviour: sso-provider-ui-10 | tests: backend/tests/bdd/features/auth/sso_admin_crud.feature, backend/tests/unit/api/test_admin_sso.py::test_validates_default_role -->
 - [x] ProgrammingError → 501 and SQLAlchemyError → 503 on the admin CRUD routes
-      <!-- behaviour: sso-provider-ui-11 | tests: none -->
+      <!-- behaviour: sso-provider-ui-11 | tests: backend/tests/unit/api/test_admin_sso_coverage_gaps.py::test_create_provider_error_mapping -->
 - [x] OIDC callback exchanges the code, verifies HMAC-signed state (CSRF), and issues a
       JWT pair; SAML ACS parses `SAMLResponse`, validates the assertion, and issues JWTs
-      <!-- behaviour: sso-provider-ui-12 | tests: none -->
+      <!-- behaviour: sso-provider-ui-12 | tests: backend/tests/bdd/features/auth/sso_oidc.feature, backend/tests/bdd/features/auth/sso_saml.feature -->
 - [x] JIT provisioning creates the user with the provider's default role; group
       mappings apply at provisioning time
-      <!-- behaviour: sso-provider-ui-13 | tests: none -->
+      <!-- behaviour: sso-provider-ui-13 | tests: backend/tests/unit/auth/test_sso.py::test_creates_user_when_org_exists, backend/tests/unit/api/test_admin_sso.py::test_adds_new_memberships -->
 - [x] Configured SSO providers surface on the login page as buttons – `LoginView.vue`
       calls `GET /api/v1/auth/sso/providers` on mount and renders an OIDC button per
       advertised provider (linking to `/api/v1/auth/oidc/{provider}/login`) plus a SAML
       button when SAML is enabled; when the feature is unavailable (the pre-auth
       discovery endpoint answers 200 with an empty provider list, never a 401/402)
       or no provider is advertised, the page stays on password login (fails closed)
-      <!-- behaviour: sso-provider-ui-14 | tests: none -->
+      <!-- behaviour: sso-provider-ui-14 | tests: frontend/src/__tests__/LoginView.spec.ts::shows SSO providers in single-org mode when available -->
 - [x] Deleting a provider warns that already-signed-in users are NOT signed out – their
       sessions remain valid until they expire and only new sign-ins through the provider
       are blocked (`settings-sso-delete-session-warning` in the delete-confirmation dialog)
-      <!-- behaviour: sso-provider-ui-15 | tests: none -->
+      <!-- behaviour: sso-provider-ui-15 | tests: frontend/src/__tests__/SettingsSsoView.spec.ts::asks for confirmation then DELETEs and removes the card -->
 
 ## Known Gaps
 
@@ -95,6 +95,23 @@ incident-response playbook as the prevention control for IdP-initiated SSO valid
   renders a locked prompt via `FeatureGate show-disabled`.
 
 ## QA History
+- 2026-12-14: **Improve Architecture product-map walk**: bound 14 of the 15
+  ticked behaviours to the tests that already prove them and cleared their
+  shrink-only baseline entries. The admin CRUD behaviours (list with types,
+  OIDC/SAML create, edit/toggle/delete, connection test, admin-only 403,
+  duplicate/empty/invalid/missing error codes) bind to the executing
+  `auth/sso_admin_crud.feature`; the conditional form fields, delete-session
+  warning and login-page provider buttons bind to their existing Vitest specs;
+  the OIDC/SAML callback JWT pair binds to the `sso_oidc`/`sso_saml` features,
+  while JIT provisioning + group mappings, the SQLAlchemy error mapping and the
+  default-role validation bind to the named unit nodes. Left
+  `sso-provider-ui-08` (audit events) unbound: create, update and delete do
+  assert `append_audit_event` (`test_creates_provider_with_slug_and_audit`,
+  `test_client_secret_encrypted_and_removed_from_updates`,
+  `test_delete_provider_success`), but the toggle audit is the one unasserted
+  sub-case (`test_toggle_provider_flips_enabled` does not assert it), so the
+  behaviour remains frozen in the baseline.
+
 - 2026-10-08: **Improve Architecture product-map walk**: corrected the stale
   deferral that claimed "SCIM deprovisioning [is] not implemented yet". SCIM 2.0
   provisioning (`/scim/v2/*`, `FARNA_CONTROL_SCIM_TOKEN`, the `scim` plan feature) is

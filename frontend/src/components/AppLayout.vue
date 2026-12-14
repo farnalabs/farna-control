@@ -217,7 +217,7 @@ const LICENCE_STATUS_INJECTION_KEY = "modulo:licence-status";
 const { canManageOrgLicence } = useLicenceAccess();
 
 const licenceStatus = useDataFetch<components["schemas"]["LicenseStatusResponse"]>(
-  () => (api as any).GET("/api/v1/admin/license"),
+  () => api.GET("/api/v1/admin/license"),
   {
     initialValue: {
       has_license: false,

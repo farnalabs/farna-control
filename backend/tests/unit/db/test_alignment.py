@@ -10,6 +10,7 @@ proceed so a normal forward upgrade is unaffected.
 from __future__ import annotations
 
 import runpy
+import sys
 from pathlib import Path
 
 import pytest
@@ -284,6 +285,36 @@ def test_module_entrypoint_runs_as_main(monkeypatch: pytest.MonkeyPatch, capsys:
     assert "skipped" in capsys.readouterr().err
 
 
+def test_module_entrypoint_report_mode_reads_sys_argv(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    """``python -m farna.db.alignment --report`` must actually enter report mode.
+
+    ``__main__`` calls ``main()`` with no argument, so ``main`` has to read the
+    real command line from ``sys.argv``.  A regression here made an ahead
+    database exit 78 instead of printing ``ahead``, and the entrypoint's
+    ``|| ALIGNMENT_STATE="ok"`` swallowed it into a migration that crash-looped
+    (FAR-3132).  Driving the module through ``run_name="__main__"`` with
+    ``--report`` in ``sys.argv`` is the only test that covers that path; the
+    entrypoint tests stub ``python`` and the unit tests pass ``argv`` directly.
+    """
+    url = _sqlite_url_with_versions(tmp_path, (_AHEAD_REVISION,))
+    monkeypatch.setenv("DATABASE_ADMIN_URL", url)
+    monkeypatch.delenv("DATABASE_URL", raising=False)
+    # ``run_path`` re-executes the module, so patch the lazily-imported sources
+    # the fresh module reaches for rather than the already-imported ``alignment``.
+    monkeypatch.setattr("farna.db.migration_guard.release_revision_ids", lambda: {"0001_baseline"})
+    monkeypatch.setattr("farna.version.get_version", lambda: "9.9.9")
+    monkeypatch.setattr(sys, "argv", ["farna.db.alignment", "--report"])
+
+    with pytest.raises(SystemExit) as excinfo:
+        runpy.run_path(alignment.__file__, run_name="__main__")
+
+    assert excinfo.value.code == 0
+    captured = capsys.readouterr()
+    assert captured.out == f"{alignment.STATE_AHEAD}\n"
+    assert _AHEAD_REVISION in captured.err
+    assert "9.9.9" in captured.err
+
+
 def test_unreadable_release_tree_is_a_check_error(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     url = _sqlite_url_with_versions(tmp_path, ("0001_baseline",))
 
@@ -294,3 +325,97 @@ def test_unreadable_release_tree_is_a_check_error(tmp_path: Path, monkeypatch: p
 
     with pytest.raises(alignment.AlignmentCheckError, match="could not read the release migration tree"):
         alignment.ensure_release_aligned(url)
+
+
+# ---------------------------------------------------------------------------
+# FAR-3132 / ADR 072 Decision 3: the report mode an entrypoint branches on.
+#
+# The default mode keeps the refusal (``EXIT_DATABASE_AHEAD``) for every caller
+# that does not own the migration decision. ``--report`` is the mode a container
+# entrypoint uses: it prints ONE verdict token on stdout, the loud human reason
+# on stderr, and ALWAYS returns 0 so the entrypoint - not the guard - decides
+# whether to skip the migration.
+# ---------------------------------------------------------------------------
+
+
+def test_evaluate_reports_ahead_for_an_unknown_revision(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    url = _sqlite_url_with_versions(tmp_path, (_AHEAD_REVISION,))
+    monkeypatch.setattr(alignment, "release_revision_ids", lambda: frozenset({"0001_baseline"}))
+
+    assert alignment._evaluate(url)[0] == alignment.STATE_AHEAD
+
+
+def test_evaluate_reports_ok_when_at_or_behind_head(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    url = _sqlite_url_with_versions(tmp_path, ("0001_baseline",))
+    monkeypatch.setattr(alignment, "release_revision_ids", lambda: frozenset({"0001_baseline", "0002_head"}))
+
+    assert alignment._evaluate(url)[0] == alignment.STATE_OK
+
+
+def test_evaluate_fails_open_on_an_unreadable_database(tmp_path: Path) -> None:
+    """Fail open (ADR 072 Decision 6): an unreadable DB is "ok", never "ahead"."""
+    assert alignment._evaluate(f"sqlite:///{tmp_path.as_posix()}/missing-dir/nope.db")[0] == alignment.STATE_OK
+
+
+def test_evaluate_without_a_url_is_ok(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("DATABASE_ADMIN_URL", raising=False)
+    monkeypatch.delenv("DATABASE_URL", raising=False)
+
+    assert alignment._evaluate(None)[0] == alignment.STATE_OK
+
+
+def test_report_mode_ahead_prints_ahead_and_returns_zero(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    """Ahead in report mode: verdict on stdout, reason on stderr, exit 0 (never 78)."""
+    url = _sqlite_url_with_versions(tmp_path, (_AHEAD_REVISION,))
+    monkeypatch.setenv("DATABASE_ADMIN_URL", url)
+    monkeypatch.delenv("DATABASE_URL", raising=False)
+    monkeypatch.setattr(alignment, "release_revision_ids", lambda: frozenset({"0001_baseline"}))
+    monkeypatch.setattr(alignment, "app_version", lambda: "9.9.9")
+
+    status = alignment.main(["--report"])
+
+    assert status == 0
+    captured = capsys.readouterr()
+    assert captured.out == f"{alignment.STATE_AHEAD}\n"
+    # The loud human reason is preserved on stderr for the entrypoint's log.
+    assert _AHEAD_REVISION in captured.err
+    assert "9.9.9" in captured.err
+
+
+def test_report_mode_at_head_prints_ok(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    url = _sqlite_url_with_versions(tmp_path, ("0002_head",))
+    monkeypatch.setenv("DATABASE_ADMIN_URL", url)
+    monkeypatch.setattr(alignment, "release_revision_ids", lambda: frozenset({"0001_baseline", "0002_head"}))
+
+    assert alignment.main(["--report"]) == 0
+    assert capsys.readouterr().out == f"{alignment.STATE_OK}\n"
+
+
+def test_report_mode_unreadable_prints_ok_with_warning(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    """An unreadable DB is fail-open in report mode too, with a loud warning."""
+    monkeypatch.setenv("DATABASE_ADMIN_URL", f"sqlite:///{tmp_path.as_posix()}/missing-dir/nope.db")
+    monkeypatch.delenv("DATABASE_URL", raising=False)
+
+    assert alignment.main(["--report"]) == 0
+    captured = capsys.readouterr()
+    assert captured.out == f"{alignment.STATE_OK}\n"
+    assert "skipped" in captured.err
+
+
+def test_report_mode_without_a_url_prints_ok_with_warning(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    monkeypatch.delenv("DATABASE_ADMIN_URL", raising=False)
+    monkeypatch.delenv("DATABASE_URL", raising=False)
+
+    assert alignment.main(["--report"]) == 0
+    captured = capsys.readouterr()
+    assert captured.out == f"{alignment.STATE_OK}\n"
+    assert "could not run" in captured.err
+
+
+def test_default_mode_still_refuses_ahead(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Regression: the non-report refusal is untouched (the Fly release + launcher use it)."""
+    url = _sqlite_url_with_versions(tmp_path, (_AHEAD_REVISION,))
+    monkeypatch.setenv("DATABASE_ADMIN_URL", url)
+    monkeypatch.setattr(alignment, "release_revision_ids", lambda: frozenset({"0001_baseline"}))
+
+    assert alignment.main([]) == alignment.EXIT_DATABASE_AHEAD

@@ -5486,6 +5486,9 @@ def _upload_step_harness(
         f"FarnaControl-{version}-macos-x86_64.dmg",
         f"farna-control-{version}-compose.tar.gz",
         f"farna-control_{version}_amd64.deb",
+        # FAR-3216: the standalone evidence verifier is part of the canonical
+        # release set, so the upload step requires it like every other asset.
+        "verify_evidence_pack.py",
         "openapi.json",
         "SHA256SUMS",
         "RELEASE_MANIFEST.json",

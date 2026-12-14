@@ -302,7 +302,7 @@ describe('DiscoveryConfigPanel', () => {
     await wrapper.get('[data-testid="system-map-discovery-mode-ai"]').setValue(true)
     await vi.waitFor(() => expect(hasOption(wrapper, 'system-map-discovery-backend', 'backend-1')).toBe(true))
 
-    expect(wrapper.text()).not.toContain('limited to the internal private preview')
+    expect(wrapper.text()).not.toContain('AI-assisted discovery is unavailable')
     expect(wrapper.find('[data-testid="system-map-discovery-no-model-backend"]').exists()).toBe(false)
     expect(wrapper.get('[data-testid="system-map-discovery-mode-ai"]').attributes('disabled')).toBeUndefined()
 

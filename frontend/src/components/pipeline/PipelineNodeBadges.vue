@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
+import type { ConnectorBadgeSource } from './nodes/NodeRegistry'
 
 /**
  * Semantic node badges for the pipeline canvas (FAR-2462).
@@ -31,8 +32,8 @@ type SemanticBadge = {
 }
 
 const props = defineProps<{
-  node: Record<string, any>
-  connectors?: Array<Record<string, any>>
+  node: Record<string, unknown>
+  connectors?: ConnectorBadgeSource[]
 }>()
 
 const { t } = useI18n()
@@ -41,30 +42,36 @@ function nonEmptyString(value: unknown): value is string {
   return typeof value === 'string' && value.trim().length > 0
 }
 
-function isPlainObject(value: unknown): value is Record<string, any> {
+function isPlainObject(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
 
 function connectorBadges(
-  binding: Record<string, any> | null,
-  connectors: Array<Record<string, any>> | undefined,
+  binding: Record<string, unknown> | null,
+  connectors: ConnectorBadgeSource[] | undefined,
 ): SemanticBadge[] {
-  if (!binding || !nonEmptyString(binding.instance_id)) {
+  if (!binding) {
+    return []
+  }
+  const boundInstanceId = binding.instance_id
+  if (!nonEmptyString(boundInstanceId)) {
     return []
   }
 
+  const bindingType = binding.type
   const result: SemanticBadge[] = [
     {
       kind: 'connector',
       label: t('views.PipelineEditorView.semantic_badge_connector'),
-      detail: nonEmptyString(binding.type) ? binding.type : undefined,
+      detail: nonEmptyString(bindingType) ? bindingType : undefined,
       testId: 'pipeline-node-semantic-connector',
     },
   ]
 
-  const connector = connectors?.find((item) => item.id === binding.instance_id)
-  const allowedOperations = Array.isArray(connector?.allowed_operations)
-    ? connector.allowed_operations.filter(nonEmptyString)
+  const connector = connectors?.find((item) => item.id === boundInstanceId)
+  const declaredOperations = connector?.allowed_operations
+  const allowedOperations = Array.isArray(declaredOperations)
+    ? declaredOperations.filter(nonEmptyString)
     : []
 
   if (allowedOperations.length > 0) {
@@ -76,11 +83,12 @@ function connectorBadges(
     })
   }
 
-  if (nonEmptyString(binding.operation) && binding.operation !== 'dispatch') {
+  const operation = binding.operation
+  if (nonEmptyString(operation) && operation !== 'dispatch') {
     result.push({
       kind: 'operation',
       label: t('views.PipelineEditorView.semantic_badge_operation'),
-      detail: binding.operation,
+      detail: operation,
       testId: 'pipeline-node-semantic-operation',
     })
   }
@@ -89,8 +97,8 @@ function connectorBadges(
 }
 
 function dispatchBadges(
-  nodeType: string | undefined,
-  binding: Record<string, any> | null,
+  nodeType: unknown,
+  binding: Record<string, unknown> | null,
 ): SemanticBadge[] {
   if (nodeType !== 'dispatch' || !binding) {
     return []
@@ -114,7 +122,7 @@ function dispatchBadges(
 }
 
 function routerBadges(
-  nodeType: string | undefined,
+  nodeType: unknown,
   routerConfig: unknown,
 ): SemanticBadge[] {
   if (nodeType !== 'router' || !isPlainObject(routerConfig)) {
@@ -137,7 +145,7 @@ function routerBadges(
 }
 
 function hitlBadges(
-  nodeType: string | undefined,
+  nodeType: unknown,
   hitlConfigInput: unknown,
 ): SemanticBadge[] {
   if (nodeType !== 'hitl' || !isPlainObject(hitlConfigInput)) {
@@ -145,21 +153,24 @@ function hitlBadges(
   }
 
   const hitlConfig = hitlConfigInput
+  const gateLabel = hitlConfig.label
   const result: SemanticBadge[] = [
     {
       kind: 'hitl',
       label: t('views.PipelineEditorView.semantic_badge_hitl'),
-      detail: nonEmptyString(hitlConfig.label) ? hitlConfig.label : undefined,
+      detail: nonEmptyString(gateLabel) ? gateLabel : undefined,
       testId: 'pipeline-node-semantic-hitl',
     },
   ]
 
-  const evalCondition = isPlainObject(hitlConfig.eval_condition) ? hitlConfig.eval_condition : null
-  if (evalCondition && nonEmptyString(evalCondition.eval_name)) {
+  const declaredEvalCondition = hitlConfig.eval_condition
+  const evalCondition = isPlainObject(declaredEvalCondition) ? declaredEvalCondition : null
+  const evalName = evalCondition?.eval_name
+  if (evalCondition && nonEmptyString(evalName)) {
     result.push({
       kind: 'eval',
       label: t('views.PipelineEditorView.semantic_badge_eval'),
-      detail: evalCondition.eval_name,
+      detail: evalName,
       testId: 'pipeline-node-semantic-eval',
     })
   }
@@ -169,13 +180,15 @@ function hitlBadges(
 
 const badges = computed<SemanticBadge[]>(() => {
   const node = props.node
-  const binding = isPlainObject(node?.connector_binding) ? node.connector_binding : null
+  const nodeType = node?.node_type
+  const declaredBinding = node?.connector_binding
+  const binding = isPlainObject(declaredBinding) ? declaredBinding : null
 
   return [
     ...connectorBadges(binding, props.connectors),
-    ...dispatchBadges(node?.node_type, binding),
-    ...routerBadges(node?.node_type, node?.router_config),
-    ...hitlBadges(node?.node_type, node?.hitl_config),
+    ...dispatchBadges(nodeType, binding),
+    ...routerBadges(nodeType, node?.router_config),
+    ...hitlBadges(nodeType, node?.hitl_config),
   ]
 })
 </script>

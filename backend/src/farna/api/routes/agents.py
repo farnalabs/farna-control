@@ -55,6 +55,7 @@ from farna.db.crud.agent_runner_binding import (
     list_bindings_for_agent,
     replace_agent_bindings,
 )
+from farna.db.crud.parameter_schema import get_owned_schema
 from farna.db.models.agent import Agent
 from farna.db.models.model_backend import ModelBackend
 from farna.db.models.schema import SchemaVersion
@@ -127,6 +128,10 @@ class AgentCreate(BaseModel):
     agent_commands: list[str] | None = Field(default=None)
     # FAR-900: Agent-level default schema_profile.  Absent/None = verbatim.
     schema_profile: SchemaProfile | None = None
+    # FAR-3313: the parameter schema (``parameter_schemas.id``) whose sets and
+    # overrides the pipeline editor offers for this agent. Persisted when
+    # non-null; ``None`` leaves the agent unbound.
+    parameter_schema_id: uuid.UUID | None = None
 
 
 class AgentUpdate(BaseModel):
@@ -155,6 +160,10 @@ class AgentUpdate(BaseModel):
     input_schema_version: str | None = None
     output_schema_id: uuid.UUID | None = None
     output_schema_version: str | None = None
+    # FAR-3313: parameter schema (re)assignment. ``None`` detaches the binding;
+    # an omitted field leaves the stored value unchanged (the endpoint builds
+    # updates with ``exclude_unset=True``).
+    parameter_schema_id: uuid.UUID | None = None
 
 
 class AgentResponse(BaseModel):
@@ -180,6 +189,10 @@ class AgentResponse(BaseModel):
     required_environment_capabilities: list[str]
     template_id: uuid.UUID | None
     agent_commands: list[str] | None
+    # The parameter schema whose sets/overrides the pipeline editor offers for
+    # this agent (the Agent model already carries it). Optional on the wire so
+    # older pinned payloads that omit it still validate.
+    parameter_schema_id: uuid.UUID | None = None
     # FAR-900: Agent-level default schema_profile.  NULL = verbatim.
     schema_profile: str | None = None
     created_by: uuid.UUID = Field(validation_alias="account_id")
@@ -303,6 +316,32 @@ async def _resolve_schema_binding(
             detail="Referenced schema version not found. Verify the IDs are correct.",
         )
     return schema_id, resolved_version
+
+
+async def _resolve_parameter_schema_ref(
+    session: AsyncSession,
+    *,
+    schema_id: uuid.UUID | None,
+    org_id: uuid.UUID,
+) -> uuid.UUID | None:
+    """Validate an agent's ``parameter_schema_id`` reference for this org.
+
+    ``None`` is an unbound agent (allowed). A non-``None`` id must name an
+    existing, non-deleted ``ParameterSchema`` owned by the caller's
+    organisation; a missing or foreign id is refused with 422 (the same
+    boundary ``_resolve_schema_binding`` enforces for input/output schemas),
+    so a bad reference is a clear validation error rather than a raw FK
+    collision or a cross-tenant pointer.
+    """
+    if schema_id is None:
+        return None
+    schema = await get_owned_schema(session, schema_id, org_id)
+    if schema is None or schema.deleted_at is not None:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail="Referenced parameter schema not found. Verify the ID is correct.",
+        )
+    return schema_id
 
 
 def _normalise_schema_updates(updates: dict[str, Any]) -> dict[str, Any]:
@@ -465,6 +504,11 @@ async def create_agent_endpoint(
             await set_rls_org(session, principal.organisation_id)
             input_ver = req.input_schema_version or "latest"
             output_ver = req.output_schema_version or "latest"
+            parameter_schema_id = await _resolve_parameter_schema_ref(
+                session,
+                schema_id=req.parameter_schema_id,
+                org_id=principal.organisation_id,
+            )
             agent = await create_agent(
                 session,
                 org_id=principal.organisation_id,
@@ -492,6 +536,7 @@ async def create_agent_endpoint(
                 prompt_always_visible=req.prompt_always_visible,
                 required_environment_capabilities=req.required_environment_capabilities,
                 schema_profile=req.schema_profile,
+                parameter_schema_id=parameter_schema_id,
             )
     except IntegrityError:
         _log.exception(_CODE_AGENTS_CREATE_AGENT_ENDPOINT)
@@ -666,6 +711,16 @@ async def _write_agent_patch(
         async with session.begin():
             await set_rls_org(session, principal.organisation_id)
             await _apply_schema_binding_updates(session, updates, org_id=principal.organisation_id)
+            # FAR-3313: an explicit ``parameter_schema_id`` (a UUID to
+            # (re)assign, or an explicit ``null`` to clear) is validated
+            # against this org before the write; an omitted key is absent from
+            # ``updates`` and therefore leaves the stored value unchanged.
+            if "parameter_schema_id" in updates:
+                updates["parameter_schema_id"] = await _resolve_parameter_schema_ref(
+                    session,
+                    schema_id=updates["parameter_schema_id"],
+                    org_id=principal.organisation_id,
+                )
             updated = await update_agent(session, agent_id, updates)
             if updated is None:
                 raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=_MSG_AGENT_NOT_FOUND)

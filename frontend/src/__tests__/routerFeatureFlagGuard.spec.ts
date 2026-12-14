@@ -13,8 +13,15 @@ vi.mock('vue-router', async () => {
 // ~666-677). The guard reads the plan store, so we stub it with a deterministic
 // featureEnabled/loaded so the flag-gated redirect branch (and the plan-fetch
 // branch when the plan is not yet loaded) is exercised without a live backend.
-const { planStoreStub, featureEnabled } = vi.hoisted(() => {
+const { planStoreStub, featureEnabled, resolveFeatureFlag } = vi.hoisted(() => {
   const featureEnabled = vi.fn((_name: string) => true)
+  // FAR-3298: the guard reads the RESOLVED flag (with its reason), not the bare
+  // boolean, so a refused navigation can name why. Default: entitled.
+  const resolveFeatureFlag = vi.fn((name: string) => ({
+    name,
+    enabled: featureEnabled(name),
+    reason: 'entitled' as string,
+  }))
   const planStoreStub = {
     loaded: true,
     features: {} as Record<string, unknown>,
@@ -22,10 +29,11 @@ const { planStoreStub, featureEnabled } = vi.hoisted(() => {
     userPermissions: [] as string[],
     isAtMinimumTier: () => true,
     featureEnabled,
+    resolveFeatureFlag,
     fetchPermissions: vi.fn(async () => {}),
     fetchPlan: vi.fn(async () => {}),
   }
-  return { planStoreStub, featureEnabled }
+  return { planStoreStub, featureEnabled, resolveFeatureFlag }
 })
 
 vi.mock('../stores/planStore', () => ({
@@ -57,6 +65,11 @@ beforeEach(() => {
   setActivePinia(createPinia())
   clearAccessToken()
   featureEnabled.mockReturnValue(true)
+  resolveFeatureFlag.mockImplementation((name: string) => ({
+    name,
+    enabled: featureEnabled(name),
+    reason: 'entitled' as string,
+  }))
   planStoreStub.loaded = true
   planStoreStub.devMode = false
   planStoreStub.userPermissions = []
@@ -93,16 +106,63 @@ describe('FAR-656: manifest route feature_flag guard', () => {
     await router.push({ name: 'dashboard' })
     planStoreStub.loaded = false
     featureEnabled.mockReturnValue(false)
+    resolveFeatureFlag.mockImplementation((name: string) => ({
+      name,
+      enabled: false,
+      reason: 'unknown',
+    }))
     await router.push({ name: 'admin-notification-delivery' })
-    expect(router.currentRoute.value.name).toBe('dashboard')
     expect(planStoreStub.fetchPlan).toHaveBeenCalled()
+    // Never the silent Dashboard bounce: an unresolved plan is its own state.
+    expect(router.currentRoute.value.name).toBe('locked-route')
+    expect(router.currentRoute.value.query.reason).toBe('feature_unknown')
   }, 20_000)
 
-  it('redirects the route when an explicit override disables the flag', async () => {
+  it('lands on the locked page, naming the instance, when the flag is disabled (FAR-3298)', async () => {
+    // The old guard bounced silently to the Dashboard, which read as a broken
+    // application. A disabled flag now lands on the locked page with the flag
+    // and its reason, so the page can say who can lift it.
     setAccessToken(adminToken())
     await router.push({ name: 'dashboard' })
     featureEnabled.mockReturnValue(false)
+    resolveFeatureFlag.mockImplementation((name: string) => ({
+      name,
+      enabled: false,
+      reason: 'disabled-by-instance',
+    }))
     await router.push({ name: 'admin-notification-delivery' })
-    expect(router.currentRoute.value.name).toBe('dashboard')
+    const current = router.currentRoute.value
+    expect(current.name).toBe('locked-route')
+    expect(current.query.reason).toBe('feature_instance')
+    expect(current.query.flag).toBe('webhook_notification_log')
+    expect(current.query.from).toBe('/admin/notification-delivery')
+  }, 20_000)
+
+  it('distinguishes an organisation override from an instance disable (FAR-3298)', async () => {
+    setAccessToken(adminToken())
+    await router.push({ name: 'dashboard' })
+    featureEnabled.mockReturnValue(false)
+    resolveFeatureFlag.mockImplementation((name: string) => ({
+      name,
+      enabled: false,
+      reason: 'disabled-by-organisation',
+    }))
+    await router.push({ name: 'admin-notification-delivery' })
+    expect(router.currentRoute.value.name).toBe('locked-route')
+    expect(router.currentRoute.value.query.reason).toBe('feature_organisation')
+  }, 20_000)
+
+  it('routes an unresolved plan to the retry state, never the Dashboard (FAR-3298)', async () => {
+    setAccessToken(adminToken())
+    await router.push({ name: 'dashboard' })
+    featureEnabled.mockReturnValue(false)
+    resolveFeatureFlag.mockImplementation((name: string) => ({
+      name,
+      enabled: false,
+      reason: 'unknown',
+    }))
+    await router.push({ name: 'admin-notification-delivery' })
+    expect(router.currentRoute.value.name).toBe('locked-route')
+    expect(router.currentRoute.value.query.reason).toBe('feature_unknown')
   }, 20_000)
 })

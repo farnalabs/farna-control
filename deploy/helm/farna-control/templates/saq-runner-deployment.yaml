@@ -8,6 +8,9 @@ metadata:
     app.kubernetes.io/component: saq-runner
 spec:
   replicas: {{ .Values.saqRunner.replicaCount }}
+  {{- with .Values.saqRunner.minReadySeconds }}
+  minReadySeconds: {{ . }}
+  {{- end }}
   selector:
     matchLabels:
       {{- include "farna-control.selectorLabels" . | nindent 6 }}
@@ -44,6 +47,10 @@ spec:
         fsGroup: 1000
         seccompProfile:
           type: RuntimeDefault
+      {{- with .Values.saqRunner.terminationGracePeriodSeconds }}
+      # FAR-3132: pod-level drain window (outlasts this workload's shutdown).
+      terminationGracePeriodSeconds: {{ . }}
+      {{- end }}
       containers:
         - name: saq-runner
           image: {{ include "farna-control.image" (dict "image" .Values.saqRunner.image "appVersion" .Chart.AppVersion) | quote }}
@@ -76,8 +83,13 @@ spec:
                 secretKeyRef:
                   name: {{ include "farna-control.fullname" . }}-secrets
                   key: FERNET_KEY
+            # FAR-3132: the migration Job owns the schema; the workers never
+            # migrate (their command bypasses entrypoint.sh, but this is
+            # explicit so a future image that honours it stays single-owner).
+            - name: FARNA_CONTROL_SKIP_BOOT_MIGRATION
+              value: {{ ternary "1" "0" .Values.migration.enabled | quote }}
             {{- range $key, $value := .Values.saqRunner.env }}
-            {{- if and (ne $key "DATABASE_URL") (ne $key "FARNA_CONTROL_SYSTEM_DATABASE_URL") (ne $key "REDIS_URL") (ne $key "SECRET_KEY") (ne $key "FERNET_KEY") (ne $key "SAQ_AUTH_USERNAME") (ne $key "SAQ_AUTH_PASSWORD") }}
+            {{- if and (ne $key "DATABASE_URL") (ne $key "FARNA_CONTROL_SYSTEM_DATABASE_URL") (ne $key "REDIS_URL") (ne $key "SECRET_KEY") (ne $key "FERNET_KEY") (ne $key "SAQ_AUTH_USERNAME") (ne $key "SAQ_AUTH_PASSWORD") (ne $key "FARNA_CONTROL_SKIP_BOOT_MIGRATION") }}
             - name: {{ $key }}
               value: {{ $value | quote }}
             {{- end }}

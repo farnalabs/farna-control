@@ -22,7 +22,9 @@ on:
   #   Tier 1b testcontainers, full frontend vitest + WCAG + build, the
   #   Playwright mobile-nav / visual-token / canvas @visual / route-coverage
   #   gates, the Bundled Runner docker harness (FAR-773), SonarCloud (scan and
-  #   its new-code quality gate) and the changed-lines coverage gate.
+  #   its new-code quality gate) and the changed-lines coverage gate for the
+  #   BACKEND (the frontend leg of that gate now also runs per PR, in
+  #   `frontend-lint` - see that job's comment).
   #
   # ONE deliberate exception to "the train owns the whole-repo suites": the
   # backend architecture suite ALSO runs per PR, as the `backend-architecture`
@@ -583,6 +585,29 @@ jobs:
         # ~13-minute `tests/architecture/` suite; the train still runs the whole
         # suite on the composed tree as the final proof.
         run: uv run --no-build --no-sync python -m pytest tests/architecture/test_brand_consistency.py -q --tb=short --timeout=120 -W "error::pytest.PytestUnraisableExceptionWarning" --disable-warnings
+      - name: Ticket-id comment scanner (repo-wide)
+        # BLOCKING, and deliberately in the unconditional `backend-lint` job rather
+        # than in `backend-architecture`. The scanner's real-tree test walks BOTH
+        # `backend/src` and `frontend/src` comments/docstrings and fails on any NEW
+        # bracketed Linear ticket id, but `backend-architecture` is gated on
+        # `needs.changes.outputs.backend == 'true'`, which is FALSE for a PR whose
+        # every file is under `frontend/` or is markdown/docs. PR #4299 (a
+        # frontend-only change that added a bracketed id to
+        # `frontend/src/components/FeatureGate.vue`) and PR #4300 (the backend
+        # equivalent, in `backend/src/farna/api/middleware/sensitive_mask.py`)
+        # both passed every PR check and then failed the merge train at
+        # `tests/unit/scripts/test_run_check_ticket_id_comments.py::test_repository_tree_has_no_new_bracketed_ticket_ids`
+        # (train runs 49216830878, 49223255224), withholding the whole composed
+        # batch for a one-line comment. The pre-commit hook catches it only when a
+        # contributor has installed the hooks; this makes the PR itself the gate.
+        #
+        # This runs the ONE scanner file, never the whole `tests/unit/scripts/`
+        # directory (that is the merge train's `backend-unit` job): the sibling
+        # script tests are unrelated to this class and would add minutes to every
+        # PR. The real-tree scan is ~1400 files; it measured 57 s on a Windows
+        # workstation (antivirus-dominated) and is a few seconds on the Linux
+        # runner, so it is cheap beside the rest of this job.
+        run: uv run --no-build --no-sync python -m pytest tests/unit/scripts/test_run_check_ticket_id_comments.py -q --tb=short --timeout=300 -W "error::pytest.PytestUnraisableExceptionWarning" --disable-warnings
       - name: Trivy filesystem scan (dependency CVEs + misconfigs)
         uses: aquasecurity/trivy-action@d2a0b60797ff03db6132bd4e2b293f9b37081297
         # Pin the vulnerability DB to the canonical GHCR repository instead of
@@ -761,12 +786,10 @@ jobs:
         run: uv run --no-build --no-sync pytest tests/architecture/ -q --tb=short --timeout=300 -n auto -W "error::pytest.PytestUnraisableExceptionWarning" --disable-warnings
 
   frontend-lint:
-    # The PR-tier frontend gate: ESLint, vue-tsc, and the cheap ratchet
-    # guards (the no-explicit-any suppression baseline, the complexity budget
-    # and the design-system baseline). Everything
-    # else the frontend needs (the full vitest suite with coverage, WCAG
-    # contrast, the production build) runs in merge-validate.yml on the composed
-    # train branch.
+    # The PR-tier frontend gate: ESLint, vue-tsc, the cheap ratchet guards
+    # (the no-explicit-any suppression baseline, the complexity budget and the
+    # design-system baseline), and the changed-lines coverage gate over the
+    # PR's own vitest coverage report.
     #
     # The ratchet guards are vitest specs, but they are pure-JS file scans that
     # finish in seconds, so the fast PR tier can afford them - and they must run
@@ -774,13 +797,33 @@ jobs:
     # hand-rolled primitive and only fail when the merge train validated the
     # whole batch, costing a full train cycle (merge-train run 46816628155).
     #
+    # The changed-lines coverage gate is the SAME gate the train's `coverage`
+    # job runs (scripts/run_coverage_gate.py: 98% line and 98% branch on changed
+    # lines), applied at PR tier to the JavaScript report. Measured over 28
+    # completed merge-train runs on 2026-12-14: 17 failed, and changed-lines
+    # coverage was the most common failing job (10 of the 17); every such
+    # failure was JavaScript branch coverage (run 49204910858: 92.2% line /
+    # 72.3% branch; 49228722020: 96.8% branch; 49242089122: 23 uncovered
+    # entries in useModelBackendForm.ts and ModelBackendFields.vue). NOT ONE of
+    # those PRs had run any frontend test at PR tier, so the culprit was only
+    # found after a ~28 minute train and then held for an hour. The PR tier now
+    # enforces the gate, so the failure lands on the PR that caused it. The
+    # train still runs the same gate on the composed tree as the final proof.
+    #
+    # `--allow-missing-reports` covers the absent Python report (this job
+    # produces none - the Python leg stays the train's), and the gate step fails
+    # closed if the JS report itself is missing so the JavaScript leg can never
+    # be skipped silently. This gate is ENFORCED, never advisory.
+    #
     # The type-check is the expensive half (~1 min) and the lint ~25 s, both
-    # measured on ubicloud-standard-2; the dependency install is cached.
+    # measured on ubicloud-standard-2; the dependency install is cached. The
+    # vitest coverage run is the expensive addition, which is why the job
+    # timeout is 22 minutes rather than 10.
     name: Frontend lint and type-check
     needs: [current-head-gate, changes]
     if: needs.current-head-gate.outputs.current == 'true'
     runs-on: ubicloud-standard-2
-    timeout-minutes: 10
+    timeout-minutes: 22
     defaults:
       run:
         working-directory: frontend
@@ -788,6 +831,9 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         if: needs.changes.outputs.frontend == 'true'
         with:
+          # Full history so the three-dot diff to origin/<base> resolves for the
+          # changed-lines gate (diff-cover needs the merge base).
+          fetch-depth: 0
           persist-credentials: false
       - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1
         if: needs.changes.outputs.frontend == 'true'
@@ -814,6 +860,53 @@ jobs:
       - name: Frontend architecture guards (complexity budget + design system)
         if: needs.changes.outputs.frontend == 'true'
         run: pnpm exec vitest run src/__tests__/complexity-budget.spec.ts src/__tests__/design-system-guard.spec.ts
+      - name: Unit tests with coverage (source for the changed-lines gate)
+        # The whole vitest suite with v8 coverage: the npm script is
+        # `vitest run src --pool=threads --maxWorkers=4 --coverage`, and
+        # frontend/vite.config.ts writes `coverage/lcov.info` for Sonar and the
+        # changed-lines gate. Same suite the train runs; it is the data the
+        # coverage step below consumes, so it must stay before that step.
+        if: needs.changes.outputs.frontend == 'true'
+        run: pnpm run test:unit:coverage
+      - uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78
+        if: needs.changes.outputs.frontend == 'true'
+        with:
+          python-version: "3.12"
+          enable-cache: true
+      - name: Changed-lines coverage gate (frontend)
+        # The repo's own gate (scripts/run_coverage_gate.py), run from the repo
+        # root because it resolves the report and the diff itself. diff-cover is
+        # pinned to the version merge-validate.yml's `coverage` job installs
+        # (10.5.1) and supplied in a throwaway uv environment, because this job
+        # has no Backend virtualenv to install it into.
+        #
+        # `--allow-missing-reports` is REQUIRED (this job produces no Python
+        # report; the Python leg belongs to the train), and the `test -f` guard
+        # keeps the JavaScript leg fail-closed: `--allow-missing-reports` would
+        # otherwise also tolerate an absent JS report and pass with nothing
+        # checked.
+        #
+        # `github.base_ref` is empty on `workflow_dispatch`, so fall back to
+        # `main` rather than letting an empty ref reach git or the gate. A
+        # manual dispatch on a release branch therefore compares against `main`
+        # (the whole branch), which is acceptable because release-unified only
+        # gates on Schema freshness and does not run this workflow's frontend
+        # gate - documenting the bound rather than trying to infer a base.
+        if: needs.changes.outputs.frontend == 'true'
+        shell: bash
+        working-directory: .
+        env:
+          BASE_REF: ${{ github.base_ref }}
+        run: |
+          BASE_REF="${BASE_REF:-main}"
+          test -f frontend/coverage/lcov.info || { echo "::error::frontend/coverage/lcov.info was not produced; the changed-lines coverage gate cannot run"; exit 1; }
+          git fetch --no-tags origin "${BASE_REF}:refs/remotes/origin/${BASE_REF}"
+          # --no-sync/--no-build + an exact pin (S8541/S8544): no dependency
+          # build scripts run and the one dependency is a verified version.
+          uv run --no-project --no-sync --no-build --with diff-cover==10.5.1 python scripts/run_coverage_gate.py \
+            --compare-branch "origin/${BASE_REF}" \
+            --js-report frontend/coverage/lcov.info \
+            --allow-missing-reports
 
   schema-freshness:
     # Regenerates frontend/src/lib/api/schema.ts from the backend's OpenAPI and
@@ -923,6 +1016,28 @@ jobs:
         run: python scripts/copy_consistency.py --self-test
       - name: Customer copy
         run: python scripts/copy_consistency.py --customer-copy README.md CONTRIBUTING.md SECURITY.md
+
+  scim-frontdoor-parity:
+    # FAR-3235: every shipped reverse proxy must route /scim/ to the API, so an
+    # IdP SCIM request can never fall through to the SPA and be answered
+    # 200 text/html (FAR-2956). The check DISCOVERS nginx front doors under
+    # deploy/ (and frontend/Dockerfile*) and fails on an unregistered one, so a
+    # new proxy cannot ship without the route. It is stdlib-only and ~1s, so it
+    # runs on every PR (like copy-consistency) rather than behind a path filter:
+    # a new front door under a path nobody gated is exactly the drift it must
+    # catch, and an always-on job has no fail-open detector to get wrong.
+    name: SCIM front door parity
+    runs-on: ubicloud-standard-2
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: Check SCIM front-door parity
+        run: python scripts/check_scim_frontdoor_parity.py
 
   migration-heads-check:
     name: Check migration heads
@@ -1248,6 +1363,16 @@ jobs:
           fi
           git rev-parse --verify --quiet "$BASE" >/dev/null || { echo "::error::cannot resolve the ratchet base ${BASE}; refusing to report a pass"; exit 1; }
           uv run --no-build --project backend --no-sync python scripts/run_check_ratchet_baseline.py --base "$BASE"
+      # The merge queue merges on GitHub, which never runs pre-commit, so a PR
+      # that introduces a new bracketed Linear ticket id in a production
+      # comment/docstring (e.g. `(FAR-1234)`) lands green and then fails the
+      # shrink-only `check-ticket-id-comments` ratchet for every local commit.
+      # This step is that gate's CI-side enforcement (same command as the hook,
+      # run from the repo root) so the ratchet cannot be reintroduced silently.
+      - name: No new bracketed ticket ids in production comments (shrink-only ratchet)
+        working-directory: .
+        shell: bash
+        run: uv run --no-build --project backend --no-sync python scripts/run_check_ticket_id_comments.py
       - name: Scheduled-workflow manifest declares every schedule
         if: needs.changes.outputs.workflow_contract == 'true'
         working-directory: backend
@@ -1612,7 +1737,7 @@ jobs:
     # with no `if:`, so it runs - and can fail - on every pull_request and must
     # stay listed here. `sonarcloud` (FAR-2949) is PR-only and CAN fail on a
     # pull_request, so its failure must reach the Branch Fixer and it is listed.
-    needs: [current-head-gate, changes, backend-lint, uv-lock-check, backend-affected-tests, backend-architecture, frontend-lint, schema-freshness, gitleaks, copy-consistency, migration-heads-check, e2e-route-methods-check, transport-policy, contract-roundtrip, break-glass-deploy-gate, sonarcloud, renovate-config, workflow-contract]
+    needs: [current-head-gate, changes, backend-lint, uv-lock-check, backend-affected-tests, backend-architecture, frontend-lint, schema-freshness, gitleaks, copy-consistency, scim-frontdoor-parity, migration-heads-check, e2e-route-methods-check, transport-policy, contract-roundtrip, break-glass-deploy-gate, sonarcloud, renovate-config, workflow-contract]
     runs-on: ubicloud-standard-2
     permissions:
       actions: write
@@ -2044,7 +2169,7 @@ jobs:
     # (`github.event_name == 'pull_request' && ...`) never runs on a push or
     # dispatch to main, so it cannot fail there.
     if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main' && always()
-    needs: [current-head-gate, changes, backend-lint, uv-lock-check, backend-affected-tests, backend-architecture, frontend-lint, schema-freshness, gitleaks, copy-consistency, migration-heads-check, e2e-route-methods-check, transport-policy, contract-roundtrip, break-glass-deploy-gate, renovate-config, workflow-contract]
+    needs: [current-head-gate, changes, backend-lint, uv-lock-check, backend-affected-tests, backend-architecture, frontend-lint, schema-freshness, gitleaks, copy-consistency, scim-frontdoor-parity, migration-heads-check, e2e-route-methods-check, transport-policy, contract-roundtrip, break-glass-deploy-gate, renovate-config, workflow-contract]
     runs-on: ubicloud-standard-2
     permissions:
       actions: write

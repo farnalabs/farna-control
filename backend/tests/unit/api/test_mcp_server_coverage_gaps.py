@@ -1294,6 +1294,75 @@ class TestSimpleToolErrorHandlers(_AuthContext):
             result = await create_agent(name="a", prompt_template="p")
         assert result["error"] == "migration_required"
 
+    async def test_create_agent_rejects_missing_parameter_schema(self) -> None:
+        schema_id = uuid.uuid4()
+        with (
+            patch.object(ms, "validate_current_auth", new=AsyncMock(return_value=True)),
+            patch("farna.db.crud.parameter_schema.get_schema", new=AsyncMock(return_value=None)),
+            patch("farna.db.crud.agent.create_agent", new=AsyncMock()) as mock_create,
+        ):
+            result = await create_agent(name="a", prompt_template="p", parameter_schema_id=str(schema_id))
+        assert result == {
+            "error": "validation_failed",
+            "detail": f"Referenced parameter schema not found: {schema_id}",
+        }
+        mock_create.assert_not_called()
+
+    async def test_create_agent_rejects_foreign_org_parameter_schema(self) -> None:
+        """A schema owned by another org is treated as not found (FAR-3313)."""
+        schema_id = uuid.uuid4()
+        foreign = SimpleNamespace(id=schema_id, organisation_id=uuid.uuid4(), deleted_at=None)
+        with (
+            patch.object(ms, "validate_current_auth", new=AsyncMock(return_value=True)),
+            patch("farna.db.crud.parameter_schema.get_schema", new=AsyncMock(return_value=foreign)),
+            patch("farna.db.crud.agent.create_agent", new=AsyncMock()) as mock_create,
+        ):
+            result = await create_agent(name="a", prompt_template="p", parameter_schema_id=str(schema_id))
+        assert result == {
+            "error": "validation_failed",
+            "detail": f"Referenced parameter schema not found: {schema_id}",
+        }
+        mock_create.assert_not_called()
+
+    async def test_create_agent_rejects_soft_deleted_parameter_schema(self) -> None:
+        """A soft-deleted schema in this org is rejected as not found (FAR-3313)."""
+        schema_id = uuid.uuid4()
+        soft_deleted = SimpleNamespace(
+            id=schema_id,
+            organisation_id=_ORG_ID,
+            deleted_at=datetime(2025, 1, 1, tzinfo=UTC),
+        )
+        with (
+            patch.object(ms, "validate_current_auth", new=AsyncMock(return_value=True)),
+            patch("farna.db.crud.parameter_schema.get_schema", new=AsyncMock(return_value=soft_deleted)),
+            patch("farna.db.crud.agent.create_agent", new=AsyncMock()) as mock_create,
+        ):
+            result = await create_agent(name="a", prompt_template="p", parameter_schema_id=str(schema_id))
+        assert result == {
+            "error": "validation_failed",
+            "detail": f"Referenced parameter schema not found: {schema_id}",
+        }
+        mock_create.assert_not_called()
+
+    async def test_create_agent_binds_valid_parameter_schema(self) -> None:
+        schema = SimpleNamespace(id=uuid.uuid4(), organisation_id=_ORG_ID, deleted_at=None)
+        agent = SimpleNamespace(id=uuid.uuid4(), name="a", description=None, is_executable=True, created_at=None)
+        with (
+            patch.object(ms, "validate_current_auth", new=AsyncMock(return_value=True)),
+            patch("farna.db.crud.parameter_schema.get_schema", new=AsyncMock(return_value=schema)),
+            patch("farna.db.crud.agent.create_agent", new=AsyncMock(return_value=agent)) as mock_create,
+        ):
+            result = await create_agent(name="a", prompt_template="p", parameter_schema_id=str(schema.id))
+        assert result["id"] == str(agent.id)
+        assert mock_create.await_args is not None
+        assert mock_create.await_args.kwargs["parameter_schema_id"] == schema.id
+
+    async def test_create_agent_invalid_parameter_schema_id(self) -> None:
+        with patch.object(ms, "validate_current_auth", new=AsyncMock(return_value=True)):
+            result = await create_agent(name="a", prompt_template="p", parameter_schema_id="not-a-uuid")
+        assert result["error"] == "invalid_id"
+        assert result["field"] == "parameter_schema_id"
+
     async def test_get_integration_status_internal_error(self) -> None:
         with (
             patch.object(ms, "validate_current_auth", new=AsyncMock(return_value=True)),

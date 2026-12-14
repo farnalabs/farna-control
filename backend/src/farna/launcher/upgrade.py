@@ -3117,14 +3117,26 @@ def _verify_release_stage(manifest_file: Path, signature_file: Path, tarball: Pa
     return release_manifest
 
 
+# FAR-3216: release-side assets that are published beside the bundle but carry
+# no version in their name, so the version-delimited shape below cannot
+# recognise them. A manifest that lists one must not expect it inside the
+# bundle tarball.
+_UNVERSIONED_SIBLING_ASSETS = frozenset({"verify_evidence_pack.py"})
+
+
 def _is_sibling_release_asset(name: str, release: str, bundle_dir: Path) -> bool:
     """Is *name* another download of this release, rather than a bundle member?
 
-    All three must hold: a bare filename (a release asset name has no path),
-    carrying this release's version delimited as release assets are named
-    (``-<v>-`` or ``_<v>_``), and nothing of that name in the extracted bundle.
-    Anything else is a bundle member, so a missing one still refuses.
+    A sibling release asset is a bare filename (a release asset name has no
+    path) accepted in one of two shapes: a KNOWN unversioned release asset
+    (:data:`_UNVERSIONED_SIBLING_ASSETS`, e.g. the standalone evidence
+    verifier), or a name carrying this release's version delimited as release
+    assets are named (``-<v>-`` or ``_<v>_``). In both cases nothing of that
+    name may exist in the extracted bundle: a same-named file there is a bundle
+    member. Anything else is a bundle member, so a missing one still refuses.
     """
+    if name in _UNVERSIONED_SIBLING_ASSETS:
+        return not os.path.lexists(bundle_dir / name)
     version = re.escape(release.removeprefix("bundle-v"))
     if re.fullmatch(rf"[A-Za-z0-9._-]*[-_]{version}[-_][A-Za-z0-9._-]*", name) is None:
         return False
