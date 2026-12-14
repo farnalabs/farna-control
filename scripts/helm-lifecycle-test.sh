@@ -511,8 +511,7 @@ kubectl -n "$NAMESPACE" delete pod evidence-roll-client --ignore-not-found >/dev
 # The client pod probes the backend Service on its in-cluster plain-HTTP port;
 # TLS terminates at the ingress, so clear text is intended for this hop.
 CLIENT_URL="http://${BACKEND_SVC}:8000/healthz"  # NOSONAR shell:S5332: in-cluster Service health probe over the pod's plain-HTTP port
-kubectl -n "$NAMESPACE" run evidence-roll-client --image=farna-lifecycle/stub:v1 --restart=Never --command -- \
-  python -c "$CLIENT_PY" "$CLIENT_URL" 100 >/dev/null
+kubectl -n "$NAMESPACE" run evidence-roll-client --image=farna-lifecycle/stub:v1 --restart=Never --command -- python -c "$CLIENT_PY" "$CLIENT_URL" 100 >/dev/null  # NOSONAR shell:S5332: in-cluster Service health probe over the pod's plain-HTTP port
 # Run the upgrade in the background and poll the backend pod count so we can
 # prove maxSurge 1 actually created a third (surge) pod - the pod the RWO PVC
 # would have blocked. This is the surge behaviour moved out of FAR-3132.
