@@ -234,9 +234,12 @@ _EXCLUDE_PATTERNS: list[str] = [
     # so every changed line would otherwise register as "0% unmeasured".
     # Observed on merge-train run 49158647016: the run failed at 64.6% solely
     # because ``docs/examples/evidence-pack/generate_sample.py`` (120 executable
-    # lines) was counted as production source. This entry subsumes the older,
-    # narrower ``docs/api/examples/**`` pattern below, which is deliberately kept
-    # rather than removed so the matching set does not churn.
+    # lines) was counted as production source. This entry subsumes BOTH narrower
+    # entries that follow it: ``docs/api/examples/**`` (the oldest exclusion) and
+    # ``docs/examples/**`` (added by PR #4282 as its own immediate fix while that
+    # PR was in flight). Both are deliberately kept rather than removed, so the
+    # matching set does not churn and the list still reads as one class with its
+    # two historical instances.
     "docs/**",
     "docs/api/examples/**",
     # Docs example scripts outside ``docs/api/examples/**`` (e.g. the synthetic

@@ -945,12 +945,20 @@ def test_documentation_trees_are_excluded_from_the_gate():
     gate at 64.6% solely because
     ``docs/examples/evidence-pack/generate_sample.py`` (120 executable lines) was
     counted as production source. Only ``docs/api/examples/**`` was excluded, so
-    any docs PR that adds a runnable example was charged at 0%. Production source
-    outside ``docs/`` stays gated.
+    any docs PR that adds a runnable example was charged at 0%. The general
+    ``docs/**`` entry subsumes both narrower historical instances —
+    ``docs/api/examples/**`` and ``docs/examples/**`` — and all three coexist,
+    because the narrower entries are kept so the matching set does not churn.
+    Production source outside ``docs/`` stays gated.
     """
     assert mod._is_excluded("docs/examples/evidence-pack/generate_sample.py") is True
     assert mod._is_excluded("docs/api/examples/python.py") is True
     assert mod._is_excluded("docs/security/sample_probe.py") is True
+    # All three entries coexist: neither narrower instance was removed when the
+    # general one landed, and they must keep matching as one class.
+    assert "docs/**" in mod._EXCLUDE_PATTERNS
+    assert "docs/examples/**" in mod._EXCLUDE_PATTERNS
+    assert "docs/api/examples/**" in mod._EXCLUDE_PATTERNS
     # Real production source must still be gated.
     assert mod._is_excluded("backend/src/farna/settings.py") is False
 
