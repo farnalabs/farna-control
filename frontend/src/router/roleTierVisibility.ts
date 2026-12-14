@@ -27,6 +27,41 @@
 /** Why a navigation was refused by a gate that can explain itself. */
 export type RoleTierLockReason = 'entitlement' | 'role' | 'system_admin'
 
+/** The locked-page reasons a disabled feature flag produces. */
+export type FeatureLockedReason =
+  | 'feature_instance'
+  | 'feature_organisation'
+  | 'feature_unknown'
+
+/**
+ * The reason a route is locked, as the locked page (`LockedRouteView`) reads
+ * it from `reason`. `feature_*` values are the flag-gate reasons; the rest are
+ * the role / entitlement / instance-admin refusals.
+ */
+export type LockedRouteReason =
+  | 'entitlement'
+  | 'role'
+  | 'system_admin'
+  | FeatureLockedReason
+
+/** A feature-flag reason that means the flag is off (not the enabled case). */
+export type DisabledFeatureFlagReason =
+  | 'disabled-by-instance'
+  | 'disabled-by-organisation'
+  | 'unknown'
+
+/** The locked-page reason for a resolved-but-disabled feature flag. */
+export function featureLockReason(reason: DisabledFeatureFlagReason): FeatureLockedReason {
+  switch (reason) {
+    case 'disabled-by-organisation':
+      return 'feature_organisation'
+    case 'disabled-by-instance':
+      return 'feature_instance'
+    case 'unknown':
+      return 'feature_unknown'
+  }
+}
+
 /**
  * Why a navigation was bounced to the dashboard. Both are deliberately silent
  * refusals whose cause cannot be stated truthfully — see the FAR notes on each

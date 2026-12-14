@@ -1,4 +1,5 @@
 import manifest from '@/manifest.yaml'
+import { hydrateManifestMeta, type ManifestHydrationMeta } from '../router/manifestHydration'
 
 export interface NavItem {
   to: string
@@ -558,6 +559,99 @@ let _cachedGroups: NavGroup[] | null = null
 export function getNavGroups(): NavGroup[] {
   _cachedGroups ??= buildSidebarGroups()
   return _cachedGroups.map((g) => ({ ...g, items: [...g.items] }))
+}
+
+/** One manifest route a search surface can offer, independent of the sidebar. */
+export interface ManifestRouteCandidate {
+  path: string
+  name: string
+  /** The manifest breadcrumb (or route name), used when no labelKey resolves. */
+  label: string
+  labelKey?: string
+  icon: string
+  /** The owning sidebar group's label, when the route (or an ancestor) is grouped. */
+  section?: string
+  sectionLabelKey?: string
+  /** Route gate metadata, hydrated through the router's own hydration helper. */
+  meta: ManifestHydrationMeta
+}
+
+function manifestSidebarGroupForRoute(path: string): ManifestSidebarGroup | undefined {
+  if (!isManifest(manifest)) return undefined
+  const groups = manifest.sidebar_groups
+  let current: string | undefined = path
+  const visited = new Set<string>()
+  while (current !== undefined && !visited.has(current)) {
+    visited.add(current)
+    const entry: ManifestRoute | null | undefined = manifestRouteTable[current]
+    if (!isManifestEntry(entry)) return undefined
+    const groupId = entry.sidebar_group
+    if (typeof groupId === 'string') {
+      const group = groups[groupId]
+      if (group) return group
+    }
+    current = entry.parent ?? undefined
+  }
+  return undefined
+}
+
+/**
+ * Every concrete manifest route a search palette may offer, independent of
+ * sidebar visibility: a route with `sidebar_group: null`, or one a
+ * nav preference hides, is still a route the router serves, so the candidate
+ * set is the manifest itself rather than `getVisibleNavGroups`.
+ *
+ * Parameterised route templates (`:id`) are skipped — they are not navigable
+ * without parameters, and per-entity destinations are curated separately.
+ * Gate metadata is hydrated with `hydrateManifestMeta`, the same helper the
+ * router guard uses, so a candidate's gates match what the router enforces.
+ * Ordering keeps the sidebar's familiar group/order sequence for grouped
+ * routes, then appends ungrouped routes.
+ *
+ * Callers apply the guard predicates. `labelKey`/`icon` are absent when the
+ * route has no routeConfigMap entry; the caller falls back to `label` (the
+ * breadcrumb) and the fallback icon so a row is never blank.
+ */
+export function getManifestRouteCandidates(): ManifestRouteCandidate[] {
+  if (!isManifest(manifest)) return []
+  const entries = Object.entries(manifestRouteTable)
+  const indexed = entries
+    .map(([path, route], index) => ({ path, route, index }))
+    .filter(({ path, route }) => isManifestEntry(route) && !path.includes(':'))
+    .map(({ path, route, index }) => {
+      const group = manifestSidebarGroupForRoute(path)
+      const sidebarOrder = typeof route.sidebar_order === 'number' ? route.sidebar_order : Infinity
+      return {
+        path,
+        route,
+        index,
+        groupOrder: group?.order ?? Infinity,
+        sidebarOrder,
+        group,
+      }
+    })
+    .sort((a, b) =>
+      a.groupOrder - b.groupOrder
+      || a.sidebarOrder - b.sidebarOrder
+      || a.index - b.index)
+
+  return indexed.map(({ path, route, group }) => {
+    const meta: ManifestHydrationMeta = {}
+    // Resolve by path through the manifest index so duplicate route names in a
+    // fixture cannot bind a candidate to a sibling's gate.
+    hydrateManifestMeta({ path, matched: [{ path }], meta })
+    const config = routeConfigMap[route.name]
+    return {
+      path,
+      name: route.name,
+      label: route.breadcrumb || route.name || path,
+      labelKey: config?.labelKey,
+      icon: config?.icon ?? 'File',
+      section: group?.label,
+      sectionLabelKey: group?.labelKey,
+      meta,
+    }
+  })
 }
 
 let _cachedPinnedItem: NavItem | null | undefined

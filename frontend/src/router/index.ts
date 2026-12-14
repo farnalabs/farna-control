@@ -3,7 +3,7 @@ import { decodeJwtPayload } from '../lib/jwt'
 import { createRouter, createWebHistory } from 'vue-router'
 import { getActivePinia } from 'pinia'
 import { getAccessToken } from '../lib/api/client'
-import { usePlanStore, type FeatureFlagReason } from '../stores/planStore'
+import { usePlanStore } from '../stores/planStore'
 import i18n from '../i18n'
 import LoginView from '../views/LoginView.vue'
 import OrgLoginView from '../views/OrgLoginView.vue'
@@ -12,11 +12,14 @@ import { resolveDemoEntry } from '../lib/api/demo'
 import { fetchSetupStatus } from '../lib/api/setup'
 import {
   decideRoleTierVisibility,
+  featureLockReason,
   hiddenSurfaceWarning,
   roleTierFacts,
+  type LockedRouteReason,
   type RoleTierOutcome,
   type RoleTierPlanFacts,
 } from './roleTierVisibility'
+export type { LockedRouteReason } from './roleTierVisibility'
 
 declare module 'vue-router' {
   interface RouteMeta {
@@ -825,34 +828,6 @@ export interface LockedRouteTarget {
 
 /** What a guard hands back when it refuses a navigation. */
 export type GuardDenial = { name: string } | LockedRouteTarget
-
-/**
- * The reasons the locked page knows how to explain. `feature_*` are the
- * FAR-3298 flag reasons: a route gated on a behaviour flag that is off, or
- * whose plan never resolved, lands on the locked page instead of the old
- * silent Dashboard bounce.
- */
-export type LockedRouteReason =
-  | 'entitlement'
-  | 'role'
-  | 'system_admin'
-  | 'feature_instance'
-  | 'feature_organisation'
-  | 'feature_unknown'
-
-/** The locked-page reason for a resolved-but-disabled feature flag. */
-function featureLockReason(
-  reason: Exclude<FeatureFlagReason, 'entitled'>,
-): LockedRouteReason {
-  switch (reason) {
-    case 'disabled-by-organisation':
-      return 'feature_organisation'
-    case 'disabled-by-instance':
-      return 'feature_instance'
-    case 'unknown':
-      return 'feature_unknown'
-  }
-}
 
 /**
  * FAR-2664 / FAR-2665: a route outside the licence is a commercial capability
