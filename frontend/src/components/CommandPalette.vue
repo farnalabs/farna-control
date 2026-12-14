@@ -270,6 +270,15 @@ function evaluateCandidate(
   })
   if (decision.outcome !== 'allow') return { allowed: false }
 
+  // FAR-535: unreleased surfaces are hidden for demo sessions even when dev
+  // mode is on; the sidebar gates identically.
+  if (meta.visibility === 'unreleased' && ctx.isDemoSession) return { allowed: false }
+  // FAR-2665: an entitlement-gated route stays hidden until the plan payload
+  // lands, so the palette never flashes a paid item or shows one permanently
+  // after a failed plan fetch. `decideRoleTierVisibility` fails open while
+  // the plan is unresolved, so the nav surface applies the sidebar rule here.
+  if (meta.requiredEntitlement && !ctx.planLoaded) return { allowed: false }
+
   const flag = meta.featureFlag
   if (!flag) return { allowed: true }
   const resolved = planStore.resolveFeatureFlag(flag)

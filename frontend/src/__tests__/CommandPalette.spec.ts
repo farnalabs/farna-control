@@ -9,6 +9,7 @@ import yaml from 'js-yaml'
 import CommandPalette from '../components/CommandPalette.vue'
 import { getNavGroups } from '../config/navigation'
 import { api } from '../lib/api/client'
+import { setDemoSession } from '../lib/api/auth'
 import { usePlanStore } from '../stores/planStore'
 
 // The palette gates its results with the nav visibility context, which reads
@@ -258,6 +259,17 @@ describe('CommandPalette', () => {
     expect(resultLabels()).not.toContain('Costs')
   })
 
+  it('excludes an entitlement-gated route while the plan is unresolved', async () => {
+    authState.orgRole = 'admin'
+    // No plan payload has landed (`loaded` stays false): the sidebar hides
+    // entitlement-gated items until the licence answer is known, and the
+    // palette must not flash / permanently show the paid item.
+    usePlanStore().$patch({ loaded: false })
+
+    await openPalette()
+    expect(resultLabels()).not.toContain('Costs')
+  })
+
   it('includes an entitlement-gated route once the licence grants it', async () => {
     authState.orgRole = 'admin'
     const planStore = usePlanStore()
@@ -282,6 +294,17 @@ describe('CommandPalette', () => {
     usePlanStore().$patch({ devMode: true })
     await openPalette()
     expect(resultLabels()).toContain('Risk Assessment')
+  })
+
+  it('excludes an unreleased route in a demo session even while dev mode is on', async () => {
+    usePlanStore().$patch({ devMode: true })
+    setDemoSession(true)
+    try {
+      await openPalette()
+      expect(resultLabels()).not.toContain('Risk Assessment')
+    } finally {
+      setDemoSession(false)
+    }
   })
 
   it('shows a flag-disabled route with the organisation-disabled reason', async () => {
