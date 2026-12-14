@@ -66,6 +66,7 @@ from farna.db.models.lifecycle_map import LifecycleMap
 from farna.db.models.lifecycle_map_stage import LifecycleMapStage
 from farna.db.models.model_backend import ModelBackend
 from farna.db.models.notification import Notification
+from farna.db.models.onboarding_dismissal import OnboardingDismissal
 from farna.db.models.onboarding_progress import OnboardingProgress
 from farna.db.models.org_membership import OrgMembership
 from farna.db.models.organisation import Organisation
@@ -142,8 +143,9 @@ _SEED_TABLES = {
     "evidence",
     # FAR-2987: the demo org now seeds the Bundled Runner profile too.
     "environment_profiles",
-    # FAR-3319: the demo org's onboarding is seeded dismissed.
+    # FAR-3319 / FAR-3284: the demo account's onboarding is seeded dismissed.
     "onboarding_progress",
+    "onboarding_dismissal",
 }
 
 
@@ -210,7 +212,14 @@ async def _run_seed(session: AsyncSession, monkeypatch: pytest.MonkeyPatch, sett
     if session.in_transaction():
         await session.rollback()
     async with session.begin():
-        return await seed_demo(session)
+        summary = await seed_demo(session)
+    # Postgres scopes the RLS GUCs to the seed transaction (set_config(...,
+    # is_local=true)); the generic-backend test path records them on
+    # session.info, which outlives the transaction. Clear them so reads after
+    # the seed see the same unscoped state Postgres would.
+    for key in ("org_id", "user_id", "org_role", "execution_context", "bootstrap_context"):
+        session.info.pop(key, None)
+    return summary
 
 
 async def _count(session: AsyncSession, model: type) -> int:
@@ -325,22 +334,29 @@ async def test_seed_creates_demo_entities(session: AsyncSession, monkeypatch: py
 
 
 async def test_seed_demo_org_onboarding_is_dismissed_and_not_first_run(session: AsyncSession, monkeypatch: pytest.MonkeyPatch) -> None:
-    """FAR-3319: the demo viewer can never complete onboarding, so the seed marks
-    the demo org's progress dismissed and the banner's read path reports
-    ``is_first_run`` false. Deleting the seed's onboarding write makes the row
+    """FAR-3284: the demo viewer can never complete onboarding, so the seed records
+    a per-account dismissal for the demo account and the banner's read path reports
+    ``is_first_run`` false. Deleting the seed's dismissal write makes the row
     absent, ``_get_or_create_progress`` returns empty progress and the endpoint
     reports first-run true, so this test fails without the fix.
     """
     await _run_seed(session, monkeypatch, _demo_settings())
 
     demo_org = (await session.execute(select(Organisation).where(Organisation.slug == DEMO_ORG_SLUG))).scalar_one()
-    account = (await session.execute(select(Account))).scalar_one()
-    progress = (await session.execute(select(OnboardingProgress).where(OnboardingProgress.organisation_id == demo_org.id))).scalar_one()
-    assert progress.dismissed is True, "the seed must store the demo onboarding as dismissed"
+    account = (await session.execute(select(Account).where(Account.email == _DEMO_EMAIL))).scalar_one()
+    dismissal = (
+        await session.execute(
+            select(OnboardingDismissal).where(
+                OnboardingDismissal.organisation_id == demo_org.id,
+                OnboardingDismissal.account_id == account.id,
+            )
+        )
+    ).scalar_one_or_none()
+    progress = (await session.execute(select(OnboardingProgress).where(OnboardingProgress.organisation_id == demo_org.id))).scalar_one_or_none()
+    assert dismissal is not None, "the seed must store the demo account's own onboarding dismissal"
+    assert progress is None, "the seed must no longer write the retired org-level progress row"
     demo_org_id = demo_org.id
     account_id = account.id
-    # The reads above autobegan a transaction; clear it so the endpoint's own
-    # ``async with session.begin()`` starts cleanly.
     await session.rollback()
 
     principal = TenantPrincipal(username="demo", organisation_id=demo_org_id, account_id=account_id, org_role="viewer")
@@ -351,12 +367,12 @@ async def test_seed_demo_org_onboarding_is_dismissed_and_not_first_run(session: 
 
 
 async def test_demo_seed_does_not_dismiss_a_real_orgs_onboarding(session: AsyncSession, monkeypatch: pytest.MonkeyPatch) -> None:
-    """FAR-3319 guard: the demo dismissal cannot leak to a real organisation.
+    """FAR-3284 guard: the demo account's dismissal cannot leak to a real organisation.
 
     A second, ordinary organisation exists BEFORE the demo seed runs. The seed
-    marks only the demo org dismissed, so the ordinary org carries no seeded
-    progress row and still reports first-run true through the same banner read —
-    proving first-run behaviour for real organisations is unchanged.
+    records only the demo account's dismissal, so the ordinary org's account still
+    reports first-run true through the same banner read - proving first-run
+    behaviour for real organisations is unchanged.
     """
     other_org = Organisation(name="Acme Ltd", slug="acme-ltd-onboarding", settings_json={})
     other_account = Account(
@@ -376,10 +392,18 @@ async def test_demo_seed_does_not_dismiss_a_real_orgs_onboarding(session: AsyncS
     await _run_seed(session, monkeypatch, _demo_settings())
 
     demo_org = (await session.execute(select(Organisation).where(Organisation.slug == DEMO_ORG_SLUG))).scalar_one()
-    demo_progress = (await session.execute(select(OnboardingProgress).where(OnboardingProgress.organisation_id == demo_org.id))).scalar_one()
-    other_progress = (await session.execute(select(OnboardingProgress).where(OnboardingProgress.organisation_id == other_org_id))).scalar_one_or_none()
-    assert demo_progress.dismissed is True
-    assert other_progress is None, "the demo seed must not create onboarding progress for another org"
+    demo_account = (await session.execute(select(Account).where(Account.email == _DEMO_EMAIL))).scalar_one()
+    demo_dismissal = (
+        await session.execute(
+            select(OnboardingDismissal).where(
+                OnboardingDismissal.organisation_id == demo_org.id,
+                OnboardingDismissal.account_id == demo_account.id,
+            )
+        )
+    ).scalar_one_or_none()
+    other_dismissal = (await session.execute(select(OnboardingDismissal).where(OnboardingDismissal.organisation_id == other_org_id))).scalar_one_or_none()
+    assert demo_dismissal is not None
+    assert other_dismissal is None, "the demo seed must not create a dismissal for another org"
     await session.rollback()
 
     principal = TenantPrincipal(username="acme-admin", organisation_id=other_org_id, account_id=other_account_id, org_role="admin")

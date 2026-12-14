@@ -132,6 +132,7 @@ def test_initial_schema_contains_required_tables() -> None:
         "notification_endpoints",
         "notification_preferences",
         "notifications",
+        "onboarding_dismissal",
         "onboarding_progress",
         "oauth_authorization_codes",
         "oauth_clients",
