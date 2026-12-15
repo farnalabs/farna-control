@@ -497,7 +497,7 @@ class TestManifestShapeValidation:
 
         assert result.manifest_ok is False
         assert result.chain_ok is False
-        assert any("audit_chain' must be an object" in message for message in result.errors)
+        assert "manifest 'audit_chain' must be an object" in result.errors
 
     def test_non_mapping_file_entry_is_reported(self) -> None:
         pack, public_pem = self._pack_and_key()
@@ -526,6 +526,28 @@ class TestManifestShapeValidation:
 
         assert result.manifest_ok is False
         assert any("integer 'size'" in message for message in result.errors)
+
+    def test_a_non_mapping_redaction_descriptor_is_reported(self) -> None:
+        private_pem, public_pem = _keypair()
+        pack = _build(private_pem)
+        pack["manifest"]["redaction"] = "not-an-object"
+        pack["signature"] = sign_manifest(pack["manifest"], private_pem)
+
+        result = verify_evidence_pack(pack, public_key_pem=public_pem)
+
+        assert result.manifest_ok is False
+        assert "manifest 'redaction' must be an object" in result.errors
+
+    def test_an_audit_chain_missing_a_required_field_is_reported(self) -> None:
+        private_pem, public_pem = _keypair()
+        pack = _build(private_pem)
+        del pack["manifest"]["audit_chain"]["head_hash"]
+        pack["signature"] = sign_manifest(pack["manifest"], private_pem)
+
+        result = verify_evidence_pack(pack, public_key_pem=public_pem)
+
+        assert result.manifest_ok is False
+        assert "manifest audit_chain is missing 'head_hash'" in result.errors
 
 
 class TestAuthorshipBlockValidation:
@@ -853,6 +875,8 @@ class TestVerifyOutcomeVocabulary:
         ("version", "expected_got"),
         [
             pytest.param("2", "'2'", id="unsupported-string"),
+            pytest.param("x" * 64, repr("x" * 64), id="exactly-64-not-truncated"),
+            pytest.param("x" * 65, repr("x" * 64 + "..."), id="65-truncated"),
             pytest.param("x" * 100, repr("x" * 64 + "..."), id="overlong-string-bounded"),
             pytest.param(2, "int", id="int"),
             pytest.param(1, "int", id="int-one-no-coercion"),
@@ -981,6 +1005,55 @@ class TestVerifyOutcomeVocabulary:
         assert result.outcome == OUTCOME_VERIFIED
         assert result.valid is True
 
+    def test_the_supported_version_list_renders_every_supported_entry(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr(verify_module, "SUPPORTED_PACK_VERSIONS", frozenset({"1", "2"}))
+        private_pem, public_pem = _keypair()
+        pack = _build(private_pem)
+        pack["manifest"]["pack_version"] = "3"
+        pack["signature"] = sign_manifest(pack["manifest"], private_pem)
+
+        result = verify_evidence_pack(pack, public_key_pem=public_pem)
+
+        assert result.outcome == OUTCOME_UNCHECKED
+        assert "manifest 'pack_version' must be a supported version string (supported: 1, 2); got '3'" in result.errors
+
+    def test_a_redaction_descriptor_is_returned_for_a_verified_pack(self) -> None:
+        private_pem, public_pem = _keypair()
+        pack = _build(private_pem)
+        pack["manifest"]["redaction"] = {"applied": True}
+        pack["signature"] = sign_manifest(pack["manifest"], private_pem)
+
+        result = verify_evidence_pack(pack, public_key_pem=public_pem)
+
+        assert result.outcome == OUTCOME_VERIFIED
+        assert result.valid is True
+        assert result.redaction == {"applied": True}
+        assert result.to_dict()["redaction"] == {"applied": True}
+
+    def test_a_redaction_descriptor_is_withheld_when_authorship_fails(self) -> None:
+        private_pem, public_pem = _keypair()
+        pack = _build(private_pem)
+        pack["manifest"]["redaction"] = {"applied": True}
+        pack["signature"] = sign_manifest(pack["manifest"], private_pem)
+        pack["signature"]["value"] = base64.b64encode(b"\x00" * 64).decode("ascii")
+
+        result = verify_evidence_pack(pack, public_key_pem=public_pem)
+
+        assert result.authorship_ok is False
+        assert result.valid is False
+        assert result.redaction is None
+
+    def test_oversize_blob_outranks_a_failed_signature_as_unchecked(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr(verify_module, "_MAX_BASE64_CHARS", 4)
+        private_pem, public_pem = _keypair()
+        pack = _build(private_pem)
+        pack["signature"]["value"] = base64.b64encode(b"\x00" * 64).decode("ascii")
+
+        result = verify_evidence_pack(pack, public_key_pem=public_pem)
+
+        assert result.outcome == OUTCOME_UNCHECKED
+        assert result.valid is False
+
     def test_valid_is_true_only_for_the_verified_outcome(self) -> None:
         pack, public_pem = self._pack_and_key()
         verified = verify_evidence_pack(pack, public_key_pem=public_pem)
@@ -1056,6 +1129,11 @@ class TestVerifyOutcomeVocabulary:
 
         assert result.outcome == OUTCOME_UNCHECKED
         assert result.valid is False
+        assert result.manifest_ok is False
+        assert result.authorship_ok is False
+        assert result.files_ok is False
+        assert result.chain_ok is False
+        assert result.errors == ("the evidence pack must be a mapping, not list",)
 
     def test_a_present_signature_with_a_missing_section_reads_unchecked(self) -> None:
         pack, public_pem = self._pack_and_key()
@@ -1067,6 +1145,11 @@ class TestVerifyOutcomeVocabulary:
 
         assert result.outcome == OUTCOME_UNCHECKED
         assert result.valid is False
+        assert result.manifest_ok is False
+        assert result.authorship_ok is False
+        assert result.files_ok is False
+        assert result.chain_ok is False
+        assert result.errors == ("pack is missing a manifest, signature or files section",)
 
     def test_an_empty_signature_value_reads_unsigned(self) -> None:
         pack, public_pem = self._pack_and_key()
@@ -1211,6 +1294,7 @@ class TestVerifyOutcomeVocabulary:
         assert result.outcome == OUTCOME_UNCHECKED
         assert result.valid is False
         assert result.manifest_ok is False
+        assert "manifest 'files' must be a list" in result.errors
 
     def test_a_non_mapping_embedded_key_is_ignored(self) -> None:
         pack, public_pem = self._pack_and_key()
