@@ -507,7 +507,7 @@ _CHECK_RULES: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("frontend-build", re.compile(r"\bpnpm\s+(?:run\s+)?build\b")),
     ("frontend-e2e", re.compile(r"\bplaywright\s+test\b")),
 )
-_SCRIPT_PATTERN = re.compile(r"(?:\.\./)?scripts/([A-Za-z0-9_][A-Za-z0-9_.-]*\.py)\b")
+_SCRIPT_PATTERN = re.compile(r"(?:\.\./)?scripts/(\w[\w.-]*\.py)\b")
 _PYTEST_TARGET_PATTERN = re.compile(r"\bpytest\b(?P<rest>[^;&|]*)")
 _TEST_PATH_TOKEN = re.compile(r"(?:\.\./)?(?:backend/)?tests/[A-Za-z0-9_./*-]+")
 _PYTEST_SUITE_NAMES: tuple[str, ...] = ("tests/unit", "tests/architecture", "tests/integration", "tests/bdd", "tests/connectors", "tests/docker")
@@ -711,7 +711,7 @@ def _load_audited_workflows(workflows_dir: Path) -> tuple[dict[str, dict[str, An
             continue
         try:
             workflow = _load_workflow(path)
-        except (OSError, UnicodeDecodeError, ValueError, yaml.YAMLError) as exc:
+        except (OSError, ValueError, yaml.YAMLError) as exc:
             errors.append(f"{name}: {exc}")
             continue
         if workflow is None:
@@ -1341,7 +1341,7 @@ def _job_success(jobs: tuple[Job, ...], name: str) -> bool:
     return any(job.name == name and job.conclusion == "success" for job in jobs)
 
 
-def _classify_job_minutes(run: WorkflowRun, attempt: Attempt, job: Job, *, is_active_train: bool) -> str:
+def _classify_job_minutes(run: WorkflowRun, attempt: Attempt, *, is_active_train: bool) -> str:
     if run.workflow == "ci" and run.event != "pull_request":
         return "uncategorised"
     if attempt.conclusion == "cancelled":
@@ -1372,7 +1372,7 @@ def _bucketed_minutes(run: WorkflowRun) -> dict[str, float]:
         for job in attempt.jobs:
             if job.skipped or job.minutes is None:
                 continue
-            bucket = _classify_job_minutes(run, attempt, job, is_active_train=is_active_train)
+            bucket = _classify_job_minutes(run, attempt, is_active_train=is_active_train)
             buckets[bucket] += job.minutes
     return buckets
 
@@ -2403,11 +2403,15 @@ def main(argv: Sequence[str] | None = None) -> int:
 def render_audit_only(audit: dict[str, Any]) -> str:
     """Render the static workflow audit when no GitHub measurement ran."""
     lines = ["# CI workflow audit (static, read-only)", ""]
-    lines.append(f"Workflows: {', '.join(audit.get('workflows', [])) or 'none'}")
-    lines.append(f"Jobs: {audit.get('jobs', {})}")
-    lines.append(f"Jobs with dependency cache enabled: {audit.get('cached_jobs', {})}")
-    lines.append("")
-    lines.append("## Multiple-workflow occurrences (not assumed intentional)")
+    lines.extend(
+        [
+            f"Workflows: {', '.join(audit.get('workflows', [])) or 'none'}",
+            f"Jobs: {audit.get('jobs', {})}",
+            f"Jobs with dependency cache enabled: {audit.get('cached_jobs', {})}",
+            "",
+            "## Multiple-workflow occurrences (not assumed intentional)",
+        ]
+    )
     multi = audit.get("multiple_workflow_occurrences", [])
     if multi:
         lines.extend(f"- {check}" for check in multi)
