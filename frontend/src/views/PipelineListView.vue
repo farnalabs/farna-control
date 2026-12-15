@@ -451,6 +451,7 @@ import EmptyState from '../components/shared/EmptyState.vue'
 import { ChevronRight, Folder, FolderOpen, MoreVertical, FileStack } from '@lucide/vue'
 import { formatApiError, throwOnError } from '../lib/api/formatError'
 import { invalidFolderListMessage, isFolderList, type FolderItem } from '../lib/api/folders'
+import { createBlankPipeline } from '../lib/api/pipelines'
 import Button from 'primevue/button'
 import Select from '../components/shared/AppSelect.vue'
 import Menu from 'primevue/menu'
@@ -780,24 +781,11 @@ async function createPipeline() {
       const name = attempt === 1
         ? t('views.PipelineListView.untitled_pipeline')
         : t('views.PipelineListView.untitled_pipeline_numbered', { n: attempt })
-      // Same blank-pipeline body shape as OnboardingWizard.createPipeline(),
-      // filed into the folder the empty state is scoped to. Bounded like the
-      // row-action toggles so a stalled create surfaces an error.
+      // Shared blank-pipeline body (createBlankPipeline), filed into the folder
+      // the empty state is scoped to. Bounded like the row-action toggles so a
+      // stalled create surfaces an error.
       const { data, error: err, response } = await withTimeout(
-        api.POST('/api/v1/pipelines', {
-          body: {
-            name,
-            description: null,
-            visibility: 'org',
-            folder_id: selectedFolderId.value ?? null,
-            max_concurrent_runs: 10,
-            lock_wait_timeout_seconds: 30,
-            node_timeout_seconds: 300,
-            default_autonomy_level: 'manual_approval',
-            max_duration_seconds: 3600,
-            stale_run_timeout_minutes: 30,
-          },
-        }),
+        createBlankPipeline(name, { folderId: selectedFolderId.value ?? null }),
         TOGGLE_REQUEST_TIMEOUT_MS,
         'Create pipeline',
       )

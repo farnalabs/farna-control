@@ -603,6 +603,7 @@ import Notice from '../components/shared/Notice.vue'
 import TierBackendMappingFields from '../components/library/TierBackendMappingFields.vue'
 import { declaresTierBackendMapping } from '../lib/reviewTiers'
 import { formatApiError } from '../lib/api/formatError'
+import { createBlankPipeline } from '../lib/api/pipelines'
 import { useProductAnalytics } from '../composables/useProductAnalytics'
 import { useTierBackendMapping } from '../composables/useTierBackendMapping'
 import { ANALYTICS_EVENTS } from '../composables/productAnalyticsEvents'
@@ -991,19 +992,10 @@ async function createPipeline() {
         track(ANALYTICS_EVENTS.PIPELINE_CREATED, { pipeline_id: data.pipeline_id })
       }
     } else {
-      const { data, error: err } = await api.POST('/api/v1/pipelines', {
-        body: {
-          name: wizardState.pipelineName.trim(),
-          description: wizardState.pipelineDescription.trim() || null,
-          visibility: 'org',
-          max_concurrent_runs: 10,
-          lock_wait_timeout_seconds: 30,
-          node_timeout_seconds: 300,
-          default_autonomy_level: 'manual_approval',
-          max_duration_seconds: 3600,
-          stale_run_timeout_minutes: 30,
-        },
-      })
+      const { data, error: err } = await createBlankPipeline(
+        wizardState.pipelineName.trim(),
+        { description: wizardState.pipelineDescription.trim() || null },
+      )
       if (err) {
         pipelineCreateError.value = `${t('views.OnboardingWizard.failed_to_create_pipeline')} ${formatApiError(err)}`
       } else if (data) {
