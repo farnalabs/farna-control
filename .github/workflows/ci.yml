@@ -826,12 +826,17 @@ jobs:
     # The type-check is the expensive half (~1 min) and the lint ~25 s, both
     # measured on ubicloud-standard-2; the dependency install is cached. The
     # vitest coverage run is the expensive addition, which is why the job
-    # timeout is 22 minutes rather than 10.
+    # timeout is 45 minutes rather than 10.
     name: Frontend lint and type-check
     needs: [current-head-gate, changes]
     if: needs.current-head-gate.outputs.current == 'true'
     runs-on: ubicloud-standard-2
-    timeout-minutes: 22
+    # 45m, not the earlier 22m: on PR #4347 (job 151931594645) the job ran
+    # 22m21s and was cancelled by the timeout while `vitest run ... --coverage`
+    # (started 19:05:25, cancelled 19:25:12) was still running. The full
+    # coverage suite does not fit in the ~19 minutes that checkout, install,
+    # lint and type-check leave out of a 22-minute budget on this runner.
+    timeout-minutes: 45
     defaults:
       run:
         working-directory: frontend
