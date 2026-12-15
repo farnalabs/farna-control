@@ -56,7 +56,7 @@ def test_evaluate_defaults_to_deny_when_no_rule_matches() -> None:
     decision = _point().evaluate(_request(action="unlisted.action"))
     assert decision.outcome is PolicyOutcome.DENY
     assert decision.reason == DEFAULT_DENY_REASON
-    assert decision.matched_rule_ids == ()
+    assert not decision.matched_rule_ids
 
 
 def test_evaluate_uses_first_matching_rule() -> None:
