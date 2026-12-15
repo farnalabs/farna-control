@@ -10742,8 +10742,12 @@ async def _sandbox_agent_impl(  # NOSONAR S3776 - sandbox root dispatch; delegat
     # PipelineSnapshot.environment_profile_id — consumed at dispatch).
     #  - runner_docker -> the Bundled Runner path (hub-resolved Docker
     #    provider, hardened workspace, streaming exec) — both sandbox modes.
-    #  - local / legacy-inert local_docker -> dispatch-unbound: the typed
-    #    config error propagates (operator re-binds deliberately; the old
+    #  - local -> the provider-mediated path via the OS-sandboxed local
+    #    route (requires an explicit config_json.sandbox.engine setting and a
+    #    discovered MXC executor; fails closed with a typed config error
+    #    otherwise — never a bare host-process fallback).
+    #  - legacy-inert local_docker -> dispatch-unbound: the typed config error
+    #    propagates (operator re-binds deliberately; the old
     #    conformance-context-only binding never silently activates).
     #  - e2b -> the legacy E2B path below, with a LOUD dispatch-time timeout
     #    validation (GraphValidator parity, no silent clamp).
@@ -10759,11 +10763,12 @@ async def _sandbox_agent_impl(  # NOSONAR S3776 - sandbox root dispatch; delegat
     #  and selects NO provider, never a silent fallback.
     #
     # FAR-1051: the route below may carry a HUB-RESOLVED provider
-    # (kubernetes). Pre-bound at function scope — BEFORE route resolution
-    # assigns them — so the provisioning site and the finally-block teardown
-    # reference them directly on every path (FAR-1315 pre-bind pattern). The
-    # runner_docker route returns above, and the e2b/none routes carry no
-    # provider, so only a hub-resolved (kubernetes) route populates them.
+    # (kubernetes, or the OS-sandboxed local provider). Pre-bound at function
+    # scope — BEFORE route resolution assigns them — so the provisioning site
+    # and the finally-block teardown reference them directly on every path
+    # (FAR-1315 pre-bind pattern). The runner_docker route returns above, and
+    # the e2b/none routes carry no provider, so only a hub-resolved
+    # (kubernetes or local) route populates them.
     # Disposal: the dispatch's finally acloses the hub. On the pre-try
     # early-return paths (template / idempotency skips) the route's provider
     # has NOT been used yet — its API client is built lazily on first use —
@@ -10809,10 +10814,11 @@ async def _sandbox_agent_impl(  # NOSONAR S3776 - sandbox root dispatch; delegat
         if _route.profile is not None:
             # FAR-1051: the bound profile's declared provider type drives BOTH
             # the marker attribution and the create / isolation / file-IO
-            # provider resolution below. Only "e2b" and "kubernetes" can reach
-            # this point ("runner_docker" returned above; local/local_docker
-            # raise in route resolution), so the value doubles as the egress
-            # tier name (both are registered in _TIER_ENFORCEMENT).
+            # provider resolution below. Only "e2b", "kubernetes" and the
+            # OS-sandboxed "local" route can reach this point ("runner_docker"
+            # returned above; the legacy-inert "local_docker" raises in route
+            # resolution), so the value doubles as the egress tier name (all
+            # three are registered in _TIER_ENFORCEMENT).
             _resolved_provider = str(_route.provider_type)
             # FAR-1051: the route resolved — and fail-loud VALIDATED — the
             # profile's provider through its hub (kubernetes). Reuse THAT
