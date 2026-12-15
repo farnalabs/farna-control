@@ -29,10 +29,12 @@ class PolicyBundle:
     rules: tuple[PolicyRule, ...]
 
     def __post_init__(self) -> None:
-        if not self.bundle_id.strip():
+        if not isinstance(self.bundle_id, str) or not self.bundle_id.strip():
             raise PolicyBundleAuthoringError("policy bundle bundle_id must not be empty")
-        if not self.version.strip():
+        if not isinstance(self.version, str) or not self.version.strip():
             raise PolicyBundleAuthoringError("policy bundle version must not be empty")
+        if not isinstance(self.rules, tuple):
+            raise PolicyBundleAuthoringError("policy bundle rules must be a tuple of PolicyRule instances")
         seen_ids: set[str] = set()
         for rule in self.rules:
             if not isinstance(rule, PolicyRule):

@@ -116,6 +116,21 @@ def test_baked_bundle_rejects_assignment_and_direct_construction_mismatch() -> N
         baked.version = "tampered"  # type: ignore[misc]
     with pytest.raises(PolicyBundleDigestMismatchError):
         BakedPolicyBundle(bundle_id=bundle.bundle_id, version=bundle.version, digest="0" * 64, rules=bundle.rules)
+    with pytest.raises(PolicyBundleFormatError):
+        BakedPolicyBundle(bundle_id=bundle.bundle_id, version=bundle.version, digest=bundle.digest, rules=("not-a-rule",))  # type: ignore[arg-type]
+    rule = PolicyRule(rule_id="dup", action="sandbox.dispatch", effect=PolicyOutcome.ALLOW)
+    with pytest.raises(PolicyBundleFormatError):
+        parse_baked_bundle(
+            json.dumps(
+                {
+                    "schema": POLICY_BUNDLE_SCHEMA,
+                    "bundle_id": "b",
+                    "version": "1",
+                    "digest": compute_policy_bundle_digest(bundle_id="b", version="1", rules=(rule, rule)),
+                    "rules": [rule.canonical_dict(), rule.canonical_dict()],
+                }
+            ).encode("utf-8")
+        )
 
 
 def test_rule_validation_and_canonical_dict() -> None:

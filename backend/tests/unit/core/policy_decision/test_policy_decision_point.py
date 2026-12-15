@@ -80,6 +80,8 @@ def test_authoring_rejects_empty_fields_and_duplicate_rule_ids() -> None:
     with pytest.raises(PolicyBundleAuthoringError):
         author_policy_bundle(bundle_id="b", version=" ", rules=(rule,))
     with pytest.raises(PolicyBundleAuthoringError):
+        author_policy_bundle(bundle_id=None, version="1", rules=(rule,))  # type: ignore[arg-type]
+    with pytest.raises(PolicyBundleAuthoringError):
         author_policy_bundle(bundle_id="b", version="1", rules=(rule, rule))
     with pytest.raises(PolicyBundleAuthoringError):
         author_policy_bundle(bundle_id="b", version="1", rules=("not-a-rule",))  # type: ignore[arg-type]

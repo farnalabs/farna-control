@@ -11,12 +11,9 @@ from sqlalchemy.orm import Mapped, mapped_column
 
 from farna.db.models.base import JSONB_COL, UUID_DEFAULT_SQL, Base
 
-POLICY_DECISION_OUTCOMES: tuple[str, ...] = ("allow", "deny")
-DECISION_POINT_VALUES: tuple[str, ...] = ("control_plane",)
-
 
 class PolicyDecisionRecord(Base):
-    """An immutable record of one policy decision owned by the control plane."""
+    """One recorded control-plane policy decision and its evidence payload."""
 
     __tablename__ = "policy_decisions"
     __table_args__ = (
@@ -52,4 +49,4 @@ class PolicyDecisionRecord(Base):
     )
 
 
-__all__ = ["DECISION_POINT_VALUES", "POLICY_DECISION_OUTCOMES", "PolicyDecisionRecord"]
+__all__ = ["PolicyDecisionRecord"]

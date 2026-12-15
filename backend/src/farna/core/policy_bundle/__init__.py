@@ -78,6 +78,13 @@ class BakedPolicyBundle:
         _require_non_empty(self.digest, "digest")
         if not isinstance(self.rules, tuple):
             raise PolicyBundleFormatError("baked policy bundle rules must be a tuple")
+        seen_ids: set[str] = set()
+        for rule in self.rules:
+            if not isinstance(rule, PolicyRule):
+                raise PolicyBundleFormatError("baked policy bundle rules must be PolicyRule instances")
+            if rule.rule_id in seen_ids:
+                raise PolicyBundleFormatError(f"duplicate policy rule id {rule.rule_id!r} in policy bundle")
+            seen_ids.add(rule.rule_id)
         computed = compute_policy_bundle_digest(bundle_id=self.bundle_id, version=self.version, rules=self.rules)
         if not hmac.compare_digest(self.digest, computed):
             raise PolicyBundleDigestMismatchError(f"baked policy bundle digest {self.digest!r} does not match computed digest {computed!r}")

@@ -23,16 +23,41 @@ from farna.core.policy_enforcement import PolicyEnforcementError, PolicyEnforcem
 from farna.db.models.policy_decision import PolicyDecisionRecord
 
 BACKEND_ROOT = Path(__file__).resolve().parents[2]
+REPO_ROOT = BACKEND_ROOT.parent
 SRC_ROOT = BACKEND_ROOT / "src" / "farna"
 PEP_ROOT = SRC_ROOT / "core" / "policy_enforcement"
 CONTROL_PLANE_ROOT = SRC_ROOT / "core" / "policy_decision"
 BUNDLE_ROOT = SRC_ROOT / "core" / "policy_bundle"
 POLICY_DECISION_MODEL = SRC_ROOT / "db" / "models" / "policy_decision.py"
+POLICY_DECISION_MIGRATION = SRC_ROOT / "db" / "migrations" / "versions" / "0381_policy_decisions.py"
+POLICY_DECISION_PRODUCT_MAP = REPO_ROOT / "docs" / "product-map" / "core" / "policy-decision-boundary.md"
 
-_ALLOWED_FARNA_IMPORT_PREFIXES = ("farna.core.policy_bundle", "farna.core.policy_enforcement")
+_ALLOWED_STDLIB_IMPORTS = frozenset({"__future__", "collections.abc", "dataclasses", "enum", "types", "typing"})
+_ALLOWED_POLICY_BUNDLE_NAMES = frozenset({"BakedPolicyBundle", "PolicyOutcome"})
+_ALLOWED_ENFORCEMENT_MODULES = ("farna.core.policy_enforcement",)
 _FORBIDDEN_IDENTIFIER = re.compile(
     r"author|write|save|persist|store|create|insert|update|delete|mutat|decide|decision|evaluat|record|append|publish|compile|ingest|replace|remove|unlink|rename",
     re.IGNORECASE,
+)
+_FORBIDDEN_CALLS = frozenset(
+    {
+        "PolicyRule",
+        "BakedPolicyBundle",
+        "PolicyBundle",
+        "compute_policy_bundle_digest",
+        "parse_baked_bundle",
+        "load_baked_bundle",
+        "author_policy_bundle",
+        "bake_policy_bundle",
+        "getattr",
+        "setattr",
+        "delattr",
+        "eval",
+        "exec",
+        "compile",
+        "open",
+        "__import__",
+    }
 )
 _GUARDRAIL_TERM = re.compile(r"guardrail", re.IGNORECASE)
 
@@ -60,21 +85,37 @@ def _import_violations(source: str, label: str) -> list[str]:
             if node.level:
                 violations.append(f"{label}:{node.lineno} relative import is not allowed in the enforcement point")
             module = node.module or ""
-            for alias in node.names:
-                full = f"{module}.{alias.name}" if module else alias.name
-                if _is_forbidden_import(full):
-                    violations.append(f"{label}:{node.lineno} imports {full!r}")
+            violations.extend(_from_import_violations(module, [alias.name for alias in node.names], label, node.lineno))
         elif isinstance(node, ast.Import):
             for alias in node.names:
-                if _is_forbidden_import(alias.name):
-                    violations.append(f"{label}:{node.lineno} imports {alias.name!r}")
+                if alias.name.startswith("farna"):
+                    if not _is_own_enforcement_module(alias.name):
+                        violations.append(f"{label}:{node.lineno} imports forbidden Farna module {alias.name!r}")
+                    continue
+                if alias.name not in _ALLOWED_STDLIB_IMPORTS:
+                    violations.append(f"{label}:{node.lineno} imports forbidden module {alias.name!r}")
     return violations
 
 
-def _is_forbidden_import(module: str) -> bool:
-    if not module.startswith("farna"):
-        return False
-    return not any(module == prefix or module.startswith(prefix + ".") for prefix in _ALLOWED_FARNA_IMPORT_PREFIXES)
+def _from_import_violations(module: str, names: list[str], label: str, lineno: int) -> list[str]:
+    violations: list[str] = []
+    if _is_own_enforcement_module(module):
+        return violations
+    if module == "farna.core.policy_bundle":
+        for name in names:
+            if name not in _ALLOWED_POLICY_BUNDLE_NAMES:
+                violations.append(f"{label}:{lineno} imports forbidden policy bundle symbol {name!r}")
+        return violations
+    if module.startswith("farna"):
+        violations.append(f"{label}:{lineno} imports forbidden Farna module {module!r}")
+        return violations
+    if module not in _ALLOWED_STDLIB_IMPORTS:
+        violations.append(f"{label}:{lineno} imports forbidden module {module!r}")
+    return violations
+
+
+def _is_own_enforcement_module(module: str) -> bool:
+    return any(module == prefix or module.startswith(prefix + ".") for prefix in _ALLOWED_ENFORCEMENT_MODULES)
 
 
 def _identifier_violations(source: str, label: str) -> list[str]:
@@ -94,6 +135,19 @@ def _identifier_violations(source: str, label: str) -> list[str]:
             violations.append(f"{label}:{node.lineno} keyword {node.arg!r}")
         elif isinstance(node, ast.Constant) and isinstance(node.value, str) and id(node) not in docstrings and _FORBIDDEN_IDENTIFIER.search(node.value):
             violations.append(f"{label}:{node.lineno} string literal {node.value!r}")
+    return violations
+
+
+def _call_violations(source: str, label: str) -> list[str]:
+    tree = ast.parse(source)
+    violations: list[str] = []
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call):
+            continue
+        func = node.func
+        name = func.id if isinstance(func, ast.Name) else func.attr if isinstance(func, ast.Attribute) else ""
+        if name in _FORBIDDEN_CALLS:
+            violations.append(f"{label}:{node.lineno} calls forbidden symbol {name!r}")
     return violations
 
 
@@ -122,7 +176,7 @@ def test_enforcement_point_imports_only_read_only_bundle_contract() -> None:
     violations: list[str] = []
     for path in files:
         violations.extend(_import_violations(path.read_text(encoding="utf-8"), str(path.relative_to(SRC_ROOT))))
-    assert not violations, "the policy enforcement point must import only the read-only policy bundle contract (no control-plane decision, database or API imports):\n" + "\n".join(violations)
+    assert not violations, "the policy enforcement point must import only the read-only policy bundle view (no policy authoring, control-plane decision, database or API imports):\n" + "\n".join(violations)
 
 
 def test_enforcement_point_performs_no_policy_authoring_or_decision_ownership() -> None:
@@ -132,6 +186,7 @@ def test_enforcement_point_performs_no_policy_authoring_or_decision_ownership() 
         source = path.read_text(encoding="utf-8")
         label = str(path.relative_to(SRC_ROOT))
         violations.extend(_identifier_violations(source, label))
+        violations.extend(_call_violations(source, label))
         violations.extend(_write_open_violations(source, label))
     assert not violations, "the policy enforcement point must not author policy or own policy decisions:\n" + "\n".join(violations)
 
@@ -149,9 +204,11 @@ def test_baked_policy_bundle_is_read_only() -> None:
         rules=(PolicyRule(rule_id="allow-dispatch", action="sandbox.dispatch", effect=PolicyOutcome.ALLOW),),
     )
     baked = parse_baked_bundle(authored.to_baked_bytes(), expected_digest=authored.digest)
-    public_callables = [name for name in dir(BakedPolicyBundle) if not name.startswith("_") and callable(getattr(BakedPolicyBundle, name))]
-    assert not public_callables, f"the baked policy bundle exposes mutating or behavioural methods: {public_callables}"
     assert dataclasses.is_dataclass(baked)
+    assert BakedPolicyBundle.__dataclass_params__.frozen is True
+    assert dataclasses.is_dataclass(baked.rules[0])
+    assert PolicyRule.__dataclass_params__.frozen is True
+    assert baked.digest == authored.digest
     with pytest.raises(dataclasses.FrozenInstanceError):
         baked.version = "tampered"  # type: ignore[misc]
     with pytest.raises(dataclasses.FrozenInstanceError):
@@ -174,7 +231,8 @@ def test_control_plane_owns_policy_decision_record() -> None:
 
 def test_policy_decision_code_uses_policy_decision_terminology() -> None:
     sources = [path.read_text(encoding="utf-8") for root in (PEP_ROOT, CONTROL_PLANE_ROOT, BUNDLE_ROOT) for path in _python_files(root)]
-    sources.append(POLICY_DECISION_MODEL.read_text(encoding="utf-8"))
+    for path in (POLICY_DECISION_MODEL, POLICY_DECISION_MIGRATION, POLICY_DECISION_PRODUCT_MAP):
+        sources.append(path.read_text(encoding="utf-8"))
     violations = [source for source in sources if _GUARDRAIL_TERM.search(source)]
     assert not violations, "policy decisions must use 'policy decision' terminology and must not reuse 'guardrail'"
 
@@ -192,6 +250,22 @@ def test_architecture_scanners_reject_authoring_and_decision_ownership() -> None
     assert _import_violations(forbidden_import, "synthetic.py")
     assert _import_violations(db_import, "synthetic.py")
     assert not _import_violations(allowed_import, "synthetic.py")
+    rule_import = "from farna.core.policy_bundle import PolicyRule\n"
+    digest_import = "from farna.core.policy_bundle import compute_policy_bundle_digest\n"
+    dynamic_import = "import importlib\n"
+    os_import = "import os\n"
+    assert _import_violations(rule_import, "synthetic.py")
+    assert _import_violations(digest_import, "synthetic.py")
+    assert _import_violations(dynamic_import, "synthetic.py")
+    assert _import_violations(os_import, "synthetic.py")
+    authoring_call = "_rules = [PolicyRule(rule_id='r', action='a', effect=PolicyOutcome.ALLOW)]\n"
+    bundle_call = "_bundle = BakedPolicyBundle(bundle_id='b', version='1', digest='0', rules=())\n"
+    dynamic_call = "_module = __import__('farna.core.policy_' + 'decision')\n"
+    getattr_call = "_fn = getattr(object(), 'author' + '_policy')\n"
+    assert _call_violations(authoring_call, "synthetic.py")
+    assert _call_violations(bundle_call, "synthetic.py")
+    assert _call_violations(dynamic_call, "synthetic.py")
+    assert _call_violations(getattr_call, "synthetic.py")
 
 
 def test_enforcement_point_type_checks_bundle_and_fails_closed() -> None:

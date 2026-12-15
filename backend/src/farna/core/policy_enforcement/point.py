@@ -1,14 +1,17 @@
 """Thin policy enforcement point for the runtime or runner.
 
 The enforcement point consumes a read-only or baked policy bundle produced by
-the control plane. It applies only an outcome the control plane recorded for
-that exact bundle version and digest: it performs no policy authoring and owns
-no policy decision or evidence store.
+the control plane. It applies a control-plane outcome only when that outcome is
+bound to the exact baked bundle version and digest and agrees with the bundle's
+rule effect for the action (denying when no rule matches). It performs no
+policy authoring and owns no policy decision or evidence store.
 """
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass
+from types import MappingProxyType
 
 from farna.core.policy_bundle import BakedPolicyBundle, PolicyOutcome
 
@@ -39,6 +42,10 @@ class PolicyEnforcementPoint:
         if not isinstance(bundle, BakedPolicyBundle):
             raise TypeError("PolicyEnforcementPoint requires a BakedPolicyBundle")
         self._bundle = bundle
+        effects: dict[str, PolicyOutcome] = {}
+        for rule in bundle.rules:
+            effects.setdefault(rule.action, rule.effect)
+        self._effects: Mapping[str, PolicyOutcome] = MappingProxyType(effects)
 
     @property
     def bundle_version(self) -> str:
@@ -51,11 +58,14 @@ class PolicyEnforcementPoint:
         return self._bundle.digest
 
     def enforce(self, *, action: str, outcome: PolicyOutcome, bundle_version: str, bundle_digest: str) -> EnforcementResult:
-        """Apply a control-plane outcome only when it is bound to the baked bundle."""
+        """Apply a control-plane outcome only when it is bound to and agrees with the baked bundle."""
         if not isinstance(outcome, PolicyOutcome):
             raise PolicyEnforcementError(action=action, reason="invalid_outcome")
         if bundle_version != self._bundle.version or bundle_digest != self._bundle.digest:
             raise PolicyEnforcementError(action=action, reason="outcome_bundle_mismatch")
+        expected = self._effects.get(action, PolicyOutcome.DENY)
+        if outcome is not expected:
+            raise PolicyEnforcementError(action=action, reason="outcome_disagrees_with_bundle")
         return EnforcementResult(
             action=action,
             outcome=outcome,

@@ -1,7 +1,7 @@
 """FAR-3351 - policy decision point and enforcement point split (FLOOR-01).
 
-Adds ``policy_decisions``: the immutable control-plane record of a policy
-decision, carrying the decision point identity, the action and subject, the
+Adds ``policy_decisions``: the control-plane record of a policy decision,
+carrying the decision point identity, the action and subject, the
 resolved outcome, the evidence payload, and the policy bundle identity,
 version and canonical digest the decision was evaluated against. The thin
 policy enforcement point in the runtime or runner consumes a read-only or
@@ -91,6 +91,7 @@ def upgrade() -> None:
     _grant("policy_decisions")
     if op.get_bind().dialect.name == "postgresql":
         op.execute("ALTER TABLE public.policy_decisions ENABLE ROW LEVEL SECURITY")  # migration-gate: additive-sql
+        op.execute("ALTER TABLE public.policy_decisions FORCE ROW LEVEL SECURITY")  # migration-gate: additive-sql
         # migration-gate: additive-sql
         op.execute(_RLS_POLICY_SQL)
 

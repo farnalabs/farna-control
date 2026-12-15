@@ -1183,13 +1183,15 @@ plane and owns policy authoring, policy decisions and their evidence; it records
 each decision with the policy bundle identity, version and canonical digest in
 `policy_decisions`. The read-only contract both sides share lives in
 `backend/src/farna/core/policy_bundle/`. The thin policy enforcement point
-(`backend/src/farna/core/policy_enforcement/`) runs on the runtime or runner
-side, consumes a read-only or baked policy bundle, imports only the bundle
-contract and applies only a control-plane outcome bound to that exact bundle
-version and digest; it performs no policy authoring and owns no policy decision
-store. Architecture tests in
+(`backend/src/farna/core/policy_enforcement/`) is the runtime/runner-side
+component: it consumes a read-only or baked policy bundle, imports only the
+read-only bundle view, and applies a control-plane outcome only when it is bound
+to that exact bundle version and digest and agrees with the bundle's rule effect
+(denying an unmatched action); it performs no policy authoring and owns no
+policy decision store. Architecture tests in
 `backend/tests/architecture/test_policy_decision_boundary.py` enforce that
-boundary.
+boundary. The runner-image bundle bake, dispatch call site and in-container
+enforcement ship with the follow-on FLOOR requirements.
 
 ## Testing Strategy
 

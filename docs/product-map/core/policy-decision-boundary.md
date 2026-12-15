@@ -37,14 +37,14 @@ decision store. This infra-only surface has no UI route.
       <!-- behaviour: policy-decision-boundary-02 | tests: backend/tests/architecture/test_policy_decision_boundary.py::test_enforcement_point_performs_no_policy_authoring_or_decision_ownership, backend/tests/architecture/test_policy_decision_boundary.py::test_enforcement_point_imports_only_read_only_bundle_contract, backend/tests/architecture/test_policy_decision_boundary.py::test_architecture_scanners_reject_authoring_and_decision_ownership -->
 - [x] The baked policy bundle consumed by the enforcement point is read-only and rejects assignment or tampering
       <!-- behaviour: policy-decision-boundary-03 | tests: backend/tests/architecture/test_policy_decision_boundary.py::test_baked_policy_bundle_is_read_only, backend/tests/unit/core/policy_bundle/test_policy_bundle.py::test_parse_rejects_tampered_digest -->
-- [x] The enforcement point applies a control-plane outcome only when it matches the baked bundle version and digest and fails closed otherwise
-      <!-- behaviour: policy-decision-boundary-04 | tests: backend/tests/unit/core/policy_enforcement/test_policy_enforcement.py::test_enforcement_point_fails_closed_on_outcome_bundle_mismatch, backend/tests/unit/core/policy_enforcement/test_policy_enforcement.py::test_enforcement_point_applies_control_plane_outcome_without_evaluating_rules -->
+- [x] The enforcement point applies a control-plane outcome only when it matches the baked bundle version and digest and agrees with the bundle rule effect, and fails closed otherwise
+      <!-- behaviour: policy-decision-boundary-04 | tests: backend/tests/unit/core/policy_enforcement/test_policy_enforcement.py::test_enforcement_point_fails_closed_on_outcome_bundle_mismatch, backend/tests/unit/core/policy_enforcement/test_policy_enforcement.py::test_enforcement_point_applies_matching_control_plane_outcome, backend/tests/unit/core/policy_enforcement/test_policy_enforcement.py::test_enforcement_point_fails_closed_when_outcome_disagrees_with_bundle, backend/tests/unit/core/policy_enforcement/test_policy_enforcement.py::test_enforcement_point_fails_closed_on_unlisted_action_allow -->
 - [x] Policy evaluation fails closed to deny when no authored bundle rule matches the requested action
       <!-- behaviour: policy-decision-boundary-05 | tests: backend/tests/unit/core/policy_decision/test_policy_decision_point.py::test_evaluate_defaults_to_deny_when_no_rule_matches -->
 
 ## Known Gaps
 
-- Enforcement of the policy bundle from inside a run container and the sandbox enforcement floor are delivered by the follow-on FLOOR requirements.
+- The policy decision point and enforcement point are delivered as the control-plane and runtime/runner-side boundary components with integration and architecture proofs; the run-mint/dispatch call site, runner-image policy bundle bake and in-container enforcement (including rejection of writes to the bundle and fail-closed absence) are delivered by the follow-on FLOOR requirements.
 
 ## QA History
 
