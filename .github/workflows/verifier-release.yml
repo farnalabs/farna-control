@@ -1,0 +1,324 @@
+# verifier-release - publish the native evidence-verifier binaries as their OWN
+# signed release, keyed by the verifier's version (FAR-3262).
+#
+# The verifier binaries are versioned by TOOL_VERSION in
+# scripts/verify_evidence_pack.py, not by the product version, so they ship on a
+# `verifier-v<TOOL_VERSION>` release rather than inside the product release. The
+# tag (or the workflow_dispatch `version` input) must equal TOOL_VERSION; a
+# mismatch fails the run before anything is built.
+#
+# This is the ONLY caller that supplies the signing credentials to the reusable
+# verifier-binaries.yml workflow. The release job signs SHA256SUMS with the same
+# committed minisign key and the byte-identical marked shell blocks used by the
+# product release publishers, attests each binary with build provenance, creates
+# or updates the `verifier-v<version>` GitHub release, and then downloads the
+# published assets and proves them with the shipped
+# scripts/verify_release_checksums.sh (signature before checksums).
+name: "Verifier release"
+
+on:
+  push:
+    tags:
+      - "verifier-v*"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Verifier TOOL_VERSION to release (must equal TOOL_VERSION in scripts/verify_evidence_pack.py); the tag verifier-v<version> must exist."
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  # Keyed on the verifier version and explicitly non-cancellable: a push to main
+  # runs verifier-ci.yml in its own verifier-ci-* group and can never cancel a
+  # verifier release build.
+  group: verifier-release-${{ (github.event_name == 'workflow_dispatch' && inputs.version) || github.ref_name }}
+  cancel-in-progress: false
+
+jobs:
+  verify-version:
+    name: Assert the release tag equals the verifier TOOL_VERSION
+    runs-on: ubuntu-24.04
+    outputs:
+      version: ${{ steps.check.outputs.version }}
+      ref: ${{ steps.check.outputs.ref }}
+    steps:
+      - name: Check out the release tag
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # Build from the tag commit, never an implicit caller sha.
+          ref: ${{ (github.event_name == 'push' && github.ref) || format('refs/tags/verifier-v{0}', inputs.version) }}
+          persist-credentials: false
+      - name: Assert the release tag or input equals TOOL_VERSION
+        id: check
+        shell: bash
+        env:
+          REQUESTED_VERSION: ${{ (github.event_name == 'push' && github.ref_name) || inputs.version }}
+        run: |
+          set -euo pipefail
+          # A verifier release is keyed by the verifier's own TOOL_VERSION, not
+          # the product version. A tag or input that disagrees with TOOL_VERSION
+          # would publish binaries under a release name that lies about the
+          # verifier they contain, so the build fails closed here first.
+          version="$(python3 scripts/build_verifier_binary.py --check-release-version "${REQUESTED_VERSION:?a release version or tag is required}")"
+          if [ "${GITHUB_EVENT_NAME}" = "push" ]; then
+            tag_ref="${GITHUB_REF}"
+          else
+            tag_ref="refs/tags/verifier-v${version}"
+          fi
+          echo "version=${version}" >> "$GITHUB_OUTPUT"
+          echo "ref=${tag_ref}" >> "$GITHUB_OUTPUT"
+          echo "Verifier release ${tag_ref} ships TOOL_VERSION ${version}"
+          python3 scripts/build_verifier_binary.py --print-release-assets
+
+  build:
+    name: Build the verifier binaries
+    needs: verify-version
+    uses: ./.github/workflows/verifier-binaries.yml
+    with:
+      # Explicit tag ref of the commit whose TOOL_VERSION the verify-version job
+      # asserted; the reusable workflow has no implicit caller-sha fallback.
+      ref: ${{ needs.verify-version.outputs.ref }}
+    secrets:
+      WINDOWS_CERT_PFX_BASE64: ${{ secrets.WINDOWS_CERT_PFX_BASE64 }}
+      WINDOWS_CERT_PASSWORD: ${{ secrets.WINDOWS_CERT_PASSWORD }}
+      MACOS_DEVELOPER_ID_P12_BASE64: ${{ secrets.MACOS_DEVELOPER_ID_P12_BASE64 }}
+      MACOS_DEVELOPER_ID_P12_PASSWORD: ${{ secrets.MACOS_DEVELOPER_ID_P12_PASSWORD }}
+      MACOS_NOTARY_APPLE_ID: ${{ secrets.MACOS_NOTARY_APPLE_ID }}
+      MACOS_NOTARY_TEAM_ID: ${{ secrets.MACOS_NOTARY_TEAM_ID }}
+      MACOS_NOTARY_PASSWORD: ${{ secrets.MACOS_NOTARY_PASSWORD }}
+      MINISIGN_SECRET_KEY: ${{ secrets.MINISIGN_SECRET_KEY }}
+    permissions:
+      contents: read
+
+  release:
+    name: Publish and prove the verifier release
+    needs:
+      - verify-version
+      - build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    env:
+      VERSION: ${{ needs.verify-version.outputs.version }}
+      TAG: verifier-v${{ needs.verify-version.outputs.version }}
+    steps:
+      - name: Check out the release tag
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.verify-version.outputs.ref }}
+          persist-credentials: false
+
+      - name: Download every built verifier binary
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: farna-verifier-${{ needs.verify-version.outputs.version }}-*
+          path: downloaded
+          merge-multiple: true
+
+      - name: Resolve and verify the expected release assets
+        id: assets
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p release-assets
+          mapfile -t expected < <(python3 scripts/build_verifier_binary.py --print-release-assets)
+          if [ "${#expected[@]}" -ne 5 ]; then
+            echo "::error::expected 5 verifier release assets but build_verifier_binary.py listed ${#expected[@]}"
+            exit 1
+          fi
+          paths=""
+          for asset in "${expected[@]}"; do
+            if [ ! -s "downloaded/${asset}" ]; then
+              echo "::error::the verifier build did not produce ${asset}"
+              exit 1
+            fi
+            if [ ! -s "downloaded/${asset}.sha256" ]; then
+              echo "::error::the verifier build did not produce the checksum sidecar for ${asset}"
+              exit 1
+            fi
+            (cd downloaded && sha256sum --check --strict "${asset}.sha256")
+            cp -- "downloaded/${asset}" "release-assets/${asset}"
+            paths="${paths}release-assets/${asset}"$'\n'
+          done
+          {
+            echo "paths<<EOF"
+            printf '%s' "$paths"
+            echo "EOF"
+          } >> "$GITHUB_OUTPUT"
+          ls -l release-assets
+
+      - name: Write SHA256SUMS over the five binaries
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd release-assets
+          : > SHA256SUMS
+          while IFS= read -r asset; do
+            sha256sum "$asset" >> SHA256SUMS
+          done < <(python3 ../scripts/build_verifier_binary.py --print-release-assets)
+          if [ "$(wc -l < SHA256SUMS)" -ne 5 ]; then
+            echo "::error::SHA256SUMS must list exactly the five verifier binaries"
+            exit 1
+          fi
+          cat SHA256SUMS
+
+      - name: Install the pinned minisign the sign step needs
+        shell: bash
+        run: |
+          # >>> far-3268 minisign install
+          set -euo pipefail
+          # Linux-only: the pinned archive is the linux build and every release
+          # signing/verification call site is a Linux runner. Fail clearly on any
+          # other OS instead of attempting a download that cannot work.
+          if [ "$(uname -s)" != "Linux" ]; then
+            echo "::error::the pinned minisign install supports Linux runners only (uname -s is '$(uname -s)')"
+            exit 1
+          fi
+          # Pinned deliberately: the release signature format depends on the
+          # minisign2 key type, so an unpinned "latest" could change behaviour
+          # under a release without any change in this repository.
+          MINISIGN_VERSION=2.0.1
+          MINISIGN_SHA256=a6e6f0eb5affcd13b730fcd04acc0537c9260ef03eee0b510af2c35255c4273d
+          archive="minisign-${MINISIGN_VERSION}-linux.tar.gz"
+          url="https://github.com/jedisct1/minisign/releases/download/${MINISIGN_VERSION}/${archive}"
+          tmpdir="$(mktemp -d)"
+          trap 'rm -rf "$tmpdir"' EXIT
+          curl -fsSL --proto '=https' --tlsv1.2 -o "${tmpdir}/${archive}" "$url"
+          printf '%s  %s\n' "${MINISIGN_SHA256}" "${tmpdir}/${archive}" | sha256sum --check --strict -
+          tar -xzf "${tmpdir}/${archive}" -C "$tmpdir"
+          case "$(uname -m)" in
+            x86_64|amd64) minisign_arch="x86_64" ;;
+            aarch64|arm64) minisign_arch="aarch64" ;;
+            *) echo "::error::unsupported runner architecture '$(uname -m)' for minisign"; exit 1 ;;
+          esac
+          install_dir="$HOME/.local/bin"
+          mkdir -p "$install_dir"
+          install -m 0755 "${tmpdir}/minisign-linux/${minisign_arch}/minisign" "${install_dir}/minisign"
+          # Make it visible to every LATER step in the job, not just this one.
+          echo "$install_dir" >> "$GITHUB_PATH"
+          # Prove the binary runs and reports the pinned version, so a silently
+          # wrong archive cannot leave the release signing with something else.
+          "${install_dir}/minisign" -v
+          # <<< far-3268 minisign install
+
+      - name: Sign SHA256SUMS with minisign and verify the signature
+        shell: bash
+        env:
+          MINISIGN_SECRET_KEY: ${{ secrets.MINISIGN_SECRET_KEY }}
+          SIGN_CHECKSUMS: release-assets/SHA256SUMS
+        run: |
+          # >>> far-3268 sign and verify
+          set -euo pipefail
+          # Resolve the (relative) SIGN_CHECKSUMS against the workspace root, not
+          # whatever directory the caller happened to be in, so every copy signs
+          # the same file.
+          cd "$GITHUB_WORKSPACE"
+          # The file to sign is supplied by the step; the block body is identical
+          # at every call site so the drift test can pin it byte for byte.
+          checksums="${SIGN_CHECKSUMS:?the sign step must set SIGN_CHECKSUMS to the file to sign}"
+          # The committed public key is the only trust anchor there is. A ref that
+          # predates FAR-3268 has no release/minisign.pub, so that release is
+          # unsigned by design and there is nothing to verify a signature against:
+          # skip LOUDLY rather than fail the repair of it, and never publish a
+          # signature no committed key can check.
+          public_key="${GITHUB_WORKSPACE}/release/minisign.pub"
+          if [ ! -f "$public_key" ]; then
+            echo "::warning::${public_key} is absent from this checkout, so this release predates the committed minisign key; leaving the checksum list unsigned (no signature made)."
+            exit 0
+          fi
+          # Fail LOUDLY when the secret is absent: a release must never publish an
+          # unsigned SHA256SUMS, so this step never silently skips.
+          if [ -z "${MINISIGN_SECRET_KEY:-}" ]; then
+            echo "::error::no minisign secret key supplied; refusing to publish an unsigned SHA256SUMS."
+            exit 1
+          fi
+          keyfile="$(mktemp)"
+          # Remove the private key material on exit, which covers a failure too.
+          trap 'rm -f "$keyfile"' EXIT
+          chmod 600 "$keyfile"
+          printf '%s\n' "$MINISIGN_SECRET_KEY" > "$keyfile"
+          # -x pins the published name <checksums>.minisig (minisign 2.x would
+          # otherwise write .minisig2); < /dev/null keeps a passphrase prompt from
+          # ever blocking the run.
+          minisign -S -s "$keyfile" -m "$checksums" -x "${checksums}.minisig" < /dev/null
+          # Prove the signature immediately against the committed public key, so a
+          # wrong key or a broken signature fails the release instead of shipping.
+          minisign -V -p "$public_key" -m "$checksums" -x "${checksums}.minisig" < /dev/null
+          echo "signed ${checksums} and verified the signature under release/minisign.pub"
+          # <<< far-3268 sign and verify
+
+      - name: Require the signed checksum list and committed key before publishing
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ ! -s release-assets/SHA256SUMS.minisig ]; then
+            echo "::error::SHA256SUMS.minisig was not produced; refusing to publish a verifier release without a signed checksum list."
+            exit 1
+          fi
+          if [ ! -s release/minisign.pub ]; then
+            echo "::error::release/minisign.pub is missing from the release tag commit; refusing to publish a verifier release without the committed public key."
+            exit 1
+          fi
+
+      - name: Stage the committed public key for the release
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ -f release/minisign.pub ]; then
+            cp -- release/minisign.pub release-assets/minisign.pub
+          fi
+
+      - name: Attest each verifier binary with build provenance
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: ${{ steps.assets.outputs.paths }}
+
+      - name: Create or update the verifier GitHub release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          assets=(release-assets/SHA256SUMS release-assets/SHA256SUMS.minisig)
+          assets+=("release-assets/minisign.pub")
+          while IFS= read -r asset; do
+            assets+=("release-assets/${asset}")
+          done < <(python3 scripts/build_verifier_binary.py --print-release-assets)
+          if gh release view "${TAG}" >/dev/null 2>&1; then
+            gh release upload "${TAG}" "${assets[@]}" --clobber
+          else
+            gh release create "${TAG}" "${assets[@]}" \
+              --verify-tag \
+              --title "Farna Control evidence verifier ${VERSION}" \
+              --notes "Standalone evidence verifier binaries, version ${VERSION}. Verify the checksum list with scripts/verify_release_checksums.sh (minisign 2.0.0 or later) and each binary's build provenance with gh attestation verify."
+          fi
+
+      - name: Download the published assets and prove them with the shipped checksum script
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          audit_dir="published-assets"
+          rm -rf "$audit_dir"
+          mkdir -p "$audit_dir"
+          gh release download "${TAG}" --dir "$audit_dir"
+          if ! cmp -s release/minisign.pub "${audit_dir}/minisign.pub"; then
+            echo "::error::the published minisign.pub does not match the committed release/minisign.pub"
+            exit 1
+          fi
+          while IFS= read -r asset; do
+            if [ ! -s "${audit_dir}/${asset}" ]; then
+              echo "::error::published release ${TAG} is missing ${asset}"
+              exit 1
+            fi
+          done < <(python3 scripts/build_verifier_binary.py --print-release-assets)
+          # The shipped script verifies the minisign signature over SHA256SUMS
+          # BEFORE it trusts the checksum list, then checks every listed file.
+          bash scripts/verify_release_checksums.sh "$audit_dir"

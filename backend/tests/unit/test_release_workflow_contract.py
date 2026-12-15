@@ -4449,6 +4449,7 @@ def test_the_install_block_is_inlined_in_every_job_that_needs_minisign() -> None
         (".github/workflows/release-unified.yml", "promote-compose"),
         (".github/workflows/macos-staple-retry.yml", "publish-stapled"),
         (".github/workflows/bundle-release.yml", "publish-release"),
+        (".github/workflows/verifier-release.yml", "release"),
         (".github/workflows/deploy.yml", "backend-unit"),
         (".github/actions/sign-release-checksums/action.yml", "action"),
     }
@@ -4461,6 +4462,7 @@ _SIGN_SITES = {
     (".github/workflows/release-unified.yml", "promote-compose"),
     (".github/workflows/bundle-release.yml", "publish-release"),
     (".github/workflows/macos-staple-retry.yml", "publish-stapled"),
+    (".github/workflows/verifier-release.yml", "release"),
 }
 _VERIFY_SITES = {
     (".github/workflows/release-unified.yml", "publish-release"),
@@ -4709,3 +4711,77 @@ def test_only_current_commit_jobs_use_the_local_signing_action() -> None:
         text = path.read_text(encoding="utf-8")
         assert ".actions-src" not in text, f"{path.name} still references the .actions-src checkout, which no longer exists"
         assert "${{ job.workflow_sha }}" not in text, f"{path.name} still checks out its own workflow commit; the inlined blocks replaced that"
+
+
+# ---------------------------------------------------------------------------
+# FAR-3262: the verifier binaries are published as their OWN verifier release,
+# keyed by the verifier's TOOL_VERSION, with byte-identical inlined signing
+# blocks. The product release workflows are deliberately untouched.
+# ---------------------------------------------------------------------------
+
+VERIFIER_RELEASE_WORKFLOW = REPO_ROOT / ".github" / "workflows" / "verifier-release.yml"
+VERIFIER_BUILD_SCRIPT = REPO_ROOT / "scripts" / "build_verifier_binary.py"
+
+
+def test_the_verifier_release_inlines_its_own_copies_of_the_signing_blocks() -> None:
+    """FAR-3262: verifier-release.yml carries the marked blocks, byte-identical."""
+    install = _block_sites(_BLOCK_MARKERS[0])
+    sign = _block_sites(_BLOCK_MARKERS[1])
+    assert (".github/workflows/verifier-release.yml", "release") in install
+    assert (".github/workflows/verifier-release.yml", "release") in sign
+    for marker in (_BLOCK_MARKERS[0], _BLOCK_MARKERS[1]):
+        copies = _marked_blocks(marker)
+        own = [text for file, _where, text in copies if file == ".github/workflows/verifier-release.yml"]
+        assert len(own) == 1, f"expected one {marker!r} copy in verifier-release.yml, found {len(own)}"
+        for file, where, text in copies:
+            assert text == own[0], f"the {marker!r} copy in {file} ({where}) drifted from the verifier-release copy"
+
+
+def test_the_verifier_release_workflow_is_keyed_by_tool_version_and_fails_on_mismatch() -> None:
+    """FAR-3262: the tag verifier-v<TOOL_VERSION> cannot disagree with the verifier it ships."""
+    workflow = yaml.safe_load(VERIFIER_RELEASE_WORKFLOW.read_text(encoding="utf-8"))
+    triggers = workflow.get("on", workflow.get(True))
+    assert triggers["push"]["tags"] == ["verifier-v*"]
+    assert triggers["workflow_dispatch"]["inputs"]["version"]["required"] is True
+
+    version_job = workflow["jobs"]["verify-version"]
+    check = next(step for step in version_job["steps"] if step.get("id") == "check")
+    assert "python3 scripts/build_verifier_binary.py --check-release-version" in check["run"]
+    assert "scripts/build_verifier_binary.py --print-release-assets" in check["run"]
+
+    build = workflow["jobs"]["build"]
+    assert build["uses"] == "./.github/workflows/verifier-binaries.yml"
+    assert build["with"]["ref"] == "${{ needs.verify-version.outputs.ref }}"
+    assert workflow["jobs"]["release"]["env"]["TAG"] == "verifier-v${{ needs.verify-version.outputs.version }}"
+
+    # The build helper enforces the equality and FAILS on a mismatch.
+    printed = subprocess.run(  # noqa: S603 - fixed repository script under test
+        [sys.executable, str(VERIFIER_BUILD_SCRIPT), "--print-version"],
+        cwd=REPO_ROOT,
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=60,
+    )
+    assert printed.returncode == 0, printed.stderr
+    version = printed.stdout.strip()
+    matched = subprocess.run(  # noqa: S603 - fixed repository script under test
+        [sys.executable, str(VERIFIER_BUILD_SCRIPT), "--check-release-version", f"verifier-v{version}"],
+        cwd=REPO_ROOT,
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=60,
+    )
+    assert matched.returncode == 0, matched.stderr
+    wrong = "0.0.0" if version != "0.0.0" else "9.9.9"
+    mismatch = subprocess.run(  # noqa: S603 - fixed repository script under test
+        [sys.executable, str(VERIFIER_BUILD_SCRIPT), "--check-release-version", f"verifier-v{wrong}"],
+        cwd=REPO_ROOT,
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=60,
+    )
+    assert mismatch.returncode != 0
+    assert "does not match TOOL_VERSION" in mismatch.stderr

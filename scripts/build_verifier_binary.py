@@ -17,6 +17,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import importlib.util
+import re
 import subprocess
 import sys
 import tempfile
@@ -27,11 +28,72 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 SPEC = REPO_ROOT / "scripts" / "farna-verifier.spec"
 VERIFIER_SOURCE = REPO_ROOT / "scripts" / "verify_evidence_pack.py"
 BINARY_STEM = "farna-verifier"
+TOOL_VERSION_PATTERN = re.compile(r'^TOOL_VERSION = "([^"]+)"', re.MULTILINE)
+#: The tag prefix of the verifier's OWN release: the verifier binaries are
+#: versioned by TOOL_VERSION, not by the product version, so they ship on a
+#: `verifier-v<TOOL_VERSION>` release rather than in the product release.
+RELEASE_TAG_PREFIX = "verifier-v"
+#: The five supported release targets, as (os, arch) pairs. The build matrix in
+#: .github/workflows/verifier-binaries.yml must match this list; the verifier
+#: release workflow derives its expected asset names from it.
+SUPPORTED_TARGETS: tuple[tuple[str, str], ...] = (
+    ("linux", "x86_64"),
+    ("linux", "arm64"),
+    ("macos", "arm64"),
+    ("macos", "x64"),
+    ("windows", "x64"),
+)
 
 
 def binary_name(platform: str = sys.platform) -> str:
     """Return the executable filename PyInstaller emits for *platform*."""
     return f"{BINARY_STEM}.exe" if platform == "win32" else BINARY_STEM
+
+
+def read_tool_version(source: Path = VERIFIER_SOURCE) -> str:
+    """Return the verifier's own TOOL_VERSION from the canonical source."""
+    text = source.read_text(encoding="utf-8")
+    match = TOOL_VERSION_PATTERN.search(text)
+    if match is None:
+        raise SystemExit(f"TOOL_VERSION not found in {source}")
+    return match.group(1)
+
+
+def normalize_release_version(value: str) -> str:
+    """Strip an optional ``refs/tags/`` or ``verifier-v`` prefix from *value*."""
+    text = value.strip()
+    text = text.removeprefix("refs/tags/")
+    text = text.removeprefix(RELEASE_TAG_PREFIX)
+    if not text:
+        raise SystemExit("release version must not be empty")
+    return text
+
+
+def check_release_version(requested: str, source: Path = VERIFIER_SOURCE) -> str:
+    """Assert the requested release version/tag equals the verifier TOOL_VERSION.
+
+    A verifier release is keyed by the verifier's own version, so a tag (or
+    dispatch input) that disagrees with ``TOOL_VERSION`` would publish binaries
+    under a name that lies about which verifier they contain. Refuse loudly.
+    """
+    actual = read_tool_version(source)
+    normalized = normalize_release_version(requested)
+    if normalized != actual:
+        raise SystemExit(f"release version {normalized!r} (from {requested!r}) does not match TOOL_VERSION {actual!r} in {source.name}; refusing to publish a verifier release whose tag disagrees with the verifier it ships")
+    return actual
+
+
+def release_asset_name(version: str, os_name: str, arch: str) -> str:
+    """Return the deterministic platform-identifying release asset name."""
+    if not version:
+        raise SystemExit("verifier version must not be empty")
+    suffix = ".exe" if os_name == "windows" else ""
+    return f"{BINARY_STEM}-{version}-{os_name}-{arch}{suffix}"
+
+
+def expected_release_assets(version: str) -> list[str]:
+    """Return the release asset names for every supported target, in matrix order."""
+    return [release_asset_name(version, os_name, arch) for os_name, arch in SUPPORTED_TARGETS]
 
 
 def sha256_file(path: Path) -> str:
@@ -105,7 +167,33 @@ def main(argv: Sequence[str] | None = None) -> int:
         default=None,
         help="PyInstaller work directory (a temporary directory is used when omitted).",
     )
+    parser.add_argument(
+        "--print-version",
+        action="store_true",
+        help="Print the canonical verifier TOOL_VERSION and exit without building (no build dependencies required).",
+    )
+    parser.add_argument(
+        "--print-release-assets",
+        action="store_true",
+        help="Print the expected release asset name for every supported target and exit without building.",
+    )
+    parser.add_argument(
+        "--check-release-version",
+        metavar="VERSION_OR_TAG",
+        default=None,
+        help=("Assert VERSION_OR_TAG (a bare version, a verifier-v<version> tag or a full tag ref) equals TOOL_VERSION, print the matched version and exit 0; exit non-zero on a mismatch."),
+    )
     args = parser.parse_args(argv)
+    if args.print_version:
+        print(read_tool_version())
+        return 0
+    if args.print_release_assets:
+        for asset in expected_release_assets(read_tool_version()):
+            print(asset)
+        return 0
+    if args.check_release_version is not None:
+        print(check_release_version(args.check_release_version))
+        return 0
     output_dir = args.output_dir.resolve()
     work_dir = args.work_dir.resolve() if args.work_dir is not None else None
     binary = build(output_dir, work_dir)

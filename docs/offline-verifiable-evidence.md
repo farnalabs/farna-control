@@ -492,6 +492,45 @@ with the signed summary, and the verifier exited `1`.
 
 Verification of the two implementations is itself tested. `backend/tests/fixtures/evidence_packs/` holds frozen packs produced by a shipped exporter with an ephemeral keypair: a verified pack, a tampered pack, and a pack whose signed chain does not declare the evidence verified. A golden test runs both the platform verifier and this standalone script against each one and asserts the recorded verdict and exit code. This is what pins backwards compatibility. The parity guard alone cannot catch a format change that breaks an older pack, because the exporter and both verifiers move together, and these fixtures do not.
 
+## Verifying a native verifier binary (the `verifier-v<version>` release)
+
+Prebuilt one-file verifier executables are published on their own GitHub
+release, separate from the product release. They are versioned by the
+verifier's own `TOOL_VERSION` (in `scripts/verify_evidence_pack.py`), not by
+the Farna Control product version, so the release is the tag and release
+`verifier-v<version>` (for example `verifier-v1.1.1`; confirm the current
+version with `python3 scripts/build_verifier_binary.py --print-version`). The
+release carries five platform binaries named
+`farna-verifier-<version>-<os>-<arch>` (`farna-verifier-<version>-windows-x64.exe`
+for Windows), plus `SHA256SUMS`, `SHA256SUMS.minisig` and the committed
+`minisign.pub` asset. The product release does not contain these binaries.
+
+Download every asset of that `verifier-v<version>` release into one directory
+and verify the directory with the shipped script:
+
+    bash scripts/verify_release_checksums.sh <release-dir>
+
+The script proves the detached minisign signature over `SHA256SUMS` against the
+committed `release/minisign.pub` **before** it trusts the checksum list, then
+checks every listed file against its recorded SHA-256. Compare the key id it
+prints with the key id published elsewhere in this document, as described in
+[Check the key yourself](#check-the-key-yourself-the-step-the-script-cannot-do);
+the `minisign.pub` asset is the same committed key.
+
+Each binary also carries a GitHub build-provenance attestation produced by
+`verifier-release.yml`. With network access and the `gh` CLI, verify a binary
+against that exact workflow:
+
+    gh attestation verify <binary> --repo farnalabs/farna-control \
+      --signer-workflow farnalabs/farna-control/.github/workflows/verifier-release.yml
+
+`--signer-workflow` requires the attestation to have been produced by that
+workflow, not merely by any workflow in the repository. As with the product
+release's attestation anchor, this proves GitHub Actions built these exact bytes
+from a specific commit in a specific run; it does not prove the source is
+correct, and it puts GitHub's attestation service in the trust path. The
+offline checksum-and-signature script above needs no network.
+
 ## Proving it offline
 
 "Offline" is a claim that has to be observed rather than asserted. It is proven
