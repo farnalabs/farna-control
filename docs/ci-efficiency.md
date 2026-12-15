@@ -151,10 +151,12 @@ A failure entry may be a dict with `file` (and optional `test`) or a
 paths, drive letters, URLs, NUL bytes and `..` segments are dropped. Each
 (file, test) pair is counted once per run. A test path is exported only when it
 matches the `pr_ready` history contract (validated against
-`git show origin/dist/pr-ready:scripts/pr_ready.py`): it must start with
-`backend/tests/`, `frontend/src/`, or `frontend/tests/` and end with `.py`,
-`.ts`, or `.js` - `pr_ready` rejects the whole file on one out-of-contract
-entry, so incompatible test paths are dropped here.
+`git show origin/dist/pr-ready-v2:scripts/pr_ready.py`, and by the cross-script
+roundtrip test): it must start with `backend/tests/`, `frontend/src/`, or
+`frontend/tests/` and end with `.py`, `.ts`, `.tsx`, `.js`, or `.jsx` -
+`pr_ready` rejects the whole file on one out-of-contract entry, so incompatible
+test paths are dropped here. The accepted roots and suffixes are exported as
+`SUPPORTED_TEST_ROOTS` and `SUPPORTED_TEST_SUFFIXES`.
 
 Output (`--history-out`) is exactly:
 

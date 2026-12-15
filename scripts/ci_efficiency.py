@@ -60,8 +60,8 @@ Local exports
     frontend source file). Any other overlap is ``cooccurrence`` -- mere
     overlap is never reported as causation. Test paths are restricted to the
     ``pr_ready`` history contract (roots ``backend/tests/``, ``frontend/src/``,
-    ``frontend/tests/``; suffixes ``.py``, ``.ts``, ``.js``) so a written file
-    is never rejected by ``scripts/pr_ready.py``.
+    ``frontend/tests/``; suffixes ``.py``, ``.ts``, ``.tsx``, ``.js``, ``.jsx``)
+    so a written file is never rejected by ``scripts/pr_ready.py``.
 
 ``--artifacts-root`` + ``--durations-out``
     Read ``train-evidence-*`` artifacts (a directory or JSON file per artifact)
@@ -137,11 +137,15 @@ KNOWN_OUTCOMES = frozenset({"passed", "failed", "error", "skipped"})
 #: Evidence schema version emitted by ``scripts/train_evidence.py``.
 SUPPORTED_EVIDENCE_SCHEMA_VERSION = 1
 #: Test roots/extensions ``scripts/pr_ready.py`` accepts in --history entries
-#: (branch dist/pr-ready; HISTORY_TEST_ROOTS + its suffix check). Keeping the
-#: association export inside this contract means a history file we write can
-#: never be rejected by pr_ready as an unsafe/invalid entry.
-PR_READY_TEST_ROOTS = ("backend/tests/", "frontend/src/", "frontend/tests/")
-PR_READY_TEST_SUFFIXES = (".py", ".ts", ".js")
+#: (origin/dist/pr-ready-v2 at b3a735092: ``HISTORY_TEST_ROOTS`` + its suffix
+#: check, which includes ``.tsx`` and ``.jsx``). Keeping the association export
+#: inside this contract means a history file we write can never be rejected by
+#: pr_ready as an unsafe/invalid entry.
+SUPPORTED_TEST_ROOTS = ("backend/tests/", "frontend/src/", "frontend/tests/")
+SUPPORTED_TEST_SUFFIXES = (".py", ".ts", ".tsx", ".js", ".jsx")
+#: Backwards-compatible aliases for the exported contract constants.
+PR_READY_TEST_ROOTS = SUPPORTED_TEST_ROOTS
+PR_READY_TEST_SUFFIXES = SUPPORTED_TEST_SUFFIXES
 #: An implausibly long single-file duration is treated as untrusted input.
 MAX_FILE_SECONDS = 24 * 60 * 60
 #: An artifact JSON larger than this is treated as untrusted and not parsed.
@@ -791,7 +795,7 @@ def _as_test_file(raw: Any) -> str | None:
         return None
     # pr_ready rejects the WHOLE history file if any entry names a test outside
     # its roots or with an unsupported suffix, so never export one.
-    if not path.startswith(PR_READY_TEST_ROOTS) or not path.endswith(PR_READY_TEST_SUFFIXES):
+    if not path.startswith(SUPPORTED_TEST_ROOTS) or not path.endswith(SUPPORTED_TEST_SUFFIXES):
         return None
     return path
 

@@ -7,13 +7,24 @@ artifacts, including missing and untrusted inputs.
 
 from __future__ import annotations
 
+import importlib.util
 import json
+import subprocess
 from datetime import UTC, datetime
 from pathlib import Path
+from types import ModuleType
 from typing import Any
 
 import ci_efficiency
 import pytest
+
+_REPO_ROOT = Path(__file__).resolve().parents[4]
+_PR_READY_REF = "origin/dist/pr-ready-v2"
+#: Frozen fixture of the history contract at pr_ready b3a735092 on
+#: dist/pr-ready-v2, used only when neither scripts/pr_ready.py nor the git
+#: ref is available in the checkout (for example a shallow CI clone).
+_PR_READY_FIXTURE_ROOTS = ("backend/tests/", "frontend/src/", "frontend/tests/")
+_PR_READY_FIXTURE_SUFFIXES = (".py", ".ts", ".tsx", ".js", ".jsx")
 
 # ---------------------------------------------------------------------------
 # Repo-path normalisation
@@ -502,6 +513,7 @@ def test_history_filters_to_pr_ready_compatible_test_roots_and_suffixes() -> Non
                     {"file": "backend/tests/unit/test_x.py"},
                     {"file": "frontend/src/App.spec.ts"},
                     {"file": "frontend/src/App.spec.tsx"},
+                    {"file": "frontend/src/App.spec.jsx"},
                     {"file": "scripts/test_x.py"},
                     {"file": "backend/tests/unit/test_x.txt"},
                 ],
@@ -512,10 +524,130 @@ def test_history_filters_to_pr_ready_compatible_test_roots_and_suffixes() -> Non
     result = ci_efficiency.build_associations(history)
 
     exported_tests = {entry["test"] for entry in result["associations"]}
-    assert exported_tests == {"backend/tests/unit/test_x.py", "frontend/src/App.spec.ts"}
+    assert exported_tests == {
+        "backend/tests/unit/test_x.py",
+        "frontend/src/App.spec.ts",
+        "frontend/src/App.spec.tsx",
+        "frontend/src/App.spec.jsx",
+    }
     for entry in result["associations"]:
-        assert entry["test"].startswith(ci_efficiency.PR_READY_TEST_ROOTS)
-        assert entry["test"].endswith(ci_efficiency.PR_READY_TEST_SUFFIXES)
+        assert entry["test"].startswith(ci_efficiency.SUPPORTED_TEST_ROOTS)
+        assert entry["test"].endswith(ci_efficiency.SUPPORTED_TEST_SUFFIXES)
+
+
+def test_supported_test_contract_matches_pr_ready_history_contract() -> None:
+    assert ci_efficiency.SUPPORTED_TEST_ROOTS == _PR_READY_FIXTURE_ROOTS
+    assert ci_efficiency.SUPPORTED_TEST_SUFFIXES == _PR_READY_FIXTURE_SUFFIXES
+    assert ci_efficiency.PR_READY_TEST_SUFFIXES == ci_efficiency.SUPPORTED_TEST_SUFFIXES
+
+
+def _load_pr_ready_from_repo_or_ref(tmp_path: Path) -> ModuleType | None:
+    """Load scripts/pr_ready.py from the working tree or the dist/pr-ready-v2 ref."""
+    local = _REPO_ROOT / "scripts" / "pr_ready.py"
+    sources: list[str] = []
+    if local.is_file():
+        sources.append(local.read_text(encoding="utf-8"))
+    try:
+        git_show = subprocess.run(  # noqa: S603 - fixed argv: git show of a pinned ref in this repo
+            ["git", "-C", str(_REPO_ROOT), "show", f"{_PR_READY_REF}:scripts/pr_ready.py"],  # noqa: S607 - git on PATH
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=30,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        git_show = None
+    if git_show is not None and git_show.returncode == 0 and git_show.stdout.strip():
+        sources.append(git_show.stdout)
+    for index, source in enumerate(sources):
+        candidate = tmp_path / f"pr_ready_candidate_{index}.py"
+        candidate.write_text(source, encoding="utf-8")
+        spec = importlib.util.spec_from_file_location(f"pr_ready_history_roundtrip_{index}", candidate)
+        if spec is None or spec.loader is None:
+            continue
+        module = importlib.util.module_from_spec(spec)
+        try:
+            spec.loader.exec_module(module)
+        except (OSError, SyntaxError, ImportError):
+            continue
+        if callable(getattr(module, "load_history", None)):
+            return module
+    return None
+
+
+def _fixture_safe_repo_relative(rel: str) -> bool:
+    if not rel or rel.startswith("/"):
+        return False
+    if len(rel) >= 2 and rel[1] == ":" and rel[0].isalpha():
+        return False
+    if rel.startswith("\\\\"):
+        return False
+    return ".." not in Path(rel).parts
+
+
+def _fixture_load_history(path: Path, repo: Path) -> list[dict[str, Any]]:
+    """Frozen copy of pr_ready load_history on dist/pr-ready-v2 (b3a735092)."""
+    payload = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(payload, dict) or not isinstance(payload.get("associations"), list):
+        raise ValueError("history JSON must be an object with an associations list")
+    associations: list[dict[str, Any]] = []
+    for index, entry in enumerate(payload["associations"]):
+        if not isinstance(entry, dict):
+            raise ValueError(f"associations[{index}] is not an object")
+        file = entry.get("file")
+        test = entry.get("test")
+        count = entry.get("count")
+        confidence = entry.get("confidence")
+        if not isinstance(file, str) or not isinstance(test, str):
+            raise ValueError(f"associations[{index}] needs string file and test")
+        file = file.replace("\\", "/")
+        test = test.replace("\\", "/")
+        if not _fixture_safe_repo_relative(file) or not _fixture_safe_repo_relative(test):
+            raise ValueError(f"associations[{index}] has an unsafe path")
+        if not test.startswith(_PR_READY_FIXTURE_ROOTS) or not test.endswith(_PR_READY_FIXTURE_SUFFIXES):
+            raise ValueError(f"associations[{index}] test is not under a test root")
+        if not isinstance(count, int) or isinstance(count, bool) or count <= 0:
+            raise ValueError(f"associations[{index}] count must be a positive integer")
+        if not isinstance(confidence, str) or confidence not in {"confirmed", "cooccurrence"}:
+            raise ValueError(f"associations[{index}] confidence must be confirmed or cooccurrence")
+        if not (repo / test).is_file():
+            continue
+        associations.append({"file": file, "test": test, "count": count, "confidence": confidence})
+    return associations
+
+
+def test_pr_ready_history_roundtrip_accepts_exported_tsx_and_jsx_associations(tmp_path: Path) -> None:
+    """ci_efficiency output must load through pr_ready --history unchanged."""
+    history = {
+        "runs": [
+            {
+                "changed_paths": ["frontend/src/App.tsx", "frontend/src/Legacy.jsx"],
+                "failures": [
+                    {"file": "frontend/src/App.spec.tsx"},
+                    {"file": "frontend/src/Legacy.test.jsx"},
+                    {"file": "frontend/src/component.test.tsx"},
+                    {"file": "backend/tests/unit/test_x.py"},
+                ],
+            }
+        ]
+    }
+
+    associations = ci_efficiency.build_associations(history)
+    exported_tests = {entry["test"] for entry in associations["associations"]}
+    assert {"frontend/src/App.spec.tsx", "frontend/src/Legacy.test.jsx"} <= exported_tests
+
+    repo = tmp_path / "repo"
+    for test_path in exported_tests:
+        target = repo / test_path
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text("", encoding="utf-8")
+    history_out = tmp_path / "associations.json"
+    history_out.write_text(json.dumps(associations), encoding="utf-8")
+
+    pr_ready = _load_pr_ready_from_repo_or_ref(tmp_path)
+    loaded = _fixture_load_history(history_out, repo) if pr_ready is None else pr_ready.load_history(str(history_out), repo)
+
+    assert {entry["test"] for entry in loaded} == exported_tests
 
 
 def test_collect_durations_accepts_train_evidence_schema_version_one(tmp_path: Path) -> None:
