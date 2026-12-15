@@ -922,9 +922,17 @@ async def _local_profile_test_refusal(profile: EnvironmentProfile) -> str | None
     return None
 
 
-def _sandbox_probe_command() -> list[str]:
-    """Platform-native echo probe command (Windows has no ``echo.exe``)."""
-    if sys.platform == "win32":
+def _sandbox_probe_command(provider_type: str | None) -> list[str]:
+    """Echo probe command the PROFILE's sandbox can actually run.
+
+    The command follows the sandbox's OS, not the host's: only a ``local``
+    profile executes on this host (where Windows has no ``echo.exe``, so the
+    host-native form is ``cmd.exe /d /c echo ...`` on win32 and ``echo``
+    elsewhere). Every container/remote provider (``runner_docker``,
+    ``local_docker``, ``e2b``, ``kubernetes``) runs in a POSIX sandbox, where a
+    host-selected ``cmd.exe`` argv would fail.
+    """
+    if (provider_type or "").strip().lower() == "local" and sys.platform == "win32":
         return ["cmd.exe", "/d", "/c", "echo Hello from Farna Control sandbox"]
     return ["echo", "Hello from Farna Control sandbox"]
 
@@ -969,7 +977,7 @@ async def _sandbox_test_stream(profile: EnvironmentProfile) -> AsyncIterator[str
         await asyncio.sleep(0.3)
 
         yield _sse_event("command_start", 'Executing: echo "Hello from Farna Control sandbox"')
-        result = await provider.exec_command(provider_ref, _sandbox_probe_command(), cmd_timeout=30)
+        result = await provider.exec_command(provider_ref, _sandbox_probe_command(profile.provider_type), cmd_timeout=30)
         yield _sse_event(
             "command_complete",
             json.dumps(
