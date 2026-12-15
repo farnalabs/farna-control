@@ -440,8 +440,8 @@ async def test_stalled_command_retains_captured_stdout():
 
     with (
         patch("e2b.AsyncSandbox.create", new=AsyncMock(return_value=sandbox)),
-        patch("farna.core.pipeline_engine.node_runner._SANDBOX_IDLE_TIMEOUT", 0.0),
-        patch("farna.core.pipeline_engine.node_runner._SANDBOX_TAIL_INTERVAL", 0.01),
+        patch("farna.core.pipeline_engine.sandbox_agent.execution._SANDBOX_IDLE_TIMEOUT", 0.0),
+        patch("farna.core.pipeline_engine.sandbox_agent.execution._SANDBOX_TAIL_INTERVAL", 0.01),
         pytest.raises(SandboxNodeFailedError),
     ):
         await fn(_run_state())
@@ -1566,8 +1566,8 @@ async def test_stall_over_cap_stdout_emits_artifact_pointer_on_marker(tmp_path):
 
     with (
         patch("e2b.AsyncSandbox.create", new=AsyncMock(return_value=sandbox)),
-        patch("farna.core.pipeline_engine.node_runner._SANDBOX_IDLE_TIMEOUT", 0.0),
-        patch("farna.core.pipeline_engine.node_runner._SANDBOX_TAIL_INTERVAL", 0.01),
+        patch("farna.core.pipeline_engine.sandbox_agent.execution._SANDBOX_IDLE_TIMEOUT", 0.0),
+        patch("farna.core.pipeline_engine.sandbox_agent.execution._SANDBOX_TAIL_INTERVAL", 0.01),
         patch("farna.core.artifacts.store.get_store", return_value=store),
         pytest.raises(SandboxNodeFailedError),
     ):
@@ -1617,8 +1617,8 @@ async def test_stall_under_cap_stdout_emits_no_artifact_pointer():
 
     with (
         patch("e2b.AsyncSandbox.create", new=AsyncMock(return_value=sandbox)),
-        patch("farna.core.pipeline_engine.node_runner._SANDBOX_IDLE_TIMEOUT", 0.0),
-        patch("farna.core.pipeline_engine.node_runner._SANDBOX_TAIL_INTERVAL", 0.01),
+        patch("farna.core.pipeline_engine.sandbox_agent.execution._SANDBOX_IDLE_TIMEOUT", 0.0),
+        patch("farna.core.pipeline_engine.sandbox_agent.execution._SANDBOX_TAIL_INTERVAL", 0.01),
         pytest.raises(SandboxNodeFailedError),
     ):
         await fn(_run_state())
@@ -1957,7 +1957,7 @@ async def test_total_timeout_over_cap_stdout_emits_artifact_pointer(tmp_path):
         patch("e2b.AsyncSandbox.create", new=AsyncMock(return_value=sandbox)),
         patch("farna.core.artifacts.store.get_store", return_value=store),
         patch(
-            "farna.core.pipeline_engine.node_runner._wait_command_with_exec_process",
+            "farna.core.pipeline_engine.sandbox_agent.execution._wait_command_with_exec_process",
             new=AsyncMock(side_effect=_total_timeout_exc),
         ),
         pytest.raises(SandboxNodeFailedError),
@@ -2163,8 +2163,8 @@ async def test_far844_stall_cleanup_failure_logs(tmp_path):
 
     with (
         patch("e2b.AsyncSandbox.create", new=AsyncMock(return_value=sandbox)),
-        patch("farna.core.pipeline_engine.node_runner._SANDBOX_IDLE_TIMEOUT", 0.0),
-        patch("farna.core.pipeline_engine.node_runner._SANDBOX_TAIL_INTERVAL", 0.01),
+        patch("farna.core.pipeline_engine.sandbox_agent.execution._SANDBOX_IDLE_TIMEOUT", 0.0),
+        patch("farna.core.pipeline_engine.sandbox_agent.execution._SANDBOX_TAIL_INTERVAL", 0.01),
         patch("farna.core.artifacts.store.get_store", return_value=store),
         patch.object(StreamingArtifactWriter, "cleanup", side_effect=RuntimeError("boom-cleanup")),
         pytest.raises(SandboxNodeFailedError),
