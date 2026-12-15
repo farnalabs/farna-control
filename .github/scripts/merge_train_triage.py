@@ -1,0 +1,285 @@
+#!/usr/bin/env python3
+"""Conservative merge-train failure attribution from sanitized test evidence.
+
+Reads the uploaded ``train-evidence-*`` reports, the admitted PRs' changed
+files, and the failed validation job list, and decides whether a failure is
+attributable to specific admitted PRs.
+
+The rule is deliberately strict. Attribution is conclusive ONLY when:
+
+* the failure is a real validation failure (not the revalidation-blocked path,
+  where the candidate was never validated),
+* the failed job list is non-empty and EVERY failed job is a test-evidence job
+  whose expected report shard(s) are all present,
+* every consumed report has no parse errors and records at least one test, and
+* there is at least one failing/error test outcome and EVERY failing test file
+  is touched by at least one admitted PR.
+
+Anything else - an empty failed job list, a non-test job (sonar, docker-build,
+...), a missing report, a parse error, an empty report, or a partially
+attributed failure - is inconclusive. The caller must then notify the whole
+admitted batch (never blame a PR) and must NOT dispatch a blanket repair.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import re
+import sys
+from collections.abc import Sequence
+from pathlib import Path
+from typing import Any
+
+_REPO_ROOT = Path(__file__).resolve().parents[2]
+_SCRIPTS_DIR = _REPO_ROOT / "scripts"
+if str(_SCRIPTS_DIR) not in sys.path:
+    sys.path.insert(0, str(_SCRIPTS_DIR))
+
+import train_evidence as te  # noqa: E402
+
+#: Jobs that produce sanitized test evidence, mapped to every shard they must
+#: publish. A failed job missing from this map has no test-level evidence and
+#: therefore keeps attribution inconclusive.
+JOB_SHARDS: dict[str, tuple[str, ...]] = {
+    "backend-unit": tuple(f"backend-unit-shard-{n}" for n in range(1, 5)),
+    "backend-non-unit": ("backend-non-unit",),
+    "integration": tuple(f"integration-shard-{n}" for n in range(1, 5)),
+    "tier1b": ("tier1b",),
+    "frontend": ("frontend",),
+    "frontend-unit-parity": ("frontend-unit-parity",),
+    "bdd": ("bdd",),
+}
+
+
+def parse_failed_jobs(raw: str) -> list[str]:
+    """Split ``"a (failure), b (timed_out)"`` into job names, preserving all.
+
+    Splits on commas first and strips the trailing `` (result)`` per entry, so
+    a later job is never dropped by a greedy match across the whole string.
+    """
+    jobs: list[str] = []
+    for chunk in str(raw or "").split(","):
+        entry = chunk.strip()
+        if not entry:
+            continue
+        name = re.sub(r"\s*\([A-Za-z_]+\)\s*$", "", entry).strip()
+        if name:
+            jobs.append(name)
+    return jobs
+
+
+def _read_payload(path: Path) -> dict[str, Any] | None:
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8", errors="replace"))
+    except (OSError, json.JSONDecodeError):
+        return None
+    if not isinstance(payload, dict) or "tests" not in payload:
+        return None
+    if not isinstance(payload.get("tests"), list):
+        return None
+    return payload
+
+
+def load_reports(report_dir: Path | None) -> dict[str, dict[str, Any]]:
+    """Map shard name -> payload for every readable evidence report."""
+    by_shard: dict[str, dict[str, Any]] = {}
+    if report_dir is None or not report_dir.exists():
+        return by_shard
+    for path in sorted(report_dir.rglob("*.json")):
+        payload = _read_payload(path)
+        if payload is None:
+            continue
+        shard = str(payload.get("shard") or "").strip()
+        if shard:
+            by_shard[shard] = payload
+    return by_shard
+
+
+def _inconclusive(
+    *,
+    failed_jobs: list[str],
+    reports: list[str],
+    reason: str,
+    failing_files: list[str] | None = None,
+    unattributed: list[str] | None = None,
+    notified: Sequence[int],
+    attribution: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    return {
+        "schema_version": 1,
+        "conclusive": False,
+        "reason": reason,
+        "failed_jobs": failed_jobs,
+        "reports": reports,
+        "failing_files": failing_files or [],
+        "unattributed_files": unattributed or [],
+        "implicated": [],
+        "notify": sorted(int(n) for n in notified),
+        "attribution": attribution,
+    }
+
+
+def decide(
+    *,
+    report_dir: Path | None,
+    pr_files: dict[str, Any] | None,
+    failed_jobs_raw: str,
+    admitted: Sequence[int],
+    blocked: bool,
+) -> dict[str, Any]:
+    """Return the triage decision for one failed (or skipped) train pass."""
+    failed_jobs = parse_failed_jobs(failed_jobs_raw)
+    by_shard = load_reports(report_dir)
+    reports = sorted(by_shard)
+    everyone = sorted(int(n) for n in admitted)
+
+    if blocked:
+        return _inconclusive(
+            failed_jobs=failed_jobs,
+            reports=reports,
+            reason="revalidation was skipped for an unchanged recorded failure fingerprint; the candidate was not validated",
+            notified=everyone,
+        )
+    if not failed_jobs:
+        return _inconclusive(
+            failed_jobs=failed_jobs,
+            reports=reports,
+            reason="the failed job list is empty or unavailable",
+            notified=everyone,
+        )
+    unmapped = [job for job in failed_jobs if job not in JOB_SHARDS]
+    if unmapped:
+        return _inconclusive(
+            failed_jobs=failed_jobs,
+            reports=reports,
+            reason=f"failing job(s) without test-level evidence: {', '.join(unmapped)}",
+            notified=everyone,
+        )
+    expected: list[str] = []
+    for job in failed_jobs:
+        expected.extend(JOB_SHARDS[job])
+    missing = [shard for shard in expected if shard not in by_shard]
+    if missing:
+        return _inconclusive(
+            failed_jobs=failed_jobs,
+            reports=reports,
+            reason=f"missing train-evidence report(s) for shard(s): {', '.join(missing)}",
+            notified=everyone,
+        )
+    parse_errors: list[str] = []
+    empty_shards: list[str] = []
+    for shard in expected:
+        payload = by_shard[shard]
+        errors = [str(err) for err in (payload.get("parse_errors") or [])]
+        if errors:
+            parse_errors.append(f"{shard}: {errors[0]}")
+        if not payload.get("tests"):
+            empty_shards.append(shard)
+    if parse_errors:
+        return _inconclusive(
+            failed_jobs=failed_jobs,
+            reports=reports,
+            reason=f"report parse error(s): {'; '.join(parse_errors)}",
+            notified=everyone,
+        )
+    if empty_shards:
+        return _inconclusive(
+            failed_jobs=failed_jobs,
+            reports=reports,
+            reason=f"empty train-evidence report(s) with no test records: {', '.join(empty_shards)}",
+            notified=everyone,
+        )
+    if not isinstance(pr_files, dict):
+        return _inconclusive(
+            failed_jobs=failed_jobs,
+            reports=reports,
+            reason="the admitted PR changed-files map is missing or unreadable",
+            notified=everyone,
+        )
+    consumed = [by_shard[shard] for shard in expected]
+    attribution = te.attribute_failures(consumed, pr_files)
+    failing_files = list(attribution.get("failing_files") or [])
+    unattributed = list(attribution.get("unattributed_files") or [])
+    if not failing_files:
+        return _inconclusive(
+            failed_jobs=failed_jobs,
+            reports=reports,
+            reason="no failed/error test outcome in the failing job(s) reports",
+            notified=everyone,
+            attribution=attribution,
+        )
+    if not attribution.get("conclusive"):
+        reason = str(attribution.get("reason") or "failing test files could not all be attributed to admitted PRs")
+        return _inconclusive(
+            failed_jobs=failed_jobs,
+            reports=reports,
+            reason=reason,
+            failing_files=failing_files,
+            unattributed=unattributed,
+            notified=everyone,
+            attribution=attribution,
+        )
+    implicated = sorted(int(n) for n in attribution.get("implicated") or [])
+    return {
+        "schema_version": 1,
+        "conclusive": True,
+        "reason": str(attribution.get("reason") or "every failing file is touched by an admitted PR"),
+        "failed_jobs": failed_jobs,
+        "reports": reports,
+        "failing_files": failing_files,
+        "unattributed_files": [],
+        "implicated": implicated,
+        "notify": implicated,
+        "attribution": attribution,
+    }
+
+
+def _load_pr_files(path: Path) -> dict[str, Any] | None:
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return None
+    if not isinstance(payload, dict):
+        return None
+    return payload
+
+
+def _parse_admitted(raw: str) -> list[int]:
+    return [int(token) for token in str(raw or "").replace(",", " ").split() if token.isdigit()]
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(description="Merge-train conservative failure attribution")
+    parser.add_argument("--evidence-dir", default="")
+    parser.add_argument("--pr-files", default="")
+    parser.add_argument("--failed-jobs", default="")
+    parser.add_argument("--admitted", default="")
+    parser.add_argument("--blocked", default="false")
+    parser.add_argument("--out", default="")
+    return parser
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    args = build_parser().parse_args(argv)
+    pr_files: dict[str, Any] | None = None
+    if args.pr_files:
+        pr_files = _load_pr_files(Path(args.pr_files))
+    decision = decide(
+        report_dir=Path(args.evidence_dir) if args.evidence_dir else None,
+        pr_files=pr_files,
+        failed_jobs_raw=args.failed_jobs,
+        admitted=_parse_admitted(args.admitted),
+        blocked=str(args.blocked).strip().lower() == "true",
+    )
+    text = json.dumps(decision, indent=2, sort_keys=True)
+    if args.out:
+        out_path = Path(args.out)
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        out_path.write_text(text + "\n", encoding="utf-8")
+    print(json.dumps({k: decision[k] for k in ("conclusive", "implicated", "notify", "reason")}, sort_keys=True))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

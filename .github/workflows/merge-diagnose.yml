@@ -27,6 +27,11 @@ on:
         description: Candidate train branch/ref to diagnose.
         required: true
         type: string
+      candidate_sha:
+        description: Optional exact candidate commit SHA resolved at dispatch time (survives ref deletion).
+        required: false
+        default: ""
+        type: string
       base_ref:
         description: Base branch to compare against.
         required: false
@@ -45,6 +50,10 @@ on:
     inputs:
       candidate_ref:
         required: true
+        type: string
+      candidate_sha:
+        required: false
+        default: ""
         type: string
       base_ref:
         required: false
@@ -74,9 +83,12 @@ jobs:
       contents: read
     steps:
       - name: Checkout ${{ matrix.side }} ref
+        # Candidate side prefers the exact SHA resolved at dispatch time, so a
+        # deleted train branch still reproduces the candidate commit; it falls
+        # back to the ref when no SHA was supplied.
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ matrix.side == 'base' && inputs.base_ref || inputs.candidate_ref }}
+          ref: ${{ matrix.side == 'base' && inputs.base_ref || (inputs.candidate_sha != '' && inputs.candidate_sha || inputs.candidate_ref) }}
           persist-credentials: false
       - uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78
         with:
@@ -175,6 +187,9 @@ jobs:
         shell: bash
         env:
           SIDE: ${{ matrix.side }}
+          CANDIDATE_REF: ${{ inputs.candidate_ref }}
+          CANDIDATE_SHA: ${{ inputs.candidate_sha }}
+          BASE_REF: ${{ inputs.base_ref }}
         run: |
           set -euo pipefail
           mkdir -p "${RUNNER_TEMP}/evidence"
@@ -188,6 +203,39 @@ jobs:
             --out "${RUNNER_TEMP}/evidence/train-evidence-diagnose-${SIDE}-frontend.json"
           python3 scripts/train_evidence.py combine --inputs "${RUNNER_TEMP}/evidence" \
             --shard "diagnose-${SIDE}" --out "${RUNNER_TEMP}/evidence/train-evidence-diagnose-${SIDE}.json"
+          # Identify which subset and which exact commit this leg reproduced.
+          python3 - <<'PY'
+          import json
+          import os
+          import pathlib
+          import subprocess
+
+          side = os.environ.get("SIDE", "unknown")
+          selected = []
+          try:
+              with open("/tmp/diagnose-selection.json", encoding="utf-8") as handle:
+                  selected = list(json.load(handle).get("selected") or [])
+          except (OSError, ValueError):
+              selected = []
+          try:
+              head = subprocess.run(["git", "rev-parse", "HEAD"], capture_output=True, text=True, check=False).stdout.strip()
+          except OSError:
+              head = ""
+          path = pathlib.Path(os.environ.get("RUNNER_TEMP", "/tmp")) / "evidence" / f"train-evidence-diagnose-{side}.json"
+          try:
+              payload = json.loads(path.read_text(encoding="utf-8"))
+          except (OSError, ValueError):
+              payload = {"schema_version": 1, "shard": f"diagnose-{side}", "suite": "mixed", "tests": [], "parse_errors": []}
+          payload["subset"] = {
+              "side": side,
+              "candidate_ref": os.environ.get("CANDIDATE_REF", ""),
+              "candidate_sha": os.environ.get("CANDIDATE_SHA", ""),
+              "base_ref": os.environ.get("BASE_REF", ""),
+              "head_sha": head,
+              "files": selected,
+          }
+          path.write_text(json.dumps(payload, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+          PY
       - name: Upload diagnostic evidence (${{ matrix.side }}, always)
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

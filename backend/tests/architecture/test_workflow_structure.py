@@ -1018,7 +1018,7 @@ def test_landing_integrity_polls_mergeability_between_verdict_and_merge() -> Non
 
 TRIAGE_FAILURE_STEP_NAME = "Triage build/validation failure"
 FAILURE_FILES_HELPER = ".github/scripts/merge_train_failure_files.py"
-TRAIN_EVIDENCE_HELPER = "scripts/train_evidence.py"
+TRAIN_EVIDENCE_HELPER = ".github/scripts/merge_train_triage.py"
 
 
 def test_merge_train_admits_a_batch_of_four_by_default() -> None:
@@ -1279,6 +1279,8 @@ def test_failed_train_triage_repairs_the_batch_instead_of_reselecting() -> None:
         violations.append(f"  {TRIAGE_FAILURE_STEP_NAME!r}: does not iterate the admitted batch")
     if TRAIN_EVIDENCE_HELPER not in run:
         violations.append(f"  {TRIAGE_FAILURE_STEP_NAME!r}: does not consume sanitized evidence with {TRAIN_EVIDENCE_HELPER}")
+    if "--argjson" in run:
+        violations.append(f"  {TRIAGE_FAILURE_STEP_NAME!r}: passes large JSON inline with --argjson instead of a file-based jq read")
     if "gh run view" in run or "--log-failed" in run:
         violations.append(f"  {TRIAGE_FAILURE_STEP_NAME!r}: scrapes the run console log instead of consuming uploaded train-evidence artifacts")
     if 'ATTRIBUTION_CONCLUSIVE" = "true"' not in run:

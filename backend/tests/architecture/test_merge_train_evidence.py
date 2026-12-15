@@ -95,13 +95,26 @@ def test_attribution_unknown_for_any_non_test_failing_job() -> None:
     )
     assert triage is not None, "merge-queue.yml: triage step missing"
     run = str(triage.get("run") or "")
+    triage_helper = (REPO_ROOT / ".github" / "scripts" / "merge_train_triage.py").read_text(encoding="utf-8")
     violations: list[str] = []
-    if "failing job(s) without test-level evidence" not in run:
-        violations.append("  merge-queue.yml/triage: does not downgrade attribution for non-test failing jobs")
+    if ".github/scripts/merge_train_triage.py" not in run:
+        violations.append("  merge-queue.yml/triage: does not call the executable triage helper")
+    if "--failed-jobs" not in run or "--blocked" not in run:
+        violations.append("  merge-queue.yml/triage: does not pass the failed jobs and blocked state to the triage helper")
+    if "failing job(s) without test-level evidence" not in triage_helper:
+        violations.append("  merge_train_triage.py: does not mark non-test failing jobs inconclusive")
+    if "missing train-evidence report" not in triage_helper or "parse error" not in triage_helper:
+        violations.append("  merge_train_triage.py: missing reports or parse errors are not inconclusive")
+    if "empty or unavailable" not in triage_helper:
+        violations.append("  merge_train_triage.py: an empty failed job list is not inconclusive")
+    if "JOB_SHARDS" not in triage_helper:
+        violations.append("  merge_train_triage.py: does not map failed jobs to their expected report shards")
     if "VALIDATE_RESULT" not in str(triage.get("env") or {}):
         violations.append("  merge-queue.yml/triage: fingerprint recording is not gated on a real validation failure result")
     if 'VALIDATE_RESULT:-}" = "failure"' not in run:
         violations.append("  merge-queue.yml/triage: does not gate fingerprint recording on VALIDATE_RESULT == failure")
+    if 'ATTRIBUTION_CONCLUSIVE" = "true" ] && [ "${VALIDATE_RESULT:-}" = "failure"' not in run:
+        violations.append("  merge-queue.yml/triage: does not record a failure fingerprint only for conclusive attributed failures")
     assert not violations, "merge-queue.yml can dispatch on unknown attribution or record a fingerprint without a validation:\n" + "\n".join(violations)
 
 
@@ -159,13 +172,14 @@ def test_revalidation_is_fingerprint_guarded_with_bounded_escape() -> None:
         None,
     )
     violations: list[str] = []
+    fingerprint_helper = (REPO_ROOT / ".github" / "scripts" / "merge_train_fingerprint.py").read_text(encoding="utf-8")
     guard = next((step for step in build_steps if step.get("id") == "fingerprint_guard"), None)
     if guard is None:
         violations.append("  merge-queue.yml/build: no fingerprint_guard step")
     else:
         guard_run = str(guard.get("run") or "")
-        if "fingerprint-guard" not in guard_run:
-            violations.append("  merge-queue.yml/build: guard does not call train_evidence.py fingerprint-guard")
+        if "merge_train_fingerprint.py guard" not in guard_run:
+            violations.append("  merge-queue.yml/build: guard does not call merge_train_fingerprint.py guard")
         if "TTL_MINUTES" not in str(guard.get("env") or {}):
             violations.append("  merge-queue.yml/build: guard has no bounded TTL escape")
     fingerprint = next((step for step in build_steps if step.get("id") == "fingerprint"), None)
@@ -173,9 +187,16 @@ def test_revalidation_is_fingerprint_guarded_with_bounded_escape() -> None:
         violations.append("  merge-queue.yml/build: no fingerprint step")
     else:
         fingerprint_run = str(fingerprint.get("run") or "")
-        for fragment in ("--base", "--tree", "--heads", "merge-queue.yml", "merge-validate.yml", "merge-diagnose.yml"):
+        for fragment in ("merge_train_fingerprint.py compute", "--state", "--branch", "merge-queue.yml", "merge-validate.yml", "merge-diagnose.yml"):
             if fragment not in fingerprint_run:
                 violations.append(f"  merge-queue.yml/build: fingerprint step does not cover {fragment!r}")
+        if "RUNNER_OS" not in fingerprint_run or "ImageVersion" not in fingerprint_run:
+            violations.append("  merge-queue.yml/build: fingerprint step does not record the actual runner environment")
+        if "ubicloud-standard-2" in fingerprint_run or "--env python=3.12" in fingerprint_run:
+            violations.append("  merge-queue.yml/build: fingerprint step hardcodes an environment instead of observing the runner")
+    for fragment in ("base_sha", "tree_sha", "ordered_heads"):
+        if fragment not in fingerprint_helper:
+            violations.append(f"  merge_train_fingerprint.py: compute does not cover {fragment!r}")
     validate_if = str(validate_job.get("if") or "")
     if "needs.build.outputs.revalidation_blocked != 'true'" not in validate_if:
         violations.append(f"  merge-queue.yml/validate: not gated on the revalidation guard ({validate_if!r})")
@@ -219,6 +240,8 @@ def test_diagnose_workflow_is_read_only_bounded_and_never_a_verdict() -> None:
         violations.append("  merge-diagnose.yml: does not strip the repo-root prefix before running from the package working directory")
     if "always() && steps.select.outputs.frontend_count" not in diagnose_raw_check:
         violations.append("  merge-diagnose.yml: frontend diagnostic steps are skipped after a failing backend reproduction")
+    if "candidate_sha" not in diagnose_raw_check or 'payload["subset"]' not in diagnose_raw_check:
+        violations.append("  merge-diagnose.yml: does not resolve the candidate by exact SHA or identify the reproduced subset")
     queue_raw = MERGE_QUEUE.read_text(encoding="utf-8")
     if "merge-diagnose.yml" not in queue_raw:
         violations.append("  merge-queue.yml: never requests the bounded diagnostic reproduction")
