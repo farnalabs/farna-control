@@ -339,7 +339,7 @@ const manifestGroups = manifestDocument.sidebar_groups
 function buildRevealMap(): Record<string, RevealDescriptor[]> {
   const map: Record<string, RevealDescriptor[]> = {}
   for (const [path, entry] of Object.entries(manifestRoutes)) {
-    if (!entry || !entry.feature_flag) continue
+    if (!entry?.feature_flag) continue
     const itemLabel = entry.breadcrumb || entry.name || path
     const groupId = entry.sidebar_group
     const group = groupId ? manifestGroups[groupId] : undefined
