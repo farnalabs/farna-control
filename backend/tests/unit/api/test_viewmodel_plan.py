@@ -80,6 +80,21 @@ def _reset_license_state() -> Generator[None, None, None]:
     set_public_key(_LICENSE_PUBLIC_KEY_HEX)
 
 
+@pytest.fixture(autouse=True)
+def _isolate_feature_flag_overrides() -> Generator[None, None, None]:
+    """``FeatureFlagRegistry._overrides`` is process-global across xdist workers.
+
+    An earlier test in the same worker can leave a system override (for example
+    ``library_collection=True``) that would flip this module's default-source
+    assertions; snapshot, clear, and restore around every test.
+    """
+    saved = dict(FeatureFlagRegistry._overrides)
+    FeatureFlagRegistry._overrides.clear()
+    yield
+    FeatureFlagRegistry._overrides.clear()
+    FeatureFlagRegistry._overrides.update(saved)
+
+
 def _make_settings(dev_mode: bool = True, license_key: str = "") -> Settings:
     return Settings(
         database_url="postgresql+asyncpg://localhost/test",
