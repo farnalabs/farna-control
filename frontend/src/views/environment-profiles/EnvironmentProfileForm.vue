@@ -265,7 +265,7 @@ import DataCard from '../../components/ui/DataCard.vue'
 import Field from '../../components/ui/Field.vue'
 import Input from '../../components/ui/Input.vue'
 import Textarea from '../../components/ui/Textarea.vue'
-import { ref, reactive, computed, onMounted, watch } from 'vue'
+import { ref, reactive, computed, onMounted, watch, toRaw } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { useEnvironmentProfilesStore } from '../../stores/environmentProfiles'
@@ -602,7 +602,7 @@ onMounted(async () => {
       const p = store.currentProfile
       loadingProfile.value = true
       const storedConfig = (p as unknown as { config_json?: Record<string, unknown> }).config_json
-      loadedConfigJson.value = storedConfig && typeof storedConfig === 'object' ? JSON.parse(JSON.stringify(storedConfig)) : {}
+      loadedConfigJson.value = storedConfig && typeof storedConfig === 'object' ? structuredClone(toRaw(storedConfig)) : {}
       form.name = p.name
       form.description = p.description ?? ''
       form.provider_type = p.provider_type

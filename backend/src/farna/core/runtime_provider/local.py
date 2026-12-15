@@ -423,7 +423,7 @@ class LocalRuntimeProvider(RuntimeProvider):
         async def _run() -> None:
             try:
                 result = await self._run_in_sandbox(workspace_dir, command, config=config, cmd_timeout=cmd_timeout, abort_event=abort)
-            except (SandboxExecutorUnavailableError, RuntimeProviderError) as exc:
+            except RuntimeProviderError as exc:
                 process.error = str(exc)
             except Exception as exc:
                 process.error = f"{type(exc).__name__}: {exc}"

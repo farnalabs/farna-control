@@ -392,7 +392,7 @@ async def _capture_executor_command(executor: str, args: list[str], *, context: 
         spawn_kwargs["start_new_session"] = True
     try:
         proc = await asyncio.create_subprocess_exec(executor, *args, **spawn_kwargs)
-    except (FileNotFoundError, PermissionError, OSError) as exc:
+    except OSError as exc:
         raise SandboxExecutorUnavailableError(f"The OS-sandbox executor at '{executor}' could not be started ({exc}). It is missing, not executable, or blocked by the OS. Reinstall the MXC executor or correct {MXC_EXECUTOR_ENV}.", reason="unusable") from exc
     try:
         stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=_PROBE_TIMEOUT_SECONDS)
@@ -937,7 +937,7 @@ async def _run_taskkill(pid: int) -> str | None:
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
         )
-    except (FileNotFoundError, OSError) as exc:
+    except OSError as exc:
         return f"taskkill could not be started: {exc}"
     try:
         out, err = await asyncio.wait_for(killer.communicate(), timeout=_GRACE_KILL_TIMEOUT)
@@ -1114,7 +1114,7 @@ class ProcessSandbox:
             log_path = config_path + ".log"
             try:
                 proc = await _spawn_executor(self._executor_argv(info), config_path, log_path, platform=self._platform)
-            except (FileNotFoundError, PermissionError, OSError) as exc:
+            except OSError as exc:
                 raise SandboxExecutorUnavailableError(f"The OS-sandbox executor at '{info.path}' could not be started ({exc}). It is missing, not executable, or blocked by the OS. Reinstall the MXC executor or correct {MXC_EXECUTOR_ENV}.") from exc
 
             effective_timeout = max(1.0, float(policy.command_timeout_seconds) + _COMMAND_TIMEOUT_GRACE_SECONDS)
