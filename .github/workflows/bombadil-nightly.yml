@@ -144,6 +144,92 @@ jobs:
           echo "bombadil exit code: $rc (0 = clean run completed, 2 = property violation, 1 = error)" >&2
           exit $rc
 
+      # A run that never reaches the app still exits 0. When the demo mint
+      # bucket (10 per hour per IP) is dry, `/demo` renders `/login`, Bombadil
+      # explores a login form, finds no violation and reports success. The
+      # preflight above catches a bucket that is already dry at start-up; this
+      # step is a second, independent check on the run's own output, which is
+      # the only evidence of what the fuzzer actually exercised.
+      #
+      # The TRACE is the source of truth, not the run summary: a clean run
+      # prints only "Test finished after time limit!" with no state or route
+      # counts, so the summary has nothing to assert on. `bombadil trace
+      # --json` emits one JSON object per captured state, and each state
+      # carries the property extractors' values - including
+      # `authenticatedSurfaceVisible`, the very `aside` landmark the
+      # `noReturnToLoginAfterAuthenticated` guarantee keys on - plus the
+      # in-page location (`abstractLocation`).
+      #
+      # Runs only when the fuzz step succeeded: a non-zero exit from Bombadil
+      # (a violation, or a run that could not start) is already loud, and the
+      # false green this guards against only exists on an exit-0 run.
+      - name: Assert the run reached the app
+        working-directory: frontend
+        shell: bash
+        run: |
+          set -euo pipefail
+          trace="../$TRACE_PATH"
+          if [ ! -f "$trace" ]; then
+            echo "::error::No trace at $trace. The run wrote no evidence, so it cannot be shown to have reached the app."
+            exit 1
+          fi
+          states_json="${RUNNER_TEMP:-/tmp}/bombadil-states.jsonl"
+          pnpm exec bombadil trace "$trace" --json > "$states_json"
+          python3 - "$states_json" <<'PY'
+          import json
+          import sys
+          from urllib.parse import urlsplit
+
+          TRACE_JSON = sys.argv[1]
+          AUTH_SNAPSHOT = "authenticatedSurfaceVisible"
+          LOCATION_SNAPSHOT = "abstractLocation"
+
+          states = 0
+          authenticated = 0
+          routes = set()
+          with open(TRACE_JSON, encoding="utf-8") as handle:
+              for line in handle:
+                  line = line.strip()
+                  if not line:
+                      continue
+                  state = json.loads(line)
+                  states += 1
+                  metadata = state.get("metadata") or {}
+                  snapshots = metadata.get("snapshots") or []
+                  auth = next(
+                      (s.get("value") for s in snapshots if s.get("name") == AUTH_SNAPSHOT),
+                      None,
+                  )
+                  if auth is not True:
+                      continue
+                  authenticated += 1
+                  location = next(
+                      (s.get("value") for s in snapshots if s.get("name") == LOCATION_SNAPSHOT),
+                      None,
+                  )
+                  pathname = location.get("pathname") if isinstance(location, dict) else None
+                  if not pathname:
+                      pathname = urlsplit((metadata.get("state") or {}).get("url") or "").path
+                  if not pathname or pathname == "/demo" or pathname.startswith("/login"):
+                      continue
+                  routes.add(pathname)
+
+          print(f"states captured: {states}")
+          print(f"states showing the authenticated app shell: {authenticated}")
+          print(f"product routes reached: {len(routes)} {sorted(routes)[:10]}")
+
+          if states == 0:
+              print("::error::The trace holds no captured state, so the run exercised nothing. Likely causes: the browser never loaded the target (demo mint budget exhausted), or Bombadil could not launch.")
+              sys.exit(1)
+          if authenticated == 0:
+              print("::error::No captured state showed the authenticated app shell (aside[aria-labelledby$='navigation-heading']), so the run never reached the app and a green exit proves nothing. Likely causes: the demo mint budget (10 per hour per IP) was exhausted, so /demo rendered /login; or the app failed to mount.")
+              sys.exit(1)
+          if not routes:
+              print("::error::The authenticated shell rendered but no product route was reached (only /demo or /login*). Likely cause: the app failed to mount, so the fuzzer never exercised a product page.")
+              sys.exit(1)
+          print("The run exercised the app.")
+          PY
+
       # Evidence is uploaded on EVERY run, including a failing one, so a
       # violation can be inspected and reproduced without re-running:
       #   bombadil browser inspect <trace>            (interactive)
