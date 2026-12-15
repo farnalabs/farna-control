@@ -71,6 +71,10 @@ fail() { printf '\nFAILED: %s\n' "$*" >&2; exit 1; }
 # after install. Set in step 2.
 EVIDENCE_SECRET=""
 
+# Single definition for the first-item-name jsonpath used by every list lookup
+# (keeps the literal defined once instead of duplicated five times).
+FIRST_ITEM_NAME_JSONPATH='{.items[0].metadata.name}'
+
 # Print ONLY a hash of the key (never the key). The base64 data field and the
 # decoded PEM both hash identically across a rollout iff the identity is stable.
 evidence_key_b64() { kubectl -n "$NAMESPACE" get secret "$EVIDENCE_SECRET" -o jsonpath='{.data.evidence-signing-key\.pem}'; }
@@ -306,7 +310,7 @@ INSTALL_TS=$SECONDS
 helm install "$RELEASE" "$CHART" -f "$OVERLAY" -n "$NAMESPACE" --create-namespace --wait --timeout 6m
 log "install completed in $((SECONDS - INSTALL_TS))s"
 
-MIGRATE_JOB="$(kubectl -n "$NAMESPACE" get job -l app.kubernetes.io/component=migrate -o jsonpath='{.items[0].metadata.name}')"
+MIGRATE_JOB="$(kubectl -n "$NAMESPACE" get job -l app.kubernetes.io/component=migrate -o jsonpath="$FIRST_ITEM_NAME_JSONPATH")"
 [[ -n "$MIGRATE_JOB" ]] || fail "the pre-install migration Job was not created"
 kubectl -n "$NAMESPACE" wait --for=condition=complete "job/${MIGRATE_JOB}" --timeout=120s
 
@@ -327,7 +331,7 @@ SKIP_ON_POD="$(kubectl -n "$NAMESPACE" get deploy -l app.kubernetes.io/component
 
 # FAR-3133: the evidence signing key is a shared Secret. Resolve it, validate it,
 # and prove a backend pod reads it read-only at the path the entrypoint uses.
-EVIDENCE_SECRET="$(kubectl -n "$NAMESPACE" get secret -l app.kubernetes.io/component=evidence-signing-key -o jsonpath='{.items[0].metadata.name}')"
+EVIDENCE_SECRET="$(kubectl -n "$NAMESPACE" get secret -l app.kubernetes.io/component=evidence-signing-key -o jsonpath="$FIRST_ITEM_NAME_JSONPATH")"
 [[ -n "$EVIDENCE_SECRET" ]] || fail "the chart did not create the evidence signing key Secret"
 evidence_key_b64 | base64 -d | openssl pkey -noout 2>/dev/null \
   || fail "the installed evidence signing key is not a valid private key"
@@ -335,7 +339,7 @@ KEY_PUB_PREFIX="$(evidence_key_b64 | base64 -d | openssl pkey -pubout -outform D
 [[ "$KEY_PUB_PREFIX" == 302a300506032b6570032100 ]] || fail "the installed evidence signing key is not Ed25519"
 EVIDENCE_HASH_0="$(evidence_key_hash)"
 log "evidence signing key sha256 (install): ${EVIDENCE_HASH_0}"
-BACKEND_POD="$(kubectl -n "$NAMESPACE" get pod -l app.kubernetes.io/component=backend -o jsonpath='{.items[0].metadata.name}')"
+BACKEND_POD="$(kubectl -n "$NAMESPACE" get pod -l app.kubernetes.io/component=backend -o jsonpath="$FIRST_ITEM_NAME_JSONPATH")"
 READABLE="$(kubectl -n "$NAMESPACE" exec "$BACKEND_POD" -- sh -c 'test -r /var/lib/farna/evidence/evidence-signing-key.pem && echo yes || echo no')"
 [[ "$READABLE" == "yes" ]] || fail "the backend pod (uid 1000) cannot read the mounted evidence key"
 POD_MODE="$(kubectl -n "$NAMESPACE" exec "$BACKEND_POD" -- python -c 'import os,stat; print(oct(stat.S_IMODE(os.stat("/var/lib/farna/evidence/evidence-signing-key.pem").st_mode)))')"
@@ -360,7 +364,7 @@ helm upgrade "$RELEASE" "$CHART" -f "$OVERLAY" -n "$NAMESPACE" \
   --wait --timeout 6m
 log "upgrade completed in $((SECONDS - UPGRADE_TS))s"
 
-MIGRATE_JOB_2="$(kubectl -n "$NAMESPACE" get job -l app.kubernetes.io/component=migrate -o jsonpath='{.items[0].metadata.name}')"
+MIGRATE_JOB_2="$(kubectl -n "$NAMESPACE" get job -l app.kubernetes.io/component=migrate -o jsonpath="$FIRST_ITEM_NAME_JSONPATH")"
 kubectl -n "$NAMESPACE" wait --for=condition=complete "job/${MIGRATE_JOB_2}" --timeout=120s
 UPGRADE_JOB_DONE="$(kubectl -n "$NAMESPACE" get job "$MIGRATE_JOB_2" -o jsonpath='{.status.completionTime}')"
 BACKEND_POD_AFTER="$(kubectl -n "$NAMESPACE" get pods -l app.kubernetes.io/component=backend --sort-by=.metadata.creationTimestamp -o jsonpath='{.items[-1:].metadata.creationTimestamp}')"
@@ -483,7 +487,7 @@ log "Step 6 passed: the evidence Secret mounts on every node with the same ident
 # and zero 5xx is the "no lost work" proof. The single migration Job (plus the
 # skip env on both pods) is the "no duplicated work" proof.
 log "Step 7: two-replica roll, zero 5xx at the Service"
-BACKEND_SVC="$(kubectl -n "$NAMESPACE" get svc -l app.kubernetes.io/component=backend -o jsonpath='{.items[0].metadata.name}')"
+BACKEND_SVC="$(kubectl -n "$NAMESPACE" get svc -l app.kubernetes.io/component=backend -o jsonpath="$FIRST_ITEM_NAME_JSONPATH")"
 [[ -n "$BACKEND_SVC" ]] || fail "could not find the backend Service"
 CLIENT_PY="$(cat <<'PY'
 import sys, time, urllib.request
