@@ -8,10 +8,12 @@ import pytest
 
 from farna.core.capability_manifest import (
     PORT_CONTRACTS,
+    CapabilityManifestError,
     CapabilityProbeMismatchError,
     Port,
     UnknownCapabilityError,
     contract_reference_manifest,
+    load_capability_manifest,
     port_contract,
     registered_ports,
     run_capability_probe,
@@ -45,7 +47,6 @@ def test_every_registered_port_has_a_contract_and_passing_probe() -> None:
     assert len(results) == len(registered_ports())
     assert {result.port for result in results} == set(Port)
     assert {result.port for result in results} == set(PORT_CONTRACTS)
-    assert all(result.passed for result in results)
     for result in results:
         assert result.contract_version == "1.0"
         assert result.exercised_capabilities == tuple(sorted(port_contract(result.port).capabilities))
@@ -69,7 +70,6 @@ def test_probe_accepts_exact_declared_capabilities() -> None:
     assert result.adapter_version == "0.1.0"
     assert result.exercised_capabilities == ("ticket.read", "ticket.write")
     assert result.claimable_as_supported is False
-    assert result.passed is True
 
 
 def test_probe_rejects_fake_claiming_unexercised_capability() -> None:
@@ -110,7 +110,13 @@ def test_probe_rejects_unknown_capability_name() -> None:
     assert exc_info.value.adapter == "fake-tracker"
 
 
-def test_probe_accepts_manifest_payload_source() -> None:
-    result = run_capability_probe(_probe_payload(), ["ticket.read", "ticket.write"])
-    assert result.manifest_digest.startswith("sha256:")
-    assert result.passed is True
+def test_probe_accepts_manifest_object_source() -> None:
+    manifest = load_capability_manifest(_probe_payload())
+    result = run_capability_probe(manifest, ["ticket.read", "ticket.write"])
+    assert result.manifest_digest == manifest.manifest_digest
+    assert result.port == Port.TRACKER
+
+
+def test_probe_rejects_non_manifest_source() -> None:
+    with pytest.raises(CapabilityManifestError):
+        run_capability_probe("not-a-manifest", [])  # type: ignore[arg-type]

@@ -14,6 +14,7 @@ from farna.core.capability_manifest import (
     ConfigurationSchemaError,
     DegradedModeError,
     DuplicateCapabilityError,
+    DuplicateEventError,
     GovernanceEnvelopeError,
     IncompatibleContractVersionError,
     ManifestDigestMismatchError,
@@ -204,10 +205,25 @@ def test_unknown_governance_event_is_rejected() -> None:
 def test_private_event_cannot_collide_with_governance_envelope() -> None:
     with pytest.raises(GovernanceEnvelopeError):
         load_capability_manifest(_payload(adapter_private_events=["agent.event"]))
-    with pytest.raises(GovernanceEnvelopeError):
+
+
+def test_duplicate_events_are_rejected_with_named_context() -> None:
+    with pytest.raises(DuplicateEventError):
         load_capability_manifest(_payload(observability_events=["agent.event", "agent.event"]))
-    with pytest.raises(GovernanceEnvelopeError):
+    with pytest.raises(DuplicateEventError):
         load_capability_manifest(_payload(adapter_private_events=["private.event", "private.event"]))
+
+
+def test_empty_event_names_are_rejected() -> None:
+    with pytest.raises(ValidationError):
+        load_capability_manifest(_payload(observability_events=[""]))
+    with pytest.raises(ValidationError):
+        load_capability_manifest(_payload(adapter_private_events=[""]))
+
+
+def test_direct_model_validation_rejects_unknown_port_with_named_error() -> None:
+    with pytest.raises(UnknownPortError):
+        CapabilityManifest.model_validate(_payload(port="imaginary_port"))
 
 
 def test_newer_major_contract_version_refuses_before_mint() -> None:
@@ -359,6 +375,11 @@ def test_prepare_for_mint_accepts_loaded_manifest() -> None:
     manifest = load_capability_manifest(_payload())
     prepared = prepare_manifest_for_mint(manifest, required_capabilities=["session.stream"])
     assert prepared is manifest
+
+
+def test_prepare_for_mint_rejects_non_manifest_source() -> None:
+    with pytest.raises(CapabilityManifestError):
+        prepare_manifest_for_mint("not-a-manifest")  # type: ignore[arg-type]
 
 
 def test_manifest_rejects_unknown_fields() -> None:

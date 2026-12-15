@@ -5,9 +5,9 @@ from __future__ import annotations
 import hashlib
 import json
 from collections.abc import Iterable, Mapping
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from farna.core.capability_manifest.contracts import (
     CURRENT_CONTRACT_VERSION,
@@ -21,6 +21,7 @@ from farna.core.capability_manifest.errors import (
     ConfigurationSchemaError,
     DegradedModeError,
     DuplicateCapabilityError,
+    DuplicateEventError,
     GovernanceEnvelopeError,
     ManifestDigestMismatchError,
     RequiredCapabilityMissingError,
@@ -124,10 +125,18 @@ class CapabilityManifest(BaseModel):
     degraded_modes: tuple[DegradedMode, ...] = ()
     configuration_schema: dict[str, Any]
     credential_requirements: tuple[CredentialRequirement, ...] = ()
-    observability_events: tuple[str, ...] = ()
-    adapter_private_events: tuple[str, ...] = ()
+    observability_events: tuple[Annotated[str, Field(min_length=1)], ...] = ()
+    adapter_private_events: tuple[Annotated[str, Field(min_length=1)], ...] = ()
     licence_metadata: LicenceMetadata
     proof_references: tuple[ProofReference, ...] = ()
+
+    @field_validator("port", mode="before")
+    @classmethod
+    def _validate_port(cls, value: Any) -> Port:
+        try:
+            return Port(str(value))
+        except ValueError as exc:
+            raise UnknownPortError(value) from exc
 
     @model_validator(mode="after")
     def _validate_contract(self) -> CapabilityManifest:
@@ -196,14 +205,14 @@ class CapabilityManifest(BaseModel):
         seen: set[str] = set()
         for event in self.observability_events:
             if event in seen:
-                raise GovernanceEnvelopeError(**context, event=event)
+                raise DuplicateEventError(**context, event=event)
             if event not in canonical:
                 raise UnknownGovernanceEventError(**context, event=event)
             seen.add(event)
         private_seen: set[str] = set()
         for event in self.adapter_private_events:
             if event in private_seen:
-                raise GovernanceEnvelopeError(**context, event=event)
+                raise DuplicateEventError(**context, event=event)
             if event in canonical:
                 raise GovernanceEnvelopeError(**context, event=event)
             private_seen.add(event)
@@ -276,7 +285,12 @@ def prepare_manifest_for_mint(
     required_capabilities: Iterable[str] = (),
 ) -> CapabilityManifest:
     """Validate a manifest and required capabilities before a run is minted."""
-    manifest = load_capability_manifest(source) if isinstance(source, Mapping) else source
+    if isinstance(source, Mapping):
+        manifest = load_capability_manifest(source)
+    elif isinstance(source, CapabilityManifest):
+        manifest = source
+    else:
+        raise CapabilityManifestError("Capability manifest source must be a manifest or mapping.")
     contract = port_contract(manifest.port)
     context = {
         "port": manifest.port.value,

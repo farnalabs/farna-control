@@ -45,7 +45,7 @@ class IncompatibleContractVersionError(PortContractError):
 
     def __init__(self, *, port: str, contract_version: str, adapter: str, supported_version: str) -> None:
         super().__init__(
-            f"Incompatible contract version {contract_version!r} for port {port!r} adapter {adapter!r}: this control plane supports major version from contract {supported_version!r}.",
+            f"Incompatible contract version {contract_version!r} for port {port!r} adapter {adapter!r}: this control plane supports contract versions with the major version of base contract {supported_version!r}.",
             port=port,
             contract_version=contract_version,
             adapter=adapter,
@@ -105,6 +105,21 @@ class UnknownGovernanceEventError(PortContractError):
         self.event = event
         super().__init__(
             f"Unknown governance event {event!r} for port {port!r} contract version {contract_version!r} adapter {adapter!r}: event is not in the canonical contract vocabulary.",
+            port=port,
+            contract_version=contract_version,
+            adapter=adapter,
+        )
+
+
+class DuplicateEventError(PortContractError):
+    """Raised when an event name is declared more than once on a manifest."""
+
+    error_code = "capability_manifest.duplicate_event"
+
+    def __init__(self, *, port: str, contract_version: str, adapter: str, event: str) -> None:
+        self.event = event
+        super().__init__(
+            f"Duplicate event {event!r} for port {port!r} contract version {contract_version!r} adapter {adapter!r}.",
             port=port,
             contract_version=contract_version,
             adapter=adapter,

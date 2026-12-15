@@ -11,9 +11,9 @@ from farna.core.capability_manifest.errors import (
     UnknownContractVersionError,
 )
 
-CURRENT_CONTRACT_VERSION = "1.0"
 CURRENT_MAJOR = 1
 CURRENT_MINOR = 0
+CURRENT_CONTRACT_VERSION = f"{CURRENT_MAJOR}.{CURRENT_MINOR}"
 
 _VERSION_PATTERN = re.compile(r"^(\d+)\.(\d+)$")
 

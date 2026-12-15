@@ -13,7 +13,7 @@ from farna.core.capability_manifest.contracts import (
     port_contract,
     registered_ports,
 )
-from farna.core.capability_manifest.errors import CapabilityProbeMismatchError, UnknownCapabilityError
+from farna.core.capability_manifest.errors import CapabilityManifestError, CapabilityProbeMismatchError, UnknownCapabilityError
 from farna.core.capability_manifest.manifest import CapabilityManifest, load_capability_manifest
 
 
@@ -28,7 +28,6 @@ class CapabilityProbeResult:
     manifest_digest: str
     exercised_capabilities: tuple[str, ...]
     claimable_as_supported: bool
-    passed: bool = True
 
 
 def _sha256_digest(value: str) -> str:
@@ -77,7 +76,12 @@ def run_capability_probe(
     exercised_capabilities: Iterable[str],
 ) -> CapabilityProbeResult:
     """Probe that an adapter declares exactly the capabilities it exercises."""
-    manifest = load_capability_manifest(source) if isinstance(source, Mapping) else source
+    if isinstance(source, Mapping):
+        manifest = load_capability_manifest(source)
+    elif isinstance(source, CapabilityManifest):
+        manifest = source
+    else:
+        raise CapabilityManifestError("Capability manifest source must be a manifest or mapping.")
     contract = port_contract(manifest.port)
     context = {
         "port": manifest.port.value,
