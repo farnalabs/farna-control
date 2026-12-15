@@ -1,0 +1,1217 @@
+#!/usr/bin/env python3
+"""Static PR-readiness report for a farna-control branch.
+
+Default mode is static: it reads the git diff and the working tree, runs no
+tests, no network and no git hooks.  ``--verify`` adds an explicit, bounded,
+serial run of the whole affected test files.  ``--pr-body`` delegates the
+``Proves:`` marker to the real checker (``scripts/run_check_prove_the_fix.py``)
+instead of re-implementing it.
+
+The report separates three kinds of result:
+
+* **blocker** - determinable now, and CI or a reviewer would reject the PR;
+* **advice** - worth checking by hand; static analysis cannot decide it;
+* **deferred** - deliberately not run here (Docker/browser suites, PR metadata
+  applied at creation time, generated artefacts that need a toolchain).
+
+Exit codes: ``0`` no blockers, ``1`` at least one blocker, ``2`` usage error or
+the changed-path scope could not be established (never guessed, never widened
+to the full suite).
+
+Usage::
+
+    python scripts/pr_ready.py
+    python scripts/pr_ready.py --json
+    python scripts/pr_ready.py --pr-body /tmp/pr-body.md
+    python scripts/pr_ready.py --history /tmp/test-history.json
+    python scripts/pr_ready.py --verify --max-files 20 --time-budget-seconds 900
+"""
+
+from __future__ import annotations
+
+import argparse
+import ast
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+from importlib.machinery import SourceFileLoader
+from importlib.util import module_from_spec, spec_from_loader
+from pathlib import Path
+from types import ModuleType
+from typing import Any
+
+TOOL_VERSION = 1
+DEFAULT_BASE = "origin/main"
+DEFAULT_MAX_FILES = 40
+DEFAULT_TIME_BUDGET_SECONDS = 600
+DEFAULT_PER_FILE_TIMEOUT = 120
+
+PRODUCT_PREFIXES = ("backend/src/", "frontend/src/")
+MIGRATIONS_PREFIX = "backend/src/farna/db/migrations/versions/"
+SCHEMA_TS = "frontend/src/lib/api/schema.ts"
+MANIFEST = "frontend/src/manifest.yaml"
+LOCALE_FILE = "frontend/src/locales/en-US.js"
+
+#: Suites that cannot be exercised on a plain workstation. Mirrors the
+#: pre-push affected-tests profile; a deferred suite is reported, never silently
+#: skipped, and never claimed green.
+DEFERRED_SUITES: dict[str, str] = {
+    "integration": "needs Docker/testcontainers",
+    "docker": "needs Docker",
+    "e2e": "needs Playwright browsers and a running app",
+    "bdd": "browser/live-app scenarios; CI runs the self-contained subset",
+    "load": "load suite, not a correctness gate",
+    "conformance": "needs a live Kubernetes cluster",
+}
+
+#: Test roots an advisory history recommendation may name.  A history entry is
+#: never executed and never narrows the static selection.
+HISTORY_TEST_ROOTS = ("backend/tests/", "frontend/src/", "frontend/tests/")
+
+_WINDOWS_ABSOLUTE_RE = re.compile(r"^(?:[A-Za-z]:[\\/]|\\\\)")
+_I18N_CALL_RE = re.compile(r"(?:\$t|\bt)\(\s*['\"]([A-Za-z0-9_.-]+)['\"]\s*[,)]")
+_TESTID_RE = re.compile(r"""(?<!:)data-testid\s*=\s*["']([A-Za-z0-9_-]+)["']""")
+
+
+class Scope:
+    """The resolved changed-file scope for a branch."""
+
+    def __init__(self, changed: list[str], dirty: bool, merge_base: str) -> None:
+        self.changed = changed
+        self.dirty = dirty
+        self.merge_base = merge_base
+
+
+class Report:
+    """A report accumulating blockers, advice and deferred items."""
+
+    def __init__(self, base: str, repo: Path) -> None:
+        self.base = base
+        self.repo = repo
+        self.blockers: list[dict[str, Any]] = []
+        self.advice: list[dict[str, Any]] = []
+        self.deferred: list[dict[str, Any]] = []
+        self.checks: list[dict[str, Any]] = []
+        self.changed: list[str] = []
+        self.dirty = False
+        self.selected_tests: list[str] = []
+        self.history_recommendations: list[dict[str, Any]] = []
+        self.verify: dict[str, Any] = {"requested": False, "ran": [], "deferred": []}
+        self.scope_unknown = False
+
+    def add(self, bucket: str, check: str, message: str, files: list[str] | None = None, suggestion: str | None = None) -> None:
+        entry: dict[str, Any] = {"check": check, "message": message}
+        if files:
+            entry["files"] = sorted(files)
+        if suggestion:
+            entry["suggestion"] = suggestion
+        getattr(self, bucket).append(entry)
+
+    def blocker(self, check: str, message: str, files: list[str] | None = None, suggestion: str | None = None) -> None:
+        self.add("blockers", check, message, files, suggestion)
+
+    def advise(self, check: str, message: str, files: list[str] | None = None, suggestion: str | None = None) -> None:
+        self.add("advice", check, message, files, suggestion)
+
+    def defer(self, check: str, message: str, files: list[str] | None = None, suggestion: str | None = None) -> None:
+        self.add("deferred", check, message, files, suggestion)
+
+    def check(self, name: str, status: str, detail: str = "") -> None:
+        entry: dict[str, Any] = {"name": name, "status": status}
+        if detail:
+            entry["detail"] = detail
+        self.checks.append(entry)
+
+    def as_dict(self, status: str) -> dict[str, Any]:
+        return {
+            "tool": "pr_ready",
+            "version": TOOL_VERSION,
+            "status": status,
+            "base": self.base,
+            "repo": self.repo.as_posix(),
+            "dirty": self.dirty,
+            "changed_files": self.changed,
+            "blockers": self.blockers,
+            "advice": self.advice,
+            "deferred": self.deferred,
+            "checks": self.checks,
+            "selected_tests": self.selected_tests,
+            "history_recommendations": self.history_recommendations,
+            "verify": self.verify,
+        }
+
+
+def _run_git(repo: Path, *args: str) -> str | None:
+    """Run a read-only git command; ``None`` means the command failed."""
+    try:
+        completed = subprocess.run(
+            ["git", "-C", str(repo), *args],
+            capture_output=True,
+            text=True,
+            timeout=60,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return None
+    if completed.returncode != 0:
+        return None
+    return completed.stdout.strip()
+
+
+def _status_paths(status_output: str) -> list[str]:
+    """Extract repo-relative paths from ``git status --porcelain`` output."""
+    paths: list[str] = []
+    for line in status_output.splitlines():
+        if len(line) < 4:
+            continue
+        raw = line[3:].strip()
+        if " -> " in raw:
+            raw = raw.split(" -> ", 1)[1]
+        raw = raw.strip().strip('"')
+        if raw:
+            paths.append(raw.replace("\\", "/"))
+    return paths
+
+
+def resolve_scope(repo: Path, base: str) -> Scope | None:
+    """Resolve the changed files against *base*.
+
+    ``None`` means the scope cannot be established (no merge base, a failed
+    ``git diff``/``git status``), which is reported as unknown - never treated
+    as an empty or full scope.
+    """
+    merge_base = _run_git(repo, "merge-base", base, "HEAD")
+    if not merge_base:
+        return None
+    committed = _run_git(repo, "diff", "--name-only", f"{merge_base}...HEAD")
+    status = _run_git(repo, "status", "--porcelain", "--untracked-files=all")
+    if committed is None or status is None:
+        return None
+    working = _status_paths(status)
+    changed = sorted({*committed.splitlines(), *working})
+    return Scope(changed, bool(working), merge_base)
+
+
+def _is_safe_repo_relative(rel: str) -> bool:
+    """True for a plain repo-relative path with no traversal segment."""
+    if not rel or rel.startswith("/") or _WINDOWS_ABSOLUTE_RE.match(rel):
+        return False
+    return ".." not in Path(rel).parts
+
+
+def _read_text(repo: Path, rel: str) -> str | None:
+    """Read a repo-relative text file, confined to the repository."""
+    if not _is_safe_repo_relative(rel):
+        return None
+    path = (repo / rel).resolve()
+    try:
+        if not path.is_relative_to(repo.resolve()):
+            return None
+        return path.read_text(encoding="utf-8")
+    except (OSError, ValueError):
+        return None
+
+
+def _save_text(repo: Path, rel: str) -> str | None:
+    """Read a working-tree file without letting it escape *repo*."""
+    return _read_text(repo, rel)
+
+
+def _load_module(path: Path, name: str) -> ModuleType | None:
+    if not path.is_file():
+        return None
+    loader = SourceFileLoader(name, str(path))
+    spec = spec_from_loader(name, loader)
+    if spec is None:
+        return None
+    module = module_from_spec(spec)
+    loader.exec_module(module)
+    return module
+
+
+def _load_affected(repo: Path) -> ModuleType | None:
+    """Load the repo's own affected-tests discovery module."""
+    try:
+        return _load_module(repo / "scripts" / "run_affected_tests.py", "pr_ready_affected_tests")
+    except Exception:
+        return None
+
+
+def _changed_test_sources(changed: list[str]) -> list[str]:
+    """Python files under backend/tests, including conftest support modules."""
+    return [path for path in changed if path.startswith("backend/tests/") and path.endswith(".py")]
+
+
+def _changed_test_files(changed: list[str]) -> list[str]:
+    return [path for path in changed if path.startswith("backend/tests/") and path.endswith(".py") and Path(path).name not in {"conftest.py", "__init__.py"} and (Path(path).name.startswith("test_") or Path(path).name.endswith("_test.py"))]
+
+
+def _dotted_module(rel: str) -> str | None:
+    if not rel.startswith("backend/src/") or not rel.endswith(".py"):
+        return None
+    dotted = rel.removeprefix("backend/src/").removesuffix(".py").replace("/", ".")
+    if dotted.endswith(".__init__"):
+        dotted = dotted.removesuffix(".__init__")
+    return dotted
+
+
+def _tests_importing_module(repo: Path, dotted: str) -> set[str]:
+    """Test modules that mention a changed backend module's dotted import path."""
+    hits: set[str] = set()
+    tests_root = repo / "backend" / "tests"
+    if not tests_root.is_dir():
+        return hits
+    for match in tests_root.rglob("test_*.py"):
+        try:
+            text = match.read_text(encoding="utf-8")
+        except OSError:
+            continue
+        if dotted in text:
+            hits.add(match.relative_to(repo).as_posix())
+    return hits
+
+
+def _tests_mentioning_name(repo: Path, name: str) -> set[str]:
+    """Test modules that mention a changed file's basename (pins/contracts)."""
+    hits: set[str] = set()
+    tests_root = repo / "backend" / "tests"
+    if not name or not tests_root.is_dir():
+        return hits
+    for match in tests_root.rglob("test_*.py"):
+        try:
+            text = match.read_text(encoding="utf-8")
+        except OSError:
+            continue
+        if name in text:
+            hits.add(match.relative_to(repo).as_posix())
+    return hits
+
+
+def select_static_tests(repo: Path, changed: list[str], report: Report) -> list[str]:
+    """Select whole test files to run, using existing discovery plus imports.
+
+    The selection is purely additive: a history recommendation can never remove
+    a file from it and is never run by ``--verify``.
+    """
+    selected: set[str] = set(_changed_test_files(changed))
+    affected = _load_affected(repo)
+    if affected is not None:
+        previous = Path.cwd()
+        try:
+            os.chdir(repo)
+            selected.update(affected._select_test_files(changed))
+        except (OSError, ValueError, AttributeError) as exc:
+            report.advise("affected-tests", f"affected-tests discovery could not run ({exc}); run scripts/run_affected_tests.py by hand")
+        finally:
+            os.chdir(previous)
+    else:
+        report.advise("affected-tests", "scripts/run_affected_tests.py is missing; affected discovery was not applied")
+
+    for rel in changed:
+        dotted = _dotted_module(rel)
+        if dotted is not None:
+            selected.update(_tests_importing_module(repo, dotted))
+        if rel.startswith(MIGRATIONS_PREFIX):
+            selected.add("backend/tests/architecture/test_migration_gate.py")
+            selected.add("backend/tests/unit/scripts/test_run_check_migration_heads.py")
+        if rel == MANIFEST:
+            selected.add("backend/tests/architecture/test_product_map_consistency.py")
+        if rel.startswith(".github/workflows/"):
+            selected.update(_tests_mentioning_name(repo, Path(rel).name))
+            selected.add("backend/tests/unit/scripts/test_ci_workflow_contract.py")
+        if rel == LOCALE_FILE:
+            selected.update(_tests_mentioning_name(repo, Path(rel).name))
+
+    surviving = sorted(path for path in selected if (repo / path).is_file())
+    missing = sorted(path for path in selected if not (repo / path).is_file())
+    if missing:
+        report.advise("affected-tests", "some selected test files no longer exist", missing)
+    return surviving
+
+
+def scan_shared_state(repo: Path, changed: list[str], report: Report) -> None:
+    """Detect changed tests that leak process-global state between tests.
+
+    Focused on writes a static reader can prove: module-scope environment
+    mutation and module-scope working-directory changes are blockers; a direct
+    environment write inside a test (rather than through ``monkeypatch``) and a
+    module-scope ``sys.path`` edit are advice with the cleanup to apply.  Each
+    finding names the writer and the fix, so the leak can be fixed where it is
+    written instead of being papered over in a later test.
+    """
+    for rel in _changed_test_sources(changed):
+        text = _read_text(repo, rel)
+        if text is None:
+            report.advise("shared-state", f"{rel} could not be read for shared-state analysis", [rel])
+            continue
+        try:
+            tree = ast.parse(text)
+        except SyntaxError:
+            report.defer("shared-state", f"{rel} could not be parsed; shared-state analysis deferred", [rel])
+            continue
+        _scan_shared_state_tree(rel, tree, report)
+
+
+def _expression(node: ast.AST) -> ast.AST:
+    return node.value if isinstance(node, ast.Expr) else node
+
+
+def _scan_shared_state_tree(rel: str, tree: ast.Module, report: Report) -> None:
+    module_env_writes = [node for node in tree.body if _is_env_write(_expression(node))]
+    module_chdir = [node for node in tree.body if _is_chdir_call(_expression(node))]
+    module_sys_path = [node for node in tree.body if _is_sys_path_mutation(_expression(node))]
+    if module_env_writes:
+        message = f"{rel} mutates os.environ at import time; the change can leak into later tests in the same worker"
+        if rel.startswith("backend/tests/unit/"):
+            report.blocker("shared-state", message, [rel], "Use monkeypatch.setenv/delenv inside the test, or a fixture with yield teardown; never write os.environ at module scope.")
+        else:
+            report.advise("shared-state", f"{message} (this suite may run in its own process; verify the writes are restored)", [rel], "If the suite shares a worker, replace the module-scope writes with a fixture that restores them.")
+    if module_chdir:
+        message = f"{rel} calls os.chdir at import time; the working directory can leak into later tests"
+        if rel.startswith("backend/tests/unit/"):
+            report.blocker("shared-state", message, [rel], "Use monkeypatch.chdir(tmp_path) inside the test instead of chdir at module scope.")
+        else:
+            report.advise("shared-state", f"{message} (verify this suite runs in its own process)", [rel], "Use monkeypatch.chdir or save and restore the directory in a fixture.")
+    if module_sys_path:
+        report.advise("shared-state", f"{rel} edits sys.path at import time; the entry leaks across tests in the same worker", [rel], "Prefer importing the module through importlib in the test, or save and restore sys.path in a fixture.")
+
+    feature_flag_note = "FeatureFlagRegistry._overrides is process-global. Central per-test isolation is being added in PR #4362; rely on that fixture instead of adding a second per-file cleanup."
+    if any(_is_feature_flag_override(node) for node in ast.walk(tree)):
+        report.defer("shared-state", f"{rel} writes FeatureFlagRegistry state without an in-file teardown", [rel], feature_flag_note)
+
+    seen_function_findings: set[str] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            _scan_function_shared_state(rel, node, report, seen_function_findings)
+
+
+def _scan_function_shared_state(rel: str, node: ast.FunctionDef | ast.AsyncFunctionDef, report: Report, seen: set[str]) -> None:
+    for child in ast.walk(node):
+        if _is_env_write(child) and not _inside_try_finally(node, child) and "env" not in seen:
+            seen.add("env")
+            report.advise(
+                "shared-state",
+                f"{rel} writes os.environ inside {node.name} without a try/finally restore",
+                [rel],
+                "Use monkeypatch.setenv/delenv so teardown is automatic, or restore the previous value in a finally block.",
+            )
+        if _is_chdir_call(child) and not _inside_try_finally(node, child) and "chdir" not in seen:
+            seen.add("chdir")
+            report.advise(
+                "shared-state",
+                f"{rel} calls os.chdir inside {node.name} without a try/finally restore",
+                [rel],
+                "Use monkeypatch.chdir(tmp_path) so the previous working directory is restored on teardown.",
+            )
+
+
+def _inside_try_finally(function: ast.AST, target: ast.AST) -> bool:
+    def walk(node: ast.AST, protected: bool) -> bool:
+        if node is target:
+            return protected
+        for field, value in ast.iter_fields(node):
+            children = value if isinstance(value, list) else [value]
+            for child in children:
+                if not isinstance(child, ast.AST):
+                    continue
+                protected_child = protected or (isinstance(node, ast.Try) and field in {"body", "finalbody"} and bool(node.finalbody))
+                if walk(child, protected_child):
+                    return True
+        return False
+
+    return walk(function, False)
+
+
+def _is_os_environ(node: ast.AST) -> bool:
+    return isinstance(node, ast.Attribute) and node.attr == "environ" and isinstance(node.value, ast.Name) and node.value.id == "os"
+
+
+def _is_env_write(node: ast.AST) -> bool:
+    if isinstance(node, ast.Assign):
+        return any(isinstance(target, ast.Subscript) and _is_os_environ(target.value) for target in node.targets)
+    if isinstance(node, ast.AugAssign):
+        return isinstance(node.target, ast.Subscript) and _is_os_environ(node.target.value)
+    if isinstance(node, ast.Delete):
+        return any(isinstance(target, ast.Subscript) and _is_os_environ(target.value) for target in node.targets)
+    if isinstance(node, ast.Call):
+        func = node.func
+        if isinstance(func, ast.Attribute) and _is_os_environ(func.value) and func.attr in {"update", "pop", "popitem", "clear", "setdefault"}:
+            return True
+        if isinstance(func, ast.Attribute) and isinstance(func.value, ast.Name) and func.value.id == "os" and func.attr in {"putenv", "unsetenv"}:
+            return True
+    return False
+
+
+def _is_chdir_call(node: ast.AST) -> bool:
+    if not isinstance(node, ast.Call):
+        return False
+    func = node.func
+    return bool(isinstance(func, ast.Attribute) and isinstance(func.value, ast.Name) and func.value.id == "os" and func.attr == "chdir")
+
+
+def _is_sys_path_mutation(node: ast.AST) -> bool:
+    if not isinstance(node, ast.Call):
+        return False
+    func = node.func
+    if not isinstance(func, ast.Attribute):
+        return False
+    if func.attr not in {"insert", "append", "extend"}:
+        return False
+    target = func.value
+    return isinstance(target, ast.Attribute) and target.attr == "path" and isinstance(target.value, ast.Name) and target.value.id == "sys"
+
+
+def _is_feature_flag_override(node: ast.AST) -> bool:
+    if isinstance(node, ast.Call):
+        func = node.func
+        return isinstance(func, ast.Attribute) and func.attr in {"set_override", "clear_overrides"}
+    if isinstance(node, ast.Assign):
+        return any(isinstance(target, ast.Subscript) and isinstance(target.value, ast.Attribute) and target.value.attr == "_overrides" for target in node.targets)
+    return False
+
+
+def check_proof(repo: Path, changed: list[str], pr_body: str | None, base: str, report: Report) -> None:
+    """Apply the real proof checker when product source changed."""
+    product = [path for path in changed if path.startswith(PRODUCT_PREFIXES)]
+    if not product:
+        report.check("proof", "pass", "no product source changed")
+        return
+    if not pr_body:
+        report.blocker(
+            "proof",
+            "product source changed but no PR body was supplied, so the Proves: marker cannot be checked",
+            product,
+            "Write the PR body to a file and rerun with --pr-body PATH; CI's prove-the-fix job will otherwise fail.",
+        )
+        report.check("proof", "blocker", "PR body not supplied")
+        return
+    code, output = run_proof_checker(repo, changed, pr_body, base)
+    if code == 0:
+        report.check("proof", "pass", output.strip().splitlines()[-1] if output.strip() else "proved")
+        return
+    report.blocker(
+        "proof",
+        f"the real prove-the-fix checker rejected the PR body: {output.strip() or 'run scripts/run_check_prove_the_fix.py directly'}",
+        product,
+        "Name one touched test that fails without the change on its own Proves: line (no comma in the title).",
+    )
+    report.check("proof", "blocker", f"exit {code}")
+
+
+def run_proof_checker(repo: Path, changed: list[str], pr_body: str, base: str) -> tuple[int, str]:
+    """Invoke ``scripts/run_check_prove_the_fix.py`` (the real gate)."""
+    script = repo / "scripts" / "run_check_prove_the_fix.py"
+    if not script.is_file():
+        return 2, "scripts/run_check_prove_the_fix.py is missing"
+    handle, changed_path = tempfile.mkstemp(prefix="pr-ready-changed-", suffix=".txt")
+    try:
+        with os.fdopen(handle, "w", encoding="utf-8") as stream:
+            stream.write("\n".join(changed) + "\n")
+        completed = subprocess.run(
+            [sys.executable, str(script), "--pr-body", pr_body, "--changed-files", changed_path, "--repo-root", str(repo), "--base-ref", base],
+            capture_output=True,
+            text=True,
+            timeout=120,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        return 2, f"could not run the prove-the-fix checker: {exc}"
+    finally:
+        Path(changed_path).unlink(missing_ok=True)
+    return completed.returncode, (completed.stderr or completed.stdout).strip()
+
+
+def check_metadata(report: Report, changed: list[str], pr_body: str | None) -> None:
+    """Metadata that only exists at PR creation time is reported as deferred."""
+    if not any(path.startswith(PRODUCT_PREFIXES) for path in changed):
+        report.check("metadata", "pass", "no product source changed")
+        return
+    if pr_body:
+        try:
+            text = Path(pr_body).read_text(encoding="utf-8")
+        except OSError:
+            text = ""
+        if not re.search(r"\bFAR-\d+\b", text):
+            report.advise("metadata", "the PR body carries no FAR-### ticket reference; the merge queue closes tickets by PR title", suggestion="Put the ticket id in the PR title (feat(FAR-xxx): ...).")
+    report.defer(
+        "metadata",
+        "PR title must carry FAR-xxx and the PR needs a changelog: classification label",
+        suggestion="Apply one changelog: label (fix/feature/breaking/none) and put FAR-xxx in the title when opening the PR; gh pr edit silently no-ops, so verify with gh api.",
+    )
+    report.check("metadata", "deferred", "PR title/label applied at creation")
+
+
+def check_generated_schema(report: Report, changed: list[str]) -> None:
+    api_changed = [path for path in changed if path.startswith("backend/src/farna/api/") and path.endswith(".py")]
+    if not api_changed:
+        report.check("generated-schema", "pass", "no backend API source changed")
+        return
+    if SCHEMA_TS in changed:
+        report.defer("generated-schema", "schema.ts changed with the API; CI owns the authoritative freshness check")
+        report.check("generated-schema", "pass", "schema.ts changed with the API")
+        return
+    report.advise(
+        "generated-schema",
+        "backend API source changed without frontend/src/lib/api/schema.ts; the schema-freshness job may fail",
+        api_changed,
+        "If the OpenAPI surface changed, regenerate schema.ts with pnpm dlx openapi-typescript@7.13.0 (never the worktree-broken wrapper).",
+    )
+    report.defer("generated-schema", "schema freshness needs the generated diff; CI owns the authoritative check")
+    report.check("generated-schema", "advice", "verify generated schema")
+
+
+def _parse_locale_keys(text: str) -> set[str] | None:
+    """Parse the quoted-key object subset of a locale file into dotted keys."""
+    keys: set[str] = set()
+
+    def skip_ws(index: int) -> int:
+        while True:
+            while index < len(text) and text[index].isspace():
+                index += 1
+            if text.startswith("//", index):
+                newline = text.find("\n", index)
+                index = len(text) if newline == -1 else newline + 1
+                continue
+            if text.startswith("/*", index):
+                end_comment = text.find("*/", index + 2)
+                index = len(text) if end_comment == -1 else end_comment + 2
+                continue
+            return index
+
+    def parse_string(index: int) -> tuple[str, int] | None:
+        quote = text[index]
+        index += 1
+        chars: list[str] = []
+        while index < len(text):
+            char = text[index]
+            if char == "\\":
+                index += 2
+                continue
+            if char == quote:
+                return "".join(chars), index + 1
+            chars.append(char)
+            index += 1
+        return None
+
+    def skip_value(index: int) -> int | None:
+        index = skip_ws(index)
+        if index >= len(text):
+            return None
+        if text[index] in {'"', "'", "`"}:
+            parsed = parse_string(index)
+            return None if parsed is None else skip_ws(parsed[1])
+        depth = 0
+        while index < len(text):
+            char = text[index]
+            if char in "{[(":
+                depth += 1
+            elif char in "}])":
+                if depth == 0:
+                    return index
+                depth -= 1
+            elif char == "," and depth == 0:
+                return index
+            index += 1
+        return None
+
+    def parse_object(index: int, prefix: str) -> int | None:
+        index = skip_ws(index)
+        if index >= len(text) or text[index] != "{":
+            return None
+        index += 1
+        while True:
+            index = skip_ws(index)
+            if index >= len(text):
+                return None
+            if text[index] == "}":
+                return index + 1
+            if text.startswith("...", index):
+                next_index = skip_value(index + 3)
+                if next_index is None:
+                    return None
+                index = skip_ws(next_index)
+                if index < len(text) and text[index] == ",":
+                    index += 1
+                continue
+            if text[index] not in {'"', "'"}:
+                return None
+            parsed = parse_string(index)
+            if parsed is None:
+                return None
+            key, index = parsed
+            index = skip_ws(index)
+            if index >= len(text) or text[index] != ":":
+                return None
+            index = skip_ws(index + 1)
+            full = f"{prefix}.{key}" if prefix else key
+            if index < len(text) and text[index] == "{":
+                next_index = parse_object(index, full)
+                if next_index is None:
+                    return None
+                index = next_index
+            else:
+                keys.add(full)
+                next_index = skip_value(index)
+                if next_index is None:
+                    return None
+                index = next_index
+            index = skip_ws(index)
+            if index < len(text) and text[index] == ",":
+                index += 1
+            if index < len(text) and text[index] == "}":
+                return index + 1
+
+    start = text.find("{")
+    if start == -1:
+        return None
+    end = parse_object(start, "")
+    if end is None:
+        return None
+    return keys
+
+
+def check_locales(repo: Path, changed: list[str], report: Report) -> None:
+    """Verify literal $t() keys exist and a changed locale file parses."""
+    locale_text = _save_text(repo, LOCALE_FILE)
+    if locale_text is None:
+        report.check("locale", "pass", "no locale file")
+        return
+    locale_keys = _parse_locale_keys(locale_text)
+    if locale_keys is None:
+        report.blocker("locale", f"{LOCALE_FILE} could not be parsed as a keyed object", [LOCALE_FILE], "Fix the locale syntax; the i18n loader will fail at build time.")
+        report.check("locale", "blocker", "locale parse failed")
+        return
+    if LOCALE_FILE in changed:
+        report.check("locale", "pass", "locale file parses")
+    frontend_sources = [path for path in changed if path.startswith("frontend/src/") and path.endswith((".vue", ".ts", ".js")) and path != LOCALE_FILE]
+    top_level = {key.split(".", 1)[0] for key in locale_keys}
+    missing: dict[str, list[str]] = {}
+    for rel in frontend_sources:
+        text = _save_text(repo, rel)
+        if text is None:
+            continue
+        for key in sorted(set(_I18N_CALL_RE.findall(text))):
+            if "." not in key or key.endswith((".", "_")):
+                continue
+            if key.split(".", 1)[0] not in top_level:
+                continue
+            if key not in locale_keys:
+                missing.setdefault(rel, []).append(key)
+    if missing:
+        for rel, keys in sorted(missing.items()):
+            report.blocker(
+                "locale",
+                f"{rel} uses i18n keys that do not resolve in {LOCALE_FILE}: {', '.join(keys)}",
+                [rel, LOCALE_FILE],
+                "Add the keys under the correct namespace in en-US.js (and any other shipped locale files).",
+            )
+        report.check("locale", "blocker", "missing i18n keys")
+    else:
+        report.check("locale", "pass", "literal i18n keys resolve")
+
+
+def check_testids(repo: Path, changed: list[str], report: Report) -> None:
+    """Register static data-testids from changed whole-page views in the manifest."""
+    views = [path for path in changed if path.startswith("frontend/src/views/") and path.endswith(".vue")]
+    components = [path for path in changed if path.startswith("frontend/src/components/") and path.endswith(".vue")]
+    if components:
+        report.defer("testids", "changed components may add static testids; the manifest owns whole-page view surfaces", components)
+    if not views:
+        report.check("testids", "pass", "no changed whole-page view")
+        return
+    manifest = _save_text(repo, MANIFEST)
+    if manifest is None:
+        report.blocker("testids", f"{MANIFEST} could not be read; static testids cannot be registered", views)
+        report.check("testids", "blocker", "manifest missing")
+        return
+    unregistered: dict[str, list[str]] = {}
+    for rel in views:
+        text = _save_text(repo, rel)
+        if text is None:
+            continue
+        for testid in sorted(set(_TESTID_RE.findall(text))):
+            if not re.search(rf"(?m)^\s*-\s*testid:\s*[\"']?{re.escape(testid)}[\"']?\s*$", manifest):
+                unregistered.setdefault(rel, []).append(testid)
+    if unregistered:
+        for rel, testids in sorted(unregistered.items()):
+            report.blocker(
+                "testids",
+                f"{rel} ships static data-testids absent from the product map: {', '.join(testids)}",
+                [rel, MANIFEST],
+                "Add each testid to the route's elements inventory in frontend/src/manifest.yaml (backend/tests/architecture/test_product_map_consistency.py enforces this).",
+            )
+        report.check("testids", "blocker", "unregistered testids")
+        return
+    report.check("testids", "pass", "static testids registered")
+
+
+def check_migration(repo: Path, changed: list[str], report: Report) -> None:
+    """Detect revision/prefix collisions introduced by changed migrations."""
+    migrating = [path for path in changed if path.startswith(MIGRATIONS_PREFIX) and path.endswith(".py")]
+    if not migrating:
+        report.check("migration", "pass", "no migration changed")
+        return
+    versions = repo / MIGRATIONS_PREFIX
+    existing: dict[str, dict[str, Any]] = {}
+    if versions.is_dir():
+        for path in sorted(versions.glob("*.py")):
+            rel = path.relative_to(repo).as_posix()
+            info = _migration_info(path.read_text(encoding="utf-8", errors="replace"), path.name)
+            if info is not None:
+                existing[rel] = info
+    problems: list[tuple[str, str]] = []
+    changed_infos: dict[str, dict[str, Any]] = {}
+    for rel in migrating:
+        text = _save_text(repo, rel)
+        if text is None:
+            problems.append((rel, "could not be read"))
+            continue
+        info = _migration_info(text, Path(rel).name)
+        if info is None:
+            report.defer("migration", f"{rel} could not be parsed; run scripts/run_check_migration_heads.py", [rel])
+            continue
+        changed_infos[rel] = info
+    known_revisions = {other_info["revision"] for other_info in existing.values()} | {info["revision"] for info in changed_infos.values()}
+    for rel, info in changed_infos.items():
+        others = [other for other in changed_infos if other != rel]
+        revision = info["revision"]
+        duplicate_revisions = [other for other, other_info in existing.items() if other != rel and other_info["revision"] == revision]
+        duplicate_revisions.extend(other for other in others if changed_infos[other]["revision"] == revision)
+        if duplicate_revisions:
+            problems.append((rel, f"revision {revision!r} already exists in {duplicate_revisions[0]}"))
+        prefix = info["prefix"]
+        if prefix:
+            duplicate_prefixes = [other for other, other_info in existing.items() if other != rel and other_info["prefix"] == prefix]
+            duplicate_prefixes.extend(other for other in others if changed_infos[other]["prefix"] == prefix)
+            if duplicate_prefixes:
+                problems.append((rel, f"numeric prefix {prefix} already used by {duplicate_prefixes[0]}"))
+        roots = [other for other, other_info in existing.items() if other != rel and other_info["parent"] is None]
+        roots.extend(other for other in others if changed_infos[other]["parent"] is None)
+        if info["parents"] == (None,) and roots:
+            problems.append((rel, f"creates a second migration root; the existing root is {roots[0]}"))
+        problems.extend((rel, f"down_revision {parent!r} does not exist") for parent in info["parents"] if parent is not None and parent not in known_revisions)
+        if len(info["parents"]) == 1 and all(parent is not None for parent in info["parents"]):
+            shared = [other for other, other_info in existing.items() if other != rel and other_info["parent"] == info["parent"]]
+            shared.extend(other for other in others if changed_infos[other]["parent"] == info["parent"])
+            if shared:
+                problems.append((rel, f"down_revision {info['parent']!r} is already the parent of {shared[0]}"))
+    if problems:
+        for rel, problem in problems:
+            report.blocker("migration", f"{rel}: {problem}", [rel], "Renumber the migration to the next free prefix and point down_revision at the current head; run scripts/run_check_migration_heads.py.")
+        report.check("migration", "blocker", "migration collision")
+        return
+    report.check("migration", "pass", "no migration collision")
+
+
+def _migration_info(text: str, name: str) -> dict[str, Any] | None:
+    """Return revision/prefix/parents for a migration, or ``None`` if unreadable."""
+    try:
+        tree = ast.parse(text)
+    except (SyntaxError, ValueError):
+        return None
+    values: dict[str, Any] = {}
+    for node in tree.body:
+        target: ast.expr | None = None
+        value: ast.expr | None = None
+        if isinstance(node, ast.Assign):
+            target = node.targets[0] if len(node.targets) == 1 else None
+            value = node.value
+        elif isinstance(node, ast.AnnAssign):
+            target = node.target
+            value = node.value
+        if not isinstance(target, ast.Name) or target.id not in {"revision", "down_revision"} or value is None:
+            continue
+        try:
+            values[target.id] = ast.literal_eval(value)
+        except (ValueError, SyntaxError):
+            return None
+    revision = values.get("revision")
+    if not isinstance(revision, str) or not revision:
+        return None
+    down = values.get("down_revision")
+    if down is None:
+        parents: tuple[str | None, ...] = (None,)
+        parent: str | None = None
+    elif isinstance(down, str):
+        parents = (down,)
+        parent = down
+    elif isinstance(down, tuple) and all(isinstance(item, str) for item in down):
+        parents = down
+        parent = down[0] if len(down) == 1 else None
+    else:
+        return None
+    prefix_match = re.match(r"^(\d{4})_", name)
+    return {"revision": revision, "parent": parent, "parents": parents, "prefix": prefix_match.group(1) if prefix_match else None}
+
+
+def check_workflow_contracts(repo: Path, changed: list[str], report: Report) -> None:
+    """Check changed workflows parse and reference scripts that exist."""
+    workflows = [path for path in changed if path.startswith(".github/workflows/") and path.endswith((".yml", ".yaml"))]
+    if not workflows:
+        report.check("workflow", "pass", "no workflow changed")
+        return
+    try:
+        import yaml
+    except ImportError:
+        report.defer("workflow", "PyYAML is unavailable; workflow contract checks deferred to CI")
+        report.check("workflow", "deferred", "yaml unavailable")
+        return
+    problems: list[tuple[str, str]] = []
+    for rel in workflows:
+        text = _save_text(repo, rel)
+        if text is None:
+            problems.append((rel, "could not be read"))
+            continue
+        try:
+            parsed = yaml.safe_load(text)
+        except yaml.YAMLError as exc:
+            problems.append((rel, f"invalid YAML: {exc.__class__.__name__}"))
+            continue
+        if not isinstance(parsed, dict):
+            problems.append((rel, "workflow must be a mapping"))
+            continue
+        jobs = parsed.get("jobs")
+        if not isinstance(jobs, dict) or not jobs:
+            problems.append((rel, "workflow has no jobs"))
+            continue
+        for job_id, job in jobs.items():
+            if not isinstance(job, dict):
+                problems.append((rel, f"job {job_id!r} is not a mapping"))
+                continue
+            if "runs-on" not in job and "uses" not in job:
+                problems.append((rel, f"job {job_id!r} has neither runs-on nor uses"))
+            for step in job.get("steps") or []:
+                if not isinstance(step, dict):
+                    problems.append((rel, f"job {job_id!r} has a non-mapping step"))
+                    continue
+                if "uses" not in step and "run" not in step:
+                    problems.append((rel, f"job {job_id!r} has a step with neither uses nor run"))
+                tokens = re.findall(r"(?:scripts|\.github/scripts)/[A-Za-z0-9_./-]+\.(?:py|sh|ps1)", str(step.get("run", "")))
+                problems.extend((rel, f"step references missing script {token}") for token in tokens if not (repo / token).is_file())
+    if problems:
+        for rel, problem in problems:
+            report.blocker("workflow", f"{rel}: {problem}", [rel], "Keep needs:, step order, dispatch inputs and CI commands in parity with the workflow contract.")
+        report.check("workflow", "blocker", "workflow contract violation")
+        return
+    report.check("workflow", "pass", "workflow parses and local scripts exist")
+
+
+def load_history(path: str, repo: Path) -> list[dict[str, Any]]:
+    """Load and validate ``--history`` JSON.
+
+    Raises ``ValueError`` on malformed input.  Every path is confined to a test
+    root and checked for traversal before it is accepted; nothing is executed.
+    """
+    try:
+        raw = Path(path).read_text(encoding="utf-8")
+    except OSError as exc:
+        raise ValueError(f"cannot read history file: {exc}") from exc
+    try:
+        payload = json.loads(raw)
+    except json.JSONDecodeError as exc:
+        raise ValueError(f"history file is not valid JSON: {exc}") from exc
+    if not isinstance(payload, dict) or not isinstance(payload.get("associations"), list):
+        raise ValueError("history JSON must be an object with an associations list")
+    associations: list[dict[str, Any]] = []
+    for index, entry in enumerate(payload["associations"]):
+        if not isinstance(entry, dict):
+            raise ValueError(f"associations[{index}] is not an object")
+        file = entry.get("file")
+        test = entry.get("test")
+        count = entry.get("count")
+        confidence = entry.get("confidence")
+        if not isinstance(file, str) or not isinstance(test, str):
+            raise ValueError(f"associations[{index}] needs string file and test")
+        file = file.replace("\\", "/")
+        test = test.replace("\\", "/")
+        if not _is_safe_repo_relative(file) or not _is_safe_repo_relative(test):
+            raise ValueError(f"associations[{index}] has an unsafe path")
+        if not test.startswith(HISTORY_TEST_ROOTS) or not test.endswith((".py", ".ts", ".js")):
+            raise ValueError(f"associations[{index}] test is not under a test root")
+        if not isinstance(count, int) or isinstance(count, bool) or count <= 0:
+            raise ValueError(f"associations[{index}] count must be a positive integer")
+        if not isinstance(confidence, str) or confidence not in {"confirmed", "cooccurrence"}:
+            raise ValueError(f"associations[{index}] confidence must be confirmed or cooccurrence")
+        if not (repo / test).is_file():
+            continue
+        associations.append({"file": file, "test": test, "count": count, "confidence": confidence})
+    return associations
+
+
+def history_recommendations(associations: list[dict[str, Any]], changed: list[str], report: Report) -> list[dict[str, Any]]:
+    """Advise tests from history that watched a changed file. Never executed."""
+    changed_set = set(changed)
+    recommendations: list[dict[str, Any]] = []
+    for entry in associations:
+        if entry["file"] not in changed_set:
+            continue
+        recommendation = dict(entry)
+        recommendation["reason"] = f"{entry['confidence']} association with {entry['file']} ({entry['count']}x); advisory only"
+        recommendations.append(recommendation)
+    seen = {entry["test"] for entry in recommendations}
+    for entry in recommendations:
+        report.advise("history", f"history suggests running {entry['test']} for {entry['file']}", [str(entry["test"])], "Advisory only; --verify never executes a history-only path. Add it to the diff if it should run.")
+    if not seen and associations:
+        report.check("history", "pass", "no association for a changed file")
+    return sorted(recommendations, key=lambda item: (str(item["file"]), str(item["test"])))
+
+
+def _suite_of(path: str) -> str:
+    parts = Path(path).parts
+    return parts[2] if len(parts) >= 4 else "tests"
+
+
+def verify_boundaries(test_paths: list[str], max_files: int) -> tuple[list[str], list[dict[str, Any]]]:
+    """Split selected tests into runnable whole files and explicit deferrals."""
+    runnable: list[str] = []
+    deferred: list[dict[str, Any]] = []
+    for path in sorted(set(test_paths)):
+        if not path.startswith("backend/tests/") or not path.endswith(".py"):
+            deferred.append({"file": path, "reason": "not a backend pytest file; run the frontend suite in CI"})
+            continue
+        reason = DEFERRED_SUITES.get(_suite_of(path))
+        if reason:
+            deferred.append({"file": path, "reason": f"suite [{_suite_of(path)}] deferred: {reason}"})
+            continue
+        runnable.append(path)
+    if len(runnable) > max_files:
+        deferred.extend({"file": path, "reason": f"bounded to {max_files} files; run the remainder explicitly or let CI run them"} for path in runnable[max_files:])
+        runnable = runnable[:max_files]
+    return runnable, deferred
+
+
+def run_verify(repo: Path, test_paths: list[str], max_files: int, time_budget: float, per_file_timeout: int, report: Report) -> None:
+    """Run selected whole test files serially, bounded by count, time and timeout."""
+    report.verify["requested"] = True
+    runnable, deferred = verify_boundaries(test_paths, max_files)
+    report.verify["deferred"] = deferred
+    if not runnable:
+        report.verify["deferred"] = [{"file": "", "reason": "no runnable backend test files were selected"}]
+        report.defer("verify", "no runnable backend test files were selected", suggestion="Check the selection or let CI run the suites above.")
+        report.check("verify", "deferred", "nothing runnable")
+        return
+    started = time.monotonic()
+    for rel in runnable:
+        remaining = time_budget - (time.monotonic() - started)
+        if remaining <= 0:
+            report.verify["deferred"].append({"file": rel, "reason": f"the {time_budget:.0f}s verify budget was exhausted"})
+            continue
+        wall_timeout = max(1, int(remaining))
+        code, tail = _run_verify_file(repo, rel, per_file_timeout, wall_timeout)
+        result = {"file": rel, "exit": code, "tail": tail}
+        report.verify["ran"].append(result)
+        if code == 124:
+            report.verify["deferred"].append({"file": rel, "reason": f"exceeded the {wall_timeout}s wall bound; not reported as failing"})
+            continue
+        if code != 0:
+            report.blocker("verify", f"{rel} failed (exit {code}): {tail}", [rel], f"Rerun: cd backend && uv run --no-sync --frozen pytest --tb=short -q --timeout={per_file_timeout} {rel.removeprefix('backend/')}")
+    if any(entry["exit"] not in {0, 124} for entry in report.verify["ran"]):
+        report.check("verify", "blocker", "a selected test file failed")
+    elif report.verify["deferred"]:
+        report.check("verify", "deferred", "some files deferred")
+    else:
+        report.check("verify", "pass", f"{len(report.verify['ran'])} file(s) passed")
+
+
+def _run_verify_file(repo: Path, rel: str, per_test_timeout: int, wall_timeout: int) -> tuple[int, str]:
+    """Run ONE whole test file from backend/, with an isolated pytest temp root."""
+    affected = _load_affected(repo)
+    owned_temp_roots: list[str] = []
+    env: dict[str, str]
+    if affected is not None:
+        try:
+            env = dict(affected._child_env())
+            owned_temp_roots.append(env["PYTEST_DEBUG_TEMPROOT"])
+        except (OSError, ImportError, AttributeError, KeyError):
+            env = dict(os.environ)
+    else:
+        env = dict(os.environ)
+    temp_root = tempfile.mkdtemp(prefix="pr-ready-pytest-")
+    owned_temp_roots.append(temp_root)
+    env["PYTEST_DEBUG_TEMPROOT"] = temp_root
+    command = [
+        "uv",
+        "run",
+        "--no-sync",
+        "--frozen",
+        "pytest",
+        "--tb=short",
+        "-q",
+        f"--timeout={per_test_timeout}",
+        "-W",
+        "error::pytest.PytestUnraisableExceptionWarning",
+        "--disable-warnings",
+        rel.removeprefix("backend/"),
+    ]
+    try:
+        completed = subprocess.run(command, cwd=repo / "backend", capture_output=True, text=True, timeout=wall_timeout, check=False, env=env)
+        output = (completed.stderr or completed.stdout).strip()
+        return completed.returncode, output[-4000:]
+    except subprocess.TimeoutExpired:
+        return 124, f"exceeded the {wall_timeout}s wall bound"
+    except (OSError, subprocess.SubprocessError) as exc:
+        return 2, f"could not run pytest: {exc}"
+    finally:
+        for root in owned_temp_roots:
+            shutil.rmtree(root, ignore_errors=True)
+
+
+def build_report(repo: Path, base: str, pr_body: str | None, history_path: str | None, verify_requested: bool, allow_dirty: bool, max_files: int, time_budget: float, per_file_timeout: int) -> tuple[Report, int | None]:
+    """Build the report; a non-None exit code means the run must stop."""
+    report = Report(base, repo)
+    scope = resolve_scope(repo, base)
+    if scope is None:
+        report.scope_unknown = True
+        report.blocker(
+            "scope",
+            f"cannot resolve the changed-path scope against {base}; nothing was guessed and the full suite was not used",
+            suggestion="Fetch the base ref (git fetch origin main) or pass a valid --base, then rerun.",
+        )
+        report.check("scope", "blocker", "unknown")
+        return report, 2
+    report.changed = scope.changed
+    report.dirty = scope.dirty
+    report.check("scope", "pass", f"{len(scope.changed)} changed file(s); merge-base {scope.merge_base[:12]}")
+    if scope.dirty and not allow_dirty:
+        report.blocker("scope", "the worktree is dirty; uncommitted work would be left out of the PR", suggestion="Commit or stash the work, or pass --allow-dirty to analyse it deliberately.")
+    elif scope.dirty:
+        report.advise("scope", "the worktree is dirty; the analysis includes uncommitted files")
+    if not scope.changed:
+        report.advise("scope", f"no files differ from {base}; nothing to review")
+        report.check("scope", "pass", "empty scope")
+        return report, None
+
+    check_proof(repo, scope.changed, pr_body, base, report)
+    check_metadata(report, scope.changed, pr_body)
+    report.selected_tests = select_static_tests(repo, scope.changed, report)
+    if any(path.startswith(PRODUCT_PREFIXES) for path in scope.changed) and not report.selected_tests:
+        report.defer("affected-tests", "no backend test file maps to the product change; verify manually or run --history for advisory candidates")
+    scan_shared_state(repo, scope.changed, report)
+    check_generated_schema(report, scope.changed)
+    check_locales(repo, scope.changed, report)
+    check_testids(repo, scope.changed, report)
+    check_migration(repo, scope.changed, report)
+    check_workflow_contracts(repo, scope.changed, report)
+
+    if history_path:
+        try:
+            associations = load_history(history_path, repo)
+        except (ValueError, TypeError) as exc:
+            report.blocker("history", f"invalid --history input: {exc}", suggestion="Provide {associations:[{file, test, count, confidence}]} with repo-relative test paths.")
+            report.check("history", "blocker", "invalid input")
+        else:
+            report.history_recommendations = history_recommendations(associations, scope.changed, report)
+            report.check("history", "pass", f"{len(report.history_recommendations)} recommendation(s)")
+    else:
+        report.check("history", "skipped", "no --history file supplied")
+
+    if verify_requested:
+        run_verify(repo, report.selected_tests, max_files, time_budget, per_file_timeout, report)
+    return report, None
+
+
+def _status(report: Report) -> str:
+    if report.scope_unknown:
+        return "unknown"
+    return "blockers" if report.blockers else "ready"
+
+
+def render_text(report: Report) -> None:
+    """Print a compact human report."""
+    print(f"PR readiness against {report.base} ({report.repo})")
+    print(f"changed: {len(report.changed)} file(s); dirty: {'yes' if report.dirty else 'no'}")
+    for title, entries in (("BLOCKERS", report.blockers), ("ADVICE", report.advice), ("DEFERRED", report.deferred)):
+        if entries:
+            print(f"\n{title}:")
+            for entry in entries:
+                print(f"  - [{entry['check']}] {entry['message']}")
+                files = entry.get("files")
+                if files:
+                    print(f"    files: {', '.join(str(item) for item in files)}")
+                suggestion = entry.get("suggestion")
+                if suggestion:
+                    print(f"    fix: {suggestion}")
+    if report.selected_tests:
+        print(f"\nselected tests ({len(report.selected_tests)}):")
+        for path in report.selected_tests:
+            print(f"  {path}")
+    if report.history_recommendations:
+        print("\nhistory recommendations (advisory, not executed):")
+        for entry in report.history_recommendations:
+            print(f"  {entry['test']} <- {entry['file']} [{entry['confidence']}, {entry['count']}x]")
+    if report.verify["requested"]:
+        ran = report.verify["ran"]
+        print(f"\nverify: ran {len(ran)} file(s)")
+        for entry in ran:
+            print(f"  exit {entry['exit']}: {entry['file']}")
+        for entry in report.verify["deferred"]:
+            print(f"  deferred: {entry['file']} - {entry['reason']}")
+    print(f"\nstatus: {_status(report).upper()}")
+
+
+def _positive_int(value: str, flag: str) -> int:
+    try:
+        parsed = int(value)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError(f"{flag} expects an integer") from exc
+    if parsed <= 0:
+        raise argparse.ArgumentTypeError(f"{flag} expects a positive integer")
+    return parsed
+
+
+def _parse_args(argv: list[str]) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description="Static PR-readiness report; --verify adds a bounded serial test run.")
+    parser.add_argument("--base", default=DEFAULT_BASE, help="Diff base ref (default: origin/main).")
+    parser.add_argument("--repo", default=None, help="Repository root (default: this script's repository).")
+    parser.add_argument("--json", action="store_true", help="Emit the report as JSON.")
+    parser.add_argument("--pr-body", default=None, help="PR body file; invokes the real prove-the-fix checker.")
+    parser.add_argument("--history", default=None, help="Optional test-association JSON for advisory recommendations.")
+    parser.add_argument("--verify", action="store_true", help="Run the selected whole test files serially (bounded).")
+    parser.add_argument("--max-files", type=lambda value: _positive_int(value, "--max-files"), default=DEFAULT_MAX_FILES)
+    parser.add_argument("--time-budget-seconds", type=lambda value: _positive_int(value, "--time-budget-seconds"), default=DEFAULT_TIME_BUDGET_SECONDS)
+    parser.add_argument("--per-file-timeout", type=lambda value: _positive_int(value, "--per-file-timeout"), default=DEFAULT_PER_FILE_TIMEOUT)
+    parser.add_argument("--allow-dirty", action="store_true", help="Downgrade the dirty-worktree blocker to advice.")
+    return parser.parse_args(argv)
+
+
+def main(argv: list[str] | None = None) -> int:
+    """CLI entry point; returns the process exit code."""
+    try:
+        args = _parse_args(argv if argv is not None else sys.argv[1:])
+    except SystemExit as exc:
+        return int(exc.code) if isinstance(exc.code, int) else 2
+    repo = Path(args.repo).resolve() if args.repo else Path(__file__).resolve().parent.parent
+    if not repo.is_dir():
+        print(f"error: repository root does not exist: {repo}", file=sys.stderr)
+        return 2
+    if args.pr_body is not None and not Path(args.pr_body).is_file():
+        print(f"error: --pr-body file does not exist: {args.pr_body}", file=sys.stderr)
+        return 2
+    report, stop = build_report(
+        repo,
+        args.base,
+        args.pr_body,
+        args.history,
+        bool(args.verify),
+        bool(args.allow_dirty),
+        args.max_files,
+        float(args.time_budget_seconds),
+        args.per_file_timeout,
+    )
+    status = _status(report)
+    if args.json:
+        print(json.dumps(report.as_dict(status), indent=2, sort_keys=True))
+    else:
+        render_text(report)
+    if stop is not None:
+        return stop
+    return 1 if report.blockers else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
