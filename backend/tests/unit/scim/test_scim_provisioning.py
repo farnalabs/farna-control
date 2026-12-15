@@ -138,7 +138,7 @@ class TestPaginationEdgeCases:
             patch("farna.api.routes.scim.set_rls_org"),
         ):
             resp = client.get(
-                "/scim/v2/Users?filter=alice",
+                '/scim/v2/Users?filter=userName eq "alice@example.com"',
                 headers=AUTH_HEADERS,
             )
         assert resp.status_code == 200
@@ -155,7 +155,7 @@ class TestPaginationEdgeCases:
             patch("farna.api.routes.scim.set_rls_org"),
         ):
             resp = client.get(
-                "/scim/v2/Users?filter=zzzzzzzzz",
+                '/scim/v2/Users?filter=userName eq "zzzzzzzzz"',
                 headers=AUTH_HEADERS,
             )
         assert resp.status_code == 200
@@ -193,12 +193,51 @@ class TestPaginationEdgeCases:
             ),
         ):
             resp = client.get(
-                "/scim/v2/Groups?filter=nonexistent",
+                '/scim/v2/Groups?filter=displayName eq "nonexistent"',
                 headers=AUTH_HEADERS,
             )
         assert resp.status_code == 200
         data = resp.json()
         assert data["totalResults"] == 0
+
+
+# ── RFC 7644 filter validation ───────────────────────────────────────
+
+
+class TestFilterValidation:
+    """FAR-3219: a malformed or unsupported filter is a 400 invalidFilter.
+
+    Before FAR-3219 the parameter was a substring search; these assert the new
+    grammar is enforced at the route boundary, never silently returning an
+    empty page or a 500.
+    """
+
+    @pytest.mark.parametrize(
+        "filter_query",
+        [
+            "filter=userName%20gt%20%22x%22",  # unsupported operator
+            "filter=nope%20eq%20%22x%22",  # unknown attribute
+            "filter=externalId%20eq%20%22x%22",  # not persisted yet (FAR-3226)
+            "filter=%28userName%20eq%20%22a%22",  # unbalanced parenthesis
+            "filter=",  # present but empty
+            "filter=userName",  # missing operator
+        ],
+    )
+    def test_bad_user_filter_is_invalid_filter(self, client: TestClient, filter_query: str) -> None:
+        resp = client.get(f"/scim/v2/Users?{filter_query}", headers=AUTH_HEADERS)
+        assert_scim_error(resp, 400, scim_type="invalidFilter")
+
+    def test_bad_group_filter_is_invalid_filter(self, client: TestClient) -> None:
+        resp = client.get(
+            '/scim/v2/Groups?filter=userName eq "x"',
+            headers=AUTH_HEADERS,
+        )
+        assert_scim_error(resp, 400, scim_type="invalidFilter")
+
+    def test_over_long_filter_is_invalid_filter(self, client: TestClient) -> None:
+        overlong = 'userName eq "' + ("a" * 2000) + '"'
+        resp = client.get("/scim/v2/Users", params={"filter": overlong}, headers=AUTH_HEADERS)
+        assert_scim_error(resp, 400, scim_type="invalidFilter")
 
 
 # ── Input Validation Edge Cases ──────────────────────────────────────
