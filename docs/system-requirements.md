@@ -1,6 +1,6 @@
 # System Requirements
 
-Supported platforms, minimum resources, and database backends for running Farna Control in production. Farna Control v1 supports Linux hosts and native macOS arm64 and x86_64 single-install artifacts.
+Supported platforms, minimum resources, and database backends for running Farna Control in production. Farna Control v1 supports Linux hosts and native macOS arm64 and x86_64 single-install artifacts. Pinned component versions and digests, supported stack tuples and capability declarations live in the [version manifest](./version-manifest.md).
 
 ---
 

@@ -1,0 +1,95 @@
+schema_version: 1
+supported_stacks:
+  - id: python-uv-pytest
+    name: Python with uv and pytest
+    milestone: Beta
+    status: not_yet_supported
+    versions:
+      language: null
+      toolchain: null
+      package_manager: null
+      test: null
+      lint: null
+    support_window: null
+    repository_probe: null
+    declined_outcome: null
+    proof_cell: null
+    pending_reason: "Exact tuple versions, support-window wording and a passing end-to-end proof cell are not recorded yet; the release ticket that ships the tuple records them before it is listed as supported."
+  - id: typescript-pnpm-vitest
+    name: TypeScript with pnpm and vitest
+    milestone: v1
+    status: planned
+    versions:
+      language: null
+      toolchain: null
+      package_manager: null
+      test: null
+      lint: null
+    support_window: null
+    repository_probe: null
+    declined_outcome: null
+    proof_cell: null
+    pending_reason: "Deferred to v1; exact tuple versions, support window and proof cell are recorded when the TypeScript stack ships."
+components:
+  - id: control_plane
+    name: Control plane
+    status: present
+    version: "0.4.10"
+    digest: null
+    licence: BUSL-1.1
+    pin_source: "backend/pyproject.toml [project].version; published image ghcr.io/farnalabs/farna-control"
+  - id: worker
+    name: Worker
+    status: present
+    version: "0.4.10"
+    digest: null
+    licence: BUSL-1.1
+    pin_source: "backend/pyproject.toml [project].version; runs the shared backend image"
+  - id: postgres
+    name: PostgreSQL
+    status: present
+    version: "16-alpine"
+    digest: null
+    licence: PostgreSQL
+    pin_source: "docker-compose.yml image tag; bundled native build pins 16.15 in scripts/bundle-versions.env"
+  - id: queue
+    name: Queue
+    status: present
+    version: "8-alpine"
+    digest: null
+    licence: RSALv2
+    pin_source: "docker-compose.yml image tag; bundled native build pins 8.0.2 in scripts/bundle-versions.env"
+    note: "The current stack uses Redis 8; the reference stack licence policy blocks Redis 8 and replaces it with Valkey or drops Redis before Beta."
+  - id: runner_service
+    name: Runner service
+    status: pending
+    version: null
+    digest: null
+    licence: BUSL-1.1
+    pin_source: "Existing runner-opencode image is published by the release pipeline and resolved to a digest at release time"
+    pending_reason: "The Beta reference runner image (digest-pinned, baking pi, Node 22.22 or later, the bootstrapper, the enforcement point and the policy bundle) is not built yet."
+  - id: per_run_job_container
+    name: Per-run job container
+    status: pending
+    version: null
+    digest: null
+    licence: BUSL-1.1
+    pending_reason: "Starts from the same digest-pinned reference runner image as the runner service, which is not built yet."
+  - id: enforcement_sidecar
+    name: Enforcement sidecar
+    status: pending
+    version: null
+    digest: null
+    licence: BUSL-1.1
+    pending_reason: "Not yet delivered in the reference stack; it carries the enforcement point and policy bundle for each job container."
+farna_router:
+  id: farna_router
+  name: Farna Router gateway
+  status: pending
+  version: null
+  digest: null
+  wrapped_gateway_licence: MIT
+  wrapper_licence: BUSL-1.1
+  pending_reason: "Not yet bundled in this repository; the router packaging work pins the wrapped MIT gateway by digest and records that digest here."
+capabilities: []
+capability_deltas: []
