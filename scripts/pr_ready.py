@@ -68,7 +68,13 @@ LOCALE_FILE = "frontend/src/locales/en-US.js"
 #: frontend/tests/e2e.  The vitest spec suffixes mirror the repo's actual specs.
 _FRONTEND_SPEC_SUFFIXES = (".spec.ts", ".test.ts", ".spec.tsx", ".test.tsx", ".spec.js", ".test.js", ".spec.jsx", ".test.jsx")
 _FRONTEND_SOURCE_SUFFIXES = (".vue", ".ts", ".js", ".tsx", ".jsx")
-_IMPORT_SPECIFIER_RE = re.compile(r"""(?:\bfrom\s+|\bimport\s*\(\s*|\bimport\s+|vi\.(?:mock|doMock|unmock)\s*\(\s*|require\s*\(\s*)['"]([^'"]+)['"]""")
+_IMPORT_SPECIFIER_RES = (
+    re.compile(r"""\bfrom\s+['"]([^'"]+)['"]"""),
+    re.compile(r"""\bimport\s*\(\s*['"]([^'"]+)['"]"""),
+    re.compile(r"""\bimport\s+['"]([^'"]+)['"]"""),
+    re.compile(r"""\bvi\.(?:mock|doMock|unmock)\s*\(\s*['"]([^'"]+)['"]"""),
+    re.compile(r"""\brequire\s*\(\s*['"]([^'"]+)['"]"""),
+)
 
 #: Suites that cannot be exercised on a plain workstation. Mirrors the
 #: pre-push affected-tests profile; a deferred suite is reported, never silently
@@ -433,17 +439,18 @@ def _import_module_paths(spec_rel: str, text: str) -> set[str]:
     """Resolve a spec's relative and ``@/`` import specifiers to repo paths."""
     paths: set[str] = set()
     spec_dir = Path(spec_rel).parent
-    for specifier in _IMPORT_SPECIFIER_RE.findall(text):
-        if specifier.startswith("@/"):
-            candidate = f"frontend/src/{specifier[2:]}"
-        elif specifier.startswith("."):
-            candidate = (spec_dir / specifier).as_posix()
-        else:
-            continue
-        normalized = posixpath.normpath(candidate)
-        if normalized == ".." or normalized.startswith("../"):
-            continue
-        paths.add(normalized)
+    for pattern in _IMPORT_SPECIFIER_RES:
+        for specifier in pattern.findall(text):
+            if specifier.startswith("@/"):
+                candidate = f"frontend/src/{specifier[2:]}"
+            elif specifier.startswith("."):
+                candidate = (spec_dir / specifier).as_posix()
+            else:
+                continue
+            normalized = posixpath.normpath(candidate)
+            if normalized == ".." or normalized.startswith("../"):
+                continue
+            paths.add(normalized)
     return paths
 
 
