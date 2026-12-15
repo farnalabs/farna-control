@@ -100,7 +100,7 @@ import sys
 import tempfile
 from collections import Counter, defaultdict
 from collections.abc import Callable, Iterable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from datetime import time as dt_time
 from pathlib import Path, PurePosixPath
@@ -202,6 +202,8 @@ _FRONTEND_TEST_SUFFIXES = (".spec.ts", ".test.ts", ".spec.tsx", ".test.tsx", ".s
 #: only counts when the name also names dependencies, so a lockfile drift
 #: check ("... in sync with ...") is not miscounted as an install.
 _INSTALL_STEP_PATTERN = re.compile(r"(?i)\binstall(?:ed|ing)?\b|\b(?:sync|syncing)\b.*\b(?:dep|deps|dependency|dependencies)\b")
+#: Shared empty-list marker in the audit renderers (Sonar S1192).
+_NONE_LINE = "- none"
 
 
 class GhError(RuntimeError):
@@ -622,6 +624,31 @@ def _job_cache_enabled(job: dict[str, Any]) -> bool:
     return False
 
 
+def _job_commands(job: dict[str, Any]) -> list[str]:
+    """Logical command lines from every ``run`` step in one job."""
+    commands: list[str] = []
+    for step in job.get("steps") or []:
+        if not isinstance(step, dict):
+            continue
+        script = step.get("run")
+        if isinstance(script, str):
+            commands.extend(_join_continuations(script))
+    return commands
+
+
+def _job_checks_and_installs(job: dict[str, Any]) -> tuple[set[str], set[str], Counter[str]]:
+    """Check keys, install keys, and per-key line counts for one job."""
+    checks: set[str] = set()
+    installs: set[str] = set()
+    install_lines: Counter[str] = Counter()
+    for line in _job_commands(job):
+        checks.update(_check_keys_for_line(line))
+        for key in _install_keys_for_line(line):
+            installs.add(key)
+            install_lines[key] += 1
+    return checks, installs, install_lines
+
+
 def _workflow_executions(
     workflow: dict[str, Any],
 ) -> tuple[dict[str, list[str]], dict[str, list[str]], dict[str, Counter[str]], int, int]:
@@ -641,24 +668,23 @@ def _workflow_executions(
         total_jobs += 1
         if _job_cache_enabled(job):
             cached_jobs += 1
-        job_checks: set[str] = set()
-        job_installs: set[str] = set()
-        for step in job.get("steps") or []:
-            if not isinstance(step, dict):
-                continue
-            script = step.get("run")
-            if not isinstance(script, str):
-                continue
-            for line in _join_continuations(script):
-                job_checks.update(_check_keys_for_line(line))
-                for key in _install_keys_for_line(line):
-                    job_installs.add(key)
-                    install_lines_by_job[key][job_id] += 1
-        for key in sorted(job_checks):
+        checks, installs, install_lines = _job_checks_and_installs(job)
+        for key in sorted(checks):
             checks_by_job[key].append(job_id)
-        for key in sorted(job_installs):
+        for key in sorted(installs):
             installs_by_job[key].append(job_id)
+        for key, count in install_lines.items():
+            install_lines_by_job[key][job_id] += count
     return checks_by_job, installs_by_job, dict(install_lines_by_job), cached_jobs, total_jobs
+
+
+def _job_repeated_commands(job: dict[str, Any]) -> Counter[str]:
+    """Normalised check/install command lines repeated within one job."""
+    counter: Counter[str] = Counter()
+    for line in _job_commands(job):
+        if _check_keys_for_line(line) or _install_keys_for_line(line):
+            counter[" ".join(line.split())] += 1
+    return counter
 
 
 def _repeated_lines_in_job(workflow: dict[str, Any]) -> list[dict[str, Any]]:
@@ -669,38 +695,14 @@ def _repeated_lines_in_job(workflow: dict[str, Any]) -> list[dict[str, Any]]:
     """
     repeats: list[dict[str, Any]] = []
     for job_id, job in _iter_jobs(workflow):
-        counter: Counter[str] = Counter()
-        for step in job.get("steps") or []:
-            if not isinstance(step, dict):
-                continue
-            script = step.get("run")
-            if not isinstance(script, str):
-                continue
-            for line in _join_continuations(script):
-                if not _check_keys_for_line(line) and not _install_keys_for_line(line):
-                    continue
-                normalised = " ".join(line.split())
-                counter[normalised] += 1
+        counter = _job_repeated_commands(job)
         for line, count in sorted(counter.items()):
             if count > 1:
                 repeats.append({"workflow": "", "job": job_id, "command": line, "count": count})
     return repeats
 
 
-def audit_workflows(workflows_dir: Path) -> dict[str, Any]:
-    """Audit duplicate checks and dependency installs in the CI workflows.
-
-    The classification is deliberately explicit so an intentional repeat (the
-    merge train re-validating the composed tree, or every job installing its
-    own dependencies on a fresh runner) is never reported as accidental waste,
-    and a genuine within-workflow duplicate is never hidden.
-    """
-    workflows_dir = _safe_local_path(workflows_dir, "--workflows-dir")
-    if not workflows_dir.is_dir():
-        raise FileNotFoundError(f"workflows directory not found: {workflows_dir}")
-    if yaml is None:  # pragma: no cover - pyyaml is a backend dependency
-        raise RuntimeError("PyYAML is required for the workflow audit")
-
+def _load_audited_workflows(workflows_dir: Path) -> tuple[dict[str, dict[str, Any]], list[str]]:
     per_workflow: dict[str, dict[str, Any]] = {}
     errors: list[str] = []
     for name in AUDITED_WORKFLOWS:
@@ -723,89 +725,112 @@ def audit_workflows(workflows_dir: Path) -> dict[str, Any]:
             "install_lines": install_lines_by_job,
             "cached_jobs": cached_jobs,
         }
+    return per_workflow, errors
 
+
+def _classify_check(check: str, by_workflow: dict[str, list[str]]) -> dict[str, Any]:
+    occurrences = [{"workflow": workflow_name, "jobs": job_ids} for workflow_name, job_ids in sorted(by_workflow.items())]
+    within_workflows = [workflow_name for workflow_name, job_ids in by_workflow.items() if len(job_ids) > 1]
+    known_read = [_KNOWN_INTENTIONAL_REPEATS.get((workflow_name, check)) for workflow_name in within_workflows]
+    within_duplicate = bool(within_workflows) and not all(known_read)
+    if within_duplicate:
+        classification = "duplicate-within-workflow"
+        scope = "within-workflow"
+        rationale = "the same check runs in more than one job of one workflow; review whether both are needed"
+    elif within_workflows:
+        classification = "intentional-parity"
+        scope = "within-workflow-guard"
+        rationale = "; ".join(known_read[i] for i in range(len(within_workflows)) if known_read[i])
+    elif len(by_workflow) > 1:
+        # Multiple-workflow occurrences are NOT assumed intentional: only an
+        # explicit rationale makes a repeat deliberate.
+        classification = "multiple-workflow-occurrences"
+        scope = "multiple-workflow"
+        rationale = "appears in multiple workflows (" + ", ".join(sorted(by_workflow)) + "); not assumed intentional - add an explicit rationale if deliberate"
+    else:
+        classification = "single"
+        scope = "single"
+        rationale = "runs in one workflow only"
+    return {
+        "check": check,
+        "workflows": sorted(by_workflow),
+        "occurrences": occurrences,
+        "classification": classification,
+        "scope": scope,
+        "rationale": rationale,
+    }
+
+
+def _build_check_entries(per_workflow: dict[str, dict[str, Any]]) -> list[dict[str, Any]]:
     # Index every check occurrence by (workflow, check) -> jobs.
     check_index: dict[str, dict[str, list[str]]] = defaultdict(dict)
     for workflow_name, data in per_workflow.items():
         for check, job_ids in data["checks"].items():
             check_index[check][workflow_name] = job_ids
+    return [_classify_check(check, check_index[check]) for check in sorted(check_index)]
 
-    checks: list[dict[str, Any]] = []
-    for check in sorted(check_index):
-        by_workflow = check_index[check]
-        occurrences = [{"workflow": workflow_name, "jobs": job_ids} for workflow_name, job_ids in sorted(by_workflow.items())]
-        within_workflows = [workflow_name for workflow_name, job_ids in by_workflow.items() if len(job_ids) > 1]
-        known_read = [_KNOWN_INTENTIONAL_REPEATS.get((workflow_name, check)) for workflow_name in within_workflows]
-        within_duplicate = bool(within_workflows) and not all(known_read)
-        if within_duplicate:
-            classification = "duplicate-within-workflow"
-            scope = "within-workflow"
-            rationale = "the same check runs in more than one job of one workflow; review whether both are needed"
-        elif within_workflows:
-            classification = "intentional-parity"
-            scope = "within-workflow-guard"
-            rationale = "; ".join(known_read[i] for i in range(len(within_workflows)) if known_read[i])
-        elif len(by_workflow) > 1:
-            # Multiple-workflow occurrences are NOT assumed intentional: only an
-            # explicit rationale makes a repeat deliberate.
-            classification = "multiple-workflow-occurrences"
-            scope = "multiple-workflow"
-            rationale = "appears in multiple workflows (" + ", ".join(sorted(by_workflow)) + "); not assumed intentional - add an explicit rationale if deliberate"
-        else:
-            classification = "single"
-            scope = "single"
-            rationale = "runs in one workflow only"
-        checks.append(
-            {
-                "check": check,
-                "workflows": sorted(by_workflow),
-                "occurrences": occurrences,
-                "classification": classification,
-                "scope": scope,
-                "rationale": rationale,
-            }
-        )
 
-    duplicates = [entry for entry in checks if entry["classification"] == "duplicate-within-workflow"]
-    multi_workflow = [entry for entry in checks if entry["scope"] == "multiple-workflow"]
-    guards = [entry for entry in checks if entry["scope"] == "within-workflow-guard"]
+def _classify_install(key: str, by_workflow: dict[str, list[str]], per_workflow: dict[str, dict[str, Any]]) -> dict[str, Any]:
+    occurrences = [{"workflow": workflow_name, "jobs": job_ids} for workflow_name, job_ids in sorted(by_workflow.items())]
+    repeated_within_job: list[dict[str, str]] = []
+    for workflow_name, data in per_workflow.items():
+        counters: dict[str, Counter[str]] = data.get("install_lines", {})
+        for job_id, count in sorted(counters.get(key, Counter()).items()):
+            if count > 1:
+                repeated_within_job.append({"workflow": workflow_name, "job": job_id})
+    classification = "duplicate: repeated within one job" if repeated_within_job else "per-job-isolation"
+    rationale = "the same install command appears twice in one job" if repeated_within_job else "each job runs on its own runner, so a per-job dependency install is required; caching is reported below"
+    return {
+        "install": key,
+        "workflows": sorted(by_workflow),
+        "occurrences": occurrences,
+        "occurrence_count": sum(len(item["jobs"]) for item in occurrences),
+        "classification": classification,
+        "rationale": rationale,
+    }
 
+
+def _build_install_entries(per_workflow: dict[str, dict[str, Any]]) -> list[dict[str, Any]]:
     install_occurrences: dict[str, dict[str, list[str]]] = {}
     for workflow_name, data in per_workflow.items():
         for key, job_ids in data["installs"].items():
             install_occurrences.setdefault(key, {})[workflow_name] = job_ids
-    installs: list[dict[str, Any]] = []
-    for key in sorted(install_occurrences):
-        by_workflow = install_occurrences[key]
-        occurrences = [{"workflow": workflow_name, "jobs": job_ids} for workflow_name, job_ids in sorted(by_workflow.items())]
-        repeated_within_job: list[dict[str, str]] = []
-        for workflow_name, data in per_workflow.items():
-            counters: dict[str, Counter[str]] = data.get("install_lines", {})
-            for job_id, count in sorted(counters.get(key, Counter()).items()):
-                if count > 1:
-                    repeated_within_job.append({"workflow": workflow_name, "job": job_id})
-        classification = "duplicate: repeated within one job" if repeated_within_job else "per-job-isolation"
-        rationale = "the same install command appears twice in one job" if repeated_within_job else "each job runs on its own runner, so a per-job dependency install is required; caching is reported below"
-        installs.append(
-            {
-                "install": key,
-                "workflows": sorted(by_workflow),
-                "occurrences": occurrences,
-                "occurrence_count": sum(len(item["jobs"]) for item in occurrences),
-                "classification": classification,
-                "rationale": rationale,
-            }
-        )
+    return [_classify_install(key, install_occurrences[key], per_workflow) for key in sorted(install_occurrences)]
 
+
+def _collect_repeated_lines(workflows_dir: Path, per_workflow: dict[str, dict[str, Any]]) -> list[dict[str, Any]]:
     repeated_lines: list[dict[str, Any]] = []
     for name in per_workflow:
-        path = workflows_dir / name
-        workflow = _load_workflow(path)
+        workflow = _load_workflow(workflows_dir / name)
         if workflow is None:
             continue
         for entry in _repeated_lines_in_job(workflow):
             entry["workflow"] = name
             repeated_lines.append(entry)
+    return repeated_lines
+
+
+def audit_workflows(workflows_dir: Path) -> dict[str, Any]:
+    """Audit duplicate checks and dependency installs in the CI workflows.
+
+    The classification is deliberately explicit so an intentional repeat (the
+    merge train re-validating the composed tree, or every job installing its
+    own dependencies on a fresh runner) is never reported as accidental waste,
+    and a genuine within-workflow duplicate is never hidden.
+    """
+    workflows_dir = _safe_local_path(workflows_dir, "--workflows-dir")
+    if not workflows_dir.is_dir():
+        raise FileNotFoundError(f"workflows directory not found: {workflows_dir}")
+    if yaml is None:  # pragma: no cover - pyyaml is a backend dependency
+        raise RuntimeError("PyYAML is required for the workflow audit")
+
+    per_workflow, errors = _load_audited_workflows(workflows_dir)
+    checks = _build_check_entries(per_workflow)
+    duplicates = [entry for entry in checks if entry["classification"] == "duplicate-within-workflow"]
+    multi_workflow = [entry for entry in checks if entry["scope"] == "multiple-workflow"]
+    guards = [entry for entry in checks if entry["scope"] == "within-workflow-guard"]
+    installs = _build_install_entries(per_workflow)
+    repeated_lines = _collect_repeated_lines(workflows_dir, per_workflow)
 
     return {
         "workflows": sorted(per_workflow),
@@ -883,6 +908,43 @@ def is_confirmed_pair(file_path: str, test_path: str) -> bool:
     return False
 
 
+def _run_changed_paths(run: dict[str, Any]) -> set[str]:
+    raw_changed = run.get("changed_paths")
+    if not isinstance(raw_changed, list):
+        return set()
+    changed: set[str] = set()
+    for item in raw_changed:
+        path = _normalise_repo_path(item)
+        if path is not None:
+            changed.add(path)
+    return changed
+
+
+def _run_failed_tests(run: dict[str, Any]) -> set[str]:
+    raw_failures = run.get("failures")
+    if not isinstance(raw_failures, list):
+        return set()
+    failed: set[str] = set()
+    for item in raw_failures:
+        test_path = _as_test_file(item)
+        if test_path is not None:
+            failed.add(test_path)
+    return failed
+
+
+def _count_associations(history: dict[str, Any]) -> dict[tuple[str, str], int]:
+    counts: dict[tuple[str, str], int] = defaultdict(int)
+    for run in history["runs"]:
+        if not isinstance(run, dict):
+            continue
+        changed = _run_changed_paths(run)
+        failed = _run_failed_tests(run)
+        for file_path in changed:
+            for test_path in failed:
+                counts[(file_path, test_path)] += 1
+    return counts
+
+
 def build_associations(history: Any) -> dict[str, Any]:
     """Build the ``associations`` export from a history payload.
 
@@ -892,28 +954,7 @@ def build_associations(history: Any) -> dict[str, Any]:
     """
     if not isinstance(history, dict) or not isinstance(history.get("runs"), list):
         raise ValueError("--history-in must be a JSON object with a 'runs' list")
-    counts: dict[tuple[str, str], int] = defaultdict(int)
-    for run in history["runs"]:
-        if not isinstance(run, dict):
-            continue
-        raw_changed = run.get("changed_paths")
-        changed: set[str] = set()
-        if isinstance(raw_changed, list):
-            for item in raw_changed:
-                path = _normalise_repo_path(item)
-                if path is not None:
-                    changed.add(path)
-        raw_failures = run.get("failures")
-        failed: set[str] = set()
-        if isinstance(raw_failures, list):
-            for item in raw_failures:
-                test_path = _as_test_file(item)
-                if test_path is not None:
-                    failed.add(test_path)
-        for file_path in changed:
-            for test_path in failed:
-                counts[(file_path, test_path)] += 1
-
+    counts = _count_associations(history)
     associations = [
         {
             "file": file_path,
@@ -983,6 +1024,55 @@ def _valid_duration_entry(entry: Any) -> tuple[str, float] | None:
     return file_path, value
 
 
+def _read_artifact_payload(json_file: Path) -> dict[str, Any] | None:
+    """Read and schema-check one artifact JSON file; None when untrusted."""
+    try:
+        if json_file.stat().st_size > MAX_ARTIFACT_BYTES:
+            return None
+        payload = json.loads(json_file.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError, UnicodeDecodeError):
+        return None
+    if not isinstance(payload, dict):
+        return None
+    schema_version = payload.get("schema_version")
+    if schema_version is not None and (isinstance(schema_version, bool) or not isinstance(schema_version, int) or schema_version != SUPPORTED_EVIDENCE_SCHEMA_VERSION):
+        return None
+    return payload
+
+
+def _accumulate_artifact_tests(tests: list[Any], totals: dict[str, list[float]], tallies: dict[str, int]) -> None:
+    for entry in tests:
+        validated = _valid_duration_entry(entry)
+        if validated is None:
+            tallies["untrusted_entries"] += 1
+            continue
+        file_path, seconds = validated
+        bucket = totals.setdefault(file_path, [0.0, 0])
+        bucket[0] += seconds
+        bucket[1] += 1
+        tallies["tests"] += 1
+
+
+def _process_artifact(json_files: list[Path], totals: dict[str, list[float]], tallies: dict[str, int]) -> None:
+    if not json_files:
+        tallies["empty_artifacts"] += 1
+        return
+    for json_file in json_files:
+        tallies["json_files"] += 1
+        payload = _read_artifact_payload(json_file)
+        if payload is None:
+            tallies["unreadable_artifacts"] += 1
+            continue
+        tests = payload.get("tests")
+        if not isinstance(tests, list):
+            tallies["unreadable_artifacts"] += 1
+            continue
+        if not tests:
+            tallies["empty_artifacts"] += 1
+            continue
+        _accumulate_artifact_tests(tests, totals, tallies)
+
+
 def collect_durations(root: Path) -> tuple[dict[str, float], dict[str, int]]:
     """Aggregate mean seconds per repo-relative file from train-evidence artifacts."""
     tallies = {
@@ -999,43 +1089,7 @@ def collect_durations(root: Path) -> tuple[dict[str, float], dict[str, int]]:
     tallies["artifacts"] = len(artifacts)
     totals: dict[str, list[float]] = {}
     for json_files in artifacts:
-        if not json_files:
-            tallies["empty_artifacts"] += 1
-            continue
-        for json_file in json_files:
-            tallies["json_files"] += 1
-            try:
-                if json_file.stat().st_size > MAX_ARTIFACT_BYTES:
-                    tallies["unreadable_artifacts"] += 1
-                    continue
-                payload = json.loads(json_file.read_text(encoding="utf-8"))
-            except (OSError, json.JSONDecodeError, UnicodeDecodeError):
-                tallies["unreadable_artifacts"] += 1
-                continue
-            if not isinstance(payload, dict):
-                tallies["unreadable_artifacts"] += 1
-                continue
-            schema_version = payload.get("schema_version")
-            if schema_version is not None and (isinstance(schema_version, bool) or not isinstance(schema_version, int) or schema_version != SUPPORTED_EVIDENCE_SCHEMA_VERSION):
-                tallies["unreadable_artifacts"] += 1
-                continue
-            tests = payload.get("tests")
-            if not isinstance(tests, list):
-                tallies["unreadable_artifacts"] += 1
-                continue
-            if not tests:
-                tallies["empty_artifacts"] += 1
-                continue
-            for entry in tests:
-                validated = _valid_duration_entry(entry)
-                if validated is None:
-                    tallies["untrusted_entries"] += 1
-                    continue
-                file_path, seconds = validated
-                bucket = totals.setdefault(file_path, [0.0, 0])
-                bucket[0] += seconds
-                bucket[1] += 1
-                tallies["tests"] += 1
+        _process_artifact(json_files, totals, tallies)
     durations = {path: bucket[0] / bucket[1] for path, bucket in sorted(totals.items()) if bucket[1] > 0}
     return durations, tallies
 
@@ -1064,6 +1118,53 @@ def _fetch_jobs(client: GhClient, repo: str, run_id: int, attempt: int | None, m
     return _parse_jobs(page.items), True
 
 
+def _fetch_latest_attempt(
+    client: GhClient,
+    repo: str,
+    run_id: int,
+    number: int,
+    conclusion: str,
+    *,
+    max_pages: int,
+    stats: _FetchStats,
+) -> Attempt:
+    jobs, available = _fetch_jobs(client, repo, run_id, None, max_pages)
+    if not available:
+        stats.fetch_errors += 1
+        stats.attempts_unmeasured += 1
+    return Attempt(number=number, conclusion=conclusion, jobs=jobs, jobs_available=available)
+
+
+def _fetch_earlier_attempt(
+    client: GhClient,
+    repo: str,
+    run_id: int,
+    number: int,
+    *,
+    max_pages: int,
+    max_attempt_fetches: int,
+    stats: _FetchStats,
+) -> Attempt | None:
+    if stats.attempt_fetches_used >= max_attempt_fetches:
+        stats.attempts_unmeasured += 1
+        return None
+    stats.attempt_fetches_used += 1
+    try:
+        attempt_payload = client.api(f"repos/{repo}/actions/runs/{run_id}/attempts/{number}")
+    except GhError:
+        stats.fetch_errors += 1
+        stats.attempts_unmeasured += 1
+        return None
+    conclusion = ""
+    if isinstance(attempt_payload, dict) and isinstance(attempt_payload.get("conclusion"), str):
+        conclusion = attempt_payload["conclusion"]
+    jobs, available = _fetch_jobs(client, repo, run_id, number, max_pages)
+    if not available:
+        stats.fetch_errors += 1
+        stats.attempts_unmeasured += 1
+    return Attempt(number=number, conclusion=conclusion, jobs=jobs, jobs_available=available)
+
+
 def _fetch_attempts(
     client: GhClient,
     repo: str,
@@ -1082,35 +1183,81 @@ def _fetch_attempts(
 
     for number in range(1, latest_number + 1):
         if number == latest_number:
-            jobs, available = _fetch_jobs(client, repo, run_id, None, max_pages)
-            attempts.append(Attempt(number=number, conclusion=latest_conclusion, jobs=jobs, jobs_available=available))
-            if not available:
-                stats.fetch_errors += 1
-                stats.attempts_unmeasured += 1
+            attempts.append(_fetch_latest_attempt(client, repo, run_id, number, latest_conclusion, max_pages=max_pages, stats=stats))
             continue
-        if stats.attempt_fetches_used >= max_attempt_fetches:
-            stats.attempts_unmeasured += 1
-            continue
-        stats.attempt_fetches_used += 1
-        try:
-            attempt_payload = client.api(f"repos/{repo}/actions/runs/{run_id}/attempts/{number}")
-        except GhError:
-            stats.fetch_errors += 1
-            stats.attempts_unmeasured += 1
-            continue
-        conclusion = ""
-        if isinstance(attempt_payload, dict) and isinstance(attempt_payload.get("conclusion"), str):
-            conclusion = attempt_payload["conclusion"]
-        jobs, available = _fetch_jobs(client, repo, run_id, number, max_pages)
-        if not available:
-            stats.fetch_errors += 1
-            stats.attempts_unmeasured += 1
-        attempts.append(Attempt(number=number, conclusion=conclusion, jobs=jobs, jobs_available=available))
+        earlier = _fetch_earlier_attempt(
+            client,
+            repo,
+            run_id,
+            number,
+            max_pages=max_pages,
+            max_attempt_fetches=max_attempt_fetches,
+            stats=stats,
+        )
+        if earlier is not None:
+            attempts.append(earlier)
 
     # Ensure the run always carries a record for attempt 1, even when missing.
     if not any(attempt.number == 1 for attempt in attempts):
         attempts.insert(0, Attempt(number=1, conclusion="", jobs=(), jobs_available=False))
     return tuple(sorted(attempts, key=lambda attempt: attempt.number))
+
+
+def _select_runs_in_window(
+    raw_items: list[dict[str, Any]],
+    *,
+    since: datetime,
+    until: datetime,
+    max_runs: int,
+    stats: _FetchStats,
+) -> tuple[list[dict[str, Any]], int]:
+    selected: list[dict[str, Any]] = []
+    for raw in raw_items:
+        created = _parse_timestamp(raw.get("created_at"))
+        if created is None:
+            stats.runs_without_created_at += 1
+            continue
+        if created < since or created > until:
+            continue
+        selected.append(raw)
+    selected.sort(key=lambda raw: _parse_timestamp(raw.get("created_at")) or datetime.min.replace(tzinfo=UTC), reverse=True)
+    truncated_runs = max(0, len(selected) - max_runs)
+    return selected[:max_runs], truncated_runs
+
+
+def _build_workflow_run(
+    client: GhClient,
+    repo: str,
+    raw: dict[str, Any],
+    workflow_key: str,
+    *,
+    max_pages: int,
+    max_attempt_fetches: int,
+    stats: _FetchStats,
+) -> WorkflowRun | None:
+    created = _parse_timestamp(raw.get("created_at"))
+    if created is None:
+        stats.runs_without_created_at += 1
+        return None
+    run_id = int(raw.get("id") or raw.get("databaseId") or 0)
+    attempts = _fetch_attempts(
+        client,
+        repo,
+        raw,
+        max_pages=max_pages,
+        max_attempt_fetches=max_attempt_fetches,
+        stats=stats,
+    )
+    return WorkflowRun(
+        run_id=run_id,
+        workflow=workflow_key,
+        event=str(raw.get("event") or ""),
+        status=str(raw.get("status") or ""),
+        conclusion=str(raw.get("conclusion") or ""),
+        created_at=created,
+        attempt_count=int(raw.get("run_attempt") or 1),
+        attempts=attempts,
+    )
 
 
 def _fetch_workflow_runs(
@@ -1136,18 +1283,7 @@ def _fetch_workflow_runs(
     except GhError as exc:
         raise GhError(f"could not list runs for {workflow_file}: {exc}") from exc
 
-    selected: list[dict[str, Any]] = []
-    for raw in page.items:
-        created = _parse_timestamp(raw.get("created_at"))
-        if created is None:
-            stats.runs_without_created_at += 1
-            continue
-        if created < since or created > until:
-            continue
-        selected.append(raw)
-    selected.sort(key=lambda raw: _parse_timestamp(raw.get("created_at")) or datetime.min.replace(tzinfo=UTC), reverse=True)
-    truncated_runs = max(0, len(selected) - max_runs)
-    selected = selected[:max_runs]
+    selected, truncated_runs = _select_runs_in_window(page.items, since=since, until=until, max_runs=max_runs, stats=stats)
     listing = {
         "runs_listed": len(page.items),
         "runs_in_window": len(selected) + truncated_runs,
@@ -1159,31 +1295,17 @@ def _fetch_workflow_runs(
 
     runs: list[WorkflowRun] = []
     for raw in selected:
-        run_id = int(raw.get("id") or raw.get("databaseId") or 0)
-        created = _parse_timestamp(raw.get("created_at"))
-        if created is None:
-            stats.runs_without_created_at += 1
-            continue
-        attempts = _fetch_attempts(
+        run = _build_workflow_run(
             client,
             repo,
             raw,
+            workflow_key,
             max_pages=max_pages,
             max_attempt_fetches=max_attempt_fetches,
             stats=stats,
         )
-        runs.append(
-            WorkflowRun(
-                run_id=run_id,
-                workflow=workflow_key,
-                event=str(raw.get("event") or ""),
-                status=str(raw.get("status") or ""),
-                conclusion=str(raw.get("conclusion") or ""),
-                created_at=created,
-                attempt_count=int(raw.get("run_attempt") or 1),
-                attempts=attempts,
-            )
-        )
+        if run is not None:
+            runs.append(run)
     return runs, listing
 
 
@@ -1219,6 +1341,20 @@ def _job_success(jobs: tuple[Job, ...], name: str) -> bool:
     return any(job.name == name and job.conclusion == "success" for job in jobs)
 
 
+def _classify_job_minutes(run: WorkflowRun, attempt: Attempt, job: Job, *, is_active_train: bool) -> str:
+    if run.workflow == "ci" and run.event != "pull_request":
+        return "uncategorised"
+    if attempt.conclusion == "cancelled":
+        return "cancelled"
+    if run.workflow == "ci":
+        return "pr_ci_first_attempt" if attempt.number == 1 else "rerun"
+    if run.workflow == "train":
+        if is_active_train:
+            return "train_first_attempt" if attempt.number == 1 else "rerun"
+        return "train_noop_overhead"
+    return "uncategorised"
+
+
 def _bucketed_minutes(run: WorkflowRun) -> dict[str, float]:
     """Attribute one run's job minutes to an efficiency bucket."""
     buckets = {
@@ -1236,26 +1372,8 @@ def _bucketed_minutes(run: WorkflowRun) -> dict[str, float]:
         for job in attempt.jobs:
             if job.skipped or job.minutes is None:
                 continue
-            minutes = job.minutes
-            if run.workflow == "ci" and run.event != "pull_request":
-                buckets["uncategorised"] += minutes
-            elif attempt.conclusion == "cancelled":
-                buckets["cancelled"] += minutes
-            elif run.workflow == "ci":
-                if attempt.number == 1:
-                    buckets["pr_ci_first_attempt"] += minutes
-                else:
-                    buckets["rerun"] += minutes
-            elif run.workflow == "train":
-                if is_active_train:
-                    if attempt.number == 1:
-                        buckets["train_first_attempt"] += minutes
-                    else:
-                        buckets["rerun"] += minutes
-                else:
-                    buckets["train_noop_overhead"] += minutes
-            else:
-                buckets["uncategorised"] += minutes
+            bucket = _classify_job_minutes(run, attempt, job, is_active_train=is_active_train)
+            buckets[bucket] += job.minutes
     return buckets
 
 
@@ -1302,216 +1420,239 @@ def _ratio(
     }
 
 
-def compute_metrics(
-    runs: Sequence[WorkflowRun],
+@dataclass
+class _ObservedAudit:
+    """Observed install-step and repeated-job tallies from run metadata."""
+
+    install_steps: Counter[str] = field(default_factory=Counter)
+    job_names: Counter[str] = field(default_factory=Counter)
+    repeated_job_names: Counter[str] = field(default_factory=Counter)
+    install_step_seconds: float = 0.0
+    install_steps_timed: int = 0
+
+    def record_run(self, run: WorkflowRun) -> None:
+        latest = run.attempt(run.attempt_count)
+        if latest is None or not latest.jobs_available:
+            return
+        name_counter: Counter[str] = Counter()
+        for job in latest.jobs:
+            self._record_job(job, name_counter)
+        for job_name, count in name_counter.items():
+            if count > 1:
+                self.repeated_job_names[job_name] += 1
+
+    def _record_job(self, job: Job, name_counter: Counter[str]) -> None:
+        self.job_names[job.name] += 1
+        if job.conclusion not in ("skipped", ""):
+            name_counter[job.name] += 1
+        if job.conclusion == "skipped":
+            return
+        for step in job.steps:
+            self._record_step(step)
+
+    def _record_step(self, step: Step) -> None:
+        if step.conclusion == "skipped":
+            return
+        if not _INSTALL_STEP_PATTERN.search(step.name):
+            return
+        self.install_steps[step.name] += 1
+        if step.minutes is not None:
+            self.install_step_seconds += step.minutes * 60.0
+            self.install_steps_timed += 1
+
+
+def _count_uncategorised_ci_jobs(run: WorkflowRun) -> int:
+    latest = run.attempt(run.attempt_count)
+    if latest is None or not latest.jobs_available:
+        return 0
+    return sum(1 for job in latest.jobs if not job.skipped)
+
+
+@dataclass
+class _RunAccumulator:
+    """Mutable counters updated while iterating over fetched runs."""
+
+    pr_ci: dict[str, int]
+    train: dict[str, int]
+    minutes: dict[str, float]
+    audit: _ObservedAudit = field(default_factory=_ObservedAudit)
+    uncategorised_runs: int = 0
+    uncategorised_jobs: int = 0
+    skipped_jobs: int = 0
+    missing_timing_jobs: int = 0
+    retried_runs: int = 0
+    cancelled_runs: int = 0
+
+    def record(self, run: WorkflowRun) -> None:
+        if run.workflow == "ci":
+            if run.event != "pull_request":
+                self.uncategorised_runs += 1
+                self.uncategorised_jobs += _count_uncategorised_ci_jobs(run)
+            else:
+                self._record_pr_ci_run(run)
+        elif run.workflow == "train":
+            self._record_train_run(run)
+        for key, value in _bucketed_minutes(run).items():
+            self.minutes[key] += value
+        tally = _job_tally(run)
+        self.skipped_jobs += tally["skipped"]
+        self.missing_timing_jobs += tally["missing_timing"]
+        self.audit.record_run(run)
+
+    def _record_pr_ci_run(self, run: WorkflowRun) -> None:
+        self.pr_ci["runs"] += 1
+        if run.status != "completed":
+            self.pr_ci["in_progress"] += 1
+        else:
+            self.pr_ci["completed"] += 1
+        if run.attempt_count > 1:
+            self.pr_ci["retried_runs"] += 1
+            self.retried_runs += 1
+        if not _first_attempt_is_final(run):
+            return
+        self._record_pr_ci_outcome(run.attempt(1))
+
+    def _record_pr_ci_outcome(self, first: Attempt | None) -> None:
+        if first is None or not first.jobs_available:
+            self.pr_ci["first_attempt_unavailable"] += 1
+        elif first.conclusion == "cancelled":
+            self.pr_ci["cancelled_runs"] += 1
+            self.cancelled_runs += 1
+        elif not _executed(first.jobs):
+            self.pr_ci["noop_runs"] += 1
+        elif first.conclusion == "success":
+            self.pr_ci["first_attempt_success"] += 1
+        elif first.conclusion in FAILURE_CONCLUSIONS:
+            self.pr_ci["first_attempt_failure"] += 1
+        else:
+            self.pr_ci["first_attempt_other"] += 1
+
+    def _record_train_run(self, run: WorkflowRun) -> None:
+        self.train["runs"] += 1
+        if run.status != "completed":
+            self.train["in_progress"] += 1
+        else:
+            self.train["completed"] += 1
+        if run.attempt_count > 1:
+            self.train["retried_runs"] += 1
+            self.retried_runs += 1
+        if not _first_attempt_is_final(run):
+            return
+        self._record_train_outcome(run.attempt(1))
+
+    def _record_train_outcome(self, first: Attempt | None) -> None:
+        if first is None or not first.jobs_available:
+            self.train["attempt1_unavailable"] += 1
+        elif first.conclusion == "cancelled":
+            self.train["cancelled_runs"] += 1
+            self.cancelled_runs += 1
+        elif not _executed(first.jobs) or not _has_executed_job(first.jobs, TRAIN_BUILD_JOB):
+            self.train["noop_runs"] += 1
+        else:
+            self._record_train_active_outcome(first)
+
+    def _record_train_active_outcome(self, first: Attempt) -> None:
+        self.train["active_trains"] += 1
+        if first.conclusion == "success":
+            self.train["genuine_success"] += 1
+        elif first.conclusion in FAILURE_CONCLUSIONS:
+            self.train["genuine_failure"] += 1
+        else:
+            self.train["genuine_other"] += 1
+        if _job_success(first.jobs, TRAIN_MERGE_JOB):
+            self.train["proxy_merged"] += 1
+        else:
+            self.train["proxy_not_merged"] += 1
+
+
+def _first_attempt_is_final(run: WorkflowRun) -> bool:
+    return run.status == "completed" or run.attempt_count > 1
+
+
+def _capped_reasons(
     *,
+    ci_listing_truncated: bool,
+    train_listing_truncated: bool,
+    ci_runs_truncated: int,
+    train_runs_truncated: int,
+    merged_search_capped: bool,
+) -> list[str]:
+    reasons: list[str] = []
+    if ci_listing_truncated:
+        reasons.append("ci.yml listing capped at max pages")
+    if train_listing_truncated:
+        reasons.append("merge-queue.yml listing capped at max pages")
+    if ci_runs_truncated:
+        reasons.append(f"ci.yml run cap skipped {ci_runs_truncated} in-window run(s)")
+    if train_runs_truncated:
+        reasons.append(f"merge-queue.yml run cap skipped {train_runs_truncated} in-window run(s)")
+    if merged_search_capped:
+        reasons.append("merged-PR search total capped at 1000")
+    return reasons
+
+
+def _partial_reasons(pr_ci: dict[str, int], train: dict[str, int], missing_timing_jobs: int, *, window_whole_days: bool) -> list[str]:
+    reasons: list[str] = []
+    in_progress_total = pr_ci["in_progress"] + train["in_progress"]
+    if in_progress_total:
+        reasons.append(f"{in_progress_total} in-progress run(s) in sample")
+    if missing_timing_jobs:
+        reasons.append(f"{missing_timing_jobs} job(s) with missing timing")
+    if not window_whole_days:
+        reasons.append("window bounds are not whole UTC days (merged-PR count is date-granular)")
+    return reasons
+
+
+def _error_reasons(fetch_stats: _FetchStats, pr_ci: dict[str, int], train: dict[str, int]) -> list[str]:
+    reasons: list[str] = []
+    if fetch_stats.fetch_errors:
+        reasons.append(f"{fetch_stats.fetch_errors} fetch error(s)")
+    if fetch_stats.attempts_unmeasured:
+        reasons.append(f"{fetch_stats.attempts_unmeasured} attempt(s) unmeasured")
+    if fetch_stats.runs_without_created_at:
+        reasons.append(f"{fetch_stats.runs_without_created_at} run(s) without created_at")
+    unavailable_total = pr_ci["first_attempt_unavailable"] + train["attempt1_unavailable"]
+    if unavailable_total:
+        reasons.append(f"{unavailable_total} first attempt(s) unavailable")
+    return reasons
+
+
+def _sample_counts(sample: dict[str, Any]) -> dict[str, Any]:
+    sample_ci = sample.get("ci") if isinstance(sample.get("ci"), dict) else {}
+    sample_train = sample.get("train") if isinstance(sample.get("train"), dict) else {}
+    return {
+        "ci_runs_truncated": int(sample_ci.get("runs_truncated", 0) or 0),
+        "train_runs_truncated": int(sample_train.get("runs_truncated", 0) or 0),
+        "ci_listing_truncated": bool(sample_ci.get("listing_truncated", False)),
+        "train_listing_truncated": bool(sample_train.get("listing_truncated", False)),
+    }
+
+
+def _build_quality(
+    *,
+    sample: dict[str, Any],
+    fetch_stats: _FetchStats,
     merged_prs: int,
     since: datetime,
     until: datetime,
-    fetch_stats: _FetchStats,
-    sample: dict[str, Any],
+    pr_ci: dict[str, int],
+    train: dict[str, int],
+    missing_timing_jobs: int,
 ) -> dict[str, Any]:
-    """Compute the efficiency metrics from fetched runs."""
-    pr_ci = {
-        "runs": 0,
-        "completed": 0,
-        "in_progress": 0,
-        "noop_runs": 0,
-        "cancelled_runs": 0,
-        "retried_runs": 0,
-        "first_attempt_success": 0,
-        "first_attempt_failure": 0,
-        "first_attempt_other": 0,
-        "first_attempt_unavailable": 0,
-    }
-    train = {
-        "runs": 0,
-        "completed": 0,
-        "in_progress": 0,
-        "noop_runs": 0,
-        "cancelled_runs": 0,
-        "retried_runs": 0,
-        "active_trains": 0,
-        "genuine_success": 0,
-        "genuine_failure": 0,
-        "genuine_other": 0,
-        "proxy_merged": 0,
-        "proxy_not_merged": 0,
-        "attempt1_unavailable": 0,
-    }
-
-    minutes = {
-        "total": 0.0,
-        "pr_ci_first_attempt": 0.0,
-        "train_first_attempt": 0.0,
-        "first_attempt": 0.0,
-        "rerun": 0.0,
-        "cancelled": 0.0,
-        "train_noop_overhead": 0.0,
-        "uncategorised": 0.0,
-        "missing_timing_jobs": 0,
-        "skipped_jobs": 0,
-    }
-    uncategorised_runs = 0
-    uncategorised_jobs = 0
-    observed_install_steps: Counter[str] = Counter()
-    observed_job_names: Counter[str] = Counter()
-    install_step_seconds = 0.0
-    install_step_timed = 0
-    repeated_job_names: Counter[str] = Counter()
-    retried_runs = 0
-    cancelled_runs = 0
-    skipped_jobs = 0
-    missing_timing_jobs = 0
-
-    for run in runs:
-        if run.workflow == "ci":
-            if run.event != "pull_request":
-                uncategorised_runs += 1
-                latest = run.attempt(run.attempt_count)
-                if latest is not None and latest.jobs_available:
-                    uncategorised_jobs += sum(1 for job in latest.jobs if not job.skipped)
-            else:
-                pr_ci["runs"] += 1
-                if run.status != "completed":
-                    pr_ci["in_progress"] += 1
-                else:
-                    pr_ci["completed"] += 1
-                if run.attempt_count > 1:
-                    pr_ci["retried_runs"] += 1
-                    retried_runs += 1
-                first = run.attempt(1)
-                first_is_final = run.status == "completed" or run.attempt_count > 1
-                if not first_is_final:
-                    pass  # an in-progress first attempt is never labelled a no-op
-                elif first is None or not first.jobs_available:
-                    pr_ci["first_attempt_unavailable"] += 1
-                elif first.conclusion == "cancelled":
-                    pr_ci["cancelled_runs"] += 1
-                    cancelled_runs += 1
-                elif not _executed(first.jobs):
-                    pr_ci["noop_runs"] += 1
-                elif first.conclusion == "success":
-                    pr_ci["first_attempt_success"] += 1
-                elif first.conclusion in FAILURE_CONCLUSIONS:
-                    pr_ci["first_attempt_failure"] += 1
-                else:
-                    pr_ci["first_attempt_other"] += 1
-        elif run.workflow == "train":
-            train["runs"] += 1
-            if run.status != "completed":
-                train["in_progress"] += 1
-            else:
-                train["completed"] += 1
-            if run.attempt_count > 1:
-                train["retried_runs"] += 1
-                retried_runs += 1
-            first = run.attempt(1)
-            first_is_final = run.status == "completed" or run.attempt_count > 1
-            if not first_is_final:
-                pass  # an in-progress first train attempt is never labelled a no-op
-            elif first is None or not first.jobs_available:
-                train["attempt1_unavailable"] += 1
-            elif first.conclusion == "cancelled":
-                train["cancelled_runs"] += 1
-                cancelled_runs += 1
-            elif not _executed(first.jobs) or not _has_executed_job(first.jobs, TRAIN_BUILD_JOB):
-                train["noop_runs"] += 1
-            else:
-                train["active_trains"] += 1
-                # Genuine first-attempt train outcome: the attempt-1 run result.
-                if first.conclusion == "success":
-                    train["genuine_success"] += 1
-                elif first.conclusion in FAILURE_CONCLUSIONS:
-                    train["genuine_failure"] += 1
-                else:
-                    train["genuine_other"] += 1
-                # Proxy outcome, reported separately: the merge job's success
-                # does not prove every validation job passed.
-                if _job_success(first.jobs, TRAIN_MERGE_JOB):
-                    train["proxy_merged"] += 1
-                else:
-                    train["proxy_not_merged"] += 1
-
-        buckets = _bucketed_minutes(run)
-        for key in (
-            "pr_ci_first_attempt",
-            "train_first_attempt",
-            "rerun",
-            "cancelled",
-            "train_noop_overhead",
-            "uncategorised",
-        ):
-            minutes[key] += buckets[key]
-
-        tally = _job_tally(run)
-        skipped_jobs += tally["skipped"]
-        missing_timing_jobs += tally["missing_timing"]
-
-        latest = run.attempt(run.attempt_count)
-        if latest is not None and latest.jobs_available:
-            name_counter: Counter[str] = Counter()
-            for job in latest.jobs:
-                observed_job_names[job.name] += 1
-                if job.conclusion not in ("skipped", ""):
-                    name_counter[job.name] += 1
-                if job.conclusion == "skipped":
-                    continue
-                for step in job.steps:
-                    if step.conclusion == "skipped":
-                        continue
-                    if _INSTALL_STEP_PATTERN.search(step.name):
-                        observed_install_steps[step.name] += 1
-                        if step.minutes is not None:
-                            install_step_seconds += step.minutes * 60.0
-                            install_step_timed += 1
-            for job_name, count in name_counter.items():
-                if count > 1:
-                    repeated_job_names[job_name] += 1
-
-    # --- data-quality flags drive which ratios may be published ------------
-    sample_ci = sample.get("ci") if isinstance(sample.get("ci"), dict) else {}
-    sample_train = sample.get("train") if isinstance(sample.get("train"), dict) else {}
-    ci_runs_truncated = int(sample_ci.get("runs_truncated", 0) or 0)
-    train_runs_truncated = int(sample_train.get("runs_truncated", 0) or 0)
-    ci_listing_truncated = bool(sample_ci.get("listing_truncated", False))
-    train_listing_truncated = bool(sample_train.get("listing_truncated", False))
-
-    capped_reasons: list[str] = []
-    if ci_listing_truncated:
-        capped_reasons.append("ci.yml listing capped at max pages")
-    if train_listing_truncated:
-        capped_reasons.append("merge-queue.yml listing capped at max pages")
-    if ci_runs_truncated:
-        capped_reasons.append(f"ci.yml run cap skipped {ci_runs_truncated} in-window run(s)")
-    if train_runs_truncated:
-        capped_reasons.append(f"merge-queue.yml run cap skipped {train_runs_truncated} in-window run(s)")
+    counts = _sample_counts(sample)
     merged_search_capped = merged_prs >= 1000
-    if merged_search_capped:
-        capped_reasons.append("merged-PR search total capped at 1000")
-
     in_progress_total = pr_ci["in_progress"] + train["in_progress"]
-    partial_reasons: list[str] = []
-    if in_progress_total:
-        partial_reasons.append(f"{in_progress_total} in-progress run(s) in sample")
-    if missing_timing_jobs:
-        partial_reasons.append(f"{missing_timing_jobs} job(s) with missing timing")
     whole_day_end = until.time() == dt_time(0, 0, 0) or (until + timedelta(microseconds=1)).time() == dt_time(0, 0, 0)
     window_whole_days = since.time() == dt_time(0, 0, 0) and whole_day_end
-    if not window_whole_days:
-        partial_reasons.append("window bounds are not whole UTC days (merged-PR count is date-granular)")
-
-    error_reasons: list[str] = []
-    if fetch_stats.fetch_errors:
-        error_reasons.append(f"{fetch_stats.fetch_errors} fetch error(s)")
-    if fetch_stats.attempts_unmeasured:
-        error_reasons.append(f"{fetch_stats.attempts_unmeasured} attempt(s) unmeasured")
-    if fetch_stats.runs_without_created_at:
-        error_reasons.append(f"{fetch_stats.runs_without_created_at} run(s) without created_at")
-    unavailable_total = pr_ci["first_attempt_unavailable"] + train["attempt1_unavailable"]
-    if unavailable_total:
-        error_reasons.append(f"{unavailable_total} first attempt(s) unavailable")
-
+    capped_reasons = _capped_reasons(
+        ci_listing_truncated=counts["ci_listing_truncated"],
+        train_listing_truncated=counts["train_listing_truncated"],
+        ci_runs_truncated=counts["ci_runs_truncated"],
+        train_runs_truncated=counts["train_runs_truncated"],
+        merged_search_capped=merged_search_capped,
+    )
+    partial_reasons = _partial_reasons(pr_ci, train, missing_timing_jobs, window_whole_days=window_whole_days)
+    error_reasons = _error_reasons(fetch_stats, pr_ci, train)
     flags = [
         name
         for name, present in (
@@ -1521,7 +1662,7 @@ def compute_metrics(
         )
         if present
     ]
-    quality = {
+    return {
         "capped": bool(capped_reasons),
         "partial": bool(partial_reasons),
         "error": bool(error_reasons),
@@ -1530,14 +1671,26 @@ def compute_metrics(
         "capped_reasons": capped_reasons,
         "partial_reasons": partial_reasons,
         "error_reasons": error_reasons,
-        "listing_truncated": {"ci": ci_listing_truncated, "train": train_listing_truncated},
-        "runs_truncated": {"ci": ci_runs_truncated, "train": train_runs_truncated},
+        "listing_truncated": {"ci": counts["ci_listing_truncated"], "train": counts["train_listing_truncated"]},
+        "runs_truncated": {"ci": counts["ci_runs_truncated"], "train": counts["train_runs_truncated"]},
         "in_progress_runs": in_progress_total,
         "missing_timing_jobs": missing_timing_jobs,
         "merged_search_capped": merged_search_capped,
         "window_whole_days": window_whole_days,
     }
 
+
+def _build_ratios(
+    *,
+    pr_ci: dict[str, int],
+    train: dict[str, int],
+    merged_prs: int,
+    days: float,
+    repeated_minutes: float,
+    total_minutes: float,
+    quality: dict[str, Any],
+    flags: list[str],
+) -> dict[str, Any]:
     suppress_unmatched_parts: list[str] = []
     if quality["capped"]:
         suppress_unmatched_parts.append("capped sample")
@@ -1547,19 +1700,9 @@ def compute_metrics(
         suppress_unmatched_parts.append("error/incomplete data")
     unmatched_suppressed = "; ".join(suppress_unmatched_parts) or None
     rate_suppressed = "error/incomplete data" if quality["error"] else None
-
-    window_seconds = (until - since).total_seconds()
-    days = window_seconds / 86400.0 if window_seconds > 0 else 0.0
-    minutes["first_attempt"] = minutes["pr_ci_first_attempt"] + minutes["train_first_attempt"]
-    minutes["total"] = minutes["first_attempt"] + minutes["rerun"] + minutes["cancelled"] + minutes["train_noop_overhead"] + minutes["uncategorised"]
-    minutes["missing_timing_jobs"] = missing_timing_jobs
-    minutes["skipped_jobs"] = skipped_jobs
-    repeated_minutes = minutes["rerun"] + minutes["cancelled"]
-    total_minutes = minutes["total"]
-
     pr_decided = pr_ci["first_attempt_success"] + pr_ci["first_attempt_failure"]
     train_decided = train["genuine_success"] + train["genuine_failure"]
-    ratios = {
+    return {
         "pr_ci_first_attempt_success": _ratio(
             pr_ci["first_attempt_success"],
             pr_decided,
@@ -1618,6 +1761,97 @@ def compute_metrics(
         ),
     }
 
+
+def compute_metrics(
+    runs: Sequence[WorkflowRun],
+    *,
+    merged_prs: int,
+    since: datetime,
+    until: datetime,
+    fetch_stats: _FetchStats,
+    sample: dict[str, Any],
+) -> dict[str, Any]:
+    """Compute the efficiency metrics from fetched runs."""
+    pr_ci = {
+        "runs": 0,
+        "completed": 0,
+        "in_progress": 0,
+        "noop_runs": 0,
+        "cancelled_runs": 0,
+        "retried_runs": 0,
+        "first_attempt_success": 0,
+        "first_attempt_failure": 0,
+        "first_attempt_other": 0,
+        "first_attempt_unavailable": 0,
+    }
+    train = {
+        "runs": 0,
+        "completed": 0,
+        "in_progress": 0,
+        "noop_runs": 0,
+        "cancelled_runs": 0,
+        "retried_runs": 0,
+        "active_trains": 0,
+        "genuine_success": 0,
+        "genuine_failure": 0,
+        "genuine_other": 0,
+        "proxy_merged": 0,
+        "proxy_not_merged": 0,
+        "attempt1_unavailable": 0,
+    }
+
+    minutes = {
+        "total": 0.0,
+        "pr_ci_first_attempt": 0.0,
+        "train_first_attempt": 0.0,
+        "first_attempt": 0.0,
+        "rerun": 0.0,
+        "cancelled": 0.0,
+        "train_noop_overhead": 0.0,
+        "uncategorised": 0.0,
+        "missing_timing_jobs": 0,
+        "skipped_jobs": 0,
+    }
+    accumulator = _RunAccumulator(pr_ci=pr_ci, train=train, minutes=minutes)
+    for run in runs:
+        accumulator.record(run)
+
+    # --- data-quality flags drive which ratios may be published ------------
+    quality = _build_quality(
+        sample=sample,
+        fetch_stats=fetch_stats,
+        merged_prs=merged_prs,
+        since=since,
+        until=until,
+        pr_ci=pr_ci,
+        train=train,
+        missing_timing_jobs=accumulator.missing_timing_jobs,
+    )
+    flags = quality["flags"]
+    unavailable_total = pr_ci["first_attempt_unavailable"] + train["attempt1_unavailable"]
+
+    window_seconds = (until - since).total_seconds()
+    days = window_seconds / 86400.0 if window_seconds > 0 else 0.0
+    minutes["first_attempt"] = minutes["pr_ci_first_attempt"] + minutes["train_first_attempt"]
+    minutes["total"] = minutes["first_attempt"] + minutes["rerun"] + minutes["cancelled"] + minutes["train_noop_overhead"] + minutes["uncategorised"]
+    minutes["missing_timing_jobs"] = accumulator.missing_timing_jobs
+    minutes["skipped_jobs"] = accumulator.skipped_jobs
+    repeated_minutes = minutes["rerun"] + minutes["cancelled"]
+    total_minutes = minutes["total"]
+
+    pr_decided = pr_ci["first_attempt_success"] + pr_ci["first_attempt_failure"]
+    train_decided = train["genuine_success"] + train["genuine_failure"]
+    ratios = _build_ratios(
+        pr_ci=pr_ci,
+        train=train,
+        merged_prs=merged_prs,
+        days=days,
+        repeated_minutes=repeated_minutes,
+        total_minutes=total_minutes,
+        quality=quality,
+        flags=flags,
+    )
+
     report: dict[str, Any] = {
         "generated_at": _iso(datetime.now(UTC)),
         "window": {"since": _iso(since), "until": _iso(until), "days": _round(days, 3)},
@@ -1675,8 +1909,8 @@ def compute_metrics(
             "uncategorised": _round(minutes["uncategorised"]),
             "per_merged_pr": ratios["runner_minutes_per_merged_pr"]["value"],
             "per_day": ratios["runner_minutes_per_day"]["value"],
-            "missing_timing_jobs": missing_timing_jobs,
-            "skipped_jobs": skipped_jobs,
+            "missing_timing_jobs": accumulator.missing_timing_jobs,
+            "skipped_jobs": accumulator.skipped_jobs,
         },
         "throughput": {
             "merged_prs": merged_prs,
@@ -1689,12 +1923,12 @@ def compute_metrics(
             "rerun_minutes": _round(minutes["rerun"]),
             "cancelled_minutes": _round(minutes["cancelled"]),
             "share_of_total": ratios["repeated_spend_share_of_total"]["value"],
-            "retried_runs": retried_runs,
-            "cancelled_runs": cancelled_runs,
+            "retried_runs": accumulator.retried_runs,
+            "cancelled_runs": accumulator.cancelled_runs,
         },
         "uncategorised": {
-            "runs": uncategorised_runs,
-            "jobs": uncategorised_jobs,
+            "runs": accumulator.uncategorised_runs,
+            "jobs": accumulator.uncategorised_jobs,
             "minutes": _round(minutes["uncategorised"]),
         },
         "missing_data": {
@@ -1702,14 +1936,14 @@ def compute_metrics(
             "runs_without_created_at": fetch_stats.runs_without_created_at,
             "attempts_unmeasured": fetch_stats.attempts_unmeasured,
             "first_attempt_unavailable": unavailable_total,
-            "missing_timing_jobs": missing_timing_jobs,
+            "missing_timing_jobs": accumulator.missing_timing_jobs,
         },
         "observed_audit": {
-            "install_steps": dict(observed_install_steps.most_common(20)),
-            "install_step_seconds": _round(install_step_seconds, 1),
-            "install_steps_timed": install_step_timed,
-            "top_job_names": dict(observed_job_names.most_common(15)),
-            "repeated_job_names_within_run": dict(repeated_job_names.most_common(20)),
+            "install_steps": dict(accumulator.audit.install_steps.most_common(20)),
+            "install_step_seconds": _round(accumulator.audit.install_step_seconds, 1),
+            "install_steps_timed": accumulator.audit.install_steps_timed,
+            "top_job_names": dict(accumulator.audit.job_names.most_common(15)),
+            "repeated_job_names_within_run": dict(accumulator.audit.repeated_job_names.most_common(20)),
         },
     }
     return report
@@ -1767,6 +2001,57 @@ def _percent(value: float | None) -> str:
     return f"{value * 100:.1f}%"
 
 
+def _ratio_text(ratios: dict[str, Any], name: str, *, percent: bool = False) -> str:
+    entry = ratios.get(name, {})
+    label = entry.get("denominator_label", "unlabelled")
+    numerator = entry.get("numerator")
+    denominator = entry.get("denominator")
+    value = entry.get("value")
+    if value is None:
+        return f"suppressed ({entry.get('suppressed', 'unavailable')}) [numerator {numerator} / denominator {denominator}: {label}]"
+    shown = _percent(value) if percent else f"{value}"
+    return f"{shown} [numerator {numerator} / denominator {denominator}: {label}]"
+
+
+def _render_observed_lines(observed: dict[str, Any]) -> list[str]:
+    lines = [
+        "## Observed audit (from run job metadata)",
+        f"- Install-marked steps (skipped steps excluded): {sum(observed.get('install_steps', {}).values())} across examined runs, {observed.get('install_step_seconds', 0)} s in {observed.get('install_steps_timed', 0)} timed steps",
+    ]
+    for name, count in list(observed.get("install_steps", {}).items())[:8]:
+        lines.append(f"  - {name}: {count}")
+    repeated = observed.get("repeated_job_names_within_run")
+    if repeated:
+        lines.append("- Repeated job names within one run: " + ", ".join(f"{k} ({v})" for k, v in repeated.items()))
+    else:
+        lines.append("- Repeated job names within one run: none")
+    return lines
+
+
+def _render_audit_lines(audit: dict[str, Any]) -> list[str]:
+    lines = ["", "## Workflow audit (static)"]
+    duplicates = audit.get("within_workflow_duplicates", [])
+    multi = audit.get("multiple_workflow_occurrences", [])
+    guards = audit.get("within_workflow_guards", [])
+    lines.append(f"- Multiple-workflow occurrences (not assumed intentional): {len(multi)}: " + ", ".join(multi))
+    lines.append(f"- Within-workflow intentional guards (explicit rationale): {len(guards)}: " + ", ".join(guards))
+    if duplicates:
+        for entry in duplicates:
+            jobs = "; ".join(f"{occ['workflow']}: {', '.join(occ['jobs'])}" for occ in entry["occurrences"])
+            lines.append(f"- Duplicate within workflow: {entry['check']} ({jobs})")
+    else:
+        lines.append("- Duplicate within workflow: none")
+    for install in audit.get("installs", []):
+        occ = "; ".join(f"{item['workflow']}: {len(item['jobs'])} job(s)" for item in install["occurrences"])
+        lines.append(f"- Install {install['install']}: {install['occurrence_count']} job occurrence(s) [{occ}] -> {install['classification']}")
+    lines.append(f"- Jobs with dependency cache enabled: {audit.get('cached_jobs', {})}")
+    if audit.get("repeated_lines_within_job"):
+        lines.extend(f"- Exact repeated command in {entry['workflow']}:{entry['job']} x{entry['count']}: {entry['command']}" for entry in audit["repeated_lines_within_job"])
+    if audit.get("errors"):
+        lines.append("- Workflow parse errors: " + "; ".join(audit["errors"]))
+    return lines
+
+
 def render_report(report: dict[str, Any]) -> str:
     """Render a human-readable markdown summary of the metrics/audit report."""
     window = report.get("window", {})
@@ -1789,22 +2074,11 @@ def render_report(report: dict[str, Any]) -> str:
     train_proxy = train.get("merge_proxy", {})
     train_unknown = train.get("unknown", {})
 
-    def ratio_text(name: str, *, percent: bool = False) -> str:
-        entry = ratios.get(name, {})
-        label = entry.get("denominator_label", "unlabelled")
-        numerator = entry.get("numerator")
-        denominator = entry.get("denominator")
-        value = entry.get("value")
-        if value is None:
-            return f"suppressed ({entry.get('suppressed', 'unavailable')}) [numerator {numerator} / denominator {denominator}: {label}]"
-        shown = _percent(value) if percent else f"{value}"
-        return f"{shown} [numerator {numerator} / denominator {denominator}: {label}]"
-
     sample_line = f"Sample: {sample.get('runs_examined', 0)} runs examined; ci truncated runs={sample_ci.get('runs_truncated', 0)}, train truncated runs={sample_train.get('runs_truncated', 0)}, listing truncated={listing_truncated}"
     quality_line = f"- Data quality: flags={quality.get('flags', []) or ['complete']}; {'; '.join(quality.get('reasons', [])) or 'no caveats'}"
     pr_line = (
         f"- PR CI first attempt (genuine): {pr_first.get('decided', 0)} decided ({pr_first.get('success', 0)} success, "
-        f"{pr_first.get('failure', 0)} failure); rate {ratio_text('pr_ci_first_attempt_success', percent=True)}; "
+        f"{pr_first.get('failure', 0)} failure); rate {_ratio_text(ratios, 'pr_ci_first_attempt_success', percent=True)}; "
         f"other {pr_first.get('other', 0)}, unavailable {pr_first.get('unavailable', 0)}; runs {pr_ci.get('runs', 0)} "
         f"(in progress {pr_ci.get('in_progress', 0)}, cancelled {pr_ci.get('cancelled_runs', 0)}, "
         f"noop {pr_ci.get('noop_runs', 0)}, retried {pr_ci.get('retried_runs', 0)})"
@@ -1812,26 +2086,25 @@ def render_report(report: dict[str, Any]) -> str:
     train_line = (
         f"- Merge train first attempt (genuine run conclusion): {train_genuine.get('decided', 0)} decided "
         f"({train_genuine.get('success', 0)} success, {train_genuine.get('failure', 0)} failure); "
-        f"rate {ratio_text('train_first_attempt_genuine_success', percent=True)}; other {train_genuine.get('other', 0)}; "
+        f"rate {_ratio_text(ratios, 'train_first_attempt_genuine_success', percent=True)}; other {train_genuine.get('other', 0)}; "
         f"active trains {train.get('active_trains', 0)}; unknown attempt-1 {train_unknown.get('attempt1_unavailable', 0)}"
     )
-    proxy_line = f"- Merge train merge-job proxy (NOT genuine validation success): {train_proxy.get('merged', 0)}/{train_proxy.get('active', 0)} merge jobs succeeded; rate {ratio_text('train_first_attempt_merge_proxy_success', percent=True)}"
+    proxy_line = f"- Merge train merge-job proxy (NOT genuine validation success): {train_proxy.get('merged', 0)}/{train_proxy.get('active', 0)} merge jobs succeeded; rate {_ratio_text(ratios, 'train_first_attempt_merge_proxy_success', percent=True)}"
     minutes_line = (
-        f"- Total: {minutes.get('total', 0)} min; per day {ratio_text('runner_minutes_per_day')} min/day; "
+        f"- Total: {minutes.get('total', 0)} min; per day {_ratio_text(ratios, 'runner_minutes_per_day')} min/day; "
         f"first-attempt {minutes.get('first_attempt', 0)} (PR CI {minutes.get('pr_ci_first_attempt', 0)}, "
         f"train {minutes.get('train_first_attempt', 0)}); rerun {minutes.get('rerun', 0)}; "
         f"cancelled {minutes.get('cancelled', 0)}; train no-op overhead {minutes.get('train_noop_overhead', 0)}; "
         f"uncategorised {minutes.get('uncategorised', 0)}"
     )
-    per_pr_line = f"- Per merged PR: {ratio_text('runner_minutes_per_merged_pr')} min ({report.get('merged_prs', 0)} merged PRs in window; date-granular search count)"
-    throughput_line = f"- Throughput: merged PRs/day {ratio_text('merged_prs_per_day')}; active trains/day {ratio_text('active_trains_per_day')}"
+    per_pr_line = f"- Per merged PR: {_ratio_text(ratios, 'runner_minutes_per_merged_pr')} min ({report.get('merged_prs', 0)} merged PRs in window; date-granular search count)"
+    throughput_line = f"- Throughput: merged PRs/day {_ratio_text(ratios, 'merged_prs_per_day')}; active trains/day {_ratio_text(ratios, 'active_trains_per_day')}"
     repeated_line = (
-        f"- Repeated spend: {repeated.get('minutes', 0)} min; share of total {ratio_text('repeated_spend_share_of_total', percent=True)}; "
+        f"- Repeated spend: {repeated.get('minutes', 0)} min; share of total {_ratio_text(ratios, 'repeated_spend_share_of_total', percent=True)}; "
         f"rerun {repeated.get('rerun_minutes', 0)} min across {repeated.get('retried_runs', 0)} retried runs; "
         f"cancelled {repeated.get('cancelled_minutes', 0)} min across {repeated.get('cancelled_runs', 0)} cancelled runs"
     )
     missing_line = f"- Missing data: fetch errors {missing.get('fetch_errors', 0)}, first attempt unavailable {missing.get('first_attempt_unavailable', 0)}, attempts unmeasured {missing.get('attempts_unmeasured', 0)}, runs without created_at {missing.get('runs_without_created_at', 0)}"
-    observed_line = f"- Install-marked steps (skipped steps excluded): {sum(observed.get('install_steps', {}).values())} across examined runs, {observed.get('install_step_seconds', 0)} s in {observed.get('install_steps_timed', 0)} timed steps"
 
     lines = [
         "# CI efficiency (read-only)",
@@ -1856,38 +2129,12 @@ def render_report(report: dict[str, Any]) -> str:
         f"- Uncategorised: {uncategorised.get('runs', 0)} non-PR CI runs, {uncategorised.get('jobs', 0)} jobs, {uncategorised.get('minutes', 0)} min",
         missing_line,
         "",
-        "## Observed audit (from run job metadata)",
-        observed_line,
     ]
-    for name, count in list(observed.get("install_steps", {}).items())[:8]:
-        lines.append(f"  - {name}: {count}")
-    if observed.get("repeated_job_names_within_run"):
-        lines.append("- Repeated job names within one run: " + ", ".join(f"{k} ({v})" for k, v in observed["repeated_job_names_within_run"].items()))
-    else:
-        lines.append("- Repeated job names within one run: none")
+    lines.extend(_render_observed_lines(observed))
 
     audit = report.get("workflow_audit")
     if isinstance(audit, dict) and audit.get("checks") is not None:
-        lines.extend(["", "## Workflow audit (static)"])
-        duplicates = audit.get("within_workflow_duplicates", [])
-        multi = audit.get("multiple_workflow_occurrences", [])
-        guards = audit.get("within_workflow_guards", [])
-        lines.append(f"- Multiple-workflow occurrences (not assumed intentional): {len(multi)}: " + ", ".join(multi))
-        lines.append(f"- Within-workflow intentional guards (explicit rationale): {len(guards)}: " + ", ".join(guards))
-        if duplicates:
-            for entry in duplicates:
-                jobs = "; ".join(f"{occ['workflow']}: {', '.join(occ['jobs'])}" for occ in entry["occurrences"])
-                lines.append(f"- Duplicate within workflow: {entry['check']} ({jobs})")
-        else:
-            lines.append("- Duplicate within workflow: none")
-        for install in audit.get("installs", []):
-            occ = "; ".join(f"{item['workflow']}: {len(item['jobs'])} job(s)" for item in install["occurrences"])
-            lines.append(f"- Install {install['install']}: {install['occurrence_count']} job occurrence(s) [{occ}] -> {install['classification']}")
-        lines.append(f"- Jobs with dependency cache enabled: {audit.get('cached_jobs', {})}")
-        if audit.get("repeated_lines_within_job"):
-            lines.extend(f"- Exact repeated command in {entry['workflow']}:{entry['job']} x{entry['count']}: {entry['command']}" for entry in audit["repeated_lines_within_job"])
-        if audit.get("errors"):
-            lines.append("- Workflow parse errors: " + "; ".join(audit["errors"]))
+        lines.extend(_render_audit_lines(audit))
     return "\n".join(lines)
 
 
@@ -1992,109 +2239,164 @@ def _run_durations(artifacts_root: str, durations_out: str | None) -> int:
     return 0
 
 
-def main(argv: Sequence[str] | None = None) -> int:
-    """Entry point."""
-    args = _parse_args(argv)
-
-    # --- validation of the bounded window ---------------------------------
+def _validate_bounds(args: argparse.Namespace) -> str | None:
     if args.max_runs < 1 or args.max_runs > MAX_MAX_RUNS:
-        print(f"error: --max-runs must be between 1 and {MAX_MAX_RUNS}", file=sys.stderr)
-        return 2
+        return f"error: --max-runs must be between 1 and {MAX_MAX_RUNS}"
     if args.max_pages < 1 or args.max_pages > MAX_MAX_PAGES:
-        print(f"error: --max-pages must be between 1 and {MAX_MAX_PAGES}", file=sys.stderr)
-        return 2
+        return f"error: --max-pages must be between 1 and {MAX_MAX_PAGES}"
     if args.max_attempt_fetches < 0 or args.max_attempt_fetches > MAX_MAX_ATTEMPT_FETCHES:
-        print(f"error: --max-attempt-fetches must be between 0 and {MAX_MAX_ATTEMPT_FETCHES}", file=sys.stderr)
-        return 2
+        return f"error: --max-attempt-fetches must be between 0 and {MAX_MAX_ATTEMPT_FETCHES}"
+    return None
+
+
+def _validate_export_args(args: argparse.Namespace) -> str | None:
     if args.history_out and not args.history_in:
-        print("error: --history-out requires --history-in", file=sys.stderr)
-        return 2
+        return "error: --history-out requires --history-in"
     if args.durations_out and not args.artifacts_root:
-        print("error: --durations-out requires --artifacts-root", file=sys.stderr)
-        return 2
+        return "error: --durations-out requires --artifacts-root"
+    return None
 
+
+def _wants_measure(args: argparse.Namespace) -> bool:
+    return args.measure or args.repo is not None or args.since is not None or args.until is not None or args.days is not None
+
+
+def _validate_window_bounds(args: argparse.Namespace, *, want_measure: bool) -> str | None:
     days = args.days if args.days is not None else DEFAULT_DAYS
-    want_measure = args.measure or args.repo is not None or args.since is not None or args.until is not None or args.days is not None
     if days < 1 or days > MAX_WINDOW_DAYS:
-        print(f"error: --days must be between 1 and {MAX_WINDOW_DAYS}", file=sys.stderr)
-        return 2
+        return f"error: --days must be between 1 and {MAX_WINDOW_DAYS}"
     if args.json_out and not want_measure:
-        print("error: --json-out requires a measurement (--measure, --repo, --since, --until, or --days)", file=sys.stderr)
-        return 2
+        return "error: --json-out requires a measurement (--measure, --repo, --since, --until, or --days)"
+    return None
 
+
+def _validated_args(argv: Sequence[str] | None) -> tuple[argparse.Namespace | None, bool]:
+    args = _parse_args(argv)
+    for error in (_validate_bounds(args), _validate_export_args(args)):
+        if error is not None:
+            print(error, file=sys.stderr)
+            return None, False
+    want_measure = _wants_measure(args)
+    error = _validate_window_bounds(args, want_measure=want_measure)
+    if error is not None:
+        print(error, file=sys.stderr)
+        return None, False
+    return args, want_measure
+
+
+def _static_audit_for(args: argparse.Namespace, want_measure: bool) -> tuple[bool, dict[str, Any] | None]:
+    """Return ``(ok, audit)``; a pure local export does not need the workflow tree."""
     has_local_export = args.history_in is not None or args.artifacts_root is not None
+    if not (want_measure or not has_local_export):
+        return True, None
+    audit = _run_static_audit(Path(args.workflows_dir))
+    return audit is not None, audit
 
-    # --- static workflow audit ---------------------------------------------
-    # A pure local export does not depend on the workflow tree.
-    audit: dict[str, Any] | None = None
-    if want_measure or not has_local_export:
-        audit = _run_static_audit(Path(args.workflows_dir))
-        if audit is None:
-            return 2
 
-    # --- local exports -----------------------------------------------------
+def _run_local_exports(args: argparse.Namespace) -> int:
     if args.history_in is not None:
         code = _run_history(args.history_in, args.history_out)
         if code != 0:
             return code
-
     if args.artifacts_root is not None:
         code = _run_durations(args.artifacts_root, args.durations_out)
         if code != 0:
             return code
+    return 0
 
-    # --- GitHub measurement -------------------------------------------------
-    report: dict[str, Any] | None = None
-    if want_measure:
-        try:
-            until = _parse_date_bound(args.until, end=True) if args.until else datetime.now(UTC)
-            since = _parse_date_bound(args.since, end=False) if args.since else until - timedelta(days=days)
-        except ValueError as exc:
-            print(f"error: {exc}", file=sys.stderr)
-            return 2
-        if since >= until:
-            print("error: --since must be earlier than --until", file=sys.stderr)
-            return 2
-        if (until - since) > timedelta(days=MAX_WINDOW_DAYS):
-            print(f"error: window exceeds the {MAX_WINDOW_DAYS}-day bound; narrow --since/--days", file=sys.stderr)
-            return 2
-        try:
-            repo = resolve_repo(args.repo)
-            client = GhClient()
-            report = measure(
-                client,
-                repo=repo,
-                since=since,
-                until=until,
-                max_runs=args.max_runs,
-                max_pages=args.max_pages,
-                max_attempt_fetches=args.max_attempt_fetches,
-            )
-        except (GhError, ValueError) as exc:
-            print(f"error: {exc}", file=sys.stderr)
-            return 2
-        report["repo"] = repo
-        report["workflow_audit"] = audit
 
-    rendered: str | None = None
+def _parse_measure_window(args: argparse.Namespace, days: int) -> tuple[datetime, datetime] | None:
+    try:
+        until = _parse_date_bound(args.until, end=True) if args.until else datetime.now(UTC)
+        since = _parse_date_bound(args.since, end=False) if args.since else until - timedelta(days=days)
+    except ValueError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return None
+    if since >= until:
+        print("error: --since must be earlier than --until", file=sys.stderr)
+        return None
+    if (until - since) > timedelta(days=MAX_WINDOW_DAYS):
+        print(f"error: window exceeds the {MAX_WINDOW_DAYS}-day bound; narrow --since/--days", file=sys.stderr)
+        return None
+    return since, until
+
+
+def _run_measurement(args: argparse.Namespace, audit: dict[str, Any] | None, since: datetime, until: datetime) -> dict[str, Any] | None:
+    try:
+        repo = resolve_repo(args.repo)
+        client = GhClient()
+        report = measure(
+            client,
+            repo=repo,
+            since=since,
+            until=until,
+            max_runs=args.max_runs,
+            max_pages=args.max_pages,
+            max_attempt_fetches=args.max_attempt_fetches,
+        )
+    except (GhError, ValueError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return None
+    report["repo"] = repo
+    report["workflow_audit"] = audit
+    return report
+
+
+def _measure_from_args(args: argparse.Namespace, audit: dict[str, Any] | None) -> dict[str, Any] | None:
+    days = args.days if args.days is not None else DEFAULT_DAYS
+    window = _parse_measure_window(args, days)
+    if window is None:
+        return None
+    since, until = window
+    return _run_measurement(args, audit, since, until)
+
+
+def _render_output(report: dict[str, Any] | None, audit: dict[str, Any] | None) -> str | None:
     if report is not None:
-        rendered = render_report(report)
-    elif audit is not None:
-        rendered = render_audit_only(audit)
+        return render_report(report)
+    if audit is not None:
+        return render_audit_only(audit)
+    return None
 
+
+def _append_summary_file(path: str, rendered: str) -> bool:
+    try:
+        safe_path = _safe_local_path(path, "--summary-file")
+        with safe_path.open("a", encoding="utf-8") as handle:
+            handle.write(rendered + "\n")
+    except (OSError, ValueError) as exc:
+        print(f"error: cannot append to --summary-file {path}: {exc}", file=sys.stderr)
+        return False
+    return True
+
+
+def _write_outputs(args: argparse.Namespace, report: dict[str, Any] | None, rendered: str | None) -> bool:
+    if report is not None and args.json_out and not _write_json(args.json_out, report):
+        return False
+    if rendered is None or not args.summary_file:
+        return True
+    return _append_summary_file(args.summary_file, rendered)
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    """Entry point."""
+    args, want_measure = _validated_args(argv)
+    if args is None:
+        return 2
+    audit_ok, audit = _static_audit_for(args, want_measure)
+    if not audit_ok:
+        return 2
+    export_code = _run_local_exports(args)
+    if export_code != 0:
+        return export_code
+    report = _measure_from_args(args, audit) if want_measure else None
+    if want_measure and report is None:
+        return 2
+    rendered = _render_output(report, audit)
     if rendered is not None:
         print(rendered)
-
-    if report is not None and args.json_out and not _write_json(args.json_out, report):
+    if not _write_outputs(args, report, rendered):
         return 2
-    if rendered is not None and args.summary_file:
-        try:
-            summary_path = _safe_local_path(args.summary_file, "--summary-file")
-            with summary_path.open("a", encoding="utf-8") as handle:
-                handle.write(rendered + "\n")
-        except (OSError, ValueError) as exc:
-            print(f"error: cannot append to --summary-file {args.summary_file}: {exc}", file=sys.stderr)
-            return 2
     return 0
 
 
@@ -2110,14 +2412,14 @@ def render_audit_only(audit: dict[str, Any]) -> str:
     if multi:
         lines.extend(f"- {check}" for check in multi)
     else:
-        lines.append("- none")
+        lines.append(_NONE_LINE)
     lines.append("")
     lines.append("## Within-workflow intentional guards (explicit rationale)")
     guards = audit.get("within_workflow_guards", [])
     if guards:
         lines.extend(f"- {check}" for check in guards)
     else:
-        lines.append("- none")
+        lines.append(_NONE_LINE)
     lines.append("")
     lines.append("## Duplicates within one workflow (review)")
     duplicates = audit.get("within_workflow_duplicates", [])
@@ -2126,7 +2428,7 @@ def render_audit_only(audit: dict[str, Any]) -> str:
             jobs = "; ".join(f"{occ['workflow']}: {', '.join(occ['jobs'])}" for occ in entry["occurrences"])
             lines.append(f"- {entry['check']} ({jobs}) -- {entry['rationale']}")
     else:
-        lines.append("- none")
+        lines.append(_NONE_LINE)
     lines.append("")
     lines.append("## Dependency installs")
     for install in audit.get("installs", []):
