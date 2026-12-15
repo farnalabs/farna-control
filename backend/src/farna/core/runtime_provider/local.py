@@ -268,7 +268,7 @@ class LocalRuntimeProvider(RuntimeProvider):
     #: Tells node_runner this provider's streaming exec accepts ``cmd_timeout``.
     supports_command_timeout = True
 
-    def __init__(self, max_concurrency: int = 2, *, sandbox: ProcessSandbox | None = None) -> None:
+    def __init__(self, max_concurrency: int = 2, *, sandbox: ProcessSandbox | None = None, platform: str | None = None) -> None:
         self._max_concurrency = max_concurrency
         self._semaphore = asyncio.Semaphore(max_concurrency)
         self._workspaces: dict[str, str] = {}
@@ -280,7 +280,14 @@ class LocalRuntimeProvider(RuntimeProvider):
         self._active_runs: dict[str, set[tuple[asyncio.Event, asyncio.Event]]] = {}
         # Production construction uses the real executor; a test injects a
         # ProcessSandbox with a fake executor_argv (the only test-only seam).
-        self._sandbox: ProcessSandbox = sandbox or ProcessSandbox()
+        self._sandbox: ProcessSandbox = sandbox or ProcessSandbox(platform=platform)
+        #: Injectable OS-name seam (default ``sys.platform``). Production never
+        #: sets it; tests inject ``win32``/``linux`` so the host-shell argv
+        #: builder is exercised for both branch families on either host.
+        self._platform = platform
+
+    def _platform_name(self) -> str:
+        return sys.platform if self._platform is None else self._platform
 
     def supports(self, profile: Any) -> bool:
         """Best-effort auto-detection — no longer consulted by the hub (FAR-587)."""
@@ -577,10 +584,11 @@ class LocalRuntimeProvider(RuntimeProvider):
           concurrent command has nothing to redirect or collide with);
         - POSIX: ``bash -c`` when available, else ``/bin/sh -c``.
         """
+        platform = self._platform_name()
         workspace_dir = self._require_workspace(provider_ref)
         host_log = _resolve_workspace_path(workspace_dir, log_path) if log_path is not None else None
-        mapped_command = _map_logical_paths_in_text(workspace_dir, command)
-        if sys.platform == "win32":
+        mapped_command = _map_logical_paths_in_text(workspace_dir, command, platform=platform)
+        if platform == "win32":
             return _build_windows_shell_argv(workspace_dir, mapped_command, host_log)
         return _build_posix_shell_argv(mapped_command, host_log)
 

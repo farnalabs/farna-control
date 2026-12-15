@@ -802,3 +802,239 @@ class TestSupportsAndEnv:
         monkeypatch.setenv("FARNA_CONTROL_MAX_LOCAL_CONCURRENCY", "not-a-number")
         p = create_local_provider_from_env()
         assert p._max_concurrency == 2
+
+
+class TestPathRewriteEdges:
+    def test_boundary_and_bare_home_reference(self, tmp_path: Path) -> None:
+        import shlex
+
+        ws = tmp_path / "ws"
+        ws.mkdir()
+        resolved = str(ws.resolve())
+        # A /home/user preceded by a path character is not a standalone reference.
+        assert _map_logical_paths_in_text(resolved, "cat /x/home/user/y", platform="linux") == "cat /x/home/user/y"
+        assert _map_logical_paths_in_text(resolved, "cat //home/user/y", platform="linux") == "cat //home/user/y"
+        # A bare /home/user reference maps to the workspace itself (empty suffix).
+        assert _map_logical_paths_in_text(resolved, "cd /home/user", platform="linux") == f"cd {shlex.quote(resolved)}"
+        assert _map_logical_paths_in_text(resolved, "cd /home/user", platform="win32") == f'cd "{resolved}"'
+
+    def test_posix_double_quoted_backslash_and_unterminated_quote(self, tmp_path: Path) -> None:
+        ws = tmp_path / "ws"
+        ws.mkdir()
+        resolved = str(ws.resolve())
+        # Inside double quotes a backslash escapes the next character (stay quoted).
+        mapped = _map_logical_paths_in_text(resolved, 'echo "a\\"b /home/user/x"', platform="linux")
+        assert "/home/user" not in mapped
+        assert mapped.startswith('echo "a\\"b ')
+        # A trailing backslash in an unterminated double quote is emitted verbatim.
+        unterminated = _map_logical_paths_in_text(resolved, 'echo "abc\\', platform="linux")
+        assert unterminated == 'echo "abc\\'
+
+
+class TestFileIoErrorBranches:
+    async def test_read_file_oserror_becomes_typed(
+        self,
+        provider: LocalRuntimeProvider,
+        spec: WorkspaceSpec,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        import farna.core.runtime_provider.local as local_mod
+
+        ref = await provider.create_workspace(spec)
+        try:
+
+            def _boom(path: str) -> bytes:
+                raise OSError("read denied")
+
+            monkeypatch.setattr(local_mod, "_read_bytes", _boom)
+            with pytest.raises(RuntimeProviderError, match="read_file failed"):
+                await provider.read_file(ref, "/home/user/x")
+        finally:
+            await provider.destroy_workspace(ref)
+
+    async def test_write_file_oserror_becomes_typed(
+        self,
+        provider: LocalRuntimeProvider,
+        spec: WorkspaceSpec,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        import farna.core.runtime_provider.local as local_mod
+
+        ref = await provider.create_workspace(spec)
+        try:
+
+            def _boom(path: str, data: bytes) -> None:
+                raise OSError("write denied")
+
+            monkeypatch.setattr(local_mod, "_write_bytes", _boom)
+            with pytest.raises(RuntimeProviderError, match="write_file failed"):
+                await provider.write_file(ref, "/home/user/x", b"data")
+        finally:
+            await provider.destroy_workspace(ref)
+
+    async def test_list_files_missing_directory_becomes_typed(
+        self,
+        provider: LocalRuntimeProvider,
+        spec: WorkspaceSpec,
+    ) -> None:
+        ref = await provider.create_workspace(spec)
+        try:
+            with pytest.raises(RuntimeProviderError, match="list_files failed"):
+                await provider.list_files(ref, "/home/user/no-such-dir")
+        finally:
+            await provider.destroy_workspace(ref)
+
+    async def test_get_info_missing_path_becomes_typed(
+        self,
+        provider: LocalRuntimeProvider,
+        spec: WorkspaceSpec,
+    ) -> None:
+        ref = await provider.create_workspace(spec)
+        try:
+            with pytest.raises(RuntimeProviderError, match="get_info failed"):
+                await provider.get_info(ref, "/home/user/no-such-file")
+        finally:
+            await provider.destroy_workspace(ref)
+
+
+class TestReadLogTail:
+    async def test_missing_log_returns_empty(self, provider: LocalRuntimeProvider, spec: WorkspaceSpec) -> None:
+        ref = await provider.create_workspace(spec)
+        try:
+            assert not await provider.read_log_tail(ref, max_bytes=100)
+        finally:
+            await provider.destroy_workspace(ref)
+
+    async def test_returns_newest_max_bytes_and_non_positive_is_empty(
+        self,
+        provider: LocalRuntimeProvider,
+        spec: WorkspaceSpec,
+    ) -> None:
+        ref = await provider.create_workspace(spec)
+        try:
+            await provider.write_file(ref, "/home/user/agent.log", b"0123456789")
+            assert await provider.read_log_tail(ref, max_bytes=4) == b"6789"
+            assert not await provider.read_log_tail(ref, max_bytes=0)
+            assert not await provider.read_log_tail(ref, max_bytes=-1)
+        finally:
+            await provider.destroy_workspace(ref)
+
+    async def test_oserror_becomes_typed(
+        self,
+        provider: LocalRuntimeProvider,
+        spec: WorkspaceSpec,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        import farna.core.runtime_provider.local as local_mod
+
+        ref = await provider.create_workspace(spec)
+        try:
+
+            def _boom(path: str) -> bytes:
+                raise PermissionError("read denied")
+
+            monkeypatch.setattr(local_mod, "_read_bytes", _boom)
+            with pytest.raises(RuntimeProviderError, match="read_log_tail failed"):
+                await provider.read_log_tail(ref, max_bytes=10)
+        finally:
+            await provider.destroy_workspace(ref)
+
+    async def test_unknown_workspace_raises(self, provider: LocalRuntimeProvider) -> None:
+        with pytest.raises(ValueError, match="Unknown workspace"):
+            await provider.read_log_tail("nonexistent", max_bytes=10)
+
+
+class TestCloseAndExecErrorPropagation:
+    async def test_close_logs_destroy_failure(
+        self,
+        provider: LocalRuntimeProvider,
+        spec: WorkspaceSpec,
+        monkeypatch: pytest.MonkeyPatch,
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        ref = await provider.create_workspace(spec)
+        workspace_dir = provider._workspaces[ref]
+
+        async def _failing_destroy(provider_ref: str) -> None:
+            raise RuntimeError("cannot destroy")
+
+        try:
+            monkeypatch.setattr(provider, "destroy_workspace", _failing_destroy)
+            with caplog.at_level("ERROR", logger="farna.core.runtime_provider.local"):
+                await provider.close()
+            assert "Failed to remove workspace" in caplog.text
+            assert "during close()" in caplog.text
+        finally:
+            shutil.rmtree(workspace_dir, ignore_errors=True)
+
+    async def test_exec_propagates_runtime_provider_error_unwrapped(self, spec: WorkspaceSpec) -> None:
+        class _FailingSandbox:
+            async def discover(self) -> object:
+                return None
+
+            async def run(self, policy: object, command: list[str], *, container_id: str) -> ExecResult:
+                raise RuntimeProviderError("sandbox refused")
+
+        provider = LocalRuntimeProvider(max_concurrency=1, sandbox=_FailingSandbox())  # type: ignore[arg-type]
+        ref = await provider.create_workspace(spec)
+        try:
+            with pytest.raises(RuntimeProviderError, match="sandbox refused"):
+                await provider.exec_command(ref, ["echo", "hi"])
+        finally:
+            await provider.destroy_workspace(ref)
+
+
+class TestSandboxShellPlatformMatrix:
+    @pytest.mark.parametrize("platform", ["win32", "linux"])
+    async def test_shell_argv_follows_injected_platform(
+        self,
+        tmp_path: Path,
+        spec: WorkspaceSpec,
+        platform: str,
+    ) -> None:
+        provider = LocalRuntimeProvider(max_concurrency=1, sandbox=make_fake_sandbox(tmp_path), platform=platform)
+        ref = await provider.create_workspace(spec)
+        try:
+            argv = provider.sandbox_shell_argv(ref, "echo /home/user/prompt.md", log_path="/home/user/agent.log")
+            joined = " ".join(argv)
+            assert "/home/user" not in joined
+            assert "2>&1" in joined
+            if platform == "win32":
+                assert argv[0] == "cmd.exe"
+                assert argv[1:4] == ["/d", "/s", "/c"]
+                assert "prompt.md" in argv[4]
+            else:
+                assert argv[0] in {shutil.which("bash"), "/bin/bash", "/bin/sh"}
+                assert argv[1] == "-c"
+                assert "agent.log" in argv[2]
+            # No log path means no output redirect in the script.
+            plain = provider.sandbox_shell_argv(ref, "echo hi", log_path=None)
+            plain_script = plain[4] if platform == "win32" else plain[2]
+            assert "2>&1" not in plain_script
+        finally:
+            await provider.destroy_workspace(ref)
+
+    def test_posix_shell_selection_branches(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        import farna.core.runtime_provider.local as local_mod
+
+        class _FakePath:
+            def __init__(self, exists: bool) -> None:
+                self._exists = exists
+
+            def exists(self) -> bool:
+                return self._exists
+
+        monkeypatch.setattr(local_mod.shutil, "which", lambda name: "/usr/bin/bash")
+        assert local_mod._build_posix_shell_argv("echo hi", None)[0] == "/usr/bin/bash"
+
+        monkeypatch.setattr(local_mod.shutil, "which", lambda name: None)
+        monkeypatch.setattr(local_mod, "Path", lambda value: _FakePath(exists=True))
+        bash = local_mod._build_posix_shell_argv("echo hi", None)
+        assert bash == ["/bin/bash", "-c", "echo hi"]
+
+        monkeypatch.setattr(local_mod, "Path", lambda value: _FakePath(exists=False))
+        sh = local_mod._build_posix_shell_argv("echo hi", "/home/user/agent.log")
+        assert sh[0] == "/bin/sh"
+        assert sh[1] == "-c"
+        assert "/home/user/agent.log" in sh[2]
+        assert "2>&1" in sh[2]
