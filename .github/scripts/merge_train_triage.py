@@ -155,6 +155,62 @@ def _inconclusive(
     }
 
 
+def _failed_job_expected_shards(failed_jobs: list[str], by_shard: dict[str, dict[str, Any]]) -> tuple[list[str], str | None]:
+    unmapped = [job for job in failed_jobs if job not in JOB_SHARDS]
+    if unmapped:
+        return [], f"failing job(s) without test-level evidence: {', '.join(unmapped)}"
+    expected: list[str] = []
+    for job in failed_jobs:
+        expected.extend(JOB_SHARDS[job])
+    missing = [shard for shard in expected if shard not in by_shard]
+    if missing:
+        return [], f"missing train-evidence report(s) for shard(s): {', '.join(missing)}"
+    return expected, None
+
+
+def _report_content_reason(expected: list[str], by_shard: dict[str, dict[str, Any]]) -> str | None:
+    parse_errors: list[str] = []
+    empty_shards: list[str] = []
+    for shard in expected:
+        payload = by_shard[shard]
+        errors = [str(err) for err in (payload.get("parse_errors") or [])]
+        if errors:
+            parse_errors.append(f"{shard}: {errors[0]}")
+        if not payload.get("tests"):
+            empty_shards.append(shard)
+    if parse_errors:
+        return f"report parse error(s): {'; '.join(parse_errors)}"
+    if empty_shards:
+        return f"empty train-evidence report(s) with no test records: {', '.join(empty_shards)}"
+    return None
+
+
+def _jobs_without_failure_outcomes(failed_jobs: list[str], by_shard: dict[str, dict[str, Any]]) -> list[str]:
+    without_failures: list[str] = []
+    for job in failed_jobs:
+        has_failure_outcome = any(isinstance(entry, dict) and entry.get("outcome") in te.FAILURE_OUTCOMES for shard in JOB_SHARDS[job] for entry in (by_shard[shard].get("tests") or []))
+        if not has_failure_outcome:
+            without_failures.append(job)
+    return without_failures
+
+
+def _valid_file_list(value: Any) -> bool:
+    if not isinstance(value, list):
+        return False
+    return all(isinstance(name, str) for name in value)
+
+
+def _unknown_pr_files_reason(pr_files: dict[str, Any] | None, everyone: list[int]) -> str | None:
+    if not isinstance(pr_files, dict):
+        return "the admitted PR changed-files map is missing or unreadable"
+    expected_keys = {str(num) for num in everyone}
+    unknown_prs = sorted(str(num) for num in everyone if not _valid_file_list(pr_files.get(str(num))))
+    unknown_prs.extend(sorted(key for key, value in pr_files.items() if key not in expected_keys and not _valid_file_list(value)))
+    if unknown_prs:
+        return f"changed-file list is unknown for PR(s): {', '.join(unknown_prs)}"
+    return None
+
+
 def decide(
     *,
     report_dir: Path | None,
@@ -183,53 +239,13 @@ def decide(
             reason="the failed job list is empty or unavailable",
             notified=everyone,
         )
-    unmapped = [job for job in failed_jobs if job not in JOB_SHARDS]
-    if unmapped:
-        return _inconclusive(
-            failed_jobs=failed_jobs,
-            reports=reports,
-            reason=f"failing job(s) without test-level evidence: {', '.join(unmapped)}",
-            notified=everyone,
-        )
-    expected: list[str] = []
-    for job in failed_jobs:
-        expected.extend(JOB_SHARDS[job])
-    missing = [shard for shard in expected if shard not in by_shard]
-    if missing:
-        return _inconclusive(
-            failed_jobs=failed_jobs,
-            reports=reports,
-            reason=f"missing train-evidence report(s) for shard(s): {', '.join(missing)}",
-            notified=everyone,
-        )
-    parse_errors: list[str] = []
-    empty_shards: list[str] = []
-    for shard in expected:
-        payload = by_shard[shard]
-        errors = [str(err) for err in (payload.get("parse_errors") or [])]
-        if errors:
-            parse_errors.append(f"{shard}: {errors[0]}")
-        if not payload.get("tests"):
-            empty_shards.append(shard)
-    if parse_errors:
-        return _inconclusive(
-            failed_jobs=failed_jobs,
-            reports=reports,
-            reason=f"report parse error(s): {'; '.join(parse_errors)}",
-            notified=everyone,
-        )
-    if empty_shards:
-        return _inconclusive(
-            failed_jobs=failed_jobs,
-            reports=reports,
-            reason=f"empty train-evidence report(s) with no test records: {', '.join(empty_shards)}",
-            notified=everyone,
-        )
-    jobs_without_failures: list[str] = []
-    for job in failed_jobs:
-        has_failure_outcome = any(isinstance(entry, dict) and entry.get("outcome") in te.FAILURE_OUTCOMES for shard in JOB_SHARDS[job] for entry in (by_shard[shard].get("tests") or []))
-        if not has_failure_outcome:
-            jobs_without_failures.append(job)
+    expected, reason = _failed_job_expected_shards(failed_jobs, by_shard)
+    if reason:
+        return _inconclusive(failed_jobs=failed_jobs, reports=reports, reason=reason, notified=everyone)
+    reason = _report_content_reason(expected, by_shard)
+    if reason:
+        return _inconclusive(failed_jobs=failed_jobs, reports=reports, reason=reason, notified=everyone)
+    jobs_without_failures = _jobs_without_failure_outcomes(failed_jobs, by_shard)
     if jobs_without_failures:
         return _inconclusive(
             failed_jobs=failed_jobs,
@@ -237,22 +253,9 @@ def decide(
             reason=f"failed job(s) with no recorded failed/error test outcome: {', '.join(jobs_without_failures)}",
             notified=everyone,
         )
-    if not isinstance(pr_files, dict):
-        return _inconclusive(
-            failed_jobs=failed_jobs,
-            reports=reports,
-            reason="the admitted PR changed-files map is missing or unreadable",
-            notified=everyone,
-        )
-    unknown_prs = sorted(str(num) for num in everyone if not isinstance(pr_files.get(str(num)), list) or not all(isinstance(name, str) for name in pr_files.get(str(num), [])))
-    unknown_prs.extend(sorted(key for key, value in pr_files.items() if key not in {str(num) for num in everyone} and (not isinstance(value, list) or not all(isinstance(name, str) for name in value))))
-    if unknown_prs:
-        return _inconclusive(
-            failed_jobs=failed_jobs,
-            reports=reports,
-            reason=f"changed-file list is unknown for PR(s): {', '.join(unknown_prs)}",
-            notified=everyone,
-        )
+    reason = _unknown_pr_files_reason(pr_files, everyone)
+    if reason:
+        return _inconclusive(failed_jobs=failed_jobs, reports=reports, reason=reason, notified=everyone)
     consumed = [by_shard[shard] for shard in expected]
     attribution = te.attribute_failures(consumed, pr_files)
     failing_files = list(attribution.get("failing_files") or [])

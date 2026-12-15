@@ -196,6 +196,54 @@ _VITEST_OUTCOME = {
 }
 
 
+def _vitest_outcome(assertion: dict[str, Any]) -> str:
+    raw_status = str(assertion.get("status") or "").strip().lower()
+    if raw_status in _VITEST_OUTCOME:
+        return _VITEST_OUTCOME[raw_status]
+    return "failed" if raw_status else "passed"
+
+
+def _vitest_assertion_entries(file_path: str, assertions: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], bool]:
+    tests: list[dict[str, Any]] = []
+    assertion_failed = False
+    for assertion in assertions:
+        outcome = _vitest_outcome(assertion)
+        if outcome == "failed":
+            assertion_failed = True
+        tests.append(
+            {
+                "file": file_path,
+                "seconds": _round_seconds(float(assertion.get("duration") or 0) / 1000.0),
+                "outcome": outcome,
+            }
+        )
+    return tests, assertion_failed
+
+
+def _vitest_suite_error_seconds(result: dict[str, Any]) -> float:
+    start = result.get("startTime")
+    end = result.get("endTime")
+    if isinstance(start, (int, float)) and isinstance(end, (int, float)):
+        return _round_seconds((float(end) - float(start)) / 1000.0)
+    return 0.0
+
+
+def _vitest_result_tests(result: dict[str, Any], root: str) -> list[dict[str, Any]]:
+    file_path = repo_relative(str(result.get("name") or ""), root)
+    if file_path is None:
+        return []
+    assertions = [a for a in (result.get("assertionResults") or []) if isinstance(a, dict)]
+    tests, assertion_failed = _vitest_assertion_entries(file_path, assertions)
+    if str(result.get("status") or "").lower() != "failed":
+        return tests
+    if not assertions:
+        # A suite-level failure (import/collection error) with no test cases.
+        tests.append({"file": file_path, "seconds": _vitest_suite_error_seconds(result), "outcome": "error"})
+    elif not assertion_failed:
+        tests.append({"file": file_path, "seconds": 0.0, "outcome": "error"})
+    return tests
+
+
 def parse_vitest_json(text: str, root: str = "") -> list[dict[str, Any]]:
     """Parse a vitest JSON report into sanitised evidence entries."""
     payload = json.loads(text)
@@ -205,31 +253,7 @@ def parse_vitest_json(text: str, root: str = "") -> list[dict[str, Any]]:
     for result in payload.get("testResults") or []:
         if not isinstance(result, dict):
             continue
-        file_path = repo_relative(str(result.get("name") or ""), root)
-        if file_path is None:
-            continue
-        assertions = [a for a in (result.get("assertionResults") or []) if isinstance(a, dict)]
-        assertion_failed = False
-        for assertion in assertions:
-            raw_status = str(assertion.get("status") or "").strip().lower()
-            outcome = _VITEST_OUTCOME.get(raw_status, "failed" if raw_status else "passed")
-            if outcome == "failed":
-                assertion_failed = True
-            tests.append(
-                {
-                    "file": file_path,
-                    "seconds": _round_seconds(float(assertion.get("duration") or 0) / 1000.0),
-                    "outcome": outcome,
-                }
-            )
-        if not assertions and str(result.get("status") or "").lower() == "failed":
-            # A suite-level failure (import/collection error) with no test cases.
-            start = result.get("startTime")
-            end = result.get("endTime")
-            elapsed = (float(end) - float(start)) / 1000.0 if isinstance(start, (int, float)) and isinstance(end, (int, float)) else 0.0
-            tests.append({"file": file_path, "seconds": _round_seconds(elapsed), "outcome": "error"})
-        elif assertions and not assertion_failed and str(result.get("status") or "").lower() == "failed":
-            tests.append({"file": file_path, "seconds": 0.0, "outcome": "error"})
+        tests.extend(_vitest_result_tests(result, root))
     return tests
 
 
@@ -419,6 +443,39 @@ def _comment_epoch(comment: dict[str, Any], marker_epoch: int) -> int:
     return 0
 
 
+def _matching_marker_ages(
+    current: dict[str, Any],
+    comments: Sequence[dict[str, Any]],
+    *,
+    now_epoch: int,
+    future_skew_seconds: int,
+) -> Iterable[int]:
+    for comment in comments:
+        body = str(comment.get("body") or "")
+        for match in FINGERPRINT_MARKER_RE.finditer(body):
+            inputs_fp, train_fp, marker_epoch = match.group(1), match.group(2), int(match.group(3))
+            if inputs_fp != current.get("inputs_fingerprint") or train_fp != current.get("train_fingerprint"):
+                continue
+            recorded = _comment_epoch(comment, marker_epoch)
+            if recorded <= 0:
+                continue
+            age = now_epoch - recorded
+            if age < -future_skew_seconds:
+                continue
+            yield max(age, 0)
+
+
+def _fresh_and_expired_ages(ages: Iterable[int], ttl_seconds: int) -> tuple[int | None, int | None]:
+    fresh_age: int | None = None
+    expired_age: int | None = None
+    for age in ages:
+        if age <= ttl_seconds:
+            fresh_age = age if fresh_age is None else min(fresh_age, age)
+        else:
+            expired_age = age if expired_age is None else min(expired_age, age)
+    return fresh_age, expired_age
+
+
 def check_fingerprint_guard(
     current: dict[str, Any],
     comments: Sequence[dict[str, Any]],
@@ -437,25 +494,8 @@ def check_fingerprint_guard(
     # A future-dated marker (clock skew, or a planted comment) is invalid: never
     # let it extend the block beyond the TTL.
     future_skew_seconds = 300
-    fresh_age: int | None = None
-    expired_age: int | None = None
-    for comment in comments:
-        for match in FINGERPRINT_MARKER_RE.finditer(str(comment.get("body") or "")):
-            inputs_fp, train_fp, marker_epoch = match.group(1), match.group(2), int(match.group(3))
-            if inputs_fp != current.get("inputs_fingerprint") or train_fp != current.get("train_fingerprint"):
-                continue
-            recorded = _comment_epoch(comment, marker_epoch)
-            if recorded <= 0:
-                continue
-            age = now_epoch - recorded
-            if age < -future_skew_seconds:
-                continue
-            age = max(age, 0)
-            if age <= ttl_seconds:
-                if fresh_age is None or age < fresh_age:
-                    fresh_age = age
-            elif expired_age is None or age < expired_age:
-                expired_age = age
+    ages = _matching_marker_ages(current, comments, now_epoch=now_epoch, future_skew_seconds=future_skew_seconds)
+    fresh_age, expired_age = _fresh_and_expired_ages(ages, ttl_seconds)
     if fresh_age is not None:
         return {
             "blocked": True,
@@ -482,6 +522,37 @@ def normalise_repo_path(path: str) -> str:
     return value.removeprefix("backend/")
 
 
+def _collect_failing_files(evidence_payloads: Sequence[dict[str, Any]]) -> set[str]:
+    failing_files: set[str] = set()
+    for payload in evidence_payloads:
+        for entry in payload.get("tests") or []:
+            if entry.get("outcome") in FAILURE_OUTCOMES and entry.get("file"):
+                failing_files.add(normalise_repo_path(str(entry["file"])))
+    return failing_files
+
+
+def _map_failing_files(failing_files: set[str], per_pr: dict[str, set[str]]) -> tuple[dict[str, list[int]], set[int]]:
+    attributed: dict[str, list[int]] = {}
+    implicated: set[int] = set()
+    for failing in sorted(failing_files):
+        prs = sorted(int(num) for num, files in per_pr.items() if num.isdigit() and failing in files)
+        if prs:
+            attributed[failing] = prs
+            implicated.update(prs)
+    return attributed, implicated
+
+
+def _attribution_verdict(failing_files: set[str], attributed: dict[str, list[int]], implicated: set[int]) -> tuple[bool, str]:
+    if not failing_files:
+        return False, "no test-level failure evidence in the uploaded reports"
+    unattributed = sorted(f for f in failing_files if f not in attributed)
+    if unattributed:
+        return False, f"{len(unattributed)} failing file(s) not touched by any admitted PR: {', '.join(unattributed[:5])}"
+    if not implicated:
+        return False, "failing files could not be mapped to an admitted PR"
+    return True, "every failing file is touched by at least one admitted PR"
+
+
 def attribute_failures(
     evidence_payloads: Sequence[dict[str, Any]],
     pr_files: dict[str, Sequence[str]],
@@ -492,32 +563,11 @@ def attribute_failures(
     record and EVERY failing file is touched by at least one admitted PR. An
     empty or missing failure set, or any unattributed failing file, is unknown.
     """
-    failing_files: set[str] = set()
-    for payload in evidence_payloads:
-        for entry in payload.get("tests") or []:
-            if entry.get("outcome") in FAILURE_OUTCOMES and entry.get("file"):
-                failing_files.add(normalise_repo_path(str(entry["file"])))
+    failing_files = _collect_failing_files(evidence_payloads)
     per_pr: dict[str, set[str]] = {str(num): {normalise_repo_path(f) for f in (files or [])} for num, files in pr_files.items()}
-    attributed: dict[str, list[int]] = {}
-    implicated: set[int] = set()
-    for failing in sorted(failing_files):
-        prs = sorted(int(num) for num, files in per_pr.items() if num.isdigit() and failing in files)
-        if prs:
-            attributed[failing] = prs
-            implicated.update(prs)
+    attributed, implicated = _map_failing_files(failing_files, per_pr)
     unattributed = sorted(f for f in failing_files if f not in attributed)
-    if not failing_files:
-        conclusive = False
-        reason = "no test-level failure evidence in the uploaded reports"
-    elif unattributed:
-        conclusive = False
-        reason = f"{len(unattributed)} failing file(s) not touched by any admitted PR: {', '.join(unattributed[:5])}"
-    elif not implicated:
-        conclusive = False
-        reason = "failing files could not be mapped to an admitted PR"
-    else:
-        conclusive = True
-        reason = "every failing file is touched by at least one admitted PR"
+    conclusive, reason = _attribution_verdict(failing_files, attributed, implicated)
     return {
         "schema_version": SCHEMA_VERSION,
         "failing_files": sorted(failing_files),
