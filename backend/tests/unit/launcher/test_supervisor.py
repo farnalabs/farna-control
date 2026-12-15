@@ -1756,7 +1756,7 @@ def test_scrub_environment_still_strips_caller_pythonhome() -> None:
 def test_child_shim_main_passes_pythonhome_to_the_service_child(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The SAQ/service child spawned by the shim inherits PYTHONHOME."""
+    """The SAQ/service child spawned by the shim inherits the computed PYTHONHOME."""
     captured: dict[str, object] = {}
 
     class _CompletedChild:
@@ -1773,7 +1773,8 @@ def test_child_shim_main_passes_pythonhome_to_the_service_child(
 
     monkeypatch.setattr(supervisor_module.subprocess, "Popen", fake_popen)
     monkeypatch.setattr(supervisor_module, "read_proc_starttime", lambda _pid: 1)
-    monkeypatch.setenv("PYTHONHOME", sys.base_prefix)
+    shim_env = supervisor_module._child_shim_env({"PATH": os.environ.get("PATH", ""), "PYTHONHOME": "/foreign/python"})
+    monkeypatch.setattr(supervisor_module.os, "environ", shim_env)
 
     result = supervisor_module.child_shim_main(
         [
