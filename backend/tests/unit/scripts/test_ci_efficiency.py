@@ -714,6 +714,93 @@ def test_real_repo_audit_has_no_unexplained_within_workflow_duplicates() -> None
     assert audit["workflows"]
     assert not audit["within_workflow_duplicates"]
     assert not audit["errors"]
+    guards = [entry for entry in audit["checks"] if entry["scope"] == "within-workflow-guard"]
+    for entry in guards:
+        assert entry["classification"] == "intentional-parity"
+        assert entry["rationale"].strip()
+
+
+def test_every_known_intentional_repeat_has_a_rationale_and_classifies_as_a_guard(tmp_path: Path) -> None:
+    """Each rationale entry is non-empty and actually turns its repeat into a guard."""
+    workflows = tmp_path / "workflows"
+    workflows.mkdir()
+    for (workflow_name, check), rationale in sorted(ci_efficiency._KNOWN_INTENTIONAL_REPEATS.items()):
+        assert rationale.strip()
+        named_commands = {"frontend-build": "pnpm run build", "frontend-unit-tests": "pnpm exec vitest run src"}
+        command = named_commands.get(check, f"python3 .github/scripts/{check.removeprefix('script:')}")
+        case_dir = tmp_path / workflow_name.replace(".yml", "") / check.replace(":", "-")
+        case_dir.mkdir(parents=True)
+        _write_workflow(
+            case_dir / workflow_name,
+            "Case",
+            {"first": {"steps": [{"run": command}]}, "second": {"steps": [{"run": command}]}},
+        )
+        audit = ci_efficiency.audit_workflows(case_dir)
+        checks = {entry["check"]: entry for entry in audit["checks"]}
+        assert not audit["within_workflow_duplicates"]
+        assert check in audit["within_workflow_guards"]
+        assert checks[check]["classification"] == "intentional-parity"
+        assert checks[check]["rationale"] == rationale
+
+
+def test_merged_train_workflow_repeats_are_all_explained_guards(tmp_path: Path) -> None:
+    """The merged merge-train workflows' deliberate repeats classify as guards, not duplicates."""
+    workflows = tmp_path / "workflows"
+    workflows.mkdir()
+    _write_workflow(
+        workflows / "merge-queue.yml",
+        "Queue",
+        {
+            "eligibility-gate": {"steps": [{"run": "python3 .github/scripts/merge_train_eligibility.py"}]},
+            "freeze-gate": {"steps": [{"run": "python3 .github/scripts/release-freeze-check.py"}]},
+            "admit": {"steps": [{"run": "python3 .github/scripts/merge_train_admit.py --out /tmp/train_manifest.json\npython3 .github/scripts/merge_train_triage.py --out /tmp/triage.json"}]},
+            "build": {"steps": [{"run": "python3 .github/scripts/merge_train_build.py \\\n  --asset scripts/train_evidence.py \\\n  --asset .github/scripts/merge_train_admit.py \\\n  --asset .github/scripts/merge_train_eligibility.py \\\n  --asset .github/scripts/merge_train_triage.py"}]},
+            "merge": {
+                "steps": [
+                    {"run": "python3 .github/scripts/merge_train_build.py --verify-composed-tree"},
+                    {"run": "python3 .github/scripts/merge_train_triage.py --out /tmp/triage.json"},
+                    {"run": "python3 .github/scripts/release-freeze-check.py"},
+                ]
+            },
+        },
+    )
+    validate_jobs = {
+        job: {"steps": [{"run": f"python3 ../scripts/train_evidence.py collect --shard {job}"}]}
+        for job in (
+            "backend-non-unit",
+            "backend-unit",
+            "bdd",
+            "frontend",
+            "frontend-unit-parity",
+            "integration",
+            "tier1b",
+        )
+    }
+    validate_jobs["frontend"]["steps"].append({"run": "pnpm exec vitest run src --coverage"})
+    validate_jobs["frontend"]["steps"].append({"run": "pnpm run build"})
+    validate_jobs["frontend-unit-parity"]["steps"].append({"run": "pnpm exec vitest run src"})
+    validate_jobs["bdd"]["steps"].append({"run": "pnpm run build"})
+    _write_workflow(workflows / "merge-validate.yml", "Validate", validate_jobs)
+
+    audit = ci_efficiency.audit_workflows(workflows)
+    checks = {entry["check"]: entry for entry in audit["checks"]}
+
+    assert not audit["errors"]
+    assert not audit["within_workflow_duplicates"]
+    expected_guards = (
+        "frontend-build",
+        "frontend-unit-tests",
+        "script:merge_train_admit.py",
+        "script:merge_train_build.py",
+        "script:merge_train_eligibility.py",
+        "script:merge_train_triage.py",
+        "script:release-freeze-check.py",
+        "script:train_evidence.py",
+    )
+    assert sorted(audit["within_workflow_guards"]) == sorted(expected_guards)
+    for check in expected_guards:
+        assert checks[check]["classification"] == "intentional-parity"
+        assert checks[check]["rationale"].strip()
 
 
 # ---------------------------------------------------------------------------
