@@ -3,7 +3,7 @@
 import asyncio
 import uuid
 from collections.abc import AsyncGenerator, Generator
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import ANY, AsyncMock, MagicMock, patch
@@ -345,6 +345,166 @@ def test_create_pipeline_integrity_error_without_orig_is_not_a_name_conflict(cli
     body = resp.json()
     assert "code" not in body
     assert body["detail"] == "Resource conflict. The operation could not be completed."
+
+
+def test_create_pipeline_persists_idempotency_key_header(client: TestClient) -> None:
+    """FAR-3291: the Idempotency-Key header is passed through to the row create."""
+    pipeline = _make_pipeline()
+
+    with (
+        patch("farna.api.routes.pipelines.get_pipeline_by_idempotency_key", return_value=None) as lookup,
+        patch("farna.api.routes.pipelines.create_pipeline", return_value=pipeline) as create,
+        patch("farna.api.routes.pipelines.set_rls_org"),
+        patch("farna.api.routes.pipelines.set_rls_user_context"),
+    ):
+        resp = client.post(
+            "/api/v1/pipelines",
+            json={"name": "Test Pipeline"},
+            headers={"Idempotency-Key": "create-key-1"},
+        )
+
+    assert resp.status_code == 201
+    lookup.assert_awaited_once_with(ANY, org_id=_ORG_ID, idempotency_key="create-key-1")
+    assert create.await_args.kwargs["idempotency_key"] == "create-key-1"
+
+
+def test_create_pipeline_replays_original_on_idempotency_key(client: TestClient) -> None:
+    """FAR-3291: a live entry for the same key returns the original pipeline
+    and never calls create_pipeline again (no second row)."""
+    original = _make_pipeline()
+    original.created_at = datetime.now(UTC)
+
+    with (
+        patch("farna.api.routes.pipelines.get_pipeline_by_idempotency_key", return_value=original) as lookup,
+        patch("farna.api.routes.pipelines.create_pipeline") as create,
+        patch("farna.api.routes.pipelines.set_rls_org"),
+        patch("farna.api.routes.pipelines.set_rls_user_context"),
+    ):
+        resp = client.post(
+            "/api/v1/pipelines",
+            json={"name": "Retry Name"},
+            headers={"Idempotency-Key": "create-key-1"},
+        )
+
+    assert resp.status_code == 201
+    body = resp.json()
+    assert body["id"] == str(_PIPELINE_ID)
+    assert body["name"] == "Test Pipeline"
+    lookup.assert_awaited_once_with(ANY, org_id=_ORG_ID, idempotency_key="create-key-1")
+    create.assert_not_awaited()
+
+
+def test_create_pipeline_different_idempotency_keys_create_distinct_pipelines(client: TestClient) -> None:
+    """FAR-3291: two different keys are two independent creates."""
+    first = _make_pipeline()
+    second = _make_pipeline()
+    second.id = uuid.uuid4()
+    second.name = "Second Pipeline"
+
+    with (
+        patch("farna.api.routes.pipelines.get_pipeline_by_idempotency_key", return_value=None) as lookup,
+        patch("farna.api.routes.pipelines.create_pipeline", side_effect=[first, second]) as create,
+        patch("farna.api.routes.pipelines.set_rls_org"),
+        patch("farna.api.routes.pipelines.set_rls_user_context"),
+    ):
+        first_resp = client.post(
+            "/api/v1/pipelines",
+            json={"name": "First Pipeline"},
+            headers={"Idempotency-Key": "create-key-1"},
+        )
+        second_resp = client.post(
+            "/api/v1/pipelines",
+            json={"name": "Second Pipeline"},
+            headers={"Idempotency-Key": "create-key-2"},
+        )
+
+    assert first_resp.status_code == 201
+    assert second_resp.status_code == 201
+    assert first_resp.json()["id"] != second_resp.json()["id"]
+    assert lookup.await_count == 2
+    assert create.await_count == 2
+    keys = [call.kwargs["idempotency_key"] for call in create.await_args_list]
+    assert keys == ["create-key-1", "create-key-2"]
+
+
+def test_create_pipeline_does_not_replay_expired_idempotency_key(client: TestClient) -> None:
+    """FAR-3291: an entry older than the TTL does not replay; its key is
+    cleared and a new pipeline is created with the same key."""
+    expired = _make_pipeline()
+    expired.created_at = datetime.now(UTC) - timedelta(hours=25)
+    fresh = _make_pipeline()
+    fresh.id = uuid.uuid4()
+    fresh.name = "Fresh Pipeline"
+
+    with (
+        patch("farna.api.routes.pipelines.get_pipeline_by_idempotency_key", return_value=expired),
+        patch("farna.api.routes.pipelines.clear_pipeline_idempotency_key") as clear,
+        patch("farna.api.routes.pipelines.create_pipeline", return_value=fresh) as create,
+        patch("farna.api.routes.pipelines.set_rls_org"),
+        patch("farna.api.routes.pipelines.set_rls_user_context"),
+    ):
+        resp = client.post(
+            "/api/v1/pipelines",
+            json={"name": "Fresh Pipeline"},
+            headers={"Idempotency-Key": "create-key-1"},
+        )
+
+    assert resp.status_code == 201
+    assert resp.json()["id"] == str(fresh.id)
+    clear.assert_awaited_once_with(ANY, expired)
+    assert create.await_args.kwargs["idempotency_key"] == "create-key-1"
+
+
+def test_create_pipeline_idempotency_race_returns_winner(client: TestClient) -> None:
+    """FAR-3291: a concurrent create that loses the unique-index race re-reads
+    and returns the winning pipeline instead of surfacing a 409."""
+    winner = _make_pipeline()
+    violation = IntegrityError(
+        "INSERT INTO pipelines",
+        {},
+        Exception('duplicate key value violates unique constraint "uq_pipelines_idempotency"'),
+    )
+
+    with (
+        patch("farna.api.routes.pipelines.get_pipeline_by_idempotency_key", side_effect=[None, winner]),
+        patch("farna.api.routes.pipelines.create_pipeline", side_effect=violation),
+        patch("farna.api.routes.pipelines.set_rls_org"),
+        patch("farna.api.routes.pipelines.set_rls_user_context"),
+    ):
+        resp = client.post(
+            "/api/v1/pipelines",
+            json={"name": "Test Pipeline"},
+            headers={"Idempotency-Key": "create-key-1"},
+        )
+
+    assert resp.status_code == 201
+    assert resp.json()["id"] == str(_PIPELINE_ID)
+
+
+def test_create_pipeline_sqlite_idempotency_constraint_is_recognised(client: TestClient) -> None:
+    """FAR-3291: SQLite reports the partial unique index by its column list, so
+    the race handler must recognise that message shape too."""
+    winner = _make_pipeline()
+    violation = IntegrityError(
+        "INSERT INTO pipelines",
+        {},
+        Exception("UNIQUE constraint failed: pipelines.organisation_id, pipelines.idempotency_key"),
+    )
+
+    with (
+        patch("farna.api.routes.pipelines.get_pipeline_by_idempotency_key", side_effect=[None, winner]),
+        patch("farna.api.routes.pipelines.create_pipeline", side_effect=violation),
+        patch("farna.api.routes.pipelines.set_rls_org"),
+        patch("farna.api.routes.pipelines.set_rls_user_context"),
+    ):
+        resp = client.post(
+            "/api/v1/pipelines",
+            json={"name": "Test Pipeline"},
+            headers={"Idempotency-Key": "create-key-1"},
+        )
+
+    assert resp.status_code == 201
+    assert resp.json()["id"] == str(_PIPELINE_ID)
 
 
 def test_create_pipeline_rejects_zero_max_concurrent_runs(client: TestClient) -> None:

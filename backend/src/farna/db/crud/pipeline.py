@@ -10,7 +10,7 @@ import logging
 import uuid
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 from typing import Any, Literal, TypedDict, Unpack
 
@@ -85,6 +85,11 @@ def validate_max_concurrent_runs(value: int) -> int:
     return value
 
 
+# FAR-3291: how long a client-supplied ``Idempotency-Key`` on
+# POST /api/v1/pipelines replays the original create. An entry older than this
+# does not replay; the route clears the expired key on the old row before
+# creating the new pipeline.
+PIPELINE_CREATE_IDEMPOTENCY_TTL = timedelta(hours=24)
 # FAR-1182: ``pipelines.circuit_breaker_threshold`` is Numeric(14, 6) with a
 # ``> 0`` CHECK (migration 0186). NULL = breaker disabled.
 CIRCUIT_BREAKER_THRESHOLD_MAX = Decimal("99999999.999999")
@@ -295,6 +300,7 @@ class CreatePipelineOptions(TypedDict, total=False):
     business_owner_id: uuid.UUID | None
     reliability_owner_id: uuid.UUID | None
     request_id: str | None
+    idempotency_key: str | None
 
 
 async def create_pipeline(
@@ -326,6 +332,7 @@ async def create_pipeline(
     business_owner_id = options.get("business_owner_id")
     reliability_owner_id = options.get("reliability_owner_id")
     request_id = options.get("request_id")
+    idempotency_key = options.get("idempotency_key")
     if folder_id is not None:
         from farna.db.models.pipeline_folder import PipelineFolder
 
@@ -374,6 +381,7 @@ async def create_pipeline(
         stale_run_timeout_minutes=stale_run_timeout_minutes,
         folder_id=folder_id,
         circuit_breaker_threshold=threshold,
+        idempotency_key=idempotency_key,
     )
     session.add(pipeline)
     await session.flush()
@@ -416,6 +424,48 @@ async def create_pipeline(
                 request_id=request_id,
             )
     return pipeline
+
+
+async def get_pipeline_by_idempotency_key(
+    session: AsyncSession,
+    *,
+    org_id: uuid.UUID,
+    idempotency_key: str,
+) -> Pipeline | None:
+    """Return the live pipeline carrying *idempotency_key* in *org_id*, or None.
+
+    FAR-3291: the replay lookup for ``POST /api/v1/pipelines``. Scoped to the
+    organisation (matching the ``uq_pipelines_idempotency`` unique index) and
+    excluding soft-deleted rows - a deleted pipeline is not a create replay.
+    """
+    stmt = select(Pipeline).where(
+        Pipeline.organisation_id == org_id,
+        Pipeline.idempotency_key == idempotency_key,
+        Pipeline.deleted_at.is_(None),
+    )
+    result = await session.execute(stmt)
+    return result.scalar_one_or_none()
+
+
+def pipeline_idempotency_entry_expired(
+    pipeline: Pipeline,
+    *,
+    now: datetime | None = None,
+) -> bool:
+    """True when *pipeline*'s create is older than the replay TTL."""
+    created_at = getattr(pipeline, "created_at", None)
+    if not isinstance(created_at, datetime):
+        return False
+    if created_at.tzinfo is None:
+        created_at = created_at.replace(tzinfo=UTC)
+    current = now if now is not None else datetime.now(UTC)
+    return current - created_at > PIPELINE_CREATE_IDEMPOTENCY_TTL
+
+
+async def clear_pipeline_idempotency_key(session: AsyncSession, pipeline: Pipeline) -> None:
+    """Release an expired idempotency key so a fresh create can claim it."""
+    pipeline.idempotency_key = None
+    await session.flush()
 
 
 async def get_pipeline(

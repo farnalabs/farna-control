@@ -29,7 +29,7 @@ from datetime import datetime
 from decimal import Decimal
 from typing import Annotated, Any, Literal, NoReturn, cast
 
-from fastapi import APIRouter, Depends, HTTPException, Path, Query, Request, status
+from fastapi import APIRouter, Depends, Header, HTTPException, Path, Query, Request, status
 from pydantic import (
     BaseModel,
     Field,
@@ -151,13 +151,16 @@ from farna.db.crud.pipeline import (
     archive_pipeline,
     check_pipeline_name_available,
     circuit_breaker_threshold_change_allowed,
+    clear_pipeline_idempotency_key,
     clone_pipeline,
     create_pipeline,
     get_pipeline,
+    get_pipeline_by_idempotency_key,
     get_pipeline_graph,
     list_pipelines,
     normalize_circuit_breaker_threshold,
     pause_pipeline,
+    pipeline_idempotency_entry_expired,
     replace_pipeline_graph,
     restore_pipeline,
     resume_pipeline,
@@ -3405,10 +3408,12 @@ async def list_pipelines_endpoint(
 @handle_db_errors("pipelines.create")
 async def create_pipeline_endpoint(
     req: PipelineCreate,
+    request: Request,
     session: Annotated[AsyncSession, Depends(get_db_session)],
     # any_credential: declarative apply (FAR-681) creates pipelines with mk_
     # org API keys; roles are clamped to the key's live membership.
     principal: TenantPrincipal = require_permission_any_credential("pipeline.create"),
+    idempotency_key: Annotated[str | None, Header(alias="Idempotency-Key", min_length=1, max_length=128)] = None,
 ) -> PipelineResponse:
     try:
         # FAR-1163: ceiling >= default must hold for the CREATE-time values.
@@ -3436,35 +3441,72 @@ async def create_pipeline_endpoint(
             raise CircuitBreakerThresholdChangeDenied(previous=None, new=new_threshold)
         async with session.begin():
             await _set_rls_context(session, principal)
+            # FAR-3291: Idempotency-Key replay. A live entry (within the TTL)
+            # returns the original pipeline without writing a second row; an
+            # expired entry does not replay, so its key is released before the
+            # fresh create claims it.
+            if idempotency_key is not None:
+                existing = await get_pipeline_by_idempotency_key(
+                    session,
+                    org_id=principal.organisation_id,
+                    idempotency_key=idempotency_key,
+                )
+                if existing is not None:
+                    if not pipeline_idempotency_entry_expired(existing):
+                        # No state change: suppress the duplicate
+                        # pipeline_created success audit event on the replay.
+                        request.state.audit_no_change = True
+                        return _pipeline_response(existing)
+                    await clear_pipeline_idempotency_key(session, existing)
             await validate_owner_team_for_create(session, principal, req.owner_team_id)
-            pipeline = await create_pipeline(
-                session,
-                org_id=principal.organisation_id,
-                name=req.name,
-                account_id=principal.account_id,
-                description=req.description,
-                visibility=req.visibility,
-                owner_team_id=req.owner_team_id,
-                max_concurrent_runs=req.max_concurrent_runs,
-                lock_wait_timeout_seconds=req.lock_wait_timeout_seconds,
-                node_timeout_seconds=req.node_timeout_seconds,
-                hitl_review_window_seconds=req.hitl_review_window_seconds,
-                queue_timeout_seconds=req.queue_timeout_seconds,
-                run_context_defaults=req.run_context_defaults,
-                default_autonomy_level=req.default_autonomy_level,
-                max_autonomy_level=req.max_autonomy_level,
-                max_duration_seconds=req.max_duration_seconds,
-                stale_run_timeout_minutes=req.stale_run_timeout_minutes,
-                folder_id=req.folder_id,
-                circuit_breaker_threshold=req.circuit_breaker_threshold,
-                business_owner_id=req.business_owner_id,
-                reliability_owner_id=req.reliability_owner_id,
-                request_id=getattr(principal, "request_id", None),
-            )
-            if req.retry_policy is not None:
-                # The model default ({}) applies when omitted; an explicit value
-                # is persisted on the returned ORM row within this transaction.
-                pipeline.retry_policy = req.retry_policy
+            try:
+                async with session.begin_nested():
+                    pipeline = await create_pipeline(
+                        session,
+                        org_id=principal.organisation_id,
+                        name=req.name,
+                        account_id=principal.account_id,
+                        description=req.description,
+                        visibility=req.visibility,
+                        owner_team_id=req.owner_team_id,
+                        max_concurrent_runs=req.max_concurrent_runs,
+                        lock_wait_timeout_seconds=req.lock_wait_timeout_seconds,
+                        node_timeout_seconds=req.node_timeout_seconds,
+                        hitl_review_window_seconds=req.hitl_review_window_seconds,
+                        queue_timeout_seconds=req.queue_timeout_seconds,
+                        run_context_defaults=req.run_context_defaults,
+                        default_autonomy_level=req.default_autonomy_level,
+                        max_autonomy_level=req.max_autonomy_level,
+                        max_duration_seconds=req.max_duration_seconds,
+                        stale_run_timeout_minutes=req.stale_run_timeout_minutes,
+                        folder_id=req.folder_id,
+                        circuit_breaker_threshold=req.circuit_breaker_threshold,
+                        business_owner_id=req.business_owner_id,
+                        reliability_owner_id=req.reliability_owner_id,
+                        request_id=getattr(principal, "request_id", None),
+                        idempotency_key=idempotency_key,
+                    )
+                    if req.retry_policy is not None:
+                        # The model default ({}) applies when omitted; an explicit
+                        # value is persisted on the returned ORM row within this
+                        # transaction.
+                        pipeline.retry_policy = req.retry_policy
+            except IntegrityError as exc:
+                # FAR-3291: two concurrent creates with the same key race on
+                # uq_pipelines_idempotency; the savepoint rolled the loser back,
+                # so re-read and return the winner. Any other integrity error
+                # (including the FAR-3290 name conflict) propagates unchanged.
+                if idempotency_key is None or not _is_pipeline_idempotency_conflict(exc):
+                    raise
+                replay = await get_pipeline_by_idempotency_key(
+                    session,
+                    org_id=principal.organisation_id,
+                    idempotency_key=idempotency_key,
+                )
+                if replay is None:
+                    raise
+                request.state.audit_no_change = True
+                pipeline = replay
     except CircuitBreakerThresholdChangeDenied as exc:
         await _deny_threshold_change(session, principal=principal, pipeline_id=None, exc=exc)
     except ProgrammingError as exc:
@@ -5437,6 +5479,20 @@ def _is_pipeline_name_conflict(exc: IntegrityError) -> bool:
         return False
     text_ = str(exc.orig).lower()
     return "uq_pipelines_org_name" in text_ or "pipelines.name" in text_
+
+
+def _is_pipeline_idempotency_conflict(exc: IntegrityError) -> bool:
+    """True when ``exc`` is the (organisation_id, idempotency_key) unique violation.
+
+    PostgreSQL names the partial unique index ``uq_pipelines_idempotency``;
+    SQLite (the test backend) reports the indexed columns instead.
+    """
+    if exc.orig is None:
+        return False
+    text_ = str(exc.orig).lower()
+    if "uq_pipelines_idempotency" in text_:
+        return True
+    return "pipelines.organisation_id" in text_ and "pipelines.idempotency_key" in text_
 
 
 async def _clone_source_or_404(
