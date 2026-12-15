@@ -45,7 +45,7 @@ Schema v2 adds these top-level fields (all covered by the ed25519 signature):
 | `manifest_version` | int | `2` for new manifests; `1` is still accepted. |
 | `latest_version` | string | The release's plain version, e.g. `0.4.7`. |
 | `channel` | string | Release channel, e.g. `stable`. |
-| `minimum_upgrade_from` | string | The release a direct upgrade into this release is supported from, published as a release fact (ADR 072, *Schema/release skew is never a boot refusal*). It does not gate a boot and does not restrict which release may run against the schema. Empty string means "no declared floor". |
+| `minimum_upgrade_from` | string | The oldest release a direct upgrade into this release is supported from, computed from the release-stop record (`release_floor`) and published as a release fact (ADR 072, *Schema/release skew is never a boot refusal*). It does not gate a boot and does not restrict which release may run against the schema. The parser still accepts an empty string ("no declared floor") from an older or hand-authored manifest. |
 | `release_date` | string | ISO date the release was cut, e.g. `2026-12-10`. |
 | `notes_url` | string | Where the operator reads the release notes. |
 | `advisories` | list | Security advisories (see below). |
@@ -81,8 +81,13 @@ Each advisory is an object with `identifier`, `severity`, `fixed_in`,
 ```
 
 The manifest is emitted at release time by `.github/workflows/bundle-release.yml`
-(which passes `latest_version`, `channel` - `stable` - `minimum_upgrade_from`
-(from `MINIMUM_UPGRADE_FROM`, default empty), `release_date` and `notes_url`).
+(which passes `latest_version`, `channel` - `stable` - `minimum_upgrade_from`,
+`release_date` and `notes_url`). `minimum_upgrade_from` is computed from the
+committed release-stop record by `farna.schema_release.query.release_floor`: the
+oldest release from which a direct upgrade into this release is supported, or
+its immediate predecessor when it declares no upgrade stop (an additive release
+keeps the floor at its predecessor, ADR 072 Decision 5). The version being cut
+is not a tagged stop yet, so for it the floor is the newest published release.
 
 ## Feed envelope (what a feed URL must return)
 

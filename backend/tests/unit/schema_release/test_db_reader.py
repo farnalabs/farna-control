@@ -14,7 +14,7 @@ import pytest
 from sqlalchemy import create_engine, text
 from sqlalchemy.engine import Engine
 
-from farna.schema_release.db_reader import read_alembic_revisions, read_stored_release
+from farna.schema_release.db_reader import SOURCE_IDENTITY, read_alembic_revisions, read_release_identity, read_stored_release
 
 #: Statements that read and never write. SQLite's dialect issues a read-only
 #: ``PRAGMA read_uncommitted`` while initialising; everything else that is not a
@@ -98,6 +98,22 @@ def test_the_guard_rejects_a_non_select_statement() -> None:
     finally:
         engine.dispose()
         connection.close()
+
+
+def test_read_release_identity_reads_the_stamped_record_select_only() -> None:
+    connection = _sqlite_with_schema()
+    connection.execute("CREATE TABLE schema_release (id SMALLINT PRIMARY KEY, release VARCHAR(32) NOT NULL, stamped_at TEXT NOT NULL)")
+    connection.execute("INSERT INTO schema_release VALUES (1, '0.4.9', '2026-12-13T00:00:00Z')")
+    connection.commit()
+    engine = _guarded_engine(connection)
+    try:
+        with engine.connect() as sqlalchemy_connection:
+            release, source = read_release_identity(sqlalchemy_connection)
+    finally:
+        engine.dispose()
+        connection.close()
+    assert release == "0.4.9"
+    assert source == SOURCE_IDENTITY
 
 
 def test_read_stored_release_reads_a_running_version() -> None:

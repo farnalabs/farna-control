@@ -5,6 +5,8 @@
  * fuzzing surfaces defects our Playwright/BDD/Vitest suites and the agentic
  * browser explorers miss. Nightly only, never a PR gate - see README.md.
  *
+ * FAR-3335: a change to this file triggers the pre-push vue-tsc gate.
+ *
  * The target is the public demo, which auto-logs-in a viewer-scoped user and
  * needs no credentials. Every mutation it attempts is *expected* to return
  * 403, so a bare "no 4xx" property is pure noise here.
@@ -30,9 +32,9 @@
  * Together: 5xx anywhere, 4xx on GET navigations only. A 4xx from an API
  * request this fuzzer chose to mutate is deliberately NOT a violation.
  *
- * THE TWO DEMO-SPECIFIC GUARDS, AND WHY THEY EXIST
- * ------------------------------------------------
- * Both were added after measured runs, never speculatively:
+ * THE THREE DEMO-SPECIFIC GUARDS, AND WHY THEY EXIST
+ * --------------------------------------------------
+ * All three were added after measured runs, never speculatively:
  *
  *  1. The sign-out trap. The demo sidebar's Sign out control is a one-way
  *     door: it clears the token, reloads, and lands on `/login`, which has no
@@ -55,6 +57,14 @@
  *     legitimate (the auto-login handshake may pass through it), so the
  *     property only constrains the run after authentication has been
  *     observed.
+ *  3. A silent filter failure. The filter matches a UI label, so a wrong or
+ *     stale predicate would quietly stop removing the click and the run would
+ *     still exit 0. `noSignOutClicks` (below) reads the *executed* action
+ *     (`state.lastAction`) through the same fingerprint predicate, so any
+ *     sign-out click that gets past the filter fails the run and names the
+ *     control. It is a guard for the filter's wiring, not for the label: both
+ *     share one predicate, so renaming the control blinds both, and that case
+ *     is caught one step later by guard 2 when the page lands on `/login`.
  *
  * KNOWN LIMITATION: the browser keeps at most ~250 resource-timing entries per
  * document (Chrome's default `resource_timing_buffer_size`), so a long run can
@@ -137,6 +147,24 @@ type RuntimeClickFingerprint = {
 };
 
 /**
+ * Whether a click fingerprint names the demo's Sign out control.
+ *
+ * One predicate, used by both the action filter and the `noSignOutClicks`
+ * property, so the two can never drift apart: a click the filter fails to
+ * remove is exactly a click the property sees.
+ */
+function isSignOutFingerprint(
+    fingerprint: RuntimeClickFingerprint,
+): boolean {
+    return (
+        isSignOutLabel(fingerprint.accessible_name ?? null) ||
+        isSignOutLabel(fingerprint.accessibleName ?? null) ||
+        isSignOutLabel(fingerprint.text_content ?? null) ||
+        isSignOutLabel(fingerprint.textContent ?? null)
+    );
+}
+
+/**
  * Whether a generated action would click the demo's Sign out control.
  *
  * Bombadil fingerprints every clickable element with (among other fields) its
@@ -149,12 +177,7 @@ function isSignOutClick(action: ActionTemplate): boolean {
     }
     const fingerprint = action.Click.fingerprint as unknown as
         RuntimeClickFingerprint;
-    return (
-        isSignOutLabel(fingerprint.accessible_name ?? null) ||
-        isSignOutLabel(fingerprint.accessibleName ?? null) ||
-        isSignOutLabel(fingerprint.text_content ?? null) ||
-        isSignOutLabel(fingerprint.textContent ?? null)
-    );
+    return isSignOutFingerprint(fingerprint);
 }
 
 /**
@@ -166,6 +189,57 @@ function isSignOutClick(action: ActionTemplate): boolean {
  */
 export const actionsWithoutSignOut = defaultActions.filter(
     (action) => !isSignOutClick(action),
+);
+
+/**
+ * The label of the sign-out click the runtime last performed, or null when the
+ * last action was not a click on the sign-out control.
+ *
+ * This reads `state.lastAction` - the action the browser actually executed -
+ * rather than a template from a generator, so it observes what happened rather
+ * than what was offered. It reuses `isSignOutFingerprint`, the same predicate
+ * the filter above uses.
+ */
+const observedSignOutClick = extract((state: State) => {
+    const action = state.lastAction;
+    if (action === null || !isAction(action, "Click")) {
+        return null;
+    }
+    const fingerprint = action.Click.fingerprint as unknown as
+        RuntimeClickFingerprint;
+    if (!isSignOutFingerprint(fingerprint)) {
+        return null;
+    }
+    return (
+        fingerprint.text_content ??
+        fingerprint.textContent ??
+        fingerprint.accessible_name ??
+        fingerprint.accessibleName ??
+        "(unlabelled)"
+    );
+});
+
+/**
+ * Guard for the action filter: the run must never observe a click on the
+ * demo's Sign out control.
+ *
+ * `actionsWithoutSignOut` removes that click from the generator, so under
+ * normal operation this property is inert. It exists so a filter failure is
+ * loud instead of silent. If the click is offered anyway - the generator is
+ * swapped for the unfiltered defaults, the filter's predicate stops matching
+ * the generated template while the executed action still matches, or another
+ * action source is added - the run fails on the next state, naming the control
+ * it clicked, rather than quietly spending the night on the login form.
+ *
+ * Residual risk, stated plainly: the filter and this property share one label
+ * predicate, so renaming the control in the UI blinds both at once. That case
+ * is still loud one step later, through `noReturnToLoginAfterAuthenticated` -
+ * a sign-out click lands on `/login`. This property shortens the path from
+ * "a wasted night" to "a named violation", it does not widen what the label
+ * predicate can recognise.
+ */
+export const noSignOutClicks = always(
+    () => observedSignOutClick.current === null,
 );
 
 /**

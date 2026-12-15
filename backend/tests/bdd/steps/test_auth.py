@@ -649,7 +649,7 @@ def cross_org_run(
     """
     pipeline_id = uuid.uuid5(ORG_ID, pipeline_name)
 
-    with patch("farna.api.routes.runs.get_pipeline") as mock_get:
+    with patch("farna.api.services.run_application.get_pipeline") as mock_get:
         mock_get.return_value = None
         resp = alt_org_client.post(
             "/api/v1/runs",

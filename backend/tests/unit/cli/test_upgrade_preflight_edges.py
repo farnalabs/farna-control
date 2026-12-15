@@ -95,10 +95,19 @@ def test_current_release_override_is_honoured(tmp_path: Path) -> None:
 
 
 def test_stored_running_version_is_a_fallback_for_an_unrecorded_revision(tmp_path: Path) -> None:
-    db = _db(tmp_path / "stored.db", ["0376_run_events"], system_config='{"running_version": "0.4.0"}')
+    # A revision that is in neither the tagged revision map nor this release's
+    # head is "unrecorded", so the update-check echo is the only identity left.
+    db = _db(tmp_path / "stored.db", ["0000_unknown_revision"], system_config='{"running_version": "0.4.0"}')
     result = _invoke(db, "--target-release", "0.4.0")
     assert result.exit_code == 0
     assert "release 0.4.0 (system_config)" in result.output
+
+
+def test_the_revision_map_is_used_for_a_non_stop_revision(tmp_path: Path) -> None:
+    db = _db(tmp_path / "mapped.db", ["0376_run_events"])
+    result = _invoke(db, "--target-release", "0.4.10")
+    assert result.exit_code == 0
+    assert "release 0.4.10 (record)" in result.output
 
 
 def test_an_unreadable_tree_on_a_fresh_database_is_reported(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:

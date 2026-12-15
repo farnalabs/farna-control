@@ -42,7 +42,7 @@ async function mockFeedbackInboxApi(page: Page, detailStatus: number) {
 
 test.describe('Feedback Inbox', { tag: "@regression" }, () => {
   test('page loads with correct heading', { tag: "@regression" }, async ({ page, env }) => {
-    test.skip(!isDevModeTarget(env), 'Route is dev-mode-gated (private_preview); only runs on a dev-mode target')
+    test.skip(!isDevModeTarget(env), 'Route is dev-mode-gated (unreleased); only runs on a dev-mode target')
     await loginAsAdmin(page, env)
     await mockFeedbackInboxApi(page, 200)
     await page.goto('/feedback/inbox')
@@ -51,7 +51,7 @@ test.describe('Feedback Inbox', { tag: "@regression" }, () => {
   })
 
   test('filter controls carry i18n aria-labels', { tag: "@regression" }, async ({ page, env }) => {
-    test.skip(!isDevModeTarget(env), 'Route is dev-mode-gated (private_preview); only runs on a dev-mode target')
+    test.skip(!isDevModeTarget(env), 'Route is dev-mode-gated (unreleased); only runs on a dev-mode target')
     await loginAsAdmin(page, env)
     await mockFeedbackInboxApi(page, 200)
     await page.goto('/feedback/inbox')
@@ -65,7 +65,7 @@ test.describe('Feedback Inbox', { tag: "@regression" }, () => {
   })
 
   test('expandable row exposes aria-expanded and the decorative chevron is aria-hidden', { tag: "@regression" }, async ({ page, env }) => {
-    test.skip(!isDevModeTarget(env), 'Route is dev-mode-gated (private_preview); only runs on a dev-mode target')
+    test.skip(!isDevModeTarget(env), 'Route is dev-mode-gated (unreleased); only runs on a dev-mode target')
     await loginAsAdmin(page, env)
     await mockFeedbackInboxApi(page, 200)
     await page.goto('/feedback/inbox')
@@ -80,7 +80,7 @@ test.describe('Feedback Inbox', { tag: "@regression" }, () => {
   })
 
   test('detail error box uses role=alert', { tag: "@regression" }, async ({ page, env }) => {
-    test.skip(!isDevModeTarget(env), 'Route is dev-mode-gated (private_preview); only runs on a dev-mode target')
+    test.skip(!isDevModeTarget(env), 'Route is dev-mode-gated (unreleased); only runs on a dev-mode target')
     await loginAsAdmin(page, env)
     await mockFeedbackInboxApi(page, 500)
     await page.goto('/feedback/inbox')
@@ -93,7 +93,7 @@ test.describe('Feedback Inbox', { tag: "@regression" }, () => {
   })
 
   test('annotation result message uses role=status and aria-live=polite', { tag: "@regression" }, async ({ page, env }) => {
-    test.skip(!isDevModeTarget(env), 'Route is dev-mode-gated (private_preview); only runs on a dev-mode target')
+    test.skip(!isDevModeTarget(env), 'Route is dev-mode-gated (unreleased); only runs on a dev-mode target')
     await loginAsAdmin(page, env)
     await mockFeedbackInboxApi(page, 200)
     await page.goto('/feedback/inbox')

@@ -14,7 +14,6 @@ an ADR 047 follow-up (Phase 3 documents the runner-default grant).
 """
 
 import logging
-import re
 import uuid
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
@@ -31,6 +30,12 @@ from farna.api.constants import MSG_RESOURCE_ALREADY_EXISTS
 from farna.api.db_error_handling import raise_session_contract_error
 from farna.api.dependencies import get_db_session
 from farna.api.routes.admin import _raise_bg_pgcode
+from farna.api.scim.errors import ScimJSONResponse, scim_error_body
+from farna.api.scim.patch import (
+    GroupPatchTarget,
+    apply_group_patch_operations,
+    apply_user_patch_operations,
+)
 from farna.auth.jwt import TenantPrincipal
 from farna.auth.scim_auth import ScimPrincipal, get_scim_principal, require_scim_feature
 from farna.core.audit_coverage import (
@@ -70,7 +75,6 @@ from farna.db.models.account import Account
 from farna.db.models.team import Team
 from farna.db.rls import set_rls_org
 from farna.scim.schema import (
-    ERROR_SCHEMA_URN,
     GROUP_SCHEMA,
     LIST_RESPONSE_SCHEMA_URN,
     SERVICE_PROVIDER_CONFIG_SCHEMA_URN,
@@ -112,7 +116,16 @@ _SCIM_MACHINE_ACCOUNT_ID = uuid.UUID(int=0)
 _REASON_BREAK_GLASS_PROTECTED = "break_glass_protected"
 
 
-router = APIRouter(prefix="/scim/v2", tags=["scim"])
+# Every SCIM route renders success and failure as ``application/scim+json``;
+# each route's handler is wrapped by ``install_scim_error_rendering`` in
+# ``farna.api.main`` (where the router is mounted) so an exception raised by
+# the handler or any dependency (auth, plan gate, request validation) becomes
+# the one SCIM error document.
+router = APIRouter(
+    prefix="/scim/v2",
+    tags=["scim"],
+    default_response_class=ScimJSONResponse,
+)
 
 
 # ── Helpers ──────────────────────────────────────────────────────────
@@ -121,14 +134,17 @@ router = APIRouter(prefix="/scim/v2", tags=["scim"])
 _log = logging.getLogger(__name__)
 
 
-def _scim_error(status_code: int, detail: str) -> HTTPException:
+def _scim_error(status_code: int, detail: str, scim_type: str | None = None) -> HTTPException:
+    """Build the one SCIM error exception the route wrapper renders.
+
+    The envelope comes from the shared :func:`scim_error_body` builder so the
+    route layer and the renderer cannot drift. ``scim_type`` is the RFC 7644
+    keyword (``invalidFilter``, ``noTarget`` ...) where the failure names one;
+    the wrapper fills a status-appropriate default when it is omitted.
+    """
     return HTTPException(
         status_code=status_code,
-        detail={
-            "schemas": [ERROR_SCHEMA_URN],
-            "detail": detail,
-            "status": str(status_code),
-        },
+        detail=scim_error_body(status_code, detail, scim_type),
     )
 
 
@@ -850,95 +866,6 @@ async def replace_user(
     return _user_to_scim(account, _get_base_url(settings), active=active)
 
 
-def _apply_user_replace_op(account: Account, op: ScimPatchOperation) -> tuple[bool, bool]:
-    """Apply a ``replace`` PATCH operation to a user.
-
-    Returns ``(deactivate_requested, activate_requested)``. FAR-3229: never
-    writes ``account.active``. SCIM active is MEMBERSHIP-scoped, so the caller
-    revives or tombstones the per-org membership from these flags;
-    ``accounts.active`` is an operator-only global ban and a SCIM PATCH must
-    not lift or apply one. Only the non-identity email/name fields mutate here
-    (still account-global for single-organisation Beta).
-    """
-    deactivate_requested = False
-    activate_requested = False
-    if isinstance(op.value, dict):
-        if "userName" in op.value:
-            account.email = str(op.value["userName"])
-        if "active" in op.value:
-            active = bool(op.value["active"])
-            deactivate_requested = not active
-            activate_requested = active
-        name_data = op.value.get("name")
-        if isinstance(name_data, dict):
-            given = name_data.get("givenName") or ""
-            family = name_data.get("familyName") or ""
-            formatted = name_data.get("formatted") or (given + " " + family).strip()
-            account.display_name = str(formatted).strip()
-    if op.path == "active":
-        active = bool(op.value)
-        deactivate_requested = deactivate_requested or not active
-        activate_requested = activate_requested or active
-    return deactivate_requested, activate_requested
-
-
-def _apply_user_remove_op(account: Account, op: ScimPatchOperation) -> tuple[bool, bool]:  # NOSONAR S1172 - uniform op-dispatch signature with the add/replace arms; this arm never mutates the account
-    """Apply a ``remove`` PATCH operation; returns ``(deactivate, activate)``.
-
-    Removing ``active`` is a deactivation request; a ``remove`` never activates.
-    FAR-3229: no ``accounts.active`` write happens on this ORM object.
-    """
-    return op.path == "active", False
-
-
-def _apply_user_add_op(account: Account, op: ScimPatchOperation) -> tuple[bool, bool]:
-    """Apply an ``add`` PATCH operation; returns ``(deactivate, activate)``.
-
-    FAR-3229: no ``accounts.active`` write; only email/name are applied, and
-    the returned flags drive the membership-scoped (de)activation.
-    """
-    deactivate_requested = False
-    activate_requested = False
-    if isinstance(op.value, dict):
-        if "userName" in op.value:
-            account.email = str(op.value["userName"])
-        if "active" in op.value:
-            active = bool(op.value["active"])
-            deactivate_requested = not active
-            activate_requested = active
-    elif op.path == "active":
-        active = bool(op.value)
-        deactivate_requested = not active
-        activate_requested = active
-    return deactivate_requested, activate_requested
-
-
-def _apply_user_patch_ops(account: Account, operations: list[ScimPatchOperation]) -> tuple[bool, bool]:
-    """Apply SCIM User PATCH operations to an account.
-
-    Returns ``(deactivate_requested, activate_requested)``; the caller revives
-    or tombstones the org membership from them. When both flags are set, a
-    deactivation wins (fail safe).
-    """
-    deactivate_requested = False
-    activate_requested = False
-    for op in operations:
-        if op.op not in ("replace", "remove", "add"):
-            raise _scim_error(
-                status.HTTP_400_BAD_REQUEST,
-                f"Unsupported PATCH operation '{op.op}'. Supported: replace, remove, add",
-            )
-        if op.op == "replace":
-            op_deactivate, op_activate = _apply_user_replace_op(account, op)
-        elif op.op == "remove":
-            op_deactivate, op_activate = _apply_user_remove_op(account, op)
-        else:
-            op_deactivate, op_activate = _apply_user_add_op(account, op)
-        deactivate_requested = op_deactivate or deactivate_requested
-        activate_requested = op_activate or activate_requested
-    return deactivate_requested, activate_requested
-
-
 @router.patch(
     "/Users/{user_id}",
     dependencies=[
@@ -971,10 +898,10 @@ async def patch_user(
             account = await scim_get_user(session, principal.organisation_id, user_id)
             account = _require_human_scim_user(account, user_id, request)
 
-            deactivate_requested, activate_requested = _apply_user_patch_ops(account, req.Operations)
-            if deactivate_requested:
+            outcome = apply_user_patch_operations(account, USER_SCHEMA, req.Operations)
+            if outcome.deactivate_requested:
                 account = await _deactivate_scim_user(session, principal.organisation_id, user_id)
-            elif activate_requested:
+            elif outcome.activate_requested:
                 # FAR-3229: an explicit ``active=true`` revives a tombstoned
                 # membership, so re-enabling is not a no-op that echoes false.
                 account = await scim_update_user(
@@ -1479,92 +1406,6 @@ async def replace_group(
     return _group_to_scim(group, members, base_url)
 
 
-def _parse_member_uuid(value: Any) -> uuid.UUID | None:
-    try:
-        return uuid.UUID(str(value))
-    except ValueError:
-        return None
-
-
-async def _replace_group_members(session: AsyncSession, group: Any, members_value: Any, org_id: uuid.UUID) -> None:
-    existing = await scim_list_group_members(session, group.id)
-    for em in existing:
-        await scim_remove_group_member(session, group.id, em.account_id)
-    for uid in _iter_member_uuids(members_value):
-        user = await scim_get_user(session, org_id, uid)
-        if not _skip_undisclosable_member(user):
-            await scim_add_group_member(
-                session,
-                org_id=org_id,
-                team_id=group.id,
-                user_id=uid,
-            )
-
-
-async def _apply_replace_group_op(session: AsyncSession, group: Any, op: Any, org_id: uuid.UUID) -> None:
-    if not isinstance(op.value, dict):
-        return
-    if "displayName" in op.value:
-        await scim_update_group(session, group, name=str(op.value["displayName"]))
-    if "members" in op.value and isinstance(op.value["members"], list):
-        await _replace_group_members(session, group, op.value["members"], org_id)
-
-
-def _iter_member_uuids(values: Any) -> list[uuid.UUID]:
-    if isinstance(values, dict):
-        values = [values]
-    result: list[uuid.UUID] = []
-    if isinstance(values, list):
-        for m in values:
-            if isinstance(m, dict) and "value" in m:
-                uid = _parse_member_uuid(m["value"])
-                if uid is not None:
-                    result.append(uid)
-    return result
-
-
-async def _apply_add_group_op(session: AsyncSession, group: Any, op: Any, org_id: uuid.UUID) -> None:
-    if op.path == "members" or op.path is None:
-        for uid in _iter_member_uuids(op.value):
-            user = await scim_get_user(session, org_id, uid)
-            if not _skip_undisclosable_member(user):
-                await scim_add_group_member(
-                    session,
-                    org_id=org_id,
-                    team_id=group.id,
-                    user_id=uid,
-                )
-
-
-async def _remove_member_by_path(session: AsyncSession, group: Any, path: str) -> None:
-    # Extract user ID from path: members[value eq "uuid"]
-    m = re.search(r'value\s+eq\s+"([^"]+)"', path)
-    if m:
-        uid = _parse_member_uuid(m.group(1))
-        if uid is not None:
-            await scim_remove_group_member(session, group.id, uid)
-
-
-async def _remove_members_from_value(session: AsyncSession, group: Any, value: Any) -> None:
-    if isinstance(value, dict) and "value" in value:
-        uid = _parse_member_uuid(value["value"])
-        if uid is not None:
-            await scim_remove_group_member(session, group.id, uid)
-    elif isinstance(value, list):
-        for item in value:
-            if isinstance(item, dict) and "value" in item:
-                uid = _parse_member_uuid(item["value"])
-                if uid is not None:
-                    await scim_remove_group_member(session, group.id, uid)
-
-
-async def _apply_remove_group_op(session: AsyncSession, group: Any, op: Any) -> None:
-    if op.path and op.path.startswith("members"):
-        await _remove_member_by_path(session, group, op.path)
-    elif op.value:
-        await _remove_members_from_value(session, group, op.value)
-
-
 async def _build_group_member_refs(session: AsyncSession, group: Any, base_url: str) -> list[dict[str, str]]:
     memberships = await scim_list_group_members(session, group.id)
     return [group_member_ref(str(m.account_id), base_url) for m in memberships]
@@ -1602,18 +1443,36 @@ async def patch_group(
             if group is None:
                 raise _scim_error(status.HTTP_404_NOT_FOUND, f"Group {group_id} not found")
 
-            for op in req.Operations:
-                if op.op not in ("replace", "remove", "add"):
-                    raise _scim_error(
-                        status.HTTP_400_BAD_REQUEST,
-                        f"Unsupported PATCH operation '{op.op}'. Supported: replace, remove, add",
+            async def _rename_group(name: str) -> None:
+                await scim_update_group(session, group, name=name)
+
+            async def _list_member_ids() -> list[uuid.UUID]:
+                memberships = await scim_list_group_members(session, group.id)
+                return [membership.account_id for membership in memberships]
+
+            async def _add_member(user_id: uuid.UUID) -> None:
+                user = await scim_get_user(session, principal.organisation_id, user_id)
+                if not _skip_undisclosable_member(user):
+                    await scim_add_group_member(
+                        session,
+                        org_id=principal.organisation_id,
+                        team_id=group.id,
+                        user_id=user_id,
                     )
-                if op.op == "replace":
-                    await _apply_replace_group_op(session, group, op, principal.organisation_id)
-                elif op.op == "add":
-                    await _apply_add_group_op(session, group, op, principal.organisation_id)
-                elif op.op == "remove":
-                    await _apply_remove_group_op(session, group, op)
+
+            async def _remove_member(user_id: uuid.UUID) -> None:
+                await scim_remove_group_member(session, group.id, user_id)
+
+            await apply_group_patch_operations(
+                GroupPatchTarget(
+                    rename=_rename_group,
+                    list_member_ids=_list_member_ids,
+                    add_member=_add_member,
+                    remove_member=_remove_member,
+                ),
+                GROUP_SCHEMA,
+                req.Operations,
+            )
             base_url = _get_base_url(settings)
             members = await _build_group_member_refs(session, group, base_url)
             await append_machine_audit_event(

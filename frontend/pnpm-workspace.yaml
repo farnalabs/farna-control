@@ -543,3 +543,4 @@ minimumReleaseAgeExclude:
   - '@intlify/message-compiler@11.5.0'
   - '@intlify/shared@11.5.0'
   - 'vue-i18n@11.5.0'
+  - 'magic-string@1.5.0'

@@ -24,6 +24,7 @@ from fastapi.testclient import TestClient
 from farna.api.dependencies import _get_engine, get_db_session, get_plan_context
 from farna.api.main import app
 from farna.api.routes import runs as runs_module
+from farna.api.services import run_application as run_application_module
 from farna.api.team_scope import TEAM_BOUNDARY_VIOLATION_CODE
 from farna.auth.dependencies import get_current_tenant_user_or_api_key
 from farna.auth.jwt import TenantPrincipal, create_access_token
@@ -144,8 +145,10 @@ def _rerun(
             new=AsyncMock(return_value=SimpleNamespace(owner_team_id=pipeline.owner_team_id, visibility=pipeline.visibility)),
         ),
         patch.object(runs_module, "get_run", new=AsyncMock(return_value=source_run)),
-        patch.object(runs_module, "get_pipeline", new=AsyncMock(return_value=pipeline)),
-        patch.object(runs_module, "create_run", new=create_run),
+        # The rerun use case (pipeline load + run insertion) lives in the
+        # run-start application service, so its collaborators are patched there.
+        patch.object(run_application_module, "get_pipeline", new=AsyncMock(return_value=pipeline)),
+        patch.object(run_application_module, "create_run", new=create_run),
         patch.object(runs_module, "dispatch_run", new=dispatch),
     ):
         response = harness.client.post(

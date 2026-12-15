@@ -27,6 +27,41 @@
 /** Why a navigation was refused by a gate that can explain itself. */
 export type RoleTierLockReason = 'entitlement' | 'role' | 'system_admin'
 
+/** The locked-page reasons a disabled feature flag produces. */
+export type FeatureLockedReason =
+  | 'feature_instance'
+  | 'feature_organisation'
+  | 'feature_unknown'
+
+/**
+ * The reason a route is locked, as the locked page (`LockedRouteView`) reads
+ * it from `reason`. `feature_*` values are the flag-gate reasons; the rest are
+ * the role / entitlement / instance-admin refusals.
+ */
+export type LockedRouteReason =
+  | 'entitlement'
+  | 'role'
+  | 'system_admin'
+  | FeatureLockedReason
+
+/** A feature-flag reason that means the flag is off (not the enabled case). */
+export type DisabledFeatureFlagReason =
+  | 'disabled-by-instance'
+  | 'disabled-by-organisation'
+  | 'unknown'
+
+/** The locked-page reason for a resolved-but-disabled feature flag. */
+export function featureLockReason(reason: DisabledFeatureFlagReason): FeatureLockedReason {
+  switch (reason) {
+    case 'disabled-by-organisation':
+      return 'feature_organisation'
+    case 'disabled-by-instance':
+      return 'feature_instance'
+    case 'unknown':
+      return 'feature_unknown'
+  }
+}
+
 /**
  * Why a navigation was bounced to the dashboard. Both are deliberately silent
  * refusals whose cause cannot be stated truthfully — see the FAR notes on each
@@ -58,7 +93,7 @@ export interface RoleTierMeta {
   requiresSystemAdmin?: boolean
   requiredRoles?: readonly string[]
   requiredEntitlement?: string
-  visibility?: 'public' | 'public_preview' | 'private_preview' | 'in_dev'
+  visibility?: 'public' | 'public_preview' | 'unreleased'
 }
 
 /**
@@ -69,6 +104,11 @@ export interface RoleTierMeta {
 export interface RoleTierPlanFacts {
   loaded: boolean
   devMode: boolean
+  // FAR-535: a demo session never sees unreleased surfaces, even when the
+  // instance runs with developer mode enabled. The sidebar enforces the same
+  // rule (`isNavItemVisible`), so the router guard must refuse a direct
+  // navigation identically instead of relying on the nav to hide the link.
+  isDemoSession: boolean
   hasEntitlement: (entitlement: string) => boolean
 }
 
@@ -84,9 +124,9 @@ export interface RoleTierFacts {
   plan: RoleTierPlanFacts | null
 }
 
-/** A preview surface that is only reachable while developer mode is on. */
+/** An unreleased surface that is only reachable while developer mode is on. */
 export function isHiddenSurface(meta: RoleTierMeta | undefined): boolean {
-  return meta?.visibility === 'private_preview' || meta?.visibility === 'in_dev'
+  return meta?.visibility === 'unreleased'
 }
 
 /**
@@ -125,8 +165,15 @@ export function roleTierFacts(
  * is off (FAR-2248). The bounce is by design (FAR-542 MVP cut), but a silent
  * one is indistinguishable from a bug, so the cause is named.
  */
-export function hiddenSurfaceWarning(routeName: unknown, visibility: unknown): string {
-  return `[router] ${String(routeName)} is a ${String(visibility)} surface and dev mode is off; redirecting to the dashboard`
+export function hiddenSurfaceWarning(
+  routeName: unknown,
+  visibility: unknown,
+  demoSession = false,
+): string {
+  if (demoSession) {
+    return `[router] ${String(routeName)} is an ${String(visibility)} surface and is hidden in a demo session; redirecting to the dashboard`
+  }
+  return `[router] ${String(routeName)} is an ${String(visibility)} surface and dev mode is off; redirecting to the dashboard`
 }
 
 /**
@@ -208,11 +255,14 @@ export function decideRoleTierVisibility(facts: RoleTierFacts): RoleTierDecision
     return { outcome: 'locked', reason: 'entitlement' }
   }
 
-  if (isHiddenSurface(meta) && !plan.devMode) {
-    // FAR-2248: a hidden preview surface bounces to the dashboard by design.
+  if (isHiddenSurface(meta) && (!plan.devMode || plan.isDemoSession)) {
+    // FAR-2248: a hidden unreleased surface bounces to the dashboard by design.
     // The devMode/visibility branch is deliberately NOT flipped the way the
-    // entitlement gate is: a private_preview surface stays hidden when dev
+    // entitlement gate is: an unreleased surface stays hidden when dev
     // mode is unknown, which is the safe default for a hidden surface.
+    // FAR-535: a demo session is refused the same way even on a dev-mode
+    // instance - the sidebar hides the link, and the guard must refuse the
+    // direct navigation too.
     return { outcome: 'dashboard', reason: 'hidden_surface' }
   }
 

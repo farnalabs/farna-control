@@ -37,7 +37,7 @@
           <p class="text-sm text-muted-foreground">
             {{ $t('views.SettingsLicenseView.tier_upgrade_sentence', { currentTier: planStore.getTierLabel(licenseInfo.tier), teamTier: planStore.getTierLabel('team') }) }}
           </p>
-          <Button as="a" href="https://farna.dev/control/pricing/" target="_blank" rel="noopener noreferrer" class="mt-4 border-primary/30 hover:border-primary/60">
+          <Button as="a" :href="PRICING_URL" target="_blank" rel="noopener noreferrer" class="mt-4 border-primary/30 hover:border-primary/60">
             {{ $t('views.SettingsLicenseView.get_team_license') }}
             <ExternalLink class="h-3.5 w-3.5" />
           </Button>
@@ -208,6 +208,7 @@ import Button from '../components/ui/Button.vue'
 import { api } from '../lib/api/client'
 import { formatApiError } from '../lib/api/formatError'
 import { decodeBase64Url } from '../lib/jwt'
+import { PRICING_URL } from '../lib/pricing'
 import { usePlanStore } from '../stores/planStore'
 import PageHeader from '../components/shared/PageHeader.vue'
 import LoadingSpinner from '../components/shared/LoadingSpinner.vue'

@@ -129,7 +129,7 @@ const discoveryModeOptions = computed<RadioOption<DiscoveryMode>[]>(() => {
     options.push({
       value: 'ai_assisted',
       label: $t('views.SystemMapDetailView.mode_ai_assisted'),
-      badge: $t('views.SystemMapDetailView.beta_private_preview'),
+      badge: $t('views.SystemMapDetailView.beta_unreleased'),
       description: $t('views.SystemMapDetailView.ai_assisted_hint'),
       disabled: optionsLoaded.value && !aiDiscoveryAvailable.value,
       testid: 'system-map-discovery-mode-ai',

@@ -480,7 +480,7 @@ larger budget runs nightly in `.github/workflows/lifecycle-stateful-nightly.yml`
       authorization
       <!-- behaviour: runs-29 | tests: backend/tests/unit/api/test_run_start_team_gate.py::test_non_member_cannot_start_a_run_on_a_team_private_pipeline, backend/tests/unit/api/test_run_start_team_gate.py::test_run_start_stays_allowed, backend/tests/unit/mcp/test_trigger_pipeline_team_gate.py::test_trigger_pipeline_by_non_member_of_team_private_pipeline_is_refused -->
 - _Output Diff (`/runs/diff`, `POST /runs/diff`, `core/line_diff.py`) deferred from the
-  MVP nav (hidden via `visibility: private_preview`). Behavior detail removed for the
+  MVP nav (hidden via `visibility: unreleased`). Behavior detail removed for the
   MVP cut – restore from git history when re-enabling. See FAR-542._
 
 ## Known Gaps
