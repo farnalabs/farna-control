@@ -29,7 +29,7 @@ from sqlalchemy.exc import OperationalError, ProgrammingError
 
 from farna.api.dependencies import _get_engine, get_db_session, get_plan_context
 from farna.api.main import app
-from farna.api.routes.viewmodel import _org_feature_overrides, _resolve_license_expiry
+from farna.api.routes.viewmodel import _org_feature_overrides, _org_feature_positions, _resolve_license_expiry
 from farna.auth.dependencies import get_current_user
 from farna.auth.jwt import AuthenticatedPrincipal
 from farna.core.feature_flags import FeatureFlag, FeatureFlagRegistry
@@ -675,3 +675,115 @@ def test_org_feature_overrides_keeps_bool_entries_only() -> None:
 
     assert overrides == {"analytics_page": True}
     assert "one" not in overrides
+
+
+# ---------------------------------------------------------------------------
+# Organisation position on the plan payload (FAR-3345)
+# ---------------------------------------------------------------------------
+
+
+def test_plan_bootstrap_exposes_organisation_position_per_flag() -> None:
+    """The plan payload carries the organisation position for every flag.
+
+    Canonical positions surface as-is; legacy boolean entries map true -> on,
+    false -> off; an absent entry is None (inherit the registry default).
+    """
+    org = _make_org(
+        settings_json={
+            "feature_overrides": {
+                "analytics_page": "available",
+                "eval_system": "on",
+                "dashboard_charts": "off",
+                "webhook_trigger": True,
+                "library_collection": False,
+            }
+        }
+    )
+    plan_ctx = _plan_context(
+        [
+            _flag("analytics_page", active=True),
+            _flag("eval_system", active=True),
+            _flag("dashboard_charts", active=True),
+            _flag("webhook_trigger", active=True),
+            _flag("library_collection", active=False),
+            _flag("mcp_server", active=True),
+        ]
+    )
+
+    with _plan_client_as(_VIEWER) as client, _patch_plan_deps(org, plan_ctx):
+        resp = client.get("/api/v1/plan")
+
+    assert resp.status_code == 200
+    by_name = {f["name"]: f for f in resp.json()["flags"]}
+    assert by_name["analytics_page"]["organisation_position"] == "available"
+    assert by_name["eval_system"]["organisation_position"] == "on"
+    assert by_name["dashboard_charts"]["organisation_position"] == "off"
+    assert by_name["webhook_trigger"]["organisation_position"] == "on"
+    assert by_name["library_collection"]["organisation_position"] == "off"
+    assert by_name["mcp_server"]["organisation_position"] is None
+
+
+def test_plan_bootstrap_available_position_is_allowed() -> None:
+    """Available sets the server flag true (only Off refuses the call)."""
+    org = _make_org(settings_json={"feature_overrides": {"analytics_page": "available"}})
+    plan_ctx = _plan_context([_flag("analytics_page", active=True)])
+
+    with _plan_client_as(_VIEWER) as client, _patch_plan_deps(org, plan_ctx):
+        resp = client.get("/api/v1/plan")
+
+    flag = {f["name"]: f for f in resp.json()["flags"]}["analytics_page"]
+    assert flag["currently_active"] is True
+    assert flag["source"] == "organisation"
+    assert flag["organisation_position"] == "available"
+
+
+def test_plan_bootstrap_available_enables_a_default_off_flag() -> None:
+    org = _make_org(settings_json={"feature_overrides": {"library_collection": "available"}})
+    plan_ctx = _plan_context([_flag("library_collection", active=False)])
+
+    with _plan_client_as(_VIEWER) as client, _patch_plan_deps(org, plan_ctx):
+        resp = client.get("/api/v1/plan")
+
+    flag = {f["name"]: f for f in resp.json()["flags"]}["library_collection"]
+    assert flag["currently_active"] is True
+    assert flag["source"] == "organisation"
+    assert flag["organisation_position"] == "available"
+
+
+def test_plan_bootstrap_off_position_with_instance_kill_reports_instance() -> None:
+    """An Off position composes with an instance kill: the instance kill wins."""
+    org = _make_org(settings_json={"feature_overrides": {"analytics_page": "off"}})
+    plan_ctx = _plan_context([_flag("analytics_page", active=False, instance_available=False)])
+
+    with _plan_client_as(_VIEWER) as client, _patch_plan_deps(org, plan_ctx):
+        resp = client.get("/api/v1/plan")
+
+    flag = {f["name"]: f for f in resp.json()["flags"]}["analytics_page"]
+    assert flag["currently_active"] is False
+    assert flag["source"] == "instance"
+    assert flag["organisation_position"] == "off"
+
+
+def test_org_feature_positions_normalises_legacy_and_canonical_shapes() -> None:
+    org = _make_org(
+        settings_json={
+            "feature_overrides": {
+                "a": True,
+                "b": False,
+                "c": "available",
+                "d": "on",
+                "e": "off",
+                "junk_int": 1,
+                "junk_text": "yes",
+            }
+        }
+    )
+
+    assert _org_feature_positions(org) == {
+        "a": "on",
+        "b": "off",
+        "c": "available",
+        "d": "on",
+        "e": "off",
+    }
+    assert not _org_feature_positions(None)

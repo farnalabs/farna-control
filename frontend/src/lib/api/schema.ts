@@ -1501,7 +1501,7 @@ export interface paths {
         get?: never;
         /**
          * Set Org Feature Flag
-         * @description Set (or update) this org's override for an org-settable flag.
+         * @description Set (or update) this org's position for an org-settable flag.
          */
         put: operations["set_org_feature_flag_api_v1_admin_org_feature_flags__flag_name__put"];
         post?: never;
@@ -19189,7 +19189,10 @@ export interface components {
          *     system-level override included) before any org override is applied;
          *     ``enabled`` is the effective state after the org override; ``overridden``
          *     reports whether the org has an explicit override, so the UI can distinguish
-         *     "on by default" from "on because someone set it".
+         *     "on by default" from "on because someone set it". FAR-3345: ``position``
+         *     is the organisation's own position — ``off`` / ``available`` / ``on`` — or
+         *     ``None`` when the org has no explicit entry (legacy boolean entries read as
+         *     ``on`` / ``off``).
          */
         OrgFeatureFlagItem: {
             /** Name */
@@ -19202,16 +19205,28 @@ export interface components {
             overridden: boolean;
             /** Default */
             default: boolean;
+            /** Position */
+            position?: string | null;
         };
         /** OrgFeatureFlagListResponse */
         OrgFeatureFlagListResponse: {
             /** Flags */
             flags: components["schemas"]["OrgFeatureFlagItem"][];
         };
-        /** OrgFeatureFlagUpdateRequest */
+        /**
+         * OrgFeatureFlagUpdateRequest
+         * @description Write body for the org-admin surface FAR-3345.
+         *
+         *     Same ``position`` / legacy ``enabled`` contract as
+         *     :class:`~farna.api.routes.admin_feature_flags.ToggleFlagRequest`; kept as a
+         *     named subclass so the endpoint keeps its own request schema in the OpenAPI
+         *     document. Writes emit only the canonical position enum.
+         */
         OrgFeatureFlagUpdateRequest: {
             /** Enabled */
-            enabled: boolean;
+            enabled?: boolean | null;
+            /** Position */
+            position?: string | null;
         };
         /** OrgGuardrailsKillSwitchResponse */
         OrgGuardrailsKillSwitchResponse: {
@@ -20490,6 +20505,16 @@ export interface components {
          *     resolver that produces ``currently_active``: instance provenance comes from
          *     the instance layer's own availability, not from the folded
          *     ``currently_active``.
+         *
+         *     FAR-3345: ``organisation_position`` is the organisation's own enablement
+         *     position for this flag — ``off`` / ``available`` / ``on`` — or ``None``
+         *     when the organisation has no explicit entry (inherit the registry default).
+         *     It is the raw organisation layer (legacy boolean entries read as ``on`` /
+         *     ``off``), independent of the effective state: ``Available`` and ``On`` both
+         *     make the flag allowed (``currently_active`` true) and differ only in the
+         *     default sidebar membership, which the client decides from this field
+         *     without a second request. The effective state still comes from the shared
+         *     resolver, so an instance kill wins over any organisation position.
          */
         PlanFlagInfo: {
             /** Name */
@@ -20504,6 +20529,8 @@ export interface components {
             depends_on?: string[] | null;
             /** Source */
             source: string;
+            /** Organisation Position */
+            organisation_position?: string | null;
         };
         /** PlanInfo */
         PlanInfo: {
@@ -24827,10 +24854,20 @@ export interface components {
                 [key: string]: unknown;
             };
         };
-        /** ToggleFlagRequest */
+        /**
+         * ToggleFlagRequest
+         * @description Org override write body: ``position`` FAR-3345 or legacy ``enabled``.
+         *
+         *     ``enabled`` is kept for the admin page that still sends it; it maps
+         *     ``true`` -> ``on`` and ``false`` -> ``off``. ``position`` accepts the
+         *     three-value enum directly (``off`` / ``available`` / ``on``). Writes emit
+         *     only the new enum form regardless of which field the caller used.
+         */
         ToggleFlagRequest: {
             /** Enabled */
-            enabled: boolean;
+            enabled?: boolean | null;
+            /** Position */
+            position?: string | null;
         };
         /**
          * TrackerIntakeResponse

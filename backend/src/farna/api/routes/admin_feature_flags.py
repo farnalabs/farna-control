@@ -15,7 +15,7 @@ from typing import Any, cast
 
 from fastapi import APIRouter, Depends, HTTPException, status
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel
+from pydantic import BaseModel, model_validator
 from redis.asyncio import Redis
 from sqlalchemy.exc import ProgrammingError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -42,8 +42,11 @@ from farna.core.feature_flags import (
     RETIRED_INTERNAL_FLAGS,
     FeatureFlagRegistry,
     feature_overrides_from_settings,
+    flag_value_for_position,
+    position_from_stored,
     resolve_flag_for_flag,
     resolve_plan_context,
+    stored_position_for_bool,
 )
 from farna.core.license import get_license, verify_license_key
 from farna.db.crud.organisation import get_organisation, update_org_settings_patch
@@ -219,12 +222,39 @@ async def _read_org_overrides(session: AsyncSession, org_id: uuid.UUID) -> dict[
     return feature_overrides_from_settings(getattr(org, "settings_json", None))
 
 
-async def _write_org_override(session: AsyncSession, org_id: uuid.UUID, flag_name: str, enabled: bool) -> None:
-    """Persist ``feature_overrides[flag_name] = enabled`` in the org's settings.
+def resolve_requested_position(*, enabled: bool | None, position: str | None) -> str:
+    """Resolve a request's ``position`` / legacy ``enabled`` into a canonical position.
+
+    FAR-3345: writes emit only the three-value position enum (``off`` /
+    ``available`` / ``on``). A request may name ``position`` directly, or use
+    the legacy boolean ``enabled`` (``true`` -> ``on``, ``false`` -> ``off``).
+    At least one must be present, both together must agree, and an unknown
+    position string is refused — an invalid value raises ``ValueError``, which a
+    Pydantic validator surfaces as a 422.
+    """
+    requested: str | None = None
+    if position is not None:
+        requested = position_from_stored(position)
+        if requested is None:
+            raise ValueError(f"position must be one of off, available, on (got {position!r})")
+    from_enabled = stored_position_for_bool(enabled) if enabled is not None else None
+    if requested is not None:
+        if from_enabled is not None and requested != from_enabled:
+            raise ValueError(f"position {requested!r} conflicts with enabled={enabled!r}")
+        return requested
+    if from_enabled is None:
+        raise ValueError("either position or enabled is required")
+    return from_enabled
+
+
+async def _write_org_override(session: AsyncSession, org_id: uuid.UUID, flag_name: str, position: str) -> None:
+    """Persist ``feature_overrides[flag_name] = position`` in the org's settings.
 
     The single durable write path shared by the toggle (``PUT /{flag_name}``)
     and org-override (``PUT /{flag_name}/org-override``) endpoints, so both
-    endpoints write the same truth. Raises 404 when the org does not exist.
+    endpoints write the same truth. FAR-3345: ``position`` is the canonical
+    enum (``off`` / ``available`` / ``on``) — writes emit only the new form.
+    Raises 404 when the org does not exist.
 
     FAR-1830: emits ONLY the ``feature_overrides`` top-level key via the atomic
     patch — a whole-column write from the read below would drop every OTHER
@@ -236,7 +266,7 @@ async def _write_org_override(session: AsyncSession, org_id: uuid.UUID, flag_nam
         if not org:
             raise HTTPException(status.HTTP_404_NOT_FOUND, "Org not found")
         overrides = dict((org.settings_json or {}).get("feature_overrides", {}))
-        overrides[flag_name] = enabled
+        overrides[flag_name] = position
         await update_org_settings_patch(session, org_id, {"feature_overrides": overrides})
 
 
@@ -307,14 +337,14 @@ async def _apply_org_flag_override(
     session: AsyncSession,
     current_user: AuthenticatedPrincipal,
     flag_name: str,
-    enabled: bool,
+    position: str,
 ) -> Any:
     """Validate and persist an org-level flag override, returning the flag.
 
     Shared by the toggle (``PUT /{flag_name}``) and org-override
     (``PUT /{flag_name}/org-override``) endpoints so both apply the same
     org-id check, flag-existence check, team-tier gate, durable write and
-    cache invalidation.
+    cache invalidation. ``position`` is the canonical FAR-3345 position.
     """
     if current_user.organisation_id is None:
         raise HTTPException(
@@ -334,8 +364,8 @@ async def _apply_org_flag_override(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"Unknown feature flag: {flag_name}",
         )
-    _enforce_team_tier_gate(flag, flag_name, registry, enabled)
-    await _write_org_override(session, current_user.organisation_id, flag_name, enabled)
+    _enforce_team_tier_gate(flag, flag_name, registry, bool(flag_value_for_position(position)))
+    await _write_org_override(session, current_user.organisation_id, flag_name, position)
     await _invalidate_cache(settings, current_user.organisation_id)
     return flag
 
@@ -346,6 +376,7 @@ async def _emit_org_flag_override_audit(
     *,
     flag_name: str,
     enabled: bool | None,
+    position: str | None = None,
 ) -> None:
     """Record an org feature-flag override change on the tamper-evident audit chain.
 
@@ -379,6 +410,8 @@ async def _emit_org_flag_override_audit(
     payload: dict[str, Any] = {"flag_name": flag_name}
     if enabled is not None:
         payload["enabled"] = bool(enabled)
+        if position is not None:
+            payload["position"] = position
         event_type = _AUDIT_EVENT_FLAG_OVERRIDE_SET
     else:
         event_type = _AUDIT_EVENT_FLAG_OVERRIDE_CLEARED
@@ -643,7 +676,29 @@ async def get_feature_flag(
 
 
 class ToggleFlagRequest(BaseModel):
-    enabled: bool
+    """Org override write body: ``position`` FAR-3345 or legacy ``enabled``.
+
+    ``enabled`` is kept for the admin page that still sends it; it maps
+    ``true`` -> ``on`` and ``false`` -> ``off``. ``position`` accepts the
+    three-value enum directly (``off`` / ``available`` / ``on``). Writes emit
+    only the new enum form regardless of which field the caller used.
+    """
+
+    enabled: bool | None = None
+    position: str | None = None
+
+    @model_validator(mode="after")
+    def _normalise_position(self) -> ToggleFlagRequest:
+        self.position = resolve_requested_position(
+            enabled=self.enabled,
+            position=self.position,
+        )
+        return self
+
+    def resolved_position(self) -> str:
+        """The canonical position after validation (always set)."""
+        assert self.position is not None
+        return self.position
 
 
 class InstanceAvailabilityRequest(BaseModel):
@@ -682,20 +737,24 @@ async def toggle_feature_flag(
     returned after the durable write has committed.
     """
     try:
-        flag = await _apply_org_flag_override(settings, session, current_user, flag_name, req.enabled)
+        position = req.resolved_position()
+        enabled_bool = bool(flag_value_for_position(position))
+        flag = await _apply_org_flag_override(settings, session, current_user, flag_name, position)
         await _emit_org_flag_override_audit(
             session,
             current_user,
             flag_name=flag_name,
-            enabled=req.enabled,
+            enabled=enabled_bool,
+            position=position,
         )
         return {
             "name": flag.name,
             "description": flag.description,
             "tier": flag.tier,
-            "currently_active": resolve_flag_for_flag(flag, req.enabled).active,
+            "currently_active": resolve_flag_for_flag(flag, enabled_bool).active,
             "depends_on": flag.depends_on,
             "overridden": True,
+            "position": position,
         }
     except HTTPException:
         raise
@@ -810,9 +869,13 @@ async def get_org_flag_override(
         async with session.begin():
             org = await get_organisation(session, current_user.organisation_id)
         if not org or not org.settings_json:
-            return {"override": None}
+            return {"override": None, "position": None}
         overrides = org.settings_json.get("feature_overrides", {})
-        return {"override": overrides.get(flag_name)}
+        # FAR-3345: reads accept both shapes — a legacy boolean stored entry
+        # maps true -> on, false -> off; junk is absent. ``override`` stays the
+        # server-flag boolean (legacy consumers) and ``position`` is canonical.
+        position = position_from_stored(overrides.get(flag_name))
+        return {"override": flag_value_for_position(position), "position": position}
     except HTTPException:
         raise
     except ProgrammingError:
@@ -865,14 +928,17 @@ async def set_org_flag_override(
     session: AsyncSession = Depends(get_db_session),
 ) -> Response | dict[str, Any]:
     try:
-        await _apply_org_flag_override(settings, session, current_user, flag_name, req.enabled)
+        position = req.resolved_position()
+        enabled_bool = bool(flag_value_for_position(position))
+        await _apply_org_flag_override(settings, session, current_user, flag_name, position)
         await _emit_org_flag_override_audit(
             session,
             current_user,
             flag_name=flag_name,
-            enabled=req.enabled,
+            enabled=enabled_bool,
+            position=position,
         )
-        return {"override": req.enabled}
+        return {"override": enabled_bool, "position": position}
     except HTTPException:
         raise
     except ProgrammingError:

@@ -971,7 +971,7 @@ class TestTogglePersistence:
             body = resp.json()
             assert body["overridden"] is True
             assert body["currently_active"] is True
-            assert org.settings_json["feature_overrides"]["webhook_trigger"] is True
+            assert org.settings_json["feature_overrides"]["webhook_trigger"] == "on"
             redis_mock.delete.assert_awaited_once_with(
                 "feature-flags:00000000-0000-0000-0000-000000000001",
             )
@@ -1005,7 +1005,7 @@ class TestTogglePersistence:
         ):
             resp = client.put("/api/v1/admin/feature-flags/eval_system", json={"enabled": False})
             assert resp.status_code == 200
-            assert org.settings_json["feature_overrides"]["eval_system"] is False
+            assert org.settings_json["feature_overrides"]["eval_system"] == "off"
             listing = client.get("/api/v1/admin/feature-flags")
             assert listing.status_code == 200
             flag = next(f for f in listing.json()["flags"] if f["name"] == "eval_system")
@@ -1461,7 +1461,7 @@ class TestOrgSettingsPatchScope:
             resp = client.put("/api/v1/admin/feature-flags/webhook_trigger", json={"enabled": True})
         assert resp.status_code == 200
         assert set(captured["patch"]) == {"feature_overrides"}
-        assert captured["patch"]["feature_overrides"] == {"webhook_trigger": True}
+        assert captured["patch"]["feature_overrides"] == {"webhook_trigger": "on"}
         assert bind.await_count >= 1
         for call in bind.await_args_list:
             assert str(call.args[1]) == self._ORG_ID
@@ -1539,7 +1539,7 @@ class TestOrgFlagOverrideAudit:
         assert kwargs["event_type"] == "feature_flag_override_set"
         assert kwargs["resource_type"] == "org"
         assert kwargs["resource_id"] == self._ORG_ID
-        assert kwargs["payload"] == {"flag_name": flag_name, "enabled": enabled}
+        assert kwargs["payload"] == {"flag_name": flag_name, "enabled": enabled, "position": "on" if enabled else "off"}
         assert kwargs["log_key"] == "feature_flags.audit_append_failed"
         assert call.args[1].organisation_id == self._ORG_ID
         assert call.args[1].org_role == "admin"
@@ -2564,3 +2564,182 @@ class TestInstanceAvailabilityCacheInvalidation:
             await _invalidate_all_flag_caches(_make_settings())
 
         assert any("feature-flags.cache_invalidate_all_failed" in record.getMessage() for record in caplog.records)
+
+
+# ---------------------------------------------------------------------------
+# Three-position organisation override (FAR-3345)
+# ---------------------------------------------------------------------------
+# The org override is a three-value position enum (off / available / on).
+# Writes emit only the enum; reads accept the legacy boolean too (true -> on,
+# false -> off). Available and On both set the server flag true; they differ
+# only in the default sidebar, which is a client concern.
+
+
+class TestThreePositionOrgOverride:
+    def test_toggle_accepts_position_available_and_persists_it(self, client: TestClient) -> None:
+        org = _org_with_overrides()
+        redis_mock = AsyncMock()
+        redis_mock.get.return_value = None
+        with (
+            patch(
+                "farna.api.routes.admin_feature_flags._build_registry",
+                return_value=_mock_registry(),
+            ),
+            patch(
+                "farna.api.routes.admin_feature_flags.get_organisation",
+                new_callable=AsyncMock,
+                return_value=org,
+            ),
+            patch(
+                "farna.api.routes.admin_feature_flags.Redis.from_url",
+                new_callable=MagicMock,
+                return_value=redis_mock,
+            ),
+        ):
+            resp = client.put("/api/v1/admin/feature-flags/webhook_trigger", json={"position": "available"})
+
+        assert resp.status_code == 200
+        body = resp.json()
+        assert body["position"] == "available"
+        assert body["currently_active"] is True
+        assert body["overridden"] is True
+        assert org.settings_json["feature_overrides"]["webhook_trigger"] == "available"
+
+    def test_set_org_override_accepts_position_and_returns_override_true(self, client: TestClient) -> None:
+        org = _org_with_overrides()
+        redis_mock = AsyncMock()
+        with (
+            patch(
+                "farna.api.routes.admin_feature_flags._build_registry",
+                return_value=_mock_registry(),
+            ),
+            patch(
+                "farna.api.routes.admin_feature_flags.get_organisation",
+                new_callable=AsyncMock,
+                return_value=org,
+            ),
+            patch(
+                "farna.api.routes.admin_feature_flags.Redis.from_url",
+                new_callable=MagicMock,
+                return_value=redis_mock,
+            ),
+        ):
+            resp = client.put(
+                "/api/v1/admin/feature-flags/webhook_trigger/org-override",
+                json={"position": "available"},
+            )
+
+        assert resp.status_code == 200
+        assert resp.json() == {"override": True, "position": "available"}
+        assert org.settings_json["feature_overrides"]["webhook_trigger"] == "available"
+
+    def test_get_org_override_maps_legacy_boolean_to_position(self, client: TestClient) -> None:
+        org = MagicMock()
+        org.settings_json = {"feature_overrides": {"webhook_trigger": True, "eval_system": False}}
+        with patch(
+            "farna.api.routes.admin_feature_flags.get_organisation",
+            new_callable=AsyncMock,
+            return_value=org,
+        ):
+            on_resp = client.get("/api/v1/admin/feature-flags/webhook_trigger/org-override")
+            off_resp = client.get("/api/v1/admin/feature-flags/eval_system/org-override")
+
+        assert on_resp.status_code == 200
+        assert on_resp.json() == {"override": True, "position": "on"}
+        assert off_resp.status_code == 200
+        assert off_resp.json() == {"override": False, "position": "off"}
+
+    def test_get_org_override_reads_canonical_position(self, client: TestClient) -> None:
+        org = MagicMock()
+        org.settings_json = {"feature_overrides": {"webhook_trigger": "available"}}
+        with patch(
+            "farna.api.routes.admin_feature_flags.get_organisation",
+            new_callable=AsyncMock,
+            return_value=org,
+        ):
+            resp = client.get("/api/v1/admin/feature-flags/webhook_trigger/org-override")
+
+        assert resp.status_code == 200
+        assert resp.json() == {"override": True, "position": "available"}
+
+    def test_invalid_position_is_refused(self, client: TestClient) -> None:
+        with patch(
+            "farna.api.routes.admin_feature_flags._build_registry",
+            return_value=_mock_registry(),
+        ):
+            resp = client.put(
+                "/api/v1/admin/feature-flags/webhook_trigger",
+                json={"position": "sometimes"},
+            )
+        assert resp.status_code == 422
+
+    def test_missing_both_position_and_enabled_is_refused(self, client: TestClient) -> None:
+        with patch(
+            "farna.api.routes.admin_feature_flags._build_registry",
+            return_value=_mock_registry(),
+        ):
+            resp = client.put("/api/v1/admin/feature-flags/webhook_trigger", json={})
+        assert resp.status_code == 422
+
+    def test_conflicting_position_and_enabled_is_refused(self, client: TestClient) -> None:
+        with patch(
+            "farna.api.routes.admin_feature_flags._build_registry",
+            return_value=_mock_registry(),
+        ):
+            resp = client.put(
+                "/api/v1/admin/feature-flags/webhook_trigger",
+                json={"position": "available", "enabled": False},
+            )
+        assert resp.status_code == 422
+
+    def test_position_and_enabled_agreeing_is_accepted(self, client: TestClient) -> None:
+        org = _org_with_overrides()
+        redis_mock = AsyncMock()
+        redis_mock.get.return_value = None
+        with (
+            patch(
+                "farna.api.routes.admin_feature_flags._build_registry",
+                return_value=_mock_registry(),
+            ),
+            patch(
+                "farna.api.routes.admin_feature_flags.get_organisation",
+                new_callable=AsyncMock,
+                return_value=org,
+            ),
+            patch(
+                "farna.api.routes.admin_feature_flags.Redis.from_url",
+                new_callable=MagicMock,
+                return_value=redis_mock,
+            ),
+        ):
+            resp = client.put(
+                "/api/v1/admin/feature-flags/webhook_trigger",
+                json={"position": "on", "enabled": True},
+            )
+
+        assert resp.status_code == 200
+        assert resp.json()["position"] == "on"
+
+    def test_get_org_override_with_missing_org_is_none(self, client: TestClient) -> None:
+        with patch(
+            "farna.api.routes.admin_feature_flags.get_organisation",
+            new_callable=AsyncMock,
+            return_value=None,
+        ):
+            resp = client.get("/api/v1/admin/feature-flags/webhook_trigger/org-override")
+
+        assert resp.status_code == 200
+        assert resp.json() == {"override": None, "position": None}
+
+    def test_get_org_override_with_junk_entry_is_none(self, client: TestClient) -> None:
+        org = MagicMock()
+        org.settings_json = {"feature_overrides": {"webhook_trigger": "sometimes"}}
+        with patch(
+            "farna.api.routes.admin_feature_flags.get_organisation",
+            new_callable=AsyncMock,
+            return_value=org,
+        ):
+            resp = client.get("/api/v1/admin/feature-flags/webhook_trigger/org-override")
+
+        assert resp.status_code == 200
+        assert resp.json() == {"override": None, "position": None}
