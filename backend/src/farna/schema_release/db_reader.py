@@ -27,14 +27,18 @@ from farna.db.alignment import database_url_from_env
 
 __all__ = [
     "SOURCE_ECHO",
+    "SOURCE_HEAD",
     "SOURCE_IDENTITY",
+    "SOURCE_REVISION",
     "SOURCE_UNRECORDED",
     "SchemaReadError",
     "database_url_from_env",
     "open_read_only_engine",
     "read_alembic_revisions",
     "read_release_identity",
+    "read_release_identity_from_url",
     "read_stored_release",
+    "resolve_release_identity",
 ]
 
 if TYPE_CHECKING:
@@ -49,9 +53,12 @@ _IDENTITY_ROW_ID = 1
 _STORED_VERSION_KEYS = ("update_check.last_result", "update_check.config")
 
 #: Where a read release came from. The identity record is authoritative; the
-#: update-check echo is a best-effort fallback.
+#: update-check echo is a best-effort fallback; a database that predates both
+#: falls back to the generated revision->release map.
 SOURCE_IDENTITY = "schema_release"
 SOURCE_ECHO = "system_config"
+SOURCE_REVISION = "alembic_version"
+SOURCE_HEAD = "this release's head"
 SOURCE_UNRECORDED = "unrecorded"
 
 #: Best-effort read-only session setting for PostgreSQL (psycopg connect arg).
@@ -114,18 +121,31 @@ def read_alembic_revisions(connection: Connection) -> frozenset[str] | None:
     return frozenset(str(row[0]) for row in rows)
 
 
+def _has_table(connection: Connection, name: str) -> bool:
+    """Whether *name* exists on *connection* (without aborting a PostgreSQL transaction)."""
+    from sqlalchemy import inspect
+
+    try:
+        return bool(inspect(connection).has_table(name))
+    except SQLAlchemyError:
+        return False
+
+
 def _read_identity_release(connection: Connection) -> str | None:
     """The stamped release from ``schema_release``, or ``None`` when absent/unreadable."""
     from sqlalchemy import text
 
+    # The carrier table is introduced by migration 0379; check existence first so
+    # a pre-0379 PostgreSQL connection is not left in an aborted transaction by a
+    # failed SELECT, and so a missing table reads as "not recorded yet".
+    if not _has_table(connection, "schema_release"):
+        return None
     try:
         row = connection.execute(
             text("SELECT release FROM schema_release WHERE id = :id"),
             {"id": _IDENTITY_ROW_ID},
         ).fetchone()
     except SQLAlchemyError:
-        # The carrier table is introduced by migration 0379; absent on an older
-        # database is a legitimate "identity not recorded yet", not a fault.
         return None
     if row is None:
         return None
@@ -145,6 +165,8 @@ def _read_update_check_echo(connection: Connection) -> str | None:
     """
     from sqlalchemy import text
 
+    if not _has_table(connection, "system_config"):
+        return None
     for key in _STORED_VERSION_KEYS:
         try:
             row = connection.execute(
@@ -186,6 +208,66 @@ def read_stored_release(connection: Connection) -> str | None:
     """
     release, _source = read_release_identity(connection)
     return release
+
+
+def resolve_release_identity(
+    connection: Connection,
+    *,
+    revisions: frozenset[str] | None = None,
+    image_release: str | None = None,
+    image_head: str | None = None,
+) -> tuple[str | None, str]:
+    """The database's release identity: stamped record, echo, then revision map.
+
+    The dedicated stamped record is authoritative (the migration owner writes
+    the release that produced the schema). A database that predates the carrier
+    falls back to the update-check echo, and then to the generated
+    revision->release map (ADR 072 Open 2). A revision that is not
+    mapped but equals this image's own head identifies *image_release*; nothing
+    else is invented.
+
+    Returns ``(release, source)`` with source one of :data:`SOURCE_IDENTITY`,
+    :data:`SOURCE_ECHO`, :data:`SOURCE_REVISION`, :data:`SOURCE_HEAD` or
+    :data:`SOURCE_UNRECORDED`.
+    """
+    from .query import release_for_revision
+
+    release, source = read_release_identity(connection)
+    if release is not None:
+        return release, source
+    resolved = read_alembic_revisions(connection) if revisions is None else revisions
+    if resolved and len(resolved) == 1:
+        revision = next(iter(resolved))
+        mapped = release_for_revision(revision)
+        if mapped is not None:
+            return mapped, SOURCE_REVISION
+        if image_release is not None and image_head is not None and revision == image_head:
+            return image_release, SOURCE_HEAD
+    return None, SOURCE_UNRECORDED
+
+
+def read_release_identity_from_url(
+    url: str | None = None,
+    *,
+    image_release: str | None = None,
+    image_head: str | None = None,
+) -> tuple[str | None, str]:
+    """Read the database release identity over a read-only connection from *url*.
+
+    Opens the same read-only sync engine the preflight uses and resolves the
+    identity through :func:`resolve_release_identity`. A connectivity/URL fault
+    propagates as :class:`SchemaReadError` (or the engine's own error); callers
+    decide whether to fail open (boot) or fail closed (preflight).
+    """
+    url = url or database_url_from_env()
+    if not url:
+        return None, SOURCE_UNRECORDED
+    engine = open_read_only_engine(url)
+    try:
+        with engine.connect() as connection:
+            return resolve_release_identity(connection, image_release=image_release, image_head=image_head)
+    finally:
+        engine.dispose()
 
 
 def _running_release_from_value(value: object) -> str | None:

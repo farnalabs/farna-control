@@ -174,33 +174,33 @@ class TestNoSnapshotWhenTheTargetHeadIsApplied:
 
 
 class TestTheDowngradeGuardRunsBeforeTheSnapshot:
-    """FAR-2667 acceptance criterion 8 on the NATIVE pre-flight path.
+    """ADR 072 on the NATIVE pre-flight path.
 
-    The container entrypoint has an ordering test
-    (``test_alignment_entrypoints.py``); this is the same guarantee for
-    ``scripts/install.sh`` / ``farna-control upgrade``, which drive
-    :func:`_run_upgrade_preflight`. A database a NEWER release already migrated
-    must be refused BEFORE the dump, or the doomed upgrade writes a recovery
-    point and retention prunes the ones already on disk.
+    A readable database ahead of the target is REPORTED (direction + release
+    distance) before the dump and never refused; the snapshot still runs. An
+    unreadable probe is not a refusal either before the dump - the decisive
+    readability check re-runs after the snapshot.
     """
 
-    def test_a_database_ahead_of_the_target_is_refused_without_dumping(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    def test_a_database_ahead_of_the_target_is_reported_and_the_snapshot_still_runs(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture) -> None:
         dumps: list[Path] = []
+        snapshot = _write_snapshot(tmp_path, "recovery", schema_versions=["head-target"])
         monkeypatch.setattr(upgrade_module, "live_database_revisions", lambda _d: ["head-from-a-newer-release"])
         monkeypatch.setattr(upgrade_module, "_bundle_alembic_heads", lambda _b: {"head-target"})
         monkeypatch.setattr(upgrade_module, "_bundle_alembic_revisions", lambda _b: {"head-target"})
         # The module autouse fixture stubs check_no_downgrade; put the REAL
-        # guard back so the refusal is the production one.
+        # report back so the production skew-report path runs.
         monkeypatch.setattr(upgrade_module, "check_no_downgrade", _REAL_CHECK_NO_DOWNGRADE)
 
         def _dump(*_args: Any, **_kwargs: Any) -> Any:
             dumps.append(tmp_path)
-            raise AssertionError("a database ahead of the target must be refused BEFORE the dump")
+            return SimpleNamespace(directory=snapshot)
 
         monkeypatch.setattr(upgrade_module, "pre_upgrade_dump", _dump)
-        with pytest.raises(UpgradeError, match="DOWNGRADE"):
-            _preflight(tmp_path, skip_backup=False)
-        assert not dumps
+        with caplog.at_level("WARNING", logger="farna.launcher.upgrade"):
+            assert _preflight(tmp_path, skip_backup=False) == snapshot
+        assert dumps == [tmp_path]
+        assert "upgrade.skew_reported" in caplog.text
 
     def test_an_unknown_live_probe_dumps_before_the_guard_can_decide(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         """The one case the guard CANNOT decide before the dump: still dump."""
@@ -293,19 +293,22 @@ class TestThePendingCheckCannotBeBypassed:
         assert not captured.out.strip(), "stdout is the snapshot path the installer captures"
         assert "no migration is pending" in captured.err.lower()
 
-    def test_a_database_ahead_of_the_target_bundle_is_refused_before_the_dump(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    def test_a_database_ahead_of_the_target_bundle_is_reported_and_the_snapshot_is_taken(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture) -> None:
         """The INSTALLER's exact shape: ``main()`` -> this helper directly.
 
         ``scripts/install.sh`` runs ``python -m farna.launcher.upgrade --data-dir
-        --target-bundle``, so the FAR-2659 refusal has to happen INSIDE the
-        helper: nothing in that path calls ``_run_upgrade_preflight``.
+        --target-bundle``, so the skew report has to happen INSIDE the helper:
+        nothing in that path calls ``_run_upgrade_preflight``. ADR 072: readable
+        skew is reported, never refused, and the recovery-point snapshot still
+        runs.
         """
         monkeypatch.setattr(upgrade_module, "_bundle_alembic_revisions", lambda _bundle: {"head-target"})
         # The module autouse fixture stubs the guard; put the REAL one back.
         monkeypatch.setattr(upgrade_module, "check_no_downgrade", _REAL_CHECK_NO_DOWNGRADE)
-        with pytest.raises(UpgradeError, match="DOWNGRADE"):
-            upgrade_module.pre_upgrade_dump(tmp_path, target_bundle=tmp_path)
-        assert not self.dumps
+        with caplog.at_level("WARNING", logger="farna.launcher.upgrade"):
+            assert upgrade_module.pre_upgrade_dump(tmp_path, target_bundle=tmp_path) is not None
+        assert self.dumps == [tmp_path]
+        assert "upgrade.skew_reported" in caplog.text
 
     def test_an_unreadable_live_probe_still_dumps(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         """The guard cannot decide, so it must not refuse: dump, then let the boot decide."""

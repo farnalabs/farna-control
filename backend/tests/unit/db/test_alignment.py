@@ -40,6 +40,19 @@ def _sqlite_url_with_versions(tmp_path: Path, versions: tuple[str, ...], *, tabl
     return url
 
 
+def _sqlite_url_with_release(tmp_path: Path, versions: tuple[str, ...], release: str) -> str:
+    """Create a SQLite DB with a stamped ``schema_release`` identity row (FAR-3204)."""
+    url = _sqlite_url_with_versions(tmp_path, versions)
+    engine = create_engine(url)
+    try:
+        with engine.begin() as connection:
+            connection.execute(text("CREATE TABLE schema_release (id SMALLINT PRIMARY KEY, release VARCHAR(32) NOT NULL, stamped_at TEXT NOT NULL)"))
+            connection.execute(text("INSERT INTO schema_release VALUES (1, :release, '2026-12-15T00:00:00Z')"), {"release": release})
+    finally:
+        engine.dispose()
+    return url
+
+
 # ---------------------------------------------------------------------------
 # Pure comparison
 # ---------------------------------------------------------------------------
@@ -151,14 +164,22 @@ def test_release_revisions_contains_the_current_head() -> None:
 # ---------------------------------------------------------------------------
 
 
-def test_ensure_release_aligned_refuses_ahead(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    url = _sqlite_url_with_versions(tmp_path, (_AHEAD_REVISION,))
+def test_ensure_release_aligned_reports_ahead_without_refusing(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture) -> None:
+    """ADR 072 Decision 1: an ahead database is reported loudly, never refused."""
+    url = _sqlite_url_with_release(tmp_path, ("0378_hitl_claims_pending_expiry_redrive",), "0.4.10")
     monkeypatch.setattr(alignment, "release_revision_ids", lambda: frozenset({"0001_baseline"}))
+    monkeypatch.setattr(alignment, "app_version", lambda: "0.4.9")
 
-    with pytest.raises(alignment.DatabaseAheadError) as excinfo:
-        alignment.ensure_release_aligned(url)
+    with caplog.at_level("WARNING", logger="farna.db.alignment"):
+        result = alignment.ensure_release_aligned(url)
 
-    assert _AHEAD_REVISION in str(excinfo.value)
+    assert result.aligned is False
+    messages = "\n".join(record.getMessage() for record in caplog.records)
+    assert "DATABASE AHEAD" in messages
+    assert "0.4.10" in messages
+    assert "0.4.9" in messages
+    assert "by 1 release(s)" in messages
+    assert alignment.RECOVERY_COMMAND in messages
 
 
 def test_ensure_release_aligned_allows_behind(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -192,22 +213,42 @@ def test_refusal_message_names_database_revision_app_version_and_recovery(monkey
 # ---------------------------------------------------------------------------
 
 
-def test_main_ahead_refuses_with_distinct_status_and_one_line(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
-    """The ahead case: distinct non-zero status, one line naming both sides."""
-    url = _sqlite_url_with_versions(tmp_path, (_AHEAD_REVISION,))
+def test_main_ahead_reports_distance_and_proceeds(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    """ADR 072 Decisions 1/2: ahead is reported (direction, distance, recovery) and exits 0."""
+    url = _sqlite_url_with_release(tmp_path, (_AHEAD_REVISION,), "0.4.10")
     monkeypatch.setenv("DATABASE_ADMIN_URL", url)
     monkeypatch.delenv("DATABASE_URL", raising=False)
     monkeypatch.setattr(alignment, "release_revision_ids", lambda: frozenset({"0001_baseline"}))
-    monkeypatch.setattr(alignment, "app_version", lambda: "9.9.9")
+    monkeypatch.setattr(alignment, "app_version", lambda: "0.4.9")
 
     status = alignment.main([])
 
-    assert status == alignment.EXIT_DATABASE_AHEAD
-    assert status != 0
+    assert status == 0
     captured = capsys.readouterr()
-    assert captured.out.count("\n") == 1
+    assert "DATABASE AHEAD" in captured.out
+    assert "by 1 release(s)" in captured.out
+    assert "0.4.10" in captured.out
+    assert "0.4.9" in captured.out
+    assert alignment.RECOVERY_COMMAND in captured.out
     assert _AHEAD_REVISION in captured.out
-    assert "9.9.9" in captured.out
+    assert "never downgrade" in captured.out
+
+
+def test_main_behind_reports_distance_and_proceeds(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    """A database behind the image is reported too, and migrates forward."""
+    url = _sqlite_url_with_release(tmp_path, ("0376_run_events",), "0.4.8")
+    monkeypatch.setenv("DATABASE_ADMIN_URL", url)
+    monkeypatch.delenv("DATABASE_URL", raising=False)
+    monkeypatch.setattr(alignment, "release_revision_ids", lambda: frozenset({"0376_run_events"}))
+    monkeypatch.setattr(alignment, "app_version", lambda: "0.4.10")
+
+    status = alignment.main([])
+
+    assert status == 0
+    captured = capsys.readouterr()
+    assert "DATABASE BEHIND" in captured.out
+    assert "by 2 release(s)" in captured.out
+    assert "migrates the schema forward" in captured.out
 
 
 def test_main_at_head_proceeds(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -231,14 +272,16 @@ def test_main_behind_proceeds_to_the_migrate_step(tmp_path: Path, monkeypatch: p
     assert alignment.main([]) == 0
 
 
-def test_main_prefers_admin_url_to_runtime_url(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_main_prefers_admin_url_to_runtime_url(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
     """Migrations run as the owner role; DATABASE_ADMIN_URL wins."""
-    admin_url = _sqlite_url_with_versions(tmp_path, (_AHEAD_REVISION,))
+    admin_url = _sqlite_url_with_release(tmp_path, (_AHEAD_REVISION,), "0.4.10")
     monkeypatch.setenv("DATABASE_ADMIN_URL", admin_url)
     monkeypatch.setenv("DATABASE_URL", "sqlite:///" + tmp_path.as_posix() + "/unused.db")
     monkeypatch.setattr(alignment, "release_revision_ids", lambda: frozenset({"0001_baseline"}))
+    monkeypatch.setattr(alignment, "app_version", lambda: "0.4.9")
 
-    assert alignment.main([]) == alignment.EXIT_DATABASE_AHEAD
+    assert alignment.main([]) == 0
+    assert "DATABASE AHEAD" in capsys.readouterr().out
 
 
 def test_main_without_database_url_proceeds_with_warning(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
@@ -250,12 +293,30 @@ def test_main_without_database_url_proceeds_with_warning(monkeypatch: pytest.Mon
 
 
 def test_main_unreadable_database_proceeds_with_warning(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
-    """Fail open: a check that cannot run never blocks a forward upgrade."""
+    """Fail open: a check that cannot run never blocks a forward upgrade, and
+    the warning carries the real fault so the migration runner can report it."""
     monkeypatch.setenv("DATABASE_ADMIN_URL", f"sqlite:///{tmp_path.as_posix()}/missing-dir/nope.db")
     monkeypatch.delenv("DATABASE_URL", raising=False)
 
     assert alignment.main([]) == 0
-    assert "skipped" in capsys.readouterr().err
+    stderr = capsys.readouterr().err
+    assert "skipped" in stderr
+    assert "could not read" in stderr
+
+
+def test_main_unreadable_release_identity_does_not_refuse_skew(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    """A database with an unknown revision and no stamped release identity is
+    reported as ahead-with-unknown-distance and still exits 0 (never 78)."""
+    url = _sqlite_url_with_versions(tmp_path, (_AHEAD_REVISION,))
+    monkeypatch.setenv("DATABASE_ADMIN_URL", url)
+    monkeypatch.delenv("DATABASE_URL", raising=False)
+    monkeypatch.setattr(alignment, "release_revision_ids", lambda: frozenset({"0001_baseline"}))
+
+    assert alignment.main([]) == 0
+    out = capsys.readouterr().out
+    assert "DATABASE AHEAD" in out
+    assert "release distance unknown" in out
+    assert alignment.RECOVERY_COMMAND in out
 
 
 def test_main_malformed_database_url_proceeds_with_warning(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
@@ -382,6 +443,35 @@ def test_report_mode_ahead_prints_ahead_and_returns_zero(tmp_path: Path, monkeyp
     assert "9.9.9" in captured.err
 
 
+def test_report_mode_ahead_reports_the_distance_on_stderr(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    """Report mode keeps stdout to the single token and logs the release distance on stderr."""
+    url = _sqlite_url_with_release(tmp_path, ("0378_hitl_claims_pending_expiry_redrive",), "0.4.10")
+    monkeypatch.setenv("DATABASE_ADMIN_URL", url)
+    monkeypatch.delenv("DATABASE_URL", raising=False)
+    monkeypatch.setattr(alignment, "release_revision_ids", lambda: frozenset({"0378_hitl_claims_pending_expiry_redrive"}))
+    monkeypatch.setattr(alignment, "app_version", lambda: "0.4.9")
+
+    assert alignment.main(["--report"]) == 0
+    captured = capsys.readouterr()
+    assert captured.out == f"{alignment.STATE_AHEAD}\n"
+    assert "DATABASE AHEAD" in captured.err
+    assert "by 1 release(s)" in captured.err
+
+
+def test_report_mode_behind_prints_ok_and_logs_distance(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    url = _sqlite_url_with_release(tmp_path, ("0376_run_events",), "0.4.8")
+    monkeypatch.setenv("DATABASE_ADMIN_URL", url)
+    monkeypatch.delenv("DATABASE_URL", raising=False)
+    monkeypatch.setattr(alignment, "release_revision_ids", lambda: frozenset({"0376_run_events"}))
+    monkeypatch.setattr(alignment, "app_version", lambda: "0.4.10")
+
+    assert alignment.main(["--report"]) == 0
+    captured = capsys.readouterr()
+    assert captured.out == f"{alignment.STATE_OK}\n"
+    assert "DATABASE BEHIND" in captured.err
+    assert "by 2 release(s)" in captured.err
+
+
 def test_report_mode_at_head_prints_ok(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
     url = _sqlite_url_with_versions(tmp_path, ("0002_head",))
     monkeypatch.setenv("DATABASE_ADMIN_URL", url)
@@ -412,10 +502,11 @@ def test_report_mode_without_a_url_prints_ok_with_warning(monkeypatch: pytest.Mo
     assert "could not run" in captured.err
 
 
-def test_default_mode_still_refuses_ahead(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Regression: the non-report refusal is untouched (the Fly release + launcher use it)."""
+def test_default_mode_never_refuses_ahead(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    """ADR 072 Decision 1: the default mode is a reporter, never a refusal."""
     url = _sqlite_url_with_versions(tmp_path, (_AHEAD_REVISION,))
     monkeypatch.setenv("DATABASE_ADMIN_URL", url)
     monkeypatch.setattr(alignment, "release_revision_ids", lambda: frozenset({"0001_baseline"}))
 
-    assert alignment.main([]) == alignment.EXIT_DATABASE_AHEAD
+    assert alignment.main([]) == 0
+    assert "DATABASE AHEAD" in capsys.readouterr().out

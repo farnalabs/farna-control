@@ -291,9 +291,10 @@ matrix is:
 3. intentionally failed upgrade by replacing the app with an invalid
    `SECRET_KEY`, asserting readiness is no longer HTTP 200 and retaining the
    app logs;
-4. the previous image started on the forward-migrated database, which the
-   startup guard refuses with exit 78 and one `REFUSED:` line naming the
-   database revision, the running version and the documented restore command;
+4. the previous image started on the forward-migrated database (the harness as
+   shipped predates ADR 072 and still asserts the old exit-78 `REFUSED:` line;
+   post-ADR-072 images boot and skip the migration instead, so the harness
+   assertion needs updating for them);
 5. restore the verified pre-upgrade snapshot with the shipped
    `compose-restore.sh`; and
 6. start the previous release with `compose-rollback.sh` and verify readiness,
@@ -325,9 +326,10 @@ curl http://localhost:80/healthz/ready
 
 The container entrypoint takes a verified `pg_dump` snapshot of the database
 **immediately before** `alembic upgrade heads` runs, but only when a migration
-is actually pending. Order is fixed: the release-alignment guard
-(`python -m farna.db.alignment`, FAR-2659) runs first, then the snapshot, then
-the migrations.
+is actually pending. Order is fixed: the release-alignment reporter
+(`python -m farna.db.alignment --report`, ADR 072) runs first - it logs the
+release distance and, when the database is ahead of this image, tells the
+entrypoint to skip the migration - then the snapshot, then the migrations.
 
 - **Only when a migration is pending.** The database's recorded revision(s)
   are compared with the revisions this image ships. A database already at head
@@ -416,12 +418,15 @@ written into the same snapshot volume, next to the snapshot.
 `scripts/verify_compose_upgrade_rollback.py` runs the documented recovery end to
 end: it verifies the new release's pre-upgrade snapshot, stops the app on the
 forward-migrated database, asserts the previous image is refused by the startup
-guard (exit 78 and the one `REFUSED:` line), restores the snapshot with the
-shipped `compose-restore.sh`, and starts the previous release with
-`compose-rollback.sh` on the restored database with the row written before the
-upgrade still present. The green path through that restore is still gated on
-FAR-2763, so a green matrix is evidence the leg is asserted and exercised, not
-that the restore has yet completed successfully against a real published pair.
+guard (exit 78 and the one `REFUSED:` line - the pre-ADR-072 contract the
+harness still encodes), restores the snapshot with the shipped
+`compose-restore.sh`, and starts the previous release with `compose-rollback.sh`
+on the restored database with the row written before the upgrade still present.
+Under ADR 072 a post-ADR-072 previous image boots against the forward-migrated
+database and skips its migration instead of refusing. The green path through
+that restore is still gated on FAR-2763, so a green matrix is evidence the leg
+is asserted and exercised, not that the restore has yet completed successfully
+against a real published pair.
 
 ### Fly.io
 
@@ -444,9 +449,13 @@ Closing it means moving the snapshot into the release stage, where the normal
 migration runs; it is a separate change, not something the boot entrypoint can
 fix without migrating outside the release stage.
 
-The release-alignment guard (`python3 -m farna.db.alignment`) still runs in
-both `release.sh` and the boot entrypoint, so a database from a newer release
-is refused legibly on Fly too.
+The release-alignment reporter (`python3 -m farna.db.alignment`) runs in both
+`release.sh` and the boot entrypoint. Under ADR 072 it reports the release
+direction and distance and exits 0 rather than refusing; `release.sh` asks it
+in report mode and skips `alembic upgrade heads` when the database is ahead of
+this image, so the deploy continues and the machines serve the existing schema.
+The Fly machine entrypoint's own at-head probe does not yet treat an ahead
+database as a skip (its bounded fallback loop still runs) - a known gap.
 
 ### Self-Hosted (Bare Metal / VM)
 

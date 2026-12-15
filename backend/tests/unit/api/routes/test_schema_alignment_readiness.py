@@ -1,0 +1,264 @@
+"""Readiness sub-check for schema/release alignment (ADR 072, FAR-3205).
+
+The sub-check reports ``ok`` when the database is at this release, ``degraded``
+with the direction and release distance in every other readable case, and
+NEVER ``unavailable`` on skew. An unreadable database release identity is a
+distinct undeterminable outcome that advances the ADR 043 Decision 3
+consecutive-probe counter and escalates to ``unavailable`` after the grace tier;
+a transient read never gates.
+"""
+
+from __future__ import annotations
+
+from contextlib import ExitStack
+from datetime import UTC, datetime, timedelta
+from typing import Any
+from unittest.mock import AsyncMock, MagicMock, patch
+
+import pytest
+from fastapi.testclient import TestClient
+
+from farna.api.main import app
+from farna.api.routes import health as health_mod
+from farna.api.routes.health import CheckResult, _check_schema_alignment, evaluate_readiness
+from farna.settings import Settings, get_settings
+
+_DB_URL = "postgresql+asyncpg://localhost/test"
+_OTHER_CHECKS = (
+    "database",
+    "redis",
+    "checkpointer",
+    "migrations",
+    "db_hygiene",
+    "saq_workers",
+    "system_crons",
+    "dispatcher_reconcile",
+    "stale_run_recovery",
+    "slot_reconciliation",
+    "hitl_park_sweep",
+    "runner_workspace_reconcile",
+    "runner_marker_sweep",
+    "runner_health_probe",
+    "decision_record_reconcile",
+    "legacy_agent_return_sweep",
+    "break_glass",
+)
+
+
+def _settings() -> Settings:
+    return Settings(
+        database_url=_DB_URL,
+        secret_key="a" * 32,
+        fernet_key="a" * 32,
+        admin_password="test",
+        redis_url="redis://localhost:6379/0",
+    )
+
+
+def _ok(name: str) -> CheckResult:
+    return CheckResult(status="ok", latency_ms=1.0, detail=f"{name} ok")
+
+
+@pytest.fixture(autouse=True)
+def _reset_schema_alignment_counter() -> Any:
+    previous_start = health_mod._START_TIME
+    health_mod._consecutive_schema_alignment_unreadable_probes = 0
+    health_mod._START_TIME = datetime.now(UTC) - timedelta(hours=1)
+    yield
+    health_mod._consecutive_schema_alignment_unreadable_probes = 0
+    health_mod._START_TIME = previous_start
+
+
+async def _run_check(
+    *,
+    database_release: str | None,
+    source: str = "schema_release",
+    image_release: str = "0.4.10",
+    read_error: Exception | None = None,
+) -> CheckResult:
+    settings = _settings()
+    identity_reader = MagicMock(side_effect=read_error) if read_error is not None else MagicMock(return_value=(database_release, source))
+    with (
+        patch("farna.api.routes.health.get_settings", return_value=settings),
+        patch("farna.api.routes.health.get_version", return_value=image_release),
+        patch("farna.api.routes.health._read_runtime_release_identity", identity_reader),
+    ):
+        return await _check_schema_alignment()
+
+
+def _patch_other_checks() -> ExitStack:
+    stack = ExitStack()
+    for name in _OTHER_CHECKS:
+        if name == "break_glass":
+            # _check_break_glass is a synchronous check.
+            stack.enter_context(patch("farna.api.routes.health._check_break_glass", return_value=_ok(name)))
+        else:
+            stack.enter_context(patch(f"farna.api.routes.health._check_{name}", AsyncMock(return_value=_ok(name))))
+    return stack
+
+
+@pytest.mark.asyncio
+async def test_aligned_database_reports_ok() -> None:
+    result = await _run_check(database_release="0.4.10")
+    assert result.status == "ok"
+    assert result.detail is not None
+    assert "aligned" in result.detail
+
+
+@pytest.mark.asyncio
+async def test_n_minus_one_image_against_schema_n_is_degraded_with_distance() -> None:
+    """An N-1 image reading a database stamped by release N: degraded with
+    direction and distance, never unavailable."""
+    result = await _run_check(database_release="0.4.10", image_release="0.4.9")
+    assert result.status == "degraded"
+    assert result.detail is not None
+    assert "0.4.10" in result.detail
+    assert "0.4.9" in result.detail
+    assert "ahead of" in result.detail
+    assert "by 1 release(s)" in result.detail
+    assert "never unavailable" in result.detail
+
+
+@pytest.mark.asyncio
+async def test_pod_several_releases_behind_reports_distance() -> None:
+    result = await _run_check(database_release="0.4.0", image_release="0.4.10")
+    assert result.status == "degraded"
+    assert result.detail is not None
+    assert "behind of" in result.detail
+    assert "by 9 release(s)" in result.detail
+    assert "migrates the schema forward" in result.detail
+
+
+@pytest.mark.asyncio
+async def test_skew_never_becomes_unavailable_even_at_a_large_distance() -> None:
+    """Skew is degraded at every readable distance - never a 503."""
+    for _ in range(6):
+        result = await _run_check(database_release="0.9.0", image_release="0.4.10")
+        assert result.status == "degraded"
+        assert result.status != "unavailable"
+        assert result.detail is not None
+        assert "ahead of" in result.detail
+
+
+@pytest.mark.asyncio
+async def test_unreadable_identity_degrades_then_escalates_at_the_grace_tier() -> None:
+    """ADR 043 Decision 3: undeterminable is degraded and advances the counter."""
+    for probe in range(1, 4):
+        result = await _run_check(database_release=None, source="unrecorded")
+        assert result.status == "degraded"
+        assert result.detail is not None
+        assert f"({probe}/4 probes)" in result.detail
+
+    fourth = await _run_check(database_release=None, source="unrecorded")
+    assert fourth.status == "unavailable"
+    assert fourth.detail is not None
+    assert "4 consecutive probes" in fourth.detail
+
+
+@pytest.mark.asyncio
+async def test_transient_read_error_never_gates_and_a_readable_probe_resets_the_counter() -> None:
+    first = await _run_check(database_release=None, read_error=RuntimeError("connection refused"))
+    assert first.status == "degraded"
+    assert first.detail is not None
+    assert "(1/4 probes)" in first.detail
+
+    readable = await _run_check(database_release="0.4.10", image_release="0.4.10")
+    assert readable.status == "ok"
+    assert health_mod._consecutive_schema_alignment_unreadable_probes == 0
+
+    again = await _run_check(database_release=None, read_error=RuntimeError("connection refused"))
+    assert again.status == "degraded"
+    assert again.detail is not None
+    assert "(1/4 probes)" in again.detail
+
+
+@pytest.mark.asyncio
+async def test_skew_aggregate_is_ready_http_200_never_unavailable() -> None:
+    settings = _settings()
+    app.dependency_overrides[get_settings] = lambda: settings
+    try:
+        with (
+            _patch_other_checks(),
+            patch("farna.api.routes.health.get_settings", return_value=settings),
+            patch("farna.api.routes.health.get_version", return_value="0.4.9"),
+            patch("farna.api.routes.health._read_runtime_release_identity", MagicMock(return_value=("0.4.10", "schema_release"))),
+        ):
+            response = TestClient(app).get("/healthz/ready")
+        assert response.status_code == 200
+        body = response.json()
+        assert body["status"] == "degraded"
+        assert body["checks"]["schema_alignment"]["status"] == "degraded"
+        detail = body["checks"]["schema_alignment"]["detail"]
+        assert detail is not None
+        assert "by 1 release(s)" in detail
+    finally:
+        app.dependency_overrides.clear()
+
+
+@pytest.mark.asyncio
+async def test_sustained_unreadable_identity_escalates_the_aggregate_to_unavailable() -> None:
+    settings = _settings()
+    app.dependency_overrides[get_settings] = lambda: settings
+    try:
+        with (
+            _patch_other_checks(),
+            patch("farna.api.routes.health.get_settings", return_value=settings),
+            patch("farna.api.routes.health.get_version", return_value="0.4.10"),
+            patch("farna.api.routes.health._read_runtime_release_identity", MagicMock(side_effect=RuntimeError("connection refused"))),
+        ):
+            client = TestClient(app)
+            first = client.get("/healthz/ready")
+            assert first.status_code == 200
+            assert first.json()["checks"]["schema_alignment"]["status"] == "degraded"
+
+            for _ in range(3):
+                last = client.get("/healthz/ready")
+            assert last.status_code == 503
+            body = last.json()
+            assert body["status"] == "unavailable"
+            assert body["checks"]["schema_alignment"]["status"] == "unavailable"
+    finally:
+        app.dependency_overrides.clear()
+
+
+@pytest.mark.asyncio
+async def test_evaluate_readiness_exposes_schema_alignment_check() -> None:
+    with (
+        _patch_other_checks(),
+        patch("farna.api.routes.health.get_settings", return_value=_settings()),
+        patch("farna.api.routes.health.get_version", return_value="0.4.10"),
+        patch(
+            "farna.api.routes.health._read_runtime_release_identity",
+            MagicMock(return_value=("0.4.10", "schema_release")),
+        ),
+    ):
+        result = await evaluate_readiness()
+    assert result.checks["schema_alignment"].status == "ok"
+
+
+@pytest.mark.asyncio
+async def test_rollback_previous_image_stays_ready_with_the_distance_in_detail() -> None:
+    """A previous image rolled back onto the newer schema reports the distance
+    in readiness detail and stays ready (HTTP 200), never unavailable."""
+    settings = _settings()
+    app.dependency_overrides[get_settings] = lambda: settings
+    try:
+        with (
+            _patch_other_checks(),
+            patch("farna.api.routes.health.get_settings", return_value=settings),
+            patch("farna.api.routes.health.get_version", return_value="0.4.9"),
+            patch(
+                "farna.api.routes.health._read_runtime_release_identity",
+                MagicMock(return_value=("0.4.10", "schema_release")),
+            ),
+        ):
+            response = TestClient(app).get("/healthz/ready")
+        assert response.status_code == 200
+        body = response.json()
+        assert body["status"] == "degraded"
+        detail = body["checks"]["schema_alignment"]["detail"]
+        assert detail is not None
+        assert "ahead of" in detail
+        assert "by 1 release(s)" in detail
+    finally:
+        app.dependency_overrides.clear()

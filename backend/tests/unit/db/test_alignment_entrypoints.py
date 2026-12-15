@@ -229,6 +229,18 @@ def test_backend_entrypoint_skips_migration_when_database_is_ahead(tmp_path: Pat
 
 
 @pytest.mark.posix_only
+def test_rollback_previous_image_boots_skips_and_serves_when_database_is_ahead(tmp_path: Path) -> None:
+    """ADR 072 Decision 1: after a failed upgrade, rolling back to the previous
+    image on the forward-migrated schema boots: it skips the migration it does
+    not own and starts serving (the pod is ready; see the readiness sub-check)."""
+    calls, _stdout, stderr = _run_entrypoint(_BACKEND_ENTRYPOINT, tmp_path, align_state="ahead")
+
+    assert not _alembic_calls(calls)
+    assert any(call.startswith("uvicorn ") for call in calls)
+    assert "SKIP MIGRATION" in stderr
+
+
+@pytest.mark.posix_only
 def test_backend_entrypoint_migrates_when_database_is_not_ahead(tmp_path: Path) -> None:
     calls, _stdout, stderr = _run_entrypoint(_BACKEND_ENTRYPOINT, tmp_path, align_state="ok")
 
@@ -315,3 +327,73 @@ def test_fly_machine_entrypoint_skips_when_the_release_command_already_migrated(
     assert "release command handled" in text
     executable = "\n".join(line for line in text.splitlines() if not line.lstrip().startswith("#"))
     assert "alembic upgrade heads" in executable, "the Fly entrypoint keeps a FALLBACK migration loop for the case the release command did not migrate"
+
+
+# ---------------------------------------------------------------------------
+# ADR 072 Decision 3: the Fly [release] command SKIPS when the database is
+# ahead rather than refusing or failing, so the image starts and serves.
+# ---------------------------------------------------------------------------
+
+_FLY_RELEASE_PYTHON_STUB = """#!/bin/sh
+printf 'python %s\\n' "$*" >> "${STUB_LOG:?}"
+case "$*" in
+  *farna.db.alignment*--report*) printf '%s\\n' "${STUB_ALIGN:-}" ;;
+esac
+exit 0
+"""
+
+
+@pytest.mark.posix_only
+@pytest.mark.parametrize(
+    ("align_state", "expect_migration"),
+    [("ahead", False), ("ok", True)],
+    ids=["database-ahead-skips", "database-at-head-migrates"],
+)
+def test_fly_release_skips_migration_when_database_is_ahead(
+    tmp_path: Path,
+    align_state: str,
+    expect_migration: bool,
+) -> None:
+    """EXECUTE ``deploy/fly/release.sh`` with stubbed binaries.
+
+    The release command is Fly's single migration owner. On an ahead database it
+    must skip ``alembic upgrade heads`` and exit 0 (never refuse), so the image
+    starts and serves the existing schema (ADR 072 Decision 1/3).
+    """
+    app_root = tmp_path / "app"
+    (app_root / "deploy" / "fly").mkdir(parents=True)
+    (app_root / "deploy" / "fly" / "bootstrap_db.py").write_text("pass\n", encoding="utf-8")
+    release_tmp = tmp_path / "tmp"
+    release_tmp.mkdir()
+    stub_bin = tmp_path / "bin"
+    stub_bin.mkdir()
+    log_path = tmp_path / "calls.log"
+    _write_stub(stub_bin, "python3", _FLY_RELEASE_PYTHON_STUB)
+    _write_stub(stub_bin, "alembic", _LOG_STUB.format(name="alembic"))
+
+    env = {
+        "PATH": os.pathsep.join((str(stub_bin), "/usr/bin", "/bin")),
+        "STUB_LOG": str(log_path),
+        "STUB_ALIGN": align_state,
+        "HOME": str(tmp_path / "home"),
+        "FARNA_CONTROL_APP_ROOT": str(app_root),
+        "FARNA_CONTROL_RELEASE_TMP": str(release_tmp),
+        "FARNA_CONTROL_VERSION": "0.4.9",
+    }
+    result = subprocess.run(  # noqa: S603 - fixed argv, the shipped release script under test
+        ["/bin/bash", str(_FLY_RELEASE)],
+        check=False,
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert result.returncode == 0, f"deploy/fly/release.sh must exit 0; rc={result.returncode}\nstdout:\n{result.stdout}\nstderr:\n{result.stderr}"
+
+    calls = log_path.read_text(encoding="utf-8").splitlines() if log_path.exists() else []
+    if expect_migration:
+        assert any(call.startswith("alembic upgrade heads") for call in calls), f"expected the migration loop to run; calls={calls!r}"
+    else:
+        assert not _alembic_calls(calls), f"the Fly release command must NOT migrate when the database is ahead; calls={calls!r}"
+        assert "SKIP MIGRATION" in result.stderr
+        assert "AHEAD" in result.stderr

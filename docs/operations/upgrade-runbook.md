@@ -21,9 +21,12 @@ The policy behind the rollback rule is ADR 072 (schema/release skew is never a
 boot refusal). It decides that a release does not refuse to start because the
 database is ahead of it, that the previous image boots against the new schema and
 skips the migration it does not own, and that readiness degrades but stays ready.
-Parts of that decision are not in the code yet. Where a step below depends on
-work that has not landed, it says so and names the ticket, so a target-state note
-is never read as a description of today.
+The boot guard now reports the release distance (direction, how many releases,
+and the recovery guidance) and always proceeds; the Compose, supervisor and Fly
+release entrypoints skip the migration when the database is ahead; and readiness
+exposes a degraded-only `schema_alignment` sub-check reporting the same distance.
+A shape-specific gap that still remains is named where it applies, so a
+target-state note is never read as a description of today.
 
 ## Before you start (all shapes)
 
@@ -66,14 +69,12 @@ is never read as a description of today.
    code: a non-zero code is a verdict, and only the step-through verdict means
    you must install intermediate releases.
 
-   Today the preflight still refuses a database that is more than one release
-   ahead of the target. ADR 072 removes that refusal (distance is reported,
-   never enforced). The change is in flight as PR #4260, which realigns the
-   preflight to ADR 072: by default it reports a database beyond the supported
-   window, or a jump that crosses a declared stop, as a warning and exits 0,
-   and `--strict` becomes the gate (exit 3 beyond supported, exit 4
-   stop-crossing). Until it lands, if the database is more than one release
-   ahead, install a release at or ahead of it rather than forcing the jump.
+   The preflight reports and warns; it does not block by default. Consistent
+   with ADR 072, it never refuses a readable database on skew: a database beyond
+   the supported one-release window, or a jump that crosses a declared stop, is
+   reported as a warning and exits 0, and `--strict` is the gate (exit 3 beyond
+   supported, exit 4 stop-crossing). It exits non-zero by default only when it
+   cannot answer (an unreadable database, or an unknown release/revision).
 
 3. Confirm that the target's migrations are additive. If the preflight labels
    any migration non-additive, treat the release as breaking: take the backup
@@ -89,7 +90,7 @@ release breaking. Take one whenever you want a recovery point.
 |---|---|---|
 | Compose | Yes, by the container entrypoint immediately before `alembic upgrade heads`, and only when a migration is pending | `/backups/pre-upgrade-dump-<tag>-<timestamp>/` in the `snapshot_data` volume; it needs `DATABASE_ADMIN_URL` |
 | Native bundle | Yes, by `farna-control upgrade` or the installer, before the binary swap, and only when a migration is pending against the new bundle | `<data-dir>/pre-upgrade-dump-<version>-<timestamp>/`, a sibling of `pgdata/` |
-| Helm | No | The chart sets no `FARNA_CONTROL_SNAPSHOT_DIR` and ships no pre-upgrade hook (FAR-2675). Take an out-of-band dump before `helm upgrade` |
+| Helm | No | The chart sets no `FARNA_CONTROL_SNAPSHOT_DIR` and its pre-upgrade hook is the migration Job, which takes no snapshot (FAR-2675). Take an out-of-band dump before `helm upgrade` |
 | Fly | No | The release command migrates before any machine boots and takes no snapshot. Take an out-of-band dump before a schema-changing deploy |
 
 The automatic snapshots share one guarantee: a dump is proven complete at dump
@@ -172,10 +173,10 @@ manual. If `FARNA_CONTROL_DEPLOY_DRAIN_TOKEN` is unset, the endpoint answers
 
 | Shape | Who migrates | When |
 |---|---|---|
-| Helm | Every backend pod's entrypoint (`bootstrap_role`, the alignment guard, then `alembic upgrade heads`) | On pod start, before uvicorn serves. The SAQ pods override the entrypoint and do not migrate. There is no migration Job today (FAR-3132) |
-| Compose | The all-in-one container's entrypoint | On container start: `bootstrap_role`, the alignment guard, the snapshot when one is needed, then `alembic upgrade heads` |
+| Helm | The chart's pre-install/pre-upgrade migration Job (`deploy/helm/farna-control/templates/migration-job.yaml`, enabled by default via `migration.enabled`) | Once, before any workload rolls. The Job runs `bootstrap_role` and `alembic upgrade heads`, and every workload sets `FARNA_CONTROL_SKIP_BOOT_MIGRATION=1` so backend pods do not migrate. When the database is ahead the Job asks the alignment reporter in report mode, skips the migration and exits 0 |
+| Compose | The all-in-one container's entrypoint | On container start: `bootstrap_role`, the alignment report (skips the migration when the database is ahead), the snapshot when one is needed, then `alembic upgrade heads` |
 | Native bundle | The new bundle's boot lifespan | After the verified snapshot and the stop-and-swap |
-| Fly | The `[release]` command (`deploy/fly/release.sh`) | Once per deploy, before any machine boots. The boot entrypoint skips when the database is already at head, and keeps a bounded fallback if its probe reports the database behind |
+| Fly | The `[release]` command (`deploy/fly/release.sh`) | Once per deploy, before any machine boots. It skips the migration and exits 0 when the database is ahead of this image (ADR 072 Decision 3). The boot entrypoint skips when the database is already at head and keeps a bounded fallback for a behind database |
 
 The migrations are **expand-only in the deploy window**. A rolling upgrade runs
 the new release's migrations first and then drains the previous release, so the
@@ -187,10 +188,10 @@ forbidden operation table, and the rule for annotating raw SQL with
 `migration-gate:`, are in
 [Expand-only in the deploy window](../upgrade-process.md#expand-only-in-the-deploy-window-pre-deploy-migration-rule).
 
-The migration advisory lock `(72001, 1)` serialises concurrent migrators, but a
-shape with no single owner still has every pod attempt the migration. On Helm
-today that is every backend pod, which is why FAR-3132 gives the chart one
-migration step.
+The migration advisory lock `(72001, 1)` serialises concurrent migrators. On
+Helm the chart's migration Job is the single owner (FAR-3132): every workload
+sets `FARNA_CONTROL_SKIP_BOOT_MIGRATION=1`, so the backend pods never attempt the
+migration themselves.
 
 `backend/src/farna/db/migrations/env.py` runs the whole upgrade in one
 transaction. A failing `alembic upgrade heads` therefore rolls the batch back
@@ -204,15 +205,18 @@ and they are the exception to the rollback statement.
 - **Readiness.** `GET /healthz/ready` returns HTTP 200 with top-level
   `"status": "ok"` and each check `ok`. The `break_glass` check may report
   `degraded` when break-glass secrets are not configured; that is advisory.
-  During a rolling window an older instance may report `migrations: degraded`
-  with the revision lag in the detail and still return HTTP 200. That is
-  expected.
+  During a rolling window an older instance may report
+  `schema_alignment: degraded` with the direction and release distance in the
+  detail (for example `database release 0.4.10 is ahead of image release 0.4.9
+  by 1 release(s)`) and still return HTTP 200. That is expected: readable skew
+  is degraded-only and never makes readiness unavailable.
 - **Liveness.** `GET /healthz` returns 200.
 - **Running version.** `GET /api/v1/deployment` returns `version`, `git_sha`
   and `build_timestamp`. Confirm the version is the release you intended.
-- **Distance.** Re-run the preflight against the running database. Today
-  readiness reports revision lag in the `migrations` detail; ADR 072's
-  release-distance readiness sub-check is FAR-3205.
+- **Distance.** Re-run the preflight against the running database, read the
+  `schema_alignment` detail on `/healthz/ready`, or read the boot log: the boot
+  guard logs the direction (ahead or behind), the number of releases apart and
+  the recovery guidance on every skewed boot (ADR 072, FAR-3205).
 - **A real run.** Create and trigger a pipeline run and watch it reach a terminal
   status. A `manual` node run has no sandbox agent, so it is admitted even while
   a drain is active. Leave the drain first if the run must prove a
@@ -230,23 +234,20 @@ it does not restore data an upgrade removed or rewrote, and not every migration
 has a working `downgrade()`. The nightly gate proves only the head migration's
 downgrade against a real database.
 
-**Today's gap.** The boot guard in `backend/src/farna/db/alignment.py` still
-refuses a database that records a revision the image does not ship, and exits
-`78`. A previous-release container that restarts against the newer schema is
-therefore refused; a previous-release container that is still running keeps
-serving. The migration skip that makes the no-refusal rule safe is also not in
-the image entrypoints yet. Both are FAR-3205 (guard) and FAR-3132 (skip). Until
-they land:
-
-- on Helm and Fly, the old instance stays until the new one is ready, so a
-  failed new release normally leaves the old one serving and you can roll
-  forward;
-- on Compose and native, the old application is stopped before the new one
-  starts, so a rollback to the previous image on the migrated schema is refused
-  today; roll forward, or restore;
-- the upgrade rehearsal records the refusal and the restore, so
-  [the installed-version rehearsal](upgrade-rehearsal.md) is the current
-  evidence.
+**What is true today.** The boot guard no longer refuses a database that records
+a revision the image does not ship: it reports the direction, the release
+distance and the recovery guidance, and exits 0 (ADR 072, FAR-3205). The Compose
+and supervisor entrypoints and the Helm migration Job ask that reporter in report
+mode and skip `alembic upgrade heads` when the database is ahead (FAR-3132), so a
+previous-release image boots and serves the newer schema. Readiness reports
+`schema_alignment: degraded` with the distance and stays HTTP 200 on skew; a
+sustained unreadable release identity degrades and only escalates to unavailable
+after the ADR 043 grace tier. The launcher preflight stays fail-closed when the
+live state is unreadable, not on readable skew. Remaining shape-specific gaps:
+the native bundle's boot lifespan migration path and the Fly per-machine
+entrypoint fallback still run `alembic upgrade heads` against an ahead database
+(they are outside this ticket's changed code), so a native or Fly worker-group
+rollback still fails there; Compose and Helm rollback boots.
 
 The supported claim is the **adjacent rollover**: the previous release serving
 the new schema. That is the only distance rehearsed. Beyond it the result is
@@ -267,13 +268,15 @@ This is the state a failed migration leaves behind, and what to do from it.
   batch back to K. Alembic did not leave the schema halfway through the failing
   revision.
 - The new release is **not serving**. On Compose and native it failed to start.
-  On Helm the new backend pod is crash-looping or not Ready. On Fly the release
-  command failed and the deploy stopped.
+  On Helm the migration Job failed and the new backend pod did not roll or is
+  not Ready. On Fly the release command failed and the deploy stopped.
 - The previous release is either **still serving** (Helm and Fly, where the old
   instance is normally kept until the new one is ready) or **stopped** (Compose
   and native, which stop the old application before starting the new one). A
   previous-release container that is forced to restart against the newer schema
-  is refused with exit `78` today (see the gap above).
+  now boots and skips its migration (ADR 072, FAR-3205); on the container shapes
+  it serves the newer schema. Native and Fly worker-group restarts remain a
+  documented gap (see [rollback and recovery](#rollback-and-recovery-roll-forward-never-downgrade)).
 
 **Check these, in this order.**
 
@@ -349,9 +352,9 @@ the second move and not the first.
 Per shape, the "previous serving" half of the state is:
 
 - **Helm:** the default RollingUpdate for one replica keeps the old backend pod
-  until the new one is Ready, so the old release normally keeps serving. There
-  is no migration Job yet (FAR-3132), so the failed migration is the new pod's
-  entrypoint.
+  until the new one is Ready, so the old release normally keeps serving. The
+  pre-install/pre-upgrade migration Job failed; the backend pods are told to
+  skip their own migration via `FARNA_CONTROL_SKIP_BOOT_MIGRATION=1`.
 - **Compose:** the old container is stopped before the new one starts, so a
   failed start leaves nothing serving.
 - **Native:** the upgrade stops the stack, swaps `current`, and boots the new
@@ -388,15 +391,16 @@ immediately-valid constraint on a stop-start upgrade; that is not a failure.
 The chart is at `deploy/helm/farna-control/`. This section covers the upgrade of
 an existing release. Install steps and required values are in the chart README.
 
-**What is true today.** The chart has no migration Job and no pre-upgrade hook,
-and it does not set `FARNA_CONTROL_SNAPSHOT_DIR`. Each backend pod's entrypoint
-runs `bootstrap_role`, the alignment guard and `alembic upgrade heads` before
-uvicorn serves. With the default `backend.replicaCount` of 1 that is one
-migrating pod; with more replicas every backend pod attempts the migration and
-the advisory lock serialises them. The chart also takes no database snapshot
-(FAR-2675), and `helm rollback` reverts Kubernetes objects only, never data.
-Keep `backend.replicaCount` at 1 for the upgrade, and take an out-of-band backup
-first.
+**What is true today.** The chart ships a pre-install and pre-upgrade migration
+Job (`templates/migration-job.yaml`, enabled by default via `migration.enabled`)
+that runs `bootstrap_role` and `alembic upgrade heads` once with the product's
+advisory lock and completes before any workload rolls. Every workload sets
+`FARNA_CONTROL_SKIP_BOOT_MIGRATION=1`, so the backend entrypoint never migrates
+itself; on an ahead database the Job asks the alignment reporter in report mode,
+skips the migration and exits 0 (ADR 072 Decision 3). The chart still does not
+set `FARNA_CONTROL_SNAPSHOT_DIR` and takes no database snapshot (FAR-2675), and
+`helm rollback` reverts Kubernetes objects only, never data. Take an out-of-band
+backup first.
 
 1. **Run the preflight** from the target release against the live database, from
    a host or a one-off pod that can reach it:
@@ -447,13 +451,15 @@ first.
      --wait --timeout 15m
    ```
 
-   Expected: exit 0, the chart revision increments, a new backend pod starts,
-   its log shows `Running database migrations...` then `Migrations complete.
-   Starting uvicorn...`, and it becomes Ready. With the default RollingUpdate
-   for one replica the old backend pod is terminated only after the new one is
-   Ready. The chart sets no snapshot directory, so the entrypoint takes no
-   snapshot and prints no snapshot line at all; do not read that absence as a
-   backup.
+   Expected: exit 0, the chart revision increments, the pre-install/pre-upgrade
+   migration Job completes, a new backend pod starts, and it becomes Ready. The
+   backend pod log shows `Running database migrations...` followed by the
+   `SKIP MIGRATION: FARNA_CONTROL_SKIP_BOOT_MIGRATION is set` line (the Job is
+   the sole migrator), not `alembic upgrade heads`. With the default
+   RollingUpdate for one replica the old backend pod is terminated only after the
+   new one is Ready. The chart sets no snapshot directory, so the entrypoint
+   takes no snapshot and prints no snapshot line at all; do not read that
+   absence as a backup.
 
 6. **Verify** with the shared checks in
    [Verify after the rollout](#verify-after-the-rollout-all-shapes). For
@@ -465,24 +471,23 @@ first.
    curl -s http://127.0.0.1:8000/api/v1/deployment | python -m json.tool
    ```
 
-   Expected: HTTP 200 from readiness with `status: ok` (or `migrations:
-   degraded` when an older pod is still serving), and the intended `version`.
+   Expected: HTTP 200 from readiness with `status: ok` (or `status: degraded`
+   with `schema_alignment: degraded` when an older pod is still serving against
+   the newer schema), and the intended `version`.
 
 7. **Leave the drain** if you entered it.
 
 8. **If the migration fails**, follow
-   [the abort state](#the-exact-abort-state-for-a-failed-migration). The new
-   backend pod crash-loops, the old pod normally keeps serving, and the database
-   is at K. `helm rollback` is not a data recovery: it reverts the Kubernetes
-   objects only. Fix forward with a corrected release, or restore the
-   out-of-band dump.
+   [the abort state](#the-exact-abort-state-for-a-failed-migration). The
+   migration Job fails and the new backend pod does not roll (or is not Ready);
+   the old pod normally keeps serving, and the database is at K. `helm rollback`
+   is not a data recovery: it reverts the Kubernetes objects only. Fix forward
+   with a corrected release, or restore the out-of-band dump.
 
-**When FAR-3132 lands**, the chart gains a pre-install and pre-upgrade migration
-Job that runs once with the product's advisory lock and completes before any
-workload rolls; the backend entrypoint then skips its migration. FAR-3132 also
-adds per-workload rollout settings, a PodDisruptionBudget and a grace period
-sized to the worker drain. Until then, this section's pod-migration note is the
-current procedure.
+The Helm migration Job, the per-workload rollout settings, a
+PodDisruptionBudget and a worker-drain-sized grace period are in the chart
+(FAR-3132); the Job is the single migrator and the backend entrypoint skips its
+own migration via `FARNA_CONTROL_SKIP_BOOT_MIGRATION=1`.
 
 ## Compose (single server)
 
@@ -569,8 +574,11 @@ is automatic when a migration is pending.
    ```
 
    Otherwise fix forward with a new tag. Compose rollback that changes the
-   database must go through the snapshot; a plain image swap back is refused by
-   the startup guard today (see [the gap](#rollback-and-recovery-roll-forward-never-downgrade)).
+   database must go through the snapshot; a plain image swap back to the
+   previous image on a forward-migrated schema now boots (the previous image
+   skips the migration when the database is ahead, ADR 072) and serves the
+   existing schema, subject to its own compatibility with that schema. See
+   [rollback and recovery](#rollback-and-recovery-roll-forward-never-downgrade).
 
 ## Native bundle (Linux and macOS)
 
@@ -663,12 +671,17 @@ Farna Control's own managed deployment runs on Fly.io. A Fly deploy uses the
 machine.
 
 **What is true today.** `deploy/fly/release.sh` runs once per deploy, before any
-machine boots, and applies the migrations there. The boot entrypoint usually
-finds the database already at head and skips its migration work. Fly takes no
-pre-upgrade snapshot, and there is no switch to enable one: a schema-changing Fly
-deploy needs an out-of-band backup first. The boot entrypoint keeps a bounded
-unguarded fallback migration if its at-head probe reports the database behind,
-so the release command is the normal path and the fallback is not.
+machine boots, and applies the migrations there. When the database is ahead of
+this image it skips `alembic upgrade heads` and exits 0 instead of refusing or
+failing, so the image starts and serves the existing schema (ADR 072 Decision 3).
+The boot entrypoint usually finds the database already at head and skips its
+migration work. Fly takes no pre-upgrade snapshot, and there is no switch to
+enable one: a schema-changing Fly deploy needs an out-of-band backup first. The
+boot entrypoint keeps a bounded unguarded fallback migration if its at-head probe
+reports the database behind or ahead; that probe does not yet treat an ahead
+database as a skip, so a Fly worker-group rollback still lands in the fallback
+(known gap - see
+[rollback and recovery](#rollback-and-recovery-roll-forward-never-downgrade)).
 
 1. **Run the preflight** from the target release against the live database.
    Proxy the database and point the target release's CLI at it:
@@ -701,11 +714,12 @@ so the release command is the normal path and the fallback is not.
    flyctl deploy
    ```
 
-   Expected: the release command runs once and logs `Migrations complete`, then
-   the machines roll (`strategy = 'rolling'`, with at least one machine kept
-   running). `flyctl status` shows the new release, and `/healthz/ready` returns
-   200. Deploy with the normal command so the `[release]` command runs; an
-   image-only rollout that bypasses the release command applies no migration.
+   Expected: the release command runs once and logs `Migrations complete` (or
+   `SKIP MIGRATION` when the database is ahead of this image), then the machines
+   roll (`strategy = 'rolling'`, with at least one machine kept running).
+   `flyctl status` shows the new release, and `/healthz/ready` returns 200.
+   Deploy with the normal command so the `[release]` command runs; an image-only
+   rollout that bypasses the release command applies no migration.
 
 5. **Verify** with the shared checks in
    [Verify after the rollout](#verify-after-the-rollout-all-shapes). On Fly,
@@ -737,7 +751,7 @@ Railway's database connection details in place of the proxied URL.
   the preflight, and the shape notes.
 - [Backup and restore](backup.md): the snapshot formats and the restore tools.
 - [Installed-version upgrade rehearsal](upgrade-rehearsal.md): the observed
-  single-release cutover and the current rollback refusal.
+  single-release cutover (recorded before ADR 072 replaced the boot refusal).
 - [Coexistence rehearsal](coexistence-rehearsal.md): the observed two-release
   window and its ranked blockers.
 - [Deployment drain](../product-map/infra/deployment-drain.md): the shipped

@@ -28,11 +28,10 @@ echo "Running database migrations..."
 # FAR-3132 / ADR 072 Decision 3: a pod whose database is AHEAD of its own head
 # must SKIP its migration and serve, never crash-loop one step later. Ask the
 # shared alignment module for the verdict in REPORT mode (one token on stdout,
-# never exit 78); the default refusal mode stays for every other caller (the
-# Fly release command and the native launcher keep it). Passing the alignment
-# check is NOT enough on its own: an N-1 image that passed it would still reach
-# `alembic upgrade heads`, fail with "Can't locate revision identified by <N>",
-# and `set -e` would end the pod.
+# always exit 0 - ADR 072 makes the boot guard a reporter and never a refusal).
+# Passing the alignment check is NOT enough on its own: an N-1 image that
+# skipped it would still reach `alembic upgrade heads`, fail with "Can't locate
+# revision identified by <N>", and `set -e` would end the pod.
 ALIGNMENT_STATE="$(python -m farna.db.alignment --report)" || ALIGNMENT_STATE="ok"
 SKIP_MIGRATION=0
 if [ "$ALIGNMENT_STATE" = "ahead" ]; then
