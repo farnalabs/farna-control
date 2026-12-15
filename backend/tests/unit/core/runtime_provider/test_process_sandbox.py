@@ -1033,6 +1033,11 @@ class TestExecutorResolutionEdges:
         monkeypatch.setenv(_ps_module.MXC_EXECUTOR_ENV, str(tmp_path / "missing-executor"))
         assert _ps_module.peek_discovery_cache() is None
 
+    def test_process_sandbox_executor_argv_without_override_uses_discovered_path(self) -> None:
+        sandbox = ProcessSandbox(install_root="/opt/mxc")
+        info = SandboxExecutorInfo(path="/opt/mxc/lxc-exec", tier="bubblewrap", needs_dacl_augmentation=False)
+        assert sandbox._executor_argv(info) == ["/opt/mxc/lxc-exec"]
+
 
 class TestProcessTreeBranches:
     def test_snapshot_missing_process_is_empty(self, monkeypatch: pytest.MonkeyPatch) -> None:
