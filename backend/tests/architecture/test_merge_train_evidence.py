@@ -118,26 +118,6 @@ def test_attribution_unknown_for_any_non_test_failing_job() -> None:
     assert not violations, "merge-queue.yml can dispatch on unknown attribution or record a fingerprint without a validation:\n" + "\n".join(violations)
 
 
-def test_shard_plan_history_fetch_stays_inside_its_job_timeout() -> None:
-    """The timing-plan history fetch is wall-clock bounded under the 15m job limit."""
-    validate = _load(MERGE_VALIDATE)
-    job = validate.get("jobs", {}).get("train-shard-plan", {})
-    violations: list[str] = []
-    if job.get("timeout-minutes") != 15:
-        violations.append(f"  merge-validate.yml/train-shard-plan: timeout-minutes is {job.get('timeout-minutes')!r}, expected 15")
-    step = next((s for s in _steps(job) if "gh run download" in str(s.get("run") or "")), None)
-    if step is None:
-        violations.append("  merge-validate.yml/train-shard-plan: history download step is missing")
-    else:
-        run = str(step.get("run") or "")
-        for fragment in ("BUDGET_SECONDS=", "DEADLINE=", "remaining_timeout", "sort | reverse"):
-            if fragment not in run:
-                violations.append(f"  merge-validate.yml/train-shard-plan: history fetch is not bounded/recency-sorted ({fragment!r} missing)")
-        if re.search(r"timeout 120s gh run download", run):
-            violations.append("  merge-validate.yml/train-shard-plan: still allows a 120s unbounded download per artifact")
-    assert not violations, "merge-validate.yml/train-shard-plan can exceed its timeout:\n" + "\n".join(violations)
-
-
 def test_retries_are_gated_on_proven_transient_infra_only() -> None:
     """Both retrying shard jobs consult classify-retry; no unconditional retry."""
     validate = _load(MERGE_VALIDATE)
@@ -210,8 +190,6 @@ def test_revalidation_is_fingerprint_guarded_with_bounded_escape() -> None:
         for fragment in ("merge_train_fingerprint.py compute", "--state", "--branch", "merge-queue.yml", "merge-validate.yml", "merge-diagnose.yml"):
             if fragment not in fingerprint_run:
                 violations.append(f"  merge-queue.yml/build: fingerprint step does not cover {fragment!r}")
-        if "--asset scripts/train_shards.py" not in fingerprint_run:
-            violations.append("  merge-queue.yml/build: fingerprint step does not cover the shard partition script scripts/train_shards.py")
         if "RUNNER_OS" not in fingerprint_run or "ImageVersion" not in fingerprint_run:
             violations.append("  merge-queue.yml/build: fingerprint step does not record the actual runner environment")
         if "ubicloud-standard-2" in fingerprint_run or "--env python=3.12" in fingerprint_run:

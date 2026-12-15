@@ -1359,7 +1359,7 @@ jobs:
                 CE_REASON="$(curl -sS --max-time 30 -H "Authorization: Bearer ${SONAR_TOKEN}" "${SONAR_HOST_URL}/api/ce/task?id=${TASK_ID}" 2>/dev/null | jq -r '.task.errorMessage // .errors[0].msg // empty' 2>/dev/null || true)"
                 echo "::notice::SonarCloud CE task ${TASK_ID} failed server-side: ${CE_REASON:-<no errorMessage returned>}"
               fi
-              if grep -qi "a newer report has already been processed" <<< "$CE_REASON"; then
+              if printf '%s' "$CE_REASON" | grep -qi "a newer report has already been processed"; then
                 echo "::notice::SonarCloud report for this commit was superseded by a newer commit's analysis; skipping the stale report (non-fatal)."
                 exit 0
               fi

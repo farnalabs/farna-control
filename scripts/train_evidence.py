@@ -42,14 +42,10 @@ with helpers the train uses to reason about it:
     with a bounded TTL so the queue can never be wedged by stale evidence.
 
 ``attribute``
-    Map failing test files to admitted PRs conservatively. A failing file is
-    attributed when an admitted PR changed the test file itself OR changed a
-    source module whose stem matches the failing test module (so a source-only
-    regression of an untouched existing test can still be attributed without
-    scraping tracebacks). Attribution is ``conclusive`` ONLY when there is
-    test-level failure evidence and EVERY failing file is attributed to at
-    least one admitted PR. Anything else is unknown, and the caller must not
-    dispatch a blanket repair for unknowns.
+    Map failing test files to admitted PRs conservatively. Attribution is
+    ``conclusive`` ONLY when there is test-level failure evidence and EVERY
+    failing file is touched by at least one admitted PR. Anything else is
+    unknown, and the caller must not dispatch a blanket repair for unknowns.
 
 Standard library only, no network, no writes except an optional ``--out``.
 """
@@ -200,43 +196,52 @@ _VITEST_OUTCOME = {
 }
 
 
-def _vitest_assertion_entries(assertions: list[dict[str, Any]], file_path: str) -> tuple[list[dict[str, Any]], bool]:
-    entries: list[dict[str, Any]] = []
+def _vitest_outcome(assertion: dict[str, Any]) -> str:
+    raw_status = str(assertion.get("status") or "").strip().lower()
+    if raw_status in _VITEST_OUTCOME:
+        return _VITEST_OUTCOME[raw_status]
+    return "failed" if raw_status else "passed"
+
+
+def _vitest_assertion_entries(file_path: str, assertions: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], bool]:
+    tests: list[dict[str, Any]] = []
     assertion_failed = False
     for assertion in assertions:
-        raw_status = str(assertion.get("status") or "").strip().lower()
-        outcome = _VITEST_OUTCOME.get(raw_status, "failed" if raw_status else "passed")
+        outcome = _vitest_outcome(assertion)
         if outcome == "failed":
             assertion_failed = True
-        entries.append(
+        tests.append(
             {
                 "file": file_path,
                 "seconds": _round_seconds(float(assertion.get("duration") or 0) / 1000.0),
                 "outcome": outcome,
             }
         )
-    return entries, assertion_failed
+    return tests, assertion_failed
 
 
-def _vitest_suite_elapsed(result: dict[str, Any]) -> float:
+def _vitest_suite_error_seconds(result: dict[str, Any]) -> float:
     start = result.get("startTime")
     end = result.get("endTime")
     if isinstance(start, (int, float)) and isinstance(end, (int, float)):
-        return (float(end) - float(start)) / 1000.0
+        return _round_seconds((float(end) - float(start)) / 1000.0)
     return 0.0
 
 
-def _vitest_result_entries(result: dict[str, Any], file_path: str) -> list[dict[str, Any]]:
+def _vitest_result_tests(result: dict[str, Any], root: str) -> list[dict[str, Any]]:
+    file_path = repo_relative(str(result.get("name") or ""), root)
+    if file_path is None:
+        return []
     assertions = [a for a in (result.get("assertionResults") or []) if isinstance(a, dict)]
-    entries, assertion_failed = _vitest_assertion_entries(assertions, file_path)
-    suite_failed = str(result.get("status") or "").lower() == "failed"
-    if not assertions and suite_failed:
+    tests, assertion_failed = _vitest_assertion_entries(file_path, assertions)
+    if str(result.get("status") or "").lower() != "failed":
+        return tests
+    if not assertions:
         # A suite-level failure (import/collection error) with no test cases.
-        elapsed = _vitest_suite_elapsed(result)
-        entries.append({"file": file_path, "seconds": _round_seconds(elapsed), "outcome": "error"})
-    elif assertions and not assertion_failed and suite_failed:
-        entries.append({"file": file_path, "seconds": 0.0, "outcome": "error"})
-    return entries
+        tests.append({"file": file_path, "seconds": _vitest_suite_error_seconds(result), "outcome": "error"})
+    elif not assertion_failed:
+        tests.append({"file": file_path, "seconds": 0.0, "outcome": "error"})
+    return tests
 
 
 def parse_vitest_json(text: str, root: str = "") -> list[dict[str, Any]]:
@@ -248,10 +253,7 @@ def parse_vitest_json(text: str, root: str = "") -> list[dict[str, Any]]:
     for result in payload.get("testResults") or []:
         if not isinstance(result, dict):
             continue
-        file_path = repo_relative(str(result.get("name") or ""), root)
-        if file_path is None:
-            continue
-        tests.extend(_vitest_result_entries(result, file_path))
+        tests.extend(_vitest_result_tests(result, root))
     return tests
 
 
@@ -301,8 +303,6 @@ def collect_reports(reports: Sequence[Path], root: str, suite: str, shard: str) 
                 tests.extend(parse_vitest_json(text, root))
             else:
                 errors.append(f"unsupported report type: {name}")
-        except OSError:
-            errors.append(f"unreadable report: {name}")
         except (ET.ParseError, ValueError):
             errors.append(f"unparseable report: {name}")
     tests = _dedupe(tests)
@@ -443,56 +443,36 @@ def _comment_epoch(comment: dict[str, Any], marker_epoch: int) -> int:
     return 0
 
 
-def _matching_marker_age(
-    comment: dict[str, Any],
-    match: re.Match[str],
-    current: dict[str, Any],
-    *,
-    future_skew_seconds: int,
-    now_epoch: int,
-) -> int | None:
-    inputs_fp, train_fp, marker_epoch = match.group(1), match.group(2), int(match.group(3))
-    if inputs_fp != current.get("inputs_fingerprint") or train_fp != current.get("train_fingerprint"):
-        return None
-    recorded = _comment_epoch(comment, marker_epoch)
-    if recorded <= 0:
-        return None
-    age = now_epoch - recorded
-    if age < -future_skew_seconds:
-        return None
-    return max(age, 0)
-
-
-def _min_age(existing: int | None, age: int) -> int:
-    return age if existing is None else min(existing, age)
-
-
-def _matching_fingerprint_ages(
+def _matching_marker_ages(
     current: dict[str, Any],
     comments: Sequence[dict[str, Any]],
     *,
-    ttl_seconds: int,
-    future_skew_seconds: int,
     now_epoch: int,
-) -> tuple[int | None, int | None]:
-    fresh_age: int | None = None
-    expired_age: int | None = None
+    future_skew_seconds: int,
+) -> Iterable[int]:
     for comment in comments:
         body = str(comment.get("body") or "")
         for match in FINGERPRINT_MARKER_RE.finditer(body):
-            age = _matching_marker_age(
-                comment,
-                match,
-                current,
-                future_skew_seconds=future_skew_seconds,
-                now_epoch=now_epoch,
-            )
-            if age is None:
+            inputs_fp, train_fp, marker_epoch = match.group(1), match.group(2), int(match.group(3))
+            if inputs_fp != current.get("inputs_fingerprint") or train_fp != current.get("train_fingerprint"):
                 continue
-            if age <= ttl_seconds:
-                fresh_age = _min_age(fresh_age, age)
-            else:
-                expired_age = _min_age(expired_age, age)
+            recorded = _comment_epoch(comment, marker_epoch)
+            if recorded <= 0:
+                continue
+            age = now_epoch - recorded
+            if age < -future_skew_seconds:
+                continue
+            yield max(age, 0)
+
+
+def _fresh_and_expired_ages(ages: Iterable[int], ttl_seconds: int) -> tuple[int | None, int | None]:
+    fresh_age: int | None = None
+    expired_age: int | None = None
+    for age in ages:
+        if age <= ttl_seconds:
+            fresh_age = age if fresh_age is None else min(fresh_age, age)
+        else:
+            expired_age = age if expired_age is None else min(expired_age, age)
     return fresh_age, expired_age
 
 
@@ -513,13 +493,9 @@ def check_fingerprint_guard(
     ttl_seconds = max(1, ttl_minutes) * 60
     # A future-dated marker (clock skew, or a planted comment) is invalid: never
     # let it extend the block beyond the TTL.
-    fresh_age, expired_age = _matching_fingerprint_ages(
-        current,
-        comments,
-        ttl_seconds=ttl_seconds,
-        future_skew_seconds=300,
-        now_epoch=now_epoch,
-    )
+    future_skew_seconds = 300
+    ages = _matching_marker_ages(current, comments, now_epoch=now_epoch, future_skew_seconds=future_skew_seconds)
+    fresh_age, expired_age = _fresh_and_expired_ages(ages, ttl_seconds)
     if fresh_age is not None:
         return {
             "blocked": True,
@@ -555,95 +531,26 @@ def _collect_failing_files(evidence_payloads: Sequence[dict[str, Any]]) -> set[s
     return failing_files
 
 
-def _per_pr_files(pr_files: dict[str, Sequence[str]]) -> dict[str, set[str]]:
-    return {str(num): {normalise_repo_path(f) for f in (files or [])} for num, files in pr_files.items()}
+def _map_failing_files(failing_files: set[str], per_pr: dict[str, set[str]]) -> tuple[dict[str, list[int]], set[int]]:
+    attributed: dict[str, list[int]] = {}
+    implicated: set[int] = set()
+    for failing in sorted(failing_files):
+        prs = sorted(int(num) for num, files in per_pr.items() if num.isdigit() and failing in files)
+        if prs:
+            attributed[failing] = prs
+            implicated.update(prs)
+    return attributed, implicated
 
 
-#: Source-file extensions whose stem can be matched to a failing test module.
-_SOURCE_SUFFIXES = (".py", ".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".vue")
-
-#: Test-file suffixes stripped to derive the source-module token.
-_TEST_STEM_SUFFIXES = (".spec.ts", ".spec.tsx", ".test.ts", ".test.tsx", ".spec.js", ".spec.jsx", ".test.js", ".test.jsx", ".py")
-
-#: Scenario qualifiers commonly appended to a test module stem.
-_TEST_STEM_QUALIFIERS = ("_coverage", "_gaps", "_steps", "_property", "_sweep")
-
-
-def _source_stem(path: str) -> str:
-    """Return the lower-case module stem for a source path, or ``""``."""
-    name = path.rsplit("/", 1)[-1]
-    lowered = name.lower()
-    for suffix in _SOURCE_SUFFIXES:
-        if lowered.endswith(suffix):
-            return name[: -len(suffix)].lower()
-    return ""
-
-
-def _test_module_token(path: str) -> str:
-    """Return the source-module token a failing test path exercises."""
-    name = path.rsplit("/", 1)[-1]
-    lowered = name.lower()
-    stem = name
-    for suffix in _TEST_STEM_SUFFIXES:
-        if lowered.endswith(suffix):
-            stem = name[: -len(suffix)]
-            break
-    stem = stem.removeprefix("test_").removesuffix("_test")
-    for qualifier in _TEST_STEM_QUALIFIERS:
-        if stem.endswith(qualifier) and len(stem) > len(qualifier):
-            stem = stem[: -len(qualifier)]
-    return stem.lower()
-
-
-def _is_test_path(path: str) -> bool:
-    """Return whether ``path`` is itself a test file rather than a source module."""
-    parts = path.split("/")
-    if any(part in ("tests", "__tests__") for part in parts[:-1]):
-        return True
-    name = parts[-1]
-    lowered = name.lower()
-    if name.startswith("test_") or name.endswith("_test.py"):
-        return True
-    return any(lowered.endswith(suffix) for suffix in (".spec.ts", ".spec.tsx", ".test.ts", ".test.tsx", ".spec.js", ".test.js"))
-
-
-def _test_matches_source(failing: str, changed: str) -> bool:
-    """Return whether a changed source file can plausibly explain ``failing``.
-
-    A direct edit to the failing test file always explains it. Otherwise a
-    changed non-test source file explains it when its module stem equals the
-    test module token (``test_license.py`` -> ``license.py``, ``Badge.spec.ts``
-    -> ``Badge.vue``) or is a substantial prefix of it (``PipelineEditorView``
-    -> ``PipelineEditorViewArrangeGraph``). Unknown naming conventions stay
-    unattributed rather than guessing.
-    """
-    if changed == failing:
-        return True
-    if _is_test_path(changed):
-        return False
-    source_stem = _source_stem(changed)
-    token = _test_module_token(failing)
-    if not source_stem or not token:
-        return False
-    if source_stem == token:
-        return True
-    if len(source_stem) >= 5 and token.startswith(source_stem):
-        return True
-    return len(token) >= 5 and source_stem.startswith(token)
-
-
-def _attribution_conclusion(
-    failing_files: set[str],
-    unattributed: list[str],
-    implicated: set[int],
-) -> tuple[bool, str]:
+def _attribution_verdict(failing_files: set[str], attributed: dict[str, list[int]], implicated: set[int]) -> tuple[bool, str]:
     if not failing_files:
         return False, "no test-level failure evidence in the uploaded reports"
+    unattributed = sorted(f for f in failing_files if f not in attributed)
     if unattributed:
-        return False, f"{len(unattributed)} failing file(s) not touched by or mapped to any admitted PR: {', '.join(unattributed[:5])}"
+        return False, f"{len(unattributed)} failing file(s) not touched by any admitted PR: {', '.join(unattributed[:5])}"
     if not implicated:
         return False, "failing files could not be mapped to an admitted PR"
-    return True, "every failing file is touched by or maps to a source file changed by at least one admitted PR"
+    return True, "every failing file is touched by at least one admitted PR"
 
 
 def attribute_failures(
@@ -653,39 +560,18 @@ def attribute_failures(
     """Conservatively map failing test files to admitted PRs.
 
     ``conclusive`` is true only when there is at least one failing/error test
-    record and EVERY failing file is attributed to at least one admitted PR -
-    either the PR touched the test file itself or it changed a source module
-    matching the failing test module's stem. An empty or missing failure set,
-    or any unattributed failing file, is unknown.
+    record and EVERY failing file is touched by at least one admitted PR. An
+    empty or missing failure set, or any unattributed failing file, is unknown.
     """
     failing_files = _collect_failing_files(evidence_payloads)
-    per_pr = _per_pr_files(pr_files)
-    attributed: dict[str, list[int]] = {}
-    matched_sources: dict[str, list[str]] = {}
-    implicated: set[int] = set()
-    for failing in sorted(failing_files):
-        prs: set[int] = set()
-        sources: set[str] = set()
-        for num, files in per_pr.items():
-            if not num.isdigit():
-                continue
-            matches = [changed for changed in files if _test_matches_source(failing, changed)]
-            if not matches:
-                continue
-            prs.add(int(num))
-            sources.update(changed for changed in matches if changed != failing)
-        if prs:
-            attributed[failing] = sorted(prs)
-            implicated.update(prs)
-            if sources:
-                matched_sources[failing] = sorted(sources)
+    per_pr: dict[str, set[str]] = {str(num): {normalise_repo_path(f) for f in (files or [])} for num, files in pr_files.items()}
+    attributed, implicated = _map_failing_files(failing_files, per_pr)
     unattributed = sorted(f for f in failing_files if f not in attributed)
-    conclusive, reason = _attribution_conclusion(failing_files, unattributed, implicated)
+    conclusive, reason = _attribution_verdict(failing_files, attributed, implicated)
     return {
         "schema_version": SCHEMA_VERSION,
         "failing_files": sorted(failing_files),
         "attributed_files": attributed,
-        "matched_source_files": matched_sources,
         "unattributed_files": unattributed,
         "implicated": sorted(implicated),
         "conclusive": conclusive,

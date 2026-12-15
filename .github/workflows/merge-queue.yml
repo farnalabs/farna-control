@@ -26,14 +26,11 @@ name: "Merge: Queue"
 # The override is audited on the PR and in the run, and the full validation plus
 # the head-pin and tree-equality gates still apply.
 #
-# A failed batch is REPAIRED, not re-selected: the failure triage consumes the
-# uploaded sanitized train-evidence reports (pytest JUnit XML / vitest JSON),
-# maps failing test files to admitted PRs whose changed files include the test
-# or a matching source module, and - ONLY when attribution is conclusive -
-# dispatches the Branch Fixer at the same batch and the implicated PRs, all with
-# no hold label, so the fix is pushed onto the PR branches and the SAME batch is
-# composed and validated again. Inconclusive attribution notifies every admitted
-# PR without blame and dispatches no repair. Only a SECOND failure of the same batch halves it: the
+# A failed batch is REPAIRED, not re-selected: the failure triage dispatches the
+# Branch Fixer at the same batch and the implicated PRs (the admitted PRs whose
+# changed files intersect the paths named in the failing log), all with no hold
+# label, so the fix is pushed onto the PR branches and the SAME batch is composed
+# and validated again. Only a SECOND failure of the same batch halves it: the
 # triage marks the newer half with `<!-- merge-train-halve -->`, which admission
 # treats as a one-hour deferral, so a permanently incompatible pair cannot stall
 # the queue. When more approved PRs are waiting, the run chains the next batch
@@ -605,7 +602,6 @@ jobs:
             --asset .github/workflows/merge-validate.yml \
             --asset .github/workflows/merge-diagnose.yml \
             --asset scripts/train_evidence.py \
-            --asset scripts/train_shards.py \
             --asset .github/scripts/merge_train_build.py \
             --asset .github/scripts/merge_train_admit.py \
             --asset .github/scripts/merge_train_eligibility.py \
@@ -1258,18 +1254,13 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
 
       # --- Failure path: build or validation failure -------------------------
-      # A failed batch is REPAIRED, not re-selected. Attribution is decided by
-      # the executable triage helper from the sanitized train-evidence reports
-      # and each admitted PR's changed files: a failing test file is attributed
-      # when a PR changed the test itself or a source module matching the test
-      # module. A PR is implicated only on conclusive attribution; one durable
-      # comment per notified PR names the failing jobs, the run URL and the
-      # failing test files. The Branch Fixer is dispatched once at the same
-      # batch + implicated set ONLY when attribution is conclusive, so the fix
-      # is pushed onto the PR branches and the SAME batch is composed and
-      # validated again next run. Inconclusive attribution notifies the whole
-      # batch without blame and dispatches no repair. The workflow never scrapes
-      # a console log.
+      # A failed batch is REPAIRED, not re-selected. The failing log is parsed
+      # for repo-relative paths, the admitted PRs whose changed files intersect
+      # those paths are the implicated set (no intersection -> the whole batch),
+      # and one durable comment per implicated PR names the failing jobs, the run
+      # URL and the files that implicated it. The Branch Fixer is dispatched once
+      # at the same batch + implicated set so the fix is pushed onto the PR
+      # branches, and the SAME batch is composed and validated again next run.
       #
       # No hold label is applied on a first failure. It is recorded with a
       # `<!-- merge-train-retry:1 -->` comment on every admitted PR. If the same
@@ -1278,9 +1269,8 @@ jobs:
       # batch and admission defers those PRs for one hour (the same window as the
       # hold label), so a permanently incompatible pair cannot stall the queue.
       #
-      # `main` can still be the real cause; the failing job list and failing
-      # test files from the evidence are attached so a human or the Branch Fixer
-      # can confirm.
+      # `main` can still be the real cause; the failing job list and the files
+      # named in the log are attached so a human or the Branch Fixer can confirm.
       - name: Triage build/validation failure
         id: triage_failure
         # Any non-success/non-skipped upstream outcome (failure, cancelled,
@@ -1339,16 +1329,31 @@ jobs:
           # Changed files per admitted PR, written with file-based jq (large JSON
           # is never passed on the command line), and skipped entirely on the
           # revalidation-blocked path (the candidate was not validated this pass).
-          echo '{}' > /tmp/train_pr_files.json
+          # A failed, empty or malformed fetch is recorded as an explicit JSON
+          # `null` (unknown), never as `[]`: the triage helper fails closed to
+          # the conservative whole-batch/no-blame/no-repair path on an unknown
+          # entry, while a genuine `[]` empty PR files array is preserved.
+          # merge-train-pr-files-fetch:start
+          TRAIN_TMPDIR="${TRAIN_TMPDIR:-/tmp}"
+          PR_FILES_MAP="${TRAIN_TMPDIR}/train_pr_files.json"
+          echo '{}' > "$PR_FILES_MAP"
           if [ "$BLOCKED" != "true" ]; then
             for NUM in "${ADMITTED_ARR[@]}"; do
-              FILES_PATH="/tmp/train_pr_files_${NUM}.json"
-              if ! gh api --paginate --slurp "repos/$REPO/pulls/$NUM/files?per_page=100" --jq '[.[][] | .filename]' > "$FILES_PATH" 2>/dev/null; then
-                echo '[]' > "$FILES_PATH"
+              FILES_PATH="${TRAIN_TMPDIR}/train_pr_files_${NUM}.json"
+              FILES_NEXT="${TRAIN_TMPDIR}/train_pr_files.next.json"
+              if ! gh api --paginate --slurp "repos/$REPO/pulls/$NUM/files?per_page=100" --jq '[.[][] | .filename]' > "$FILES_PATH" 2>/dev/null \
+                 || ! jq -e 'type == "array" and all(.[]; type == "string")' "$FILES_PATH" > /dev/null 2>&1; then
+                printf 'null\n' > "$FILES_PATH"
               fi
-              jq --arg num "$NUM" --slurpfile files "$FILES_PATH" '.[$num] = $files[0]' /tmp/train_pr_files.json > /tmp/train_pr_files.next.json && mv /tmp/train_pr_files.next.json /tmp/train_pr_files.json
+              if ! jq --arg num "$NUM" --slurpfile files "$FILES_PATH" '.[$num] = $files[0]' "$PR_FILES_MAP" > "$FILES_NEXT" 2>/dev/null; then
+                echo "::warning::Could not record changed files for PR #${NUM}; treating its changed-file list as unknown."
+                printf 'null\n' > "$FILES_PATH"
+                jq --arg num "$NUM" --slurpfile files "$FILES_PATH" '.[$num] = $files[0]' "$PR_FILES_MAP" > "$FILES_NEXT"
+              fi
+              mv "$FILES_NEXT" "$PR_FILES_MAP"
             done
           fi
+          # merge-train-pr-files-fetch:end
 
           # Attribution is decided by the executable triage helper from the
           # sanitized train-evidence artifacts only. It is conservative: a
@@ -1356,7 +1361,7 @@ jobs:
           # unparseable report, or any unattributed failing file is inconclusive.
           if ! python3 .github/scripts/merge_train_triage.py \
                --evidence-dir /tmp/train-evidence \
-               --pr-files /tmp/train_pr_files.json \
+               --pr-files "$PR_FILES_MAP" \
                --failed-jobs "$FAILED_JOBS" \
                --admitted "$ADMITTED" \
                --blocked "$BLOCKED" \
