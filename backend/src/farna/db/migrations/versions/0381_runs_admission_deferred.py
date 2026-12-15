@@ -32,8 +32,8 @@ in this single-transaction migration environment. The count is a bounded scan
 on a rarely-called operational endpoint, which is cheaper than stalling the
 deploy window on the largest table.
 
-Revision ID: 0380_runs_admission_deferred
-Revises: 0379_schema_release_identity
+Revision ID: 0381_runs_admission_deferred
+Revises: 0380_pipeline_create_idempotency
 """
 
 from collections.abc import Sequence
@@ -41,8 +41,8 @@ from collections.abc import Sequence
 import sqlalchemy as sa
 from alembic import op
 
-revision: str = "0380_runs_admission_deferred"
-down_revision: str | None = "0379_schema_release_identity"
+revision: str = "0381_runs_admission_deferred"
+down_revision: str | None = "0380_pipeline_create_idempotency"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
