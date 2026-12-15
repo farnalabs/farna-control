@@ -1,0 +1,458 @@
+"""Unit tests for the local JSON exports of scripts/ci_efficiency.py.
+
+Covers the ``--history-out`` association export (confirmed vs cooccurrence) and
+the ``--durations-out`` per-file duration export from ``train-evidence-*``
+artifacts, including missing and untrusted inputs.
+"""
+
+from __future__ import annotations
+
+import json
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+
+import ci_efficiency
+import pytest
+
+# ---------------------------------------------------------------------------
+# Repo-path normalisation
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        ("backend/src/farna/x.py", "backend/src/farna/x.py"),
+        ("./backend/src/x.py", "backend/src/x.py"),
+        ("backend\\tests\\test_x.py", "backend/tests/test_x.py"),
+        ("`backend/src/ci_efficiency.py`", "backend/src/ci_efficiency.py"),
+    ],
+)
+def test_normalise_repo_path_accepts_repo_relative_paths(raw: str, expected: str) -> None:
+    assert ci_efficiency._normalise_repo_path(raw) == expected
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        "/etc/passwd",
+        "C:\\Windows\\system.ini",
+        "backend/../secret.py",
+        "backend//double.py",
+        "https://example.com/x.py",
+        "",
+        "   ",
+        "../outside.py",
+        "backend/src/bad\x00name.py",
+        42,
+        None,
+    ],
+    ids=[
+        "absolute-posix",
+        "windows-drive",
+        "parent-escape",
+        "empty-segment",
+        "url",
+        "empty",
+        "whitespace",
+        "leading-parent",
+        "nul-byte",
+        "non-string-int",
+        "none",
+    ],
+)
+def test_normalise_repo_path_rejects_untrusted_values(raw: Any) -> None:
+    assert ci_efficiency._normalise_repo_path(raw) is None
+
+
+# ---------------------------------------------------------------------------
+# Association confidence
+# ---------------------------------------------------------------------------
+
+
+def test_confirmed_pair_requires_same_path_or_convention_link() -> None:
+    assert ci_efficiency.is_confirmed_pair("backend/tests/unit/test_x.py", "backend/tests/unit/test_x.py") is True
+    assert ci_efficiency.is_confirmed_pair("backend/src/farna/x.py", "backend/tests/unit/test_x.py") is True
+    assert ci_efficiency.is_confirmed_pair("backend/src/farna/x.py", "backend/tests/unit/test_x_extra.py") is True
+    assert ci_efficiency.is_confirmed_pair("frontend/src/App.vue", "frontend/src/App.spec.ts") is True
+    assert ci_efficiency.is_confirmed_pair("scripts/ci_efficiency.py", "backend/tests/unit/scripts/test_ci_efficiency.py") is True
+
+
+def test_overlap_without_a_convention_link_is_only_cooccurrence() -> None:
+    assert ci_efficiency.is_confirmed_pair("backend/src/farna/x.py", "backend/tests/unit/test_other.py") is False
+    assert ci_efficiency.is_confirmed_pair("backend/src/farna/x.py", "frontend/src/App.spec.ts") is False
+    assert ci_efficiency.is_confirmed_pair("frontend/src/App.vue", "frontend/src/Other.spec.ts") is False
+    assert ci_efficiency.is_confirmed_pair("backend/src/farna/__init__.py", "backend/tests/unit/test_init.py") is False
+
+
+# ---------------------------------------------------------------------------
+# build_associations / --history-out
+# ---------------------------------------------------------------------------
+
+
+def _history() -> dict[str, Any]:
+    return {
+        "runs": [
+            {
+                "changed_paths": ["backend/src/farna/x.py", "frontend/src/App.vue"],
+                "failures": [
+                    {"file": "backend/tests/unit/test_x.py", "test": "backend/tests/unit/test_x.py::test_a"},
+                    "frontend/src/App.spec.ts::mounts",
+                ],
+            },
+            {
+                "changed_paths": ["backend/src/farna/x.py", "docs/ci-efficiency.md"],
+                "failures": [
+                    {"file": "backend/tests/unit/test_x.py"},
+                    {"file": "backend/tests/unit/test_unrelated.py"},
+                ],
+            },
+        ]
+    }
+
+
+def test_build_associations_counts_per_run_and_marks_confidence() -> None:
+    result = ci_efficiency.build_associations(_history())
+
+    pairs = {(item["file"], item["test"]): item for item in result["associations"]}
+    confirmed = pairs[("backend/src/farna/x.py", "backend/tests/unit/test_x.py")]
+    assert confirmed["confidence"] == "confirmed"
+    assert confirmed["count"] == 2
+
+    overlap = pairs[("backend/src/farna/x.py", "backend/tests/unit/test_unrelated.py")]
+    assert overlap["confidence"] == "cooccurrence"
+    assert overlap["count"] == 1
+
+    frontend = pairs[("frontend/src/App.vue", "frontend/src/App.spec.ts")]
+    assert frontend["confidence"] == "confirmed"
+
+    doc_overlap = pairs[("docs/ci-efficiency.md", "backend/tests/unit/test_x.py")]
+    assert doc_overlap["confidence"] == "cooccurrence"
+
+
+def test_build_associations_dedupes_pairs_within_one_run() -> None:
+    history = {
+        "runs": [
+            {
+                "changed_paths": ["backend/src/a.py", "backend/src/a.py"],
+                "failures": ["backend/tests/unit/test_a.py::t", {"file": "backend/tests/unit/test_a.py"}],
+            }
+        ]
+    }
+
+    result = ci_efficiency.build_associations(history)
+
+    assert len(result["associations"]) == 1
+    assert result["associations"][0]["count"] == 1
+
+
+def test_build_associations_drops_untrusted_paths_and_malformed_entries() -> None:
+    history = {
+        "runs": [
+            {
+                "changed_paths": ["../evil.py", "/abs.py", 5, "backend/src/good.py"],
+                "failures": [{"file": "../evil_test.py"}, {"file": "/abs_test.py"}, 7, "backend/tests/unit/test_good.py::t"],
+            },
+            "not-a-dict",
+        ]
+    }
+
+    result = ci_efficiency.build_associations(history)
+
+    assert len(result["associations"]) == 1
+    assert result["associations"][0]["file"] == "backend/src/good.py"
+    assert result["associations"][0]["test"] == "backend/tests/unit/test_good.py"
+
+
+def test_build_associations_requires_runs_list() -> None:
+    with pytest.raises(ValueError, match="runs"):
+        ci_efficiency.build_associations({"no_runs": []})
+    with pytest.raises(ValueError, match="runs"):
+        ci_efficiency.build_associations([])
+
+
+def test_history_cli_writes_exact_schema(capsys: pytest.CaptureFixture[str], tmp_path: Path) -> None:
+    history_in = tmp_path / "history.json"
+    history_in.write_text(json.dumps(_history()), encoding="utf-8")
+    history_out = tmp_path / "assoc.json"
+
+    code = ci_efficiency.main(["--history-in", str(history_in), "--history-out", str(history_out)])
+
+    assert code == 0
+    payload = json.loads(history_out.read_text(encoding="utf-8"))
+    assert list(payload) == ["associations"]
+    for entry in payload["associations"]:
+        assert set(entry) == {"file", "test", "count", "confidence"}
+        assert entry["confidence"] in {"confirmed", "cooccurrence"}
+        assert isinstance(entry["count"], int)
+    assert "History associations:" in capsys.readouterr().out
+
+
+def test_history_cli_missing_input_exits_two(capsys: pytest.CaptureFixture[str], tmp_path: Path) -> None:
+    code = ci_efficiency.main(["--history-in", str(tmp_path / "absent.json"), "--history-out", str(tmp_path / "out.json")])
+
+    assert code == 2
+    assert "cannot read --history-in" in capsys.readouterr().err
+
+
+def test_history_cli_non_object_input_exits_two(capsys: pytest.CaptureFixture[str], tmp_path: Path) -> None:
+    history_in = tmp_path / "history.json"
+    history_in.write_text("[]", encoding="utf-8")
+
+    code = ci_efficiency.main(["--history-in", str(history_in), "--history-out", str(tmp_path / "out.json")])
+
+    assert code == 2
+    assert "runs" in capsys.readouterr().err
+
+
+# ---------------------------------------------------------------------------
+# collect_durations / --durations-out
+# ---------------------------------------------------------------------------
+
+
+def _write_evidence(root: Path, artifact: str, payload: Any) -> Path:
+    artifact_dir = root / artifact
+    artifact_dir.mkdir(parents=True, exist_ok=True)
+    path = artifact_dir / "evidence.json"
+    if isinstance(payload, str):
+        path.write_text(payload, encoding="utf-8")
+    else:
+        path.write_text(json.dumps(payload), encoding="utf-8")
+    return path
+
+
+def test_collect_durations_averages_per_file_and_ignores_other_artifacts(tmp_path: Path) -> None:
+    root = tmp_path / "artifacts"
+    root.mkdir()
+    _write_evidence(
+        root,
+        "train-evidence-1",
+        {
+            "tests": [
+                {"file": "backend/tests/unit/test_x.py", "seconds": 10, "outcome": "passed"},
+                {"file": "backend/tests/unit/test_x.py", "seconds": 30, "outcome": "failed"},
+                {"file": "backend/tests/unit/test_y.py", "seconds": 4.5, "outcome": "passed"},
+            ]
+        },
+    )
+    _write_evidence(root, "train-evidence-2", {"tests": [{"file": "backend/tests/unit/test_x.py", "seconds": 20, "outcome": "passed"}]})
+    _write_evidence(root, "unrelated-artifact", {"tests": [{"file": "backend/tests/unit/test_ignored.py", "seconds": 1, "outcome": "passed"}]})
+
+    durations, tallies = ci_efficiency.collect_durations(root)
+
+    assert durations["backend/tests/unit/test_x.py"] == pytest.approx(20.0)
+    assert durations["backend/tests/unit/test_y.py"] == pytest.approx(4.5)
+    assert "backend/tests/unit/test_ignored.py" not in durations
+    assert tallies["artifacts"] == 2
+    assert tallies["tests"] == 4
+    assert tallies["untrusted_entries"] == 0
+
+
+def test_collect_durations_accepts_top_level_artifact_file(tmp_path: Path) -> None:
+    root = tmp_path / "artifacts"
+    root.mkdir()
+    (root / "train-evidence-9.json").write_text(
+        json.dumps({"tests": [{"file": "backend/tests/unit/test_z.py", "seconds": 5, "outcome": "passed"}]}),
+        encoding="utf-8",
+    )
+
+    durations, tallies = ci_efficiency.collect_durations(root)
+
+    assert durations == {"backend/tests/unit/test_z.py": pytest.approx(5.0)}
+    assert tallies["artifacts"] == 1
+
+
+def test_collect_durations_skips_and_tallies_untrusted_entries(tmp_path: Path) -> None:
+    root = tmp_path / "artifacts"
+    root.mkdir()
+    _write_evidence(
+        root,
+        "train-evidence-1",
+        {
+            "tests": [
+                {"file": "/abs/test.py", "seconds": 1, "outcome": "passed"},
+                {"file": "../escape.py", "seconds": 1, "outcome": "passed"},
+                {"file": "backend/tests/unit/test_neg.py", "seconds": -1, "outcome": "passed"},
+                {"file": "backend/tests/unit/test_bool.py", "seconds": True, "outcome": "passed"},
+                {"file": "backend/tests/unit/test_huge.py", "seconds": 999999, "outcome": "passed"},
+                {"file": "backend/tests/unit/test_outcome.py", "seconds": 2, "outcome": "mystery"},
+                "not-a-dict",
+                {"file": "backend/tests/unit/test_ok.py", "seconds": 7, "outcome": "passed"},
+            ]
+        },
+    )
+
+    durations, tallies = ci_efficiency.collect_durations(root)
+
+    assert durations == {"backend/tests/unit/test_ok.py": pytest.approx(7.0)}
+    assert tallies["untrusted_entries"] == 7
+    assert tallies["tests"] == 1
+
+
+def test_collect_durations_skips_unreadable_and_empty_artifacts(tmp_path: Path) -> None:
+    root = tmp_path / "artifacts"
+    root.mkdir()
+    _write_evidence(root, "train-evidence-broken", "{not json")
+    _write_evidence(root, "train-evidence-wrong-shape", {"no_tests": []})
+    _write_evidence(root, "train-evidence-empty", {"tests": []})
+    (root / "train-evidence-no-files").mkdir()
+
+    durations, tallies = ci_efficiency.collect_durations(root)
+
+    assert not durations
+    assert tallies["artifacts"] == 4
+    assert tallies["unreadable_artifacts"] == 2
+    assert tallies["empty_artifacts"] == 2
+
+
+def test_durations_cli_writes_sorted_map(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    root = tmp_path / "artifacts"
+    root.mkdir()
+    _write_evidence(
+        root,
+        "train-evidence-1",
+        {
+            "tests": [
+                {"file": "backend/tests/unit/test_b.py", "seconds": 6, "outcome": "passed"},
+                {"file": "backend/tests/unit/test_a.py", "seconds": 3, "outcome": "passed"},
+            ]
+        },
+    )
+    out = tmp_path / "durations.json"
+
+    code = ci_efficiency.main(["--artifacts-root", str(root), "--durations-out", str(out)])
+
+    assert code == 0
+    raw = out.read_text(encoding="utf-8")
+    payload = json.loads(raw)
+    assert list(payload) == ["backend/tests/unit/test_a.py", "backend/tests/unit/test_b.py"]
+    assert payload["backend/tests/unit/test_a.py"] == pytest.approx(3.0)
+    assert "Durations:" in capsys.readouterr().out
+
+
+def test_durations_cli_missing_root_exits_two(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    code = ci_efficiency.main(["--artifacts-root", str(tmp_path / "absent"), "--durations-out", str(tmp_path / "out.json")])
+
+    assert code == 2
+    assert "does not exist" in capsys.readouterr().err
+
+
+def test_durations_cli_empty_root_writes_empty_map(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    root = tmp_path / "artifacts"
+    root.mkdir()
+    out = tmp_path / "durations.json"
+
+    code = ci_efficiency.main(["--artifacts-root", str(root), "--durations-out", str(out)])
+
+    assert code == 0
+    assert not json.loads(out.read_text(encoding="utf-8"))
+    assert "0 artifact(s)" in capsys.readouterr().out
+
+
+def test_durations_artifact_too_large_is_unreadable(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    root = tmp_path / "artifacts"
+    root.mkdir()
+    _write_evidence(root, "train-evidence-big", {"tests": [{"file": "backend/tests/unit/test_big.py", "seconds": 1, "outcome": "passed"}]})
+    monkeypatch.setattr(ci_efficiency, "MAX_ARTIFACT_BYTES", 5)
+
+    durations, tallies = ci_efficiency.collect_durations(root)
+
+    assert not durations
+    assert tallies["unreadable_artifacts"] == 1
+
+
+def test_symlink_escaping_the_artifacts_root_is_not_read(tmp_path: Path) -> None:
+    """A symlink inside an artifact pointing outside the root is untrusted."""
+    root = tmp_path / "artifacts"
+    artifact = root / "train-evidence-link"
+    artifact.mkdir(parents=True)
+    outside = tmp_path / "outside.json"
+    outside.write_text(json.dumps({"tests": [{"file": "backend/tests/unit/test_out.py", "seconds": 1, "outcome": "passed"}]}), encoding="utf-8")
+    link = artifact / "evidence.json"
+    try:
+        link.symlink_to(outside)
+    except (OSError, NotImplementedError):
+        pytest.skip("symlink creation is not available on this platform")
+
+    durations, tallies = ci_efficiency.collect_durations(root)
+
+    assert not durations
+    assert tallies["escaped_entries"] == 1
+
+
+# ---------------------------------------------------------------------------
+# Rendering
+# ---------------------------------------------------------------------------
+
+
+def test_render_report_surfaces_every_metric_section() -> None:
+    job = ci_efficiency.Job(name="Test", conclusion="success", minutes=10.0)
+    attempt = ci_efficiency.Attempt(number=1, conclusion="success", jobs=(job,), jobs_available=True)
+    run = ci_efficiency.WorkflowRun(
+        run_id=1,
+        workflow="ci",
+        event="pull_request",
+        status="completed",
+        conclusion="success",
+        created_at=datetime(2026, 12, 14, 12, 0, tzinfo=UTC),
+        attempt_count=1,
+        attempts=(attempt,),
+    )
+    report = ci_efficiency.compute_metrics(
+        [run],
+        merged_prs=1,
+        since=datetime(2026, 12, 14, 0, 0, tzinfo=UTC),
+        until=datetime(2026, 12, 15, 0, 0, tzinfo=UTC),
+        fetch_stats=ci_efficiency._FetchStats(),
+        sample={"runs_examined": 1, "ci": {"runs_truncated": 0, "listing_truncated": False}, "train": {"runs_truncated": 0}},
+    )
+    report["workflow_audit"] = {
+        "checks": [],
+        "within_workflow_duplicates": [],
+        "cross_workflow_parity": [],
+        "installs": [],
+        "cached_jobs": {},
+        "repeated_lines_within_job": [],
+        "errors": [],
+    }
+
+    rendered = ci_efficiency.render_report(report)
+
+    assert "First-attempt outcomes" in rendered
+    assert "Runner minutes" in rendered
+    assert "Throughput and repeated spend" in rendered
+    assert "Workflow audit (static)" in rendered
+    assert "Per merged PR:" in rendered
+
+
+def test_render_audit_only_lists_duplicates_and_installs() -> None:
+    audit = {
+        "workflows": ["ci.yml"],
+        "jobs": {"ci.yml": 2},
+        "cached_jobs": {"ci.yml": 1},
+        "cross_workflow_parity": ["frontend-lint"],
+        "within_workflow_duplicates": [
+            {
+                "check": "backend-ruff",
+                "occurrences": [{"workflow": "ci.yml", "jobs": ["lint", "other"]}],
+                "rationale": "duplicate",
+            }
+        ],
+        "installs": [
+            {
+                "install": "uv-sync",
+                "occurrences": [{"workflow": "ci.yml", "jobs": ["lint"]}],
+                "occurrence_count": 1,
+                "classification": "intentional-parity: per-job isolation",
+            }
+        ],
+        "repeated_lines_within_job": [],
+        "errors": [],
+    }
+
+    rendered = ci_efficiency.render_audit_only(audit)
+
+    assert "backend-ruff" in rendered
+    assert "frontend-lint" in rendered
+    assert "uv-sync" in rendered
