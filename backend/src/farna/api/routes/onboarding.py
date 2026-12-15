@@ -9,6 +9,7 @@ from typing import Any
 from fastapi import APIRouter, Depends, HTTPException, status
 from pydantic import BaseModel
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from farna.api.db_error_handling import handle_db_errors
@@ -17,12 +18,13 @@ from farna.auth.dependencies import get_current_tenant_user
 from farna.auth.jwt import TenantPrincipal
 from farna.core.audit_coverage import audited
 from farna.core.bundled_runner.health_probe import docker_engine_configured
-from farna.core.first_run import FirstRunReadiness, build_first_run_readiness
+from farna.core.first_run import FirstRunReadiness, build_first_run_readiness, read_onboarding_dismissed
 from farna.db.crud.agent import create_agent
 from farna.db.crud.pipeline import GraphWriteActor, create_pipeline, replace_pipeline_graph
 from farna.db.crud.schema import create_schema, create_schema_version
 from farna.db.models.agent import Agent
 from farna.db.models.model_backend import ModelBackend
+from farna.db.models.onboarding_dismissal import OnboardingDismissal
 from farna.db.models.onboarding_progress import OnboardingProgress
 from farna.db.models.pipeline import Pipeline
 from farna.db.models.run import Run
@@ -156,6 +158,28 @@ async def _get_or_create_progress(
     return progress
 
 
+async def _record_dismissal(
+    session: AsyncSession,
+    org_id: uuid.UUID,
+    account_id: uuid.UUID,
+) -> None:
+    """Record the caller's dismissal, idempotent under concurrent requests.
+
+    Savepoint + ``IntegrityError`` recovery on the (org, account) unique key,
+    matching ``seed_demo``: a concurrent POST /dismiss that loses the insert
+    race rolls back only its own savepoint, then confirms the winning row is
+    present (re-raising if the violation was some other integrity failure).
+    """
+    dismissal = OnboardingDismissal(organisation_id=org_id, account_id=account_id)
+    try:
+        async with session.begin_nested():
+            session.add(dismissal)
+            await session.flush()
+    except IntegrityError:
+        if not await read_onboarding_dismissed(session, org_id, account_id):
+            raise
+
+
 def _compute_progress_pct(completed: list[str], skipped: list[str]) -> float:
     total = len(_ONBOARDING_ACTIONS)
     if total == 0:
@@ -234,9 +258,10 @@ async def get_onboarding_status(
         await set_rls_org(session, principal.organisation_id)
         await set_rls_user_context(session, principal.account_id, principal.org_role)
         progress = await _get_or_create_progress(session, principal.organisation_id)
+        dismissed = await read_onboarding_dismissed(session, principal.organisation_id, principal.account_id)
         auto_completed = await _check_auto_completion(session, principal.organisation_id)
 
-    is_first_run = not progress.completed_actions and not progress.skipped_actions and not progress.dismissed
+    is_first_run = not progress.completed_actions and not progress.skipped_actions and not dismissed
 
     completed = list(set(progress.completed_actions) | auto_completed)
     skipped = list(set(progress.skipped_actions) - auto_completed)
@@ -248,7 +273,7 @@ async def get_onboarding_status(
         progress_pct=progress_pct,
         completed_actions=completed,
         skipped_actions=skipped,
-        dismissed=progress.dismissed,
+        dismissed=dismissed,
         actions=actions,
     )
 
@@ -277,6 +302,7 @@ async def get_first_run_readiness(
         return await build_first_run_readiness(
             session,
             org_id=principal.organisation_id,
+            account_id=principal.account_id,
             org_role=principal.org_role,
             key_grants=principal.key_grants,
             engine_configured=engine_configured,
@@ -364,8 +390,8 @@ async def dismiss_onboarding(
 ) -> DismissResponse:
     async with session.begin():
         await set_rls_org(session, principal.organisation_id)
-        progress = await _get_or_create_progress(session, principal.organisation_id)
-        progress.dismissed = True
+        await set_rls_user_context(session, principal.account_id, principal.org_role)
+        await _record_dismissal(session, principal.organisation_id, principal.account_id)
 
     return DismissResponse(dismissed=True)
 
