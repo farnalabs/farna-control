@@ -493,4 +493,8 @@ __all__ = [
     #     JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE contract). ---
     "dwSize",  # PROCESSENTRY32W.dwSize (Toolhelp32 struct-size contract)
     "LimitFlags",  # JOBOBJECT_BASIC_LIMIT_INFORMATION.LimitFlags (kill-on-close)
+    # --- Migration 0380 whole-token object-rename mirror; exercised by its
+    #     focused unit test (vulture scans src/ only, so the test call site is
+    #     invisible). ---
+    "_rename_object_name",
 ]

@@ -18,22 +18,25 @@ What this migration does
    ``system_map_nodes``, ``feedback_records``, ``triggers``) plus the two
    non-prefixed holders ``agents.evals`` and ``variant_groups.degraded_evals``.
    ``evaluated_at`` is deliberately KEPT - it names the scoring act (D6).
-3. Renames every constraint and index whose name contains ``eval`` (so
-   ``ck_evals_type``->``ck_checks_type``, ``fk_eval_results_eval_org``->
-   ``fk_check_results_check_org``, ``ix_eval_results_*``->``ix_check_results_*``,
-   etc.). Constraint-backed indexes follow their constraint; standalone indexes
-   are renamed in a second pass.
-4. Swaps the CHECK *values* that named the entity: ``'eval_failed'``->
-   ``'check_failed'`` in ``ck_runs_status`` and ``ck_run_daily_facts_status``;
-   the ``'eval'`` primitive type in ``ck_library_primitives_type``; the
-   ``'eval'`` evidence producer in ``ck_evidence_producer_type``.
-5. Data backfills (bounded, pre-alpha scale): the terminal run status
+3. Renames every constraint and index whose name carries the whole token
+   ``eval``/``evals`` (so ``ck_evals_type``->``ck_checks_type``,
+   ``fk_eval_results_eval_org``->``fk_check_results_check_org``,
+   ``ix_eval_results_*``->``ix_check_results_*``, etc.). Whole-token matching
+   leaves unrelated names such as ``ck_policy_gates_evaluation_mode`` and
+   ``ix_eval_results_org_evaluated_at`` intact. Constraint-backed indexes follow
+   their constraint; standalone indexes are renamed in a second pass.
+4. Data backfills (bounded, pre-alpha scale): the terminal run status
    ``eval_failed``->``check_failed`` on ``runs`` and ``run_daily_facts``; the
    library primitive type and evidence producer/subject/key-prefix vocabulary;
    and the serialized JSON keys ``eval_definitions``/``eval_condition``/
    ``eval_name``/``eval_before_interrupt`` on ``pipelines.graph_nodes_json``,
    ``pipeline_snapshots.graph_json``, ``pipeline_edges.hitl_review_config`` and
    ``library_primitives.content_json``.
+5. Swaps the CHECK *values* that named the entity, after the backfills so that
+   the recreated constraints validate the existing rows: ``'eval_failed'``->
+   ``'check_failed'`` in ``ck_runs_status`` and ``ck_run_daily_facts_status``;
+   the ``'eval'`` primitive type in ``ck_library_primitives_type``; the
+   ``'eval'`` evidence producer in ``ck_evidence_producer_type``.
 
 In-flight run state
 -------------------
@@ -140,9 +143,51 @@ def _column_exists(conn: sa.Connection, table: str, column: str) -> bool:
     )
 
 
+#: Whole-token object renames. ``evaluated_at`` and ``evaluation_mode`` are
+#: single tokens and deliberately stay untouched.
+_OBJECT_RENAMES_UPGRADE = (("evals", "checks"), ("eval", "check"))
+_OBJECT_RENAMES_DOWNGRADE = (("checks", "evals"), ("check", "eval"))
+#: Pre-existing names that carry the ``check`` token but are not part of the
+#: Eval->Check vocabulary: the run-suite "active check" index. The downgrade
+#: token pass must leave them untouched.
+_PRE_EXISTING_CHECK_NAMES = frozenset({"ix_suite_runs_active_check"})
+
+
+def _rename_object_name(
+    name: str,
+    replacements: tuple[tuple[str, str], ...],
+    *,
+    exclude: frozenset[str] = frozenset(),
+) -> str:
+    """Apply whole-token renames to an object name (mirrors the SQL below)."""
+    if name in exclude:
+        return name
+    for src, dst in replacements:
+        pattern = rf"(^|_){re.escape(src)}(?=_|$)"
+        name = re.sub(pattern, lambda match, replacement=dst: f"{match.group(1)}{replacement}", name)
+    return name
+
+
+def _token_rename_sql(replacements: tuple[tuple[str, str], ...]) -> str:
+    """Build the PL/pgSQL statements that rewrite ``nn`` by whole tokens."""
+    statements = []
+    for src, dst in replacements:
+        src_ident = _validate_identifier(src)
+        dst_ident = _validate_identifier(dst)
+        statements.append(rf"nn := regexp_replace(nn, '(^|_){src_ident}(?=_|$)', '\1{dst_ident}', 'g'); ")
+    return "".join(statements)
+
+
+def _exclude_clause(column: str, exclude: frozenset[str]) -> str:
+    if not exclude:
+        return ""
+    names = ", ".join(f"'{_validate_identifier(name)}'" for name in sorted(exclude))
+    return f"AND NOT ({column} = ANY(ARRAY[{names}])) "
+
+
 def _rename_tables(conn: sa.Connection, mapping: tuple[tuple[str, str], ...]) -> None:
     for old, new in mapping:
-        conn.execute(
+        conn.execute(  # migration-gate: additive-sql
             sa.text(
                 "DO $$ BEGIN "  # nosec B608 - identifiers are internal constants, guarded by to_regclass
                 f"IF to_regclass('public.{old}') IS NOT NULL "
@@ -156,7 +201,7 @@ def _rename_tables(conn: sa.Connection, mapping: tuple[tuple[str, str], ...]) ->
 def _rename_columns(conn: sa.Connection, mapping: tuple[tuple[str, str, str], ...]) -> None:
     for table, old, new in mapping:
         if _column_exists(conn, table, old) and not _column_exists(conn, table, new):
-            conn.execute(
+            conn.execute(  # migration-gate: additive-sql
                 sa.text(
                     "ALTER TABLE public."  # nosec B608 - identifiers validated below
                     f"{_validate_identifier(table)} RENAME COLUMN "
@@ -165,33 +210,39 @@ def _rename_columns(conn: sa.Connection, mapping: tuple[tuple[str, str, str], ..
             )
 
 
-def _rename_named_objects(conn: sa.Connection, src: str, dst: str) -> None:
-    """Rename every constraint and index whose name contains ``src`` -> ``dst``.
+def _rename_named_objects(
+    conn: sa.Connection,
+    replacements: tuple[tuple[str, str], ...],
+    *,
+    exclude: frozenset[str] = frozenset(),
+) -> None:
+    """Rename constraints/indexes whose names carry the old whole token.
 
-    Constraints first (this also renames constraint-backed indexes), then any
-    remaining standalone index still carrying the old token.
+    Whole-token matching keeps unrelated identifiers intact (for example
+    ``ck_policy_gates_evaluation_mode`` and ``ix_eval_results_org_evaluated_at``).
+    Constraints are renamed first (this also renames constraint-backed indexes),
+    then any remaining standalone index still carrying the old token.
     """
-    conn.execute(
+    token_sql = _token_rename_sql(replacements)
+    conn.execute(  # migration-gate: additive-sql
         sa.text(
             "DO $$ DECLARE r record; nn text; BEGIN "  # nosec B608 - internal rename constants only
             "FOR r IN SELECT conrelid::regclass::text AS tbl, conname FROM pg_constraint "
-            f"WHERE connamespace='public'::regnamespace AND position('{src}' in conname) > 0 "
-            "LOOP "
-            f"nn := replace(r.conname, '{src}', '{dst}'); "
+            "WHERE connamespace='public'::regnamespace " + _exclude_clause("conname", exclude) + "LOOP "
+            f"nn := r.conname; {token_sql}"
             "IF nn <> r.conname THEN "
             "EXECUTE 'ALTER TABLE ' || r.tbl || ' RENAME CONSTRAINT ' || "
             "quote_ident(r.conname) || ' TO ' || quote_ident(nn); "
             "END IF; END LOOP; END $$;"
         )
     )
-    conn.execute(
+    conn.execute(  # migration-gate: additive-sql
         sa.text(
             "DO $$ DECLARE r record; nn text; BEGIN "  # nosec B608 - internal rename constants only
             "FOR r IN SELECT c.relname FROM pg_class c "
             "JOIN pg_namespace n ON n.oid = c.relnamespace "
-            f"WHERE n.nspname='public' AND c.relkind='i' AND position('{src}' in c.relname) > 0 "
-            "LOOP "
-            f"nn := replace(r.relname, '{src}', '{dst}'); "
+            "WHERE n.nspname='public' AND c.relkind='i' " + _exclude_clause("c.relname", exclude) + "LOOP "
+            f"nn := r.relname; {token_sql}"
             "IF nn <> r.relname THEN "
             "EXECUTE 'ALTER INDEX ' || quote_ident(r.relname) || ' RENAME TO ' || quote_ident(nn); "
             "END IF; END LOOP; END $$;"
@@ -204,8 +255,10 @@ def _replace_check_value(conn: sa.Connection, table: str, constraint: str, old: 
 
     ``old``/``new`` are plain tokens (e.g. ``eval_failed`` or ``eval``) inlined
     into the PL/pgSQL body - bind parameters cannot appear inside ``DO $$``.
+    Callers must backfill the data BEFORE calling this, or PostgreSQL rejects
+    the recreated constraint against rows still holding the old value.
     """
-    conn.execute(
+    conn.execute(  # migration-gate: additive-sql
         sa.text(
             "DO $$ DECLARE d text; BEGIN "  # nosec B608 - internal rename constants only
             "SELECT pg_get_constraintdef(oid) INTO d FROM pg_constraint "
@@ -247,14 +300,7 @@ def upgrade() -> None:
 
     _rename_tables(conn, _TABLE_RENAMES)
     _rename_columns(conn, _COLUMN_RENAMES)
-    _rename_named_objects(conn, "eval", "check")
-
-    # CHECK *values* (the names may not contain ``eval``, so they need an
-    # explicit definition rewrite).
-    _replace_check_value(conn, "runs", "ck_runs_status", "eval_failed", "check_failed")
-    _replace_check_value(conn, "run_daily_facts", "ck_run_daily_facts_status", "eval_failed", "check_failed")
-    _replace_check_value(conn, "library_primitives", "ck_library_primitives_type", "eval", "check")
-    _replace_check_value(conn, "evidence", "ck_evidence_producer_type", "eval", "check")
+    _rename_named_objects(conn, _OBJECT_RENAMES_UPGRADE)
 
     # Terminal run-status data (terminal-only; no in-flight run is mid-transition).
     conn.execute(sa.text("UPDATE public.runs SET status='check_failed' WHERE status='eval_failed'"))  # migration-gate: data-only
@@ -271,6 +317,15 @@ def upgrade() -> None:
     _rename_json_keys(conn, "pipeline_snapshots", "graph_json", "eval", "check", _GRAPH_KEYS)
     _rename_json_keys(conn, "pipeline_edges", "hitl_review_config", "eval", "check", _GRAPH_KEYS)
     _rename_json_keys(conn, "library_primitives", "content_json", "eval", "check", ("eval_definitions",))
+
+    # CHECK *values* (the names may not contain ``eval``, so they need an
+    # explicit definition rewrite). This MUST run after the backfills above:
+    # ADD CONSTRAINT validates existing rows, so a row still holding
+    # ``eval_failed`` or ``'eval'`` would abort the migration.
+    _replace_check_value(conn, "runs", "ck_runs_status", "eval_failed", "check_failed")
+    _replace_check_value(conn, "run_daily_facts", "ck_run_daily_facts_status", "eval_failed", "check_failed")
+    _replace_check_value(conn, "library_primitives", "ck_library_primitives_type", "eval", "check")
+    _replace_check_value(conn, "evidence", "ck_evidence_producer_type", "eval", "check")
 
 
 def downgrade() -> None:
@@ -296,8 +351,9 @@ def downgrade() -> None:
     _replace_check_value(conn, "library_primitives", "ck_library_primitives_type", "check", "eval")
     _replace_check_value(conn, "evidence", "ck_evidence_producer_type", "check", "eval")
 
-    # Reverse the identifier renames.
-    _rename_named_objects(conn, "check", "eval")
+    # Reverse the identifier renames (whole tokens only; keep pre-existing
+    # names that independently contain ``check``).
+    _rename_named_objects(conn, _OBJECT_RENAMES_DOWNGRADE, exclude=_PRE_EXISTING_CHECK_NAMES)
     _rename_columns(
         conn,
         tuple((table, new, old) for table, old, new in _COLUMN_RENAMES),

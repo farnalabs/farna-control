@@ -30,8 +30,8 @@ _BASELINE_PRIVILEGES = (_VERSIONS / "0352_baseline_privileges.py").read_text(enc
 #: coverage check asserting that the baseline protects the table.
 _BASELINE_TABLE_NAMES: dict[str, str] = {
     "farna_journey_facts": "modulo_journey_facts",
-    # Eval->Check rename (ADR 075, migration 0379). The frozen baseline creates
-    # and RLS-protects the pre-rename names; 0379 renames each table, and a
+    # Eval->Check rename (ADR 075, migration 0380). The frozen baseline creates
+    # and RLS-protects the pre-rename names; 0380 renames each table, and a
     # metadata-only ALTER ... RENAME carries the RLS posture, policy, grants and
     # constraints with it. Mapping back keeps this gate asserting that the
     # baseline protects each table.
