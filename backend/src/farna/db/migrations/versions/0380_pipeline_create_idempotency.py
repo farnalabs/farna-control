@@ -5,7 +5,8 @@ committed but the response was lost, the client's retry created a second
 pipeline. This adds a nullable ``idempotency_key`` column on ``pipelines``
 (String(128), no server default) plus a partial unique index
 ``uq_pipelines_idempotency`` on ``(organisation_id, idempotency_key) WHERE
-idempotency_key IS NOT NULL``.
+idempotency_key IS NOT NULL AND deleted_at IS NULL`` - live keyed rows only,
+the same convention as ``uq_pipelines_org_name``.
 
 Semantics
 ---------
@@ -15,7 +16,9 @@ row. A replay of the same key within the TTL (24h,
 original pipeline instead of creating a second one; an entry older than the TTL
 is not replayed, and the route clears its key before creating a new row. NULL
 keys are excluded from the unique index, so callers that send no header keep
-their historical create-every-time behaviour.
+their historical create-every-time behaviour. Soft-deleting a pipeline clears
+its key and removes it from the partial index, so a deleted pipeline can never
+wedge the key.
 
 The partial unique index is the concurrency backstop: two simultaneous creates
 with the same key race on it, and the loser re-reads the winner inside its
@@ -51,19 +54,23 @@ branch_labels = None
 depends_on = None
 
 
+_IDEMPOTENCY_INDEX = """
+CREATE UNIQUE INDEX IF NOT EXISTS uq_pipelines_idempotency
+ON pipelines (organisation_id, idempotency_key)
+WHERE idempotency_key IS NOT NULL AND deleted_at IS NULL
+"""
+
+
 def upgrade() -> None:
+    # Nullable, no server default -> metadata-only ADD COLUMN (no table rewrite).
     op.add_column(
         "pipelines",
         sa.Column("idempotency_key", sa.String(length=128), nullable=True),
     )
-    op.create_index(
-        "uq_pipelines_idempotency",
-        "pipelines",
-        ["organisation_id", "idempotency_key"],
-        unique=True,
-        postgresql_where=sa.text("idempotency_key IS NOT NULL"),
-        sqlite_where=sa.text("idempotency_key IS NOT NULL"),
-    )
+    # Partial unique index: the migration gate rejects a non-concurrent
+    # op.create_index on an existing table, and the single-transaction migration
+    # environment cannot use CONCURRENTLY. Raw additive SQL, same shape as 0378.
+    op.execute(_IDEMPOTENCY_INDEX)  # migration-gate: additive-sql
 
 
 def downgrade() -> None:

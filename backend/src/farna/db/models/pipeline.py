@@ -102,16 +102,17 @@ class Pipeline(SoftDeleteMixin, OrgScoped):
             sqlite_where=text("deleted_at IS NULL"),
         ),
         # FAR-3291: client-supplied Idempotency-Key for POST /api/v1/pipelines.
-        # Scoped per organisation; NULL keys (callers that send no header) are
-        # excluded by the partial predicate, so the index only covers rows that
-        # carry one. Migration 0380.
+        # Scoped per organisation; NULL keys (callers that send no header) and
+        # soft-deleted rows (which release their key on delete) are excluded by
+        # the partial predicate, so the index only covers LIVE keyed rows.
+        # Migration 0380.
         Index(
             "uq_pipelines_idempotency",
             "organisation_id",
             "idempotency_key",
             unique=True,
-            postgresql_where=text("idempotency_key IS NOT NULL"),
-            sqlite_where=text("idempotency_key IS NOT NULL"),
+            postgresql_where=text("idempotency_key IS NOT NULL AND deleted_at IS NULL"),
+            sqlite_where=text("idempotency_key IS NOT NULL AND deleted_at IS NULL"),
         ),
     )
 

@@ -66,6 +66,7 @@ from farna.api.pagination_params import invalid_cursor_http_exception, validate_
 from farna.api.team_scope import (
     TeamScopedResource,
     enforce_principal_team_scope,
+    evaluate_team_gate,
     resolve_pipeline_team_scope,
     team_membership_exists,
     validate_owner_team_for_create,
@@ -151,16 +152,13 @@ from farna.db.crud.pipeline import (
     archive_pipeline,
     check_pipeline_name_available,
     circuit_breaker_threshold_change_allowed,
-    clear_pipeline_idempotency_key,
     clone_pipeline,
-    create_pipeline,
+    create_pipeline_idempotent,
     get_pipeline,
-    get_pipeline_by_idempotency_key,
     get_pipeline_graph,
     list_pipelines,
     normalize_circuit_breaker_threshold,
     pause_pipeline,
-    pipeline_idempotency_entry_expired,
     replace_pipeline_graph,
     restore_pipeline,
     resume_pipeline,
@@ -3426,6 +3424,12 @@ async def create_pipeline_endpoint(
     # can never resolve. Refuse it with the same gate the update path uses; the
     # caller saves the graph (and the defaults) on the follow-up PATCH.
     _reject_invalid_terminal_verdict(req.run_context_defaults, nodes=[])
+    # FAR-3291: a whitespace-only header passes min_length=1 but is not a key.
+    if idempotency_key is not None and not idempotency_key.strip():
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail="Idempotency-Key must not be blank.",
+        )
     try:
         # FAR-1184: every surface that can set the threshold runs the ONE
         # shared check. Create always starts from previous=None ("set where
@@ -3441,72 +3445,43 @@ async def create_pipeline_endpoint(
             raise CircuitBreakerThresholdChangeDenied(previous=None, new=new_threshold)
         async with session.begin():
             await _set_rls_context(session, principal)
-            # FAR-3291: Idempotency-Key replay. A live entry (within the TTL)
-            # returns the original pipeline without writing a second row; an
-            # expired entry does not replay, so its key is released before the
-            # fresh create claims it.
-            if idempotency_key is not None:
-                existing = await get_pipeline_by_idempotency_key(
-                    session,
-                    org_id=principal.organisation_id,
-                    idempotency_key=idempotency_key,
-                )
-                if existing is not None:
-                    if not pipeline_idempotency_entry_expired(existing):
-                        # No state change: suppress the duplicate
-                        # pipeline_created success audit event on the replay.
-                        request.state.audit_no_change = True
-                        return _pipeline_response(existing)
-                    await clear_pipeline_idempotency_key(session, existing)
             await validate_owner_team_for_create(session, principal, req.owner_team_id)
-            try:
-                async with session.begin_nested():
-                    pipeline = await create_pipeline(
-                        session,
-                        org_id=principal.organisation_id,
-                        name=req.name,
-                        account_id=principal.account_id,
-                        description=req.description,
-                        visibility=req.visibility,
-                        owner_team_id=req.owner_team_id,
-                        max_concurrent_runs=req.max_concurrent_runs,
-                        lock_wait_timeout_seconds=req.lock_wait_timeout_seconds,
-                        node_timeout_seconds=req.node_timeout_seconds,
-                        hitl_review_window_seconds=req.hitl_review_window_seconds,
-                        queue_timeout_seconds=req.queue_timeout_seconds,
-                        run_context_defaults=req.run_context_defaults,
-                        default_autonomy_level=req.default_autonomy_level,
-                        max_autonomy_level=req.max_autonomy_level,
-                        max_duration_seconds=req.max_duration_seconds,
-                        stale_run_timeout_minutes=req.stale_run_timeout_minutes,
-                        folder_id=req.folder_id,
-                        circuit_breaker_threshold=req.circuit_breaker_threshold,
-                        business_owner_id=req.business_owner_id,
-                        reliability_owner_id=req.reliability_owner_id,
-                        request_id=getattr(principal, "request_id", None),
-                        idempotency_key=idempotency_key,
-                    )
-                    if req.retry_policy is not None:
-                        # The model default ({}) applies when omitted; an explicit
-                        # value is persisted on the returned ORM row within this
-                        # transaction.
-                        pipeline.retry_policy = req.retry_policy
-            except IntegrityError as exc:
-                # FAR-3291: two concurrent creates with the same key race on
-                # uq_pipelines_idempotency; the savepoint rolled the loser back,
-                # so re-read and return the winner. Any other integrity error
-                # (including the FAR-3290 name conflict) propagates unchanged.
-                if idempotency_key is None or not _is_pipeline_idempotency_conflict(exc):
-                    raise
-                replay = await get_pipeline_by_idempotency_key(
-                    session,
-                    org_id=principal.organisation_id,
-                    idempotency_key=idempotency_key,
-                )
-                if replay is None:
-                    raise
+            pipeline, replayed = await create_pipeline_idempotent(
+                session,
+                org_id=principal.organisation_id,
+                name=req.name,
+                account_id=principal.account_id,
+                idempotency_key=idempotency_key,
+                description=req.description,
+                visibility=req.visibility,
+                owner_team_id=req.owner_team_id,
+                max_concurrent_runs=req.max_concurrent_runs,
+                lock_wait_timeout_seconds=req.lock_wait_timeout_seconds,
+                node_timeout_seconds=req.node_timeout_seconds,
+                hitl_review_window_seconds=req.hitl_review_window_seconds,
+                queue_timeout_seconds=req.queue_timeout_seconds,
+                run_context_defaults=req.run_context_defaults,
+                default_autonomy_level=req.default_autonomy_level,
+                max_autonomy_level=req.max_autonomy_level,
+                max_duration_seconds=req.max_duration_seconds,
+                stale_run_timeout_minutes=req.stale_run_timeout_minutes,
+                folder_id=req.folder_id,
+                circuit_breaker_threshold=req.circuit_breaker_threshold,
+                business_owner_id=req.business_owner_id,
+                reliability_owner_id=req.reliability_owner_id,
+                request_id=getattr(principal, "request_id", None),
+            )
+            if replayed:
+                # FAR-3291: a replay (direct or after losing a same-key race)
+                # bypasses the path-param team dependency, so apply the same
+                # row-level checks GET applies, then suppress the duplicate
+                # pipeline_created success audit event.
+                await _assert_pipeline_replay_visible(session, principal, pipeline)
                 request.state.audit_no_change = True
-                pipeline = replay
+            elif req.retry_policy is not None:
+                # The model default ({}) applies when omitted; an explicit value
+                # is persisted on the returned ORM row within this transaction.
+                pipeline.retry_policy = req.retry_policy
     except CircuitBreakerThresholdChangeDenied as exc:
         await _deny_threshold_change(session, principal=principal, pipeline_id=None, exc=exc)
     except ProgrammingError as exc:
@@ -5481,18 +5456,33 @@ def _is_pipeline_name_conflict(exc: IntegrityError) -> bool:
     return "uq_pipelines_org_name" in text_ or "pipelines.name" in text_
 
 
-def _is_pipeline_idempotency_conflict(exc: IntegrityError) -> bool:
-    """True when ``exc`` is the (organisation_id, idempotency_key) unique violation.
+async def _assert_pipeline_replay_visible(
+    session: AsyncSession,
+    principal: TenantPrincipal,
+    pipeline: Pipeline,
+) -> None:
+    """Apply the GET route's row-level team checks to an idempotent replay.
 
-    PostgreSQL names the partial unique index ``uq_pipelines_idempotency``;
-    SQLite (the test backend) reports the indexed columns instead.
+    FAR-3291: a replay (or the winner of a same-key race) bypasses the
+    ``require_team_membership_or_admin_any_credential(resolve_pipeline_team_scope)``
+    path-param dependency the GET route carries, so the same matrix must run
+    against the resolved row: the credential's own team boundary applies to ANY
+    owned row before the admin bypass (see the FAR-2880 mutation-gate rule),
+    then ``evaluate_team_gate``
+    answers the membership-or-admin rule for team-private rows.
     """
-    if exc.orig is None:
-        return False
-    text_ = str(exc.orig).lower()
-    if "uq_pipelines_idempotency" in text_:
-        return True
-    return "pipelines.organisation_id" in text_ and "pipelines.idempotency_key" in text_
+    enforce_principal_team_scope(principal, pipeline.owner_team_id)
+    denial = await evaluate_team_gate(
+        session,
+        row_present=True,
+        owner_team_id=pipeline.owner_team_id,
+        visibility=pipeline.visibility,
+        account_id=principal.account_id,
+        org_role=principal.org_role,
+        team_key_id=getattr(principal, "team_id", None),
+    )
+    if denial is not None:
+        raise HTTPException(status_code=denial.status_code, detail=denial.detail)
 
 
 async def _clone_source_or_404(
