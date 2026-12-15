@@ -690,6 +690,18 @@ def test_audit_workflows_records_yaml_errors_without_crashing(tmp_path: Path) ->
     assert not audit["workflows"]
 
 
+def test_audit_workflows_records_undecodable_workflow_without_crashing(tmp_path: Path) -> None:
+    """A workflow with invalid UTF-8 bytes is reported in errors, never crashing the audit."""
+    workflows = tmp_path / "workflows"
+    workflows.mkdir()
+    (workflows / "ci.yml").write_bytes(b"\xff\xfe\x80")
+
+    audit = ci_efficiency.audit_workflows(workflows)
+
+    assert audit["errors"]
+    assert not audit["workflows"]
+
+
 def test_audit_workflows_raises_when_directory_missing(tmp_path: Path) -> None:
     with pytest.raises(FileNotFoundError):
         ci_efficiency.audit_workflows(tmp_path / "absent")

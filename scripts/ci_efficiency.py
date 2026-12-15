@@ -1,11 +1,14 @@
 #!/usr/bin/env python3
 """Read-only CI efficiency metrics, audits, and local exports.
 
-This command is an analysis tool. Every GitHub read is a ``gh api`` GET (it
-never mutates a repository, run, PR, or workflow), and it writes files only to
-the explicit output paths it is given. It uses a bounded, paginated date
-window and tolerates the messy shapes real Actions history contains: retries,
-no-op runs, skipped jobs, cancellations, and missing data.
+This command is an analysis tool. Every remote GitHub read is a ``gh api`` GET,
+plus a read-only ``gh repo view --json nameWithOwner`` lookup only when neither
+``--repo`` nor ``GITHUB_REPOSITORY`` supplies the repository; it never mutates
+a repository, run, PR, or workflow. It writes files only to the explicit output
+paths it is given, and every caller-supplied local path is confined to the
+repository checkout or the system temp directory. It uses a bounded, paginated
+date window and tolerates the messy shapes real Actions history contains:
+retries, no-op runs, skipped jobs, cancellations, and missing data.
 
 What it measures
 ----------------
@@ -94,6 +97,7 @@ import os
 import re
 import subprocess
 import sys
+import tempfile
 from collections import Counter, defaultdict
 from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
@@ -128,6 +132,48 @@ TRAIN_BUILD_JOB = "Merge train: build"
 TRAIN_MERGE_JOB = "Merge train: merge"
 
 REPO_PATTERN = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
+#: A Windows drive/UNC absolute path on a POSIX host resolves as a relative name.
+_WINDOWS_ABSOLUTE_RE = re.compile(r"^(?:[A-Za-z]:[\\/]|\\\\)")
+
+
+def _allowed_local_roots() -> tuple[Path, ...]:
+    """Roots a caller-supplied local read/write path may resolve under.
+
+    The command's default inputs live in the repository checkout; local runs and
+    tests point it at files under the system temp directory. Confining every
+    caller-supplied path to those two fixed roots rejects an absolute escape or a
+    ``..`` traversal (pythonsecurity:S8707) without breaking legitimate use.
+    """
+    return (REPO_ROOT.resolve(), Path(tempfile.gettempdir()).resolve())
+
+
+def _is_within(root: Path, resolved: Path) -> bool:
+    try:
+        resolved.relative_to(root)
+        return True
+    except ValueError:
+        return False
+
+
+def _safe_local_path(raw: str | Path, label: str) -> Path:
+    """Resolve ``raw`` and require it stays inside a permitted local root.
+
+    Fails closed (raises ``ValueError``) on any path that resolves outside the
+    repository root and the system temp directory. The check runs on the fully
+    resolved path, so a symlink cannot smuggle a read or write through it.
+    """
+    raw_text = str(raw)
+    candidate = Path(raw).expanduser()
+    roots = _allowed_local_roots()
+    permitted = ", ".join(str(root) for root in roots)
+    if _WINDOWS_ABSOLUTE_RE.match(raw_text) and not candidate.is_absolute():
+        raise ValueError(f"invalid {label} {raw_text!r}: resolves outside the permitted roots ({permitted})")
+    resolved = candidate.resolve()
+    if not any(_is_within(root, resolved) for root in roots):
+        raise ValueError(f"invalid {label} {raw_text!r}: resolves outside the permitted roots ({permitted})")
+    return resolved
+
+
 #: Conclusions that count as a failed first attempt for the success rate.
 FAILURE_CONCLUSIONS = frozenset({"failure", "timed_out", "startup_failure", "action_required"})
 #: Outcomes accepted in a ``train-evidence-*`` tests entry. These are the exact
@@ -546,7 +592,8 @@ def _install_keys_for_line(line: str) -> set[str]:
 
 def _load_workflow(path: Path) -> dict[str, Any] | None:
     """Parse one workflow file; return None when it is not a mapping."""
-    loaded = yaml.safe_load(path.read_text(encoding="utf-8"))
+    safe_path = _safe_local_path(path, "workflow path")
+    loaded = yaml.safe_load(safe_path.read_text(encoding="utf-8"))
     if not isinstance(loaded, dict):
         return None
     return loaded
@@ -648,6 +695,7 @@ def audit_workflows(workflows_dir: Path) -> dict[str, Any]:
     own dependencies on a fresh runner) is never reported as accidental waste,
     and a genuine within-workflow duplicate is never hidden.
     """
+    workflows_dir = _safe_local_path(workflows_dir, "--workflows-dir")
     if not workflows_dir.is_dir():
         raise FileNotFoundError(f"workflows directory not found: {workflows_dir}")
     if yaml is None:  # pragma: no cover - pyyaml is a backend dependency
@@ -661,7 +709,7 @@ def audit_workflows(workflows_dir: Path) -> dict[str, Any]:
             continue
         try:
             workflow = _load_workflow(path)
-        except (OSError, yaml.YAMLError) as exc:
+        except (OSError, UnicodeDecodeError, ValueError, yaml.YAMLError) as exc:
             errors.append(f"{name}: {exc}")
             continue
         if workflow is None:
@@ -968,7 +1016,7 @@ def collect_durations(root: Path) -> tuple[dict[str, float], dict[str, int]]:
                 tallies["unreadable_artifacts"] += 1
                 continue
             schema_version = payload.get("schema_version")
-            if schema_version is not None and (isinstance(schema_version, bool) or schema_version != SUPPORTED_EVIDENCE_SCHEMA_VERSION):
+            if schema_version is not None and (isinstance(schema_version, bool) or not isinstance(schema_version, int) or schema_version != SUPPORTED_EVIDENCE_SCHEMA_VERSION):
                 tallies["unreadable_artifacts"] += 1
                 continue
             tests = payload.get("tests")
@@ -1874,8 +1922,9 @@ def _parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
 def _write_json(path: str, payload: Any) -> bool:
     """Write JSON to ``path``; report a clear error and return False on failure."""
     try:
-        Path(path).write_text(json.dumps(payload, indent=2, sort_keys=True) + "\n", encoding="utf-8")
-    except OSError as exc:
+        safe_path = _safe_local_path(path, "output path")
+        safe_path.write_text(json.dumps(payload, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    except (OSError, ValueError) as exc:
         print(f"error: cannot write {path}: {exc}", file=sys.stderr)
         return False
     return True
@@ -1884,14 +1933,19 @@ def _write_json(path: str, payload: Any) -> bool:
 def _run_static_audit(workflows_dir: Path) -> dict[str, Any] | None:
     try:
         return audit_workflows(workflows_dir)
-    except (FileNotFoundError, RuntimeError) as exc:
+    except (FileNotFoundError, RuntimeError, ValueError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return None
 
 
 def _run_history(history_in: str, history_out: str | None) -> int:
     try:
-        raw = json.loads(Path(history_in).read_text(encoding="utf-8"))
+        history_path = _safe_local_path(history_in, "--history-in")
+    except ValueError as exc:
+        print(f"error: cannot read --history-in {history_in}: {exc}", file=sys.stderr)
+        return 2
+    try:
+        raw = json.loads(history_path.read_text(encoding="utf-8"))
     except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
         print(f"error: cannot read --history-in {history_in}: {exc}", file=sys.stderr)
         return 2
@@ -1909,7 +1963,11 @@ def _run_history(history_in: str, history_out: str | None) -> int:
 
 
 def _run_durations(artifacts_root: str, durations_out: str | None) -> int:
-    root = Path(artifacts_root)
+    try:
+        root = _safe_local_path(artifacts_root, "--artifacts-root")
+    except ValueError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
     if not root.is_dir():
         print(f"error: --artifacts-root {artifacts_root} does not exist or is not a directory", file=sys.stderr)
         return 2
@@ -2031,9 +2089,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 2
     if rendered is not None and args.summary_file:
         try:
-            with Path(args.summary_file).open("a", encoding="utf-8") as handle:
+            summary_path = _safe_local_path(args.summary_file, "--summary-file")
+            with summary_path.open("a", encoding="utf-8") as handle:
                 handle.write(rendered + "\n")
-        except OSError as exc:
+        except (OSError, ValueError) as exc:
             print(f"error: cannot append to --summary-file {args.summary_file}: {exc}", file=sys.stderr)
             return 2
     return 0

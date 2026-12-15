@@ -6,11 +6,17 @@ dependency installs in the workflow files and in observed job metadata, and
 exports two local JSON artefacts for downstream use (the `pr_ready` affected-test
 association history and historical per-file test durations).
 
-The command never mutates GitHub: every remote call is a `gh api` GET. It
+The command never mutates GitHub: every remote call is a read-only `gh api`
+GET, plus a read-only `gh repo view --json nameWithOwner` lookup only when
+`--repo` and `GITHUB_REPOSITORY` both leave the repository unspecified. It
 writes files only to the explicit output paths (`--json-out`, `--summary-file`,
-`--history-out`, `--durations-out`). The workflow files themselves are not
-changed by this work; `--artifacts-root` reads whatever `train-evidence-*`
-artifacts are supplied locally.
+`--history-out`, `--durations-out`). Every caller-supplied local path
+(`--workflows-dir`, `--history-in`, `--json-out`, `--summary-file`,
+`--history-out`, `--artifacts-root`, `--durations-out`) must resolve inside the
+repository checkout or the system temp directory; a traversal or absolute escape
+fails closed with exit 2 and an error naming the flag. The workflow files
+themselves are not changed by this work; `--artifacts-root` reads whatever
+`train-evidence-*` artifacts are supplied locally.
 
 The backend project supplies PyYAML, so run the command through the locked
 backend environment:

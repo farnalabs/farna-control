@@ -685,11 +685,101 @@ def test_collect_durations_rejects_unsupported_schema_version(tmp_path: Path) ->
         "train-evidence-2",
         {"schema_version": "1", "tests": [{"file": "backend/tests/unit/test_y.py", "seconds": 2.5, "outcome": "passed"}]},
     )
+    _write_evidence(
+        root,
+        "train-evidence-3",
+        {"schema_version": 1.0, "tests": [{"file": "backend/tests/unit/test_z.py", "seconds": 2.5, "outcome": "passed"}]},
+    )
 
     durations, tallies = ci_efficiency.collect_durations(root)
 
     assert not durations
-    assert tallies["unreadable_artifacts"] == 2
+    assert tallies["unreadable_artifacts"] == 3
+
+
+# ---------------------------------------------------------------------------
+# CLI path confinement (pythonsecurity:S8707)
+# ---------------------------------------------------------------------------
+
+
+def test_safe_local_path_rejects_path_outside_permitted_roots(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    allowed = tmp_path / "allowed"
+    allowed.mkdir()
+    monkeypatch.setattr(ci_efficiency, "_allowed_local_roots", lambda: (allowed.resolve(),))
+
+    with pytest.raises(ValueError, match="outside the permitted roots"):
+        ci_efficiency._safe_local_path(tmp_path / "outside.json", "--history-in")
+
+
+def test_history_cli_rejects_input_outside_permitted_roots(capsys: pytest.CaptureFixture[str], tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    allowed = tmp_path / "allowed"
+    allowed.mkdir()
+    outside = tmp_path / "outside.json"
+    outside.write_text(json.dumps({"runs": []}), encoding="utf-8")
+    monkeypatch.setattr(ci_efficiency, "_allowed_local_roots", lambda: (allowed.resolve(),))
+
+    code = ci_efficiency.main(["--history-in", str(outside)])
+
+    assert code == 2
+    err = capsys.readouterr().err
+    assert "cannot read --history-in" in err
+    assert "outside the permitted roots" in err
+
+
+def test_history_cli_rejects_output_outside_permitted_roots(capsys: pytest.CaptureFixture[str], tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    allowed = tmp_path / "allowed"
+    allowed.mkdir()
+    history_in = allowed / "history.json"
+    history_in.write_text(json.dumps({"runs": []}), encoding="utf-8")
+    monkeypatch.setattr(ci_efficiency, "_allowed_local_roots", lambda: (allowed.resolve(),))
+
+    code = ci_efficiency.main(["--history-in", str(history_in), "--history-out", str(tmp_path / "out.json")])
+
+    assert code == 2
+    err = capsys.readouterr().err
+    assert "cannot write" in err
+    assert "outside the permitted roots" in err
+
+
+def test_workflows_dir_outside_permitted_roots_exits_two(capsys: pytest.CaptureFixture[str], tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    allowed = tmp_path / "allowed"
+    allowed.mkdir()
+    monkeypatch.setattr(ci_efficiency, "_allowed_local_roots", lambda: (allowed.resolve(),))
+
+    code = ci_efficiency.main(["--workflows-dir", str(tmp_path / "outside-workflows")])
+
+    assert code == 2
+    err = capsys.readouterr().err
+    assert "--workflows-dir" in err
+    assert "outside the permitted roots" in err
+
+
+def test_summary_file_outside_permitted_roots_exits_two(capsys: pytest.CaptureFixture[str], tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    allowed = tmp_path / "allowed"
+    workflows = allowed / "workflows"
+    workflows.mkdir(parents=True)
+    (workflows / "ci.yml").write_text("name: CI\njobs: {}\n", encoding="utf-8")
+    monkeypatch.setattr(ci_efficiency, "_allowed_local_roots", lambda: (allowed.resolve(),))
+
+    code = ci_efficiency.main(["--workflows-dir", str(workflows), "--summary-file", str(tmp_path / "summary.md")])
+
+    assert code == 2
+    err = capsys.readouterr().err
+    assert "cannot append to --summary-file" in err
+    assert "outside the permitted roots" in err
+
+
+def test_durations_root_outside_permitted_roots_exits_two(capsys: pytest.CaptureFixture[str], tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    allowed = tmp_path / "allowed"
+    allowed.mkdir()
+    monkeypatch.setattr(ci_efficiency, "_allowed_local_roots", lambda: (allowed.resolve(),))
+
+    code = ci_efficiency.main(["--artifacts-root", str(tmp_path / "outside-artifacts")])
+
+    assert code == 2
+    err = capsys.readouterr().err
+    assert "--artifacts-root" in err
+    assert "outside the permitted roots" in err
 
 
 def test_duration_outcomes_match_train_evidence_contract() -> None:
