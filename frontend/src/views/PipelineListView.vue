@@ -452,6 +452,7 @@ import { ChevronRight, Folder, FolderOpen, MoreVertical, FileStack } from '@luci
 import { formatApiError, throwOnError } from '../lib/api/formatError'
 import { invalidFolderListMessage, isFolderList, type FolderItem } from '../lib/api/folders'
 import { createBlankPipeline } from '../lib/api/pipelines'
+import { randomUuid } from '../lib/randomId'
 import Button from 'primevue/button'
 import Select from '../components/shared/AppSelect.vue'
 import Menu from 'primevue/menu'
@@ -747,10 +748,12 @@ const search = ref('')
 // none when it may not.
 const creating = ref(false)
 const createError = ref<string | null>(null)
-// FAR-3291: one Idempotency-Key per user create action, reused by the inline
-// retry and the automatic name-conflict retry (the failed attempt's transaction
-// rolled back, so the key is free) and cleared once a create succeeds so the
-// next user action gets a fresh key.
+// FAR-3291: one Idempotency-Key per user create action. The inline manual
+// retry reuses it to replay a create that may have committed before the
+// response was lost; the automatic numbered-name retry reuses it because the
+// failed attempt's transaction rolled back, leaving the key free. A successful
+// create, and a terminal (non-retryable) failure, clear it so the next user
+// action mints a fresh key.
 const pendingCreateKey = ref<string | null>(null)
 // Whether the create-failure banner offers a retry. A transient failure can be
 // retried; an exhausted name-conflict run cannot (the same names are taken), so
@@ -777,7 +780,7 @@ function isConflict(err: unknown): boolean {
 
 async function createPipeline() {
   if (creating.value || !canCreatePipeline.value) return
-  if (pendingCreateKey.value === null) pendingCreateKey.value = crypto.randomUUID()
+  if (pendingCreateKey.value === null) pendingCreateKey.value = randomUuid()
   const idempotencyKey = pendingCreateKey.value
   creating.value = true
   createError.value = null
@@ -814,6 +817,9 @@ async function createPipeline() {
       if (!conflicted || attempt === CREATE_NAME_ATTEMPTS) {
         createError.value = t('views.PipelineListView.create_failed', { error: formatApiError(err) })
         createRetryable.value = !conflicted
+        // An exhausted name-conflict run is terminal, so the next user action
+        // starts fresh; a retryable failure keeps the key for the manual retry.
+        if (conflicted) pendingCreateKey.value = null
         return
       }
     }
@@ -838,6 +844,7 @@ async function createPipeline() {
       // another one. Reload the list so the new row is visible.
       createError.value = t('views.PipelineListView.open_failed', { error: formatApiError(e) })
       createRetryable.value = false
+      pendingCreateKey.value = null
       await loadPipelines()
     }
   }
