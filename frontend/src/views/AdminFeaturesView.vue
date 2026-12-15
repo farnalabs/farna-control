@@ -102,11 +102,11 @@
     <div v-if="loading" class="mt-6" data-testid="features-loading">
       <p class="sr-only" aria-live="polite">{{ $t('views.AdminFeaturesView.loading') }}</p>
       <div aria-hidden="true" aria-busy="true" class="space-y-3">
-        <div v-for="i in 5" :key="i" class="rounded-lg border border-border p-4">
+        <BaseCard v-for="i in 5" :key="i">
           <SkeletonBlock height-class="h-4 w-40" />
           <SkeletonBlock height-class="mt-2 h-3 w-3/4" />
           <SkeletonBlock height-class="mt-2 h-3 w-1/2" />
-        </div>
+        </BaseCard>
       </div>
     </div>
 
@@ -210,6 +210,7 @@ import { computed, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import manifest from '@/manifest.yaml'
 import Badge from '../components/ui/Badge.vue'
+import BaseCard from '../components/ui/BaseCard.vue'
 import EmptyState from '../components/shared/EmptyState.vue'
 import ErrorAlert from '../components/shared/ErrorAlert.vue'
 import PageHeader from '../components/shared/PageHeader.vue'
