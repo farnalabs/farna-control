@@ -297,8 +297,11 @@ def test_create_pipeline_name_collision_returns_machine_readable_code(client: Te
 
     assert resp.status_code == 409
     body = resp.json()
+    assert body["type"] == "urn:problem:modulo:conflict"
+    assert body["title"] == "Conflict"
+    assert body["status"] == 409
+    assert "already exists" in body["detail"]
     assert body["code"] == "pipeline_name_conflict"
-    assert body["detail"] == "A pipeline with this name already exists. Choose another name."
 
 
 def test_create_pipeline_unrelated_integrity_error_keeps_generic_409(client: TestClient) -> None:
@@ -308,6 +311,28 @@ def test_create_pipeline_unrelated_integrity_error_keeps_generic_409(client: Tes
         "INSERT INTO pipelines",
         {},
         Exception('null value in column "organisation_id" violates not-null constraint'),
+    )
+    with (
+        patch("farna.api.routes.pipelines.create_pipeline", side_effect=violation),
+        patch("farna.api.routes.pipelines.set_rls_org"),
+        patch("farna.api.routes.pipelines.set_rls_user_context"),
+    ):
+        resp = client.post("/api/v1/pipelines", json={"name": "Test Pipeline"})
+
+    assert resp.status_code == 409
+    body = resp.json()
+    assert "code" not in body
+    assert body["detail"] == "Resource conflict. The operation could not be completed."
+
+
+def test_create_pipeline_integrity_error_without_orig_is_not_a_name_conflict(client: TestClient) -> None:
+    """FAR-3290: without ``exc.orig`` the statement text names
+    ``pipelines.name`` in RETURNING; that must not be misread as the name
+    constraint."""
+    violation = IntegrityError(
+        "INSERT INTO pipelines (id, name) VALUES (...) RETURNING pipelines.id, pipelines.name",
+        {},
+        None,
     )
     with (
         patch("farna.api.routes.pipelines.create_pipeline", side_effect=violation),

@@ -200,6 +200,19 @@ describe('toProblemDetail', () => {
     expect(toProblemDetail(pd)).toBe(pd)
   })
 
+  it('preserves the pipeline_name_conflict code on a real 409 problem', () => {
+    const pd: ProblemDetail = {
+      type: 'urn:problem:modulo:conflict',
+      title: 'Conflict',
+      status: 409,
+      detail: 'A pipeline with this name already exists. Choose another name.',
+      code: 'pipeline_name_conflict',
+    }
+    const result = toProblemDetail(pd)
+    expect(result).toBe(pd)
+    expect(result.code).toBe('pipeline_name_conflict')
+  })
+
   it('wraps an Error into a problem detail whose detail is the message', () => {
     const result = toProblemDetail(new Error('inner message'))
     expect(result.type).toBe('urn:problem:modulo:unknown')

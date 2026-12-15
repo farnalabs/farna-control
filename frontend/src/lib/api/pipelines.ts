@@ -23,8 +23,8 @@ export interface CreateBlankPipelineOptions {
  * `folderId`, keeping both call sites' wire bodies unchanged.
  *
  * Returns the full openapi-fetch result (`data`, `error`, `response`) rather
- * than unwrapping it, so callers can still inspect `response` for status-based
- * handling such as 409 name-conflict detection.
+ * than unwrapping it, so callers can branch on the parsed problem's `error.code`
+ * (e.g. `pipeline_name_conflict` for a 409 name collision).
  */
 export function createBlankPipeline(
   name: string,

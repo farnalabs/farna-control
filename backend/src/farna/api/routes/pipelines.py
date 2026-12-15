@@ -5430,7 +5430,12 @@ class PipelineCloneRequest(BaseModel):
 
 def _is_pipeline_name_conflict(exc: IntegrityError) -> bool:
     """True when ``exc`` is the (organisation_id, name) unique violation on pipelines."""
-    text_ = str(exc.orig if exc.orig is not None else exc).lower()
+    # FAR-3290: ``str(exc)`` (when ``orig`` is absent) includes the SQL
+    # statement, whose RETURNING clause names ``pipelines.name``; matching
+    # against it would misclassify every integrity error as a name conflict.
+    if exc.orig is None:
+        return False
+    text_ = str(exc.orig).lower()
     return "uq_pipelines_org_name" in text_ or "pipelines.name" in text_
 
 
