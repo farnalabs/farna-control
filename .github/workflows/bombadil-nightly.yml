@@ -234,6 +234,10 @@ jobs:
       # violation can be inspected and reproduced without re-running:
       #   bombadil browser inspect <trace>            (interactive)
       #   bombadil browser test --reproduce <trace>   (replay)
+      #
+      # 14-day retention (FAR-3336): a nightly trace is roughly 128 MB, so
+      # 14 days keeps about 1.8 GB of artifacts (30 days would be about 3.8 GB)
+      # while still covering a fortnight of triage for a violation.
       - name: Upload the trace
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -241,4 +245,4 @@ jobs:
           name: bombadil-trace
           path: bombadil-trace/**
           if-no-files-found: warn
-          retention-days: 30
+          retention-days: 14
