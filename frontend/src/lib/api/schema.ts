@@ -32163,7 +32163,9 @@ export interface operations {
             query?: {
                 _fresh?: boolean;
             };
-            header?: never;
+            header?: {
+                "Idempotency-Key"?: string | null;
+            };
             path?: never;
             cookie?: never;
         };

@@ -29,7 +29,7 @@ from datetime import datetime
 from decimal import Decimal
 from typing import Annotated, Any, Literal, NoReturn, cast
 
-from fastapi import APIRouter, Depends, HTTPException, Path, Query, Request, status
+from fastapi import APIRouter, Depends, Header, HTTPException, Path, Query, Request, status
 from pydantic import (
     BaseModel,
     Field,
@@ -66,6 +66,7 @@ from farna.api.pagination_params import invalid_cursor_http_exception, validate_
 from farna.api.team_scope import (
     TeamScopedResource,
     enforce_principal_team_scope,
+    evaluate_team_gate,
     resolve_pipeline_team_scope,
     team_membership_exists,
     validate_owner_team_for_create,
@@ -152,7 +153,7 @@ from farna.db.crud.pipeline import (
     check_pipeline_name_available,
     circuit_breaker_threshold_change_allowed,
     clone_pipeline,
-    create_pipeline,
+    create_pipeline_idempotent,
     get_pipeline,
     get_pipeline_graph,
     list_pipelines,
@@ -3405,10 +3406,12 @@ async def list_pipelines_endpoint(
 @handle_db_errors("pipelines.create")
 async def create_pipeline_endpoint(
     req: PipelineCreate,
+    request: Request,
     session: Annotated[AsyncSession, Depends(get_db_session)],
     # any_credential: declarative apply (FAR-681) creates pipelines with mk_
     # org API keys; roles are clamped to the key's live membership.
     principal: TenantPrincipal = require_permission_any_credential("pipeline.create"),
+    idempotency_key: Annotated[str | None, Header(alias="Idempotency-Key", min_length=1, max_length=128)] = None,
 ) -> PipelineResponse:
     try:
         # FAR-1163: ceiling >= default must hold for the CREATE-time values.
@@ -3421,6 +3424,12 @@ async def create_pipeline_endpoint(
     # can never resolve. Refuse it with the same gate the update path uses; the
     # caller saves the graph (and the defaults) on the follow-up PATCH.
     _reject_invalid_terminal_verdict(req.run_context_defaults, nodes=[])
+    # FAR-3291: a whitespace-only header passes min_length=1 but is not a key.
+    if idempotency_key is not None and not idempotency_key.strip():
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail="Idempotency-Key must not be blank.",
+        )
     try:
         # FAR-1184: every surface that can set the threshold runs the ONE
         # shared check. Create always starts from previous=None ("set where
@@ -3437,11 +3446,12 @@ async def create_pipeline_endpoint(
         async with session.begin():
             await _set_rls_context(session, principal)
             await validate_owner_team_for_create(session, principal, req.owner_team_id)
-            pipeline = await create_pipeline(
+            pipeline, replayed = await create_pipeline_idempotent(
                 session,
                 org_id=principal.organisation_id,
                 name=req.name,
                 account_id=principal.account_id,
+                idempotency_key=idempotency_key,
                 description=req.description,
                 visibility=req.visibility,
                 owner_team_id=req.owner_team_id,
@@ -3461,7 +3471,14 @@ async def create_pipeline_endpoint(
                 reliability_owner_id=req.reliability_owner_id,
                 request_id=getattr(principal, "request_id", None),
             )
-            if req.retry_policy is not None:
+            if replayed:
+                # FAR-3291: a replay (direct or after losing a same-key race)
+                # bypasses the path-param team dependency, so apply the same
+                # row-level checks GET applies, then suppress the duplicate
+                # pipeline_created success audit event.
+                await _assert_pipeline_replay_visible(session, principal, pipeline)
+                request.state.audit_no_change = True
+            elif req.retry_policy is not None:
                 # The model default ({}) applies when omitted; an explicit value
                 # is persisted on the returned ORM row within this transaction.
                 pipeline.retry_policy = req.retry_policy
@@ -5437,6 +5454,35 @@ def _is_pipeline_name_conflict(exc: IntegrityError) -> bool:
         return False
     text_ = str(exc.orig).lower()
     return "uq_pipelines_org_name" in text_ or "pipelines.name" in text_
+
+
+async def _assert_pipeline_replay_visible(
+    session: AsyncSession,
+    principal: TenantPrincipal,
+    pipeline: Pipeline,
+) -> None:
+    """Apply the GET route's row-level team checks to an idempotent replay.
+
+    FAR-3291: a replay (or the winner of a same-key race) bypasses the
+    ``require_team_membership_or_admin_any_credential(resolve_pipeline_team_scope)``
+    path-param dependency the GET route carries, so the same matrix must run
+    against the resolved row: the credential's own team boundary applies to ANY
+    owned row before the admin bypass (see the FAR-2880 mutation-gate rule),
+    then ``evaluate_team_gate``
+    answers the membership-or-admin rule for team-private rows.
+    """
+    enforce_principal_team_scope(principal, pipeline.owner_team_id)
+    denial = await evaluate_team_gate(
+        session,
+        row_present=True,
+        owner_team_id=pipeline.owner_team_id,
+        visibility=pipeline.visibility,
+        account_id=principal.account_id,
+        org_role=principal.org_role,
+        team_key_id=getattr(principal, "team_id", None),
+    )
+    if denial is not None:
+        raise HTTPException(status_code=denial.status_code, detail=denial.detail)
 
 
 async def _clone_source_or_404(

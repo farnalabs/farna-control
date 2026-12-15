@@ -41,6 +41,7 @@ import pytest
 
 from farna.core.pipeline_engine import node_provider_seams
 from farna.core.pipeline_engine import node_runner as nr
+from farna.core.pipeline_engine import node_sandbox_commands as nsc
 from farna.core.pipeline_engine import workspace_input_orchestration as wio
 from farna.core.pipeline_engine.node_runner import (
     SandboxNodeFailedError,
@@ -108,19 +109,19 @@ def _install_log_tail(monkeypatch: pytest.MonkeyPatch, tail: bytes = b"r4-tail")
 
 def _spy_dispatch_marker(monkeypatch: pytest.MonkeyPatch, order: list[str]) -> None:
     """Record ``marker`` on *order* (the dispatch seam's own event list)."""
-    original = nr._sandbox_acquire_dispatch_marker
+    original = nsc._sandbox_acquire_dispatch_marker
 
     async def _spy(**kwargs: Any) -> str | None:
         order.append("marker")
         return await original(**kwargs)
 
-    monkeypatch.setattr(nr, "_sandbox_acquire_dispatch_marker", _spy)
+    monkeypatch.setattr(nsc, "_sandbox_acquire_dispatch_marker", _spy)
 
 
 def _capture_marker_store(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
     """Capture what the post-create marker rewrite is told to stamp."""
     captured: list[dict[str, Any]] = []
-    original = nr._sandbox_store_dispatch_marker_sandbox
+    original = nsc._sandbox_store_dispatch_marker_sandbox
 
     async def _spy(sandbox_id_value: str | None, **kwargs: Any) -> None:
         captured.append(
@@ -132,7 +133,7 @@ def _capture_marker_store(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any
         )
         await original(sandbox_id_value, **kwargs)
 
-    monkeypatch.setattr(nr, "_sandbox_store_dispatch_marker_sandbox", _spy)
+    monkeypatch.setattr(nsc, "_sandbox_store_dispatch_marker_sandbox", _spy)
     return captured
 
 
