@@ -41,6 +41,21 @@ _TEAM_B = uuid.UUID("00000000-0000-0000-0000-00000000000b")
 _LICENCE_GATE_MANIFESTS = {"requirements.txt": "package==1.0.0\n"}
 
 
+@pytest.fixture(autouse=True)
+def _isolate_feature_flag_overrides() -> Generator[None, None, None]:
+    """``FeatureFlagRegistry._overrides`` is class-level; isolate each test.
+
+    The clients below call ``set_override("library_collection", ...)`` on a
+    fresh registry, which writes to the process-global map. Without restoring
+    it, another module in the same xdist worker sees the override leaked.
+    """
+    saved = dict(FeatureFlagRegistry._overrides)
+    FeatureFlagRegistry._overrides.clear()
+    yield
+    FeatureFlagRegistry._overrides.clear()
+    FeatureFlagRegistry._overrides.update(saved)
+
+
 def _make_settings() -> Settings:
     return Settings(
         database_url="postgresql+asyncpg://localhost/test",

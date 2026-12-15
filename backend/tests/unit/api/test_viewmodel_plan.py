@@ -80,6 +80,20 @@ def _reset_license_state() -> Generator[None, None, None]:
     set_public_key(_LICENSE_PUBLIC_KEY_HEX)
 
 
+@pytest.fixture(autouse=True)
+def _isolate_feature_flag_overrides() -> Generator[None, None, None]:
+    """``FeatureFlagRegistry._overrides`` is class-level; isolate each test.
+
+    A system override left by another module in the same xdist worker would
+    otherwise flip the resolved plan flags and their provenance.
+    """
+    saved = dict(FeatureFlagRegistry._overrides)
+    FeatureFlagRegistry._overrides.clear()
+    yield
+    FeatureFlagRegistry._overrides.clear()
+    FeatureFlagRegistry._overrides.update(saved)
+
+
 def _make_settings(dev_mode: bool = True, license_key: str = "") -> Settings:
     return Settings(
         database_url="postgresql+asyncpg://localhost/test",
