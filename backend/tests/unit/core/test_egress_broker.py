@@ -440,7 +440,7 @@ class TestCredentialGuard:
         assert values == ("provider-secret", "host-opencode-key")
         assert collect_provider_secret_values({"OPENAI_API_KEY": "x"}, include_host_opencode=False) == ("x",)
         monkeypatch.setenv("FARNA_CONTROL_OPENCODE_API_KEY", "")
-        assert collect_provider_secret_values(None) == ()
+        assert not collect_provider_secret_values(None)
 
     def test_clean_container_surfaces_produce_no_findings(self) -> None:
         findings = inspect_container_for_provider_credentials(
