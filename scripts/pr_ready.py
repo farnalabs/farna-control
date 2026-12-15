@@ -101,11 +101,11 @@ _SAFE_REF_RE = re.compile(r"\w[\w./~^@{}-]*", re.ASCII)
 #: A backend pytest path for --verify: repo-relative, under backend/tests, .py.
 #: Group 1 is the path relative to backend/ (as pytest receives it).
 _VERIFY_TEST_PATH_RE = re.compile(
-    r"backend/(tests/(?:[A-Za-z0-9_][A-Za-z0-9_.-]*/)*[A-Za-z0-9_][A-Za-z0-9_.-]*\.py)",
+    r"backend/(tests/(?:\w[\w.-]*/)*\w[\w.-]*\.py)",
     re.ASCII,
 )
 #: A positive integer option token with no sign or whitespace.
-_POSITIVE_INT_TOKEN_RE = re.compile(r"[1-9][0-9]{0,8}", re.ASCII)
+_POSITIVE_INT_TOKEN_RE = re.compile(r"[1-9]\d{0,8}", re.ASCII)
 
 #: Static testid literals, mirroring the architecture product-map gate:
 #: plain ``data-testid``, bound single-quoted string, bound template literal,
@@ -1664,7 +1664,7 @@ def _kill_process_group(process: subprocess.Popen[str]) -> None:
         return
     try:
         os.killpg(process.pid, signal.SIGKILL)
-    except (ProcessLookupError, PermissionError, OSError):
+    except OSError:
         with contextlib.suppress(OSError):
             process.kill()
 
@@ -1765,18 +1765,26 @@ def _run_verify_file(repo: Path, rel: str, per_test_timeout: int, wall_timeout: 
     return returncode, output[-4000:]
 
 
-def build_report(repo: Path, base: str, pr_body: str | None, history_path: str | None, verify_requested: bool, allow_dirty: bool, max_files: int, time_budget: float, per_file_timeout: int) -> tuple[Report, int | None]:
-    """Build the report; a non-None exit code means the run must stop."""
-    report = Report(base, repo)
+def _validated_base(report: Report, base: str) -> str | None:
+    """Return a sanitized base ref or record an invalid-base blocker."""
     try:
         safe_base = _sanitize_git_ref(base)
     except ValueError as exc:
         report.scope_unknown = True
         report.blocker("scope", str(exc), suggestion="Pass a plain git revision name (for example origin/main or HEAD); it cannot start with '-' or contain whitespace.")
         report.check("scope", "blocker", "invalid base")
+        return None
+    report.base = safe_base
+    return safe_base
+
+
+def build_report(repo: Path, base: str, pr_body: str | None, history_path: str | None, verify_requested: bool, allow_dirty: bool, max_files: int, time_budget: float, per_file_timeout: int) -> tuple[Report, int | None]:
+    """Build the report; a non-None exit code means the run must stop."""
+    report = Report(base, repo)
+    safe_base = _validated_base(report, base)
+    if safe_base is None:
         return report, 2
     base = safe_base
-    report.base = safe_base
     scope = resolve_scope(repo, base)
     if scope is None:
         report.scope_unknown = True
@@ -1941,6 +1949,23 @@ def _parse_args(argv: list[str]) -> argparse.Namespace:
     return parser.parse_args(argv)
 
 
+def _cli_input_error(args: argparse.Namespace, repo: Path) -> str | None:
+    """Validate CLI-supplied file paths; return a clear error message or None."""
+    if args.pr_body is not None:
+        try:
+            safe_pr_body = _sanitize_input_file(args.pr_body, "--pr-body", repo)
+        except ValueError as exc:
+            return str(exc)
+        if not safe_pr_body.is_file():
+            return f"--pr-body file does not exist: {args.pr_body}"
+    if args.history is not None:
+        try:
+            _sanitize_input_file(args.history, "--history", repo)
+        except ValueError as exc:
+            return str(exc)
+    return None
+
+
 def main(argv: list[str] | None = None) -> int:
     """CLI entry point; returns the process exit code."""
     try:
@@ -1952,21 +1977,10 @@ def main(argv: list[str] | None = None) -> int:
     if not repo.is_dir():
         print(f"error: repository root does not exist: {repo}", file=sys.stderr)
         return 2
-    if args.pr_body is not None:
-        try:
-            safe_pr_body = _sanitize_input_file(args.pr_body, "--pr-body", repo)
-        except ValueError as exc:
-            print(f"error: {exc}", file=sys.stderr)
-            return 2
-        if not safe_pr_body.is_file():
-            print(f"error: --pr-body file does not exist: {args.pr_body}", file=sys.stderr)
-            return 2
-    if args.history is not None:
-        try:
-            _sanitize_input_file(args.history, "--history", repo)
-        except ValueError as exc:
-            print(f"error: {exc}", file=sys.stderr)
-            return 2
+    input_error = _cli_input_error(args, repo)
+    if input_error is not None:
+        print(f"error: {input_error}", file=sys.stderr)
+        return 2
     report, stop = build_report(
         repo,
         args.base,
