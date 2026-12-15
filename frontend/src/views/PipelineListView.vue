@@ -762,9 +762,12 @@ const showEmptyStateCreate = computed(
     !search.value,
 )
 
-function isConflict(err: unknown, response: Response | undefined): boolean {
-  if (response?.status === 409) return true
-  return (err as { status?: number } | undefined)?.status === 409
+function isConflict(err: unknown): boolean {
+  // FAR-3290: only the named name-collision 409 retries with a numbered name.
+  // Any other 409 (a generic integrity conflict) is surfaced on the first
+  // attempt instead of burning the retry budget.
+  const problem = err as { status?: number; code?: string } | undefined
+  return problem?.status === 409 && problem.code === 'pipeline_name_conflict'
 }
 
 async function createPipeline() {
@@ -784,7 +787,7 @@ async function createPipeline() {
       // Shared blank-pipeline body (createBlankPipeline), filed into the folder
       // the empty state is scoped to. Bounded like the row-action toggles so a
       // stalled create surfaces an error.
-      const { data, error: err, response } = await withTimeout(
+      const { data, error: err } = await withTimeout(
         createBlankPipeline(name, { folderId: selectedFolderId.value ?? null }),
         TOGGLE_REQUEST_TIMEOUT_MS,
         'Create pipeline',
@@ -794,10 +797,9 @@ async function createPipeline() {
         break
       }
       // A name collision is expected (another "Untitled pipeline" exists) and
-      // retries with the next numbered name. A non-name 409 cannot be
-      // distinguished client-side, so every conflict retries — the attempt cap
-      // bounds that. Any other failure is surfaced, never navigated past.
-      const conflicted = isConflict(err, response)
+      // retries with the next numbered name. Any other failure is surfaced,
+      // never navigated past.
+      const conflicted = isConflict(err)
       if (!conflicted || attempt === CREATE_NAME_ATTEMPTS) {
         createError.value = t('views.PipelineListView.create_failed', { error: formatApiError(err) })
         createRetryable.value = !conflicted
