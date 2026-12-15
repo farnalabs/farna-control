@@ -2323,9 +2323,17 @@ def _child_shim_pythonpath() -> str:
 
 
 def _child_shim_env(env: dict[str, str] | None) -> dict[str, str]:
-    """Build the shim environment without forwarding caller-controlled paths."""
+    """Build the shim environment without forwarding caller-controlled paths.
+
+    ``PYTHONHOME`` is recomputed from this interpreter (never inherited): the
+    launcher scrubs the caller's value at startup, and without it the bundled
+    ``runtime/bin/python3.exe`` resolves its stdlib against the install root
+    instead of ``runtime/python`` — ``ModuleNotFoundError: No module named
+    'encodings'``. The shim's own child inherits this env.
+    """
     shim_env = dict(os.environ) if env is None else dict(env)
     shim_env["PYTHONPATH"] = _child_shim_pythonpath()
+    shim_env["PYTHONHOME"] = sys.base_prefix
     return shim_env
 
 
