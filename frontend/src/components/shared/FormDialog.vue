@@ -1,5 +1,13 @@
 <template>
-  <Dialog v-model:visible="modelValue" :id="dialogId" :modal="true" :dismissable-mask="true" :style="{ width }">
+  <!--
+    PrimeVue Dialog defaults to draggable. Its header drag setup dereferences
+    the container template ref on mousedown, and Vue clears that ref when the
+    dialog starts leaving while the header is still in the DOM for the leave
+    transition - so a mousedown during close throws "Cannot read properties of
+    null (reading 'style')". Modal form dialogs are not draggable by design, so
+    opt out of the drag behaviour entirely.
+  -->
+  <Dialog v-model:visible="modelValue" :id="dialogId" :modal="true" :draggable="false" :dismissable-mask="true" :style="{ width }">
     <template #header>
       <div>
         <div :id="`${dialogId}_header`" class="text-lg font-semibold">{{ title }}</div>
