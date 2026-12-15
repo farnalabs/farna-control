@@ -105,7 +105,7 @@ _POSITIVE_INT_TOKEN_RE = re.compile(r"[1-9]\d{0,8}", re.ASCII)
 #: longer path like ``backend/scripts/foo.py`` or ``tests/unit/scripts/foo.py``
 #: is not misread as a repo-root ``scripts/`` reference. Relative ``./`` and
 #: ``../`` prefixes are preserved and resolved against the job/step cwd.
-_SCRIPT_TOKEN_RE = re.compile(r"[A-Za-z0-9_./-][A-Za-z0-9_./-]*", re.ASCII)
+_SCRIPT_TOKEN_RE = re.compile(r"[A-Za-z0-9_./-]+", re.ASCII)
 _SCRIPT_RELATIVE_PREFIXES = ("./", "../")
 _SCRIPT_ROOT_PREFIXES = ("scripts/", ".github/scripts/")
 _SCRIPT_SUFFIXES = ("py", "sh", "ps1")
