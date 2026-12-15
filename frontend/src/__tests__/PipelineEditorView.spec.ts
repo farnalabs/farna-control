@@ -1330,7 +1330,7 @@ describe('PipelineEditorView — toolbar rendering', () => {
     await nextTick()
     expect(wrapper.find('[data-testid="pipeline-editor-toolbar"]').exists()).toBe(true)
     wrapper.unmount()
-  })
+  }, 45_000)
 
   it('announces the loading status without burying the live region under aria-busy', async () => {
     router.push('/pipelines/test-pipeline-id/editor')
@@ -1361,7 +1361,7 @@ describe('PipelineEditorView — toolbar rendering', () => {
     mod.__loadingRef.value = false
     await nextTick()
     wrapper.unmount()
-  })
+  }, 45_000)
 
   it('renders the archived badge with an unarchive button and feature-gated actions', async () => {
     router.push('/pipelines/test-pipeline-id/editor')

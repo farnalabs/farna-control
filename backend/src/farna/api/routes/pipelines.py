@@ -3469,6 +3469,19 @@ async def create_pipeline_endpoint(
         await _deny_threshold_change(session, principal=principal, pipeline_id=None, exc=exc)
     except ProgrammingError as exc:
         _raise_db_migration_error(exc)
+    except IntegrityError as exc:
+        # FAR-3290: the (organisation_id, name) unique violation is a clean
+        # name collision the client can branch on; any other integrity error
+        # re-raises to ``handle_db_errors``' generic 409 unchanged.
+        if not _is_pipeline_name_conflict(exc):
+            raise
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail={
+                "error": "pipeline_name_conflict",
+                "detail": "A pipeline with this name already exists. Choose another name.",
+            },
+        ) from None
 
     return _pipeline_response(pipeline)
 
@@ -5417,7 +5430,12 @@ class PipelineCloneRequest(BaseModel):
 
 def _is_pipeline_name_conflict(exc: IntegrityError) -> bool:
     """True when ``exc`` is the (organisation_id, name) unique violation on pipelines."""
-    text_ = str(exc.orig if exc.orig is not None else exc).lower()
+    # FAR-3290: ``str(exc)`` (when ``orig`` is absent) includes the SQL
+    # statement, whose RETURNING clause names ``pipelines.name``; matching
+    # against it would misclassify every integrity error as a name conflict.
+    if exc.orig is None:
+        return False
+    text_ = str(exc.orig).lower()
     return "uq_pipelines_org_name" in text_ or "pipelines.name" in text_
 
 
