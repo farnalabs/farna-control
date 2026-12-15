@@ -353,30 +353,5 @@
     "@typescript-eslint/no-explicit-any": {
       "count": 11
     }
-  },
-  "tests/e2e/app-bootstrap.spec.ts": {
-    "@typescript-eslint/no-explicit-any": {
-      "count": 1
-    }
-  },
-  "tests/e2e/library.spec.ts": {
-    "@typescript-eslint/no-explicit-any": {
-      "count": 1
-    }
-  },
-  "tests/e2e/pipeline-editor.spec.ts": {
-    "@typescript-eslint/no-explicit-any": {
-      "count": 3
-    }
-  },
-  "tests/e2e/setup/coverage-teardown.ts": {
-    "@typescript-eslint/no-explicit-any": {
-      "count": 3
-    }
-  },
-  "tests/e2e/setup/coverage.ts": {
-    "@typescript-eslint/no-explicit-any": {
-      "count": 6
-    }
   }
 }
