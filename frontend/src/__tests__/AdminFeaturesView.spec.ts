@@ -126,14 +126,14 @@ function mockApi(overrides: MockApiOptions = {}) {
   api.GET = vi.fn((path: string) => {
     if (path === '/api/v1/plan') {
       if (overrides.planReject) return Promise.reject(overrides.planReject)
-      return Promise.resolve(plan)
+      return Promise.resolve(cloneResult(plan))
     }
     if (path === '/api/v1/auth/permissions') {
       return Promise.resolve({ data: { permissions: [] }, error: undefined })
     }
     if (path === '/api/v1/admin/org/feature-flags') {
       if (overrides.orgReject) return Promise.reject(overrides.orgReject)
-      return Promise.resolve(org)
+      return Promise.resolve(cloneResult(org))
     }
     return Promise.resolve({ data: null, error: 'Unknown route' })
   }) as unknown as typeof api.GET
@@ -484,7 +484,7 @@ describe('AdminFeaturesView', () => {
     expect(wrapper.find('[data-testid="feature-instance-webhook_notification_log"]').exists()).toBe(false)
     const offRow = rowByName(wrapper, 'instance_off_flag')
     expect(offRow?.find('[data-testid="feature-state-chip"]').text()).toBe('Not on this instance')
-    expect(offRow?.find('[data-testid="feature-advanced-marker"]').text()).toBe('Advanced set')
+    expect(offRow?.find('[data-testid="feature-advanced-marker"]').exists()).toBe(false)
     expect(rowByName(wrapper, 'webhook_notification_log')?.find('[data-testid="feature-advanced-marker"]').exists()).toBe(false)
   })
 
@@ -732,8 +732,47 @@ describe('AdminFeaturesView', () => {
     await flushPromises()
     expect(rowByName(wrapper, 'system_maps')?.find('[data-testid="feature-state-chip"]').text()).toBe('Not on this instance')
     await toggle()?.trigger('click')
+    for (let i = 0; i < 10; i++) await flushPromises()
+    expect(rowByName(wrapper, 'system_maps')?.find('[data-testid="feature-state-chip"]').text()).toBe('Off')
+    expect((wrapper.find('[data-testid="feature-position-system_maps"]').element as HTMLSelectElement).value).toBe('off')
+  })
+
+  it('restores an instance-disabled default-ON flag with no organisation position back to On', async () => {
+    authState.isSystemAdmin = true
+    const plan = {
+      ...planPayload,
+      flags: planPayload.flags.map((flag) =>
+        flag.name === 'webhook_notification_log' ? { ...flag, organisation_position: null } : flag,
+      ),
+    }
+    const org = {
+      ...orgFlagsPayload,
+      flags: orgFlagsPayload.flags.map((item) =>
+        item.name === 'webhook_notification_log'
+          ? { ...item, enabled: true, overridden: false, default: true, position: null }
+          : item,
+      ),
+    }
+    let call = 0
+    const putMock = vi.fn(async () => {
+      call += 1
+      return { data: { available: call === 1 ? false : true }, error: undefined }
+    })
+    mockApi({ plan: { data: plan, error: undefined }, org: { data: org, error: undefined }, put: putMock as unknown as (path: string, request: unknown) => Promise<ApiResult> })
+    const pinia = createPinia()
+    setActivePinia(pinia)
+    const wrapper = mount(AdminFeaturesView, { global: { plugins: [pinia] } })
+    for (let i = 0; i < 10; i++) await flushPromises()
+    await wrapper.find('[data-testid="features-advanced-toggle"]').trigger('click')
+
+    const toggle = () => rowByName(wrapper, 'webhook_notification_log')?.find('[data-testid="feature-instance-webhook_notification_log"]')
+    await toggle()?.trigger('click')
     await flushPromises()
-    expect(rowByName(wrapper, 'system_maps')?.find('[data-testid="feature-state-chip"]').text()).toBe('On')
+    expect(rowByName(wrapper, 'webhook_notification_log')?.find('[data-testid="feature-state-chip"]').text()).toBe('Not on this instance')
+    await toggle()?.trigger('click')
+    for (let i = 0; i < 10; i++) await flushPromises()
+    expect(rowByName(wrapper, 'webhook_notification_log')?.find('[data-testid="feature-state-chip"]').text()).toBe('On')
+    expect((wrapper.find('[data-testid="feature-position-webhook_notification_log"]').element as HTMLSelectElement).value).toBe('on')
   })
 
   it('reports instance availability errors and falls back when the response omits available', async () => {

@@ -141,7 +141,7 @@
                   {{ $t(stateLabelKey(row.state)) }}
                 </Badge>
                 <Badge
-                  v-if="!advancedOpen && !row.instanceAvailable"
+                  v-if="isSystemAdmin && !advancedOpen && !row.instanceAvailable"
                   variant="warning"
                   data-testid="feature-advanced-marker"
                 >
@@ -590,19 +590,18 @@ function applyInstanceAvailability(
   flag: PlanFlag,
   position: FlagPositionValue | null,
   available: boolean,
-): void {
+): boolean {
   if (!available) {
     flag.source = 'instance'
     flag.currently_active = false
-    return
+    return true
   }
   if (position) {
     flag.source = 'organisation'
     flag.currently_active = position !== 'off'
-    return
+    return true
   }
-  flag.source = 'default'
-  flag.currently_active = true
+  return false
 }
 
 async function toggleInstanceAvailability(row: FeatureRow, next: boolean): Promise<void> {
@@ -624,7 +623,9 @@ async function toggleInstanceAvailability(row: FeatureRow, next: boolean): Promi
     }
     const updated = resp.data as InstanceAvailabilityResponse | undefined
     const applied = typeof updated?.available === 'boolean' ? updated.available : next
-    applyInstanceAvailability(row.flag, row.position, applied)
+    if (!applyInstanceAvailability(row.flag, row.position, applied)) {
+      await loadFeatures()
+    }
     saveMessage.value = t('views.AdminFeaturesView.saved', { name: row.flag.name })
   } catch (e: unknown) {
     saveError.value = t('views.AdminFeaturesView.save_failed', {
