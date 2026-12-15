@@ -42,7 +42,7 @@ contract.
 |---|---|---|
 | AC1 Okta full cycle | blocked | no Okta tenant |
 | AC2 Entra full cycle | blocked | no Entra tenant |
-| AC3 Filter conformance | blocked | needs captured IdP filters |
+| AC3 Filter conformance | blocked | needs captured IdP filters; FAR-3219 ships the widened comparison/logical grammar, while `externalId eq` remains rejected pending FAR-3226 |
 | AC4 PATCH conformance | blocked | needs captured IdP PATCH bodies |
 | AC5 Lifecycle truth | blocked | needs a live install and an operator ban step |
 | AC6 Media type and errors | blocked | needs live responses |
@@ -54,6 +54,15 @@ contract.
 | AC12 Front door, not the SPA | blocked | needs the shipped front door |
 | AC13 Real Postgres, real install | blocked | no live install |
 | AC14 Evidence and claims | blocked | no evidence folder exists yet |
+
+**AC3 scope note (FAR-3219).** The filter parser implements a wider grammar
+than AC3's original minimum: `eq`/`ne`/`co`/`sw`/`ew`/`pr`, `and`/`or`/`not`,
+parentheses, and `emails.value`, `active` and `id` are supported, so
+`userName co`, `emails.value eq` and logical filters return `200` with correctly
+filtered resources. The `externalId eq` requirement is a FAR-3226 gap:
+`externalId` is accepted on writes but not persisted yet, so filtering on it
+returns `400 invalidFilter` until FAR-3226 adds it to the allowlist. AC3 live
+capture remains blocked.
 
 A blocked criterion is not passed. It does not block shipping the contract or
 the harness, which is the deliverable of FAR-3218.
