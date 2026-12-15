@@ -284,6 +284,16 @@ describe('PipelineListView create action (FAR-3223)', () => {
     response: undefined,
   })
 
+  const uuid = (value: string) => value as ReturnType<typeof crypto.randomUUID>
+
+  // FAR-3291: the POST mock receives the typed-client options as its second
+  // argument; the create sends one Idempotency-Key per user action.
+  const idempotencyKeys = () =>
+    postMock.mock.calls.map(
+      (call) =>
+        (call[1] as { params?: { header?: Record<string, string | null | undefined> } }).params?.header?.['Idempotency-Key'],
+    )
+
   it('renders exactly one create action in the empty state when the list is empty', async () => {
     const wrapper = await mountList()
 
@@ -612,6 +622,98 @@ describe('PipelineListView create action (FAR-3223)', () => {
       wrapper.unmount()
     } finally {
       delete mockResponses['/api/v1/pipeline-folders']
+    }
+  })
+
+  it('sends an Idempotency-Key and reuses it on the inline retry', async () => {
+    const randomUUIDSpy = vi
+      .spyOn(crypto, 'randomUUID')
+      .mockReturnValue(uuid('11111111-1111-4111-8111-111111111111'))
+    try {
+      postMock
+        .mockResolvedValueOnce({
+          data: undefined,
+          error: { status: 500, title: 'Internal Server Error', detail: 'Boom' },
+          response: new Response(null, { status: 500 }),
+        })
+        .mockResolvedValueOnce(created())
+      const wrapper = await mountList()
+
+      await wrapper.find(createTestId).trigger('click')
+      await flushPromises()
+      await nextTick()
+
+      const retry = wrapper.find('[data-testid="pipeline-list-create-error"] [data-testid="error-alert-retry"]')
+      expect(retry.exists()).toBe(true)
+      await retry.trigger('click')
+      await flushPromises()
+      await nextTick()
+
+      expect(postMock).toHaveBeenCalledTimes(2)
+      expect(idempotencyKeys()).toEqual([
+        '11111111-1111-4111-8111-111111111111',
+        '11111111-1111-4111-8111-111111111111',
+      ])
+      expect(randomUUIDSpy).toHaveBeenCalledTimes(1)
+
+      wrapper.unmount()
+    } finally {
+      randomUUIDSpy.mockRestore()
+    }
+  })
+
+  it('reuses the same Idempotency-Key across the numbered-name conflict retry', async () => {
+    const randomUUIDSpy = vi
+      .spyOn(crypto, 'randomUUID')
+      .mockReturnValue(uuid('33333333-3333-4333-8333-333333333333'))
+    try {
+      postMock.mockResolvedValueOnce(conflict()).mockResolvedValueOnce(created('created-2', 'Untitled pipeline (2)'))
+      const wrapper = await mountList()
+
+      await wrapper.find(createTestId).trigger('click')
+      await flushPromises()
+      await nextTick()
+
+      expect(postMock).toHaveBeenCalledTimes(2)
+      expect(idempotencyKeys()).toEqual([
+        '33333333-3333-4333-8333-333333333333',
+        '33333333-3333-4333-8333-333333333333',
+      ])
+      expect(randomUUIDSpy).toHaveBeenCalledTimes(1)
+
+      wrapper.unmount()
+    } finally {
+      randomUUIDSpy.mockRestore()
+    }
+  })
+
+  it('uses a fresh Idempotency-Key for a create after a successful one', async () => {
+    const randomUUIDSpy = vi
+      .spyOn(crypto, 'randomUUID')
+      .mockReturnValueOnce(uuid('aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'))
+      .mockReturnValueOnce(uuid('bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb'))
+    try {
+      postMock.mockResolvedValueOnce(created()).mockResolvedValueOnce(created('created-2'))
+      const wrapper = await mountList()
+
+      await wrapper.find(createTestId).trigger('click')
+      await flushPromises()
+      await nextTick()
+
+      const vm = wrapper.vm as unknown as { createPipeline: () => Promise<void> }
+      await vm.createPipeline()
+      await flushPromises()
+      await nextTick()
+
+      expect(postMock).toHaveBeenCalledTimes(2)
+      const keys = idempotencyKeys()
+      expect(keys[0]).toBe('aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa')
+      expect(keys[1]).toBe('bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb')
+      expect(randomUUIDSpy).toHaveBeenCalledTimes(2)
+
+      wrapper.unmount()
+    } finally {
+      randomUUIDSpy.mockRestore()
     }
   })
 

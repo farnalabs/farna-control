@@ -747,6 +747,11 @@ const search = ref('')
 // none when it may not.
 const creating = ref(false)
 const createError = ref<string | null>(null)
+// FAR-3291: one Idempotency-Key per user create action, reused by the inline
+// retry and the automatic name-conflict retry (the failed attempt's transaction
+// rolled back, so the key is free) and cleared once a create succeeds so the
+// next user action gets a fresh key.
+const pendingCreateKey = ref<string | null>(null)
 // Whether the create-failure banner offers a retry. A transient failure can be
 // retried; an exhausted name-conflict run cannot (the same names are taken), so
 // it hides the control rather than inviting a futile click.
@@ -772,6 +777,8 @@ function isConflict(err: unknown): boolean {
 
 async function createPipeline() {
   if (creating.value || !canCreatePipeline.value) return
+  if (pendingCreateKey.value === null) pendingCreateKey.value = crypto.randomUUID()
+  const idempotencyKey = pendingCreateKey.value
   creating.value = true
   createError.value = null
   createRetryable.value = true
@@ -788,12 +795,16 @@ async function createPipeline() {
       // the empty state is scoped to. Bounded like the row-action toggles so a
       // stalled create surfaces an error.
       const { data, error: err } = await withTimeout(
-        createBlankPipeline(name, { folderId: selectedFolderId.value ?? null }),
+        createBlankPipeline(name, {
+          folderId: selectedFolderId.value ?? null,
+          idempotencyKey,
+        }),
         TOGGLE_REQUEST_TIMEOUT_MS,
         'Create pipeline',
       )
       if (data?.id) {
         createdId = data.id
+        pendingCreateKey.value = null
         break
       }
       // A name collision is expected (another "Untitled pipeline" exists) and
