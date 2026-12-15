@@ -2,6 +2,9 @@ import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { mount, flushPromises } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 import { api } from '../lib/api/client'
+import { isNavItemVisible, type NavItem } from '../config/navigation'
+import { useNavVisibilityContext } from '../composables/useNavVisibilityContext'
+import { usePlanStore } from '../stores/planStore'
 import AdminFeaturesView from '../views/AdminFeaturesView.vue'
 
 const authState = vi.hoisted(() => ({ isSystemAdmin: false }))
@@ -9,7 +12,7 @@ const authState = vi.hoisted(() => ({ isSystemAdmin: false }))
 vi.mock('../composables/useCurrentUser', async () => {
   const { ref } = await import('vue')
   return {
-    useCurrentUser: () => ({ isSystemAdmin: ref(authState.isSystemAdmin) }),
+    useCurrentUser: () => ({ isSystemAdmin: ref(authState.isSystemAdmin), jwtPayload: ref(null) }),
   }
 })
 
@@ -124,6 +127,9 @@ function mockApi(overrides: MockApiOptions = {}) {
     if (path === '/api/v1/plan') {
       if (overrides.planReject) return Promise.reject(overrides.planReject)
       return Promise.resolve(plan)
+    }
+    if (path === '/api/v1/auth/permissions') {
+      return Promise.resolve({ data: { permissions: [] }, error: undefined })
     }
     if (path === '/api/v1/admin/org/feature-flags') {
       if (overrides.orgReject) return Promise.reject(overrides.orgReject)
@@ -544,6 +550,74 @@ describe('AdminFeaturesView', () => {
     await toggle.trigger('click')
     await flushPromises()
     expect(vi.mocked(api.PUT)).toHaveBeenCalledWith('/api/v1/admin/dev-mode', { body: { enabled: true } })
+    expect(toggle.attributes('aria-checked')).toBe('true')
+  })
+
+  it('syncs planStore devMode so nav visibility reflects a successful developer-mode toggle', async () => {
+    authState.isSystemAdmin = true
+    const putMock = vi.fn(async (path: string) =>
+      path === '/api/v1/admin/dev-mode'
+        ? { data: { enabled: true, source: 'db' }, error: undefined }
+        : { data: undefined, error: undefined },
+    )
+    mockApi({ put: putMock as unknown as (path: string, request: unknown) => Promise<ApiResult> })
+    const pinia = createPinia()
+    setActivePinia(pinia)
+    const wrapper = mount(AdminFeaturesView, { global: { plugins: [pinia] } })
+    for (let i = 0; i < 10; i++) await flushPromises()
+
+    const store = usePlanStore()
+    const navContext = useNavVisibilityContext()
+    const unreleasedItem: NavItem = {
+      to: '/preview-only',
+      icon: 'File',
+      label: 'Preview',
+      labelKey: 'preview',
+      visibility: 'unreleased',
+    }
+    expect(store.devMode).toBe(false)
+    expect(navContext.value.devMode).toBe(false)
+    expect(isNavItemVisible(unreleasedItem, navContext.value)).toBe(false)
+
+    await wrapper.find('[data-testid="features-advanced-toggle"]').trigger('click')
+    await wrapper.find('[data-testid="developer-mode-toggle"]').trigger('click')
+    await flushPromises()
+
+    expect(putMock).toHaveBeenCalledWith('/api/v1/admin/dev-mode', { body: { enabled: true } })
+    expect(store.devMode).toBe(true)
+    expect(navContext.value.devMode).toBe(true)
+    expect(isNavItemVisible(unreleasedItem, navContext.value)).toBe(true)
+  })
+
+  it('disables the developer-mode toggle while saving and ignores overlapping clicks', async () => {
+    authState.isSystemAdmin = true
+    let resolvePut: (value: ApiResult) => void = () => {}
+    const putMock = vi.fn(
+      () =>
+        new Promise<ApiResult>((resolve) => {
+          resolvePut = resolve
+        }),
+    )
+    mockApi({ put: putMock as unknown as (path: string, request: unknown) => Promise<ApiResult> })
+    const pinia = createPinia()
+    setActivePinia(pinia)
+    const wrapper = mount(AdminFeaturesView, { global: { plugins: [pinia] } })
+    for (let i = 0; i < 10; i++) await flushPromises()
+    await wrapper.find('[data-testid="features-advanced-toggle"]').trigger('click')
+
+    const toggle = wrapper.find('[data-testid="developer-mode-toggle"]')
+    expect(toggle.attributes('disabled')).toBeUndefined()
+    const button = toggle.element as HTMLButtonElement
+    button.click()
+    button.click()
+    await flushPromises()
+    expect(putMock).toHaveBeenCalledTimes(1)
+    expect(toggle.attributes('disabled')).toBeDefined()
+    expect(toggle.attributes('aria-disabled')).toBe('true')
+
+    resolvePut({ data: { enabled: true, source: 'db' }, error: undefined })
+    await flushPromises()
+    expect(toggle.attributes('disabled')).toBeUndefined()
     expect(toggle.attributes('aria-checked')).toBe('true')
   })
 

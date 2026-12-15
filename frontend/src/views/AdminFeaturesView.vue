@@ -645,6 +645,7 @@ async function toggleInstanceAvailability(row: FeatureRow, next: boolean): Promi
 }
 
 async function applyDevMode(enabled: boolean): Promise<void> {
+  if (devModeSaving.value) return
   devModeError.value = null
   devModeTarget.value = enabled
   devModeSaving.value = true
