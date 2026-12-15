@@ -456,3 +456,34 @@ def test_render_audit_only_lists_duplicates_and_installs() -> None:
     assert "backend-ruff" in rendered
     assert "frontend-lint" in rendered
     assert "uv-sync" in rendered
+
+
+def test_history_cli_non_utf8_input_exits_two(capsys: pytest.CaptureFixture[str], tmp_path: Path) -> None:
+    history_in = tmp_path / "history.json"
+    history_in.write_bytes(b"\xff\xfe\x00\x01")
+
+    code = ci_efficiency.main(["--history-in", str(history_in), "--history-out", str(tmp_path / "out.json")])
+
+    assert code == 2
+    assert "cannot read --history-in" in capsys.readouterr().err
+
+
+def test_history_cli_unwritable_output_exits_two(capsys: pytest.CaptureFixture[str], tmp_path: Path) -> None:
+    history_in = tmp_path / "history.json"
+    history_in.write_text(json.dumps({"runs": []}), encoding="utf-8")
+
+    code = ci_efficiency.main(["--history-in", str(history_in), "--history-out", str(tmp_path)])
+
+    assert code == 2
+    assert "cannot write" in capsys.readouterr().err
+
+
+def test_durations_cli_unwritable_output_exits_two(capsys: pytest.CaptureFixture[str], tmp_path: Path) -> None:
+    root = tmp_path / "artifacts"
+    root.mkdir()
+    _write_evidence(root, "train-evidence-1", {"tests": [{"file": "backend/tests/unit/test_a.py", "seconds": 3, "outcome": "passed"}]})
+
+    code = ci_efficiency.main(["--artifacts-root", str(root), "--durations-out", str(tmp_path)])
+
+    assert code == 2
+    assert "cannot write" in capsys.readouterr().err

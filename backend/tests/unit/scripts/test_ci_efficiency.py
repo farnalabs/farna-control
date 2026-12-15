@@ -219,7 +219,7 @@ def test_compute_metrics_classifies_retries_noops_skips_cancellations_and_missin
     )
 
     pr_ci = report["pr_ci"]
-    assert pr_ci["runs"] == 7
+    assert pr_ci["runs"] == 6
     assert pr_ci["first_attempt_available"] == 4
     assert pr_ci["first_attempt_success"] == 2
     assert pr_ci["first_attempt_failure"] == 2
@@ -399,7 +399,7 @@ def test_measure_fetches_bounded_window_paginates_and_reports_retries() -> None:
 
     workflow_calls = [call for call in fake.calls if "/actions/workflows/ci.yml/runs" in call]
     assert workflow_calls
-    assert all("created=%3E%3D2026-12-14" in call for call in workflow_calls)
+    assert all("created=2026-12-14..2026-12-15" in call for call in workflow_calls)
     assert all("per_page=100" in call for call in workflow_calls)
     assert any("page=1" in call for call in workflow_calls)
     assert any("/actions/runs/101/attempts/1" in call for call in fake.calls)
@@ -791,3 +791,196 @@ def test_measure_writes_json_and_summary(tmp_path: Path, capsys: pytest.CaptureF
     assert "CI efficiency (read-only)" in contents
     out = capsys.readouterr().out
     assert "CI efficiency (read-only)" in out
+
+
+# ---------------------------------------------------------------------------
+# Additional edge-case coverage
+# ---------------------------------------------------------------------------
+
+
+def test_parse_date_bound_preserves_time_of_day_for_iso_timestamps() -> None:
+    since = ci_efficiency._parse_date_bound("2026-12-14T10:30:00", end=False)
+    until = ci_efficiency._parse_date_bound("2026-12-15T10:30:00", end=True)
+
+    assert since == datetime(2026, 12, 14, 10, 30, tzinfo=UTC)
+    assert until == datetime(2026, 12, 15, 10, 30, tzinfo=UTC)
+
+
+def test_parse_date_bound_bare_dates_span_whole_days() -> None:
+    since = ci_efficiency._parse_date_bound("2026-12-14", end=False)
+    until = ci_efficiency._parse_date_bound("2026-12-15", end=True)
+
+    assert since == datetime(2026, 12, 14, 0, 0, tzinfo=UTC)
+    assert until == datetime(2026, 12, 15, 23, 59, 59, 999999, tzinfo=UTC)
+
+
+def test_days_zero_is_a_usage_error(capsys: pytest.CaptureFixture[str], tmp_path: Path) -> None:
+    workflows = tmp_path / "wf"
+    workflows.mkdir()
+    (workflows / "ci.yml").write_text("name: CI\njobs: {}\n", encoding="utf-8")
+
+    code = ci_efficiency.main(["--measure", "--repo", "a/b", "--days", "0", "--workflows-dir", str(workflows)])
+
+    assert code == 2
+    assert "--days must be between" in capsys.readouterr().err
+
+
+def test_huge_days_is_a_usage_error_not_an_overflow(capsys: pytest.CaptureFixture[str], tmp_path: Path) -> None:
+    workflows = tmp_path / "wf"
+    workflows.mkdir()
+    (workflows / "ci.yml").write_text("name: CI\njobs: {}\n", encoding="utf-8")
+
+    code = ci_efficiency.main(["--measure", "--repo", "a/b", "--days", "1000000", "--workflows-dir", str(workflows)])
+
+    assert code == 2
+    assert "--days must be between" in capsys.readouterr().err
+
+
+def test_json_out_without_a_measurement_is_a_usage_error(capsys: pytest.CaptureFixture[str], tmp_path: Path) -> None:
+    workflows = tmp_path / "wf"
+    workflows.mkdir()
+    (workflows / "ci.yml").write_text("name: CI\njobs: {}\n", encoding="utf-8")
+
+    code = ci_efficiency.main(["--json-out", str(tmp_path / "report.json"), "--workflows-dir", str(workflows)])
+
+    assert code == 2
+    assert "--json-out requires a measurement" in capsys.readouterr().err
+
+
+def test_other_first_attempt_conclusion_is_outside_the_rate_denominator() -> None:
+    runs = [
+        _run(workflow="ci", run_id=1, attempts=(_attempt(1, "success", (_job("Test", "success", 10.0),)),)),
+        _run(workflow="ci", run_id=2, conclusion="neutral", attempts=(_attempt(1, "neutral", (_job("Test", "neutral", 10.0),)),)),
+    ]
+    since = datetime(2026, 12, 14, 0, 0, tzinfo=UTC)
+
+    report = ci_efficiency.compute_metrics(
+        runs,
+        merged_prs=1,
+        since=since,
+        until=since + timedelta(days=1),
+        fetch_stats=ci_efficiency._FetchStats(),
+        sample={"runs_examined": 2},
+    )
+
+    pr_ci = report["pr_ci"]
+    assert pr_ci["first_attempt_available"] == 1
+    assert pr_ci["first_attempt_success"] == 1
+    assert pr_ci["first_attempt_other"] == 1
+    assert pr_ci["first_attempt_success_rate"] == pytest.approx(1.0)
+
+
+def test_job_tally_includes_missing_timing_and_skips_from_earlier_attempts() -> None:
+    run = _run(
+        workflow="ci",
+        attempt_count=2,
+        attempts=(
+            _attempt(1, "failure", (_job("Test", "failure", None), _job("Build", "skipped", 0.0))),
+            _attempt(2, "success", (_job("Test", "success", 4.0),)),
+        ),
+    )
+    since = datetime(2026, 12, 14, 0, 0, tzinfo=UTC)
+
+    report = ci_efficiency.compute_metrics(
+        [run],
+        merged_prs=1,
+        since=since,
+        until=since + timedelta(days=1),
+        fetch_stats=ci_efficiency._FetchStats(),
+        sample={"runs_examined": 1},
+    )
+
+    assert report["runner_minutes"]["missing_timing_jobs"] == 1
+    assert report["runner_minutes"]["skipped_jobs"] == 1
+
+
+def test_in_progress_rerun_still_counts_a_final_first_attempt_outcome() -> None:
+    run = _run(
+        workflow="ci",
+        status="in_progress",
+        conclusion="",
+        attempt_count=2,
+        attempts=(
+            _attempt(1, "failure", (_job("Test", "failure", 5.0),)),
+            _attempt(2, "", (_job("Test", "", 2.0),)),
+        ),
+    )
+    since = datetime(2026, 12, 14, 0, 0, tzinfo=UTC)
+
+    report = ci_efficiency.compute_metrics(
+        [run],
+        merged_prs=1,
+        since=since,
+        until=since + timedelta(days=1),
+        fetch_stats=ci_efficiency._FetchStats(),
+        sample={"runs_examined": 1},
+    )
+
+    assert report["pr_ci"]["in_progress"] == 1
+    assert report["pr_ci"]["first_attempt_available"] == 1
+    assert report["pr_ci"]["first_attempt_failure"] == 1
+    assert report["pr_ci"]["first_attempt_success_rate"] == pytest.approx(0.0)
+
+
+def test_cancelled_non_pr_ci_run_is_uncategorised_not_cancelled_spend() -> None:
+    run = _run(
+        workflow="ci",
+        event="workflow_dispatch",
+        conclusion="cancelled",
+        attempts=(_attempt(1, "cancelled", (_job("Lint", "cancelled", 3.0),)),),
+    )
+    since = datetime(2026, 12, 14, 0, 0, tzinfo=UTC)
+
+    report = ci_efficiency.compute_metrics(
+        [run],
+        merged_prs=1,
+        since=since,
+        until=since + timedelta(days=1),
+        fetch_stats=ci_efficiency._FetchStats(),
+        sample={"runs_examined": 1},
+    )
+
+    assert report["pr_ci"]["runs"] == 0
+    assert report["uncategorised"]["runs"] == 1
+    assert report["uncategorised"]["jobs"] == 1
+    assert report["uncategorised"]["minutes"] == pytest.approx(3.0)
+    assert report["repeated_spend"]["cancelled_minutes"] == pytest.approx(0.0)
+
+
+def test_audit_workflows_separates_cross_workflow_parity_from_within_workflow_guards(tmp_path: Path) -> None:
+    workflows = tmp_path / "wf"
+    workflows.mkdir()
+    _write_workflow(workflows / "ci.yml", "CI", {"lint": {"steps": [{"run": "uv run ruff check ."}]}})
+    _write_workflow(workflows / "merge-validate.yml", "Train", {"lint": {"steps": [{"run": "uv run ruff check ."}]}})
+    _write_workflow(
+        workflows / "merge-queue.yml",
+        "Queue",
+        {
+            "build": {"steps": [{"run": "python3 .github/scripts/merge_train_build.py --manifest x"}]},
+            "merge": {"steps": [{"run": "python3 .github/scripts/merge_train_build.py --verify-composed-tree"}]},
+        },
+    )
+
+    audit = ci_efficiency.audit_workflows(workflows)
+    checks = {entry["check"]: entry for entry in audit["checks"]}
+
+    assert "backend-ruff" in audit["cross_workflow_parity"]
+    assert "script:merge_train_build.py" not in audit["cross_workflow_parity"]
+    assert "script:merge_train_build.py" in audit["within_workflow_guards"]
+    assert checks["script:merge_train_build.py"]["classification"] == "intentional-parity"
+    assert checks["script:merge_train_build.py"]["scope"] == "within-workflow-guard"
+
+
+def test_audit_workflows_does_not_call_a_two_workflow_check_single(tmp_path: Path) -> None:
+    workflows = tmp_path / "wf"
+    workflows.mkdir()
+    _write_workflow(workflows / "ci.yml", "CI", {"lint": {"steps": [{"run": "uv run ruff check ."}]}})
+    _write_workflow(workflows / "merge-queue.yml", "Queue", {"lint": {"steps": [{"run": "uv run ruff check ."}]}})
+
+    audit = ci_efficiency.audit_workflows(workflows)
+    checks = {entry["check"]: entry for entry in audit["checks"]}
+
+    assert checks["backend-ruff"]["classification"] == "intentional-parity"
+    assert checks["backend-ruff"]["scope"] == "multi-workflow"
+    assert "ci.yml" in checks["backend-ruff"]["rationale"]
+    assert "merge-queue.yml" in checks["backend-ruff"]["rationale"]

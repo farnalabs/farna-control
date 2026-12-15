@@ -36,9 +36,11 @@ measurement. A pure local export skips both the network and the workflow audit.
 The window is bounded to 90 days. `--days` (default 7) ends at `--until`
 (default now, UTC); `--since` overrides the start. A bare `YYYY-MM-DD` means the
 start of that UTC day for `--since` and the end of that day for `--until`. The
-listing call passes `created>=<YYYY-MM-DD>` and paginates with `per_page=100`
-until a short page or `--max-pages` (default 10, max 50). Runs created outside
-the window are dropped client-side.
+listing call passes the server-side date range
+`created=<from-YYYY-MM-DD>..<to-YYYY-MM-DD>` (so a past `--until` window is not
+starved by newer runs on a capped, newest-first listing) and paginates with
+`per_page=100` until a short page or `--max-pages` (default 10, max 50). The
+exact datetime bounds are still enforced client-side.
 
 Sampling is capped: `--max-runs` (default 80, max 500) selects the newest runs
 after the window filter; `--max-attempt-fetches` (default 40, max 400) caps the
@@ -51,9 +53,11 @@ records `runs_listed`, `runs_in_window`, `runs_selected`, `runs_truncated`, and
 - **First PR CI attempt**: for `pull_request` runs of `ci.yml`, the conclusion
   of attempt 1. When a run has been re-run, attempt 1 is fetched from
   `/actions/runs/{id}/attempts/1`. The rate is `success / (success + failure)`;
-  cancelled runs, runs whose jobs were all skipped (no-ops), in-progress runs,
-  and runs whose first attempt could not be read are excluded from the
-  denominator and reported in their own counters.
+  other conclusions (`neutral`, `stale`, and similar) are reported as
+  `first_attempt_other`, and cancelled runs, runs whose jobs were all skipped
+  (no-ops), in-progress first attempts, and runs whose first attempt could not
+  be read are all excluded from the denominator and reported in their own
+  counters. A re-run in progress still uses its immutable attempt-1 outcome.
 - **Train first candidate success**: a train run is *active* when attempt 1 has
   an executed `Merge train: build` job (a candidate was admitted). It succeeds
   on the first attempt when that same attempt's `Merge train: merge` job
@@ -172,15 +176,16 @@ repository.
 
 - Jobs: `ci.yml` 21, `merge-validate.yml` 14, `merge-queue.yml` 7. Jobs with a
   dependency cache enabled: 12, 9, and 1 respectively.
-- Intentional parity checks shared by PR CI and the merge train: 10 --
-  `alembic`, `frontend-build`, `frontend-lint`, `frontend-type-check`,
+- Cross-workflow intentional parity checks shared by PR CI and the merge train:
+  7 -- `alembic`, `frontend-lint`, `frontend-type-check`,
   `frontend-unit-tests`, `pytest-suite:tests/architecture`,
-  `script:merge_train_build.py`, `script:release-freeze-check.py`,
   `script:run_check_ratchet_baseline.py`, and `script:run_coverage_gate.py`.
-- Unexplained within-workflow duplicate checks: 0. The three same-workflow
-  repeats found (the train build script and release-freeze check in the merge
-  job, and the frontend build in the BDD job) are classified as intentional
-  guards and explained in the audit rationale.
+- Within-workflow intentional guards: 3 -- `frontend-build` (the frontend job
+  builds for coverage, the BDD job builds the app the live suite serves), the
+  train build script (`--verify-composed-tree` in the merge job), and the
+  release-freeze check (re-checked in the merge job). These are reported as
+  `within_workflow_guards`, not as cross-workflow parity or duplicates.
+- Unexplained within-workflow duplicate checks: 0.
 - Dependency installs: `uv-sync` in 16 jobs (`ci.yml` 10, `merge-validate.yml`
   6), `pnpm-install` in 6 jobs (2 and 4), `playwright-install` in 2,
   `pip-install` in 1. All 25 job occurrences are classified as intentional
@@ -200,19 +205,20 @@ uv run --project backend --no-sync python scripts/ci_efficiency.py --measure \
 
 - Sample: 16 runs examined; 100 `ci.yml` runs listed (listing truncated, 92
   beyond the 8-run cap) and 58 train runs in window (50 beyond the cap).
-- First-attempt outcomes: PR CI 8 runs, 4 decided, 4 success, 0 failure (100%;
-  2 cancelled); merge train 7 active trains, 7 merged on attempt 1 (100%;
-  1 cancelled).
-- Runner minutes: 1268.917 total (~634.458 min/day); first-attempt 1138.367
-  (PR CI 121.117, train 1017.25); rerun 0; cancelled 52.633; train no-op
+- First-attempt outcomes: PR CI 6 runs, 4 decided, 4 success, 0 failure (100%;
+  1 cancelled, 1 in progress); merge train 7 active trains, 7 merged on
+  attempt 1 (100%; 1 cancelled).
+- Runner minutes: 1248.933 total (~624.467 min/day); first-attempt 1140.567
+  (PR CI 123.317, train 1017.25); rerun 0; cancelled 30.45; train no-op
   overhead 0; uncategorised 77.917 (2 non-PR CI runs, 38 jobs). Per merged PR:
-  17.624 min over 72 merged PRs; skipped jobs 28; missing-timing jobs 0.
+  17.346 min over 72 merged PRs; skipped jobs 28; missing-timing jobs 9 (an
+  in-progress run's uncompleted jobs).
 - Throughput: 36.0 merged PRs/day and 3.5 active trains/day. Repeated spend:
-  52.633 min (4.1% of total) across 3 cancelled runs; no retried runs in this
+  30.45 min (2.4% of total) across 2 cancelled runs; no retried runs in this
   sample. Missing data: 0 fetch errors, 0 unavailable first attempts.
 - Observed install audit: 183 install-marked steps across the examined runs,
-  1273 s in timed steps. Most frequent step names: "Install the pinned minisign
-  verifier" (40), "Sync backend dependencies" (39), "Run pnpm install
+  1234 s in 179 timed steps. Most frequent step names: "Install the pinned
+  minisign verifier" (40), "Sync backend dependencies" (39), "Run pnpm install
   --frozen-lockfile --ignore-scripts" (26), "Sync deps" (24), "Install backend
   deps" (14). No repeated job names within a single run.
 

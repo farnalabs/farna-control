@@ -170,10 +170,11 @@ def _parse_date_bound(value: str, *, end: bool) -> datetime:
     except ValueError as exc:
         raise ValueError(f"invalid date {value!r}; use YYYY-MM-DD or an ISO-8601 timestamp") from exc
     if parsed.tzinfo is None:
-        start_of_day = parsed.replace(tzinfo=UTC, hour=0, minute=0, second=0, microsecond=0)
-        if end and len(text) == 10:
-            return start_of_day + timedelta(days=1) - timedelta(microseconds=1)
-        return start_of_day
+        parsed = parsed.replace(tzinfo=UTC)
+    if end and len(text) == 10:
+        # A bare end date is inclusive of the whole UTC day; an explicit
+        # timestamp keeps the requested time-of-day.
+        parsed = parsed + timedelta(days=1) - timedelta(microseconds=1)
     return parsed.astimezone(UTC)
 
 
@@ -662,15 +663,23 @@ def audit_workflows(workflows_dir: Path) -> dict[str, Any]:
         cross_parity = CI_WORKFLOW in by_workflow and VALIDATE_WORKFLOW in by_workflow
         if within_duplicate:
             classification = "duplicate-within-workflow"
+            scope = "within-workflow"
             rationale = "the same check runs in more than one job of one workflow; review whether both are needed"
         elif within_workflows:
             classification = "intentional-parity"
+            scope = "within-workflow-guard"
             rationale = "; ".join(known_read[i] for i in range(len(within_workflows)) if known_read[i])
         elif cross_parity:
             classification = "intentional-parity"
+            scope = "cross-workflow"
             rationale = "PR CI and the merge train both validate it; the train re-checks the combined tree before merge"
+        elif len(by_workflow) > 1:
+            classification = "intentional-parity"
+            scope = "multi-workflow"
+            rationale = "the check runs in multiple workflows: " + ", ".join(sorted(by_workflow))
         else:
             classification = "single"
+            scope = "single"
             rationale = "runs in one workflow only"
         checks.append(
             {
@@ -678,12 +687,14 @@ def audit_workflows(workflows_dir: Path) -> dict[str, Any]:
                 "workflows": sorted(by_workflow),
                 "occurrences": occurrences,
                 "classification": classification,
+                "scope": scope,
                 "rationale": rationale,
             }
         )
 
     duplicates = [entry for entry in checks if entry["classification"] == "duplicate-within-workflow"]
-    parity = [entry for entry in checks if entry["classification"] == "intentional-parity"]
+    parity = [entry for entry in checks if entry["scope"] == "cross-workflow"]
+    guards = [entry for entry in checks if entry["scope"] == "within-workflow-guard"]
 
     install_occurrences: dict[str, dict[str, list[str]]] = {}
     for workflow_name, data in per_workflow.items():
@@ -728,6 +739,7 @@ def audit_workflows(workflows_dir: Path) -> dict[str, Any]:
         "cached_jobs": {name: data["cached_jobs"] for name, data in per_workflow.items()},
         "checks": checks,
         "cross_workflow_parity": [entry["check"] for entry in parity],
+        "within_workflow_guards": [entry["check"] for entry in guards],
         "within_workflow_duplicates": duplicates,
         "installs": installs,
         "repeated_lines_within_job": repeated_lines,
@@ -1027,7 +1039,10 @@ def _fetch_workflow_runs(
     stats: _FetchStats,
 ) -> tuple[list[WorkflowRun], dict[str, Any]]:
     path = f"repos/{repo}/actions/workflows/{workflow_file}/runs"
-    params = {"created": f">={since:%Y-%m-%d}"}
+    # A server-side date range keeps a past ``--until`` window from being
+    # starved by runs created after it on a newest-first, capped listing. The
+    # exact datetime bounds are still enforced client-side below.
+    params = {"created": f"{since:%Y-%m-%d}..{until:%Y-%m-%d}"}
     try:
         page = client.paginate(path, params, items_key="workflow_runs", max_pages=max_pages)
     except GhError as exc:
@@ -1131,9 +1146,11 @@ def _bucketed_minutes(run: WorkflowRun) -> dict[str, float]:
             if job.skipped or job.minutes is None:
                 continue
             minutes = job.minutes
-            if attempt.conclusion == "cancelled":
+            if run.workflow == "ci" and run.event != "pull_request":
+                buckets["uncategorised"] += minutes
+            elif attempt.conclusion == "cancelled":
                 buckets["cancelled"] += minutes
-            elif run.workflow == "ci" and run.event == "pull_request":
+            elif run.workflow == "ci":
                 if attempt.number == 1:
                     buckets["pr_ci_first_attempt"] += minutes
                 else:
@@ -1152,20 +1169,20 @@ def _bucketed_minutes(run: WorkflowRun) -> dict[str, float]:
 
 
 def _job_tally(run: WorkflowRun) -> dict[str, int]:
-    """Count skipped jobs and jobs with missing timing in one run's latest attempt."""
-    latest = run.attempt(run.attempt_count)
-    if latest is None or not latest.jobs_available:
-        return {"skipped": 0, "missing_timing": 0, "executed": 0}
+    """Count skipped jobs and jobs with missing timing across every fetched attempt."""
     skipped = 0
     missing = 0
     executed = 0
-    for job in latest.jobs:
-        if job.skipped:
-            skipped += 1
+    for attempt in run.attempts:
+        if not attempt.jobs_available:
             continue
-        executed += 1
-        if job.minutes is None:
-            missing += 1
+        for job in attempt.jobs:
+            if job.skipped:
+                skipped += 1
+                continue
+            executed += 1
+            if job.minutes is None:
+                missing += 1
     return {"skipped": skipped, "missing_timing": missing, "executed": executed}
 
 
@@ -1238,33 +1255,39 @@ def compute_metrics(
 
     for run in runs:
         if run.workflow == "ci":
-            pr_ci["runs"] += 1
-            if run.status != "completed":
-                pr_ci["in_progress"] += 1
+            if run.event != "pull_request":
+                uncategorised_runs += 1
+                latest = run.attempt(run.attempt_count)
+                if latest is not None and latest.jobs_available:
+                    uncategorised_jobs += sum(1 for job in latest.jobs if not job.skipped)
             else:
-                pr_ci["completed"] += 1
-            if run.attempt_count > 1:
-                pr_ci["retried_runs"] += 1
-                retried_runs += 1
-            first = run.attempt(1)
-            if run.status != "completed":
-                pass  # an in-progress attempt has no first-attempt outcome yet
-            elif first is None or not first.jobs_available:
-                pr_ci["first_attempt_unavailable"] += 1
-            elif run.event == "pull_request":
-                if first.conclusion == "cancelled":
+                pr_ci["runs"] += 1
+                if run.status != "completed":
+                    pr_ci["in_progress"] += 1
+                else:
+                    pr_ci["completed"] += 1
+                if run.attempt_count > 1:
+                    pr_ci["retried_runs"] += 1
+                    retried_runs += 1
+                first = run.attempt(1)
+                first_is_final = run.status == "completed" or run.attempt_count > 1
+                if not first_is_final:
+                    pass  # an in-progress first attempt has no outcome yet
+                elif first is None or not first.jobs_available:
+                    pr_ci["first_attempt_unavailable"] += 1
+                elif first.conclusion == "cancelled":
                     pr_ci["cancelled_runs"] += 1
                     cancelled_runs += 1
                 elif not _executed(first.jobs):
                     pr_ci["noop_runs"] += 1
-                else:
+                elif first.conclusion == "success":
                     pr_ci["first_attempt_available"] += 1
-                    if first.conclusion == "success":
-                        pr_ci["first_attempt_success"] += 1
-                    elif first.conclusion in FAILURE_CONCLUSIONS:
-                        pr_ci["first_attempt_failure"] += 1
-                    else:
-                        pr_ci["first_attempt_other"] += 1
+                    pr_ci["first_attempt_success"] += 1
+                elif first.conclusion in FAILURE_CONCLUSIONS:
+                    pr_ci["first_attempt_available"] += 1
+                    pr_ci["first_attempt_failure"] += 1
+                else:
+                    pr_ci["first_attempt_other"] += 1
         elif run.workflow == "train":
             train["runs"] += 1
             if run.status != "completed":
@@ -1275,8 +1298,9 @@ def compute_metrics(
                 train["retried_runs"] += 1
                 retried_runs += 1
             first = run.attempt(1)
-            if run.status != "completed":
-                pass  # an in-progress train has no first-candidate outcome yet
+            first_is_final = run.status == "completed" or run.attempt_count > 1
+            if not first_is_final:
+                pass  # an in-progress first train attempt has no outcome yet
             elif first is None or not first.jobs_available:
                 train["first_attempt_unavailable"] += 1
             elif first.conclusion == "cancelled":
@@ -1299,11 +1323,6 @@ def compute_metrics(
             "uncategorised",
         ):
             minutes[key] += buckets[key]
-        if run.workflow == "ci" and run.event != "pull_request":
-            uncategorised_runs += 1
-            latest = run.attempt(run.attempt_count)
-            if latest is not None and latest.jobs_available:
-                uncategorised_jobs += sum(1 for job in latest.jobs if not job.skipped and job.minutes is not None)
 
         tally = _job_tally(run)
         skipped_jobs += tally["skipped"]
@@ -1579,9 +1598,14 @@ def _parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
     return parser.parse_args(argv)
 
 
-def _write_json(path: str, payload: Any) -> None:
-    out = Path(path)
-    out.write_text(json.dumps(payload, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+def _write_json(path: str, payload: Any) -> bool:
+    """Write JSON to ``path``; report a clear error and return False on failure."""
+    try:
+        Path(path).write_text(json.dumps(payload, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    except OSError as exc:
+        print(f"error: cannot write {path}: {exc}", file=sys.stderr)
+        return False
+    return True
 
 
 def _run_static_audit(workflows_dir: Path) -> dict[str, Any] | None:
@@ -1595,7 +1619,7 @@ def _run_static_audit(workflows_dir: Path) -> dict[str, Any] | None:
 def _run_history(history_in: str, history_out: str | None) -> int:
     try:
         raw = json.loads(Path(history_in).read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError) as exc:
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
         print(f"error: cannot read --history-in {history_in}: {exc}", file=sys.stderr)
         return 2
     try:
@@ -1603,8 +1627,8 @@ def _run_history(history_in: str, history_out: str | None) -> int:
     except ValueError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2
-    if history_out:
-        _write_json(history_out, associations)
+    if history_out and not _write_json(history_out, associations):
+        return 2
     confirmed = sum(1 for item in associations["associations"] if item["confidence"] == "confirmed")
     cooccurrence = len(associations["associations"]) - confirmed
     print(f"History associations: {len(associations['associations'])} (confirmed {confirmed}, cooccurrence {cooccurrence})")
@@ -1621,8 +1645,8 @@ def _run_durations(artifacts_root: str, durations_out: str | None) -> int:
     except OSError as exc:
         print(f"error: cannot read --artifacts-root {artifacts_root}: {exc}", file=sys.stderr)
         return 2
-    if durations_out:
-        _write_json(durations_out, durations)
+    if durations_out and not _write_json(durations_out, durations):
+        return 2
     print(
         "Durations: {files} file(s), {tests} observation(s) from {artifacts} artifact(s); untrusted entries skipped {untrusted}; unreadable artifacts {unreadable}; empty {empty}; escaped {escaped}".format(
             files=len(durations),
@@ -1660,6 +1684,12 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     days = args.days if args.days is not None else DEFAULT_DAYS
     want_measure = args.measure or args.repo is not None or args.since is not None or args.until is not None or args.days is not None
+    if days < 1 or days > MAX_WINDOW_DAYS:
+        print(f"error: --days must be between 1 and {MAX_WINDOW_DAYS}", file=sys.stderr)
+        return 2
+    if args.json_out and not want_measure:
+        print("error: --json-out requires a measurement (--measure, --repo, --since, --until, or --days)", file=sys.stderr)
+        return 2
 
     has_local_export = args.history_in is not None or args.artifacts_root is not None
 
@@ -1697,9 +1727,6 @@ def main(argv: Sequence[str] | None = None) -> int:
         if (until - since) > timedelta(days=MAX_WINDOW_DAYS):
             print(f"error: window exceeds the {MAX_WINDOW_DAYS}-day bound; narrow --since/--days", file=sys.stderr)
             return 2
-        if days < 1 or days > MAX_WINDOW_DAYS:
-            print(f"error: --days must be between 1 and {MAX_WINDOW_DAYS}", file=sys.stderr)
-            return 2
         try:
             repo = resolve_repo(args.repo)
             client = GhClient()
@@ -1727,8 +1754,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     if rendered is not None:
         print(rendered)
 
-    if report is not None and args.json_out:
-        _write_json(args.json_out, report)
+    if report is not None and args.json_out and not _write_json(args.json_out, report):
+        return 2
     if rendered is not None and args.summary_file:
         try:
             with Path(args.summary_file).open("a", encoding="utf-8") as handle:
