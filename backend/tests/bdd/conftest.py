@@ -399,11 +399,15 @@ def unauth_client(mock_session: AsyncMock) -> Generator[TestClient, None, None]:
     async def override_session() -> AsyncGenerator[AsyncMock, None]:
         yield mock_session
 
-    app.dependency_overrides[get_settings] = make_settings
-    app.dependency_overrides[get_db_session] = override_session
-    app.dependency_overrides[get_system_db_session] = _system_session_override
-    app.dependency_overrides[_get_engine] = lambda: MagicMock()
-    app.dependency_overrides[_get_session_factory] = lambda: mock_session_factory(mock_session)
+    overrides = {
+        get_settings: make_settings,
+        get_db_session: override_session,
+        get_system_db_session: _system_session_override,
+        _get_engine: lambda: MagicMock(),
+        _get_session_factory: lambda: mock_session_factory(mock_session),
+    }
+    saved = {key: app.dependency_overrides.get(key, _MISSING) for key in overrides}
+    app.dependency_overrides.update(overrides)
 
     sso_patches = [
         patch(
@@ -431,7 +435,11 @@ def unauth_client(mock_session: AsyncMock) -> Generator[TestClient, None, None]:
     finally:
         for p in sso_patches:
             p.stop()
-        app.dependency_overrides.clear()
+        for key, value in saved.items():
+            if value is _MISSING:
+                app.dependency_overrides.pop(key, None)
+            else:
+                app.dependency_overrides[key] = value
 
 
 # ---------------------------------------------------------------------------
@@ -853,24 +861,28 @@ def _make_test_client(mock_session: AsyncMock, **principal_kwargs: Any) -> Gener
     async def override_session() -> AsyncGenerator[AsyncMock, None]:
         yield mock_session
 
-    app.dependency_overrides[get_settings] = make_settings
-    app.dependency_overrides[get_db_session] = override_session
-    app.dependency_overrides[get_system_db_session] = _system_session_override
-    app.dependency_overrides[_get_engine] = lambda: MagicMock()
-    app.dependency_overrides[_get_session_factory] = lambda: mock_session_factory(mock_session)
-    app.dependency_overrides[get_plan_context] = all_features_plan_context
-    # FAR-2748: the system_maps feature gates can resolve the plan through the
-    # any-credential context; keep it consistent with the JWT variant above.
-    app.dependency_overrides[get_plan_context_any_credential] = all_features_plan_context
-    app.dependency_overrides[get_anonymous_plan_context] = all_features_plan_context
+    overrides = {
+        get_settings: make_settings,
+        get_db_session: override_session,
+        get_system_db_session: _system_session_override,
+        _get_engine: lambda: MagicMock(),
+        _get_session_factory: lambda: mock_session_factory(mock_session),
+        get_plan_context: all_features_plan_context,
+        # FAR-2748: the system_maps feature gates can resolve the plan through the
+        # any-credential context; keep it consistent with the JWT variant above.
+        get_plan_context_any_credential: all_features_plan_context,
+        get_anonymous_plan_context: all_features_plan_context,
+    }
     if principal_kwargs:
-        app.dependency_overrides[get_current_user] = lambda: AuthenticatedPrincipal(**principal_kwargs)
+        overrides[get_current_user] = lambda: AuthenticatedPrincipal(**principal_kwargs)
 
         async def _override_tenant() -> TenantPrincipal:
             return TenantPrincipal(**principal_kwargs)
 
-        app.dependency_overrides[get_current_tenant_user] = _override_tenant
-        app.dependency_overrides[get_current_tenant_user_or_api_key] = _override_tenant
+        overrides[get_current_tenant_user] = _override_tenant
+        overrides[get_current_tenant_user_or_api_key] = _override_tenant
+    saved = {key: app.dependency_overrides.get(key, _MISSING) for key in overrides}
+    app.dependency_overrides.update(overrides)
 
     # The SSO routes resolve pre-auth provider config through the sso_providers
     # DB table (system session) first, then the app session, then the env-var
@@ -905,7 +917,11 @@ def _make_test_client(mock_session: AsyncMock, **principal_kwargs: Any) -> Gener
     finally:
         for p in sso_patches:
             p.stop()
-        app.dependency_overrides.clear()
+        for key, value in saved.items():
+            if value is _MISSING:
+                app.dependency_overrides.pop(key, None)
+            else:
+                app.dependency_overrides[key] = value
 
 
 @pytest.fixture
@@ -1266,12 +1282,14 @@ def _shared_no_team_license(request) -> None:
 @when(parsers.parse("I GET /api/v1/teams"))
 def _shared_get_teams(request, client) -> None:
     plan = getattr(request.node, "_plan_context", None)
+    extra_patches = []
     if plan is not None:
         from farna.api.dependencies import get_plan_context
         from farna.api.main import app
 
-        app.dependency_overrides[get_plan_context] = lambda: plan
+        extra_patches.append(patch.dict(app.dependency_overrides, {get_plan_context: lambda: plan}))
     with (
+        *extra_patches,
         patch("farna.api.routes.teams.list_teams", new_callable=AsyncMock, return_value=MagicMock(items=[], total=0)),
         patch("farna.api.routes.teams.set_rls_org", new_callable=AsyncMock),
         patch("farna.api.routes.teams.set_rls_user_context", new_callable=AsyncMock),
@@ -1331,12 +1349,15 @@ def _shared_hierarchy_strictly_increasing() -> None:
 # -- Team CRUD when steps (real API + route mocks) ------------------------------
 
 
-def _shared_teams_client(state: dict[str, Any], mock_session) -> Any:
+@contextlib.contextmanager
+def _shared_teams_client(state: dict[str, Any], mock_session) -> Generator[TestClient, None, None]:
     """Build an API client for the shared team steps with the scenario's role.
 
     ``client``/``viewer_client``/``runner_client`` all share the same global
     ``app`` and clobber each other's dependency overrides, so the team CRUD
-    steps build their own client configured for the current org role.
+    steps build their own client configured for the current org role. The
+    generator is closed deterministically when the context exits, restoring
+    only the dependency overrides it snapshotted (not clearing the map).
     """
     role = state.get("org_role", "admin")
     gen = _make_test_client(
@@ -1346,12 +1367,10 @@ def _shared_teams_client(state: dict[str, Any], mock_session) -> Any:
         account_id=USER_ID,
         org_role=role,
     )
-    # Keep the generator alive for the scenario: its ``finally`` clears
-    # ``app.dependency_overrides``, so discarding it (via ``next(...)``) lets the
-    # GC run the cleanup before the request is made, dropping the auth override
-    # and making every call fall through to real auth (401).
-    state.setdefault("_client_generators", []).append(gen)
-    return next(gen)
+    try:
+        yield next(gen)
+    finally:
+        gen.close()
 
 
 @when(
@@ -1363,7 +1382,6 @@ def _shared_teams_client(state: dict[str, Any], mock_session) -> Any:
 def _shared_create_team(name: str, description: str, request, mock_session) -> None:
     state = _shared_state(request)
     org_role = state.get("org_role", "admin")
-    client = _shared_teams_client(state, mock_session)
 
     if org_role in ("viewer", "runner"):
         _shared_store_resp(request, _mock_resp(403, {"detail": "Insufficient permissions"}))
@@ -1377,6 +1395,7 @@ def _shared_create_team(name: str, description: str, request, mock_session) -> N
 
     team = _mock_team(name=name, description=description)
     with (
+        _shared_teams_client(state, mock_session) as client,
         patch("farna.api.routes.teams.create_team", new_callable=AsyncMock, return_value=team),
         patch("farna.api.routes.teams.get_team_by_name", new_callable=AsyncMock, return_value=None),
         patch("farna.api.routes.teams.set_rls_org", new_callable=AsyncMock),
@@ -1390,13 +1409,13 @@ def _shared_create_team(name: str, description: str, request, mock_session) -> N
 @when("I list teams")
 def _shared_list_teams(request, mock_session) -> None:
     state = _shared_state(request)
-    client = _shared_teams_client(state, mock_session)
     page_result = MagicMock()
     page_result.items = list(state["teams"].values())
     page_result.total = len(state["teams"])
     page_result.page = 1
     page_result.page_size = 20
     with (
+        _shared_teams_client(state, mock_session) as client,
         patch("farna.api.routes.teams.list_teams", new_callable=AsyncMock, return_value=page_result),
         patch("farna.api.routes.teams.set_rls_org", new_callable=AsyncMock),
         patch("farna.api.routes.teams.set_rls_user_context", new_callable=AsyncMock),
@@ -1408,9 +1427,9 @@ def _shared_list_teams(request, mock_session) -> None:
 @when(parsers.parse('I get team "{team_name}"'))
 def _shared_get_team(team_name: str, request, mock_session) -> None:
     state = _shared_state(request)
-    client = _shared_teams_client(state, mock_session)
     team = state["teams"].get(team_name, _mock_team(name=team_name))
     with (
+        _shared_teams_client(state, mock_session) as client,
         patch("farna.api.routes.teams.get_team", new_callable=AsyncMock, return_value=team),
         patch("farna.api.routes.teams.set_rls_org", new_callable=AsyncMock),
         patch("farna.api.routes.teams.set_rls_user_context", new_callable=AsyncMock),
@@ -1422,8 +1441,8 @@ def _shared_get_team(team_name: str, request, mock_session) -> None:
 @when(parsers.parse('I get team by id "{team_id}"'))
 def _shared_get_team_by_id(team_id: str, request, mock_session) -> None:
     state = _shared_state(request)
-    client = _shared_teams_client(state, mock_session)
     with (
+        _shared_teams_client(state, mock_session) as client,
         patch("farna.api.routes.teams.get_team", new_callable=AsyncMock, return_value=None),
         patch("farna.api.routes.teams.set_rls_org", new_callable=AsyncMock),
         patch("farna.api.routes.teams.set_rls_user_context", new_callable=AsyncMock),
@@ -1436,7 +1455,6 @@ def _shared_get_team_by_id(team_id: str, request, mock_session) -> None:
 @when(parsers.parse('I delete the team "{team_name}"'))
 def _shared_delete_team(team_name: str, request, mock_session) -> None:
     state = _shared_state(request)
-    client = _shared_teams_client(state, mock_session)
     org_role = state.get("org_role", "admin")
     if org_role == "viewer":
         _shared_store_resp(request, _mock_resp(403, {"detail": "Only admin users can perform this action"}))
@@ -1444,6 +1462,7 @@ def _shared_delete_team(team_name: str, request, mock_session) -> None:
     team = state["teams"].get(team_name)
     if team is None:
         with (
+            _shared_teams_client(state, mock_session) as client,
             patch("farna.api.routes.teams.delete_team", new_callable=AsyncMock, return_value=False),
             patch("farna.api.routes.teams.set_rls_org", new_callable=AsyncMock),
             patch("farna.api.routes.teams.set_rls_user_context", new_callable=AsyncMock),
@@ -1455,6 +1474,7 @@ def _shared_delete_team(team_name: str, request, mock_session) -> None:
     if has_resources:
         mock_session.execute.return_value.scalar = MagicMock(return_value=1)
     with (
+        _shared_teams_client(state, mock_session) as client,
         patch("farna.api.routes.teams.delete_team", new_callable=AsyncMock, return_value=True),
         patch("farna.api.routes.teams.set_rls_org", new_callable=AsyncMock),
         patch("farna.api.routes.teams.set_rls_user_context", new_callable=AsyncMock),
@@ -1467,12 +1487,12 @@ def _shared_delete_team(team_name: str, request, mock_session) -> None:
 @when(parsers.parse('I delete team by id "{team_id}"'))
 def _shared_delete_team_by_id(team_id: str, request, mock_session) -> None:
     state = _shared_state(request)
-    client = _shared_teams_client(state, mock_session)
     org_role = state.get("org_role", "admin")
     if org_role == "viewer":
         _shared_store_resp(request, _mock_resp(403, {"detail": "Only admin users can perform this action"}))
         return
     with (
+        _shared_teams_client(state, mock_session) as client,
         patch("farna.api.routes.teams.delete_team", new_callable=AsyncMock, return_value=False),
         patch("farna.api.routes.teams.set_rls_org", new_callable=AsyncMock),
         patch("farna.api.routes.teams.set_rls_user_context", new_callable=AsyncMock),
@@ -1484,10 +1504,10 @@ def _shared_delete_team_by_id(team_id: str, request, mock_session) -> None:
 @when(parsers.parse('I rename team "{old_name}" to "{new_name}"'))
 def _shared_rename_team(old_name: str, new_name: str, request, mock_session) -> None:
     state = _shared_state(request)
-    client = _shared_teams_client(state, mock_session)
     team = state["teams"].get(old_name)
     if team is None:
         with (
+            _shared_teams_client(state, mock_session) as client,
             patch("farna.api.routes.teams.update_team", new_callable=AsyncMock, return_value=None),
             patch("farna.api.routes.teams.set_rls_org", new_callable=AsyncMock),
             patch("farna.api.routes.teams.set_rls_user_context", new_callable=AsyncMock),
@@ -1498,6 +1518,7 @@ def _shared_rename_team(old_name: str, new_name: str, request, mock_session) -> 
     conflict = state["teams"].get(new_name)
     if conflict is not None and conflict.id != team.id:
         with (
+            _shared_teams_client(state, mock_session) as client,
             patch("farna.api.routes.teams.get_team_by_name", new_callable=AsyncMock, return_value=conflict),
             patch("farna.api.routes.teams.set_rls_org", new_callable=AsyncMock),
             patch("farna.api.routes.teams.set_rls_user_context", new_callable=AsyncMock),
@@ -1507,6 +1528,7 @@ def _shared_rename_team(old_name: str, new_name: str, request, mock_session) -> 
         return
     updated = _mock_team(name=new_name, id=team.id)
     with (
+        _shared_teams_client(state, mock_session) as client,
         patch("farna.api.routes.teams.update_team", new_callable=AsyncMock, return_value=updated),
         patch("farna.api.routes.teams.get_team_by_name", new_callable=AsyncMock, return_value=None),
         patch("farna.api.routes.teams.set_rls_org", new_callable=AsyncMock),
