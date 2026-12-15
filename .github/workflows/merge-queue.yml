@@ -515,10 +515,17 @@ jobs:
       # GITHUB_TOKEN.
       contents: write
       pull-requests: read
+      # issues: read reads the admitted PRs' comments for recorded failure
+      # fingerprints (the bounded revalidation guard). Read-only.
+      issues: read
       actions: read
     outputs:
       branch_ref: ${{ steps.build.outputs.branch_ref }}
       should_validate: ${{ steps.build.outputs.should_validate }}
+      train_fingerprint: ${{ steps.fingerprint.outputs.train_fingerprint }}
+      inputs_fingerprint: ${{ steps.fingerprint.outputs.inputs_fingerprint }}
+      revalidation_blocked: ${{ steps.fingerprint_guard.outputs.blocked }}
+      revalidation_reason: ${{ steps.fingerprint_guard.outputs.reason }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -580,12 +587,103 @@ jobs:
           path: /tmp/train_state.json
           retention-days: 7
 
+      - name: Compute the train fingerprint
+        id: fingerprint
+        if: steps.build.outputs.should_validate == 'true'
+        shell: bash
+        env:
+          BRANCH: merge-train-${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          BASE=$(jq -r '.base_sha // ""' /tmp/train_state.json)
+          HEADS=$(jq -r '(.validated_heads // {}) | to_entries | sort_by(.key|tonumber) | map("\(.key):\(.value)") | join(",")' /tmp/train_state.json)
+          TREE=$(git rev-parse "refs/heads/${BRANCH}^{tree}")
+          if [ -z "$BASE" ] || [ -z "$HEADS" ] || [ -z "$TREE" ]; then
+            echo "::error::Cannot fingerprint the train: base=${BASE:-missing} heads=${HEADS:-missing} tree=${TREE:-missing}."
+            exit 1
+          fi
+          python3 scripts/train_evidence.py fingerprint \
+            --base "$BASE" --tree "$TREE" --heads "$HEADS" \
+            --repo-root . \
+            --asset .github/workflows/merge-queue.yml \
+            --asset .github/workflows/merge-validate.yml \
+            --asset .github/workflows/merge-diagnose.yml \
+            --asset scripts/train_evidence.py \
+            --asset .github/scripts/merge_train_build.py \
+            --asset .github/scripts/merge_train_admit.py \
+            --asset .github/scripts/merge_train_eligibility.py \
+            --env runner=ubicloud-standard-2 --env python=3.12 --env node=26 \
+            --out /tmp/train_fingerprint.json
+          {
+            echo "inputs_fingerprint=$(jq -r '.inputs_fingerprint' /tmp/train_fingerprint.json)"
+            echo "train_fingerprint=$(jq -r '.train_fingerprint' /tmp/train_fingerprint.json)"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Upload train fingerprint evidence (always)
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: train-evidence-fingerprint
+          path: /tmp/train_fingerprint.json
+          if-no-files-found: ignore
+          retention-days: 30
+
+      - name: Check recorded failure fingerprint (bounded revalidation guard)
+        id: fingerprint_guard
+        if: steps.build.outputs.should_validate == 'true' && steps.fingerprint.outputs.train_fingerprint != ''
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          TTL_MINUTES: ${{ vars.TRAIN_FINGERPRINT_TTL_MINUTES || '120' }}
+        run: |
+          set -euo pipefail
+          echo "blocked=false" >> "$GITHUB_OUTPUT"
+          echo "reason=guard not evaluated" >> "$GITHUB_OUTPUT"
+          if [ ! -f /tmp/train_fingerprint.json ]; then
+            echo "::warning::train fingerprint file missing; allowing revalidation."
+            exit 0
+          fi
+          ADMITTED=$(jq -r '(.admitted // []) | map(.number) | join(" ")' /tmp/train_manifest.json 2>/dev/null || echo "")
+          echo '[]' > /tmp/train_fingerprint_comments.json
+          if [ -n "$ADMITTED" ]; then
+            for NUM in $ADMITTED; do
+              # A comment-read failure is a guard INPUT failure, not a failure of
+              # the train: fail open with a loud warning (revalidation is the safe default).
+              if ! COMMENTS=$(gh api --paginate --slurp "repos/$REPO/issues/$NUM/comments?per_page=100" --jq '[.[][] | select(.user.login == "github-actions[bot]") | {body: .body, created_at: .created_at}]' 2>/dev/null); then
+                echo "::warning::Could not read recorded failure-fingerprint comments for PR #$NUM; allowing revalidation (fail open for liveness)."
+                exit 0
+              fi
+              jq -s '.[0] + .[1]' /tmp/train_fingerprint_comments.json <(printf '%s' "$COMMENTS") > /tmp/train_fingerprint_comments.next.json
+              mv /tmp/train_fingerprint_comments.next.json /tmp/train_fingerprint_comments.json
+            done
+          fi
+          if ! RESULT=$(python3 scripts/train_evidence.py fingerprint-guard \
+              --current /tmp/train_fingerprint.json \
+              --markers /tmp/train_fingerprint_comments.json \
+              --ttl-minutes "$TTL_MINUTES"); then
+            echo "::warning::The revalidation guard could not evaluate the recorded fingerprints; allowing revalidation."
+            exit 0
+          fi
+          BLOCKED=$(printf '%s' "$RESULT" | jq -r '.blocked // false')
+          REASON=$(printf '%s' "$RESULT" | jq -r '.reason // ""')
+          echo "blocked=$BLOCKED" >> "$GITHUB_OUTPUT"
+          echo "reason=$REASON" >> "$GITHUB_OUTPUT"
+          if [ "$BLOCKED" = "true" ]; then
+            echo "::notice::Unchanged deterministic failure fingerprint recorded - skipping revalidation (${REASON}). Bounded escapes: changed inputs change the fingerprint; the TTL (${TTL_MINUTES}m) expires the record."
+          else
+            echo "Revalidation allowed: ${REASON}"
+          fi
+
       - name: Push the train branch
         # Only a build that produced at least one merged PR is worth validating.
+        # An unchanged deterministic failure fingerprint blocks revalidation (and
+        # the push) - the merge job then runs the repeat-failure progression
+        # without spending a full validation.
         # The workflows-scoped PAT is carried by the workflow's SINGLE git
         # credential mechanism (the url.<base>.insteadOf rewrite); only the
         # token differs from the workflow-level default (FAR-1940).
-        if: always() && steps.build.outputs.should_validate == 'true'
+        if: always() && steps.build.outputs.should_validate == 'true' && steps.fingerprint_guard.outputs.blocked != 'true'
         env:
           GIT_CONFIG_KEY_0: 'url.https://x-access-token:${{ secrets.FARNA_CONTROL_REVIEWBOT_TOKEN }}@github.com/.insteadOf'
         shell: bash
@@ -597,6 +695,7 @@ jobs:
     needs: [eligibility-gate, build]
     if: >-
       needs.build.outputs.should_validate == 'true'
+      && needs.build.outputs.revalidation_blocked != 'true'
     # The full suite as independent parallel jobs, against the train branch.
     # permissions here are the CEILING for the called workflow; actions: read is
     # what its sonar/coverage jobs need to download artifacts.
@@ -793,6 +892,25 @@ jobs:
           else
             echo "coverage_violations_present=false" >> "$GITHUB_ENV"
           fi
+
+      - name: Download train test evidence (always, best effort)
+        # The sanitized per-shard evidence artifacts every validation job uploads
+        # unconditionally (train-evidence-*). Triage consumes these instead of
+        # scraping a run's console log. A download failure is reported loudly and
+        # leaves attribution unknown (which never dispatches a blanket repair).
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ github.run_id }}
+          REPO: ${{ github.repository }}
+        shell: bash
+        run: |
+          mkdir -p /tmp/train-evidence
+          if ! gh run download "$RUN_ID" --repo "$REPO" --pattern 'train-evidence-*' --dir /tmp/train-evidence 2> /tmp/train-evidence-download.stderr; then
+            echo "::warning::Could not download train-evidence artifacts (attribution will be unknown): $(head -5 /tmp/train-evidence-download.stderr 2>/dev/null | tr '\n' ' ')"
+          fi
+          COUNT=$(find /tmp/train-evidence -type f -name 'train-evidence-*.json' 2>/dev/null | wc -l | xargs)
+          echo "Downloaded ${COUNT} train-evidence artifact file(s)."
 
       # --- No-op path: the admitted PR's content is already on main ----------
       # A squash that produces no diff means the PR's content is ALREADY on
@@ -1158,12 +1276,14 @@ jobs:
       - name: Triage build/validation failure
         id: triage_failure
         # Any non-success/non-skipped upstream outcome (failure, cancelled,
-        # timed_out) is a failed train. A skipped build/validate is the
-        # legitimate no-work case.
+        # timed_out) is a failed train, PLUS the bounded revalidation-blocked
+        # path (an unchanged deterministic failure fingerprint, no validation
+        # spend). A skipped build/validate is the legitimate no-work case.
         if: >-
           always()
           && (contains(fromJSON('["failure","cancelled","timed_out"]'), needs.build.result)
-              || contains(fromJSON('["failure","cancelled","timed_out"]'), needs.validate.result))
+              || contains(fromJSON('["failure","cancelled","timed_out"]'), needs.validate.result)
+              || needs.build.outputs.revalidation_blocked == 'true')
           && steps.coverage_culprits.outputs.handled != 'true'
         env:
           GH_TOKEN: ${{ github.token }}
@@ -1177,11 +1297,19 @@ jobs:
           RETRY_ONE_MARKER: "<!-- merge-train-retry:1 -->"
           RETRY_TWO_MARKER: "<!-- merge-train-retry:2 -->"
           HALVE_MARKER: "<!-- merge-train-halve -->"
+          FINGERPRINT_BLOCKED: ${{ needs.build.outputs.revalidation_blocked }}
+          FINGERPRINT_REASON: ${{ needs.build.outputs.revalidation_reason }}
+          FINGERPRINT_INPUTS: ${{ needs.build.outputs.inputs_fingerprint }}
+          FINGERPRINT_FULL: ${{ needs.build.outputs.train_fingerprint }}
+          VALIDATE_RESULT: ${{ needs.validate.result }}
         shell: bash
         run: |
           FAILING="${FAILED_JOBS:-build}"
           TRAIN_BRANCH="${{ needs.build.outputs.branch_ref }}"
           RUN_URL="${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
+          if [ "${FINGERPRINT_BLOCKED:-false}" = "true" ]; then
+            FAILING="unchanged-deterministic-failure (no validation ran)"
+          fi
           # The admitted batch (oldest first) comes from the manifest; fall back
           # to the build state's admitted_prs if the manifest artifact is missing.
           ADMITTED=""
@@ -1199,76 +1327,99 @@ jobs:
           COUNT=${#ADMITTED_ARR[@]}
           echo "Train failed (failing job(s): ${FAILING}); admitted PR(s): ${ADMITTED}"
 
-          # Paths named by the failing log, repo-relative with `backend/` stripped.
-          # Bound the read: only the tail of a very large failing log is parsed.
-          LOG_FILE="/tmp/train_failure.log"
-          LOG_TAIL="/tmp/train_failure_tail.log"
-          gh run view "$RUN_ID" --repo "$REPO" --log-failed > "$LOG_FILE" 2>/dev/null || true
-          tail -c 50000000 "$LOG_FILE" > "$LOG_TAIL" 2>/dev/null || cp "$LOG_FILE" "$LOG_TAIL"
-          mapfile -t FAIL_FILES_ARR < <(python3 .github/scripts/merge_train_failure_files.py < "$LOG_TAIL" 2>/dev/null || true)
+          # Attribution is derived ONLY from the sanitized train-evidence
+          # artifacts uploaded by every shard (never from scraping an ongoing
+          # run's console log). It is conservative: conclusive ONLY when every
+          # failing test file is touched by at least one admitted PR. An unknown
+          # attribution notifies the batch but NEVER dispatches a blanket repair.
+          ATTRIBUTION_CONCLUSIVE="false"
+          UNKNOWN_REASON=""
           FAIL_FILES=""
-          if [ "${#FAIL_FILES_ARR[@]}" -gt 0 ]; then
-            FAIL_FILES=$(printf '%s ' "${FAIL_FILES_ARR[@]}")
-          fi
-          if [ -z "$FAIL_FILES" ]; then
-            echo "No repo file path could be extracted from the failing log; the whole batch is implicated."
-          fi
-
-          # Implicated PRs: admitted PRs whose changed files intersect the paths
-          # named by the log. `backend/` is stripped on both sides so the two
-          # spellings match. An empty intersection implicates the whole batch.
           IMPLICATED=""
-          for NUM in "${ADMITTED_ARR[@]}"; do
-            HIT=0
-            while IFS= read -r CHANGED; do
-              [ -z "$CHANGED" ] && continue
-              CHANGED="${CHANGED#backend/}"
-              for F in "${FAIL_FILES_ARR[@]}"; do
-                if [ "$F" = "$CHANGED" ]; then
-                  HIT=1
-                  break
-                fi
-              done
-              [ "$HIT" -eq 1 ] && break
-            done < <(gh api --paginate "repos/$REPO/pulls/$NUM/files?per_page=100" --jq '.[].filename' 2>/dev/null || true)
-            if [ "$HIT" -eq 1 ]; then
-              IMPLICATED="$IMPLICATED $NUM"
+          if [ "${FINGERPRINT_BLOCKED:-false}" = "true" ]; then
+            echo "Revalidation blocked (${FINGERPRINT_REASON:-unchanged failure fingerprint}); no validation ran this pass."
+            UNKNOWN_REASON="unchanged deterministic failure fingerprint; the recorded repair pass already happened"
+          else
+            PR_FILES='{}'
+            for NUM in "${ADMITTED_ARR[@]}"; do
+              FILES_JSON=$(gh api --paginate --slurp "repos/$REPO/pulls/$NUM/files?per_page=100" --jq '[.[][] | .filename]' 2>/dev/null || echo '[]')
+              PR_FILES=$(jq --arg num "$NUM" --argjson files "$FILES_JSON" '.[$num] = $files' <<< "$PR_FILES")
+            done
+            printf '%s' "$PR_FILES" > /tmp/train_pr_files.json
+            EVIDENCE_ARGS=()
+            while IFS= read -r EV; do
+              if [ -n "$EV" ]; then
+                EVIDENCE_ARGS+=(--evidence "$EV")
+              fi
+            done < <(find /tmp/train-evidence -type f -name 'train-evidence-*.json' 2>/dev/null | sort)
+            if [ "${#EVIDENCE_ARGS[@]}" -gt 0 ] && python3 scripts/train_evidence.py attribute "${EVIDENCE_ARGS[@]}" --pr-files /tmp/train_pr_files.json --out /tmp/train_attribution.json > /dev/null 2>&1; then
+              ATTRIBUTION_CONCLUSIVE=$(jq -r '.conclusive // false' /tmp/train_attribution.json)
+              UNKNOWN_REASON=$(jq -r '.reason // ""' /tmp/train_attribution.json)
+              FAIL_FILES=$(jq -r '(.failing_files // []) | join(" ")' /tmp/train_attribution.json)
+              IMPLICATED=$(jq -r '(.implicated // []) | map(tostring) | join(" ")' /tmp/train_attribution.json)
+            else
+              UNKNOWN_REASON="no readable train-evidence artifact was uploaded for this run"
             fi
-          done
+          fi
+          # A failure is attributable ONLY when every failed validation job is a
+          # test-evidence job: a non-test job failure (docker-build, sonar,
+          # coverage, ...) has no test-level evidence, so attribution stays
+          # unknown and NO repair is dispatched.
+          if [ "$ATTRIBUTION_CONCLUSIVE" = "true" ] && [ -n "${FAILED_JOBS:-}" ]; then
+            UNEXPLAINED=""
+            for JOB in $(printf '%s' "$FAILED_JOBS" | tr ',' ' ' | sed 's/ (.*//'); do
+              case "$JOB" in
+                backend-unit|backend-non-unit|integration|tier1b|frontend|frontend-unit-parity|bdd) ;;
+                *) UNEXPLAINED="$UNEXPLAINED $JOB" ;;
+              esac
+            done
+            UNEXPLAINED=$(echo "$UNEXPLAINED" | xargs)
+            if [ -n "$UNEXPLAINED" ]; then
+              ATTRIBUTION_CONCLUSIVE="false"
+              UNKNOWN_REASON="failing job(s) without test-level evidence: ${UNEXPLAINED}"
+            fi
+          fi
           IMPLICATED=$(echo "$IMPLICATED" | xargs)
           if [ -z "$IMPLICATED" ]; then
             IMPLICATED="$ADMITTED"
-            echo "No admitted PR touched a named file; implicating the whole batch."
+            echo "Attribution is unknown (${UNKNOWN_REASON}); the whole batch is notified, and NO blanket repair is dispatched."
           fi
-          echo "Implicated PR(s): ${IMPLICATED}"
+          echo "Implicated PR(s): ${IMPLICATED} (conclusive: ${ATTRIBUTION_CONCLUSIVE})"
 
           # Implicated PRs already carry retry:1? Then this is the SAME batch
-          # failing a second time.
+          # failing a second time. The revalidation-blocked path is by
+          # definition a repeat of the recorded failure, so it counts as one.
           RETRIED=0
-          for NUM in "${ADMITTED_ARR[@]}"; do
-            # Capture then substring-match: `gh api | grep -q` can report a
-            # SIGPIPE (141) from the closed pipe under `-o pipefail`, which
-            # would silently decide a carrying PR is not carrying.
-            COMMENTS=$(gh api --paginate "repos/$REPO/issues/$NUM/comments?per_page=100" --jq '.[].body' 2>/dev/null || true)
-            if [[ "$COMMENTS" == *"$RETRY_ONE_MARKER"* ]]; then
-              RETRIED=$((RETRIED + 1))
-            fi
-          done
+          if [ "${FINGERPRINT_BLOCKED:-false}" = "true" ]; then
+            RETRIED=$COUNT
+          else
+            for NUM in "${ADMITTED_ARR[@]}"; do
+              # Capture then substring-match: `gh api | grep -q` can report a
+              # SIGPIPE (141) from the closed pipe under `-o pipefail`, which
+              # would silently decide a carrying PR is not carrying.
+              COMMENTS=$(gh api --paginate "repos/$REPO/issues/$NUM/comments?per_page=100" --jq '.[].body' 2>/dev/null || true)
+              if [[ "$COMMENTS" == *"$RETRY_ONE_MARKER"* ]]; then
+                RETRIED=$((RETRIED + 1))
+              fi
+            done
+          fi
 
-          FILES_TEXT="${FAIL_FILES:-no specific file named in the failing log}"
+          FILES_TEXT="${FAIL_FILES:-no specific file named in the train evidence}"
           for NUM in $IMPLICATED; do
             BODY=$(printf '%s\n' \
               "The merge train did not merge this PR: validation of \`main\` + the admitted batch failed." \
               "" \
               "**Failing job(s):** ${FAILING}" \
               "" \
-              "**Files that implicated this PR:** ${FILES_TEXT}" \
+              "**Failing test files (sanitized train evidence):** ${FILES_TEXT}" \
+              "" \
+              "**Attribution:** conclusive=${ATTRIBUTION_CONCLUSIVE}. ${UNKNOWN_REASON}" \
               "" \
               "**Train run:** ${RUN_URL}" \
               "" \
-              "This is a REPAIR, not a re-selection: this batch stays as-is and the Branch Fixer is dispatched at it, so the fix can be pushed onto the PR branches. There is no hold label on a first failure." \
+              "Failures are attributed only from the uploaded sanitized test evidence: a Branch Fixer repair is dispatched only when EVERY failing test file is touched by an admitted PR. An unknown attribution (or a failure with no test-level evidence, such as a build/sonar job) notifies the batch but deliberately dispatches NO blanket repair." \
               "" \
-              "If the failing job list names no file this PR touches, \`main\` itself may be red: the failing job list above is attached for a human or the Branch Fixer to confirm." \
+              "There is no hold label on a first failure. If the failing job list names no file this PR touches, \`main\` itself may be red." \
               "" \
               "Train branch: \`${TRAIN_BRANCH}\`")
             if gh pr comment "$NUM" --body "$BODY" > /dev/null 2>&1; then
@@ -1286,7 +1437,7 @@ jobs:
             HALVED="true"
             KEEP=$(( (COUNT + 1) / 2 ))
             NEWER=("${ADMITTED_ARR[@]:KEEP}")
-            if [ "${#NEWER[@]}" -eq 0 ]; then
+            if [ "${#NEWER[@]}" -eq 0 ] && [ "$COUNT" -gt 1 ]; then
               NEWER=("${ADMITTED_ARR[@]}")
             fi
             for NUM in "${ADMITTED_ARR[@]}"; do
@@ -1319,13 +1470,36 @@ jobs:
           fi
           echo "halved=${HALVED}" >> "$GITHUB_OUTPUT"
 
+          # Record the exact-input failure fingerprint on a REAL validation
+          # failure so an unchanged deterministic train is not re-validated
+          # before the bounded TTL expires. The blocked path never refreshes it
+          # (the TTL is the liveness escape).
+          # Record only on a REAL validation failure that carries test-level
+          # failure evidence: a build failure, a cancelled/timed-out run or a
+          # non-deterministic infra failure must not suppress the next validation.
+          if [ "${FINGERPRINT_BLOCKED:-false}" != "true" ] && [ "${VALIDATE_RESULT:-}" = "failure" ] && [ -n "$FAIL_FILES" ]; then
+            if [ -n "${FINGERPRINT_FULL:-}" ] && [ -n "${FINGERPRINT_INPUTS:-}" ]; then
+              FP_NOW=$(date -u +%s)
+              FP_MARKER="<!-- merge-train-failure-fingerprint:${FINGERPRINT_INPUTS}:${FINGERPRINT_FULL}:${FP_NOW} -->"
+              for NUM in "${ADMITTED_ARR[@]}"; do
+                if ! gh pr comment "$NUM" --body "$FP_MARKER" > /dev/null 2>&1; then
+                  echo "::warning::PR #$NUM: could not record the failure fingerprint."
+                fi
+              done
+            else
+              echo "::warning::No train fingerprint was recorded for this failure (build did not publish one); the next pass will revalidate."
+            fi
+          fi
+
           {
             echo "## Merge train failure triage"
             echo ""
             echo "- Failing job(s): ${FAILING}"
             echo "- Admitted PR(s): ${ADMITTED}"
             echo "- Implicated PR(s): ${IMPLICATED}"
-            echo "- Files named by the failing log: ${FILES_TEXT}"
+            echo "- Failing test files (sanitized evidence): ${FILES_TEXT}"
+            echo "- Attribution conclusive: ${ATTRIBUTION_CONCLUSIVE} (${UNKNOWN_REASON})"
+            echo "- Branch Fixer repair dispatched: $( [ "$ATTRIBUTION_CONCLUSIVE" = "true" ] && [ "${FINGERPRINT_BLOCKED:-false}" != "true" ] && echo yes || echo no )"
             if [ "$HALVED" = "true" ]; then
               echo "- This batch failed twice: halved for the next run (the oldest half is validated; the newer half is deferred one hour)."
               echo ""
@@ -1334,10 +1508,15 @@ jobs:
               echo "- First failure of this batch: repaired in place, no hold label. The same batch is re-validated next run."
             fi
             echo ""
-            echo "If the failing job list names no file an admitted PR touches, \`main\` itself may be red - the failing job list and the files above are attached for a human or the Branch Fixer to confirm."
+            echo "If the failing job list names no file an admitted PR touches, \`main\` itself may be red - the evidence above is attached for a human or the Branch Fixer to confirm."
           } >> "$GITHUB_STEP_SUMMARY"
 
-          if [ -n "$DISPATCH_URL" ]; then
+          if [ "${FINGERPRINT_BLOCKED:-false}" = "true" ]; then
+            echo "::error::Revalidation was skipped for an unchanged deterministic failure fingerprint; this train made no landing progress (bounded escapes: changed inputs change the fingerprint, or the configured TTL expires the record)."
+            exit 1
+          fi
+
+          if [ -n "$DISPATCH_URL" ] && [ "$ATTRIBUTION_CONCLUSIVE" = "true" ] && [ "${FINGERPRINT_BLOCKED:-false}" != "true" ]; then
             BODY_PAYLOAD=$(jq -n \
               --arg repo "$REPO" \
               --arg phase "ci-failure" \
@@ -1355,6 +1534,51 @@ jobs:
             else
               echo "::warning::Branch Fixer dispatch for the train failure failed; the durable PR comments above remain the signal."
             fi
+          else
+            echo "::warning::No Branch Fixer repair dispatched (conclusive=${ATTRIBUTION_CONCLUSIVE}, fingerprint_blocked=${FINGERPRINT_BLOCKED:-false}, reason=${UNKNOWN_REASON:-unchanged failure fingerprint}); the durable PR comments above remain the signal."
+          fi
+
+      - name: Request bounded diagnostic reproduction of failing tests
+        # Advisory, fire-and-forget: a separate read-only workflow reproduces
+        # ONLY the failing test subset against base and candidate. It never
+        # gates validation and its result can never pass or fail the train.
+        if: >-
+          always()
+          && needs.build.result == 'success'
+          && needs.build.outputs.revalidation_blocked != 'true'
+          && contains(fromJSON('["failure","cancelled","timed_out"]'), needs.validate.result)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TRAIN_BRANCH: ${{ needs.build.outputs.branch_ref }}
+          MAX_TESTS: "20"
+        shell: bash
+        run: |
+          FILES=$(python3 -c 'import glob, json, os
+          files = set()
+          for path in glob.glob("/tmp/train-evidence/**/*.json", recursive=True):
+              try:
+                  payload = json.load(open(path, encoding="utf-8"))
+              except Exception:
+                  continue
+              if not isinstance(payload, dict) or "tests" not in payload:
+                  continue
+              for entry in payload.get("tests") or []:
+                  if isinstance(entry, dict) and entry.get("outcome") in ("failed", "error") and entry.get("file"):
+                      files.add(str(entry["file"]))
+          cap = int(os.environ.get("MAX_TESTS", "20") or "20")
+          print("\n".join(sorted(files)[:max(1, min(cap, 50))]))')
+          if [ -z "$FILES" ]; then
+            echo "No failing test files in the sanitized evidence - no diagnostic reproduction requested."
+            exit 0
+          fi
+          BASE_SHA=$(jq -r '.base_sha // ""' /tmp/train_state.json 2>/dev/null || echo "")
+          if [ -z "$BASE_SHA" ]; then
+            BASE_SHA="main"
+          fi
+          if gh workflow run merge-diagnose.yml --ref main -f candidate_ref="$TRAIN_BRANCH" -f base_ref="$BASE_SHA" -f failing_tests="$FILES" -f max_tests="$MAX_TESTS"; then
+            echo "Requested bounded diagnostic reproduction (diagnostic evidence only; never gates validation)."
+          else
+            echo "::warning::Could not dispatch the bounded diagnostic workflow; diagnostic evidence is skipped (never a gate)."
           fi
 
       # --- Success path: merge the validated train to main -------------------
