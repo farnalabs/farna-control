@@ -386,19 +386,27 @@ def test_the_promote_and_recovery_paths_publish_the_release_side_verifier() -> N
     assert "does not declare it" in _shell_block(create, undeclared_branch), "the undeclared branch must fail closed"
 
     tarball_only = 'ASSETS=("release-artefacts/${TARBALL}")'
-    trailing = "ASSETS+=(release-artefacts/SHA256SUMS release-artefacts/RELEASE_MANIFEST.json release-artefacts/RELEASE_MANIFEST.json.sig)"
+    sums_append = "ASSETS+=(release-artefacts/SHA256SUMS)"
+    checksum_sig_guard = "if [ -f release-artefacts/SHA256SUMS.minisig ]; then"
+    checksum_sig_append = "ASSETS+=(release-artefacts/SHA256SUMS.minisig)"
+    pubkey_guard = "if [ -f release-artefacts/minisign.pub ]; then"
+    pubkey_append = "ASSETS+=(release-artefacts/minisign.pub)"
+    trailing = "ASSETS+=(release-artefacts/RELEASE_MANIFEST.json release-artefacts/RELEASE_MANIFEST.json.sig)"
     assert tarball_only in create, "the asset set must start with the tarball alone"
-    assert trailing in create, "SHA256SUMS, the manifest and its signature must be appended after the binary assets"
+    assert trailing in create, "the manifest and its signature must be appended after the binary assets"
     assert create.index(tarball_only) < create.index(declared_append), "the conditional verifier must be appended after the tarball"
-    assert create.index(declared_append) < create.index(trailing), "the verifier must precede SHA256SUMS, the manifest and the signature"
+    assert create.index(declared_append) < create.index(sums_append), "the verifier must precede SHA256SUMS"
+    assert create.index(sums_append) < create.index(checksum_sig_guard) < create.index(checksum_sig_append), "the checksum signature must be staged conditionally after SHA256SUMS"
+    assert create.index(checksum_sig_append) < create.index(pubkey_guard) < create.index(pubkey_append), "the public key must be staged conditionally after the checksum signature"
+    assert create.index(pubkey_append) < create.index(trailing), "the signed manifest pair must follow the checksum signature and key"
     trailing_start = create.index(trailing)
     trailing_line = create[trailing_start : create.index("\n", trailing_start)]
     trailing_assets = trailing_line[len("ASSETS+=(") : -1].split()
     assert trailing_assets == [
-        "release-artefacts/SHA256SUMS",
         "release-artefacts/RELEASE_MANIFEST.json",
         "release-artefacts/RELEASE_MANIFEST.json.sig",
-    ], "SHA256SUMS, the manifest and the signature must be appended in that order, with the signature LAST"
+    ], "the manifest and the signature must be appended in that order, with the signature LAST"
+    assert trailing_assets[-1].endswith(".sig"), "the manifest signature must remain the LAST asset"
     assert 'for asset in "${ASSETS[@]}"; do' in create, "the presence check must iterate the assembled asset set"
     release_create = create[create.index('gh release create "$TAG"') :]
     assert '"${ASSETS[@]}"' in release_create, "gh release create must consume the assembled asset set"
