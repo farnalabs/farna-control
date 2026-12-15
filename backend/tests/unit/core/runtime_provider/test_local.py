@@ -186,18 +186,29 @@ class TestExec:
         spec: WorkspaceSpec,
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
+        """A timed-out command's process tree is torn down before the result returns.
+
+        The child writes a readiness marker as its FIRST action, then sleeps far
+        longer than the command timeout. The timing budget is deliberately wide
+        (``cmd_timeout=5`` against a marker write that takes well under a second)
+        so the two Python interpreter starts involved - the fake executor and
+        the sandboxed child - can never consume the whole window on a loaded
+        machine. A 1s budget made this test jitter-dependent: when the starts
+        overran it the marker was never written and the child-survival assertion
+        failed for a reason unrelated to the kill under test.
+        """
         import farna.core.runtime_provider.process_sandbox as ps_mod
 
         monkeypatch.setattr(ps_mod, "_COMMAND_TIMEOUT_GRACE_SECONDS", 0.0)
         ref = await provider.create_workspace(spec)
         workspace = Path(provider._workspaces[ref])
-        code = "import os,pathlib,time; pathlib.Path('child.pid').write_text(str(os.getpid())); time.sleep(60)"
+        code = "import os,pathlib,time; pathlib.Path('child.pid').write_text(str(os.getpid())); time.sleep(30)"
         try:
-            result = await provider.exec_command(ref, [sys.executable, "-c", code], cmd_timeout=1)
+            result = await provider.exec_command(ref, [sys.executable, "-c", code], cmd_timeout=5)
             assert result.exit_code == -1
             assert "timed out" in result.stderr
             pid_file = workspace / "child.pid"
-            assert await pid_file.exists()
+            assert await pid_file.exists(), "the sandboxed child never started inside the command-timeout window"
             child_pid = int((await pid_file.read_text(encoding="utf-8")).strip())
             assert not _pid_alive(child_pid), f"child process {child_pid} survived timeout kill"
         finally:
@@ -627,6 +638,41 @@ class TestCoverageEdgePaths:
             assert process.error is not None
             assert "No OS-sandbox executor" in process.error
             assert process.exit_code is None
+        finally:
+            await provider.destroy_workspace(ref)
+
+    async def test_exec_command_stream_reports_unexpected_exception(
+        self,
+        provider: LocalRuntimeProvider,
+        spec: WorkspaceSpec,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """An unexpectable exception surfaces as ``process.error``, never a hang.
+
+        ``exec_command_stream`` runs the command on a background task and reports
+        failures through the ``ExecProcess`` handle. A typed executor/provider
+        error is its own branch; anything else (a bug in the sandbox seam, an
+        unexpected ``OSError``) must still resolve the handle - mark it done,
+        record the error, and leave ``exit_code`` at ``None`` - so a consumer
+        waiting on ``done`` can never block forever. Driven through the provider's
+        own ``_run_in_sandbox`` seam so the real handler runs.
+        """
+
+        async def _boom(*args: object, **kwargs: object) -> ExecResult:
+            raise RuntimeError("stream boom")
+
+        ref = await provider.create_workspace(spec)
+        monkeypatch.setattr(provider, "_run_in_sandbox", _boom)
+        try:
+            process = await provider.exec_command_stream(ref, ["echo", "hi"])
+            chunks = [chunk async for chunk in process.chunks]
+            assert not chunks
+            assert process.done.is_set()
+            assert process.exit_code is None
+            assert process.error == "RuntimeError: stream boom"
+            # The active-run registry is released on every path, so a later
+            # teardown cannot refuse to delete the workspace.
+            assert not provider._active_runs.get(ref)
         finally:
             await provider.destroy_workspace(ref)
 
