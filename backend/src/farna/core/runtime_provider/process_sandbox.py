@@ -953,6 +953,61 @@ async def _run_taskkill(pid: int) -> str | None:
     return None
 
 
+def _kill_posix_group(pid: int) -> int | None:
+    """SIGKILL *pid*'s process group and return its pgid, or None when gone."""
+    try:
+        pgid = os.getpgid(pid)
+    except ProcessLookupError:
+        return None
+    except OSError as exc:
+        raise RuntimeProviderError(f"Cannot determine the process group for executor PID {pid}: {exc}") from exc
+    try:
+        os.killpg(pgid, signal.SIGKILL)
+    except ProcessLookupError:
+        return pgid
+    except OSError as exc:
+        raise RuntimeProviderError(f"Failed to kill the process group {pgid} for executor PID {pid}: {exc}") from exc
+    return pgid
+
+
+async def _reap_executor(proc: asyncio.subprocess.Process, pid: int, taskkill_issue: str | None) -> None:
+    """Reap the executor process, escalating with a direct kill on timeout."""
+    try:
+        await asyncio.wait_for(proc.wait(), timeout=_WAIT_FOR_EXIT_SECONDS)
+        return
+    except TimeoutError:
+        pass
+    if proc.returncode is None:
+        with contextlib.suppress(ProcessLookupError):
+            proc.kill()
+    try:
+        await asyncio.wait_for(proc.wait(), timeout=_GRACE_KILL_TIMEOUT)
+    except TimeoutError as exc:
+        detail = f" ({taskkill_issue})" if taskkill_issue else ""
+        raise RuntimeProviderError(f"The sandboxed command (executor PID {pid}) did not exit after termination was requested{detail}; refusing to report it as torn down.") from exc
+
+
+async def _wait_for_tracked_descendants_dead(tracked: list[tuple[int, float]], pid: int, taskkill_issue: str | None) -> None:
+    """Confirm every tracked descendant PID is gone, or raise typed."""
+    deadline = time.monotonic() + _GRACE_KILL_TIMEOUT
+    alive = await asyncio.to_thread(_alive_tracked_pids, tracked)
+    while alive and time.monotonic() < deadline:
+        await asyncio.sleep(0.05)
+        alive = await asyncio.to_thread(_alive_tracked_pids, tracked)
+    if alive:
+        detail = f" (taskkill: {taskkill_issue})" if taskkill_issue else ""
+        raise RuntimeProviderError(f"The sandboxed command tree for executor PID {pid} is still alive after termination (PIDs {alive}){detail}; refusing to report it as torn down.")
+
+
+async def _wait_for_posix_group_dead(pgid: int, pid: int, target: str) -> None:
+    """Confirm the POSIX process group is empty, or raise typed."""
+    group_deadline = time.monotonic() + _GRACE_KILL_TIMEOUT
+    while _probe_posix_group_alive(pgid, platform=target) and time.monotonic() < group_deadline:  # noqa: ASYNC110 - bounded poll of a process-group existence probe
+        await asyncio.sleep(0.05)
+    if _probe_posix_group_alive(pgid, platform=target):
+        raise RuntimeProviderError(f"The sandboxed command process group {pgid} (executor PID {pid}) is still alive after termination; refusing to report it as torn down.")
+
+
 async def _terminate_process_tree(proc: asyncio.subprocess.Process, *, platform: str | None = None) -> None:
     """Terminate *proc* AND its descendant process tree, then CONFIRM it is gone.
 
@@ -983,51 +1038,12 @@ async def _terminate_process_tree(proc: asyncio.subprocess.Process, *, platform:
         if taskkill_issue is not None:
             _log.warning("ProcessSandbox taskkill issue for pid %s: %s", pid, taskkill_issue)
     else:
-        try:
-            pgid = os.getpgid(pid)
-        except ProcessLookupError:
-            pgid = None
-        except OSError as exc:
-            raise RuntimeProviderError(f"Cannot determine the process group for executor PID {pid}: {exc}") from exc
-        if pgid is not None:
-            try:
-                os.killpg(pgid, signal.SIGKILL)
-            except ProcessLookupError:
-                pass
-            except OSError as exc:
-                raise RuntimeProviderError(f"Failed to kill the process group {pgid} for executor PID {pid}: {exc}") from exc
+        pgid = _kill_posix_group(pid)
 
-    # Reap the executor itself; if it did not exit, escalate with a direct kill
-    # on the exact PID we spawned and wait again.
-    try:
-        await asyncio.wait_for(proc.wait(), timeout=_WAIT_FOR_EXIT_SECONDS)
-    except TimeoutError:
-        if proc.returncode is None:
-            with contextlib.suppress(ProcessLookupError):
-                proc.kill()
-        try:
-            await asyncio.wait_for(proc.wait(), timeout=_GRACE_KILL_TIMEOUT)
-        except TimeoutError as exc:
-            detail = f" ({taskkill_issue})" if taskkill_issue else ""
-            raise RuntimeProviderError(f"The sandboxed command (executor PID {pid}) did not exit after termination was requested{detail}; refusing to report it as torn down.") from exc
-
-    # Confirm every tracked descendant is gone.
-    deadline = time.monotonic() + _GRACE_KILL_TIMEOUT
-    alive = await asyncio.to_thread(_alive_tracked_pids, tracked)
-    while alive and time.monotonic() < deadline:
-        await asyncio.sleep(0.05)
-        alive = await asyncio.to_thread(_alive_tracked_pids, tracked)
-    if alive:
-        detail = f" (taskkill: {taskkill_issue})" if taskkill_issue else ""
-        raise RuntimeProviderError(f"The sandboxed command tree for executor PID {pid} is still alive after termination (PIDs {alive}){detail}; refusing to report it as torn down.")
-
-    # POSIX: probe the whole process group until it is empty.
+    await _reap_executor(proc, pid, taskkill_issue)
+    await _wait_for_tracked_descendants_dead(tracked, pid, taskkill_issue)
     if pgid is not None:
-        group_deadline = time.monotonic() + _GRACE_KILL_TIMEOUT
-        while _probe_posix_group_alive(pgid, platform=target) and time.monotonic() < group_deadline:  # noqa: ASYNC110 - bounded poll of a process-group existence probe
-            await asyncio.sleep(0.05)
-        if _probe_posix_group_alive(pgid, platform=target):
-            raise RuntimeProviderError(f"The sandboxed command process group {pgid} (executor PID {pid}) is still alive after termination; refusing to report it as torn down.")
+        await _wait_for_posix_group_dead(pgid, pid, target)
 
 
 class ProcessSandbox:
@@ -1094,8 +1110,7 @@ class ProcessSandbox:
 
         fd, config_path = tempfile.mkstemp(prefix="mxc-req-", suffix=".json")
         try:
-            with os.fdopen(fd, "w", encoding="utf-8") as handle:
-                json.dump(request, handle)
+            await asyncio.to_thread(_write_request_file, fd, request)
             log_path = config_path + ".log"
             try:
                 proc = await _spawn_executor(self._executor_argv(info), config_path, log_path, platform=self._platform)
@@ -1103,62 +1118,12 @@ class ProcessSandbox:
                 raise SandboxExecutorUnavailableError(f"The OS-sandbox executor at '{info.path}' could not be started ({exc}). It is missing, not executable, or blocked by the OS. Reinstall the MXC executor or correct {MXC_EXECUTOR_ENV}.") from exc
 
             effective_timeout = max(1.0, float(policy.command_timeout_seconds) + _COMMAND_TIMEOUT_GRACE_SECONDS)
-            timed_out = False
-            aborted = False
-            stdout_b = b""
-            stderr_b = b""
-            comm_task: asyncio.Task[tuple[bytes, bytes]] | None = None
-            abort_task: asyncio.Task[object] | None = None
-            try:
-                comm_task = asyncio.ensure_future(proc.communicate())
-                wait_set: set[asyncio.Task[Any]] = {comm_task}
-                if abort_event is not None:
-                    abort_task = asyncio.ensure_future(abort_event.wait())
-                    wait_set.add(abort_task)
-                done, _pending = await asyncio.wait(wait_set, timeout=effective_timeout, return_when=asyncio.FIRST_COMPLETED)
-                if comm_task in done:
-                    stdout_b, stderr_b = comm_task.result()
-                else:
-                    if abort_event is not None and (abort_task is not None and abort_task in done) and abort_event.is_set():
-                        aborted = True
-                    else:
-                        timed_out = True
-                    await _terminate_process_tree(proc, platform=self._platform)
-                    if comm_task.done():
-                        stdout_b, stderr_b = comm_task.result()
-                    else:
-                        try:
-                            stdout_b, stderr_b = await asyncio.wait_for(asyncio.shield(comm_task), timeout=_COMMUNICATE_DRAIN_TIMEOUT)
-                        except (TimeoutError, asyncio.CancelledError):
-                            comm_task.cancel()
-                            await asyncio.gather(comm_task, return_exceptions=True)
-                            stdout_b, stderr_b = b"", b""
-            except asyncio.CancelledError:
-                # A cancelled run (e.g. node_runner cancels the dispatch task)
-                # must still tear down the executor AND its descendants before
-                # the cancellation propagates — otherwise the executor tree
-                # leaks as an orphan.
-                if abort_task is not None and not abort_task.done():
-                    abort_task.cancel()
-                    await asyncio.gather(abort_task, return_exceptions=True)
-                if comm_task is not None and not comm_task.done():
-                    comm_task.cancel()
-                    await asyncio.gather(comm_task, return_exceptions=True)
-                try:
-                    await _terminate_process_tree(proc, platform=self._platform)
-                except asyncio.CancelledError:
-                    raise
-                except Exception:
-                    _log.exception("ProcessSandbox failed to terminate the executor tree after cancellation for PID %s", proc.pid)
-                raise
-            finally:
-                if abort_task is not None and not abort_task.done():
-                    abort_task.cancel()
-                    await asyncio.gather(abort_task, return_exceptions=True)
-                if comm_task is not None and not comm_task.done():
-                    comm_task.cancel()
-                    await asyncio.gather(comm_task, return_exceptions=True)
-
+            stdout_b, stderr_b, timed_out, aborted = await _await_execution(
+                proc,
+                abort_event,
+                effective_timeout,
+                self._platform,
+            )
             duration_ms = int((time.monotonic() - start) * 1000)
             stdout = stdout_b.decode("utf-8", errors="replace") if stdout_b else ""
             stderr = stderr_b.decode("utf-8", errors="replace") if stderr_b else ""
@@ -1181,6 +1146,86 @@ class ProcessSandbox:
         finally:
             _cleanup_temp(config_path)
             _cleanup_temp(config_path + ".log")
+
+
+def _write_request_file(fd: int, request: dict[str, Any]) -> None:
+    """Write *request* JSON to the mkstemp *fd* in a worker thread."""
+    with os.fdopen(fd, "w", encoding="utf-8") as handle:
+        json.dump(request, handle)
+
+
+async def _cancel_pending_task(task: asyncio.Task[Any] | None) -> None:
+    """Cancel *task* when still running and await its settlement."""
+    if task is not None and not task.done():
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+
+
+async def _drain_communicate(comm_task: asyncio.Task[tuple[bytes, bytes]]) -> tuple[bytes, bytes]:
+    """Drain an executor's communicate task after its tree was terminated."""
+    if comm_task.done():
+        return comm_task.result()
+    try:
+        return await asyncio.wait_for(asyncio.shield(comm_task), timeout=_COMMUNICATE_DRAIN_TIMEOUT)
+    except (TimeoutError, asyncio.CancelledError):
+        comm_task.cancel()
+        await asyncio.gather(comm_task, return_exceptions=True)
+        return b"", b""
+
+
+async def _cleanup_after_cancel(
+    proc: asyncio.subprocess.Process,
+    abort_task: asyncio.Task[Any] | None,
+    comm_task: asyncio.Task[tuple[bytes, bytes]] | None,
+    platform: str | None,
+) -> None:
+    """Tear down the executor tree when the awaiting task is cancelled."""
+    await _cancel_pending_task(abort_task)
+    await _cancel_pending_task(comm_task)
+    try:
+        await _terminate_process_tree(proc, platform=platform)
+    except asyncio.CancelledError:
+        raise
+    except Exception:
+        _log.exception("ProcessSandbox failed to terminate the executor tree after cancellation for PID %s", proc.pid)
+
+
+async def _await_execution(
+    proc: asyncio.subprocess.Process,
+    abort_event: asyncio.Event | None,
+    effective_timeout: float,
+    platform: str | None,
+) -> tuple[bytes, bytes, bool, bool]:
+    """Wait for *proc*, returning ``(stdout, stderr, timed_out, aborted)``."""
+    comm_task: asyncio.Task[tuple[bytes, bytes]] | None = None
+    abort_task: asyncio.Task[object] | None = None
+    try:
+        comm_task = asyncio.ensure_future(proc.communicate())
+        wait_set: set[asyncio.Task[Any]] = {comm_task}
+        if abort_event is not None:
+            abort_task = asyncio.ensure_future(abort_event.wait())
+            wait_set.add(abort_task)
+        done, _pending = await asyncio.wait(wait_set, timeout=effective_timeout, return_when=asyncio.FIRST_COMPLETED)
+        if comm_task in done:
+            stdout_b, stderr_b = comm_task.result()
+            return stdout_b, stderr_b, False, False
+        aborted = False
+        if abort_event is not None and abort_task is not None and abort_task in done:
+            # An abort event that fired wins over the timeout classification.
+            aborted = abort_event.is_set()
+        await _terminate_process_tree(proc, platform=platform)
+        stdout_b, stderr_b = await _drain_communicate(comm_task)
+        return stdout_b, stderr_b, not aborted, aborted
+    except asyncio.CancelledError:
+        # A cancelled run (e.g. node_runner cancels the dispatch task)
+        # must still tear down the executor AND its descendants before
+        # the cancellation propagates — otherwise the executor tree
+        # leaks as an orphan.
+        await _cleanup_after_cancel(proc, abort_task, comm_task, platform)
+        raise
+    finally:
+        await _cancel_pending_task(abort_task)
+        await _cancel_pending_task(comm_task)
 
 
 def _cleanup_temp(path: str) -> None:

@@ -505,6 +505,106 @@ async def _assert_scope_change_keeps_bindings_eligible(
         )
 
 
+def _normalize_profile_update_payload(req: ProfileUpdate) -> dict[str, Any]:
+    updates = req.model_dump(exclude_unset=True)
+    if "capabilities" in updates:
+        updates["capabilities_json"] = updates.pop("capabilities")
+    if "secret_refs" in updates:
+        updates["secret_refs_json"] = updates.pop("secret_refs")
+    return updates
+
+
+async def _apply_profile_scope_guards(
+    session: AsyncSession,
+    *,
+    profile_id: uuid.UUID,
+    principal: TenantPrincipal,
+    updates: dict[str, Any],
+) -> None:
+    # FAR-2919: resolve the CURRENT row in-transaction BEFORE any guard
+    # or write — the shared transition validator needs the stored
+    # owner team/visibility as the "from" side, and the route previously
+    # only discovered a missing profile when the CRUD call returned
+    # None. A missing row 404s HERE, with the same detail the tail-of-
+    # route 404 uses, so "profile does not exist" never surfaces as a
+    # 403 from the ownership check on a row that is not there. Loaded
+    # only when this request actually re-scopes the profile, so a plain
+    # field update keeps its single CRUD read.
+    if "visibility" in updates or "owner_team_id" in updates:
+        current = await get_environment_profile(session, profile_id)
+        if current is None:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=MSG_ENVIRONMENT_PROFILE_NOT_FOUND)
+        # FAR-2919: ownership/authorisation FIRST — the shared
+        # transition validator (owner-membership + the credential's own
+        # team boundary, FAR-2781) over CURRENT vs NEW scope. A caller
+        # who may not hand the profile to a team must not learn whether
+        # any pipeline is bound to it, so this precedes the binding
+        # guard.
+        await validate_team_transition_for_update(
+            session,
+            principal,
+            current_owner_team_id=current.owner_team_id,
+            current_visibility=current.visibility,
+            new_owner_team_id=updates.get("owner_team_id", current.owner_team_id),
+            new_visibility=updates.get("visibility", current.visibility),
+        )
+    # FAR-1558 F2: fail closed BEFORE any write when the scope change
+    # would strand an existing pipeline binding (see the helper).
+    await _assert_scope_change_keeps_bindings_eligible(
+        session,
+        profile_id=profile_id,
+        org_id=principal.organisation_id,
+        updates=updates,
+    )
+
+
+def _merged_local_network_policy(current_local: EnvironmentProfile, updates: dict[str, Any]) -> str:
+    if "network_policy" in updates:
+        policy = updates.get("network_policy")
+    else:
+        was_local = _is_local_provider_type(current_local.provider_type)
+        # A profile transitioned to local without supplying a policy has
+        # OMITTED it -> deny (never inherit a permissive default from the old
+        # provider type).
+        policy = current_local.network_policy if was_local else "none"
+    return "none" if policy is None else policy
+
+
+def _normalize_omitted_local_network_policy(
+    current_local: EnvironmentProfile,
+    updates: dict[str, Any],
+    merged_provider_type: str | None,
+) -> None:
+    if not _is_local_provider_type(merged_provider_type):
+        return
+    policy_explicitly_null = "network_policy" in updates and updates.get("network_policy") is None
+    policy_omitted_on_transition = "network_policy" not in updates and not _is_local_provider_type(current_local.provider_type)
+    if policy_explicitly_null or policy_omitted_on_transition:
+        updates["network_policy"] = "none"
+
+
+async def _revalidate_local_profile_update(
+    session: AsyncSession,
+    *,
+    profile_id: uuid.UUID,
+    updates: dict[str, Any],
+) -> None:
+    # FAR-3279: re-validate a `local` profile against the MERGED state
+    # when this update touches provider_type / config_json /
+    # network_policy. A stored local row edited into an unsandboxed
+    # state (or one requesting an unsupported control) is refused.
+    if not ("provider_type" in updates or "config_json" in updates or "network_policy" in updates):
+        return
+    current_local = await get_environment_profile(session, profile_id)
+    if current_local is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=MSG_ENVIRONMENT_PROFILE_NOT_FOUND)
+    merged_provider_type = updates.get("provider_type", current_local.provider_type)
+    merged_config = updates.get("config_json", current_local.config_json)
+    merged_policy = _merged_local_network_policy(current_local, updates)
+    _assert_local_profile_config(merged_provider_type, merged_config, merged_policy)
+    _normalize_omitted_local_network_policy(current_local, updates, merged_provider_type)
+
+
 @router.put(
     "/{profile_id}",
     dependencies=[Depends(audited("environment_profile_updated", "environment_profile", principal_dep=get_current_tenant_user))],
@@ -516,76 +616,18 @@ async def update_profile(
     session: AsyncSession = Depends(get_db_session),
     principal: TenantPrincipal = require_permission("environment_profile.update"),
 ) -> ProfileResponse:
-    updates = req.model_dump(exclude_unset=True)
-    if "capabilities" in updates:
-        updates["capabilities_json"] = updates.pop("capabilities")
-    if "secret_refs" in updates:
-        updates["secret_refs_json"] = updates.pop("secret_refs")
+    updates = _normalize_profile_update_payload(req)
     try:
         async with session.begin():
             await set_rls_org(session, principal.organisation_id)
             await set_rls_user_context(session, principal.account_id, principal.org_role)
-            # FAR-2919: resolve the CURRENT row in-transaction BEFORE any guard
-            # or write — the shared transition validator needs the stored
-            # owner team/visibility as the "from" side, and the route previously
-            # only discovered a missing profile when the CRUD call returned
-            # None. A missing row 404s HERE, with the same detail the tail-of-
-            # route 404 uses, so "profile does not exist" never surfaces as a
-            # 403 from the ownership check on a row that is not there. Loaded
-            # only when this request actually re-scopes the profile, so a plain
-            # field update keeps its single CRUD read.
-            if "visibility" in updates or "owner_team_id" in updates:
-                current = await get_environment_profile(session, profile_id)
-                if current is None:
-                    raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=MSG_ENVIRONMENT_PROFILE_NOT_FOUND)
-                # FAR-2919: ownership/authorisation FIRST — the shared
-                # transition validator (owner-membership + the credential's own
-                # team boundary, FAR-2781) over CURRENT vs NEW scope. A caller
-                # who may not hand the profile to a team must not learn whether
-                # any pipeline is bound to it, so this precedes the binding
-                # guard.
-                await validate_team_transition_for_update(
-                    session,
-                    principal,
-                    current_owner_team_id=current.owner_team_id,
-                    current_visibility=current.visibility,
-                    new_owner_team_id=updates.get("owner_team_id", current.owner_team_id),
-                    new_visibility=updates.get("visibility", current.visibility),
-                )
-            # FAR-1558 F2: fail closed BEFORE any write when the scope change
-            # would strand an existing pipeline binding (see the helper).
-            await _assert_scope_change_keeps_bindings_eligible(
+            await _apply_profile_scope_guards(
                 session,
                 profile_id=profile_id,
-                org_id=principal.organisation_id,
+                principal=principal,
                 updates=updates,
             )
-            # FAR-3279: re-validate a `local` profile against the MERGED state
-            # when this update touches provider_type / config_json /
-            # network_policy. A stored local row edited into an unsandboxed
-            # state (or one requesting an unsupported control) is refused.
-            if "provider_type" in updates or "config_json" in updates or "network_policy" in updates:
-                current_local = await get_environment_profile(session, profile_id)
-                if current_local is None:
-                    raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=MSG_ENVIRONMENT_PROFILE_NOT_FOUND)
-                merged_provider_type = updates.get("provider_type", current_local.provider_type)
-                merged_config = updates.get("config_json", current_local.config_json)
-                if "network_policy" in updates:
-                    merged_policy = updates.get("network_policy")
-                else:
-                    was_local = _is_local_provider_type(current_local.provider_type)
-                    # A profile transitioned to local without supplying a
-                    # policy has OMITTED it -> deny (never inherit a permissive
-                    # default from the old provider type).
-                    merged_policy = current_local.network_policy if was_local else "none"
-                if merged_policy is None:
-                    merged_policy = "none"
-                _assert_local_profile_config(merged_provider_type, merged_config, merged_policy)
-                if _is_local_provider_type(merged_provider_type):
-                    policy_explicitly_null = "network_policy" in updates and updates.get("network_policy") is None
-                    policy_omitted_on_transition = "network_policy" not in updates and not _is_local_provider_type(current_local.provider_type)
-                    if policy_explicitly_null or policy_omitted_on_transition:
-                        updates["network_policy"] = "none"
+            await _revalidate_local_profile_update(session, profile_id=profile_id, updates=updates)
             profile = await update_environment_profile(session, profile_id, updates)
             if profile is not None:
                 # Refresh IN-TRANSACTION: ``updated_at`` is DB-computed

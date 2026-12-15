@@ -189,6 +189,48 @@ def _escape_posix_double_quoted(value: str) -> str:
     return value.replace("\\", "\\\\").replace('"', '\\"').replace("$", "\\$").replace("`", "\\`")
 
 
+def _advance_posix_quote_state(text: str, index: int, quote: str | None) -> tuple[str | None, int]:
+    """Advance POSIX quote parsing at *index*, returning ``(quote, next_index)``."""
+    char = text[index]
+    if quote == "'":
+        return (None if char == "'" else quote), index + 1
+    if quote == '"':
+        if char == "\\" and index + 1 < len(text):
+            return quote, index + 2
+        return (None if char == '"' else quote), index + 1
+    if char in ("'", '"'):
+        return char, index + 1
+    return quote, index + 1
+
+
+def _advance_quote_state(text: str, index: int, quote: str | None, platform: str) -> tuple[str | None, int]:
+    """Advance shell quote parsing at *index* for the target platform."""
+    if platform == "win32":
+        char = text[index]
+        if char == '"':
+            return (None if quote == '"' else '"'), index + 1
+        return quote, index + 1
+    return _advance_posix_quote_state(text, index, quote)
+
+
+def _replace_home_reference(text: str, index: int, workspace_path: str, platform: str, quote: str | None) -> tuple[str, int]:
+    """Map one ``/home/user`` reference at *index* for the active shell quote."""
+    suffix_start = index + len(SANDBOX_HOME)
+    if platform == "win32":
+        token_end = _home_token_end(text, suffix_start, _WINDOWS_TOKEN_DELIMITERS)
+        mapped = _mapped_home_path(workspace_path, text[suffix_start:token_end], platform)
+        return (mapped if quote == '"' else f'"{mapped}"'), token_end
+    token_end = _home_token_end(text, suffix_start, _POSIX_TOKEN_DELIMITERS)
+    mapped = _mapped_home_path(workspace_path, text[suffix_start:token_end], platform)
+    if quote == '"':
+        replaced = _escape_posix_double_quoted(mapped)
+    elif quote == "'":
+        replaced = mapped.replace("'", "'\\''")
+    else:
+        replaced = shlex.quote(mapped)
+    return replaced, token_end
+
+
 def _rewrite_home_references(text: str, workspace_path: str, platform: str) -> str:
     """Rewrite ``/home/user`` references with quote-aware path quoting.
 
@@ -202,41 +244,17 @@ def _rewrite_home_references(text: str, workspace_path: str, platform: str) -> s
     length = len(text)
     quote: str | None = None
     while index < length:
-        char = text[index]
-        if platform == "win32":
-            if char == '"':
-                quote = None if quote == '"' else '"'
-        elif quote == "'":
-            if char == "'":
-                quote = None
-        elif quote == '"':
-            if char == "\\" and index + 1 < length:
-                result.append(char)
-                result.append(text[index + 1])
-                index += 2
-                continue
-            if char == '"':
-                quote = None
-        elif char in ("'", '"'):
-            quote = char
-        if text.startswith(SANDBOX_HOME, index) and _home_reference_boundary_ok(text, index):
-            suffix_start = index + len(SANDBOX_HOME)
-            if platform == "win32":
-                token_end = _home_token_end(text, suffix_start, _WINDOWS_TOKEN_DELIMITERS)
-                mapped = _mapped_home_path(workspace_path, text[suffix_start:token_end], platform)
-                result.append(mapped if quote == '"' else f'"{mapped}"')
-            else:
-                token_end = _home_token_end(text, suffix_start, _POSIX_TOKEN_DELIMITERS)
-                mapped = _mapped_home_path(workspace_path, text[suffix_start:token_end], platform)
-                if quote == '"':
-                    result.append(_escape_posix_double_quoted(mapped))
-                elif quote == "'":
-                    result.append(mapped.replace("'", "'\\''"))
-                else:
-                    result.append(shlex.quote(mapped))
-            index = token_end
+        new_quote, new_index = _advance_quote_state(text, index, quote, platform)
+        quote = new_quote
+        if new_index > index + 1:
+            result.append(text[index:new_index])
+            index = new_index
             continue
-        result.append(char)
+        if text.startswith(SANDBOX_HOME, index) and _home_reference_boundary_ok(text, index):
+            replaced, index = _replace_home_reference(text, index, workspace_path, platform, quote)
+            result.append(replaced)
+            continue
+        result.append(text[index])
         index += 1
     return "".join(result)
 
@@ -317,7 +335,12 @@ class LocalRuntimeProvider(RuntimeProvider):
         try:
             repo_url = spec.repo_url
             if repo_url:
-                provisioning = replace(config, allow_network=True)
+                provisioning = _WorkspaceSandboxConfig(
+                    allow_network=True,
+                    readonly_paths=config.readonly_paths,
+                    extra_env=config.extra_env,
+                    timeout_seconds=config.timeout_seconds,
+                )
                 clone_result = await self._run_in_sandbox(
                     workspace_dir,
                     ["git", "clone", repo_url, "."],

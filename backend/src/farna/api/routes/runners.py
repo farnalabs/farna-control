@@ -271,6 +271,28 @@ def _profile_health(
     )
 
 
+async def _list_all_profiles_for_status(
+    session: AsyncSession,
+    *,
+    org_id: uuid.UUID,
+    provider_types: frozenset[str] | None,
+) -> list[EnvironmentProfile]:
+    profiles_page: list[EnvironmentProfile] = []
+    page = 1
+    while True:
+        result_page = await list_environment_profiles(
+            session,
+            org_id=org_id,
+            page=page,
+            page_size=100,
+            provider_types=provider_types,
+        )
+        profiles_page.extend(result_page.items)
+        if page * 100 >= result_page.total or not result_page.items:
+            return profiles_page
+        page += 1
+
+
 @router.get("/status")
 @handle_db_errors(_CODE_RUNNERS_STATUS)
 async def get_runners_status(
@@ -298,20 +320,11 @@ async def get_runners_status(
             # choices. The filter rides the query before pagination, so the
             # loop's ``total`` termination condition stays correct.
             provider_types = air_gap_provider_type_filter()
-            profiles_page: list[EnvironmentProfile] = []
-            page = 1
-            while True:
-                result_page = await list_environment_profiles(
-                    session,
-                    org_id=principal.organisation_id,
-                    page=page,
-                    page_size=100,
-                    provider_types=provider_types,
-                )
-                profiles_page.extend(result_page.items)
-                if page * 100 >= result_page.total or not result_page.items:
-                    break
-                page += 1
+            profiles_page = await _list_all_profiles_for_status(
+                session,
+                org_id=principal.organisation_id,
+                provider_types=provider_types,
+            )
             contract = await get_sandbox_concurrency_limit(session, principal.organisation_id)
             # FAR-771: active workspace count = org-scoped running runs with
             # a live runner_docker dispatch marker. Markers carry NO profile
