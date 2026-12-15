@@ -127,6 +127,15 @@ def test_collect_reports_records_missing_and_malformed(tmp_path: Path) -> None:
     assert len(payload["parse_errors"]) == 2
 
 
+def test_collect_reports_records_unreadable_path_as_parse_error(tmp_path: Path) -> None:
+    """An unreadable report path is recorded in parse_errors, never raised."""
+    directory_report = tmp_path / "unreadable.xml"
+    directory_report.mkdir()
+    payload = te.collect_reports([directory_report], "", "python", "s")
+    assert not payload["tests"]
+    assert payload["parse_errors"] == ["unreadable report: unreadable.xml"]
+
+
 @pytest.mark.parametrize(
     ("raw", "root", "expected"),
     [
@@ -283,6 +292,24 @@ def test_attribute_is_conclusive_only_when_every_failing_file_is_attributed() ->
     empty = te.attribute_failures([{"tests": []}], {"12": ["backend/tests/unit/test_a.py"]})
     assert empty["conclusive"] is False
     assert not empty["implicated"]
+
+
+def test_attribute_maps_failing_test_to_changed_source_module() -> None:
+    """A source-only PR that breaks an untouched test is attributable."""
+    evidence = [{"tests": [{"file": "backend/tests/unit/core/test_license.py", "seconds": 0.1, "outcome": "failed"}]}]
+    backend = te.attribute_failures(evidence, {"12": ["backend/src/farna/core/license.py"], "13": ["backend/src/farna/core/unrelated.py"]})
+    assert backend["conclusive"] is True
+    assert backend["implicated"] == [12]
+    assert backend["matched_source_files"] == {"tests/unit/core/test_license.py": ["src/farna/core/license.py"]}
+
+    frontend_evidence = [{"tests": [{"file": "frontend/src/__tests__/PipelineEditorViewArrangeGraph.spec.ts", "seconds": 0.1, "outcome": "failed"}]}]
+    frontend = te.attribute_failures(frontend_evidence, {"7": ["frontend/src/views/PipelineEditorView.vue"]})
+    assert frontend["conclusive"] is True
+    assert frontend["implicated"] == [7]
+
+    unrelated = te.attribute_failures(evidence, {"12": ["backend/src/farna/core/unrelated.py"]})
+    assert unrelated["conclusive"] is False
+    assert unrelated["unattributed_files"] == ["tests/unit/core/test_license.py"]
 
 
 def test_combine_folds_payloads_and_dedupes() -> None:

@@ -199,16 +199,31 @@ jobs:
           mkdir -p "${HISTORY_DIR}/backend-unit" "${HISTORY_DIR}/integration"
           RUNS_FILE="$(mktemp)"
           trap 'rm -f "${RUNS_FILE}".* "${RUNS_FILE}"' EXIT
+          # Hard wall-clock budget for the whole history fetch so the slowest
+          # allowed timeout path (2 run-list calls + 10 artifact downloads) can
+          # never consume the 15-minute job timeout and skip the snapshot step.
+          BUDGET_SECONDS=480
+          DEADLINE=$((SECONDS + BUDGET_SECONDS))
+          remaining_timeout() {
+            local cap="$1" remaining=$((DEADLINE - SECONDS))
+            [ "$remaining" -gt 0 ] || return 1
+            if [ "$remaining" -lt "$cap" ]; then echo "$remaining"; else echo "$cap"; fi
+          }
           # Bounded, read-only history: at most five recent SUCCESSFUL runs on
           # main from the workflows that persist train-evidence-* artifacts.
           # Only validated JSON is parsed later; nothing from history is executed.
           for WORKFLOW in merge-queue.yml merge-validate.yml; do
-            if ! timeout 60s gh run list --repo "$REPO" --workflow "$WORKFLOW" --branch main --status success --limit 5 --json databaseId,headBranch,conclusion 2>/dev/null > "${RUNS_FILE}.${WORKFLOW}"; then
+            if ! LIST_TIMEOUT=$(remaining_timeout 30); then
+              echo "::warning::Shard timing history budget exhausted before listing ${WORKFLOW}; continuing with the collected subset."
+              : > "${RUNS_FILE}.${WORKFLOW}"
+              continue
+            fi
+            if ! timeout "${LIST_TIMEOUT}s" gh run list --repo "$REPO" --workflow "$WORKFLOW" --branch main --status success --limit 5 --json databaseId,headBranch,conclusion 2>/dev/null > "${RUNS_FILE}.${WORKFLOW}"; then
               echo "::warning::Could not list successful main runs for ${WORKFLOW}; continuing without that timing history."
               : > "${RUNS_FILE}.${WORKFLOW}"
             fi
           done
-          RUN_IDS="$(jq -rs 'add // [] | map(select(.headBranch == "main" and .conclusion == "success") | .databaseId) | unique | .[:5][]' "${RUNS_FILE}".* 2>/dev/null || true)"
+          RUN_IDS="$(jq -rs 'add // [] | map(select(.headBranch == "main" and .conclusion == "success") | .databaseId) | unique | sort | reverse | .[:5][]' "${RUNS_FILE}".* 2>/dev/null || true)"
           while IFS= read -r RUN_ID; do
             [ -n "$RUN_ID" ] || continue
             case "$RUN_ID" in
@@ -218,7 +233,11 @@ jobs:
             for ENTRY in "backend-unit:train-evidence-backend-unit-shard-*" "integration:train-evidence-integration-shard-*"; do
               KEY="${ENTRY%%:*}"
               PATTERN="${ENTRY#*:}"
-              if timeout 120s gh run download "$RUN_ID" --repo "$REPO" --pattern "$PATTERN" --dir "${HISTORY_DIR}/${KEY}/run-${RUN_ID}" >/dev/null 2>&1; then
+              if ! DOWNLOAD_TIMEOUT=$(remaining_timeout 45); then
+                echo "::warning::Shard timing history budget exhausted before downloading ${KEY} evidence from run ${RUN_ID}; continuing with the collected subset."
+                break 2
+              fi
+              if timeout "${DOWNLOAD_TIMEOUT}s" gh run download "$RUN_ID" --repo "$REPO" --pattern "$PATTERN" --dir "${HISTORY_DIR}/${KEY}/run-${RUN_ID}" >/dev/null 2>&1; then
                 echo "Downloaded bounded ${KEY} timing evidence from successful main run ${RUN_ID}."
               fi
             done

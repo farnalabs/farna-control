@@ -13,7 +13,8 @@ The rule is deliberately strict. Attribution is conclusive ONLY when:
   whose expected report shard(s) are all present,
 * every consumed report has no parse errors and records at least one test, and
 * there is at least one failing/error test outcome and EVERY failing test file
-  is touched by at least one admitted PR.
+  is attributed to at least one admitted PR (the PR touched the test file or
+  changed a source module matching the failing test module's stem).
 
 Anything else - an empty failed job list, a non-test job (sonar, docker-build,
 ...), a missing report, a parse error, an empty report, or a partially
@@ -232,7 +233,7 @@ def decide(
     return {
         "schema_version": 1,
         "conclusive": True,
-        "reason": str(attribution.get("reason") or "every failing file is touched by an admitted PR"),
+        "reason": str(attribution.get("reason") or "every failing file is attributed to an admitted PR"),
         "failed_jobs": failed_jobs,
         "reports": reports,
         "failing_files": failing_files,

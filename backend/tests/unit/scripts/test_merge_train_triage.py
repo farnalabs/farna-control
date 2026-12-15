@@ -74,6 +74,23 @@ def test_conclusive_when_every_failing_file_is_touched_by_an_admitted_pr(tmp_pat
     assert decision["failed_jobs"] == ["backend-unit"]
 
 
+def test_source_only_pr_breaking_an_existing_test_is_conclusive(tmp_path: Path) -> None:
+    """A changed source module attributes its untouched failing test to the PR."""
+    evidence = tmp_path / "evidence"
+    evidence.mkdir()
+    _four_unit_shards(evidence, "backend/tests/unit/core/test_license.py")
+    decision = triage.decide(
+        report_dir=evidence,
+        pr_files={"12": ["backend/src/farna/core/license.py"], "13": ["backend/src/farna/core/unrelated.py"]},
+        failed_jobs_raw="backend-unit (failure)",
+        admitted=[12, 13],
+        blocked=False,
+    )
+    assert decision["conclusive"] is True
+    assert decision["implicated"] == [12]
+    assert decision["notify"] == [12]
+
+
 def test_partial_match_is_inconclusive_and_notifies_everyone(tmp_path: Path) -> None:
     """One attributed file plus one unattributed file notifies all, blames none."""
     evidence = tmp_path / "evidence"
@@ -94,7 +111,7 @@ def test_partial_match_is_inconclusive_and_notifies_everyone(tmp_path: Path) -> 
     assert not decision["implicated"]
     assert decision["notify"] == [12, 13]
     assert "tests/unit/test_other.py" in decision["unattributed_files"]
-    assert "not touched by any admitted PR" in decision["reason"]
+    assert "not touched by or mapped to any admitted PR" in decision["reason"]
 
 
 def test_missing_shard_report_is_inconclusive(tmp_path: Path) -> None:

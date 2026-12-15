@@ -26,11 +26,14 @@ name: "Merge: Queue"
 # The override is audited on the PR and in the run, and the full validation plus
 # the head-pin and tree-equality gates still apply.
 #
-# A failed batch is REPAIRED, not re-selected: the failure triage dispatches the
-# Branch Fixer at the same batch and the implicated PRs (the admitted PRs whose
-# changed files intersect the paths named in the failing log), all with no hold
-# label, so the fix is pushed onto the PR branches and the SAME batch is composed
-# and validated again. Only a SECOND failure of the same batch halves it: the
+# A failed batch is REPAIRED, not re-selected: the failure triage consumes the
+# uploaded sanitized train-evidence reports (pytest JUnit XML / vitest JSON),
+# maps failing test files to admitted PRs whose changed files include the test
+# or a matching source module, and - ONLY when attribution is conclusive -
+# dispatches the Branch Fixer at the same batch and the implicated PRs, all with
+# no hold label, so the fix is pushed onto the PR branches and the SAME batch is
+# composed and validated again. Inconclusive attribution notifies every admitted
+# PR without blame and dispatches no repair. Only a SECOND failure of the same batch halves it: the
 # triage marks the newer half with `<!-- merge-train-halve -->`, which admission
 # treats as a one-hour deferral, so a permanently incompatible pair cannot stall
 # the queue. When more approved PRs are waiting, the run chains the next batch
@@ -602,6 +605,7 @@ jobs:
             --asset .github/workflows/merge-validate.yml \
             --asset .github/workflows/merge-diagnose.yml \
             --asset scripts/train_evidence.py \
+            --asset scripts/train_shards.py \
             --asset .github/scripts/merge_train_build.py \
             --asset .github/scripts/merge_train_admit.py \
             --asset .github/scripts/merge_train_eligibility.py \
@@ -1254,13 +1258,18 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
 
       # --- Failure path: build or validation failure -------------------------
-      # A failed batch is REPAIRED, not re-selected. The failing log is parsed
-      # for repo-relative paths, the admitted PRs whose changed files intersect
-      # those paths are the implicated set (no intersection -> the whole batch),
-      # and one durable comment per implicated PR names the failing jobs, the run
-      # URL and the files that implicated it. The Branch Fixer is dispatched once
-      # at the same batch + implicated set so the fix is pushed onto the PR
-      # branches, and the SAME batch is composed and validated again next run.
+      # A failed batch is REPAIRED, not re-selected. Attribution is decided by
+      # the executable triage helper from the sanitized train-evidence reports
+      # and each admitted PR's changed files: a failing test file is attributed
+      # when a PR changed the test itself or a source module matching the test
+      # module. A PR is implicated only on conclusive attribution; one durable
+      # comment per notified PR names the failing jobs, the run URL and the
+      # failing test files. The Branch Fixer is dispatched once at the same
+      # batch + implicated set ONLY when attribution is conclusive, so the fix
+      # is pushed onto the PR branches and the SAME batch is composed and
+      # validated again next run. Inconclusive attribution notifies the whole
+      # batch without blame and dispatches no repair. The workflow never scrapes
+      # a console log.
       #
       # No hold label is applied on a first failure. It is recorded with a
       # `<!-- merge-train-retry:1 -->` comment on every admitted PR. If the same
@@ -1269,8 +1278,9 @@ jobs:
       # batch and admission defers those PRs for one hour (the same window as the
       # hold label), so a permanently incompatible pair cannot stall the queue.
       #
-      # `main` can still be the real cause; the failing job list and the files
-      # named in the log are attached so a human or the Branch Fixer can confirm.
+      # `main` can still be the real cause; the failing job list and failing
+      # test files from the evidence are attached so a human or the Branch Fixer
+      # can confirm.
       - name: Triage build/validation failure
         id: triage_failure
         # Any non-success/non-skipped upstream outcome (failure, cancelled,

@@ -42,10 +42,14 @@ with helpers the train uses to reason about it:
     with a bounded TTL so the queue can never be wedged by stale evidence.
 
 ``attribute``
-    Map failing test files to admitted PRs conservatively. Attribution is
-    ``conclusive`` ONLY when there is test-level failure evidence and EVERY
-    failing file is touched by at least one admitted PR. Anything else is
-    unknown, and the caller must not dispatch a blanket repair for unknowns.
+    Map failing test files to admitted PRs conservatively. A failing file is
+    attributed when an admitted PR changed the test file itself OR changed a
+    source module whose stem matches the failing test module (so a source-only
+    regression of an untouched existing test can still be attributed without
+    scraping tracebacks). Attribution is ``conclusive`` ONLY when there is
+    test-level failure evidence and EVERY failing file is attributed to at
+    least one admitted PR. Anything else is unknown, and the caller must not
+    dispatch a blanket repair for unknowns.
 
 Standard library only, no network, no writes except an optional ``--out``.
 """
@@ -297,6 +301,8 @@ def collect_reports(reports: Sequence[Path], root: str, suite: str, shard: str) 
                 tests.extend(parse_vitest_json(text, root))
             else:
                 errors.append(f"unsupported report type: {name}")
+        except OSError:
+            errors.append(f"unreadable report: {name}")
         except (ET.ParseError, ValueError, json.JSONDecodeError):
             errors.append(f"unparseable report: {name}")
     tests = _dedupe(tests)
@@ -553,6 +559,79 @@ def _per_pr_files(pr_files: dict[str, Sequence[str]]) -> dict[str, set[str]]:
     return {str(num): {normalise_repo_path(f) for f in (files or [])} for num, files in pr_files.items()}
 
 
+#: Source-file extensions whose stem can be matched to a failing test module.
+_SOURCE_SUFFIXES = (".py", ".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".vue")
+
+#: Test-file suffixes stripped to derive the source-module token.
+_TEST_STEM_SUFFIXES = (".spec.ts", ".spec.tsx", ".test.ts", ".test.tsx", ".spec.js", ".spec.jsx", ".test.js", ".test.jsx", ".py")
+
+#: Scenario qualifiers commonly appended to a test module stem.
+_TEST_STEM_QUALIFIERS = ("_coverage", "_gaps", "_steps", "_property", "_sweep")
+
+
+def _source_stem(path: str) -> str:
+    """Return the lower-case module stem for a source path, or ``""``."""
+    name = path.rsplit("/", 1)[-1]
+    lowered = name.lower()
+    for suffix in _SOURCE_SUFFIXES:
+        if lowered.endswith(suffix):
+            return name[: -len(suffix)].lower()
+    return ""
+
+
+def _test_module_token(path: str) -> str:
+    """Return the source-module token a failing test path exercises."""
+    name = path.rsplit("/", 1)[-1]
+    lowered = name.lower()
+    stem = name
+    for suffix in _TEST_STEM_SUFFIXES:
+        if lowered.endswith(suffix):
+            stem = name[: -len(suffix)]
+            break
+    stem = stem.removeprefix("test_").removesuffix("_test")
+    for qualifier in _TEST_STEM_QUALIFIERS:
+        if stem.endswith(qualifier) and len(stem) > len(qualifier):
+            stem = stem[: -len(qualifier)]
+    return stem.lower()
+
+
+def _is_test_path(path: str) -> bool:
+    """Return whether ``path`` is itself a test file rather than a source module."""
+    parts = path.split("/")
+    if any(part in ("tests", "__tests__") for part in parts[:-1]):
+        return True
+    name = parts[-1]
+    lowered = name.lower()
+    if name.startswith("test_") or name.endswith("_test.py"):
+        return True
+    return any(lowered.endswith(suffix) for suffix in (".spec.ts", ".spec.tsx", ".test.ts", ".test.tsx", ".spec.js", ".test.js"))
+
+
+def _test_matches_source(failing: str, changed: str) -> bool:
+    """Return whether a changed source file can plausibly explain ``failing``.
+
+    A direct edit to the failing test file always explains it. Otherwise a
+    changed non-test source file explains it when its module stem equals the
+    test module token (``test_license.py`` -> ``license.py``, ``Badge.spec.ts``
+    -> ``Badge.vue``) or is a substantial prefix of it (``PipelineEditorView``
+    -> ``PipelineEditorViewArrangeGraph``). Unknown naming conventions stay
+    unattributed rather than guessing.
+    """
+    if changed == failing:
+        return True
+    if _is_test_path(changed):
+        return False
+    source_stem = _source_stem(changed)
+    token = _test_module_token(failing)
+    if not source_stem or not token:
+        return False
+    if source_stem == token:
+        return True
+    if len(source_stem) >= 5 and token.startswith(source_stem):
+        return True
+    return len(token) >= 5 and source_stem.startswith(token)
+
+
 def _attribution_conclusion(
     failing_files: set[str],
     unattributed: list[str],
@@ -561,10 +640,10 @@ def _attribution_conclusion(
     if not failing_files:
         return False, "no test-level failure evidence in the uploaded reports"
     if unattributed:
-        return False, f"{len(unattributed)} failing file(s) not touched by any admitted PR: {', '.join(unattributed[:5])}"
+        return False, f"{len(unattributed)} failing file(s) not touched by or mapped to any admitted PR: {', '.join(unattributed[:5])}"
     if not implicated:
         return False, "failing files could not be mapped to an admitted PR"
-    return True, "every failing file is touched by at least one admitted PR"
+    return True, "every failing file is touched by or maps to a source file changed by at least one admitted PR"
 
 
 def attribute_failures(
@@ -574,24 +653,39 @@ def attribute_failures(
     """Conservatively map failing test files to admitted PRs.
 
     ``conclusive`` is true only when there is at least one failing/error test
-    record and EVERY failing file is touched by at least one admitted PR. An
-    empty or missing failure set, or any unattributed failing file, is unknown.
+    record and EVERY failing file is attributed to at least one admitted PR -
+    either the PR touched the test file itself or it changed a source module
+    matching the failing test module's stem. An empty or missing failure set,
+    or any unattributed failing file, is unknown.
     """
     failing_files = _collect_failing_files(evidence_payloads)
     per_pr = _per_pr_files(pr_files)
     attributed: dict[str, list[int]] = {}
+    matched_sources: dict[str, list[str]] = {}
     implicated: set[int] = set()
     for failing in sorted(failing_files):
-        prs = sorted(int(num) for num, files in per_pr.items() if num.isdigit() and failing in files)
+        prs: set[int] = set()
+        sources: set[str] = set()
+        for num, files in per_pr.items():
+            if not num.isdigit():
+                continue
+            matches = [changed for changed in files if _test_matches_source(failing, changed)]
+            if not matches:
+                continue
+            prs.add(int(num))
+            sources.update(changed for changed in matches if changed != failing)
         if prs:
-            attributed[failing] = prs
+            attributed[failing] = sorted(prs)
             implicated.update(prs)
+            if sources:
+                matched_sources[failing] = sorted(sources)
     unattributed = sorted(f for f in failing_files if f not in attributed)
     conclusive, reason = _attribution_conclusion(failing_files, unattributed, implicated)
     return {
         "schema_version": SCHEMA_VERSION,
         "failing_files": sorted(failing_files),
         "attributed_files": attributed,
+        "matched_source_files": matched_sources,
         "unattributed_files": unattributed,
         "implicated": sorted(implicated),
         "conclusive": conclusive,
