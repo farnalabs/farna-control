@@ -301,6 +301,28 @@ def format_refusal(result: AlignmentResult) -> str:
     )
 
 
+def _alignment_direction_phrase(
+    skew: SkewStatus,
+    ahead: frozenset[str],
+    database_release: str | None,
+    database_release_source: str,
+    image_release: str,
+) -> str:
+    """The headline naming the skew direction and release distance."""
+    distance_phrase = f"by {skew.releases_apart} release(s)" if skew.releases_apart is not None else "(release distance unknown)"
+    if skew.direction == DIRECTION_AHEAD:
+        return f"DATABASE AHEAD: database release {database_release} is ahead of this image ({image_release}) {distance_phrase}"
+    if skew.direction == DIRECTION_BEHIND:
+        return f"DATABASE BEHIND: database release {database_release} is behind this image ({image_release}) {distance_phrase}"
+    if ahead:
+        db_label = database_release or "unrecorded"
+        return f"DATABASE AHEAD (release distance unknown): database records revision(s) not shipped by this image ({image_release}); database release {db_label}"
+    unknown_label = database_release
+    if unknown_label is None:
+        unknown_label = "unrecorded" if database_release_source == "unrecorded" else f"unrecorded ({database_release_source})"
+    return f"DATABASE RELEASE DISTANCE UNKNOWN: database release {unknown_label}, image release {image_release}"
+
+
 def _describe_alignment(
     result: AlignmentResult,
     skew: SkewStatus,
@@ -313,20 +335,7 @@ def _describe_alignment(
     ahead = result.db_revisions - result.release_revisions
     if skew.direction == DIRECTION_ALIGNED and not ahead:
         return None
-    parts: list[str] = []
-    distance_phrase = f"by {skew.releases_apart} release(s)" if skew.releases_apart is not None else "(release distance unknown)"
-    if skew.direction == DIRECTION_AHEAD:
-        parts.append(f"DATABASE AHEAD: database release {database_release} is ahead of this image ({image_release}) {distance_phrase}")
-    elif skew.direction == DIRECTION_BEHIND:
-        parts.append(f"DATABASE BEHIND: database release {database_release} is behind this image ({image_release}) {distance_phrase}")
-    elif ahead:
-        db_label = database_release or "unrecorded"
-        parts.append(f"DATABASE AHEAD (release distance unknown): database records revision(s) not shipped by this image ({image_release}); database release {db_label}")
-    else:
-        unknown_label = database_release
-        if unknown_label is None:
-            unknown_label = "unrecorded" if database_release_source == "unrecorded" else f"unrecorded ({database_release_source})"
-        parts.append(f"DATABASE RELEASE DISTANCE UNKNOWN: database release {unknown_label}, image release {image_release}")
+    parts: list[str] = [_alignment_direction_phrase(skew, ahead, database_release, database_release_source, image_release)]
     if unknown:
         parts.append(f"database records revision(s) this image does not ship: {unknown}")
     parts.append(skew.detail)
