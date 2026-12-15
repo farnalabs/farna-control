@@ -1,0 +1,793 @@
+"""Unit tests for scripts/ci_efficiency.py: metrics, gh fetch, and workflow audit.
+
+Everything here is offline: the ``gh`` runner is a fake driven through the
+public ``GhClient``/``measure`` seam, and the workflow audit runs against small
+YAML fixtures in ``tmp_path``.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from typing import Any
+from urllib.parse import parse_qs, urlparse
+
+import ci_efficiency
+import pytest
+
+# ---------------------------------------------------------------------------
+# Helpers
+# ---------------------------------------------------------------------------
+
+
+class FakeGh:
+    """In-memory stand-in for ``gh api`` used as the ``GhClient`` runner."""
+
+    def __init__(self) -> None:
+        self.workflow_runs: dict[str, list[dict[str, Any]]] = {"ci.yml": [], "merge-queue.yml": []}
+        self.latest_jobs: dict[int, list[dict[str, Any]]] = {}
+        self.attempt_conclusions: dict[tuple[int, int], str] = {}
+        self.attempt_jobs: dict[tuple[int, int], list[dict[str, Any]]] = {}
+        self.merged_prs = 0
+        self.fail_job_runs: set[int] = set()
+        self.calls: list[str] = []
+
+    def _page(self, items: list[dict[str, Any]], query: dict[str, list[str]]) -> str:
+        page = int(query.get("page", ["1"])[0])
+        per_page = int(query.get("per_page", ["100"])[0])
+        start = (page - 1) * per_page
+        return json.dumps({"total_count": len(items), "jobs": items[start : start + per_page]})
+
+    def __call__(self, args: list[str]) -> str:
+        assert args[0] == "api"
+        endpoint = args[1]
+        self.calls.append(endpoint)
+        parsed = urlparse("gh://x/" + endpoint.lstrip("/"))
+        path = parsed.path.lstrip("/")
+        query = parse_qs(parsed.query)
+
+        match = re.match(r"repos/[^/]+/[^/]+/actions/workflows/([^/]+)/runs$", path)
+        if match:
+            items = self.workflow_runs.get(match.group(1), [])
+            page = int(query.get("page", ["1"])[0])
+            per_page = int(query.get("per_page", ["100"])[0])
+            start = (page - 1) * per_page
+            return json.dumps(items[start : start + per_page])
+
+        match = re.match(r"repos/[^/]+/[^/]+/actions/runs/(\d+)/attempts/(\d+)/jobs$", path)
+        if match:
+            run_id, attempt = int(match.group(1)), int(match.group(2))
+            return self._page(self.attempt_jobs.get((run_id, attempt), []), query)
+
+        match = re.match(r"repos/[^/]+/[^/]+/actions/runs/(\d+)/attempts/(\d+)$", path)
+        if match:
+            run_id, attempt = int(match.group(1)), int(match.group(2))
+            return json.dumps({"conclusion": self.attempt_conclusions.get((run_id, attempt), "")})
+
+        match = re.match(r"repos/[^/]+/[^/]+/actions/runs/(\d+)/jobs$", path)
+        if match:
+            run_id = int(match.group(1))
+            if run_id in self.fail_job_runs:
+                raise ci_efficiency.GhError("simulated jobs API failure")
+            return self._page(self.latest_jobs.get(run_id, []), query)
+
+        if path == "search/issues":
+            return json.dumps({"total_count": self.merged_prs, "items": []})
+
+        raise AssertionError(f"unexpected gh endpoint: {endpoint}")
+
+
+def _raw_run(
+    run_id: int,
+    *,
+    conclusion: str = "success",
+    status: str = "completed",
+    event: str = "pull_request",
+    attempt: int = 1,
+    created_at: str = "2026-12-14T12:00:00Z",
+) -> dict[str, Any]:
+    return {
+        "id": run_id,
+        "run_attempt": attempt,
+        "conclusion": conclusion,
+        "status": status,
+        "event": event,
+        "created_at": created_at,
+    }
+
+
+def _raw_job(
+    name: str,
+    conclusion: str = "success",
+    *,
+    started: str | None = "2026-12-14T12:00:00Z",
+    completed: str | None = "2026-12-14T12:10:00Z",
+    steps: list[dict[str, Any]] | None = None,
+) -> dict[str, Any]:
+    return {
+        "name": name,
+        "conclusion": conclusion,
+        "started_at": started,
+        "completed_at": completed,
+        "steps": steps or [],
+    }
+
+
+def _job(name: str, conclusion: str = "success", minutes: float | None = 10.0) -> ci_efficiency.Job:
+    return ci_efficiency.Job(name=name, conclusion=conclusion, minutes=minutes)
+
+
+def _attempt(number: int, conclusion: str, jobs: tuple[ci_efficiency.Job, ...], available: bool = True) -> ci_efficiency.Attempt:
+    return ci_efficiency.Attempt(number=number, conclusion=conclusion, jobs=jobs, jobs_available=available)
+
+
+def _run(
+    *,
+    workflow: str,
+    attempts: tuple[ci_efficiency.Attempt, ...],
+    run_id: int = 1,
+    event: str = "pull_request",
+    status: str = "completed",
+    conclusion: str = "success",
+    attempt_count: int = 1,
+) -> ci_efficiency.WorkflowRun:
+    return ci_efficiency.WorkflowRun(
+        run_id=run_id,
+        workflow=workflow,
+        event=event,
+        status=status,
+        conclusion=conclusion,
+        created_at=datetime(2026, 12, 14, 12, 0, tzinfo=UTC),
+        attempt_count=attempt_count,
+        attempts=attempts,
+    )
+
+
+# ---------------------------------------------------------------------------
+# Pure metric computation
+# ---------------------------------------------------------------------------
+
+
+def test_compute_metrics_classifies_retries_noops_skips_cancellations_and_missing() -> None:
+    """Every messy run shape lands in the right bucket and no minutes vanish."""
+    runs = [
+        # PR CI: success first attempt (30 min)
+        _run(workflow="ci", attempts=(_attempt(1, "success", (_job("Lint", "success", 10.0), _job("Test", "success", 20.0))),)),
+        # PR CI: failure first attempt (5 min)
+        _run(workflow="ci", run_id=2, conclusion="failure", attempts=(_attempt(1, "failure", (_job("Test", "failure", 5.0),)),)),
+        # PR CI: cancelled first attempt (3 min)
+        _run(workflow="ci", run_id=3, conclusion="cancelled", attempts=(_attempt(1, "cancelled", (_job("Init", "cancelled", 3.0),)),)),
+        # PR CI: no-op (all jobs skipped)
+        _run(workflow="ci", run_id=4, attempts=(_attempt(1, "success", (_job("Lint", "skipped", 0.0),)),)),
+        # Non-PR CI run -> uncategorised
+        _run(workflow="ci", run_id=5, event="workflow_dispatch", attempts=(_attempt(1, "success", (_job("Lint", "success", 4.0),)),)),
+        # PR CI: retried. Attempt 1 failed (6 min), attempt 2 succeeded (4 min)
+        _run(
+            workflow="ci",
+            run_id=6,
+            attempt_count=2,
+            attempts=(
+                _attempt(1, "failure", (_job("Test", "failure", 6.0),)),
+                _attempt(2, "success", (_job("Test", "success", 4.0),)),
+            ),
+        ),
+        # PR CI: job with missing timing
+        _run(workflow="ci", run_id=7, attempts=(_attempt(1, "success", (_job("Test", "success", None),)),)),
+        # Train: active and merged first attempt (5 min)
+        _run(
+            workflow="train",
+            run_id=8,
+            event="schedule",
+            attempts=(_attempt(1, "success", (_job("Merge train: build", "success", 2.0), _job("Merge train: merge", "success", 3.0))),),
+        ),
+        # Train: active but merge failed (5 min)
+        _run(
+            workflow="train",
+            run_id=9,
+            event="schedule",
+            conclusion="failure",
+            attempts=(_attempt(1, "failure", (_job("Merge train: build", "success", 2.0), _job("Merge train: merge", "failure", 3.0))),),
+        ),
+        # Train: no-op (build skipped; eligibility gate only)
+        _run(
+            workflow="train",
+            run_id=10,
+            event="schedule",
+            attempts=(_attempt(1, "success", (_job("Merge-train eligibility gate", "success", 1.0), _job("Merge train: build", "skipped", 0.0))),),
+        ),
+        # Train: cancelled (2 min)
+        _run(
+            workflow="train",
+            run_id=11,
+            event="schedule",
+            conclusion="cancelled",
+            attempts=(_attempt(1, "cancelled", (_job("Merge train: build", "cancelled", 2.0),)),),
+        ),
+    ]
+    since = datetime(2026, 12, 14, 0, 0, tzinfo=UTC)
+    until = since + timedelta(days=1)
+
+    report = ci_efficiency.compute_metrics(
+        runs,
+        merged_prs=4,
+        since=since,
+        until=until,
+        fetch_stats=ci_efficiency._FetchStats(),
+        sample={"runs_examined": len(runs)},
+    )
+
+    pr_ci = report["pr_ci"]
+    assert pr_ci["runs"] == 7
+    assert pr_ci["first_attempt_available"] == 4
+    assert pr_ci["first_attempt_success"] == 2
+    assert pr_ci["first_attempt_failure"] == 2
+    assert pr_ci["first_attempt_success_rate"] == pytest.approx(0.5)
+    assert pr_ci["cancelled_runs"] == 1
+    assert pr_ci["noop_runs"] == 1
+    assert pr_ci["retried_runs"] == 1
+
+    train = report["train"]
+    assert train["active_first_attempts"] == 2
+    assert train["merged_first_attempt"] == 1
+    assert train["first_candidate_success_rate"] == pytest.approx(0.5)
+    assert train["noop_runs"] == 1
+    assert train["cancelled_runs"] == 1
+
+    minutes = report["runner_minutes"]
+    assert minutes["pr_ci_first_attempt"] == pytest.approx(41.0)
+    assert minutes["train_first_attempt"] == pytest.approx(10.0)
+    assert minutes["first_attempt"] == pytest.approx(51.0)
+    assert minutes["rerun"] == pytest.approx(4.0)
+    assert minutes["cancelled"] == pytest.approx(5.0)
+    assert minutes["train_noop_overhead"] == pytest.approx(1.0)
+    assert minutes["uncategorised"] == pytest.approx(4.0)
+    assert minutes["total"] == pytest.approx(65.0)
+    assert minutes["per_merged_pr"] == pytest.approx(16.25)
+    assert minutes["missing_timing_jobs"] == 1
+    assert minutes["skipped_jobs"] == 2
+
+    repeated = report["repeated_spend"]
+    assert repeated["minutes"] == pytest.approx(9.0)
+    assert repeated["rerun_minutes"] == pytest.approx(4.0)
+    assert repeated["cancelled_minutes"] == pytest.approx(5.0)
+    assert repeated["share_of_total"] == pytest.approx(0.138)
+    assert repeated["retried_runs"] == 1
+    assert repeated["cancelled_runs"] == 2
+
+    throughput = report["throughput"]
+    assert throughput["merged_prs_per_day"] == pytest.approx(4.0)
+    assert throughput["active_trains_per_day"] == pytest.approx(2.0)
+
+    uncategorised = report["uncategorised"]
+    assert uncategorised["runs"] == 1
+    assert uncategorised["jobs"] == 1
+    assert uncategorised["minutes"] == pytest.approx(4.0)
+
+    assert report["missing_data"]["first_attempt_unavailable"] == 0
+
+
+def test_compute_metrics_handles_unavailable_first_attempt_and_rates_are_none() -> None:
+    """An unreadable first attempt is counted and yields no fabricated rate."""
+    failed_attempt = _attempt(1, "", (), available=False)
+    runs = [
+        _run(workflow="ci", attempts=(failed_attempt,)),
+        _run(workflow="train", run_id=2, attempts=(failed_attempt,)),
+    ]
+    since = datetime(2026, 12, 14, 0, 0, tzinfo=UTC)
+
+    report = ci_efficiency.compute_metrics(
+        runs,
+        merged_prs=0,
+        since=since,
+        until=since + timedelta(days=1),
+        fetch_stats=ci_efficiency._FetchStats(),
+        sample={"runs_examined": 2},
+    )
+
+    assert report["pr_ci"]["first_attempt_unavailable"] == 1
+    assert report["train"]["first_attempt_unavailable"] == 1
+    assert report["pr_ci"]["first_attempt_success_rate"] is None
+    assert report["train"]["first_candidate_success_rate"] is None
+    assert report["runner_minutes"]["per_merged_pr"] is None
+    assert report["missing_data"]["first_attempt_unavailable"] == 2
+
+
+def test_compute_metrics_ignores_in_progress_runs_for_outcomes_but_keeps_spend() -> None:
+    """An in-progress run is not a decided outcome; its spent minutes still count."""
+    in_progress = _run(
+        workflow="ci",
+        status="in_progress",
+        conclusion="",
+        attempts=(_attempt(1, "", (_job("Test", "", 7.0),)),),
+    )
+    since = datetime(2026, 12, 14, 0, 0, tzinfo=UTC)
+
+    report = ci_efficiency.compute_metrics(
+        [in_progress],
+        merged_prs=1,
+        since=since,
+        until=since + timedelta(days=1),
+        fetch_stats=ci_efficiency._FetchStats(),
+        sample={"runs_examined": 1},
+    )
+
+    assert report["pr_ci"]["in_progress"] == 1
+    assert report["pr_ci"]["first_attempt_available"] == 0
+    assert report["pr_ci"]["first_attempt_success_rate"] is None
+    assert report["runner_minutes"]["pr_ci_first_attempt"] == pytest.approx(7.0)
+
+
+def test_observed_audit_counts_install_named_steps_only() -> None:
+    """Observed install steps exclude lockfile-drift wording, include real installs."""
+    steps = [
+        {"name": "Install backend deps", "conclusion": "success", "started_at": "2026-12-14T12:00:00Z", "completed_at": "2026-12-14T12:01:00Z"},
+        {"name": "Sync backend dependencies", "conclusion": "success", "started_at": "2026-12-14T12:01:00Z", "completed_at": "2026-12-14T12:02:00Z"},
+        {"name": "Check backend/uv.lock is in sync with backend/pyproject.toml", "conclusion": "success", "started_at": "2026-12-14T12:02:00Z", "completed_at": "2026-12-14T12:03:00Z"},
+        {"name": "Lint (Backend)", "conclusion": "success", "started_at": "2026-12-14T12:03:00Z", "completed_at": "2026-12-14T12:04:00Z"},
+    ]
+    raw = _raw_job("Lint (Backend)", steps=steps)
+    jobs = ci_efficiency._parse_jobs([raw])
+    run = _run(workflow="ci", attempts=(_attempt(1, "success", jobs),))
+    since = datetime(2026, 12, 14, 0, 0, tzinfo=UTC)
+
+    report = ci_efficiency.compute_metrics(
+        [run],
+        merged_prs=1,
+        since=since,
+        until=since + timedelta(days=1),
+        fetch_stats=ci_efficiency._FetchStats(),
+        sample={"runs_examined": 1},
+    )
+
+    install_steps = report["observed_audit"]["install_steps"]
+    assert install_steps.get("Install backend deps") == 1
+    assert install_steps.get("Sync backend dependencies") == 1
+    assert "Check backend/uv.lock is in sync with backend/pyproject.toml" not in install_steps
+    assert "Lint (Backend)" not in install_steps
+    assert report["observed_audit"]["install_step_seconds"] == pytest.approx(120.0)
+
+
+# ---------------------------------------------------------------------------
+# measure() over the fake gh client
+# ---------------------------------------------------------------------------
+
+
+def _measure_since() -> datetime:
+    return datetime(2026, 12, 14, 0, 0, tzinfo=UTC)
+
+
+def _measure_until() -> datetime:
+    return datetime(2026, 12, 15, 0, 0, tzinfo=UTC)
+
+
+def test_measure_fetches_bounded_window_paginates_and_reports_retries() -> None:
+    """measure sends the created bound and page params, drops out-of-window runs."""
+    fake = FakeGh()
+    fake.workflow_runs["ci.yml"] = [
+        _raw_run(101, created_at="2026-12-14T10:00:00Z", attempt=2, conclusion="success"),
+        _raw_run(102, created_at="2026-12-14T11:00:00Z"),
+        _raw_run(103, created_at="2026-12-10T11:00:00Z"),  # before the window
+    ]
+    fake.latest_jobs[101] = [_raw_job("Test (Backend) affected")]
+    fake.latest_jobs[102] = [_raw_job("Test (Backend) affected")]
+    fake.attempt_conclusions[(101, 1)] = "failure"
+    fake.attempt_jobs[(101, 1)] = [_raw_job("Test (Backend) affected", "failure")]
+    fake.workflow_runs["merge-queue.yml"] = []
+    fake.merged_prs = 3
+
+    client = ci_efficiency.GhClient(runner=fake)
+    report = ci_efficiency.measure(
+        client,
+        repo="farnalabs/farna-control",
+        since=_measure_since(),
+        until=_measure_until(),
+        max_runs=10,
+        max_pages=2,
+        max_attempt_fetches=5,
+    )
+
+    assert report["sample"]["runs_examined"] == 2
+    assert report["sample"]["ci"]["runs_selected"] == 2
+    assert report["merged_prs"] == 3
+    assert report["pr_ci"]["retried_runs"] == 1
+    assert report["pr_ci"]["first_attempt_failure"] == 1
+    assert report["pr_ci"]["first_attempt_success"] == 1
+    assert report["pr_ci"]["first_attempt_success_rate"] == pytest.approx(0.5)
+    assert report["repeated_spend"]["rerun_minutes"] == pytest.approx(10.0)
+
+    workflow_calls = [call for call in fake.calls if "/actions/workflows/ci.yml/runs" in call]
+    assert workflow_calls
+    assert all("created=%3E%3D2026-12-14" in call for call in workflow_calls)
+    assert all("per_page=100" in call for call in workflow_calls)
+    assert any("page=1" in call for call in workflow_calls)
+    assert any("/actions/runs/101/attempts/1" in call for call in fake.calls)
+
+
+def test_measure_paginates_a_full_first_page_into_the_second_page() -> None:
+    """A full first page is followed by page 2 when the page budget allows."""
+    fake = FakeGh()
+    runs: list[dict[str, Any]] = []
+    for index in range(101):
+        runs.append(_raw_run(1000 + index, created_at="2026-12-14T10:00:00Z"))
+    fake.workflow_runs["ci.yml"] = runs
+    fake.workflow_runs["merge-queue.yml"] = []
+    fake.latest_jobs[1000] = [_raw_job("Test (Backend) affected")]
+
+    client = ci_efficiency.GhClient(runner=fake)
+    report = ci_efficiency.measure(
+        client,
+        repo="farnalabs/farna-control",
+        since=_measure_since(),
+        until=_measure_until(),
+        max_runs=1,
+        max_pages=2,
+        max_attempt_fetches=0,
+    )
+
+    assert report["sample"]["ci"]["runs_listed"] == 101
+    assert report["sample"]["ci"]["pages"] == 2
+    assert report["sample"]["ci"]["listing_truncated"] is False
+    assert report["sample"]["ci"]["runs_truncated"] == 100
+    assert report["sample"]["runs_examined"] == 1
+
+
+def test_measure_records_truncation_when_page_budget_is_exhausted() -> None:
+    """Reaching max_pages on a full page marks the listing truncated, not complete."""
+    fake = FakeGh()
+    fake.workflow_runs["ci.yml"] = [_raw_run(2000 + index, created_at="2026-12-14T10:00:00Z") for index in range(101)]
+    fake.workflow_runs["merge-queue.yml"] = []
+    fake.latest_jobs[2000] = [_raw_job("Test (Backend) affected")]
+
+    client = ci_efficiency.GhClient(runner=fake)
+    report = ci_efficiency.measure(
+        client,
+        repo="farnalabs/farna-control",
+        since=_measure_since(),
+        until=_measure_until(),
+        max_runs=1,
+        max_pages=1,
+        max_attempt_fetches=0,
+    )
+
+    assert report["sample"]["ci"]["pages"] == 1
+    assert report["sample"]["ci"]["listing_truncated"] is True
+
+
+def test_measure_tolerates_jobs_api_failure_as_missing_data() -> None:
+    """A jobs API failure is tallied and does not crash the measurement."""
+    fake = FakeGh()
+    fake.workflow_runs["ci.yml"] = [_raw_run(301)]
+    fake.workflow_runs["merge-queue.yml"] = []
+    fake.fail_job_runs.add(301)
+
+    client = ci_efficiency.GhClient(runner=fake)
+    report = ci_efficiency.measure(
+        client,
+        repo="farnalabs/farna-control",
+        since=_measure_since(),
+        until=_measure_until(),
+        max_runs=5,
+        max_pages=1,
+        max_attempt_fetches=0,
+    )
+
+    assert report["missing_data"]["fetch_errors"] == 1
+    assert report["missing_data"]["attempts_unmeasured"] == 1
+    assert report["missing_data"]["first_attempt_unavailable"] == 1
+    assert report["runner_minutes"]["total"] == pytest.approx(0.0)
+
+
+def test_measure_raises_gh_error_when_workflow_listing_fails() -> None:
+    """A failed workflow listing is a hard error, not an empty result."""
+
+    def runner(args: list[str]) -> str:
+        raise ci_efficiency.GhError("rate limited")
+
+    client = ci_efficiency.GhClient(runner=runner)
+    with pytest.raises(ci_efficiency.GhError, match="rate limited"):
+        ci_efficiency.measure(
+            client,
+            repo="farnalabs/farna-control",
+            since=_measure_since(),
+            until=_measure_until(),
+            max_runs=1,
+            max_pages=1,
+            max_attempt_fetches=0,
+        )
+
+
+def test_measure_without_retries_does_not_call_attempts_endpoint() -> None:
+    """Attempt-1 runs fetch only their jobs endpoint."""
+    fake = FakeGh()
+    fake.workflow_runs["ci.yml"] = [_raw_run(401)]
+    fake.workflow_runs["merge-queue.yml"] = []
+    fake.latest_jobs[401] = [_raw_job("Test (Backend) affected")]
+
+    client = ci_efficiency.GhClient(runner=fake)
+    ci_efficiency.measure(
+        client,
+        repo="farnalabs/farna-control",
+        since=_measure_since(),
+        until=_measure_until(),
+        max_runs=5,
+        max_pages=1,
+        max_attempt_fetches=2,
+    )
+
+    assert not any("/attempts/" in call for call in fake.calls)
+
+
+# ---------------------------------------------------------------------------
+# Static workflow audit (fixtures)
+# ---------------------------------------------------------------------------
+
+
+def _write_workflow(path: Path, name: str, jobs: dict[str, Any]) -> None:
+    import yaml
+
+    path.write_text(yaml.safe_dump({"name": name, "jobs": jobs}), encoding="utf-8")
+
+
+def test_audit_workflows_classifies_parity_duplicates_and_installs(tmp_path: Path) -> None:
+    """Cross-workflow parity, a true within-workflow duplicate, and installs are distinct."""
+    workflows = tmp_path / "workflows"
+    workflows.mkdir()
+    _write_workflow(
+        workflows / "ci.yml",
+        "CI",
+        {
+            "lint": {
+                "steps": [
+                    {"uses": "astral-sh/setup-uv@sha", "with": {"enable-cache": True}},
+                    {"run": "uv sync --frozen"},
+                    {"run": "uv run ruff check ."},
+                    {"run": "uv run pytest tests/architecture/test_a.py"},
+                ]
+            },
+            "arch": {"steps": [{"run": "uv run pytest tests/architecture/"}]},
+            "dup": {"steps": [{"run": "uv run pytest tests/architecture/test_a.py"}]},
+        },
+    )
+    _write_workflow(
+        workflows / "merge-validate.yml",
+        "Train",
+        {
+            "frontend": {
+                "steps": [
+                    {"uses": "actions/setup-node@sha", "with": {"cache": "pnpm"}},
+                    {"run": "pnpm install --frozen-lockfile --ignore-scripts"},
+                    {"run": "pnpm run lint"},
+                ]
+            },
+            "backend": {"steps": [{"run": "uv sync --frozen"}, {"run": "uv run pytest tests/architecture/"}]},
+        },
+    )
+
+    audit = ci_efficiency.audit_workflows(workflows)
+
+    assert audit["workflows"] == ["ci.yml", "merge-validate.yml"]
+    assert not audit["errors"]
+
+    checks = {entry["check"]: entry for entry in audit["checks"]}
+    assert checks["pytest-suite:tests/architecture"]["classification"] == "intentional-parity"
+    assert checks["frontend-lint"]["classification"] == "single"
+    duplicate = checks["pytest-file:tests/architecture/test_a.py"]
+    assert duplicate["classification"] == "duplicate-within-workflow"
+    assert [entry["check"] for entry in audit["within_workflow_duplicates"]] == ["pytest-file:tests/architecture/test_a.py"]
+
+    installs = {entry["install"]: entry for entry in audit["installs"]}
+    assert installs["uv-sync"]["occurrence_count"] == 2
+    assert installs["uv-sync"]["classification"] == "intentional-parity: per-job isolation"
+    assert installs["pnpm-install"]["occurrence_count"] == 1
+    assert audit["cached_jobs"] == {"ci.yml": 1, "merge-validate.yml": 1}
+
+
+def test_audit_workflows_flags_a_repeated_install_in_one_job(tmp_path: Path) -> None:
+    """Two install commands in the same job are a duplicate, not isolation."""
+    workflows = tmp_path / "workflows"
+    workflows.mkdir()
+    _write_workflow(
+        workflows / "ci.yml",
+        "CI",
+        {"one": {"steps": [{"run": "uv sync --frozen"}, {"run": "uv sync --frozen --group dev"}]}},
+    )
+
+    audit = ci_efficiency.audit_workflows(workflows)
+
+    installs = {entry["install"]: entry for entry in audit["installs"]}
+    assert installs["uv-sync"]["classification"] == "duplicate: repeated within one job"
+
+
+def test_audit_workflows_flags_exact_repeated_command_line_in_one_job(tmp_path: Path) -> None:
+    """The same check command written twice in one job is surfaced."""
+    workflows = tmp_path / "workflows"
+    workflows.mkdir()
+    _write_workflow(
+        workflows / "ci.yml",
+        "CI",
+        {"one": {"steps": [{"run": "uv run ruff check .\nuv run ruff check ."}]}},
+    )
+
+    audit = ci_efficiency.audit_workflows(workflows)
+
+    assert len(audit["repeated_lines_within_job"]) == 1
+    assert audit["repeated_lines_within_job"][0]["command"] == "uv run ruff check ."
+    assert audit["repeated_lines_within_job"][0]["count"] == 2
+
+
+def test_audit_workflows_records_yaml_errors_without_crashing(tmp_path: Path) -> None:
+    """A malformed workflow is reported in errors, never silently ignored."""
+    workflows = tmp_path / "workflows"
+    workflows.mkdir()
+    (workflows / "ci.yml").write_text("jobs: [unclosed", encoding="utf-8")
+
+    audit = ci_efficiency.audit_workflows(workflows)
+
+    assert audit["errors"]
+    assert not audit["workflows"]
+
+
+def test_audit_workflows_raises_when_directory_missing(tmp_path: Path) -> None:
+    with pytest.raises(FileNotFoundError):
+        ci_efficiency.audit_workflows(tmp_path / "absent")
+
+
+def test_real_repo_audit_has_no_unexplained_within_workflow_duplicates() -> None:
+    """The checked-in workflows' repeats are all classified as intentional."""
+    audit = ci_efficiency.audit_workflows(Path(ci_efficiency.DEFAULT_WORKFLOWS_DIR))
+
+    assert audit["workflows"]
+    assert not audit["within_workflow_duplicates"]
+    assert not audit["errors"]
+
+
+# ---------------------------------------------------------------------------
+# Argument validation and CLI error paths
+# ---------------------------------------------------------------------------
+
+
+def test_history_out_without_history_in_is_a_usage_error(capsys: pytest.CaptureFixture[str], tmp_path: Path) -> None:
+    code = ci_efficiency.main(["--history-out", str(tmp_path / "out.json")])
+
+    assert code == 2
+    assert "--history-out requires --history-in" in capsys.readouterr().err
+
+
+def test_durations_out_without_artifacts_root_is_a_usage_error(capsys: pytest.CaptureFixture[str], tmp_path: Path) -> None:
+    code = ci_efficiency.main(["--durations-out", str(tmp_path / "out.json")])
+
+    assert code == 2
+    assert "--durations-out requires --artifacts-root" in capsys.readouterr().err
+
+
+def test_window_over_the_bound_is_rejected(capsys: pytest.CaptureFixture[str], tmp_path: Path) -> None:
+    workflows = tmp_path / "wf"
+    workflows.mkdir()
+    (workflows / "ci.yml").write_text("name: CI\njobs: {}\n", encoding="utf-8")
+    code = ci_efficiency.main(["--measure", "--repo", "a/b", "--since", "2026-01-01", "--until", "2026-12-01", "--workflows-dir", str(workflows)])
+
+    assert code == 2
+    assert "window exceeds" in capsys.readouterr().err
+
+
+def test_max_runs_above_the_cap_is_rejected(capsys: pytest.CaptureFixture[str]) -> None:
+    code = ci_efficiency.main(["--measure", "--max-runs", "100000"])
+
+    assert code == 2
+    assert "--max-runs must be between" in capsys.readouterr().err
+
+
+def test_invalid_since_is_a_usage_error(capsys: pytest.CaptureFixture[str], tmp_path: Path) -> None:
+    workflows = tmp_path / "wf"
+    workflows.mkdir()
+    code = ci_efficiency.main(["--measure", "--repo", "a/b", "--since", "not-a-date", "--workflows-dir", str(workflows)])
+
+    assert code == 2
+    assert "invalid date" in capsys.readouterr().err
+
+
+def test_missing_workflows_dir_exits_two(capsys: pytest.CaptureFixture[str], tmp_path: Path) -> None:
+    code = ci_efficiency.main(["--workflows-dir", str(tmp_path / "absent")])
+
+    assert code == 2
+    assert "workflows directory not found" in capsys.readouterr().err
+
+
+def test_gh_error_exits_two_with_message(capsys: pytest.CaptureFixture[str], tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A failed gh read returns exit 2 with the error on stderr, not a traceback."""
+
+    class FailingClient:
+        def paginate(self, *args: Any, **kwargs: Any) -> Any:
+            raise ci_efficiency.GhError("bad credentials")
+
+        def api(self, *args: Any, **kwargs: Any) -> Any:
+            raise ci_efficiency.GhError("bad credentials")
+
+    workflows = tmp_path / "wf"
+    workflows.mkdir()
+    (workflows / "ci.yml").write_text("name: CI\njobs: {}\n", encoding="utf-8")
+    monkeypatch.setattr(ci_efficiency, "GhClient", lambda: FailingClient())
+
+    code = ci_efficiency.main(["--measure", "--repo", "a/b", "--workflows-dir", str(workflows)])
+
+    assert code == 2
+    assert "bad credentials" in capsys.readouterr().err
+
+
+def test_audit_only_run_prints_static_report(capsys: pytest.CaptureFixture[str], tmp_path: Path) -> None:
+    """With no measurement flags, the command prints the static audit only."""
+    workflows = tmp_path / "wf"
+    workflows.mkdir()
+    (workflows / "ci.yml").write_text(
+        "name: CI\njobs:\n  lint:\n    steps:\n      - run: uv sync --frozen\n      - run: uv run ruff check .\n",
+        encoding="utf-8",
+    )
+
+    code = ci_efficiency.main(["--workflows-dir", str(workflows)])
+
+    assert code == 0
+    out = capsys.readouterr().out
+    assert "CI workflow audit" in out
+    assert "uv-sync" in out
+
+
+def test_measure_writes_json_and_summary(tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch) -> None:
+    """A successful measure writes the JSON report and appends to --summary-file."""
+    fake = FakeGh()
+    fake.workflow_runs["ci.yml"] = [_raw_run(501)]
+    fake.workflow_runs["merge-queue.yml"] = []
+    fake.latest_jobs[501] = [_raw_job("Test (Backend) affected")]
+    fake.merged_prs = 2
+    real_client_cls = ci_efficiency.GhClient
+
+    class FakeClient:
+        def paginate(self, path: str, params: Any = None, *, items_key: str | None = None, max_pages: int = 1, per_page: int = 100) -> Any:
+            client = real_client_cls(runner=fake)
+            return client.paginate(path, params, items_key=items_key, max_pages=max_pages, per_page=per_page)
+
+        def api(self, path: str, params: Any = None) -> Any:
+            client = real_client_cls(runner=fake)
+            return client.api(path, params)
+
+    workflows = tmp_path / "wf"
+    workflows.mkdir()
+    (workflows / "ci.yml").write_text("name: CI\njobs: {}\n", encoding="utf-8")
+    json_out = tmp_path / "report.json"
+    summary = tmp_path / "summary.md"
+    summary.write_text("existing\n", encoding="utf-8")
+    monkeypatch.setattr(ci_efficiency, "GhClient", FakeClient)
+
+    code = ci_efficiency.main(
+        [
+            "--measure",
+            "--repo",
+            "farnalabs/farna-control",
+            "--since",
+            "2026-12-14",
+            "--until",
+            "2026-12-15",
+            "--max-runs",
+            "5",
+            "--max-pages",
+            "1",
+            "--workflows-dir",
+            str(workflows),
+            "--json-out",
+            str(json_out),
+            "--summary-file",
+            str(summary),
+        ]
+    )
+
+    assert code == 0
+    payload = json.loads(json_out.read_text(encoding="utf-8"))
+    assert payload["repo"] == "farnalabs/farna-control"
+    assert payload["merged_prs"] == 2
+    assert "workflow_audit" in payload
+    contents = summary.read_text(encoding="utf-8")
+    assert contents.startswith("existing\n")
+    assert "CI efficiency (read-only)" in contents
+    out = capsys.readouterr().out
+    assert "CI efficiency (read-only)" in out
