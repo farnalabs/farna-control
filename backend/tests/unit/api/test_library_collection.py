@@ -41,6 +41,21 @@ _TEAM_B = uuid.UUID("00000000-0000-0000-0000-00000000000b")
 _LICENCE_GATE_MANIFESTS = {"requirements.txt": "package==1.0.0\n"}
 
 
+@pytest.fixture(autouse=True)
+def _isolate_feature_flag_overrides(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Confine every ``FeatureFlagRegistry._overrides`` write to this test.
+
+    ``_overrides`` is a process-global class-level map and ``set_override``
+    mutates it in place with no teardown, so the ``library_collection`` force-on
+    the builders below install survived into later tests in the same worker:
+    running this module then ``test_viewmodel_plan.py`` made the plan bootstrap
+    report the leaked force-on instead of the code default. ``monkeypatch``
+    installs a per-test copy of the map and restores the original on teardown,
+    so no test here can leak into another however it ends.
+    """
+    monkeypatch.setattr(FeatureFlagRegistry, "_overrides", dict(FeatureFlagRegistry._overrides))
+
+
 def _make_settings() -> Settings:
     return Settings(
         database_url="postgresql+asyncpg://localhost/test",

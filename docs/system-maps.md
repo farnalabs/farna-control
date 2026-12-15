@@ -7,7 +7,7 @@
 
 > **Alpha availability (FAR-2638).** System Maps ships at Beta and is
 > release-gated behind developer mode until then: both `/system-maps` and
-> `/system-maps/:id` are `private_preview` routes in the product manifest, so
+> `/system-maps/:id` are `unreleased` routes in the product manifest, so
 > the surface is visible only when developer mode is enabled and is never
 > exposed to ordinary Alpha users. Within that dev-mode gate the existing
 > authority still applies - authoring, discovery and publish require the
@@ -16,7 +16,7 @@
 > (`system_maps_read` + `system_maps.read`). The Beta milestone below describes
 > the remaining scope (for example improvement-loop sidecars and recommendation
 > surfaces) that must land before the routes are promoted out of
-> `private_preview`.
+> `unreleased`.
 
 ---
 

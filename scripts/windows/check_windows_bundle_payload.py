@@ -35,7 +35,7 @@ import sys
 from collections.abc import Sequence
 from pathlib import Path
 
-from farna.launcher.entry import REQUIRED_BUNDLED_BINARIES
+from farna.launcher.entry import WINDOWS_REQUIRED_BUNDLED_BINARIES
 
 # The Windows bundle always stages Windows executables, so the suffix is ``.exe``
 # regardless of the host running this gate. ``farna.launcher.platform.binary_name``
@@ -64,8 +64,13 @@ REQUIRED_LIB_GLOB = "*.dll"
 
 
 def required_executables() -> tuple[str, ...]:
-    """Return the staged executable filenames the launcher resolves at boot."""
-    return tuple(f"{name}{WINDOWS_EXE_SUFFIX}" for name in REQUIRED_BUNDLED_BINARIES)
+    """Return the staged executable filenames the Windows launcher resolves at boot.
+
+    Uses the Windows tuple explicitly (PostgreSQL + GarnetServer) rather than
+    the platform-resolved ``REQUIRED_BUNDLED_BINARIES`` so the gate asserts the
+    same layout on every host (FAR-2323).
+    """
+    return tuple(f"{name}{WINDOWS_EXE_SUFFIX}" for name in WINDOWS_REQUIRED_BUNDLED_BINARIES)
 
 
 def check_bundle(bundle: Path) -> list[str]:
@@ -95,7 +100,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         print(f"FAILED: {bundle} does not satisfy the launcher payload contract:", file=sys.stderr)
         for problem in problems:
             print(f"  - {problem}", file=sys.stderr)
-        print("Stage the whole PostgreSQL install prefix (bin, share, lib) and the Redis executables under the canonical names into <bundle>/bin.", file=sys.stderr)
+        print("Stage the whole PostgreSQL install prefix (bin, share, lib) and the Garnet publish output (GarnetServer.exe plus its runtime) into <bundle>/bin.", file=sys.stderr)
         return 1
     print(f"PASS: {bundle} satisfies the launcher payload contract ({len(required_executables())} bundled executables, PostgreSQL share/lib present).")
     return 0

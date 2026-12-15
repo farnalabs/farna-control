@@ -1033,3 +1033,17 @@ backend/tests/unit/launcher/test_supervisor_windows_supervision.py	1
 # is named modulo_saver.py, so its path contains the retired name - an internal
 # identifier, not brand copy. Count frozen at the two occurrences in that file.
 backend/tests/architecture/ticket_id_comment_baseline.txt	2
+
+# Added by FAR-3278 (two-worker capacity proof): internal identifiers, not brand
+# copy. ``modulo_runners_e2e_app`` is a test-only RLS role name,
+# ``ModuloPostgresSaver``/``modulo_saver`` are the real class/module names, and
+# ``modulo-runner-workspace`` is the production workspace network name the proof
+# deliberately must not reuse.
+backend/tests/docker/_backend_stack.py	5
+backend/tests/docker/_two_worker_harness.py	3
+backend/tests/docker/test_two_runners_capacity_e2e.py	1
+
+# Added for the SCIM error-envelope coverage tests: `urn:problem:modulo:` is the
+# RFC 9457 internal problem-type namespace pinned on the wire (the same frozen
+# `urn:problem:modulo:*` namespace as FAR-2992), not brand copy.
+backend/tests/unit/scim/test_scim_media_and_errors.py	1

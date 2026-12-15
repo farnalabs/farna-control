@@ -22,9 +22,9 @@ function adminJwt(): string {
 }
 
 test.describe('Assistant-only mode at /assistant', { tag: '@smoke' }, () => {
-  test('sidebar shows the dev-mode /admin/assistant control and hides /assistant; /assistant renders behind auth', { tag: '@smoke' }, async ({ page, env }) => {
+  test('sidebar omits the /admin/assistant row; /admin/assistant and /assistant render behind auth', { tag: '@smoke' }, async ({ page, env }) => {
     test.setTimeout(120_000)
-    test.skip(!isDevModeTarget(env), 'Assistant is dev-mode-gated (private_preview); only runs on a dev-mode target')
+    test.skip(!isDevModeTarget(env), 'Assistant is dev-mode-gated (unreleased); only runs on a dev-mode target')
 
     await authenticateSmoke(page, env)
 
@@ -38,7 +38,7 @@ test.describe('Assistant-only mode at /assistant', { tag: '@smoke' }, () => {
         status: 200,
         contentType: 'application/json',
         body: JSON.stringify({
-          flags: [],
+          flags: [{ name: 'assistant', currently_active: true }],
           license: { tier: 'team' },
           dev_mode: true,
         }),
@@ -46,7 +46,7 @@ test.describe('Assistant-only mode at /assistant', { tag: '@smoke' }, () => {
     })
 
     // The mock login token is not a JWT — swap in one with org_role 'admin'
-    // so the admin-role sidebar filter keeps /admin/assistant visible.
+    // so the admin-role router/route gates accept the /admin/assistant page.
     await page.evaluate((token) => {
       localStorage.setItem('farna_access_token', token)
     }, adminJwt())
@@ -54,20 +54,44 @@ test.describe('Assistant-only mode at /assistant', { tag: '@smoke' }, () => {
     await page.goto('/')
     await expect(page.locator('button[aria-controls="sidebar-group-configuration"]').first()).toBeVisible({ timeout: 30000 })
 
-    // Positive control: the private_preview /admin/assistant item IS in the sidebar
-    // when dev mode is on. /admin/assistant is declared
-    // `sidebar_group: configuration` in the product map, and that group starts
-    // collapsed — expand THAT group (clicking another group toggles a different
-    // section, because SidebarGroup binds both aria-expanded and the items'
-    // v-show to its own `collapsed` prop).
+    // FAR-3300 removed /admin/assistant from the CONFIGURATION group while
+    // keeping the route reachable directly and via the command palette. Expand
+    // CONFIGURATION; a member that still belongs to the group (/admin/connectors)
+    // proves the section opened, and the assistant row must be absent even with
+    // the `assistant` flag enabled and dev mode on.
     await page.click('button[aria-controls="sidebar-group-configuration"] >> nth=0')
-    await expect(page.locator('a[href="/admin/assistant"]').first()).toBeVisible()
+    await expect(page.locator('a[href="/admin/connectors"]').first()).toBeVisible()
+    await expect(page.locator('a[href="/admin/assistant"]')).toHaveCount(0)
 
-    // Negative control: /assistant is a bare route, never listed in the sidebar.
+    // /assistant is a bare route, never listed in the sidebar.
     await expect(page.locator('a[href="/assistant"]')).toHaveCount(0)
 
+    // Direct navigation to /admin/assistant still renders the config view
+    // behind the auth + feature-flag guards.
+    await page.route('**/api/v1/admin/assistant/config', (route) => {
+      route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ access_list: { user_ids: [], team_ids: [], org_roles: [] }, default_provider: 'anthropic', default_model: 'claude-sonnet-4-20250514', default_context_window: 200000, allowed_providers: ['anthropic', 'openai'], allowed_models: [], system_prompt: '', additional_guidance: '', permission_mode: 'safe', tool_permissions: {}, rate_limit_max_actions: 30, rate_limit_window_seconds: 60, auto_execute_threshold: 0.8, nogo_page_patterns: [], nogo_selector_patterns: [], allowed_selectors: [], allowed_page_patterns: [] }) })
+    })
+    await page.route('**/api/v1/admin/assistant/available-providers', (route) => {
+      route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ native: [{ id: 'anthropic', label: 'Anthropic' }, { id: 'openai', label: 'OpenAI' }], custom_types: [] }) })
+    })
+    await page.route('**/api/v1/admin/assistant/skills', (route) => {
+      route.fulfill({ status: 200, contentType: 'application/json', body: '[]' })
+    })
+    await page.route('**/api/v1/admin/assistant/context-sources', (route) => {
+      route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({}) })
+    })
+    await page.route('**/api/v1/admin/users**', (route) => {
+      route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ items: [], total: 0 }) })
+    })
+    await page.route('**/api/v1/admin/teams**', (route) => {
+      route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ items: [], total: 0 }) })
+    })
+    await page.goto('/admin/assistant')
+    await expect(page).toHaveURL(/\/admin\/assistant$/)
+    await expect(page.locator('h1')).toContainText('Assistant Configuration')
+
     // Direct navigation to /assistant renders the view behind the auth guard
-    // (dev mode is on, so the private_preview guard passes).
+    // (dev mode is on, so the unreleased guard passes).
     await page.goto('/assistant')
     await expect(page.locator('[data-testid="assistant-only-view"]')).toBeVisible()
     await expect(page.locator('[data-testid="assistant-only-banner"]')).toBeVisible()

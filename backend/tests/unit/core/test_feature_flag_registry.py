@@ -534,8 +534,13 @@ class TestUserScopedMcpKeysDefaultOn:
         ):
             assert await registry.resolve_flag("user_scoped_mcp_keys", org_id=self._ORG) is False
 
-    async def test_org_override_true_wins_over_a_disabled_catalog_row(self) -> None:
-        """An org override is the enable path even when the row is inactive."""
+    async def test_instance_kill_beats_an_org_override_true(self) -> None:
+        """FAR-3323: a catalog instance kill closes the gate for every org.
+
+        ``feature_flag_catalog.is_active = false`` is the per-install instance
+        kill switch, so an organisation override of ``true`` cannot re-enable
+        the flag — the instance layer decides it and reports ``instance``.
+        """
         session = _make_session()
         db_flags = [
             {
@@ -561,7 +566,7 @@ class TestUserScopedMcpKeysDefaultOn:
             "_get_org_override",
             new=AsyncMock(return_value=True),
         ):
-            assert await registry.resolve_flag("user_scoped_mcp_keys", org_id=self._ORG) is True
+            assert await registry.resolve_flag("user_scoped_mcp_keys", org_id=self._ORG) is False
 
 
 class TestResolveSsoUnrestrictedProvisioning:

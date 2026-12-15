@@ -904,3 +904,252 @@ and expiry, and a release sign-off recording whether the signer authored a
 change in the window. It is signed with the same Ed25519 key and verified
 offline with only the manifest and the published key; a tampered manifest fails.
 See [release-evidence.md](release-evidence.md).
+
+## Release artefact verification ladder
+
+This ladder applies to the **Latest release** - the one `/releases/latest`
+resolves to, which a candidate installer fetches - and to that release's file
+artefacts on the `bundle-v<version>` tag and on the GA `v<version>` tag that
+carries the final compose bundle. Both ship the same three anchors over their file
+artefacts. The anchors are not equally strong, so use the strongest one your trust
+assumptions allow.
+
+Three workflows publish these file artefacts, and every one of them signs: the
+`cut`/`recut` path (`release-unified.yml`), the manual recovery route
+(`bundle-release.yml`), and - for a release whose macOS notarization tickets only
+arrive after publication - the staple backstop (`macos-staple-retry.yml`), which
+regenerates `SHA256SUMS` and the manifest over the stapled DMGs and re-signs them.
+All three install the same pinned minisign 2.0.1 (hash-verified, Linux-only) and
+sign the same way. That signing logic is **inlined** in each workflow as a marked
+shell block (`# >>> far-3268 minisign install`, `# >>> far-3268 sign and verify`,
+`# >>> far-3268 verify published bytes`), not delivered through a shared action:
+each publisher checks out a historical tag, and a local action resolves from that
+tag's tree, which may predate the action or lack it entirely. The copies are held
+identical by a structural test, and the small shared action
+(`.github/actions/sign-release-checksums`) carries the same install step for the
+jobs that run on the current commit (CI and the merge train) - so the signer and
+every verifier still run the same pinned binary. The signer named in a build
+attestation is therefore whichever workflow produced that exact file; the commands
+below name all three.
+
+### What each anchor actually covers
+
+Coverage is exact, and a green result on one file says nothing about another.
+
+| File | `SHA256SUMS` (anchors 1 and 3) | Signed `RELEASE_MANIFEST.json` | Build attestation (anchor 2) |
+|---|---|---|---|
+| `farna-control-<version>-linux-amd64.tar.gz` | yes | yes | yes |
+| `FarnaControl-<version>-macos-arm64.dmg` | yes | yes | yes |
+| `FarnaControl-<version>-macos-x86_64.dmg` | yes | yes | yes |
+| `farna-control-<version>-compose.tar.gz` | yes | yes | yes |
+| `farna-control_<version>_amd64.deb` | yes | yes | yes |
+| `farna-control-<version>-windows-amd64.exe` (opt-in) | yes | yes | yes |
+| `openapi.json` | **no** | **no** | **no** |
+| `RELEASE_MANIFEST.json` and `.sig` | **no** | it is the manifest | yes |
+| `SHA256SUMS` and `SHA256SUMS.minisig` | they are the anchor | **no** | yes |
+| `minisign.pub` | **no** | **no** | **no** |
+| container images | **no** | **no** | **yes**, on the image digest (see below) |
+
+The Windows installer is opt-in (Beta scope): it is in `SHA256SUMS` and the
+manifest when the release was cut with it, and absent from both when it was not.
+The GA `v<version>` release's `SHA256SUMS` covers only its compose bundle.
+
+Four consequences worth stating plainly:
+
+- **`openapi.json` is in neither `SHA256SUMS` nor the signed manifest.** It is
+  generated during publication, after both are built, so neither can cover it. The
+  publisher proves it by published byte size only (the uploaded asset's size is
+  compared with the local file's). Treat it as a convenience copy of the schema,
+  not as a signed artefact.
+- **`RELEASE_MANIFEST.json` is not in `SHA256SUMS`, and anchors 1 and 3 do not
+  cover it.** It carries its own Ed25519 signature in
+  `RELEASE_MANIFEST.json.sig`, verified against a key built into the release
+  tooling by `scripts/install.sh` and by the release smoke workflow. That makes it
+  the stronger artefact of the two; anchors 1 and 3 exist for readers who will not
+  run that tooling.
+- **`minisign.pub` is not covered by anything.** It is the public key the
+  signature is checked against, which is why you have to check the key itself
+  (below) rather than trusting it because it arrived with the release.
+- **Container images carry their own build-provenance attestation, not a file
+  anchor.** The compose bundle references the images by tag and a tag is mutable,
+  so a checksum of the compose file cannot pin the image bytes it will pull. The
+  images are attested separately: `release-unified.yml` attests all four images
+  (`farna-control`, `backend`, `frontend` and `runner-opencode`) with
+  `actions/attest-build-provenance`, then verifies every one of them with
+  `gh attestation verify oci://<image>@<digest>` in the same run. You can verify
+  one yourself with the image command in section 2 below. This is a build
+  provenance attestation bound to the image digest, not a signature by our release
+  key, and **cosign keyless signing is not in use** (see the "Attestation scope"
+  section of [release-process.md](release-process.md)). A green result on the file
+  artefacts says nothing about the images, and a green result on an image says
+  nothing about the files.
+
+### 1. The readable script (integrity plus our signature, offline)
+
+For anyone who will not run the opaque provenance tooling, the shortest path is
+the checked-in shell script, which you can read in full before running it:
+
+    bash scripts/verify_release_checksums.sh <release-dir>
+
+`<release-dir>` must contain `SHA256SUMS`, `SHA256SUMS.minisig`, `minisign.pub`
+and the artefacts the checksums name. All four arrive with the release: the
+public key is published as a release asset, so a directory holding that release's
+downloads needs nothing added. (You can equally take `release/minisign.pub` from
+this repository.)
+
+**Prerequisites.**
+
+- **minisign 2.0.0 or later.** The published key is a minisign2 (SLH-DSA) key.
+  minisign 0.11 and 0.12, which is what most distributions ship, cannot verify
+  it: they reject a valid signature, which would read as tampering. The script
+  therefore reads `minisign -v` itself and refuses an older binary with exit `3`
+  rather than misreport a good release.
+- **`sha256sum`**, from GNU coreutils. macOS ships `shasum` instead and has no
+  `sha256sum`, so on a stock Mac run `brew install coreutils` first (or put any
+  `sha256sum` on `PATH`).
+
+**What it does, in this order** - the order matters, because a checksum list is
+not evidence until the list itself is proven:
+
+1. verifies the detached signature over `SHA256SUMS`, so the list is authentic
+   before anything consumes it;
+2. runs `sha256sum --check --strict` over every file the list names;
+3. prints the key id, **derived from the key bytes** (see below), so you have a
+   value to compare against the value published independently.
+
+**Exit codes.**
+
+| Code | Meaning |
+|---|---|
+| `0` | the signature verified and every checksum matched |
+| `1` | the signature did not verify, or a listed file did not match its checksum - the "tampered, or not the artefact we published" verdict |
+| `2` | usage error, or a required file is missing from `<release-dir>` |
+| `3` | `sha256sum` or `minisign` is missing, or `minisign` is older than 2.0.0 |
+
+**What this cannot catch: a replaced key.** The script verifies the signature
+under whichever `minisign.pub` it is handed, so an attacker who can replace a
+release's files can also replace the key and re-sign everything under their own
+key - and that verifies. The key's `untrusted comment` line is no defence either,
+because minisign ignores that line: an attacker copies the genuine comment onto
+their own key and it reads as authentic. Check the key itself, as described next.
+
+### Check the key yourself (the step the script cannot do)
+
+The script prints a **16-hex-digit key id derived from the key bytes**: it
+base64-decodes the key line, takes the 8-byte id at bytes 2..10, reverses it (the
+little-endian field, rendered as minisign prints it), and outputs uppercase hex. It
+never reads the `untrusted comment` line for the id, so an attacker who copies the
+genuine comment onto their own key still prints their own key's id.
+
+Compare that printed id - or the base64 key line itself - against a value published
+somewhere **other than the key file being validated**: the id below, or
+`release/minisign.pub` in this repository at a commit or tag you trust. The id below
+is derived from the bytes exactly as the script derives it, so an edited comment
+line cannot forge a match:
+
+    key id: AB2DF534B928FCEF
+    untrusted comment: minisign2 public key AB2DF534B928FCEF
+    U0zv/Ci5NPUtq4PhIvZ+OM6qm0h2dqYakEzRlWlUo1tTvGAksGF1YC3E
+
+A published release is re-signed whenever its bytes change. A macOS DMG is
+notarized and stapled after it is built, so when a notarization ticket only arrives
+after publication the staple backstop (`macos-staple-retry.yml`) regenerates
+`SHA256SUMS` from the stapled DMGs, makes a fresh `SHA256SUMS.minisig` over that
+list, and re-publishes them together in one clobber - so the published checksum
+list always matches the bytes on the release. That workflow is the signer of the
+regenerated `SHA256SUMS` and manifest. A signature that does not match the checksum
+list on the release is a real failure, not a version skew.
+
+### 2. Build provenance (which run and commit built each file)
+
+The release file artefacts carry GitHub build-provenance attestations
+(`openapi.json`, generated during publication, is the one exception). Verify a file
+against the workflow that produced that exact file:
+
+    # the cut/recut/GA artefacts - the Linux tarball, the compose bundle, the .deb,
+    # the Windows .exe, and (when nothing was re-stapled after publication) the DMGs
+    # and metadata:
+    gh attestation verify <file> --repo farnalabs/farna-control --signer-workflow farnalabs/farna-control/.github/workflows/release-unified.yml
+
+    # the regenerated metadata and the stapled DMGs, on a release whose macOS
+    # notarization tickets were stapled after publication:
+    gh attestation verify <file> --repo farnalabs/farna-control --signer-workflow farnalabs/farna-control/.github/workflows/macos-staple-retry.yml
+
+    # a bundle published or repaired through the manual recovery route, which signs
+    # and uploads the checksum list, its signature and the signed manifest itself:
+    gh attestation verify <file> --repo farnalabs/farna-control --signer-workflow farnalabs/farna-control/.github/workflows/bundle-release.yml
+
+    # a container image, which is attested by digest rather than as a file:
+    gh attestation verify oci://ghcr.io/farnalabs/farna-control@<digest> --repo farnalabs/farna-control --signer-workflow farnalabs/farna-control/.github/workflows/release-unified.yml
+
+`--signer-workflow` is load-bearing: it requires the attestation to have been
+produced by that exact workflow. Without it, an attestation from any workflow in
+the repository that is allowed to write attestations would satisfy the check. The
+command reports the workflow, the commit and the run that produced the file.
+
+Which workflow signed a given file is decided by the bytes, not by the release
+page:
+
+- On a release published by the normal `cut`/`recut` path, the Linux tarball, the
+  compose bundle, the `.deb`, the Windows `.exe` and (when nothing was re-stapled
+  after publication) the DMGs and the metadata carry `release-unified.yml`
+  attestations.
+- On a release whose DMGs were stapled after publication, `SHA256SUMS`,
+  `SHA256SUMS.minisig`, `RELEASE_MANIFEST.json`, `RELEASE_MANIFEST.json.sig` and
+  the re-stapled DMGs are attested by `macos-staple-retry.yml` because their bytes
+  changed; the tarball, compose bundle, `.deb` and `.exe` are byte-identical to
+  what the release run produced and keep its `release-unified.yml` attestation.
+- A bundle published or repaired by the manual recovery route carries
+  `bundle-release.yml` attestations for the bundle tarball, the checksum list, its
+  signature and the signed manifest that route uploads.
+
+A DMG that the staple helper found already notarized is not modified, but a
+repaired release re-attests the whole metadata-and-DMG set anyway. So one DMG can
+carry an attestation from **either** signer: the `release-unified.yml` one from
+publication and a `macos-staple-retry.yml` one from the repair. Either verifies the
+same bytes. Pass the `--signer-workflow` of the one you are checking, and do not
+read a missing attestation from the other as tampering.
+
+**Limit.** It proves GitHub Actions built this exact file in a specific run at a
+specific commit; it does not prove the commit's source is correct, and it puts
+GitHub's attestation service in the trust path (a third party), unlike the offline
+anchors. It also needs network access and the `gh` CLI. Use it to answer "did
+Farna Labs really build this, and from where", not "is the code good".
+
+### 3. Checksum plus signature, by hand (the primitives the script wraps)
+
+Anchors 1 and 3 reduce to two commands you can run yourself. Run them in this
+order, which is exactly what the script does - prove the list, then use it:
+
+    minisign -V -p minisign.pub -m SHA256SUMS -x SHA256SUMS.minisig
+    sha256sum --check --strict SHA256SUMS
+
+`minisign` confirms the checksum list carries a valid signature under the
+published key; `sha256sum` confirms every listed file matches that now-proven
+list. The same minisign 2.0.0-or-later requirement and the same coreutils
+prerequisite apply, and the same caveat about checking the key itself applies:
+verify `minisign.pub` against the key id above before you trust what these
+commands report.
+
+**Limit.** Same as anchor 1: integrity of the files and authorship of the checksum
+list by our key - not build provenance, and not a statement about the container
+images.
+
+### What reproducible builds would add, and whether we can reach it
+
+Even the anchors above ask you to trust that *we* (or CI acting for us) produced the
+stated bytes from the stated source. Reproducible builds remove that last step of trust:
+you rebuild from the published source and get a byte-identical artefact, so you verify
+the binary by construction rather than by the builder's word.
+
+We do **not** currently produce bit-for-bit reproducible release artefacts, and we do not
+claim to. The macOS installers are notarized by Apple (notarization changes the shipped
+bytes) and so cannot be reproducible as published; the Linux tarball, `.deb` and compose
+bundle embed build timestamps and are built on ephemeral runners with a moving toolchain,
+with no pinned build image, no `SOURCE_DATE_EPOCH` discipline and no rebuild-and-compare
+step. Reaching reproducibility for the non-notarized artefacts would need a pinned
+toolchain image, per-format determinism flags, deterministic archive ordering and a CI
+job that rebuilds and asserts the hash. Until that exists, the honest claim for release
+artefacts is **provenance, integrity and authorship** - not reproducibility. (The evidence
+*pack* documented above uses "reproducibility" for re-deriving its audit chain, not for
+rebuilding a binary; do not read one as the other.)

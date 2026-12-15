@@ -1,0 +1,10 @@
+# FAR-3268: the release-checksum fixture is verified by EXACT bytes - SHA256SUMS
+# records each artefact's digest and SHA256SUMS.minisig signs SHA256SUMS itself.
+# The repository root sets `* text=auto eol=lf`, which would rewrite line
+# endings in these files; mark them non-text so a checkout can never change a
+# byte and silently invalidate the fixture.
+artefact.bin -text
+artefact-two.bin -text
+SHA256SUMS -text
+SHA256SUMS.minisig -text
+minisign.pub -text

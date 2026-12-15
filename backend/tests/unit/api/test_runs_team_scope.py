@@ -235,9 +235,9 @@ class TestTriggerRunTeamScope:
         try:
             client = TestClient(app)
             with (
-                patch("farna.api.routes.runs.get_pipeline", return_value=pipeline),
-                patch("farna.api.routes.runs.create_snapshot_from_live_graph", return_value=_make_snapshot()),
-                patch("farna.api.routes.runs.create_run", return_value=run),
+                patch("farna.api.services.run_application.get_pipeline", return_value=pipeline),
+                patch("farna.api.services.run_application.create_snapshot_from_live_graph", return_value=_make_snapshot()),
+                patch("farna.api.services.run_application.create_run", return_value=run),
                 patch("farna.api.routes.runs.dispatch_run", new_callable=AsyncMock),
                 patch("farna.api.routes.runs.set_rls_org"),
             ):
@@ -284,9 +284,9 @@ class TestTriggerRunTeamScope:
         try:
             client = TestClient(app)
             with (
-                patch("farna.api.routes.runs.get_pipeline", return_value=pipeline),
-                patch("farna.api.routes.runs.create_snapshot_from_live_graph", return_value=_make_snapshot()),
-                patch("farna.api.routes.runs.create_run", return_value=run),
+                patch("farna.api.services.run_application.get_pipeline", return_value=pipeline),
+                patch("farna.api.services.run_application.create_snapshot_from_live_graph", return_value=_make_snapshot()),
+                patch("farna.api.services.run_application.create_run", return_value=run),
                 patch("farna.api.routes.runs.dispatch_run", new_callable=AsyncMock),
                 patch("farna.api.routes.runs.set_rls_org"),
             ):
@@ -314,9 +314,9 @@ class TestTriggerRunTeamScope:
         try:
             client = TestClient(app)
             with (
-                patch("farna.api.routes.runs.get_pipeline", return_value=pipeline),
-                patch("farna.api.routes.runs.create_snapshot_from_live_graph", return_value=_make_snapshot()),
-                patch("farna.api.routes.runs.create_run", return_value=run),
+                patch("farna.api.services.run_application.get_pipeline", return_value=pipeline),
+                patch("farna.api.services.run_application.create_snapshot_from_live_graph", return_value=_make_snapshot()),
+                patch("farna.api.services.run_application.create_run", return_value=run),
                 patch("farna.api.routes.runs.dispatch_run", new_callable=AsyncMock),
                 patch("farna.api.routes.runs.set_rls_org"),
             ):

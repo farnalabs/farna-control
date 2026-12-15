@@ -54,7 +54,7 @@
         <div v-if="isAuto === false" class="flex flex-wrap items-center gap-x-4 gap-y-2 pt-1">
           <Button
             as="a"
-            :href="pricingUrl"
+            :href="PRICING_URL"
             target="_blank"
             rel="noopener noreferrer"
             data-testid="licence-renewal-renew-link"
@@ -149,7 +149,7 @@
         </Button>
         <Button
           as="a"
-          :href="pricingUrl"
+          :href="PRICING_URL"
           target="_blank"
           rel="noopener noreferrer"
           class="flex-1 justify-center"
@@ -168,6 +168,7 @@ import { useI18n } from 'vue-i18n'
 import Button from '../ui/Button.vue'
 import Dialog from 'primevue/dialog'
 import { format, parseISO } from 'date-fns'
+import { PRICING_URL } from '../../lib/pricing'
 import type { components } from '../../lib/api/schema'
 
 type LicenseStatus = components['schemas']['LicenseStatusResponse']
@@ -182,7 +183,6 @@ const emit = defineEmits<{
 
 const { t } = useI18n()
 
-const pricingUrl = 'https://farna.dev/control/pricing/'
 const graceDialogOpen = ref(false)
 
 const state = computed(() => props.status.licence_state)

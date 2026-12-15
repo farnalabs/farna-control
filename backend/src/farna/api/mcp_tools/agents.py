@@ -441,7 +441,12 @@ async def list_feature_flags() -> dict[str, Any]:
         # tokens always fail it.
         _check_agent_tool_scope("list_feature_flags")
 
-        from farna.core.feature_flags import FeatureFlagRegistry, resolve_effective_license, resolve_flag_state
+        from farna.core.feature_flags import (
+            FeatureFlagRegistry,
+            feature_overrides_from_settings,
+            resolve_effective_license,
+            resolve_flag_for_plan,
+        )
         from farna.core.license import get_license, verify_license_key
         from farna.db.crud.organisation import get_organisation
 
@@ -470,13 +475,10 @@ async def list_feature_flags() -> dict[str, Any]:
             registry = await FeatureFlagRegistry.from_db(s, plan_ctx.tier(), has_license_key=has_key)
 
             # Best-effort overlay of the org's per-flag overrides (same
-            # semantics as the REST endpoint); a failed read falls back to
-            # the registry defaults rather than failing the request.
-            org_overrides: dict[str, bool] = {}
-            if isinstance(org_settings, dict):
-                raw_overrides = org_settings.get("feature_overrides")
-                if isinstance(raw_overrides, dict):
-                    org_overrides = {k: bool(v) for k, v in raw_overrides.items()}
+            # semantics as the REST endpoint); the shared reader accepts both
+            # the canonical position enum (off/available/on) and legacy
+            # booleans, drops junk, and falls back to the registry defaults.
+            org_overrides = feature_overrides_from_settings(org_settings)
 
         internal_lifecycle_access = _mcp_internal_lifecycle_map_access()
         return {
@@ -491,7 +493,12 @@ async def list_feature_flags() -> dict[str, Any]:
                     "name": f.name,
                     "description": f.description,
                     "tier": f.tier,
-                    "currently_active": resolve_flag_state(f.name, f.currently_active, org_overrides.get(f.name)).active,
+                    "currently_active": resolve_flag_for_plan(
+                        plan_ctx,
+                        f.name,
+                        org_overrides.get(f.name),
+                        instance_active=f.currently_active,
+                    ).active,
                     "depends_on": f.depends_on,
                 }
                 for f in registry.list_flags()

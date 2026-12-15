@@ -44,7 +44,14 @@
           <template #option="{ option }">
             <SvgIcon :name="option.value.icon" class="h-4 w-4 shrink-0 text-muted-foreground" />
             <span class="flex-1 truncate">{{ option.value.label }}</span>
-            <span class="shrink-0 text-xs text-muted-foreground">{{ option.value.section }}</span>
+            <span
+              v-if="option.value.lockedReason"
+              class="shrink-0 text-xs text-muted-foreground"
+              :data-locked-reason="option.value.lockedReason"
+            >
+              {{ lockedReasonLabel(option.value.lockedReason) }}
+            </span>
+            <span v-else class="shrink-0 text-xs text-muted-foreground">{{ option.value.section }}</span>
           </template>
         </Listbox>
       </div>
@@ -59,8 +66,17 @@
 import { ref, computed, onMounted, onUnmounted, watch, nextTick } from 'vue'
 import { useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
-import { getNavGroups, getVisibleNavGroups, type NavItem, type NavVisibilityContext } from '../config/navigation'
+import {
+  getManifestRouteCandidates,
+  getNavGroups,
+  getVisibleNavGroups,
+  type ManifestRouteCandidate,
+  type NavItem,
+  type NavVisibilityContext,
+} from '../config/navigation'
 import { api } from '../lib/api/client'
+import { usePlanStore } from '../stores/planStore'
+import { decideRoleTierVisibility, featureLockReason, type FeatureLockedReason } from '../router/roleTierVisibility'
 import SvgIcon from './SvgIcon.vue'
 import Input from './ui/Input.vue'
 import Listbox, { type ListboxExposed, type ListboxOption } from './ui/Listbox.vue'
@@ -71,6 +87,13 @@ interface SearchItem {
   path: string
   icon: string
   section: string
+  /**
+   * Present when the route exists and its guards allow the caller, but the
+   * route's feature flag resolves disabled. The row stays searchable and
+   * carries the resolved `LockedRouteView` reason; the
+   * router guard lands the caller on the locked page with the same reason.
+   */
+  lockedReason?: FeatureLockedReason
   /**
    * Instance-level pages (manifest `system_admin_only`) are not sidebar items,
    * so the nav-membership gate in `searchItems` cannot see their gate. Such an
@@ -89,7 +112,8 @@ interface SearchItem {
 }
 
 const router = useRouter()
-const { t } = useI18n()
+const { t, te } = useI18n()
+const planStore = usePlanStore()
 const navContext = useNavVisibilityContext()
 const isOpen = ref(false)
 const query = ref('')
@@ -98,15 +122,23 @@ const inputRef = ref<InstanceType<typeof Input> | null>(null)
 const dialogRef = ref<HTMLDialogElement | null>(null)
 const listboxRef = ref<ListboxExposed | null>(null)
 
+// FAR-3299: the candidate set is EVERY concrete manifest route, not the
+// sidebar's visible list — a route removed from the nav (or hidden from it)
+// stays searchable, and a route the guards refuse is filtered out by the same
+// decision the router enforces. Parameters are resolved once from the static
+// manifest; each render evaluates the caller's guards against it.
+const manifestRouteCandidates = getManifestRouteCandidates()
+const manifestRoutePaths = new Set(manifestRouteCandidates.map((candidate) => candidate.path))
+
 // Sections are the manifest's sidebar-group labels (FAR-2605: pipelines,
 // controls, runs, configuration, administration, system), so a result never
-// advertises a group the sidebar no longer has. The pinned Dashboard sits above
-// the groups and borrows the closest one. Every curated `path` below is a real
-// route the app serves (FAR-2616): there is no /settings hub, so no Settings
-// entry is curated, and no /admin/system hub, so the System entry points at
-// the deployment-wide page /admin/system/config. Each section resolves through
-// $t() against the same labelKey the sidebar group uses, so the palette never
-// drifts into hardcoded English.
+// advertises a group the sidebar no longer has. A route with no owning group
+// falls back to a generic section label rather than a blank one. Every curated
+// `path` below is a real route the app serves (FAR-2616): there is no
+// /settings hub, so no Settings entry is curated, and no /admin/system hub, so
+// the System entry points at the deployment-wide page /admin/system/config.
+// Each section resolves through $t() against the same labelKey the sidebar
+// group uses, so the palette never drifts into hardcoded English.
 const paletteExtras: SearchItem[] = [
   { label: 'Dashboard', path: '/', icon: 'LayoutDashboard', section: t('components.SidebarNav.group_pipelines') },
   { label: 'Pipelines', path: '/pipelines', icon: 'GitFork', section: t('components.SidebarNav.group_pipelines') },
@@ -187,28 +219,103 @@ function extraIsVisible(
   return !(hasNavItem && !visiblePaths.has(extra.path))
 }
 
+function candidateLabel(candidate: ManifestRouteCandidate): string {
+  if (candidate.labelKey && te(candidate.labelKey)) return t(candidate.labelKey)
+  return candidate.label
+}
+
+function candidateSection(candidate: ManifestRouteCandidate): string {
+  if (candidate.sectionLabelKey && te(candidate.sectionLabelKey)) return t(candidate.sectionLabelKey)
+  return candidate.section || t('components.CommandPalette.section_pages')
+}
+
+/**
+ * Apply the router guard's predicates to one manifest candidate: the
+ * role/entitlement/system-admin/permission/visibility decision (the pure
+ * `decideRoleTierVisibility` the navigation guard drives) and then the
+ * feature-flag gate. A gate refusal removes the row; a disabled flag keeps the
+ * row and names the resolved `LockedRouteView` reason so the caller
+ * is never offered a link that silently bounces.
+ */
+function evaluateCandidate(
+  candidate: ManifestRouteCandidate,
+  ctx: NavVisibilityContext,
+): { allowed: boolean; lockedReason?: FeatureLockedReason } {
+  const meta = candidate.meta
+  // The palette is a nav surface: like the sidebar, it must not offer a paid
+  // capability while the plan is unresolved (the sidebar hides the item until
+  // the licence answer lands). The router guard deliberately fails open for a
+  // direct deep link, so this check cannot be left to the decision below.
+  if (meta.requiredEntitlement && !ctx.planLoaded) return { allowed: false }
+  const requiredPermissions = meta.requiredPermissions
+  const hasRequiredPermission = !requiredPermissions?.length
+    ? true
+    : requiredPermissions.some((permission) => ctx.userPermissions.includes(permission))
+  const decision = decideRoleTierVisibility({
+    meta: {
+      requiresSystemAdmin: meta.requiresSystemAdmin,
+      requiredRoles: meta.requiredRoles,
+      requiredEntitlement: meta.requiredEntitlement,
+      visibility: meta.visibility,
+    },
+    isSystemAdmin: ctx.isSystemAdmin,
+    orgRole: ctx.userRole,
+    hasRequiredPermission,
+    plan: {
+      loaded: ctx.planLoaded,
+      devMode: ctx.devMode,
+      isDemoSession: ctx.isDemoSession,
+      hasEntitlement: ctx.isEntitlementGranted,
+    },
+  })
+  if (decision.outcome !== 'allow') return { allowed: false }
+
+  const flag = meta.featureFlag
+  if (!flag) return { allowed: true }
+  const resolved = planStore.resolveFeatureFlag(flag)
+  if (resolved.enabled) return { allowed: true }
+  // `entitled` cannot reach here; it is the enabled case.
+  const reason = resolved.reason === 'entitled' ? 'unknown' : resolved.reason
+  return { allowed: true, lockedReason: featureLockReason(reason) }
+}
+
+function lockedReasonLabel(reason: FeatureLockedReason): string {
+  switch (reason) {
+    case 'feature_organisation':
+      return t('components.CommandPalette.reason_feature_organisation')
+    case 'feature_instance':
+      return t('components.CommandPalette.reason_feature_instance')
+    case 'feature_unknown':
+      return t('components.CommandPalette.reason_feature_unknown')
+  }
+}
+
 const searchItems = computed<SearchItem[]>(() => {
   const seen = new Set<string>()
   const items: SearchItem[] = []
   const ctx = navContext.value
-  const visibleGroups = getVisibleNavGroups(ctx)
-  const visiblePaths = new Set(visibleGroups.flatMap((g) => g.items.map((i) => i.to)))
-  for (const group of visibleGroups) {
-    for (const navItem of group.items) {
-      const path = navItem.to
-      if (seen.has(path)) continue
-      seen.add(path)
-      items.push({
-        label: navItem.label,
-        path,
-        icon: navItem.icon,
-        section: group.label,
-      })
-    }
+  const allowedManifestPaths = new Set<string>()
+  for (const candidate of manifestRouteCandidates) {
+    const evaluation = evaluateCandidate(candidate, ctx)
+    if (!evaluation.allowed) continue
+    seen.add(candidate.path)
+    allowedManifestPaths.add(candidate.path)
+    items.push({
+      label: candidateLabel(candidate),
+      path: candidate.path,
+      icon: candidate.icon,
+      section: candidateSection(candidate),
+      ...(evaluation.lockedReason ? { lockedReason: evaluation.lockedReason } : {}),
+    })
   }
   const extras: SearchItem[] = [...paletteExtras, ...agentEditItems.value]
+  const visibleGroups = getVisibleNavGroups(ctx)
+  const visiblePaths = new Set(visibleGroups.flatMap((g) => g.items.map((i) => i.to)))
   const rawItems = getNavGroups().flatMap((g) => g.items)
   for (const extra of extras) {
+    // A curated path that IS a manifest route obeys that route's guards: an
+    // extra must never re-surface a route the guards refused.
+    if (manifestRoutePaths.has(extra.path) && !allowedManifestPaths.has(extra.path)) continue
     if (!extraIsVisible(extra, ctx, seen, rawItems, visiblePaths)) continue
     seen.add(extra.path)
     items.push(extra)

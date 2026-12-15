@@ -219,7 +219,7 @@ describe('DashboardView', () => {
   })
 
   it('hides System Overview from a non-developer account even with the read permission (FAR-2638)', async () => {
-    // System Maps is release-gated (`private_preview`) until Beta, so the
+    // System Maps is release-gated (`unreleased`) until Beta, so the
     // dashboard entry point must be hidden exactly as the route is. The
     // viewer-floor `system_maps.read` permission still resolves
     // `systemMapsEnabled` true here, which is the whole point: pre-fix this

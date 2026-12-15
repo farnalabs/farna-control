@@ -85,9 +85,15 @@ def read(path: str) -> str:
 
 
 def location_blocks(text: str) -> list[tuple[str, str]]:
-    """Return [(location selector, block body)] for every ``location ... { }``."""
+    """Return [(location selector, block body)] for every ``location ... { }``.
+
+    The selector keeps its modifier (``=``, ``^~``, ``~``, ``~*``) so a
+    modifier-prefixed location such as ``location ^~ /scim/`` is matched rather
+    than silently skipped - a skipped location is a backend proxy whose marker
+    the loop below would never validate.
+    """
     blocks: list[tuple[str, str]] = []
-    for match in re.finditer(r"\blocation\s+([^\s{]+)\s*\{", text):
+    for match in re.finditer(r"\blocation\s+(?:(=|\^~|~\*|~)\s+)?([^\s{]+)\s*\{", text):
         depth = 1
         index = match.end()
         while index < len(text) and depth:
@@ -96,7 +102,9 @@ def location_blocks(text: str) -> list[tuple[str, str]]:
             elif text[index] == "}":
                 depth -= 1
             index += 1
-        blocks.append((match.group(1), text[match.end() : index - 1]))
+        modifier, uri = match.group(1), match.group(2)
+        selector = f"{modifier} {uri}" if modifier else uri
+        blocks.append((selector, text[match.end() : index - 1]))
     return blocks
 
 
@@ -108,6 +116,15 @@ proxied = [
 ]
 if not proxied:
     raise SystemExit("all-in-one.conf has no backend proxy location - unexpected")
+# Every backend proxy_pass must be captured by a location block. A mismatch
+# means a location modifier was skipped, so that block's marker would go
+# unchecked (the exact bug a bare `[^\s{]+` regex has on `location ^~ /scim/`).
+backend_proxy_passes = bundled.count("proxy_pass http://127.0.0.1:8000;")
+if len(proxied) != backend_proxy_passes:
+    raise SystemExit(
+        f"all-in-one.conf has {backend_proxy_passes} backend proxy_pass directive(s) "
+        f"but the location parse captured {len(proxied)} - a location modifier is being skipped"
+    )
 for selector, body in proxied:
     if MARKER not in body:
         raise SystemExit(f"all-in-one.conf location {selector!r} proxies to the backend but does not set {MARKER!r}")

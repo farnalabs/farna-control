@@ -238,8 +238,8 @@ def test_graph_root_registry_routes_match_manifest():
     - **soundness** — every route named in the index exists in the manifest and is
       tagged with the feature on that line (no stale/foreign routes);
     - **completeness** — every route the manifest exposes *publicly* (visibility is
-      not ``private_preview``) is named on its feature's line. Features whose whole
-      surface is ``private_preview`` (``feat-assistant``, ``feat-plugins``,
+      not ``unreleased``) is named on its feature's line. Features whose whole
+      surface is ``unreleased`` (``feat-assistant``, ``feat-plugins``,
       ``feat-feedback``) still list their routes, so this only constrains public
       routes; deferred routes may legitimately be summarised in prose instead.
     """
@@ -265,7 +265,7 @@ def test_graph_root_registry_routes_match_manifest():
     missing: dict[str, list[str]] = {}
     for feature, entries in by_feature.items():
         listed = set(listing.get(feature, []))
-        public = {path for path, visibility in entries if visibility != "private_preview"}
+        public = {path for path, visibility in entries if visibility != "unreleased"}
         gap = public - listed
         if gap:
             missing[feature] = sorted(gap)

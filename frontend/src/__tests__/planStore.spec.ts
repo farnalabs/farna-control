@@ -12,10 +12,15 @@ import type { EventBusEvent } from '../types/events'
 const mockPlanResponse = {
   license: { tier: 'team', expires_at: '2026-12-31T23:59:59Z', org_id: 'Acme Corp' },
   dev_mode: false,
+  // FAR-3311: every payload flag carries `source`, the layer that decided its
+  // effective `currently_active`. The real `GET /api/v1/plan` always sends it;
+  // a payload that predates the field, and a first-paint cached value (which
+  // stores booleans only), are the fallback cases pinned in the
+  // `resolveFeatureFlag` block below.
   flags: [
-    { name: 'parallel_branches', description: 'Parallel branches', tier: 'team', currently_active: true, depends_on: null },
-    { name: 'eval_system', description: 'Eval system', tier: 'team', currently_active: false, depends_on: null },
-    { name: 'hitl_reviews', description: 'HITL gates', tier: 'community', currently_active: true, depends_on: null },
+    { name: 'parallel_branches', description: 'Parallel branches', tier: 'team', currently_active: true, depends_on: null, source: 'default' },
+    { name: 'eval_system', description: 'Eval system', tier: 'team', currently_active: false, depends_on: null, source: 'instance' },
+    { name: 'hitl_reviews', description: 'HITL gates', tier: 'community', currently_active: true, depends_on: null, source: 'default' },
   ],
 }
 
@@ -199,8 +204,25 @@ describe('usePlanStore', () => {
 
   // FAR-3298: the read boundary answers with a REASON, so a gate or a route
   // guard can tell a failed plan read from an administrator-disabled flag.
+  // FAR-3311: the reason now comes from the payload's per-flag `source`
+  // instead of being inferred from the folded boolean.
   // `featureEnabled` is the boolean projection of the same resolution.
   describe('resolveFeatureFlag', () => {
+    /** The mocked GET, typed without a new `any` (eslint-suppressions ratchet). */
+    type GetMock = ReturnType<typeof vi.fn>
+
+    /** Serve ONE plan payload (plus the shared tiers catalogue). */
+    async function servePlan(flags: Array<Record<string, unknown>>) {
+      const { api } = await import('../lib/api/client')
+      const getMock = api.GET as unknown as GetMock
+      getMock.mockImplementation((path: string) => {
+        if (path === '/api/v1/plan') {
+          return Promise.resolve({ data: { ...mockPlanResponse, flags }, error: null })
+        }
+        return Promise.resolve({ data: mockTiersResponse, error: null })
+      })
+    }
+
     it('reports entitled for a flag the resolved payload turns on', async () => {
       const store = usePlanStore()
       await store.fetchPlan()
@@ -212,7 +234,9 @@ describe('usePlanStore', () => {
       })
     })
 
-    it('reports disabled-by-instance for a flag the payload turns off', async () => {
+    it('reads an instance-level disable from the payload source', async () => {
+      // `eval_system` comes back off with `source: 'instance'` — a system
+      // switch on this deployment decided it.
       const store = usePlanStore()
       await store.fetchPlan()
 
@@ -223,7 +247,54 @@ describe('usePlanStore', () => {
       })
     })
 
-    it('reports disabled-by-organisation only when an org override says so', async () => {
+    it('reads an organisation disable from the payload source alone', async () => {
+      // The case FAR-3298 could not answer: a non-admin caller never loads the
+      // admin-gated org-override map, so the source field is the ONLY evidence
+      // that the ORGANISATION turned the flag off rather than the instance.
+      await servePlan([
+        { name: 'parallel_branches', description: 'Parallel branches', tier: 'team', currently_active: false, depends_on: null, source: 'organisation' },
+      ])
+      const store = usePlanStore()
+      await store.fetchPlan()
+
+      // The map really is empty: the attribution came from the payload.
+      expect(store.orgOverrides.parallel_branches).toBeUndefined()
+      expect(store.resolveFeatureFlag('parallel_branches')).toEqual({
+        name: 'parallel_branches',
+        enabled: false,
+        reason: 'disabled-by-organisation',
+      })
+    })
+
+    it('treats a default-source disable as above the organisation, not unknown', async () => {
+      // `default` means no overlay decided it and the flag's own state is off.
+      // That is not an organisation disable, and it is not unresolved either.
+      await servePlan([
+        { name: 'eval_system', description: 'Eval system', tier: 'team', currently_active: false, depends_on: null, source: 'default' },
+      ])
+      const store = usePlanStore()
+      await store.fetchPlan()
+
+      expect(store.resolveFeatureFlag('eval_system').reason).toBe('disabled-by-instance')
+    })
+
+    it('reports entitled, never organisation, when the org position turns a flag on', async () => {
+      // An org override can ENABLE a default-off flag; an enabled flag has one
+      // reason, so the source must not leak into the reason here.
+      await servePlan([
+        { name: 'eval_system', description: 'Eval system', tier: 'team', currently_active: true, depends_on: null, source: 'organisation' },
+      ])
+      const store = usePlanStore()
+      await store.fetchPlan()
+
+      expect(store.resolveFeatureFlag('eval_system')).toEqual({
+        name: 'eval_system',
+        enabled: true,
+        reason: 'entitled',
+      })
+    })
+
+    it('prefers a live org override over the payload the write postdates', async () => {
       const store = usePlanStore()
       await store.fetchPlan()
       store.orgOverrides.parallel_branches = false
@@ -231,6 +302,35 @@ describe('usePlanStore', () => {
       expect(store.resolveFeatureFlag('parallel_branches').reason).toBe('disabled-by-organisation')
       // The org override also wins over an active flag.
       expect(store.resolveFeatureFlag('parallel_branches').enabled).toBe(false)
+    })
+
+    it('falls back to the folded boolean when the payload carries no source', async () => {
+      // An older instance's payload predates the field, and the first-paint
+      // cache persists booleans without provenance. A missing field must make
+      // the resolver FALL BACK for that flag — never guess a provenance.
+      await servePlan([
+        { name: 'parallel_branches', description: 'Parallel branches', tier: 'team', currently_active: true, depends_on: null },
+        { name: 'eval_system', description: 'Eval system', tier: 'team', currently_active: false, depends_on: null },
+      ])
+      const store = usePlanStore()
+      await store.fetchPlan()
+
+      expect(store.resolveFeatureFlag('eval_system')).toEqual({
+        name: 'eval_system',
+        enabled: false,
+        reason: 'disabled-by-instance',
+      })
+      expect(store.resolveFeatureFlag('parallel_branches').reason).toBe('entitled')
+    })
+
+    it('falls back for a first-paint cached value, which carries no provenance', () => {
+      // The cache stores the folded boolean, so a cached `false` could be an
+      // organisation disable. Without the field the resolver must keep the
+      // conservative pre-FAR-3311 answer rather than blaming the organisation.
+      const store = usePlanStore()
+      store.$patch({ features: { eval_system: false }, flagsSource: 'cache' })
+
+      expect(store.resolveFeatureFlag('eval_system').reason).toBe('disabled-by-instance')
     })
 
     it('reports unknown when the plan request settled without a payload', () => {

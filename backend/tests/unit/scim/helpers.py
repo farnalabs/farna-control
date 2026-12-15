@@ -5,6 +5,8 @@ from datetime import UTC, datetime
 from typing import TYPE_CHECKING
 from unittest.mock import AsyncMock, MagicMock
 
+from httpx import Response
+
 if TYPE_CHECKING:
     from farna.settings import Settings
 
@@ -13,6 +15,11 @@ ORG_ID = uuid.UUID("00000000-0000-0000-0000-000000000001")
 USER_ID = uuid.UUID("00000000-0000-0000-0000-000000000002")
 TEAM_ID = uuid.UUID("00000000-0000-0000-0000-000000000003")
 NOW = datetime(2025, 1, 1, tzinfo=UTC)
+
+#: The one media type every SCIM response must carry (FAR-3224).
+SCIM_MEDIA_TYPE = "application/scim+json"
+#: RFC 7644's error document schema URN.
+SCIM_ERROR_SCHEMA_URN = "urn:ietf:params:scim:api:messages:2.0:Error"
 
 SCIM_TOKEN = "test-scim-token-12345"
 AUTH_HEADERS = {"Authorization": f"Bearer {SCIM_TOKEN}"}
@@ -128,8 +135,11 @@ def make_membership(**overrides: object) -> MagicMock:
     membership = MagicMock()
     membership.id = overrides.get("id", uuid.uuid4())
     membership.team_id = overrides.get("team_id", TEAM_ID)
-    membership.user_id = overrides.get("user_id", USER_ID)
-    membership.role = overrides.get("role", "member")
+    membership.account_id = overrides.get("account_id", overrides.get("user_id", USER_ID))
+    membership.user_id = overrides.get("user_id", membership.account_id)
+    # FAR-3230: a team membership role must be one ck_team_memberships_role
+    # accepts (viewer | runner | operator) — "member" violates the CHECK.
+    membership.role = overrides.get("role", "viewer")
     membership.created_at = overrides.get("created_at", NOW)
     return membership
 
@@ -146,3 +156,39 @@ def only_org_owns(user_id: uuid.UUID) -> object:
         return default_user if uid == user_id else None
 
     return _get_user
+
+
+def assert_scim_media_type(response: Response) -> None:
+    """Assert the response carries ``application/scim+json``.
+
+    A ``charset`` parameter is allowed (the RFC permits it); the media type
+    itself is not optional.
+    """
+    content_type = response.headers["content-type"]
+    assert content_type.split(";")[0].strip() == SCIM_MEDIA_TYPE
+
+
+def assert_scim_error(
+    response: Response,
+    status_code: int,
+    *,
+    scim_type: str | None = None,
+) -> dict[str, object]:
+    """Assert a complete RFC 7644 error document and return its body.
+
+    A SCIM error is the *only* accepted failure shape on the surface: the body
+    must be the Error schema with a STRING ``status``, and it must never be the
+    application's Problem Details body (which carries ``type``/``title``).
+    ``scim_type`` is the exact keyword to expect; the default of ``None``
+    asserts the keyword is absent (the RFC omits it when none applies).
+    """
+    assert response.status_code == status_code, response.text
+    assert_scim_media_type(response)
+    body = response.json()
+    assert body["schemas"] == [SCIM_ERROR_SCHEMA_URN]
+    assert body["status"] == str(status_code)
+    assert isinstance(body["detail"], str)
+    assert body["detail"]
+    assert "type" not in body, "RFC 7807 problem body leaked on the SCIM surface"
+    assert body.get("scimType") == scim_type
+    return body

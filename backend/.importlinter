@@ -12,7 +12,10 @@ forbidden_modules =
 ignore_imports =
     farna.api.main -> farna.core.pipeline_engine.modulo_saver
     farna.api.routes.runs -> farna.core.dispatch
-    farna.api.routes.runs -> farna.core.trigger_engine
+    # The run-admission use case (trigger rate limiting included) moved out of
+    # the route module into the run-start application service, so the
+    # trigger_engine seam is now reached from the facade rather than the route.
+    farna.api.services.run_application -> farna.core.trigger_engine
     farna.api.routes.hitl -> farna.core.pipeline_engine.executor
     farna.api.routes.webhooks -> farna.core.dispatch
     farna.api.routes.webhooks -> farna.core.trigger_engine

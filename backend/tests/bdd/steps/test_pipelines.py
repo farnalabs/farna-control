@@ -316,7 +316,7 @@ def crud_get_url(client, url: str, request: pytest.FixtureRequest, patches: list
         list_module = "farna.api.routes.pipelines.list_pipelines"
     elif "runs" in actual_url:
         rls_module = "farna.api.routes.runs.set_rls_org"
-        get_module = "farna.api.routes.runs.get_pipeline"  # runs imports get_pipeline too
+        get_module = "farna.api.services.run_application.get_pipeline"  # the run-start facade owns this binding
         list_module = None
     else:
         rls_module = "farna.api.routes.pipelines.set_rls_org"
@@ -421,13 +421,13 @@ def run_trigger_run(client, url: str, request: pytest.FixtureRequest, patches: l
 
     _patch_set_rls(patches, "farna.api.routes.runs.set_rls_org")
 
-    # get_pipeline in the runs module
-    _patch_get_pipeline(patches, "farna.api.routes.runs.get_pipeline", mock_pipeline)
+    # get_pipeline in the run-start service
+    _patch_get_pipeline(patches, "farna.api.services.run_application.get_pipeline", mock_pipeline)
 
-    # create_snapshot_from_live_graph in the runs module
+    # create_snapshot_from_live_graph in the run-start service
     mock_snapshot = make_mock_snapshot()
     patcher = patch(
-        "farna.api.routes.runs.create_snapshot_from_live_graph",
+        "farna.api.services.run_application.create_snapshot_from_live_graph",
         new_callable=AsyncMock,
         return_value=mock_snapshot,
     )
@@ -451,7 +451,7 @@ def run_trigger_run(client, url: str, request: pytest.FixtureRequest, patches: l
     active_run = getattr(request.node, "_mock_run", None)
     capacity_deferred = max_concurrent is not None and active_run is not None and active_run.status in PIPELINE_CAPACITY_STATUSES
 
-    # create_run in the runs module. The run is created exactly as production
+    # create_run in the run-start service. The run is created exactly as production
     # does — ``pending``, with no capacity marker (``create_run`` never parks).
     # When the declared active run has filled the cap, the DISPATCH-time gate is
     # what stamps the reason marker; we resolve that marker through the REAL
@@ -472,7 +472,7 @@ def run_trigger_run(client, url: str, request: pytest.FixtureRequest, patches: l
         mock_run.error_detail = park_detail
     request.node._mock_run = mock_run
     patcher = patch(
-        "farna.api.routes.runs.create_run",
+        "farna.api.services.run_application.create_run",
         new_callable=AsyncMock,
         return_value=mock_run,
     )
@@ -615,13 +615,13 @@ def trigger_with_run_context(client, branch: str, request: pytest.FixtureRequest
     request.node._mock_pipeline = mock_pipeline
 
     _patch_set_rls(patches, "farna.api.routes.runs.set_rls_org")
-    _patch_get_pipeline(patches, "farna.api.routes.runs.get_pipeline", mock_pipeline)
+    _patch_get_pipeline(patches, "farna.api.services.run_application.get_pipeline", mock_pipeline)
 
     mock_snapshot = make_mock_snapshot(
         run_context_defaults={"branch": mock_pipeline.run_context_defaults.get("branch", "main")},
     )
     patcher = patch(
-        "farna.api.routes.runs.create_snapshot_from_live_graph",
+        "farna.api.services.run_application.create_snapshot_from_live_graph",
         new_callable=AsyncMock,
         return_value=mock_snapshot,
     )
@@ -638,7 +638,7 @@ def trigger_with_run_context(client, branch: str, request: pytest.FixtureRequest
     mock_run = make_mock_run(pipeline_id=mock_pipeline.id, status="pending")
     request.node._mock_run = mock_run
     patcher = patch(
-        "farna.api.routes.runs.create_run",
+        "farna.api.services.run_application.create_run",
         new_callable=AsyncMock,
         return_value=mock_run,
     )
@@ -1818,17 +1818,17 @@ def start_run_creates_snapshot(pipeline_name: str, client, request: pytest.Fixtu
     request.node._mock_snapshot = mock_snap
 
     _patch_set_rls(patches, "farna.api.routes.runs.set_rls_org")
-    p1 = patch("farna.api.routes.runs.get_pipeline", new_callable=AsyncMock, return_value=pipeline)
+    p1 = patch("farna.api.services.run_application.get_pipeline", new_callable=AsyncMock, return_value=pipeline)
     p1.start()
     patches.append(p1)
     p2 = patch(
-        "farna.api.routes.runs.create_snapshot_from_live_graph",
+        "farna.api.services.run_application.create_snapshot_from_live_graph",
         new_callable=AsyncMock,
         return_value=mock_snap,
     )
     p2.start()
     patches.append(p2)
-    p3 = patch("farna.api.routes.runs.create_run", new_callable=AsyncMock, return_value=mock_run)
+    p3 = patch("farna.api.services.run_application.create_run", new_callable=AsyncMock, return_value=mock_run)
     p3.start()
     patches.append(p3)
     p4 = patch("farna.api.routes.runs.dispatch_run", new_callable=AsyncMock)

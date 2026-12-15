@@ -16,18 +16,22 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 from sqlalchemy.exc import SQLAlchemyError
 
-from farna.api.dependencies import require_org_feature
+from farna.api.dependencies import _org_feature_resolution, require_org_feature
 from farna.api.models.problem import ProblemException
 
 _ORG_ID = uuid.UUID("00000000-0000-0000-0000-000000000001")
 
 
 class _Plan:
-    def __init__(self, enabled: bool) -> None:
+    def __init__(self, enabled: bool, *, instance_available: bool = True) -> None:
         self._enabled = enabled
+        self._instance_available = instance_available
 
     def feature_enabled(self, name: str) -> bool:
         return self._enabled
+
+    def instance_available(self, name: str) -> bool:
+        return self._instance_available
 
     def tier(self) -> str:
         return "community"
@@ -92,3 +96,24 @@ async def test_principal_without_an_org_uses_the_plan_default() -> None:
 
     lookup.assert_not_awaited()
     assert result is None
+
+
+async def test_catalog_instance_kill_beats_an_org_enable_with_source_instance() -> None:
+    """FAR-3323 review: the REST org gate reads the instance layer, so a
+    catalog-killed flag stays disabled with source ``instance`` even when the
+    organisation override is ``true``."""
+    plan = _Plan(True, instance_available=False)
+    org = _org({"system_maps": True})
+    with patch("farna.db.crud.organisation.get_organisation", AsyncMock(return_value=org)):
+        resolution = await _org_feature_resolution("system_maps", plan, _principal(), _session())
+
+    assert resolution is not None
+    assert resolution.active is False
+    assert resolution.source == "instance"
+
+    with (
+        patch("farna.db.crud.organisation.get_organisation", AsyncMock(return_value=org)),
+        pytest.raises(ProblemException) as exc,
+    ):
+        await _check()(plan, _principal(), _session())
+    assert exc.value.status_code == 402

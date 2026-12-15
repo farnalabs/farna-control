@@ -176,7 +176,7 @@ export function setAccessToken(token: string): void {
   // or a fresh demo hand-off) supersedes all prior demo state: the demo marker
   // must never survive into a real session (a two-tab race would otherwise
   // leave a real token flagged as demo — demo banner on a real session,
-  // private_preview nav hidden, auto-login recovery wrongly suppressed), and
+  // unreleased nav hidden, auto-login recovery wrongly suppressed), and
   // the demo-end tombstone only gates auto-login until the next successful
   // auth of any kind. The demo hand-off sets the marker AFTER this call, so
   // the default is "a new token is not a demo session unless the hand-off

@@ -2511,7 +2511,7 @@ export default {
       "mode_deterministic": "Deterministic",
       "deterministic_hint": "Use authorised organisation data without a model-generated enhancement.",
       "mode_ai_assisted": "AI-assisted",
-      "beta_private_preview": "Beta · private preview",
+      "beta_unreleased": "Beta · not yet released",
       "ai_assisted_hint": "Adds a model-generated enhancement that must pass the selected eval gate.",
       "ai_gate_explanation": "Choose an authorised model backend and model-judge eval. The candidate is blocked unless it passes the configured evaluation gate.",
       "model_backend_label": "Model backend",
@@ -2520,7 +2520,7 @@ export default {
       "select_eval_judge": "Select a model-judge eval",
       "loading_ai_options": "Loading authorised AI discovery options…",
       "ai_options_unavailable": "AI discovery options could not be loaded. Check your connection and try again from this panel.",
-       "ai_options_private_preview": "AI-assisted discovery is unavailable for this account. It is limited to the internal private preview.",
+       "ai_options_unreleased": "AI-assisted discovery is unavailable for this account. It is not yet released and is reachable only in developer mode.",
        "ai_options_unavailable_private": "AI-assisted discovery is unavailable for this account or workspace.",
       "internal_probe_required": "An internal-access check is required before AI-assisted discovery can run.",
       "ai_needs_model_backend": "AI-assisted discovery needs an active organisation model backend. Configure one, then reopen this panel.",
@@ -2712,7 +2712,7 @@ export default {
       "inactive": "Inactive",
       "expires": "Expires",
       "developer_mode": "Developer Mode",
-      "developer_mode_description": "When enabled, preview/in-development features are shown in the sidebar. When disabled, they are hidden from all users.",
+      "developer_mode_description": "When enabled, not-yet-released features are shown in the sidebar. When disabled, they are hidden from all users.",
       "toggle_flag": "Toggle {name}",
       "depends_on": "Depends on {value}",
       "no_flags_in_tier": "No flags in this tier.",
@@ -4706,7 +4706,14 @@ export default {
       "submitting_button": "Setting password...",
       "success_message": "Your account is ready! Redirecting you to sign in...",
       "existing_success_message": "Membership added. Use your existing password to sign in.",
-      "invalid_token_error": "Invalid or expired invitation."
+      "invalid_token_error": "Invalid or expired invitation.",
+      "checking": "Checking your invitation...",
+      "valid_summary": "You were invited as {email} to {organisation}.",
+      "expired": "This invitation link has expired. Ask your administrator for a fresh one.",
+      "used": "This invitation has already been used. Sign in instead.",
+      "sign_in": "Sign in",
+      "revoked": "This invitation has been revoked. Ask your administrator for a fresh one.",
+      "not_found": "This invitation link is not valid. Ask your administrator for a fresh link."
     },
     "SettingsTeamsView": {
       "page_title": "Teams",
@@ -6275,13 +6282,16 @@ export default {
     },
     "SidebarLink": {
       "preview": "Preview",
-      "dev_preview": "Dev Preview",
-      "in_dev": "In Dev"
+      "unreleased": "Not yet released"
     },
     "CommandPalette": {
       "label": "Command palette",
       "search_placeholder": "Search pages...",
-      "no_results": "No results found"
+      "no_results": "No results found",
+      "section_pages": "Pages",
+      "reason_feature_instance": "Disabled",
+      "reason_feature_organisation": "Disabled for your organization",
+      "reason_feature_unknown": "Availability unknown"
     },
     "JsonViewer": {
       "copy": "Copy",

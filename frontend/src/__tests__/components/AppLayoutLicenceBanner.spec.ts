@@ -6,12 +6,24 @@ import { nextTick } from 'vue'
 import AppLayout from '../../components/AppLayout.vue'
 import { api, getAccessToken } from '../../lib/api/client'
 
+// The subset of the current route the shell reads (and a test mutates).
+interface FakeRoute {
+  path: string
+  fullPath: string
+  name: string
+  params: Record<string, never>
+  query: Record<string, never>
+  hash: string
+  matched: unknown[]
+  meta: Record<string, never>
+}
+
 // Mutable current route so a test can place the shell on a route that is NOT
 // the licence page. Hoisted because AppLayout transitively imports the app's
 // router module, which builds its router at IMPORT time — before this module's
 // body would otherwise have initialised these.
 const { mockRoute, routerPush, mockRouter } = vi.hoisted(() => {
-  const mockRoute: Record<string, any> = {
+  const mockRoute: FakeRoute = {
     path: '/pipelines',
     fullPath: '/pipelines',
     name: 'pipelines',
