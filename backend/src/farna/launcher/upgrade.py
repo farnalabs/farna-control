@@ -2079,6 +2079,23 @@ def _bundle_alembic_revisions(bundle_dir: Path) -> set[str]:
         return set()
 
 
+def _bundle_release(bundle_dir: Path) -> str | None:
+    """The target bundle's release token from its root ``VERSION`` file, else ``None``.
+
+    The bundle build writes ``bundle-v<version>`` at the bundle root. This is
+    the release the bundle IS: a bundle ships every revision back to the
+    baseline (spanning several releases) and may carry an untagged head
+    revision, so the release cannot be inferred from the migration tree.
+    """
+    try:
+        raw = (bundle_dir / "VERSION").read_text(encoding="utf-8").strip()
+    except (OSError, UnicodeDecodeError):
+        return None
+    if not raw:
+        return None
+    return normalise_version(raw)
+
+
 def _release_for_revisions(revisions: list[str]) -> str | None:
     """Map a revision set to ONE release via the generated record, else ``None``.
 
@@ -2126,6 +2143,10 @@ def check_no_downgrade(
     An UNREADABLE target tree is a different case: with no target revisions
     nothing can be compared, so refusing would abort a legitimate install with
     a misleading error. That is undecidable, not skew: log it and proceed.
+
+    *target_release* names the bundle being upgraded to; when omitted it is
+    read from the bundle's root ``VERSION`` file. Only when that is missing does
+    the target fall back to a release derived from the revision tree.
     """
     target_heads = _bundle_alembic_revisions(bundle_dir)
     if not target_heads:
@@ -2140,7 +2161,8 @@ def check_no_downgrade(
     unknown = [head for head in db_heads if head == "unknown"]
     if not db_heads or len(unknown) == len(db_heads):
         raise UpgradeError("cannot verify the database's migration revision(s): neither the live probe nor the pre-upgrade snapshot recorded them - refusing the downgrade check blind")
-    _report_release_skew(db_heads, sorted(target_heads), target_release)
+    resolved_target = target_release if target_release is not None else _bundle_release(bundle_dir)
+    _report_release_skew(db_heads, sorted(target_heads), resolved_target)
 
 
 def _report_release_skew(db_heads: list[str], target_heads: list[str], target_release: str | None) -> None:

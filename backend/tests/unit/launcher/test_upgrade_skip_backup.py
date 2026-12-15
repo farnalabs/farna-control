@@ -310,6 +310,36 @@ class TestThePendingCheckCannotBeBypassed:
         assert self.dumps == [tmp_path]
         assert "upgrade.skew_reported" in caplog.text
 
+    def test_a_direct_dump_without_release_names_the_bundle_release_from_its_version_file(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture) -> None:
+        """A realistic multi-release bundle with an unmapped head still reports a real distance.
+
+        ``pre_upgrade_dump`` called with only ``target_bundle`` (a direct
+        caller, no ``--release``) resolves the target from the bundle's VERSION
+        file, not from the multi-release migration tree whose revisions span
+        several releases plus the untagged 0379.
+        """
+        bundle = tmp_path / "bundle"
+        versions_dir = bundle / "backend" / "src" / "farna" / "db" / "migrations" / "versions"
+        versions_dir.mkdir(parents=True)
+        (bundle / "VERSION").write_text("bundle-v0.4.9\n", encoding="utf-8")
+        chain = [
+            ("0373_licence_gate", None),
+            ("0376_run_events", "0373_licence_gate"),
+            ("0378_hitl_claims_pending_expiry_redrive", "0376_run_events"),
+            ("0379_schema_release_identity", "0378_hitl_claims_pending_expiry_redrive"),
+        ]
+        for revision, down_revision in chain:
+            down = repr(down_revision) if down_revision is not None else "None"
+            (versions_dir / f"{revision}.py").write_text(f"revision = {revision!r}\ndown_revision = {down}\n", encoding="utf-8")
+        monkeypatch.setattr(upgrade_module, "_database_revisions", lambda _url, **_kwargs: ["0378_hitl_claims_pending_expiry_redrive"])
+        monkeypatch.setattr(upgrade_module, "check_no_downgrade", _REAL_CHECK_NO_DOWNGRADE)
+        with caplog.at_level("WARNING", logger="farna.launcher.upgrade"):
+            snapshot = upgrade_module.pre_upgrade_dump(tmp_path / "data", target_bundle=bundle)
+        assert snapshot is not None
+        assert "direction=ahead" in caplog.text
+        assert "releases_apart=1" in caplog.text
+        assert "target_release=0.4.9" in caplog.text
+
     def test_an_unreadable_live_probe_still_dumps(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         """The guard cannot decide, so it must not refuse: dump, then let the boot decide."""
         monkeypatch.setattr(upgrade_module, "_database_revisions", lambda _url, **_kwargs: ["unknown"])

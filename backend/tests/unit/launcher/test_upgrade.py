@@ -3265,3 +3265,40 @@ def test_report_skew_aligned_logs_nothing(tmp_path: Path, monkeypatch: pytest.Mo
     with caplog.at_level(logging.INFO, logger="farna.launcher.upgrade"):
         upgrade_module.check_no_downgrade(["0378_hitl_claims_pending_expiry_redrive"], None, bundle_dir, target_release="0.4.10")
     assert "upgrade.skew_reported" not in caplog.text
+
+
+def _write_realistic_bundle_tree(bundle_dir: Path, release: str) -> None:
+    versions_dir = bundle_dir / "backend" / "src" / "farna" / "db" / "migrations" / "versions"
+    versions_dir.mkdir(parents=True)
+    (bundle_dir / "VERSION").write_text(f"bundle-v{release}\n", encoding="utf-8")
+    chain = [
+        ("0373_licence_gate", None),
+        ("0376_run_events", "0373_licence_gate"),
+        ("0378_hitl_claims_pending_expiry_redrive", "0376_run_events"),
+        ("0379_schema_release_identity", "0378_hitl_claims_pending_expiry_redrive"),
+    ]
+    for revision, down_revision in chain:
+        down = repr(down_revision) if down_revision is not None else "None"
+        (versions_dir / f"{revision}.py").write_text(f"revision = {revision!r}\ndown_revision = {down}\n", encoding="utf-8")
+
+
+def test_report_skew_resolves_target_release_from_bundle_version_with_a_multi_release_tree(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
+    """A bundle ships every revision back to baseline plus an untagged head.
+
+    The installer path passes ``--release``/``--target-bundle``, but a
+    direct ``pre_upgrade_dump`` call without an explicit release must still name
+    the target from the bundle's VERSION file: a revision-derived release is
+    unknowable across the multi-release tree and the unmapped head 0379.
+    """
+    from farna.launcher import upgrade as upgrade_module
+
+    bundle_dir = tmp_path / "bundle"
+    _write_realistic_bundle_tree(bundle_dir, "0.4.9")
+    revisions = upgrade_module._bundle_alembic_revisions(bundle_dir)
+    assert {"0373_licence_gate", "0378_hitl_claims_pending_expiry_redrive", "0379_schema_release_identity"} <= revisions
+    assert upgrade_module._release_for_revisions(sorted(revisions)) is None
+    with caplog.at_level(logging.WARNING, logger="farna.launcher.upgrade"):
+        upgrade_module.check_no_downgrade(["0378_hitl_claims_pending_expiry_redrive"], None, bundle_dir)
+    assert "direction=ahead" in caplog.text
+    assert "releases_apart=1" in caplog.text
+    assert "target_release=0.4.9" in caplog.text

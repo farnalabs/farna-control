@@ -41,7 +41,7 @@ The harness:
 | Id | Assertion | Expected |
 |---|---|---|
 | A-from-serves | FROM serves reads (GET pipeline) and writes (POST schema) against the new schema, through real endpoints. | pass |
-| A-from-readiness | FROM's readiness body is internally consistent with its own checks (a database ahead of the image is expected to report `migrations: degraded`, not to crash). | pass |
+| A-from-readiness | FROM's readiness body is internally consistent with its own checks (a database ahead of the image is expected to report the `schema_alignment` sub-check degraded with the release distance, never unavailable, not to crash). | pass |
 | B-handover | A run FROM started and left parked is handed over and completed by TO, with exactly one review (no duplicate side effect). | pass |
 | B-queue-shared | The FROM runs worker is frozen (`SIGSTOP`, proven by `/proc/<pid>/stat` state `T`); a run enqueued by FROM is then drained by TO on the shared Redis queue, exactly once. | pass |
 | C-events-across-reconnect | A client that read run events from FROM, disconnected, then reconnected to TO receives the run's events across the gap. | **fail (today)** |
@@ -113,10 +113,13 @@ Supporting evidence recorded by the run:
 
 - Database before migration `0373_licence_gate`; TO image head
   `0375_eval_collection_pins`; database after migration `0375_eval_collection_pins`.
-- FROM readiness after migration: HTTP 200, aggregate `degraded`; the only
-  degraded checks are `migrations` (image revision lag, expected for a database
-  ahead of the image) and `break_glass` (advisory when no break-glass secrets are
-  configured). No check is `unavailable`, so readiness stays HTTP 200.
+- FROM readiness after migration (recorded on the pre-ADR-072 0.3.335 image,
+  where revision lag surfaced on the `migrations` check): HTTP 200, aggregate
+  `degraded`; the only degraded checks are `migrations` and `break_glass`
+  (advisory when no break-glass secrets are configured). Current ADR-072 images
+  report the skew on the `schema_alignment` sub-check with the direction and
+  release distance instead. No check is `unavailable`, so readiness stays HTTP
+  200.
 - Seeded state: the completed run is still `complete` through both releases, the
   pipeline keeps its `organisation_id`, the pre-migration API key still
   authenticates (`GET /api/v1/pipelines` → 200), and the probe row still reads
@@ -145,10 +148,11 @@ Supporting evidence recorded by the run:
      claimed until run events are shared (Redis relay wired, or the ring/state
      persisted and replayable across processes).
 2. **The readiness skew policy for a database ahead of the image is decided in
-   ADR 072 (assertion A).** FROM keeps serving and stays HTTP 200, reporting
-   `migrations: degraded` and the `schema_alignment` sub-check degraded with the
-   direction and release distance
-   (`backend/src/farna/api/routes/health.py::_check_schema_alignment`). Skew is
+   ADR 072 (assertion A).** FROM keeps serving and stays HTTP 200, reporting the
+   `schema_alignment` sub-check degraded with the direction and release distance
+   (`backend/src/farna/api/routes/health.py::_check_schema_alignment`); the
+   `migrations` sub-check keeps its own at-head/pending question and no longer
+   reports revision lag. Skew is
    degraded-only and never escalates readiness to unavailable; only a genuine
    read failure or a missing release identity advances the grace-tier counter. A
    *restarted* FROM instance no longer refuses at startup:
