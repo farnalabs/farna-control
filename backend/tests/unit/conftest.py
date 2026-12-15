@@ -40,6 +40,30 @@ def _restore_app_dependency_overrides() -> Generator[None, None, None]:
 
 
 @pytest.fixture(autouse=True)
+def _restore_feature_flag_overrides() -> Generator[None, None, None]:
+    """Restore the class-level FeatureFlagRegistry overrides after every unit test.
+
+    ``FeatureFlagRegistry._overrides`` is a process-global ClassVar. A test that
+    calls ``set_override`` without clearing it leaks the flag state into every
+    later test in the same xdist worker (the merge train's backend-unit shard 1
+    saw ``library_collection`` leak from the library-collection route tests into
+    the plan-bootstrap test). Snapshot the mapping before each test and restore
+    it afterwards; refresh the process-global registry so its per-flag state
+    matches the restored map.
+    """
+    from farna.core import feature_flags as feature_flags_module
+
+    registry_cls = feature_flags_module.FeatureFlagRegistry
+    baseline = dict(registry_cls._overrides)
+    yield
+    registry_cls._overrides.clear()
+    registry_cls._overrides.update(baseline)
+    registry = feature_flags_module._registry
+    if registry is not None:
+        registry.refresh(registry.current_tier, registry.has_license_key, registry.entitlements)
+
+
+@pytest.fixture(autouse=True)
 def _isolated_audit_session(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> Generator[None, None, None]:
     """Route the ``audited(...)`` fresh-session write to an in-memory double.
 
