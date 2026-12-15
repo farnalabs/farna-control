@@ -450,8 +450,8 @@ try {
     # Staging must fail loudly, not silently produce a bundle, when the backend
     # source has no alembic.ini.
     $fxBackendNoAlembic = [System.IO.Path]::Combine($stagedFixtureDir, 'backend-no-alembic')
-    New-Item -ItemType Directory -Path ([System.IO.Path]::Combine($fxBackendNoAlembic, 'src', 'modulo')) -Force | Out-Null
-    [System.IO.File]::WriteAllText([System.IO.Path]::Combine($fxBackendNoAlembic, 'src', 'modulo', '__init__.py'), '')
+    New-Item -ItemType Directory -Path ([System.IO.Path]::Combine($fxBackendNoAlembic, 'src', 'farna')) -Force | Out-Null
+    [System.IO.File]::WriteAllText([System.IO.Path]::Combine($fxBackendNoAlembic, 'src', 'farna', '__init__.py'), '')
     $alembicMissingRejected = $false
     try {
         & {
