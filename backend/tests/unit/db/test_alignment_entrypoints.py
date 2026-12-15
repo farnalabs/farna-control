@@ -338,6 +338,7 @@ _FLY_RELEASE_PYTHON_STUB = """#!/bin/sh
 printf 'python %s\\n' "$*" >> "${STUB_LOG:?}"
 case "$*" in
   *farna.db.alignment*--report*) printf '%s\\n' "${STUB_ALIGN:-}" ;;
+  *farna.launcher.policy*) printf 'SLIDING_WINDOW_S=300\\nSLIDING_CRASH_LIMIT=5\\nSLIDING_RESTART_SLEEP_S=1\\n' ;;
 esac
 exit 0
 """
@@ -397,3 +398,42 @@ def test_fly_release_skips_migration_when_database_is_ahead(
         assert not _alembic_calls(calls), f"the Fly release command must NOT migrate when the database is ahead; calls={calls!r}"
         assert "SKIP MIGRATION" in result.stderr
         assert "AHEAD" in result.stderr
+
+
+@pytest.mark.posix_only
+def test_fly_machine_entrypoint_skips_migration_when_database_is_ahead(tmp_path: Path) -> None:
+    """EXECUTE ``deploy/fly/entrypoint.sh`` with stubbed binaries.
+
+    ADR 072 Decision 3: the per-machine boot must honour the reporter's
+    ``ahead`` verdict and skip its fallback loop instead of running
+    ``alembic upgrade heads`` against a schema this image does not own.
+    """
+    stub_bin = tmp_path / "bin"
+    stub_bin.mkdir()
+    log_path = tmp_path / "calls.log"
+    _write_stub(stub_bin, "python3", _FLY_RELEASE_PYTHON_STUB)
+    for name in ("alembic", "nginx", "uvicorn"):
+        _write_stub(stub_bin, name, _LOG_STUB.format(name=name))
+
+    env = {
+        "PATH": os.pathsep.join((str(stub_bin), "/usr/bin", "/bin")),
+        "STUB_LOG": str(log_path),
+        "STUB_ALIGN": "ahead",
+        "HOME": str(tmp_path / "home"),
+        "FARNA_CONTROL_VERSION": "0.4.9",
+    }
+    result = subprocess.run(  # noqa: S603 - fixed argv, the shipped entrypoint under test
+        ["/bin/bash", str(_FLY_ENTRYPOINT)],
+        check=False,
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert result.returncode == 0, f"deploy/fly/entrypoint.sh must exit 0; rc={result.returncode}\nstdout:\n{result.stdout}\nstderr:\n{result.stderr}"
+
+    calls = log_path.read_text(encoding="utf-8").splitlines() if log_path.exists() else []
+    assert not _alembic_calls(calls), f"the Fly machine entrypoint must NOT migrate when the database is ahead; calls={calls!r}"
+    assert any(call.startswith("uvicorn ") for call in calls), f"the Fly machine entrypoint must still start uvicorn; calls={calls!r}"
+    assert "SKIP MIGRATION" in result.stderr
+    assert "AHEAD" in result.stderr

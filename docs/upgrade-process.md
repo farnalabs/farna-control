@@ -291,10 +291,11 @@ matrix is:
 3. intentionally failed upgrade by replacing the app with an invalid
    `SECRET_KEY`, asserting readiness is no longer HTTP 200 and retaining the
    app logs;
-4. the previous image started on the forward-migrated database (the harness as
-   shipped predates ADR 072 and still asserts the old exit-78 `REFUSED:` line;
-   post-ADR-072 images boot and skip the migration instead, so the harness
-   assertion needs updating for them);
+4. the previous image started on the forward-migrated database: a
+   pre-ADR-072 predecessor is asserted to exit 78 with the `REFUSED:` line,
+   while a post-ADR-072 predecessor is asserted to exit 0 with the `ahead`
+   report-mode verdict and leave the database revisions untouched (it boots and
+   skips the migration instead);
 5. restore the verified pre-upgrade snapshot with the shipped
    `compose-restore.sh`; and
 6. start the previous release with `compose-rollback.sh` and verify readiness,
@@ -417,16 +418,15 @@ written into the same snapshot volume, next to the snapshot.
 **The RC matrix now asserts this leg (FAR-2674).**
 `scripts/verify_compose_upgrade_rollback.py` runs the documented recovery end to
 end: it verifies the new release's pre-upgrade snapshot, stops the app on the
-forward-migrated database, asserts the previous image is refused by the startup
-guard (exit 78 and the one `REFUSED:` line - the pre-ADR-072 contract the
-harness still encodes), restores the snapshot with the shipped
-`compose-restore.sh`, and starts the previous release with `compose-rollback.sh`
-on the restored database with the row written before the upgrade still present.
-Under ADR 072 a post-ADR-072 previous image boots against the forward-migrated
-database and skips its migration instead of refusing. The green path through
-that restore is still gated on FAR-2763, so a green matrix is evidence the leg
-is asserted and exercised, not that the restore has yet completed successfully
-against a real published pair.
+forward-migrated database, probes which alignment-guard contract the previous
+image supports, asserts either the pre-ADR-072 refusal (exit 78 and the one
+`REFUSED:` line) or the post-ADR-072 report-mode `ahead` verdict (exit 0, no
+migration applied), restores the snapshot with the shipped `compose-restore.sh`,
+and starts the previous release with `compose-rollback.sh` on the restored
+database with the row written before the upgrade still present. The green path
+through that restore is still gated on FAR-2763, so a green matrix is evidence
+the leg is asserted and exercised, not that the restore has yet completed
+successfully against a real published pair.
 
 ### Fly.io
 
@@ -451,11 +451,14 @@ fix without migrating outside the release stage.
 
 The release-alignment reporter (`python3 -m farna.db.alignment`) runs in both
 `release.sh` and the boot entrypoint. Under ADR 072 it reports the release
-direction and distance and exits 0 rather than refusing; `release.sh` asks it
-in report mode and skips `alembic upgrade heads` when the database is ahead of
-this image, so the deploy continues and the machines serve the existing schema.
-The Fly machine entrypoint's own at-head probe does not yet treat an ahead
-database as a skip (its bounded fallback loop still runs) - a known gap.
+direction and distance and exits 0 rather than refusing; both `release.sh` and
+the boot entrypoint ask it in report mode and skip `alembic upgrade heads` when
+the database is ahead of this image, so the deploy continues and the machines
+serve the existing schema. A reporter crash is logged and treated as not ahead,
+leaving the real fault to the migration runner. For testability, `release.sh`
+accepts `FARNA_CONTROL_APP_ROOT` (default `/app`) and
+`FARNA_CONTROL_RELEASE_TMP` (default `/tmp`) to locate the application tree and
+the temporary URL/pid files when run outside the container image.
 
 ### Self-Hosted (Bare Metal / VM)
 

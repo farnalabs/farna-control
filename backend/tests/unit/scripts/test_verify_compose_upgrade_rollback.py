@@ -98,6 +98,11 @@ class Flow:
         self.guard_message: str = ""
         self.guard_module_present = True
         self.guard_probe_stderr = "ModuleNotFoundError: No module named 'farna.db.alignment'\n"
+        self.guard_reports_ahead = False
+        self.guard_mode_probe_stdout: str | None = None
+        self.guard_report_rc = 0
+        self.guard_report_stdout = "ahead\n"
+        self.guard_report_stderr = "DATABASE AHEAD: database release 1.1.0 is ahead of this image (farna-control 1.0.0)\n"
         self.predecessor_version = "1.0.0"
         self.row_in_db = False
         self.lose_row_after_restore = False
@@ -186,9 +191,18 @@ class Flow:
             tag = env.get("TAG", "")
             return SimpleNamespace(returncode=0, stdout=f"image: ghcr.io/farnalabs/farna-control:{tag}\nSECRET_KEY: intentionally-invalid-secret", stderr="")
         if "run" in argv:
+            if "--entrypoint" in argv and "python" in argv and "--report" in argv:
+                return SimpleNamespace(
+                    returncode=self.guard_report_rc,
+                    stdout=self.guard_report_stdout,
+                    stderr=self.guard_report_stderr,
+                )
             if "--entrypoint" in argv and "python" in argv:
+                if self.guard_mode_probe_stdout is not None:
+                    return SimpleNamespace(returncode=0, stdout=self.guard_mode_probe_stdout, stderr="")
                 if self.guard_module_present:
-                    return SimpleNamespace(returncode=0, stdout="", stderr="")
+                    mode = "report" if self.guard_reports_ahead else "refusal"
+                    return SimpleNamespace(returncode=0, stdout=f"{mode}\n", stderr="")
                 return SimpleNamespace(returncode=1, stdout="", stderr=self.guard_probe_stderr)
             if "--entrypoint" in argv and "farna-control" in argv:
                 return SimpleNamespace(returncode=0, stdout=f"farna-control {self.predecessor_version}\n", stderr="")
@@ -580,6 +594,64 @@ def test_a_predecessor_without_the_guard_is_recorded_as_not_applicable(tmp_path:
     assert "restore-pre-upgrade-snapshot" in rows
     assert matrix.result_line.startswith("PASS ")
     assert "guard refusal" not in matrix.result_line
+
+
+def test_a_post_adr_072_predecessor_reports_ahead_instead_of_refusing(tmp_path: Path) -> None:
+    """ADR 072: a post-ADR-072 previous image emits the ahead token with exit 0,
+    leaves the forward-migrated revisions untouched, and the recovery still
+    restores the snapshot and starts the previous release."""
+    flow = _flow(tmp_path)
+    flow.guard_reports_ahead = True
+    matrix = _matrix(tmp_path, flow.runner, timeout=10)
+
+    matrix.run()
+
+    rows = _rows(matrix)
+    assert rows["guard-skew-assertion"]["outcome"] == "ahead-reported"
+    assert "guard refusal (exit 78)" not in matrix.result_line
+    assert "guard skew report (ahead)" in matrix.result_line
+    assert "database-revisions-after-guard-report" in rows
+    assert "restore-pre-upgrade-snapshot" in rows
+    assert rows["pre-upgrade-row-after-recovery"]["returncode"] == 0
+
+
+def test_report_mode_guard_fails_when_it_does_not_exit_zero(tmp_path: Path) -> None:
+    flow = _flow(tmp_path)
+    flow.guard_reports_ahead = True
+    flow.guard_report_rc = 2
+    matrix = _matrix(tmp_path, flow.runner, timeout=10)
+
+    with pytest.raises(ValidationError, match="must report a database migrated by a newer release with exit 0"):
+        matrix.run()
+
+
+def test_report_mode_guard_fails_when_verdict_is_not_ahead(tmp_path: Path) -> None:
+    flow = _flow(tmp_path)
+    flow.guard_reports_ahead = True
+    flow.guard_report_stdout = "ok\n"
+    matrix = _matrix(tmp_path, flow.runner, timeout=10)
+
+    with pytest.raises(ValidationError, match="must emit the 'ahead' report-mode verdict"):
+        matrix.run()
+
+
+def test_report_mode_guard_fails_when_report_names_neither_revision_nor_version(tmp_path: Path) -> None:
+    flow = _flow(tmp_path)
+    flow.guard_reports_ahead = True
+    flow.guard_report_stderr = "something went wrong\n"
+    matrix = _matrix(tmp_path, flow.runner, timeout=10)
+
+    with pytest.raises(ValidationError, match="must name the database revision or the running release version"):
+        matrix.run()
+
+
+def test_guard_mode_probe_fails_on_unexpected_output(tmp_path: Path) -> None:
+    flow = _flow(tmp_path)
+    flow.guard_mode_probe_stdout = "bogus\n"
+    matrix = _matrix(tmp_path, flow.runner, timeout=10)
+
+    with pytest.raises(ValidationError, match="probe printed 'bogus'"):
+        matrix.run()
 
 
 def test_a_pair_without_a_migration_records_recovery_not_required(tmp_path: Path) -> None:

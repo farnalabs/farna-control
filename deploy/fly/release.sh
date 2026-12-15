@@ -40,7 +40,10 @@ python3 -m farna.db.bootstrap_role || echo "  WARNING: role bootstrap failed (no
 # in REPORT mode (one token on stdout, always exit 0; ADR 072 makes the boot
 # guard a reporter and never a refusal). The default mode also proceeds now,
 # but report mode gives this script the token it branches on.
-ALIGNMENT_STATE="$(python3 -m farna.db.alignment --report)" || ALIGNMENT_STATE="ok"
+if ! ALIGNMENT_STATE="$(python3 -m farna.db.alignment --report)"; then
+  echo "WARNING: database alignment reporter failed; treating alignment as ok so the migration runner reports the real fault (ADR 072 Decision 6)." >&2
+  ALIGNMENT_STATE="ok"
+fi
 SKIP_MIGRATION=0
 if [[ "$ALIGNMENT_STATE" = "ahead" ]]; then
   echo "SKIP MIGRATION: the database is AHEAD of this image (farna-control ${FARNA_CONTROL_VERSION:-unknown}); this release does not own the migration and the machines will serve the existing schema (ADR 072 Decision 3). The distance report was logged above." >&2

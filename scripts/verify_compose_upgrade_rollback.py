@@ -6,16 +6,20 @@ host, image, command, outcome, and container-log evidence.  It proves the
 operator-visible sequence rather than asserting that a compose command returned
 zero: clean install (old tag), upgrade (new tag, which takes a verified
 pre-upgrade snapshot), an intentionally broken upgrade (invalid SECRET_KEY),
-the previous image STARTING on the newer database and being refused by the
-startup guard (exit 78 and the one-line refusal), restoring that snapshot with
-the shipped helper, and restarting the previous release on the restored
-database with the data written before the upgrade still present.
+the previous image started on the newer database with its alignment guard
+exiting 78 and printing the one-line refusal (pre-ADR-072) or exiting 0 with
+the ``ahead`` report-mode verdict (post-ADR-072, which boots and skips the
+migration instead), restoring that snapshot with the shipped helper, and
+restarting the previous release on the restored database with the data written
+before the upgrade still present.
 
-Migrations are forward-only and an older release must never serve a database a
+Migrations are forward-only and an older release should not serve a database a
 newer one migrated (FAR-2659), so putting the previous image back on the
-forward-migrated database is an INVALID state: the documented recovery
-(FAR-2667) is restore the snapshot, then start the release that owns the
-database.  The matrix asserts that documented path end to end.
+forward-migrated database is outside the supported rollover path: the
+documented recovery (FAR-2667) is restore the snapshot, then start the release
+that owns the database.  Under ADR 072 a post-ADR-072 image instead serves the
+ahead schema without migrating.  The matrix asserts the documented recovery
+path end to end and pins whichever guard transition the predecessor supports.
 
 Usage (from an extracted compose release directory):
 
@@ -830,14 +834,19 @@ class Matrix:
         if actual != expected:
             raise ValidationError(f"{name}: database revisions are {', '.join(actual) or '<none>'}, expected {', '.join(expected) or '<none>'}")
 
-    def _predecessor_ships_alignment_guard(self) -> bool:
-        """Does the predecessor image carry the FAR-2659 startup guard?
+    def _predecessor_alignment_guard_mode(self) -> str:
+        """How the predecessor image's alignment guard behaves on an ahead DB.
 
-        Recorded as evidence either way: the refusal assertion can only be made
-        against an image that ships the guard, and the first image that does is
-        bundle-v0.3.330. A probe that fails for any OTHER reason is a hard
-        failure - an undecidable capability must never pass as "not applicable".
+        Returns ``"absent"`` (the image predates FAR-2659), ``"refusal"`` (the
+        pre-ADR-072 guard that exits 78 with a REFUSED line) or ``"report"``
+        (post-ADR-072: the reporter exits 0 with an ``ahead`` verdict so the
+        image boots and skips the migration instead of refusing). The mode is
+        read from the shipped module source rather than inferred from a run, so
+        the probe is read-only and works against a stopped database. A probe
+        that fails for any OTHER reason is a hard failure - an undecidable
+        capability must never pass as "not applicable".
         """
+        probe = "import farna.db.alignment as m; from pathlib import Path; print('report' if '--report' in Path(m.__file__).read_text(encoding='utf-8') else 'refusal')"
         result = self.compose(
             "predecessor-alignment-guard-probe",
             self.old_tag,
@@ -849,20 +858,23 @@ class Matrix:
             "python",
             _APP_SERVICE,
             "-c",
-            "import farna.db.alignment",
+            probe,
             expected="captured",
         )
         if result.returncode == 0:
-            return True
+            mode = result.stdout.strip()
+            if mode in {"refusal", "report"}:
+                return mode
+            raise ValidationError(f"could not determine whether the predecessor image uses the ADR 072 report-mode guard: probe printed {result.stdout.strip()!r}")
         text = f"{result.stdout}\n{result.stderr}"
         if "No module named 'farna.db.alignment'" in text:
             self._record_assertion(
                 "guard-refusal-assertion",
-                "the predecessor image predates the database alignment guard (no farna.db.alignment), so a refusal cannot be asserted for this release pair",
+                "the predecessor image predates the database alignment guard (no farna.db.alignment), so no guard-transition assertion applies to this release pair",
                 outcome="guard-refusal-not-applicable",
             )
-            return False
-        raise ValidationError(f"could not determine whether the predecessor image ships the database alignment guard: 'import farna.db.alignment' exited {result.returncode}: {_tail_excerpt(text)}")
+            return "absent"
+        raise ValidationError(f"could not determine whether the predecessor image ships the database alignment guard: alignment-guard probe exited {result.returncode}: {_tail_excerpt(text)}")
 
     def _predecessor_version(self) -> str:
         """The version the predecessor image reports for itself."""
@@ -920,6 +932,45 @@ class Matrix:
         )
         return message
 
+    def _assert_guard_reports_ahead(self, *, predecessor_version: str, revisions_after: tuple[str, ...]) -> str:
+        """Require a post-ADR-072 previous image to report ahead and exit 0.
+
+        ADR 072 Decision 3: the previous image boots and skips its migration
+        instead of refusing. The report-mode guard must emit the ``ahead``
+        token with exit 0, name the database/App releases on stderr, and leave
+        the already-migrated database revisions untouched (this leg restores
+        the snapshot afterwards for the rollback itself).
+        """
+        report = self.compose(
+            "previous-image-on-newer-database",
+            self.old_tag,
+            "run",
+            "--rm",
+            "-T",
+            "--no-deps",
+            "--entrypoint",
+            "python",
+            _APP_SERVICE,
+            "-m",
+            "farna.db.alignment",
+            "--report",
+            expected="captured",
+        )
+        text = f"{report.stdout}\n{report.stderr}"
+        if report.returncode != 0:
+            raise ValidationError(f"the previous image (farna-control {predecessor_version}) must report a database migrated by a newer release with exit 0 (ADR 072); it exited {report.returncode}. Last lines: {_tail_excerpt(text)}")
+        token = report.stdout.strip()
+        if token != "ahead":
+            raise ValidationError(f"the previous image (farna-control {predecessor_version}) must emit the 'ahead' report-mode verdict for a database migrated by a newer release; it emitted {token!r}. Last lines: {_tail_excerpt(text)}")
+        if predecessor_version not in text and ", ".join(revisions_after) not in text:
+            raise ValidationError(f"the previous image's ahead report must name the database revision or the running release version; got {_tail_excerpt(text)}")
+        self._record_assertion(
+            "guard-skew-assertion",
+            f"exit: 0\nstdout: {token}\nstderr: {report.stderr.strip()}",
+            outcome="ahead-reported",
+        )
+        return token
+
     def _helper_env(self, *, tag: str | None = None) -> dict[str, str]:
         """Environment for the shipped bundle helpers.
 
@@ -971,7 +1022,7 @@ class Matrix:
             env=self._helper_env(),
         )
 
-    def _describe_result(self, *, recovery_required: bool, guard_refused: bool) -> str:
+    def _describe_result(self, *, recovery_required: bool, guard_refused: bool, guard_reported_ahead: bool = False) -> str:
         """One line a reader can trust about what this run actually proved."""
         steps = [
             "clean-install",
@@ -981,6 +1032,8 @@ class Matrix:
         ]
         if guard_refused:
             steps.append(f"guard refusal (exit {_EXIT_DATABASE_AHEAD})")
+        if guard_reported_ahead:
+            steps.append("guard skew report (ahead)")
         if recovery_required:
             steps.append("restore pre-upgrade snapshot")
         steps.append("previous release ready with pre-upgrade data")
@@ -1396,14 +1449,24 @@ class Matrix:
         self._assert_app_stopped()
         recovery_required = self._recovery_required(revisions_before, revisions_after, snapshot)
 
-        # 3. The startup guard refuses the previous image on the newer database.
+        # 3. The previous image's alignment guard runs on the newer database.
+        #    A pre-ADR-072 image refuses with exit 78; a post-ADR-072 image
+        #    reports ahead with exit 0 and boots without migrating. Both must
+        #    leave the database revisions untouched before recovery starts.
         guard_refused = False
-        if recovery_required and self._predecessor_ships_alignment_guard():
-            predecessor_version = self._predecessor_version()
-            self._assert_guard_refusal(predecessor_version=predecessor_version, revisions_after=revisions_after)
-            # The guard is read-only: it must have refused BEFORE migrating.
-            self._assert_revisions_unchanged("database-revisions-after-guard-refusal", revisions_after)
-            guard_refused = True
+        guard_reported_ahead = False
+        if recovery_required:
+            guard_mode = self._predecessor_alignment_guard_mode()
+            if guard_mode != "absent":
+                predecessor_version = self._predecessor_version()
+                if guard_mode == "refusal":
+                    self._assert_guard_refusal(predecessor_version=predecessor_version, revisions_after=revisions_after)
+                    self._assert_revisions_unchanged("database-revisions-after-guard-refusal", revisions_after)
+                    guard_refused = True
+                else:
+                    self._assert_guard_reports_ahead(predecessor_version=predecessor_version, revisions_after=revisions_after)
+                    self._assert_revisions_unchanged("database-revisions-after-guard-report", revisions_after)
+                    guard_reported_ahead = True
 
         # 4. Restore the pre-upgrade snapshot the new release took.
         if recovery_required and snapshot is not None:
@@ -1415,7 +1478,11 @@ class Matrix:
         self.ready("rollback-ready", expected=True)
         self._assert_pre_upgrade_row("pre-upgrade-row-after-recovery", after_recovery=True)
         self.compose("rollback-logs", self.old_tag, "logs", "--no-color", "--tail=200", _APP_SERVICE)
-        self.result_line = self._describe_result(recovery_required=recovery_required, guard_refused=guard_refused)
+        self.result_line = self._describe_result(
+            recovery_required=recovery_required,
+            guard_refused=guard_refused,
+            guard_reported_ahead=guard_reported_ahead,
+        )
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:

@@ -61,6 +61,7 @@ from farna.core.cron_helpers import DISPATCHER_RECONCILE_TICK_SECONDS, read_disp
 from farna.core.health_alerts import report_event_loop_stall_attribution
 from farna.core.ssrf import pinned_async_client
 from farna.db.migration_guard import DivergenceCheckResult, check_migration_divergence
+from farna.schema_release.db_reader import resolve_release_identity
 from farna.schema_release.distance import (
     DIRECTION_AHEAD,
     DIRECTION_ALIGNED,
@@ -904,16 +905,35 @@ async def _check_migrations() -> CheckResult:
 # ---------------------------------------------------------------------------
 
 
-def _read_runtime_release_identity(database_url: str, image_release: str) -> tuple[str | None, str]:
-    """Read the database release identity over a read-only sync connection.
+async def _image_migration_head(settings: Settings) -> str | None:
+    """This image's single Alembic head revision, or ``None`` when undeterminable."""
+    try:
+        heads = await asyncio.to_thread(_load_repo_heads, settings)
+    except Exception:
+        _log.warning("health._check_schema_alignment could not read the image migration head", exc_info=True)
+        return None
+    if len(heads) != 1:
+        return None
+    return next(iter(heads))
 
-    Runs in a worker thread (``asyncio.to_thread``) so the readiness probe
-    never blocks the event loop; delegates to the ONE identity reader in
-    :mod:`farna.schema_release.db_reader`.
+
+async def _probe_runtime_release_identity(settings: Settings, image_release: str) -> tuple[str | None, str]:
+    """Read the database release identity over the shared pooled async engine.
+
+    Reuses ``get_or_create_engine`` (the readiness probe's own pooled
+    connection) rather than opening a fresh sync engine and connection on every
+    probe. The blocking SQLAlchemy reads run via ``run_sync`` on that
+    connection, and the identity resolution is delegated to the ONE identity
+    reader in :mod:`farna.schema_release.db_reader`.
     """
-    from farna.schema_release.db_reader import read_release_identity_from_url
-
-    return read_release_identity_from_url(database_url, image_release=image_release)
+    image_head = await _image_migration_head(settings)
+    engine = get_or_create_engine(settings)
+    async with engine.connect() as connection:
+        return await connection.run_sync(
+            resolve_release_identity,
+            image_release=image_release,
+            image_head=image_head,
+        )
 
 
 def _schema_alignment_unreadable_result(problem: str, probes: int, latency_ms: float) -> CheckResult:
@@ -936,7 +956,8 @@ def _schema_alignment_skew_detail(database_release: str, image_release: str, ske
     if skew.direction == DIRECTION_ALIGNED:
         return f"database release {database_release} aligned with image release {image_release}"
     distance = f"by {skew.releases_apart} release(s)" if skew.releases_apart is not None else "by an unknown number of releases"
-    detail = f"database release {database_release} is {skew.direction} of image release {image_release} {distance}"
+    relation = "is ahead of" if skew.direction == DIRECTION_AHEAD else "is behind"
+    detail = f"database release {database_release} {relation} image release {image_release} {distance}"
     if not skew.supported:
         detail += " (beyond the supported adjacent-release rollover; best effort)"
     if skew.direction == DIRECTION_AHEAD:
@@ -962,7 +983,7 @@ async def _check_schema_alignment() -> CheckResult:
     image_release = normalise_version(get_version())
     try:
         database_release, source = await asyncio.wait_for(
-            asyncio.to_thread(_read_runtime_release_identity, settings.database_url, image_release),
+            _probe_runtime_release_identity(settings, image_release),
             timeout=timeout,
         )
     except TimeoutError:

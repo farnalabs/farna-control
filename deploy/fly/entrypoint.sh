@@ -182,12 +182,23 @@ echo "=== Bootstrapping farna_control_app role ==="
 python3 -m farna.db.bootstrap_role || echo "  WARNING: role bootstrap failed (non-fatal)"
 
 echo "=== Running DB migrations ==="
-# FAR-2659: refuse a database from a newer release BEFORE any migration path
-# (the at-head fast-path probe or the retry loop). This is the ONE shared
-# Python check the native launcher and the compose entrypoint also call; a
-# non-zero exit is the legible refusal and `set -e` stops the container here
-# instead of leaving it in alembic's "Can't locate revision" retry loop.
-python3 -m farna.db.alignment
+# FAR-2659 / ADR 072 Decision 3: report the database/app release alignment
+# BEFORE any migration path (the at-head fast-path probe or the retry loop).
+# This is the ONE shared Python check the native launcher and the compose
+# entrypoint also call. Under ADR 072 the reporter exits 0 even when the
+# database is ahead; report mode prints one verdict token on stdout so this
+# entrypoint can skip the migration it does not own instead of falling into
+# `alembic upgrade heads` against an ahead schema. A reporter crash is logged
+# and treated as "not ahead" so the migration runner reports the real fault.
+if ! ALIGNMENT_STATE="$(python3 -m farna.db.alignment --report)"; then
+  echo "WARNING: database alignment reporter failed; treating alignment as ok and leaving the migration decision to alembic's own error (ADR 072 Decision 6)." >&2
+  ALIGNMENT_STATE="ok"
+fi
+SKIP_MIGRATION=0
+if [[ "$ALIGNMENT_STATE" = "ahead" ]]; then
+  echo "SKIP MIGRATION: the database is AHEAD of this image (farna-control ${FARNA_CONTROL_VERSION:-unknown}); this entrypoint does not own the migration and will serve the existing schema (ADR 072 Decision 3). The distance report was logged above." >&2
+  SKIP_MIGRATION=1
+fi
 
 # FAR-2667: this boot takes NO pre-upgrade snapshot, deliberately. The Fly
 # [release] command (deploy/fly/release.sh) is the NORMAL migrator and runs
@@ -210,7 +221,10 @@ python3 -m farna.db.alignment
 # The check is fail-safe: any error falls through to the 10-attempt loop below. The worker group
 # has no app lifespan to retry later, so it FAILS CLOSED rather than start SAQ workers on a half-migrated schema.
 MIGRATIONS_OK=0
-if python3 - <<'PY'
+if [[ "$SKIP_MIGRATION" -eq 1 ]]; then
+    echo "  Migrations skipped (database ahead of this image) -- machines serve the existing schema"
+    MIGRATIONS_OK=1
+elif python3 - <<'PY'
 import os
 
 from alembic.config import Config
