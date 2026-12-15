@@ -1459,9 +1459,12 @@ export interface paths {
          *
          *     Writes ``feature_overrides[mcp_human_linked_hitl_authority]`` through the
          *     atomic nested patch (a single statement merging just this sub-field), so a
-         *     concurrent writer of a DIFFERENT flag override is not dropped. ``enabled``
-         *     False is the tightening direction: it refuses every MCP credential on a
-         *     ``human_only`` gate, restoring the pre-ADR-063 behaviour.
+         *     concurrent writer of a DIFFERENT flag override is not dropped. FAR-3345:
+         *     the durable value is the canonical position enum (``enabled`` True ->
+         *     ``on``, False -> ``off``), so this surface obeys the writes-emit-only-the-
+         *     enum rule. ``enabled`` False is the tightening direction: it refuses every
+         *     MCP credential on a ``human_only`` gate, restoring the pre-ADR-063
+         *     behaviour.
          */
         put: operations["set_org_mcp_authority_api_v1_admin_org_mcp_human_linked_hitl_authority_put"];
         post?: never;
@@ -19226,7 +19229,7 @@ export interface components {
             /** Enabled */
             enabled?: boolean | null;
             /** Position */
-            position?: string | null;
+            position?: ("off" | "available" | "on") | null;
         };
         /** OrgGuardrailsKillSwitchResponse */
         OrgGuardrailsKillSwitchResponse: {
@@ -24867,7 +24870,7 @@ export interface components {
             /** Enabled */
             enabled?: boolean | null;
             /** Position */
-            position?: string | null;
+            position?: ("off" | "available" | "on") | null;
         };
         /**
          * TrackerIntakeResponse

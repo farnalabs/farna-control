@@ -2673,6 +2673,10 @@ class TestThreePositionOrgOverride:
             )
         assert resp.status_code == 422
 
+    def test_resolve_requested_position_refuses_unknown_value(self) -> None:
+        with pytest.raises(ValueError, match="position must be one of"):
+            admin_feature_flags.resolve_requested_position(enabled=None, position="sometimes")
+
     def test_missing_both_position_and_enabled_is_refused(self, client: TestClient) -> None:
         with patch(
             "farna.api.routes.admin_feature_flags._build_registry",

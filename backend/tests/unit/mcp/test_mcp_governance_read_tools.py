@@ -465,6 +465,67 @@ class TestListFeatureFlags(AuthContext):
         assert item["currently_active"] is True
         assert result["license"]["tier"] == "community"
 
+    @pytest.mark.parametrize(
+        ("position", "expected_active"),
+        [("off", False), ("available", True), ("on", True)],
+    )
+    @patch("farna.api.mcp_server.validate_current_auth", return_value=True)
+    @patch("farna.api.mcp_server._session")
+    @patch("farna.core.license.get_license", return_value=None)
+    @patch("farna.core.feature_flags.FeatureFlagRegistry.from_db", new_callable=AsyncMock)
+    @patch("farna.api.mcp_server.resolve_plan_context", new_callable=AsyncMock)
+    @patch("farna.db.crud.organisation.get_organisation", new_callable=AsyncMock)
+    async def test_org_override_position_enum_controls_flag_state(
+        self,
+        mock_org: AsyncMock,
+        mock_plan: AsyncMock,
+        mock_from_db: AsyncMock,
+        mock_license: MagicMock,
+        mock_session: AsyncMock,
+        mock_validate: AsyncMock,
+        position: str,
+        expected_active: bool,
+    ) -> None:
+        """FAR-3345: a stored enum position must read the same as REST - ``off``
+        is inactive even though the string is truthy in Python."""
+        from farna.api.mcp_server import _ctx_is_system_admin, _ctx_role
+
+        org = MagicMock()
+        org.settings_json = {"feature_overrides": {"schema_version_history": position}}
+        mock_org.return_value = org
+        plan_ctx = MagicMock()
+        plan_ctx.tier.return_value = "community"
+        mock_plan.return_value = plan_ctx
+
+        flag = MagicMock()
+        flag.name = "schema_version_history"
+        flag.description = "Snapshot diff + rollback"
+        flag.tier = "team"
+        flag.currently_active = True
+        flag.depends_on = None
+        registry = MagicMock()
+        registry.current_tier = "community"
+        registry.has_license_key = False
+        registry.list_flags.return_value = [flag]
+        registry.tier_gap_flags.return_value = []
+        mock_from_db.return_value = registry
+
+        mock_session.return_value = make_session_context(make_session_scope())
+        _ctx_role.set("admin")
+        _ctx_is_system_admin.set(True)
+        try:
+            settings = MagicMock()
+            settings.license_key = ""
+            settings.dev_mode = False
+            with patch("farna.api.mcp_server.get_settings", return_value=settings):
+                result = await list_feature_flags()
+        finally:
+            _ctx_is_system_admin.set(False)
+
+        assert "error" not in result
+        (item,) = result["flags"]
+        assert item["currently_active"] is expected_active
+
     @patch("farna.api.mcp_server.validate_current_auth", return_value=True)
     @patch("farna.api.mcp_server._session")
     @patch("farna.core.license.get_license", return_value=None)

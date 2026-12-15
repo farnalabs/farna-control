@@ -11,7 +11,7 @@ from __future__ import annotations
 import json
 import logging
 import uuid
-from typing import Any, cast
+from typing import Any, Literal, cast
 
 from fastapi import APIRouter, Depends, HTTPException, status
 from fastapi.responses import JSONResponse
@@ -222,7 +222,10 @@ async def _read_org_overrides(session: AsyncSession, org_id: uuid.UUID) -> dict[
     return feature_overrides_from_settings(getattr(org, "settings_json", None))
 
 
-def resolve_requested_position(*, enabled: bool | None, position: str | None) -> str:
+FlagPosition = Literal["off", "available", "on"]
+
+
+def resolve_requested_position(*, enabled: bool | None, position: str | None) -> FlagPosition:
     """Resolve a request's ``position`` / legacy ``enabled`` into a canonical position.
 
     FAR-3345: writes emit only the three-value position enum (``off`` /
@@ -232,12 +235,15 @@ def resolve_requested_position(*, enabled: bool | None, position: str | None) ->
     position string is refused — an invalid value raises ``ValueError``, which a
     Pydantic validator surfaces as a 422.
     """
-    requested: str | None = None
+    requested: FlagPosition | None = None
     if position is not None:
-        requested = position_from_stored(position)
-        if requested is None:
+        candidate = position_from_stored(position)
+        if candidate is None:
             raise ValueError(f"position must be one of off, available, on (got {position!r})")
-    from_enabled = stored_position_for_bool(enabled) if enabled is not None else None
+        requested = cast(FlagPosition, candidate)
+    from_enabled: FlagPosition | None = None
+    if enabled is not None:
+        from_enabled = cast(FlagPosition, stored_position_for_bool(enabled))
     if requested is not None:
         if from_enabled is not None and requested != from_enabled:
             raise ValueError(f"position {requested!r} conflicts with enabled={enabled!r}")
@@ -685,7 +691,7 @@ class ToggleFlagRequest(BaseModel):
     """
 
     enabled: bool | None = None
-    position: str | None = None
+    position: FlagPosition | None = None
 
     @model_validator(mode="after")
     def _normalise_position(self) -> ToggleFlagRequest:
@@ -695,7 +701,7 @@ class ToggleFlagRequest(BaseModel):
         )
         return self
 
-    def resolved_position(self) -> str:
+    def resolved_position(self) -> FlagPosition:
         """The canonical position after validation (always set)."""
         assert self.position is not None
         return self.position
