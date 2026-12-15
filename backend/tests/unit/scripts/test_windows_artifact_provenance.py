@@ -133,8 +133,7 @@ def stage_bundle(
     preserve_existing: bool = False,
     version: str | None = None,
     postgres_source: Path | None = None,
-    redis_source: Path | None = None,
-    redis_binary_map: dict[str, str] | None = None,
+    garnet_source: Path | None = None,
 ) -> subprocess.CompletedProcess[str]:
     assert POWERSHELL is not None
     command = [POWERSHELL, "-NoProfile", "-NonInteractive"]
@@ -148,11 +147,8 @@ def stage_bundle(
         invocation += " -PreserveExisting"
     if postgres_source is not None:
         invocation += f" -PostgresSource '{postgres_source}'"
-    if redis_source is not None:
-        invocation += f" -RedisSource '{redis_source}'"
-    if redis_binary_map is not None:
-        entries = "; ".join(f"'{canonical}' = '{source}'" for canonical, source in redis_binary_map.items())
-        invocation += f" -RedisBinaryMap @{{ {entries} }}"
+    if garnet_source is not None:
+        invocation += f" -GarnetSource '{garnet_source}'"
     command += ["-Command", invocation]
     return subprocess.run(  # noqa: S603 - resolved PowerShell runs a fixed test script with isolated temp paths
         command, capture_output=True, text=True, check=False, timeout=60
@@ -171,12 +167,11 @@ def nested_duplicate_directories(root: Path) -> list[str]:
 
 def test_pins_are_strict_and_consistent(windows_pins: dict[str, str], linux_pins: dict[str, str], workflow_source: str) -> None:
     expected = {
-        "VALKEY_VERSION",
-        "VALKEY_PROVENANCE_POLICY",
-        "VALKEY_SOURCE_REPO",
-        "VALKEY_SOURCE_COMMIT",
-        "VALKEY_SERVER_EXE",
-        "VALKEY_CLI_EXE",
+        "GARNET_VERSION",
+        "GARNET_PROVENANCE_POLICY",
+        "GARNET_SOURCE_REPO",
+        "GARNET_SOURCE_COMMIT",
+        "GARNET_SERVER_EXE",
         "PBS_RELEASE",
         "PBS_CPYTHON_VERSION",
         "PBS_WIN_X64_TARBALL",
@@ -196,13 +191,29 @@ def test_pins_are_strict_and_consistent(windows_pins: dict[str, str], linux_pins
         "PG_PSQL_EXE",
     }
     assert set(windows_pins) == expected
-    assert windows_pins["VALKEY_PROVENANCE_POLICY"] == "source-built"
-    # FAR-2323: the third-party prebuilt ZIP is retired. Valkey is built from a
-    # pinned upstream commit, so the source pin is a full commit SHA and the
-    # community release URL/digest must never come back.
-    assert windows_pins["VALKEY_SOURCE_REPO"].startswith("https://")
-    assert re.fullmatch(r"[a-f0-9]{40}", windows_pins["VALKEY_SOURCE_COMMIT"])
-    for retired in ("VALKEY_ZIP_URL", "VALKEY_ZIP_SHA256", "VALKEY_ARCHIVE_ROOT"):
+    # FAR-2323: the Windows bundle ships Garnet (Microsoft, MIT, native Windows/
+    # .NET) built from pinned upstream source, replacing the MSYS2-built Valkey
+    # and the earlier third-party prebuilt ZIP.
+    assert windows_pins["GARNET_VERSION"] == "v2.2.15"
+    assert windows_pins["GARNET_PROVENANCE_POLICY"] == "source-built"
+    assert windows_pins["GARNET_SOURCE_REPO"] == "https://github.com/microsoft/garnet.git"
+    # FAR-2323 security pin: the Garnet main commit carrying the patched .NET
+    # packages (System.Text.Json 11.0.1, Microsoft.Bcl.Cryptography 11.0.1);
+    # the v2.2.15 tag commit fails the NuGet audit (NU1903).
+    assert windows_pins["GARNET_SOURCE_COMMIT"] == "3cb3b51c8743f9d900cf9afb2870a5eee088a40f"
+    assert windows_pins["GARNET_SERVER_EXE"] == "GarnetServer.exe"
+    for retired in (
+        "VALKEY_VERSION",
+        "VALKEY_PROVENANCE_POLICY",
+        "VALKEY_SOURCE_REPO",
+        "VALKEY_SOURCE_COMMIT",
+        "VALKEY_SERVER_EXE",
+        "VALKEY_CLI_EXE",
+        "VALKEY_ZIP_URL",
+        "VALKEY_ZIP_SHA256",
+        "VALKEY_ARCHIVE_ROOT",
+        "GARNET_CLI_EXE",
+    ):
         assert retired not in windows_pins, retired
     for key, value in windows_pins.items():
         if key.endswith("_SHA256"):
@@ -229,7 +240,7 @@ def test_hash_verification_uses_actual_fixture_bytes(tmp_path: Path, workflow_so
     assert hashlib.sha256(artifact.read_bytes()).hexdigest() != expected
 
     # The digest check above is only meaningful if the workflow verifies each
-    # pinned archive against the matching ``*_SHA256`` pin. Valkey is no longer a
+    # pinned archive against the matching ``*_SHA256`` pin. Garnet is not a
     # downloaded archive: FAR-2323 builds it from a pinned source commit.
     download_step = workflow_step_run(workflow_source, "Download and verify pinned archives")
     assert "Get-FileHash -Algorithm SHA256" in download_step
@@ -237,18 +248,19 @@ def test_hash_verification_uses_actual_fixture_bytes(tmp_path: Path, workflow_so
     for pin in ("PBS_WIN_X64_SHA256", "PG_WIN_X64_ZIP_SHA256"):
         assert f"steps.pins.outputs.{pin}" in download_step, pin
     assert "VALKEY_ZIP" not in download_step
-    # The source build is the only producer of Valkey binaries, and it consumes
+    # The source build is the only producer of Garnet binaries, and it consumes
     # the pinned commit (wired through the step's env) rather than a release asset.
-    build_step = workflow_step(workflow_source, "Build Valkey from pinned source and prove PING on the build output")
+    build_step = workflow_step(workflow_source, "Build Garnet from pinned source and prove PING on the build output")
     build_env = build_step.get("env", {})
-    assert build_env["VALKEY_SOURCE_COMMIT"] == "${{ steps.pins.outputs.VALKEY_SOURCE_COMMIT }}"
-    assert "build-valkey.sh" in build_step["run"]
+    assert build_env["GARNET_SOURCE_COMMIT"] == "${{ steps.pins.outputs.GARNET_SOURCE_COMMIT }}"
+    assert "build-valkey.sh" not in build_step["run"]
+    assert "dotnet publish" in build_step["run"]
     assert "server_sha256" in build_step["run"]
 
 
 def test_offline_archive_layout_fixture(tmp_path: Path, windows_pins: dict[str, str], workflow_source: str) -> None:
     # PostgreSQL and python-build-standalone remain downloaded, pinned archives.
-    # Valkey is built from source (see test_valkey_is_built_from_pinned_source).
+    # Garnet is built from source (see test_garnet_is_built_from_pinned_source).
     zip_path = tmp_path / "postgres.zip"
     with zipfile.ZipFile(zip_path, "w") as archive:
         archive.writestr(f"{windows_pins['PG_ARCHIVE_ROOT']}/bin/{windows_pins['PG_SERVER_EXE']}", b"postgres")
@@ -268,8 +280,7 @@ def test_offline_archive_layout_fixture(tmp_path: Path, windows_pins: dict[str, 
     # verifies exactly the pinned archive roots and executable filenames.
     stage_step = workflow_step_run(workflow_source, "Stage exact bundle layout")
     for pin in (
-        "VALKEY_SERVER_EXE",
-        "VALKEY_CLI_EXE",
+        "GARNET_SERVER_EXE",
         "PBS_ARCHIVE_ROOT",
         "PBS_PYTHON_EXE",
         "PG_ARCHIVE_ROOT",
@@ -280,80 +291,134 @@ def test_offline_archive_layout_fixture(tmp_path: Path, windows_pins: dict[str, 
         "PG_PSQL_EXE",
     ):
         assert f"steps.pins.outputs.{pin}" in stage_step, pin
-    # FAR-2323: Valkey is no longer expanded from an archive; staging consumes the
-    # source-build output directory the MSYS2 build produced.
-    assert "steps.valkey.outputs.valkey_dir" in stage_step
+    # FAR-2323: Garnet is not expanded from an archive; staging consumes the
+    # self-contained publish directory the .NET build produced.
+    assert "steps.garnet.outputs.garnet_dir" in stage_step
     assert "VALKEY_ARCHIVE_ROOT" not in stage_step
-    # FAR-2556: the runtime payload is handed to the staging function as a whole
-    # PostgreSQL install prefix (bin + share + lib) plus the Valkey bin directory
-    # under an explicit rename map. The workflow must not assemble that layout
-    # itself - one producer, checked by the payload contract gate.
+    # FAR-2556 / FAR-2323: the runtime payload is handed to the staging function
+    # as a whole PostgreSQL install prefix (bin + share + lib) plus the Garnet
+    # publish directory. The workflow must not assemble that layout itself - one
+    # producer, checked by the payload contract gate.
     assert "-PostgresSource $pgRoot" in stage_step
-    assert "-RedisSource $valkeyBin" in stage_step
-    assert "'redis-server.exe' = '${{ steps.pins.outputs.VALKEY_SERVER_EXE }}'" in stage_step
-    assert "'redis-cli.exe' = '${{ steps.pins.outputs.VALKEY_CLI_EXE }}'" in stage_step
+    assert "-GarnetSource $garnetDir" in stage_step
     assert "foreach ($subtree in @('bin','share','lib'))" in stage_step
     verify_step = workflow_step_run(workflow_source, "Verify staged binaries and launcher")
-    assert "bin/redis-server.exe" in verify_step
+    assert "bin/GarnetServer.exe" in verify_step
     assert "bin/postgres.exe" in verify_step
     assert "redis/valkey-server.exe" not in verify_step
     assert "pg/bin/postgres.exe" not in verify_step
 
 
-def test_valkey_is_built_from_pinned_source(repo_root: Path, windows_pins: dict[str, str], workflow_source: str) -> None:
-    """FAR-2323: Valkey is compiled from a pinned commit, then PING-gated."""
-    commit = windows_pins["VALKEY_SOURCE_COMMIT"]
+def test_garnet_is_built_from_pinned_source(repo_root: Path, windows_pins: dict[str, str], workflow_source: str) -> None:
+    """FAR-2323: Garnet is published from a pinned commit, then RESP smoke-gated."""
+    commit = windows_pins["GARNET_SOURCE_COMMIT"]
     assert re.fullmatch(r"[a-f0-9]{40}", commit)
-    # The build script exists and pins the source commit through the environment
-    # the workflow supplies - never a moving branch or an unpinned download.
-    build_script = (repo_root / "scripts" / "windows" / "build-valkey.sh").read_text(encoding="utf-8")
-    assert "VALKEY_SOURCE_REPO" in build_script
-    assert "VALKEY_SOURCE_COMMIT" in build_script
-    assert "git" in build_script
-    assert "checkout" in build_script
-    # The commit must equal the tag's commit, so a moved tag cannot silently
-    # change what is built.
-    assert "refs/tags/" in build_script
-    assert "rev-parse" in build_script
-    # A portable build: no jemalloc (which does not build under MSYS2), no TLS.
-    assert "MALLOC=libc" in build_script
-    assert "BUILD_TLS=no" in build_script
-    # FAR-2323: the MSYS2 _GNU_SOURCE portability patch (debug.c needs Dl_info /
-    # dladdr, which fmacros.h only exposes under _GNU_SOURCE) is applied with a
-    # sed guard and re-checked, so a moved upstream guard fails loudly instead of
-    # silently dropping the fix.
-    assert "defined(__MSYS__)" in build_script
-    assert "src/fmacros.h" in build_script
-    assert "sed -i" in build_script
-    # The script runs a real PING/SET/GET smoke and collects the runtime DLLs
-    # (msys-2.0.dll) beside the executables.
-    assert "ping" in build_script.lower()
-    assert "msys-2.0.dll" in build_script
-    assert "ldd" in build_script
-
-    # The workflow sets up the MSYS2 POSIX toolchain, runs the build, and boots
-    # the staged, renamed server to prove PING on the artefact.
-    assert "msys2/setup-msys2@" in workflow_source
-    assert "msystem: MSYS" in workflow_source
-    # The build script needs awk and nproc, which are NOT part of the MSYS2 base
-    # image the runner starts from; the setup step must install them explicitly.
-    setup_step = workflow_step(workflow_source, "Set up MSYS2 for the Valkey source build")
-    installed = setup_step.get("with", {}).get("install", "")
-    for package in ("gawk", "coreutils"):
-        assert package in installed, package
-    build_step = workflow_step(workflow_source, "Build Valkey from pinned source and prove PING on the build output")
-    assert "build-valkey.sh" in build_step["run"]
+    # FAR-2323 security pin: the Garnet main commit with patched .NET packages,
+    # not the v2.2.15 tag commit (which carries the vulnerable package pins).
+    assert commit == "3cb3b51c8743f9d900cf9afb2870a5eee088a40f"
+    assert commit != "5d2fe0b28d59d6ba448aefa9a36fb1bb3879e8d9"
+    # The MSYS2 Valkey build script is retired; no MSYS toolchain remains.
+    assert not (repo_root / "scripts" / "windows" / "build-valkey.sh").exists()
+    assert "msys2/setup-msys2@" not in workflow_source
+    assert "msystem: MSYS" not in workflow_source
+    assert "build-valkey.sh" not in workflow_source
+    # The workflow sets up the .NET 10 SDK into an isolated install root so the
+    # runner's newer preinstalled SDK cannot outrank the pinned 10.0.404 via
+    # Garnet's global.json (rollForward: latestMajor).
+    assert "actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9" in workflow_source
+    assert "name: Set up .NET 10 SDK" in workflow_source
+    assert "dotnet-version: '10.0.404'" in workflow_source
+    setup_step = workflow_step(workflow_source, "Set up .NET 10 SDK")
+    setup_env = setup_step.get("env")
+    assert isinstance(setup_env, dict)
+    assert setup_env["DOTNET_INSTALL_DIR"] == "${{ runner.temp }}\\dotnet-sdk"
+    build_step = workflow_step(workflow_source, "Build Garnet from pinned source and prove PING on the build output")
+    build_run = build_step["run"]
+    assert isinstance(build_run, str)
     build_env = build_step.get("env", {})
-    for pin in ("VALKEY_SOURCE_REPO", "VALKEY_SOURCE_COMMIT", "VALKEY_VERSION"):
+    for pin in ("GARNET_SOURCE_REPO", "GARNET_SOURCE_COMMIT", "GARNET_VERSION", "GARNET_SERVER_EXE"):
         assert build_env[pin] == f"${{{{ steps.pins.outputs.{pin} }}}}", pin
-    ping_step = workflow_step_run(workflow_source, "Valkey source build PING smoke gate: bundled server starts and answers PING")
-    assert "bin/redis-server.exe" in ping_step
-    assert "bin/redis-cli.exe" in ping_step
+    # Pinned source: fetch the tag by name only to see whether it resolves to
+    # the pinned commit. FAR-2323 pins a Garnet main commit, so a tag that does
+    # not resolve to the pin must fall back to fetching the pinned commit
+    # directly instead of throwing on the mismatch. Check out the pinned
+    # commit, assert HEAD matches, and assert the declared version.
+    assert "refs/tags/" in build_run
+    assert "rev-parse" in build_run
+    assert "checkout --quiet --detach" in build_run
+    assert "Version.props" in build_run
+    assert "tagMatchesPin" in build_run
+    assert "which is not the pinned commit" not in build_run
+    assert "fetch --quiet --depth 1 origin $env:GARNET_SOURCE_COMMIT" in build_run
+    # The NuGet audit stays on: the patched packages must pass restore on their
+    # own (no NuGetAudit=false and no NU1903 warning suppression).
+    assert "NuGetAudit" not in build_run
+    assert "WarningsNotAsErrors" not in build_run
+    assert "NU1903" not in build_run
+    # Self-contained win-x64 publish of the GarnetServer project. The SDK probe
+    # and the publish run from the Garnet source root so Garnet's global.json is
+    # found, the resolved SDK must be the pinned 10.0.x, and the multi-targeted
+    # project is published with an explicit target framework.
+    assert "main/GarnetServer/GarnetServer.csproj" in build_run
+    assert "dotnet publish" in build_run
+    assert "-r win-x64" in build_run
+    assert "--self-contained true" in build_run
+    assert "Push-Location -LiteralPath $sourceDir" in build_run
+    assert "Pop-Location" in build_run
+    assert "if ($dotnetVersion -notmatch '^10\\.0\\.')" in build_run
+    publish_command = "& dotnet publish $project -c Release -f net10.0 -r win-x64 --self-contained true -p:PublishSingleFile=false -o $publishDir"
+    assert publish_command in build_run
+    source_dir_push = build_run.index("Push-Location -LiteralPath $sourceDir")
+    sdk_probe = build_run.index("$dotnetVersion = (& dotnet --version).Trim()")
+    publish = build_run.index(publish_command)
+    pop = build_run.index("Pop-Location")
+    assert source_dir_push < sdk_probe < publish < pop
+    # The build proves the produced server boots with password auth and Lua over
+    # a raw RESP socket: AUTH, PING and SET/GET.
+    for expected in (
+        "Address = '127.0.0.1'",
+        "AuthenticationMode = 'Password'",
+        "EnableLua = $true",
+        "garnet.conf",
+        "AUTH",
+        "PING",
+        "SET",
+        "GET",
+        "socket.create_connection",
+    ):
+        assert expected in build_run, expected
+    # The staged bundle is booted again from its final layout to prove the
+    # self-contained runtime files beside bin/GarnetServer.exe load.
+    ping_step = workflow_step_run(workflow_source, "Garnet source build PING smoke gate: bundled server starts and answers PING")
+    assert "bin/GarnetServer.exe" in ping_step
+    assert "--config-import-format" in ping_step
+    assert "GarnetConf" in ping_step
     assert "PING" in ping_step.upper()
-    assert "PONG" in ping_step
-    # Fail-closed provenance: the community binary and its policy are gone.
+    assert "AUTH" in ping_step
+    # Fail-closed provenance: the old community/Valkey pins are gone.
     assert "SamuelMarks" not in workflow_source
     assert "external-release-pinned" not in workflow_source
+    assert "VALKEY_VERSION" not in workflow_source
+
+
+def test_garnet_pin_falls_back_to_the_pinned_commit_when_the_tag_differs(windows_pins: dict[str, str], workflow_source: str) -> None:
+    """FAR-2323: a main-commit pin outranks the release tag instead of failing."""
+    build_run = workflow_step_run(workflow_source, "Build Garnet from pinned source and prove PING on the build output")
+    tag_fetch = build_run.index("$tagSpec = 'refs/tags/{0}:refs/tags/{0}' -f $env:GARNET_VERSION")
+    tag_flag = build_run.index("$tagMatchesPin = $false")
+    tag_rev_parse = build_run.index("rev-parse ('refs/tags/'")
+    mismatch_notice = build_run.index("resolves to $tagCommit, not the pinned commit $env:GARNET_SOURCE_COMMIT")
+    fallback_fetch = build_run.index("fetch --quiet --depth 1 origin $env:GARNET_SOURCE_COMMIT")
+    checkout = build_run.index("checkout --quiet --detach $env:GARNET_SOURCE_COMMIT")
+    head_check = build_run.index("$checkedOut -ne $env:GARNET_SOURCE_COMMIT")
+    version_check = build_run.index("<VersionPrefix>")
+    assert tag_fetch < tag_flag < tag_rev_parse < mismatch_notice < fallback_fetch < checkout
+    assert fallback_fetch < checkout < head_check < version_check
+    # Only the fallback fetch failing aborts; a tag resolving elsewhere is a
+    # notice, not a throw.
+    assert 'throw "Could not fetch Garnet commit $env:GARNET_SOURCE_COMMIT"' in build_run
+    assert "if (-not $tagMatchesPin) {" in build_run
+    assert windows_pins["GARNET_VERSION"] == "v2.2.15"
 
 
 @requires_powershell
@@ -395,13 +460,13 @@ def test_offline_staged_payload_contract(tmp_path: Path, repo_root: Path) -> Non
         assert path.is_file(), path
 
 
-def _stage_payload_sources(fixture: Path) -> tuple[Path, Path, dict[str, str]]:
-    """Build a PostgreSQL install prefix and a Valkey bin dir to stage from.
+def _stage_payload_sources(fixture: Path) -> tuple[Path, Path]:
+    """Build a PostgreSQL install prefix and a Garnet publish dir to stage from.
 
     The PostgreSQL source is shaped like the extracted official archive
-    (``bin`` + ``share`` + ``lib``); the Valkey source keeps the release's own
-    ``valkey-*.exe`` filenames so the staging rename map is exercised, and ships
-    an adjacent DLL so a payload that only copied the two entry points is caught.
+    (``bin`` + ``share`` + ``lib``); the Garnet source is the self-contained
+    publish output (GarnetServer.exe plus its runtime DLLs/assemblies) so a
+    payload that only copied the entry point is caught.
     """
     postgres_root = fixture / "pgsql"
     postgres_bin = postgres_root / "bin"
@@ -418,12 +483,12 @@ def _stage_payload_sources(fixture: Path) -> tuple[Path, Path, dict[str, str]]:
     (postgres_share / "timezone" / "UTC").write_text("tz", encoding="utf-8")
     (postgres_lib / "plpgsql.dll").write_bytes(b"dll")
 
-    redis_bin = fixture / "valkey" / "bin"
-    redis_bin.mkdir(parents=True)
-    (redis_bin / "valkey-server.exe").write_bytes(b"server")
-    (redis_bin / "valkey-cli.exe").write_bytes(b"cli")
-    (redis_bin / "libcrypto-3-x64.dll").write_bytes(b"dll")
-    return postgres_root, redis_bin, {"redis-server.exe": "valkey-server.exe", "redis-cli.exe": "valkey-cli.exe"}
+    garnet_publish = fixture / "garnet-publish"
+    garnet_publish.mkdir(parents=True)
+    (garnet_publish / "GarnetServer.exe").write_bytes(b"server")
+    (garnet_publish / "GarnetServer.dll").write_bytes(b"assembly")
+    (garnet_publish / "coreclr.dll").write_bytes(b"runtime")
+    return postgres_root, garnet_publish
 
 
 def _run_payload_gate(repo_root: Path, bundle: Path) -> subprocess.CompletedProcess[str]:
@@ -441,8 +506,8 @@ def _run_payload_gate(repo_root: Path, bundle: Path) -> subprocess.CompletedProc
 
 
 @requires_powershell
-def test_staging_flattens_the_postgres_and_redis_payload_into_the_resolver_layout(tmp_path: Path, repo_root: Path) -> None:
-    """FAR-2556: the staged tree is the layout farna.launcher.entry resolves."""
+def test_staging_flattens_the_postgres_and_garnet_payload_into_the_resolver_layout(tmp_path: Path, repo_root: Path) -> None:
+    """FAR-2556 / FAR-2323: the staged tree is the layout farna.launcher.entry resolves."""
     assert POWERSHELL is not None  # guaranteed by requires_powershell
     script = repo_root / "scripts" / "windows" / "build-launcher.ps1"
     fixture = tmp_path / "fixture"
@@ -459,7 +524,7 @@ def test_staging_flattens_the_postgres_and_redis_payload_into_the_resolver_layou
     (backend_source / "farna" / "__init__.py").write_text("", encoding="utf-8")
     (frontend_dist / "index.html").write_text("ok", encoding="utf-8")
     launcher.write_bytes(b"launcher")
-    postgres_root, redis_bin, rename_map = _stage_payload_sources(fixture)
+    postgres_root, garnet_publish = _stage_payload_sources(fixture)
     stage = tmp_path / "stage"
 
     result = stage_bundle(
@@ -471,8 +536,7 @@ def test_staging_flattens_the_postgres_and_redis_payload_into_the_resolver_layou
         frontend_dist,
         launcher,
         postgres_source=postgres_root,
-        redis_source=redis_bin,
-        redis_binary_map=rename_map,
+        garnet_source=garnet_publish,
     )
     assert result.returncode == 0, result.stderr
 
@@ -480,15 +544,18 @@ def test_staging_flattens_the_postgres_and_redis_payload_into_the_resolver_layou
     # support trees sit beside it, which is what initdb needs.
     for relative in ("bin/initdb.exe", "bin/postgres.exe", "bin/pg_isready.exe", "bin/libiconv-2.dll", "share/postgres.bki", "share/postgresql.conf.sample", "share/extension/plpgsql.control", "share/timezone/UTC", "lib/plpgsql.dll"):
         assert (stage / relative).is_file(), relative
-    # Redis: the release's own names are gone, the canonical names the resolver
-    # asks for are present, and the adjacent runtime DLL came along.
-    assert (stage / "bin/redis-server.exe").is_file()
-    assert (stage / "bin/redis-cli.exe").is_file()
-    assert not (stage / "bin/valkey-server.exe").exists()
-    assert (stage / "bin/libcrypto-3-x64.dll").is_file()
+    # Garnet: the self-contained publish output lands in bin/ - GarnetServer.exe
+    # plus its runtime assemblies - and no MSYS Valkey/Redis binaries exist.
+    assert (stage / "bin/GarnetServer.exe").is_file()
+    assert (stage / "bin/GarnetServer.dll").is_file()
+    assert (stage / "bin/coreclr.dll").is_file()
+    assert not (stage / "bin/redis-server.exe").exists()
+    assert not (stage / "bin/redis-cli.exe").exists()
+    assert not (stage / "bin/msys-2.0.dll").exists()
     # One layout only: the pre-FAR-2556 trees must not be produced as well.
     assert not (stage / "pg").exists()
     assert not (stage / "redis").exists()
+    assert not (stage / "garnet").exists()
     assert (stage / "bin" / LAUNCHER_EXE_NAME).is_file()
 
     # The produced tree passes the real build-time gate, which reads the
@@ -513,6 +580,7 @@ def test_payload_gate_fails_the_pre_fix_layout(tmp_path: Path, repo_root: Path) 
     gate = _run_payload_gate(repo_root, bundle)
     assert gate.returncode == 1
     assert "bin/initdb.exe" in gate.stderr
+    assert "bin/GarnetServer.exe" in gate.stderr
     assert "share/postgres.bki" in gate.stderr
 
 
@@ -674,14 +742,14 @@ def test_workflow_contract(workflow_source: str, build_script_source: str) -> No
     assert "runtime/python/Lib/site-packages" in workflow_source
     assert "frontend-dist" in workflow_source
     assert "runtime/bin/python3.exe" in workflow_source
-    # FAR-2556: one staging producer (-PostgresSource / -RedisSource) plus the
-    # build-time gate that checks the produced tree against the resolver.
+    # FAR-2556 / FAR-2323: one staging producer (-PostgresSource / -GarnetSource)
+    # plus the build-time gate that checks the produced tree against the resolver.
     assert "-PostgresSource $pgRoot" in workflow_source
-    assert "-RedisSource $valkeyBin" in workflow_source
+    assert "-GarnetSource $garnetDir" in workflow_source
     assert "check_windows_bundle_payload.py" in workflow_source
-    # FAR-2323: the MSYS2 source build and its PING-before-staging gate.
-    assert "msys2/setup-msys2@" in workflow_source
-    assert "Valkey source build PING smoke gate" in workflow_source
+    # FAR-2323: the pinned source build and its RESP smoke gates.
+    assert "actions/setup-dotnet@" in workflow_source
+    assert "Garnet source build PING smoke gate" in workflow_source
     gate_step = workflow_step_run(workflow_source, "Bundle payload contract gate (resolver vs staged tree)")
     assert "--bundle $stage" in gate_step
     assert "runtime/bin/python3.exe" in gate_step
@@ -694,15 +762,15 @@ def test_manifest_round_trip(tmp_path: Path, workflow_source: str) -> None:
     manifest_step = workflow_step_run(workflow_source, "Create manifest and payload archive")
     # Every manifest field must be sourced from a pin, a verified download or the
     # produced binary, never from a literal, or the provenance record could drift
-    # from the payload. FAR-2323: Valkey's provenance is its pinned source commit
-    # and the hashes of OUR built binaries, not a downloaded archive digest.
+    # from the payload. FAR-2323: Garnet's provenance is its pinned source commit
+    # and the hashes of OUR published binaries, not a downloaded archive digest.
     sources = (
-        "steps.pins.outputs.VALKEY_VERSION",
-        "steps.pins.outputs.VALKEY_SOURCE_REPO",
-        "steps.pins.outputs.VALKEY_SOURCE_COMMIT",
-        "steps.valkey.outputs.server_sha256",
-        "steps.valkey.outputs.cli_sha256",
-        "steps.valkey.outputs.toolchain",
+        "steps.pins.outputs.GARNET_VERSION",
+        "steps.pins.outputs.GARNET_SOURCE_REPO",
+        "steps.pins.outputs.GARNET_SOURCE_COMMIT",
+        "steps.garnet.outputs.server_sha256",
+        "steps.garnet.outputs.publish_sha256",
+        "steps.garnet.outputs.dotnet_version",
         "steps.pins.outputs.PBS_CPYTHON_VERSION",
         "steps.pins.outputs.PBS_RELEASE",
         "steps.downloads.outputs.python_sha256",
@@ -711,27 +779,31 @@ def test_manifest_round_trip(tmp_path: Path, workflow_source: str) -> None:
     )
     for source in sources:
         assert "${{ " + source + " }}" in manifest_step, source
-    for section in ("valkey", "python", "postgres", "generated_at", "generated_by"):
+    for section in ("garnet", "python", "postgres", "generated_at", "generated_by"):
         assert f"{section} =" in manifest_step, section
     assert "provenance='source-built'" in manifest_step
+    assert "runtime_identifier='win-x64'" in manifest_step
+    assert "self_contained=$true" in manifest_step
     assert "external-release-pinned" not in manifest_step
     assert 'generated_by = "github-actions-${{ github.run_id }}"' in manifest_step
     assert "ConvertTo-Json -Depth 5" in manifest_step
 
     # The emitted manifest shape survives the JSON round trip the workflow relies on.
     payload = {
-        "valkey": {
-            "version": "9.1.3",
+        "garnet": {
+            "version": "v2.2.15",
             "provenance": "source-built",
-            "source_repo": "https://github.com/valkey-io/valkey.git",
-            "source_commit": "29173b67508b2de4c0f0ed551f3b47cf19fc3ca8",
+            "source_repo": "https://github.com/microsoft/garnet.git",
+            "source_commit": "3cb3b51c8743f9d900cf9afb2870a5eee088a40f",
+            "runtime_identifier": "win-x64",
+            "self_contained": True,
             "server_sha256": "a" * 64,
-            "cli_sha256": "b" * 64,
-            "toolchain": "gcc (GCC) 14.2.0",
+            "publish_sha256": "b" * 64,
+            "dotnet_sdk": "10.0.404",
         },
         "python": {"version": "3.12.14", "release": "20260901", "archive_sha256": "c" * 64},
         "postgres": {"version": "16.15", "archive_sha256": "d" * 64},
-        "generated_at": "2026-12-13T00:00:00Z",
+        "generated_at": "2026-12-14T00:00:00Z",
         "generated_by": "github-actions-1",
     }
     manifest = tmp_path / "manifest.json"
