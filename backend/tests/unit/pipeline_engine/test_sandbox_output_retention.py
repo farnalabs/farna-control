@@ -1244,9 +1244,9 @@ async def test_cancelled_during_provisioning_reraises_cleanly():
 
 
 async def test_guard_a_skips_when_prior_attempt_marked_delivery_done():
-    """FAR-228 guard A: an opt-in single-node run whose PRIOR attempt's marker
+    """FAR-228 guard A: an opt-in sentinel node whose PRIOR attempt's marker
     carries delivery_done=True returns the SKIPPED ENVELOPE without provisioning
-    a sandbox."""
+    a sandbox (per-node keying works on any graph shape)."""
     row = _FakeRunRow()
     _run_uuid = str(uuid.uuid4())
     row.raw_output_markers = {

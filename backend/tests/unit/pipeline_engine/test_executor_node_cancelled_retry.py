@@ -1304,7 +1304,7 @@ async def test_run_executor_with_watchdog_reraises_node_cancelled_error():
 
 
 def _sandbox_snapshot() -> MagicMock:
-    """A SINGLE sandbox_agent node graph — the only shape the gate operates on."""
+    """A one-sandbox-node graph fixture used by the single-node gate tests."""
     return _make_snapshot(
         {
             "nodes": [{"id": "node-a", "node_type": "sandbox_agent", "role": None}],
