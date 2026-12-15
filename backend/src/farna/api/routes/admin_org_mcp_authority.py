@@ -44,7 +44,12 @@ from farna.api.dependencies import get_db_session, require_permission, resolve_a
 from farna.api.routes._org_settings import apply_org_settings_patch_or_404
 from farna.auth.jwt import TenantPrincipal
 from farna.core.audit_coverage import audited
-from farna.core.feature_flags import feature_overrides_from_settings, get_registry
+from farna.core.feature_flags import (
+    FlagResolution,
+    feature_overrides_from_settings,
+    get_registry,
+    resolve_flag_state,
+)
 from farna.db.crud.organisation import get_organisation
 from farna.db.rls import set_rls_org
 
@@ -98,6 +103,22 @@ def _default_enabled() -> bool:
     return bool(flag.currently_active)
 
 
+def _resolve_enabled(org_override: bool | None) -> FlagResolution:
+    """Compose the instance layer with the organisation's position.
+
+    Routes through the single resolver so a system kill switch disables the
+    flag for every organisation and an org override can never report it
+    enabled while the instance has killed it. Without a system override the org
+    position still decides (and with no org position the instance value stands),
+    preserving the previous behaviour.
+    """
+    return resolve_flag_state(
+        MCP_HUMAN_LINKED_HITL_AUTHORITY_FLAG,
+        _default_enabled(),
+        org_override,
+    )
+
+
 @router.get("/mcp-human-linked-hitl-authority", response_model=McpAuthorityResponse)
 @handle_db_errors(_CODE_LIST_FAILED)
 async def get_org_mcp_authority(
@@ -113,7 +134,8 @@ async def get_org_mcp_authority(
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=_MSG_ORG_NOT_FOUND)
         overrides = feature_overrides_from_settings(getattr(org, "settings_json", None))
         overridden = MCP_HUMAN_LINKED_HITL_AUTHORITY_FLAG in overrides
-        enabled = overrides[MCP_HUMAN_LINKED_HITL_AUTHORITY_FLAG] if overridden else _default_enabled()
+        org_override = overrides[MCP_HUMAN_LINKED_HITL_AUTHORITY_FLAG] if overridden else None
+        enabled = _resolve_enabled(org_override).active
         return McpAuthorityResponse(enabled=enabled, overridden=overridden)
     except HTTPException:
         raise
@@ -165,7 +187,8 @@ async def set_org_mcp_authority(
                 current_user.organisation_id,
                 nested_patch={"feature_overrides": {MCP_HUMAN_LINKED_HITL_AUTHORITY_FLAG: req.enabled}},
             )
-        return McpAuthorityResponse(enabled=req.enabled, overridden=True)
+        enabled = _resolve_enabled(req.enabled).active
+        return McpAuthorityResponse(enabled=enabled, overridden=True)
     except HTTPException:
         raise
     except ProgrammingError:

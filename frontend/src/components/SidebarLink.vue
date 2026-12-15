@@ -18,7 +18,7 @@
     <template v-if="!collapsed">
       <span class="truncate" :title="labelText">{{ labelText }}</span>
       <span v-if="visibility === 'public_preview'" class="badge badge-context-preview ml-auto text-[10px] leading-none py-0.5">{{ $t('components.SidebarLink.preview') }}</span>
-      <span v-else-if="visibility === 'unreleased'" class="badge badge-context-purple ml-auto text-[10px] leading-none py-0.5">{{ $t('components.SidebarLink.dev_preview') }}</span>
+      <span v-else-if="visibility === 'unreleased'" class="badge badge-context-purple ml-auto text-[10px] leading-none py-0.5">{{ $t('components.SidebarLink.unreleased') }}</span>
     </template>
   </router-link>
 </template>

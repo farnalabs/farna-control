@@ -3602,6 +3602,121 @@ def test_frontend_lint_runs_the_frontend_ratchet_guards() -> None:
     assert not violations, "ci.yml no longer runs the frontend ratchet guards on every frontend PR:\n" + "\n".join(violations)
 
 
+# --- The changed-lines coverage gate runs on frontend changes at PR tier -----
+#
+# Measured over 28 completed merge-train runs on 2026-12-14: 17 failed, and
+# changed-lines coverage was the most common failing job (10 of the 17). Every
+# one of those was JavaScript branch coverage (run 49204910858: 92.2% line /
+# 72.3% branch; 49228722020: 96.8% branch; 49242089122: 99.1% line / 93.7%
+# branch with 23 uncovered entries in useModelBackendForm.ts and
+# modelbackendformfields.vue). None of those PRs ran a frontend unit test at PR
+# tier, so the culprit surfaced only in a ~28 minute train and was then held for
+# an hour. The gate now runs on the PR that caused it - ENFORCED, never
+# advisory - and the train keeps its own run on the composed tree.
+
+FRONTEND_COVERAGE_STEP = "Unit tests with coverage (source for the changed-lines gate)"
+FRONTEND_COVERAGE_GATE_STEP = "Changed-lines coverage gate (frontend)"
+FRONTEND_CHANGE_CONDITION = "needs.changes.outputs.frontend == 'true'"
+
+
+def test_frontend_lint_enforces_the_changed_lines_coverage_gate() -> None:
+    """`frontend-lint` must produce vitest coverage and enforce the gate on it.
+
+    Both steps live in the existing ``frontend-lint`` job (no new job: this one
+    already pays the checkout, pnpm and node cost, and the documented convention
+    in ci.yml is that a gated job skips at STEP level so its check still reports
+    success) and both must carry the same frontend-change step gate as its
+    siblings, so a backend-only PR pays nothing extra.
+
+    The gate is the repo's own ``scripts/run_coverage_gate.py`` reading
+    ``frontend/coverage/lcov.info``, which is why it needs ``fetch-depth: 0``
+    (three-dot diff to the base) and a ``main`` fallback for ``github.base_ref``
+    (empty on ``workflow_dispatch``). ``--allow-missing-reports`` is correct
+    here (no Python report is produced at PR tier), but it would also tolerate a
+    missing JS report, so the step must additionally fail closed on the lcov
+    file. Advisory is not acceptable: no ``continue-on-error``. The throwaway
+    uv invocation must keep ``--no-project --no-sync --no-build`` and the exact
+    ``diff-cover==10.5.1`` pin, matching merge-validate.yml's supply-chain
+    boundary (SonarCloud S8541/S8544).
+    """
+    jobs = _load_yaml(CI_YML).get("jobs") or {}
+    job = jobs.get("frontend-lint")
+    assert isinstance(job, dict), "ci.yml: `frontend-lint` job missing - the PR-tier changed-lines coverage gate has no home"
+    steps = [step for step in (job.get("steps") or []) if isinstance(step, dict)]
+    violations: list[str] = []
+
+    def _unique_step(name: str) -> dict | None:
+        found = [step for step in steps if step.get("name") == name]
+        if len(found) != 1:
+            violations.append(f"  frontend-lint: expected exactly one {name!r} step, found {len(found)} - the coverage gate moved; update this test deliberately")
+            return None
+        return found[0]
+
+    coverage_step = _unique_step(FRONTEND_COVERAGE_STEP)
+    gate_step = _unique_step(FRONTEND_COVERAGE_GATE_STEP)
+
+    if coverage_step is not None:
+        coverage_run = str(coverage_step.get("run") or "")
+        if "pnpm run test:unit:coverage" not in coverage_run:
+            violations.append("  frontend-lint: the coverage step does not run `pnpm run test:unit:coverage` - the JS report the gate reads would never be produced")
+        if FRONTEND_CHANGE_CONDITION not in str(coverage_step.get("if") or ""):
+            violations.append(f"  frontend-lint: the coverage step is not gated on a frontend change (`if:` = {coverage_step.get('if')!r}) - a backend-only PR would run the whole vitest suite")
+        if coverage_step.get("continue-on-error"):
+            violations.append("  frontend-lint: the coverage step is advisory (continue-on-error) - its exit code carries the whole-project coverage thresholds")
+
+    if gate_step is not None:
+        gate_run = str(gate_step.get("run") or "")
+        for needle in (
+            "scripts/run_coverage_gate.py",
+            "--js-report frontend/coverage/lcov.info",
+            "--allow-missing-reports",
+        ):
+            if needle not in gate_run:
+                violations.append(f"  frontend-lint: the coverage gate step does not run {needle!r}")
+        for needle in (
+            "--no-project",
+            "--no-sync",
+            "--no-build",
+            "diff-cover==10.5.1",
+        ):
+            if needle not in gate_run:
+                violations.append(f"  frontend-lint: the coverage gate step must keep the supply-chain-safe uv invocation ({needle!r} missing) - unlocked transitive deps without `--no-build` trip the SonarCloud S8541/S8544 security gates")
+        if "test -f frontend/coverage/lcov.info" not in gate_run:
+            violations.append("  frontend-lint: the coverage gate step does not fail closed when the JS report is missing - `--allow-missing-reports` would then pass with nothing checked")
+        if "${BASE_REF:-main}" not in gate_run:
+            violations.append("  frontend-lint: the coverage gate step has no `main` fallback for an empty github.base_ref (workflow_dispatch would compare against an empty ref)")
+        if FRONTEND_CHANGE_CONDITION not in str(gate_step.get("if") or ""):
+            violations.append(f"  frontend-lint: the coverage gate step is not gated on a frontend change (`if:` = {gate_step.get('if')!r})")
+        if gate_step.get("continue-on-error"):
+            violations.append("  frontend-lint: the coverage gate step is advisory (continue-on-error) - the PR tier must ENFORCE it")
+        working_directory = str(gate_step.get("working-directory") or "")
+        if working_directory not in (".", "./"):
+            violations.append(f"  frontend-lint: the coverage gate step must run from the repo root (`working-directory: .`), got {working_directory!r} - the job default is `frontend`, where scripts/run_coverage_gate.py does not exist")
+
+    if coverage_step is not None and gate_step is not None and steps.index(gate_step) < steps.index(coverage_step):
+        violations.append("  frontend-lint: the coverage gate runs before the step that produces its JS report")
+
+    checkouts = [step for step in steps if str(step.get("uses") or "").startswith("actions/checkout@")]
+    if len(checkouts) != 1 or str((checkouts[0].get("with") or {}).get("fetch-depth")) != "0":
+        violations.append("  frontend-lint: the job checkout must set `fetch-depth: 0`, or the three-dot diff to the base does not resolve and the gate fails closed")
+
+    uv_steps = [step for step in steps if str(step.get("uses") or "").startswith("astral-sh/setup-uv@")]
+    if len(uv_steps) != 1:
+        violations.append(f"  frontend-lint: expected exactly one `astral-sh/setup-uv` step (the gate installs diff-cover through uv), found {len(uv_steps)}")
+    else:
+        if FRONTEND_CHANGE_CONDITION not in str(uv_steps[0].get("if") or ""):
+            violations.append(f"  frontend-lint: the setup-uv step is not gated on a frontend change (`if:` = {uv_steps[0].get('if')!r})")
+        file_wide_uv = {str(step.get("uses")) for candidate in jobs.values() if isinstance(candidate, dict) for step in (candidate.get("steps") or []) if isinstance(step, dict) and str(step.get("uses") or "").startswith("astral-sh/setup-uv@")}
+        if len(file_wide_uv) != 1:
+            violations.append(f"  ci.yml: setup-uv is pinned to more than one ref ({sorted(file_wide_uv)}) - the frontend-lint step must match the file-wide pin")
+
+    timeout = job.get("timeout-minutes")
+    if not isinstance(timeout, int) or timeout < 22:
+        violations.append(f"  frontend-lint: `timeout-minutes` must be at least 22 once the vitest coverage run is in this job (the type-check and lint alone justified 10), got {timeout!r}")
+
+    assert not violations, "ci.yml no longer enforces the changed-lines coverage gate on frontend changes at PR tier:\n" + "\n".join(violations)
+
+
 # --- The backend architecture suite runs on every backend PR ----------------
 #
 # 11 of the last 14 merge-train runs failed, and two classes dominated:

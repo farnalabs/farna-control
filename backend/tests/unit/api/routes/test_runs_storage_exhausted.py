@@ -88,12 +88,12 @@ def test_post_runs_returns_503_storage_exhausted(client: TestClient) -> None:
     with (
         patch("farna.db.capacity.enforce_capacity_gate", new=AsyncMock(side_effect=StorageExhaustedError("full"))),
         patch(
-            "farna.api.routes.runs.create_snapshot_from_live_graph",
+            "farna.api.services.run_application.create_snapshot_from_live_graph",
             new=AsyncMock(return_value=fake_snapshot),
         ),
-        patch("farna.api.routes.runs.get_pipeline", new=AsyncMock(return_value=MagicMock(id=_PIPELINE_ID))),
-        patch("farna.api.routes.runs._validate_run_input_basics", new=AsyncMock()),
-        patch("farna.api.routes.runs._enforce_trigger_rate_limit", new=AsyncMock(return_value=None)),
+        patch("farna.api.services.run_application.get_pipeline", new=AsyncMock(return_value=MagicMock(id=_PIPELINE_ID))),
+        patch("farna.api.services.run_application._validate_run_input_basics", new=AsyncMock()),
+        patch("farna.api.services.run_application._enforce_trigger_rate_limit", new=AsyncMock(return_value=None)),
         patch("farna.db.rls.set_rls_org", new=AsyncMock()),
         patch("farna.db.rls.set_rls_user_context", new=AsyncMock()),
         patch("farna.db.settings_resolver.resolve_authz_enforce", new=AsyncMock(return_value=False)),

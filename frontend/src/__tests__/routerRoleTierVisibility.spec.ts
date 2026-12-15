@@ -19,7 +19,7 @@
  *   - resolved permissions (held / not held)
  *   - plan knowledge (loaded / unknown, entitlement granted / refused, devMode)
  */
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 const { decodeJwtPayload, usePlanStore } = vi.hoisted(() => ({
   decodeJwtPayload: vi.fn(),
@@ -30,6 +30,7 @@ vi.mock('../lib/jwt', () => ({ decodeJwtPayload }))
 vi.mock('../stores/planStore', () => ({ usePlanStore }))
 
 import { enforceRoleTierVisibility } from '../router'
+import { setDemoSession } from '../lib/api/auth'
 
 type Meta = Record<string, unknown>
 
@@ -58,6 +59,7 @@ const planStore = {
 
 beforeEach(() => {
   vi.clearAllMocks()
+  setDemoSession(false)
   planStore.loaded = true
   planStore.features = {}
   planStore.devMode = false
@@ -67,6 +69,10 @@ beforeEach(() => {
   planStore.fetchPermissions.mockImplementation(async () => {})
   usePlanStore.mockReturnValue(planStore)
   decodeJwtPayload.mockReturnValue(null)
+})
+
+afterEach(() => {
+  setDemoSession(false)
 })
 
 describe('gate precedence — each refusal wins in guard order', () => {
@@ -378,6 +384,21 @@ describe('hidden surfaces (visibility + dev mode)', () => {
       await expect(enforceRoleTierVisibility(routeOf({ visibility }), 'tok')).resolves.toBe(true)
     },
   )
+
+  it('bounces an unreleased surface for a demo session even when dev mode is on, and says why', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    decodeJwtPayload.mockReturnValue({ org_role: 'admin' })
+    planStore.devMode = true
+    setDemoSession(true)
+
+    const result = await enforceRoleTierVisibility(routeOf({ visibility: 'unreleased' }), 'tok')
+
+    expect(result).toEqual({ name: 'dashboard' })
+    expect(warn).toHaveBeenCalledWith(
+      '[router] probe-route is an unreleased surface and is hidden in a demo session; redirecting to the dashboard',
+    )
+    warn.mockRestore()
+  })
 
   it('does not warn when the surface is admitted', async () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})

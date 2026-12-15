@@ -78,7 +78,7 @@ vi.mock('@/manifest.yaml', () => ({
   default: mockManifest,
 }))
 
-import { getNavGroups, canSeeItem, isNavItemVisible, getVisibleNavGroups } from '../config/navigation'
+import { getNavGroups, canSeeItem, isNavItemVisible, getVisibleNavGroups, getManifestRouteCandidates } from '../config/navigation'
 const navGroups = getNavGroups()
 import type { NavItem, NavVisibilityContext } from '../config/navigation'
 
@@ -106,6 +106,83 @@ describe('navigation.ts', () => {
     expect(navGroups).toHaveLength(5)
     const groupIds = navGroups.map((g) => g.id)
     expect(groupIds).toEqual(['core', 'monitor', 'configure', 'admin', 'system'])
+  })
+
+  it('builds palette candidates from every concrete manifest route, not the sidebar list', () => {
+    const candidates = getManifestRouteCandidates()
+    const byPath = new Map(candidates.map((candidate) => [candidate.path, candidate]))
+
+    // sidebar_group: null routes are still candidates (the sidebar does not list them).
+    expect(byPath.has('/admin/my-profile')).toBe(true)
+    expect(byPath.has('/lifecycle-maps')).toBe(true)
+    expect(navGroups.flatMap((group) => group.items).some((item) => item.to === '/lifecycle-maps')).toBe(false)
+
+    // Parameterised route templates are not navigable destinations.
+    expect(byPath.has('/runs/:id')).toBe(false)
+
+    // Gate metadata is hydrated the same way the router hydrates it.
+    expect(byPath.get('/lifecycle-maps')?.meta.visibility).toBe('unreleased')
+    expect(byPath.get('/admin/secret-tool')?.meta.requiresSystemAdmin).toBe(true)
+    expect(byPath.get('/admin/notification-delivery')?.meta.featureFlag).toBe('webhook_notification_log')
+
+    // A route with no routeConfigMap entry carries the breadcrumb fallback and
+    // no labelKey, so the palette never renders a blank row.
+    expect(byPath.get('/admin/my-profile')).toMatchObject({ label: 'My Profile', icon: 'File' })
+    expect(byPath.get('/admin/my-profile')?.labelKey).toBeUndefined()
+    // A route with a missing breadcrumb falls back to its manifest name.
+    expect(byPath.get('/no-breadcrumb')?.label).toBe('no-breadcrumb')
+  })
+
+  it('resolves a palette candidate section from its group and falls back when ungrouped', () => {
+    const candidates = getManifestRouteCandidates()
+    const byPath = new Map(candidates.map((candidate) => [candidate.path, candidate]))
+
+    expect(byPath.get('/schemas')?.section).toBe('CONFIGURATION')
+    expect(byPath.get('/admin/my-profile')?.section).toBeUndefined()
+  })
+
+  it('tolerates orphaned parents and empty breadcrumb and name in manifest candidates', () => {
+    const routes = mockManifest.routes as Record<string, unknown>
+    routes['/orphan-child'] = {
+      name: 'orphan-child',
+      breadcrumb: 'Orphan',
+      parent: '/missing-parent',
+      sidebar_group: null,
+      sidebar_order: null,
+      type: 'page',
+      required_entitlement: null,
+      required_roles: null,
+      required_permissions: null,
+    }
+    routes['/nameless'] = {
+      name: '',
+      breadcrumb: '',
+      sidebar_group: null,
+      sidebar_order: null,
+      type: 'page',
+      required_entitlement: null,
+      required_roles: null,
+      required_permissions: null,
+    }
+    try {
+      const candidates = getManifestRouteCandidates()
+      const byPath = new Map(candidates.map((candidate) => [candidate.path, candidate]))
+      expect(byPath.get('/orphan-child')?.section).toBeUndefined()
+      expect(byPath.get('/nameless')?.label).toBe('/nameless')
+    } finally {
+      delete routes['/orphan-child']
+      delete routes['/nameless']
+    }
+  })
+
+  it('returns no palette candidates when the manifest fails its shape check', () => {
+    const originalRoutes = mockManifest.routes
+    ;(mockManifest as unknown as { routes: unknown }).routes = null
+    try {
+      expect(getManifestRouteCandidates()).toEqual([])
+    } finally {
+      ;(mockManifest as unknown as { routes: unknown }).routes = originalRoutes
+    }
   })
 
   it('sets defaultCollapsed based on default_expanded', () => {

@@ -801,7 +801,7 @@ class TestC16HitlReviewEvalPersistsBeforeRaise:
         try:
             with (
                 patch(
-                    "farna.core.pipeline_engine.node_runner.interrupt",
+                    "farna.core.pipeline_engine.node_hitl.interrupt",
                     side_effect=AssertionError("interrupt should NOT be reached - block fires first"),
                 ),
                 pytest.raises(EvalBlockedError) as exc_info,

@@ -170,7 +170,7 @@ def _exemption_has_live_evidence(route: APIRoute, reason: str) -> bool:
     if "shared-secret Bearer" in reason:
         return "_require_drain_token" in calls
     if "auth (no principal" in reason or "refresh-token auth" in reason:
-        return endpoint_name in {"login", "demo_login", "accept_invite", "refresh", "logout"}
+        return endpoint_name in {"login", "demo_login", "accept_invite", "accept_invite_validate", "refresh", "logout"}
     if "SAML ACS" in reason:
         return "get_anonymous_plan_context" in dependencies and "require_feature_anonymous" in calls
     if "public error ingestion" in reason:

@@ -8,7 +8,7 @@ import uuid
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
-from farna.core.pipeline_engine import node_runner
+from farna.core.pipeline_engine import node_hitl
 from farna.core.pipeline_engine.hitl_context import (
     build_hitl_review_context,
 )
@@ -37,7 +37,7 @@ class TestInjectAnswerState:
         differs from the current key. When the two prefixes coincide (a future
         rename reusing the old spelling) the guard must skip the duplicate
         write rather than overwrite the same key twice."""
-        monkeypatch.setattr(node_runner, "HITL_REVIEW_ANSWER_STATE_KEY_PREFIX", "hitl_answer_")
+        monkeypatch.setattr(node_hitl, "HITL_REVIEW_ANSWER_STATE_KEY_PREFIX", "hitl_answer_")
         decision = {"action": "approved", "review_id": _REVIEW_ID, "answer": {"kind": "choice", "option_id": "yes"}}
         gate_result: dict[str, Any] = {}
         _inject_answer_state(_REVIEW_ID, decision, gate_result)

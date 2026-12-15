@@ -28,6 +28,7 @@ from farna.api.middleware.rate_limiter import (
 )
 from farna.core.rate_limiter import RateLimiterRegistry
 from farna.settings import Settings
+from tests.unit.scim.helpers import assert_scim_error
 
 _TOKEN_A = "scim-token-a" + "a1b2c3d4" * 4
 _TOKEN_B = "scim-token-b" + "e5f6a7b8" * 4
@@ -173,14 +174,14 @@ class TestScimPathAndBuckets:
         assert resp.status_code == 200
         assert not registry.checked
 
-    def test_ceiling_exhaustion_returns_json_429_with_retry_after(self) -> None:
+    def test_ceiling_exhaustion_returns_scim_429_with_retry_after(self) -> None:
+        """The limiter's 429 is the SCIM envelope, not an RFC 7807 problem body (FAR-3224)."""
         registry = _FakeRegistry(denied={f"scim:tok:{_digest(_TOKEN_A)}"}, retry_after=42)
         with TestClient(_make_app(registry=registry)) as client:
             resp = client.get("/scim/v2/Users", headers=_auth(_TOKEN_A))
-        assert resp.status_code == 429
+        body = assert_scim_error(resp, 429, scim_type="tooMany")
         assert resp.headers["Retry-After"] == "42"
-        assert "json" in resp.headers["content-type"]
-        assert resp.json()["status"] == 429
+        assert body["detail"] == "SCIM rate limit exceeded. Try again later."
 
     def test_request_bucket_is_keyed_by_token_when_present(self) -> None:
         """Behind a shared proxy the ceiling follows the token, not the proxy IP."""
@@ -300,8 +301,9 @@ class TestScimFailedAuthLockout:
         counter: list[int] = []
         with TestClient(_make_app(failure_tracker=tracker, counter=counter)) as client:
             resp = client.get("/scim/v2/Users", headers=_auth(_TOKEN_A))
-        assert resp.status_code == 429
+        body = assert_scim_error(resp, 429, scim_type="tooMany")
         assert resp.headers["Retry-After"] == "17"
+        assert body["detail"] == "Too many failed SCIM authentication attempts. Try again later."
         assert not counter
 
     def test_401_records_failure_for_ip_and_token_identity(self) -> None:
