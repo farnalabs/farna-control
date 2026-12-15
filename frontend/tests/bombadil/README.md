@@ -43,8 +43,9 @@ cd frontend
 pnpm exec vue-tsc --noEmit
 ```
 
-The pre-push hook is pattern-gated on `frontend/src/**`, so a change that touches only
-the specification does not trigger it locally. Run the command above yourself.
+The pre-push `prepush-vue-tsc` hook is pattern-gated on `frontend/src/**` and
+`frontend/tests/bombadil/**`, so a change that touches only the specification triggers
+the same `vue-tsc` check locally as a change to product frontend code.
 
 ### Against the demo (the nightly target)
 
@@ -78,6 +79,30 @@ pnpm exec bombadil browser test --reproduce ../bombadil-trace/trace.bin \
 ```
 
 Reuse the **same options** as the original run, or a reproduction will diverge.
+
+### Inspecting the nightly's trace artifact
+
+The nightly workflow uploads the trace on **every** run, including a failing one, as the
+`bombadil-trace` artifact (`bombadil-nightly.yml`, `actions/upload-artifact`). Artifacts
+are kept for **14 days**. A nightly trace is roughly 128 MB, so 14 days keeps about
+1.8 GB of artifacts (30 days would be about 3.8 GB) while still covering a fortnight of
+triage for a violation.
+
+Download and unpack it for a failed run with the GitHub CLI, then inspect or replay it
+exactly as for a local trace:
+
+```bash
+gh run download <run-id> -R farnalabs/farna-control -n bombadil-trace -D bombadil-trace
+cd frontend
+pnpm exec bombadil browser inspect ../bombadil-trace/trace.bin   # interactive viewer
+pnpm exec bombadil browser test --reproduce ../bombadil-trace/trace.bin \
+  --allow-url '*://control.farna.dev/*' --headless \
+  https://control.farna.dev/demo tests/bombadil/specification.ts
+```
+
+Find `<run-id>` in the workflow's run list (`gh run list --workflow bombadil-nightly.yml`)
+or on the run page under Actions. Reuse the same options as the nightly when
+reproducing (see below).
 
 ### Against any other page
 
