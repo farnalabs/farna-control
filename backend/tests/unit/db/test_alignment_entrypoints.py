@@ -3,8 +3,9 @@
 The guard itself is ``farna.db.alignment`` (unit-tested in ``test_alignment.py``).
 These tests pin the WIRING: each entrypoint calls the shared module exactly once,
 and does so before it runs any migration, so a database from a newer release is
-reported legibly and the entrypoint skips migrating instead of reaching alembic's
-"Can't locate revision" retry loop.
+reported legibly and the entrypoint skips the migration step (including the
+pre-upgrade snapshot) instead of reaching alembic's "Can't locate revision"
+retry loop.
 """
 
 from __future__ import annotations
@@ -61,9 +62,10 @@ def test_entrypoint_calls_the_shared_guard_exactly_once(relative_path: str) -> N
 
 _SNAPSHOT_ENTRYPOINTS = {
     # The snapshot step must sit between the release-alignment report and the
-    # migration: a database from a NEWER release is reported and the entrypoint
-    # skips migrating before anything is dumped, and a snapshot that cannot be
-    # taken aborts before anything is migrated.
+    # migration: a database from a NEWER release is reported, the entrypoint
+    # skips the whole migration block (snapshot included) so nothing is dumped
+    # or migrated, and a snapshot that cannot be taken aborts before anything
+    # is migrated.
     "backend/entrypoint.sh": ("python -m farna.db.alignment", "python -m farna.launcher.upgrade", "alembic upgrade heads"),
     "deploy/supervisor/entrypoint.sh": ("python -m farna.db.alignment", "python -m farna.launcher.upgrade", "alembic upgrade heads"),
     # deploy/fly/entrypoint.sh is deliberately ABSENT: its [release] command

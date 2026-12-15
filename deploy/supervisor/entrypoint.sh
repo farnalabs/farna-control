@@ -11,10 +11,11 @@
 # migration is applied.
 #
 # ORDER (FAR-2659 + FAR-2667, pinned by test): alignment guard -> snapshot ->
-# migrate. A database from a NEWER release is refused before anything is
-# dumped; a migration that is actually PENDING is the only case that takes a
-# snapshot, so a release that migrates and then crash-loops cannot rotate its
-# own recovery point away on every restart.
+# migrate. A database from a NEWER release skips the whole migration block
+# (snapshot included), so nothing is dumped or migrated; a migration that is
+# actually PENDING is the only case that takes a snapshot, so a release that
+# migrates and then crash-loops cannot rotate its own recovery point away on
+# every restart.
 #
 # The snapshot lives on the /backups mount, never inside the postgres_data
 # volume: it survives image replacement and `compose down` (but NOT

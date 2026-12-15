@@ -61,9 +61,10 @@ if [ "$SKIP_MIGRATION" -eq 0 ]; then
   # FARNA_CONTROL_SNAPSHOT_DIR at a directory that survives the container
   # (deploy/compose/docker-compose.prod.yml does this via its snapshot volume).
   # Unset -> skipped, so local development containers stay unchanged.
-  # ORDER: after the alignment guard (a database from a NEWER release is skipped
-  # before anything is dumped) and before the migrations. If the snapshot cannot
-  # be taken or verified this exits non-zero and NO migration is applied.
+  # ORDER: after the alignment guard (a database from a NEWER release skips
+  # this whole block, so nothing is dumped or migrated) and before the
+  # migrations. If the snapshot cannot be taken or verified this exits non-zero
+  # and NO migration is applied.
   if [ -n "${FARNA_CONTROL_SNAPSHOT_DIR:-}" ]; then
     # pg_dump must run as the OWNER role: farna_control_app is NOBYPASSRLS, so a
     # dump through it would read only the rows its session can see and produce a

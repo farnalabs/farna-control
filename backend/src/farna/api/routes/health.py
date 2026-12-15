@@ -52,6 +52,7 @@ from fastapi import APIRouter, Response
 from pydantic import BaseModel, Field
 from pydantic.json_schema import SkipJsonSchema
 from sqlalchemy import text
+from sqlalchemy.exc import SQLAlchemyError
 
 from farna.api.db_error_handling import handle_db_errors
 from farna.api.db_error_reporting import log_service_unavailable
@@ -61,7 +62,7 @@ from farna.core.cron_helpers import DISPATCHER_RECONCILE_TICK_SECONDS, read_disp
 from farna.core.health_alerts import report_event_loop_stall_attribution
 from farna.core.ssrf import pinned_async_client
 from farna.db.migration_guard import DivergenceCheckResult, check_migration_divergence
-from farna.schema_release.db_reader import resolve_release_identity_async
+from farna.schema_release.db_reader import SchemaReadError, resolve_release_identity_async
 from farna.schema_release.distance import (
     DIRECTION_AHEAD,
     DIRECTION_ALIGNED,
@@ -973,9 +974,11 @@ async def _check_schema_alignment() -> CheckResult:
     ``ok`` when the database is at this release; ``degraded`` with the direction
     and release distance in every other readable case - including a readable
     release whose direction cannot be inferred - and never ``unavailable``.
-    Only a genuine read failure or a missing release identity advances the ADR 043
-    Decision 3 consecutive-probe counter, escalating to ``unavailable`` after the
-    grace tier; a transient read never gates.
+    Only a genuine read failure (``SchemaReadError``, SQLAlchemy read error or
+    ``OSError``) or a missing release identity advances the ADR 043 Decision 3
+    consecutive-probe counter, escalating to ``unavailable`` after the grace
+    tier; a transient read never gates. Unexpected exceptions propagate so a
+    programming error is never masked as an unreadable database.
     """
     global _consecutive_schema_alignment_unreadable_probes
     settings = get_settings()
@@ -994,8 +997,8 @@ async def _check_schema_alignment() -> CheckResult:
         _consecutive_schema_alignment_unreadable_probes += 1
         latency_ms = (time.monotonic() - start) * 1000
         return _schema_alignment_unreadable_result("schema alignment check timed out", _consecutive_schema_alignment_unreadable_probes, latency_ms)
-    except Exception as exc:
-        _log.warning("health._check_schema_alignment read failed: %s", exc)
+    except (SchemaReadError, SQLAlchemyError, OSError) as exc:
+        _log.warning("health._check_schema_alignment read failed: %s", exc, exc_info=True)
         _consecutive_schema_alignment_unreadable_probes += 1
         latency_ms = (time.monotonic() - start) * 1000
         return _schema_alignment_unreadable_result("database release identity unreadable", _consecutive_schema_alignment_unreadable_probes, latency_ms)

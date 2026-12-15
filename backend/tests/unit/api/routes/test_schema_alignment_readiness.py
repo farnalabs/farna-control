@@ -22,6 +22,7 @@ from fastapi.testclient import TestClient
 from farna.api.main import app
 from farna.api.routes import health as health_mod
 from farna.api.routes.health import CheckResult, _check_schema_alignment, evaluate_readiness
+from farna.schema_release.db_reader import SchemaReadError
 from farna.settings import Settings, get_settings
 
 _DB_URL = "postgresql+asyncpg://localhost/test"
@@ -161,7 +162,7 @@ async def test_unreadable_identity_degrades_then_escalates_at_the_grace_tier() -
 
 @pytest.mark.asyncio
 async def test_transient_read_error_never_gates_and_a_readable_probe_resets_the_counter() -> None:
-    first = await _run_check(database_release=None, read_error=RuntimeError("connection refused"))
+    first = await _run_check(database_release=None, read_error=SchemaReadError("connection refused"))
     assert first.status == "degraded"
     assert first.detail is not None
     assert "(1/4 probes)" in first.detail
@@ -170,10 +171,26 @@ async def test_transient_read_error_never_gates_and_a_readable_probe_resets_the_
     assert readable.status == "ok"
     assert health_mod._consecutive_schema_alignment_unreadable_probes == 0
 
-    again = await _run_check(database_release=None, read_error=RuntimeError("connection refused"))
+    again = await _run_check(database_release=None, read_error=SchemaReadError("connection refused"))
     assert again.status == "degraded"
     assert again.detail is not None
     assert "(1/4 probes)" in again.detail
+
+
+@pytest.mark.asyncio
+async def test_read_failure_logs_the_traceback(caplog: pytest.LogCaptureFixture) -> None:
+    with caplog.at_level("WARNING", logger="farna.api.routes.health"):
+        result = await _run_check(database_release=None, read_error=SchemaReadError("connection refused"))
+    assert result.status == "degraded"
+    record = next(record for record in caplog.records if "_check_schema_alignment read failed" in record.message)
+    assert record.exc_info is not None
+
+
+@pytest.mark.asyncio
+async def test_unexpected_exception_propagates_instead_of_masking_a_programming_error() -> None:
+    with pytest.raises(RuntimeError, match="bug in the check"):
+        await _run_check(database_release=None, read_error=RuntimeError("bug in the check"))
+    assert health_mod._consecutive_schema_alignment_unreadable_probes == 0
 
 
 def test_skew_aggregate_is_ready_http_200_never_unavailable() -> None:
@@ -210,7 +227,7 @@ def test_sustained_unreadable_identity_escalates_the_aggregate_to_unavailable() 
             patch("farna.api.routes.health.get_version", return_value="0.4.10"),
             patch("farna.api.routes.health.get_or_create_engine", MagicMock(return_value=MagicMock())),
             patch("farna.api.routes.health._image_head_revision", MagicMock(return_value="0379_schema_release_identity")),
-            patch("farna.api.routes.health._read_runtime_release_identity", AsyncMock(side_effect=RuntimeError("connection refused"))),
+            patch("farna.api.routes.health._read_runtime_release_identity", AsyncMock(side_effect=SchemaReadError("connection refused"))),
         ):
             client = TestClient(app)
             first = client.get("/healthz/ready")
