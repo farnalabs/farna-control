@@ -9,14 +9,17 @@ allowed to narrow or execute anything.
 
 from __future__ import annotations
 
+import contextlib
 import json
+import os
 import shutil
 import subprocess
+import sys
 import tempfile
+import time
 from importlib.machinery import SourceFileLoader
 from importlib.util import module_from_spec, spec_from_loader
 from pathlib import Path
-from types import SimpleNamespace
 
 import pytest
 
@@ -928,12 +931,14 @@ def test_verify_timeout_is_deferred_not_a_failure(tmp_path, monkeypatch):
 def test_verify_command_runs_the_whole_file_with_both_bounds(tmp_path, monkeypatch):
     captured: dict[str, object] = {}
 
-    def fake_run(command, **kwargs):
+    def fake_run(command, *, cwd, env, timeout):
         captured["command"] = command
-        captured["timeout"] = kwargs.get("timeout")
-        return SimpleNamespace(returncode=0, stdout="ok", stderr="")
+        captured["cwd"] = cwd
+        captured["env"] = env
+        captured["timeout"] = timeout
+        return 0, "ok", ""
 
-    monkeypatch.setattr(mod.subprocess, "run", fake_run)
+    monkeypatch.setattr(mod, "_run_process_group", fake_run)
 
     code, _tail = mod._run_verify_file(tmp_path, "backend/tests/unit/scripts/test_x.py", 90, 300)
 
@@ -942,6 +947,8 @@ def test_verify_command_runs_the_whole_file_with_both_bounds(tmp_path, monkeypat
     assert "tests/unit/scripts/test_x.py" in command
     assert "-k" not in command
     assert "--timeout=90" in command
+    assert "--" in command
+    assert command.index("--") < command.index("tests/unit/scripts/test_x.py")
     assert captured["timeout"] == 300
 
 
@@ -949,12 +956,67 @@ def test_verify_does_not_delete_an_inherited_pytest_temp_root(tmp_path, monkeypa
     inherited = tmp_path / "pytest-root"
     inherited.mkdir()
     monkeypatch.setenv("PYTEST_DEBUG_TEMPROOT", str(inherited))
-    monkeypatch.setattr(mod.subprocess, "run", lambda *args, **kwargs: SimpleNamespace(returncode=0, stdout="ok", stderr=""))
+    monkeypatch.setattr(mod, "_run_process_group", lambda *args, **kwargs: (0, "ok", ""))
 
     code, _tail = mod._run_verify_file(tmp_path, "backend/tests/unit/scripts/test_x.py", 90, 300)
 
     assert code == 0
     assert inherited.is_dir()
+
+
+def _pid_alive(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    stat_path = Path(f"/proc/{pid}/stat")
+    if stat_path.exists():
+        try:
+            fields = stat_path.read_text(encoding="utf-8").rsplit(")", 1)[1].split()
+            return fields[0] != "Z"
+        except (OSError, IndexError):
+            return True
+    return True
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX fake-uv shebang; process-group killpg semantics")
+def test_verify_file_timeout_kills_the_whole_child_process_group(tmp_path, monkeypatch):
+    repo = tmp_path / "repo"
+    (repo / "backend").mkdir(parents=True)
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    pid_file = tmp_path / "pids.json"
+    fake_uv = bin_dir / "uv"
+    fake_uv.write_text(
+        f"#!{sys.executable}\n"
+        "import json, os, subprocess, sys, time\n"
+        "grandchild = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'])\n"
+        f"with open({str(pid_file)!r}, 'w', encoding='utf-8') as handle:\n"
+        "    json.dump({'child': os.getpid(), 'grandchild': grandchild.pid}, handle)\n"
+        "    handle.flush()\n"
+        "time.sleep(60)\n",
+        encoding="utf-8",
+    )
+    fake_uv.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ.get('PATH', '')}")
+
+    code, tail = mod._run_verify_file(repo, "backend/tests/unit/scripts/test_x.py", 90, 3)
+    pids = json.loads(pid_file.read_text(encoding="utf-8"))
+    try:
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline and (_pid_alive(pids["child"]) or _pid_alive(pids["grandchild"])):
+            time.sleep(0.05)
+        assert code == 124
+        assert "wall bound" in tail
+        assert not _pid_alive(pids["child"])
+        assert not _pid_alive(pids["grandchild"])
+    finally:
+        for pid in pids.values():
+            if _pid_alive(pid):
+                with contextlib.suppress(OSError):
+                    os.kill(pid, 9)
 
 
 def test_verify_zero_runnable_preserves_individual_deferral_reasons(tmp_path):
@@ -1106,3 +1168,40 @@ def test_cli_rejects_a_missing_pr_body_file(tmp_path):
     code = mod.main(["--repo", str(tmp_path), "--base", "HEAD", "--pr-body", str(tmp_path / "missing.md")])
 
     assert code == 2
+
+
+def test_cli_rejects_an_unsafe_pr_body_path_before_reading(tmp_path, capsys):
+    _init_repo(tmp_path)
+
+    code = mod.main(["--repo", str(tmp_path), "--base", "HEAD", "--pr-body", str(tmp_path / ".." / "secret.md")])
+
+    assert code == 2
+    assert "traversal segment" in capsys.readouterr().err
+
+
+def test_history_rejects_a_file_outside_the_allowed_roots(tmp_path, monkeypatch):
+    allowed = tmp_path / "allowed"
+    allowed.mkdir()
+    outside = tmp_path / "history.json"
+    outside.write_text("{}", encoding="utf-8")
+    monkeypatch.setattr(mod, "_allowed_input_roots", lambda repo: (allowed.resolve(),))
+
+    with pytest.raises(ValueError, match="outside the repository and temp directory"):
+        mod.load_history(str(outside), tmp_path)
+
+
+def test_proof_checker_rejects_an_unsafe_base_ref(tmp_path):
+    body = tmp_path / "body.md"
+    body.write_text("Proves: backend/tests/unit/scripts/test_pr_ready.py::test_clean_empty_scope_is_ready\n", encoding="utf-8")
+
+    code, output = mod.run_proof_checker(_REAL_REPO, [], str(body), "--upload-pack=evil")
+
+    assert code == 2
+    assert "safe git revision" in output
+
+
+def test_verify_file_rejects_an_unsafe_test_path(tmp_path):
+    code, tail = mod._run_verify_file(tmp_path, "../evil.py", 90, 300)
+
+    assert code == 2
+    assert "invalid verify test path" in tail

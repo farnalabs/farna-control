@@ -31,11 +31,13 @@ from __future__ import annotations
 
 import argparse
 import ast
+import contextlib
 import json
 import os
 import posixpath
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -86,6 +88,24 @@ HISTORY_TEST_ROOTS = (BACKEND_TESTS_PREFIX, FRONTEND_SRC_PREFIX, "frontend/tests
 
 _WINDOWS_ABSOLUTE_RE = re.compile(r"^(?:[A-Za-z]:[\\/]|\\\\)")
 _I18N_CALL_RE = re.compile(r"(?:\$t|(?<![.$\w])t)\(\s*['\"]([A-Za-z0-9_.-]+)['\"]\s*[,)]")
+
+#: Allow-list for a caller-supplied input path.  The value is derived through
+#: ``fullmatch(...).group(0)`` and then resolved/confined to an allowed root, so
+#: a tainted path cannot escape the repository or temp roots
+#: (pythonsecurity:S8707).  Spaces are allowed because legitimate temp paths
+#: can contain them; the path is never passed through a shell.
+_INPUT_PATH_CHARS_RE = re.compile(r"[A-Za-z0-9._/\\: @+,=~-]+", re.ASCII)
+#: A git revision name: never starts with ``-`` and admits no shell/argv
+#: metacharacters or whitespace (pythonsecurity:S8705).
+_SAFE_REF_RE = re.compile(r"\w[\w./~^@{}-]*", re.ASCII)
+#: A backend pytest path for --verify: repo-relative, under backend/tests, .py.
+#: Group 1 is the path relative to backend/ (as pytest receives it).
+_VERIFY_TEST_PATH_RE = re.compile(
+    r"backend/(tests/(?:[A-Za-z0-9_][A-Za-z0-9_.-]*/)*[A-Za-z0-9_][A-Za-z0-9_.-]*\.py)",
+    re.ASCII,
+)
+#: A positive integer option token with no sign or whitespace.
+_POSITIVE_INT_TOKEN_RE = re.compile(r"[1-9][0-9]{0,8}", re.ASCII)
 
 #: Static testid literals, mirroring the architecture product-map gate:
 #: plain ``data-testid``, bound single-quoted string, bound template literal,
@@ -223,7 +243,11 @@ def resolve_scope(repo: Path, base: str) -> Scope | None:
     ``git diff``/``git status``), which is reported as unknown - never treated
     as an empty or full scope.
     """
-    merge_base = _run_git(repo, "merge-base", base, "HEAD")
+    try:
+        safe_base = _sanitize_git_ref(base)
+    except ValueError:
+        return None
+    merge_base = _run_git(repo, "merge-base", safe_base, "HEAD")
     if not merge_base:
         return None
     committed = _run_git(repo, "diff", "--name-only", f"{merge_base}...HEAD")
@@ -258,6 +282,83 @@ def _read_text(repo: Path, rel: str) -> str | None:
 def _save_text(repo: Path, rel: str) -> str | None:
     """Read a working-tree file without letting it escape *repo*."""
     return _read_text(repo, rel)
+
+
+def _is_within(root: Path, resolved: Path) -> bool:
+    try:
+        resolved.relative_to(root)
+        return True
+    except ValueError:
+        return False
+
+
+def _allowed_input_roots(repo: Path) -> tuple[Path, ...]:
+    """Roots a CLI-supplied input file may live under.
+
+    The repo and the system temp directory cover local runs, CI workflow files
+    and tests.  macOS ``/tmp`` resolves to ``/private/tmp``, which is not under
+    ``tempfile.gettempdir()``; include it when it exists so a documented
+    ``/tmp/pr-body.md`` still works.
+    """
+    roots = [repo.resolve(), Path(tempfile.gettempdir()).resolve()]
+    if os.name != "nt":
+        system_tmp = Path(os.sep, "tmp").resolve()
+        if system_tmp.is_dir() and all(system_tmp != root for root in roots):
+            roots.append(system_tmp)
+    return tuple(roots)
+
+
+def _sanitize_input_file(raw: str | Path, label: str, repo: Path) -> Path:
+    """Bound a CLI-supplied input path to plain chars and an allowed root.
+
+    Mirrors ``scripts/run_check_prove_the_fix.py``: derive the path through
+    ``fullmatch(...).group(0)`` (dropping the taint SonarCloud tracks into
+    filesystem sinks), reject a leading ``-`` or a ``.``/``..`` traversal
+    segment, then resolve and require containment under the repository or the
+    system temp directory (pythonsecurity:S8707).  Raises ``ValueError`` with a
+    clear message on refusal.
+    """
+    text = str(raw)
+    matched = _INPUT_PATH_CHARS_RE.fullmatch(text)
+    if matched is None:
+        raise ValueError(f"invalid {label}: {text!r} is not a plain file path")
+    safe = matched.group(0)
+    if safe.startswith("-"):
+        raise ValueError(f"invalid {label}: {text!r} must not start with '-'")
+    if any(part in {".", ".."} for part in re.split(r"[\\/]", safe)):
+        raise ValueError(f"invalid {label}: {text!r} contains a traversal segment")
+    candidate = Path(safe)
+    if _WINDOWS_ABSOLUTE_RE.match(safe) and not candidate.is_absolute():
+        raise ValueError(f"invalid {label}: {text!r} resolves outside the repository and temp directory")
+    resolved = candidate.resolve()
+    if not any(_is_within(root, resolved) for root in _allowed_input_roots(repo)):
+        raise ValueError(f"invalid {label}: {text!r} resolves outside the repository and temp directory")
+    return resolved
+
+
+def _sanitize_git_ref(value: str, label: str = "--base") -> str:
+    """Return a fresh, argv-safe git revision name or raise ``ValueError``."""
+    matched = _SAFE_REF_RE.fullmatch(value or "")
+    if matched is None or matched.group(0).startswith("-"):
+        raise ValueError(f"invalid {label}: {value!r} is not a safe git revision name")
+    return matched.group(0)
+
+
+def _sanitize_argv_path(value: str | Path, label: str) -> str:
+    """Return a fresh, argv-safe path string for a fixed-program argv list."""
+    text = str(value)
+    matched = _INPUT_PATH_CHARS_RE.fullmatch(text)
+    if matched is None or matched.group(0).startswith("-"):
+        raise ValueError(f"invalid {label}: {text!r} is not a safe path argument")
+    return matched.group(0)
+
+
+def _positive_int_token(value: object, label: str) -> str:
+    """Return a fresh positive-integer argv token or raise ``ValueError``."""
+    matched = _POSITIVE_INT_TOKEN_RE.fullmatch(str(value))
+    if matched is None:
+        raise ValueError(f"invalid {label}: {value!r} must be a positive integer")
+    return matched.group(0)
 
 
 def _load_module(path: Path, name: str) -> ModuleType | None:
@@ -711,10 +812,15 @@ def run_proof_checker(repo: Path, changed: list[str], pr_body: str, base: str) -
     script = repo / "scripts" / "run_check_prove_the_fix.py"
     if not script.is_file():
         return 2, "scripts/run_check_prove_the_fix.py is missing"
-    # --pr-body is an operator-selected local CLI path, not model- or
-    # remote-supplied input; reading the file the operator named is its purpose.
     try:
-        body_text = Path(pr_body).read_text(encoding="utf-8")  # NOSONAR pythonsecurity:S8707
+        safe_body_path = _sanitize_input_file(pr_body, "--pr-body", repo)
+        safe_base = _sanitize_git_ref(base)
+        safe_script = _sanitize_argv_path(script, "prove-the-fix script")
+        safe_repo = _sanitize_argv_path(repo, "--repo-root")
+    except ValueError as exc:
+        return 2, str(exc)
+    try:
+        body_text = safe_body_path.read_text(encoding="utf-8")
     except OSError as exc:
         return 2, f"could not read the PR body file: {exc}"
     body_handle, body_copy_path = tempfile.mkstemp(prefix="pr-ready-body-", suffix=".md")
@@ -725,10 +831,19 @@ def run_proof_checker(repo: Path, changed: list[str], pr_body: str, base: str) -
         changed_handle, changed_path = tempfile.mkstemp(prefix="pr-ready-changed-", suffix=".txt")
         with os.fdopen(changed_handle, "w", encoding="utf-8") as stream:
             stream.write("\n".join(changed) + "\n")
-        # Fixed interpreter/script argv; every caller-supplied value follows a
-        # named flag and no shell is used, so no option injection is reachable.
-        completed = subprocess.run(  # NOSONAR pythonsecurity:S8705
-            [sys.executable, str(script), "--pr-body", body_copy_path, "--changed-files", changed_path, "--repo-root", str(repo), "--base-ref", base],
+        completed = subprocess.run(
+            [
+                sys.executable,
+                safe_script,
+                "--pr-body",
+                body_copy_path,
+                "--changed-files",
+                changed_path,
+                "--repo-root",
+                safe_repo,
+                "--base-ref",
+                safe_base,
+            ],
             capture_output=True,
             text=True,
             timeout=120,
@@ -749,10 +864,14 @@ def check_metadata(report: Report, changed: list[str], pr_body: str | None) -> N
         report.check("metadata", "pass", "no product source changed")
         return
     if pr_body:
-        # --pr-body is an operator-selected local CLI path, not model- or
-        # remote-supplied input; reading the file the operator named is its purpose.
         try:
-            text = Path(pr_body).read_text(encoding="utf-8")  # NOSONAR pythonsecurity:S8707
+            safe_body = _sanitize_input_file(pr_body, "--pr-body", report.repo)
+        except ValueError as exc:
+            report.blocker("metadata", f"invalid --pr-body input: {exc}", suggestion="Pass a PR body file under the repository or the system temp directory.")
+            report.check("metadata", "blocker", "invalid input")
+            return
+        try:
+            text = safe_body.read_text(encoding="utf-8")
         except OSError:
             text = ""
         if not re.search(r"\bFAR-\d+\b", text):
@@ -1417,10 +1536,9 @@ def load_history(path: str, repo: Path) -> list[dict[str, Any]]:
     Raises ``ValueError`` on malformed input.  Every path is confined to a test
     root and checked for traversal before it is accepted; nothing is executed.
     """
-    # --history is an operator-selected local CLI path, not model- or
-    # remote-supplied input; reading the file the operator named is its purpose.
+    safe_path = _sanitize_input_file(path, "--history", repo)
     try:
-        raw = Path(path).read_text(encoding="utf-8")  # NOSONAR pythonsecurity:S8707
+        raw = safe_path.read_text(encoding="utf-8")
     except OSError as exc:
         raise ValueError(f"cannot read history file: {exc}") from exc
     try:
@@ -1529,8 +1647,82 @@ def run_verify(
         report.check("verify", "pass", f"{len(report.verify['ran'])} file(s) passed")
 
 
+def _kill_process_group(process: subprocess.Popen[str]) -> None:
+    """Kill *process* and every descendant in its session/process group."""
+    if os.name == "nt":
+        try:
+            subprocess.run(
+                ["taskkill", "/PID", str(process.pid), "/T", "/F"],
+                capture_output=True,
+                text=True,
+                timeout=15,
+                check=False,
+            )
+        except (OSError, subprocess.SubprocessError):
+            with contextlib.suppress(OSError):
+                process.kill()
+        return
+    try:
+        os.killpg(process.pid, signal.SIGKILL)
+    except (ProcessLookupError, PermissionError, OSError):
+        with contextlib.suppress(OSError):
+            process.kill()
+
+
+def _run_process_group(command: list[str], *, cwd: Path, env: dict[str, str], timeout: int) -> tuple[int, str, str]:
+    """Run *command* in its own process group, killing the group on timeout.
+
+    A plain ``subprocess.run(timeout=...)`` only kills the direct child; the
+    ``uv run`` wrapper spawns pytest (which can spawn further children), and
+    those descendants could survive the wall bound.  Starting a fresh
+    session/process group and signalling the whole group on timeout guarantees
+    the entire test tree is gone before returning.
+    """
+    popen_kwargs: dict[str, Any] = {}
+    if os.name == "nt":
+        popen_kwargs["creationflags"] = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+    else:
+        popen_kwargs["start_new_session"] = True
+    process = subprocess.Popen(
+        command,
+        cwd=str(cwd),
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        env=env,
+        **popen_kwargs,
+    )
+    try:
+        stdout, stderr = process.communicate(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        _kill_process_group(process)
+        with contextlib.suppress(subprocess.TimeoutExpired):
+            process.wait(timeout=5)
+        if process.poll() is None:
+            process.kill()
+            with contextlib.suppress(subprocess.TimeoutExpired):
+                process.wait(timeout=5)
+        for stream in (process.stdout, process.stderr):
+            if stream is not None:
+                with contextlib.suppress(OSError):
+                    stream.close()
+        return 124, "", f"exceeded the {timeout}s wall bound"
+    return int(process.returncode), stdout, stderr
+
+
 def _run_verify_file(repo: Path, rel: str, per_test_timeout: int, wall_timeout: int) -> tuple[int, str]:
     """Run ONE whole test file from backend/, with an isolated pytest temp root."""
+    matched = _VERIFY_TEST_PATH_RE.fullmatch(rel)
+    if matched is None:
+        return 2, f"invalid verify test path: {rel!r} must be a backend/tests/*.py repo-relative path"
+    try:
+        safe_test_arg = matched.group(1)
+        safe_timeout = _positive_int_token(per_test_timeout, "--per-file-timeout")
+    except ValueError as exc:
+        return 2, str(exc)
+    if not isinstance(wall_timeout, int) or isinstance(wall_timeout, bool) or wall_timeout <= 0:
+        return 2, f"invalid wall timeout: {wall_timeout!r} must be a positive integer"
     affected = _load_affected(repo)
     owned_temp_roots: list[str] = []
     env: dict[str, str]
@@ -1553,30 +1745,38 @@ def _run_verify_file(repo: Path, rel: str, per_test_timeout: int, wall_timeout: 
         "pytest",
         "--tb=short",
         "-q",
-        f"--timeout={per_test_timeout}",
+        f"--timeout={safe_timeout}",
         "-W",
         "error::pytest.PytestUnraisableExceptionWarning",
         "--disable-warnings",
-        rel.removeprefix("backend/"),
+        "--",
+        safe_test_arg,
     ]
     try:
-        # Fixed uv/pytest argv with ``rel`` validated as a backend/tests .py
-        # path upstream and no shell, so no caller value can inject an option.
-        completed = subprocess.run(command, cwd=repo / "backend", capture_output=True, text=True, timeout=wall_timeout, check=False, env=env)  # NOSONAR pythonsecurity:S8705
-        output = (completed.stderr or completed.stdout).strip()
-        return completed.returncode, output[-4000:]
-    except subprocess.TimeoutExpired:
-        return 124, f"exceeded the {wall_timeout}s wall bound"
+        returncode, stdout, stderr = _run_process_group(command, cwd=repo / "backend", env=env, timeout=wall_timeout)
     except (OSError, subprocess.SubprocessError) as exc:
         return 2, f"could not run pytest: {exc}"
     finally:
         for root in owned_temp_roots:
             shutil.rmtree(root, ignore_errors=True)
+    if returncode == 124:
+        return 124, stderr.strip() or f"exceeded the {wall_timeout}s wall bound"
+    output = (stderr or stdout).strip()
+    return returncode, output[-4000:]
 
 
 def build_report(repo: Path, base: str, pr_body: str | None, history_path: str | None, verify_requested: bool, allow_dirty: bool, max_files: int, time_budget: float, per_file_timeout: int) -> tuple[Report, int | None]:
     """Build the report; a non-None exit code means the run must stop."""
     report = Report(base, repo)
+    try:
+        safe_base = _sanitize_git_ref(base)
+    except ValueError as exc:
+        report.scope_unknown = True
+        report.blocker("scope", str(exc), suggestion="Pass a plain git revision name (for example origin/main or HEAD); it cannot start with '-' or contain whitespace.")
+        report.check("scope", "blocker", "invalid base")
+        return report, 2
+    base = safe_base
+    report.base = safe_base
     scope = resolve_scope(repo, base)
     if scope is None:
         report.scope_unknown = True
@@ -1752,9 +1952,21 @@ def main(argv: list[str] | None = None) -> int:
     if not repo.is_dir():
         print(f"error: repository root does not exist: {repo}", file=sys.stderr)
         return 2
-    if args.pr_body is not None and not Path(args.pr_body).is_file():
-        print(f"error: --pr-body file does not exist: {args.pr_body}", file=sys.stderr)
-        return 2
+    if args.pr_body is not None:
+        try:
+            safe_pr_body = _sanitize_input_file(args.pr_body, "--pr-body", repo)
+        except ValueError as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return 2
+        if not safe_pr_body.is_file():
+            print(f"error: --pr-body file does not exist: {args.pr_body}", file=sys.stderr)
+            return 2
+    if args.history is not None:
+        try:
+            _sanitize_input_file(args.history, "--history", repo)
+        except ValueError as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return 2
     report, stop = build_report(
         repo,
         args.base,
