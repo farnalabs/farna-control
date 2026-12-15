@@ -402,8 +402,8 @@ async def _resolve_local_dispatch_route(profile: Any) -> RunnerDispatchRoute:
        profile cannot exist without one — mirrors the create/save guard);
     2. refuses an unsupported isolation control (selective egress allowlist,
        read-only seal) rather than silently dropping it;
-    3. discovers the host executor (``--probe``) BEFORE the first run, so a
-       missing/unusable executor is a typed :class:`SandboxDispatchUnboundError`
+    3. discovers the host executor (its real platform probe) BEFORE the first
+       run, so a missing/unusable executor is a typed :class:`SandboxDispatchUnboundError`
        naming the binary and the remediation — never an opaque failure deep in
        execution.
 

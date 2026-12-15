@@ -604,7 +604,7 @@ async def test_provider_restrictive_egress_reaches_the_provider_create(monkeypat
     assert dispatch.created_spec is not None
     # The restrictive policy reached the provider's own spec — the field the
     # E2B provider maps onto allow_internet_access.
-    assert dispatch.created_spec.egress_policy == "deny_all"
+    assert dispatch.created_spec.egress_policy == "none"
 
 
 async def test_provider_selected_allowlist_rides_the_spec_metadata(monkeypatch: pytest.MonkeyPatch, fake_file_io) -> None:
@@ -968,6 +968,35 @@ async def test_provider_commands_run_background_and_non_zero_exit_fail_loudly() 
         await commands.run("echo hi", background=True)
     with pytest.raises(RuntimeError, match="command exited with code 3"):
         await commands.run("echo hi")
+
+
+async def test_provider_commands_run_routes_through_provider_shell_seam() -> None:
+    """FAR-3279: a provider with a shell seam supplies the shell argv (no hardcoded bash)."""
+    from farna.core.pipeline_engine.node_runner import _ProviderCommands
+    from farna.core.runtime_provider import ExecResult
+
+    recorded: dict[str, object] = {}
+
+    class _SeamProvider:
+        def sandbox_shell_argv(self, provider_ref: str, command: str, *, log_path: str | None = None) -> list[str]:
+            recorded["builder"] = (provider_ref, command, log_path)
+            return ["seam-shell", "/c", command]
+
+        async def exec_command(
+            self,
+            provider_ref: str,
+            command: list[str],
+            *,
+            cmd_timeout: int | None = None,
+        ) -> ExecResult:
+            recorded["exec"] = (provider_ref, command, cmd_timeout)
+            return ExecResult(exit_code=0, stdout="seamed", stderr="")
+
+    commands = _ProviderCommands(_SeamProvider(), "sbx-seam")
+    result = await commands.run("echo hi", timeout=5)
+    assert result.stdout == "seamed"
+    assert recorded["builder"] == ("sbx-seam", "echo hi", None)
+    assert recorded["exec"] == ("sbx-seam", ["seam-shell", "/c", "echo hi"], 5)
 
 
 def test_provider_mediated_handle_has_no_legacy_files_surface() -> None:

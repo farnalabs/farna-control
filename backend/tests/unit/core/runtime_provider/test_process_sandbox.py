@@ -302,16 +302,12 @@ class TestStatusAndEdges:
         assert len(calls) == 3
         _clear_cache()
 
-    def test_peek_discovery_cache_empty_is_none(self) -> None:
+    def test_peek_discovery_cache_empty_is_none(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         _clear_cache()
-        monkeypatch = pytest.MonkeyPatch()
         monkeypatch.setenv("FARNA_CONTROL_MXC_EXECUTOR", "")
-        monkeypatch.delenv(_ps_module.MXC_INSTALL_ROOT_ENV, raising=False)
+        monkeypatch.setattr(_ps_module, "_default_install_root", lambda: str(tmp_path / "nowhere"))
         monkeypatch.setenv("PATH", "")
-        try:
-            assert _ps_module.peek_discovery_cache() is None
-        finally:
-            monkeypatch.undo()
+        assert _ps_module.peek_discovery_cache() is None
 
     def test_peek_discovery_cache_missing_explicit_executor_is_none(self, tmp_path: Path) -> None:
         assert _ps_module.peek_discovery_cache(str(tmp_path / "missing-executor.bin")) is None
@@ -490,12 +486,17 @@ class TestProbeAndRunEdgeCases:
 
         async def _proc(*args: object, **kwargs: object) -> object:
             captured.update(kwargs)
-            return self._FakeProc(returncode=0, stdout=b'{"tier":"fake"}')
+            argv = list(args)
+            if "--available-backends" in argv:
+                return self._FakeProc(returncode=0, stdout=b'[{"backend":"bubblewrap"}]')
+            return self._FakeProc(returncode=0, stdout=b"MXC_PROBE_OK")
 
         monkeypatch.setattr(_ps_module.sys, "platform", "linux")
         monkeypatch.setattr(_ps_module.asyncio, "create_subprocess_exec", _proc)
-        await _ps_module._run_probe("fake-exec")
+        probe = await _ps_module._run_probe("fake-exec")
         assert captured.get("start_new_session") is True
+        assert probe["tier"] == "bubblewrap"
+        assert probe["probes"]["executionProbe"] == "ok"
 
     async def test_probe_timeout_terminates_and_raises_typed(self, monkeypatch: pytest.MonkeyPatch) -> None:
         class _HangingProc(self._FakeProc):
@@ -566,7 +567,329 @@ class TestProbeAndRunEdgeCases:
         (tmp_path / "mxc").mkdir()
         candidate = tmp_path / "mxc" / binary
         candidate.write_text("x", encoding="utf-8")
+        if sys.platform != "win32":
+            candidate.chmod(0o755)
         assert resolve_mxc_executor(install_root=str(tmp_path)) == str(candidate)
+
+    def test_resolve_uses_launcher_install_root_contract(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        """FAR-3279: a native install's FARNA_CONTROL_INSTALL_ROOT is honoured."""
+        monkeypatch.delenv("FARNA_CONTROL_MXC_EXECUTOR", raising=False)
+        binary = _ps_module.platform_executor_name()
+        assert binary is not None
+        root = tmp_path / "install-root"
+        (root / "mxc").mkdir(parents=True)
+        candidate = root / "mxc" / binary
+        candidate.write_text("x", encoding="utf-8")
+        if sys.platform != "win32":
+            candidate.chmod(0o755)
+        monkeypatch.setenv("FARNA_CONTROL_INSTALL_ROOT", str(root))
+        monkeypatch.setenv("PATH", "")
+        assert resolve_mxc_executor() == str(candidate)
+
+    def test_resolve_rejects_missing_explicit_executor(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setenv("FARNA_CONTROL_MXC_EXECUTOR", str(tmp_path / "missing-executor"))
+        with pytest.raises(SandboxExecutorUnavailableError, match="does not exist") as excinfo:
+            resolve_mxc_executor()
+        assert excinfo.value.reason == "missing"
+
+    def test_resolve_rejects_non_executable_explicit_executor(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        gate = tmp_path / "gate-executor"
+        gate.write_text("x", encoding="utf-8")
+        if sys.platform == "win32":
+            # Windows has no POSIX execute bit; a directory is the non-file case.
+            gate = tmp_path / "dir-executor"
+            gate.mkdir()
+        monkeypatch.setenv("FARNA_CONTROL_MXC_EXECUTOR", str(gate))
+        with pytest.raises(SandboxExecutorUnavailableError) as excinfo:
+            resolve_mxc_executor()
+        assert excinfo.value.reason == "unusable"
+
+    def test_resolve_rejects_non_executable_install_layout_candidate(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.delenv("FARNA_CONTROL_MXC_EXECUTOR", raising=False)
+        binary = _ps_module.platform_executor_name()
+        assert binary is not None
+        candidate = tmp_path / "mxc" / binary
+        candidate.parent.mkdir()
+        candidate.write_text("x", encoding="utf-8")
+        monkeypatch.setattr(_ps_module.os, "access", lambda path, mode: False)
+        with pytest.raises(SandboxExecutorUnavailableError, match="not executable") as excinfo:
+            resolve_mxc_executor(install_root=str(tmp_path))
+        assert excinfo.value.reason == "unusable"
+
+    def test_explicit_env_path_takes_precedence_over_install_root(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        explicit = tmp_path / "explicit.exe"
+        explicit.write_text("x", encoding="utf-8")
+        if sys.platform != "win32":
+            explicit.chmod(0o755)
+        monkeypatch.setenv("FARNA_CONTROL_MXC_EXECUTOR", str(explicit))
+        monkeypatch.setenv("FARNA_CONTROL_INSTALL_ROOT", str(tmp_path / "elsewhere"))
+        assert resolve_mxc_executor() == str(explicit)
+
+
+class TestPlatformDiscoveryProbes:
+    """Per-platform discovery: each pinned executor's REAL CLI surface."""
+
+    class _FakeProc:
+        def __init__(self, *, returncode: int, stdout: bytes = b"", stderr: bytes = b"") -> None:
+            self.returncode = returncode
+            self.pid: int | None = None
+            self._stdout = stdout
+            self._stderr = stderr
+
+        async def communicate(self) -> tuple[bytes, bytes]:
+            return self._stdout, self._stderr
+
+        def kill(self) -> None:
+            return None
+
+        async def wait(self) -> int:
+            return self.returncode
+
+    async def test_linux_uses_available_backends_and_execution_probe(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        calls: list[list[str]] = []
+
+        async def _proc(*args: object, **kwargs: object) -> object:
+            argv = [str(a) for a in args]
+            calls.append(argv)
+            if "--available-backends" in argv:
+                return self._FakeProc(returncode=0, stdout=b'[{"backend":"bubblewrap","tier":"bwrap-tier","warnings":["warn"]}]')
+            return self._FakeProc(returncode=0, stdout=b"MXC_PROBE_OK")
+
+        monkeypatch.setattr(_ps_module.sys, "platform", "linux")
+        monkeypatch.setattr(_ps_module.asyncio, "create_subprocess_exec", _proc)
+        probe = await _ps_module._run_probe("lxc-exec")
+        assert calls[0][1] == "--available-backends"
+        assert "--probe" not in calls[0]
+        assert "--config" in calls[1]
+        assert probe["tier"] == "bwrap-tier"
+        assert probe["warnings"] == ["warn"]
+        assert probe["probes"]["executionProbe"] == "ok"
+
+    async def test_linux_without_bubblewrap_is_unusable(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        async def _proc(*args: object, **kwargs: object) -> object:
+            return self._FakeProc(returncode=0, stdout=b'[{"backend":"lxc"}]')
+
+        monkeypatch.setattr(_ps_module.sys, "platform", "linux")
+        monkeypatch.setattr(_ps_module.asyncio, "create_subprocess_exec", _proc)
+        with pytest.raises(SandboxExecutorUnavailableError, match="no usable bubblewrap") as excinfo:
+            await _ps_module._run_probe("lxc-exec")
+        assert excinfo.value.reason == "unusable"
+
+    async def test_linux_nonzero_available_backends_is_unusable(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        async def _proc(*args: object, **kwargs: object) -> object:
+            return self._FakeProc(returncode=2, stderr=b"bad flag")
+
+        monkeypatch.setattr(_ps_module.sys, "platform", "linux")
+        monkeypatch.setattr(_ps_module.asyncio, "create_subprocess_exec", _proc)
+        with pytest.raises(SandboxExecutorUnavailableError, match=r"available-backends.*exited 2") as excinfo:
+            await _ps_module._run_probe("lxc-exec")
+        assert excinfo.value.reason == "unusable"
+
+    async def test_linux_invalid_available_backends_json_and_shape(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        async def _bad_json(*args: object, **kwargs: object) -> object:
+            return self._FakeProc(returncode=0, stdout=b"not-json")
+
+        monkeypatch.setattr(_ps_module.sys, "platform", "linux")
+        monkeypatch.setattr(_ps_module.asyncio, "create_subprocess_exec", _bad_json)
+        with pytest.raises(SandboxExecutorUnavailableError, match="valid JSON"):
+            await _ps_module._run_probe("lxc-exec")
+
+        async def _bad_shape(*args: object, **kwargs: object) -> object:
+            return self._FakeProc(returncode=0, stdout=b'{"backend":"bubblewrap"}')
+
+        monkeypatch.setattr(_ps_module.asyncio, "create_subprocess_exec", _bad_shape)
+        with pytest.raises(SandboxExecutorUnavailableError, match="not a JSON array"):
+            await _ps_module._run_probe("lxc-exec")
+
+    async def test_linux_execution_probe_failure_is_unusable(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        async def _proc(*args: object, **kwargs: object) -> object:
+            argv = [str(a) for a in args]
+            if "--available-backends" in argv:
+                return self._FakeProc(returncode=0, stdout=b'[{"backend":"bubblewrap"}]')
+            return self._FakeProc(returncode=1, stderr=b"bwrap failed")
+
+        monkeypatch.setattr(_ps_module.sys, "platform", "linux")
+        monkeypatch.setattr(_ps_module.asyncio, "create_subprocess_exec", _proc)
+        with pytest.raises(SandboxExecutorUnavailableError, match="execution probe failed") as excinfo:
+            await _ps_module._run_probe("lxc-exec")
+        assert "bwrap failed" in str(excinfo.value)
+
+    async def test_macos_uses_execution_probe_not_a_rejected_flag(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        calls: list[list[str]] = []
+
+        async def _proc(*args: object, **kwargs: object) -> object:
+            argv = [str(a) for a in args]
+            calls.append(argv)
+            return self._FakeProc(returncode=0, stdout=b"MXC_PROBE_OK")
+
+        monkeypatch.setattr(_ps_module.sys, "platform", "darwin")
+        monkeypatch.setattr(_ps_module.asyncio, "create_subprocess_exec", _proc)
+        probe = await _ps_module._run_probe("mxc-exec-mac")
+        assert len(calls) == 1
+        assert "--config" in calls[0]
+        assert "--probe" not in calls[0]
+        assert "--available-backends" not in calls[0]
+        assert probe["tier"] == "seatbelt"
+        assert probe["probes"]["executionProbe"] == "ok"
+
+    async def test_macos_execution_probe_failure_is_unusable(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        async def _proc(*args: object, **kwargs: object) -> object:
+            return self._FakeProc(returncode=1, stderr=b"seatbelt denied")
+
+        monkeypatch.setattr(_ps_module.sys, "platform", "darwin")
+        monkeypatch.setattr(_ps_module.asyncio, "create_subprocess_exec", _proc)
+        with pytest.raises(SandboxExecutorUnavailableError, match="execution probe failed") as excinfo:
+            await _ps_module._run_probe("mxc-exec-mac")
+        assert "seatbelt denied" in str(excinfo.value)
+
+    async def test_unsupported_platform_probe_is_unusable(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr(_ps_module.sys, "platform", "sunos")
+        with pytest.raises(SandboxExecutorUnavailableError, match="not supported on platform") as excinfo:
+            await _ps_module._run_probe("mxc-exec")
+        assert excinfo.value.reason == "unusable"
+
+
+class TestCancellationAndTerminationConfirmation:
+    async def test_cancelling_run_terminates_process_tree_and_leaves_no_children(self, tmp_path: Path) -> None:
+        sandbox = make_fake_sandbox(tmp_path)
+        ws = tmp_path / "ws"
+        ws.mkdir()
+        code = "import os,pathlib,time; pathlib.Path('child.pid').write_text(str(os.getpid())); time.sleep(60)"
+        task = asyncio.create_task(
+            sandbox.run(
+                SandboxPolicy(workspace_dir=str(ws), command_timeout_seconds=60),
+                [sys.executable, "-c", code],
+                container_id="cancel-tree",
+            )
+        )
+        pid_file = ws / "child.pid"
+        for _ in range(200):
+            if pid_file.exists():
+                break
+            await asyncio.sleep(0.05)
+        assert pid_file.exists()
+        child_pid = int(pid_file.read_text().strip())
+        assert _pid_alive(child_pid)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        assert not _pid_alive(child_pid), f"child process {child_pid} survived run cancellation"
+
+    class _FakeProcess:
+        def __init__(self, pid: int = 4242) -> None:
+            self.pid = pid
+            self.returncode: int | None = 0
+            self.waited = False
+
+        def kill(self) -> None:
+            return None
+
+        async def wait(self) -> int:
+            self.waited = True
+            return 0
+
+    async def test_windows_taskkill_failure_reports_typed_when_tree_alive(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        async def _issue(pid: int) -> str:
+            return "taskkill exited 1: Access is denied"
+
+        def _snapshot(pid: int) -> list[tuple[int, float]]:
+            return [(4242, 1.0), (9999, 1.0)]
+
+        monkeypatch.setattr(_ps_module.sys, "platform", "win32")
+        monkeypatch.setattr(_ps_module, "_run_taskkill", _issue)
+        monkeypatch.setattr(_ps_module, "_snapshot_process_tree", _snapshot)
+        monkeypatch.setattr(_ps_module, "_alive_tracked_pids", lambda tracked: [9999])
+        monkeypatch.setattr(_ps_module, "_GRACE_KILL_TIMEOUT", 0.01)
+        with pytest.raises(RuntimeProviderError, match=r"still alive.*Access is denied"):
+            await _ps_module._terminate_process_tree(self._FakeProcess())  # type: ignore[arg-type]
+
+    async def test_windows_taskkill_success_confirms_tree_gone(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        async def _ok(pid: int) -> None:
+            return None
+
+        def _snapshot(pid: int) -> list[tuple[int, float]]:
+            return [(4242, 1.0)]
+
+        proc = self._FakeProcess()
+        monkeypatch.setattr(_ps_module.sys, "platform", "win32")
+        monkeypatch.setattr(_ps_module, "_run_taskkill", _ok)
+        monkeypatch.setattr(_ps_module, "_snapshot_process_tree", _snapshot)
+        monkeypatch.setattr(_ps_module, "_alive_tracked_pids", lambda tracked: [])
+        await _ps_module._terminate_process_tree(proc)  # type: ignore[arg-type]
+        assert proc.waited is True
+
+    async def test_posix_killpg_error_is_typed_not_suppressed(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        def _snapshot(pid: int) -> list[tuple[int, float]]:
+            return []
+
+        def _pgid(pid: int) -> int:
+            return 4242
+
+        def _killpg(pgid: int, sig: int) -> None:
+            raise PermissionError("operation not permitted")
+
+        monkeypatch.setattr(_ps_module.sys, "platform", "linux")
+        monkeypatch.setattr(_ps_module.signal, "SIGKILL", 9, raising=False)
+        monkeypatch.setattr(_ps_module, "_snapshot_process_tree", _snapshot)
+        monkeypatch.setattr(_ps_module.os, "getpgid", _pgid, raising=False)
+        monkeypatch.setattr(_ps_module.os, "killpg", _killpg, raising=False)
+        with pytest.raises(RuntimeProviderError, match="Failed to kill the process group 4242"):
+            await _ps_module._terminate_process_tree(self._FakeProcess())  # type: ignore[arg-type]
+
+    async def test_posix_group_still_alive_fails_typed(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        def _snapshot(pid: int) -> list[tuple[int, float]]:
+            return []
+
+        monkeypatch.setattr(_ps_module.sys, "platform", "linux")
+        monkeypatch.setattr(_ps_module.signal, "SIGKILL", 9, raising=False)
+        monkeypatch.setattr(_ps_module, "_snapshot_process_tree", _snapshot)
+        monkeypatch.setattr(_ps_module, "_alive_tracked_pids", lambda tracked: [])
+        monkeypatch.setattr(_ps_module, "_GRACE_KILL_TIMEOUT", 0.01)
+        monkeypatch.setattr(_ps_module.os, "getpgid", lambda pid: 4242, raising=False)
+        monkeypatch.setattr(_ps_module.os, "killpg", lambda pgid, sig: None, raising=False)
+        monkeypatch.setattr(_ps_module, "_probe_posix_group_alive", lambda pgid: True)
+        with pytest.raises(RuntimeProviderError, match=r"process group 4242.*still alive"):
+            await _ps_module._terminate_process_tree(self._FakeProcess())  # type: ignore[arg-type]
+
+    async def test_taskkill_issue_strings_report_returncode_stderr_spawn_and_timeout(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        class _Killer:
+            def __init__(self, *, returncode: int, stdout: bytes = b"", stderr: bytes = b"", hang: bool = False) -> None:
+                self.returncode = returncode
+                self._stdout = stdout
+                self._stderr = stderr
+                self._hang = hang
+
+            async def communicate(self) -> tuple[bytes, bytes]:
+                if self._hang:
+                    raise TimeoutError
+                return self._stdout, self._stderr
+
+            def kill(self) -> None:
+                return None
+
+            async def wait(self) -> int:
+                return self.returncode
+
+        async def _spawn_fail(*args: object, **kwargs: object) -> object:
+            raise OSError("spawn blocked")
+
+        monkeypatch.setattr(_ps_module.asyncio, "create_subprocess_exec", _spawn_fail)
+        assert "could not be started" in (await _ps_module._run_taskkill(1) or "")
+
+        async def _nonzero(*args: object, **kwargs: object) -> object:
+            return _Killer(returncode=1, stderr=b"Access is denied")
+
+        monkeypatch.setattr(_ps_module.asyncio, "create_subprocess_exec", _nonzero)
+        issue = await _ps_module._run_taskkill(1)
+        assert issue is not None
+        assert "exited 1" in issue
+        assert "Access is denied" in issue
+
+        async def _hang(*args: object, **kwargs: object) -> object:
+            return _Killer(returncode=None, hang=True)  # type: ignore[arg-type]
+
+        monkeypatch.setattr(_ps_module.asyncio, "create_subprocess_exec", _hang)
+        assert "timed out" in (await _ps_module._run_taskkill(1) or "")
 
 
 @pytest.mark.skipif(not _REAL_PRESENT, reason="FARNA_CONTROL_MXC_EXECUTOR not set to an existing executor")
@@ -698,6 +1021,159 @@ class TestRealMxcExecutor:
             assert "NODE_OK" in log_text
         finally:
             await provider.destroy_workspace(ref)
+
+    async def test_node_shaped_command_with_space_and_non_ascii_workspace(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """Real executor: exact mapped /home/user command on a space+non-ASCII path."""
+        import farna.core.runtime_provider.local as local_mod
+        from farna.core.pipeline_engine.node_runner import (
+            _SANDBOX_LOG_PATH,
+            _sandbox_command_argv_for_provider,
+            _sandbox_map_exec_environment,
+        )
+
+        spaced_ws = tmp_path / "ws space \u00e9"
+        spaced_ws.mkdir()
+        monkeypatch.setattr(local_mod.tempfile, "mkdtemp", lambda *args, **kwargs: str(spaced_ws))
+        provider = LocalRuntimeProvider(sandbox=ProcessSandbox())
+        spec = WorkspaceSpec(
+            environment_profile_id=uuid.uuid4(),
+            organisation_id=uuid.uuid4(),
+            image_ref="local",
+            capabilities=["shell"],
+            timeout_seconds=30,
+            egress_policy="none",
+        )
+        ref = await provider.create_workspace(spec)
+        try:
+            await provider.write_file(ref, "/home/user/prompt.md", b"REAL_NONASCII_SPACE_PROMPT")
+            (spaced_ws / "schemas").mkdir()
+            mapped_env = _sandbox_map_exec_environment(provider, ref, {"FARNA_CONTROL_SCHEMA_DIR": "/home/user/schemas"})
+            if sys.platform == "win32":
+                raw_command = 'type /home/user/prompt.md > output.json && if exist "%FARNA_CONTROL_SCHEMA_DIR%" (echo SCHEMA_OK>schema.txt) && echo NODE_OK'
+            else:
+                raw_command = 'cat /home/user/prompt.md > output.json && [ -d "$FARNA_CONTROL_SCHEMA_DIR" ] && echo SCHEMA_OK > schema.txt && echo NODE_OK'
+            argv = _sandbox_command_argv_for_provider(
+                provider,
+                ref,
+                wrapped_command="ignored-by-local-provider",
+                raw_command=raw_command,
+                log_path=_SANDBOX_LOG_PATH,
+            )
+            assert not any("/home/user" in token for token in argv)
+            process = await provider.exec_command_stream(ref, argv, environment=mapped_env, cmd_timeout=20)
+            chunks = [chunk async for chunk in process.chunks]
+            assert process.exit_code == 0, [c.data for c in chunks] + [str(process.error)]
+            assert await provider.read_file(ref, "/home/user/output.json") == b"REAL_NONASCII_SPACE_PROMPT"
+            schema_written = (await provider.read_file(ref, "/home/user/schema.txt")).decode("utf-8", errors="replace").strip()
+            assert schema_written == "SCHEMA_OK"
+            log_text = (await provider.read_file(ref, "/home/user/agent.log")).decode("utf-8", errors="replace")
+            assert "NODE_OK" in log_text
+            assert not (spaced_ws / ".modulo-sandbox.cmd").exists()
+        finally:
+            await provider.destroy_workspace(ref)
+
+    async def test_timeout_kill_leaves_no_child_process(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr(_ps_module, "_COMMAND_TIMEOUT_GRACE_SECONDS", -1.0)
+        marker = f"FAR3279_MXC_TIMEOUT_MARKER_{uuid.uuid4().hex}"
+        ws = tmp_path / "ws"
+        ws.mkdir()
+        if sys.platform == "win32":
+            stall_script = ws / f".stall-{marker}.cmd"
+            stall_script.write_text("@echo off\r\n:loop\r\nfor /l %%i in (1,1,1000000) do @rem\r\ngoto loop\r\n", encoding="utf-8", newline="")
+            command = ["cmd.exe", "/d", "/c", stall_script.name]
+        else:
+            command = ["sh", "-c", "sleep 60 & echo $! > child.pid; wait", marker]
+        result = await ProcessSandbox().run(
+            SandboxPolicy(workspace_dir=str(ws), command_timeout_seconds=3),
+            command,
+            container_id="real-timeout-kill",
+        )
+        assert result.exit_code == -1
+        assert "timed out" in result.stderr
+        if sys.platform == "win32":
+            probe = await asyncio.to_thread(
+                subprocess.run,
+                [
+                    "powershell",
+                    "-NoProfile",
+                    "-Command",
+                    f"(Get-CimInstance Win32_Process | Where-Object {{ $_.Name -eq 'cmd.exe' -and $_.CommandLine -like '*{marker}*' }} | Measure-Object).Count",
+                ],
+                capture_output=True,
+                text=True,
+                check=False,
+                timeout=15,
+            )
+            assert probe.stdout.strip() == "0", f"leftover processes: {probe.stdout!r}"
+        else:
+            child_pid = int((ws / "child.pid").read_text().strip())
+            assert not _pid_alive(child_pid), f"child process {child_pid} survived the timeout kill"
+
+    async def test_cancelling_run_kills_real_executor_tree(self, tmp_path: Path) -> None:
+        marker = f"FAR3279_MXC_CANCEL_MARKER_{uuid.uuid4().hex}"
+        ws = tmp_path / "ws"
+        ws.mkdir()
+        if sys.platform == "win32":
+            stall_script = ws / f".stall-{marker}.cmd"
+            stall_script.write_text("@echo off\r\n:loop\r\nfor /l %%i in (1,1,1000000) do @rem\r\ngoto loop\r\n", encoding="utf-8", newline="")
+            command = ["cmd.exe", "/d", "/c", stall_script.name]
+        else:
+            command = ["sh", "-c", "sleep 60 & echo $! > child.pid; wait", marker]
+        sandbox = ProcessSandbox()
+        task = asyncio.create_task(
+            sandbox.run(
+                SandboxPolicy(workspace_dir=str(ws), command_timeout_seconds=60),
+                command,
+                container_id="real-cancel-tree",
+            )
+        )
+        try:
+            if sys.platform == "win32":
+                probe_cmd = [
+                    "powershell",
+                    "-NoProfile",
+                    "-Command",
+                    f"(Get-CimInstance Win32_Process | Where-Object {{ $_.Name -eq 'cmd.exe' -and $_.CommandLine -like '*{marker}*' }} | Measure-Object).Count",
+                ]
+                for _ in range(150):
+                    probe = await asyncio.to_thread(subprocess.run, probe_cmd, capture_output=True, text=True, check=False, timeout=15)
+                    if probe.stdout.strip() not in ("", "0"):
+                        break
+                    await asyncio.sleep(0.1)
+            else:
+                for _ in range(300):
+                    if (ws / "child.pid").exists():
+                        break
+                    await asyncio.sleep(0.05)
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+            if sys.platform == "win32":
+                probe = await asyncio.to_thread(
+                    subprocess.run,
+                    [
+                        "powershell",
+                        "-NoProfile",
+                        "-Command",
+                        f"(Get-CimInstance Win32_Process | Where-Object {{ $_.Name -eq 'cmd.exe' -and $_.CommandLine -like '*{marker}*' }} | Measure-Object).Count",
+                    ],
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                    timeout=15,
+                )
+                assert probe.stdout.strip() == "0", f"leftover processes: {probe.stdout!r}"
+            else:
+                child_pid = int((ws / "child.pid").read_text().strip())
+                assert not _pid_alive(child_pid), f"child process {child_pid} survived run cancellation"
+        finally:
+            if not task.done():
+                task.cancel()
+                await asyncio.gather(task, return_exceptions=True)
 
     async def test_abort_kill_leaves_no_child_process(self, tmp_path: Path) -> None:
         marker = f"FAR3279_MXC_KILL_MARKER_{uuid.uuid4().hex}"

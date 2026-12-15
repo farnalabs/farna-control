@@ -35,6 +35,7 @@ import asyncio
 import logging
 import os
 import re
+import shlex
 import shutil
 import sys
 import tempfile
@@ -74,7 +75,6 @@ _DESTROY_WAIT_TIMEOUT = 30.0
 _SANDBOX_HOME = "/home/user"
 
 #: Workspace-metadata keys a caller may use to tune the local sandbox.
-_METADATA_ALLOW_NETWORK = "modulo.sandbox.allow_network"
 _METADATA_READONLY_PATHS = "modulo.sandbox.readonly_paths"
 _METADATA_EXTRA_ENV_PREFIX = "modulo.sandbox.env."
 
@@ -94,18 +94,16 @@ class LocalWorkspaceProvisioningError(RuntimeProviderError):
 
 
 def _spec_allows_network(spec: WorkspaceSpec) -> bool:
-    """Resolve whether this workspace may egress (default: DENY, fail closed).
+    """Consume the explicit allow/deny action resolved by dispatch (default: DENY).
 
-    An explicit ``modulo.sandbox.allow_network`` metadata flag is honoured;
-    otherwise the ONLY value that opts in to egress is the explicit
-    ``"outbound"`` egress policy. ``None`` / ``"none"`` / ``"deny_all"`` /
-    ``"deny"`` and any UNRECOGNISED value all deny — an unknown egress string
-    is never treated as allow.
+    The egress resolver (``resolve_egress``) maps the effective posture into
+    the WorkspaceSpec dialect via ``spec_egress_for_canonical``: ``"outbound"``
+    is the explicit ALLOW action (for the local tier that means an explicit
+    profile ``network_policy: outbound`` opt-in), ``"none"`` is DENY. Every
+    other value (``None``, ``"selected"``, an unrecognised string) denies — an
+    unknown value is never treated as allow. This is the ONE local decision
+    path; there is no metadata override that could diverge from resolution.
     """
-    metadata = spec.workspace_metadata or {}
-    explicit = metadata.get(_METADATA_ALLOW_NETWORK)
-    if explicit is not None:
-        return explicit.strip().lower() in {"1", "true", "yes", "on"}
     egress = (spec.egress_policy or "").strip().lower()
     return egress == "outbound"
 
@@ -162,19 +160,104 @@ def _resolve_workspace_path(workspace_dir: str, path: str) -> str:
     return str(resolved)
 
 
-def _map_logical_paths_in_text(workspace_dir: str, text: str) -> str:
+_HOME_FOLLOW_CHARS = frozenset("/\\ \t\r\n\"'`;|&()<>")
+_WINDOWS_TOKEN_DELIMITERS = frozenset(" \t\r\n\"'`;|&()<>")
+_POSIX_TOKEN_DELIMITERS = frozenset(" \t\r\n\"'`;|&()<>")
+
+
+def _home_reference_boundary_ok(text: str, index: int) -> bool:
+    """True when ``/home/user`` at *index* is a standalone path reference."""
+    if index > 0 and (text[index - 1].isalnum() or text[index - 1] in "_/.-"):
+        return False
+    end = index + len(_SANDBOX_HOME)
+    return end >= len(text) or text[end] in _HOME_FOLLOW_CHARS
+
+
+def _home_token_end(text: str, start: int, delimiters: frozenset[str]) -> int:
+    end = start
+    while end < len(text) and text[end] not in delimiters:
+        end += 1
+    return end
+
+
+def _mapped_home_path(workspace_path: str, suffix: str, platform: str) -> str:
+    if not suffix:
+        return workspace_path
+    if platform == "win32":
+        return workspace_path.rstrip("\\/") + suffix.replace("/", "\\")
+    return workspace_path.rstrip("/") + suffix
+
+
+def _escape_posix_double_quoted(value: str) -> str:
+    return value.replace("\\", "\\\\").replace('"', '\\"').replace("$", "\\$").replace("`", "\\`")
+
+
+def _rewrite_home_references(text: str, workspace_path: str, platform: str) -> str:
+    """Rewrite ``/home/user`` references with quote-aware path quoting.
+
+    A reference inside an existing quote is replaced by the mapped path (with
+    the appropriate in-quote escaping); an unquoted reference consumes the
+    whole path token and is emitted quoted so spaces and shell metacharacters
+    in the workspace path cannot split the token.
+    """
+    result: list[str] = []
+    index = 0
+    length = len(text)
+    quote: str | None = None
+    while index < length:
+        char = text[index]
+        if platform == "win32":
+            if char == '"':
+                quote = None if quote == '"' else '"'
+        elif quote == "'":
+            if char == "'":
+                quote = None
+        elif quote == '"':
+            if char == "\\" and index + 1 < length:
+                result.append(char)
+                result.append(text[index + 1])
+                index += 2
+                continue
+            if char == '"':
+                quote = None
+        elif char in ("'", '"'):
+            quote = char
+        if text.startswith(_SANDBOX_HOME, index) and _home_reference_boundary_ok(text, index):
+            suffix_start = index + len(_SANDBOX_HOME)
+            if platform == "win32":
+                token_end = _home_token_end(text, suffix_start, _WINDOWS_TOKEN_DELIMITERS)
+                mapped = _mapped_home_path(workspace_path, text[suffix_start:token_end], platform)
+                result.append(mapped if quote == '"' else f'"{mapped}"')
+            else:
+                token_end = _home_token_end(text, suffix_start, _POSIX_TOKEN_DELIMITERS)
+                mapped = _mapped_home_path(workspace_path, text[suffix_start:token_end], platform)
+                if quote == '"':
+                    result.append(_escape_posix_double_quoted(mapped))
+                elif quote == "'":
+                    result.append(mapped.replace("'", "'\\''"))
+                else:
+                    result.append(shlex.quote(mapped))
+            index = token_end
+            continue
+        result.append(char)
+        index += 1
+    return "".join(result)
+
+
+def _map_logical_paths_in_text(workspace_dir: str, text: str, *, platform: str | None = None) -> str:
     """Rewrite ``/home/user`` path references in a command string to the host workspace.
 
     Used by the local shell wrapper so an agent command authored against the
     container-shaped home (``/home/user/prompt.md``) addresses the real
     workspace on this host. The workspace path is emitted natively (POSIX
-    forward slashes, Windows backslashes).
+    forward slashes, Windows backslashes), quoted for the target shell so a
+    workspace path containing spaces (or non-ASCII) survives intact.
     """
     if _SANDBOX_HOME not in text:
         return text
     workspace_path = str(Path(workspace_dir).resolve())
-    pattern = re.compile(r"(?<![\w/.-])" + re.escape(_SANDBOX_HOME) + r"(?=$|[/\s\"'`;|&()<>])")
-    return pattern.sub(lambda _match: workspace_path, text)
+    target_platform = sys.platform if platform is None else platform
+    return _rewrite_home_references(text, workspace_path, target_platform)
 
 
 class LocalRuntimeProvider(RuntimeProvider):
@@ -478,22 +561,24 @@ class LocalRuntimeProvider(RuntimeProvider):
                 mapped[key] = value
         return mapped
 
-    def sandbox_shell_argv(self, provider_ref: str, command: str, *, log_path: str) -> list[str]:
-        """Build the host-shell argv for *command*, redirecting output into the workspace.
+    def sandbox_shell_argv(self, provider_ref: str, command: str, *, log_path: str | None = None) -> list[str]:
+        """Build the host-shell argv for *command*, optionally redirecting to a log.
 
         This is the provider half of the node-runner command contract:
         node_runner asks the provider how to wrap the command and where its log
         goes instead of hardcoding ``bash -c`` and a ``/home/user`` redirect.
-        The log path is mapped INSIDE the workspace grant, ``/home/user``
-        references in the command are mapped to the workspace, and the shell is
-        one the platform actually ships:
+        The log path (when supplied) is mapped INSIDE the workspace grant,
+        ``/home/user`` references in the command are mapped to the workspace,
+        and the shell is one the platform actually ships:
 
-        - Windows: a generated ``.cmd`` batch file in the workspace run by
-          ``cmd.exe /d /c`` (agent commands must be platform-native);
+        - Windows: the mapped command line is passed directly to
+          ``cmd.exe /d /s /c`` (no wrapper file is written anywhere — not in
+          the agent-writable workspace, so a pre-seeded reparse point or a
+          concurrent command has nothing to redirect or collide with);
         - POSIX: ``bash -c`` when available, else ``/bin/sh -c``.
         """
         workspace_dir = self._require_workspace(provider_ref)
-        host_log = _resolve_workspace_path(workspace_dir, log_path)
+        host_log = _resolve_workspace_path(workspace_dir, log_path) if log_path is not None else None
         mapped_command = _map_logical_paths_in_text(workspace_dir, command)
         if sys.platform == "win32":
             return _build_windows_shell_argv(workspace_dir, mapped_command, host_log)
@@ -555,40 +640,33 @@ def _write_bytes(path: str, data: bytes) -> None:
     target.write_bytes(data)
 
 
-def _build_posix_shell_argv(command: str, host_log: str) -> list[str]:
+def _build_posix_shell_argv(command: str, host_log: str | None) -> list[str]:
     """POSIX argv: run the command in bash (or /bin/sh) with output to the mapped log."""
     shell = shutil.which("bash") or ("/bin/bash" if Path("/bin/bash").exists() else "/bin/sh")
     from farna.core.runtime_provider.process_sandbox import _quote_posix_arg
 
-    script = f"(\n{command}\n) > {_quote_posix_arg(host_log)} 2>&1"
+    script = command if host_log is None else f"(\n{command}\n) > {_quote_posix_arg(host_log)} 2>&1"
     return [shell, "-c", script]
 
 
-def _build_windows_shell_argv(workspace_dir: str, command: str, host_log: str) -> list[str]:
-    """Windows argv: write a .cmd wrapper inside the workspace and run cmd.exe."""
+def _build_windows_shell_argv(workspace_dir: str, command: str, host_log: str | None) -> list[str]:
+    """Windows argv: pass the mapped command line directly to ``cmd.exe /d /s /c``.
 
-    def _batch_escape(value: str) -> str:
-        return value.replace("%", "%%")
+    No file is written: the encoded-command invocation avoids the
+    agent-writable workspace entirely (so there is no fixed wrapper path to
+    follow a reparse point, collide between concurrent commands, or leak when a
+    run fails). The executor sets the process cwd to the workspace, so the
+    wrapper does not need a ``cd`` step (and ``cd`` inside an AppContainer can
+    itself be denied). Output is redirected via cmd's parenthesized grouping so
+    the command's exit code is preserved.
+    """
+    _ = workspace_dir
+    from farna.core.runtime_provider.process_sandbox import _quote_windows_arg
 
-    workspace = _batch_escape(str(Path(workspace_dir).resolve()))
-    log = _batch_escape(host_log)
-    script_lines = [
-        "@echo off",
-        f'cd /d "{workspace}"',
-        f'call :run > "{log}" 2>&1',
-        "exit /b %ERRORLEVEL%",
-        ":run",
-        command.rstrip("\n"),
-        "exit /b %ERRORLEVEL%",
-        "",
-    ]
-    script_path = Path(workspace_dir) / ".modulo-sandbox.cmd"
-    script_path.write_text("\r\n".join(script_lines), encoding="utf-8", newline="")
-    # Invoke the wrapper by its WORKSPACE-RELATIVE name: the executor sets the
-    # process cwd to the workspace, and the AppContainer-denied absolute-path
-    # batch invocation ("Access is denied." for "cmd /c C:\...\x.cmd") does not
-    # occur for a relative batch name inside the granted cwd.
-    return ["cmd.exe", "/d", "/c", script_path.name]
+    script = command.rstrip("\n")
+    if host_log is not None:
+        script = f"({script}) > {_quote_windows_arg(host_log)} 2>&1"
+    return ["cmd.exe", "/d", "/s", "/c", script]
 
 
 def create_local_provider_from_env(*, sandbox: ProcessSandbox | None = None) -> LocalRuntimeProvider:

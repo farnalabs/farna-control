@@ -237,13 +237,18 @@ async def test_local_dispatch_egress_posture(
     expected_policy: str | None,
     expect_allow: bool,
 ) -> None:
-    """Dispatch-level: local `none`/unset is denied by default and dispatchable;
-    `outbound` allows only as an explicit opt-in."""
+    """Dispatch-level through the REAL `_sandbox_create_workspace` path.
+
+    The real node_runner provisioning step builds the WorkspaceSpec from the
+    canonical egress resolution and hands it to the real LocalRuntimeProvider;
+    the provider's captured per-workspace config is what a later command would
+    use. Local `none`/unset is denied; `outbound` allows only as an explicit
+    opt-in.
+    """
     import sys
 
-    from farna.core.pipeline_engine.egress import spec_egress_for_canonical
-    from farna.core.runtime_provider import WorkspaceSpec, process_sandbox
-    from farna.core.runtime_provider.local import _config_from_spec
+    from farna.core.runtime_provider import process_sandbox
+    from farna.core.runtime_provider.local import LocalRuntimeProvider
     from farna.core.runtime_provider.process_sandbox import SandboxPolicy, build_sandbox_request
 
     async def _fake_discover(**kwargs: object) -> process_sandbox.SandboxExecutorInfo:
@@ -254,6 +259,7 @@ async def test_local_dispatch_egress_posture(
     route = await resolve_sandbox_dispatch_route(_session_factory_returning(profile), _ORG, _PROFILE_ID)
     try:
         assert route.provider_type == "local"
+        assert isinstance(route.provider, LocalRuntimeProvider)
         metadata, egress_resolved = node_runner._sandbox_build_dispatch_metadata(
             resource_limits=None,
             egress_policy=None,
@@ -266,25 +272,47 @@ async def test_local_dispatch_egress_posture(
         )
         assert egress_resolved.refusal is None
         assert egress_resolved.policy == expected_policy
-        spec = WorkspaceSpec(
-            environment_profile_id=_PROFILE_ID,
-            organisation_id=_ORG,
-            image_ref="local",
-            timeout_seconds=30,
-            egress_policy=spec_egress_for_canonical(egress_resolved.policy),
-            workspace_metadata=metadata,
+        monkeypatch.setattr(node_runner, "_exec_store_dispatch_marker_sandbox", AsyncMock())
+        exec_ctx = node_runner._SandboxExecContext(
+            session_factory=None,
+            org_id="",
+            run_id="",
+            node_id="n1",
+            claim_lease=None,
+            sandbox_timeout=30,
+            provider="local",
         )
-        config = _config_from_spec(spec)
-        assert config.allow_network is expect_allow
-        request = build_sandbox_request(
-            SandboxPolicy(workspace_dir=str(tmp_path), allow_network=config.allow_network),
-            ["cmd", "/c", "echo hi"],
-            container_id="c",
+        provisioned = await node_runner._sandbox_create_workspace(
+            exec_ctx,
+            node_id="n1",
+            run_id="",
+            org_id="",
+            template_id="local",
+            sandbox_mode="llm",
+            sandbox_timeout=30,
+            resource_limits=None,
+            _metadata=metadata,
+            _egress_resolved=egress_resolved,
+            _route_provider=route.provider,
+            _route_image_ref="local",
+            _resolved_provider="local",
         )
-        if sys.platform == "win32":
-            assert ("internetClient" in request["processContainer"]["capabilities"]) is expect_allow
-        else:
-            assert (request["network"]["egress"]["default"] == "allow") is expect_allow
+        sandbox_id = provisioned.sandbox_id
+        assert sandbox_id in route.provider._workspaces
+        try:
+            config = route.provider._configs[sandbox_id]
+            assert config.allow_network is expect_allow
+            request = build_sandbox_request(
+                SandboxPolicy(workspace_dir=str(tmp_path), allow_network=config.allow_network),
+                ["cmd", "/c", "echo hi"],
+                container_id="c",
+            )
+            if sys.platform == "win32":
+                assert ("internetClient" in request["processContainer"]["capabilities"]) is expect_allow
+            else:
+                assert (request["network"]["egress"]["default"] == "allow") is expect_allow
+        finally:
+            await route.provider.destroy_workspace(sandbox_id)
     finally:
         await route.hub.aclose()
 
