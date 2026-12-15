@@ -1,0 +1,208 @@
+name: "Merge train: diagnose"
+
+# Bounded DIAGNOSTIC reproduction of a failing test subset - never a gate.
+#
+# When the merge train's validation fails, the structured evidence tells the
+# train WHICH test files failed but not whether the failure pre-exists on the
+# base branch or is introduced by the admitted batch. This workflow re-runs
+# ONLY that failing subset, bounded in file count and wall time, against the
+# base ref and the candidate train branch as two separate matrix legs.
+#
+# It is deliberately NOT part of mandatory validation:
+#   * it runs as its own workflow (the train dispatches it fire-and-forget),
+#   * it holds only `contents: read` (no PR comment, label, status or merge
+#     privilege at all),
+#   * it never reports a passing verdict: a diagnostic run failing is normal,
+#     and no downstream gate reads this run's conclusion. It only uploads
+#     sanitized `train-evidence-diagnose-<side>` artifacts for a human/triage
+#     to annotate attribution.
+#
+# Bound: the selection is capped at MAX_TESTS (default 20, hard ceiling 50)
+# repo-relative test files, and the job has a 25-minute timeout per leg.
+
+on:
+  workflow_dispatch:
+    inputs:
+      candidate_ref:
+        description: Candidate train branch/ref to diagnose.
+        required: true
+        type: string
+      base_ref:
+        description: Base branch to compare against.
+        required: false
+        default: main
+        type: string
+      failing_tests:
+        description: Newline- or comma-separated repo-relative failing test files (bounded subset).
+        required: true
+        type: string
+      max_tests:
+        description: Maximum number of test files to reproduce (capped at 50).
+        required: false
+        default: "20"
+        type: string
+  workflow_call:
+    inputs:
+      candidate_ref:
+        required: true
+        type: string
+      base_ref:
+        required: false
+        default: main
+        type: string
+      failing_tests:
+        required: true
+        type: string
+      max_tests:
+        required: false
+        default: "20"
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  diagnose:
+    name: "Diagnose (${{ matrix.side }}): bounded failing-test reproduction"
+    runs-on: ubicloud-standard-2
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        side: [base, candidate]
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout ${{ matrix.side }} ref
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ matrix.side == 'base' && inputs.base_ref || inputs.candidate_ref }}
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78
+        with:
+          python-version: "3.12"
+          enable-cache: true
+      - name: Bound the diagnostic selection
+        id: select
+        shell: bash
+        env:
+          FAILING_TESTS: ${{ inputs.failing_tests }}
+          MAX_TESTS: ${{ inputs.max_tests }}
+          SIDE: ${{ matrix.side }}
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json
+          import os
+          import re
+
+          raw = os.environ.get("FAILING_TESTS", "")
+          side = os.environ.get("SIDE", "base")
+          try:
+              max_tests = int(os.environ.get("MAX_TESTS", "20") or "20")
+          except ValueError:
+              max_tests = 20
+          max_tests = max(1, min(max_tests, 50))
+          allowed = re.compile(r"^(?:backend/tests/[A-Za-z0-9._/\-]+\.py|frontend/(?:src|tests)/[A-Za-z0-9._/\-]+\.(?:ts|tsx|js|jsx))$")
+          selected: list[str] = []
+          for token in re.split(r"[\s,;]+", raw):
+              candidate = token.strip()
+              while candidate.startswith("./"):
+                  candidate = candidate[2:]
+              if not candidate or ".." in candidate or not allowed.match(candidate):
+                  continue
+              if candidate not in selected:
+                  selected.append(candidate)
+          selected = selected[:max_tests]
+          backend = [p.removeprefix("backend/") for p in selected if p.endswith(".py")]
+          frontend = [p.removeprefix("frontend/") for p in selected if not p.endswith(".py")]
+          with open("/tmp/diagnose-selection.json", "w", encoding="utf-8") as handle:
+              json.dump({"side": side, "selected": selected, "backend": backend, "frontend": frontend}, handle)
+          print(f"Diagnostic selection ({side}): {len(selected)} file(s) (cap {max_tests})")
+          print(json.dumps(selected))
+          PY
+          {
+            echo "backend_count=$(python3 -c 'import json;print(len(json.load(open("/tmp/diagnose-selection.json"))["backend"]))')"
+            echo "frontend_count=$(python3 -c 'import json;print(len(json.load(open("/tmp/diagnose-selection.json"))["frontend"]))')"
+            echo "total_count=$(python3 -c 'import json;print(len(json.load(open("/tmp/diagnose-selection.json"))["selected"]))')"
+          } >> "$GITHUB_OUTPUT"
+      - name: Install backend deps for diagnostics
+        if: steps.select.outputs.backend_count != '0'
+        working-directory: backend
+        run: bash ../scripts/uv_sync_with_retry.sh --frozen  # NOSONAR githubactions:S8541: diagnostic-only dependency sync
+      - name: Reproduce backend failing subset (diagnostic)
+        if: steps.select.outputs.backend_count != '0'
+        working-directory: backend
+        shell: bash
+        run: |
+          mapfile -t SELECTED < <(python3 -c 'import json;print("\n".join(json.load(open("/tmp/diagnose-selection.json"))["backend"]))')
+          mkdir -p "${RUNNER_TEMP}/junit"
+          echo "::notice::Diagnostic backend reproduction (${{ matrix.side }}) of ${#SELECTED[@]} file(s) - diagnostic evidence only, never a validation verdict."
+          uv run --no-build --no-sync pytest "${SELECTED[@]}" \
+            -q --tb=short --timeout=120 --maxfail=20 \
+            -W "error::pytest.PytestUnraisableExceptionWarning" --disable-warnings \
+            --junitxml="${RUNNER_TEMP}/junit/diagnose-backend.xml"
+      - name: Set up pnpm for frontend diagnostics
+        if: always() && steps.select.outputs.frontend_count != '0'
+        uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1
+        with:
+          version: 12.29.0
+      - name: Set up Node for frontend diagnostics
+        if: always() && steps.select.outputs.frontend_count != '0'
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "26"
+          cache: pnpm
+          cache-dependency-path: frontend/pnpm-lock.yaml
+      - name: Install frontend deps for diagnostics
+        if: always() && steps.select.outputs.frontend_count != '0'
+        working-directory: frontend
+        shell: bash
+        run: |
+          pnpm install --frozen-lockfile --ignore-scripts
+      - name: Reproduce frontend failing subset (diagnostic)
+        if: always() && steps.select.outputs.frontend_count != '0'
+        working-directory: frontend
+        shell: bash
+        run: |
+          mapfile -t SELECTED < <(python3 -c 'import json;print("\n".join(json.load(open("/tmp/diagnose-selection.json"))["frontend"]))')
+          mkdir -p "${RUNNER_TEMP}/junit"
+          echo "::notice::Diagnostic frontend reproduction (${{ matrix.side }}) of ${#SELECTED[@]} file(s) - diagnostic evidence only, never a validation verdict."
+          pnpm exec vitest run "${SELECTED[@]}" --pool=threads --maxWorkers=2 --bail=20 --reporter=default --reporter=json --outputFile.json="${RUNNER_TEMP}/junit/diagnose-vitest.json"
+      - name: Collect sanitized diagnostic evidence (${{ matrix.side }})
+        if: always()
+        working-directory: .
+        shell: bash
+        env:
+          SIDE: ${{ matrix.side }}
+        run: |
+          set -euo pipefail
+          mkdir -p "${RUNNER_TEMP}/evidence"
+          # Separate suite/shard runs so the parser knows which root each report
+          # belongs to; a missing report still yields an empty contract payload.
+          python3 scripts/train_evidence.py collect --suite python --shard "diagnose-${SIDE}-backend" --root backend \
+            --report "${RUNNER_TEMP}/junit/diagnose-backend.xml" \
+            --out "${RUNNER_TEMP}/evidence/train-evidence-diagnose-${SIDE}-backend.json"
+          python3 scripts/train_evidence.py collect --suite vitest --shard "diagnose-${SIDE}-frontend" --root frontend \
+            --report "${RUNNER_TEMP}/junit/diagnose-vitest.json" \
+            --out "${RUNNER_TEMP}/evidence/train-evidence-diagnose-${SIDE}-frontend.json"
+          python3 scripts/train_evidence.py combine --inputs "${RUNNER_TEMP}/evidence" \
+            --shard "diagnose-${SIDE}" --out "${RUNNER_TEMP}/evidence/train-evidence-diagnose-${SIDE}.json"
+      - name: Upload diagnostic evidence (${{ matrix.side }}, always)
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: train-evidence-diagnose-${{ matrix.side }}
+          path: ${{ runner.temp }}/evidence/train-evidence-diagnose-${{ matrix.side }}.json
+          if-no-files-found: error
+          retention-days: 14
+      - name: Mark the run as diagnostic-only (never a validation verdict)
+        if: always()
+        shell: bash
+        run: |
+          {
+            echo "## Merge train diagnostic (${{ matrix.side }})"
+            echo ""
+            echo "This run reproduced a bounded failing-test subset as **diagnostic evidence only**."
+            echo "It does NOT satisfy and does NOT fail the mandatory merge-train validation, and no landing gate reads its conclusion."
+          } >> "$GITHUB_STEP_SUMMARY"
