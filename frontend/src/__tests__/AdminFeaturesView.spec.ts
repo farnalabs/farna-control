@@ -4,6 +4,15 @@ import { createPinia, setActivePinia } from 'pinia'
 import { api } from '../lib/api/client'
 import AdminFeaturesView from '../views/AdminFeaturesView.vue'
 
+const authState = vi.hoisted(() => ({ isSystemAdmin: false }))
+
+vi.mock('../composables/useCurrentUser', async () => {
+  const { ref } = await import('vue')
+  return {
+    useCurrentUser: () => ({ isSystemAdmin: ref(authState.isSystemAdmin) }),
+  }
+})
+
 const planPayload = {
   license: { tier: 'community', expires_at: null, org_id: null },
   dev_mode: false,
@@ -91,22 +100,51 @@ const orgFlagsPayload = {
   ],
 }
 
-function mockApi(overrides: {
-  plan?: { data?: unknown; error?: unknown }
-  org?: { data?: unknown; error?: unknown }
-  put?: { data?: unknown; error?: unknown }
-} = {}) {
-  const plan = overrides.plan ?? { data: planPayload, error: undefined }
-  const org = overrides.org ?? { data: orgFlagsPayload, error: undefined }
-  api.GET = vi.fn((path: string) => {
-    if (path === '/api/v1/plan') return Promise.resolve(plan)
-    if (path === '/api/v1/admin/org/feature-flags') return Promise.resolve(org)
-    return Promise.resolve({ data: null, error: 'Unknown route' })
-  }) as unknown as typeof api.GET
-  api.PUT = vi.fn().mockResolvedValue(overrides.put ?? { data: undefined, error: undefined }) as unknown as typeof api.PUT
+interface ApiResult {
+  data?: unknown
+  error?: unknown
 }
 
-async function mountView(overrides: Parameters<typeof mockApi>[0] = {}) {
+interface MockApiOptions {
+  plan?: ApiResult
+  org?: ApiResult
+  planReject?: unknown
+  orgReject?: unknown
+  put?: ApiResult | ((path: string, request: unknown) => ApiResult | Promise<ApiResult>)
+}
+
+function cloneResult(result: ApiResult): ApiResult {
+  return { ...result, data: result.data === undefined ? undefined : structuredClone(result.data) }
+}
+
+function mockApi(overrides: MockApiOptions = {}) {
+  const plan = overrides.plan ? cloneResult(overrides.plan) : { data: structuredClone(planPayload), error: undefined }
+  const org = overrides.org ? cloneResult(overrides.org) : { data: structuredClone(orgFlagsPayload), error: undefined }
+  api.GET = vi.fn((path: string) => {
+    if (path === '/api/v1/plan') {
+      if (overrides.planReject) return Promise.reject(overrides.planReject)
+      return Promise.resolve(plan)
+    }
+    if (path === '/api/v1/admin/org/feature-flags') {
+      if (overrides.orgReject) return Promise.reject(overrides.orgReject)
+      return Promise.resolve(org)
+    }
+    return Promise.resolve({ data: null, error: 'Unknown route' })
+  }) as unknown as typeof api.GET
+  const put = overrides.put
+  api.PUT = vi.fn((path: string, request?: unknown) => {
+    if (typeof put === 'function') {
+      try {
+        return Promise.resolve(put(path, request))
+      } catch (err) {
+        return Promise.reject(err)
+      }
+    }
+    return Promise.resolve(put ?? { data: undefined, error: undefined })
+  }) as unknown as typeof api.PUT
+}
+
+async function mountView(overrides: MockApiOptions = {}) {
   mockApi(overrides)
   const pinia = createPinia()
   setActivePinia(pinia)
@@ -115,13 +153,20 @@ async function mountView(overrides: Parameters<typeof mockApi>[0] = {}) {
   return wrapper
 }
 
+function rowByName(wrapper: ReturnType<typeof mount>, name: string) {
+  return wrapper
+    .findAll('[data-testid="feature-row"]')
+    .find((row) => row.find('h2').text() === name)
+}
+
 describe('AdminFeaturesView', () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    authState.isSystemAdmin = false
     mockApi()
   })
 
-  it('renders the header, one row per feature, state chips and the default adoption line', async () => {
+  it('renders the header and one row per feature with the adoption line per organisation override', async () => {
     const wrapper = await mountView()
 
     expect(wrapper.find('h1').text()).toBe('Features')
@@ -132,8 +177,29 @@ describe('AdminFeaturesView', () => {
     expect(rows[0].text()).toContain('Webhook notification delivery log')
     const chips = wrapper.findAll('[data-testid="feature-state-chip"]').map((node) => node.text())
     expect(chips).toEqual(['On', 'Available', 'Off', 'Not on this instance', 'Not licensed'])
-    expect(wrapper.findAll('[data-testid="feature-meta"]').every((node) => node.text().includes('Everyone is using the default'))).toBe(true)
-    expect(rows[0].find('[data-testid="feature-meta"]').text()).toContain('Reveals Webhook Deliveries')
+
+    const meta = wrapper.findAll('[data-testid="feature-meta"]').map((node) => node.text())
+    expect(meta[0]).toContain('Reveals Webhook Deliveries')
+    expect(meta[0]).toContain('Overridden for your organisation: On')
+    expect(meta[0]).not.toContain('Everyone is using the default')
+    expect(meta[1]).toContain('Overridden for your organisation: Available')
+    expect(meta[2]).toContain('Everyone is using the default')
+    expect(meta[3]).toContain('Overridden for your organisation: On')
+    expect(meta[4]).toContain('Everyone is using the default')
+  })
+
+  it('renders an em dash for a flag with no description', async () => {
+    const wrapper = await mountView({
+      plan: {
+        data: {
+          ...planPayload,
+          flags: [{ ...planPayload.flags[0], description: '', organisation_position: null }],
+        },
+        error: undefined,
+      },
+      org: { data: { flags: [] }, error: undefined },
+    })
+    expect(wrapper.find('[data-testid="feature-row"]').text()).toContain('—')
   })
 
   it('filters rows by search query and by state', async () => {
@@ -159,6 +225,7 @@ describe('AdminFeaturesView', () => {
     await search.setValue('no-match')
     await flushPromises()
     expect(wrapper.find('[data-testid="features-empty"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="features-empty"]').text()).toContain('No feature matches the current search and state filter.')
   })
 
   it('renders a native three-option organisation select only where the control can take effect', async () => {
@@ -181,7 +248,6 @@ describe('AdminFeaturesView', () => {
     const systemMaps = wrapper.find('[data-testid="feature-position-system_maps"]')
     expect((systemMaps.element as HTMLSelectElement).value).toBe('off')
 
-    // Not licensed, disabled on the instance, or not org-settable: no control.
     expect(wrapper.find('[data-testid="feature-position-sso"]').exists()).toBe(false)
     expect(wrapper.find('[data-testid="feature-position-instance_off_flag"]').exists()).toBe(false)
     expect(wrapper.findAll('[data-testid="feature-row"]')[4].find('select').exists()).toBe(false)
@@ -198,6 +264,28 @@ describe('AdminFeaturesView', () => {
     const wrapper = await mountView({ plan: { data: planWithoutPosition, error: undefined } })
     const select = wrapper.find('[data-testid="feature-position-dashboard_charts"]')
     expect((select.element as HTMLSelectElement).value).toBe('available')
+  })
+
+  it('falls back to the org item overridden and enabled flags when positions are absent', async () => {
+    const plan = {
+      ...planPayload,
+      flags: planPayload.flags.map((flag) => ({ ...flag, organisation_position: null })),
+    }
+    const org = {
+      flags: [
+        { name: 'webhook_notification_log', enabled: true, overridden: true, position: null },
+        { name: 'dashboard_charts', enabled: false, overridden: true, position: null },
+        { name: 'system_maps', enabled: false, overridden: false, position: null },
+      ],
+    }
+    const wrapper = await mountView({
+      plan: { data: plan, error: undefined },
+      org: { data: org, error: undefined },
+    })
+    expect((wrapper.find('[data-testid="feature-position-webhook_notification_log"]').element as HTMLSelectElement).value).toBe('on')
+    expect((wrapper.find('[data-testid="feature-position-dashboard_charts"]').element as HTMLSelectElement).value).toBe('off')
+    expect(rowByName(wrapper, 'dashboard_charts')?.find('[data-testid="feature-state-chip"]').text()).toBe('Off')
+    expect(rowByName(wrapper, 'system_maps')?.find('[data-testid="feature-meta"]').text()).toContain('Everyone is using the default')
   })
 
   it('writes the three-position organisation override and updates the row state', async () => {
@@ -227,7 +315,85 @@ describe('AdminFeaturesView', () => {
     )
     const row = wrapper.findAll('[data-testid="feature-row"]')[1]
     expect(row.find('[data-testid="feature-state-chip"]').text()).toBe('On')
+    expect(row.find('[data-testid="feature-meta"]').text()).toContain('Overridden for your organisation: On')
     expect(wrapper.find('[data-testid="features-save-status"]').text()).toContain('Saved dashboard_charts.')
+  })
+
+  it('falls back to the requested position when the PUT response omits it and tolerates an unknown org list body', async () => {
+    const wrapper = await mountView({
+      org: { data: { items: [], total: 0 }, error: undefined },
+      put: { data: undefined, error: undefined },
+    })
+    const select = wrapper.find('[data-testid="feature-position-dashboard_charts"]')
+    await select.setValue('on')
+    await flushPromises()
+    expect(vi.mocked(api.PUT)).toHaveBeenCalledWith(
+      '/api/v1/admin/org/feature-flags/{flag_name}',
+      expect.objectContaining({ body: { position: 'on' } }),
+    )
+    expect(rowByName(wrapper, 'dashboard_charts')?.find('[data-testid="feature-state-chip"]').text()).toBe('On')
+  })
+
+  it('ignores an invalid position and restores the select without calling the API', async () => {
+    const wrapper = await mountView()
+    const select = wrapper.find('[data-testid="feature-position-webhook_notification_log"]')
+    ;(select.element as HTMLSelectElement).value = 'bogus'
+    await select.trigger('change')
+    await flushPromises()
+    expect(vi.mocked(api.PUT)).not.toHaveBeenCalled()
+    expect((select.element as HTMLSelectElement).value).toBe('on')
+  })
+
+  it('ignores a second position change while a save is in flight', async () => {
+    let resolvePut: (value: ApiResult) => void = () => {}
+    const putMock = vi.fn(
+      () =>
+        new Promise<ApiResult>((resolve) => {
+          resolvePut = resolve
+        }),
+    )
+    mockApi({ put: putMock as unknown as (path: string, request: unknown) => Promise<ApiResult> })
+    const pinia = createPinia()
+    setActivePinia(pinia)
+    const wrapper = mount(AdminFeaturesView, { global: { plugins: [pinia] } })
+    for (let i = 0; i < 10; i++) await flushPromises()
+
+    const first = wrapper.find('[data-testid="feature-position-webhook_notification_log"]')
+    const second = wrapper.find('[data-testid="feature-position-dashboard_charts"]')
+    await first.setValue('off')
+    await second.setValue('on')
+    await flushPromises()
+    expect(putMock).toHaveBeenCalledTimes(1)
+    expect((second.element as HTMLSelectElement).value).toBe('available')
+
+    resolvePut({ data: { position: 'off', enabled: false }, error: undefined })
+    await flushPromises()
+    expect(rowByName(wrapper, 'webhook_notification_log')?.find('[data-testid="feature-state-chip"]').text()).toBe('Off')
+  })
+
+  it('ignores an instance toggle while another save is in flight', async () => {
+    authState.isSystemAdmin = true
+    let resolvePut: (value: ApiResult) => void = () => {}
+    const putMock = vi.fn(
+      () =>
+        new Promise<ApiResult>((resolve) => {
+          resolvePut = resolve
+        }),
+    )
+    mockApi({ put: putMock as unknown as (path: string, request: unknown) => Promise<ApiResult> })
+    const pinia = createPinia()
+    setActivePinia(pinia)
+    const wrapper = mount(AdminFeaturesView, { global: { plugins: [pinia] } })
+    for (let i = 0; i < 10; i++) await flushPromises()
+    await wrapper.find('[data-testid="features-advanced-toggle"]').trigger('click')
+
+    await wrapper.find('[data-testid="feature-position-webhook_notification_log"]').setValue('off')
+    await wrapper.find('[data-testid="feature-instance-dashboard_charts"]').trigger('click')
+    await flushPromises()
+    expect(putMock).toHaveBeenCalledTimes(1)
+
+    resolvePut({ data: { position: 'off', enabled: false }, error: undefined })
+    await flushPromises()
   })
 
   it('keeps the previous position and reports an error when the save fails', async () => {
@@ -241,14 +407,54 @@ describe('AdminFeaturesView', () => {
 
     expect(wrapper.find('[data-testid="features-save-error"]').text()).toContain('Server exploded')
     expect((select.element as HTMLSelectElement).value).toBe('on')
-    const row = wrapper.findAll('[data-testid="feature-row"]')[0]
-    expect(row.find('[data-testid="feature-state-chip"]').text()).toBe('On')
+    expect(rowByName(wrapper, 'webhook_notification_log')?.find('[data-testid="feature-state-chip"]').text()).toBe('On')
   })
 
-  it('shows a retryable error when the plan cannot be loaded', async () => {
-    const wrapper = await mountView({ plan: { data: null, error: 'plan unavailable' } })
-    expect(wrapper.find('[data-testid="features-load-error"]').text()).toContain('plan unavailable')
-    expect(wrapper.find('[data-testid="features-load-error"]').find('[data-testid="error-alert-retry"]').exists()).toBe(true)
+  it('reports an error when the save request throws and restores the select', async () => {
+    const wrapper = await mountView({
+      put: () => Promise.reject(new Error('network down')),
+    })
+
+    const select = wrapper.find('[data-testid="feature-position-webhook_notification_log"]')
+    await select.setValue('off')
+    await flushPromises()
+
+    expect(wrapper.find('[data-testid="features-save-error"]').text()).toContain('network down')
+    expect((select.element as HTMLSelectElement).value).toBe('on')
+  })
+
+  it('renders a skeleton placeholder loading state without a spinner', async () => {
+    api.GET = vi.fn(() => new Promise<never>(() => {})) as unknown as typeof api.GET
+    const pinia = createPinia()
+    setActivePinia(pinia)
+    const wrapper = mount(AdminFeaturesView, { global: { plugins: [pinia] } })
+    await flushPromises()
+    const loading = wrapper.find('[data-testid="features-loading"]')
+    expect(loading.exists()).toBe(true)
+    expect(loading.attributes('aria-busy')).toBe('true')
+    expect(loading.findAll('.animate-pulse').length).toBeGreaterThan(0)
+    expect(loading.find('.animate-spin').exists()).toBe(false)
+    expect(loading.text()).toContain('Loading features...')
+    wrapper.unmount()
+  })
+
+  it('shows a retryable error when the plan cannot be loaded and when the request rejects', async () => {
+    const resolvedError = await mountView({ plan: { data: null, error: 'plan unavailable' } })
+    expect(resolvedError.find('[data-testid="features-load-error"]').text()).toContain('plan unavailable')
+    expect(resolvedError.find('[data-testid="features-load-error"]').find('[data-testid="error-alert-retry"]').exists()).toBe(true)
+
+    const rejected = await mountView({ planReject: new Error('plan offline') })
+    expect(rejected.find('[data-testid="features-load-error"]').text()).toContain('plan offline')
+  })
+
+  it('renders the empty state with a description when the plan has no flags', async () => {
+    const wrapper = await mountView({
+      plan: { data: { license: { tier: 'community' } }, error: undefined },
+      org: { data: { items: [], total: 0 }, error: undefined },
+    })
+    expect(wrapper.findAll('[data-testid="feature-row"]')).toHaveLength(0)
+    expect(wrapper.find('[data-testid="features-empty"]').text()).toContain('No features match your search.')
+    expect(wrapper.find('[data-testid="features-empty"]').text()).toContain('No feature matches the current search and state filter.')
   })
 
   it('still renders rows but hides every control when the admin list fails', async () => {
@@ -256,6 +462,234 @@ describe('AdminFeaturesView', () => {
     expect(wrapper.find('[data-testid="features-org-load-error"]').text()).toContain('org list down')
     expect(wrapper.findAll('[data-testid="feature-row"]')).toHaveLength(5)
     expect(wrapper.findAll('select')).toHaveLength(1)
-    expect(wrapper.find('[data-testid="features-state-filter"]').exists()).toBe(true)
+
+    const rejected = await mountView({ orgReject: new Error('org list unreachable') })
+    expect(rejected.find('[data-testid="features-org-load-error"]').text()).toContain('org list unreachable')
+    expect(rejected.findAll('[data-testid="feature-row"]')).toHaveLength(5)
+  })
+
+  it('hides every advanced control from a caller who is not a system administrator', async () => {
+    authState.isSystemAdmin = false
+    const wrapper = await mountView()
+    expect(wrapper.find('[data-testid="features-advanced-toggle"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="features-advanced-panel"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="developer-mode-toggle"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="feature-instance-control"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="feature-instance-webhook_notification_log"]').exists()).toBe(false)
+    const offRow = rowByName(wrapper, 'instance_off_flag')
+    expect(offRow?.find('[data-testid="feature-state-chip"]').text()).toBe('Not on this instance')
+    expect(offRow?.find('[data-testid="feature-advanced-marker"]').text()).toBe('Advanced set')
+    expect(rowByName(wrapper, 'webhook_notification_log')?.find('[data-testid="feature-advanced-marker"]').exists()).toBe(false)
+  })
+
+  it('renders the Advanced settings disclosure for a system administrator with hidden controls and facts still visible', async () => {
+    authState.isSystemAdmin = true
+    mockApi()
+    const pinia = createPinia()
+    setActivePinia(pinia)
+    const wrapper = mount(AdminFeaturesView, { global: { plugins: [pinia] }, attachTo: document.body })
+    for (let i = 0; i < 10; i++) await flushPromises()
+    const trigger = wrapper.find('[data-testid="features-advanced-toggle"]')
+    expect(trigger.exists()).toBe(true)
+    expect(trigger.text()).toContain('Advanced settings')
+    expect(trigger.text()).toContain('Developer mode and instance availability')
+    expect(trigger.attributes('aria-expanded')).toBe('false')
+    const controlsId = trigger.attributes('aria-controls')
+    expect(controlsId).toBeTruthy()
+    expect(wrapper.find('[data-testid="features-advanced-panel"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="developer-mode-toggle"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="feature-instance-control"]').exists()).toBe(false)
+    expect(rowByName(wrapper, 'instance_off_flag')?.find('[data-testid="feature-state-chip"]').text()).toBe('Not on this instance')
+    expect(rowByName(wrapper, 'instance_off_flag')?.find('[data-testid="feature-advanced-marker"]').exists()).toBe(true)
+
+    ;(trigger.element as HTMLElement).focus()
+    await trigger.trigger('click')
+    expect(trigger.attributes('aria-expanded')).toBe('true')
+    expect(document.activeElement).toBe(trigger.element)
+    const panel = wrapper.find('[data-testid="features-advanced-panel"]')
+    expect(panel.exists()).toBe(true)
+    const region = wrapper.find(`#${controlsId}`)
+    expect(region.exists()).toBe(true)
+    expect(region.find('[data-testid="features-advanced-panel"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="developer-mode-toggle"]').exists()).toBe(true)
+    expect(wrapper.findAll('[data-testid="feature-instance-control"]')).toHaveLength(5)
+    expect(rowByName(wrapper, 'instance_off_flag')?.find('[data-testid="feature-advanced-marker"]').exists()).toBe(false)
+
+    await trigger.trigger('click')
+    expect(trigger.attributes('aria-expanded')).toBe('false')
+    expect(wrapper.find('[data-testid="features-advanced-panel"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="developer-mode-toggle"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="feature-instance-control"]').exists()).toBe(false)
+    wrapper.unmount()
+  })
+
+  it('shows an Advanced set marker on the trigger while developer mode is non-default and collapsed', async () => {
+    authState.isSystemAdmin = true
+    const wrapper = await mountView({
+      plan: { data: { ...planPayload, dev_mode: true }, error: undefined },
+    })
+    const trigger = wrapper.find('[data-testid="features-advanced-toggle"]')
+    expect(wrapper.find('[data-testid="features-dev-mode-marker"]').text()).toContain('Advanced set')
+    await trigger.trigger('click')
+    expect(wrapper.find('[data-testid="features-dev-mode-marker"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="developer-mode-toggle"]').attributes('aria-checked')).toBe('true')
+  })
+
+  it('writes the developer-mode toggle and falls back to the requested value when the response omits enabled', async () => {
+    authState.isSystemAdmin = true
+    const wrapper = await mountView({ put: { data: undefined, error: undefined } })
+    await wrapper.find('[data-testid="features-advanced-toggle"]').trigger('click')
+    const toggle = wrapper.find('[data-testid="developer-mode-toggle"]')
+    expect(toggle.attributes('aria-checked')).toBe('false')
+    await toggle.trigger('click')
+    await flushPromises()
+    expect(vi.mocked(api.PUT)).toHaveBeenCalledWith('/api/v1/admin/dev-mode', { body: { enabled: true } })
+    expect(toggle.attributes('aria-checked')).toBe('true')
+  })
+
+  it('updates developer mode from the response and reports failure with a retry for the requested value', async () => {
+    authState.isSystemAdmin = true
+    let calls = 0
+    const putMock = vi.fn(async (path: string, request: unknown) => {
+      if (path !== '/api/v1/admin/dev-mode') return { data: undefined, error: undefined }
+      calls += 1
+      void request
+      if (calls === 1) return { data: null, error: 'not allowed' }
+      return { data: { enabled: true, source: 'db' }, error: undefined }
+    })
+    mockApi({ put: putMock as unknown as (path: string, request: unknown) => Promise<ApiResult> })
+    const pinia = createPinia()
+    setActivePinia(pinia)
+    const wrapper = mount(AdminFeaturesView, { global: { plugins: [pinia] } })
+    for (let i = 0; i < 10; i++) await flushPromises()
+    await wrapper.find('[data-testid="features-advanced-toggle"]').trigger('click')
+
+    await wrapper.find('[data-testid="developer-mode-toggle"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="features-dev-mode-error"]').text()).toContain('Failed to update developer mode:')
+    expect(wrapper.find('[data-testid="developer-mode-toggle"]').attributes('aria-checked')).toBe('false')
+
+    await wrapper.find('[data-testid="features-dev-mode-error"] [data-testid="error-alert-retry"]').trigger('click')
+    await flushPromises()
+    expect(putMock).toHaveBeenCalledTimes(2)
+    expect(putMock).toHaveBeenLastCalledWith('/api/v1/admin/dev-mode', { body: { enabled: true } })
+    expect(wrapper.find('[data-testid="developer-mode-toggle"]').attributes('aria-checked')).toBe('true')
+    expect(wrapper.find('[data-testid="features-dev-mode-error"]').exists()).toBe(false)
+  })
+
+  it('reports a thrown developer-mode rejection with a retry for the requested value', async () => {
+    authState.isSystemAdmin = true
+    let calls = 0
+    const putMock = vi.fn(async (path: string) => {
+      if (path !== '/api/v1/admin/dev-mode') return { data: undefined, error: undefined }
+      calls += 1
+      if (calls === 1) throw new Error('network down')
+      return { data: { enabled: true }, error: undefined }
+    })
+    mockApi({ put: putMock as unknown as (path: string, request: unknown) => Promise<ApiResult> })
+    const pinia = createPinia()
+    setActivePinia(pinia)
+    const wrapper = mount(AdminFeaturesView, { global: { plugins: [pinia] } })
+    for (let i = 0; i < 10; i++) await flushPromises()
+    await wrapper.find('[data-testid="features-advanced-toggle"]').trigger('click')
+
+    await wrapper.find('[data-testid="developer-mode-toggle"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="features-dev-mode-error"]').text()).toContain('network down')
+    await wrapper.find('[data-testid="features-dev-mode-error"] [data-testid="error-alert-retry"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="developer-mode-toggle"]').attributes('aria-checked')).toBe('true')
+  })
+
+  it('toggles instance availability off and restores it using the organisation position', async () => {
+    authState.isSystemAdmin = true
+    const wrapper = await mountView({
+      put: { data: { name: 'instance_off_flag', available: true }, error: undefined },
+    })
+    await wrapper.find('[data-testid="features-advanced-toggle"]').trigger('click')
+    const row = rowByName(wrapper, 'instance_off_flag')!
+    const toggle = row.find('[data-testid="feature-instance-instance_off_flag"]')
+    expect(toggle.attributes('aria-checked')).toBe('false')
+    await toggle.trigger('click')
+    await flushPromises()
+    expect(vi.mocked(api.PUT)).toHaveBeenCalledWith(
+      '/api/v1/admin/feature-flags/{flag_name}/instance-availability',
+      expect.objectContaining({
+        params: { path: { flag_name: 'instance_off_flag' } },
+        body: { available: true },
+      }),
+    )
+    expect(rowByName(wrapper, 'instance_off_flag')?.find('[data-testid="feature-state-chip"]').text()).toBe('On')
+    expect(wrapper.find('[data-testid="features-save-status"]').text()).toContain('Saved instance_off_flag.')
+  })
+
+  it('kills instance availability and shows the collapsed Advanced set marker', async () => {
+    authState.isSystemAdmin = true
+    const wrapper = await mountView({
+      put: { data: { name: 'webhook_notification_log', available: false }, error: undefined },
+    })
+    await wrapper.find('[data-testid="features-advanced-toggle"]').trigger('click')
+    await wrapper.find('[data-testid="feature-instance-webhook_notification_log"]').trigger('click')
+    await flushPromises()
+    const row = rowByName(wrapper, 'webhook_notification_log')!
+    expect(row.find('[data-testid="feature-state-chip"]').text()).toBe('Not on this instance')
+    expect(row.find('[data-testid="feature-position-webhook_notification_log"]').exists()).toBe(false)
+
+    await wrapper.find('[data-testid="features-advanced-toggle"]').trigger('click')
+    expect(rowByName(wrapper, 'webhook_notification_log')?.find('[data-testid="feature-advanced-marker"]').text()).toBe('Advanced set')
+  })
+
+  it('restores an instance-disabled flag with no organisation position back to the default layer', async () => {
+    authState.isSystemAdmin = true
+    let call = 0
+    const putMock = vi.fn(async () => {
+      call += 1
+      return { data: { available: call === 1 ? false : true }, error: undefined }
+    })
+    mockApi({ put: putMock as unknown as (path: string, request: unknown) => Promise<ApiResult> })
+    const pinia = createPinia()
+    setActivePinia(pinia)
+    const wrapper = mount(AdminFeaturesView, { global: { plugins: [pinia] } })
+    for (let i = 0; i < 10; i++) await flushPromises()
+    await wrapper.find('[data-testid="features-advanced-toggle"]').trigger('click')
+
+    const toggle = () => rowByName(wrapper, 'system_maps')?.find('[data-testid="feature-instance-system_maps"]')
+    await toggle()?.trigger('click')
+    await flushPromises()
+    expect(rowByName(wrapper, 'system_maps')?.find('[data-testid="feature-state-chip"]').text()).toBe('Not on this instance')
+    await toggle()?.trigger('click')
+    await flushPromises()
+    expect(rowByName(wrapper, 'system_maps')?.find('[data-testid="feature-state-chip"]').text()).toBe('On')
+  })
+
+  it('reports instance availability errors and falls back when the response omits available', async () => {
+    authState.isSystemAdmin = true
+    let call = 0
+    const putMock = vi.fn(async () => {
+      call += 1
+      if (call === 1) return { data: null, error: 'instance denied' }
+      if (call === 2) throw new Error('instance network down')
+      return { data: { name: 'webhook_notification_log' }, error: undefined }
+    })
+    mockApi({ put: putMock as unknown as (path: string, request: unknown) => Promise<ApiResult> })
+    const pinia = createPinia()
+    setActivePinia(pinia)
+    const wrapper = mount(AdminFeaturesView, { global: { plugins: [pinia] } })
+    for (let i = 0; i < 10; i++) await flushPromises()
+    await wrapper.find('[data-testid="features-advanced-toggle"]').trigger('click')
+    const toggle = () => wrapper.find('[data-testid="feature-instance-webhook_notification_log"]')
+
+    await toggle().trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="features-save-error"]').text()).toContain('instance denied')
+    expect(rowByName(wrapper, 'webhook_notification_log')?.find('[data-testid="feature-state-chip"]').text()).toBe('On')
+
+    await toggle().trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="features-save-error"]').text()).toContain('instance network down')
+
+    await toggle().trigger('click')
+    await flushPromises()
+    expect(rowByName(wrapper, 'webhook_notification_log')?.find('[data-testid="feature-state-chip"]').text()).toBe('Not on this instance')
   })
 })

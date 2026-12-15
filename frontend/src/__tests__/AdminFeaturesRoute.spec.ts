@@ -13,6 +13,7 @@ interface RouteEntry {
   breadcrumb?: string
   product_map?: string[]
   sidebar_group?: string | null
+  sidebar_order?: number | null
 }
 
 const routes = (manifest as { routes: Record<string, RouteEntry> }).routes
@@ -27,12 +28,13 @@ describe('admin Features route (FAR-3346)', () => {
     expect(featuresRoute?.name).toBe(routes['/admin/features'].name)
   })
 
-  it('registers the Features page in the product map as an ungrouped admin page', () => {
+  it('registers the Features page in the product map with a visible ADMINISTRATION sidebar row', () => {
     const entry = routes['/admin/features']
     expect(entry).toBeDefined()
     expect(entry.breadcrumb).toBe('Features')
     expect(entry.product_map).toContain('feat-org')
-    expect(entry.sidebar_group ?? null).toBeNull()
+    expect(entry.sidebar_group).toBe('administration')
+    expect(entry.sidebar_order).toBe(25)
     expect(routes['/admin/feature-flags']).toBeUndefined()
   })
 })
