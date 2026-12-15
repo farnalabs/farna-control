@@ -37,6 +37,7 @@ mod = module_from_spec(_spec)
 _loader.exec_module(mod)
 
 _REAL_REPO = Path(mod.__file__).resolve().parent.parent
+_OK_SCRIPT = "print('ok')\n"
 
 
 def _report(tmp_path: Path, base: str = "origin/main") -> mod.Report:
@@ -504,6 +505,17 @@ def test_intentional_fork_plus_merge_is_exempt_from_collision(tmp_path):
     assert not report.blockers
 
 
+def test_unmerged_second_child_of_the_same_parent_is_still_a_blocker(tmp_path):
+    _write_migration(tmp_path, "0001_base.py", "0001", None)
+    _write_migration(tmp_path, "0002_a.py", "0002", "0001")
+    child = _write_migration(tmp_path, "0003_b.py", "0003", "0001")
+    report = _report(tmp_path)
+
+    mod.check_migration(tmp_path, [child], report)
+
+    assert "migration" in _checks(report)
+
+
 def test_duplicate_migration_revision_is_a_blocker(tmp_path):
     _write_migration(tmp_path, "0001_base.py", "0001", None)
     child = _write_migration(tmp_path, "0002_child.py", "0001", "0001")
@@ -541,7 +553,7 @@ def _write_workflow(tmp_path: Path, run: str) -> str:
 
 
 def test_workflow_referencing_an_existing_script_passes(tmp_path):
-    _write(tmp_path, "scripts/ok.py", "print('ok')\n")
+    _write(tmp_path, "scripts/ok.py", _OK_SCRIPT)
     workflow = _write_workflow(tmp_path, "python scripts/ok.py")
     report = _report(tmp_path)
 
@@ -570,7 +582,7 @@ def test_invalid_workflow_yaml_is_a_blocker(tmp_path):
 
 
 def test_workflow_ignores_longer_script_paths_and_comment_mentions(tmp_path):
-    _write(tmp_path, "backend/scripts/real.py", "print('ok')\n")
+    _write(tmp_path, "backend/scripts/real.py", _OK_SCRIPT)
     rel = ".github/workflows/check.yml"
     _write(
         tmp_path,
@@ -585,8 +597,8 @@ def test_workflow_ignores_longer_script_paths_and_comment_mentions(tmp_path):
 
 
 def test_workflow_resolves_job_and_step_working_directory(tmp_path):
-    _write(tmp_path, "backend/scripts/scorer.py", "print('ok')\n")
-    _write(tmp_path, "scripts/root_tool.py", "print('ok')\n")
+    _write(tmp_path, "backend/scripts/scorer.py", _OK_SCRIPT)
+    _write(tmp_path, "scripts/root_tool.py", _OK_SCRIPT)
     rel = ".github/workflows/check.yml"
     _write(
         tmp_path,
@@ -649,6 +661,68 @@ def test_workflow_job_with_empty_steps_is_a_blocker(tmp_path):
 def test_workflow_reusable_workflow_job_without_steps_passes(tmp_path):
     rel = ".github/workflows/check.yml"
     _write(tmp_path, rel, "jobs:\n  call:\n    uses: ./.github/workflows/other.yml\n")
+    report = _report(tmp_path)
+
+    mod.check_workflow_contracts(tmp_path, [rel], report)
+
+    assert not report.blockers
+
+
+def test_workflow_ci_pytest_paths_are_not_mistaken_for_repo_scripts(tmp_path):
+    rel = ".github/workflows/check.yml"
+    _write(
+        tmp_path,
+        rel,
+        "jobs:\n  check:\n    runs-on: ubuntu-latest\n    steps:\n      - run: |\n          uv run pytest tests/unit/scripts/test_run_check_ticket_id_comments.py -q\n          uv run pytest tests/unit/scripts/test_check_pipeline_heartbeat.py -q\n",
+    )
+    report = _report(tmp_path)
+
+    mod.check_workflow_contracts(tmp_path, [rel], report)
+
+    assert not report.blockers
+
+
+def test_workflow_release_backend_relative_script_is_not_a_root_script(tmp_path):
+    rel = ".github/workflows/check.yml"
+    _write(
+        tmp_path,
+        rel,
+        "jobs:\n  check:\n    runs-on: ubuntu-latest\n    steps:\n      - run: |\n          uv run --no-project --no-build python backend/scripts/generate-sbom.py --output sbom.json\n",
+    )
+    report = _report(tmp_path)
+
+    mod.check_workflow_contracts(tmp_path, [rel], report)
+
+    assert not report.blockers
+
+
+def test_workflow_determination_job_working_directory_resolves_script(tmp_path):
+    _write(tmp_path, "backend/scripts/score_determination_fixtures.py", _OK_SCRIPT)
+    rel = ".github/workflows/check.yml"
+    _write(
+        tmp_path,
+        rel,
+        "jobs:\n  score:\n    runs-on: ubuntu-latest\n    defaults:\n      run:\n        working-directory: backend\n    steps:\n      - run: |\n          uv run --no-build --no-sync python scripts/score_determination_fixtures.py\n",
+    )
+    report = _report(tmp_path)
+
+    mod.check_workflow_contracts(tmp_path, [rel], report)
+
+    assert not report.blockers
+
+
+def test_workflow_mutation_diff_shell_comments_and_parent_script(tmp_path):
+    _write(tmp_path, "scripts/run_diff_mutation.py", _OK_SCRIPT)
+    rel = ".github/workflows/check.yml"
+    _write(
+        tmp_path,
+        rel,
+        "jobs:\n  check:\n    runs-on: ubuntu-latest\n    defaults:\n      run:\n        working-directory: backend\n"
+        "    steps:\n      - run: |\n"
+        "          # the merge queue treats only success as passing (dogfood/pipeline-scripts/merge-queue.py)\n"
+        "          # scripts/commented_out_missing.py is not a live command\n"
+        "          uv run --no-build --no-sync python ../scripts/run_diff_mutation.py --budget-minutes 15\n",
+    )
     report = _report(tmp_path)
 
     mod.check_workflow_contracts(tmp_path, [rel], report)
