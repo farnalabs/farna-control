@@ -211,7 +211,10 @@ jobs:
           RUN_IDS="$(jq -rs 'add // [] | map(select(.headBranch == "main" and .conclusion == "success") | .databaseId) | unique | .[:5][]' "${RUNS_FILE}".* 2>/dev/null || true)"
           while IFS= read -r RUN_ID; do
             [ -n "$RUN_ID" ] || continue
-            case "$RUN_ID" in *[!0-9]*) continue ;; esac
+            case "$RUN_ID" in
+              *[!0-9]*) continue ;;
+              *) ;;
+            esac
             for ENTRY in "backend-unit:train-evidence-backend-unit-shard-*" "integration:train-evidence-integration-shard-*"; do
               KEY="${ENTRY%%:*}"
               PATTERN="${ENTRY#*:}"

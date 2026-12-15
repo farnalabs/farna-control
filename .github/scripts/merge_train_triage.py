@@ -120,6 +120,47 @@ def _inconclusive(
     }
 
 
+def _expected_shards(
+    *,
+    blocked: bool,
+    failed_jobs: list[str],
+    by_shard: dict[str, dict[str, Any]],
+) -> tuple[str | None, list[str]]:
+    if blocked:
+        return (
+            "revalidation was skipped for an unchanged recorded failure fingerprint; the candidate was not validated",
+            [],
+        )
+    if not failed_jobs:
+        return "the failed job list is empty or unavailable", []
+    unmapped = [job for job in failed_jobs if job not in JOB_SHARDS]
+    if unmapped:
+        return f"failing job(s) without test-level evidence: {', '.join(unmapped)}", []
+    expected: list[str] = []
+    for job in failed_jobs:
+        expected.extend(JOB_SHARDS[job])
+    missing = [shard for shard in expected if shard not in by_shard]
+    if missing:
+        return f"missing train-evidence report(s) for shard(s): {', '.join(missing)}", []
+    return None, expected
+
+
+def _report_problems(
+    expected: Sequence[str],
+    by_shard: dict[str, dict[str, Any]],
+) -> tuple[list[str], list[str]]:
+    parse_errors: list[str] = []
+    empty_shards: list[str] = []
+    for shard in expected:
+        payload = by_shard[shard]
+        errors = [str(err) for err in (payload.get("parse_errors") or [])]
+        if errors:
+            parse_errors.append(f"{shard}: {errors[0]}")
+        if not payload.get("tests"):
+            empty_shards.append(shard)
+    return parse_errors, empty_shards
+
+
 def decide(
     *,
     report_dir: Path | None,
@@ -134,48 +175,15 @@ def decide(
     reports = sorted(by_shard)
     everyone = sorted(int(n) for n in admitted)
 
-    if blocked:
+    preliminary_reason, expected = _expected_shards(blocked=blocked, failed_jobs=failed_jobs, by_shard=by_shard)
+    if preliminary_reason is not None:
         return _inconclusive(
             failed_jobs=failed_jobs,
             reports=reports,
-            reason="revalidation was skipped for an unchanged recorded failure fingerprint; the candidate was not validated",
+            reason=preliminary_reason,
             notified=everyone,
         )
-    if not failed_jobs:
-        return _inconclusive(
-            failed_jobs=failed_jobs,
-            reports=reports,
-            reason="the failed job list is empty or unavailable",
-            notified=everyone,
-        )
-    unmapped = [job for job in failed_jobs if job not in JOB_SHARDS]
-    if unmapped:
-        return _inconclusive(
-            failed_jobs=failed_jobs,
-            reports=reports,
-            reason=f"failing job(s) without test-level evidence: {', '.join(unmapped)}",
-            notified=everyone,
-        )
-    expected: list[str] = []
-    for job in failed_jobs:
-        expected.extend(JOB_SHARDS[job])
-    missing = [shard for shard in expected if shard not in by_shard]
-    if missing:
-        return _inconclusive(
-            failed_jobs=failed_jobs,
-            reports=reports,
-            reason=f"missing train-evidence report(s) for shard(s): {', '.join(missing)}",
-            notified=everyone,
-        )
-    parse_errors: list[str] = []
-    empty_shards: list[str] = []
-    for shard in expected:
-        payload = by_shard[shard]
-        errors = [str(err) for err in (payload.get("parse_errors") or [])]
-        if errors:
-            parse_errors.append(f"{shard}: {errors[0]}")
-        if not payload.get("tests"):
-            empty_shards.append(shard)
+    parse_errors, empty_shards = _report_problems(expected, by_shard)
     if parse_errors:
         return _inconclusive(
             failed_jobs=failed_jobs,

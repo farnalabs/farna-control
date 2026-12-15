@@ -131,14 +131,7 @@ def normalise_path(raw: str, root: str = "") -> str | None:
     return path
 
 
-def _parse_evidence(
-    payload: Any,
-    *,
-    root: str,
-    suite: str | None,
-    max_entries: int,
-) -> tuple[dict[str, float], int]:
-    """Validate one evidence payload and return per-file totals and entry count."""
+def _validate_evidence_payload(payload: Any, suite: str | None, max_entries: int) -> list[Any]:
     if not isinstance(payload, dict):
         raise ValueError("payload is not a JSON object")
     if "schema_version" in payload:
@@ -152,34 +145,186 @@ def _parse_evidence(
         raise ValueError("tests is not a list")
     if len(tests) > max_entries:
         raise ValueError("too many test entries")
+    return tests
+
+
+def _parse_entry_seconds(raw_seconds: Any) -> float:
+    if isinstance(raw_seconds, bool) or not isinstance(raw_seconds, (int, float)):
+        raise ValueError("test entry seconds is invalid")
+    try:
+        seconds = float(raw_seconds)
+    except (OverflowError, ValueError) as exc:
+        raise ValueError("test entry seconds is out of bounds") from exc
+    if not math.isfinite(seconds) or seconds < 0.0 or seconds > MAX_ENTRY_SECONDS:
+        raise ValueError("test entry seconds is out of bounds")
+    return seconds
+
+
+def _parse_test_entry(entry: Any, root: str) -> tuple[str, float]:
+    if not isinstance(entry, dict):
+        raise ValueError("test entry is not an object")
+    raw_file = entry.get("file")
+    if not isinstance(raw_file, str):
+        raise ValueError("test entry file is invalid")
+    file_path = normalise_path(raw_file, root)
+    if file_path is None:
+        raise ValueError("test entry file path is unsafe")
+    seconds = _parse_entry_seconds(entry.get("seconds"))
+    outcome = entry.get("outcome")
+    if not isinstance(outcome, str) or outcome not in OUTCOMES:
+        raise ValueError("test entry outcome is invalid")
+    return file_path, seconds
+
+
+def _parse_evidence(
+    payload: Any,
+    *,
+    root: str,
+    suite: str | None,
+    max_entries: int,
+) -> tuple[dict[str, float], int]:
+    """Validate one evidence payload and return per-file totals and entry count."""
+    tests = _validate_evidence_payload(payload, suite, max_entries)
     per_file: dict[str, float] = {}
     for entry in tests:
-        if not isinstance(entry, dict):
-            raise ValueError("test entry is not an object")
-        raw_file = entry.get("file")
-        if not isinstance(raw_file, str):
-            raise ValueError("test entry file is invalid")
-        file_path = normalise_path(raw_file, root)
-        if file_path is None:
-            raise ValueError("test entry file path is unsafe")
-        raw_seconds = entry.get("seconds")
-        if isinstance(raw_seconds, bool) or not isinstance(raw_seconds, (int, float)):
-            raise ValueError("test entry seconds is invalid")
-        try:
-            seconds = float(raw_seconds)
-        except (OverflowError, ValueError) as exc:
-            raise ValueError("test entry seconds is out of bounds") from exc
-        if not math.isfinite(seconds) or seconds < 0.0 or seconds > MAX_ENTRY_SECONDS:
-            raise ValueError("test entry seconds is out of bounds")
-        outcome = entry.get("outcome")
-        if not isinstance(outcome, str) or outcome not in OUTCOMES:
-            raise ValueError("test entry outcome is invalid")
+        file_path, seconds = _parse_test_entry(entry, root)
         per_file[file_path] = per_file.get(file_path, 0.0) + seconds
     return per_file, len(tests)
 
 
 def _is_evidence_filename(path: Path, prefix: str) -> bool:
     return path.name.startswith(prefix) and path.name.endswith(HISTORY_FILENAME_SUFFIX)
+
+
+def _add_history_candidate(
+    path: Path,
+    *,
+    filename_prefix: str,
+    max_files: int,
+    seen_paths: set[str],
+    candidates: list[Path],
+    skipped: list[str],
+    overflow_state: list[bool],
+) -> bool:
+    if not _is_evidence_filename(path, filename_prefix):
+        return False
+    try:
+        info = path.lstat()
+    except OSError:
+        skipped.append(f"{path.name}: missing or unreadable")
+        return False
+    if stat.S_ISLNK(info.st_mode) or not stat.S_ISREG(info.st_mode):
+        skipped.append(f"{path.name}: not a regular file")
+        return False
+    identity = str(path.absolute())
+    if identity in seen_paths:
+        return False
+    if len(candidates) >= max_files:
+        if not overflow_state[0]:
+            skipped.append(f"history file limit {max_files} reached; additional files ignored")
+            overflow_state[0] = True
+        return True
+    seen_paths.add(identity)
+    candidates.append(path)
+    return False
+
+
+def _discover_history_directory(
+    path: Path,
+    *,
+    filename_prefix: str,
+    max_files: int,
+    seen_paths: set[str],
+    candidates: list[Path],
+    skipped: list[str],
+    overflow_state: list[bool],
+) -> bool:
+    truncated = False
+    for dirpath, dirnames, filenames in os.walk(path, followlinks=False):
+        dirnames.sort()
+        if truncated:
+            break
+        for name in sorted(filenames):
+            if truncated:
+                break
+            candidate = Path(dirpath) / name
+            if _is_evidence_filename(candidate, filename_prefix):
+                truncated = _add_history_candidate(
+                    candidate,
+                    filename_prefix=filename_prefix,
+                    max_files=max_files,
+                    seen_paths=seen_paths,
+                    candidates=candidates,
+                    skipped=skipped,
+                    overflow_state=overflow_state,
+                )
+    return truncated
+
+
+def _discover_history_path(
+    path: Path,
+    *,
+    filename_prefix: str,
+    max_files: int,
+    seen_paths: set[str],
+    candidates: list[Path],
+    skipped: list[str],
+    overflow_state: list[bool],
+) -> bool:
+    try:
+        info = path.lstat()
+    except OSError:
+        skipped.append(f"{path.name or path}: missing or unreadable")
+        return False
+    if stat.S_ISLNK(info.st_mode):
+        skipped.append(f"{path.name or path}: symlink not trusted")
+        return False
+    if stat.S_ISDIR(info.st_mode):
+        return _discover_history_directory(
+            path,
+            filename_prefix=filename_prefix,
+            max_files=max_files,
+            seen_paths=seen_paths,
+            candidates=candidates,
+            skipped=skipped,
+            overflow_state=overflow_state,
+        )
+    if stat.S_ISREG(info.st_mode):
+        if not _is_evidence_filename(path, filename_prefix):
+            skipped.append(f"{path.name}: untrusted evidence filename")
+            return False
+        return _add_history_candidate(
+            path,
+            filename_prefix=filename_prefix,
+            max_files=max_files,
+            seen_paths=seen_paths,
+            candidates=candidates,
+            skipped=skipped,
+            overflow_state=overflow_state,
+        )
+    skipped.append(f"{path.name}: unsupported history path type")
+    return False
+
+
+def _load_history_candidate(
+    path: Path,
+    *,
+    root: str,
+    suite: str | None,
+    max_file_bytes: int,
+    max_entries: int,
+) -> tuple[dict[str, float], int]:
+    info = path.lstat()
+    if stat.S_ISLNK(info.st_mode) or not stat.S_ISREG(info.st_mode):
+        raise ValueError("not a regular file")
+    if info.st_size > max_file_bytes:
+        raise ValueError(f"exceeds {max_file_bytes} byte limit")
+    with path.open("rb") as handle:
+        raw_bytes = handle.read(max_file_bytes + 1)
+    if len(raw_bytes) > max_file_bytes:
+        raise ValueError(f"exceeds {max_file_bytes} byte limit")
+    payload = json.loads(raw_bytes.decode("utf-8"))
+    return _parse_evidence(payload, root=root, suite=suite, max_entries=max_entries)
 
 
 def load_history(
@@ -207,86 +352,28 @@ def load_history(
     candidates: list[Path] = []
     seen_paths: set[str] = set()
     skipped: list[str] = []
-    truncated = False
-    overflow_reported = False
-
-    def report_overflow() -> None:
-        nonlocal overflow_reported
-        if not overflow_reported:
-            skipped.append(f"history file limit {max_files} reached; additional files ignored")
-            overflow_reported = True
-
-    def add_candidate(path: Path) -> None:
-        nonlocal truncated
-        if not _is_evidence_filename(path, filename_prefix):
-            return
-        try:
-            info = path.lstat()
-        except OSError:
-            skipped.append(f"{path.name}: missing or unreadable")
-            return
-        if stat.S_ISLNK(info.st_mode) or not stat.S_ISREG(info.st_mode):
-            skipped.append(f"{path.name}: not a regular file")
-            return
-        identity = str(path.absolute())
-        if identity in seen_paths:
-            return
-        if len(candidates) >= max_files:
-            truncated = True
-            report_overflow()
-            return
-        seen_paths.add(identity)
-        candidates.append(path)
-
+    overflow_state = [False]
     for raw_item in history_paths:
-        path = Path(raw_item)
-        try:
-            info = path.lstat()
-        except OSError:
-            skipped.append(f"{path.name or path}: missing or unreadable")
-            continue
-        if stat.S_ISLNK(info.st_mode):
-            skipped.append(f"{path.name or path}: symlink not trusted")
-            continue
-        if stat.S_ISDIR(info.st_mode):
-            for dirpath, dirnames, filenames in os.walk(path, followlinks=False):
-                dirnames.sort()
-                if truncated:
-                    break
-                for name in sorted(filenames):
-                    if truncated:
-                        break
-                    candidate = Path(dirpath) / name
-                    if _is_evidence_filename(candidate, filename_prefix):
-                        add_candidate(candidate)
-            continue
-        if stat.S_ISREG(info.st_mode):
-            if not _is_evidence_filename(path, filename_prefix):
-                skipped.append(f"{path.name}: untrusted evidence filename")
-                continue
-            add_candidate(path)
-            continue
-        skipped.append(f"{path.name}: unsupported history path type")
+        _discover_history_path(
+            Path(raw_item),
+            filename_prefix=filename_prefix,
+            max_files=max_files,
+            seen_paths=seen_paths,
+            candidates=candidates,
+            skipped=skipped,
+            overflow_state=overflow_state,
+        )
 
     source_totals: dict[str, list[float]] = {}
     sources_loaded = 0
     entries_loaded = 0
     for path in candidates:
         try:
-            info = path.lstat()
-            if stat.S_ISLNK(info.st_mode) or not stat.S_ISREG(info.st_mode):
-                raise ValueError("not a regular file")
-            if info.st_size > max_file_bytes:
-                raise ValueError(f"exceeds {max_file_bytes} byte limit")
-            with path.open("rb") as handle:
-                raw_bytes = handle.read(max_file_bytes + 1)
-            if len(raw_bytes) > max_file_bytes:
-                raise ValueError(f"exceeds {max_file_bytes} byte limit")
-            payload = json.loads(raw_bytes.decode("utf-8"))
-            per_file, entry_count = _parse_evidence(
-                payload,
+            per_file, entry_count = _load_history_candidate(
+                path,
                 root=root,
                 suite=suite,
+                max_file_bytes=max_file_bytes,
                 max_entries=max_entries,
             )
         except (OSError, UnicodeDecodeError, json.JSONDecodeError, ValueError, OverflowError, RecursionError) as exc:
@@ -456,6 +543,108 @@ def _canonical_durations(durations: Mapping[str, float], root: str) -> dict[str,
     return resolved
 
 
+def _canonical_selection(files: Sequence[str], root: str) -> list[tuple[str, str]]:
+    deduped: dict[str, str] = {}
+    for raw_file in sorted(files):
+        canonical = normalise_path(raw_file, root)
+        if canonical is None:
+            raise ValueError(f"unsafe test file path: {raw_file!r}")
+        if canonical not in deduped:
+            deduped[canonical] = raw_file
+    return sorted(deduped.items())
+
+
+def _resolve_pin_assignments(
+    ordered_pairs: Sequence[tuple[str, str]],
+    pin_items: Sequence[tuple[str, int]],
+    root: str,
+) -> dict[str, int]:
+    pin_assignments: dict[str, int] = {}
+    for canonical, original in ordered_pairs:
+        matched = {shard for pattern, shard in pin_items if _matches_pin(original, canonical, pattern, root)}
+        if len(matched) > 1:
+            raise ValueError(f"file {original!r} matches pins in more than one shard")
+        if matched:
+            pin_assignments[canonical] = next(iter(matched))
+    return pin_assignments
+
+
+def _assignment_weights(
+    ordered_pairs: Sequence[tuple[str, str]],
+    lookup: Mapping[str, float],
+    non_pinned: Sequence[tuple[str, str]],
+) -> tuple[dict[str, float], bool]:
+    known_positive = [lookup[canonical] for canonical, _original in non_pinned if canonical in lookup and lookup[canonical] > 0.0]
+    measured = bool(known_positive)
+    if not measured:
+        return {canonical: lookup.get(canonical, 0.0) for canonical, _original in ordered_pairs}, False
+    default_unknown = _median(known_positive)
+    weights = {canonical: lookup.get(canonical, default_unknown) for canonical, _original in ordered_pairs}
+    return weights, True
+
+
+def _assign_measured(
+    non_pinned: Sequence[tuple[str, str]],
+    allowed_shards: Sequence[int],
+    weights: Mapping[str, float],
+    shards: dict[int, list[str]],
+    loads: dict[int, float],
+) -> None:
+    non_pinned_sorted = sorted(non_pinned, key=lambda pair: (-weights[pair[0]], pair[0]))
+    for canonical, original in non_pinned_sorted:
+        target = min(allowed_shards, key=lambda shard: (loads[shard], len(shards[shard]), shard))
+        shards[target].append(original)
+        loads[target] += weights[canonical]
+
+
+def _assign_round_robin(
+    non_pinned: Sequence[tuple[str, str]],
+    allowed_shards: Sequence[int],
+    total_shards: int,
+    *,
+    preserve_global_order: bool,
+    weights: Mapping[str, float],
+    shards: dict[int, list[str]],
+    loads: dict[int, float],
+) -> None:
+    for index, (canonical, original) in enumerate(non_pinned):
+        global_target = ((index + 1) % total_shards) + 1
+        restricted_target = allowed_shards[index % len(allowed_shards)]
+        target = global_target if preserve_global_order else restricted_target
+        shards[target].append(original)
+        loads[target] += weights[canonical]
+
+
+def _validate_exclusive_shards(total_shards: int, exclusive_shards: Iterable[int]) -> set[int]:
+    exclusive = {int(shard) for shard in exclusive_shards}
+    for shard in sorted(exclusive):
+        if shard < 1 or shard > total_shards:
+            raise ValueError(f"exclusive shard {shard} is outside 1..{total_shards}")
+    return exclusive
+
+
+def _apply_pinned_files(
+    ordered_pairs: Sequence[tuple[str, str]],
+    pin_assignments: Mapping[str, int],
+    weights: Mapping[str, float],
+    shards: dict[int, list[str]],
+    loads: dict[int, float],
+) -> None:
+    for canonical, original in ordered_pairs:
+        if canonical in pin_assignments:
+            shard = pin_assignments[canonical]
+            shards[shard].append(original)
+            loads[shard] += weights[canonical]
+
+
+def _sort_shard_files(
+    shards: dict[int, list[str]],
+    canonical_by_original: Mapping[str, str],
+) -> None:
+    for shard_files in shards.values():
+        shard_files.sort(key=lambda original: canonical_by_original[original])
+
+
 def assign_shards(
     files: Sequence[str],
     total_shards: int,
@@ -474,88 +663,36 @@ def assign_shards(
     """
     if total_shards < 1:
         raise ValueError("total_shards must be at least 1")
-    exclusive = {int(shard) for shard in exclusive_shards}
-    for shard in sorted(exclusive):
-        if shard < 1 or shard > total_shards:
-            raise ValueError(f"exclusive shard {shard} is outside 1..{total_shards}")
+    exclusive = _validate_exclusive_shards(total_shards, exclusive_shards)
     pin_items = _pin_items(pins, total_shards)
-
-    deduped: dict[str, str] = {}
-    for raw_file in sorted(files):
-        canonical = normalise_path(raw_file, root)
-        if canonical is None:
-            raise ValueError(f"unsafe test file path: {raw_file!r}")
-        if canonical not in deduped:
-            deduped[canonical] = raw_file
-    ordered_pairs = sorted(deduped.items())
+    ordered_pairs = _canonical_selection(files, root)
     ordered_files = [original for _canonical, original in ordered_pairs]
-
-    pin_assignments: dict[str, int] = {}
-    for canonical, original in ordered_pairs:
-        matched: set[int] = set()
-        for pattern, shard in pin_items:
-            if _matches_pin(original, canonical, pattern, root):
-                matched.add(shard)
-        if len(matched) > 1:
-            raise ValueError(f"file {original!r} matches pins in more than one shard")
-        if matched:
-            pin_assignments[canonical] = next(iter(matched))
-
+    pin_assignments = _resolve_pin_assignments(ordered_pairs, pin_items, root)
     lookup = _canonical_durations(durations or {}, root)
     allowed_shards = [shard for shard in range(1, total_shards + 1) if shard not in exclusive]
     non_pinned = [(canonical, original) for canonical, original in ordered_pairs if canonical not in pin_assignments]
     if non_pinned and not allowed_shards:
         raise ValueError("no shard is available for non-pinned files")
-
-    known_positive = [lookup[canonical] for canonical, _original in non_pinned if canonical in lookup and lookup[canonical] > 0.0]
-    measured = bool(known_positive)
-    default_unknown = _median(known_positive) if measured else 0.0
-
-    weights: dict[str, float] = {}
-    for canonical, _original in ordered_pairs:
-        if canonical in lookup:
-            weights[canonical] = lookup[canonical]
-        else:
-            weights[canonical] = default_unknown
-    if not measured:
-        weights = {canonical: lookup.get(canonical, 0.0) for canonical, _original in ordered_pairs}
-
+    weights, measured = _assignment_weights(ordered_pairs, lookup, non_pinned)
     shards: dict[int, list[str]] = {shard: [] for shard in range(1, total_shards + 1)}
     loads: dict[int, float] = dict.fromkeys(range(1, total_shards + 1), 0.0)
-    canonical_by_original = {original: canonical for canonical, original in ordered_pairs}
-
-    for canonical, original in ordered_pairs:
-        if canonical in pin_assignments:
-            shard = pin_assignments[canonical]
-            shards[shard].append(original)
-            loads[shard] += weights[canonical]
-
+    _apply_pinned_files(ordered_pairs, pin_assignments, weights, shards, loads)
     if measured:
-        non_pinned_sorted = sorted(
-            non_pinned,
-            key=lambda pair: (-weights[pair[0]], pair[0]),
-        )
-        for canonical, original in non_pinned_sorted:
-            target = min(allowed_shards, key=lambda shard: (loads[shard], len(shards[shard]), shard))
-            shards[target].append(original)
-            loads[target] += weights[canonical]
+        _assign_measured(non_pinned, allowed_shards, weights, shards, loads)
         method = "measured"
     else:
-        if not pin_assignments and not exclusive:
-            for index, (canonical, original) in enumerate(non_pinned):
-                target = ((index + 1) % total_shards) + 1
-                shards[target].append(original)
-                loads[target] += weights[canonical]
-        else:
-            for index, (canonical, original) in enumerate(non_pinned):
-                target = allowed_shards[index % len(allowed_shards)]
-                shards[target].append(original)
-                loads[target] += weights[canonical]
+        _assign_round_robin(
+            non_pinned,
+            allowed_shards,
+            total_shards,
+            preserve_global_order=not pin_assignments and not exclusive,
+            weights=weights,
+            shards=shards,
+            loads=loads,
+        )
         method = "round-robin"
-
-    for shard_files in shards.values():
-        shard_files.sort(key=lambda original: canonical_by_original[original])
-
+    canonical_by_original = {original: canonical for canonical, original in ordered_pairs}
+    _sort_shard_files(shards, canonical_by_original)
     totals = {shard: round(load, 6) for shard, load in loads.items()}
     return ShardPartition(shards=shards, totals=totals, method=method, ordered_files=ordered_files)
 
