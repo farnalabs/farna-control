@@ -14,6 +14,7 @@ import subprocess
 import sys
 import tempfile
 import uuid
+from pathlib import Path as FsPath
 
 import pytest
 from anyio import Path
@@ -144,6 +145,98 @@ class TestExec:
         with pytest.raises(ValueError, match="Unknown workspace"):
             await provider.exec_command("nonexistent", ["echo", "hi"])
 
+    async def test_timeout(self, provider: LocalRuntimeProvider, spec: WorkspaceSpec, monkeypatch: pytest.MonkeyPatch) -> None:
+        import farna.core.runtime_provider.process_sandbox as ps_mod
+
+        monkeypatch.setattr(ps_mod, "_COMMAND_TIMEOUT_GRACE_SECONDS", 0.0)
+        ref = await provider.create_workspace(spec)
+        try:
+            result = await provider.exec_command(
+                ref,
+                [sys.executable, "-c", "import time; time.sleep(10)"],
+                cmd_timeout=1,
+            )
+            assert result.exit_code == -1
+            assert "timed out" in result.stderr
+        finally:
+            await provider.destroy_workspace(ref)
+
+    async def test_exec_spawn_failure_reports_error(
+        self,
+        provider: LocalRuntimeProvider,
+        spec: WorkspaceSpec,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        async def _no_such_binary(*args: object, **kwargs: object) -> object:
+            raise FileNotFoundError("no such binary")
+
+        monkeypatch.setattr(asyncio, "create_subprocess_exec", _no_such_binary)
+        ref = await provider.create_workspace(spec)
+        try:
+            # The OS-sandboxed contract fails CLOSED with a typed error (never
+            # an unsandboxed fallback or a fabricated ExecResult).
+            with pytest.raises(SandboxExecutorUnavailableError, match="could not be started"):
+                await provider.exec_command(ref, ["definitely-not-a-binary"])
+        finally:
+            await provider.destroy_workspace(ref)
+
+    async def test_exec_timeout_kills_process(
+        self,
+        provider: LocalRuntimeProvider,
+        spec: WorkspaceSpec,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        import farna.core.runtime_provider.process_sandbox as ps_mod
+
+        monkeypatch.setattr(ps_mod, "_COMMAND_TIMEOUT_GRACE_SECONDS", 0.0)
+        ref = await provider.create_workspace(spec)
+        workspace = Path(provider._workspaces[ref])
+        code = "import os,pathlib,time; pathlib.Path('child.pid').write_text(str(os.getpid())); time.sleep(60)"
+        try:
+            result = await provider.exec_command(ref, [sys.executable, "-c", code], cmd_timeout=1)
+            assert result.exit_code == -1
+            assert "timed out" in result.stderr
+            pid_file = workspace / "child.pid"
+            assert await pid_file.exists()
+            child_pid = int((await pid_file.read_text(encoding="utf-8")).strip())
+            assert not _pid_alive(child_pid), f"child process {child_pid} survived timeout kill"
+        finally:
+            await provider.destroy_workspace(ref)
+
+    async def test_exec_generic_failure_kills_and_reports(self, spec: WorkspaceSpec) -> None:
+        class _ExplodingSandbox:
+            async def discover(self) -> object:
+                return None
+
+            async def run(self, policy: object, command: list[str], *, container_id: str) -> ExecResult:
+                raise RuntimeError("sandbox broke")
+
+        provider = LocalRuntimeProvider(max_concurrency=1, sandbox=_ExplodingSandbox())  # type: ignore[arg-type]
+        ref = await provider.create_workspace(spec)
+        try:
+            result = await provider.exec_command(ref, [sys.executable, "-c", "print('x')"])
+            assert result.exit_code == -1
+            assert "Command execution failed" in result.stderr
+            assert "sandbox broke" in result.stderr
+        finally:
+            await provider.destroy_workspace(ref)
+
+    async def test_exec_cancellation_propagates(self, spec: WorkspaceSpec) -> None:
+        class _CancellingSandbox:
+            async def discover(self) -> object:
+                return None
+
+            async def run(self, policy: object, command: list[str], *, container_id: str) -> ExecResult:
+                raise asyncio.CancelledError
+
+        provider = LocalRuntimeProvider(max_concurrency=1, sandbox=_CancellingSandbox())  # type: ignore[arg-type]
+        ref = await provider.create_workspace(spec)
+        try:
+            with pytest.raises(asyncio.CancelledError):
+                await provider.exec_command(ref, [sys.executable, "-c", "import time; time.sleep(1)"])
+        finally:
+            await provider.destroy_workspace(ref)
+
     async def test_exec_fails_closed_without_executor(self, tmp_path: Path, spec: WorkspaceSpec, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.delenv("FARNA_CONTROL_MXC_EXECUTOR", raising=False)
         monkeypatch.setenv("PATH", "")
@@ -239,6 +332,136 @@ class TestExec:
         assert not _pid_alive(child_pid), f"live writer {child_pid} survived destroy_workspace"
         assert process.done.is_set()
         assert not await Path(workspace_dir).exists()
+
+
+class TestSandboxShellSeam:
+    async def test_node_shaped_command_works_with_space_and_non_ascii_workspace(
+        self,
+        tmp_path: Path,
+        spec: WorkspaceSpec,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        import farna.core.runtime_provider.local as local_mod
+        from farna.core.pipeline_engine.node_runner import (
+            _SANDBOX_LOG_PATH,
+            _sandbox_command_argv_for_provider,
+            _sandbox_map_exec_environment,
+        )
+
+        spaced_ws = tmp_path / "ws space \u00e9"
+        spaced_ws.mkdir()
+
+        def _fake_mkdtemp(*args: object, **kwargs: object) -> str:
+            return str(spaced_ws)
+
+        monkeypatch.setattr(local_mod.tempfile, "mkdtemp", _fake_mkdtemp)
+        provider = LocalRuntimeProvider(max_concurrency=2, sandbox=make_fake_sandbox(tmp_path))
+        ref = await provider.create_workspace(spec)
+        workspace = FsPath(provider._workspaces[ref])
+        try:
+            await provider.write_file(ref, "/home/user/prompt.md", b"PRESEEDED_SPACE_PATH_PROMPT")
+            (workspace / "schemas").mkdir()
+            mapped_env = _sandbox_map_exec_environment(provider, ref, {"FARNA_CONTROL_SCHEMA_DIR": "/home/user/schemas"})
+            if sys.platform == "win32":
+                raw_command = 'type /home/user/prompt.md > output.json && if exist "%FARNA_CONTROL_SCHEMA_DIR%" (echo SCHEMA_OK>schema.txt) && echo NODE_OK'
+            else:
+                raw_command = 'cat /home/user/prompt.md > output.json && [ -d "$FARNA_CONTROL_SCHEMA_DIR" ] && echo SCHEMA_OK > schema.txt && echo NODE_OK'
+            argv = _sandbox_command_argv_for_provider(
+                provider,
+                ref,
+                wrapped_command="ignored-by-local-provider",
+                raw_command=raw_command,
+                log_path=_SANDBOX_LOG_PATH,
+            )
+            assert not any("/home/user" in token for token in argv)
+            process = await provider.exec_command_stream(ref, argv, environment=mapped_env, cmd_timeout=20)
+            chunks = [chunk async for chunk in process.chunks]
+            assert process.exit_code == 0, [c.data for c in chunks] + [str(process.error)]
+            assert await provider.read_file(ref, "/home/user/output.json") == b"PRESEEDED_SPACE_PATH_PROMPT"
+            schema_written = (await provider.read_file(ref, "/home/user/schema.txt")).decode("utf-8", errors="replace").strip()
+            assert schema_written == "SCHEMA_OK"
+            log_text = (await provider.read_file(ref, "/home/user/agent.log")).decode("utf-8", errors="replace")
+            assert "NODE_OK" in log_text
+        finally:
+            await provider.destroy_workspace(ref)
+
+    async def test_concurrent_commands_on_one_workspace_do_not_collide(
+        self,
+        provider: LocalRuntimeProvider,
+        spec: WorkspaceSpec,
+    ) -> None:
+        ref = await provider.create_workspace(spec)
+        try:
+
+            async def _run(name: str) -> int:
+                raw = f"echo {name} > {name}.txt && echo {name}_DONE"
+                argv = provider.sandbox_shell_argv(ref, raw, log_path=f"/home/user/{name}.log")
+                process = await provider.exec_command_stream(ref, argv, cmd_timeout=20)
+                _chunks = [chunk async for chunk in process.chunks]
+                return process.exit_code if process.exit_code is not None else -1
+
+            codes = await asyncio.gather(_run("alpha"), _run("beta"), _run("gamma"))
+            assert codes == [0, 0, 0]
+            for name in ("alpha", "beta", "gamma"):
+                written = (await provider.read_file(ref, f"/home/user/{name}.txt")).decode("utf-8", errors="replace").strip()
+                assert written == name
+                log_text = (await provider.read_file(ref, f"/home/user/{name}.log")).decode("utf-8", errors="replace")
+                assert f"{name}_DONE" in log_text
+            assert not (FsPath(provider._workspaces[ref]) / ".modulo-sandbox.cmd").exists()
+        finally:
+            await provider.destroy_workspace(ref)
+
+    async def test_pre_existing_reparse_point_at_old_wrapper_name_is_ignored(
+        self,
+        provider: LocalRuntimeProvider,
+        spec: WorkspaceSpec,
+        tmp_path: Path,
+    ) -> None:
+        ref = await provider.create_workspace(spec)
+        workspace = FsPath(provider._workspaces[ref])
+        old_name = workspace / ".modulo-sandbox.cmd"
+        outside_dir = tmp_path / "outside-reparse-target"
+        outside_dir.mkdir()
+        sentinel = outside_dir / "sentinel.txt"
+        sentinel.write_text("SENTINEL_UNCHANGED", encoding="utf-8")
+        created_reparse = False
+        try:
+            if sys.platform == "win32":
+                result = await asyncio.to_thread(
+                    subprocess.run,
+                    ["cmd.exe", "/d", "/c", "mklink", "/J", str(old_name), str(outside_dir)],
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                    timeout=15,
+                )
+                created_reparse = result.returncode == 0 and old_name.exists()
+            else:
+                old_name.symlink_to(outside_dir, target_is_directory=True)
+                created_reparse = old_name.exists() or old_name.is_symlink()
+            assert created_reparse, "failed to create a reparse point at the old wrapper name"
+            raw = "echo REPARSE_OK > reparse.txt && echo REPARSE_DONE"
+            argv = provider.sandbox_shell_argv(ref, raw, log_path="/home/user/reparse.log")
+            process = await provider.exec_command_stream(ref, argv, cmd_timeout=20)
+            _chunks = [chunk async for chunk in process.chunks]
+            assert process.exit_code == 0
+            written = (await provider.read_file(ref, "/home/user/reparse.txt")).decode("utf-8", errors="replace").strip()
+            assert written == "REPARSE_OK"
+            assert sentinel.read_text(encoding="utf-8") == "SENTINEL_UNCHANGED"
+            assert sorted(p.name for p in outside_dir.iterdir()) == ["sentinel.txt"]
+        finally:
+            if created_reparse:
+                if sys.platform == "win32":
+                    await asyncio.to_thread(
+                        subprocess.run,
+                        ["cmd.exe", "/d", "/c", "rmdir", str(old_name)],
+                        capture_output=True,
+                        check=False,
+                        timeout=15,
+                    )
+                elif old_name.is_symlink() or old_name.exists():
+                    old_name.unlink()
+            await provider.destroy_workspace(ref)
 
 
 class TestFileIo:
@@ -347,7 +570,30 @@ class TestFileIo:
     def test_map_logical_paths_in_text_handles_absent_and_present_home(self, tmp_path: Path) -> None:
         assert _map_logical_paths_in_text(str(tmp_path), "echo hi") == "echo hi"
         mapped = _map_logical_paths_in_text(str(tmp_path), "cat /home/user/prompt.md > out")
-        assert str(tmp_path.resolve()) + "/prompt.md" in mapped
+        assert "/home/user" not in mapped
+        assert "prompt.md" in mapped
+        # Unquoted references map to a quoted host path; already-quoted
+        # references stay inside their existing quotes (no double quoting).
+        spaced = tmp_path / "ws space"
+        spaced.mkdir()
+        win = _map_logical_paths_in_text(str(spaced), "type /home/user/prompt.md", platform="win32")
+        assert win == f'type "{spaced.resolve()}\\prompt.md"'
+        posix = _map_logical_paths_in_text(str(spaced), "cat /home/user/prompt.md", platform="linux")
+        assert posix == f"cat '{spaced.resolve()}/prompt.md'"
+        in_quotes_win = _map_logical_paths_in_text(str(spaced), 'type "/home/user/prompt.md"', platform="win32")
+        assert in_quotes_win == f'type "{spaced.resolve()}\\prompt.md"'
+        in_quotes_posix = _map_logical_paths_in_text(str(spaced), 'cat "/home/user/prompt.md"', platform="linux")
+        escaped_posix_path = str(spaced.resolve()).replace("\\", "\\\\")
+        assert in_quotes_posix == f'cat "{escaped_posix_path}/prompt.md"'
+        single_quoted = _map_logical_paths_in_text(str(spaced), "cat '/home/user/prompt.md'", platform="linux")
+        assert single_quoted == f"cat '{spaced.resolve()}/prompt.md'"
+        # A lookalike path is not a reference; a quoted path containing a
+        # single quote is escaped safely on POSIX.
+        assert _map_logical_paths_in_text(str(tmp_path), "cat /home/userish/x", platform="linux") == "cat /home/userish/x"
+        quote_dir = tmp_path / "it's"
+        quote_dir.mkdir()
+        escaped = _map_logical_paths_in_text(str(quote_dir), "cat /home/user/prompt.md", platform="linux")
+        assert "it'\"'\"'s" in escaped
 
 
 class TestCoverageEdgePaths:
@@ -514,10 +760,10 @@ class TestNetworkPostureMapping:
         for deny_value in (None, "none", "deny_all", "deny", "bogus", "selected"):
             spec.egress_policy = deny_value
             assert _config_from_spec(spec).allow_network is False, f"{deny_value!r} must not allow network"
+        # There is no metadata override that could diverge from the resolved
+        # egress action — only the resolved spec policy decides.
         spec.egress_policy = "none"
         spec.workspace_metadata = {"modulo.sandbox.allow_network": "true"}
-        assert _config_from_spec(spec).allow_network is True
-        spec.workspace_metadata = {"modulo.sandbox.allow_network": "maybe"}
         assert _config_from_spec(spec).allow_network is False
 
 
@@ -539,6 +785,18 @@ class TestSupportsAndEnv:
         monkeypatch.delenv("FARNA_CONTROL_MAX_LOCAL_CONCURRENCY", raising=False)
         p = create_local_provider_from_env()
         assert p._max_concurrency == 2
+
+    def test_supports_no_hint(self, provider: LocalRuntimeProvider) -> None:
+        class FakeProfile:
+            provider_hint = ""
+            image_ref = ""
+
+        assert provider.supports(FakeProfile()) is True
+
+    def test_create_local_provider_from_env_custom(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setenv("FARNA_CONTROL_MAX_LOCAL_CONCURRENCY", "10")
+        p = create_local_provider_from_env()
+        assert p._max_concurrency == 10
 
     def test_create_local_provider_from_env_invalid(self, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setenv("FARNA_CONTROL_MAX_LOCAL_CONCURRENCY", "not-a-number")

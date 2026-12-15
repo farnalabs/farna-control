@@ -7391,6 +7391,7 @@ async def _sandbox_create_workspace(  # NOSONAR S3776 - one provisioning step; t
     (create AND the backoff sleeps) is bounded and a bound breach fails
     RETRYABLY within the window.
     """
+    from farna.core.pipeline_engine.egress import spec_egress_for_canonical
     from farna.core.runtime_provider import RuntimeProviderError, WorkspaceSpec
 
     _rate_limit_attempt = 0
@@ -7424,7 +7425,12 @@ async def _sandbox_create_workspace(  # NOSONAR S3776 - one provisioning step; t
         image_ref=_route_image_ref or template_id,
         timeout_seconds=int(sandbox_timeout + _SANDBOX_LIFETIME_GRACE_S),
         resource_limits=dict(resource_limits or {}),
-        egress_policy=_egress_resolved.policy,
+        # One explicit allow/deny action for every provider: the canonical
+        # resolution is mapped once through the shared helper into the
+        # WorkspaceSpec dialect ("outbound" = ALLOW, "none" = DENY). The local
+        # OS-sandboxed provider consumes this same value, so dispatch, /test,
+        # and the sandbox_mode capability derivation can never disagree.
+        egress_policy=spec_egress_for_canonical(_egress_resolved.policy),
         workspace_metadata=dict(_metadata),
     )
     try:

@@ -368,7 +368,7 @@ async def get_runners_status(
 
     # FAR-3279: resolve the OS-sandboxed local runner through the ONE shared
     # status function (same vocabulary as `farna-control doctor`). This route
-    # uses the TTL-cached discovery: a fresh successful `--probe` of the
+    # uses the TTL-cached discovery: a fresh successful platform probe of the
     # CURRENT executor (resolved path + mtime + size) is reused without a
     # subprocess; a miss/expired/absent entry probes now. "available" is NEVER
     # reported without a successful probe of the current executor, and another
