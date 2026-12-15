@@ -282,8 +282,12 @@ def _parse_manifest_text(text: str, source: str) -> VersionManifest:
 
 def load_manifest_file(path: Path) -> VersionManifest:
     """Load and validate a manifest from *path*."""
+    # ``path`` is either the packaged manifest or an operator-supplied CLI path
+    # (--manifest on scripts/generate_version_manifest_tables.py), never user-
+    # or model-supplied, so this S8707 taint flow is a false positive: a caller
+    # that can name the path can already read it.
     try:
-        text = path.read_text(encoding="utf-8")
+        text = path.read_text(encoding="utf-8")  # NOSONAR pythonsecurity:S8707
     except OSError as exc:
         raise VersionManifestError(f"cannot read version manifest {path}: {exc}") from exc
     return _parse_manifest_text(text, str(path))

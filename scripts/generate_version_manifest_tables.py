@@ -39,6 +39,7 @@ from farna.version_manifest import (
 
 GENERATED_BEGIN = "<!-- version-manifest:begin -->"
 GENERATED_END = "<!-- version-manifest:end -->"
+NOT_RECORDED = "not recorded"
 
 
 def _cell(value: str | None, fallback: str) -> str:
@@ -128,14 +129,14 @@ def _render_components(manifest: VersionManifest) -> list[str]:
         elif component.version_source is not None and component.version_source.strip():
             version_text = f"source: {component.version_source}"
         else:
-            version_text = "not recorded"
+            version_text = NOT_RECORDED
         rows.append(
             [
                 _cell(component.name, component.id),
                 _cell(component.id, "-"),
-                _cell(version_text, "not recorded"),
+                _cell(version_text, NOT_RECORDED),
                 _cell(component.digest, "not pinned"),
-                _cell(component.licence, "not recorded"),
+                _cell(component.licence, NOT_RECORDED),
                 _cell(component.status, "-"),
                 _cell(detail, "-"),
             ]
@@ -146,9 +147,9 @@ def _render_components(manifest: VersionManifest) -> list[str]:
         [
             _cell(router.name, router.id),
             _cell(router.id, "-"),
-            _cell(router.version, "not recorded"),
+            _cell(router.version, NOT_RECORDED),
             _cell(router.digest, "not pinned"),
-            _cell(router_licence, "not recorded"),
+            _cell(router_licence, NOT_RECORDED),
             _cell(router.status, "-"),
             _cell(_detail([router.pin_source, router.note, router.pending_reason]), "-"),
         ]
@@ -240,8 +241,11 @@ def apply_generated_block(docs_text: str, manifest: VersionManifest) -> str:
 
 def check_document(docs_path: Path, manifest: VersionManifest) -> list[str]:
     """Return drift problems for *docs_path* against *manifest*."""
+    # ``docs_path`` is an operator-supplied CLI path (--docs on this local
+    # generator), never user- or model-supplied, so this S8707 taint flow is a
+    # false positive: a caller that can name the path can already read it.
     try:
-        docs_text = docs_path.read_text(encoding="utf-8")
+        docs_text = docs_path.read_text(encoding="utf-8")  # NOSONAR pythonsecurity:S8707
     except OSError as exc:
         return [f"cannot read {docs_path}: {exc}"]
     return generated_block_problems(docs_text, manifest)
@@ -249,8 +253,11 @@ def check_document(docs_path: Path, manifest: VersionManifest) -> list[str]:
 
 def write_document(docs_path: Path, manifest: VersionManifest) -> list[str]:
     """Rewrite the generated block in *docs_path*; return problems instead on failure."""
+    # ``docs_path`` is an operator-supplied CLI path (--docs on this local
+    # generator), never user- or model-supplied, so this S8707 taint flow is a
+    # false positive: a caller that can name the path can already read/write it.
     try:
-        docs_text = docs_path.read_text(encoding="utf-8")
+        docs_text = docs_path.read_text(encoding="utf-8")  # NOSONAR pythonsecurity:S8707
     except OSError as exc:
         return [f"cannot read {docs_path}: {exc}"]
     try:
@@ -258,7 +265,7 @@ def write_document(docs_path: Path, manifest: VersionManifest) -> list[str]:
     except VersionManifestError as exc:
         return [str(exc)]
     try:
-        docs_path.write_text(updated, encoding="utf-8")
+        docs_path.write_text(updated, encoding="utf-8")  # NOSONAR pythonsecurity:S8707
     except OSError as exc:
         return [f"cannot write {docs_path}: {exc}"]
     return []
