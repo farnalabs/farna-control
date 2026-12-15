@@ -14,6 +14,7 @@ from farna.core.egress_broker import (
     EGRESS_BROKER_AUDIENCE_ENV,
     EGRESS_BROKER_TOKEN_ENV,
     EGRESS_BROKER_URL_ENV,
+    EgressBrokerBindingUnsupportedError,
     ProviderCredentialLeakError,
     default_egress_broker,
     reset_default_egress_broker,
@@ -39,7 +40,7 @@ def test_build_sandbox_envs_issues_broker_token_instead_of_runner_bindings():
         pipeline_id="pipe-1",
         org_id="org-1",
         input_json="{}",
-        sandbox_mode="script",
+        sandbox_mode="llm",
         env_vars_extra={"NODE_VAR": "node"},
         runner_bindings={"OPENAI_API_KEY": "binding-key", "ANTHROPIC_API_KEY": "binding-anthropic"},
         sandbox_timeout=120,
@@ -59,6 +60,35 @@ def test_build_sandbox_envs_issues_broker_token_instead_of_runner_bindings():
         audience="model-egress",
     )
     assert host_credentials == {"OPENAI_API_KEY": "binding-key", "ANTHROPIC_API_KEY": "binding-anthropic"}
+    opencode_config = json.loads(env["OPENCODE_CONFIG_CONTENT"])
+    assert set(opencode_config["provider"]) == {"openai", "anthropic"}
+    assert opencode_config["provider"]["openai"]["options"]["apiKey"] == env[EGRESS_BROKER_TOKEN_ENV]
+
+
+def test_build_sandbox_envs_refuses_script_mode_runner_bindings():
+    with pytest.raises(EgressBrokerBindingUnsupportedError, match="script-mode sandbox"):
+        _build_sandbox_envs(
+            run_id="run-script",
+            pipeline_id="pipe-1",
+            org_id="org-1",
+            input_json="{}",
+            sandbox_mode="script",
+            env_vars_extra={},
+            runner_bindings={"OPENCODE_API_KEY": "binding-key"},
+        )
+
+
+def test_build_sandbox_envs_refuses_unsupported_runner_binding_target():
+    with pytest.raises(EgressBrokerBindingUnsupportedError, match="no mediated egress broker provider endpoint"):
+        _build_sandbox_envs(
+            run_id="run-unsupported",
+            pipeline_id="pipe-1",
+            org_id="org-1",
+            input_json="{}",
+            sandbox_mode="llm",
+            env_vars_extra={},
+            runner_bindings={"CUSTOM_SECRET": "binding-key"},
+        )
 
 
 def test_build_sandbox_envs_rejects_provider_key_in_node_env_vars():
@@ -134,6 +164,7 @@ def test_build_sandbox_envs_non_script_injects_github_pat_but_no_opencode_provid
     options = opencode_config["provider"]["opencode-go"]["options"]
     assert options["apiKey"] == broker_token
     assert options["baseURL"].endswith("/api/v1/egress/broker/run-3/proxy/v1")
+    assert set(opencode_config["provider"]) == {"opencode-go", "opencode", "openai"}
     assert "host-opencode-key" not in env["OPENCODE_CONFIG_CONTENT"]
     assert "binding-key" not in env["OPENCODE_CONFIG_CONTENT"]
 

@@ -25,7 +25,7 @@ from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import Any, cast
-from urllib.parse import quote
+from urllib.parse import quote, urlsplit, urlunsplit
 
 from cryptography.fernet import Fernet, InvalidToken
 
@@ -35,6 +35,8 @@ _log = logging.getLogger(__name__)
 
 __all__ = [
     "EGRESS_TOKEN_DENIAL_REASONS",
+    "PROVIDER_OPENCODE_IDS",
+    "PROVIDER_UPSTREAM_URLS",
     "build_egress_broker_proxy_base_url",
     "build_opencode_egress_config",
     "inspect_container_snapshot_for_provider_credentials",
@@ -67,6 +69,49 @@ _CREDENTIAL_PRIORITY: tuple[str, ...] = (
     "GROQ_API_KEY",
 )
 
+#: Direct provider endpoints the mediated proxy can forward to, keyed by the
+#: bound credential env name. Endpoint profile bindings (direct provider vs
+#: external gateway) are the separate EGRESS-03 deliverable; a credential that
+#: is not in this map has no mediated endpoint and is refused, never forwarded
+#: to a different provider.
+PROVIDER_UPSTREAM_URLS: dict[str, str] = {
+    "OPENCODE_API_KEY": "https://opencode.ai/zen/go/v1",
+    "FARNA_CONTROL_OPENCODE_API_KEY": "https://opencode.ai/zen/go/v1",
+    "OPENAI_API_KEY": "https://api.openai.com/v1",
+    "ANTHROPIC_API_KEY": "https://api.anthropic.com/v1",
+    "GEMINI_API_KEY": "https://generativelanguage.googleapis.com/v1beta",
+    "GOOGLE_API_KEY": "https://generativelanguage.googleapis.com/v1beta",
+    "OPENROUTER_API_KEY": "https://openrouter.ai/api/v1",
+    "DEEPSEEK_API_KEY": "https://api.deepseek.com/v1",
+    "GROQ_API_KEY": "https://api.groq.com/openai/v1",
+    "MISTRAL_API_KEY": "https://api.mistral.ai/v1",
+    "TOGETHER_API_KEY": "https://api.together.xyz/v1",
+    "FIREWORKS_API_KEY": "https://api.fireworks.ai/inference/v1",
+    "XAI_API_KEY": "https://api.x.ai/v1",
+    "GROK_API_KEY": "https://api.x.ai/v1",
+    "PERPLEXITY_API_KEY": "https://api.perplexity.ai",
+}
+
+#: OpenCode provider ids configured to route through the broker for each bound
+#: provider credential env name.
+PROVIDER_OPENCODE_IDS: dict[str, tuple[str, ...]] = {
+    "OPENCODE_API_KEY": ("opencode-go", "opencode"),
+    "FARNA_CONTROL_OPENCODE_API_KEY": ("opencode-go", "opencode"),
+    "OPENAI_API_KEY": ("openai",),
+    "ANTHROPIC_API_KEY": ("anthropic",),
+    "GEMINI_API_KEY": ("google",),
+    "GOOGLE_API_KEY": ("google",),
+    "OPENROUTER_API_KEY": ("openrouter",),
+    "DEEPSEEK_API_KEY": ("deepseek",),
+    "GROQ_API_KEY": ("groq",),
+    "MISTRAL_API_KEY": ("mistral",),
+    "TOGETHER_API_KEY": ("togetherai",),
+    "FIREWORKS_API_KEY": ("fireworks",),
+    "XAI_API_KEY": ("xai",),
+    "GROK_API_KEY": ("xai",),
+    "PERPLEXITY_API_KEY": ("perplexity",),
+}
+
 DEFAULT_EGRESS_TOKEN_TTL_SECONDS = 900
 MAX_EGRESS_TOKEN_TTL_SECONDS = 3600
 EGRESS_TOKEN_TTL_GRACE_SECONDS = 300
@@ -90,6 +135,7 @@ EGRESS_TOKEN_DENIAL_REASONS: frozenset[str] = frozenset(
 ERROR_CODE_PROVIDER_CREDENTIAL_IN_CONTAINER = "egress.provider_credential_in_container"
 ERROR_CODE_BROKER_UNAVAILABLE = "egress.broker_unavailable"
 ERROR_CODE_TOKEN_DENIED = "egress.broker_token_denied"
+ERROR_CODE_BINDING_UNSUPPORTED = "egress.broker_binding_unsupported"
 
 SURFACE_ENVIRONMENT = "environment"
 SURFACE_FILES = "files"
@@ -244,6 +290,12 @@ class EgressTokenDeniedError(EgressBrokerError):
         super().__init__(f"egress broker token denied: {denial.reason}", error_code=ERROR_CODE_TOKEN_DENIED)
         self.denial = denial
         self.reason = denial.reason
+
+
+class EgressBrokerBindingUnsupportedError(EgressBrokerError):
+    """A runner binding cannot be mediated without exposing a provider credential."""
+
+    error_code = ERROR_CODE_BINDING_UNSUPPORTED
 
 
 class ProviderCredentialLeakError(EgressBrokerError):
@@ -653,24 +705,46 @@ def build_container_egress_env(
     }
 
 
-def resolve_egress_broker_public_url() -> str:
-    """Resolve the control-plane base URL job containers use to reach the broker."""
+def resolve_egress_broker_base_url(provider_type: str | None = None) -> str:
+    """Resolve the control-plane base URL job containers use to reach the broker.
+
+    An explicit ``FARNA_CONTROL_EGRESS_BROKER_URL`` setting wins. Otherwise the
+    public URL is used; for a local Docker workspace the loopback default is
+    rewritten to ``host.docker.internal`` (the Docker provider maps that name to
+    the host gateway) so the container reaches the control plane.
+    """
+    resolved = ""
     try:
         from farna.core.runtime_config.key_bridge import get_public_url
         from farna.settings import get_settings
 
-        resolved = str(get_public_url(get_settings()) or "")
+        settings = get_settings()
+        explicit = str(getattr(settings, "egress_broker_url", "") or "").strip()
+        resolved = explicit or str(get_public_url(settings) or "")
     except Exception:
         resolved = ""
     if not resolved:
         resolved = os.environ.get("FARNA_CONTROL_PUBLIC_URL", "") or "http://localhost:8000"
-    return resolved.rstrip("/")
+    resolved = resolved.rstrip("/")
+    provider = (provider_type or "").strip().lower()
+    parsed = urlsplit(resolved)
+    host = (parsed.hostname or "").lower()
+    if host in {"localhost", "127.0.0.1", "::1"}:
+        if provider in {"runner_docker", "docker", "local_docker"}:
+            netloc = f"host.docker.internal:{parsed.port}" if parsed.port else "host.docker.internal"
+            resolved = urlunsplit((parsed.scheme, netloc, parsed.path, parsed.query, parsed.fragment)).rstrip("/")
+        elif provider in {"e2b", "kubernetes"}:
+            _log.warning(
+                "egress_broker.unreachable_public_url",
+                extra={"provider_type": provider, "public_url": resolved},
+            )
+    return resolved
 
 
-def build_egress_broker_proxy_base_url(run_id: str | uuid.UUID, public_url: str) -> str:
+def build_egress_broker_proxy_base_url(run_id: str | uuid.UUID, base_url: str) -> str:
     """Return the run-scoped broker proxy base URL the job container calls."""
     run_value = _required_text(run_id, "run_id")
-    base = _required_text(public_url, "public_url").rstrip("/")
+    base = _required_text(base_url, "base_url").rstrip("/")
     path = EGRESS_BROKER_PROXY_PATH_TEMPLATE.format(run_id=quote(run_value, safe=""))
     return f"{base}{path}"
 
@@ -678,17 +752,16 @@ def build_egress_broker_proxy_base_url(run_id: str | uuid.UUID, public_url: str)
 def select_provider_credential(credentials: Mapping[str, str]) -> tuple[str, str] | None:
     """Pick the host-side provider credential to inject for a mediated call.
 
-    Only recognised provider-credential env names are eligible; an arbitrary
-    binding target is never forwarded to an upstream provider. Returns
-    ``(env_name, value)`` or ``None`` when no provider credential is bound.
+    Only credentials with a mediated direct-provider endpoint are eligible; an
+    arbitrary binding target or unsupported provider name is never forwarded to
+    an upstream provider. Returns ``(env_name, value)`` or ``None``.
     """
-    cleaned = {str(key): str(value) for key, value in credentials.items() if value}
+    cleaned = {str(key): str(value) for key, value in credentials.items() if value and str(key) in PROVIDER_UPSTREAM_URLS}
     for name in _CREDENTIAL_PRIORITY:
-        if name in cleaned and is_provider_credential_env_name(name):
+        if name in cleaned:
             return name, cleaned[name]
     for name in sorted(cleaned):
-        if is_provider_credential_env_name(name):
-            return name, cleaned[name]
+        return name, cleaned[name]
     return None
 
 
@@ -697,12 +770,13 @@ def build_opencode_egress_config(
     broker_proxy_base_url: str,
     token: str,
     existing_content: str | None = None,
+    credential_env_names: Iterable[str] | None = None,
 ) -> str:
     """Build the OPENCODE_CONFIG_CONTENT routing OpenCode through the broker.
 
-    The provider's ``baseURL`` points at the run-scoped control-plane broker
-    proxy and its ``apiKey`` is the opaque per-run broker token (never a
-    provider key). Any existing JSON config content is preserved and only the
+    The matched providers' ``baseURL`` points at the run-scoped control-plane
+    broker proxy and their ``apiKey`` is the opaque per-run broker token (never
+    a provider key). Any existing JSON config content is preserved and only the
     provider endpoint options are overlaid.
     """
     merged: dict[str, Any] = {}
@@ -718,7 +792,14 @@ def build_opencode_egress_config(
         providers = {}
         merged["provider"] = providers
     base_url = f"{broker_proxy_base_url.rstrip('/')}/v1"
-    for provider_id in ("opencode-go", "opencode"):
+    if credential_env_names is None:
+        provider_ids: tuple[str, ...] = ("opencode-go", "opencode")
+    else:
+        matched: set[str] = set()
+        for name in credential_env_names:
+            matched.update(PROVIDER_OPENCODE_IDS.get(str(name), ()))
+        provider_ids = tuple(sorted(matched))
+    for provider_id in provider_ids:
         entry = providers.get(provider_id)
         if not isinstance(entry, dict):
             entry = {}

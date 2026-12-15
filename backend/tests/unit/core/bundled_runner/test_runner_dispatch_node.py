@@ -317,7 +317,7 @@ async def test_resolve_sandbox_envs_replaces_runner_binding_with_broker_token(pa
 
     reset_default_egress_broker()
     agent_id = uuid.uuid4()
-    resolve_bindings = AsyncMock(return_value={"OPENCODE_API_KEY": "stanza-secret", "GH_TOKEN": "binding-token"})
+    resolve_bindings = AsyncMock(return_value={"OPENCODE_API_KEY": "stanza-secret"})
     monkeypatch.setattr(nrm, "_sandbox_resolve_runner_bindings", resolve_bindings)
     monkeypatch.setattr(nrm, "_build_sandbox_envs", _real_build_sandbox_envs)
     monkeypatch.setattr(nrm, "resolve_env_var_refs", AsyncMock(return_value={"GH_TOKEN": "node-token"}))
@@ -365,7 +365,11 @@ async def test_run_bundled_runner_node_never_passes_provider_key_to_exec(patch_n
     monkeypatch.setattr(nrm, "_build_sandbox_envs", _real_build_sandbox_envs)
 
     provider = _FakeProvider()
-    cfg = _config(node_def={"node_id": "node-1", "agent_id": str(agent_id), "capability_scope": {}})
+    cfg = _config(
+        sandbox_mode="llm",
+        agent_prompt_template="Do the thing",
+        node_def={"node_id": "node-1", "agent_id": str(agent_id), "capability_scope": {}},
+    )
     await runner_dispatch.run_bundled_runner_node(_state(), cfg, _route(provider))
 
     assert provider.stream_environments

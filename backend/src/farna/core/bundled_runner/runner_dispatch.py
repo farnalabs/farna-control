@@ -1322,6 +1322,7 @@ async def _resolve_sandbox_envs_with_script_setup(
         env_vars_extra=env_vars_extra,
         runner_bindings=runner_bindings,
         sandbox_timeout=sandbox_timeout,
+        provider_type=provider,
     )
 
     script_lease_claimed = False

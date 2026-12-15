@@ -174,6 +174,7 @@ async def test_create_workspace_with_env_labels(
     config = mock_docker_client.containers.create.call_args[1]["config"]
     assert "FOO=bar" in config["Env"]
     assert "MY_VAR=value" in config["Env"]
+    assert config["HostConfig"]["ExtraHosts"] == ["host.docker.internal:host-gateway"]
 
 
 async def test_create_workspace_refuses_provider_credential_in_env_labels(

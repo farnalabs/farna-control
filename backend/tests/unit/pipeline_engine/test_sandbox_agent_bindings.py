@@ -94,13 +94,24 @@ async def test_e2b_dispatch_keeps_provider_binding_host_side_and_node_wins() -> 
     )
 
     reset_default_egress_broker()
-    fn = make_sandbox_agent_fn(_script_node_def())
+    node_def: dict[str, Any] = {
+        "id": str(uuid.uuid4()),
+        "node_type": "sandbox_agent",
+        "position": {"x": 0, "y": 0},
+        "template_id": "opencode",
+        "mode": "llm",
+        "agent_commands": ["opencode run --auto --format json < /home/user/prompt.md"],
+        "agent_prompt": "Do the thing",
+        "agent_id": _AGENT_ID,
+        "env_vars": {"GH_TOKEN": "node-token"},
+    }
+    fn = make_sandbox_agent_fn(node_def)
     sandbox = _script_sandbox_mock()
 
     async def _resolve(**kwargs):
         assert str(kwargs["agent_id"]) == _AGENT_ID
         assert str(kwargs["org_id"]) == _ORG_ID
-        return {"OPENCODE_API_KEY": "stanza-secret", "GH_TOKEN": "binding-token"}
+        return {"OPENCODE_API_KEY": "stanza-secret"}
 
     with (
         patch("e2b.AsyncSandbox.create", new=AsyncMock(return_value=sandbox)) as create_mock,
@@ -116,6 +127,8 @@ async def test_e2b_dispatch_keeps_provider_binding_host_side_and_node_wins() -> 
     assert EGRESS_BROKER_TOKEN_ENV in envs
     assert envs["GH_TOKEN"] == "node-token"
     assert envs["FARNA_CONTROL_ORG_ID"] == _ORG_ID
+    assert "OPENCODE_CONFIG_CONTENT" in envs
+    assert envs["OPENCODE_CONFIG_CONTENT"].count(envs[EGRESS_BROKER_TOKEN_ENV]) == 2
     host_credentials = default_egress_broker().resolve_host_credentials(
         envs[EGRESS_BROKER_TOKEN_ENV],
         run_id=_run_state()["_run_id"],

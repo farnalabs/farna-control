@@ -336,6 +336,10 @@ class Settings(BaseSettings):
     work_item_refs_cap: int = Field(100, validation_alias="FARNA_CONTROL_WORK_ITEM_REFS_CAP")
 
     public_url: str = Field("http://localhost:8000", validation_alias="FARNA_CONTROL_PUBLIC_URL")
+    # Container-reachable base URL for the control-plane egress broker proxy.
+    # Empty falls back to ``public_url`` (with a loopback rewrite to
+    # host.docker.internal for local Docker workspaces).
+    egress_broker_url: str = Field("", validation_alias="FARNA_CONTROL_EGRESS_BROKER_URL")
     # Browser-facing frontend base URL for post-login redirects (SSO) and
     # MCP OAuth authorize links.  In the standard self-host topology nginx
     # serves the SPA and the API on one origin, so ``public_url`` is

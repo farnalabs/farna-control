@@ -41,11 +41,13 @@ from farna.core.credential_issuer import (
 from farna.core.egress_broker import (
     EGRESS_BROKER_TOKEN_ENV,
     EGRESS_BROKER_URL_ENV,
+    PROVIDER_UPSTREAM_URLS,
+    EgressBrokerBindingUnsupportedError,
     assert_no_provider_credentials_in_container,
     build_container_egress_env,
     build_egress_broker_proxy_base_url,
     build_opencode_egress_config,
-    resolve_egress_broker_public_url,
+    resolve_egress_broker_base_url,
     resolve_egress_token_ttl,
 )
 from farna.core.guardrails.loop_intercept import (
@@ -1002,6 +1004,7 @@ def _build_sandbox_envs(
     env_vars_extra: dict[str, str],
     runner_bindings: dict[str, str] | None = None,
     sandbox_timeout: int | None = None,
+    provider_type: str | None = None,
 ) -> dict[str, str]:
     """Compose the sandbox envs dict with a per-run broker token and no provider key.
 
@@ -1028,6 +1031,11 @@ def _build_sandbox_envs(
         environment=sandbox_envs,
         secret_values=host_provider_credentials.values(),
     )
+    unsupported_targets = sorted(name for name in host_provider_credentials if name not in PROVIDER_UPSTREAM_URLS)
+    if unsupported_targets:
+        raise EgressBrokerBindingUnsupportedError(f"runner binding target env var(s) {unsupported_targets} have no mediated egress broker provider endpoint; bind a supported provider credential (for example OPENCODE_API_KEY / OPENAI_API_KEY / ANTHROPIC_API_KEY) or remove the binding")
+    if sandbox_mode == "script" and host_provider_credentials:
+        raise EgressBrokerBindingUnsupportedError("script-mode sandbox cannot receive a runner binding credential (the job container never receives provider keys); remove the runner binding or use a mediated model-capable sandbox")
     broker_env = build_container_egress_env(
         run_id=run_id,
         org_id=org_id,
@@ -1035,14 +1043,15 @@ def _build_sandbox_envs(
         provider_credentials=host_provider_credentials or None,
     )
     sandbox_envs.update(broker_env)
-    if sandbox_mode != "script":
-        broker_proxy_base = build_egress_broker_proxy_base_url(run_id, resolve_egress_broker_public_url())
+    if sandbox_mode != "script" and host_provider_credentials:
+        broker_proxy_base = build_egress_broker_proxy_base_url(run_id, resolve_egress_broker_base_url(provider_type))
         sandbox_envs[EGRESS_BROKER_URL_ENV] = broker_proxy_base
         existing_opencode_config = sandbox_envs.get("OPENCODE_CONFIG_CONTENT")
         sandbox_envs["OPENCODE_CONFIG_CONTENT"] = build_opencode_egress_config(
             broker_proxy_base_url=broker_proxy_base,
             token=broker_env[EGRESS_BROKER_TOKEN_ENV],
             existing_content=existing_opencode_config if isinstance(existing_opencode_config, str) else None,
+            credential_env_names=host_provider_credentials.keys(),
         )
     return sandbox_envs
 

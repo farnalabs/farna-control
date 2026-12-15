@@ -153,6 +153,7 @@ def test_precedence_runner_bindings_stay_host_side_behind_broker_token() -> None
     """Runner bindings never enter the container; the node env_vars_extra still wins."""
     from farna.core.egress_broker import (
         EGRESS_BROKER_TOKEN_ENV,
+        EgressBrokerBindingUnsupportedError,
         default_egress_broker,
         reset_default_egress_broker,
     )
@@ -166,7 +167,7 @@ def test_precedence_runner_bindings_stay_host_side_behind_broker_token() -> None
             input_json="{}",
             sandbox_mode="llm",
             env_vars_extra={"CUSTOM": "node"},
-            runner_bindings={"CUSTOM": "binding", "OPENCODE_API_KEY": "stanza-key"},
+            runner_bindings={"OPENCODE_API_KEY": "stanza-key"},
         )
         assert envs["FARNA_CONTROL_RUN_ID"] == "r1"
         assert "FARNA_CONTROL_OPENCODE_API_KEY" not in envs
@@ -180,22 +181,18 @@ def test_precedence_runner_bindings_stay_host_side_behind_broker_token() -> None
             run_id="r1",
             audience="model-egress",
         )
-        assert host_credentials["OPENCODE_API_KEY"] == "stanza-key"
-        assert host_credentials["CUSTOM"] == "binding"
+        assert host_credentials == {"OPENCODE_API_KEY": "stanza-key"}
 
-        script_envs = _build_sandbox_envs(
-            run_id="r2",
-            pipeline_id="p2",
-            org_id="o2",
-            input_json="{}",
-            sandbox_mode="script",
-            env_vars_extra={},
-            runner_bindings={"K": "v"},
-        )
-        assert "K" not in script_envs
-        assert "v" not in script_envs.values()
-        assert "FARNA_CONTROL_OPENCODE_API_KEY" not in script_envs
-        assert EGRESS_BROKER_TOKEN_ENV in script_envs
+        with pytest.raises(EgressBrokerBindingUnsupportedError, match="script-mode sandbox"):
+            _build_sandbox_envs(
+                run_id="r2",
+                pipeline_id="p2",
+                org_id="o2",
+                input_json="{}",
+                sandbox_mode="script",
+                env_vars_extra={},
+                runner_bindings={"OPENCODE_API_KEY": "v"},
+            )
     finally:
         reset_default_egress_broker()
 

@@ -29,6 +29,7 @@ from farna.core.egress_broker import (
     DENIAL_WRONG_AUDIENCE,
     DENIAL_WRONG_RUN,
     EGRESS_AUDIENCE_MODEL,
+    PROVIDER_UPSTREAM_URLS,
     EgressBrokerError,
     EgressBrokerUnavailableError,
     EgressTokenClaims,
@@ -43,30 +44,7 @@ _log = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/v1/egress/broker", tags=["egress-broker"])
 
 _UPSTREAM_TIMEOUT_SECONDS = 120.0
-_SAFE_UPSTREAM_PATH = re.compile(r"^[A-Za-z0-9._~/-]+$")
-
-#: Default direct-provider endpoints keyed by the bound credential env name.
-#: Endpoint profile bindings (direct provider vs external gateway) are the
-#: separate EGRESS-03 deliverable; this default keeps the mediated path usable
-#: without one.
-_PROVIDER_UPSTREAM_URLS: dict[str, str] = {
-    "OPENCODE_API_KEY": "https://opencode.ai/zen/go/v1",
-    "FARNA_CONTROL_OPENCODE_API_KEY": "https://opencode.ai/zen/go/v1",
-    "OPENAI_API_KEY": "https://api.openai.com/v1",
-    "ANTHROPIC_API_KEY": "https://api.anthropic.com/v1",
-    "GEMINI_API_KEY": "https://generativelanguage.googleapis.com/v1beta",
-    "GOOGLE_API_KEY": "https://generativelanguage.googleapis.com/v1beta",
-    "OPENROUTER_API_KEY": "https://openrouter.ai/api/v1",
-    "DEEPSEEK_API_KEY": "https://api.deepseek.com/v1",
-    "GROQ_API_KEY": "https://api.groq.com/openai/v1",
-    "MISTRAL_API_KEY": "https://api.mistral.ai/v1",
-    "TOGETHER_API_KEY": "https://api.together.xyz/v1",
-    "FIREWORKS_API_KEY": "https://api.fireworks.ai/inference/v1",
-    "XAI_API_KEY": "https://api.x.ai/v1",
-    "GROK_API_KEY": "https://api.x.ai/v1",
-    "PERPLEXITY_API_KEY": "https://api.perplexity.ai",
-}
-_DEFAULT_UPSTREAM_URL = "https://opencode.ai/zen/go/v1"
+_SAFE_UPSTREAM_PATH = re.compile(r"^[A-Za-z0-9._~:/-]+$")
 
 
 def _extract_bearer_token(authorization: str | None) -> str:
@@ -107,15 +85,20 @@ def _validated_upstream_path(upstream_path: str) -> str:
     return path
 
 
-def _upstream_url_for(credential_name: str, upstream_path: str) -> str:
-    base = _PROVIDER_UPSTREAM_URLS.get(credential_name, _DEFAULT_UPSTREAM_URL).rstrip("/")
+def _upstream_url_for(credential_name: str, upstream_path: str, query: str = "") -> str:
+    base = PROVIDER_UPSTREAM_URLS[credential_name].rstrip("/")
     path = _validated_upstream_path(upstream_path)
     if base.endswith("/v1"):
         if path == "v1":
             path = ""
         elif path.startswith("v1/"):
             path = path[len("v1/") :]
-    return f"{base}/{path}" if path else base
+    url = f"{base}/{path}" if path else base
+    if query:
+        if "\r" in query or "\n" in query:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="egress.broker_invalid_upstream_path")
+        url = f"{url}?{query}"
+    return url
 
 
 def _inject_provider_credential(
@@ -124,7 +107,8 @@ def _inject_provider_credential(
     credential_value: str,
 ) -> dict[str, str]:
     """Copy forwardable request headers and inject the host-side credential."""
-    forwarded = {key: value for key, value in incoming_headers.items() if key.lower() not in {"host", "content-length", "connection", "authorization", "x-farna-egress-token"}}
+    forwarded = {key: value for key, value in incoming_headers.items() if key.lower() not in {"host", "content-length", "connection", "authorization", "x-farna-egress-token", "accept-encoding", "x-api-key"}}
+    forwarded["accept-encoding"] = "identity"
     if credential_name == "ANTHROPIC_API_KEY":
         forwarded["x-api-key"] = credential_value
         forwarded.setdefault("anthropic-version", "2023-06-01")
@@ -172,7 +156,7 @@ async def proxy_model_egress(
             detail="egress.broker_unavailable: no host-side provider credential bound to token",
         )
     credential_name, credential_value = selected
-    upstream_url = _upstream_url_for(credential_name, upstream_path)
+    upstream_url = _upstream_url_for(credential_name, upstream_path, query=request.url.query)
     headers = _inject_provider_credential(request.headers, credential_name, credential_value)
     body = await request.body()
     try:
@@ -189,6 +173,10 @@ async def proxy_model_egress(
         raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail="egress.broker_upstream_unavailable") from exc
 
     media_type = upstream_response.headers.get("content-type")
+    response_headers: dict[str, str] = {}
+    content_encoding = upstream_response.headers.get("content-encoding")
+    if content_encoding:
+        response_headers["content-encoding"] = content_encoding
 
     async def _stream() -> AsyncIterator[bytes]:
         try:
@@ -198,4 +186,4 @@ async def proxy_model_egress(
             await upstream_response.aclose()
             await client.aclose()
 
-    return StreamingResponse(_stream(), status_code=upstream_response.status_code, media_type=media_type)
+    return StreamingResponse(_stream(), status_code=upstream_response.status_code, media_type=media_type, headers=response_headers or None)

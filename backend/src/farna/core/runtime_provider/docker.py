@@ -344,6 +344,9 @@ class DockerRuntimeProvider(RuntimeProvider):
             "CapDrop": list(_CAP_DROP),
             "SecurityOpt": list(_SECURITY_OPT),
             "NetworkMode": network_mode,
+            # Resolve the host gateway name so a workspace container can reach
+            # the control-plane egress broker proxy on the host.
+            "ExtraHosts": ["host.docker.internal:host-gateway"],
         }
         config: dict[str, Any] = {
             "Image": image,

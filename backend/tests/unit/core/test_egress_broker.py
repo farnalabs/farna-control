@@ -474,6 +474,25 @@ class TestProxyHelpers:
         assert overlaid["provider"]["opencode-go"]["options"] == {"baseURL": "http://b/proxy/v1", "extra": "kept", "apiKey": "new-token"}
         assert overlaid["provider"]["opencode"]["options"]["apiKey"] == "new-token"
 
+        openai_only = json.loads(
+            build_opencode_egress_config(
+                broker_proxy_base_url="http://b/proxy",
+                token="tok",
+                credential_env_names=["OPENAI_API_KEY"],
+            )
+        )
+        assert set(openai_only["provider"]) == {"openai"}
+        assert openai_only["provider"]["openai"]["options"]["baseURL"] == "http://b/proxy/v1"
+
+        multi = json.loads(
+            build_opencode_egress_config(
+                broker_proxy_base_url="http://b/proxy",
+                token="tok",
+                credential_env_names=["OPENAI_API_KEY", "ANTHROPIC_API_KEY"],
+            )
+        )
+        assert set(multi["provider"]) == {"openai", "anthropic"}
+
     def test_select_provider_credential_prefers_known_provider_names(self) -> None:
         selected = select_provider_credential(
             {"OPENAI_API_KEY": "openai-key", "OPENCODE_API_KEY": "opencode-key", "ANTHROPIC_API_KEY": "anthropic-key"},
@@ -483,7 +502,38 @@ class TestProxyHelpers:
         assert select_provider_credential({"CUSTOM": "not-provider", "OPENAI_API_KEY": "openai-key"}) == ("OPENAI_API_KEY", "openai-key")
         assert select_provider_credential({"MISTRAL_API_KEY": "mistral-key"}) == ("MISTRAL_API_KEY", "mistral-key")
         assert select_provider_credential({"CUSTOM": "not-provider"}) is None
+        assert select_provider_credential({"COHERE_API_KEY": "unmapped-provider"}) is None
         assert select_provider_credential({"OPENAI_API_KEY": ""}) is None
+
+
+class TestResolveBrokerBaseUrl:
+    def test_explicit_setting_overrides_public_url(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        from types import SimpleNamespace
+
+        from farna.core import egress_broker as module
+
+        monkeypatch.setattr("farna.settings.get_settings", lambda: SimpleNamespace(egress_broker_url="http://broker.internal:9000", public_url="http://localhost:8000"))
+        assert module.resolve_egress_broker_base_url("e2b") == "http://broker.internal:9000"
+
+    def test_docker_loopback_public_url_rewrites_to_host_gateway(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        from types import SimpleNamespace
+
+        from farna.core import egress_broker as module
+
+        monkeypatch.setattr("farna.settings.get_settings", lambda: SimpleNamespace(egress_broker_url="", public_url="http://localhost:8000"))
+        assert module.resolve_egress_broker_base_url("runner_docker") == "http://host.docker.internal:8000"
+
+    def test_remote_loopback_public_url_keeps_value_and_warns(self, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture) -> None:
+        import logging
+        from types import SimpleNamespace
+
+        from farna.core import egress_broker as module
+
+        monkeypatch.setattr("farna.settings.get_settings", lambda: SimpleNamespace(egress_broker_url="", public_url="http://localhost:8000"))
+        with caplog.at_level(logging.WARNING, logger="farna.core.egress_broker"):
+            resolved = module.resolve_egress_broker_base_url("e2b")
+        assert resolved == "http://localhost:8000"
+        assert "egress_broker.unreachable_public_url" in caplog.messages
 
 
 class TestBrokerUnavailable:

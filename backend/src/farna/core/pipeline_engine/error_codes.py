@@ -143,6 +143,7 @@ _CODE_SANDBOX_PROBE_REFUSED = "sandbox.probe_refused"
 _CODE_EGRESS_PROVIDER_CREDENTIAL = "egress.provider_credential_in_container"
 _CODE_EGRESS_BROKER_UNAVAILABLE = "egress.broker_unavailable"
 _CODE_EGRESS_TOKEN_DENIED = "egress.broker_token_denied"
+_CODE_EGRESS_BINDING_UNSUPPORTED = "egress.broker_binding_unsupported"
 _CODE_CAPACITY_ORG = "capacity.org"
 # FAR-410: a connector write was cancelled mid-send (per-attempt timeout), so
 # the upstream side-effect state is unknowable. This is a DISTINCT terminal
@@ -645,6 +646,12 @@ ERROR_CODE_REGISTRY: dict[str, ErrorCodeSpec] = {
         retryable=False,
         alert_severity="warning",
         guidance=("An egress broker token was denied for run scope, audience or expiry. Mint a fresh token for the intended run and audience."),
+    ),
+    _CODE_EGRESS_BINDING_UNSUPPORTED: ErrorCodeSpec(
+        error_class="config",
+        retryable=False,
+        alert_severity="warning",
+        guidance=("A runner binding cannot be mediated through the egress broker (script mode or an unsupported provider endpoint). Bind a supported provider credential or remove the binding."),
     ),
     # --- node guard codes ------------------------------------------------
     _CODE_NODE_TIMEOUT: ErrorCodeSpec(
@@ -1159,6 +1166,7 @@ LEGACY_ALIASES: dict[str, str] = {
     "ProviderCredentialLeakError": _CODE_EGRESS_PROVIDER_CREDENTIAL,
     "EgressBrokerUnavailableError": _CODE_EGRESS_BROKER_UNAVAILABLE,
     "EgressTokenDeniedError": _CODE_EGRESS_TOKEN_DENIED,
+    "EgressBrokerBindingUnsupportedError": _CODE_EGRESS_BINDING_UNSUPPORTED,
     # FAR-1784: the air-gap substrate refusal is a ``SandboxDispatchUnboundError``
     # subclass raised at dispatch by ``runner_dispatch`` when a pipeline-bound
     # profile's substrate is not permitted in air-gap mode. The executor's

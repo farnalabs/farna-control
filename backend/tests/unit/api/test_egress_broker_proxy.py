@@ -112,11 +112,55 @@ def test_minted_token_is_redeemed_and_host_credential_injected(monkeypatch: pyte
     assert forwarded["content"] == b'{"model":"opencode-go/demo","messages":[]}'
     assert forwarded["headers"]["Authorization"] == f"Bearer {_PROVIDER_SECRET}"
     assert forwarded["headers"]["x-custom"] == "kept"
+    assert forwarded["headers"]["accept-encoding"] == "identity"
     assert issued.token not in str(forwarded["headers"])
     assert issued.token not in str(fake_client.requests)
     assert _PROVIDER_SECRET not in response.text
     assert fake_client.closed is True
     assert pinned.await_args.kwargs["timeout"] == egress_route._UPSTREAM_TIMEOUT_SECONDS
+
+
+def test_query_string_is_forwarded_to_upstream(monkeypatch: pytest.MonkeyPatch) -> None:
+    broker = _clone_broker()
+    _use_broker(monkeypatch, broker)
+    issued = broker.mint_token(
+        run_id=_RUN_ID,
+        audience=EGRESS_AUDIENCE_MODEL,
+        org_id=_ORG_ID,
+        host_credentials={"OPENAI_API_KEY": "sk-openai"},
+        now=_NOW,
+    )
+    fake_client = _FakeClient()
+    monkeypatch.setattr(egress_route, "pinned_async_client", AsyncMock(return_value=fake_client))
+
+    response = TestClient(app).post(
+        f"{_BROKER_URL}?alt=sse&api-version=2024-01-01",
+        headers={"Authorization": f"Bearer {issued.token}"},
+    )
+
+    assert response.status_code == 200
+    assert fake_client.requests[0]["url"] == "https://api.openai.com/v1/chat/completions?alt=sse&api-version=2024-01-01"
+
+
+def test_response_content_encoding_header_is_forwarded(monkeypatch: pytest.MonkeyPatch) -> None:
+    broker = _clone_broker()
+    _use_broker(monkeypatch, broker)
+    issued = broker.mint_token(
+        run_id=_RUN_ID,
+        audience=EGRESS_AUDIENCE_MODEL,
+        org_id=_ORG_ID,
+        host_credentials={"OPENCODE_API_KEY": _PROVIDER_SECRET},
+        now=_NOW,
+    )
+    fake_response = _FakeResponse()
+    fake_response.headers["content-encoding"] = "identity"
+    fake_client = _FakeClient(response=fake_response)
+    monkeypatch.setattr(egress_route, "pinned_async_client", AsyncMock(return_value=fake_client))
+
+    response = TestClient(app).post(_BROKER_URL, headers={"Authorization": f"Bearer {issued.token}"})
+
+    assert response.status_code == 200
+    assert response.headers["content-encoding"] == "identity"
 
 
 @pytest.mark.parametrize(
@@ -176,10 +220,20 @@ def test_missing_or_non_bearer_token_is_denied_as_invalid_and_recorded(
     assert [denial.reason for denial in broker._denials] == [DENIAL_INVALID_TOKEN]
 
 
-def test_token_without_provider_credential_returns_503(monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize("credentials", [{}, {"COHERE_API_KEY": "unmapped-provider"}])
+def test_token_without_a_supported_provider_credential_returns_503(
+    monkeypatch: pytest.MonkeyPatch,
+    credentials: dict[str, str],
+) -> None:
     broker = _clone_broker()
     _use_broker(monkeypatch, broker)
-    issued = broker.mint_token(run_id=_RUN_ID, audience=EGRESS_AUDIENCE_MODEL, org_id=_ORG_ID, now=_NOW)
+    issued = broker.mint_token(
+        run_id=_RUN_ID,
+        audience=EGRESS_AUDIENCE_MODEL,
+        org_id=_ORG_ID,
+        now=_NOW,
+        host_credentials=credentials or None,
+    )
 
     response = TestClient(app).post(_BROKER_URL, headers={"Authorization": f"Bearer {issued.token}"})
 
@@ -292,8 +346,15 @@ def test_upstream_url_strips_duplicate_v1_prefix() -> None:
     assert egress_route._upstream_url_for("OPENAI_API_KEY", "v1/chat/completions") == "https://api.openai.com/v1/chat/completions"
     assert egress_route._upstream_url_for("OPENAI_API_KEY", "v1") == "https://api.openai.com/v1"
     assert egress_route._upstream_url_for("OPENAI_API_KEY", "chat/completions") == "https://api.openai.com/v1/chat/completions"
-    assert egress_route._upstream_url_for("UNKNOWN_KEY", "v1/chat/completions") == "https://opencode.ai/zen/go/v1/chat/completions"
+    assert egress_route._upstream_url_for("OPENCODE_API_KEY", "v1/chat/completions") == "https://opencode.ai/zen/go/v1/chat/completions"
     assert egress_route._upstream_url_for("GEMINI_API_KEY", "chat/completions") == "https://generativelanguage.googleapis.com/v1beta/chat/completions"
+    assert egress_route._upstream_url_for("GEMINI_API_KEY", "models:streamGenerateContent") == "https://generativelanguage.googleapis.com/v1beta/models:streamGenerateContent"
+    with pytest.raises(KeyError):
+        egress_route._upstream_url_for("COHERE_API_KEY", "v1/chat/completions")
+    from fastapi import HTTPException
+
+    with pytest.raises(HTTPException, match="invalid_upstream_path"):
+        egress_route._upstream_url_for("OPENAI_API_KEY", "v1/chat/completions", query="a=1\r\nX: y")
 
 
 def test_second_broker_process_can_redeem_a_token_minted_elsewhere(monkeypatch: pytest.MonkeyPatch) -> None:

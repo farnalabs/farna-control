@@ -206,17 +206,18 @@ async def resolve_agent_bindings(
     run_id: str = "",
     node_id: str = "",
 ) -> dict[str, str]:
-    """Resolve an agent's runner bindings to an env dict at provision time.
+    """Resolve an agent's runner bindings to credential values at provision time.
 
-    Precedence with the caller (DELIBERATE, node_runner.py): profile secrets <
-    runner bindings < node ``env_vars_extra`` — the caller merges this dict
-    BETWEEN its profile/host creds and the node's extra envs, so the NODE WINS
-    (the reviewbot ``GITHUB_TOKEN`` override keeps working).
+    The resolved mapping is keyed by the binding's target env var and is NOT
+    injected into the job container: the dispatch seals it inside the
+    short-lived per-run egress broker token and the control-plane proxy injects
+    it host-side. Node ``env_vars_extra`` still merges last for non-credential
+    variables (the reviewbot ``GITHUB_TOKEN`` override keeps working).
 
     FRESH short-lived hub per provisioning (documented one-instance-per-run),
     resolving ONLY the referenced backends, explicitly disposed via the async
-    context manager. Every injected var is audit-logged (backend id, env var
-    name, run id — NEVER values).
+    context manager. Every resolved binding is audit-logged (backend id, env
+    var name, run id — NEVER values).
 
     Raises:
         LocalProviderBindingsRefusedError: the Local provider tier refuses
