@@ -313,7 +313,7 @@ class TestApplyApiKeyAuth:
                     "farna.db.crud.org_membership.resolve_live_role_and_kind",
                     new=AsyncMock(return_value=("operator", "human")),
                 ),
-                patch("farna.api.routes.pipelines.create_pipeline", return_value=pipeline),
+                patch("farna.api.routes.pipelines.create_pipeline_idempotent", return_value=(pipeline, False)),
             ):
                 client = TestClient(app)
                 resp = client.post(

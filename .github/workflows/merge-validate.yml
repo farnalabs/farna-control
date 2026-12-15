@@ -169,6 +169,102 @@ permissions:
   contents: read
 
 jobs:
+  train-shard-plan:
+    # Timing history is fetched ONCE here, merged into one sanitised snapshot
+    # artifact, and every unit/integration shard downloads that exact current-run
+    # artifact. If each shard fetched history independently, a failed fetch or a
+    # newly completed main run between shards could give them different
+    # partitions and duplicate/skip tests. The snapshot is always uploaded, even
+    # when history is empty (each suite then records fallback: true and shards use
+    # the deterministic round-robin partition).
+    name: "Validation: train shard timing plan"
+    runs-on: ubicloud-standard-2
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.ref }}
+          persist-credentials: false
+      - name: Download bounded main timing evidence (unit and integration)
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          HISTORY_DIR: ${{ runner.temp }}/shard-history
+        run: |
+          set -euo pipefail
+          mkdir -p "${HISTORY_DIR}/backend-unit" "${HISTORY_DIR}/integration"
+          RUNS_FILE="$(mktemp)"
+          trap 'rm -f "${RUNS_FILE}".* "${RUNS_FILE}"' EXIT
+          # Hard wall-clock budget for the whole history fetch so the slowest
+          # allowed timeout path (2 run-list calls + 10 artifact downloads) can
+          # never consume the 15-minute job timeout and skip the snapshot step.
+          BUDGET_SECONDS=480
+          DEADLINE=$((SECONDS + BUDGET_SECONDS))
+          remaining_timeout() {
+            local cap="$1" remaining=$((DEADLINE - SECONDS))
+            [ "$remaining" -gt 0 ] || return 1
+            if [ "$remaining" -lt "$cap" ]; then echo "$remaining"; else echo "$cap"; fi
+          }
+          # Bounded, read-only history: at most five recent SUCCESSFUL runs on
+          # main from the workflows that persist train-evidence-* artifacts.
+          # Only validated JSON is parsed later; nothing from history is executed.
+          for WORKFLOW in merge-queue.yml merge-validate.yml; do
+            if ! LIST_TIMEOUT=$(remaining_timeout 30); then
+              echo "::warning::Shard timing history budget exhausted before listing ${WORKFLOW}; continuing with the collected subset."
+              : > "${RUNS_FILE}.${WORKFLOW}"
+              continue
+            fi
+            if ! timeout "${LIST_TIMEOUT}s" gh run list --repo "$REPO" --workflow "$WORKFLOW" --branch main --status success --limit 5 --json databaseId,headBranch,conclusion 2>/dev/null > "${RUNS_FILE}.${WORKFLOW}"; then
+              echo "::warning::Could not list successful main runs for ${WORKFLOW}; continuing without that timing history."
+              : > "${RUNS_FILE}.${WORKFLOW}"
+            fi
+          done
+          RUN_IDS="$(jq -rs 'add // [] | map(select(.headBranch == "main" and .conclusion == "success") | .databaseId) | unique | sort | reverse | .[:5][]' "${RUNS_FILE}".* 2>/dev/null || true)"
+          while IFS= read -r RUN_ID; do
+            [ -n "$RUN_ID" ] || continue
+            case "$RUN_ID" in
+              *[!0-9]*) continue ;;
+              *) ;;
+            esac
+            for ENTRY in "backend-unit:train-evidence-backend-unit-shard-*" "integration:train-evidence-integration-shard-*"; do
+              KEY="${ENTRY%%:*}"
+              PATTERN="${ENTRY#*:}"
+              if ! DOWNLOAD_TIMEOUT=$(remaining_timeout 45); then
+                echo "::warning::Shard timing history budget exhausted before downloading ${KEY} evidence from run ${RUN_ID}; continuing with the collected subset."
+                break 2
+              fi
+              if timeout "${DOWNLOAD_TIMEOUT}s" gh run download "$RUN_ID" --repo "$REPO" --pattern "$PATTERN" --dir "${HISTORY_DIR}/${KEY}/run-${RUN_ID}" >/dev/null 2>&1; then
+                echo "Downloaded bounded ${KEY} timing evidence from successful main run ${RUN_ID}."
+              fi
+            done
+          done <<< "$RUN_IDS"
+      - name: Merge and sanitise timing snapshot
+        if: always()
+        shell: bash
+        env:
+          HISTORY_DIR: ${{ runner.temp }}/shard-history
+          SNAPSHOT_DIR: ${{ runner.temp }}/shard-timing
+        run: |
+          set -euo pipefail
+          mkdir -p "$SNAPSHOT_DIR"
+          python3 scripts/train_shards.py snapshot \
+            --root backend --suite python \
+            --history "backend-unit=${HISTORY_DIR}/backend-unit" \
+            --history "integration=${HISTORY_DIR}/integration" \
+            --out "${SNAPSHOT_DIR}/train-shard-timing.json"
+      - name: Upload train shard timing snapshot (always)
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: train-shard-timing
+          path: ${{ runner.temp }}/shard-timing/train-shard-timing.json
+          if-no-files-found: error
+          retention-days: 7
+
   backend-unit:
     # The unit suite, split into four deterministic shards. It used to run
     # unsharded on one runner with a retry, and `timeout-minutes: 60` fired on
@@ -176,9 +272,11 @@ jobs:
     # after exactly 60 minutes), so the train never validated at all. Four
     # concurrent shards put each within budget.
     #
-    # Partition: the sorted unit test-file list is dealt by line number (file k
-    # -> shard (k % 4) + 1), so every file runs in exactly one shard and the
-    # split is reproducible across runners. Each shard keeps `tests/unit/` as
+    # Partition: scripts/train_shards.py reads the single current-run timing
+    # snapshot produced by `train-shard-plan` and places every file in exactly one
+    # shard by measured duration, or falls back to deterministic round-robin when
+    # history is empty. Because every shard reads the same artifact, the split is
+    # identical across runners. Each shard keeps `tests/unit/` as
     # its pytest root and passes `--ignore` for the files the other shards own -
     # the convention .github/scripts/coverage-thresholds.sh already uses. The
     # root matters: it keeps the command naming the gated suite, so
@@ -196,6 +294,7 @@ jobs:
     # --cov-fail-under=0: NO threshold here. The whole-suite + per-module floors
     # fire once, in the `coverage` job, against the report these shards upload.
     name: "Validation: backend unit (shard ${{ matrix.shard }}/4)"
+    needs: train-shard-plan
     runs-on: ubicloud-standard-2
     timeout-minutes: 40
     strategy:
@@ -204,6 +303,7 @@ jobs:
         shard: [1, 2, 3, 4]
     permissions:
       contents: read
+      actions: read
     defaults:
       run:
         working-directory: backend
@@ -229,6 +329,11 @@ jobs:
       - name: Install the pinned minisign verifier
         uses: ./.github/actions/sign-release-checksums
       - run: bash ../scripts/uv_sync_with_retry.sh --frozen  # NOSONAR githubactions:S8541: the lockfile pins source-archive deps (pytest-bdd, ibm-cos-sdk); --frozen pins exact revisions so builds are deterministic.
+      - name: Download train shard timing snapshot
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: train-shard-timing
+          path: ${{ runner.temp }}/shard-timing
       - name: Select this shard's test files
         shell: bash
         env:
@@ -252,8 +357,11 @@ jobs:
             echo "::error::the unit test-file selection lists ${LISTED} file(s) but ${ON_DISK} exist on disk - the shard partition would silently skip tests."
             exit 1
           fi
-          awk -v s="$SHARD" -v n="$TOTAL_SHARDS" 'NR % n == s - 1' "$LIST" > shard-files.txt
-          awk -v s="$SHARD" -v n="$TOTAL_SHARDS" 'NR % n != s - 1' "$LIST" > shard-ignores.txt
+          python3 ../scripts/train_shards.py select \
+            --list "$LIST" --shard "$SHARD" --total-shards "$TOTAL_SHARDS" \
+            --root backend --suite python \
+            --snapshot "${RUNNER_TEMP}/shard-timing/train-shard-timing.json" --snapshot-key backend-unit \
+            --files-out shard-files.txt --ignores-out shard-ignores.txt
           SELECTED=$(wc -l < shard-files.txt)
           echo "Unit shard ${SHARD}/${TOTAL_SHARDS}: ${SELECTED} test file(s) assigned, $(wc -l < shard-ignores.txt) owned by other shards."
           cat shard-files.txt
@@ -434,6 +542,7 @@ jobs:
     # pattern with TOTAL_SHARDS lowered from 10 to 4; the real-IdP auth modules
     # keep a shard of their own (their container boots are far slower).
     name: "Validation: integration shard ${{ matrix.shard }}/4"
+    needs: train-shard-plan
     if: ${{ inputs.full }}
     strategy:
       fail-fast: false
@@ -443,6 +552,7 @@ jobs:
     timeout-minutes: 90
     permissions:
       contents: read
+      actions: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -456,6 +566,11 @@ jobs:
       - name: Sync deps
         working-directory: backend
         run: bash ../scripts/uv_sync_with_retry.sh --frozen  # NOSONAR githubactions:S8541
+      - name: Download train shard timing snapshot
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: train-shard-timing
+          path: ${{ runner.temp }}/shard-timing
       # Redis is required by test_rate_bucket_redis.py (localhost:6379).
       - name: Start Redis
         shell: bash
@@ -468,6 +583,27 @@ jobs:
           done
           docker exec modulo-ci-redis redis-cli ping 2>/dev/null \
             || { echo "::error::Redis did not become ready within 120s"; exit 1; }
+      - name: Select this shard's integration test files
+        working-directory: backend
+        shell: bash
+        env:
+          SHARD: ${{ matrix.shard }}
+        run: |
+          set -euo pipefail
+          TOTAL_SHARDS=4
+          LIST="$(mktemp)"
+          trap 'rm -f "$LIST"' EXIT
+          find tests/integration -type f -name 'test_*.py' ! -name 'test_tier1b_*.py' | LC_ALL=C sort > "$LIST"
+          python3 ../scripts/train_shards.py select \
+            --list "$LIST" --shard "$SHARD" --total-shards "$TOTAL_SHARDS" \
+            --root backend --suite python \
+            --snapshot "${RUNNER_TEMP}/shard-timing/train-shard-timing.json" --snapshot-key integration \
+            --pin 'tests/integration/auth/test_keycloak_*=4' \
+            --pin 'tests/integration/auth/test_oidc_*=4' \
+            --pin 'tests/integration/auth/test_saml_*=4' \
+            --pin 'tests/integration/test_sso_licence_degradation.py=4' \
+            --exclusive-shard 4 \
+            --files-out shard-files.txt --ignores-out shard-ignores.txt
       - name: Integration tests
         working-directory: backend
         shell: bash
@@ -476,22 +612,9 @@ jobs:
           TOTAL_SHARDS=4
           export COVERAGE_FILE=".coverage.integration-${SHARD}"
           SHARD_ARGS=()
-          NON_AUTH_SHARDS=(1 2 3)
-          NON_AUTH_INDEX=0
           while IFS= read -r test_file; do
-            if [[ "$test_file" == tests/integration/auth/test_keycloak_* || \
-                  "$test_file" == tests/integration/auth/test_oidc_* || \
-                  "$test_file" == tests/integration/auth/test_saml_* || \
-                  "$test_file" == tests/integration/test_sso_licence_degradation.py ]]; then
-              TARGET_SHARD=4
-            else
-              TARGET_SHARD="${NON_AUTH_SHARDS[$((NON_AUTH_INDEX % ${#NON_AUTH_SHARDS[@]}))]}"
-              NON_AUTH_INDEX=$((NON_AUTH_INDEX + 1))
-            fi
-            if [ "$TARGET_SHARD" -ne "$SHARD" ]; then
-              SHARD_ARGS+=("--ignore=${test_file}")
-            fi
-          done < <(find tests/integration -type f -name 'test_*.py' ! -name 'test_tier1b_*.py' | LC_ALL=C sort)
+            SHARD_ARGS+=("--ignore=${test_file}")
+          done < shard-ignores.txt
 
           echo "Running integration shard ${SHARD}/${TOTAL_SHARDS} with COVERAGE_FILE=${COVERAGE_FILE} (${#SHARD_ARGS[@]} file(s) ignored)"
           MAX_ATTEMPTS=2
@@ -1671,7 +1794,7 @@ jobs:
     # always() so a failed validation still names the failing job; a skipped job
     # (full=false) is not a failure.
     name: "Validation: summary"
-    needs: [backend-unit, backend-non-unit, integration, tier1b, frontend, frontend-e2e, frontend-unit-parity, runner-ci-harness, docker-build, sonar, sonar-new-issues, coverage, bdd]
+    needs: [train-shard-plan, backend-unit, backend-non-unit, integration, tier1b, frontend, frontend-e2e, frontend-unit-parity, runner-ci-harness, docker-build, sonar, sonar-new-issues, coverage, bdd]
     if: always()
     runs-on: ubicloud-standard-2
     timeout-minutes: 5
@@ -1684,6 +1807,7 @@ jobs:
         id: report
         shell: bash
         env:
+          R_TRAIN_SHARD_PLAN: ${{ needs.train-shard-plan.result }}
           R_BACKEND_UNIT: ${{ needs.backend-unit.result }}
           R_BACKEND_NON_UNIT: ${{ needs.backend-non-unit.result }}
           R_INTEGRATION: ${{ needs.integration.result }}
@@ -1710,6 +1834,7 @@ jobs:
               fi
             fi
           }
+          record train-shard-plan "$R_TRAIN_SHARD_PLAN"
           record backend-unit "$R_BACKEND_UNIT"
           record backend-non-unit "$R_BACKEND_NON_UNIT"
           record integration "$R_INTEGRATION"

@@ -1361,6 +1361,7 @@ app.add_middleware(
         "Origin",
         "X-Request-ID",
         "X-CSRF-Token",
+        "Idempotency-Key",
     ],
     max_age=_settings.cors_max_age,
 )

@@ -169,7 +169,7 @@ def test_create_pipeline_persists_retry_policy(client: TestClient) -> None:
     pipeline.retry_policy = {"on": ["stall"], "max_retries": 2}
 
     with (
-        patch("farna.api.routes.pipelines.create_pipeline", return_value=pipeline),
+        patch("farna.api.routes.pipelines.create_pipeline_idempotent", return_value=(pipeline, False)),
         patch("farna.api.routes.pipelines.set_rls_org"),
         patch("farna.api.routes.pipelines.set_rls_user_context"),
     ):
@@ -214,7 +214,7 @@ def test_create_pipeline_accepts_empty_retry_policy(client: TestClient) -> None:
     pipeline.retry_policy = {}
 
     with (
-        patch("farna.api.routes.pipelines.create_pipeline", return_value=pipeline),
+        patch("farna.api.routes.pipelines.create_pipeline_idempotent", return_value=(pipeline, False)),
         patch("farna.api.routes.pipelines.set_rls_org"),
         patch("farna.api.routes.pipelines.set_rls_user_context"),
     ):
@@ -229,7 +229,7 @@ def test_create_pipeline_accepts_all_valid_events(client: TestClient) -> None:
     pipeline.retry_policy = {"on": ["stall", "timeout", "failure", "check_failed"], "max_retries": 5}
 
     with (
-        patch("farna.api.routes.pipelines.create_pipeline", return_value=pipeline),
+        patch("farna.api.routes.pipelines.create_pipeline_idempotent", return_value=(pipeline, False)),
         patch("farna.api.routes.pipelines.set_rls_org"),
         patch("farna.api.routes.pipelines.set_rls_user_context"),
     ):
@@ -341,7 +341,7 @@ def test_create_pipeline_accepts_backoff_schedule(client: TestClient) -> None:
     pipeline.retry_policy = _SCHEDULE_OK
 
     with (
-        patch("farna.api.routes.pipelines.create_pipeline", return_value=pipeline),
+        patch("farna.api.routes.pipelines.create_pipeline_idempotent", return_value=(pipeline, False)),
         patch("farna.api.routes.pipelines.set_rls_org"),
         patch("farna.api.routes.pipelines.set_rls_user_context"),
     ):
@@ -430,7 +430,7 @@ def test_create_pipeline_accepts_legacy_backoff_alongside_new_validation(client:
     pipeline.retry_policy = legacy
 
     with (
-        patch("farna.api.routes.pipelines.create_pipeline", return_value=pipeline),
+        patch("farna.api.routes.pipelines.create_pipeline_idempotent", return_value=(pipeline, False)),
         patch("farna.api.routes.pipelines.set_rls_org"),
         patch("farna.api.routes.pipelines.set_rls_user_context"),
     ):

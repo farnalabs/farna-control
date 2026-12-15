@@ -601,6 +601,17 @@ describe('OnboardingWizard — library (step 4)', () => {
 })
 
 describe('OnboardingWizard — create pipeline (step 5)', () => {
+  const uuid = (value: string) => value as ReturnType<typeof crypto.randomUUID>
+
+  const pipelinePostCalls = () =>
+    (api.POST as Mock).mock.calls.filter(([url]) => url === '/api/v1/pipelines')
+
+  const pipelineKeys = () =>
+    pipelinePostCalls().map(
+      (call) =>
+        (call[1] as { params?: { header?: Record<string, string | null | undefined> } }).params?.header?.['Idempotency-Key'],
+    )
+
   it('disables Create without a name, then POSTs the pipeline with defaults', async () => {
     const wrapper = await advanceToStep5()
 
@@ -626,6 +637,109 @@ describe('OnboardingWizard — create pipeline (step 5)', () => {
     const nextBtn = wrapper.find('[data-testid="onboarding-wizard-next"]')
     expect(nextBtn.attributes('disabled')).toBeUndefined()
     expect(nextBtn.text()).toContain('Next')
+  })
+
+  it('sends an Idempotency-Key on the blank-pipeline create', async () => {
+    const randomUUIDSpy = vi
+      .spyOn(crypto, 'randomUUID')
+      .mockReturnValue(uuid('77777777-7777-4777-8777-777777777777'))
+    try {
+      const wrapper = await advanceToStep5()
+      await wrapper.find('[data-testid="onboarding-wizard-pipeline-name"]').setValue('Blank Pipeline')
+      await wrapper.find('[data-testid="onboarding-wizard-create-pipeline"]').trigger('click')
+      await nextTick()
+
+      expect(pipelineKeys()).toEqual(['77777777-7777-4777-8777-777777777777'])
+      expect(randomUUIDSpy).toHaveBeenCalledTimes(1)
+    } finally {
+      randomUUIDSpy.mockRestore()
+    }
+  })
+
+  it('reuses the same Idempotency-Key on an inline blank-pipeline retry', async () => {
+    const randomUUIDSpy = vi
+      .spyOn(crypto, 'randomUUID')
+      .mockReturnValue(uuid('88888888-8888-4888-8888-888888888888'))
+    try {
+      let pipelineAttempts = 0
+      ;(api.POST as Mock).mockImplementation(async (url: string) => {
+        if (url === '/api/v1/schemas/infer') return { data: inferResponse, error: undefined }
+        if (url === '/api/v1/schemas') return { data: { id: 'schema-1' }, error: undefined }
+        if (url === '/api/v1/schemas/{schema_id}/versions') return { data: { id: 'ver-1' }, error: undefined }
+        if (url === '/api/v1/pipelines') {
+          pipelineAttempts += 1
+          if (pipelineAttempts === 1) return { data: undefined, error: { detail: 'quota exhausted' } }
+          return { data: { id: 'pipe-1', name: 'Retried Pipeline' }, error: undefined }
+        }
+        return { data: null, error: undefined }
+      })
+      const wrapper = await advanceToStep5()
+      await wrapper.find('[data-testid="onboarding-wizard-pipeline-name"]').setValue('Retried Pipeline')
+      await wrapper.find('[data-testid="onboarding-wizard-create-pipeline"]').trigger('click')
+      await nextTick()
+
+      expect(wrapper.text()).toContain('Failed to create pipeline')
+      const retry = wrapper.find('[data-testid="error-alert-retry"]')
+      expect(retry.exists()).toBe(true)
+      await retry.trigger('click')
+      await nextTick()
+
+      expect(pipelineKeys()).toEqual([
+        '88888888-8888-4888-8888-888888888888',
+        '88888888-8888-4888-8888-888888888888',
+      ])
+      expect(randomUUIDSpy).toHaveBeenCalledTimes(1)
+    } finally {
+      randomUUIDSpy.mockRestore()
+    }
+  })
+
+  it('mints a fresh Idempotency-Key for a blank-pipeline create after a successful one', async () => {
+    const randomUUIDSpy = vi
+      .spyOn(crypto, 'randomUUID')
+      .mockReturnValueOnce(uuid('99999999-9999-4999-8999-999999999999'))
+      .mockReturnValueOnce(uuid('aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'))
+    try {
+      const wrapper = await advanceToStep5()
+      await wrapper.find('[data-testid="onboarding-wizard-pipeline-name"]').setValue('First Pipeline')
+      await wrapper.find('[data-testid="onboarding-wizard-create-pipeline"]').trigger('click')
+      await nextTick()
+
+      await wrapper.find('[data-testid="onboarding-wizard-create-pipeline"]').trigger('click')
+      await nextTick()
+
+      expect(pipelineKeys()).toEqual([
+        '99999999-9999-4999-8999-999999999999',
+        'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+      ])
+      expect(randomUUIDSpy).toHaveBeenCalledTimes(2)
+    } finally {
+      randomUUIDSpy.mockRestore()
+    }
+  })
+
+  it('does not mint or send an Idempotency-Key on the materialised onboarding path', async () => {
+    const randomUUIDSpy = vi
+      .spyOn(crypto, 'randomUUID')
+      .mockReturnValue(uuid('bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb'))
+    try {
+      const wrapper = await advanceToStep4()
+      await wrapper.findAll('[data-testid="onboarding-wizard-library-item"]')[0].trigger('click')
+      await clickNext(wrapper)
+      await wrapper.find('[data-testid="onboarding-wizard-pipeline-name"]').setValue('Materialised Pipeline')
+      await wrapper.find('[data-testid="onboarding-wizard-create-pipeline"]').trigger('click')
+      await nextTick()
+
+      const onboardingCall = (api.POST as Mock).mock.calls.find(
+        ([url]) => url === '/api/v1/libraries/{primitive_id}/onboarding-pipeline',
+      )
+      expect(onboardingCall).toBeDefined()
+      const options = onboardingCall?.[1] as { params?: Record<string, unknown> }
+      expect(options.params).toEqual({ path: { primitive_id: 'lib-1' } })
+      expect(randomUUIDSpy).not.toHaveBeenCalled()
+    } finally {
+      randomUUIDSpy.mockRestore()
+    }
   })
 
   it('the pipeline creation failure surfaces the error detail (FAR-608 fix)', async () => {

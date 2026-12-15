@@ -294,7 +294,7 @@ class TestPipelineCreateTeamGateEndpoint:
     def test_create_with_foreign_org_team_returns_404(self, make_client: Callable[..., TestClient]) -> None:
         """404 even for admins — a missing team is never silently persisted."""
         client = make_client(org_role="admin", team_found=False)
-        with patch("farna.api.routes.pipelines.create_pipeline", new=AsyncMock()) as create_pipeline:
+        with patch("farna.api.routes.pipelines.create_pipeline_idempotent", new=AsyncMock()) as create_pipeline:
             resp = client.post("/api/v1/pipelines", json=_CREATE_BODY)
         assert resp.status_code == 404
         create_pipeline.assert_not_called()
@@ -303,7 +303,7 @@ class TestPipelineCreateTeamGateEndpoint:
         client = make_client(org_role="operator")
         with (
             patch("farna.api.team_scope.team_membership_exists", new=AsyncMock(return_value=False)),
-            patch("farna.api.routes.pipelines.create_pipeline", new=AsyncMock()) as create_pipeline,
+            patch("farna.api.routes.pipelines.create_pipeline_idempotent", new=AsyncMock()) as create_pipeline,
         ):
             resp = client.post("/api/v1/pipelines", json=_CREATE_BODY)
         assert resp.status_code == 403
@@ -315,8 +315,8 @@ class TestPipelineCreateTeamGateEndpoint:
             patch("farna.api.team_scope.team_membership_exists", new=AsyncMock(return_value=True)),
             patch("farna.api.routes.pipelines._pipeline_response", new=MagicMock(return_value=MagicMock())),
             patch(
-                "farna.api.routes.pipelines.create_pipeline",
-                new=AsyncMock(return_value=MagicMock(id=uuid.uuid4())),
+                "farna.api.routes.pipelines.create_pipeline_idempotent",
+                new=AsyncMock(return_value=(MagicMock(id=uuid.uuid4()), False)),
             ) as create_pipeline,
         ):
             client.post("/api/v1/pipelines", json=_CREATE_BODY)

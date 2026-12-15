@@ -61,7 +61,7 @@ _RENAME_MIGRATION = _load_version_module("0362_rename_legacy_db_objects.py")
 #: The Eval->Check table renames (ADR 075). A second post-baseline rename
 #: migration; the guard below proves each ``_BASELINE_TABLE_NAMES`` entry is a
 #: rename that actually happens in ONE of the two rename migrations.
-_EVAL_TO_CHECK_MIGRATION = _load_version_module("0380_eval_to_check_rename.py")
+_EVAL_TO_CHECK_MIGRATION = _load_version_module("0381_eval_to_check_rename.py")
 
 
 def _org_scoped_tables() -> set[str]:
