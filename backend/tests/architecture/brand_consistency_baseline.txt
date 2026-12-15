@@ -406,6 +406,7 @@ backend/tests/unit/api/test_observability_routes.py	1
 backend/tests/unit/api/test_openapi.py	1
 backend/tests/unit/api/test_pipeline_graph_masking.py	1
 backend/tests/unit/api/test_pipeline_graph_roundtrip.py	1
+backend/tests/unit/api/test_pipelines_endpoint.py	1
 backend/tests/unit/api/test_plugin_registry_bdd.py	31
 backend/tests/unit/api/test_public_read_endpoints.py	7
 backend/tests/unit/api/test_rate_limiter_middleware.py	1
