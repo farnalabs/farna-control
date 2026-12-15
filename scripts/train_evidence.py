@@ -303,7 +303,7 @@ def collect_reports(reports: Sequence[Path], root: str, suite: str, shard: str) 
                 tests.extend(parse_vitest_json(text, root))
             else:
                 errors.append(f"unsupported report type: {name}")
-        except (ET.ParseError, ValueError, json.JSONDecodeError):
+        except (ET.ParseError, ValueError):
             errors.append(f"unparseable report: {name}")
     tests = _dedupe(tests)
     payload: dict[str, Any] = {
@@ -660,7 +660,7 @@ def _cli_classify_retry(args: argparse.Namespace) -> int:
             else:
                 continue
             readable = True
-        except (OSError, ET.ParseError, ValueError, json.JSONDecodeError):
+        except (OSError, ET.ParseError, ValueError):
             continue
     decision, reason = classify_retry(args.exit_code, tests, readable)
     print(decision)
@@ -794,7 +794,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = parser.parse_args(argv)
     try:
         return int(args.func(args))
-    except (ValueError, FileNotFoundError, OSError, json.JSONDecodeError) as exc:
+    except (ValueError, OSError) as exc:
         print(f"train_evidence: {exc}", file=sys.stderr)
         return 2
 
