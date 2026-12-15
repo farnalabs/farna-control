@@ -30,11 +30,10 @@ _CORE_CONTRACT = "core-imports-no-adapters"
 _ADAPTER_CONTRACT = "adapters-imported-only-by-composition-root"
 _BOUNDARY_CONTRACTS = (_CORE_CONTRACT, _ADAPTER_CONTRACT)
 
-_IDENTITY_IDENTIFIER = re.compile(
-    r"(?:^|_)(?:adapter|adapters|provider|providers|identity|identities|alias|aliases|digest|digests)(?:$|_)",
-)
-_IDENTITY_TEXT = re.compile(
-    r"\b(?:adapter|adapters|provider|providers|identity|identities|alias|aliases|digest|digests|adapter_identity|provider_type)\b",
+_IDENTITY_IDENTIFIER = re.compile(r"adapter|provider|identity|alias(?:es)?|digest", re.IGNORECASE)
+_IDENTITY_TEXT = re.compile(r"adapter|provider|identity|alias(?:es)?|digest", re.IGNORECASE)
+_ADAPTER_IDENTITY_FIELD = re.compile(
+    r"adapter_identity|adapter_identifier|adapter_alias(?:es)?|adapter_digest|adapter_version|adapter_id|manifest_digest",
     re.IGNORECASE,
 )
 
@@ -75,15 +74,31 @@ def _identity_violations(source: str, rel_path: str) -> list[str]:
     docstrings = _docstring_node_ids(tree)
     violations: list[str] = []
     for node in ast.walk(tree):
-        if isinstance(node, ast.Name) and _IDENTITY_IDENTIFIER.search(node.id.lower()):
+        if isinstance(node, ast.Name) and _IDENTITY_IDENTIFIER.search(node.id):
             violations.append(f"  {rel_path}:{node.lineno} identifier {node.id!r}")
-        elif isinstance(node, ast.Attribute) and _IDENTITY_IDENTIFIER.search(node.attr.lower()):
+        elif isinstance(node, ast.Attribute) and _IDENTITY_IDENTIFIER.search(node.attr):
             violations.append(f"  {rel_path}:{node.lineno} attribute .{node.attr}")
-        elif isinstance(node, ast.arg) and _IDENTITY_IDENTIFIER.search(node.arg.lower()):
+        elif isinstance(node, ast.arg) and _IDENTITY_IDENTIFIER.search(node.arg):
             violations.append(f"  {rel_path}:{node.lineno} parameter {node.arg!r}")
-        elif isinstance(node, ast.keyword) and node.arg and _IDENTITY_IDENTIFIER.search(node.arg.lower()):
+        elif isinstance(node, ast.keyword) and node.arg and _IDENTITY_IDENTIFIER.search(node.arg):
             violations.append(f"  {rel_path}:{node.lineno} keyword argument {node.arg!r}")
         elif isinstance(node, ast.Constant) and isinstance(node.value, str) and id(node) not in docstrings and _IDENTITY_TEXT.search(node.value):
+            violations.append(f"  {rel_path}:{node.lineno} string {node.value!r}")
+    return violations
+
+
+def _explicit_adapter_identity_violations(source: str, rel_path: str) -> list[str]:
+    tree = ast.parse(source)
+    docstrings = _docstring_node_ids(tree)
+    violations: list[str] = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Name) and _ADAPTER_IDENTITY_FIELD.search(node.id):
+            violations.append(f"  {rel_path}:{node.lineno} identifier {node.id!r}")
+        elif isinstance(node, ast.Attribute) and _ADAPTER_IDENTITY_FIELD.search(node.attr):
+            violations.append(f"  {rel_path}:{node.lineno} attribute .{node.attr}")
+        elif isinstance(node, ast.arg) and _ADAPTER_IDENTITY_FIELD.search(node.arg):
+            violations.append(f"  {rel_path}:{node.lineno} parameter {node.arg!r}")
+        elif isinstance(node, ast.Constant) and isinstance(node.value, str) and id(node) not in docstrings and _ADAPTER_IDENTITY_FIELD.search(node.value):
             violations.append(f"  {rel_path}:{node.lineno} string {node.value!r}")
     return violations
 

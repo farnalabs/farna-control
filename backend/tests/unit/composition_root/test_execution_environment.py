@@ -13,7 +13,6 @@ from farna.adapters.execution_environment import (
 )
 from farna.composition_root import (
     build_execution_environment_adapter,
-    evaluate_execution_environment_binding,
     execution_environment_refusal_message,
     require_execution_environment_binding,
 )
@@ -77,7 +76,7 @@ def test_build_adapter_uses_provider_identity() -> None:
     adapter = build_execution_environment_adapter(cast("RuntimeProvider", _BareProvider()))
     assert adapter.adapter_identity == "bare-test-provider"
     assert adapter.manifest().contract_version == EXECUTION_ENVIRONMENT_CONTRACT_VERSION
-    assert adapter.provider is not None
+    assert adapter.manifest().adapter_identity == "bare-test-provider"
 
 
 def test_build_adapter_falls_back_to_class_name() -> None:
@@ -103,28 +102,42 @@ def test_real_adapter_manifest_and_probe_match_structural_capabilities() -> None
     )
     assert manifest.supported_capabilities == expected
     assert probe.observed_capabilities == expected
+    assert manifest.required_capabilities == (
+        CAPABILITY_WORKSPACE_CREATE,
+        CAPABILITY_WORKSPACE_EXEC,
+        CAPABILITY_WORKSPACE_FILE_READ,
+        CAPABILITY_WORKSPACE_FILE_WRITE,
+        CAPABILITY_WORKSPACE_TEARDOWN,
+    )
+    assert manifest.optional_capabilities == (CAPABILITY_ISOLATION_ENFORCE, CAPABILITY_LOG_TAIL)
     assert manifest.port == EXECUTION_ENVIRONMENT_PORT
     assert probe.port == EXECUTION_ENVIRONMENT_PORT
 
 
-def test_absent_optional_methods_are_not_declared() -> None:
+def test_absent_methods_are_not_observed_by_the_probe() -> None:
     adapter = RuntimeProviderAdapter(cast("RuntimeProvider", _BareProvider()), adapter_identity="bare")
-    declared = adapter.manifest().supported_capabilities
-    assert CAPABILITY_WORKSPACE_FILE_READ not in declared
-    assert CAPABILITY_WORKSPACE_FILE_WRITE not in declared
-    assert CAPABILITY_LOG_TAIL not in declared
-    assert CAPABILITY_ISOLATION_ENFORCE not in declared
+    observed = adapter.probe().observed_capabilities
+    assert observed == frozenset(
+        {
+            CAPABILITY_WORKSPACE_CREATE,
+            CAPABILITY_WORKSPACE_EXEC,
+            CAPABILITY_WORKSPACE_TEARDOWN,
+        },
+    )
+    assert CAPABILITY_WORKSPACE_FILE_READ not in adapter.manifest().optional_capabilities
+    assert CAPABILITY_LOG_TAIL not in adapter.manifest().optional_capabilities
+    assert CAPABILITY_ISOLATION_ENFORCE not in adapter.manifest().optional_capabilities
 
 
-def test_evaluate_binding_returns_eligible_decision_for_bare_provider() -> None:
-    decision = evaluate_execution_environment_binding(cast("RuntimeProvider", _BareProvider()))
+def test_require_binding_returns_eligible_decision_for_bare_provider() -> None:
+    decision = require_execution_environment_binding(cast("RuntimeProvider", _BareProvider()))
     assert decision.eligible is True
     assert decision.refusal_code is None
     assert decision.port == EXECUTION_ENVIRONMENT_PORT
 
 
-def test_evaluate_binding_records_optional_delta() -> None:
-    decision = evaluate_execution_environment_binding(
+def test_require_binding_records_optional_delta() -> None:
+    decision = require_execution_environment_binding(
         cast("RuntimeProvider", _BareProvider()),
         optional_capabilities=(CAPABILITY_LOG_TAIL,),
     )
@@ -133,9 +146,18 @@ def test_evaluate_binding_records_optional_delta() -> None:
     assert decision.capability_deltas[0].reason == DELTA_REASON_NOT_DECLARED
 
 
-def test_require_binding_returns_manifest_when_eligible() -> None:
-    manifest = require_execution_environment_binding(cast("RuntimeProvider", _BareProvider()))
-    assert manifest.adapter_identity == "bare-test-provider"
+def test_probe_fails_closed_when_provider_exposes_no_capability_method() -> None:
+    class _Empty:
+        pass
+
+    adapter = RuntimeProviderAdapter(cast("RuntimeProvider", _Empty()), adapter_identity="empty")
+    probe = adapter.probe()
+    assert probe.succeeded is False
+    assert not probe.observed_capabilities
+    assert "no execution-environment capability" in probe.detail
+    with pytest.raises(BindingRefusedError) as exc_info:
+        require_execution_environment_binding(cast("RuntimeProvider", _Empty()))
+    assert exc_info.value.code == REFUSAL_PROBE_FAILED
 
 
 def test_require_binding_raises_named_refusal_when_capability_missing() -> None:
@@ -150,12 +172,13 @@ def test_require_binding_raises_named_refusal_when_capability_missing() -> None:
     assert CAPABILITY_LOG_TAIL in str(error)
 
 
-def test_missing_method_attributes_are_not_callable_capabilities() -> None:
+def test_missing_method_attributes_are_not_observed_capabilities() -> None:
     class _Missing:
         pass
 
     adapter = RuntimeProviderAdapter(cast("RuntimeProvider", _Missing()), adapter_identity="missing")
-    assert not adapter.manifest().supported_capabilities
+    assert adapter.manifest().supported_capabilities
+    assert not adapter.probe().observed_capabilities
 
 
 @pytest.mark.parametrize(

@@ -6,7 +6,6 @@ from collections.abc import Iterable
 
 from farna.adapters.execution_environment import (
     EXECUTION_ENVIRONMENT_CONTRACT_VERSION,
-    ExecutionEnvironmentCapabilityManifest,
     RuntimeProviderAdapter,
 )
 from farna.core.controller import decide_binding
@@ -44,28 +43,23 @@ def build_execution_environment_adapter(provider: RuntimeProvider) -> RuntimePro
     )
 
 
-def evaluate_execution_environment_binding(
-    provider: RuntimeProvider,
-    *,
-    required_capabilities: Iterable[str] = SANDBOX_TEST_REQUIRED_CAPABILITIES,
-    optional_capabilities: Iterable[str] = (),
-) -> BindingDecision:
-    """Evaluate a provider's binding decision through the core controller."""
-    _adapter, decision = _evaluate(provider, required_capabilities=required_capabilities, optional_capabilities=optional_capabilities)
-    return decision
-
-
 def require_execution_environment_binding(
     provider: RuntimeProvider,
     *,
     required_capabilities: Iterable[str] = SANDBOX_TEST_REQUIRED_CAPABILITIES,
     optional_capabilities: Iterable[str] = (),
-) -> ExecutionEnvironmentCapabilityManifest:
-    """Return the manifest when eligible, else raise a named refusal error."""
-    adapter, decision = _evaluate(provider, required_capabilities=required_capabilities, optional_capabilities=optional_capabilities)
+) -> BindingDecision:
+    """Return the eligible decision or raise a named refusal error."""
+    adapter = build_execution_environment_adapter(provider)
+    decision = decide_binding(
+        adapter.manifest(),
+        adapter.probe(),
+        required_capabilities=required_capabilities,
+        optional_capabilities=optional_capabilities,
+    )
     if not decision.eligible:
         raise BindingRefusedError(decision, adapter_identity=adapter.adapter_identity)
-    return adapter.manifest()
+    return decision
 
 
 def execution_environment_refusal_message(decision: BindingDecision) -> str:
@@ -82,22 +76,6 @@ def execution_environment_refusal_message(decision: BindingDecision) -> str:
     if decision.refusal_code == REFUSAL_UNDECLARED_CAPABILITY:
         return "The execution environment capability probe reported undeclared capabilities."
     return "This execution environment binding cannot satisfy the required capabilities."
-
-
-def _evaluate(
-    provider: RuntimeProvider,
-    *,
-    required_capabilities: Iterable[str],
-    optional_capabilities: Iterable[str],
-) -> tuple[RuntimeProviderAdapter, BindingDecision]:
-    adapter = build_execution_environment_adapter(provider)
-    decision = decide_binding(
-        adapter.manifest(),
-        adapter.probe(),
-        required_capabilities=required_capabilities,
-        optional_capabilities=optional_capabilities,
-    )
-    return adapter, decision
 
 
 def _provider_identity(provider: RuntimeProvider) -> str:

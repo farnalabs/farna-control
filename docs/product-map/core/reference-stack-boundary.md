@@ -1,6 +1,6 @@
 ---
 id: feat-core-reference-stack-boundary
-prd: 7.1
+prd: N/A
 adr: []
 delivery-tasks: []
 code:

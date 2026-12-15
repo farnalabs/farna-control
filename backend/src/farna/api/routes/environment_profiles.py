@@ -31,8 +31,8 @@ from farna.api.team_scope import (
 from farna.auth.dependencies import get_current_tenant_user
 from farna.auth.jwt import TenantPrincipal
 from farna.composition_root import (
-    evaluate_execution_environment_binding,
     execution_environment_refusal_message,
+    require_execution_environment_binding,
 )
 from farna.core.air_gap import (
     air_gap_provider_type_filter,
@@ -63,6 +63,7 @@ from farna.db.crud.team_scope import team_blind_org_scope
 from farna.db.models.environment_profile import PROVIDER_TYPES, EnvironmentProfile
 from farna.db.models.pipeline import Pipeline
 from farna.db.rls import set_rls_org, set_rls_user_context
+from farna.ports import BindingRefusedError
 from farna.util import WorkspaceNetworkValidationError
 
 _CODE_ENVIRONMENT_PROFILES_CREATE_PROFILE = "environment_profiles.create_profile"
@@ -858,9 +859,10 @@ async def _sandbox_test_stream(profile: EnvironmentProfile) -> AsyncIterator[str
             yield _sse_event("failed", str(exc))
             return
 
-        binding_decision = evaluate_execution_environment_binding(provider)
-        if not binding_decision.eligible:
-            yield _sse_event("failed", execution_environment_refusal_message(binding_decision))
+        try:
+            require_execution_environment_binding(provider)
+        except BindingRefusedError as exc:
+            yield _sse_event("failed", execution_environment_refusal_message(exc.decision))
             return
 
         spec = _build_workspace_spec(profile)

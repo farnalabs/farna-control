@@ -21,18 +21,29 @@ EXECUTION_ENVIRONMENT_CONTRACT_VERSION = "1.0"
 
 _WORKING_BASE_METHODS: frozenset[str] = frozenset({"read_file", "write_file", "list_files", "get_info"})
 
-_METHOD_CAPABILITIES: tuple[tuple[str, str], ...] = (
-    ("create_workspace", CAPABILITY_WORKSPACE_CREATE),
-    ("exec_command", CAPABILITY_WORKSPACE_EXEC),
-    ("exec_command_stream", CAPABILITY_WORKSPACE_EXEC),
-    ("read_file", CAPABILITY_WORKSPACE_FILE_READ),
-    ("list_files", CAPABILITY_WORKSPACE_FILE_READ),
-    ("get_info", CAPABILITY_WORKSPACE_FILE_READ),
-    ("write_file", CAPABILITY_WORKSPACE_FILE_WRITE),
-    ("destroy_workspace", CAPABILITY_WORKSPACE_TEARDOWN),
-    ("destroy_workspace_by_ref", CAPABILITY_WORKSPACE_TEARDOWN),
-    ("read_log_tail", CAPABILITY_LOG_TAIL),
-    ("apply_isolation", CAPABILITY_ISOLATION_ENFORCE),
+_PORT_CONTRACT_BASELINE: frozenset[str] = frozenset(
+    {
+        CAPABILITY_WORKSPACE_CREATE,
+        CAPABILITY_WORKSPACE_EXEC,
+        CAPABILITY_WORKSPACE_FILE_READ,
+        CAPABILITY_WORKSPACE_FILE_WRITE,
+        CAPABILITY_WORKSPACE_TEARDOWN,
+    },
+)
+
+_CAPABILITY_METHODS: dict[str, tuple[str, ...]] = {
+    CAPABILITY_WORKSPACE_CREATE: ("create_workspace",),
+    CAPABILITY_WORKSPACE_EXEC: ("exec_command", "exec_command_stream"),
+    CAPABILITY_WORKSPACE_FILE_READ: ("read_file", "list_files", "get_info"),
+    CAPABILITY_WORKSPACE_FILE_WRITE: ("write_file",),
+    CAPABILITY_WORKSPACE_TEARDOWN: ("destroy_workspace", "destroy_workspace_by_ref"),
+    CAPABILITY_LOG_TAIL: ("read_log_tail",),
+    CAPABILITY_ISOLATION_ENFORCE: ("apply_isolation",),
+}
+
+_OPTIONAL_CAPABILITY_METHODS: tuple[tuple[str, str], ...] = (
+    (CAPABILITY_LOG_TAIL, "read_log_tail"),
+    (CAPABILITY_ISOLATION_ENFORCE, "apply_isolation"),
 )
 
 
@@ -69,41 +80,50 @@ class RuntimeProviderAdapter:
         self._adapter_digest = adapter_digest
 
     @property
-    def provider(self) -> RuntimeProvider:
-        return self._provider
-
-    @property
     def adapter_identity(self) -> str:
         return self._adapter_identity
 
     def manifest(self) -> ExecutionEnvironmentCapabilityManifest:
-        capabilities = _observed_capabilities(self._provider)
+        optional = tuple(sorted(_declared_optional_capabilities(self._provider)))
+        supported = _PORT_CONTRACT_BASELINE | frozenset(optional)
         return ExecutionEnvironmentCapabilityManifest(
             port=EXECUTION_ENVIRONMENT_PORT,
             contract_version=self._contract_version,
             adapter_identity=self._adapter_identity,
             adapter_version=self._adapter_version,
             adapter_digest=self._adapter_digest,
-            required_capabilities=tuple(sorted(capabilities)),
-            optional_capabilities=(),
-            supported_capabilities=capabilities,
+            required_capabilities=tuple(sorted(_PORT_CONTRACT_BASELINE)),
+            optional_capabilities=optional,
+            supported_capabilities=supported,
         )
 
     def probe(self) -> CapabilityProbeResult:
+        declared = self.manifest().supported_capabilities
+        observed = frozenset(capability for capability in declared if _capability_available(self._provider, capability))
+        succeeded = bool(observed) or isinstance(self._provider, RuntimeProvider)
+        detail = "" if succeeded else "provider exposes no execution-environment capability method"
         return CapabilityProbeResult(
             port=EXECUTION_ENVIRONMENT_PORT,
             contract_version=self._contract_version,
-            observed_capabilities=_observed_capabilities(self._provider),
-            succeeded=True,
+            observed_capabilities=observed,
+            succeeded=succeeded,
+            detail=detail,
         )
 
 
-def _observed_capabilities(provider: RuntimeProvider) -> frozenset[str]:
-    capabilities: set[str] = set()
-    for method_name, capability in _METHOD_CAPABILITIES:
-        if _implements(provider, method_name):
-            capabilities.add(capability)
-    return frozenset(capabilities)
+def _declared_optional_capabilities(provider: object) -> frozenset[str]:
+    return frozenset(capability for capability, method_name in _OPTIONAL_CAPABILITY_METHODS if _class_overrides(provider, method_name))
+
+
+def _capability_available(provider: object, capability: str) -> bool:
+    return any(_implements(provider, method_name) for method_name in _CAPABILITY_METHODS[capability])
+
+
+def _class_overrides(provider: object, method_name: str) -> bool:
+    subclass_attr = getattr(type(provider), method_name, None)
+    if subclass_attr is None:
+        return False
+    return subclass_attr is not getattr(RuntimeProvider, method_name)
 
 
 def _implements(provider: object, method_name: str) -> bool:
