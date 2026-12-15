@@ -413,13 +413,14 @@ def _evaluate(database_url: str | None) -> tuple[str, str | None]:
     return report.state, report.message
 
 
-def main(argv: Sequence[str] | None = None) -> int:
+def main(argv: Sequence[str] | None = None) -> None:
     """Entrypoint for ``python -m farna.db.alignment``.
 
     ADR 072 Decision 1: the guard never refuses on skew.  Both modes report the
-    release distance (direction, distance, recovery guidance) and ALWAYS return
-    0 when the database is readable.  An unreadable database warns and returns 0
-    (fail-open, Decision 6), letting the migration runner report the real fault.
+    release distance (direction, distance, recovery guidance) and the process
+    always exits 0 (``main`` itself returns ``None``).  An unreadable database
+    warns and proceeds (fail-open, Decision 6), letting the migration runner
+    report the real fault.
 
     ``--report`` prints one verdict token (:data:`STATE_AHEAD` or
     :data:`STATE_OK`) on stdout for a caller that owns the migration decision,
@@ -443,21 +444,21 @@ def main(argv: Sequence[str] | None = None) -> int:
             sys.stderr.write(f"{evaluation.message}\n")
         sys.stdout.write(f"{evaluation.state}\n")
         sys.stdout.flush()
-        return 0
+        return
 
     if database_url is None:
         sys.stderr.write("WARNING: no DATABASE_ADMIN_URL/DATABASE_URL set; skipping the database/app release alignment check\n")
-        return 0
+        return
     evaluation = evaluate_alignment(database_url)
     if evaluation.message is None:
-        return 0
+        return
     if not evaluation.readable:
         sys.stderr.write(f"{evaluation.message}\n")
     else:
         sys.stdout.write(f"{evaluation.message}\n")
         sys.stdout.flush()
-    return 0
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    main()
+    raise SystemExit(0)

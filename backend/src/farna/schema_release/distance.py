@@ -102,34 +102,48 @@ def release_distance(database_release: str | None, image_release: str | None) ->
     if current == target:
         return SkewStatus(DIRECTION_ALIGNED, 0, True, "the database is at this release")
     current_known = current in RELEASE_VERSIONS
-    target_known = target in RELEASE_VERSIONS
-    if not current_known or not target_known:
-        current_key = _numeric_version_key(current)
-        target_key = _numeric_version_key(target)
-        if current_key is None or target_key is None or current_key == target_key:
-            if not current_known:
-                return _unknown(f"database release {current} is not covered by the released-version record, so the distance in releases is unknown")
-            return _unknown(f"image release {target} is not covered by the released-version record, so the distance in releases is unknown")
-        direction = DIRECTION_BEHIND if target_key > current_key else DIRECTION_AHEAD
-        return SkewStatus(
-            direction,
-            None,
-            False,
-            f"release distance unknown: {current} / {target} is not fully covered by this image's released-version record; direction {direction} inferred from version ordering",
-        )
-    current_index = RELEASE_VERSIONS.index(current)
-    target_index = RELEASE_VERSIONS.index(target)
-    delta = target_index - current_index
+    if not current_known or target not in RELEASE_VERSIONS:
+        return _uncovered_release_distance(current, target, current_known)
+    return _covered_release_distance(current, target)
+
+
+def _uncovered_release_distance(current: str, target: str, current_known: bool) -> SkewStatus:
+    """Distance when one side is outside this image's released-version record."""
+    current_key = _numeric_version_key(current)
+    target_key = _numeric_version_key(target)
+    if current_key is None or target_key is None or current_key == target_key:
+        return _uncovered_unknown(current, target, current_known)
+    direction = DIRECTION_BEHIND if target_key > current_key else DIRECTION_AHEAD
+    return SkewStatus(
+        direction,
+        None,
+        False,
+        f"release distance unknown: {current} / {target} is not fully covered by this image's released-version record; direction {direction} inferred from version ordering",
+    )
+
+
+def _uncovered_unknown(current: str, target: str, current_known: bool) -> SkewStatus:
+    """Unknown distance naming whichever side the record does not cover."""
+    if not current_known:
+        return _unknown(f"database release {current} is not covered by the released-version record, so the distance in releases is unknown")
+    return _unknown(f"image release {target} is not covered by the released-version record, so the distance in releases is unknown")
+
+
+def _covered_release_distance(current: str, target: str) -> SkewStatus:
+    """Exact release distance when both releases are in the record."""
+    delta = RELEASE_VERSIONS.index(target) - RELEASE_VERSIONS.index(current)
     direction = DIRECTION_BEHIND if delta > 0 else DIRECTION_AHEAD
     distance = abs(delta)
-    supported = distance <= SUPPORTED_ROLLOVER_DISTANCE
+    return SkewStatus(direction, distance, distance <= SUPPORTED_ROLLOVER_DISTANCE, _distance_detail(direction, distance))
+
+
+def _distance_detail(direction: str, distance: int) -> str:
+    """The support-claim detail for an exact release distance."""
     if distance == 1:
-        detail = "the adjacent release - the only distance supported and rehearsed (an upgrade path behind, the rollover ahead)"
-    elif direction == DIRECTION_AHEAD:
-        detail = "this image boots and serves a database ahead of its schema, skipping the migration it does not own; beyond the adjacent release this is best effort, and an intervening contraction can cause a runtime query error"
-    else:
-        detail = "the migration chain runs forward; beyond the adjacent release this is best effort, and an intervening contraction can cause a runtime query error"
-    return SkewStatus(direction, distance, supported, detail)
+        return "the adjacent release - the only distance supported and rehearsed (an upgrade path behind, the rollover ahead)"
+    if direction == DIRECTION_AHEAD:
+        return "this image boots and serves a database ahead of its schema, skipping the migration it does not own; beyond the adjacent release this is best effort, and an intervening contraction can cause a runtime query error"
+    return "the migration chain runs forward; beyond the adjacent release this is best effort, and an intervening contraction can cause a runtime query error"
 
 
 #: Backwards-compatible name: the preflight historically called this ``skew_status``.

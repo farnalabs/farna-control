@@ -223,7 +223,7 @@ def test_main_ahead_reports_distance_and_proceeds(tmp_path: Path, monkeypatch: p
 
     status = alignment.main([])
 
-    assert status == 0
+    assert status is None
     captured = capsys.readouterr()
     assert "DATABASE AHEAD" in captured.out
     assert "by 1 release(s)" in captured.out
@@ -244,7 +244,7 @@ def test_main_behind_reports_distance_and_proceeds(tmp_path: Path, monkeypatch: 
 
     status = alignment.main([])
 
-    assert status == 0
+    assert status is None
     captured = capsys.readouterr()
     assert "DATABASE BEHIND" in captured.out
     assert "by 2 release(s)" in captured.out
@@ -256,7 +256,7 @@ def test_main_at_head_proceeds(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) 
     monkeypatch.setenv("DATABASE_ADMIN_URL", url)
     monkeypatch.setattr(alignment, "release_revision_ids", lambda: frozenset({"0001_baseline", "0002_head"}))
 
-    assert alignment.main([]) == 0
+    assert alignment.main([]) is None
 
 
 def test_main_behind_proceeds_to_the_migrate_step(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -269,7 +269,7 @@ def test_main_behind_proceeds_to_the_migrate_step(tmp_path: Path, monkeypatch: p
     monkeypatch.setenv("DATABASE_ADMIN_URL", url)
     monkeypatch.setattr(alignment, "release_revision_ids", lambda: frozenset({"0001_baseline", "0002_head"}))
 
-    assert alignment.main([]) == 0
+    assert alignment.main([]) is None
 
 
 def test_main_prefers_admin_url_to_runtime_url(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
@@ -280,7 +280,7 @@ def test_main_prefers_admin_url_to_runtime_url(tmp_path: Path, monkeypatch: pyte
     monkeypatch.setattr(alignment, "release_revision_ids", lambda: frozenset({"0001_baseline"}))
     monkeypatch.setattr(alignment, "app_version", lambda: "0.4.9")
 
-    assert alignment.main([]) == 0
+    assert alignment.main([]) is None
     assert "DATABASE AHEAD" in capsys.readouterr().out
 
 
@@ -288,7 +288,7 @@ def test_main_without_database_url_proceeds_with_warning(monkeypatch: pytest.Mon
     monkeypatch.delenv("DATABASE_ADMIN_URL", raising=False)
     monkeypatch.delenv("DATABASE_URL", raising=False)
 
-    assert alignment.main([]) == 0
+    assert alignment.main([]) is None
     assert "skipping" in capsys.readouterr().err
 
 
@@ -298,7 +298,7 @@ def test_main_unreadable_database_proceeds_with_warning(tmp_path: Path, monkeypa
     monkeypatch.setenv("DATABASE_ADMIN_URL", f"sqlite:///{tmp_path.as_posix()}/missing-dir/nope.db")
     monkeypatch.delenv("DATABASE_URL", raising=False)
 
-    assert alignment.main([]) == 0
+    assert alignment.main([]) is None
     stderr = capsys.readouterr().err
     assert "skipped" in stderr
     assert "could not read" in stderr
@@ -312,7 +312,7 @@ def test_main_unreadable_release_identity_does_not_refuse_skew(tmp_path: Path, m
     monkeypatch.delenv("DATABASE_URL", raising=False)
     monkeypatch.setattr(alignment, "release_revision_ids", lambda: frozenset({"0001_baseline"}))
 
-    assert alignment.main([]) == 0
+    assert alignment.main([]) is None
     out = capsys.readouterr().out
     assert "DATABASE AHEAD" in out
     assert "release distance unknown" in out
@@ -324,7 +324,7 @@ def test_main_malformed_database_url_proceeds_with_warning(monkeypatch: pytest.M
     monkeypatch.setenv("DATABASE_ADMIN_URL", "postgresql+psycopg://u:p@db:not-a-port/farna_control")
     monkeypatch.delenv("DATABASE_URL", raising=False)
 
-    assert alignment.main([]) == 0
+    assert alignment.main([]) is None
     assert "skipped" in capsys.readouterr().err
 
 
@@ -435,7 +435,7 @@ def test_report_mode_ahead_prints_ahead_and_returns_zero(tmp_path: Path, monkeyp
 
     status = alignment.main(["--report"])
 
-    assert status == 0
+    assert status is None
     captured = capsys.readouterr()
     assert captured.out == f"{alignment.STATE_AHEAD}\n"
     # The loud human reason is preserved on stderr for the entrypoint's log.
@@ -451,7 +451,7 @@ def test_report_mode_ahead_reports_the_distance_on_stderr(tmp_path: Path, monkey
     monkeypatch.setattr(alignment, "release_revision_ids", lambda: frozenset({"0378_hitl_claims_pending_expiry_redrive"}))
     monkeypatch.setattr(alignment, "app_version", lambda: "0.4.9")
 
-    assert alignment.main(["--report"]) == 0
+    assert alignment.main(["--report"]) is None
     captured = capsys.readouterr()
     assert captured.out == f"{alignment.STATE_AHEAD}\n"
     assert "DATABASE AHEAD" in captured.err
@@ -465,7 +465,7 @@ def test_report_mode_behind_prints_ok_and_logs_distance(tmp_path: Path, monkeypa
     monkeypatch.setattr(alignment, "release_revision_ids", lambda: frozenset({"0376_run_events"}))
     monkeypatch.setattr(alignment, "app_version", lambda: "0.4.10")
 
-    assert alignment.main(["--report"]) == 0
+    assert alignment.main(["--report"]) is None
     captured = capsys.readouterr()
     assert captured.out == f"{alignment.STATE_OK}\n"
     assert "DATABASE BEHIND" in captured.err
@@ -477,7 +477,7 @@ def test_report_mode_at_head_prints_ok(tmp_path: Path, monkeypatch: pytest.Monke
     monkeypatch.setenv("DATABASE_ADMIN_URL", url)
     monkeypatch.setattr(alignment, "release_revision_ids", lambda: frozenset({"0001_baseline", "0002_head"}))
 
-    assert alignment.main(["--report"]) == 0
+    assert alignment.main(["--report"]) is None
     assert capsys.readouterr().out == f"{alignment.STATE_OK}\n"
 
 
@@ -486,7 +486,7 @@ def test_report_mode_unreadable_prints_ok_with_warning(tmp_path: Path, monkeypat
     monkeypatch.setenv("DATABASE_ADMIN_URL", f"sqlite:///{tmp_path.as_posix()}/missing-dir/nope.db")
     monkeypatch.delenv("DATABASE_URL", raising=False)
 
-    assert alignment.main(["--report"]) == 0
+    assert alignment.main(["--report"]) is None
     captured = capsys.readouterr()
     assert captured.out == f"{alignment.STATE_OK}\n"
     assert "skipped" in captured.err
@@ -496,7 +496,7 @@ def test_report_mode_without_a_url_prints_ok_with_warning(monkeypatch: pytest.Mo
     monkeypatch.delenv("DATABASE_ADMIN_URL", raising=False)
     monkeypatch.delenv("DATABASE_URL", raising=False)
 
-    assert alignment.main(["--report"]) == 0
+    assert alignment.main(["--report"]) is None
     captured = capsys.readouterr()
     assert captured.out == f"{alignment.STATE_OK}\n"
     assert "could not run" in captured.err
@@ -508,7 +508,7 @@ def test_default_mode_never_refuses_ahead(tmp_path: Path, monkeypatch: pytest.Mo
     monkeypatch.setenv("DATABASE_ADMIN_URL", url)
     monkeypatch.setattr(alignment, "release_revision_ids", lambda: frozenset({"0001_baseline"}))
 
-    assert alignment.main([]) == 0
+    assert alignment.main([]) is None
     assert "DATABASE AHEAD" in capsys.readouterr().out
 
 
@@ -520,7 +520,7 @@ def test_main_aligned_clean_is_quiet(tmp_path: Path, monkeypatch: pytest.MonkeyP
     monkeypatch.setattr(alignment, "release_revision_ids", lambda: frozenset({"0001_baseline"}))
     monkeypatch.setattr(alignment, "app_version", lambda: "0.4.10")
 
-    assert alignment.main([]) == 0
+    assert alignment.main([]) is None
     captured = capsys.readouterr()
     assert not captured.out
     assert not captured.err
