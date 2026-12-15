@@ -251,3 +251,28 @@ def test_build_exec_runtime_skips_streaming_writer_without_attempt_key() -> None
         runtime = _build_exec_runtime(state)
     assert state.streaming_writer_instance is None
     assert runtime.watchdog is not None
+
+
+async def test_read_output_json_without_cmd_result_skips_the_provider_read() -> None:
+    """A stall/timeout (``cmd_result is None``) never reads output.json.
+
+    The helper's defensive false arm leaves the dispatch state's
+    ``output_json`` untouched and returns empty raw/error strings; the
+    stall/timeout terminal raise happens in the preceding phase.
+    """
+    read = AsyncMock(side_effect=AssertionError("a no-result command must not read output.json"))
+    state = _state(output_json={"status": "completed"})
+    with patch.object(node_provider_seams, "_read_file_via_provider", new=read):
+        raw_output, output_read_error = await nr._sandbox_read_output_json(
+            state,
+            cmd_result=None,
+            node_id="n1",
+            command_error="timed out",
+            sandbox_timeout=60,
+            start_time=0.0,
+            _resolved_provider="e2b",
+        )
+    assert raw_output == ""
+    assert output_read_error == ""
+    assert state.output_json == {"status": "completed"}
+    read.assert_not_awaited()

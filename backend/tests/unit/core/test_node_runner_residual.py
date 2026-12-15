@@ -2921,6 +2921,17 @@ def test_format_sandbox_provider_error_no_probe_returns_message_text():
     assert msg == "400: bad timeout"
 
 
+def test_format_sandbox_provider_error_matching_type_without_response_keeps_message():
+    """A matching provider type with no ``response`` attribute keeps the bare message."""
+
+    class _ProviderError(Exception):
+        pass
+
+    exc = _ProviderError("400: bad")
+    msg = nr._format_sandbox_provider_error(exc, provider_exc_type=_ProviderError)
+    assert msg == "400: bad"
+
+
 def test_format_sandbox_provider_error_truncates_to_max_error_msg():
     exc = RuntimeError("x" * (nr._MAX_ERROR_MSG + 500))
     msg = nr._format_sandbox_provider_error(exc)
