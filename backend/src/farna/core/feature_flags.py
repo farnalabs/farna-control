@@ -40,6 +40,14 @@ class FeatureFlag:
     # route (``api/routes/admin_org_feature_flags.py``) refuses a paid-tier flag
     # regardless of this value.
     org_admin_settable: bool = False
+    # FAR-3323: whether the INSTANCE layer makes this flag available on this
+    # install. Mirrors ``feature_flag_catalog.is_active`` (the per-install
+    # operator kill switch read into ``FeatureFlagRegistry._inactive_flags``).
+    # ``False`` only for an explicit instance kill; an entitlement miss or a
+    # code default-off flag is still available here (that is the DEFAULT layer).
+    # Provenance is derived from THIS field, never from ``currently_active``,
+    # which also folds entitlement, default-OFF and overrides.
+    instance_available: bool = True
 
     @property
     def tier(self) -> str:
@@ -70,10 +78,11 @@ class FlagResolution:
     """The single authoritative effective state of one flag, with provenance.
 
     ``active`` is the effective on/off; ``source`` is one of
-    ``FLAG_SOURCE_INSTANCE`` (the instance layer decided it — a system-level
+    ``FLAG_SOURCE_INSTANCE`` (the instance layer decided it — the per-install
+    kill switch ``feature_flag_catalog.is_active`` or a system-level test
     override), ``FLAG_SOURCE_ORGANISATION`` (an organisation
     ``feature_overrides`` entry decided it), or ``FLAG_SOURCE_DEFAULT``
-    (neither override applies; the tier/entitlement/default state stands).
+    (neither override applies; the tier/entitlement/default-OFF state stands).
     """
 
     active: bool
@@ -430,6 +439,10 @@ class CommunityTier:
             return False
         return flag.currently_active
 
+    def instance_available(self, name: str) -> bool:
+        """Whether the INSTANCE layer leaves ``name`` available on this install."""
+        return self._registry.is_instance_available(name)
+
     def list_enabled_features(self) -> list[FeatureFlag]:
         return [f for f in self._registry.list_flags() if f.currently_active and f.name not in HARD_DISABLED_FLAGS]
 
@@ -471,6 +484,10 @@ class LicenseKeyTier:
             return False
         return flag.currently_active or name in self._features
 
+    def instance_available(self, name: str) -> bool:
+        """Whether the INSTANCE layer leaves ``name`` available on this install."""
+        return self._registry.is_instance_available(name)
+
     def list_enabled_features(self) -> list[FeatureFlag]:
         return [f for f in self._registry.list_flags() if (f.currently_active or f.name in self._features) and f.name not in HARD_DISABLED_FLAGS]
 
@@ -500,6 +517,8 @@ class PlanContext(Protocol):
     def list_enabled_features(self) -> list[FeatureFlag]: ...
 
     def list_all_features(self) -> list[FeatureFlag]: ...
+
+    def instance_available(self, name: str) -> bool: ...
 
     def tier(self) -> str: ...
 
@@ -562,6 +581,10 @@ class DbPlanContext:
     def list_all_features(self) -> list[FeatureFlag]:
         """Every known flag (active and inactive); licence features are folded in by ``from_db``."""
         return self._registry.list_flags()
+
+    def instance_available(self, name: str) -> bool:
+        """Whether the INSTANCE layer leaves ``name`` available on this install."""
+        return self._registry.is_instance_available(name)
 
 
 def _verified_license_key(raw_key: str, error_log: str) -> LicenseData | None:
@@ -799,6 +822,7 @@ def resolve_flag_layers(
     org_override: bool | None,
     hard_disabled: bool = False,
     org_overridable: bool = True,
+    instance_killed: bool = False,
 ) -> FlagResolution:
     """The ONE flag resolver: compose the two layers rather than chain them.
 
@@ -809,12 +833,19 @@ def resolve_flag_layers(
     admin page and the navigation reported the organisation's value while the
     engine enforced the system's value — a silent disagreement.
 
+    FAR-3323: the instance layer has two durable/override forms — the
+    per-install kill switch (``feature_flag_catalog.is_active = false``,
+    passed as ``instance_killed``) and the test-only system override
+    (``system_override``). Both are the instance GATE and report source
+    ``instance``; an entitlement miss or code default-OFF (``instance_active``
+    false with neither kill) stays source ``default``.
+
     The two layers COMPOSE:
 
-    * The **instance** layer is a gate (``instance_active`` / ``system_override``
-      — is the flag available on this instance at all). A system kill switch
-      (``system_override is False``) turns the flag off for EVERYONE, whatever
-      the organisation has chosen.
+    * The **instance** layer is a gate (``instance_killed`` / ``system_override``
+      — is the flag available on this instance at all). An instance kill
+      (``instance_killed`` or ``system_override is False``) turns the flag off
+      for EVERYONE, whatever the organisation has chosen.
     * The **organisation** layer is a position (Off / Available / On). Within an
       available instance an explicit org override decides the outcome, so an
       org can still turn a feature off (and can still opt a default-OFF flag on).
@@ -825,30 +856,39 @@ def resolve_flag_layers(
     layer, and ``org_overridable is False`` (``NON_ORG_OVERRIDABLE_FLAGS``)
     ignores the org position so the payload keeps the flag's default state.
 
-    One sentence: a system kill switch disables the flag for everyone,
-    otherwise an organisation position decides Off or On within the instance,
-    and with no organisation position the instance value stands.
+    One sentence: an instance kill disables the flag for everyone, otherwise an
+    organisation position decides Off or On within the instance, and with no
+    organisation position the instance value stands.
     """
     if hard_disabled:
         return FlagResolution(active=False, source=FLAG_SOURCE_DEFAULT)
     if system_override is False:
         return FlagResolution(active=False, source=FLAG_SOURCE_INSTANCE)
+    if system_override is True:
+        # The test-only force-on opens the instance gate; the org position still
+        # decides inside it (a force-on never erases an org OFF).
+        if org_overridable and org_override is not None:
+            return FlagResolution(active=org_override, source=FLAG_SOURCE_ORGANISATION)
+        return FlagResolution(active=True, source=FLAG_SOURCE_INSTANCE)
+    if instance_killed:
+        # The durable per-install kill switch closes the gate for every org.
+        return FlagResolution(active=False, source=FLAG_SOURCE_INSTANCE)
     if org_overridable and org_override is not None:
         return FlagResolution(active=org_override, source=FLAG_SOURCE_ORGANISATION)
-    if system_override is True:
-        return FlagResolution(active=True, source=FLAG_SOURCE_INSTANCE)
     return FlagResolution(active=instance_active, source=FLAG_SOURCE_DEFAULT)
 
 
 def system_override_for(flag_name: str) -> bool | None:
-    """The current SYSTEM-level (instance) override for a flag, or ``None``.
+    """The current TEST-ONLY system override for a flag, or ``None``.
 
-    Reads the registry's process-global ``_overrides`` map (a ``ClassVar``,
-    shared across every registry instance) so a context-only reader — the plan
-    bootstrap and the org-admin list hold a ``PlanContext``, not a registry —
-    can still see the instance layer the same resolver composes. ``set_override``
-    writes this same map, so the value here and ``flag.currently_active`` (which
-    ``_refresh`` already folds the override into) agree.
+    FAR-3323: the production instance layer is the durable per-install kill
+    switch in ``feature_flag_catalog.is_active`` (read into
+    ``FeatureFlagRegistry._inactive_flags`` / ``FeatureFlag.instance_available``
+    and written by ``PUT /api/v1/admin/feature-flags/{flag_name}/instance-availability``).
+    This helper reads the in-memory, process-global ``_overrides`` map — a
+    test-only seam with no production writer — so a context-only reader that
+    holds a ``PlanContext`` can still compose the test override the same way the
+    resolver does. In production it always resolves to ``None``.
     """
     return FeatureFlagRegistry._overrides.get(flag_name)
 
@@ -857,17 +897,24 @@ def resolve_flag_state(
     flag_name: str,
     instance_active: bool,
     org_override: bool | None,
+    *,
+    instance_killed: bool = False,
 ) -> FlagResolution:
     """Compose ONE named flag's instance state with an org position.
 
-    The shared entry point for every reader that holds only a flag name plus an
-    already-resolved instance value — the system-admin list, the MCP gate and the
-    MCP list — so they compose the two layers EXACTLY as the plan payload and
-    ``resolve_flag`` do, per FAR-3312, so every reader composes the layers the same
-    way. ``instance_active`` is the registry's folded
-    value (a system override already applied); the layer is re-applied here so a
-    system kill switch still wins over an organisation position, closing the
-    silent divergence where an org override re-enabled a system-killed flag.
+    The shared entry point for every reader that holds a flag name plus an
+    already-resolved instance value — the system-admin list, the MCP gate, the
+    MCP list and the plan payload — so they compose the two layers EXACTLY as
+    ``resolve_flag`` does, per FAR-3312, so every reader composes the layers the
+    same way. ``instance_active`` is the registry's folded value (a system
+    override already applied); ``instance_killed`` is the instance layer's
+    catalog kill switch (``not flag.instance_available``), which is a gate and
+    therefore beats an organisation enable. Both close the gate and
+    report source ``instance``; an entitlement miss stays source ``default``.
+
+    Prefer :func:`resolve_flag_for_flag` or :func:`resolve_flag_for_plan` in
+    production readers: they derive ``instance_killed`` from the flag/context
+    itself so the instance layer cannot be forgotten and bypassed.
     """
     return resolve_flag_layers(
         instance_active=instance_active,
@@ -875,7 +922,98 @@ def resolve_flag_state(
         org_override=org_override,
         hard_disabled=flag_name in HARD_DISABLED_FLAGS,
         org_overridable=flag_name not in NON_ORG_OVERRIDABLE_FLAGS,
+        instance_killed=instance_killed,
     )
+
+
+def _plan_context_instance_available(plan_ctx: PlanContext, flag_name: str) -> bool:
+    """The instance-layer availability for ``flag_name`` from a plan context.
+
+    Real contexts implement :meth:`PlanContext.instance_available`; a bare
+    MagicMock test double auto-answers every attribute with a Mock, so only a
+    real bool is accepted as an instance-layer answer and anything else falls
+    back to "available" (the pre-instance-layer behaviour for legacy doubles).
+    """
+    getter = getattr(plan_ctx, "instance_available", None)
+    if not callable(getter):
+        return True
+    answer = getter(flag_name)
+    if isinstance(answer, bool):
+        return answer
+    return True
+
+
+def resolve_flag_for_flag(flag: FeatureFlag, org_override: bool | None = None) -> FlagResolution:
+    """Compose the two flag layers for an already-resolved ``FeatureFlag``.
+
+    Reads the instance layer from ``flag.instance_available`` (never from
+    ``flag.currently_active``), so an instance kill beats an org enable. Use
+    this instead of calling ``resolve_flag_state`` with a separate parameter:
+    the instance layer cannot be omitted and silently bypassed.
+    """
+    return resolve_flag_state(
+        flag.name,
+        flag.currently_active,
+        org_override,
+        instance_killed=flag.instance_available is False,
+    )
+
+
+def resolve_flag_for_plan(
+    plan_ctx: PlanContext,
+    flag_name: str,
+    org_override: bool | None = None,
+    *,
+    instance_active: bool | None = None,
+) -> FlagResolution:
+    """Compose the two flag layers for a plan context, ALWAYS reading the
+    instance layer from the context itself.
+
+    The shared instance-aware reader for callers that hold a ``PlanContext``
+    rather than a ``FeatureFlag`` (the REST org gate, the MCP gate and the MCP
+    list). The catalog kill switch is derived from
+    ``plan_ctx.instance_available`` so no caller can forget it and let an
+    organisation override bypass an instance kill.
+    """
+    active = plan_ctx.feature_enabled(flag_name) if instance_active is None else instance_active
+    return resolve_flag_state(
+        flag_name,
+        active,
+        org_override,
+        instance_killed=not _plan_context_instance_available(plan_ctx, flag_name),
+    )
+
+
+async def _catalog_rows(session: Any) -> list[dict[str, Any]]:
+    """Read the feature-flag catalog rows, honouring an active transaction.
+
+    Callers using ``autobegin=False`` sessions (the DI default) must not issue
+    a bare ``session.execute``; wrap the read in an explicit transaction unless
+    the caller already opened one.
+    """
+    from farna.db.crud.tier_catalog import list_feature_flags
+
+    in_transaction = session.in_transaction()
+    if asyncio.iscoroutine(in_transaction):
+        in_transaction = await in_transaction
+    if in_transaction:
+        return await list_feature_flags(session)
+    async with session.begin():
+        return await list_feature_flags(session)
+
+
+async def catalog_instance_availability(session: Any, flag_name: str) -> bool:
+    """Whether the durable catalog leaves ``flag_name`` available on this install.
+
+    Reads ``feature_flag_catalog.is_active`` (the instance kill switch). A
+    missing catalog row is treated as available, matching the hardcoded-catalog
+    fallback in ``FeatureFlagRegistry.load_from_db``; only an explicit
+    ``is_active=false`` row kills the flag.
+    """
+    for row in await _catalog_rows(session):
+        if row["name"] == flag_name:
+            return bool(row["is_active"])
+    return True
 
 
 def effective_flag_resolutions(
@@ -897,7 +1035,10 @@ def effective_flag_resolutions(
         if flag.name in internal_and_retired:
             continue
         org_override = org_overrides.get(flag.name) if org_overrides and flag.name in org_overrides else None
-        resolution = resolve_flag_state(flag.name, flag.currently_active, org_override)
+        # FAR-3323: provenance comes from the instance layer's own availability
+        # (catalog ``is_active``), never from ``currently_active``, which also
+        # folds entitlement and default-OFF.
+        resolution = resolve_flag_for_flag(flag, org_override)
         # Keep the original flag object when the resolver leaves its state
         # unchanged (the pre-FAR-3312 no-override path did), and copy only when
         # the effective value differs so the plan context's registry state is
@@ -970,6 +1111,13 @@ class FeatureFlagRegistry:
     longer fail to reach an existing install (FAR-2604).
     """
 
+    # TEST-ONLY instance override seam. The PRODUCTION instance layer
+    # is the durable per-install kill switch in ``feature_flag_catalog.is_active``
+    # (read into ``_inactive_flags`` / ``FeatureFlag.instance_available``, written
+    # by ``PUT /api/v1/admin/feature-flags/{flag_name}/instance-availability``).
+    # This process-global in-memory map has no production caller; it stays
+    # because the test suite drives instance-layer precedence through
+    # ``set_override`` / ``clear_override`` / ``get_override``.
     _overrides: ClassVar[dict[str, bool]] = {}
 
     def __init__(
@@ -985,6 +1133,12 @@ class FeatureFlagRegistry:
         # so a per-capability key keeps granting only what it names.
         self._entitlements = frozenset(entitlements) if entitlements is not None else granted_entitlements(current_tier)
         self._flags = [FeatureFlag(**asdict(f)) for f in _KNOWN_FLAGS]
+        self._inactive_flags: set[str] = set()
+        # The process-global registry is used by readers that hold only a flag
+        # name (no request-scoped PlanContext). Those readers must still see
+        # the durable catalog instance kill switch, so resolve_flag_resolution
+        # refreshes the catalog availability from the DB before composing.
+        self._catalog_backed = False
         self._refresh()
 
     @property
@@ -1005,12 +1159,14 @@ class FeatureFlagRegistry:
             self._tier_rank = {t["tier_id"]: t["rank"] for t in db_tiers}
 
         db_flags = await list_feature_flags(session)
+        self._inactive_flags = set()
         if db_flags:
             # Keep ALL catalog rows, including ``is_active=false`` ones, so the
-            # admin UI can list and toggle them. Rows seeded inactive (e.g. the
-            # Inactive catalog flags are tracked in
+            # admin UI can list and toggle them. Rows marked inactive in the
+            # catalog (``is_active=false`` — the per-install operator kill
+            # switch, written by the instance-availability route) are tracked in
             # ``_inactive_flags`` and stay ``currently_active=False`` in
-            # ``_refresh`` unless an override exists.
+            # ``_refresh`` unless a test override exists.
             self._flags = [
                 FeatureFlag(
                     name=f["name"],
@@ -1028,6 +1184,10 @@ class FeatureFlagRegistry:
                     # ``ORG_ADMIN_SETTABLE_FLAGS`` and therefore defaults to
                     # system-admin-only (fail closed).
                     org_admin_settable=f["name"] in ORG_ADMIN_SETTABLE_FLAGS,
+                    # FAR-3323: carry the catalog kill switch so readers can
+                    # derive instance provenance WITHOUT mistaking an
+                    # entitlement miss for an instance kill.
+                    instance_available=bool(f["is_active"]),
                 )
                 for f in db_flags
             ]
@@ -1052,6 +1212,44 @@ class FeatureFlagRegistry:
             async with session.begin():
                 await self._load_catalog(session)
         self._refresh()
+
+    def _apply_catalog_availability(self, catalog_rows: list[dict[str, Any]]) -> None:
+        """Apply the catalog kill switch to this registry's instance layer."""
+        killed = {row["name"] for row in catalog_rows if not row["is_active"]}
+        self._inactive_flags = killed
+        for flag in self._flags:
+            flag.instance_available = flag.name not in killed
+        self._refresh()
+
+    async def refresh_catalog_availability(self, *, raise_on_error: bool = False) -> None:
+        """Re-read the catalog kill switch from the DB for a global registry.
+
+        The global registry has no request-scoped session and must not serve a
+        stale instance layer: a kill written by another worker takes effect on
+        the next resolution. Returns after updating ``_inactive_flags`` and each
+        flag's ``instance_available`` / ``currently_active``.
+
+        An unreadable catalog is a best-effort fallback to the code registry
+        with a warning, EXCEPT on strict enforcement paths (``raise_on_error``)
+        where the error propagates so the caller can fail closed.
+        """
+        from sqlalchemy.ext.asyncio import AsyncSession
+
+        from farna.api.dependencies import get_or_create_engine
+        from farna.settings import get_settings
+
+        try:
+            engine = get_or_create_engine(get_settings())
+            async with AsyncSession(engine, autobegin=False) as session:
+                rows = await _catalog_rows(session)
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            logger.warning("feature_flags.catalog_availability_refresh_failed", exc_info=True)
+            if raise_on_error:
+                raise
+            return
+        self._apply_catalog_availability(rows)
 
     @classmethod
     async def from_db(
@@ -1154,15 +1352,33 @@ class FeatureFlagRegistry:
                 return flag
         return None
 
+    def is_instance_available(self, name: str) -> bool:
+        """Whether the INSTANCE layer leaves ``name`` available on this install.
+
+        ``False`` only when the durable per-install kill switch
+        (``feature_flag_catalog.is_active = false``, loaded into
+        ``_inactive_flags``) killed the flag. An entitlement miss or a code
+        default-OFF flag is not an instance kill. Provenance is derived from
+        this layer, never from ``currently_active``.
+        """
+        return name not in self._inactive_flags
+
     def set_override(self, name: str, enabled: bool) -> None:
+        """TEST-ONLY in-memory override; no production caller writes it.
+
+        The production instance layer is the durable catalog kill switch
+        (``feature_flag_catalog.is_active``), not this process-global map.
+        """
         self._overrides[name] = enabled
         self._refresh()
 
     def clear_override(self, name: str) -> None:
+        """TEST-ONLY: clear an in-memory override written by ``set_override``."""
         self._overrides.pop(name, None)
         self._refresh()
 
     def get_override(self, name: str) -> bool | None:
+        """TEST-ONLY: read the in-memory override map (``None`` in production)."""
         return self._overrides.get(name)
 
     def tier_gap_flags(self) -> list[FeatureFlag]:
@@ -1235,13 +1451,18 @@ class FeatureFlagRegistry:
         system_override = self._overrides.get(flag_name)
         hard_disabled = flag_name in HARD_DISABLED_FLAGS
         org_overridable = flag_name not in NON_ORG_OVERRIDABLE_FLAGS
+        if self._catalog_backed:
+            await self.refresh_catalog_availability(raise_on_error=raise_on_error)
+        instance_killed = not self.is_instance_available(flag_name)
 
         # The org layer can only change the outcome when the instance has not
-        # already decided it (hard-disabled or a system kill switch). Reading it
-        # only then keeps the strict ``raise_on_error`` path from raising for a
-        # flag the instance has definitively resolved.
+        # already decided it (hard-disabled, a system kill switch, or the
+        # catalog instance kill with no test force-on). Reading it only then
+        # keeps the strict ``raise_on_error`` path from raising for a flag the
+        # instance has definitively resolved.
         org_override: bool | None = None
-        if org_id is not None and org_overridable and not hard_disabled and system_override is not False:
+        instance_gate_closed = system_override is False or (instance_killed and system_override is not True)
+        if org_id is not None and org_overridable and not hard_disabled and not instance_gate_closed:
             org_override = await self._get_org_override(flag_name, org_id, raise_on_error=raise_on_error)
 
         flag = next((f for f in self._flags if f.name == flag_name), None)
@@ -1252,6 +1473,7 @@ class FeatureFlagRegistry:
             org_override=org_override,
             hard_disabled=hard_disabled,
             org_overridable=org_overridable,
+            instance_killed=instance_killed,
         )
 
     async def _override_from_entity(
@@ -1347,6 +1569,7 @@ def get_registry() -> FeatureFlagRegistry:
     global _registry
     if _registry is None:
         _registry = FeatureFlagRegistry(current_tier="community")
+        _registry._catalog_backed = True
     return _registry
 
 
