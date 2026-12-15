@@ -40,12 +40,12 @@ import subprocess
 import sys
 import tempfile
 import time
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from importlib.machinery import SourceFileLoader
 from importlib.util import module_from_spec, spec_from_loader
 from pathlib import Path
 from types import ModuleType
-from typing import Any
+from typing import Any, NoReturn
 
 TOOL_VERSION = 1
 DEFAULT_BASE = "origin/main"
@@ -53,8 +53,10 @@ DEFAULT_MAX_FILES = 40
 DEFAULT_TIME_BUDGET_SECONDS = 600
 DEFAULT_PER_FILE_TIMEOUT = 120
 
-PRODUCT_PREFIXES = ("backend/src/", "frontend/src/")
+BACKEND_SRC_PREFIX = "backend/src/"
 FRONTEND_SRC_PREFIX = "frontend/src/"
+BACKEND_TESTS_PREFIX = "backend/tests/"
+PRODUCT_PREFIXES = (BACKEND_SRC_PREFIX, FRONTEND_SRC_PREFIX)
 MIGRATIONS_PREFIX = "backend/src/farna/db/migrations/versions/"
 SCHEMA_TS = "frontend/src/lib/api/schema.ts"
 MANIFEST = "frontend/src/manifest.yaml"
@@ -80,7 +82,7 @@ DEFERRED_SUITES: dict[str, str] = {
 
 #: Test roots an advisory history recommendation may name.  A history entry is
 #: never executed and never narrows the static selection.
-HISTORY_TEST_ROOTS = ("backend/tests/", "frontend/src/", "frontend/tests/")
+HISTORY_TEST_ROOTS = (BACKEND_TESTS_PREFIX, FRONTEND_SRC_PREFIX, "frontend/tests/")
 
 _WINDOWS_ABSOLUTE_RE = re.compile(r"^(?:[A-Za-z]:[\\/]|\\\\)")
 _I18N_CALL_RE = re.compile(r"(?:\$t|(?<![.$\w])t)\(\s*['\"]([A-Za-z0-9_.-]+)['\"]\s*[,)]")
@@ -280,11 +282,11 @@ def _load_affected(repo: Path) -> ModuleType | None:
 
 def _changed_test_sources(changed: list[str]) -> list[str]:
     """Python files under backend/tests, including conftest support modules."""
-    return [path for path in changed if path.startswith("backend/tests/") and path.endswith(".py")]
+    return [path for path in changed if path.startswith(BACKEND_TESTS_PREFIX) and path.endswith(".py")]
 
 
 def _changed_test_files(changed: list[str]) -> list[str]:
-    return [path for path in changed if path.startswith("backend/tests/") and path.endswith(".py") and Path(path).name not in {"conftest.py", "__init__.py"} and (Path(path).name.startswith("test_") or Path(path).name.endswith("_test.py"))]
+    return [path for path in changed if path.startswith(BACKEND_TESTS_PREFIX) and path.endswith(".py") and Path(path).name not in {"conftest.py", "__init__.py"} and (Path(path).name.startswith("test_") or Path(path).name.endswith("_test.py"))]
 
 
 def _is_frontend_test_spec(path: str) -> bool:
@@ -356,6 +358,22 @@ def _import_keys_for_source(source_rel: str) -> set[str]:
     return keys
 
 
+def _spec_imports(repo: Path, specs: list[str]) -> dict[str, set[str]]:
+    imports: dict[str, set[str]] = {}
+    for spec in specs:
+        text = _read_text(repo, spec)
+        if text is not None:
+            imports[spec] = _import_module_paths(spec, text)
+    return imports
+
+
+def _spec_matches_source(spec: str, spec_base: str, source: str, imports: dict[str, set[str]]) -> bool:
+    stem = Path(source).stem
+    if spec_base == stem or spec_base.startswith((f"{stem}-", f"{stem}.", f"{stem}_")):
+        return True
+    return bool(_import_keys_for_source(source) & imports.get(spec, set()))
+
+
 def _frontend_related_specs(repo: Path, changed: list[str]) -> set[str]:
     """Changed frontend specs plus Vitest specs related to changed frontend source.
 
@@ -374,30 +392,17 @@ def _frontend_related_specs(repo: Path, changed: list[str]) -> set[str]:
     if not specs:
         return selected
     spec_bases = {spec: _spec_base_name(spec) for spec in specs}
-    spec_imports: dict[str, set[str]] = {}
+    imports = _spec_imports(repo, specs)
     for spec in specs:
-        text = _read_text(repo, spec)
-        if text is None:
-            continue
-        spec_imports[spec] = _import_module_paths(spec, text)
-    for source in sources:
-        stem = Path(source).stem
-        import_keys = _import_keys_for_source(source)
-        prefixes = (f"{stem}-", f"{stem}.", f"{stem}_")
-        for spec in specs:
-            spec_base = spec_bases[spec]
-            if spec_base == stem or spec_base.startswith(prefixes):
-                selected.add(spec)
-                continue
-            if import_keys & spec_imports.get(spec, set()):
-                selected.add(spec)
+        if any(_spec_matches_source(spec, spec_bases[spec], source, imports) for source in sources):
+            selected.add(spec)
     return selected
 
 
 def _dotted_module(rel: str) -> str | None:
-    if not rel.startswith("backend/src/") or not rel.endswith(".py"):
+    if not rel.startswith(BACKEND_SRC_PREFIX) or not rel.endswith(".py"):
         return None
-    dotted = rel.removeprefix("backend/src/").removesuffix(".py").replace("/", ".")
+    dotted = rel.removeprefix(BACKEND_SRC_PREFIX).removesuffix(".py").replace("/", ".")
     if dotted.endswith(".__init__"):
         dotted = dotted.removesuffix(".__init__")
     return dotted
@@ -435,27 +440,24 @@ def _tests_mentioning_name(repo: Path, name: str) -> set[str]:
     return hits
 
 
-def select_static_tests(repo: Path, changed: list[str], report: Report) -> list[str]:
-    """Select whole test files to run, using existing discovery plus imports.
-
-    The selection is purely additive: a history recommendation can never remove
-    a file from it and is never run by ``--verify``.
-    """
-    selected: set[str] = set(_changed_test_files(changed))
-    selected.update(_frontend_related_specs(repo, changed))
+def _affected_test_files(repo: Path, changed: list[str], report: Report) -> set[str]:
     affected = _load_affected(repo)
-    if affected is not None:
-        previous = Path.cwd()
-        try:
-            os.chdir(repo)
-            selected.update(affected._select_test_files(changed))
-        except (OSError, ValueError, AttributeError) as exc:
-            report.advise("affected-tests", f"affected-tests discovery could not run ({exc}); run scripts/run_affected_tests.py by hand")
-        finally:
-            os.chdir(previous)
-    else:
+    if affected is None:
         report.advise("affected-tests", "scripts/run_affected_tests.py is missing; affected discovery was not applied")
+        return set()
+    previous = Path.cwd()
+    try:
+        os.chdir(repo)
+        return set(affected._select_test_files(changed))
+    except (OSError, ValueError, AttributeError) as exc:
+        report.advise("affected-tests", f"affected-tests discovery could not run ({exc}); run scripts/run_affected_tests.py by hand")
+        return set()
+    finally:
+        os.chdir(previous)
 
+
+def _related_tests_for_changed(repo: Path, changed: list[str]) -> set[str]:
+    selected: set[str] = set()
     for rel in changed:
         dotted = _dotted_module(rel)
         if dotted is not None:
@@ -470,9 +472,12 @@ def select_static_tests(repo: Path, changed: list[str], report: Report) -> list[
             selected.add("backend/tests/unit/scripts/test_ci_workflow_contract.py")
         if rel == LOCALE_FILE:
             selected.update(_tests_mentioning_name(repo, Path(rel).name))
+    return selected
 
+
+def _defer_support_modules(changed: list[str], report: Report) -> None:
     for rel in changed:
-        if rel.startswith("backend/tests/") and Path(rel).name in {"conftest.py", "__init__.py"}:
+        if rel.startswith(BACKEND_TESTS_PREFIX) and Path(rel).name in {"conftest.py", "__init__.py"}:
             report.defer(
                 "affected-tests",
                 f"{rel} is a conftest/support module; pytest collects no tests from it directly and auto-loads it into selected suites",
@@ -480,6 +485,18 @@ def select_static_tests(repo: Path, changed: list[str], report: Report) -> list[
                 "Run the suite whose conftest changed (or the affected tests); do not pass conftest.py as a pytest target.",
             )
 
+
+def select_static_tests(repo: Path, changed: list[str], report: Report) -> list[str]:
+    """Select whole test files to run, using existing discovery plus imports.
+
+    The selection is purely additive: a history recommendation can never remove
+    a file from it and is never run by ``--verify``.
+    """
+    selected: set[str] = set(_changed_test_files(changed))
+    selected.update(_frontend_related_specs(repo, changed))
+    selected.update(_affected_test_files(repo, changed, report))
+    selected.update(_related_tests_for_changed(repo, changed))
+    _defer_support_modules(changed, report)
     surviving = sorted(path for path in selected if (repo / path).is_file())
     missing = sorted(path for path in selected if not (repo / path).is_file())
     if missing:
@@ -588,21 +605,23 @@ def _scan_function_shared_state(rel: str, node: ast.FunctionDef | ast.AsyncFunct
             )
 
 
+def _protected_children(node: ast.AST, protected: bool) -> Iterator[tuple[ast.AST, bool]]:
+    for field, value in ast.iter_fields(node):
+        children = value if isinstance(value, list) else [value]
+        protected_child = protected or (isinstance(node, ast.Try) and field in {"body", "finalbody"} and bool(node.finalbody))
+        for child in children:
+            if isinstance(child, ast.AST):
+                yield child, protected_child
+
+
 def _inside_try_finally(function: ast.AST, target: ast.AST) -> bool:
-    def walk(node: ast.AST, protected: bool) -> bool:
+    stack: list[tuple[ast.AST, bool]] = [(function, False)]
+    while stack:
+        node, protected = stack.pop()
         if node is target:
             return protected
-        for field, value in ast.iter_fields(node):
-            children = value if isinstance(value, list) else [value]
-            for child in children:
-                if not isinstance(child, ast.AST):
-                    continue
-                protected_child = protected or (isinstance(node, ast.Try) and field in {"body", "finalbody"} and bool(node.finalbody))
-                if walk(child, protected_child):
-                    return True
-        return False
-
-    return walk(function, False)
+        stack.extend(_protected_children(node, protected))
+    return False
 
 
 def _is_os_environ(node: ast.AST) -> bool:
@@ -692,8 +711,10 @@ def run_proof_checker(repo: Path, changed: list[str], pr_body: str, base: str) -
     script = repo / "scripts" / "run_check_prove_the_fix.py"
     if not script.is_file():
         return 2, "scripts/run_check_prove_the_fix.py is missing"
+    # --pr-body is an operator-selected local CLI path, not model- or
+    # remote-supplied input; reading the file the operator named is its purpose.
     try:
-        body_text = Path(pr_body).read_text(encoding="utf-8")
+        body_text = Path(pr_body).read_text(encoding="utf-8")  # NOSONAR pythonsecurity:S8707
     except OSError as exc:
         return 2, f"could not read the PR body file: {exc}"
     body_handle, body_copy_path = tempfile.mkstemp(prefix="pr-ready-body-", suffix=".md")
@@ -704,7 +725,9 @@ def run_proof_checker(repo: Path, changed: list[str], pr_body: str, base: str) -
         changed_handle, changed_path = tempfile.mkstemp(prefix="pr-ready-changed-", suffix=".txt")
         with os.fdopen(changed_handle, "w", encoding="utf-8") as stream:
             stream.write("\n".join(changed) + "\n")
-        completed = subprocess.run(
+        # Fixed interpreter/script argv; every caller-supplied value follows a
+        # named flag and no shell is used, so no option injection is reachable.
+        completed = subprocess.run(  # NOSONAR pythonsecurity:S8705
             [sys.executable, str(script), "--pr-body", body_copy_path, "--changed-files", changed_path, "--repo-root", str(repo), "--base-ref", base],
             capture_output=True,
             text=True,
@@ -726,8 +749,10 @@ def check_metadata(report: Report, changed: list[str], pr_body: str | None) -> N
         report.check("metadata", "pass", "no product source changed")
         return
     if pr_body:
+        # --pr-body is an operator-selected local CLI path, not model- or
+        # remote-supplied input; reading the file the operator named is its purpose.
         try:
-            text = Path(pr_body).read_text(encoding="utf-8")
+            text = Path(pr_body).read_text(encoding="utf-8")  # NOSONAR pythonsecurity:S8707
         except OSError:
             text = ""
         if not re.search(r"\bFAR-\d+\b", text):
@@ -759,30 +784,43 @@ def check_generated_schema(report: Report, changed: list[str]) -> None:
     report.check("generated-schema", "advice", "verify generated schema")
 
 
-def _parse_locale_keys(text: str) -> set[str] | None:
-    """Parse the quoted-key object subset of a locale file into dotted keys."""
-    keys: set[str] = set()
+class _LocaleParser:
+    """Parser for the quoted-key object subset of a locale file."""
 
-    def skip_ws(index: int) -> int:
+    def __init__(self, text: str) -> None:
+        self.text = text
+        self.keys: set[str] = set()
+
+    def _skip_spaces(self, index: int) -> int:
+        while index < len(self.text) and self.text[index].isspace():
+            index += 1
+        return index
+
+    def _skip_line_comment(self, index: int) -> int:
+        newline = self.text.find("\n", index)
+        return len(self.text) if newline == -1 else newline + 1
+
+    def _skip_block_comment(self, index: int) -> int:
+        end_comment = self.text.find("*/", index + 2)
+        return len(self.text) if end_comment == -1 else end_comment + 2
+
+    def skip_ws(self, index: int) -> int:
         while True:
-            while index < len(text) and text[index].isspace():
-                index += 1
-            if text.startswith("//", index):
-                newline = text.find("\n", index)
-                index = len(text) if newline == -1 else newline + 1
+            index = self._skip_spaces(index)
+            if self.text.startswith("//", index):
+                index = self._skip_line_comment(index)
                 continue
-            if text.startswith("/*", index):
-                end_comment = text.find("*/", index + 2)
-                index = len(text) if end_comment == -1 else end_comment + 2
+            if self.text.startswith("/*", index):
+                index = self._skip_block_comment(index)
                 continue
             return index
 
-    def parse_string(index: int) -> tuple[str, int] | None:
-        quote = text[index]
+    def parse_string(self, index: int) -> tuple[str, int] | None:
+        quote = self.text[index]
         index += 1
         chars: list[str] = []
-        while index < len(text):
-            char = text[index]
+        while index < len(self.text):
+            char = self.text[index]
             if char == "\\":
                 index += 2
                 continue
@@ -792,16 +830,19 @@ def _parse_locale_keys(text: str) -> set[str] | None:
             index += 1
         return None
 
-    def skip_value(index: int) -> int | None:
-        index = skip_ws(index)
-        if index >= len(text):
+    def skip_value(self, index: int) -> int | None:
+        index = self.skip_ws(index)
+        if index >= len(self.text):
             return None
-        if text[index] in {'"', "'", "`"}:
-            parsed = parse_string(index)
-            return None if parsed is None else skip_ws(parsed[1])
+        if self.text[index] in {'"', "'", "`"}:
+            parsed = self.parse_string(index)
+            return None if parsed is None else self.skip_ws(parsed[1])
+        return self._skip_unquoted_value(index)
+
+    def _skip_unquoted_value(self, index: int) -> int | None:
         depth = 0
-        while index < len(text):
-            char = text[index]
+        while index < len(self.text):
+            char = self.text[index]
             if char in "{[(":
                 depth += 1
             elif char in "}])":
@@ -813,72 +854,99 @@ def _parse_locale_keys(text: str) -> set[str] | None:
             index += 1
         return None
 
-    def parse_object(index: int, prefix: str) -> int | None:
-        index = skip_ws(index)
-        if index >= len(text) or text[index] != "{":
+    def _parse_member(self, index: int, prefix: str) -> int | None:
+        if self.text.startswith("...", index):
+            next_index = self.skip_value(index + 3)
+            return None if next_index is None else self.skip_ws(next_index)
+        if self.text[index] not in {'"', "'"}:
+            return None
+        parsed = self.parse_string(index)
+        if parsed is None:
+            return None
+        key, index = parsed
+        index = self.skip_ws(index)
+        if index >= len(self.text) or self.text[index] != ":":
+            return None
+        index = self.skip_ws(index + 1)
+        full = f"{prefix}.{key}" if prefix else key
+        if index < len(self.text) and self.text[index] == "{":
+            return self.parse_object(index, full)
+        self.keys.add(full)
+        return self.skip_value(index)
+
+    def _skip_separator(self, index: int) -> int:
+        index = self.skip_ws(index)
+        if index < len(self.text) and self.text[index] == ",":
+            return index + 1
+        return index
+
+    def parse_object(self, index: int, prefix: str) -> int | None:
+        index = self.skip_ws(index)
+        if index >= len(self.text) or self.text[index] != "{":
             return None
         index += 1
         while True:
-            index = skip_ws(index)
-            if index >= len(text):
+            index = self.skip_ws(index)
+            if index >= len(self.text):
                 return None
-            if text[index] == "}":
+            if self.text[index] == "}":
                 return index + 1
-            if text.startswith("...", index):
-                next_index = skip_value(index + 3)
-                if next_index is None:
-                    return None
-                index = skip_ws(next_index)
-                if index < len(text) and text[index] == ",":
-                    index += 1
-                continue
-            if text[index] not in {'"', "'"}:
+            next_index = self._parse_member(index, prefix)
+            if next_index is None:
                 return None
-            parsed = parse_string(index)
-            if parsed is None:
-                return None
-            key, index = parsed
-            index = skip_ws(index)
-            if index >= len(text) or text[index] != ":":
-                return None
-            index = skip_ws(index + 1)
-            full = f"{prefix}.{key}" if prefix else key
-            if index < len(text) and text[index] == "{":
-                next_index = parse_object(index, full)
-                if next_index is None:
-                    return None
-                index = next_index
-            else:
-                keys.add(full)
-                next_index = skip_value(index)
-                if next_index is None:
-                    return None
-                index = next_index
-            index = skip_ws(index)
-            if index < len(text) and text[index] == ",":
-                index += 1
-            if index < len(text) and text[index] == "}":
+            index = self._skip_separator(next_index)
+            if index < len(self.text) and self.text[index] == "}":
                 return index + 1
 
+
+def _parse_locale_keys(text: str) -> set[str] | None:
+    """Parse the quoted-key object subset of a locale file into dotted keys."""
+    parser = _LocaleParser(text)
     start = text.find("{")
     if start == -1:
         return None
-    end = parse_object(start, "")
+    end = parser.parse_object(start, "")
     if end is None:
         return None
-    return keys
+    return parser.keys
+
+
+def _report_missing_locale(changed: list[str], frontend_sources: list[str], report: Report) -> None:
+    if frontend_sources or LOCALE_FILE in changed:
+        report.blocker("locale", f"{LOCALE_FILE} is missing; literal i18n keys cannot resolve", [LOCALE_FILE], "Restore frontend/src/locales/en-US.js or fix the locale filename.")
+        report.check("locale", "blocker", "locale file missing")
+    else:
+        report.check("locale", "pass", "no locale file")
+
+
+def _missing_source_keys(text: str, locale_keys: set[str]) -> list[str]:
+    missing: list[str] = []
+    for key in sorted(set(_I18N_CALL_RE.findall(text))):
+        if "." not in key or key.endswith((".", "_")):
+            continue
+        if key not in locale_keys:
+            missing.append(key)
+    return missing
+
+
+def _missing_locale_keys(repo: Path, frontend_sources: list[str], locale_keys: set[str]) -> dict[str, list[str]]:
+    missing: dict[str, list[str]] = {}
+    for rel in frontend_sources:
+        text = _save_text(repo, rel)
+        if text is None:
+            continue
+        keys = _missing_source_keys(text, locale_keys)
+        if keys:
+            missing[rel] = keys
+    return missing
 
 
 def check_locales(repo: Path, changed: list[str], report: Report) -> None:
     """Verify literal $t() keys exist and a changed locale file parses."""
-    frontend_sources = [path for path in changed if path.startswith("frontend/src/") and path.endswith((".vue", ".ts", ".js")) and path != LOCALE_FILE]
+    frontend_sources = [path for path in changed if path.startswith(FRONTEND_SRC_PREFIX) and path.endswith((".vue", ".ts", ".js")) and path != LOCALE_FILE]
     locale_text = _save_text(repo, LOCALE_FILE)
     if locale_text is None:
-        if frontend_sources or LOCALE_FILE in changed:
-            report.blocker("locale", f"{LOCALE_FILE} is missing; literal i18n keys cannot resolve", [LOCALE_FILE], "Restore frontend/src/locales/en-US.js or fix the locale filename.")
-            report.check("locale", "blocker", "locale file missing")
-        else:
-            report.check("locale", "pass", "no locale file")
+        _report_missing_locale(changed, frontend_sources, report)
         return
     locale_keys = _parse_locale_keys(locale_text)
     if locale_keys is None:
@@ -887,16 +955,7 @@ def check_locales(repo: Path, changed: list[str], report: Report) -> None:
         return
     if LOCALE_FILE in changed:
         report.check("locale", "pass", "locale file parses")
-    missing: dict[str, list[str]] = {}
-    for rel in frontend_sources:
-        text = _save_text(repo, rel)
-        if text is None:
-            continue
-        for key in sorted(set(_I18N_CALL_RE.findall(text))):
-            if "." not in key or key.endswith((".", "_")):
-                continue
-            if key not in locale_keys:
-                missing.setdefault(rel, []).append(key)
+    missing = _missing_locale_keys(repo, frontend_sources, locale_keys)
     if missing:
         for rel, keys in sorted(missing.items()):
             report.blocker(
@@ -947,6 +1006,39 @@ def _static_testids_in_text(text: str) -> set[str]:
     return found
 
 
+def _is_owned_pages_assignment(node: ast.AST) -> bool:
+    if not isinstance(node, ast.Assign) or len(node.targets) != 1:
+        return False
+    target = node.targets[0]
+    return isinstance(target, ast.Name) and target.id == "OWNED_PAGES"
+
+
+def _owned_views(views: object) -> list[str] | None:
+    if isinstance(views, str):
+        return [views]
+    if isinstance(views, (tuple, list)):
+        return [str(item) for item in views]
+    return None
+
+
+def _owned_pages_from_tree(tree: ast.Module) -> dict[str, list[str]] | None:
+    candidate = next((node for node in tree.body if isinstance(node, ast.Assign) and _is_owned_pages_assignment(node)), None)
+    if candidate is None:
+        return None
+    try:
+        value = ast.literal_eval(candidate.value)
+    except (ValueError, SyntaxError):
+        return None
+    if not isinstance(value, dict):
+        return None
+    owned: dict[str, list[str]] = {}
+    for route, views in value.items():
+        normalized = _owned_views(views)
+        if normalized is not None:
+            owned[str(route)] = normalized
+    return owned
+
+
 def _owned_pages(repo: Path) -> dict[str, list[str]] | None:
     """Load the architecture gate's route -> owning-view map from its AST.
 
@@ -961,26 +1053,7 @@ def _owned_pages(repo: Path) -> dict[str, list[str]] | None:
         tree = ast.parse(text)
     except (SyntaxError, ValueError):
         return None
-    for node in tree.body:
-        if not isinstance(node, ast.Assign) or len(node.targets) != 1:
-            continue
-        target = node.targets[0]
-        if not isinstance(target, ast.Name) or target.id != "OWNED_PAGES":
-            continue
-        try:
-            value = ast.literal_eval(node.value)
-        except (ValueError, SyntaxError):
-            return None
-        if not isinstance(value, dict):
-            return None
-        owned: dict[str, list[str]] = {}
-        for route, views in value.items():
-            if isinstance(views, str):
-                owned[str(route)] = [views]
-            elif isinstance(views, (tuple, list)):
-                owned[str(route)] = [str(item) for item in views]
-        return owned
-    return None
+    return _owned_pages_from_tree(tree)
 
 
 def _manifest_elements(manifest: str, report: Report) -> dict[str, set[str]] | None:
@@ -1007,6 +1080,50 @@ def _manifest_elements(manifest: str, report: Report) -> dict[str, set[str]] | N
     return documented
 
 
+def _changed_vue_sources(changed: list[str]) -> list[str]:
+    return [path for path in changed if path.startswith(("frontend/src/views/", "frontend/src/components/")) and path.endswith(".vue")]
+
+
+def _new_testids_for_file(repo: Path, rel: str, merge_base: str | None) -> set[str] | None:
+    text = _save_text(repo, rel)
+    if text is None:
+        return None
+    testids = _static_testids_in_text(text)
+    if merge_base is not None:
+        base_text = _run_git(repo, "show", f"{merge_base}:{rel}", strip=False)
+        if base_text is not None:
+            testids -= _static_testids_in_text(base_text)
+    return testids
+
+
+def _missing_route_testids(repo: Path, rel: str, owned_pages: dict[str, list[str]], elements: dict[str, set[str]], merge_base: str | None) -> list[tuple[str, list[str]]]:
+    testids = _new_testids_for_file(repo, rel, merge_base)
+    if not testids:
+        return []
+    missing_by_route: list[tuple[str, list[str]]] = []
+    for route, owned in owned_pages.items():
+        if rel not in owned:
+            continue
+        missing = sorted(testids - elements.get(route, set()))
+        if missing:
+            missing_by_route.append((route, missing))
+    return missing_by_route
+
+
+def _report_missing_testids(repo: Path, targets: list[str], owned_pages: dict[str, list[str]], elements: dict[str, set[str]], merge_base: str | None, report: Report) -> bool:
+    found_blocker = False
+    for rel in targets:
+        for route, missing in _missing_route_testids(repo, rel, owned_pages, elements, merge_base):
+            found_blocker = True
+            report.blocker(
+                "testids",
+                f"{rel} ships static testids missing from the product map elements for route {route}: {', '.join(missing)}",
+                [rel, MANIFEST],
+                f"Register each testid under elements[{route!r}] in frontend/src/manifest.yaml (backend/tests/architecture/test_product_map_consistency.py enforces this).",
+            )
+    return found_blocker
+
+
 def check_testids(repo: Path, changed: list[str], report: Report, merge_base: str | None = None) -> None:
     """Check static testids from changed views/owned components per route.
 
@@ -1015,7 +1132,7 @@ def check_testids(repo: Path, changed: list[str], report: Report, merge_base: st
     architecture reverse gate does not require must not block an incidental
     edit to the owning view.
     """
-    vue_sources = [path for path in changed if path.startswith(("frontend/src/views/", "frontend/src/components/")) and path.endswith(".vue")]
+    vue_sources = _changed_vue_sources(changed)
     if not vue_sources:
         report.check("testids", "pass", "no changed frontend view or component")
         return
@@ -1041,52 +1158,28 @@ def check_testids(repo: Path, changed: list[str], report: Report, merge_base: st
     if elements is None:
         report.check("testids", "deferred" if not report.blockers else "blocker", "manifest elements unavailable")
         return
-    found_blocker = False
-    for rel in targets:
-        text = _save_text(repo, rel)
-        if text is None:
-            continue
-        testids = _static_testids_in_text(text)
-        if merge_base is not None:
-            base_text = _run_git(repo, "show", f"{merge_base}:{rel}", strip=False)
-            if base_text is not None:
-                testids -= _static_testids_in_text(base_text)
-        if not testids:
-            continue
-        owning_routes = [route for route, owned in owned_pages.items() if rel in owned]
-        for route in owning_routes:
-            documented = elements.get(route, set())
-            missing = sorted(testids - documented)
-            if missing:
-                found_blocker = True
-                report.blocker(
-                    "testids",
-                    f"{rel} ships static testids missing from the product map elements for route {route}: {', '.join(missing)}",
-                    [rel, MANIFEST],
-                    f"Register each testid under elements[{route!r}] in frontend/src/manifest.yaml (backend/tests/architecture/test_product_map_consistency.py enforces this).",
-                )
-    if found_blocker:
+    if _report_missing_testids(repo, targets, owned_pages, elements, merge_base, report):
         report.check("testids", "blocker", "unregistered route testids")
         return
     report.check("testids", "pass", "static testids registered on their routes")
 
 
-def check_migration(repo: Path, changed: list[str], report: Report) -> None:
-    """Detect revision/prefix collisions introduced by changed migrations."""
-    migrating = [path for path in changed if path.startswith(MIGRATIONS_PREFIX) and path.endswith(".py")]
-    if not migrating:
-        report.check("migration", "pass", "no migration changed")
-        return
+def _load_existing_migrations(repo: Path) -> dict[str, dict[str, Any]]:
     versions = repo / MIGRATIONS_PREFIX
     existing: dict[str, dict[str, Any]] = {}
-    if versions.is_dir():
-        for path in sorted(versions.glob("*.py")):
-            rel = path.relative_to(repo).as_posix()
-            info = _migration_info(path.read_text(encoding="utf-8", errors="replace"), path.name)
-            if info is not None:
-                existing[rel] = info
-    problems: list[tuple[str, str]] = []
+    if not versions.is_dir():
+        return existing
+    for path in sorted(versions.glob("*.py")):
+        rel = path.relative_to(repo).as_posix()
+        info = _migration_info(path.read_text(encoding="utf-8", errors="replace"), path.name)
+        if info is not None:
+            existing[rel] = info
+    return existing
+
+
+def _changed_migrations(repo: Path, migrating: list[str], report: Report) -> tuple[dict[str, dict[str, Any]], list[tuple[str, str]]]:
     changed_infos: dict[str, dict[str, Any]] = {}
+    problems: list[tuple[str, str]] = []
     for rel in migrating:
         text = _save_text(repo, rel)
         if text is None:
@@ -1097,30 +1190,57 @@ def check_migration(repo: Path, changed: list[str], report: Report) -> None:
             report.defer("migration", f"{rel} could not be parsed; run scripts/run_check_migration_heads.py", [rel])
             continue
         changed_infos[rel] = info
-    known_revisions = {other_info["revision"] for other_info in existing.values()} | {info["revision"] for info in changed_infos.values()}
+    return changed_infos, problems
+
+
+def _colliding_migrations(existing: dict[str, dict[str, Any]], changed_infos: dict[str, dict[str, Any]], rel: str, matches: Callable[[dict[str, Any]], bool]) -> list[str]:
+    others = [other for other, info in existing.items() if other != rel and matches(info)]
+    others.extend(other for other, info in changed_infos.items() if other != rel and matches(info))
+    return others
+
+
+def _revision_and_prefix_messages(rel: str, info: dict[str, Any], existing: dict[str, dict[str, Any]], changed_infos: dict[str, dict[str, Any]]) -> list[str]:
+    messages: list[str] = []
+    revision = info["revision"]
+    duplicate_revisions = _colliding_migrations(existing, changed_infos, rel, lambda other: other["revision"] == revision)
+    if duplicate_revisions:
+        messages.append(f"revision {revision!r} already exists in {duplicate_revisions[0]}")
+    prefix = info["prefix"]
+    if prefix:
+        duplicate_prefixes = _colliding_migrations(existing, changed_infos, rel, lambda other: other["prefix"] == prefix)
+        if duplicate_prefixes:
+            messages.append(f"numeric prefix {prefix} already used by {duplicate_prefixes[0]}")
+    return messages
+
+
+def _parent_messages(rel: str, info: dict[str, Any], existing: dict[str, dict[str, Any]], changed_infos: dict[str, dict[str, Any]], known_revisions: set[str]) -> list[str]:
+    messages: list[str] = []
+    roots = _colliding_migrations(existing, changed_infos, rel, lambda other: other["parent"] is None)
+    if info["parents"] == (None,) and roots:
+        messages.append(f"creates a second migration root; the existing root is {roots[0]}")
+    messages.extend(f"down_revision {parent!r} does not exist" for parent in info["parents"] if parent is not None and parent not in known_revisions)
+    if len(info["parents"]) == 1 and info["parent"] is not None:
+        shared = _colliding_migrations(existing, changed_infos, rel, lambda other: other["parent"] == info["parent"])
+        if shared:
+            messages.append(f"down_revision {info['parent']!r} is already the parent of {shared[0]}")
+    return messages
+
+
+def _collision_messages(rel: str, info: dict[str, Any], existing: dict[str, dict[str, Any]], changed_infos: dict[str, dict[str, Any]], known_revisions: set[str]) -> list[str]:
+    return _revision_and_prefix_messages(rel, info, existing, changed_infos) + _parent_messages(rel, info, existing, changed_infos, known_revisions)
+
+
+def check_migration(repo: Path, changed: list[str], report: Report) -> None:
+    """Detect revision/prefix collisions introduced by changed migrations."""
+    migrating = [path for path in changed if path.startswith(MIGRATIONS_PREFIX) and path.endswith(".py")]
+    if not migrating:
+        report.check("migration", "pass", "no migration changed")
+        return
+    existing = _load_existing_migrations(repo)
+    changed_infos, problems = _changed_migrations(repo, migrating, report)
+    known_revisions = {info["revision"] for info in existing.values()} | {info["revision"] for info in changed_infos.values()}
     for rel, info in changed_infos.items():
-        others = [other for other in changed_infos if other != rel]
-        revision = info["revision"]
-        duplicate_revisions = [other for other, other_info in existing.items() if other != rel and other_info["revision"] == revision]
-        duplicate_revisions.extend(other for other in others if changed_infos[other]["revision"] == revision)
-        if duplicate_revisions:
-            problems.append((rel, f"revision {revision!r} already exists in {duplicate_revisions[0]}"))
-        prefix = info["prefix"]
-        if prefix:
-            duplicate_prefixes = [other for other, other_info in existing.items() if other != rel and other_info["prefix"] == prefix]
-            duplicate_prefixes.extend(other for other in others if changed_infos[other]["prefix"] == prefix)
-            if duplicate_prefixes:
-                problems.append((rel, f"numeric prefix {prefix} already used by {duplicate_prefixes[0]}"))
-        roots = [other for other, other_info in existing.items() if other != rel and other_info["parent"] is None]
-        roots.extend(other for other in others if changed_infos[other]["parent"] is None)
-        if info["parents"] == (None,) and roots:
-            problems.append((rel, f"creates a second migration root; the existing root is {roots[0]}"))
-        problems.extend((rel, f"down_revision {parent!r} does not exist") for parent in info["parents"] if parent is not None and parent not in known_revisions)
-        if len(info["parents"]) == 1 and all(parent is not None for parent in info["parents"]):
-            shared = [other for other, other_info in existing.items() if other != rel and other_info["parent"] == info["parent"]]
-            shared.extend(other for other in others if changed_infos[other]["parent"] == info["parent"])
-            if shared:
-                problems.append((rel, f"down_revision {info['parent']!r} is already the parent of {shared[0]}"))
+        problems.extend((rel, message) for message in _collision_messages(rel, info, existing, changed_infos, known_revisions))
     if problems:
         for rel, problem in problems:
             report.blocker("migration", f"{rel}: {problem}", [rel], "Renumber the migration to the next free prefix and point down_revision at the current head; run scripts/run_check_migration_heads.py.")
@@ -1129,45 +1249,104 @@ def check_migration(repo: Path, changed: list[str], report: Report) -> None:
     report.check("migration", "pass", "no migration collision")
 
 
+def _assigned_migration_field(node: ast.stmt) -> tuple[str | None, ast.expr | None]:
+    if isinstance(node, ast.Assign):
+        target: ast.expr | None = node.targets[0] if len(node.targets) == 1 else None
+        value: ast.expr | None = node.value
+    elif isinstance(node, ast.AnnAssign):
+        target = node.target
+        value = node.value
+    else:
+        return None, None
+    return (target.id if isinstance(target, ast.Name) else None), value
+
+
+def _migration_values(tree: ast.Module) -> dict[str, Any] | None:
+    values: dict[str, Any] = {}
+    for node in tree.body:
+        name, value = _assigned_migration_field(node)
+        if name not in {"revision", "down_revision"} or value is None:
+            continue
+        try:
+            values[name] = ast.literal_eval(value)
+        except (ValueError, SyntaxError):
+            return None
+    return values
+
+
+def _down_revision_parents(down: Any) -> tuple[tuple[str | None, ...], str | None] | None:
+    if down is None:
+        return (None,), None
+    if isinstance(down, str):
+        return (down,), down
+    if isinstance(down, tuple) and all(isinstance(item, str) for item in down):
+        return down, down[0] if len(down) == 1 else None
+    return None
+
+
 def _migration_info(text: str, name: str) -> dict[str, Any] | None:
     """Return revision/prefix/parents for a migration, or ``None`` if unreadable."""
     try:
         tree = ast.parse(text)
     except (SyntaxError, ValueError):
         return None
-    values: dict[str, Any] = {}
-    for node in tree.body:
-        target: ast.expr | None = None
-        value: ast.expr | None = None
-        if isinstance(node, ast.Assign):
-            target = node.targets[0] if len(node.targets) == 1 else None
-            value = node.value
-        elif isinstance(node, ast.AnnAssign):
-            target = node.target
-            value = node.value
-        if not isinstance(target, ast.Name) or target.id not in {"revision", "down_revision"} or value is None:
-            continue
-        try:
-            values[target.id] = ast.literal_eval(value)
-        except (ValueError, SyntaxError):
-            return None
+    values = _migration_values(tree)
+    if values is None:
+        return None
     revision = values.get("revision")
     if not isinstance(revision, str) or not revision:
         return None
-    down = values.get("down_revision")
-    if down is None:
-        parents: tuple[str | None, ...] = (None,)
-        parent: str | None = None
-    elif isinstance(down, str):
-        parents = (down,)
-        parent = down
-    elif isinstance(down, tuple) and all(isinstance(item, str) for item in down):
-        parents = down
-        parent = down[0] if len(down) == 1 else None
-    else:
+    parsed = _down_revision_parents(values.get("down_revision"))
+    if parsed is None:
         return None
+    parents, parent = parsed
     prefix_match = re.match(r"^(\d{4})_", name)
     return {"revision": revision, "parent": parent, "parents": parents, "prefix": prefix_match.group(1) if prefix_match else None}
+
+
+def _step_problems(repo: Path, job_id: str, step: object) -> list[str]:
+    if not isinstance(step, dict):
+        return [f"job {job_id!r} has a non-mapping step"]
+    problems: list[str] = []
+    if "uses" not in step and "run" not in step:
+        problems.append(f"job {job_id!r} has a step with neither uses nor run")
+    tokens = re.findall(r"(?:scripts|\.github/scripts)/[A-Za-z0-9_./-]+\.(?:py|sh|ps1)", str(step.get("run", "")))
+    problems.extend(f"step references missing script {token}" for token in tokens if not (repo / token).is_file())
+    return problems
+
+
+def _job_problems(repo: Path, job_id: str, job: object) -> list[str]:
+    if not isinstance(job, dict):
+        return [f"job {job_id!r} is not a mapping"]
+    problems: list[str] = []
+    if "runs-on" not in job and "uses" not in job:
+        problems.append(f"job {job_id!r} has neither runs-on nor uses")
+    for step in job.get("steps") or []:
+        problems.extend(_step_problems(repo, job_id, step))
+    return problems
+
+
+def _parsed_workflow_problems(repo: Path, parsed: object) -> list[str]:
+    if not isinstance(parsed, dict):
+        return ["workflow must be a mapping"]
+    jobs = parsed.get("jobs")
+    if not isinstance(jobs, dict) or not jobs:
+        return ["workflow has no jobs"]
+    problems: list[str] = []
+    for job_id, job in jobs.items():
+        problems.extend(_job_problems(repo, job_id, job))
+    return problems
+
+
+def _workflow_file_problems(repo: Path, rel: str, yaml_module: ModuleType) -> list[str]:
+    text = _save_text(repo, rel)
+    if text is None:
+        return ["could not be read"]
+    try:
+        parsed = yaml_module.safe_load(text)
+    except yaml_module.YAMLError as exc:
+        return [f"invalid YAML: {exc.__class__.__name__}"]
+    return _parsed_workflow_problems(repo, parsed)
 
 
 def check_workflow_contracts(repo: Path, changed: list[str], report: Report) -> None:
@@ -1184,36 +1363,7 @@ def check_workflow_contracts(repo: Path, changed: list[str], report: Report) -> 
         return
     problems: list[tuple[str, str]] = []
     for rel in workflows:
-        text = _save_text(repo, rel)
-        if text is None:
-            problems.append((rel, "could not be read"))
-            continue
-        try:
-            parsed = yaml.safe_load(text)
-        except yaml.YAMLError as exc:
-            problems.append((rel, f"invalid YAML: {exc.__class__.__name__}"))
-            continue
-        if not isinstance(parsed, dict):
-            problems.append((rel, "workflow must be a mapping"))
-            continue
-        jobs = parsed.get("jobs")
-        if not isinstance(jobs, dict) or not jobs:
-            problems.append((rel, "workflow has no jobs"))
-            continue
-        for job_id, job in jobs.items():
-            if not isinstance(job, dict):
-                problems.append((rel, f"job {job_id!r} is not a mapping"))
-                continue
-            if "runs-on" not in job and "uses" not in job:
-                problems.append((rel, f"job {job_id!r} has neither runs-on nor uses"))
-            for step in job.get("steps") or []:
-                if not isinstance(step, dict):
-                    problems.append((rel, f"job {job_id!r} has a non-mapping step"))
-                    continue
-                if "uses" not in step and "run" not in step:
-                    problems.append((rel, f"job {job_id!r} has a step with neither uses nor run"))
-                tokens = re.findall(r"(?:scripts|\.github/scripts)/[A-Za-z0-9_./-]+\.(?:py|sh|ps1)", str(step.get("run", "")))
-                problems.extend((rel, f"step references missing script {token}") for token in tokens if not (repo / token).is_file())
+        problems.extend((rel, problem) for problem in _workflow_file_problems(repo, rel, yaml))
     if problems:
         for rel, problem in problems:
             report.blocker("workflow", f"{rel}: {problem}", [rel], "Keep needs:, step order, dispatch inputs and CI commands in parity with the workflow contract.")
@@ -1222,14 +1372,55 @@ def check_workflow_contracts(repo: Path, changed: list[str], report: Report) -> 
     report.check("workflow", "pass", "workflow parses and local scripts exist")
 
 
+def _validate_history_paths(index: int, entry: object) -> tuple[str, str]:
+    if not isinstance(entry, dict):
+        raise ValueError(f"associations[{index}] is not an object")
+    file = entry.get("file")
+    test = entry.get("test")
+    if not isinstance(file, str) or not isinstance(test, str):
+        raise ValueError(f"associations[{index}] needs string file and test")
+    file = file.replace("\\", "/")
+    test = test.replace("\\", "/")
+    if not _is_safe_repo_relative(file) or not _is_safe_repo_relative(test):
+        raise ValueError(f"associations[{index}] has an unsafe path")
+    if not test.startswith(HISTORY_TEST_ROOTS) or not test.endswith((".py", ".ts", ".js", ".tsx", ".jsx")):
+        raise ValueError(f"associations[{index}] test is not under a test root")
+    return file, test
+
+
+def _validate_history_count(index: int, count: object) -> int:
+    if not isinstance(count, int) or isinstance(count, bool) or count <= 0:
+        raise ValueError(f"associations[{index}] count must be a positive integer")
+    return count
+
+
+def _validate_history_confidence(index: int, confidence: object) -> str:
+    if not isinstance(confidence, str) or confidence not in {"confirmed", "cooccurrence"}:
+        raise ValueError(f"associations[{index}] confidence must be confirmed or cooccurrence")
+    return confidence
+
+
+def _history_association(index: int, entry: object, repo: Path) -> dict[str, Any] | None:
+    file, test = _validate_history_paths(index, entry)
+    if not isinstance(entry, dict):
+        return None
+    count = _validate_history_count(index, entry.get("count"))
+    confidence = _validate_history_confidence(index, entry.get("confidence"))
+    if not (repo / test).is_file():
+        return None
+    return {"file": file, "test": test, "count": count, "confidence": confidence}
+
+
 def load_history(path: str, repo: Path) -> list[dict[str, Any]]:
     """Load and validate ``--history`` JSON.
 
     Raises ``ValueError`` on malformed input.  Every path is confined to a test
     root and checked for traversal before it is accepted; nothing is executed.
     """
+    # --history is an operator-selected local CLI path, not model- or
+    # remote-supplied input; reading the file the operator named is its purpose.
     try:
-        raw = Path(path).read_text(encoding="utf-8")
+        raw = Path(path).read_text(encoding="utf-8")  # NOSONAR pythonsecurity:S8707
     except OSError as exc:
         raise ValueError(f"cannot read history file: {exc}") from exc
     try:
@@ -1240,27 +1431,9 @@ def load_history(path: str, repo: Path) -> list[dict[str, Any]]:
         raise ValueError("history JSON must be an object with an associations list")
     associations: list[dict[str, Any]] = []
     for index, entry in enumerate(payload["associations"]):
-        if not isinstance(entry, dict):
-            raise ValueError(f"associations[{index}] is not an object")
-        file = entry.get("file")
-        test = entry.get("test")
-        count = entry.get("count")
-        confidence = entry.get("confidence")
-        if not isinstance(file, str) or not isinstance(test, str):
-            raise ValueError(f"associations[{index}] needs string file and test")
-        file = file.replace("\\", "/")
-        test = test.replace("\\", "/")
-        if not _is_safe_repo_relative(file) or not _is_safe_repo_relative(test):
-            raise ValueError(f"associations[{index}] has an unsafe path")
-        if not test.startswith(HISTORY_TEST_ROOTS) or not test.endswith((".py", ".ts", ".js", ".tsx", ".jsx")):
-            raise ValueError(f"associations[{index}] test is not under a test root")
-        if not isinstance(count, int) or isinstance(count, bool) or count <= 0:
-            raise ValueError(f"associations[{index}] count must be a positive integer")
-        if not isinstance(confidence, str) or confidence not in {"confirmed", "cooccurrence"}:
-            raise ValueError(f"associations[{index}] confidence must be confirmed or cooccurrence")
-        if not (repo / test).is_file():
-            continue
-        associations.append({"file": file, "test": test, "count": count, "confidence": confidence})
+        association = _history_association(index, entry, repo)
+        if association is not None:
+            associations.append(association)
     return associations
 
 
@@ -1292,7 +1465,7 @@ def verify_boundaries(test_paths: list[str], max_files: int) -> tuple[list[str],
     runnable: list[str] = []
     deferred: list[dict[str, Any]] = []
     for path in sorted(set(test_paths)):
-        if not path.startswith("backend/tests/") or not path.endswith(".py"):
+        if not path.startswith(BACKEND_TESTS_PREFIX) or not path.endswith(".py"):
             if _is_vitest_spec(path):
                 deferred.append({"file": path, "reason": "frontend Vitest suite deferred to CI; run pnpm --dir frontend exec vitest run <file>"})
             elif _is_e2e_spec(path):
@@ -1387,7 +1560,9 @@ def _run_verify_file(repo: Path, rel: str, per_test_timeout: int, wall_timeout: 
         rel.removeprefix("backend/"),
     ]
     try:
-        completed = subprocess.run(command, cwd=repo / "backend", capture_output=True, text=True, timeout=wall_timeout, check=False, env=env)
+        # Fixed uv/pytest argv with ``rel`` validated as a backend/tests .py
+        # path upstream and no shell, so no caller value can inject an option.
+        completed = subprocess.run(command, cwd=repo / "backend", capture_output=True, text=True, timeout=wall_timeout, check=False, env=env)  # NOSONAR pythonsecurity:S8705
         output = (completed.stderr or completed.stdout).strip()
         return completed.returncode, output[-4000:]
     except subprocess.TimeoutExpired:
@@ -1427,9 +1602,9 @@ def build_report(repo: Path, base: str, pr_body: str | None, history_path: str |
     check_proof(repo, scope.changed, pr_body, base, report)
     check_metadata(report, scope.changed, pr_body)
     report.selected_tests = select_static_tests(repo, scope.changed, report)
-    backend_product = [path for path in scope.changed if path.startswith("backend/src/")]
+    backend_product = [path for path in scope.changed if path.startswith(BACKEND_SRC_PREFIX)]
     frontend_product = [path for path in scope.changed if path.startswith(FRONTEND_SRC_PREFIX)]
-    selected_backend = [path for path in report.selected_tests if path.startswith("backend/tests/")]
+    selected_backend = [path for path in report.selected_tests if path.startswith(BACKEND_TESTS_PREFIX)]
     selected_frontend = [path for path in report.selected_tests if path.startswith("frontend/")]
     verify_extra_deferred: list[dict[str, Any]] = []
     if backend_product and not selected_backend:
@@ -1478,36 +1653,56 @@ def _status(report: Report) -> str:
     return "blockers" if report.blockers else "ready"
 
 
+def _print_entries(title: str, entries: list[dict[str, Any]]) -> None:
+    if not entries:
+        return
+    print(f"\n{title}:")
+    for entry in entries:
+        print(f"  - [{entry['check']}] {entry['message']}")
+        files = entry.get("files")
+        if files:
+            print(f"    files: {', '.join(str(item) for item in files)}")
+        suggestion = entry.get("suggestion")
+        if suggestion:
+            print(f"    fix: {suggestion}")
+
+
+def _print_selected_tests(report: Report) -> None:
+    if not report.selected_tests:
+        return
+    print(f"\nselected tests ({len(report.selected_tests)}):")
+    for path in report.selected_tests:
+        print(f"  {path}")
+
+
+def _print_history_recommendations(report: Report) -> None:
+    if not report.history_recommendations:
+        return
+    print("\nhistory recommendations (advisory, not executed):")
+    for entry in report.history_recommendations:
+        print(f"  {entry['test']} <- {entry['file']} [{entry['confidence']}, {entry['count']}x]")
+
+
+def _print_verify(report: Report) -> None:
+    if not report.verify["requested"]:
+        return
+    ran = report.verify["ran"]
+    print(f"\nverify: ran {len(ran)} file(s)")
+    for entry in ran:
+        print(f"  exit {entry['exit']}: {entry['file']}")
+    for entry in report.verify["deferred"]:
+        print(f"  deferred: {entry['file']} - {entry['reason']}")
+
+
 def render_text(report: Report) -> None:
     """Print a compact human report."""
     print(f"PR readiness against {report.base} ({report.repo})")
     print(f"changed: {len(report.changed)} file(s); dirty: {'yes' if report.dirty else 'no'}")
     for title, entries in (("BLOCKERS", report.blockers), ("ADVICE", report.advice), ("DEFERRED", report.deferred)):
-        if entries:
-            print(f"\n{title}:")
-            for entry in entries:
-                print(f"  - [{entry['check']}] {entry['message']}")
-                files = entry.get("files")
-                if files:
-                    print(f"    files: {', '.join(str(item) for item in files)}")
-                suggestion = entry.get("suggestion")
-                if suggestion:
-                    print(f"    fix: {suggestion}")
-    if report.selected_tests:
-        print(f"\nselected tests ({len(report.selected_tests)}):")
-        for path in report.selected_tests:
-            print(f"  {path}")
-    if report.history_recommendations:
-        print("\nhistory recommendations (advisory, not executed):")
-        for entry in report.history_recommendations:
-            print(f"  {entry['test']} <- {entry['file']} [{entry['confidence']}, {entry['count']}x]")
-    if report.verify["requested"]:
-        ran = report.verify["ran"]
-        print(f"\nverify: ran {len(ran)} file(s)")
-        for entry in ran:
-            print(f"  exit {entry['exit']}: {entry['file']}")
-        for entry in report.verify["deferred"]:
-            print(f"  deferred: {entry['file']} - {entry['reason']}")
+        _print_entries(title, entries)
+    _print_selected_tests(report)
+    _print_history_recommendations(report)
+    _print_verify(report)
     print(f"\nstatus: {_status(report).upper()}")
 
 
@@ -1521,8 +1716,18 @@ def _positive_int(value: str, flag: str) -> int:
     return parsed
 
 
+class _UsageError(Exception):
+    """argparse reported invalid command-line usage (process exit code 2)."""
+
+
+class _Parser(argparse.ArgumentParser):
+    def error(self, message: str) -> NoReturn:
+        self.print_usage(sys.stderr)
+        raise _UsageError(f"{self.prog}: error: {message}")
+
+
 def _parse_args(argv: list[str]) -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description="Static PR-readiness report; --verify adds a bounded serial test run.")
+    parser = _Parser(description="Static PR-readiness report; --verify adds a bounded serial test run.")
     parser.add_argument("--base", default=DEFAULT_BASE, help="Diff base ref (default: origin/main).")
     parser.add_argument("--repo", default=None, help="Repository root (default: this script's repository).")
     parser.add_argument("--json", action="store_true", help="Emit the report as JSON.")
@@ -1540,8 +1745,9 @@ def main(argv: list[str] | None = None) -> int:
     """CLI entry point; returns the process exit code."""
     try:
         args = _parse_args(argv if argv is not None else sys.argv[1:])
-    except SystemExit as exc:
-        return int(exc.code) if isinstance(exc.code, int) else 2
+    except _UsageError as exc:
+        print(exc, file=sys.stderr)
+        return 2
     repo = Path(args.repo).resolve() if args.repo else Path(__file__).resolve().parent.parent
     if not repo.is_dir():
         print(f"error: repository root does not exist: {repo}", file=sys.stderr)
