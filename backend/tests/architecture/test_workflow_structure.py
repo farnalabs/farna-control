@@ -3711,8 +3711,8 @@ def test_frontend_lint_enforces_the_changed_lines_coverage_gate() -> None:
             violations.append(f"  ci.yml: setup-uv is pinned to more than one ref ({sorted(file_wide_uv)}) - the frontend-lint step must match the file-wide pin")
 
     timeout = job.get("timeout-minutes")
-    if not isinstance(timeout, int) or timeout < 22:
-        violations.append(f"  frontend-lint: `timeout-minutes` must be at least 22 once the vitest coverage run is in this job (the type-check and lint alone justified 10), got {timeout!r}")
+    if not isinstance(timeout, int) or timeout < 45:
+        violations.append(f"  frontend-lint: `timeout-minutes` must be at least 45 so vitest --coverage fits after checkout, install and type-check (job 151931594645 was cancelled at 22m while the coverage run was still going), got {timeout!r}")
 
     assert not violations, "ci.yml no longer enforces the changed-lines coverage gate on frontend changes at PR tier:\n" + "\n".join(violations)
 

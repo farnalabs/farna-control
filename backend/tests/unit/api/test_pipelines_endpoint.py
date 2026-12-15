@@ -12,6 +12,7 @@ import pytest
 from fastapi import HTTPException, status
 from fastapi.testclient import TestClient
 from pydantic import ValidationError
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.sql import Select
 
 from farna.api.dependencies import _get_engine, get_db_session, get_plan_context
@@ -276,6 +277,74 @@ def test_create_pipeline_returns_201(client: TestClient) -> None:
     set_user_ctx.assert_awaited_once_with(ANY, _USER_ID, "admin")
     assert create.await_args.kwargs["org_id"] == _ORG_ID
     assert create.await_args.kwargs["account_id"] == _USER_ID
+
+
+def test_create_pipeline_name_collision_returns_machine_readable_code(client: TestClient) -> None:
+    """FAR-3290: the (organisation_id, name) unique violation answers 409 with
+    the ``pipeline_name_conflict`` code so the client can tell it apart from a
+    generic conflict and retry with a numbered name."""
+    violation = IntegrityError(
+        "INSERT INTO pipelines",
+        {},
+        Exception('duplicate key value violates unique constraint "uq_pipelines_org_name"'),
+    )
+    with (
+        patch("farna.api.routes.pipelines.create_pipeline", side_effect=violation),
+        patch("farna.api.routes.pipelines.set_rls_org"),
+        patch("farna.api.routes.pipelines.set_rls_user_context"),
+    ):
+        resp = client.post("/api/v1/pipelines", json={"name": "Test Pipeline"})
+
+    assert resp.status_code == 409
+    body = resp.json()
+    assert body["type"].endswith(":conflict")
+    assert body["title"] == "Conflict"
+    assert body["status"] == 409
+    assert "already exists" in body["detail"]
+    assert body["code"] == "pipeline_name_conflict"
+
+
+def test_create_pipeline_unrelated_integrity_error_keeps_generic_409(client: TestClient) -> None:
+    """FAR-3290: an IntegrityError that is NOT the name constraint re-raises to
+    ``handle_db_errors`` and answers the generic 409 with no code."""
+    violation = IntegrityError(
+        "INSERT INTO pipelines",
+        {},
+        Exception('null value in column "organisation_id" violates not-null constraint'),
+    )
+    with (
+        patch("farna.api.routes.pipelines.create_pipeline", side_effect=violation),
+        patch("farna.api.routes.pipelines.set_rls_org"),
+        patch("farna.api.routes.pipelines.set_rls_user_context"),
+    ):
+        resp = client.post("/api/v1/pipelines", json={"name": "Test Pipeline"})
+
+    assert resp.status_code == 409
+    body = resp.json()
+    assert "code" not in body
+    assert body["detail"] == "Resource conflict. The operation could not be completed."
+
+
+def test_create_pipeline_integrity_error_without_orig_is_not_a_name_conflict(client: TestClient) -> None:
+    """FAR-3290: without ``exc.orig`` the statement text names
+    ``pipelines.name`` in RETURNING; that must not be misread as the name
+    constraint."""
+    violation = IntegrityError(
+        "INSERT INTO pipelines (id, name) VALUES (...) RETURNING pipelines.id, pipelines.name",
+        {},
+        None,
+    )
+    with (
+        patch("farna.api.routes.pipelines.create_pipeline", side_effect=violation),
+        patch("farna.api.routes.pipelines.set_rls_org"),
+        patch("farna.api.routes.pipelines.set_rls_user_context"),
+    ):
+        resp = client.post("/api/v1/pipelines", json={"name": "Test Pipeline"})
+
+    assert resp.status_code == 409
+    body = resp.json()
+    assert "code" not in body
+    assert body["detail"] == "Resource conflict. The operation could not be completed."
 
 
 def test_create_pipeline_rejects_zero_max_concurrent_runs(client: TestClient) -> None:

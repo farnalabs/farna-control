@@ -357,9 +357,8 @@ class TestScimRouteDispatch:
         with (
             patch("farna.api.routes.scim.scim_get_group", new_callable=AsyncMock, return_value=group),
             patch("farna.api.routes.scim.scim_remove_group_member", new_callable=AsyncMock) as remove_member,
-            # The remove-by-value-filter path lists current members and removes
-            # the matching one; the member must be present for a removal to be
-            # dispatched (the PATCH engine, FAR-3225).
+            # The member must be present so the remove-by-value-filter path has a
+            # matching membership to dispatch scim_remove_group_member for.
             patch(
                 "farna.api.routes.scim.scim_list_group_members",
                 new_callable=AsyncMock,

@@ -333,9 +333,12 @@ repos:
       # EXACT frontend type-check invocation (ci.yml frontend job):
       #   pnpm run type-check    (frontend/package.json: cross-env NODE_OPTIONS=--max-old-space-size=3072 vue-tsc --noEmit)
       # run_frontend_npm.py runs `pnpm run type-check` in frontend/ — same command.
+      # FAR-3335: frontend/tsconfig.json includes frontend/tests/bombadil, so a
+      # spec-only change is type-checked by CI too; the second --pattern makes
+      # the local pre-push gate fire for it (--pattern is repeatable).
       - id: prepush-vue-tsc
         name: prepush vue-tsc (exact CI type-check command)
-        entry: uv run --project backend --no-sync --frozen python scripts/run_prepush_gated_check.py --pattern "frontend/src/**" -- uv run --project backend --no-sync --frozen python scripts/run_frontend_npm.py type-check
+        entry: uv run --project backend --no-sync --frozen python scripts/run_prepush_gated_check.py --pattern "frontend/src/**" --pattern "frontend/tests/bombadil/**" -- uv run --project backend --no-sync --frozen python scripts/run_frontend_npm.py type-check
         language: system
         files: \.(vue|ts)$
         pass_filenames: false

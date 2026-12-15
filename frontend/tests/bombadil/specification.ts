@@ -5,6 +5,8 @@
  * fuzzing surfaces defects our Playwright/BDD/Vitest suites and the agentic
  * browser explorers miss. Nightly only, never a PR gate - see README.md.
  *
+ * FAR-3335: a change to this file triggers the pre-push vue-tsc gate.
+ *
  * The target is the public demo, which auto-logs-in a viewer-scoped user and
  * needs no credentials. Every mutation it attempts is *expected* to return
  * 403, so a bare "no 4xx" property is pure noise here.

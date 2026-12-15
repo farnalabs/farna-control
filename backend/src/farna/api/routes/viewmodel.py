@@ -28,6 +28,7 @@ from farna.core.feature_flags import (
     effective_feature_flags,
     effective_flag_resolutions,
     feature_overrides_from_settings,
+    org_flag_positions_from_settings,
     resolve_effective_license,
     resolve_plan_context,
 )
@@ -182,6 +183,16 @@ class PlanFlagInfo(BaseModel):
     resolver that produces ``currently_active``: instance provenance comes from
     the instance layer's own availability, not from the folded
     ``currently_active``.
+
+    FAR-3345: ``organisation_position`` is the organisation's own enablement
+    position for this flag — ``off`` / ``available`` / ``on`` — or ``None``
+    when the organisation has no explicit entry (inherit the registry default).
+    It is the raw organisation layer (legacy boolean entries read as ``on`` /
+    ``off``), independent of the effective state: ``Available`` and ``On`` both
+    make the flag allowed (``currently_active`` true) and differ only in the
+    default sidebar membership, which the client decides from this field
+    without a second request. The effective state still comes from the shared
+    resolver, so an instance kill wins over any organisation position.
     """
 
     name: str
@@ -190,6 +201,7 @@ class PlanFlagInfo(BaseModel):
     currently_active: bool
     depends_on: list[str] | None = None
     source: str
+    organisation_position: str | None = None
 
 
 class PlanEntitlementInfo(BaseModel):
@@ -494,6 +506,7 @@ async def plan_bootstrap(
             detail="Failed to load plan data.",
         ) from None
 
+    org_positions = _org_feature_positions(org)
     resolutions = effective_flag_resolutions(plan_ctx, _org_feature_overrides(org))
     expires_at, license_org_id = _resolve_license_expiry(settings, org)
     granted = plan_entitlements(plan_ctx)
@@ -518,6 +531,7 @@ async def plan_bootstrap(
                 currently_active=flag.currently_active,
                 depends_on=flag.depends_on,
                 source=resolution.source,
+                organisation_position=org_positions.get(flag.name),
             )
             for flag, resolution in resolutions
         ],
@@ -538,6 +552,20 @@ def _org_feature_overrides(org: Organisation | None) -> dict[str, bool]:
     if org is None:
         return {}
     return feature_overrides_from_settings(getattr(org, "settings_json", None))
+
+
+def _org_feature_positions(org: Organisation | None) -> dict[str, str]:
+    """The org's ``feature_overrides`` entries as canonical positions FAR-3345.
+
+    Same in-memory read and malformed-settings rule as ``_org_feature_overrides``,
+    through the shared ``core.feature_flags.org_flag_positions_from_settings``
+    reader (legacy booleans map ``true`` -> ``on``, ``false`` -> ``off``; an
+    absent entry is absent from the map and surfaces as ``None`` on the plan
+    payload, meaning inherit the registry default).
+    """
+    if org is None:
+        return {}
+    return org_flag_positions_from_settings(getattr(org, "settings_json", None))
 
 
 def _resolve_license_expiry(settings: Settings, org: Organisation | None) -> tuple[str | None, str | None]:

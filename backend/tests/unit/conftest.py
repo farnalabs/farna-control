@@ -40,6 +40,35 @@ def _restore_app_dependency_overrides() -> Generator[None, None, None]:
 
 
 @pytest.fixture(autouse=True)
+def _restore_feature_flag_overrides() -> Generator[None, None, None]:
+    """Restore the process-global feature-flag override map after every unit test.
+
+    ``FeatureFlagRegistry._overrides`` is class-level and shared across every
+    instance in the process. A test that calls ``set_override`` without clearing
+    it leaks the override into every later test in the same xdist worker — seen
+    as a plan-bootstrap test reading an earlier library test's
+    ``library_collection`` override. Snapshot before each test and restore after,
+    refreshing the lazily-created global registry so its cached
+    ``currently_active`` flags match the restored overrides. The module lookup
+    goes through ``sys.modules`` so tests that never import feature flags pay no
+    import cost.
+    """
+    module = sys.modules.get("farna.core.feature_flags")
+    registry_cls = getattr(module, "FeatureFlagRegistry", None)
+    baseline = dict(registry_cls._overrides) if registry_cls is not None else {}
+    yield
+    module = sys.modules.get("farna.core.feature_flags")
+    registry_cls = getattr(module, "FeatureFlagRegistry", None)
+    if registry_cls is None:
+        return
+    registry_cls._overrides.clear()
+    registry_cls._overrides.update(baseline)
+    global_registry = getattr(module, "_registry", None)
+    if global_registry is not None:
+        global_registry._refresh()
+
+
+@pytest.fixture(autouse=True)
 def _isolated_audit_session(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> Generator[None, None, None]:
     """Route the ``audited(...)`` fresh-session write to an in-memory double.
 

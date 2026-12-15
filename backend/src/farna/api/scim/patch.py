@@ -56,7 +56,7 @@ _PATH_PATTERN = re.compile(
     r"(?:\.(?P<sub>[A-Za-z$][A-Za-z0-9_$-]*))?$"
 )
 _FILTER_PATTERN = re.compile(
-    r'^(?P<attribute>[A-Za-z$][A-Za-z0-9_$-]*)\s+eq\s+"(?P<value>[^"]*)"$',
+    r'^(?P<attribute>[A-Z$][A-Z0-9_$-]*)\s+eq\s+"(?P<value>[^"]*)"$',
     re.IGNORECASE,
 )
 
@@ -244,49 +244,72 @@ def _parse_no_path_operation(schema: ScimSchema, verb: str, value: Any) -> list[
     return parsed
 
 
-def _parse_path(schema: ScimSchema, raw_path: str) -> PatchPath:
+def _strip_schema_urn(schema: ScimSchema, raw_path: str) -> str:
     normalized = raw_path.strip()
     urn_prefix = f"{schema.urn.lower()}:"
     if normalized.lower().startswith(urn_prefix):
-        normalized = normalized[len(urn_prefix) :]
-    match = _PATH_PATTERN.fullmatch(normalized)
-    if match is None:
-        raise patch_error(f"Invalid attribute path '{raw_path}'", SCIM_TYPE_INVALID_PATH)
+        return normalized[len(urn_prefix) :]
+    return normalized
+
+
+def _find_implemented_attribute(schema: ScimSchema, name: str, raw_path: str) -> ScimAttribute:
     try:
-        attribute = schema.find(match.group("attribute"))
+        attribute = schema.find(name)
     except KeyError:
         raise patch_error(f"Invalid attribute path '{raw_path}'", SCIM_TYPE_INVALID_PATH) from None
     if not attribute.implemented:
         raise patch_error(f"Invalid attribute path '{raw_path}'", SCIM_TYPE_INVALID_PATH)
+    return attribute
+
+
+def _find_implemented_sub_attribute(attribute: ScimAttribute, name: str, raw_path: str) -> ScimAttribute:
+    try:
+        sub_attribute = attribute.find_sub_attribute(name)
+    except KeyError:
+        raise patch_error(f"Invalid attribute path '{raw_path}'", SCIM_TYPE_INVALID_PATH) from None
+    if not sub_attribute.implemented:
+        raise patch_error(f"Invalid attribute path '{raw_path}'", SCIM_TYPE_INVALID_PATH)
+    return sub_attribute
+
+
+def _require_writable(attribute: ScimAttribute, raw_path: str) -> None:
     if attribute.mutability != READ_WRITE:
-        raise patch_error(f"Attribute '{raw_path}' is {attribute.mutability} and cannot be modified", SCIM_TYPE_MUTABILITY)
+        raise patch_error(
+            f"Attribute '{raw_path}' is {attribute.mutability} and cannot be modified",
+            SCIM_TYPE_MUTABILITY,
+        )
 
-    filter_text = match.group("filter")
-    value_filter: ValueFilter | None = None
-    if filter_text is not None:
-        if not attribute.multi_valued:
-            raise patch_error(f"Path '{raw_path}' applies a value filter to a single-valued attribute", SCIM_TYPE_INVALID_PATH)
-        value_filter = _parse_value_filter(attribute, filter_text, raw_path)
 
-    sub_name = match.group("sub")
-    sub_attribute: ScimAttribute | None = None
-    if sub_name is not None:
-        if attribute.multi_valued:
-            raise patch_error(
-                f"Path '{raw_path}' targets a sub-attribute of a multi-valued attribute",
-                SCIM_TYPE_INVALID_PATH,
-            )
-        try:
-            sub_attribute = attribute.find_sub_attribute(sub_name)
-        except KeyError:
-            raise patch_error(f"Invalid attribute path '{raw_path}'", SCIM_TYPE_INVALID_PATH) from None
-        if not sub_attribute.implemented:
-            raise patch_error(f"Invalid attribute path '{raw_path}'", SCIM_TYPE_INVALID_PATH)
-        if sub_attribute.mutability != READ_WRITE:
-            raise patch_error(
-                f"Attribute '{raw_path}' is {sub_attribute.mutability} and cannot be modified",
-                SCIM_TYPE_MUTABILITY,
-            )
+def _parse_path_filter(attribute: ScimAttribute, filter_text: str | None, raw_path: str) -> ValueFilter | None:
+    if filter_text is None:
+        return None
+    if not attribute.multi_valued:
+        raise patch_error(f"Path '{raw_path}' applies a value filter to a single-valued attribute", SCIM_TYPE_INVALID_PATH)
+    return _parse_value_filter(attribute, filter_text, raw_path)
+
+
+def _parse_path_sub_attribute(attribute: ScimAttribute, sub_name: str | None, raw_path: str) -> ScimAttribute | None:
+    if sub_name is None:
+        return None
+    if attribute.multi_valued:
+        raise patch_error(
+            f"Path '{raw_path}' targets a sub-attribute of a multi-valued attribute",
+            SCIM_TYPE_INVALID_PATH,
+        )
+    sub_attribute = _find_implemented_sub_attribute(attribute, sub_name, raw_path)
+    _require_writable(sub_attribute, raw_path)
+    return sub_attribute
+
+
+def _parse_path(schema: ScimSchema, raw_path: str) -> PatchPath:
+    normalized = _strip_schema_urn(schema, raw_path)
+    match = _PATH_PATTERN.fullmatch(normalized)
+    if match is None:
+        raise patch_error(f"Invalid attribute path '{raw_path}'", SCIM_TYPE_INVALID_PATH)
+    attribute = _find_implemented_attribute(schema, match.group("attribute"), raw_path)
+    _require_writable(attribute, raw_path)
+    value_filter = _parse_path_filter(attribute, match.group("filter"), raw_path)
+    sub_attribute = _parse_path_sub_attribute(attribute, match.group("sub"), raw_path)
     return PatchPath(attribute=attribute, sub_attribute=sub_attribute, value_filter=value_filter, raw=normalized)
 
 
@@ -294,12 +317,7 @@ def _parse_value_filter(attribute: ScimAttribute, filter_text: str, raw_path: st
     match = _FILTER_PATTERN.fullmatch(filter_text.strip())
     if match is None:
         raise patch_error(f"Invalid value filter in path '{raw_path}'", SCIM_TYPE_INVALID_PATH)
-    try:
-        filter_attribute = attribute.find_sub_attribute(match.group("attribute"))
-    except KeyError:
-        raise patch_error(f"Invalid attribute path '{raw_path}'", SCIM_TYPE_INVALID_PATH) from None
-    if not filter_attribute.implemented:
-        raise patch_error(f"Invalid attribute path '{raw_path}'", SCIM_TYPE_INVALID_PATH)
+    filter_attribute = _find_implemented_sub_attribute(attribute, match.group("attribute"), raw_path)
     return ValueFilter(attribute=filter_attribute, value=match.group("value"))
 
 
@@ -458,27 +476,42 @@ def _apply_name_object(given: str, family: str, op: str, value: Mapping[str, Any
 async def _apply_group_members(target: GroupPatchTarget, operation: ParsedOperation) -> None:
     value_filter = operation.path.value_filter
     if value_filter is not None:
-        if value_filter.attribute.name == "value" and parse_member_uuid(value_filter.value) is None:
-            raise patch_error(f"Invalid member value '{value_filter.value}'", SCIM_TYPE_INVALID_VALUE)
-        current_ids = await target.list_member_ids()
-        entries = [{"value": str(member_id), "type": "User"} for member_id in current_ids]
-        for member_id, entry in zip(current_ids, entries, strict=True):
-            if _entry_matches_filter(value_filter, entry):
-                await target.remove_member(member_id)
+        await _remove_filtered_group_members(target, value_filter)
         return
     if operation.op == "remove":
-        if operation.value is None:
-            for member_id in await target.list_member_ids():
-                await target.remove_member(member_id)
-        else:
-            for member_id in _member_ids(operation.value):
-                await target.remove_member(member_id)
+        await _remove_group_members(target, operation.value)
         return
     desired = _member_ids(operation.value)
     if operation.op == "add":
-        for member_id in desired:
-            await target.add_member(member_id)
+        await _add_group_members(target, desired)
         return
+    await _replace_group_members(target, desired)
+
+
+async def _remove_filtered_group_members(target: GroupPatchTarget, value_filter: ValueFilter) -> None:
+    if value_filter.attribute.name == "value" and parse_member_uuid(value_filter.value) is None:
+        raise patch_error(f"Invalid member value '{value_filter.value}'", SCIM_TYPE_INVALID_VALUE)
+    for member_id in await target.list_member_ids():
+        entry = {"value": str(member_id), "type": "User"}
+        if _entry_matches_filter(value_filter, entry):
+            await target.remove_member(member_id)
+
+
+async def _remove_group_members(target: GroupPatchTarget, value: Any) -> None:
+    if value is None:
+        member_ids = await target.list_member_ids()
+    else:
+        member_ids = _member_ids(value)
+    for member_id in member_ids:
+        await target.remove_member(member_id)
+
+
+async def _add_group_members(target: GroupPatchTarget, member_ids: Sequence[uuid.UUID]) -> None:
+    for member_id in member_ids:
+        await target.add_member(member_id)
+
+
+async def _replace_group_members(target: GroupPatchTarget, desired: list[uuid.UUID]) -> None:
     current_ids = await target.list_member_ids()
     desired_set = set(desired)
     current_set = set(current_ids)

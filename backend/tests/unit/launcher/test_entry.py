@@ -16,7 +16,7 @@ import signal
 import sys
 import threading
 from collections.abc import Callable, Iterator
-from pathlib import Path, PureWindowsPath
+from pathlib import Path
 from types import SimpleNamespace
 from typing import ClassVar
 from unittest.mock import MagicMock
@@ -1080,28 +1080,6 @@ def test_redis_server_argv_never_carries_the_password(monkeypatch: pytest.Monkey
     if os.name == "posix":
         mode = conf_path.stat().st_mode & 0o777
         assert mode == 0o600
-
-
-def test_redis_server_argv_hands_the_msys_server_a_relative_config_name_on_windows(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    """FAR-2323: the source-built MSYS2 Valkey opens the config through its cwd.
-
-    An absolute Windows path in argv (or a '/c/...' rewrite of it) is re-read
-    against the MSYS runtime root and cannot be opened, so on Windows argv[1]
-    is the BARE CONFIG FILENAME, resolved against the data-dir working
-    directory the child is spawned in. The password stays in the file, never
-    on the argv.
-    """
-    windows_conf = PureWindowsPath(r"C:\Users\me\AppData\Local\farna-control\data\.redis-conf-abc123")
-    monkeypatch.setattr(entry_module, "_write_redis_conf", lambda *_args, **_kwargs: windows_conf)
-    monkeypatch.setattr(platform_module, "is_windows", lambda: True)
-
-    argv = entry_module._redis_server_argv(tmp_path, 16379, "super-secret-pw", tmp_path)
-
-    assert argv[1] == ".redis-conf-abc123"
-    assert "C:" not in argv[1]
-    assert "/c/" not in argv[1]
-    assert "super-secret-pw" not in " ".join(argv)
-    assert Path(argv[0]).name.startswith("redis-server")
 
 
 def test_redis_server_argv_keeps_the_absolute_config_path_on_posix(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:

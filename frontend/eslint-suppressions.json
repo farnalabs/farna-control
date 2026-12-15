@@ -139,11 +139,6 @@
       "count": 16
     }
   },
-  "src/__tests__/PipelineEditorView.spec.ts": {
-    "@typescript-eslint/no-explicit-any": {
-      "count": 204
-    }
-  },
   "src/__tests__/PipelineEditorViewBranch.spec.ts": {
     "@typescript-eslint/no-explicit-any": {
       "count": 33
@@ -299,44 +294,9 @@
       "count": 4
     }
   },
-  "src/__tests__/components/AppLayoutLicenceBanner.spec.ts": {
-    "@typescript-eslint/no-explicit-any": {
-      "count": 1
-    }
-  },
-  "src/__tests__/components/BackLink.spec.ts": {
-    "@typescript-eslint/no-explicit-any": {
-      "count": 1
-    }
-  },
-  "src/__tests__/components/PageTabs.spec.ts": {
-    "@typescript-eslint/no-explicit-any": {
-      "count": 6
-    }
-  },
-  "src/__tests__/components/PageTabsManifestFallback.spec.ts": {
-    "@typescript-eslint/no-explicit-any": {
-      "count": 2
-    }
-  },
-  "src/__tests__/components/PipelineSnapshotTimeline.spec.ts": {
-    "@typescript-eslint/no-explicit-any": {
-      "count": 5
-    }
-  },
-  "src/__tests__/components/Sparkline.spec.ts": {
-    "@typescript-eslint/no-explicit-any": {
-      "count": 2
-    }
-  },
   "src/__tests__/dispatchDisplay.spec.ts": {
     "@typescript-eslint/no-explicit-any": {
       "count": 3
-    }
-  },
-  "src/__tests__/helpers/pipelineEditorViewApi.ts": {
-    "@typescript-eslint/no-explicit-any": {
-      "count": 2
     }
   },
   "src/__tests__/navigation.spec.ts": {
@@ -345,11 +305,6 @@
     }
   },
   "src/__tests__/pipeline-graph-projection.spec.ts": {
-    "@typescript-eslint/no-explicit-any": {
-      "count": 1
-    }
-  },
-  "src/__tests__/pipeline/CompositeEditorView.spec.ts": {
     "@typescript-eslint/no-explicit-any": {
       "count": 1
     }
@@ -367,11 +322,6 @@
   "src/__tests__/routerRoleTierVisibility.spec.ts": {
     "@typescript-eslint/no-explicit-any": {
       "count": 2
-    }
-  },
-  "src/__tests__/runners/RunnersConcurrencyTab.spec.ts": {
-    "@typescript-eslint/no-explicit-any": {
-      "count": 5
     }
   },
   "src/__tests__/schema-components.spec.ts": {
