@@ -1,0 +1,64 @@
+name: Install the pinned release minisign
+description: >-
+  Install the pinned minisign 2.0.1 the release signer and every verifier use
+  (hash-verified, architecture-selected, Linux-only).
+
+  Only jobs that run on the CURRENT commit use this action: ci.yml and
+  merge-validate.yml install the binary the release-checksum auditor test needs.
+  A release publisher cannot use it, because it checks out a historical tag (an
+  RC being resumed, a GA being re-promoted, a tag being repaired) and a local
+  action resolves from that tag's tree, which may predate this action entirely.
+  Those jobs inline the SAME step instead, marked
+  `# >>> far-3268 minisign install` / `# >>> far-3268 sign and verify` /
+  `# >>> far-3268 verify published bytes`, and
+  backend/tests/unit/test_release_workflow_contract.py pins every copy of each
+  block byte-identical so the duplication cannot drift.
+
+  Using one pinned binary keeps the release signer and every verifier on the
+  same minisign, so a signature made by one version is never checked (or
+  rejected) by a different one. The published release key is a minisign2
+  (SLH-DSA) key, so signing and verifying need minisign 2.0.0 or later; the
+  distro minisign on the runner image (0.11/0.12) rejects a valid signature
+  rather than reporting "unsupported".
+
+runs:
+  using: composite
+  steps:
+    - name: Install pinned minisign 2.0.1
+      shell: bash
+      run: |
+        # >>> far-3268 minisign install
+        set -euo pipefail
+        # Linux-only: the pinned archive is the linux build and every release
+        # signing/verification call site is a Linux runner. Fail clearly on any
+        # other OS instead of attempting a download that cannot work.
+        if [ "$(uname -s)" != "Linux" ]; then
+          echo "::error::the pinned minisign install supports Linux runners only (uname -s is '$(uname -s)')"
+          exit 1
+        fi
+        # Pinned deliberately: the release signature format depends on the
+        # minisign2 key type, so an unpinned "latest" could change behaviour
+        # under a release without any change in this repository.
+        MINISIGN_VERSION=2.0.1
+        MINISIGN_SHA256=a6e6f0eb5affcd13b730fcd04acc0537c9260ef03eee0b510af2c35255c4273d
+        archive="minisign-${MINISIGN_VERSION}-linux.tar.gz"
+        url="https://github.com/jedisct1/minisign/releases/download/${MINISIGN_VERSION}/${archive}"
+        tmpdir="$(mktemp -d)"
+        trap 'rm -rf "$tmpdir"' EXIT
+        curl -fsSL --proto '=https' --tlsv1.2 -o "${tmpdir}/${archive}" "$url"
+        printf '%s  %s\n' "${MINISIGN_SHA256}" "${tmpdir}/${archive}" | sha256sum --check --strict -
+        tar -xzf "${tmpdir}/${archive}" -C "$tmpdir"
+        case "$(uname -m)" in
+          x86_64|amd64) minisign_arch="x86_64" ;;
+          aarch64|arm64) minisign_arch="aarch64" ;;
+          *) echo "::error::unsupported runner architecture '$(uname -m)' for minisign"; exit 1 ;;
+        esac
+        install_dir="$HOME/.local/bin"
+        mkdir -p "$install_dir"
+        install -m 0755 "${tmpdir}/minisign-linux/${minisign_arch}/minisign" "${install_dir}/minisign"
+        # Make it visible to every LATER step in the job, not just this one.
+        echo "$install_dir" >> "$GITHUB_PATH"
+        # Prove the binary runs and reports the pinned version, so a silently
+        # wrong archive cannot leave the release signing with something else.
+        "${install_dir}/minisign" -v
+        # <<< far-3268 minisign install

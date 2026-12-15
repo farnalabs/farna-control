@@ -3,7 +3,7 @@
 RFC 7644 section 3.12 defines a single error document for the whole protocol::
 
     {
-      "schemas": ["urn:ietf:params:scim:api:messages:2.0:Error"],
+      "schemas": [ERROR_SCHEMA_URN],
       "detail": "...",
       "status": "400",
       "scimType": "invalidValue"
@@ -21,9 +21,11 @@ not SCIM. This module is the one place that:
   dependencies* (authentication, the plan gate, request validation) is rendered
   as the same document instead of escaping to the global handlers.
 
-The rendering deliberately lives on the SCIM router
-(:func:`install_scim_error_rendering`) rather than in the application's global
-exception handlers, so no other surface's error contract changes.
+Route-level rendering lives on the SCIM router
+(:func:`install_scim_error_rendering`); framework-level errors on a SCIM path
+(an unknown path or a wrong method) are delegated to the same renderer from the
+application's HTTP exception handler, so no other surface's error contract
+changes.
 """
 
 from __future__ import annotations
@@ -71,6 +73,15 @@ _SCIM_TYPE_BY_STATUS: Mapping[int, str] = {
 
 #: Non-body locations FastAPI puts at the head of a validation error's ``loc``.
 _LOCATION_PREFIXES = frozenset({"body", "query", "path"})
+
+#: The SCIM 2.0 protocol path prefix; framework-level errors on it (unknown
+#: paths, wrong methods) render the same error document as route failures.
+SCIM_PATH_PREFIX = "/scim/v2"
+
+
+def is_scim_path(path: str) -> bool:
+    """Whether *path* belongs to the ``/scim/v2`` surface."""
+    return path == SCIM_PATH_PREFIX or path.startswith(f"{SCIM_PATH_PREFIX}/")
 
 
 class ScimJSONResponse(JSONResponse):
@@ -163,7 +174,12 @@ def _wrap_route_handle(route: APIRoute) -> None:
 def _scim_exception_response(request: Request, exc: Exception) -> Response:
     """Render any exception raised by a SCIM route as the RFC 7644 error document."""
     if isinstance(exc, ProblemException):
-        return scim_error_response(exc.status_code, exc.problem.detail, headers=exc.headers)
+        return scim_error_response(
+            exc.status_code,
+            exc.problem.detail,
+            scim_type=_scim_type_for(exc.status_code, request, exc.detail),
+            headers=exc.headers,
+        )
     if isinstance(exc, RequestValidationError):
         # RFC 7644 has no "unprocessable entity": a request FastAPI would
         # answer 422 is a 400 invalidValue on the SCIM surface.
@@ -184,11 +200,21 @@ def _scim_exception_response(request: Request, exc: Exception) -> Response:
 
 def _http_exception_response(request: Request, exc: StarletteHTTPException) -> ScimJSONResponse:
     """Map a plain HTTPException, preserving its headers (WWW-Authenticate, Retry-After)."""
+    return scim_http_exception_response(request, exc)
+
+
+def scim_http_exception_response(
+    request: Request,
+    exc: StarletteHTTPException,
+    *,
+    headers: Mapping[str, str] | None = None,
+) -> ScimJSONResponse:
+    """Render a framework-level HTTPException (unknown path, wrong method) as SCIM."""
     return scim_error_response(
         status_code=exc.status_code,
         detail=_detail_text(exc.detail),
         scim_type=_scim_type_for(exc.status_code, request, exc.detail),
-        headers=exc.headers,
+        headers=headers if headers is not None else exc.headers,
     )
 
 

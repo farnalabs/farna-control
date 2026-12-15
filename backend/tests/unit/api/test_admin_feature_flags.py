@@ -3,6 +3,7 @@
 import asyncio
 import base64
 import json
+import logging
 import uuid
 from collections.abc import Generator
 from contextlib import contextmanager
@@ -15,6 +16,7 @@ import pytest
 from fastapi import HTTPException
 from fastapi.testclient import TestClient
 from sqlalchemy.exc import OperationalError, ProgrammingError
+from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 
 from farna.api.dependencies import (
     _enforce_org_feature,
@@ -30,8 +32,10 @@ from farna.api.routes.admin_feature_flags import (
     _build_registry,
     _emit_org_flag_override_audit,
     _enforce_team_tier_gate,
+    _invalidate_all_flag_caches,
     _license_is_valid,
     _resolve_tier,
+    _write_instance_availability,
 )
 from farna.auth.dependencies import get_current_user
 from farna.auth.jwt import AuthenticatedPrincipal
@@ -52,6 +56,8 @@ from farna.core.license import (
     store_license,
 )
 from farna.core.registry.crypto import generate_keypair, sign_primitive
+from farna.db.models.organisation import SYSTEM_ORG_ID
+from farna.db.models.tier_catalog import FeatureFlagCatalog, TierCatalog
 from farna.settings import Settings, get_settings
 from tests.unit.api.mock_session import async_context_manager, configure_rls_preamble
 
@@ -844,6 +850,35 @@ class TestToggleFeatureFlag:
         body = resp.json()
         assert body["name"] == "webhook_trigger"
         assert "overridden" in body
+
+    def test_toggle_reports_inactive_when_catalog_instance_kills_flag(self, client: TestClient) -> None:
+        """FAR-3323: an org enable cannot report active for an instance-killed flag."""
+        registry = _mock_registry()
+        flag = registry.get_flag("system_maps")
+        assert flag is not None
+        flag.instance_available = False
+        org = _org_with_overrides()
+        redis_mock = AsyncMock()
+        redis_mock.get.return_value = None
+        with (
+            patch(
+                "farna.api.routes.admin_feature_flags._build_registry",
+                return_value=registry,
+            ),
+            patch(
+                "farna.api.routes.admin_feature_flags.get_organisation",
+                new_callable=AsyncMock,
+                return_value=org,
+            ),
+            patch(
+                "farna.api.routes.admin_feature_flags.Redis.from_url",
+                new_callable=MagicMock,
+                return_value=redis_mock,
+            ),
+        ):
+            resp = client.put("/api/v1/admin/feature-flags/system_maps", json={"enabled": True})
+        assert resp.status_code == 200
+        assert resp.json()["currently_active"] is False
 
     def test_toggle_unknown_flag_returns_404(self, client: TestClient) -> None:
         with patch(
@@ -2281,3 +2316,251 @@ class TestReadersAgreeOnConflictingOverrides:
             expected_active=True,
             expected_source=FLAG_SOURCE_ORGANISATION,
         )
+
+
+# ---------------------------------------------------------------------------
+# PUT /api/v1/admin/feature-flags/{flag_name}/instance-availability (FAR-3323)
+# ---------------------------------------------------------------------------
+# The INSTANCE layer (feature_flag_catalog.is_active) is separate from the
+# organisation feature_overrides map: this route writes the per-install kill
+# switch only, invalidates the flag cache and records an audit event.
+
+
+class TestInstanceAvailabilityRoute:
+    _ORG_ID = "00000000-0000-0000-0000-000000000001"
+    _URL = "/api/v1/admin/feature-flags/eval_system/instance-availability"
+
+    def test_set_writes_catalog_row_cache_and_audit(self, client: TestClient) -> None:
+        writer = AsyncMock(return_value=True)
+        audit = AsyncMock()
+        org_write = AsyncMock()
+        invalidate = AsyncMock()
+        with (
+            patch(
+                "farna.api.routes.admin_feature_flags._build_registry",
+                return_value=_mock_registry(),
+            ),
+            patch("farna.api.routes.admin_feature_flags._write_instance_availability", new=writer),
+            patch("farna.api.routes.admin_feature_flags._write_org_override", new=org_write),
+            patch("farna.api.routes.admin_feature_flags.append_audit_event_isolated", new=audit),
+            patch("farna.api.routes.admin_feature_flags._invalidate_all_flag_caches", new=invalidate),
+        ):
+            resp = client.put(self._URL, json={"available": False})
+
+        assert resp.status_code == 200
+        assert resp.json() == {"name": "eval_system", "available": False}
+        writer.assert_awaited_once()
+        assert writer.await_args.args[1:] == ("eval_system", False)
+        org_write.assert_not_awaited()
+        invalidate.assert_awaited_once()
+        audit.assert_awaited_once()
+        assert audit.await_args.kwargs["event_type"] == "feature_flag_instance_availability_set"
+        assert audit.await_args.kwargs["resource_type"] == "feature_flag_catalog"
+        assert audit.await_args.kwargs["payload"] == {"flag_name": "eval_system", "available": False}
+        assert audit.await_args.kwargs["log_key"] == "feature_flags.instance_audit_append_failed"
+        assert audit.await_args.args[1].organisation_id == self._ORG_ID
+
+    def test_clear_writes_catalog_row_available_true(self, client: TestClient) -> None:
+        writer = AsyncMock(return_value=True)
+        audit = AsyncMock()
+        with (
+            patch(
+                "farna.api.routes.admin_feature_flags._build_registry",
+                return_value=_mock_registry(),
+            ),
+            patch("farna.api.routes.admin_feature_flags._write_instance_availability", new=writer),
+            patch("farna.api.routes.admin_feature_flags.append_audit_event_isolated", new=audit),
+            patch("farna.api.routes.admin_feature_flags._invalidate_all_flag_caches", new=AsyncMock()),
+        ):
+            resp = client.put(self._URL, json={"available": True})
+
+        assert resp.status_code == 200
+        assert resp.json() == {"name": "eval_system", "available": True}
+        writer.assert_awaited_once()
+        assert writer.await_args.args[1:] == ("eval_system", True)
+        assert audit.await_args.kwargs["payload"] == {"flag_name": "eval_system", "available": True}
+
+    def test_unknown_flag_returns_404_without_writing(self, client: TestClient) -> None:
+        writer = AsyncMock(return_value=True)
+        with (
+            patch(
+                "farna.api.routes.admin_feature_flags._build_registry",
+                return_value=_mock_registry(),
+            ),
+            patch("farna.api.routes.admin_feature_flags._write_instance_availability", new=writer),
+        ):
+            resp = client.put(
+                "/api/v1/admin/feature-flags/nonexistent/instance-availability",
+                json={"available": False},
+            )
+        assert resp.status_code == 404
+        writer.assert_not_awaited()
+
+    def test_retired_flag_returns_404_without_writing(self, client: TestClient) -> None:
+        writer = AsyncMock(return_value=True)
+        with (
+            patch(
+                "farna.api.routes.admin_feature_flags._build_registry",
+                return_value=_mock_registry(),
+            ),
+            patch("farna.api.routes.admin_feature_flags._write_instance_availability", new=writer),
+        ):
+            resp = client.put(
+                "/api/v1/admin/feature-flags/lifecycle_map_journeys/instance-availability",
+                json={"available": False},
+            )
+        assert resp.status_code == 404
+        writer.assert_not_awaited()
+
+    def test_missing_catalogue_row_returns_404_without_audit_or_cache_delete(self, client: TestClient) -> None:
+        writer = AsyncMock(return_value=False)
+        audit = AsyncMock()
+        invalidate = AsyncMock()
+        with (
+            patch(
+                "farna.api.routes.admin_feature_flags._build_registry",
+                return_value=_mock_registry(),
+            ),
+            patch("farna.api.routes.admin_feature_flags._write_instance_availability", new=writer),
+            patch("farna.api.routes.admin_feature_flags.append_audit_event_isolated", new=audit),
+            patch("farna.api.routes.admin_feature_flags._invalidate_all_flag_caches", new=invalidate),
+        ):
+            resp = client.put(self._URL, json={"available": False})
+
+        assert resp.status_code == 404
+        assert "not in the feature-flag catalogue" in resp.json()["detail"]
+        audit.assert_not_awaited()
+        invalidate.assert_not_awaited()
+
+    def test_requires_system_admin(self, non_sys_admin_client: TestClient) -> None:
+        resp = non_sys_admin_client.put(self._URL, json={"available": False})
+        assert resp.status_code == 403
+
+    def test_unauthenticated_returns_4xx(self, unauth_client: TestClient) -> None:
+        resp = unauth_client.put(self._URL, json={"available": False})
+        assert resp.status_code in (401, 403)
+
+    def test_orgless_system_admin_is_allowed_and_audited_to_instance_partition(self, no_org_client: TestClient) -> None:
+        """Instance availability is not org-scoped; an orgless system admin may set it."""
+        writer = AsyncMock(return_value=True)
+        audit = AsyncMock()
+        invalidate = AsyncMock()
+        with (
+            patch(
+                "farna.api.routes.admin_feature_flags._build_registry",
+                return_value=_mock_registry(),
+            ),
+            patch("farna.api.routes.admin_feature_flags._write_instance_availability", new=writer),
+            patch("farna.api.routes.admin_feature_flags.append_audit_event_isolated", new=audit),
+            patch("farna.api.routes.admin_feature_flags._invalidate_all_flag_caches", new=invalidate),
+        ):
+            resp = no_org_client.put(self._URL, json={"available": False})
+
+        assert resp.status_code == 200
+        assert audit.await_args.args[1].organisation_id == SYSTEM_ORG_ID
+        invalidate.assert_awaited_once()
+
+    def test_survives_cache_invalidation_failure(self, client: TestClient) -> None:
+        """The install-wide cache delete is best-effort after the committed write."""
+        writer = AsyncMock(return_value=True)
+        audit = AsyncMock()
+        with (
+            patch(
+                "farna.api.routes.admin_feature_flags._build_registry",
+                return_value=_mock_registry(),
+            ),
+            patch("farna.api.routes.admin_feature_flags._write_instance_availability", new=writer),
+            patch("farna.api.routes.admin_feature_flags.append_audit_event_isolated", new=audit),
+            patch(
+                "farna.api.routes.admin_feature_flags.Redis.from_url",
+                side_effect=RuntimeError("redis down"),
+            ),
+        ):
+            resp = client.put(self._URL, json={"available": False})
+        assert resp.status_code == 200
+        assert resp.json() == {"name": "eval_system", "available": False}
+
+    async def test_write_instance_availability_persists_to_catalog_row(self, tmp_path: Any) -> None:
+        engine = create_async_engine(f"sqlite+aiosqlite:///{tmp_path / 'flags.db'}")
+        try:
+            async with engine.begin() as conn:
+                await conn.run_sync(TierCatalog.__table__.create)
+                await conn.run_sync(FeatureFlagCatalog.__table__.create)
+            async with AsyncSession(engine, expire_on_commit=False) as session, session.begin():
+                session.add(TierCatalog(tier_id="community", label="Community", rank=0, requires_license=False))
+                session.add(FeatureFlagCatalog(name="eval_system", description="Eval", tier_id="community", is_active=True))
+
+            async with AsyncSession(engine, expire_on_commit=False) as session:
+                updated = await _write_instance_availability(session, "eval_system", False)
+            assert updated is True
+            async with AsyncSession(engine, expire_on_commit=False) as reader:
+                row = await reader.get(FeatureFlagCatalog, "eval_system")
+            assert row is not None
+            assert row.is_active is False
+
+            async with AsyncSession(engine, expire_on_commit=False) as session:
+                cleared = await _write_instance_availability(session, "eval_system", True)
+            assert cleared is True
+            async with AsyncSession(engine, expire_on_commit=False) as reader:
+                cleared_row = await reader.get(FeatureFlagCatalog, "eval_system")
+            assert cleared_row is not None
+            assert cleared_row.is_active is True
+
+            async with AsyncSession(engine, expire_on_commit=False) as session:
+                missing = await _write_instance_availability(session, "nonexistent", False)
+            assert missing is False
+        finally:
+            await engine.dispose()
+
+
+class TestInstanceAvailabilityCacheInvalidation:
+    """The instance layer is install-wide, so its cache delete covers every org key."""
+
+    @staticmethod
+    def _redis_scanning(keys: list[str]) -> AsyncMock:
+        redis_mock = AsyncMock()
+
+        async def _scan_iter(match: str | None = None):
+            for key in keys:
+                yield key
+
+        redis_mock.scan_iter = MagicMock(side_effect=_scan_iter)
+        return redis_mock
+
+    async def test_deletes_every_org_cache_key(self) -> None:
+        keys = ["feature-flags:org-a", "feature-flags:org-b", "feature-flags:None"]
+        redis_mock = self._redis_scanning(keys)
+        with patch(
+            "farna.api.routes.admin_feature_flags.Redis.from_url",
+            new_callable=MagicMock,
+            return_value=redis_mock,
+        ):
+            await _invalidate_all_flag_caches(_make_settings())
+
+        redis_mock.scan_iter.assert_called_once_with(match="feature-flags:*")
+        redis_mock.delete.assert_awaited_once_with(*keys)
+        redis_mock.aclose.assert_awaited_once()
+
+    async def test_no_keys_does_not_delete(self) -> None:
+        redis_mock = self._redis_scanning([])
+        with patch(
+            "farna.api.routes.admin_feature_flags.Redis.from_url",
+            new_callable=MagicMock,
+            return_value=redis_mock,
+        ):
+            await _invalidate_all_flag_caches(_make_settings())
+
+        redis_mock.delete.assert_not_awaited()
+        redis_mock.aclose.assert_awaited_once()
+
+    async def test_failure_is_swallowed(self, caplog: pytest.LogCaptureFixture) -> None:
+        with (
+            caplog.at_level(logging.WARNING, logger="farna.api.routes.admin_feature_flags"),
+            patch(
+                "farna.api.routes.admin_feature_flags.Redis.from_url",
+                side_effect=RuntimeError("redis down"),
+            ),
+        ):
+            await _invalidate_all_flag_caches(_make_settings())
+
+        assert any("feature-flags.cache_invalidate_all_failed" in record.getMessage() for record in caplog.records)

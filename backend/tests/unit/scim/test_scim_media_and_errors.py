@@ -31,6 +31,7 @@ from tests.unit.scim.helpers import (
     AUTH_HEADERS,
     GROUP_CREATE_BODY,
     SCIM_MEDIA_TYPE,
+    TEAM_ID,
     USER_CREATE_BODY,
     USER_ID,
     assert_scim_error,
@@ -212,6 +213,27 @@ class TestRouteFailures:
             resp = scim_client().patch(f"/scim/v2/Users/{USER_ID}", json=body, headers=AUTH_HEADERS)
         assert_scim_error(resp, 400, scim_type="invalidSyntax")
 
+    def test_unsupported_patch_operation_on_group_is_400_invalid_syntax(self, scim_client: Callable[..., TestClient]) -> None:
+        body = {"schemas": ["urn:ietf:params:scim:api:messages:2.0:PatchOp"], "Operations": [{"op": "merge"}]}
+        with (
+            patch("farna.api.routes.scim.scim_get_group", new=AsyncMock(return_value=make_team())),
+            patch("farna.api.routes.scim.set_rls_org"),
+        ):
+            resp = scim_client().patch(f"/scim/v2/Groups/{TEAM_ID}", json=body, headers=AUTH_HEADERS)
+        assert_scim_error(resp, 400, scim_type="invalidSyntax")
+
+    def test_problem_exception_carries_the_status_scim_type(self, scim_client: Callable[..., TestClient]) -> None:
+        from farna.api.models.problem import ProblemException, ProblemType
+
+        error = ProblemException(ProblemType.BAD_REQUEST, "invalid group membership")
+        with (
+            patch("farna.api.routes.scim.scim_list_users", new=AsyncMock(side_effect=error)),
+            patch("farna.api.routes.scim.set_rls_org"),
+        ):
+            resp = scim_client().get("/scim/v2/Users", headers=AUTH_HEADERS)
+        body = assert_scim_error(resp, 400, scim_type="invalidValue")
+        assert body["detail"] == "invalid group membership"
+
     def test_400_on_a_filter_request_is_invalid_filter(self, scim_client: Callable[..., TestClient]) -> None:
         with (
             patch(
@@ -250,6 +272,28 @@ class TestRouteFailures:
         assert_scim_error(resp, 503)
 
 
+class TestSurfaceLevelErrors:
+    def test_unknown_scim_path_is_a_scim_404(self, scim_client: Callable[..., TestClient]) -> None:
+        resp = scim_client().get("/scim/v2/NoSuchThing", headers=AUTH_HEADERS)
+        assert_scim_error(resp, 404, scim_type="noTarget")
+
+    def test_wrong_method_is_a_scim_405_with_allow(self, scim_client: Callable[..., TestClient]) -> None:
+        resp = scim_client().put("/scim/v2/ServiceProviderConfig", json={}, headers=AUTH_HEADERS)
+        assert_scim_error(resp, 405)
+        assert "GET" in resp.headers["allow"]
+
+    def test_unknown_scim_path_is_problem_details_when_feature_off(
+        self,
+        scim_client: Callable[..., TestClient],
+    ) -> None:
+        from types import SimpleNamespace
+
+        with patch("farna.api.exception_handlers.get_settings", return_value=SimpleNamespace(scim_enabled=False)):
+            resp = scim_client().get("/scim/v2/NoSuchThing", headers=AUTH_HEADERS)
+        assert resp.status_code == 404
+        assert resp.json()["type"].startswith("urn:problem:modulo:")
+
+
 class TestRateLimitMapping:
     def test_a_429_carries_retry_after_and_the_scim_envelope(self, scim_client: Callable[..., TestClient]) -> None:
         def _over_the_limit() -> object:
@@ -268,6 +312,14 @@ class TestRateLimitMapping:
 
 
 class TestErrorRenderer:
+    def test_scim_path_matches_the_v2_surface_only(self) -> None:
+        from farna.api.scim.errors import is_scim_path
+
+        assert is_scim_path("/scim/v2")
+        assert is_scim_path("/scim/v2/Users")
+        assert not is_scim_path("/scim/v20")
+        assert not is_scim_path("/api/v1/scim/v2")
+
     def test_status_is_a_string_and_the_schema_is_the_error_urn(self) -> None:
         from farna.api.scim.errors import scim_error_body
 

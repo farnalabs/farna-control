@@ -30,7 +30,7 @@ from farna.api.constants import MSG_RESOURCE_ALREADY_EXISTS
 from farna.api.db_error_handling import raise_session_contract_error
 from farna.api.dependencies import get_db_session
 from farna.api.routes.admin import _raise_bg_pgcode
-from farna.api.scim.errors import ScimJSONResponse, install_scim_error_rendering
+from farna.api.scim.errors import ScimJSONResponse, scim_error_body
 from farna.api.scim.patch import (
     GroupPatchTarget,
     apply_group_patch_operations,
@@ -75,7 +75,6 @@ from farna.db.models.account import Account
 from farna.db.models.team import Team
 from farna.db.rls import set_rls_org
 from farna.scim.schema import (
-    ERROR_SCHEMA_URN,
     GROUP_SCHEMA,
     LIST_RESPONSE_SCHEMA_URN,
     SERVICE_PROVIDER_CONFIG_SCHEMA_URN,
@@ -118,9 +117,10 @@ _REASON_BREAK_GLASS_PROTECTED = "break_glass_protected"
 
 
 # Every SCIM route renders success and failure as ``application/scim+json``;
-# each route's handler is wrapped (at the bottom of this module) so an
-# exception raised by the handler or any dependency (auth, plan gate, request
-# validation) becomes the one SCIM error document.
+# each route's handler is wrapped by ``install_scim_error_rendering`` in
+# ``farna.api.main`` (where the router is mounted) so an exception raised by
+# the handler or any dependency (auth, plan gate, request validation) becomes
+# the one SCIM error document.
 router = APIRouter(
     prefix="/scim/v2",
     tags=["scim"],
@@ -137,19 +137,15 @@ _log = logging.getLogger(__name__)
 def _scim_error(status_code: int, detail: str, scim_type: str | None = None) -> HTTPException:
     """Build the one SCIM error exception the route wrapper renders.
 
-    ``scim_type`` is the RFC 7644 keyword (``invalidFilter``, ``noTarget`` ...)
-    where the failure names one; the wrapper fills a status-appropriate default
-    when it is omitted. The detail dict is kept so a direct call (and the
-    pre-wrapper tests) can inspect the envelope without an HTTP round trip.
+    The envelope comes from the shared :func:`scim_error_body` builder so the
+    route layer and the renderer cannot drift. ``scim_type`` is the RFC 7644
+    keyword (``invalidFilter``, ``noTarget`` ...) where the failure names one;
+    the wrapper fills a status-appropriate default when it is omitted.
     """
-    body: dict[str, object] = {
-        "schemas": [ERROR_SCHEMA_URN],
-        "detail": detail,
-        "status": str(status_code),
-    }
-    if scim_type:
-        body["scimType"] = scim_type
-    return HTTPException(status_code=status_code, detail=body)
+    return HTTPException(
+        status_code=status_code,
+        detail=scim_error_body(status_code, detail, scim_type),
+    )
 
 
 def _user_create_collision_error(user_name: str) -> HTTPException:
@@ -1592,13 +1588,3 @@ async def delete_group(
 
     if not deleted:
         raise _scim_error(status.HTTP_404_NOT_FOUND, f"Group {group_id} not found")
-
-
-# ── SCIM error rendering ─────────────────────────────────────────────
-#
-# Installed on the ordinary ``APIRoute`` objects rather than a route subclass:
-# the route-introspection guard keys on the exact route class name, so a
-# subclass would hide every SCIM route from it. The wrapper runs above the
-# route's handler, so function-scoped ``audited()`` teardown sees a refused
-# mutation's exception before it is rendered as the SCIM error document.
-install_scim_error_rendering(router.routes)

@@ -1009,8 +1009,15 @@ def _postgres_child(launcher_state: Any, pgdata: Path, bin_dir: Path, knobs: Any
 
 
 def _redis_child(launcher_state: Any, secrets: Any, bin_dir: Path, data_dir: Path) -> Any:
+    from farna.launcher.platform import is_windows
     from farna.launcher.supervisor import ChildSpec
 
+    # FAR-2323: the source-built MSYS2 Valkey cannot open an absolute Windows
+    # path (nor a '/c/...' rewrite of one) handed to it in argv - its runtime
+    # root is the bundle, not the drive - so on Windows the child is spawned
+    # IN the data dir and receives the config by bare filename, which the MSYS
+    # runtime resolves against the real process cwd. POSIX keeps its absolute
+    # config path and the launcher's cwd.
     return ChildSpec(
         name="redis",
         # The password lives in a per-boot 0600 config file, NEVER on the
@@ -1018,49 +1025,31 @@ def _redis_child(launcher_state: Any, secrets: Any, bin_dir: Path, data_dir: Pat
         argv_builder=lambda: _redis_server_argv(bin_dir, launcher_state.redis_port, secrets.redis_password, data_dir),
         probe=_redis_ping_probe(bin_dir, launcher_state.redis_port, secrets.redis_password),
         env_builder=_bundled_service_env,
+        cwd_builder=(lambda: data_dir) if is_windows() else None,
         shutdown_priority=2,
     )
-
-
-_MSYS_DRIVE_PATH = re.compile(r"^([A-Za-z]):[\\/](.*)$")
-
-
-def _msys_path(path: str) -> str:
-    """Render a Windows drive path in the MSYS2 POSIX form the Valkey binary reads.
-
-    The bundled ``redis-server`` is an MSYS2 binary (it links ``msys-2.0.dll``),
-    so it resolves a filesystem path from argv - or from the config ``dir``
-    directive - as a POSIX path under the MSYS root. A native Windows path such
-    as ``C:\\Users\\x\\data`` is therefore re-read relative to that root and
-    cannot be opened; the CI PING gate hit exactly this with
-    ``can't open config file '/D:\\...\\valkey.conf'``. ``cygpath``
-    maps a drive path to ``/c/Users/x/data``; do the same here so the native
-    launcher never relies on the MSYS2 runtime's argument conversion. A POSIX
-    path, or one without a drive letter, is returned unchanged.
-    """
-    match = _MSYS_DRIVE_PATH.match(path)
-    if match is None:
-        return path
-    drive, remainder = match.group(1).lower(), match.group(2)
-    converted = remainder.replace("\\", "/")
-    return f"/{drive}/{converted}"
 
 
 def _redis_server_argv(bin_dir: Path, port: int, password: str, data_dir: Path) -> list[str]:
     """Build the redis-server invocation: config file carries the password.
 
-    ``argv[1]`` is rendered in its MSYS2 POSIX form because the bundled
-    ``redis-server`` is an MSYS2 binary: a native Windows path in argv is
-    re-read against the MSYS root and cannot be opened, so the shipped bundle
-    would fail to boot Redis. ``argv[0]`` stays a native path - the
-    OS loader needs the executable as one.
+    On Windows the bundled ``redis-server`` is a source-built MSYS2 binary, so
+    ``argv[1]`` is the config's BARE FILENAME: an absolute Windows path is
+    re-read against the MSYS root and cannot be opened (the shipped bundle
+    failed to boot Redis exactly this way). The child is spawned with the data
+    dir as its working directory (``ChildSpec.cwd_builder``), so the relative
+    name resolves through the native cwd. On POSIX ``argv[1]`` stays the
+    absolute config path, unchanged. ``argv[0]`` is a native executable path
+    everywhere - the OS loader needs it as one.
     """
     from farna.launcher.initdb import _binary
+    from farna.launcher.platform import is_windows
 
     conf_path = _write_redis_conf(data_dir, port, password)
+    config_arg = conf_path.name if is_windows() else str(conf_path)
     return [
         _binary(bin_dir, "redis-server"),
-        _msys_path(str(conf_path)),
+        config_arg,
     ]
 
 
@@ -1085,20 +1074,27 @@ def _write_redis_conf(data_dir: Path, port: int, password: str) -> Path:
     import secrets as secrets_module
 
     from farna.db.bootstrap import _write_env_file
-    from farna.launcher.supervisor import REDIS_CONF_PREFIX
 
     # FAR-2581: pin Redis's working directory inside the data dir. Without a
     # ``dir`` directive Redis uses the launching process's cwd for any file it
     # writes, so `farna-control start` run from an unwritable/unreadable cwd
     # (another user's home, /) failed to boot the bundled Redis.
+    # FAR-2323: on Windows the MSYS2 Valkey cannot open an absolute Windows
+    # path (or '/c/...' rewrite) in ``dir`` either; its spawned cwd is the data
+    # dir, so the relative REDIS_DIR_NAME resolves there. POSIX keeps the
+    # absolute path unchanged.
+    from farna.launcher.platform import is_windows
+    from farna.launcher.supervisor import REDIS_CONF_PREFIX
+
     redis_dir = data_dir / REDIS_DIR_NAME
     redis_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+    dir_value = REDIS_DIR_NAME if is_windows() else str(redis_dir)
     content = "\n".join(
         [
             f"port {port}",
             f"bind {POSTGRES_HOST}",
             f"requirepass {password}",
-            f"dir {_redis_quote(_msys_path(str(redis_dir)))}",
+            f"dir {_redis_quote(dir_value)}",
             'save ""',
             "appendonly no",
             "",
@@ -1109,8 +1105,6 @@ def _write_redis_conf(data_dir: Path, port: int, password: str) -> Path:
     # 0600 is a no-op on Windows; the Redis config carries requirepass, so give
     # it the same owner-only, non-inherited DACL the other credential files get
     # See FAR-3123. Lazy import: entry imports only env_safety at module level.
-    from farna.launcher.platform import is_windows
-
     if is_windows():
         from farna.launcher import win_acl
 

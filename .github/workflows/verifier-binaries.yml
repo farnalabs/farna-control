@@ -1,0 +1,261 @@
+# verifier-binaries - build the standalone evidence-verifier executables for
+# every supported platform and prove each one against the frozen golden packs
+# (FAR-3262).
+#
+# The one canonical source is scripts/verify_evidence_pack.py. PyInstaller
+# packages it as a one-file executable (scripts/farna-verifier.spec) on a
+# per-OS runner matrix because PyInstaller does not cross-compile. Every built
+# binary must pass the same five smoke checks on its own platform: --help,
+# --self-check digest, --expect-digest match/mismatch, the frozen golden
+# fixtures (valid=0, tampered=1, outcome_not_verified=4), and running from an
+# empty temporary directory away from the source tree.
+#
+# Code-signing (Windows) and notarisation (macOS) are NOT part of this workflow
+# yet: the signing credentials are a human-owned step recorded on FAR-3262, and
+# the binaries upload unsigned until those credentials exist.
+name: "Verifier binaries"
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - "scripts/verify_evidence_pack.py"
+      - "scripts/build_verifier_binary.py"
+      - "scripts/farna-verifier.spec"
+      - "backend/tests/fixtures/evidence_packs/**"
+      - ".github/workflows/verifier-binaries.yml"
+  push:
+    branches:
+      - main
+    paths:
+      - "scripts/verify_evidence_pack.py"
+      - "scripts/build_verifier_binary.py"
+      - "scripts/farna-verifier.spec"
+      - "backend/tests/fixtures/evidence_packs/**"
+      - ".github/workflows/verifier-binaries.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: verifier-binaries-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # Bump deliberately together with the pinned versions used by the build.
+  PYINSTALLER_VERSION: "6.22.3"
+  CRYPTOGRAPHY_VERSION: "51.0.1"
+  # cryptography 49+ no longer publishes a macOS x86_64 wheel; 48.0.1 is the
+  # last release with a universal2 wheel that the macos-15-intel runner can
+  # install under --only-binary :all:.
+  CRYPTOGRAPHY_VERSION_MACOS_X64: "48.0.1"
+
+jobs:
+  build-and-smoke:
+    name: Build and smoke ${{ matrix.os_name }} ${{ matrix.arch }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            os_name: linux
+            arch: x86_64
+          - runner: ubuntu-24.04-arm
+            os_name: linux
+            arch: arm64
+          - runner: macos-14
+            os_name: macos
+            arch: arm64
+          - runner: macos-15-intel
+            os_name: macos
+            arch: x64
+          - runner: windows-latest
+            os_name: windows
+            arch: x64
+    env:
+      ASSET_OS: ${{ matrix.os_name }}
+      ASSET_ARCH: ${{ matrix.arch }}
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+
+      - name: Install pinned build dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          cryptography_version="${CRYPTOGRAPHY_VERSION}"
+          if [ "${ASSET_OS}" = "macos" ] && [ "${ASSET_ARCH}" = "x64" ]; then
+            cryptography_version="${CRYPTOGRAPHY_VERSION_MACOS_X64}"
+          fi
+          python -m pip install --disable-pip-version-check --only-binary :all: \
+            "pyinstaller==${PYINSTALLER_VERSION}" \
+            "cryptography==${cryptography_version}"
+          python -c 'import PyInstaller, cryptography; print("PyInstaller", PyInstaller.__version__, "cryptography", cryptography.__version__)'
+
+      - name: Resolve the verifier version
+        id: version
+        shell: bash
+        run: |
+          set -euo pipefail
+          version="$(python - <<'PY'
+          import re
+          from pathlib import Path
+
+          text = Path("scripts/verify_evidence_pack.py").read_text(encoding="utf-8")
+          match = re.search(r'^TOOL_VERSION = "([^"]+)"', text, re.MULTILINE)
+          if match is None:
+              raise SystemExit("TOOL_VERSION not found in scripts/verify_evidence_pack.py")
+          print(match.group(1))
+          PY
+          )"
+          echo "VERIFIER_VERSION=${version}" >> "$GITHUB_ENV"
+          echo "version=${version}" >> "$GITHUB_OUTPUT"
+          echo "Verifier version: ${version}"
+
+      - name: Build the one-file executable
+        shell: bash
+        run: |
+          set -euo pipefail
+          python scripts/build_verifier_binary.py --output-dir dist/verifier
+
+      - name: Locate the built executable
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ "${ASSET_OS}" = "windows" ]; then
+            binary="dist/verifier/farna-verifier.exe"
+          else
+            binary="dist/verifier/farna-verifier"
+          fi
+          test -s "$binary"
+          asset="farna-verifier-${VERIFIER_VERSION}-${ASSET_OS}-${ASSET_ARCH}"
+          {
+            echo "BINARY_PATH=${binary}"
+            echo "ASSET_NAME=${asset}"
+          } >> "$GITHUB_ENV"
+          echo "Binary: ${binary} (${asset})"
+
+      - name: Run the five golden-fixture smoke checks
+        shell: bash
+        run: |
+          set -euo pipefail
+          python - <<'PY'
+          import hashlib
+          import os
+          import re
+          import shutil
+          import subprocess
+          import tempfile
+          from pathlib import Path
+
+          binary = Path(os.environ["BINARY_PATH"]).resolve()
+          fixtures = Path("backend/tests/fixtures/evidence_packs").resolve()
+          if not binary.is_file():
+              raise SystemExit(f"missing binary: {binary}")
+
+
+          def run(args, executable=binary, cwd=None):
+              return subprocess.run(
+                  [str(executable), *args],
+                  capture_output=True,
+                  text=True,
+                  cwd=cwd,
+                  timeout=120,
+                  check=False,
+              )
+
+
+          # 1. --help exits 0.
+          help_result = run(["--help"])
+          if help_result.returncode != 0:
+              raise SystemExit(f"--help exited {help_result.returncode}: {help_result.stderr}")
+          print("PASS: --help exits 0")
+
+          # 2. --self-check exits 6 and reports the executable's own SHA-256.
+          exe_digest = hashlib.sha256(binary.read_bytes()).hexdigest()
+          self_check = run(["--self-check"])
+          if self_check.returncode != 6:
+              raise SystemExit(f"--self-check exited {self_check.returncode}: {self_check.stderr}")
+          match = re.search(r"sha256:\s+([0-9a-f]{64})", self_check.stdout)
+          if match is None or match.group(1) != exe_digest:
+              raise SystemExit(
+                  f"--self-check digest mismatch: expected {exe_digest}, stdout={self_check.stdout!r}"
+              )
+          print(f"PASS: --self-check exits 6 and reports {exe_digest}")
+
+          # 3. --expect-digest exits 0 on a match and 5 on a mismatch.
+          matched = run(["--self-check", "--expect-digest", exe_digest])
+          if matched.returncode != 0:
+              raise SystemExit(f"--expect-digest match exited {matched.returncode}: {matched.stdout}")
+          wrong = run(["--self-check", "--expect-digest", "0" * 64])
+          if wrong.returncode != 5:
+              raise SystemExit(f"--expect-digest mismatch exited {wrong.returncode}: {wrong.stdout}")
+          print("PASS: --expect-digest match=0 mismatch=5")
+
+          # 4. Golden fixtures produce the recorded verdict exit codes.
+          key_path = fixtures / "public_key.pem"
+          expected = {"valid": 0, "tampered": 1, "outcome_not_verified": 4}
+          for name, expected_code in expected.items():
+              pack = fixtures / name / "evidence-pack.json"
+              result = run([str(pack), "--public-key", str(key_path)])
+              if result.returncode != expected_code:
+                  raise SystemExit(
+                      f"golden fixture {name} exited {result.returncode}, expected {expected_code}: "
+                      f"{result.stdout}{result.stderr}"
+                  )
+          print("PASS: golden fixtures valid=0 tampered=1 outcome_not_verified=4")
+
+          # 5. Copy the executable to an empty temp directory and run it there.
+          with tempfile.TemporaryDirectory(prefix="farna-verifier-isolated-") as temp_dir:
+              isolated = Path(temp_dir) / binary.name
+              shutil.copy2(binary, isolated)
+              isolated_digest = hashlib.sha256(isolated.read_bytes()).hexdigest()
+              help_isolated = run(["--help"], executable=isolated, cwd=temp_dir)
+              if help_isolated.returncode != 0:
+                  raise SystemExit(f"isolated --help exited {help_isolated.returncode}: {help_isolated.stderr}")
+              check_isolated = run(
+                  ["--self-check", "--expect-digest", isolated_digest],
+                  executable=isolated,
+                  cwd=temp_dir,
+              )
+              if check_isolated.returncode != 0:
+                  raise SystemExit(
+                      f"isolated --self-check exited {check_isolated.returncode}: {check_isolated.stdout}"
+                  )
+          print("PASS: isolated executable runs from an empty temp directory")
+          PY
+
+      - name: Write the artefact SHA-256 checksum file
+        shell: bash
+        run: |
+          set -euo pipefail
+          python - <<'PY'
+          import hashlib
+          import os
+          from pathlib import Path
+
+          binary = Path(os.environ["BINARY_PATH"])
+          asset = os.environ["ASSET_NAME"]
+          digest = hashlib.sha256(binary.read_bytes()).hexdigest()
+          checksum_file = binary.parent / f"{asset}.sha256"
+          checksum_file.write_text(f"{digest}  {binary.name}\n", encoding="utf-8")
+          print(f"{asset}: {binary.stat().st_size} bytes sha256={digest}")
+          PY
+          ls -l dist/verifier
+
+      - name: Upload the verifier binary and checksum
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: farna-verifier-${{ steps.version.outputs.version }}-${{ matrix.os_name }}-${{ matrix.arch }}
+          path: dist/verifier/*
+          if-no-files-found: error
+          retention-days: 14

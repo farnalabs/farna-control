@@ -16,6 +16,7 @@ from farna.api.models.problem import (
     problem_from_validation_error,
 )
 from farna.api.schemas.system_maps import PublishValidationErrorHTTP
+from farna.api.scim.errors import is_scim_path, scim_http_exception_response
 from farna.auth.sso import SsoCallbackError
 from farna.db.capacity import StorageExhaustedError
 from farna.settings import Settings, get_settings
@@ -77,12 +78,19 @@ def union_allow_header(request: Request) -> str | None:
     return ", ".join(sorted(methods))
 
 
+def _is_scim_surface(request: Request) -> bool:
+    """Whether *request* targets the mounted SCIM surface."""
+    return is_scim_path(str(request.url.path)) and get_settings().scim_enabled
+
+
 def http_exception_handler(request: Request, exc: StarletteHTTPException) -> JSONResponse:
     headers = dict(exc.headers or {})
     if exc.status_code == status.HTTP_405_METHOD_NOT_ALLOWED:
         allow = union_allow_header(request)
         if allow is not None:
             headers["Allow"] = allow
+    if _is_scim_surface(request):
+        return scim_http_exception_response(request, exc, headers=headers)
     if isinstance(exc, ProblemException):
         problem = exc.problem
         problem.request_id = getattr(request.state, "request_id", None)

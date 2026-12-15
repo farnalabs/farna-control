@@ -19,6 +19,7 @@ from farna.auth.jwt import AuthenticatedPrincipal, TenantPrincipal
 from farna.auth.scim_auth import ScimPrincipal, get_scim_plan_context, get_scim_principal
 from farna.settings import Settings, get_settings
 from tests.unit.api.mock_session import configure_rls_preamble
+from tests.unit.scim.helpers import assert_scim_error
 
 _ORG_ID = uuid.UUID("00000000-0000-0000-0000-000000000001")
 _USER_ID = uuid.UUID("00000000-0000-0000-0000-000000000002")
@@ -173,7 +174,8 @@ class TestScimRoutes:
         assert response.json()["startIndex"] == 3
 
     def test_invalid_user_id_is_rejected(self, client: TestClient) -> None:
-        assert client.get("/scim/v2/Users/not-a-uuid").status_code == 422
+        resp = client.get("/scim/v2/Users/not-a-uuid")
+        assert_scim_error(resp, 400, scim_type="invalidValue")
 
     def test_database_error_returns_503(self, client: TestClient) -> None:
         with patch("farna.api.routes.scim.scim_list_users", new=AsyncMock(side_effect=SQLAlchemyError("down"))):
