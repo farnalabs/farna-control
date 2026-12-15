@@ -235,3 +235,52 @@ def test_parse_failed_jobs_handles_multiple_results() -> None:
     """Every comma-separated entry survives, regardless of result spelling."""
     parsed = triage.parse_failed_jobs("backend-unit (failure), bdd (timed_out), sonar-new-issues (cancelled)")
     assert parsed == ["backend-unit", "bdd", "sonar-new-issues"]
+
+
+def test_every_failed_job_must_record_a_failure_outcome(tmp_path: Path) -> None:
+    """A failed job whose report is non-empty but all-passing keeps attribution inconclusive."""
+    evidence = tmp_path / "evidence"
+    evidence.mkdir()
+    _four_unit_shards(evidence, "backend/tests/unit/test_a.py")
+    _write_evidence(
+        evidence,
+        "frontend",
+        [{"file": "frontend/src/__tests__/App.spec.ts", "seconds": 0.1, "outcome": "passed"}],
+    )
+    decision = triage.decide(
+        report_dir=evidence,
+        pr_files={"12": ["backend/tests/unit/test_a.py"], "13": ["frontend/src/__tests__/App.spec.ts"]},
+        failed_jobs_raw="backend-unit (failure), frontend (failure)",
+        admitted=[12, 13],
+        blocked=False,
+    )
+    assert decision["conclusive"] is False
+    assert not decision["implicated"]
+    assert decision["notify"] == [12, 13]
+    assert "frontend" in decision["reason"]
+    assert "no recorded failed/error test outcome" in decision["reason"]
+
+
+def test_mixed_failed_jobs_are_conclusive_when_each_has_failure_evidence(tmp_path: Path) -> None:
+    """Every failed job recording a failure outcome still allows conclusive attribution."""
+    evidence = tmp_path / "evidence"
+    evidence.mkdir()
+    _four_unit_shards(evidence, "backend/tests/unit/test_a.py")
+    _write_evidence(
+        evidence,
+        "frontend",
+        [{"file": "frontend/src/__tests__/App.spec.ts", "seconds": 0.1, "outcome": "error"}],
+    )
+    decision = triage.decide(
+        report_dir=evidence,
+        pr_files={
+            "12": ["backend/tests/unit/test_a.py"],
+            "13": ["frontend/src/__tests__/App.spec.ts"],
+        },
+        failed_jobs_raw="backend-unit (failure), frontend (failure)",
+        admitted=[12, 13],
+        blocked=False,
+    )
+    assert decision["conclusive"] is True
+    assert decision["implicated"] == [12, 13]
+    assert decision["notify"] == [12, 13]

@@ -11,9 +11,11 @@ The rule is deliberately strict. Attribution is conclusive ONLY when:
   where the candidate was never validated),
 * the failed job list is non-empty and EVERY failed job is a test-evidence job
   whose expected report shard(s) are all present,
-* every consumed report has no parse errors and records at least one test, and
-* there is at least one failing/error test outcome and EVERY failing test file
-  is touched by at least one admitted PR.
+* every consumed report has no parse errors and records at least one test,
+* EVERY failed job's own report shard(s) record at least one failed/error test
+  outcome (a failed job with only passing tests is unexplained and keeps
+  attribution inconclusive), and
+* every failing test file is touched by at least one admitted PR.
 
 Anything else - an empty failed job list, a non-test job (sonar, docker-build,
 ...), a missing report, a parse error, an empty report, or a partially
@@ -188,6 +190,18 @@ def decide(
             failed_jobs=failed_jobs,
             reports=reports,
             reason=f"empty train-evidence report(s) with no test records: {', '.join(empty_shards)}",
+            notified=everyone,
+        )
+    jobs_without_failures: list[str] = []
+    for job in failed_jobs:
+        has_failure_outcome = any(isinstance(entry, dict) and entry.get("outcome") in te.FAILURE_OUTCOMES for shard in JOB_SHARDS[job] for entry in (by_shard[shard].get("tests") or []))
+        if not has_failure_outcome:
+            jobs_without_failures.append(job)
+    if jobs_without_failures:
+        return _inconclusive(
+            failed_jobs=failed_jobs,
+            reports=reports,
+            reason=f"failed job(s) with no recorded failed/error test outcome: {', '.join(jobs_without_failures)}",
             notified=everyone,
         )
     if not isinstance(pr_files, dict):
