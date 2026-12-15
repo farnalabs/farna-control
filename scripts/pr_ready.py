@@ -105,10 +105,10 @@ _POSITIVE_INT_TOKEN_RE = re.compile(r"[1-9]\d{0,8}", re.ASCII)
 #: longer path like ``backend/scripts/foo.py`` or ``tests/unit/scripts/foo.py``
 #: is not misread as a repo-root ``scripts/`` reference. Relative ``./`` and
 #: ``../`` prefixes are preserved and resolved against the job/step cwd.
-_SCRIPT_REF_RE = re.compile(
-    r"(?<![\w./-])(?:\./|\.\./)*(?:scripts|\.github/scripts)/[A-Za-z0-9_/-]+(?:\.[A-Za-z0-9_/-]+)*\.(?:py|sh|ps1)(?![\w.-])",
-    re.ASCII,
-)
+_SCRIPT_TOKEN_RE = re.compile(r"[A-Za-z0-9_./-][A-Za-z0-9_./-]*", re.ASCII)
+_SCRIPT_RELATIVE_PREFIXES = ("./", "../")
+_SCRIPT_ROOT_PREFIXES = ("scripts/", ".github/scripts/")
+_SCRIPT_SUFFIXES = ("py", "sh", "ps1")
 OWNED_PAGES_TEST = "backend/tests/architecture/test_product_map_consistency.py"
 
 
@@ -1431,6 +1431,18 @@ def _step_working_directory(step: dict[str, Any], job_cwd: str | None) -> str | 
     return job_cwd
 
 
+def _is_script_reference(token: str) -> bool:
+    """Return whether a path token references a repo script by boundary and suffix."""
+    rest = token
+    while rest.startswith(_SCRIPT_RELATIVE_PREFIXES):
+        rest = rest[rest.index("/") + 1 :]
+    prefix = next((candidate for candidate in _SCRIPT_ROOT_PREFIXES if rest.startswith(candidate)), None)
+    if prefix is None:
+        return False
+    parts = rest[len(prefix) :].split(".")
+    return len(parts) >= 2 and parts[-1] in _SCRIPT_SUFFIXES and all(parts[:-1])
+
+
 def _script_candidates(run: str, working_directory: str | None) -> list[str]:
     """Return anchored script reference tokens from non-comment run lines."""
     if working_directory is None:
@@ -1439,8 +1451,8 @@ def _script_candidates(run: str, working_directory: str | None) -> list[str]:
     for line in run.splitlines():
         if line.lstrip().startswith("#"):
             continue
-        for token in _SCRIPT_REF_RE.findall(line):
-            if token not in tokens:
+        for token in _SCRIPT_TOKEN_RE.findall(line):
+            if _is_script_reference(token) and token not in tokens:
                 tokens.append(token)
     return tokens
 
