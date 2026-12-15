@@ -353,6 +353,7 @@ async def test_scim_list_groups_excludes_soft_deleted_teams(db_engine: AsyncEngi
 
     from farna.db.crud.scim import scim_list_groups
     from farna.db.crud.team import create_team, delete_team
+    from farna.db.models.team import Team
 
     factory = async_sessionmaker(db_engine, expire_on_commit=False)
 
@@ -371,9 +372,9 @@ async def test_scim_list_groups_excludes_soft_deleted_teams(db_engine: AsyncEngi
         assert active.id in ids
         assert removed.id not in ids
 
-        items_filtered, total_filtered = await scim_list_groups(session, org, filter_str="Removed")
+        items_filtered, total_filtered = await scim_list_groups(session, org, filter_expression=Team.name == "SCIM Removed")
         assert total_filtered == 0
-        assert items_filtered == []
+        assert not items_filtered
 
 
 async def test_membership_round_trip(db_engine: AsyncEngine) -> None:

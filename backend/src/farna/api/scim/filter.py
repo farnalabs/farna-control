@@ -1,0 +1,487 @@
+"""RFC 7644 SCIM filter parser and SQL compiler.
+
+RFC 7644 section 3.4.2.2 defines a filter grammar (ABNF in section 3.4.2.2)
+that provisioning clients such as Okta and Entra use on nearly every lookup:
+``userName eq "bjensen@example.com"``, ``id eq "2819c223-..."``,
+``displayName eq "Team" and active eq true``, and so on. A ``%whole string%``
+substring search is not that grammar: it makes ``userName eq "x"`` match
+nothing, so an IdP that filters at all sees an empty result and re-creates
+resources.
+
+This module implements the comparison and logical subset of the grammar:
+
+* comparison operators ``eq``, ``ne``, ``co``, ``sw``, ``ew`` and ``pr``;
+* the logical operators ``and``, ``or`` and ``not`` with parentheses;
+* case-insensitive attribute names, operators and keywords;
+* sub-attribute paths (``emails.value``) where the registry exposes them.
+
+It compiles a parsed filter to a :class:`sqlalchemy.sql.ColumnElement` predicate
+against a FIXED attribute allowlist — never arbitrary columns. Two properties
+matter and are pinned by tests:
+
+* **No SQL injection.** The predicate is built from SQLAlchemy column
+  expressions, so every compared value is a BOUND parameter. ``co`` / ``sw`` /
+  ``ew`` use SQLAlchemy's ``icontains`` / ``istartswith`` / ``iendswith`` with
+  ``autoescape=True``, so the LIKE pattern is assembled by the dialect from a
+  bound value and LIKE metacharacters in the input (``%``, ``_``) are escaped —
+  they are matched literally, never treated as wildcards.
+* **Bounded work.** Input length and expression nesting depth are capped, so a
+  hostile filter cannot produce a pathological parse or a huge query.
+
+A malformed filter, an unknown attribute or an unsupported operator raises
+:class:`ScimFilterError`; the route layer converts that to a ``400`` with
+``scimType: invalidFilter`` (RFC 7644 section 3.12). A bad filter never reaches
+the database and never becomes a 500.
+
+FAR-3226 seam
+-------------
+``externalId`` is accepted on writes but not persisted yet (the response echoes
+the Farna Control resource id). It is therefore NOT filterable: a reference to it
+is rejected as an unknown attribute with a dedicated message. When FAR-3226
+persists it, add an ``_Attribute`` for it to the resource allowlist below.
+"""
+
+from __future__ import annotations
+
+import uuid
+from collections.abc import Mapping
+from dataclasses import dataclass
+from types import MappingProxyType
+from typing import Any, Final
+
+from sqlalchemy import ColumnElement, and_, func, not_, or_, true
+from sqlalchemy.orm import InstrumentedAttribute
+
+from farna.db.models.account import Account
+from farna.db.models.org_membership import OrgMembership
+from farna.db.models.team import Team
+
+# ── Limits ───────────────────────────────────────────────────────────
+
+#: The longest filter accepted, in characters. IdP filters are short; this is a
+#: generous ceiling that still refuses a hostile payload before tokenising it.
+MAX_FILTER_LENGTH: Final[int] = 1024
+#: The deepest ``(``/``not`` nesting accepted. The recursion is bounded so a
+#: pathological filter cannot exhaust the parser's stack.
+MAX_FILTER_DEPTH: Final[int] = 16
+
+# ── Attribute kinds ──────────────────────────────────────────────────
+
+_KIND_TEXT: Final = "text"
+_KIND_UUID: Final = "uuid"
+_KIND_ACTIVE: Final = "active"
+
+#: The operators each kind supports. ``pr`` (present) is valid for all.
+_TEXT_OPERATORS: Final[frozenset[str]] = frozenset({"eq", "ne", "co", "sw", "ew", "pr"})
+_SCALAR_OPERATORS: Final[frozenset[str]] = frozenset({"eq", "ne", "pr"})
+
+#: Every operator the grammar knows. A word in operator position that is not in
+#: this set is an "unsupported operator" (e.g. ``gt``), distinct from an
+#: operator that is valid but not meaningful for an attribute's type.
+_ALL_OPERATORS: Final[frozenset[str]] = frozenset({"eq", "ne", "co", "sw", "ew", "pr"})
+
+#: Attribute names accepted on the protocol but not yet filterable. ``externalId``
+#: is not persisted yet; naming it here gives the seam an explicit message
+#: instead of the generic "unknown attribute" one.
+_PENDING_ATTRIBUTES: Final[frozenset[str]] = frozenset({"externalid"})
+
+
+class ScimFilterError(Exception):
+    """A filter that is malformed, names an unknown attribute or a bad operator.
+
+    The message is safe to return to a provisioning client as the SCIM error
+    ``detail`` — it names the offending token or attribute, never an internal
+    detail. The route layer maps it to ``400 scimType=invalidFilter``.
+    """
+
+
+# ── Attribute allowlist ──────────────────────────────────────────────
+
+
+@dataclass(frozen=True, slots=True)
+class _Attribute:
+    """One filterable attribute: its SCIM name, kind and backing column.
+
+    ``name`` is the canonical (cased) SCIM name used in error messages. The
+    mapping key it is stored under is lower-cased, because RFC 7644 attribute
+    names are case-insensitive.
+    """
+
+    name: str
+    kind: str
+    column: InstrumentedAttribute[Any]
+
+    @property
+    def operators(self) -> frozenset[str]:
+        if self.kind == _KIND_TEXT:
+            return _TEXT_OPERATORS
+        return _SCALAR_OPERATORS
+
+
+#: Users: ``userName`` (the account email), ``displayName`` (the account display
+#: name), ``emails.value`` (the same projected email), ``active`` (membership-
+#: scoped: ``org_memberships.deactivated_at``) and ``id``.
+_USER_FILTER_ATTRIBUTES: Mapping[str, _Attribute] = MappingProxyType(
+    {
+        "username": _Attribute("userName", _KIND_TEXT, Account.email),
+        "displayname": _Attribute("displayName", _KIND_TEXT, Account.display_name),
+        "emails.value": _Attribute("emails.value", _KIND_TEXT, Account.email),
+        "active": _Attribute("active", _KIND_ACTIVE, OrgMembership.deactivated_at),
+        "id": _Attribute("id", _KIND_UUID, Account.id),
+    }
+)
+
+#: Groups: ``displayName`` (the team name) and ``id``.
+_GROUP_FILTER_ATTRIBUTES: Mapping[str, _Attribute] = MappingProxyType(
+    {
+        "displayname": _Attribute("displayName", _KIND_TEXT, Team.name),
+        "id": _Attribute("id", _KIND_UUID, Team.id),
+    }
+)
+
+
+# ── Public entry points ──────────────────────────────────────────────
+
+
+def parse_user_filter(raw: str) -> ColumnElement[bool]:
+    """Parse an RFC 7644 filter for the User resource into a SQL predicate."""
+    return _parse(raw, _USER_FILTER_ATTRIBUTES)
+
+
+def parse_group_filter(raw: str) -> ColumnElement[bool]:
+    """Parse an RFC 7644 filter for the Group resource into a SQL predicate."""
+    return _parse(raw, _GROUP_FILTER_ATTRIBUTES)
+
+
+def _parse(raw: str, attributes: Mapping[str, _Attribute]) -> ColumnElement[bool]:
+    if len(raw) > MAX_FILTER_LENGTH:
+        raise ScimFilterError(f"The filter exceeds the maximum length of {MAX_FILTER_LENGTH} characters")
+    return _Parser(_tokenize(raw), attributes).parse()
+
+
+# ── Tokeniser ────────────────────────────────────────────────────────
+
+_KIND_LPAREN: Final = "("
+_KIND_RPAREN: Final = ")"
+_KIND_WORD: Final = "word"
+_KIND_STRING: Final = "string"
+
+#: Characters a bare word (attribute path, operator or keyword) may contain. A
+#: word is a run of these; anything else is punctuation or an error.
+_WORD_CHARS: Final[frozenset[str]] = frozenset("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_$-.")
+
+#: JSON string escapes RFC 7644 values may carry (section 3.4.2.2 refers to the
+#: JSON string syntax). An unknown escape keeps the escaped character literally.
+_SIMPLE_ESCAPES: Mapping[str, str] = MappingProxyType(
+    {
+        '"': '"',
+        "\\": "\\",
+        "/": "/",
+        "b": "\b",
+        "f": "\f",
+        "n": "\n",
+        "r": "\r",
+        "t": "\t",
+    }
+)
+
+
+@dataclass(frozen=True, slots=True)
+class _Token:
+    kind: str
+    value: str
+    position: int
+
+
+def _tokenize(raw: str) -> list[_Token]:
+    tokens: list[_Token] = []
+    index = 0
+    length = len(raw)
+    while index < length:
+        char = raw[index]
+        if char.isspace():
+            index += 1
+            continue
+        if char == "(":
+            tokens.append(_Token(_KIND_LPAREN, char, index))
+            index += 1
+            continue
+        if char == ")":
+            tokens.append(_Token(_KIND_RPAREN, char, index))
+            index += 1
+            continue
+        if char == '"':
+            value, index = _read_quoted(raw, index)
+            tokens.append(_Token(_KIND_STRING, value, index))
+            continue
+        if char in _WORD_CHARS:
+            start = index
+            while index < length and raw[index] in _WORD_CHARS:
+                index += 1
+            tokens.append(_Token(_KIND_WORD, raw[start:index], start))
+            continue
+        raise ScimFilterError(f"Unexpected character {char!r} in the filter at position {index}")
+    return tokens
+
+
+def _read_quoted(raw: str, start: int) -> tuple[str, int]:
+    """Read a double-quoted string starting at *start*; return (value, next index)."""
+    chars: list[str] = []
+    index = start + 1
+    length = len(raw)
+    while index < length:
+        char = raw[index]
+        if char == "\\":
+            index = _read_escape(raw, index, chars)
+            continue
+        if char == '"':
+            return "".join(chars), index + 1
+        chars.append(char)
+        index += 1
+    raise ScimFilterError("Unterminated string literal in the filter")
+
+
+def _read_escape(raw: str, index: int, chars: list[str]) -> int:
+    """Decode one JSON string escape at *index* into *chars*; return the next index."""
+    if index + 1 >= len(raw):
+        raise ScimFilterError("Unterminated escape sequence in the filter")
+    marker = raw[index + 1]
+    if marker == "u":
+        return _read_unicode_escape(raw, index, chars)
+    chars.append(_SIMPLE_ESCAPES.get(marker, marker))
+    return index + 2
+
+
+def _read_unicode_escape(raw: str, index: int, chars: list[str]) -> int:
+    """Decode a ``\\uXXXX`` escape at *index* into *chars*; return the next index."""
+    digits = raw[index + 2 : index + 6]
+    if len(digits) != 4 or any(digit not in "0123456789abcdefABCDEF" for digit in digits):
+        raise ScimFilterError("Invalid \\u escape in the filter")
+    chars.append(chr(int(digits, 16)))
+    return index + 6
+
+
+# ── Parser ───────────────────────────────────────────────────────────
+
+
+class _Parser:
+    """Recursive-descent parser over the token stream, compiling as it parses.
+
+    The AST is never materialised: each rule returns the SQLAlchemy boolean
+    expression for the sub-filter it consumed. Precedence matches RFC 7644
+    (``not`` > ``and`` > ``or``), and parentheses override it.
+    """
+
+    def __init__(self, tokens: list[_Token], attributes: Mapping[str, _Attribute]) -> None:
+        self._tokens = tokens
+        self._attributes = attributes
+        self._index = 0
+        self._depth = 0
+
+    def parse(self) -> ColumnElement[bool]:
+        if not self._tokens:
+            raise ScimFilterError("The filter is empty")
+        expression = self._parse_or()
+        if self._index != len(self._tokens):
+            token = self._tokens[self._index]
+            raise ScimFilterError(f"Unexpected {token.value!r} in the filter at position {token.position}")
+        return expression
+
+    # -- logical rules -------------------------------------------------
+
+    def _parse_or(self) -> ColumnElement[bool]:
+        expression = self._parse_and()
+        while self._peek_keyword() == "or":
+            self._advance()
+            expression = or_(expression, self._parse_and())
+        return expression
+
+    def _parse_and(self) -> ColumnElement[bool]:
+        expression = self._parse_not()
+        while self._peek_keyword() == "and":
+            self._advance()
+            expression = and_(expression, self._parse_not())
+        return expression
+
+    def _parse_not(self) -> ColumnElement[bool]:
+        if self._peek_keyword() != "not":
+            return self._parse_primary()
+        self._enter()
+        self._advance()
+        operand = self._parse_not()
+        self._leave()
+        return not_(operand)
+
+    def _parse_primary(self) -> ColumnElement[bool]:
+        if self._peek_kind() == _KIND_LPAREN:
+            self._enter()
+            self._advance()
+            expression = self._parse_or()
+            self._expect(_KIND_RPAREN, "Expected ')' to close a parenthesised filter")
+            self._leave()
+            return expression
+        return self._parse_attribute_expression()
+
+    # -- comparison rule ----------------------------------------------
+
+    def _parse_attribute_expression(self) -> ColumnElement[bool]:
+        attribute = self._resolve(self._expect(_KIND_WORD, "Expected an attribute name").value)
+        operator = self._expect(_KIND_WORD, f"Expected a comparison operator after '{attribute.name}'").value.lower()
+        if operator not in _ALL_OPERATORS:
+            raise ScimFilterError(f"Unsupported filter operator '{operator}'")
+        if operator not in attribute.operators:
+            raise ScimFilterError(f"Operator '{operator}' is not supported for the attribute '{attribute.name}'")
+        value = None if operator == "pr" else self._parse_value()
+        return _build_predicate(attribute, operator, value)
+
+    def _parse_value(self) -> str | bool:
+        token = self._peek()
+        if token is None:
+            raise ScimFilterError("Expected a comparison value at the end of the filter")
+        if token.kind == _KIND_STRING:
+            self._advance()
+            return token.value
+        if token.kind == _KIND_WORD and token.value.lower() in {"true", "false"}:
+            self._advance()
+            return token.value.lower() == "true"
+        raise ScimFilterError(f"Expected a quoted string or a boolean value, found {token.value!r}")
+
+    def _resolve(self, path: str) -> _Attribute:
+        lowered = path.lower()
+        attribute = self._attributes.get(lowered)
+        if attribute is not None:
+            return attribute
+        if lowered in _PENDING_ATTRIBUTES:
+            raise ScimFilterError(f"Filtering on '{path}' is not supported yet: the attribute is not persisted")
+        raise ScimFilterError(f"Unknown filter attribute '{path}'")
+
+    # -- token helpers -------------------------------------------------
+
+    def _peek(self) -> _Token | None:
+        if self._index < len(self._tokens):
+            return self._tokens[self._index]
+        return None
+
+    def _peek_kind(self) -> str | None:
+        token = self._peek()
+        return token.kind if token is not None else None
+
+    def _peek_keyword(self) -> str | None:
+        token = self._peek()
+        if token is not None and token.kind == _KIND_WORD:
+            return token.value.lower()
+        return None
+
+    def _advance(self) -> None:
+        self._index += 1
+
+    def _expect(self, kind: str, message: str) -> _Token:
+        token = self._peek()
+        if token is None or token.kind != kind:
+            raise ScimFilterError(message)
+        self._index += 1
+        return token
+
+    def _enter(self) -> None:
+        self._depth += 1
+        if self._depth > MAX_FILTER_DEPTH:
+            raise ScimFilterError(f"The filter is nested deeper than the maximum of {MAX_FILTER_DEPTH}")
+
+    def _leave(self) -> None:
+        self._depth -= 1
+
+
+# ── SQL compilation ──────────────────────────────────────────────────
+
+
+def _build_predicate(attribute: _Attribute, operator: str, value: str | bool | None) -> ColumnElement[bool]:
+    if operator == "pr":
+        return _present(attribute)
+    if attribute.kind == _KIND_ACTIVE:
+        return _active_predicate(attribute, operator, _coerce_bool(value, attribute.name))
+    if attribute.kind == _KIND_UUID:
+        return _uuid_predicate(attribute, operator, _coerce_uuid(value, attribute.name))
+    return _text_predicate(attribute, operator, _coerce_text(value))
+
+
+def _present(attribute: _Attribute) -> ColumnElement[bool]:
+    if attribute.kind == _KIND_ACTIVE:
+        # ``active`` is always present for a listed membership (it is a boolean
+        # derived from the membership row), so "present" is trivially true.
+        return true()
+    if attribute.kind == _KIND_TEXT:
+        # RFC 7644 ``pr`` means "not null AND not empty".
+        return and_(attribute.column.is_not(None), attribute.column != "")
+    return attribute.column.is_not(None)
+
+
+def _text_predicate(attribute: _Attribute, operator: str, value: str) -> ColumnElement[bool]:
+    column = attribute.column
+    lowered = value.lower()
+    if operator == "eq":
+        # caseExact=false for the string attributes in the allowlist, so equality
+        # is case-insensitive; ``lower()`` keeps ``%``/``_`` as literal data.
+        return func.lower(column) == lowered
+    if operator == "ne":
+        return func.lower(column) != lowered
+    if operator == "co":
+        return column.icontains(value, autoescape=True)
+    if operator == "sw":
+        return column.istartswith(value, autoescape=True)
+    return column.iendswith(value, autoescape=True)
+
+
+def _uuid_predicate(attribute: _Attribute, operator: str, value: uuid.UUID) -> ColumnElement[bool]:
+    if operator == "eq":
+        return attribute.column == value
+    return attribute.column != value
+
+
+def _active_predicate(attribute: _Attribute, operator: str, wanted: bool) -> ColumnElement[bool]:
+    # ``deactivated_at IS NULL`` <=> active; ``IS NOT NULL`` <=> deactivated.
+    # ``ne`` is the logical inverse of ``eq``.
+    is_active = wanted if operator == "eq" else not wanted
+    if is_active:
+        return attribute.column.is_(None)
+    return attribute.column.is_not(None)
+
+
+# ── Value coercion ───────────────────────────────────────────────────
+
+
+def _coerce_text(value: str | bool | None) -> str:
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if value is None:  # pragma: no cover - guarded by the parser (pr takes no value)
+        raise ScimFilterError("A comparison operator requires a value")
+    return value
+
+
+def _coerce_bool(value: str | bool | None, name: str) -> bool:
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, str):
+        text = value.strip().lower()
+        if text == "true":
+            return True
+        if text == "false":
+            return False
+    raise ScimFilterError(f"The attribute '{name}' requires a boolean value (true or false)")
+
+
+def _coerce_uuid(value: str | bool | None, name: str) -> uuid.UUID:
+    if isinstance(value, bool) or value is None:
+        raise ScimFilterError(f"The attribute '{name}' requires a UUID string value")
+    try:
+        return uuid.UUID(value)
+    except ValueError:
+        raise ScimFilterError(f"The attribute '{name}' requires a valid UUID value") from None
+
+
+__all__ = [
+    "MAX_FILTER_DEPTH",
+    "MAX_FILTER_LENGTH",
+    "ScimFilterError",
+    "parse_group_filter",
+    "parse_user_filter",
+]

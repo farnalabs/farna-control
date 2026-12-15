@@ -1,0 +1,521 @@
+"""Unit tests for the RFC 7644 SCIM filter parser (FAR-3219).
+
+Two layers:
+
+* **Parser.** Which filters are accepted and which are rejected as
+  ``invalidFilter``. These build SQLAlchemy predicates without touching a
+  database.
+* **Semantics.** The compiled predicates are executed against a real in-memory
+  SQLite session so ``eq`` / ``ne`` / ``co`` / ``sw`` / ``ew`` / ``pr``,
+  ``and`` / ``or`` / ``not`` / parentheses, ``emails.value``, ``active`` and
+  ``id`` are proven to match the right rows — and that hostile input is matched
+  literally as DATA, never as SQL or a LIKE wildcard.
+
+Before FAR-3219 the ``filter`` query parameter was a ``%whole string% ILIKE``
+substring search, so ``userName eq "x"`` matched nothing; these tests assert the
+new grammar end to end. The final class exercises the CRUD list helpers with a
+parsed expression, proving it reaches both the count and the page query.
+"""
+
+from __future__ import annotations
+
+import json
+import uuid
+from collections.abc import AsyncGenerator
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+
+import pytest
+from sqlalchemy import ColumnElement, MetaData, select
+from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker, create_async_engine
+
+from farna.api.scim.filter import (
+    MAX_FILTER_DEPTH,
+    MAX_FILTER_LENGTH,
+    ScimFilterError,
+    parse_group_filter,
+    parse_user_filter,
+)
+from farna.db.crud.scim import scim_list_groups, scim_list_users
+from farna.db.models.account import Account
+from farna.db.models.org_membership import OrgMembership
+from farna.db.models.organisation import Organisation
+from farna.db.models.team import Team
+
+_ORG_ID = uuid.UUID("00000000-0000-0000-0000-000000000001")
+_ALICE = uuid.UUID("00000000-0000-0000-0000-000000000010")
+_BOB = uuid.UUID("00000000-0000-0000-0000-000000000011")
+_CAROL = uuid.UUID("00000000-0000-0000-0000-000000000012")
+_BANNED = uuid.UUID("00000000-0000-0000-0000-000000000013")
+_WEIRD = uuid.UUID("00000000-0000-0000-0000-000000000014")
+_ENG = uuid.UUID("00000000-0000-0000-0000-000000000020")
+_SALES = uuid.UUID("00000000-0000-0000-0000-000000000021")
+_ENG_OPS = uuid.UUID("00000000-0000-0000-0000-000000000022")
+
+_TABLES = [Organisation.__table__, Account.__table__, OrgMembership.__table__, Team.__table__]
+
+#: Every address the seeded org knows, active means a LIVE membership.
+_ACTIVE_MEMBERS = {"alice@example.com", "bob@example.com", "banned@example.com", "weird%_@example.com"}
+
+#: Injection-shaped inputs that MUST be treated as data, never as SQL. A mix of
+#: statement terminators, boolean tautologies, SQL keywords and LIKE wildcards.
+_INJECTION_PAYLOADS = [
+    "'; DROP TABLE accounts; --",
+    "' OR '1'='1",
+    "1; DELETE FROM accounts",
+    "%",
+    "%%",
+    "_",
+    "a%b_c",
+    "/* comment */",
+    "--",
+    "\\",
+    'admin" --',
+    "UNION SELECT email FROM accounts",
+]
+
+
+def _account(account_id: uuid.UUID, email: str, display_name: str, *, active: bool = True) -> Account:
+    return Account(
+        id=account_id,
+        email=email,
+        display_name=display_name,
+        kind="human",
+        auth_provider="local",
+        active=active,
+        is_break_glass=False,
+        preferences={},
+    )
+
+
+def _membership(account_id: uuid.UUID, *, deactivated_at: datetime | None = None) -> OrgMembership:
+    return OrgMembership(organisation_id=_ORG_ID, account_id=account_id, role="runner", deactivated_at=deactivated_at)
+
+
+def _team(team_id: uuid.UUID, name: str) -> Team:
+    return Team(
+        id=team_id,
+        organisation_id=_ORG_ID,
+        name=name,
+        account_id=_ALICE,
+        notification_endpoints=[],
+        settings={},
+    )
+
+
+async def _seed(session: AsyncSession) -> None:
+    async with session.begin():
+        session.add(Organisation(id=_ORG_ID, name="Filter Org", slug="filter-org"))
+        # Every account has a membership; SCIM users are membership-scoped.
+        session.add(_account(_ALICE, "alice@example.com", "Alice Smith"))
+        session.add(_account(_BOB, "bob@example.com", "Bob Jones"))
+        session.add(_account(_CAROL, "carol@example.com", "Carol White"))
+        # Globally banned (accounts.active=False) but a LIVE membership: SCIM
+        # ``active`` is membership-scoped, so this user must read as active.
+        session.add(_account(_BANNED, "banned@example.com", "Banned User", active=False))
+        session.add(_account(_WEIRD, "weird%_@example.com", "Weird Percent"))
+        session.add(_membership(_ALICE))
+        session.add(_membership(_BOB))
+        session.add(_membership(_CAROL, deactivated_at=datetime(2025, 1, 1, tzinfo=UTC)))
+        session.add(_membership(_BANNED))
+        session.add(_membership(_WEIRD))
+        session.add(_team(_ENG, "Engineering"))
+        session.add(_team(_SALES, "Sales"))
+        session.add(_team(_ENG_OPS, "Engine Ops"))
+
+
+@pytest.fixture
+async def session(tmp_path: Path) -> AsyncGenerator[AsyncSession, None]:
+    engine: AsyncEngine = create_async_engine(f"sqlite+aiosqlite:///{tmp_path / 'scim-filter.db'}")
+    metadata = MetaData()
+    for table in _TABLES:
+        table.to_metadata(metadata)
+    async with engine.begin() as conn:
+        await conn.run_sync(metadata.create_all)
+    maker = async_sessionmaker(engine, expire_on_commit=False)
+    async with maker() as db_session:
+        await _seed(db_session)
+        yield db_session
+    await engine.dispose()
+
+
+async def _matched_emails(db_session: AsyncSession, filter_text: str) -> set[str]:
+    expression = parse_user_filter(filter_text)
+    statement = select(Account.email).join(OrgMembership, Account.id == OrgMembership.account_id).where(OrgMembership.organisation_id == _ORG_ID, expression)
+    result = await db_session.execute(statement)
+    return {email for email in result.scalars().all() if email is not None}
+
+
+async def _matched_group_names(db_session: AsyncSession, filter_text: str) -> set[str]:
+    expression = parse_group_filter(filter_text)
+    statement = select(Team.name).where(Team.organisation_id == _ORG_ID, Team.deleted_at.is_(None), expression)
+    result = await db_session.execute(statement)
+    return set(result.scalars().all())
+
+
+def _bound_values(expression: Any) -> set[str]:
+    """Return the bound parameter values a compiled predicate carries (lowered)."""
+    return {str(value).lower() for value in expression.compile().params.values()}
+
+
+def _escape_like(value: str) -> str:
+    """Reproduce SQLAlchemy's autoescape: double ``/``, then prefix ``%``/``_``."""
+    return value.replace("/", "//").replace("%", "/%").replace("_", "/_").lower()
+
+
+# ── Accepted grammar ─────────────────────────────────────────────────
+
+
+class TestAcceptedGrammar:
+    @pytest.mark.parametrize(
+        "filter_text",
+        [
+            'userName eq "bjensen@example.com"',
+            'id eq "2819c223-7f76-453a-919d-413861904646"',
+            'displayName eq "Jane Doe"',
+            'emails.value eq "a@b.com"',
+            'userName ne "x"',
+            'userName co "ali"',
+            'userName sw "ali"',
+            'userName ew "com"',
+            "active pr",
+            "active eq true",
+            "userName pr",
+            "userName eq true",
+            'id ne "2819c223-7f76-453a-919d-413861904646"',
+            "id pr",
+            "active ne true",
+            'userName eq "x" and active eq true',
+            'userName eq "a" or userName eq "b"',
+            'not (userName eq "a")',
+            '(userName eq "a" or userName eq "b") and active eq false',
+        ],
+        ids=[
+            "userName-eq",
+            "id-eq",
+            "displayName-eq",
+            "emails-value-eq",
+            "userName-ne",
+            "userName-co",
+            "userName-sw",
+            "userName-ew",
+            "active-pr",
+            "active-eq-true",
+            "userName-pr",
+            "userName-eq-true-literal",
+            "id-ne",
+            "id-pr",
+            "active-ne-true",
+            "and",
+            "or",
+            "not",
+            "parens-and",
+        ],
+    )
+    def test_user_filter_parses(self, filter_text: str) -> None:
+        expression = parse_user_filter(filter_text)
+        assert isinstance(expression, ColumnElement)
+
+    @pytest.mark.parametrize(
+        "filter_text",
+        [
+            'displayName eq "Engineering"',
+            'displayName co "Eng"',
+            'displayName sw "Eng"',
+            'displayName ew "eering"',
+            'id eq "00000000-0000-0000-0000-000000000020"',
+            "displayName pr",
+            'displayName eq "Engineering" and displayName ne "Sales"',
+        ],
+    )
+    def test_group_filter_parses(self, filter_text: str) -> None:
+        expression = parse_group_filter(filter_text)
+        assert isinstance(expression, ColumnElement)
+
+    def test_keywords_and_operators_are_case_insensitive(self) -> None:
+        lowered = parse_user_filter('userName eq "a" and active eq true')
+        mixed = parse_user_filter('userName EQ "a" AND active EQ TRUE')
+        assert bool(str(lowered)) is True
+        assert str(lowered) == str(mixed)
+
+    def test_boolean_value_may_be_quoted(self) -> None:
+        quoted = parse_user_filter('active eq "true"')
+        unquoted = parse_user_filter("active eq true")
+        assert str(quoted) == str(unquoted)
+
+
+# ── Rejected grammar (400 invalidFilter) ─────────────────────────────
+
+
+def _long_filter() -> str:
+    return 'userName eq "' + ("a" * (MAX_FILTER_LENGTH + 1)) + '"'
+
+
+def _deep_filter() -> str:
+    depth = MAX_FILTER_DEPTH + 2
+    return ("(" * depth) + 'userName eq "a"' + (")" * depth)
+
+
+#: A deterministic corpus of malformed or unsupported filters. Each MUST raise
+#: ScimFilterError (the route maps it to 400 invalidFilter), never a 500 and
+#: never a silently-empty result.
+_MALFORMED_FILTERS = [
+    "",
+    "   ",
+    "userName",
+    "userName eq",
+    'userName gt "x"',
+    'userName le "x"',
+    'externalId eq "x"',
+    'nope eq "x"',
+    '(userName eq "a"',
+    'userName eq "a")',
+    "userName eq alice",
+    'active co "x"',
+    'id co "abc"',
+    'id eq "not-a-uuid"',
+    "id eq true",
+    'active eq "yes"',
+    'userName eq "unterminated',
+    'userName eq "a" and',
+    'and userName eq "a"',
+    'userName eq "a" or or userName eq "b"',
+    "()",
+    'userName eq "a" "b"',
+    'userName..value eq "a"',
+    'userName eq "a" ;',
+]
+
+
+class TestRejectedGrammar:
+    @pytest.mark.parametrize("filter_text", _MALFORMED_FILTERS)
+    def test_malformed_filter_raises(self, filter_text: str) -> None:
+        with pytest.raises(ScimFilterError):
+            parse_user_filter(filter_text)
+
+    def test_unknown_attribute_names_the_attribute(self) -> None:
+        with pytest.raises(ScimFilterError, match="nope"):
+            parse_user_filter('nope eq "x"')
+
+    def test_external_id_is_rejected_with_a_seam_message(self) -> None:
+        with pytest.raises(ScimFilterError, match="externalId"):
+            parse_user_filter('externalId eq "x"')
+
+    def test_unsupported_operator_names_the_operator(self) -> None:
+        with pytest.raises(ScimFilterError, match="gt"):
+            parse_user_filter('userName gt "x"')
+
+    def test_group_allowlist_rejects_a_user_attribute(self) -> None:
+        with pytest.raises(ScimFilterError, match="userName"):
+            parse_group_filter('userName eq "x"')
+
+    def test_user_allowlist_rejects_a_group_attribute(self) -> None:
+        with pytest.raises(ScimFilterError):
+            parse_user_filter('displayName eq "Engineering" and members eq "x"')
+
+    def test_over_long_filter_is_rejected(self) -> None:
+        with pytest.raises(ScimFilterError, match="maximum length"):
+            parse_user_filter(_long_filter())
+
+    def test_too_deep_filter_is_rejected(self) -> None:
+        with pytest.raises(ScimFilterError, match="deeper than"):
+            parse_user_filter(_deep_filter())
+
+
+# ── String escapes (RFC 7644 uses JSON string syntax) ────────────────
+
+
+class TestStringEscapes:
+    def test_escaped_quote_is_decoded(self) -> None:
+        expression = parse_user_filter('userName eq "a\\"b"')
+        assert 'a"b' in _bound_values(expression)
+
+    def test_unicode_escape_is_decoded(self) -> None:
+        expression = parse_user_filter('userName eq "\\u0041"')
+        assert "a" in _bound_values(expression)
+
+    def test_unknown_escape_keeps_the_character(self) -> None:
+        expression = parse_user_filter('userName eq "a\\qb"')
+        assert "aqb" in _bound_values(expression)
+
+    @pytest.mark.parametrize("filter_text", ['userName eq "\\uZZZZ"', 'userName eq "\\u12"'])
+    def test_invalid_unicode_escape_is_rejected(self, filter_text: str) -> None:
+        with pytest.raises(ScimFilterError, match="Invalid"):
+            parse_user_filter(filter_text)
+
+    def test_unterminated_escape_is_rejected(self) -> None:
+        with pytest.raises(ScimFilterError, match="Unterminated escape"):
+            parse_user_filter('userName eq "a\\')
+
+
+# ── Injection safety: values are data, never SQL / wildcards ─────────
+
+
+class TestInjectionIsData:
+    @pytest.mark.parametrize("payload", _INJECTION_PAYLOADS)
+    def test_equality_binds_the_payload_and_never_interpolates_it(self, payload: str) -> None:
+        expression = parse_user_filter(f"userName eq {json.dumps(payload)}")
+        # The payload is carried as a BOUND parameter, never spliced into SQL
+        # text: if it were interpolated it would not appear among the params.
+        assert payload.lower() in _bound_values(expression)
+        assert f"'{payload}'" not in str(expression)
+
+    @pytest.mark.parametrize("payload", ["%", "_", "a%b", "a_b", "%_%", "a/b"])
+    def test_co_escapes_like_metacharacters(self, payload: str) -> None:
+        expression = parse_user_filter(f"userName co {json.dumps(payload)}")
+        # autoescape makes SQLAlchemy emit an explicit ESCAPE clause and carry
+        # the value as a bound parameter; every LIKE metacharacter is prefixed
+        # with the escape character, so it is matched literally.
+        assert "ESCAPE" in str(expression)
+        assert _bound_values(expression) == {_escape_like(payload)}
+
+    async def test_wildcard_characters_match_literally(self, session: AsyncSession) -> None:
+        # If ``%`` or ``_`` were treated as wildcards these would match everyone;
+        # escaped, they match only the one address that really contains them.
+        assert await _matched_emails(session, 'userName co "%"') == {"weird%_@example.com"}
+        assert await _matched_emails(session, 'userName co "_"') == {"weird%_@example.com"}
+
+    async def test_sql_keywords_are_matched_literally(self, session: AsyncSession) -> None:
+        # No account email is the payload, so the literal match is empty...
+        assert not await _matched_emails(session, "userName eq \"' OR '1'='1\"")
+        # ...and the accounts table is still intact.
+        result = await session.execute(select(Account.email))
+        assert len(result.scalars().all()) == 5
+
+
+# ── User filter semantics against real rows ──────────────────────────
+
+
+class TestUserFilterSemantics:
+    @pytest.mark.parametrize(
+        ("filter_text", "expected"),
+        [
+            ('userName eq "alice@example.com"', {"alice@example.com"}),
+            ('userName eq "ALICE@example.com"', {"alice@example.com"}),
+            ('id eq "00000000-0000-0000-0000-000000000010"', {"alice@example.com"}),
+            ('displayName eq "Alice Smith"', {"alice@example.com"}),
+            ('emails.value eq "alice@example.com"', {"alice@example.com"}),
+            ('userName ne "alice@example.com"', (_ACTIVE_MEMBERS - {"alice@example.com"}) | {"carol@example.com"}),
+            ('userName co "ali"', {"alice@example.com"}),
+            ('userName sw "ali"', {"alice@example.com"}),
+            ('displayName ew "Smith"', {"alice@example.com"}),
+            ("active pr", _ACTIVE_MEMBERS | {"carol@example.com"}),
+            # active is MEMBERSHIP-scoped: the globally-banned user with a live
+            # membership is active; the live account with a tombstone is not.
+            ("active eq true", _ACTIVE_MEMBERS),
+            ('active eq "true"', _ACTIVE_MEMBERS),
+            ("active eq false", {"carol@example.com"}),
+            ('active eq "false"', {"carol@example.com"}),
+            ("active ne false", _ACTIVE_MEMBERS),
+            ("not (active eq true)", {"carol@example.com"}),
+            ('id ne "00000000-0000-0000-0000-000000000010"', (_ACTIVE_MEMBERS - {"alice@example.com"}) | {"carol@example.com"}),
+            ('userName eq "alice@example.com" or userName eq "bob@example.com"', {"alice@example.com", "bob@example.com"}),
+            ('userName co "example.com" and active eq false', {"carol@example.com"}),
+            (
+                '(userName eq "alice@example.com" or userName eq "bob@example.com") and displayName sw "Alice"',
+                {"alice@example.com"},
+            ),
+        ],
+        ids=[
+            "userName-eq",
+            "userName-eq-case-insensitive",
+            "id-eq",
+            "displayName-eq",
+            "emails-value-eq",
+            "userName-ne",
+            "userName-co",
+            "userName-sw",
+            "displayName-ew",
+            "active-pr",
+            "active-eq-true",
+            "active-eq-true-quoted",
+            "active-eq-false",
+            "active-eq-false-quoted",
+            "active-ne-false",
+            "not-active",
+            "id-ne",
+            "or",
+            "co-and-inactive",
+            "parens-and-sw",
+        ],
+    )
+    async def test_user_filter_matches(self, session: AsyncSession, filter_text: str, expected: set[str]) -> None:
+        assert await _matched_emails(session, filter_text) == expected
+
+    async def test_active_ignores_the_global_account_ban(self, session: AsyncSession) -> None:
+        # banned@example.com carries accounts.active=False but a live membership.
+        active = await _matched_emails(session, "active eq true")
+        assert "banned@example.com" in active
+        deactivated = await _matched_emails(session, "active eq false")
+        assert "banned@example.com" not in deactivated
+
+
+class TestGroupFilterSemantics:
+    @pytest.mark.parametrize(
+        ("filter_text", "expected"),
+        [
+            ('displayName eq "Engineering"', {"Engineering"}),
+            ('displayName eq "engineering"', {"Engineering"}),
+            ('id eq "00000000-0000-0000-0000-000000000021"', {"Sales"}),
+            ('displayName ne "Engineering"', {"Sales", "Engine Ops"}),
+            ('displayName co "Eng"', {"Engineering", "Engine Ops"}),
+            ('displayName sw "Eng"', {"Engineering", "Engine Ops"}),
+            ('displayName ew "eering"', {"Engineering"}),
+            ("displayName pr", {"Engineering", "Sales", "Engine Ops"}),
+            ('not (displayName co "Eng")', {"Sales"}),
+            ('displayName eq "Engineering" or displayName eq "Sales"', {"Engineering", "Sales"}),
+        ],
+        ids=[
+            "eq",
+            "eq-case-insensitive",
+            "id-eq",
+            "ne",
+            "co",
+            "sw",
+            "ew",
+            "pr",
+            "not-co",
+            "or",
+        ],
+    )
+    async def test_group_filter_matches(self, session: AsyncSession, filter_text: str, expected: set[str]) -> None:
+        assert await _matched_group_names(session, filter_text) == expected
+
+
+# ── CRUD wiring: the parsed expression reaches count AND page ────────
+
+
+class TestCrudFilterWiring:
+    async def test_list_users_applies_the_filter(self, session: AsyncSession) -> None:
+        expression = parse_user_filter('userName eq "alice@example.com"')
+        async with session.begin():
+            items, total = await scim_list_users(session, _ORG_ID, filter_expression=expression)
+        assert [account.email for account in items] == ["alice@example.com"]
+        assert total == 1
+
+    async def test_list_users_without_filter_returns_all(self, session: AsyncSession) -> None:
+        async with session.begin():
+            items, total = await scim_list_users(session, _ORG_ID)
+        assert len(items) == 5
+        assert total == 5
+
+    async def test_list_users_active_filter_is_membership_scoped(self, session: AsyncSession) -> None:
+        expression = parse_user_filter("active eq false")
+        async with session.begin():
+            items, total = await scim_list_users(session, _ORG_ID, filter_expression=expression)
+        assert [account.email for account in items] == ["carol@example.com"]
+        assert total == 1
+
+    async def test_list_groups_applies_the_filter(self, session: AsyncSession) -> None:
+        expression = parse_group_filter('displayName co "Eng"')
+        async with session.begin():
+            items, total = await scim_list_groups(session, _ORG_ID, filter_expression=expression)
+        assert {team.name for team in items} == {"Engineering", "Engine Ops"}
+        assert total == 2
+
+    async def test_list_groups_without_filter_returns_all(self, session: AsyncSession) -> None:
+        async with session.begin():
+            items, total = await scim_list_groups(session, _ORG_ID)
+        assert len(items) == 3
+        assert total == 3

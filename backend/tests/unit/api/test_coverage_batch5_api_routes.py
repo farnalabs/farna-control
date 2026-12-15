@@ -276,7 +276,7 @@ class TestScimRouteDispatch:
             ),
         ):
             response = TestClient(app).get(
-                "/scim/v2/Users?filter=userName%20eq%20%5C%22user@example.com%5C%22&startIndex=2&count=1",
+                "/scim/v2/Users?filter=userName%20eq%20%22user@example.com%22&startIndex=2&count=1",
                 headers={"Authorization": f"Bearer {_SCIM_TOKEN}"},
             )
         assert response.status_code == 200
@@ -357,7 +357,14 @@ class TestScimRouteDispatch:
         with (
             patch("farna.api.routes.scim.scim_get_group", new_callable=AsyncMock, return_value=group),
             patch("farna.api.routes.scim.scim_remove_group_member", new_callable=AsyncMock) as remove_member,
-            patch("farna.api.routes.scim.scim_list_group_members", new_callable=AsyncMock, return_value=[]),
+            # The remove-by-value-filter path lists current members and removes
+            # the matching one; the member must be present for a removal to be
+            # dispatched (the PATCH engine, FAR-3225).
+            patch(
+                "farna.api.routes.scim.scim_list_group_members",
+                new_callable=AsyncMock,
+                return_value=[MagicMock(account_id=_USER_ID)],
+            ),
         ):
             response = TestClient(app).patch(
                 f"/scim/v2/Groups/{_GROUP_ID}",
