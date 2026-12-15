@@ -8,7 +8,8 @@ import pytest
 from fastapi.testclient import TestClient
 
 from farna.api.main import app
-from farna.api.routes.scim import _MSG_NO_ACTIVE_ADMIN_EXISTS, _parse_member_uuid, get_scim_audit_principal
+from farna.api.routes.scim import _MSG_NO_ACTIVE_ADMIN_EXISTS, get_scim_audit_principal
+from farna.api.scim.patch import parse_member_uuid
 from farna.auth.jwt import TenantPrincipal
 from farna.auth.scim_auth import ScimPrincipal, get_scim_plan_context
 from farna.core.feature_flags import CommunityTier, DbPlanContext, FeatureFlagRegistry
@@ -351,7 +352,7 @@ class TestPatchEdgeCases:
         mock_team = make_team()
         body = {
             "schemas": ["urn:ietf:params:scim:api:messages:2.0:PatchOp"],
-            "Operations": [{"op": "remove", "value": member_value}],
+            "Operations": [{"op": "remove", "path": "members", "value": member_value}],
         }
         with (
             patch("farna.api.routes.scim.scim_get_group", return_value=mock_team),
@@ -465,23 +466,23 @@ class TestParseMemberUuid:
     """
 
     def test_valid_uuid_string_returns_uuid(self) -> None:
-        assert _parse_member_uuid(str(USER_ID)) == USER_ID
+        assert parse_member_uuid(str(USER_ID)) == USER_ID
 
     def test_valid_uuid_object_returns_uuid(self) -> None:
-        assert _parse_member_uuid(USER_ID) == USER_ID
+        assert parse_member_uuid(USER_ID) == USER_ID
 
     def test_invalid_string_returns_none(self) -> None:
-        assert _parse_member_uuid("not-a-uuid") is None
-        assert _parse_member_uuid("") is None
+        assert parse_member_uuid("not-a-uuid") is None
+        assert parse_member_uuid("") is None
 
     def test_non_str_value_returns_none(self) -> None:
-        assert _parse_member_uuid(12345) is None
-        assert _parse_member_uuid(None) is None
-        assert _parse_member_uuid(3.14) is None
+        assert parse_member_uuid(12345) is None
+        assert parse_member_uuid(None) is None
+        assert parse_member_uuid(3.14) is None
 
     def test_value_is_never_typed_coerced(self) -> None:
         # str(value) must be a valid UUID hex — a bare uuid-like fragment is rejected.
-        assert _parse_member_uuid("00000000-0000-0000-0000-00000000000X") is None
+        assert parse_member_uuid("00000000-0000-0000-0000-00000000000X") is None
 
 
 # ── ServiceProviderConfig ────────────────────────────────────────────
@@ -1094,7 +1095,7 @@ class TestNoScimRouteSetsOrgRole:
                 json=body,
                 headers=AUTH_HEADERS,
             )
-        assert resp.status_code == 200
+        assert_scim_error(resp, 400, scim_type="invalidPath")
         assert mock_user.org_role == "runner"
 
     def test_create_user_org_role_field_is_ignored(self, client: TestClient) -> None:
@@ -1343,6 +1344,7 @@ class TestPatchGroup:
         # GH-1797: the foreign-org member is skipped, the same-org member is added.
         mock_team = make_team()
         foreign_user_id = uuid.uuid4()
+        existing_member = make_membership(account_id=uuid.uuid4())
 
         _fake_get_user = only_org_owns(USER_ID)
 
@@ -1363,7 +1365,7 @@ class TestPatchGroup:
             patch("farna.api.routes.scim.scim_update_group", return_value=mock_team),
             patch("farna.api.routes.scim.scim_get_user", side_effect=_fake_get_user),
             patch("farna.api.routes.scim.scim_add_group_member", return_value=None) as mock_add,
-            patch("farna.api.routes.scim.scim_list_group_members", return_value=[_MOCK_MEMBERSHIP]),
+            patch("farna.api.routes.scim.scim_list_group_members", return_value=[existing_member]),
             patch("farna.api.routes.scim.scim_remove_group_member", return_value=True),
             patch("farna.api.routes.scim.set_rls_org"),
         ):
