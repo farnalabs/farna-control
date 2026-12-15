@@ -376,7 +376,7 @@ def load_history(
                 max_file_bytes=max_file_bytes,
                 max_entries=max_entries,
             )
-        except (OSError, UnicodeDecodeError, json.JSONDecodeError, ValueError, OverflowError, RecursionError) as exc:
+        except (OSError, ValueError, OverflowError, RecursionError) as exc:
             skipped.append(f"{path.name}: {exc}")
             continue
         sources_loaded += 1
@@ -459,7 +459,7 @@ def load_snapshot(
     snapshot_path = Path(path)
     try:
         payload = json.loads(snapshot_path.read_text(encoding="utf-8"))
-    except (OSError, UnicodeDecodeError, json.JSONDecodeError, ValueError, OverflowError, RecursionError) as exc:
+    except (OSError, ValueError, OverflowError, RecursionError) as exc:
         raise ValueError(f"timing snapshot unreadable: {exc}") from exc
     if not isinstance(payload, dict) or payload.get("schema_version") != SNAPSHOT_SCHEMA_VERSION:
         raise ValueError("timing snapshot has an unsupported schema_version")

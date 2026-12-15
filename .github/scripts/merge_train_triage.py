@@ -64,7 +64,7 @@ def parse_failed_jobs(raw: str) -> list[str]:
         entry = chunk.strip()
         if not entry:
             continue
-        name = re.sub(r"\s*\([A-Za-z_]+\)\s*$", "", entry).strip()
+        name = re.sub(r"\([A-Za-z_]+\)$", "", entry).strip()
         if name:
             jobs.append(name)
     return jobs
