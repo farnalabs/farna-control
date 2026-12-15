@@ -182,12 +182,17 @@ echo "=== Bootstrapping farna_control_app role ==="
 python3 -m farna.db.bootstrap_role || echo "  WARNING: role bootstrap failed (non-fatal)"
 
 echo "=== Running DB migrations ==="
-# FAR-2659: refuse a database from a newer release BEFORE any migration path
-# (the at-head fast-path probe or the retry loop). This is the ONE shared
-# Python check the native launcher and the compose entrypoint also call; a
-# non-zero exit is the legible refusal and `set -e` stops the container here
-# instead of leaving it in alembic's "Can't locate revision" retry loop.
-python3 -m farna.db.alignment
+# ADR 072: the shared alignment reporter never refuses on skew. Its default
+# mode logs the direction, release distance and recovery guidance and exits 0;
+# report mode below prints the verdict token this entrypoint branches on to
+# SKIP the migration when the database is ahead of this image. Passing the
+# check is not enough on its own: the fallback loop must skip `alembic upgrade
+# heads` when the token is "ahead", or an N-1 pod fails with "Can't locate
+# revision identified by <N>".
+if ! ALIGNMENT_STATE="$(python3 -m farna.db.alignment --report)"; then
+    echo "  WARNING: alignment reporter failed; treating the database as not ahead and proceeding to the at-head probe" >&2
+    ALIGNMENT_STATE="ok"
+fi
 
 # FAR-2667: this boot takes NO pre-upgrade snapshot, deliberately. The Fly
 # [release] command (deploy/fly/release.sh) is the NORMAL migrator and runs
@@ -210,7 +215,10 @@ python3 -m farna.db.alignment
 # The check is fail-safe: any error falls through to the 10-attempt loop below. The worker group
 # has no app lifespan to retry later, so it FAILS CLOSED rather than start SAQ workers on a half-migrated schema.
 MIGRATIONS_OK=0
-if python3 - <<'PY'
+if [[ "$ALIGNMENT_STATE" = "ahead" ]]; then
+    echo "  Migrations skipped: database is AHEAD of this image (ADR 072 Decision 3) -- serving the existing schema"
+    MIGRATIONS_OK=1
+elif python3 - <<'PY'
 import os
 
 from alembic.config import Config

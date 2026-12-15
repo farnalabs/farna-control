@@ -1,14 +1,16 @@
 """Contract tests for the Docker Compose upgrade/failure/recovery harness.
 
-The rollback leg no longer puts the previous image back on a forward-migrated
-database (an invalid state the FAR-2659 startup guard refuses). It asserts the
-documented recovery instead: the new release's verified pre-upgrade snapshot,
-the guard's distinct refusal (exit 78 and the one-line message), the shipped
-``compose-restore.sh`` restore, and the previous release serving the data
-written before the upgrade.
+ADR 072 makes schema/release skew a reported fact, never a boot refusal. The
+harness probes the predecessor's alignment contract so it stays valid for both
+older published images (exit 78 + REFUSED line) and images carrying ADR 072
+(boot, skip the migration they do not own, and serve). It still asserts the
+documented recovery end to end: the new release's verified pre-upgrade snapshot,
+the shipped ``compose-restore.sh`` restore, and the previous release serving the
+data written before the upgrade.
 
 Each contract case below breaks exactly one link of that chain and requires the
-leg to fail; the happy-path case pins the exact evidence sequence a reader sees.
+leg to fail; the happy-path cases pin the exact evidence sequences a reader sees
+for both predecessor contracts.
 """
 
 from __future__ import annotations
@@ -98,6 +100,10 @@ class Flow:
         self.guard_message: str = ""
         self.guard_module_present = True
         self.guard_probe_stderr = "ModuleNotFoundError: No module named 'farna.db.alignment'\n"
+        self.predecessor_contract = "reports"
+        self.contract_probe_rc: int | None = None
+        self.contract_probe_text: str | None = None
+        self.serving_status = "200"
         self.predecessor_version = "1.0.0"
         self.row_in_db = False
         self.lose_row_after_restore = False
@@ -129,9 +135,21 @@ class Flow:
             return self.after
         return self.before
 
+    def _treaty_report_text(self) -> str:
+        return "DATABASE AHEAD: database release 0.4.10 is ahead of this image (0.4.9) by 1 release(s); this image boots and serves the existing schema without migrating (ADR 072 Decision 3)."
+
+    def _contract_probe(self) -> SimpleNamespace:
+        if self.contract_probe_rc is not None:
+            return SimpleNamespace(returncode=self.contract_probe_rc, stdout=(self.contract_probe_text or "") + "\n", stderr="")
+        if self.predecessor_contract == "refuses":
+            return SimpleNamespace(returncode=module._EXIT_DATABASE_AHEAD, stdout=self.refusal_text() + "\n", stderr="")
+        return SimpleNamespace(returncode=0, stdout=self._treaty_report_text() + "\n", stderr="")
+
     def _curl_status(self) -> str:
         if self.mode == "broken" and not self.failed_upgrade_healthy:
             return "502"
+        if self.mode == "serving-newer":
+            return self.serving_status
         return "200"
 
     def _logs(self) -> str:
@@ -187,6 +205,8 @@ class Flow:
             return SimpleNamespace(returncode=0, stdout=f"image: ghcr.io/farnalabs/farna-control:{tag}\nSECRET_KEY: intentionally-invalid-secret", stderr="")
         if "run" in argv:
             if "--entrypoint" in argv and "python" in argv:
+                if "-m" in argv and "farna.db.alignment" in argv:
+                    return self._contract_probe()
                 if self.guard_module_present:
                     return SimpleNamespace(returncode=0, stdout="", stderr="")
                 return SimpleNamespace(returncode=1, stdout="", stderr=self.guard_probe_stderr)
@@ -211,8 +231,11 @@ class Flow:
             if "--force-recreate" in argv:
                 self.mode = "broken"
             elif env.get("TAG") == "v1.0.0":
-                self.mode = "healthy"
-                self.db_state = "before"
+                if self.mode == "stopped" and self.db_state == "after":
+                    self.mode = "serving-newer"
+                else:
+                    self.mode = "healthy"
+                    self.db_state = "before"
             else:
                 self.mode = "upgraded"
                 self.db_state = "after"
@@ -303,6 +326,7 @@ def test_a_missing_helper_shell_fails_closed(monkeypatch: pytest.MonkeyPatch) ->
 
 
 def test_matrix_records_the_documented_recovery_transitions(tmp_path: Path) -> None:
+    """ADR 072 predecessor (the default): boots and serves the newer schema."""
     flow = _flow(tmp_path)
     matrix = _matrix(tmp_path, flow.runner, timeout=10)
 
@@ -335,6 +359,78 @@ def test_matrix_records_the_documented_recovery_transitions(tmp_path: Path) -> N
         "bad-release-stop",
         "app-running-check",
         "predecessor-alignment-guard-probe",
+        "predecessor-alignment-contract-probe",
+        "predecessor-version",
+        "predecessor-on-newer-database",
+        "predecessor-ready-attempt-1",
+        "predecessor-ready-assertion",
+        "database-revisions-after-alignment-check",
+        "alignment-serves-assertion",
+        "restore-pre-upgrade-snapshot",
+        "restore-outcome",
+        "database-revisions-after-restore",
+        "start-previous-release",
+        "rollback-ready-attempt-1",
+        "rollback-ready-assertion",
+        "pre-upgrade-row-after-recovery",
+        "rollback-logs",
+    ]
+
+    # The artefact a reader opens must show the snapshot, the ADR 072 contract
+    # probe and serves assertion, the restore outcome and the data assertion -
+    # not just a green summary.
+    assert flow.snapshot_path in _row_text(matrix, rows, "upgrade-snapshot-assertion")
+    assert f"./{module._RESTORE_HELPER} --confirm {flow.snapshot_path}" in _row_text(matrix, rows, "upgrade-snapshot-assertion")
+    assert flow._treaty_report_text() in _row_text(matrix, rows, "predecessor-alignment-contract-probe")
+    probe_argv = rows["predecessor-alignment-contract-probe"]["argv"]
+    assert "farna.db.alignment" in probe_argv
+    assert "--report" not in probe_argv, "the capability probe must use the default mode (exit 78 legacy vs exit 0 reporter)"
+    assert "readiness HTTP 200" in _row_text(matrix, rows, "alignment-serves-assertion")
+    assert "Restore complete. Writers stay stopped." in _row_text(matrix, rows, "restore-outcome")
+    assert module._ROLLBACK_HELPER in _row_text(matrix, rows, "restore-outcome")
+    assert rows["pre-upgrade-row-after-recovery"]["returncode"] == 0
+
+    assert matrix.result_line.startswith("PASS ")
+    assert "previous release served the newer schema (ADR 072)" in matrix.result_line
+    assert "restore pre-upgrade snapshot" in matrix.result_line
+
+
+def test_legacy_predecessor_refusal_contract_is_still_asserted(tmp_path: Path) -> None:
+    """Older published images (pre-ADR-072) still refuse with exit 78."""
+    flow = _flow(tmp_path)
+    flow.predecessor_contract = "refuses"
+    matrix = _matrix(tmp_path, flow.runner, timeout=10)
+
+    matrix.run()
+
+    rows = _rows(matrix)
+    assert list(rows) == [
+        "docker-version",
+        "compose-config-old",
+        "compose-config-invalid-secret",
+        "clean-install-old",
+        "clean-install-ready-attempt-1",
+        "clean-install-ready-assertion",
+        "database-revisions-before-upgrade",
+        "write-pre-upgrade-row",
+        "pre-upgrade-row-before-upgrade",
+        "upgrade-new",
+        "upgrade-ready-attempt-1",
+        "upgrade-ready-assertion",
+        "upgrade-logs",
+        "upgrade-snapshot-presence",
+        "upgrade-snapshot-assertion",
+        "database-revisions-after-upgrade",
+        "failed-upgrade",
+        "failed-upgrade-not-ready-attempt-1",
+        "failed-upgrade-not-ready-assertion",
+        "failed-upgrade-backend-log-stdout-attempt-1",
+        "failed-upgrade-backend-log-stderr-attempt-1",
+        "failed-upgrade-logs",
+        "bad-release-stop",
+        "app-running-check",
+        "predecessor-alignment-guard-probe",
+        "predecessor-alignment-contract-probe",
         "predecessor-version",
         "previous-image-on-newer-database",
         "guard-refusal-assertion",
@@ -348,19 +444,9 @@ def test_matrix_records_the_documented_recovery_transitions(tmp_path: Path) -> N
         "pre-upgrade-row-after-recovery",
         "rollback-logs",
     ]
-
-    # The artefact a reader opens must show the snapshot, the refusal, the
-    # restore outcome and the data assertion - not just a green summary.
-    assert flow.snapshot_path in _row_text(matrix, rows, "upgrade-snapshot-assertion")
-    assert f"./{module._RESTORE_HELPER} --confirm {flow.snapshot_path}" in _row_text(matrix, rows, "upgrade-snapshot-assertion")
+    assert flow.refusal_text() in _row_text(matrix, rows, "predecessor-alignment-contract-probe")
     assert flow.refusal_text() in _row_text(matrix, rows, "guard-refusal-assertion")
-    assert "Restore complete. Writers stay stopped." in _row_text(matrix, rows, "restore-outcome")
-    assert module._ROLLBACK_HELPER in _row_text(matrix, rows, "restore-outcome")
-    assert rows["pre-upgrade-row-after-recovery"]["returncode"] == 0
-
-    assert matrix.result_line.startswith("PASS ")
     assert "guard refusal (exit 78)" in matrix.result_line
-    assert "restore pre-upgrade snapshot" in matrix.result_line
 
 
 def test_the_helpers_run_inside_the_matrix_project(tmp_path: Path) -> None:
@@ -479,6 +565,7 @@ def test_the_leg_fails_when_the_restore_does_not_print_the_rollback_helper(tmp_p
 
 def test_the_leg_fails_when_the_guard_does_not_refuse(tmp_path: Path) -> None:
     flow = _flow(tmp_path)
+    flow.predecessor_contract = "refuses"
     flow.guard_rc = 1
     matrix = _matrix(tmp_path, flow.runner, timeout=10)
 
@@ -489,6 +576,7 @@ def test_the_leg_fails_when_the_guard_does_not_refuse(tmp_path: Path) -> None:
 def test_the_leg_fails_when_the_refusal_exits_elsewhere(tmp_path: Path) -> None:
     """An alembic 'Can't locate revision' crash is not the documented refusal."""
     flow = _flow(tmp_path)
+    flow.predecessor_contract = "refuses"
     flow.guard_rc = 0
     matrix = _matrix(tmp_path, flow.runner, timeout=10)
 
@@ -498,6 +586,7 @@ def test_the_leg_fails_when_the_refusal_exits_elsewhere(tmp_path: Path) -> None:
 
 def test_the_leg_fails_when_the_refusal_names_the_wrong_revision(tmp_path: Path) -> None:
     flow = _flow(tmp_path)
+    flow.predecessor_contract = "refuses"
     flow.guard_message = f"{module._REFUSAL_PREFIX}0000_stale is not known to this release (farna-control {flow.predecessor_version}); Recover with: {module._DOCUMENTED_RESTORE_COMMAND}"
     matrix = _matrix(tmp_path, flow.runner, timeout=10)
 
@@ -507,6 +596,7 @@ def test_the_leg_fails_when_the_refusal_names_the_wrong_revision(tmp_path: Path)
 
 def test_the_leg_fails_when_the_refusal_omits_the_documented_restore(tmp_path: Path) -> None:
     flow = _flow(tmp_path)
+    flow.predecessor_contract = "refuses"
     flow.guard_message = f"{module._REFUSAL_PREFIX}{', '.join(flow.after)} is not known to this release (farna-control {flow.predecessor_version}); migrations are forward-only."
     matrix = _matrix(tmp_path, flow.runner, timeout=10)
 
@@ -530,6 +620,36 @@ def test_an_undecidable_guard_probe_fails_closed(tmp_path: Path) -> None:
     matrix = _matrix(tmp_path, flow.runner, timeout=10)
 
     with pytest.raises(ValidationError, match="could not determine whether the predecessor image ships"):
+        matrix.run()
+
+
+def test_a_contract_probe_that_cannot_answer_fails_closed(tmp_path: Path) -> None:
+    flow = _flow(tmp_path)
+    flow.contract_probe_rc = 2
+    flow.contract_probe_text = "unexpected error"
+    matrix = _matrix(tmp_path, flow.runner, timeout=10)
+
+    with pytest.raises(ValidationError, match="could not determine the predecessor's alignment contract"):
+        matrix.run()
+
+
+def test_an_exit_78_contract_probe_without_a_refusal_line_fails_closed(tmp_path: Path) -> None:
+    flow = _flow(tmp_path)
+    flow.contract_probe_rc = module._EXIT_DATABASE_AHEAD
+    flow.contract_probe_text = "some other error"
+    matrix = _matrix(tmp_path, flow.runner, timeout=10)
+
+    with pytest.raises(ValidationError, match="without exactly one"):
+        matrix.run()
+
+
+def test_a_reporter_contract_predecessor_must_become_ready(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(module, "_READY_MINIMUM_WAIT_SECONDS", 0)
+    flow = _flow(tmp_path)
+    flow.serving_status = "503"
+    matrix = _matrix(tmp_path, flow.runner, timeout=0)
+
+    with pytest.raises(ValidationError, match="predecessor-ready: expected ready"):
         matrix.run()
 
 
