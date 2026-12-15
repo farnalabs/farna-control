@@ -9,7 +9,7 @@ name = "farna-verifier"
 # bump script does not write this package.
 # backend/tests/unit/scripts/test_farna_verifier_package_parity.py fails when the
 # two drift, so bump TOOL_VERSION and this line together.
-version = "1.1.1"
+version = "1.2.0"
 description = "Offline verifier for Farna Control evidence packs - one dependency, one command"
 readme = "README.md"
 license = "BUSL-1.1"
