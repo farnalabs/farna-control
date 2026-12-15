@@ -81,19 +81,21 @@ kill-switch, authorization enforcement).
       `mcp_human_linked_hitl_authority` stays on its own dedicated control.
       Writes persist to the org `settings_json.feature_overrides` map, invalidate
       the flag cache and emit the existing `feature_flag_override_set` /
-      `feature_flag_override_cleared` audit events; the card renders on
-      `/admin/org` outside the team-tier gate
+      `feature_flag_override_cleared` audit events; the controls render on the
+      admin Features page at `/admin/features` (FAR-3346 retired the old
+      `/admin/org` card, which now shows no organisation feature-flags card)
       (`backend/src/farna/api/routes/admin_org_feature_flags.py`,
       `backend/src/farna/core/feature_flags.py`,
       `backend/tests/unit/api/test_admin_org_feature_flags.py`,
-      `frontend/src/views/AdminOrgSettingsView.vue`,
-      `frontend/src/__tests__/AdminOrgSettingsView.spec.ts`)
-      <!-- behaviour: org-07 | tests: backend/tests/unit/api/test_admin_org_feature_flags.py -->
-- [x] Frontend renders org settings at `/admin/org` with export, product-analytics
-      and organization-feature-flag controls
-      (`frontend/src/manifest.yaml` testids). The page intentionally has no
-      self-service organization-delete action: active-org deletion is refused by
-      every self-service API route (403, FAR-2225)
+      `frontend/src/views/AdminFeaturesView.vue`,
+      `frontend/src/__tests__/AdminFeaturesView.spec.ts`)
+      <!-- behaviour: org-07 | tests: backend/tests/unit/api/test_admin_org_feature_flags.py, frontend/src/__tests__/AdminFeaturesView.spec.ts::writes the three-position organisation override and updates the row state -->
+- [x] Frontend renders org settings at `/admin/org` with export and
+      product-analytics controls (`frontend/src/manifest.yaml` testids); the
+      organisation feature-flags card was retired into `/admin/features` by
+      FAR-3346. The page intentionally has no self-service organization-delete
+      action: active-org deletion is refused by every self-service API route
+      (403, FAR-2225)
       <!-- behaviour: org-08 | tests: frontend/src/__tests__/AdminOrgSettingsView.spec.ts::renders the organisation info section, frontend/src/__tests__/AdminOrgSettingsView.spec.ts::renders the data export section, frontend/src/__tests__/AdminOrgSettingsView.spec.ts::exports the organisation data and offers download and re-export, frontend/src/__tests__/AdminOrgSettingsView.spec.ts::renders no organisation feature-flags card on /admin/org (retired into /admin/features), frontend/src/__tests__/AdminOrgSettingsView.spec.ts::does not render an organisation delete action -->
 - [x] Self-service org profile (`GET`/`PUT /api/v1/admin/org` in
       `api/routes/admin.py`): admins read and rename the org (slug immutable -

@@ -27,12 +27,12 @@ describe('admin Features route (FAR-3346)', () => {
     expect(featuresRoute?.name).toBe(routes['/admin/features'].name)
   })
 
-  it('registers the Features page in the product map as an ungrouped admin page', () => {
+  it('registers the Features page in the product map in the administration sidebar group', () => {
     const entry = routes['/admin/features']
     expect(entry).toBeDefined()
     expect(entry.breadcrumb).toBe('Features')
     expect(entry.product_map).toContain('feat-org')
-    expect(entry.sidebar_group ?? null).toBeNull()
+    expect(entry.sidebar_group).toBe('administration')
     expect(routes['/admin/feature-flags']).toBeUndefined()
   })
 })

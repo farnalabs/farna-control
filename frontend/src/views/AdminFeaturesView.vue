@@ -31,8 +31,60 @@
       </div>
     </div>
 
-    <div v-if="loading" class="mt-6" data-testid="features-loading" aria-busy="true">
-      <LoadingSpinner />
+    <div v-if="isSystemAdmin" class="mt-4">
+      <Disclosure
+        :open="advancedOpen"
+        data-testid="features-advanced-toggle"
+        @update:open="advancedOpen = $event"
+      >
+        <template #trigger="{ chevronClass, rotationClass }">
+          <span class="flex flex-col items-start text-left">
+            <span class="flex items-center gap-2 text-sm font-medium text-foreground">
+              <ChevronRight :class="[chevronClass, rotationClass]" aria-hidden="true" />
+              {{ $t('views.AdminFeaturesView.advanced_settings') }}
+            </span>
+            <span class="ml-6 text-xs text-muted-foreground">
+              {{ $t('views.AdminFeaturesView.advanced_settings_hint') }}
+            </span>
+          </span>
+        </template>
+        <div
+          class="mt-3 divide-y divide-border rounded-lg border border-border"
+          data-testid="features-advanced-panel"
+        >
+          <div
+            v-for="row in rows"
+            :key="row.flag.name"
+            class="flex items-center justify-between gap-4 p-3"
+          >
+            <div class="min-w-0 flex-1">
+              <p class="text-sm font-medium">{{ row.flag.name }}</p>
+              <p class="text-xs text-muted-foreground">
+                {{ $t('views.AdminFeaturesView.available_on_instance') }}
+              </p>
+            </div>
+            <ToggleSwitch
+              :checked="isInstanceAvailable(row.flag)"
+              :toggling="instanceSavingFlag === row.flag.name"
+              :disabled="instanceSavingFlag !== null"
+              :label="$t('views.AdminFeaturesView.available_on_instance_for', { name: row.flag.name })"
+              :data-testid="`feature-instance-toggle-${row.flag.name}`"
+              @toggle="onInstanceToggle(row, $event)"
+            />
+          </div>
+        </div>
+      </Disclosure>
+    </div>
+
+    <div v-if="loading" class="mt-6" data-testid="features-loading">
+      <output class="sr-only" aria-live="polite">{{ $t('views.AdminFeaturesView.loading') }}</output>
+      <div aria-hidden="true" aria-busy="true" class="space-y-3">
+        <div v-for="i in 5" :key="i" class="rounded-lg border border-border p-4">
+          <SkeletonBlock height-class="h-4 w-40" />
+          <SkeletonBlock height-class="mt-2 h-3 w-3/4" />
+          <SkeletonBlock height-class="mt-2 h-3 w-1/2" />
+        </div>
+      </div>
     </div>
 
     <ErrorAlert
@@ -67,7 +119,10 @@
       >{{ saveMessage }}</output>
 
       <div v-if="filteredRows.length === 0" class="mt-6" data-testid="features-empty">
-        <EmptyState :title="$t('views.AdminFeaturesView.empty')" />
+        <EmptyState
+          :title="$t('views.AdminFeaturesView.empty')"
+          :description="$t('views.AdminFeaturesView.empty_description')"
+        />
       </div>
 
       <ul v-else class="mt-6 space-y-3" data-testid="features-list">
@@ -84,12 +139,19 @@
                 <Badge :variant="stateVariant(row.state)" data-testid="feature-state-chip">
                   {{ $t(stateLabelKey(row.state)) }}
                 </Badge>
+                <Badge
+                  v-if="isSystemAdmin && !advancedOpen && !isInstanceAvailable(row.flag)"
+                  variant="warning"
+                  data-testid="feature-advanced-set"
+                >
+                  {{ $t('views.AdminFeaturesView.advanced_set') }}
+                </Badge>
               </div>
               <p class="mt-1 text-sm text-muted-foreground">{{ row.flag.description || '—' }}</p>
               <p class="mt-1 text-xs text-muted-foreground" data-testid="feature-meta">
                 <span v-if="row.revealText">{{ $t('views.AdminFeaturesView.reveals', { item: row.revealText }) }}</span>
                 <span v-if="row.revealText" aria-hidden="true"> · </span>
-                <span>{{ $t('views.AdminFeaturesView.everyone_using_default') }}</span>
+                <span>{{ overrideMetaText(row) }}</span>
               </p>
             </div>
             <div v-if="row.controllable" class="w-full sm:w-56">
@@ -127,11 +189,16 @@ import manifest from '@/manifest.yaml'
 import Badge from '../components/ui/Badge.vue'
 import EmptyState from '../components/shared/EmptyState.vue'
 import ErrorAlert from '../components/shared/ErrorAlert.vue'
-import LoadingSpinner from '../components/shared/LoadingSpinner.vue'
 import PageHeader from '../components/shared/PageHeader.vue'
+import SkeletonBlock from '../components/shared/SkeletonBlock.vue'
+import ToggleSwitch from '../components/shared/ToggleSwitch.vue'
+import Disclosure from '../components/ui/Disclosure.vue'
 import SearchInput from '../components/ui/SearchInput.vue'
+import { ChevronRight } from '@lucide/vue'
 import { api } from '../lib/api/client'
 import { formatApiError } from '../lib/api/formatError'
+import { withTimeout } from '../lib/requestTimeout'
+import { useCurrentUser } from '../composables/useCurrentUser'
 
 type FlagPositionValue = 'off' | 'available' | 'on'
 type FeatureState = 'on' | 'available' | 'off' | 'not_available' | 'not_licensed'
@@ -144,6 +211,8 @@ interface PlanFlag {
   depends_on?: string[] | null
   source?: string
   organisation_position?: string | null
+  instance_available?: boolean | null
+  override_summary?: string | null
 }
 
 interface PlanEntitlement {
@@ -168,6 +237,7 @@ interface OrgFeatureFlagItem {
   overridden?: boolean
   default?: boolean
   position?: string | null
+  override_summary?: string | null
 }
 
 interface OrgFeatureFlagListResponse {
@@ -180,6 +250,8 @@ interface FeatureRow {
   state: FeatureState
   revealText: string | null
   controllable: boolean
+  hasOverride: boolean
+  overrideSummary: string | null
 }
 
 interface ManifestRouteEntry {
@@ -249,6 +321,7 @@ function buildRevealMap(): Record<string, RevealDescriptor[]> {
 const revealByFlag = buildRevealMap()
 
 const { t } = useI18n()
+const { isSystemAdmin } = useCurrentUser()
 
 const loading = ref(true)
 const loadError = ref<string | null>(null)
@@ -264,6 +337,8 @@ const orgListState = ref<'unknown' | 'known' | 'error'>('unknown')
 const searchQuery = ref('')
 const stateFilter = ref('all')
 const savingFlag = ref<string | null>(null)
+const instanceSavingFlag = ref<string | null>(null)
+const advancedOpen = ref(false)
 const saveError = ref<string | null>(null)
 const saveMessage = ref<string | null>(null)
 
@@ -283,6 +358,11 @@ function resolvePosition(flag: PlanFlag, orgItem: OrgFeatureFlagItem | undefined
   return null
 }
 
+function isInstanceAvailable(flag: PlanFlag): boolean {
+  if (typeof flag.instance_available === 'boolean') return flag.instance_available
+  return !(flag.source === 'instance' && !flag.currently_active)
+}
+
 function computeState(
   flag: PlanFlag,
   planEntitlements: PlanEntitlement[],
@@ -290,11 +370,17 @@ function computeState(
 ): FeatureState {
   const entitlement = planEntitlements.find((item) => Array.isArray(item.flags) && item.flags.includes(flag.name))
   if (entitlement && !entitlement.granted) return 'not_licensed'
-  if (flag.source === 'instance' && !flag.currently_active) return 'not_available'
+  if (!isInstanceAvailable(flag)) return 'not_available'
   if (position === 'off') return 'off'
   if (position === 'available') return 'available'
   if (position === 'on') return 'on'
   return flag.currently_active ? 'on' : 'off'
+}
+
+function overrideMetaText(row: FeatureRow): string {
+  if (row.overrideSummary) return row.overrideSummary
+  if (row.hasOverride) return t('views.AdminFeaturesView.organisation_override_set')
+  return t('views.AdminFeaturesView.everyone_using_default')
 }
 
 function humanizeGroupLabel(label: string): string {
@@ -332,6 +418,8 @@ const rows = computed<FeatureRow[]>(() =>
       state,
       revealText: revealTextFor(flag.name),
       controllable: !higherLayerBlocks && orgListAllows,
+      hasOverride: position !== null || orgItem?.overridden === true,
+      overrideSummary: flag.override_summary ?? orgItem?.override_summary ?? null,
     }
   }),
 )
@@ -367,11 +455,13 @@ async function loadFeatures(): Promise<void> {
   loadError.value = null
   orgListError.value = null
   try {
-    const planPromise = api.GET('/api/v1/plan')
-    const orgListPromise = Promise.resolve()
-      .then(() => api.GET('/api/v1/admin/org/feature-flags'))
-      .catch((e: unknown) => ({ data: undefined, error: e }))
-    const [planResp, orgResp] = await Promise.all([planPromise, orgListPromise])
+    const [planResp, orgResp] = await withTimeout(async (signal) => {
+      const planPromise = api.GET('/api/v1/plan', { signal })
+      const orgListPromise = Promise.resolve()
+        .then(() => api.GET('/api/v1/admin/org/feature-flags', { signal }))
+        .catch((e: unknown) => ({ data: undefined, error: e }))
+      return Promise.all([planPromise, orgListPromise])
+    })
 
     if (planResp.error) {
       loadError.value = t('views.AdminFeaturesView.load_error', {
@@ -462,6 +552,35 @@ async function onPositionChange(row: FeatureRow, event: Event): Promise<void> {
     select.value = selectedPosition(row)
   } finally {
     savingFlag.value = null
+  }
+}
+
+async function onInstanceToggle(row: FeatureRow, next: boolean): Promise<void> {
+  if (instanceSavingFlag.value !== null) return
+  saveError.value = null
+  saveMessage.value = null
+  instanceSavingFlag.value = row.flag.name
+  try {
+    const resp = await api.PUT('/api/v1/admin/feature-flags/{flag_name}/instance-availability', {
+      params: { path: { flag_name: row.flag.name } },
+      body: { available: next },
+    })
+    if (resp.error) {
+      saveError.value = t('views.AdminFeaturesView.instance_save_failed', {
+        name: row.flag.name,
+        error: formatApiError(resp.error),
+      })
+      return
+    }
+    await loadFeatures()
+    saveMessage.value = t('views.AdminFeaturesView.instance_saved', { name: row.flag.name })
+  } catch (e: unknown) {
+    saveError.value = t('views.AdminFeaturesView.instance_save_failed', {
+      name: row.flag.name,
+      error: formatApiError(e),
+    })
+  } finally {
+    instanceSavingFlag.value = null
   }
 }
 
