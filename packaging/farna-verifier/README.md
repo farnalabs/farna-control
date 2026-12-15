@@ -38,7 +38,7 @@ Exit codes: `0` verified, `1` tampered, `2` unchecked (also a usage error),
 `3` unsigned, `4` outcome not verified, `5` self-check failed, `6` self-check
 compared nothing, `7` self-check errored.
 
-The package version tracks the verifier's own `TOOL_VERSION` (currently `1.1.1`),
+The package version tracks the verifier's own `TOOL_VERSION` (currently `1.2.0`),
 not the Farna Control product release version.
 
 ## The canonical script is the same file
