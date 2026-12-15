@@ -78,24 +78,15 @@
       </div>
     </PageHeader>
 
-    <ul
+    <div
       v-if="loading"
       class="mt-6 space-y-3"
       data-testid="features-loading"
       aria-busy="true"
     >
-      <li class="sr-only">{{ $t('views.AdminFeaturesView.loading') }}</li>
-      <li v-for="i in 5" :key="i" class="rounded-lg border border-border p-4">
-        <div class="flex items-start justify-between gap-4">
-          <div class="w-full space-y-2">
-            <SkeletonBlock height-class="h-4 w-40" aria-hidden="true" />
-            <SkeletonBlock height-class="h-3 w-64" aria-hidden="true" />
-            <SkeletonBlock height-class="h-3 w-48" aria-hidden="true" />
-          </div>
-          <SkeletonBlock height-class="h-9 w-24" aria-hidden="true" />
-        </div>
-      </li>
-    </ul>
+      <p class="sr-only">{{ $t('views.AdminFeaturesView.loading') }}</p>
+      <CardSkeleton v-for="i in 5" :key="i" :lines="3" />
+    </div>
 
     <ErrorAlert
       v-else-if="loadError"
@@ -136,10 +127,10 @@
       </div>
 
       <ul v-else class="mt-6 space-y-3" data-testid="features-list">
-        <li
+        <BaseCard
           v-for="row in filteredRows"
           :key="row.flag.name"
-          class="rounded-lg border border-border p-4"
+          as="li"
           data-testid="feature-row"
         >
           <div class="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
@@ -206,7 +197,7 @@
               />
             </div>
           </div>
-        </li>
+        </BaseCard>
       </ul>
     </template>
   </div>
@@ -217,12 +208,13 @@ import { computed, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import manifest from '@/manifest.yaml'
 import Badge from '../components/ui/Badge.vue'
+import BaseCard from '../components/ui/BaseCard.vue'
+import CardSkeleton from '../components/ui/CardSkeleton.vue'
 import Disclosure from '../components/ui/Disclosure.vue'
 import EmptyState from '../components/shared/EmptyState.vue'
 import ErrorAlert from '../components/shared/ErrorAlert.vue'
 import PageHeader from '../components/shared/PageHeader.vue'
 import SearchInput from '../components/ui/SearchInput.vue'
-import SkeletonBlock from '../components/shared/SkeletonBlock.vue'
 import ToggleSwitch from '../components/shared/ToggleSwitch.vue'
 import { useCurrentUser } from '../composables/useCurrentUser'
 import { api } from '../lib/api/client'
