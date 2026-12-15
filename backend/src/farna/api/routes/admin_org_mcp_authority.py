@@ -50,6 +50,7 @@ from farna.core.feature_flags import (
     feature_overrides_from_settings,
     get_registry,
     resolve_flag_state,
+    stored_position_for_bool,
 )
 from farna.db.crud.organisation import get_organisation
 from farna.db.rls import set_rls_org
@@ -187,9 +188,12 @@ async def set_org_mcp_authority(
 
     Writes ``feature_overrides[mcp_human_linked_hitl_authority]`` through the
     atomic nested patch (a single statement merging just this sub-field), so a
-    concurrent writer of a DIFFERENT flag override is not dropped. ``enabled``
-    False is the tightening direction: it refuses every MCP credential on a
-    ``human_only`` gate, restoring the pre-ADR-063 behaviour.
+    concurrent writer of a DIFFERENT flag override is not dropped. FAR-3345:
+    the durable value is the canonical position enum (``enabled`` True ->
+    ``on``, False -> ``off``), so this surface obeys the writes-emit-only-the-
+    enum rule. ``enabled`` False is the tightening direction: it refuses every
+    MCP credential on a ``human_only`` gate, restoring the pre-ADR-063
+    behaviour.
     """
     try:
         async with session.begin():
@@ -197,7 +201,11 @@ async def set_org_mcp_authority(
             await apply_org_settings_patch_or_404(
                 session,
                 current_user.organisation_id,
-                nested_patch={"feature_overrides": {MCP_HUMAN_LINKED_HITL_AUTHORITY_FLAG: req.enabled}},
+                nested_patch={
+                    "feature_overrides": {
+                        MCP_HUMAN_LINKED_HITL_AUTHORITY_FLAG: stored_position_for_bool(req.enabled),
+                    }
+                },
             )
             instance_available = await catalog_instance_availability(session, MCP_HUMAN_LINKED_HITL_AUTHORITY_FLAG)
         enabled = _resolve_enabled(req.enabled, instance_killed=not instance_available).active

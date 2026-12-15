@@ -17,14 +17,23 @@ import pytest
 from sqlalchemy.exc import InvalidRequestError
 
 from farna.core.feature_flags import (
+    FLAG_POSITION_AVAILABLE,
+    FLAG_POSITION_OFF,
+    FLAG_POSITION_ON,
     CommunityTier,
     DbPlanContext,
+    FeatureFlag,
     FeatureFlagRegistry,
     LicenseKeyTier,
     catalog_instance_availability,
+    coerce_org_override,
     effective_feature_flags,
     effective_flag_resolutions,
+    feature_overrides_from_settings,
+    flag_value_for_position,
     get_registry,
+    org_flag_positions_from_settings,
+    position_from_stored,
     resolve_flag_for_flag,
     resolve_flag_for_plan,
     resolve_plan_context,
@@ -931,3 +940,158 @@ class TestGlobalRegistryCatalogFailures:
                 await registry.refresh_catalog_availability()
         finally:
             registry._test_restore()  # type: ignore[attr-defined]
+
+
+class TestOrganisationPositions:
+    """FAR-3345: three-position organisation enablement and the legacy mapping."""
+
+    def test_legacy_boolean_maps_true_to_on_and_false_to_off(self) -> None:
+        assert position_from_stored(True) == FLAG_POSITION_ON
+        assert position_from_stored(False) == FLAG_POSITION_OFF
+
+    def test_canonical_positions_pass_through(self) -> None:
+        assert position_from_stored("off") == FLAG_POSITION_OFF
+        assert position_from_stored("available") == FLAG_POSITION_AVAILABLE
+        assert position_from_stored("on") == FLAG_POSITION_ON
+
+    def test_junk_values_map_to_none(self) -> None:
+        assert position_from_stored(1) is None
+        assert position_from_stored(0) is None
+        assert position_from_stored("yes") is None
+        assert position_from_stored(None) is None
+
+    def test_positions_reader_accepts_both_shapes_and_ignores_junk(self) -> None:
+        positions = org_flag_positions_from_settings(
+            {
+                "feature_overrides": {
+                    "legacy_true": True,
+                    "legacy_false": False,
+                    "available": "available",
+                    "on": "on",
+                    "off": "off",
+                    "junk_int": 1,
+                    "junk_text": "yes",
+                }
+            }
+        )
+
+        assert positions == {
+            "legacy_true": "on",
+            "legacy_false": "off",
+            "available": "available",
+            "on": "on",
+            "off": "off",
+        }
+
+    def test_positions_reader_malformed_settings_is_empty(self) -> None:
+        assert not org_flag_positions_from_settings(None)
+        assert not org_flag_positions_from_settings("junk")
+        assert not org_flag_positions_from_settings({"feature_overrides": ["x"]})
+
+    def test_bool_reader_maps_available_and_on_true_off_false(self) -> None:
+        assert feature_overrides_from_settings(
+            {
+                "feature_overrides": {
+                    "available": "available",
+                    "on": "on",
+                    "off": "off",
+                    "legacy_true": True,
+                    "legacy_false": False,
+                }
+            }
+        ) == {
+            "available": True,
+            "on": True,
+            "off": False,
+            "legacy_true": True,
+            "legacy_false": False,
+        }
+
+    def test_available_position_is_allowed(self) -> None:
+        """Available sets the server flag true; it is never a refusal."""
+        assert flag_value_for_position("available") is True
+        assert flag_value_for_position("on") is True
+        assert flag_value_for_position("off") is False
+        assert flag_value_for_position(None) is None
+
+    def test_absent_entry_is_absent_from_positions_map(self) -> None:
+        assert org_flag_positions_from_settings({"feature_overrides": {"other": "on"}}) == {"other": "on"}
+
+    def test_resolver_accepts_position_strings_through_shared_helpers(self) -> None:
+        registry = FeatureFlagRegistry(current_tier="community")
+        flag = registry.get_flag("analytics_page")
+        assert flag is not None
+
+        available = resolve_flag_for_flag(flag, "available")
+        assert available.active is True
+        assert available.source == "organisation"
+
+        off = resolve_flag_for_flag(flag, "off")
+        assert off.active is False
+        assert off.source == "organisation"
+
+        plan_ctx = DbPlanContext(registry)
+        from_plan = resolve_flag_for_plan(plan_ctx, "analytics_page", "available")
+        assert from_plan.active is True
+        assert from_plan.source == "organisation"
+
+    def test_instance_kill_wins_over_available_and_off_positions(self) -> None:
+        flag = FeatureFlag(
+            name="analytics_page",
+            description="Analytics",
+            currently_active=False,
+            instance_available=False,
+        )
+        for position in ("off", "available", "on"):
+            resolution = resolve_flag_for_flag(flag, position)
+            assert resolution.active is False
+            assert resolution.source == "instance"
+
+
+class TestOverrideDbLookupsPositions:
+    """FAR-3345: the DB org-override lookup accepts canonical position strings."""
+
+    async def _lookup(self, stored: object) -> object:
+        registry = FeatureFlagRegistry()
+        org = MagicMock(settings_json={"feature_overrides": {"sso": stored}})
+        session = AsyncMock()
+        begin_cm = MagicMock()
+        begin_cm.__aenter__ = AsyncMock(return_value=None)
+        begin_cm.__aexit__ = AsyncMock(return_value=False)
+        session.begin = MagicMock(return_value=begin_cm)
+        cm = MagicMock()
+        cm.__aenter__ = AsyncMock(return_value=session)
+        cm.__aexit__ = AsyncMock(return_value=False)
+        async_session = MagicMock(return_value=cm)
+        with (
+            patch("farna.api.dependencies.get_or_create_engine", return_value=MagicMock()),
+            patch("farna.settings.get_settings", return_value=MagicMock()),
+            patch("sqlalchemy.ext.asyncio.AsyncSession", async_session),
+            patch(
+                "farna.db.crud.organisation.get_organisation",
+                new_callable=AsyncMock,
+                return_value=org,
+            ),
+        ):
+            return await registry._get_org_override("sso", uuid.uuid4())
+
+    async def test_available_position_resolves_true(self) -> None:
+        assert await self._lookup("available") is True
+
+    async def test_on_position_resolves_true(self) -> None:
+        assert await self._lookup("on") is True
+
+    async def test_off_position_resolves_false(self) -> None:
+        assert await self._lookup("off") is False
+
+    async def test_junk_position_is_absent(self) -> None:
+        assert await self._lookup("yes") is None
+
+    def test_coerce_org_override_accepts_both_shapes_and_ignores_junk(self) -> None:
+        assert coerce_org_override(None) is None
+        assert coerce_org_override(True) is True
+        assert coerce_org_override(False) is False
+        assert coerce_org_override("available") is True
+        assert coerce_org_override("on") is True
+        assert coerce_org_override("off") is False
+        assert coerce_org_override("sometimes") is None

@@ -282,7 +282,7 @@ class TestOrgAdminWrite:
 
         assert resp.status_code == 200
         assert resp.json() == {"enabled": False, "overridden": True}
-        assert captured["nested_patch"] == {"feature_overrides": {MCP_HUMAN_LINKED_HITL_AUTHORITY_FLAG: False}}
+        assert captured["nested_patch"] == {"feature_overrides": {MCP_HUMAN_LINKED_HITL_AUTHORITY_FLAG: "off"}}
 
     def test_written_override_is_visible_to_the_flag_reader(self, admin_client: TestClient) -> None:
         """Compose the write with the real reader: the stored override must be honoured."""

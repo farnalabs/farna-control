@@ -72,6 +72,15 @@ FLAG_SOURCE_INSTANCE = "instance"
 FLAG_SOURCE_ORGANISATION = "organisation"
 FLAG_SOURCE_DEFAULT = "default"
 
+# FAR-3345: the organisation enablement position for one flag (ADR / design
+# ``docs/design/feature-enablement.md`` §2). "Off" is the only position that
+# refuses the server call; "Available" and "On" both set the server flag true
+# and differ only in the DEFAULT sidebar membership, which is a client concern.
+FLAG_POSITION_OFF = "off"
+FLAG_POSITION_AVAILABLE = "available"
+FLAG_POSITION_ON = "on"
+FLAG_POSITIONS: tuple[str, ...] = (FLAG_POSITION_OFF, FLAG_POSITION_AVAILABLE, FLAG_POSITION_ON)
+
 
 @dataclass(frozen=True)
 class FlagResolution:
@@ -797,29 +806,102 @@ async def resolve_plan_context(settings: Any, session: Any, org: Any | None = No
     return await _resolve_trial_state(session, org)
 
 
-def feature_overrides_from_settings(settings_json: Any) -> dict[str, bool]:
-    """The org ``feature_overrides`` map (bool entries only) from a settings dict.
+def position_from_stored(value: Any) -> str | None:
+    """The canonical position for one stored ``feature_overrides`` entry, or ``None``.
 
-    Shared by the admin feature-flag list (``admin_feature_flags._read_org_overrides``)
-    and the member-facing plan bootstrap (``viewmodel._org_feature_overrides``)
-    so the bool-only rule cannot drift between them: only ``bool`` entries count
-    as an override (``1``/``0`` and other truthy junk are ignored), and a
-    missing or malformed settings / ``feature_overrides`` value resolves to
-    ``{}`` — junk settings can never flip a flag's reported state.
+    FAR-3345: the durable shape is the three-value position enum
+    (``off`` / ``available`` / ``on``). During the changeover a legacy boolean
+    entry is accepted on read: ``True`` maps to ``on`` and ``False`` maps to
+    ``off`` — total and lossless. Anything else (ints, arbitrary text, ``None``)
+    is junk and ignored, matching the previous bool-only rule.
+    """
+    if isinstance(value, bool):
+        return FLAG_POSITION_ON if value else FLAG_POSITION_OFF
+    if isinstance(value, str):
+        candidate = value.strip().lower()
+        if candidate in FLAG_POSITIONS:
+            return candidate
+    return None
+
+
+def stored_position_for_bool(enabled: bool) -> str:
+    """The legacy boolean -> position mapping used when a caller writes by bool.
+
+    ``True`` maps to ``on``, ``False`` maps to ``off`` — the same total mapping
+    legacy stored values use on read.
+    """
+    return FLAG_POSITION_ON if enabled else FLAG_POSITION_OFF
+
+
+def flag_value_for_position(position: str | None) -> bool | None:
+    """The server flag boolean for an organisation position.
+
+    ``Off`` is the only position that refuses the server call (``False``);
+    ``Available`` and ``On`` both set the server flag true and differ only in
+    the default sidebar. ``None`` (no organisation position — inherit the
+    registry default) stays ``None``.
+    """
+    if position is None:
+        return None
+    return position != FLAG_POSITION_OFF
+
+
+def org_flag_positions_from_settings(settings_json: Any) -> dict[str, str]:
+    """The org ``feature_overrides`` map as canonical positions, one per stored key.
+
+    Accepts BOTH shapes on read (legacy boolean and the canonical enum) via
+    :func:`position_from_stored`; a missing or malformed settings /
+    ``feature_overrides`` value resolves to ``{}`` and junk entries are dropped,
+    so malformed settings can never flip a flag's reported state.
     """
     if not isinstance(settings_json, dict):
         return {}
     overrides = settings_json.get("feature_overrides")
     if not isinstance(overrides, dict):
         return {}
-    return {key: bool(value) for key, value in overrides.items() if isinstance(value, bool)}
+    positions: dict[str, str] = {}
+    for key, value in overrides.items():
+        position = position_from_stored(value)
+        if position is not None:
+            positions[key] = position
+    return positions
+
+
+def feature_overrides_from_settings(settings_json: Any) -> dict[str, bool]:
+    """The org ``feature_overrides`` map as server-flag booleans.
+
+    Shared by the admin feature-flag list (``admin_feature_flags._read_org_overrides``),
+    the org gate (``dependencies._org_feature_resolution``), the MCP gate and
+    the member-facing plan bootstrap (``viewmodel._org_feature_overrides``) so
+    the read rule cannot drift between them. FAR-3345: reads accept both the
+    legacy boolean and the canonical position enum (``position_from_stored``);
+    ``Off`` maps to ``False`` and ``Available``/``On`` to ``True``. Only valid
+    entries count (``1``/``0`` and other truthy junk are ignored), and a
+    missing or malformed settings / ``feature_overrides`` value resolves to
+    ``{}`` — junk settings can never flip a flag's reported state.
+    """
+    return {key: position != FLAG_POSITION_OFF for key, position in org_flag_positions_from_settings(settings_json).items()}
+
+
+def coerce_org_override(org_override: bool | str | None) -> bool | None:
+    """Normalise an org override (legacy bool or position string) to bool/``None``.
+
+    The resolver helpers accept either shape so a reader may pass the stored
+    position directly; an unknown string is treated as absent (``None``).
+    """
+    if org_override is None or isinstance(org_override, bool):
+        return org_override
+    position = position_from_stored(org_override)
+    if position is None:
+        return None
+    return position != FLAG_POSITION_OFF
 
 
 def resolve_flag_layers(
     *,
     instance_active: bool,
     system_override: bool | None,
-    org_override: bool | None,
+    org_override: bool | str | None,
     hard_disabled: bool = False,
     org_overridable: bool = True,
     instance_killed: bool = False,
@@ -860,6 +942,7 @@ def resolve_flag_layers(
     organisation position decides Off or On within the instance, and with no
     organisation position the instance value stands.
     """
+    org_bool = coerce_org_override(org_override)
     if hard_disabled:
         return FlagResolution(active=False, source=FLAG_SOURCE_DEFAULT)
     if system_override is False:
@@ -867,14 +950,14 @@ def resolve_flag_layers(
     if system_override is True:
         # The test-only force-on opens the instance gate; the org position still
         # decides inside it (a force-on never erases an org OFF).
-        if org_overridable and org_override is not None:
-            return FlagResolution(active=org_override, source=FLAG_SOURCE_ORGANISATION)
+        if org_overridable and org_bool is not None:
+            return FlagResolution(active=org_bool, source=FLAG_SOURCE_ORGANISATION)
         return FlagResolution(active=True, source=FLAG_SOURCE_INSTANCE)
     if instance_killed:
         # The durable per-install kill switch closes the gate for every org.
         return FlagResolution(active=False, source=FLAG_SOURCE_INSTANCE)
-    if org_overridable and org_override is not None:
-        return FlagResolution(active=org_override, source=FLAG_SOURCE_ORGANISATION)
+    if org_overridable and org_bool is not None:
+        return FlagResolution(active=org_bool, source=FLAG_SOURCE_ORGANISATION)
     return FlagResolution(active=instance_active, source=FLAG_SOURCE_DEFAULT)
 
 
@@ -896,7 +979,7 @@ def system_override_for(flag_name: str) -> bool | None:
 def resolve_flag_state(
     flag_name: str,
     instance_active: bool,
-    org_override: bool | None,
+    org_override: bool | str | None,
     *,
     instance_killed: bool = False,
 ) -> FlagResolution:
@@ -943,7 +1026,7 @@ def _plan_context_instance_available(plan_ctx: PlanContext, flag_name: str) -> b
     return True
 
 
-def resolve_flag_for_flag(flag: FeatureFlag, org_override: bool | None = None) -> FlagResolution:
+def resolve_flag_for_flag(flag: FeatureFlag, org_override: bool | str | None = None) -> FlagResolution:
     """Compose the two flag layers for an already-resolved ``FeatureFlag``.
 
     Reads the instance layer from ``flag.instance_available`` (never from
@@ -962,7 +1045,7 @@ def resolve_flag_for_flag(flag: FeatureFlag, org_override: bool | None = None) -
 def resolve_flag_for_plan(
     plan_ctx: PlanContext,
     flag_name: str,
-    org_override: bool | None = None,
+    org_override: bool | str | None = None,
     *,
     instance_active: bool | None = None,
 ) -> FlagResolution:
@@ -1018,7 +1101,7 @@ async def catalog_instance_availability(session: Any, flag_name: str) -> bool:
 
 def effective_flag_resolutions(
     plan_ctx: PlanContext,
-    org_overrides: Mapping[str, bool] | None = None,
+    org_overrides: Mapping[str, bool | str] | None = None,
 ) -> list[tuple[FeatureFlag, FlagResolution]]:
     """The full known flag set, each with its effective state AND provenance.
 
@@ -1050,7 +1133,7 @@ def effective_flag_resolutions(
 
 def effective_feature_flags(
     plan_ctx: PlanContext,
-    org_overrides: Mapping[str, bool] | None = None,
+    org_overrides: Mapping[str, bool | str] | None = None,
 ) -> list[FeatureFlag]:
     """The full known flag set with the org ``feature_overrides`` overlay applied.
 
@@ -1097,6 +1180,30 @@ def effective_feature_flags(
     state is never mutated.
     """
     return [flag for flag, _resolution in effective_flag_resolutions(plan_ctx, org_overrides)]
+
+
+async def _read_entity_settings(
+    session: Any,
+    load_row: Callable[[Any], Awaitable[Any]],
+    settings_attr: str,
+) -> tuple[Any, Any]:
+    """Load the entity row and its settings mapping inside one open transaction."""
+    entity = await load_row(session)
+    settings = getattr(entity, settings_attr, None) if entity is not None else None
+    return entity, settings
+
+
+def _override_value_from_settings(settings: Any, flag_name: str) -> bool | None:
+    """Read one flag's stored override as a server-flag boolean, or ``None``."""
+    if not settings:
+        return None
+    overrides = settings.get("feature_overrides", {})
+    if flag_name not in overrides:
+        return None
+    position = position_from_stored(overrides[flag_name])
+    if position is None:
+        return None
+    return position != FLAG_POSITION_OFF
 
 
 class FeatureFlagRegistry:
@@ -1518,16 +1625,12 @@ class FeatureFlagRegistry:
                     # Test doubles may expose an async ``in_transaction``; await it.
                     in_transaction = await in_transaction
                 if in_transaction:
-                    entity = await load_row(session)
-                    settings = getattr(entity, settings_attr, None) if entity is not None else None
+                    entity, settings = await _read_entity_settings(session, load_row, settings_attr)
                 else:
                     async with session.begin():
-                        entity = await load_row(session)
-                        settings = getattr(entity, settings_attr, None) if entity is not None else None
-                if entity and settings:
-                    overrides = settings.get("feature_overrides", {})
-                    if flag_name in overrides:
-                        return bool(overrides[flag_name])
+                        entity, settings = await _read_entity_settings(session, load_row, settings_attr)
+                if entity:
+                    return _override_value_from_settings(settings, flag_name)
         except asyncio.CancelledError:
             raise
         except Exception:
