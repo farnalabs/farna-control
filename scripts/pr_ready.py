@@ -33,6 +33,7 @@ import argparse
 import ast
 import json
 import os
+import posixpath
 import re
 import shutil
 import subprocess
@@ -53,10 +54,17 @@ DEFAULT_TIME_BUDGET_SECONDS = 600
 DEFAULT_PER_FILE_TIMEOUT = 120
 
 PRODUCT_PREFIXES = ("backend/src/", "frontend/src/")
+FRONTEND_SRC_PREFIX = "frontend/src/"
 MIGRATIONS_PREFIX = "backend/src/farna/db/migrations/versions/"
 SCHEMA_TS = "frontend/src/lib/api/schema.ts"
 MANIFEST = "frontend/src/manifest.yaml"
 LOCALE_FILE = "frontend/src/locales/en-US.js"
+
+#: Vitest owns specs under frontend/src (``vitest run src``); Playwright owns
+#: frontend/tests/e2e.  The vitest spec suffixes mirror the repo's actual specs.
+_FRONTEND_SPEC_SUFFIXES = (".spec.ts", ".test.ts", ".spec.tsx", ".test.tsx", ".spec.js", ".test.js", ".spec.jsx", ".test.jsx")
+_FRONTEND_SOURCE_SUFFIXES = (".vue", ".ts", ".js", ".tsx", ".jsx")
+_IMPORT_SPECIFIER_RE = re.compile(r"""(?:\bfrom\s+|\bimport\s*\(\s*|\bimport\s+|vi\.(?:mock|doMock|unmock)\s*\(\s*|require\s*\(\s*)['"]([^'"]+)['"]""")
 
 #: Suites that cannot be exercised on a plain workstation. Mirrors the
 #: pre-push affected-tests profile; a deferred suite is reported, never silently
@@ -279,6 +287,113 @@ def _changed_test_files(changed: list[str]) -> list[str]:
     return [path for path in changed if path.startswith("backend/tests/") and path.endswith(".py") and Path(path).name not in {"conftest.py", "__init__.py"} and (Path(path).name.startswith("test_") or Path(path).name.endswith("_test.py"))]
 
 
+def _is_frontend_test_spec(path: str) -> bool:
+    """True for a changed frontend Vitest or Playwright spec file."""
+    return path.startswith("frontend/") and path.endswith(_FRONTEND_SPEC_SUFFIXES)
+
+
+def _is_vitest_spec(path: str) -> bool:
+    """True for a Vitest unit spec under frontend/src."""
+    return path.startswith(FRONTEND_SRC_PREFIX) and path.endswith(_FRONTEND_SPEC_SUFFIXES)
+
+
+def _is_e2e_spec(path: str) -> bool:
+    """True for a Playwright spec under frontend/tests/e2e."""
+    return path.startswith("frontend/tests/e2e/") and path.endswith(_FRONTEND_SPEC_SUFFIXES)
+
+
+def _spec_base_name(path: str) -> str:
+    """Return ``Foo`` for ``Foo.spec.ts`` / ``Foo.test.ts`` (extension and suffix stripped)."""
+    name = Path(path).name
+    for suffix in _FRONTEND_SPEC_SUFFIXES:
+        if name.endswith(suffix):
+            return name[: -len(suffix)]
+    return Path(path).stem
+
+
+def _all_vitest_specs(repo: Path) -> list[str]:
+    """Every Vitest spec file on disk under frontend/src (repo-relative)."""
+    root = repo / "frontend" / "src"
+    if not root.is_dir():
+        return []
+    specs: list[str] = []
+    for match in root.rglob("*"):
+        if not match.is_file():
+            continue
+        rel = match.relative_to(repo).as_posix()
+        if _is_vitest_spec(rel):
+            specs.append(rel)
+    return sorted(specs)
+
+
+def _import_module_paths(spec_rel: str, text: str) -> set[str]:
+    """Resolve a spec's relative and ``@/`` import specifiers to repo paths."""
+    paths: set[str] = set()
+    spec_dir = Path(spec_rel).parent
+    for specifier in _IMPORT_SPECIFIER_RE.findall(text):
+        if specifier.startswith("@/"):
+            candidate = f"frontend/src/{specifier[2:]}"
+        elif specifier.startswith("."):
+            candidate = (spec_dir / specifier).as_posix()
+        else:
+            continue
+        normalized = posixpath.normpath(candidate)
+        if normalized == ".." or normalized.startswith("../"):
+            continue
+        paths.add(normalized)
+    return paths
+
+
+def _import_keys_for_source(source_rel: str) -> set[str]:
+    """Paths an import specifier may use to point at *source_rel*."""
+    path = Path(source_rel)
+    keys = {source_rel}
+    if path.suffix:
+        keys.add(path.with_suffix("").as_posix())
+    if path.name.startswith("index."):
+        keys.add(path.parent.as_posix())
+        keys.add((path.parent / "index").as_posix())
+    return keys
+
+
+def _frontend_related_specs(repo: Path, changed: list[str]) -> set[str]:
+    """Changed frontend specs plus Vitest specs related to changed frontend source.
+
+    A changed frontend source file maps to a Vitest spec where the mapping is
+    reliably discoverable: the spec filename stem matches the source stem
+    (optionally followed by ``-``, ``.`` or ``_``), or the spec imports the
+    source through a relative or ``@/`` module specifier.  No speculative
+    fuzzy matching is attempted; an unmapped source change is reported as an
+    explicit frontend deferral instead.
+    """
+    selected = {path for path in changed if _is_frontend_test_spec(path)}
+    sources = [path for path in changed if path.startswith(FRONTEND_SRC_PREFIX) and not _is_vitest_spec(path) and path.endswith(_FRONTEND_SOURCE_SUFFIXES)]
+    if not sources:
+        return selected
+    specs = _all_vitest_specs(repo)
+    if not specs:
+        return selected
+    spec_bases = {spec: _spec_base_name(spec) for spec in specs}
+    spec_imports: dict[str, set[str]] = {}
+    for spec in specs:
+        text = _read_text(repo, spec)
+        if text is None:
+            continue
+        spec_imports[spec] = _import_module_paths(spec, text)
+    for source in sources:
+        stem = Path(source).stem
+        import_keys = _import_keys_for_source(source)
+        prefixes = (f"{stem}-", f"{stem}.", f"{stem}_")
+        for spec in specs:
+            spec_base = spec_bases[spec]
+            if spec_base == stem or spec_base.startswith(prefixes):
+                selected.add(spec)
+                continue
+            if import_keys & spec_imports.get(spec, set()):
+                selected.add(spec)
+    return selected
+
+
 def _dotted_module(rel: str) -> str | None:
     if not rel.startswith("backend/src/") or not rel.endswith(".py"):
         return None
@@ -327,6 +442,7 @@ def select_static_tests(repo: Path, changed: list[str], report: Report) -> list[
     a file from it and is never run by ``--verify``.
     """
     selected: set[str] = set(_changed_test_files(changed))
+    selected.update(_frontend_related_specs(repo, changed))
     affected = _load_affected(repo)
     if affected is not None:
         previous = Path.cwd()
@@ -1177,7 +1293,12 @@ def verify_boundaries(test_paths: list[str], max_files: int) -> tuple[list[str],
     deferred: list[dict[str, Any]] = []
     for path in sorted(set(test_paths)):
         if not path.startswith("backend/tests/") or not path.endswith(".py"):
-            deferred.append({"file": path, "reason": "not a backend pytest file; run the frontend suite in CI"})
+            if _is_vitest_spec(path):
+                deferred.append({"file": path, "reason": "frontend Vitest suite deferred to CI; run pnpm --dir frontend exec vitest run <file>"})
+            elif _is_e2e_spec(path):
+                deferred.append({"file": path, "reason": f"frontend e2e suite deferred: {DEFERRED_SUITES['e2e']}"})
+            else:
+                deferred.append({"file": path, "reason": "not a backend pytest file; run the frontend suite in CI"})
             continue
         reason = DEFERRED_SUITES.get(_suite_of(path))
         if reason:
@@ -1190,10 +1311,20 @@ def verify_boundaries(test_paths: list[str], max_files: int) -> tuple[list[str],
     return runnable, deferred
 
 
-def run_verify(repo: Path, test_paths: list[str], max_files: int, time_budget: float, per_file_timeout: int, report: Report) -> None:
+def run_verify(
+    repo: Path,
+    test_paths: list[str],
+    max_files: int,
+    time_budget: float,
+    per_file_timeout: int,
+    report: Report,
+    extra_deferred: list[dict[str, Any]] | None = None,
+) -> None:
     """Run selected whole test files serially, bounded by count, time and timeout."""
     report.verify["requested"] = True
     runnable, deferred = verify_boundaries(test_paths, max_files)
+    if extra_deferred:
+        deferred = [*extra_deferred, *deferred]
     report.verify["deferred"] = deferred
     if not runnable:
         if not deferred:
@@ -1296,8 +1427,27 @@ def build_report(repo: Path, base: str, pr_body: str | None, history_path: str |
     check_proof(repo, scope.changed, pr_body, base, report)
     check_metadata(report, scope.changed, pr_body)
     report.selected_tests = select_static_tests(repo, scope.changed, report)
-    if any(path.startswith(PRODUCT_PREFIXES) for path in scope.changed) and not report.selected_tests:
-        report.defer("affected-tests", "no backend test file maps to the product change; verify manually or run --history for advisory candidates")
+    backend_product = [path for path in scope.changed if path.startswith("backend/src/")]
+    frontend_product = [path for path in scope.changed if path.startswith(FRONTEND_SRC_PREFIX)]
+    selected_backend = [path for path in report.selected_tests if path.startswith("backend/tests/")]
+    selected_frontend = [path for path in report.selected_tests if path.startswith("frontend/")]
+    verify_extra_deferred: list[dict[str, Any]] = []
+    if backend_product and not selected_backend:
+        report.defer(
+            "affected-tests",
+            "no backend test file maps to the changed backend source; verify manually, run --history for advisory candidates, or let CI run the suite",
+            backend_product,
+            "Add or update a backend test for the changed source, or rely on CI's affected-test gate.",
+        )
+        verify_extra_deferred.extend({"file": path, "reason": "no mapped backend test; backend tests are deferred to CI"} for path in backend_product)
+    if frontend_product and not selected_frontend:
+        report.defer(
+            "affected-tests",
+            "no frontend test file maps to the changed frontend source; frontend tests are deferred to CI (run pnpm --dir frontend exec vitest run)",
+            frontend_product,
+            "Add or update a Vitest spec for the changed frontend file, or let CI run the frontend unit suite.",
+        )
+        verify_extra_deferred.extend({"file": path, "reason": "no mapped frontend test; frontend tests are deferred to CI"} for path in frontend_product)
     scan_shared_state(repo, scope.changed, report)
     check_generated_schema(report, scope.changed)
     check_locales(repo, scope.changed, report)
@@ -1318,7 +1468,7 @@ def build_report(repo: Path, base: str, pr_body: str | None, history_path: str |
         report.check("history", "skipped", "no --history file supplied")
 
     if verify_requested:
-        run_verify(repo, report.selected_tests, max_files, time_budget, per_file_timeout, report)
+        run_verify(repo, report.selected_tests, max_files, time_budget, per_file_timeout, report, extra_deferred=verify_extra_deferred)
     return report, None
 
 

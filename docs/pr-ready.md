@@ -70,12 +70,14 @@ without `frontend/src/lib/api/schema.ts`, a function-scope environment write or
 `chdir` without a `try/finally`, module-scope `sys.path` edits, and missing
 `FAR-###` in a supplied PR body.
 
-**Deferred** items are reported, never silently skipped: Docker/browser suites
-under `--verify`, PR title/changelog metadata applied at creation time, schema
-freshness (CI owns the generated diff), conftest/support-module changes (pytest
-collects no tests from them directly and auto-loads them into selected suites),
-unmapped views/components, and zero-runnable verify results that keep each
-individual deferral reason.
+**Deferred** items are reported, never silently skipped: Docker/browser and
+frontend suites under `--verify`, PR title/changelog metadata applied at
+creation time, schema freshness (CI owns the generated diff),
+conftest/support-module changes (pytest collects no tests from them directly and
+auto-loads them into selected suites), unmapped views/components, changed
+backend or frontend source with no mapped test (reported explicitly for that
+side even when the other side has selected tests or a backend verify pass), and
+zero-runnable verify results that keep each individual deferral reason.
 
 ### Shared state
 
@@ -87,12 +89,25 @@ in a later test.
 
 ### Selected tests
 
-Test selection combines the existing discovery in
-`scripts/run_affected_tests.py`, changed test files, backend tests that import a
-changed module, and test modules that pin a changed workflow/locale script.
-`--verify` runs only those whole files, one at a time, with a file cap, a wall
-budget and a per-test timeout. Integration, BDD, E2E, load and conformance
-suites are deferred with their reason. Frontend suites are deferred to CI.
+Test selection combines the existing backend discovery in
+`scripts/run_affected_tests.py`, changed backend test files, backend tests that
+import a changed module, and test modules that pin a changed workflow/locale
+script. It also selects changed frontend specs (Vitest specs under
+`frontend/src/` and Playwright specs under `frontend/tests/e2e/`) and, for a
+changed frontend source file under `frontend/src/`, related Vitest specs where
+the mapping is reliably discoverable: the spec filename stem matches the source
+stem (optionally followed by `-`, `.` or `_`), or the spec imports the source
+through a relative or `@/` module specifier. An unmapped frontend source change
+gets an explicit frontend deferral rather than being silently ignored; the same
+explicit deferral applies to an unmapped backend source change, including when
+the other side has tests selected.
+
+`--verify` runs only the selected whole backend files, one at a time, with a
+file cap, a wall budget and a per-test timeout. Integration, BDD, E2E, load and
+conformance suites are deferred with their reason. Frontend Vitest and
+Playwright specs are deferred to CI with their reason, and an unmapped
+frontend change is also recorded as a verify deferral so a backend-only pass is
+never presented as full verification.
 
 ### History format
 
@@ -130,4 +145,5 @@ python scripts/pr_ready.py --json
 python scripts/pr_ready.py --pr-body /tmp/pr-body.md
 python scripts/pr_ready.py --verify
 cd backend && uv run --no-sync --frozen pytest --tb=short -q --timeout=120 <selected-test-file-without-backend-prefix>
+cd frontend && pnpm exec vitest run <selected-vitest-spec>
 ```

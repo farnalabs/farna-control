@@ -64,6 +64,13 @@ def _checks(report: mod.Report) -> list[str]:
     return [str(entry["check"]) for entry in report.blockers]
 
 
+def _check_status(report: mod.Report, name: str) -> str | None:
+    for entry in report.checks:
+        if entry["name"] == name:
+            return str(entry["status"])
+    return None
+
+
 # ---------------------------------------------------------------------------
 # Scope: empty, dirty, unknown
 # ---------------------------------------------------------------------------
@@ -826,6 +833,75 @@ def test_selection_reuses_affected_discovery_on_this_repo():
     assert "backend/tests/unit/scripts/test_pr_ready.py" in selected
 
 
+def test_changed_frontend_vitest_spec_is_selected(tmp_path):
+    spec = "frontend/src/__tests__/FooView.spec.ts"
+    _write(tmp_path, spec, "import { describe, it } from 'vitest'\n")
+    report = _report(tmp_path)
+
+    selected = mod.select_static_tests(tmp_path, [spec], report)
+
+    assert selected == [spec]
+
+
+def test_changed_frontend_e2e_spec_is_selected_and_deferred(tmp_path):
+    spec = "frontend/tests/e2e/foo.spec.ts"
+    _write(tmp_path, spec, "import { test } from '@playwright/test'\n")
+    report = _report(tmp_path)
+
+    selected = mod.select_static_tests(tmp_path, [spec], report)
+    runnable, deferred = mod.verify_boundaries(selected, 40)
+
+    assert selected == [spec]
+    assert not runnable
+    reasons = {str(entry["file"]): str(entry["reason"]) for entry in deferred}
+    assert "e2e" in reasons[spec]
+
+
+def test_frontend_source_maps_to_stem_related_vitest_specs(tmp_path):
+    source = "frontend/src/views/FooView.vue"
+    exact = "frontend/src/__tests__/FooView.spec.ts"
+    branch = "frontend/src/__tests__/FooView-branches.spec.ts"
+    unrelated = "frontend/src/__tests__/BarView.spec.ts"
+    _write(tmp_path, source, "process.stdout.write('FooView')\n")
+    _write(tmp_path, exact, "import { describe, it } from 'vitest'\n")
+    _write(tmp_path, branch, "import { describe, it } from 'vitest'\n")
+    _write(tmp_path, unrelated, "import { describe, it } from 'vitest'\n")
+    report = _report(tmp_path)
+
+    selected = mod.select_static_tests(tmp_path, [source], report)
+
+    assert exact in selected
+    assert branch in selected
+    assert unrelated not in selected
+
+
+def test_frontend_source_maps_to_importing_vitest_spec(tmp_path):
+    source = "frontend/src/lib/format.ts"
+    relative_spec = "frontend/src/__tests__/format-misc.spec.ts"
+    alias_spec = "frontend/src/__tests__/alias-misc.spec.ts"
+    _write(tmp_path, source, "export const fmt = (value: string) => value\n")
+    _write(tmp_path, relative_spec, "import { fmt } from '../lib/format'\n")
+    _write(tmp_path, alias_spec, "import { fmt } from '@/lib/format'\n")
+    report = _report(tmp_path)
+
+    selected = mod.select_static_tests(tmp_path, [source], report)
+
+    assert relative_spec in selected
+    assert alias_spec in selected
+
+
+def test_frontend_source_without_mapped_spec_selects_no_frontend_test(tmp_path):
+    source = "frontend/src/views/UnmappedView.vue"
+    other_spec = "frontend/src/__tests__/OtherView.spec.ts"
+    _write(tmp_path, source, "process.stdout.write('UnmappedView')\n")
+    _write(tmp_path, other_spec, "import { describe, it } from 'vitest'\n")
+    report = _report(tmp_path)
+
+    selected = mod.select_static_tests(tmp_path, [source], report)
+
+    assert not selected
+
+
 def test_history_does_not_change_a_non_empty_selection():
     report = _report(_REAL_REPO)
     changed = ["scripts/pr_ready.py"]
@@ -901,6 +977,84 @@ def test_verify_with_no_selection_runs_nothing(tmp_path, monkeypatch):
 
     assert not executed
     assert report.verify["deferred"]
+
+
+def _mixed_change_files(tmp_path: Path, frontend_files: dict[str, str]) -> None:
+    _init_repo(tmp_path)
+    _write(tmp_path, "backend/src/farna/widget.py", "VALUE = 1\n")
+    _write(tmp_path, "backend/tests/unit/scripts/test_widget.py", "def test_widget():\n    assert True\n")
+    for rel, text in frontend_files.items():
+        _write(tmp_path, rel, text)
+
+
+def test_mixed_change_with_unmapped_frontend_does_not_report_verify_pass(tmp_path, monkeypatch):
+    _mixed_change_files(tmp_path, {"frontend/src/views/NewView.vue": "process.stdout.write('NewView')\n"})
+    monkeypatch.setattr(mod, "_run_verify_file", lambda *args: (0, "ok"))
+
+    report, stop = mod.build_report(tmp_path, "HEAD", None, None, True, True, 40, 600.0, 120)
+
+    assert stop is None
+    affected_deferred = [entry for entry in report.deferred if entry["check"] == "affected-tests"]
+    assert any("frontend" in str(entry["message"]) for entry in affected_deferred)
+    assert report.verify["ran"]
+    assert all(entry["exit"] == 0 for entry in report.verify["ran"])
+    assert any("frontend" in str(entry["reason"]) for entry in report.verify["deferred"])
+    assert _check_status(report, "verify") == "deferred"
+
+
+def test_mixed_change_defers_selected_frontend_spec_in_verify(tmp_path, monkeypatch):
+    _mixed_change_files(
+        tmp_path,
+        {
+            "frontend/src/views/FooView.vue": "process.stdout.write('FooView')\n",
+            "frontend/src/__tests__/FooView.spec.ts": "import { describe, it } from 'vitest'\n",
+        },
+    )
+    monkeypatch.setattr(mod, "_run_verify_file", lambda *args: (0, "ok"))
+
+    report, stop = mod.build_report(tmp_path, "HEAD", None, None, True, True, 40, 600.0, 120)
+
+    assert stop is None
+    assert "frontend/src/__tests__/FooView.spec.ts" in report.selected_tests
+    deferred_files = {str(entry["file"]) for entry in report.verify["deferred"]}
+    assert "frontend/src/__tests__/FooView.spec.ts" in deferred_files
+    ran_files = {str(entry["file"]) for entry in report.verify["ran"]}
+    assert "backend/tests/unit/scripts/test_widget.py" in ran_files
+    assert _check_status(report, "verify") == "deferred"
+
+
+def test_unmapped_backend_change_is_deferred_even_when_frontend_test_is_selected(tmp_path, monkeypatch):
+    _init_repo(tmp_path)
+    _write(tmp_path, "backend/src/farna/unmapped.py", "VALUE = 1\n")
+    _write(tmp_path, "frontend/src/views/FooView.vue", "process.stdout.write('FooView')\n")
+    _write(tmp_path, "frontend/src/__tests__/FooView.spec.ts", "import { describe, it } from 'vitest'\n")
+    monkeypatch.setattr(mod, "_run_verify_file", lambda *args: (0, "ok"))
+
+    report, stop = mod.build_report(tmp_path, "HEAD", None, None, True, True, 40, 600.0, 120)
+
+    assert stop is None
+    assert "frontend/src/__tests__/FooView.spec.ts" in report.selected_tests
+    backend_deferred = [entry for entry in report.deferred if entry["check"] == "affected-tests" and "backend" in str(entry["message"])]
+    assert backend_deferred
+    assert _check_status(report, "verify") == "deferred"
+
+
+def test_static_default_selects_frontend_specs_without_running_verify(tmp_path, monkeypatch):
+    _init_repo(tmp_path)
+    _write(tmp_path, "frontend/src/views/FooView.vue", "process.stdout.write('FooView')\n")
+    _write(tmp_path, "frontend/src/__tests__/FooView.spec.ts", "import { describe, it } from 'vitest'\n")
+
+    def fail_verify(*args):
+        raise AssertionError("verify must not run in static mode")
+
+    monkeypatch.setattr(mod, "_run_verify_file", fail_verify)
+
+    report, stop = mod.build_report(tmp_path, "HEAD", None, None, False, True, 40, 600.0, 120)
+
+    assert stop is None
+    assert "frontend/src/__tests__/FooView.spec.ts" in report.selected_tests
+    assert not report.verify["requested"]
+    assert not report.verify["ran"]
 
 
 def test_locale_dynamic_concatenation_is_not_a_blocker(tmp_path):
