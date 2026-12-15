@@ -1162,6 +1162,7 @@ async def test_seed_handles_multiple_soft_deleted_demo_slug_orgs(session: AsyncS
         pytest.param(VariantGroup, VariantGroup, id="variant-group"),
         pytest.param(FeedbackRecord, FeedbackRecord, id="feedback-record"),
         pytest.param(Evidence, Evidence, id="evidence"),
+        pytest.param(OnboardingDismissal, OnboardingDismissal, id="onboarding-dismissal"),
     ],
 )
 async def test_seed_sample_data_inserts_recover_after_conflict(
@@ -1256,6 +1257,7 @@ async def test_readonly_surface_fixture_adoption_runs_for_its_side_effect(
         pytest.param(VariantGroup, id="variant-group"),
         pytest.param(FeedbackRecord, id="feedback-record"),
         pytest.param(Evidence, id="evidence"),
+        pytest.param(OnboardingDismissal, id="onboarding-dismissal"),
     ],
 )
 async def test_seed_reraises_when_recovery_finds_no_winner(session: AsyncSession, monkeypatch: pytest.MonkeyPatch, entity: type) -> None:
