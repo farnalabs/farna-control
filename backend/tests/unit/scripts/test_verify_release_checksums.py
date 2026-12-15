@@ -44,11 +44,10 @@ id is derived from the KEY BYTES (editing only the ``untrusted comment`` line
 leaves it unchanged), and both committed keys are minisign2 keys (their decoded
 first two bytes are ``SL``), so a legacy Ed25519 fixture would fail.
 
-A missing ``minisign`` SKIPS the verification cases with an explicit reason. The
-pinned binary is installed by ``.github/actions/sign-release-checksums`` in
-ci.yml and merge-validate.yml (pinned by the workflow contract tests); a merge
-train validates with main's workflow copy, which may not yet carry the action,
-so failing on the missing tool would deadlock the train that adds it.
+A missing ``minisign`` FAILS the module when ``CI`` is set. A skip there would
+leave the shipped auditor script unproven in the only place it is guaranteed to
+run, so CI installs the pinned binary (``.github/actions/sign-release-checksums``)
+instead.
 """
 
 from __future__ import annotations
@@ -117,14 +116,15 @@ def _minisign_version() -> str:
 def _require_minisign() -> None:
     """Require a minisign 2.x the script can actually use.
 
-    Skipping when the tool is absent is honest: the verification genuinely cannot
-    run without it. A merge-train validation runs main's copy of the workflow,
-    which may not carry the sign-release-checksums action yet, so failing there
-    would block the very train that adds it.
+    Skipping on a developer machine is honest (the verification genuinely cannot
+    run without the tool). Skipping in CI is not: it would leave the auditor
+    script unproven everywhere, which is the defect this module exists to catch.
     """
     version = _minisign_version()
     if not version:
-        pytest.skip("minisign is not on PATH; the release-signature verification cannot run without it (deliberate skip, never a silent pass). CI installs the pinned binary via .github/actions/sign-release-checksums, pinned by the workflow contract tests.")
+        if _in_ci():
+            pytest.fail("minisign is not on PATH. CI installs the pinned binary via .github/actions/sign-release-checksums before running the backend unit suite; a skip here would leave scripts/verify_release_checksums.sh unproven.")
+        pytest.skip("minisign is not on PATH; the release-signature verification cannot run without it (deliberate skip, never a silent pass)")
     major_match = _MINISIGN_MAJOR_RE.match(version)
     if major_match is not None and int(major_match.group(1)) < 2:
         message = f"{version} is too old: the release key is a minisign2 key, so the script exits 3 for every case. Install minisign 2.0.0 or later."
