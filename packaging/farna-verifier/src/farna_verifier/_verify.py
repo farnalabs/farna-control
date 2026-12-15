@@ -24,18 +24,25 @@ It implements exactly the checks and the outcome/exit-code contract of
   truncation descriptor, and that descriptor must agree with the events file.
 * **Embedded key** - the artefact's embedded verification key, when usable, must
   fingerprint-match the supplied key.
+* **Format version** - the signed manifest's ``pack_version`` (and the pack
+  envelope's ``pack_version``, when the envelope declares one) must be a string
+  in the set of formats this build can verify (currently ``1``). A non-string
+  value or an unsupported version is refused, never coerced or attempted.
 
 Only ``verified`` is a positive verdict. An input the verifier cannot check (an
-unknown key id, malformed/oversize input, an unusable key) reads ``unchecked``;
-an artefact with no signature reads ``unsigned``; and an intact artefact whose own
-signed audit chain does not declare the evidence verified reads
-``outcome_not_verified``. The verifier never raises on hostile input.
+unknown key id, malformed/oversize input, an unusable key, an unsupported or
+non-string pack format version on a signed pack) reads ``unchecked``; an artefact
+with no signature reads ``unsigned`` (even when its format version is
+unsupported, because the missing signature is checked first); and an intact
+artefact whose own signed audit chain does not declare the evidence verified
+reads ``outcome_not_verified``. The verifier never raises on hostile input.
 
 Exit codes match the CLI:
 
 * ``0`` - verified
 * ``1`` - tampered (a value contradicts the signed artefact)
-* ``2`` - unchecked (verification could not be completed on this input)
+* ``2`` - unchecked (verification could not be completed on this input, including
+  an unsupported or non-string pack format version)
 * ``3`` - unsigned (the artefact carries no signature)
 * ``4`` - outcome not verified (intact, but its signed outcome is not verified)
 * ``5`` - self-check failed: a supplied comparison did not match, the
@@ -59,9 +66,9 @@ the embedded chain against the signed summary. It does **not** prove that the
 chain shows no events were omitted, nor that the recorded facts are true.
 
 The verifier also carries a **self-check** surface (``--self-check``) that
-reports, as facts only, its own version, the evidence-pack format this build is
-written against, the path of the file it is running from, and that file's
-SHA-256, plus the exact by-hand command to reproduce the digest. The reported
+reports, as facts only, its own version, the evidence-pack formats this build
+enforces (the supported set), the path of the file it is running from, and that
+file's SHA-256, plus the exact by-hand command to reproduce the digest. The reported
 path and commands are written as exact UTF-8 bytes straight to the output
 stream's buffer, so a path containing a non-ASCII character is reproduced
 exactly whatever codec the console uses; a stream with no buffer is written only
@@ -490,6 +497,9 @@ def verify_evidence_pack(pack: Mapping[str, Any], *, public_key_pem: str) -> Off
     manifest_errors = _validate_manifest(manifest)
     errors.extend(manifest_errors)
     manifest_ok = not manifest_errors
+    envelope_version_errors = _envelope_pack_version_errors(pack)
+    errors.extend(envelope_version_errors)
+    envelope_version_ok = not envelope_version_errors
 
     authorship_ok = check_authorship(manifest, signature, public_key_pem, errors)
     files_check = _check_files(manifest, files, errors)
@@ -503,6 +513,7 @@ def verify_evidence_pack(pack: Mapping[str, Any], *, public_key_pem: str) -> Off
         files=files,
         public_key_pem=public_key_pem,
         manifest_ok=manifest_ok,
+        envelope_version_ok=envelope_version_ok,
         authorship_ok=authorship_ok,
         files_check=files_check,
         chain_check=chain_check,
@@ -527,17 +538,25 @@ def _classify_outcome(
     files: Mapping[str, Any],
     public_key_pem: str,
     manifest_ok: bool,
+    envelope_version_ok: bool,
     authorship_ok: bool,
     files_check: _CheckOutcome,
     chain_check: _CheckOutcome,
     errors: list[str],
 ) -> str:
-    """Map the check results onto the outcome vocabulary (never over-claims)."""
+    """Map the check results onto the outcome vocabulary (never over-claims).
+
+    Precedence: a pack with no usable signature is ``unsigned`` first, even when
+    its declared format version is unsupported, so it is never ``unchecked`` and
+    never ``verified``. A signed pack whose manifest fails validation or whose
+    envelope declares an unsupported format version is ``unchecked`` - an
+    unrecognised version is not a tampering claim.
+    """
     if not _has_signature_value(pack):
         return OUTCOME_UNSIGNED
     if not _can_verify(pack, signature, manifest, files, public_key_pem):
         return OUTCOME_UNCHECKED
-    if not manifest_ok:
+    if not manifest_ok or not envelope_version_ok:
         return OUTCOME_UNCHECKED
     if not authorship_ok or files_check.tampered or chain_check.tampered:
         return OUTCOME_TAMPERED
@@ -605,24 +624,57 @@ def _validate_manifest(manifest: Mapping[str, Any]) -> list[str]:
     return errors
 
 
-def _pack_version_errors(manifest: Mapping[str, Any]) -> list[str]:
-    """Refuse an unrecognised pack format version as ``unchecked``.
+def _pack_version_got(version: Any) -> str:
+    """Render a rejected ``pack_version`` for its refusal message.
+
+    A string is included (via ``repr``, bounded to 64 characters so a hostile
+    overlong value cannot flood the errors) so the caller sees the offending
+    value, e.g. ``'2'``. A non-string is shown by its type name (``int``,
+    ``NoneType``) because its content is not a version candidate.
+    """
+    if isinstance(version, str):
+        shown = version if len(version) <= 64 else version[:64] + "..."
+        return repr(shown)
+    return type(version).__name__
+
+
+def _pack_version_field_errors(container: Mapping[str, Any], label: str) -> list[str]:
+    """Refuse an unrecognised ``pack_version`` value as ``unchecked``.
 
     A ``pack_version`` that is not a STRING in :data:`SUPPORTED_PACK_VERSIONS` is a
     contradiction, not a coercion candidate: an integer, list, ``null`` or bool is
-    refused rather than compared as its string form. A pack from a newer format is
-    refused too, deliberately, rather than attempted against this format's checks.
-    A genuinely absent field is left to the required-field check so the reason is
-    stated once. The message is kept identical to the platform verifier's so the
-    two result dicts stay byte-identical.
+    refused rather than compared as its string form, so a payload that merely
+    declares a different version can never pass this format's checks and report
+    ``verified``. A pack from a newer format is refused too, deliberately: a
+    verifier that lacks that format's rules must fail closed (``unchecked``)
+    instead of attempting it and risking a false ``verified``. An absent field
+    returns no error here so the missing-field reason (manifest) or the manifest's
+    own declaration (envelope) is used instead.
     """
-    if "pack_version" not in manifest:
+    if "pack_version" not in container:
         return []
-    version = manifest.get("pack_version")
+    version = container.get("pack_version")
     if isinstance(version, str) and version in SUPPORTED_PACK_VERSIONS:
         return []
     supported = ", ".join(sorted(SUPPORTED_PACK_VERSIONS))
-    return [f"manifest 'pack_version' must be a supported version string (supported: {supported}); got {type(version).__name__}"]
+    return [f"{label} 'pack_version' must be a supported version string (supported: {supported}); got {_pack_version_got(version)}"]
+
+
+def _pack_version_errors(manifest: Mapping[str, Any]) -> list[str]:
+    """Validate the signed manifest's ``pack_version``."""
+    return _pack_version_field_errors(manifest, "manifest")
+
+
+def _envelope_pack_version_errors(pack: Mapping[str, Any]) -> list[str]:
+    """Validate the top-level envelope's ``pack_version`` when it declares one.
+
+    The exported pack carries ``pack_version`` both at the top level and inside
+    the signed manifest. The envelope's copy is not signed, but a pack whose
+    envelope declares an unsupported or non-string version is still not this
+    build's format, so it is refused as ``unchecked`` under the same
+    string-membership rule. An absent envelope field relies on the manifest.
+    """
+    return _pack_version_field_errors(pack, "envelope")
 
 
 def _declares_truncated(chain: Any) -> bool:
@@ -1079,7 +1131,7 @@ def self_check_facts(path: Path, digest: str) -> str:
         "verify_evidence_pack.py self-check",
         "",
         f"tool version:          {TOOL_VERSION}",
-        f"pack format:           {PACK_FORMAT} (enforced)",
+        f"pack format:           {', '.join(sorted(SUPPORTED_PACK_VERSIONS))} (enforced)",
         f"file:                  {path_text}",
         f"{_SHA256_PREFIX}                {digest}",
         "",
@@ -1277,6 +1329,7 @@ def _unreadable_result(pack: Mapping[str, Any], public_key_pem: str, message: st
 
 
 def _build_parser() -> argparse.ArgumentParser:
+    supported_versions = ", ".join(sorted(SUPPORTED_PACK_VERSIONS))
     parser = argparse.ArgumentParser(
         prog="verify_evidence_pack.py",
         description=("Verify a Farna Control evidence pack offline using only the pack artefact and a pre-published Ed25519 public key."),
@@ -1288,9 +1341,14 @@ def _build_parser() -> argparse.ArgumentParser:
             "the embedded audit-events.ndjson chain is re-derived and compared "
             "against the signed summary; (4) the signed truncation descriptor "
             "is validated and cross-checked against the events file; (5) the "
-            "embedded verification key matches the supplied key. "
+            "embedded verification key matches the supplied key; "
+            f"(6) format version - the signed manifest's pack_version (and the "
+            f"pack envelope's, when present) must be a string in the supported set "
+            f"(currently {supported_versions}); an unsupported or non-string "
+            "version on a signed pack is refused as unchecked (exit 2), never verified. "
             "Exit codes: 0 verified, 1 tampered, 2 unchecked (also a usage "
-            "error), 3 unsigned, 4 outcome not verified, 5 self-check failed (a "
+            "error; includes an unsupported or non-string pack format version on "
+            "a signed pack), 3 unsigned, 4 outcome not verified, 5 self-check failed (a "
             "mismatch, an unreadable or oversized checksum file, no entry for "
             "this file, or the verifier's own file could not be read), 6 self-check "
             "reported facts and compared nothing, 7 "
@@ -1301,9 +1359,11 @@ def _build_parser() -> argparse.ArgumentParser:
             "does not prove that the chain shows no events were omitted, nor "
             "that the recorded facts are true. "
             "Self-check: --self-check reports this verifier's own version, the "
-            "evidence-pack format this build is written against, the path of the "
+            f"evidence-pack formats this build enforces ({supported_versions}), the path of the "
             "file it is running from, and that file's SHA-256, plus the exact "
-            "by-hand command to reproduce the digest. It never renders a verdict "
+            "by-hand command to reproduce the digest. The signed manifest's "
+            "pack_version is enforced: an unsupported or non-string version on a "
+            "signed pack is refused as unchecked (exit 2), never verified. It never renders a verdict "
             "about its own integrity, and a bare --self-check compares nothing and "
             "exits 6. A supplied digest comparison (--expect-digest or "
             "--checksums) is the only pass/fail path: a mismatch exits 5, so a "
@@ -1347,8 +1407,10 @@ def _build_parser() -> argparse.ArgumentParser:
         dest="self_check",
         action="store_true",
         help=(
-            "Report this verifier's own version, the pack format this build is written against, "
-            "file path and SHA-256, plus the by-hand command to reproduce the digest. Prints facts "
+            "Report this verifier's own version, the evidence-pack formats this build enforces "
+            f"({supported_versions}), file path and SHA-256, plus the by-hand command to reproduce the digest. "
+            "The signed manifest's pack_version is enforced: an unsupported or non-string version on a "
+            "signed pack is refused as unchecked (exit 2), never verified. Prints facts "
             "and instructions only; it never claims its own integrity is good. Without --expect-digest "
             "or --checksums it compares nothing and exits 6. Exits 7 if it could not complete. "
             "Mutually exclusive with a pack."

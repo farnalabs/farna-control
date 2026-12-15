@@ -368,10 +368,12 @@ returns an `OfflineVerificationResult` broken out by check.
 
 ### Format versions and forward compatibility
 
-Every pack's signed manifest carries a `pack_version`. A verifier accepts only a
-pack whose `pack_version` is a **string** in the set of formats it was built to
-check (today, `1`). Anything else is reported as `unchecked` with exit code `2`,
-never `verified`:
+Every pack's signed manifest carries a `pack_version`, and the exported pack
+envelope carries one too. A verifier accepts only a pack whose `pack_version`
+(both the manifest's and, when the envelope declares one, the envelope's) is a
+**string** in the set of formats it was built to check (today, `1`). Anything
+else on a signed pack is reported as `unchecked` with exit code `2`, never
+`verified`:
 
 - a **non-string** value (`2`, `true`, `null`, a list) is a contradiction and is
   refused, not coerced to its string form;
@@ -380,9 +382,16 @@ never `verified`:
   format's rules would otherwise risk reporting a false `verified`. To check a
   newer pack, use a verifier build that supports that format.
 
-An unrecognised version is therefore not a judgement of the pack's integrity -
-`unchecked` (exit `2`) records exactly that verification of this pack could not be
-completed under the rules this build knows.
+This enforcement is implemented by `farna-control` 0.4.10 and later and by the
+standalone verifier 1.2.0 and later. Earlier builds, including the published
+0.4.9, predate it and do not compare a pack's version against a supported set.
+
+The classifier checks for an absent signature before the format version: a pack
+with no usable signature reads `unsigned` (exit `3`) even when its version is
+unsupported - never `verified`, and not `unchecked`. An unrecognised version on a
+signed pack is not a judgement of the pack's integrity (a `tampered` pack); it is
+refused as `unchecked` (exit `2`) because verification could not be completed
+under the rules this build knows.
 
 ## Verifying a pack with a single file (Python + cryptography only)
 
@@ -424,9 +433,9 @@ complete because an unexpected error stopped it finishing. A self-check run neve
 
 A verifier cannot prove its own integrity: a replaced binary would print its own
 reassurance. So it does not claim one. `--self-check` reports **facts only** — the
-tool version, the evidence-pack format this build is written against and enforces
-(printed as `pack format:           1 (enforced)`), the path of the file it is
-running from, and the SHA-256 of that file's bytes (the script file, or
+tool version, the evidence-pack formats this build enforces (printed as
+`pack format:           1 (enforced)`, the sorted supported set), the path of the
+file it is running from, and the SHA-256 of that file's bytes (the script file, or
 `sys.executable` for a bundled executable) — plus the exact by-hand command to
 reproduce the digest, so the file can be checked without running this code at all:
 

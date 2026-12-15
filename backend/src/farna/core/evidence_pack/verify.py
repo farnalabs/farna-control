@@ -7,7 +7,11 @@ verification key. With no Farnalabs service, no login and no database it:
 1. verifies the Ed25519 signature over the canonical manifest (authorship);
 2. re-derives the SHA-256 of every file and checks it against the signed list;
 3. re-derives the audit chain from the embedded events and checks it against
-   the signed chain result.
+   the signed chain result;
+4. enforces the pack format version: the signed manifest's ``pack_version`` (and
+   the pack envelope's, when present) must be a string in the supported set
+   (currently ``1``); a non-string or unsupported version is refused, never
+   coerced or attempted.
 
 Any mismatch fails the whole pack. The verifier never trusts a value it can
 recompute, and never raises on malformed input — a hostile artefact is a
@@ -15,10 +19,11 @@ recompute, and never raises on malformed input — a hostile artefact is a
 
 Every result also carries an explicit ``outcome`` (FAR-2813). Only
 ``OUTCOME_VERIFIED`` is a positive verdict; an input the verifier cannot check
-(an unknown key id, malformed or oversize input, an unusable key) reads
-``OUTCOME_UNCHECKED`` and an artefact with no signature reads
-``OUTCOME_UNSIGNED`` — never ``OUTCOME_VERIFIED``. A well-formed, correctly
-signed pack whose own signed audit-chain outcome is not valid reads
+(an unknown key id, malformed or oversize input, an unusable key, an unsupported
+or non-string pack format version on a signed pack) reads ``OUTCOME_UNCHECKED``
+and an artefact with no signature reads ``OUTCOME_UNSIGNED`` (even when its
+format version is unsupported) — never ``OUTCOME_VERIFIED``. A well-formed,
+correctly signed pack whose own signed audit-chain outcome is not valid reads
 ``OUTCOME_NOT_VERIFIED``: its integrity is intact but the evidence it carries is
 not a verified one, so it must not be shown as green.
 """
@@ -174,6 +179,9 @@ def verify_evidence_pack(pack: Mapping[str, Any], *, public_key_pem: str) -> Off
     manifest_errors = _validate_manifest(manifest)
     errors.extend(manifest_errors)
     manifest_ok = not manifest_errors
+    envelope_version_errors = _envelope_pack_version_errors(pack)
+    errors.extend(envelope_version_errors)
+    envelope_version_ok = not envelope_version_errors
 
     authorship_ok = check_authorship(manifest, signature, public_key_pem, errors)
     files_check = _check_files(manifest, files, errors)
@@ -187,6 +195,7 @@ def verify_evidence_pack(pack: Mapping[str, Any], *, public_key_pem: str) -> Off
         files=files,
         public_key_pem=public_key_pem,
         manifest_ok=manifest_ok,
+        envelope_version_ok=envelope_version_ok,
         authorship_ok=authorship_ok,
         files_check=files_check,
         chain_check=chain_check,
@@ -224,6 +233,7 @@ def _classify_outcome(
     files: Mapping[str, Any],
     public_key_pem: str,
     manifest_ok: bool,
+    envelope_version_ok: bool,
     authorship_ok: bool,
     files_check: _CheckOutcome,
     chain_check: _CheckOutcome,
@@ -236,12 +246,18 @@ def _classify_outcome(
     reads ``tampered``. A check that could not be completed because content was
     absent, malformed or oversize reads ``unchecked`` — unavailability is never
     upgraded to a tampering accusation, and never to ``verified``.
+
+    Precedence: a pack with no usable signature is ``unsigned`` first, even when
+    its declared format version is unsupported, so it is never ``unchecked`` and
+    never ``verified``. A signed pack whose manifest fails validation or whose
+    envelope declares an unsupported format version is ``unchecked`` - an
+    unrecognised version is not a tampering claim.
     """
     if not _has_signature_value(pack):
         return OUTCOME_UNSIGNED
     if not _can_verify(pack, signature, manifest, files, public_key_pem):
         return OUTCOME_UNCHECKED
-    if not manifest_ok:
+    if not manifest_ok or not envelope_version_ok:
         return OUTCOME_UNCHECKED
     if not authorship_ok or files_check.tampered or chain_check.tampered:
         return OUTCOME_TAMPERED
@@ -318,25 +334,57 @@ def _validate_manifest(manifest: Mapping[str, Any]) -> list[str]:
     return errors
 
 
-def _pack_version_errors(manifest: Mapping[str, Any]) -> list[str]:
-    """Refuse an unrecognised pack format version as ``unchecked``.
+def _pack_version_got(version: Any) -> str:
+    """Render a rejected ``pack_version`` for its refusal message.
 
-    A ``pack_version`` that is not a STRING in :data:`SUPPORTED_PACK_VERSIONS`
-    is a contradiction, not a coercion candidate: an integer, list, ``null`` or
-    bool is refused rather than compared as its string form, so a v1-shaped
-    payload that merely declares a different version can never pass v1 checks and
-    report ``verified``. A pack from a newer format is refused too, deliberately:
-    a verifier that lacks that format's rules must fail closed (``unchecked``)
-    instead of attempting it and risking a false ``verified``. A genuinely absent
-    field is left to the required-field check so the reason is stated once.
+    A string is included (via ``repr``, bounded to 64 characters so a hostile
+    overlong value cannot flood the errors) so the caller sees the offending
+    value, e.g. ``'2'``. A non-string is shown by its type name (``int``,
+    ``NoneType``) because its content is not a version candidate.
     """
-    if "pack_version" not in manifest:
+    if isinstance(version, str):
+        shown = version if len(version) <= 64 else version[:64] + "..."
+        return repr(shown)
+    return type(version).__name__
+
+
+def _pack_version_field_errors(container: Mapping[str, Any], label: str) -> list[str]:
+    """Refuse an unrecognised ``pack_version`` value as ``unchecked``.
+
+    A ``pack_version`` that is not a STRING in :data:`SUPPORTED_PACK_VERSIONS` is a
+    contradiction, not a coercion candidate: an integer, list, ``null`` or bool is
+    refused rather than compared as its string form, so a payload that merely
+    declares a different version can never pass this format's checks and report
+    ``verified``. A pack from a newer format is refused too, deliberately: a
+    verifier that lacks that format's rules must fail closed (``unchecked``)
+    instead of attempting it and risking a false ``verified``. An absent field
+    returns no error here so the missing-field reason (manifest) or the manifest's
+    own declaration (envelope) is used instead.
+    """
+    if "pack_version" not in container:
         return []
-    version = manifest.get("pack_version")
+    version = container.get("pack_version")
     if isinstance(version, str) and version in SUPPORTED_PACK_VERSIONS:
         return []
     supported = ", ".join(sorted(SUPPORTED_PACK_VERSIONS))
-    return [f"manifest 'pack_version' must be a supported version string (supported: {supported}); got {type(version).__name__}"]
+    return [f"{label} 'pack_version' must be a supported version string (supported: {supported}); got {_pack_version_got(version)}"]
+
+
+def _pack_version_errors(manifest: Mapping[str, Any]) -> list[str]:
+    """Validate the signed manifest's ``pack_version``."""
+    return _pack_version_field_errors(manifest, "manifest")
+
+
+def _envelope_pack_version_errors(pack: Mapping[str, Any]) -> list[str]:
+    """Validate the top-level envelope's ``pack_version`` when it declares one.
+
+    The exported pack carries ``pack_version`` both at the top level and inside
+    the signed manifest. The envelope's copy is not signed, but a pack whose
+    envelope declares an unsupported or non-string version is still not this
+    build's format, so it is refused as ``unchecked`` under the same
+    string-membership rule. An absent envelope field relies on the manifest.
+    """
+    return _pack_version_field_errors(pack, "envelope")
 
 
 def _declares_truncated(chain: Any) -> bool:

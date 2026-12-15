@@ -452,6 +452,15 @@ class TestEvidenceCli:
         assert result.exit_code == 2
         assert '"outcome": "unchecked"' in result.output
 
+    def test_verify_help_documents_the_enforced_pack_version(self) -> None:
+        """FAR-3277: the CLI help names the enforced version check and its outcome."""
+        result = CliRunner().invoke(evidence_cli, ["verify", "--help"])
+
+        assert result.exit_code == 0
+        assert "pack_version" in result.output
+        assert "unchecked" in result.output
+        assert "unsupported" in result.output
+
 
 def _rsa_private_pem() -> str:
     from cryptography.hazmat.primitives import serialization
@@ -840,14 +849,30 @@ class TestVerifyOutcomeVocabulary:
         assert result.outcome == OUTCOME_VERIFIED
         assert result.valid is True
 
-    @pytest.mark.parametrize("version", ["2", 2, True, None, ["1"]])
-    def test_an_unrecognised_pack_version_reads_unchecked(self, version: Any) -> None:
+    @pytest.mark.parametrize(
+        ("version", "expected_got"),
+        [
+            pytest.param("2", "'2'", id="unsupported-string"),
+            pytest.param("x" * 100, repr("x" * 64 + "..."), id="overlong-string-bounded"),
+            pytest.param(2, "int", id="int"),
+            pytest.param(1, "int", id="int-one-no-coercion"),
+            pytest.param(1.0, "float", id="float-one-no-coercion"),
+            pytest.param(True, "bool", id="bool"),
+            pytest.param(None, "NoneType", id="none"),
+            pytest.param(["1"], "list", id="list"),
+        ],
+    )
+    def test_an_unrecognised_pack_version_reads_unchecked(self, version: Any, expected_got: str) -> None:
         """FAR-3277: only a string in the supported set may verify.
 
         The manifest is mutated and re-signed, so authorship still holds: the pack
         is refused solely because its declared format version is not a supported
         string. An integer, bool, null or list is a contradiction, not a coercion
-        candidate, and a pack from a newer format is refused, not attempted.
+        candidate, and a pack from a newer format is refused, not attempted. The
+        integer ``1`` and float ``1.0`` specifically pin the no-coercion rule: a
+        regression that compared ``str(version)`` against the supported set would
+        otherwise accept integer ``1``. The message names the offending value for
+        a string (``got '2'``) and its type for a non-string (``got int``).
         """
         private_pem, public_pem = _keypair()
         pack = _build(private_pem)
@@ -859,6 +884,56 @@ class TestVerifyOutcomeVocabulary:
         assert result.outcome == OUTCOME_UNCHECKED
         assert result.valid is False
         assert result.manifest_ok is False
+        expected_message = f"manifest 'pack_version' must be a supported version string (supported: 1); got {expected_got}"
+        assert expected_message in result.errors
+
+    @pytest.mark.parametrize("version", ["2", 2, True, None, ["1"]])
+    def test_an_unsupported_envelope_pack_version_reads_unchecked(self, version: Any) -> None:
+        """FAR-3277: the top-level envelope's ``pack_version`` is enforced as well.
+
+        The manifest stays at the supported ``"1"`` and the signature covers only
+        the manifest, so every signed check passes; a pack whose envelope declares
+        an unsupported or non-string version is still refused as ``unchecked``
+        rather than verified.
+        """
+        private_pem, public_pem = _keypair()
+        pack = _build(private_pem)
+        assert pack["manifest"]["pack_version"] == "1"
+        pack["pack_version"] = version
+
+        result = verify_evidence_pack(pack, public_key_pem=public_pem)
+
+        assert result.outcome == OUTCOME_UNCHECKED
+        assert result.valid is False
+        assert result.manifest_ok is True
+        assert any("envelope 'pack_version'" in message for message in result.errors)
+
+    def test_an_absent_envelope_pack_version_relies_on_the_manifest(self) -> None:
+        # FAR-3277: when the top-level envelope declares no pack_version, the
+        # signed manifest's declaration is the one enforced (and "1" verifies).
+        private_pem, public_pem = _keypair()
+        pack = _build(private_pem)
+        pack.pop("pack_version")
+
+        result = verify_evidence_pack(pack, public_key_pem=public_pem)
+
+        assert result.outcome == OUTCOME_VERIFIED
+        assert result.valid is True
+
+    def test_an_unsigned_pack_with_an_unsupported_version_reads_unsigned(self) -> None:
+        # Precedence pinned: the classifier checks for an absent signature value
+        # first, so an unsigned pack with an unsupported version reads ``unsigned``
+        # (exit 3), never ``verified`` and not ``unchecked``. The signature mapping
+        # is present so the manifest validation (and its version error) runs.
+        private_pem, public_pem = _keypair()
+        pack = _build(private_pem)
+        pack["signature"] = {"algorithm": "ed25519", "key_id": pack["signature"]["key_id"]}
+        pack["manifest"]["pack_version"] = "2"
+
+        result = verify_evidence_pack(pack, public_key_pem=public_pem)
+
+        assert result.outcome == OUTCOME_UNSIGNED
+        assert result.valid is False
         assert any("pack_version" in message for message in result.errors)
 
     def test_a_supported_string_pack_version_still_verifies(self) -> None:

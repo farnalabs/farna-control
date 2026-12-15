@@ -1,9 +1,9 @@
 """Self-check surface of the standalone evidence verifier (FAR-3267).
 
 ``scripts/verify_evidence_pack.py`` gained a ``--self-check`` surface that reports
-its own version, the pack format this build is written against, the path of the
-file it is running from and that file's SHA-256, plus the exact by-hand command to
-reproduce the digest. These tests pin the ratified constraints:
+its own version, the pack formats this build enforces, the path of the file it is
+running from and that file's SHA-256, plus the exact by-hand command to reproduce
+the digest. These tests pin the ratified constraints:
 
 * the self-check prints facts and instructions only - never a verdict word (no
   ``OK``, no ``valid``, no ``pass``) about its own integrity, because a replaced
@@ -148,19 +148,32 @@ def test_self_check_reports_version_pack_format_path_and_digest() -> None:
 
     assert completed.returncode == 6
     assert "tool version:" in completed.stdout
-    # FAR-3277: the format line names the ENFORCED set now that the verifiers
-    # actually compare a pack's version against it. Pin the exact wording and tie
-    # it to the supported set so a constant drift (which would make "enforced"
-    # untrue) fails here as well as in the parity pin.
-    assert f"pack format:           {module.PACK_FORMAT} (enforced)" in completed.stdout
+    # FAR-3277: the format line names the ENFORCED set (the sorted supported
+    # versions), not merely the advertised PACK_FORMAT constant, now that the
+    # verifiers actually compare a pack's version against the set.
+    enforced_set = ", ".join(sorted(module.SUPPORTED_PACK_VERSIONS))
+    assert f"pack format:           {enforced_set} (enforced)" in completed.stdout
     assert "not enforced" not in completed.stdout
-    assert module.PACK_FORMAT in module.SUPPORTED_PACK_VERSIONS
     assert "file:" in completed.stdout
     assert "sha256:" in completed.stdout
     assert "reading this script itself" in completed.stdout
     printed = _printed_digest(completed.stdout)
     expected = hashlib.sha256(SCRIPT.read_bytes()).hexdigest()
     assert printed == expected
+
+
+def test_self_check_pack_format_line_renders_the_enforced_set(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    # Pin the derivation, not only today's single-version output: with more than
+    # one supported version the line must list them all, sorted, rather than
+    # printing PACK_FORMAT alone. Patching the set on the loaded module proves
+    # self_check_facts reads SUPPORTED_PACK_VERSIONS.
+    module = _load_script_module()
+    monkeypatch.setattr(module, "SUPPORTED_PACK_VERSIONS", frozenset({"2", "1"}))
+
+    facts = module.self_check_facts(tmp_path / "verify_evidence_pack.py", "0" * 64)
+
+    assert "pack format:           1, 2 (enforced)" in facts
+    assert f"pack format:           {module.PACK_FORMAT} (enforced)" not in facts
 
 
 def test_tool_version_is_its_own_semver_and_printed_by_the_self_check() -> None:
@@ -781,3 +794,7 @@ def test_help_documents_by_hand_commands_and_the_limit() -> None:
     assert "5 self-check failed" in completed.stdout
     assert "6 self-check reported facts and compared nothing" in completed.stdout
     assert "7 self-check could not complete" in completed.stdout
+    assert "format version" in completed.stdout
+    assert "pack_version" in completed.stdout
+    assert "unsupported or non-string" in completed.stdout
+    assert "unchecked (exit 2)" in completed.stdout
