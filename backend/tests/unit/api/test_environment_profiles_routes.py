@@ -1251,6 +1251,74 @@ class TestProfileTestEndpoint:
         else:
             assert probe_command[0] == "echo"
 
+    @pytest.mark.parametrize(
+        ("provider_type", "config_json", "network_policy"),
+        [
+            pytest.param("local", {"sandbox": {"engine": "mxc"}}, "none", id="local-os-sandbox"),
+            pytest.param("local_docker", {}, "outbound", id="local-docker"),
+            pytest.param("runner_docker", {}, "outbound", id="runner-docker"),
+            pytest.param("e2b", {}, "outbound", id="e2b"),
+            pytest.param("kubernetes", {}, "outbound", id="kubernetes"),
+        ],
+    )
+    def test_profile_test_probe_command_is_runnable_in_each_profile_sandbox(
+        self,
+        client: TestClient,
+        provider_type: str,
+        config_json: dict[str, Any],
+        network_policy: str,
+    ) -> None:
+        """The probe command follows the PROFILE's sandbox OS, not the host's.
+
+        A ``local`` profile executes on this host, so its command must actually
+        run here (Windows has no ``echo.exe``). Every container/remote provider
+        runs in a POSIX sandbox, so it must always receive the POSIX ``echo``
+        argv - never a host-selected ``cmd.exe`` one.
+        """
+        import subprocess
+        import sys
+
+        from farna.core.runtime_provider.process_sandbox import SandboxExecutorInfo
+
+        fake = _fake_profile(provider_type=provider_type, config_json=config_json, network_policy=network_policy)
+        hub = RuntimeProviderHub()
+        provider = MagicMock()
+        provider.create_workspace = AsyncMock(return_value="ws-probe")
+        provider.exec_command = AsyncMock(return_value=MagicMock(exit_code=0, stdout="Hello from Farna Control sandbox", stderr="", duration_ms=1))
+        provider.destroy_workspace = AsyncMock()
+        provider.close = AsyncMock()
+        hub.register(provider_type, provider)
+        with (
+            patch(f"{_ROUTES}.get_environment_profile", new_callable=AsyncMock, return_value=fake),
+            patch(f"{_ROUTES}.set_rls_org"),
+            patch(
+                f"{_ROUTES}.discover_executor",
+                new_callable=AsyncMock,
+                return_value=SandboxExecutorInfo(path="wxc-exec", tier="fake", needs_dacl_augmentation=False),
+            ),
+            patch(f"{_ROUTES}._get_hub", return_value=hub),
+        ):
+            resp = client.post(f"{self.URL}/{_PROFILE_ID}/test")
+
+        assert resp.status_code == 200
+        assert "command_complete" in resp.text
+        assert "destroyed" in resp.text
+        probe_command = provider.exec_command.await_args.args[1]
+        if provider_type == "local":
+            # The host-native command must actually execute in this host's shell.
+            completed = subprocess.run(  # noqa: S603 - fixed argv from the route, no shell, no untrusted input
+                probe_command, capture_output=True, text=True, timeout=30, check=False
+            )
+            assert completed.returncode == 0
+            assert "Hello from Farna Control sandbox" in completed.stdout
+            if sys.platform == "win32":
+                assert probe_command[:3] == ["cmd.exe", "/d", "/c"]
+            else:
+                assert probe_command == ["echo", "Hello from Farna Control sandbox"]
+        else:
+            # POSIX sandbox: the exact POSIX argv, never a host-selected shell.
+            assert probe_command == ["echo", "Hello from Farna Control sandbox"]
+
     def test_profile_test_unexpected_provider_error_streams_failed(self, client: TestClient) -> None:
         """An unexpected provider error mid-stream surfaces the generic failed
         event (never a 500) and is not mistaken for a tier refusal."""
