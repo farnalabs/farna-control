@@ -161,3 +161,22 @@ class TestDbConnectivity:
         assert any("startup.db_unreachable" in rec.message for rec in caplog.records)
         assert any("startup.continuing_without_db" in rec.message for rec in caplog.records)
         assert not any("startup.db_connected" in rec.message for rec in caplog.records)
+
+
+def test_cors_preflight_allows_idempotency_key_header() -> None:
+    from fastapi.testclient import TestClient
+
+    from farna.api.main import _cors_origins, app
+
+    client = TestClient(app)
+    resp = client.options(
+        "/api/v1/pipelines",
+        headers={
+            "Origin": _cors_origins[0],
+            "Access-Control-Request-Method": "POST",
+            "Access-Control-Request-Headers": "Idempotency-Key",
+        },
+    )
+
+    assert resp.status_code == 200
+    assert "idempotency-key" in resp.headers["access-control-allow-headers"].lower()

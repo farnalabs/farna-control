@@ -164,6 +164,95 @@ No literal secrets live in `values.yaml`. Use one of:
 1. **existingSecret** (recommended for the admin and production credentials) — reference a pre-created Kubernetes Secret. Use `backend.admin.existingSecret` for the first admin; the same pattern covers Postgres/Redis.
 2. **Inline values** — set `postgres.password`, `backend.env.SECRET_KEY`, `backend.env.FERNET_KEY` or `backend.admin.users` directly (rendered into a Secret)
 
+### Evidence signing key (FAR-3133)
+
+The backend signs one run's offline-verifiable evidence pack with an Ed25519 key.
+That key is an **identity**: a pack signed before an upgrade must keep verifying
+after it, so the chart never regenerates an existing key.
+
+The key is delivered as a **Kubernetes Secret** mounted **read-only** at
+`/var/lib/farna/evidence/evidence-signing-key.pem` in every backend pod (Secret
+key `evidence-signing-key.pem`). A Secret is readable through the API server, so
+a `maxSurge 1` rollout can run two backend pods on two nodes off one identity.
+The chart previously used a ReadWriteOnce PVC; a RWO claim cannot be mounted by a
+surge pod on another node, so that rollout deadlocked.
+
+**How the key is produced (default: `mint: true`, no `existingSecret`):**
+
+- A fresh `helm install` mints an Ed25519 private key with Helm's
+  `genPrivateKey "ed25519"` (a generic `randAlphaNum` string is not a usable
+  Ed25519 key - the offline verifier needs the matching public key).
+- `helm upgrade` reads the live Secret with `lookup` and reuses its data
+  **verbatim**, so the key does not change on an upgrade or a rollback.
+- The Secret carries `helm.sh/resource-policy: keep`, so `helm uninstall` does not
+  delete it and a later re-install reuses it through `lookup`.
+- **The failure mode is safe:** if the Secret is missing on an upgrade (a
+  connected `helm upgrade` sees the cluster, so an absent Secret means it was
+  deleted), the render **fails** rather than minting a replacement. A new key
+  would invalidate every evidence pack signed under the lost one.
+
+**Operator-supplied key (`existingSecret`).** Set
+`evidenceSigningKey.existingSecret` (and `existingSecretKey` if the key inside it
+is not named `evidence-signing-key.pem`). When it is set the chart generates
+nothing and mounts your Secret. This is the **supported GitOps path**: a
+`helm template` render cannot see the cluster, so it cannot safely mint (it would
+mint a fresh key on every render); apply a clusterless render only with
+`existingSecret` set.
+
+| Value | Default | Meaning |
+|---|---|---|
+| `evidenceSigningKey.mint` | `true` | The chart provides and mounts the key. `false` mounts nothing (supply the key another way, e.g. inline `FARNA_CONTROL_EVIDENCE_SIGNING_KEY`). |
+| `evidenceSigningKey.existingSecret` | `""` | An operator-managed Secret holding the PEM key. When set, the chart generates nothing. |
+| `evidenceSigningKey.existingSecretKey` | `evidence-signing-key.pem` | The key inside `existingSecret`; it is mounted as the `evidence-signing-key.pem` file the app expects. |
+
+**Migrating an existing install off the old evidence PVC.** An install created
+before FAR-3133 has the key on the `<fullname>-evidence-key` PVC, not in a
+Secret. Do **not** upgrade first: the chart fails closed rather than mint a new
+key. Read the key out of the running (old) backend pod into a Secret, then point
+the upgrade at that Secret. The key is never printed to the terminal:
+
+```bash
+NS=farna-control
+RELEASE=farna-control
+POD=$(kubectl -n "$NS" get pod -l app.kubernetes.io/component=backend \
+  -o jsonpath='{.items[0].metadata.name}')
+KEYFILE=$(mktemp)
+kubectl -n "$NS" exec "$POD" -- \
+  cat /var/lib/farna/evidence/evidence-signing-key.pem >"$KEYFILE"
+kubectl -n "$NS" create secret generic farna-control-evidence-key \
+  --from-file=evidence-signing-key.pem="$KEYFILE"
+rm -f "$KEYFILE"
+helm upgrade "$RELEASE" ./deploy/helm/farna-control -f your-values.yaml \
+  --set evidenceSigningKey.existingSecret=farna-control-evidence-key
+```
+
+Every signature made with the PVC key still verifies, because the bytes are
+identical. (If you prefer the chart-managed name instead of `existingSecret`, it
+is `<fullname>-evidence-signing-key`; confirm it with
+`kubectl -n "$NS" get secret -l app.kubernetes.io/component=evidence-signing-key`.)
+
+**Rotation.** The chart never rotates automatically. To rotate without breaking
+verification:
+
+1. **Archive the current public key first** (old packs embed the key that signed
+   them, so keeping it lets you verify them after the switch):
+   `kubectl -n "$NS" exec <backend-pod> -- farna-control evidence public-key > old-public.pem`
+2. **Install a new key.** Generate one with
+   `openssl genpkey -algorithm ed25519 -out new.pem`, put it in a Secret
+   (`kubectl -n "$NS" create secret generic farna-control-evidence-key-new --from-file=evidence-signing-key.pem=new.pem`),
+   and either update the chart-managed Secret in place
+   (`kubectl -n "$NS" get secret -l app.kubernetes.io/component=evidence-signing-key -o name`)
+   or upgrade with `--set evidenceSigningKey.existingSecret=farna-control-evidence-key-new`.
+3. **Roll the backend pods** (`kubectl rollout restart deploy/<fullname>-backend`)
+   so every pod re-reads the mounted key.
+4. **Verify both directions:** a NEW pack against the new public key, and an OLD
+   pack against `old-public.pem`. Both verify because each pack carries the
+   public key that signed it.
+5. **Keep `old-public.pem`** until every pack it signed is outside your retention
+   window. During the overlap (some pods still on the old key) each pack carries
+   its own public key, so verification keeps working as long as both public keys
+   are kept.
+
 ### Image Digest Pinning
 
 The chart supports digest-pinned images for reproducibility:
@@ -401,7 +490,7 @@ Each workload is sized to its own shutdown:
 
 | Workload | `terminationGracePeriodSeconds` | `minReadySeconds` | `preStop` | Strategy |
 |---|---|---|---|---|
-| backend | 60 | 10 | sleep 10 | RollingUpdate |
+| backend | 60 | 10 | sleep 10 | RollingUpdate, `maxSurge 1` / `maxUnavailable 0` |
 | frontend | 30 | 5 | sleep 5 | RollingUpdate |
 | saq-runner | 180 | 0 | — | RollingUpdate |
 | saq-system | 180 | 0 | — | **Recreate** |
@@ -412,17 +501,40 @@ the Fly shape (140 s drain against a 180 s `kill_timeout`). `saq-system` uses
 `Recreate` because it owns the scheduler and every system cron; two of them at
 once would mean two schedulers, so a rollout must never overlap old and new pods.
 
+The backend defaults to **two replicas** with `maxSurge 1` / `maxUnavailable 0`,
+so a rollout always keeps a ready pod serving and may run a third (surge) pod.
+The shared evidence Secret is what makes the surge pod schedulable on another
+node; the old ReadWriteOnce evidence PVC could not be mounted twice across nodes
+and deadlocked the rollout.
+
 A `PodDisruptionBudget` (`pdb.minAvailable`, default 1) is rendered **only for a
-workload running at least two replicas**. A one-replica PDB would protect nothing
-real and would block every node drain (the only pod could never be evicted), so
-it is deliberately absent at one replica.
+workload running at least two replicas**. At two replicas it permits one eviction
+(so a node drain can proceed) while keeping one replica serving. A one-replica
+PDB would protect nothing real and would block every node drain (the only pod
+could never be evicted), so it is deliberately absent at one replica.
 
 ### Chart lifecycle test
 
 `scripts/helm-lifecycle-test.sh` (wired into
 `.github/workflows/helm-lifecycle.yml`) installs, upgrades, rolls back and drains
 the chart in a throwaway 2-node kind cluster, using tiny stub images and a
-stub migration command so it is fast and hermetic. Run it locally with:
+stub migration command so it is fast and hermetic. It also proves the FAR-3133
+properties in the real cluster, not just in `helm template`:
+
+- the evidence signing key Secret is a valid Ed25519 key, is generated once, and
+  hashes identically across install, upgrade and rollback (a signature made
+  before an upgrade still verifies, because the key bytes are unchanged);
+- the Secret mounts and reads identically on **both** nodes (the property the
+  RWO PVC could not provide), and the mounted file is read-only with a
+  restrictive mode;
+- a **two-replica roll** (1 -> 2 replicas, v1 -> v2) with a live request loop
+  against the Service produces zero connection errors and zero 5xx, peaks at
+  three backend pods (`maxSurge 1`), runs the migration once (single owner), and
+  leaves a PDB that permits a drain;
+- deleting the Secret and upgrading **fails closed** rather than minting a new
+  identity.
+
+Run it locally with:
 
 ```bash
 bash scripts/helm-lifecycle-test.sh          # build images, test, delete cluster
