@@ -144,7 +144,7 @@ EXIT_SELF_CHECK_INCOMPLETE = 7
 #: whenever the checks or the printed facts change. It is deliberately NOT written
 #: by ``scripts/bump-version.py`` and NOT tied to ``backend/pyproject.toml``: a
 #: product version bump must never turn this file's tests red and block a release.
-TOOL_VERSION = "1.1.1"
+TOOL_VERSION = "1.2.0"
 
 #: The evidence-pack format this verifier's checks are written against
 #: (``manifest.pack_version``). ``--self-check`` reports it as a fact about this
