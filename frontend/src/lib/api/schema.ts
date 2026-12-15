@@ -948,13 +948,41 @@ export interface paths {
          * Toggle Feature Flag
          * @description Toggle a feature flag for the caller's organisation — persists durably.
          *
-         *     Writes ``feature_overrides[flag_name]`` into the org's settings (the same
+         *     Writes ``feature_overrides[flag_name]`` into the ORG's settings (the same
          *     persistence path as ``PUT /{flag_name}/org-override``) and invalidates the
          *     list cache, so the toggle survives a fresh request/process and both
-         *     endpoints write the same truth. ``overridden: true`` is only returned
-         *     after the durable write has committed.
+         *     endpoints write the same truth. It never writes the INSTANCE layer (that is
+         *     ``PUT /{flag_name}/instance-availability``). ``overridden: true`` is only
+         *     returned after the durable write has committed.
          */
         put: operations["toggle_feature_flag_api_v1_admin_feature_flags__flag_name__put"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/admin/feature-flags/{flag_name}/instance-availability": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Set Feature Flag Instance Availability
+         * @description Set one flag's INSTANCE availability — the per-install kill switch.
+         *
+         *     Writes ``feature_flag_catalog.is_active`` (the instance layer), separate
+         *     from the organisation ``settings_json.feature_overrides`` map written by
+         *     ``PUT /{flag_name}`` and ``PUT /{flag_name}/org-override``.
+         *     ``available=false`` disables the flag for every organisation on this
+         *     install (an instance kill beats an organisation enable);
+         *     ``available=true`` restores its availability, clearing an instance kill.
+         */
+        put: operations["set_feature_flag_instance_availability_api_v1_admin_feature_flags__flag_name__instance_availability_put"];
         post?: never;
         delete?: never;
         options?: never;
@@ -17174,6 +17202,24 @@ export interface components {
             /** Pipeline Name Override */
             pipeline_name_override?: string | null;
         };
+        /**
+         * InstanceAvailabilityRequest
+         * @description Request body for the INSTANCE-layer availability write.
+         */
+        InstanceAvailabilityRequest: {
+            /** Available */
+            available: boolean;
+        };
+        /**
+         * InstanceAvailabilityResponse
+         * @description The persisted INSTANCE-layer availability of one feature flag.
+         */
+        InstanceAvailabilityResponse: {
+            /** Name */
+            name: string;
+            /** Available */
+            available: boolean;
+        };
         /** InstanceSwitchUpdateRequest */
         InstanceSwitchUpdateRequest: {
             /** Enabled */
@@ -20434,12 +20480,16 @@ export interface components {
          *     either endpoint maps the same field names.
          *
          *     FAR-3311: ``source`` records WHERE the effective ``currently_active`` came
-         *     from — ``instance`` (a system-level override decided it), ``organisation``
-         *     (an org ``feature_overrides`` entry decided it) or ``default`` (the
-         *     tier/entitlement/default state stands). ``currently_active`` folds the org
-         *     override in, so without ``source`` a client could not tell "disabled on this
-         *     instance" from "disabled for this organisation"; the remedies differ. It is
-         *     derived from the same single resolver that produces ``currently_active``.
+         *     from — ``instance`` (the instance layer decided it: the per-install kill
+         *     switch ``feature_flag_catalog.is_active = false`` or a system-level test
+         *     override), ``organisation`` (an org ``feature_overrides`` entry decided it)
+         *     or ``default`` (the tier/entitlement/default-OFF state stands).
+         *     ``currently_active`` folds the org override in, so without ``source`` a
+         *     client could not tell "disabled on this instance" from "disabled for this
+         *     organisation"; the remedies differ. It is derived from the same single
+         *     resolver that produces ``currently_active``: instance provenance comes from
+         *     the instance layer's own availability, not from the folded
+         *     ``currently_active``.
          */
         PlanFlagInfo: {
             /** Name */
@@ -28112,6 +28162,43 @@ export interface operations {
                 };
                 content: {
                     "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProblemDetail"];
+                };
+            };
+        };
+    };
+    set_feature_flag_instance_availability_api_v1_admin_feature_flags__flag_name__instance_availability_put: {
+        parameters: {
+            query?: {
+                _fresh?: boolean;
+            };
+            header?: never;
+            path: {
+                flag_name: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["InstanceAvailabilityRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["InstanceAvailabilityResponse"];
                 };
             };
             /** @description Validation Error */
