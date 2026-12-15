@@ -140,13 +140,14 @@ def _make_mock_session() -> AsyncMock:
     return session
 
 
-def _flag(name: str, *, active: bool) -> FeatureFlag:
+def _flag(name: str, *, active: bool, instance_available: bool = True) -> FeatureFlag:
     # FAR-2665: a flag declares no tier; its presented tier is a projection of
     # the entitlement registry.
     return FeatureFlag(
         name=name,
         description=f"{name} description",
         currently_active=active,
+        instance_available=instance_available,
     )
 
 
@@ -364,6 +365,52 @@ def test_plan_bootstrap_org_off_beats_a_system_force_on() -> None:
     by_name = {f["name"]: f for f in resp.json()["flags"]}
     assert by_name["analytics_page"]["currently_active"] is False
     assert by_name["analytics_page"]["source"] == "organisation"
+
+
+def test_plan_bootstrap_reports_instance_source_for_an_instance_kill() -> None:
+    """FAR-3323: a flag killed by the instance layer reports source ``instance``."""
+    org = _make_org()
+    plan_ctx = _plan_context([_flag("analytics_page", active=False, instance_available=False)])
+
+    with _plan_client_as(_VIEWER) as client, _patch_plan_deps(org, plan_ctx):
+        resp = client.get("/api/v1/plan")
+
+    by_name = {f["name"]: f for f in resp.json()["flags"]}
+    assert by_name["analytics_page"]["currently_active"] is False
+    assert by_name["analytics_page"]["source"] == "instance"
+
+
+def test_plan_bootstrap_reports_default_source_for_an_entitlement_miss() -> None:
+    """FAR-3323: an entitlement miss and a code default-OFF stay source ``default``."""
+    org = _make_org()
+    plan_ctx = _plan_context(
+        [
+            _flag("sso", active=False),
+            _flag("library_collection", active=False),
+        ]
+    )
+
+    with _plan_client_as(_VIEWER) as client, _patch_plan_deps(org, plan_ctx):
+        resp = client.get("/api/v1/plan")
+
+    by_name = {f["name"]: f for f in resp.json()["flags"]}
+    assert by_name["sso"]["currently_active"] is False
+    assert by_name["sso"]["source"] == "default"
+    assert by_name["library_collection"]["currently_active"] is False
+    assert by_name["library_collection"]["source"] == "default"
+
+
+def test_plan_bootstrap_instance_kill_beats_an_org_enable() -> None:
+    """FAR-3323: an instance kill + org enable resolves disabled, source ``instance``."""
+    org = _make_org(settings_json={"feature_overrides": {"analytics_page": True}})
+    plan_ctx = _plan_context([_flag("analytics_page", active=False, instance_available=False)])
+
+    with _plan_client_as(_VIEWER) as client, _patch_plan_deps(org, plan_ctx):
+        resp = client.get("/api/v1/plan")
+
+    by_name = {f["name"]: f for f in resp.json()["flags"]}
+    assert by_name["analytics_page"]["currently_active"] is False
+    assert by_name["analytics_page"]["source"] == "instance"
 
 
 def test_plan_bootstrap_license_block_reports_expiry() -> None:
