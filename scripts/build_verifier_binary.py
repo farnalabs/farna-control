@@ -50,6 +50,19 @@ def binary_name(platform: str = sys.platform) -> str:
     return f"{BINARY_STEM}.exe" if platform == "win32" else BINARY_STEM
 
 
+def executable_name(os_name: str) -> str:
+    """Return the executable filename for a release target OS name.
+
+    The release build workflow derives the built executable's name from this
+    helper instead of re-implementing the ``.exe`` suffix rule in shell.
+    """
+    if os_name == "windows":
+        return f"{BINARY_STEM}.exe"
+    if os_name in {"linux", "macos"}:
+        return BINARY_STEM
+    raise SystemExit(f"unsupported target OS {os_name!r}; expected one of: linux, macos, windows")
+
+
 def read_tool_version(source: Path = VERIFIER_SOURCE) -> str:
     """Return the verifier's own TOOL_VERSION from the canonical source."""
     text = source.read_text(encoding="utf-8")
@@ -167,21 +180,35 @@ def main(argv: Sequence[str] | None = None) -> int:
         default=None,
         help="PyInstaller work directory (a temporary directory is used when omitted).",
     )
-    parser.add_argument(
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument(
         "--print-version",
         action="store_true",
         help="Print the canonical verifier TOOL_VERSION and exit without building (no build dependencies required).",
     )
-    parser.add_argument(
+    mode.add_argument(
         "--print-release-assets",
         action="store_true",
         help="Print the expected release asset name for every supported target and exit without building.",
     )
-    parser.add_argument(
+    mode.add_argument(
         "--check-release-version",
         metavar="VERSION_OR_TAG",
         default=None,
         help=("Assert VERSION_OR_TAG (a bare version, a verifier-v<version> tag or a full tag ref) equals TOOL_VERSION, print the matched version and exit 0; exit non-zero on a mismatch."),
+    )
+    mode.add_argument(
+        "--print-binary-name",
+        metavar="OS",
+        default=None,
+        help="Print the built executable's filename for target OS (linux, macos or windows) and exit without building.",
+    )
+    mode.add_argument(
+        "--print-asset-name",
+        metavar=("OS", "ARCH"),
+        nargs=2,
+        default=None,
+        help="Print the release asset name for one supported target OS and architecture and exit without building.",
     )
     args = parser.parse_args(argv)
     if args.print_version:
@@ -193,6 +220,15 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 0
     if args.check_release_version is not None:
         print(check_release_version(args.check_release_version))
+        return 0
+    if args.print_binary_name is not None:
+        print(executable_name(args.print_binary_name))
+        return 0
+    if args.print_asset_name is not None:
+        os_name, arch = args.print_asset_name
+        if (os_name, arch) not in SUPPORTED_TARGETS:
+            raise SystemExit(f"unsupported release target ({os_name!r}, {arch!r}); supported targets: {SUPPORTED_TARGETS}")
+        print(release_asset_name(read_tool_version(), os_name, arch))
         return 0
     output_dir = args.output_dir.resolve()
     work_dir = args.work_dir.resolve() if args.work_dir is not None else None

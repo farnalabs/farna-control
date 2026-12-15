@@ -4509,15 +4509,25 @@ def test_a_historical_ref_job_never_requires_the_signature_or_key_unconditionall
 
     Without this, resuming or promoting an RC cut before this branch merged failed
     AFTER the sign block skipped, instead of publishing unsigned as intended.
+
+    ``verifier-release.yml`` is NOT a historical-ref publishing job: it fails
+    before the build when the tag has no committed ``release/minisign.pub`` (see
+    ``test_build_verifier_binary.py``), so its release job legitimately requires
+    the signature and key unconditionally and is excluded here.
     """
-    for file, job in sorted(_SIGN_SITES):
+    verifier_release_job = (".github/workflows/verifier-release.yml", "release")
+    historical_sites = sorted(_SIGN_SITES - {verifier_release_job})
+    assert historical_sites, "the historical-ref sign-site inventory must not be empty"
+    for file, job in historical_sites:
         document = yaml.safe_load((REPO_ROOT / file).read_text(encoding="utf-8"))
         for index, step in enumerate(_job_steps(document["jobs"][job])):
             run = step.get("run")
             if not isinstance(run, str):
                 continue
             location = f"{file} ({job} step{index})"
-            for array_name in ("ASSETS", "MANIFEST_ASSETS"):
+            # Case-insensitive array names: a lowercase `assets=(...)` literal
+            # is just as unconditional as the uppercase ASSETS form.
+            for array_name in ("ASSETS", "MANIFEST_ASSETS", "assets", "manifest_assets"):
                 for match in re.finditer(rf"(?<![A-Za-z0-9_]){array_name}=\(", run):
                     start = match.end() - 1
                     end = run.index(")", start)
@@ -4751,7 +4761,10 @@ def test_the_verifier_release_workflow_is_keyed_by_tool_version_and_fails_on_mis
 
     build = workflow["jobs"]["build"]
     assert build["uses"] == "./.github/workflows/verifier-binaries.yml"
-    assert build["with"]["ref"] == "${{ needs.verify-version.outputs.ref }}"
+    assert build["with"]["ref"] == "${{ needs.verify-version.outputs.sha }}"
+    assert build["with"]["environment"] == "verifier-release"
+    assert build["with"]["require_signing"] is True
+    assert workflow["jobs"]["release"]["environment"] == "verifier-release"
     assert workflow["jobs"]["release"]["env"]["TAG"] == "verifier-v${{ needs.verify-version.outputs.version }}"
 
     # The build helper enforces the equality and FAILS on a mismatch.

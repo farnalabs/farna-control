@@ -4,10 +4,11 @@ These checks are deliberately fast and offline: the real proof is the local
 build and the per-platform workflow run. They pin the build entry, that the
 PyInstaller spec packages the ONE canonical verifier script, that the reusable
 workflow matrix covers all five supported targets and runs the golden-fixture
-smoke on each, that the PR path never carries signing secrets, that the verifier
-release is keyed by the verifier's TOOL_VERSION, and that code signing is
-secret-gated with all-empty/warn, partial/fail and complete/sign-and-verify
-behaviour.
+smoke on each, that the release/signing jobs carry the protected GitHub
+Environment, that the verifier release is keyed by the verifier's TOOL_VERSION
+and built from an immutable SHA resolved once, and that code signing is
+secret-gated with all-empty/warn-or-fail, partial/fail and complete/sign-and-
+verify behaviour.
 """
 
 from __future__ import annotations
@@ -47,7 +48,9 @@ MACOS_SECRETS = (
     "MACOS_NOTARY_TEAM_ID",
     "MACOS_NOTARY_PASSWORD",
 )
-EXPECTED_CALL_SECRETS = set(WINDOWS_SECRETS) | set(MACOS_SECRETS) | {"MINISIGN_SECRET_KEY"}
+EXPECTED_CALL_SECRETS = set(WINDOWS_SECRETS) | set(MACOS_SECRETS)
+PROTECTED_ENVIRONMENT = "verifier-release"
+CI_ENVIRONMENT = "verifier-ci"
 ATTEST_ACTION_SHA = "4d101475d8b20a2381f78447822ac1eab6504dd8"
 
 
@@ -163,6 +166,11 @@ def test_the_build_script_exposes_the_verifier_version_and_asset_names(tmp_path:
         module.check_release_version("verifier-v", synthetic)
 
     # Deterministic platform-identifying names, with .exe only for Windows.
+    assert module.executable_name("linux") == "farna-verifier"
+    assert module.executable_name("macos") == "farna-verifier"
+    assert module.executable_name("windows") == "farna-verifier.exe"
+    with pytest.raises(SystemExit, match="unsupported target OS"):
+        module.executable_name("solaris")
     assert module.release_asset_name("1.2.3", "linux", "x86_64") == "farna-verifier-1.2.3-linux-x86_64"
     assert module.release_asset_name("1.2.3", "linux", "arm64") == "farna-verifier-1.2.3-linux-arm64"
     assert module.release_asset_name("1.2.3", "macos", "arm64") == "farna-verifier-1.2.3-macos-arm64"
@@ -180,14 +188,32 @@ def test_the_build_script_exposes_the_verifier_version_and_asset_names(tmp_path:
     version_run = _run_build_script("--print-version")
     assert version_run.returncode == 0, version_run.stderr
     printed_version = version_run.stdout.strip()
-    assert re.fullmatch(r"\d+\.\d+\.\d+", printed_version), printed_version
+    assert re.fullmatch(r"\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?", printed_version), printed_version
     assert printed_version == module.read_tool_version()
 
     assets_run = _run_build_script("--print-release-assets")
     assert assets_run.returncode == 0, assets_run.stderr
     assets = assets_run.stdout.strip().splitlines()
     assert assets == module.expected_release_assets(printed_version)
-    assert len(assets) == 5
+    assert len(assets) == len(module.SUPPORTED_TARGETS)
+
+    # The per-target modes derive the executable and asset names from the same
+    # helper the build workflow calls.
+    for os_name, arch in module.SUPPORTED_TARGETS:
+        binary_run = _run_build_script("--print-binary-name", os_name)
+        assert binary_run.returncode == 0, binary_run.stderr
+        assert binary_run.stdout.strip() == module.executable_name(os_name)
+        asset_run = _run_build_script("--print-asset-name", os_name, arch)
+        assert asset_run.returncode == 0, asset_run.stderr
+        assert asset_run.stdout.strip() == module.release_asset_name(printed_version, os_name, arch)
+    unsupported = _run_build_script("--print-asset-name", "linux", "s390x")
+    assert unsupported.returncode != 0
+    assert "unsupported release target" in unsupported.stderr
+
+    # The CLI modes are mutually exclusive.
+    conflicting = _run_build_script("--print-version", "--print-release-assets")
+    assert conflicting.returncode != 0
+    assert "not allowed with argument" in conflicting.stderr
 
 
 def test_the_release_tag_is_the_verifier_version_and_a_mismatch_fails() -> None:
@@ -223,8 +249,8 @@ def test_the_release_tag_is_the_verifier_version_and_a_mismatch_fails() -> None:
     assert triggers["push"]["tags"] == [f"{module.RELEASE_TAG_PREFIX}*"]
 
 
-def test_the_reusable_workflow_is_workflow_call_only_with_an_explicit_ref_and_signing_secrets() -> None:
-    """No pull_request trigger; the ref is required and there is no caller-sha fallback."""
+def test_the_reusable_workflow_is_workflow_call_only_with_an_explicit_ref_environment_and_signing_secrets() -> None:
+    """No pull_request trigger; the ref, environment and require_signing are required, no caller-sha fallback."""
     workflow = _workflow()
     triggers = _triggers(workflow)
     assert set(triggers) == {"workflow_call"}
@@ -233,16 +259,24 @@ def test_the_reusable_workflow_is_workflow_call_only_with_an_explicit_ref_and_si
 
     call = triggers["workflow_call"]
     inputs = call["inputs"]
-    assert set(inputs) == {"ref"}
+    assert set(inputs) == {"ref", "environment", "require_signing"}
     assert inputs["ref"]["required"] is True
     assert inputs["ref"]["type"] == "string"
+    assert inputs["environment"]["required"] is True
+    assert inputs["environment"]["type"] == "string"
+    assert inputs["require_signing"]["required"] is True
+    assert inputs["require_signing"]["type"] == "boolean"
 
     secrets = call["secrets"]
+    # MINISIGN_SECRET_KEY is not part of the reusable workflow's secret set: the
+    # release job reads it directly from the protected environment.
     assert set(secrets) == EXPECTED_CALL_SECRETS
+    assert "MINISIGN_SECRET_KEY" not in secrets
     for name in EXPECTED_CALL_SECRETS:
         assert secrets[name]["required"] is False, f"{name} must stay optional so an absent credential warns rather than failing the call"
 
     job = workflow["jobs"]["build-and-smoke"]
+    assert job["environment"] == "${{ inputs.environment }}"
     checkouts = [step for step in job["steps"] if str(step.get("uses", "")).startswith("actions/checkout@")]
     assert len(checkouts) == 1
     assert checkouts[0]["with"]["ref"] == "${{ inputs.ref }}"
@@ -252,11 +286,11 @@ def test_the_reusable_workflow_is_workflow_call_only_with_an_explicit_ref_and_si
     assert "inputs.ref ||" not in WORKFLOW.read_text(encoding="utf-8")
 
 
-def test_the_ci_workflow_triggers_on_pr_and_push_paths_and_references_no_secrets() -> None:
-    """The PR/push gate calls the reusable workflow and names no signing secret."""
+def test_the_ci_workflow_triggers_on_pr_and_push_paths_and_passes_no_secrets() -> None:
+    """The PR/push gate calls the reusable workflow with no credentials and the unprotected environment."""
     ci_text = CI_WORKFLOW.read_text(encoding="utf-8")
-    assert "secrets" not in ci_text
-    assert "secrets." not in ci_text
+    assert re.search(r"\$\{\{[^}]*\bsecrets\.", ci_text) is None
+    assert "secrets:" not in ci_text
 
     workflow = _load_workflow(CI_WORKFLOW)
     triggers = _triggers(workflow)
@@ -272,12 +306,16 @@ def test_the_ci_workflow_triggers_on_pr_and_push_paths_and_references_no_secrets
     job = workflow["jobs"]["verifier-binaries"]
     assert job["uses"] == "./.github/workflows/verifier-binaries.yml"
     assert "secrets" not in job
-    assert job["with"] == {"ref": "${{ github.ref }}"}
+    assert job["with"] == {
+        "ref": "${{ github.ref }}",
+        "environment": CI_ENVIRONMENT,
+        "require_signing": False,
+    }
     assert job["permissions"] == {"contents": "read"}
 
 
-def test_the_pr_path_passes_no_secrets_to_the_reusable_workflow() -> None:
-    """The PR path supplies NO secrets; only the release path does."""
+def test_the_pr_path_passes_no_secrets_and_the_release_path_uses_the_protected_environment() -> None:
+    """The PR path supplies NO secrets; the release/signing jobs carry the protected environment."""
     ci_workflow = _load_workflow(CI_WORKFLOW)
     for job in ci_workflow["jobs"].values():
         assert isinstance(job, dict)
@@ -285,7 +323,25 @@ def test_the_pr_path_passes_no_secrets_to_the_reusable_workflow() -> None:
 
     release_workflow = _load_workflow(RELEASE_WORKFLOW)
     build_job = release_workflow["jobs"]["build"]
-    assert build_job["secrets"] == {name: f"${{{{ secrets.{name} }}}}" for name in EXPECTED_CALL_SECRETS}
+    # The called workflow's job names the environment; the caller inherits the
+    # secret set rather than naming secrets whose environment scope resolves in
+    # the called job.
+    assert build_job["secrets"] == "inherit"
+    assert build_job["with"]["environment"] == PROTECTED_ENVIRONMENT
+    assert build_job["with"]["require_signing"] is True
+
+    release_job = release_workflow["jobs"]["release"]
+    assert release_job["environment"] == PROTECTED_ENVIRONMENT
+
+    # The reusable workflow job is the job that receives the environment, so a
+    # caller choosing verifier-release reaches the environment-scoped secrets.
+    build_and_smoke = _workflow()["jobs"]["build-and-smoke"]
+    assert build_and_smoke["environment"] == "${{ inputs.environment }}"
+
+    # verifier-ci names an unprotected environment, never the protected one.
+    ci_job = ci_workflow["jobs"]["verifier-binaries"]
+    assert ci_job["with"]["environment"] != PROTECTED_ENVIRONMENT
+    assert ci_job["with"]["require_signing"] is False
 
 
 def test_the_workflow_matrix_covers_the_five_supported_targets() -> None:
@@ -335,8 +391,13 @@ def test_the_workflow_names_each_release_asset_and_checksum_deterministically() 
     runs = _run_blocks(job)
     assert 'version="$(python scripts/build_verifier_binary.py --print-version)"' in runs
     assert 'echo "version=${version}" >> "$GITHUB_OUTPUT"' in runs
-    assert 'asset="farna-verifier-${VERIFIER_VERSION}-${ASSET_OS}-${ASSET_ARCH}"' in runs
-    assert 'asset="${asset}.exe"' in runs
+    # Both the executable name and the asset name are derived from the helper,
+    # not re-implemented in shell.
+    assert 'built_name="$(python scripts/build_verifier_binary.py --print-binary-name "${ASSET_OS}")"' in runs
+    assert 'asset="$(python scripts/build_verifier_binary.py --print-asset-name "${ASSET_OS}" "${ASSET_ARCH}")"' in runs
+    assert 'asset="farna-verifier-${VERIFIER_VERSION}' not in runs
+    assert 'built="${built}.exe"' not in runs
+    assert 'asset="${asset}.exe"' not in runs
     assert 'mv -- "$built" "dist/release/${asset}"' in runs
     assert 'echo "BINARY_PATH=dist/release/${asset}"' in runs
     assert 'checksum_file.write_text(f"{digest}  {asset}\\n"' in runs
@@ -353,10 +414,8 @@ def test_the_signing_steps_are_gated_on_their_secret_groups_in_three_cases() -> 
     job = workflow["jobs"]["build-and-smoke"]
     text = WORKFLOW.read_text(encoding="utf-8")
 
-    # Credential owner and exact secret names are documented in the workflow.
-    assert "Credential owner: Duncan Tait" in text
     for secret in EXPECTED_CALL_SECRETS:
-        assert secret in text, f"{secret} is not documented/named in verifier-binaries.yml"
+        assert secret in text, f"{secret} is not named in verifier-binaries.yml"
 
     windows = _step_named(job, "Sign the Windows binary and verify the Authenticode signature")
     assert windows["if"] == "matrix.os_name == 'windows'"
@@ -364,18 +423,25 @@ def test_the_signing_steps_are_gated_on_their_secret_groups_in_three_cases() -> 
     assert windows["env"] == {
         "WINDOWS_CERT_PFX_BASE64": "${{ secrets.WINDOWS_CERT_PFX_BASE64 }}",
         "WINDOWS_CERT_PASSWORD": "${{ secrets.WINDOWS_CERT_PASSWORD }}",
+        "REQUIRE_SIGNING": "${{ inputs.require_signing }}",
     }
     win_script = windows["run"]
 
-    # Case 1 - the WHOLE Windows group is empty: loud warning, continue unsigned.
+    # Case 1 - the WHOLE Windows group is empty: require_signing true fails
+    # loudly; require_signing false warns loudly and continues unsigned.
     assert "$hasPfx = -not [string]::IsNullOrWhiteSpace($pfxBase64)" in win_script
     assert "$hasPassword = -not [string]::IsNullOrEmpty($pfxPassword)" in win_script
     all_empty_open = "if (-not $hasPfx -and -not $hasPassword) {"
     assert all_empty_open in win_script
-    all_empty_branch = win_script[win_script.index(all_empty_open) :]
-    all_empty_branch = all_empty_branch[: all_empty_branch.index("}")]
+    partial_open = "if (-not $hasPfx -or -not $hasPassword) {"
+    all_empty_branch = win_script[win_script.index(all_empty_open) : win_script.index(partial_open)]
+    required_branch = all_empty_branch[all_empty_branch.index("if ($env:REQUIRE_SIGNING -eq 'true') {") : all_empty_branch.index('Write-Host "::warning::')]
+    assert "::error::" in required_branch
+    assert "require_signing is true" in required_branch
+    assert "exit 1" in required_branch
     assert "::warning::" in all_empty_branch
-    assert "published UNSIGNED" in all_empty_branch
+    assert "require_signing is false" in all_empty_branch
+    assert "UNSIGNED" in all_empty_branch
     assert "exit 0" in all_empty_branch
 
     # Case 2 - ANY secret present but the group incomplete: fail loudly.
@@ -408,16 +474,25 @@ def test_the_signing_steps_are_gated_on_their_secret_groups_in_three_cases() -> 
     macos = _step_named(job, "Sign and notarize the macOS binary and verify signature and notarization")
     assert macos["if"] == "matrix.os_name == 'macos'"
     assert macos["shell"] == "bash"
-    assert macos["env"] == {name: f"${{{{ secrets.{name} }}}}" for name in MACOS_SECRETS}
+    assert macos["env"] == {
+        **{name: f"${{{{ secrets.{name} }}}}" for name in MACOS_SECRETS},
+        "REQUIRE_SIGNING": "${{ inputs.require_signing }}",
+    }
     mac_script = macos["run"]
 
-    # Case 1 - the WHOLE macOS group is empty: loud warning, continue unsigned.
+    # Case 1 - the WHOLE macOS group is empty: require_signing true fails
+    # loudly; require_signing false warns loudly and continues unsigned.
     assert "macos_secrets=(MACOS_DEVELOPER_ID_P12_BASE64 MACOS_DEVELOPER_ID_P12_PASSWORD MACOS_NOTARY_APPLE_ID MACOS_NOTARY_TEAM_ID MACOS_NOTARY_PASSWORD)" in mac_script
     all_empty_mac = 'if [ "$has_any" -eq 0 ]; then'
     assert all_empty_mac in mac_script
     mac_empty_start = mac_script.index(all_empty_mac)
-    mac_empty_branch = mac_script[mac_empty_start : mac_script.index("\nfi\n", mac_empty_start)]
+    mac_empty_branch = mac_script[mac_empty_start : mac_script.index('for name in "${macos_secrets[@]}"; do', mac_empty_start)]
+    required_mac = mac_empty_branch[mac_empty_branch.index('if [ "${REQUIRE_SIGNING}" = "true" ]; then') : mac_empty_branch.index('echo "::warning::')]
+    assert "::error::" in required_mac
+    assert "require_signing is true" in required_mac
+    assert "exit 1" in required_mac
     assert "::warning::" in mac_empty_branch
+    assert "require_signing is false" in mac_empty_branch
     assert "UNSIGNED and NOT NOTARIZED" in mac_empty_branch
     assert "exit 0" in mac_empty_branch
 
@@ -432,8 +507,6 @@ def test_the_signing_steps_are_gated_on_their_secret_groups_in_three_cases() -> 
     # Case 3 - complete: sign with the entitlements and hardened runtime, add the
     # temporary keychain to the search list and pass --keychain, verify, notarize.
     assert "com.apple.security.cs.disable-library-validation" in mac_script
-    assert "PyInstaller one-file" in mac_script
-    assert "loads them at run time" in mac_script
     assert 'security list-keychains -d user -s "$keychain"' in mac_script
     assert '--entitlements "$entitlements"' in mac_script
     assert "--options runtime" in mac_script
@@ -453,16 +526,13 @@ def test_the_signing_steps_are_gated_on_their_secret_groups_in_three_cases() -> 
     # passed on a command line (the base64 blob is read from os.environ).
     assert 'os.environ["MACOS_DEVELOPER_ID_P12_BASE64"]' in mac_script
     assert '"$MACOS_DEVELOPER_ID_P12_BASE64"' not in mac_script
-    # Stapling is documented as unsupported for a bare Mach-O executable.
-    assert "Stapling is deliberately not attempted on the bare Mach-O executable" in text
-    assert "Gatekeeper validates the" in text
-    # Where a tool only accepts a password argument, the residual is recorded.
-    assert "security import -P" in text
-    assert "notarytool submit --password" in text
 
     # No secret literal is hard-coded: every secret-bearing env value is an expression.
     for step in (windows, macos):
-        for value in step["env"].values():
+        for key, value in step["env"].items():
+            if key == "REQUIRE_SIGNING":
+                assert value == "${{ inputs.require_signing }}"
+                continue
             assert re.fullmatch(r"\$\{\{ secrets\.[A-Z0-9_]+ \}\}", value), value
     assert "BEGIN CERTIFICATE" not in text
     assert "BEGIN PRIVATE KEY" not in text
@@ -479,7 +549,11 @@ def test_the_release_triggers_and_concurrency_isolate_it_from_pr_and_main_pushes
 
     release_concurrency = workflow["concurrency"]
     assert release_concurrency["cancel-in-progress"] is False
-    assert str(release_concurrency["group"]).startswith("verifier-release-")
+    # One constant group: a tag push and a workflow_dispatch (whatever prefix
+    # spelling the input used) share the same key, so the same version can never
+    # run twice concurrently.
+    assert release_concurrency["group"] == "verifier-release"
+    assert "${{" not in str(release_concurrency["group"])
     assert "verifier-ci" not in str(release_concurrency["group"])
 
     ci_concurrency = _load_workflow(CI_WORKFLOW)["concurrency"]
@@ -492,39 +566,72 @@ def test_the_release_triggers_and_concurrency_isolate_it_from_pr_and_main_pushes
     assert "concurrency" not in _workflow()
 
 
-def test_the_release_workflow_asserts_the_tag_equals_tool_version_and_uses_the_tag_ref() -> None:
-    """The release asserts version equality first and passes the tag ref explicitly."""
+def test_the_release_workflow_asserts_tool_version_and_passes_the_resolved_sha_not_the_tag() -> None:
+    """verify-version normalises the input, resolves the tag ONCE to a commit SHA, proves it on main, and passes that SHA on."""
     workflow = _load_workflow(RELEASE_WORKFLOW)
     job = workflow["jobs"]["verify-version"]
     assert job["outputs"]["version"] == "${{ steps.check.outputs.version }}"
-    assert job["outputs"]["ref"] == "${{ steps.check.outputs.ref }}"
+    assert job["outputs"]["sha"] == "${{ steps.check.outputs.sha }}"
+    assert "ref" not in job["outputs"]
+
+    tagref = _step_named(job, "Resolve the requested tag ref")
+    assert tagref["id"] == "tagref"
+    assert "github.ref_name" in str(tagref["env"]["REQUESTED_VERSION"])
+    assert "inputs.version" in str(tagref["env"]["REQUESTED_VERSION"])
+    normalise = tagref["run"]
+    # Normalises the same prefixes as --check-release-version before building the tag ref.
+    assert 'raw="${raw#refs/tags/}"' in normalise
+    assert 'raw="${raw#verifier-v}"' in normalise
+    assert 'echo "tag_ref=refs/tags/verifier-v${raw}" >> "$GITHUB_OUTPUT"' in normalise
 
     checkout = next(step for step in job["steps"] if str(step.get("uses", "")).startswith("actions/checkout@"))
-    assert "refs/tags/verifier-v{0}" in str(checkout["with"]["ref"])
-    assert "persist-credentials" in checkout["with"]
+    assert checkout["with"]["ref"] == "${{ steps.tagref.outputs.tag_ref }}"
     assert checkout["with"]["persist-credentials"] is False
+    assert checkout["with"]["fetch-depth"] == 0
 
-    check = _step_named(job, "Assert the release tag or input equals TOOL_VERSION")
+    check = _step_named(job, "Assert TOOL_VERSION, resolve the immutable commit SHA, and require the committed signing key")
     assert check["id"] == "check"
-    assert "github.ref_name" in str(check["env"]["REQUESTED_VERSION"])
-    assert "inputs.version" in str(check["env"]["REQUESTED_VERSION"])
     script = check["run"]
     assert "python3 scripts/build_verifier_binary.py --check-release-version" in script
     assert "scripts/build_verifier_binary.py --print-release-assets" in script
-    assert 'echo "version=${version}" >> "$GITHUB_OUTPUT"' in script
-    assert 'echo "ref=${tag_ref}" >> "$GITHUB_OUTPUT"' in script
+    # Resolved once to an immutable commit SHA.
+    assert 'sha="$(git rev-parse' in script
+    assert 'echo "sha=${sha}"' in script
+    assert '"$GITHUB_OUTPUT"' in script
+    # And proved reachable from freshly fetched origin/main.
+    assert "git -c" in script
+    assert "fetch --no-tags origin +refs/heads/main:refs/remotes/origin/main" in script
+    assert 'git merge-base --is-ancestor "$sha" refs/remotes/origin/main' in script
+    assert "not reachable from origin/main" in script
 
     build = workflow["jobs"]["build"]
     assert build["uses"] == "./.github/workflows/verifier-binaries.yml"
-    assert build["with"] == {"ref": "${{ needs.verify-version.outputs.ref }}"}
-    assert build["secrets"] == {name: f"${{{{ secrets.{name} }}}}" for name in EXPECTED_CALL_SECRETS}
+    # The build job receives the resolved SHA, never the mutable tag ref.
+    assert build["with"]["ref"] == "${{ needs.verify-version.outputs.sha }}"
+    assert "refs/tags" not in build["with"]["ref"]
+    assert "needs.verify-version.outputs.ref" not in str(build["with"]["ref"])
 
     release = workflow["jobs"]["release"]
     assert release["env"]["TAG"] == "verifier-v${{ needs.verify-version.outputs.version }}"
     assert release["env"]["VERSION"] == "${{ needs.verify-version.outputs.version }}"
     assert release["needs"] == ["verify-version", "build"]
     release_checkout = next(step for step in release["steps"] if str(step.get("uses", "")).startswith("actions/checkout@"))
-    assert release_checkout["with"]["ref"] == "${{ needs.verify-version.outputs.ref }}"
+    assert release_checkout["with"]["ref"] == "${{ needs.verify-version.outputs.sha }}"
+    assert "needs.verify-version.outputs.ref" not in str(release_checkout["with"]["ref"])
+
+
+def test_the_release_fails_before_the_build_when_the_tag_has_no_committed_signing_key() -> None:
+    """A verifier release MUST be signed: the committed public key is checked before the build starts."""
+    workflow = _load_workflow(RELEASE_WORKFLOW)
+    job = workflow["jobs"]["verify-version"]
+    check = _step_named(job, "Assert TOOL_VERSION, resolve the immutable commit SHA, and require the committed signing key")
+    script = check["run"]
+    assert "if [ ! -s release/minisign.pub ]; then" in script
+    assert "the tag has no committed release/minisign.pub; verifier releases require it" in script
+    assert "exit 1" in script.split("if [ ! -s release/minisign.pub ]; then", 1)[1]
+    # The build job depends on verify-version, so this check runs before anything is built.
+    assert workflow["jobs"]["build"]["needs"] == "verify-version"
+    assert workflow["jobs"]["release"]["needs"] == ["verify-version", "build"]
 
 
 def test_the_release_workflow_derives_asset_names_from_the_script_and_attests_each_binary() -> None:
@@ -537,21 +644,24 @@ def test_the_release_workflow_derives_asset_names_from_the_script_and_attests_ea
     assert resolve["id"] == "assets"
     resolve_script = resolve["run"]
     assert "mapfile -t expected < <(python3 scripts/build_verifier_binary.py --print-release-assets)" in resolve_script
-    assert '"${#expected[@]}" -ne 5' in resolve_script
+    # The expected count is derived from the script's output, never a literal.
+    assert "-ne 5" not in resolve_script
+    assert 'if [ "${#expected[@]}" -eq 0 ]; then' in resolve_script
     assert 'paths="${paths}release-assets/${asset}"' in resolve_script
     assert 'echo "paths<<EOF"' in resolve_script
 
-    sums = _step_named(release, "Write SHA256SUMS over the five binaries")
+    sums = _step_named(release, "Write SHA256SUMS over the verifier binaries")
     assert "python3 ../scripts/build_verifier_binary.py --print-release-assets" in sums["run"]
+    assert 'expected_count="$(python3 ../scripts/build_verifier_binary.py --print-release-assets | wc -l)"' in sums["run"]
+    assert 'if [ "$(wc -l < SHA256SUMS)" -ne "$expected_count" ]; then' in sums["run"]
+    assert "-ne 5" not in sums["run"]
     assert 'sha256sum "$asset" >> SHA256SUMS' in sums["run"]
-    assert "wc -l < SHA256SUMS" in sums["run"]
 
     attest = _step_named(release, "Attest each verifier binary with build provenance")
     assert str(attest["uses"]).startswith(f"actions/attest-build-provenance@{ATTEST_ACTION_SHA}")
     assert attest["with"]["subject-path"] == "${{ steps.assets.outputs.paths }}"
     assert "attestations" in release["permissions"]
     assert "id-token" in release["permissions"]
-    assert resolve["id"] == "assets"
     assert names.index("Resolve and verify the expected release assets") < names.index("Attest each verifier binary with build provenance")
 
     publish = _step_named(release, "Create or update the verifier GitHub release")
@@ -563,6 +673,25 @@ def test_the_release_workflow_derives_asset_names_from_the_script_and_attests_ea
     assert "assets=(release-assets/SHA256SUMS release-assets/SHA256SUMS.minisig)" in publish_script
     assert 'assets+=("release-assets/minisign.pub")' in publish_script
     assert "python3 scripts/build_verifier_binary.py --print-release-assets" in publish_script
+
+
+def test_the_verifier_release_is_never_marked_latest_on_create_or_existing_paths() -> None:
+    """A verifier-v* release must never become /releases/latest (the bundle-v* install pointer)."""
+    release = _load_workflow(RELEASE_WORKFLOW)["jobs"]["release"]
+    publish = _step_named(release, "Create or update the verifier GitHub release")
+    script = publish["run"]
+
+    existing_open = 'if gh release view "${TAG}" >/dev/null 2>&1; then'
+    assert existing_open in script
+    existing_branch, new_branch = script[script.index(existing_open) :].split("\nelse\n", maxsplit=1)
+    # Existing release: edit to Latest=false before re-uploading assets.
+    assert 'gh release edit "${TAG}" --latest=false' in existing_branch
+    assert existing_branch.index('gh release edit "${TAG}" --latest=false') < existing_branch.index("gh release upload")
+    # New release: create with --latest=false.
+    create_index = new_branch.index('gh release create "${TAG}"')
+    create_command = new_branch[create_index : new_branch.index("\nfi")]
+    assert "--latest=false" in create_command
+    assert "--verify-tag" in create_command
 
 
 def test_the_release_workflow_proves_the_published_assets_with_the_shipped_auditor_after_upload() -> None:
@@ -602,6 +731,8 @@ def test_the_release_workflow_publishes_a_signed_checksum_list_and_the_committed
 
     stage = _step_named(release, "Stage the committed public key for the release")
     assert "cp -- release/minisign.pub release-assets/minisign.pub" in stage["run"]
+    # Unconditional: the key's presence was enforced before the build.
+    assert "if [ -f release/minisign.pub ]" not in stage["run"]
 
     # The install block is inlined and the release carries the marked blocks.
     install = _step_named(release, "Install the pinned minisign the sign step needs")

@@ -12,57 +12,72 @@
 # signing, so a signed binary that fails to launch fails the job.
 #
 # This workflow is a REUSABLE workflow only (workflow_call); it declares no
-# pull_request trigger and holds the signing steps. A PR-triggered workflow that
-# referenced repository secrets could be exploited by a same-repo PR editing the
-# workflow file, so verifier-ci.yml calls this workflow while passing NO
-# secrets, and verifier-release.yml is the only caller that supplies them.
+# pull_request trigger and holds the signing steps.
+#
+# Signing-secret boundary (FAR-3262): a same-repo pull_request workflow receives
+# repository secrets and runs the PR's own edited workflow file, so "the PR
+# workflow names no secrets" is NOT a control. The control is the GitHub
+# Environment named by the caller's `environment` input: the job below runs in
+# that environment, and verifier-release.yml passes the protected
+# `verifier-release` environment, which MUST be restricted to protected
+# `verifier-v*` tag refs (required reviewers optional) and MUST hold every
+# signing credential as an environment secret, not at repository level:
+# WINDOWS_CERT_PFX_BASE64, WINDOWS_CERT_PASSWORD,
+# MACOS_DEVELOPER_ID_P12_BASE64, MACOS_DEVELOPER_ID_P12_PASSWORD,
+# MACOS_NOTARY_APPLE_ID, MACOS_NOTARY_TEAM_ID, MACOS_NOTARY_PASSWORD and
+# MINISIGN_SECRET_KEY (the last is read directly by verifier-release.yml's
+# release job, never by this reusable workflow). verifier-ci.yml passes the
+# unprotected `verifier-ci` environment (which holds no signing secrets) and
+# require_signing: false, so a PR never reaches the protected environment's
+# secrets even if it edits its workflow file to name that environment: the
+# environment's ref restriction refuses the job on a PR ref.
 #
 # Code signing (FAR-3262): the Windows binary is Authenticode signed and the
-# macOS binaries are Developer ID signed and notarized when their credentials
-# are configured. Credential owner: Duncan Tait. The exact repository secrets
-# are WINDOWS_CERT_PFX_BASE64, WINDOWS_CERT_PASSWORD,
-# MACOS_DEVELOPER_ID_P12_BASE64, MACOS_DEVELOPER_ID_P12_PASSWORD,
-# MACOS_NOTARY_APPLE_ID, MACOS_NOTARY_TEAM_ID and MACOS_NOTARY_PASSWORD (plus
-# MINISIGN_SECRET_KEY, declared so the release caller can pass its full signing
-# set through; SHA256SUMS signing happens in verifier-release.yml).
-# Each signing step is gated on its platform's secret group: when the WHOLE
-# group is empty it emits a loud ::warning:: and continues unsigned; when part
-# of the group is present but the group is incomplete it FAILS loudly; when the
-# group is complete it signs, VERIFIES the signature and fails the job on any
-# verification error.
+# macOS binaries are Developer ID signed and notarized. Each signing step is
+# gated on its platform's secret group: when the WHOLE group is empty it FAILS
+# loudly if require_signing is true (the verifier-release caller), and emits a
+# loud ::warning:: and continues unsigned if require_signing is false (PR CI);
+# when part of the group is present but the group is incomplete it FAILS loudly
+# in both modes; when the group is complete it signs, VERIFIES the signature
+# and fails the job on any verification error.
 name: "Verifier binaries"
 
 on:
   workflow_call:
     inputs:
       ref:
-        description: "Git ref of the commit to build. Required: the caller supplies it explicitly (verifier-ci.yml passes the triggering ref; verifier-release.yml passes the verifier-v<version> tag ref)."
+        description: "Immutable commit ref to build. Required: the caller supplies it explicitly (verifier-ci.yml passes the triggering ref; verifier-release.yml passes the commit SHA that verify-version resolved from the verifier-v<version> tag)."
         required: true
         type: string
+      environment:
+        description: "GitHub Environment this job runs in. verifier-release.yml passes the protected 'verifier-release' environment (restricted to verifier-v* tag refs) that holds the signing secrets as environment secrets; verifier-ci.yml passes the unprotected 'verifier-ci' environment and no signing secrets."
+        required: true
+        type: string
+      require_signing:
+        description: "When true (verifier-release.yml), an all-empty platform signing credential group is a hard failure instead of a warning. When false (verifier-ci.yml), an all-empty group emits a loud warning and continues unsigned so PR CI stays usable without secrets. A half-configured group always fails."
+        required: true
+        type: boolean
     secrets:
       WINDOWS_CERT_PFX_BASE64:
-        description: "Base64-encoded Authenticode code-signing PFX for the Windows verifier binary (credential owner: Duncan Tait). Absent publishes unsigned with a warning."
+        description: "Base64-encoded Authenticode code-signing PFX for the Windows verifier binary. Lives in the caller-named environment, never at repository level."
         required: false
       WINDOWS_CERT_PASSWORD:
-        description: "Password for WINDOWS_CERT_PFX_BASE64 (credential owner: Duncan Tait)."
+        description: "Password for WINDOWS_CERT_PFX_BASE64. Lives in the caller-named environment."
         required: false
       MACOS_DEVELOPER_ID_P12_BASE64:
-        description: "Base64-encoded Developer ID Application P12 for the macOS verifier binaries (credential owner: Duncan Tait). Absent publishes unsigned and notarization-free with a warning."
+        description: "Base64-encoded Developer ID Application P12 for the macOS verifier binaries. Lives in the caller-named environment, never at repository level."
         required: false
       MACOS_DEVELOPER_ID_P12_PASSWORD:
-        description: "Password for MACOS_DEVELOPER_ID_P12_BASE64 (credential owner: Duncan Tait)."
+        description: "Password for MACOS_DEVELOPER_ID_P12_BASE64. Lives in the caller-named environment."
         required: false
       MACOS_NOTARY_APPLE_ID:
-        description: "Apple ID for notarytool (credential owner: Duncan Tait)."
+        description: "Apple ID for notarytool. Lives in the caller-named environment."
         required: false
       MACOS_NOTARY_TEAM_ID:
-        description: "Apple team ID for notarytool (credential owner: Duncan Tait)."
+        description: "Apple team ID for notarytool. Lives in the caller-named environment."
         required: false
       MACOS_NOTARY_PASSWORD:
-        description: "App-specific password for notarytool (credential owner: Duncan Tait)."
-        required: false
-      MINISIGN_SECRET_KEY:
-        description: "Minisign secret key, declared so the release caller can forward its full signing-secret set; this workflow does not sign with it (verifier-release.yml signs SHA256SUMS)."
+        description: "App-specific password for notarytool. Lives in the caller-named environment."
         required: false
 
 permissions:
@@ -81,6 +96,12 @@ jobs:
   build-and-smoke:
     name: Build and smoke ${{ matrix.os_name }} ${{ matrix.arch }}
     runs-on: ${{ matrix.runner }}
+    # The caller names the GitHub Environment this job runs in. verifier-release
+    # passes the protected `verifier-release` environment (restricted to
+    # verifier-v* tag refs; the signing secrets live in it as environment
+    # secrets). verifier-ci passes the unprotected `verifier-ci` environment,
+    # which carries no secrets, so a PR never reaches the signing credentials.
+    environment: ${{ inputs.environment }}
     # macOS notarization can take many minutes; 30 minutes was too tight once
     # notarytool --wait is part of the job.
     timeout-minutes: 60
@@ -153,15 +174,12 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          built="dist/verifier/farna-verifier"
-          if [ "${ASSET_OS}" = "windows" ]; then
-            built="${built}.exe"
-          fi
+          # Both names are derived from the build helper, never re-implemented
+          # in shell, so the release naming rule has one source of truth.
+          built_name="$(python scripts/build_verifier_binary.py --print-binary-name "${ASSET_OS}")"
+          built="dist/verifier/${built_name}"
           test -s "$built"
-          asset="farna-verifier-${VERIFIER_VERSION}-${ASSET_OS}-${ASSET_ARCH}"
-          if [ "${ASSET_OS}" = "windows" ]; then
-            asset="${asset}.exe"
-          fi
+          asset="$(python scripts/build_verifier_binary.py --print-asset-name "${ASSET_OS}" "${ASSET_ARCH}")"
           mkdir -p dist/release
           mv -- "$built" "dist/release/${asset}"
           test -s "dist/release/${asset}"
@@ -171,19 +189,21 @@ jobs:
           } >> "$GITHUB_ENV"
           echo "Binary: dist/release/${asset} (${asset})"
 
-      # FAR-3262: Windows Authenticode signing. Credential owner: Duncan Tait;
-      # secrets WINDOWS_CERT_PFX_BASE64 and WINDOWS_CERT_PASSWORD. The group is
-      # gated as a group: both empty => loud warning and unsigned; one present
-      # without the other => fail loudly; both present => sign, verify, and fail
-      # the job on any error. The PFX is imported into the certificate store with
-      # a SecureString and signed by THUMBPRINT, so the PFX password never
-      # appears on an external process command line (unlike signtool /p).
+      # FAR-3262: Windows Authenticode signing; secrets WINDOWS_CERT_PFX_BASE64
+      # and WINDOWS_CERT_PASSWORD. The group is gated as a group: both empty =>
+      # fail loudly when require_signing is true (verifier-release), or loud
+      # warning and unsigned when require_signing is false (PR CI); one present
+      # without the other => fail loudly in both modes; both present => sign,
+      # verify, and fail the job on any error. The PFX is imported into the
+      # certificate store with a SecureString and signed by THUMBPRINT, so the
+      # PFX password never appears on an external process command line.
       - name: Sign the Windows binary and verify the Authenticode signature
         if: matrix.os_name == 'windows'
         shell: pwsh
         env:
           WINDOWS_CERT_PFX_BASE64: ${{ secrets.WINDOWS_CERT_PFX_BASE64 }}
           WINDOWS_CERT_PASSWORD: ${{ secrets.WINDOWS_CERT_PASSWORD }}
+          REQUIRE_SIGNING: ${{ inputs.require_signing }}
         run: |
           $ErrorActionPreference = 'Stop'
           $pfxBase64 = $env:WINDOWS_CERT_PFX_BASE64
@@ -191,7 +211,11 @@ jobs:
           $hasPfx = -not [string]::IsNullOrWhiteSpace($pfxBase64)
           $hasPassword = -not [string]::IsNullOrEmpty($pfxPassword)
           if (-not $hasPfx -and -not $hasPassword) {
-            Write-Host "::warning::the Windows signing credential group (WINDOWS_CERT_PFX_BASE64, WINDOWS_CERT_PASSWORD) is not configured (credential owner: Duncan Tait); the Windows verifier binary is published UNSIGNED."
+            if ($env:REQUIRE_SIGNING -eq 'true') {
+              Write-Host "::error::the Windows signing credential group (WINDOWS_CERT_PFX_BASE64, WINDOWS_CERT_PASSWORD) is not configured but require_signing is true; refusing to publish an unsigned verifier release binary."
+              exit 1
+            }
+            Write-Host "::warning::the Windows signing credential group (WINDOWS_CERT_PFX_BASE64, WINDOWS_CERT_PASSWORD) is not configured; require_signing is false so the Windows verifier binary is published UNSIGNED."
             exit 0
           }
           if (-not $hasPfx -or -not $hasPassword) {
@@ -239,13 +263,14 @@ jobs:
             Remove-Item -LiteralPath $workDir -Recurse -Force -ErrorAction SilentlyContinue
           }
 
-      # FAR-3262: macOS Developer ID signing and notarization. Credential owner:
-      # Duncan Tait; secrets MACOS_DEVELOPER_ID_P12_BASE64,
-      # MACOS_DEVELOPER_ID_P12_PASSWORD, MACOS_NOTARY_APPLE_ID,
-      # MACOS_NOTARY_TEAM_ID and MACOS_NOTARY_PASSWORD. The group is gated as a
-      # group: all five empty => loud warning and unsigned/un-notarized; any
-      # present with the rest empty => fail loudly; all present => sign, verify
-      # and notarize (status must be Accepted) or fail the job.
+      # FAR-3262: macOS Developer ID signing and notarization; secrets
+      # MACOS_DEVELOPER_ID_P12_BASE64, MACOS_DEVELOPER_ID_P12_PASSWORD,
+      # MACOS_NOTARY_APPLE_ID, MACOS_NOTARY_TEAM_ID and MACOS_NOTARY_PASSWORD.
+      # The group is gated as a group: all five empty => fail loudly when
+      # require_signing is true (verifier-release), or loud warning and
+      # unsigned/un-notarized when require_signing is false (PR CI); any present
+      # with the rest empty => fail loudly in both modes; all present => sign,
+      # verify and notarize (status must be Accepted) or fail the job.
       #
       # Credential handling: the P12 bytes are decoded from an environment
       # variable inside a Python process, never placed on a command line. Two
@@ -274,6 +299,7 @@ jobs:
           MACOS_NOTARY_APPLE_ID: ${{ secrets.MACOS_NOTARY_APPLE_ID }}
           MACOS_NOTARY_TEAM_ID: ${{ secrets.MACOS_NOTARY_TEAM_ID }}
           MACOS_NOTARY_PASSWORD: ${{ secrets.MACOS_NOTARY_PASSWORD }}
+          REQUIRE_SIGNING: ${{ inputs.require_signing }}
         run: |
           set -euo pipefail
           macos_secrets=(MACOS_DEVELOPER_ID_P12_BASE64 MACOS_DEVELOPER_ID_P12_PASSWORD MACOS_NOTARY_APPLE_ID MACOS_NOTARY_TEAM_ID MACOS_NOTARY_PASSWORD)
@@ -282,7 +308,11 @@ jobs:
             if [ -n "${!name:-}" ]; then has_any=1; fi
           done
           if [ "$has_any" -eq 0 ]; then
-            echo "::warning::the macOS signing credential group (MACOS_DEVELOPER_ID_P12_BASE64, MACOS_DEVELOPER_ID_P12_PASSWORD, MACOS_NOTARY_APPLE_ID, MACOS_NOTARY_TEAM_ID, MACOS_NOTARY_PASSWORD) is not configured (credential owner: Duncan Tait); the macOS verifier binary is published UNSIGNED and NOT NOTARIZED."
+            if [ "${REQUIRE_SIGNING}" = "true" ]; then
+              echo "::error::the macOS signing credential group (MACOS_DEVELOPER_ID_P12_BASE64, MACOS_DEVELOPER_ID_P12_PASSWORD, MACOS_NOTARY_APPLE_ID, MACOS_NOTARY_TEAM_ID, MACOS_NOTARY_PASSWORD) is not configured but require_signing is true; refusing to publish an unsigned verifier release binary."
+              exit 1
+            fi
+            echo "::warning::the macOS signing credential group (MACOS_DEVELOPER_ID_P12_BASE64, MACOS_DEVELOPER_ID_P12_PASSWORD, MACOS_NOTARY_APPLE_ID, MACOS_NOTARY_TEAM_ID, MACOS_NOTARY_PASSWORD) is not configured; require_signing is false so the macOS verifier binary is published UNSIGNED and NOT NOTARIZED."
             exit 0
           fi
           for name in "${macos_secrets[@]}"; do
