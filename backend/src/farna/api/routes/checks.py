@@ -1,19 +1,19 @@
 """Check management endpoints.
 
 URLs:
-    POST   /api/v1/checks              — create an check definition (operator or admin)
+    POST   /api/v1/checks              — create a check definition (operator or admin)
     GET    /api/v1/runs/{run_id}/checks — list check results for a run
     POST   /api/v1/checks/compare      — side-by-side comparison of two runs
     GET    /api/v1/checks/coverage     — check coverage map for a pipeline
     POST   /api/v1/checks/from-run     — create check definition from run data (operator or admin)
-    PUT    /api/v1/checks/{check_id}    — update an check definition (operator or admin)
+    PUT    /api/v1/checks/{check_id}    — update a check definition (operator or admin)
     PUT    /api/v1/checks/suites/{suite_id}/alerting — configure regression alerting (admin only)
-    POST   /api/v1/check-datasets      — create an check dataset (admin only)
+    POST   /api/v1/check-datasets      — create a check dataset (admin only)
     GET    /api/v1/check-datasets      — list check datasets
     GET    /api/v1/check-datasets/{id} — get check dataset (team-scoped)
     PATCH  /api/v1/check-datasets/{id} — update check dataset (team-scoped, admin only)
     DELETE /api/v1/check-datasets/{id} — soft-delete check dataset (team-scoped, admin only)
-    POST   /api/v1/check-suites        — create an check suite (admin only)
+    POST   /api/v1/check-suites        — create a check suite (admin only)
     GET    /api/v1/check-suites        — list check suites
     GET    /api/v1/check-suites/{id}   — get check suite (team-scoped)
     PATCH  /api/v1/check-suites/{id}   — update check suite (team-scoped, admin only)
@@ -404,7 +404,7 @@ class PolicyGateCreateRequest(BaseModel):
     #
     # FAR-1750: POST is CREATE-ONLY. An omitted mode defaults to 'automatic'
     # on a fresh create; it never means "inherit from an existing gate",
-    # because a POST onto an check that already has a live gate is refused
+    # because a POST onto a check that already has a live gate is refused
     # with 409. Replacing a gate — including changing its mode — is PUT.
     evaluation_mode: str | None = Field(None, pattern=_POLICY_GATE_EVALUATION_MODE_PATTERN)
 
@@ -479,7 +479,7 @@ async def _create_gate(
 
     FAR-1750 (decision of record): POST creates, PUT replaces. Re-checking for
     a live gate inside the advisory lock (which serialises concurrent creates)
-    means an check that already has a live gate is REFUSED with a typed 409 —
+    means a check that already has a live gate is REFUSED with a typed 409 —
     the caller must PUT. Making POST create-only removes the silent
     ``human → automatic`` downgrade class structurally: there is no replace
     path here that could reset the gate's ``evaluation_mode`` or its
@@ -536,7 +536,7 @@ async def _load_check_or_404(
     check_id: uuid.UUID,
     principal: TenantPrincipal,
 ) -> Check:
-    """Load an check scoped to the principal's org, or raise 404.
+    """Load a check scoped to the principal's org, or raise 404.
 
     Shared by every policy-gate handler so the org-scoped lookup and its
     404 mapping are defined once (also keeps SonarCloud's copy-paste gate
@@ -563,7 +563,7 @@ async def _load_live_gate_or_404(
     check_id: uuid.UUID,
     principal: TenantPrincipal,
 ) -> PolicyGate:
-    """Load the live policy gate for an check, or raise 404.
+    """Load the live policy gate for a check, or raise 404.
 
     Shared by the update / delete / read handlers (see ``_load_check_or_404``
     for the duplication rationale).
@@ -590,7 +590,7 @@ async def _collect_author_warnings(
     check_row: Check,
     check_id: uuid.UUID,
 ) -> list[dict[str, str]]:
-    """Run the FAR-957 §3.2 author-warning checks for an check's evidence keys.
+    """Run the FAR-957 §3.2 author-warning checks for a check's evidence keys.
 
     Advisory only — the checks never block binding. Only ``evidence_key`` is
     recognised (top-level or under ``detection``); a bare ``key`` is too
@@ -656,9 +656,9 @@ async def create_policy_gate(
     session: AsyncSession = Depends(get_db_session),
     principal: TenantPrincipal = require_permission(_CODE_CHECK_DEFINITION_UPDATE),
 ) -> PolicyGateResponse:
-    """Create a PolicyGate for an check (operator or admin).
+    """Create a PolicyGate for a check (operator or admin).
 
-    POST is CREATE-ONLY (FAR-1750, decision of record): an check that already
+    POST is CREATE-ONLY (FAR-1750, decision of record): a check that already
     has a live gate is refused with a typed 409 — updating (including
     changing ``evaluation_mode``) is ``PUT``, which is the single replace
     path. With ``evaluation_mode`` omitted, a fresh create defaults to
@@ -1330,7 +1330,7 @@ async def get_policy_gate(
     session: AsyncSession = Depends(get_db_session),
     principal: TenantPrincipal = require_permission(_CODE_CHECK_LIST),
 ) -> PolicyGateResponse:
-    """Read a PolicyGate for an check.
+    """Read a PolicyGate for a check.
 
     Returns the gate's action and version.  Returns 404 when no gate exists
     (criterion 13).  The gate inherits the check's edit permission — no
@@ -2017,7 +2017,7 @@ async def update_suite_alerting(
     principal: TenantPrincipal = require_permission(_CODE_CHECK_DEFINITION_UPDATE),
     _: TenantPrincipal = require_team_membership_or_admin(resolve_check_suite_team_scope),
 ) -> CheckSuiteAlertingResponse:
-    """Configure regression alerting for an check suite (FAR-379).
+    """Configure regression alerting for a check suite (FAR-379).
 
     Admin only. Sets the suite's ``baseline_window`` / ``minimum_delta`` /
     ``cooldown`` so the Alerting layer knows WHEN and HOW OFTEN to page: a
@@ -2748,7 +2748,7 @@ async def update_check_definition(
     session: AsyncSession = Depends(get_db_session),
     principal: TenantPrincipal = require_permission(_CODE_CHECK_DEFINITION_UPDATE),
 ) -> dict[str, Any]:
-    """Update an check definition. Operator or admin only (FAR-735).
+    """Update a check definition. Operator or admin only (FAR-735).
 
     Reads from the ``checks`` table (chunk 3b cutover).  The update is
     persisted via ``create_or_update_check`` which handles version stamping
@@ -2793,8 +2793,8 @@ async def update_check_definition(
                 _require_gate_action_permission(principal, permission=_PERMISSION_GATE_CREATE)
             current_failure_behaviour = current_gate.action if current_gate is not None else "warn"
             # FAR-939 chunk 12: preserve the live gate's evaluation mode
-            # across an check update — mirrors the failure_behaviour
-            # preservation above (an check edit must not silently reset a
+            # across a check update — mirrors the failure_behaviour
+            # preservation above (a check edit must not silently reset a
             # human-mode gate to automatic).
             current_evaluation_mode = current_gate.evaluation_mode if current_gate is not None else "automatic"
 
@@ -2981,7 +2981,7 @@ async def delete_check_definition(
     session: AsyncSession = Depends(get_db_session),
     principal: TenantPrincipal = require_permission(_CODE_CHECK_DEFINITION_DELETE),
 ) -> None:
-    """Delete an check definition. Admin only.
+    """Delete a check definition. Admin only.
 
     Reads from the ``checks`` table (chunk 3b cutover). Two-step soft-delete
     (FAR-309 PR B): a guardrail check is SOFT-deleted (``deleted_at`` /
@@ -3276,7 +3276,7 @@ async def _resolve_finding_record(
     req: ResolveFindingRequest,
     principal: TenantPrincipal,
 ) -> tuple[Any, uuid.UUID]:
-    """Resolve an check result, falling back to a trigger-event finding."""
+    """Resolve a check result, falling back to a trigger-event finding."""
     try:
         finding = await resolve_finding_core(
             session,
@@ -3357,7 +3357,7 @@ async def get_finding(
     session: AsyncSession = Depends(get_db_session),
     principal: TenantPrincipal = require_permission(_CODE_CHECK_LIST),
 ) -> dict[str, Any]:
-    """Read an check result or runless trigger-event guardrail finding."""
+    """Read a check result or runless trigger-event guardrail finding."""
     async with session.begin():
         await set_rls_org(session, principal.organisation_id)
         await set_rls_user_context(session, principal.account_id, principal.org_role)
@@ -3431,7 +3431,7 @@ async def resolve_finding(
     session: AsyncSession = Depends(get_db_session),
     principal: TenantPrincipal = require_permission(_CODE_CHECKS_RESOLVE_FINDING),
 ) -> ResolveFindingResponse:
-    """Resolve an check/guardrail finding.
+    """Resolve a check/guardrail finding.
 
     Marks a finding as accepted, dismissed, superseded, or pending. A
     resolution that OVERRIDES the computed finding (everything except the
@@ -3508,7 +3508,7 @@ async def get_acceptance_rate(
     session: AsyncSession = Depends(get_db_session),
     principal: TenantPrincipal = require_permission(_CODE_CHECKS_GET_ACCEPTANCE_RATE),
 ) -> AcceptanceRateResponse:
-    """Get the acceptance rate for an check/guardrail definition.
+    """Get the acceptance rate for a check/guardrail definition.
 
     Returns the percentage of findings resolved as 'accepted' out of all
     findings with a non-pending resolution. Optional window_days parameter
@@ -3562,7 +3562,7 @@ async def get_mute_policy(
     session: AsyncSession = Depends(get_db_session),
     principal: TenantPrincipal = require_permission(_CODE_CHECKS_MUTE_POLICY),
 ) -> MutePolicyEvaluationResponse:
-    """Get the mute policy evaluation for an check/guardrail definition.
+    """Get the mute policy evaluation for a check/guardrail definition.
 
     Returns whether the definition should be muted based on its acceptance
     rate and configured threshold, along with the current mute status.
@@ -3622,7 +3622,7 @@ async def update_mute_policy(
     session: AsyncSession = Depends(get_db_session),
     principal: TenantPrincipal = require_permission(_CODE_CHECKS_MUTE_POLICY),
 ) -> MutePolicyConfigResponse:
-    """Update the mute policy configuration for an check/guardrail definition.
+    """Update the mute policy configuration for a check/guardrail definition.
 
     Sets the acceptance rate threshold and minimum outcomes required before
     auto-mute is evaluated. Setting either to null disables auto-mute.
@@ -3716,7 +3716,7 @@ async def unmute_definition_endpoint(
     session: AsyncSession = Depends(get_db_session),
     principal: TenantPrincipal = require_permission(_CODE_CHECKS_MUTE_POLICY),
 ) -> MutePolicyConfigResponse:
-    """Manually unmute an check/guardrail definition.
+    """Manually unmute a check/guardrail definition.
 
     Clears the mute status and recomputes the acceptance rate.
     """
@@ -4125,7 +4125,7 @@ async def _check_from_run_source(
         _log.exception("checks.create_check_from_run_first_block_error", extra={"org_id": str(principal.organisation_id)})
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail="An unexpected error occurred while creating an check from run output.",
+            detail="An unexpected error occurred while creating a check from run output.",
         ) from None
 
 
@@ -4237,7 +4237,7 @@ async def _insert_check_definition(
         _log.exception("checks.create_check_from_run_second_block_error", extra={"org_id": str(principal.organisation_id)})
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail="An unexpected error occurred while creating an check from run output.",
+            detail="An unexpected error occurred while creating a check from run output.",
         ) from None
 
 
@@ -4263,7 +4263,7 @@ async def create_check_from_run(
     session: AsyncSession = Depends(get_db_session),
     principal: TenantPrincipal = require_permission(_CODE_CHECK_DEFINITION_CREATE),
 ) -> dict[str, Any]:
-    """Create an check definition pre-populated from run output. Operator or admin (FAR-735)."""
+    """Create a check definition pre-populated from run output. Operator or admin (FAR-735)."""
     _assert_check_definition_write_role(principal, "create")
     run, sample_output = await _check_from_run_source(session, principal, req)
     config_json = _build_check_config_json(req.check_type, sample_output)

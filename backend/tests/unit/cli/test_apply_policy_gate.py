@@ -618,7 +618,16 @@ class TestApplyReport:
 
     @respx.mock
     def test_missing_check_blocks_pipeline_without_writing(self) -> None:
-        routes = _mock_current([], checks=[])
+        respx.get("https://api.test/api/v1/schemas", params={"page": "1", "page_size": "100"}).respond(json={"items": [], "total": 0, "page": 1, "page_size": 100})
+        respx.get(
+            "https://api.test/api/v1/model-backends",
+            params={"page": "1", "page_size": str(PAGE_SIZE), "include_in_dev": "true"},
+        ).respond(json={"items": [], "total": 0, "page": 1, "page_size": PAGE_SIZE})
+        routes = {
+            "pipelines_get": respx.get("https://api.test/api/v1/pipelines", params=_LIST_PARAMS).respond(json={"items": [], "total": 0, "page": 1, "page_size": PAGE_SIZE}),
+        }
+        respx.get("https://api.test/api/v1/agents", params=_LIST_PARAMS).respond(json={"items": [{"id": AGENT_ID, "name": "worker"}], "total": 1, "page": 1, "page_size": PAGE_SIZE})
+        respx.get("https://api.test/api/v1/checks", params=_LIST_PARAMS).respond(json={"items": [], "total": 0, "page": 1, "page_size": PAGE_SIZE})
         config = parse_apply_documents(_GATE_BLOCK)
         with httpx.Client() as client:
             executor = ApplyExecutor("https://api.test", "key", client=client)
@@ -626,4 +635,6 @@ class TestApplyReport:
         blocked = [e for e in report["blocked"] if e["kind"] == KIND_PIPELINE]
         assert len(blocked) == 1
         assert CHECK_ID in blocked[0]["reason"]
-        assert routes["pipelines_post"].call_count == 0
+        assert routes["pipelines_get"].call_count == 1
+        assert not report["created"]
+        assert not report["updated"]
