@@ -418,7 +418,7 @@ class TestSandboxShellSeam:
                 assert written == name
                 log_text = (await provider.read_file(ref, f"/home/user/{name}.log")).decode("utf-8", errors="replace")
                 assert f"{name}_DONE" in log_text
-            assert not (FsPath(provider._workspaces[ref]) / ".modulo-sandbox.cmd").exists()
+            assert not (FsPath(provider._workspaces[ref]) / ".farna-sandbox.cmd").exists()
         finally:
             await provider.destroy_workspace(ref)
 
@@ -430,7 +430,7 @@ class TestSandboxShellSeam:
     ) -> None:
         ref = await provider.create_workspace(spec)
         workspace = FsPath(provider._workspaces[ref])
-        old_name = workspace / ".modulo-sandbox.cmd"
+        old_name = workspace / ".farna-sandbox.cmd"
         outside_dir = tmp_path / "outside-reparse-target"
         outside_dir.mkdir()
         sentinel = outside_dir / "sentinel.txt"
@@ -809,7 +809,7 @@ class TestNetworkPostureMapping:
         # There is no metadata override that could diverge from the resolved
         # egress action — only the resolved spec policy decides.
         spec.egress_policy = "none"
-        spec.workspace_metadata = {"modulo.sandbox.allow_network": "true"}
+        spec.workspace_metadata = {"farna.sandbox.allow_network": "true"}
         assert _config_from_spec(spec).allow_network is False
 
 

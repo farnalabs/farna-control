@@ -73,6 +73,11 @@ MXC_EXECUTOR_ENV = "FARNA_CONTROL_MXC_EXECUTOR"
 #: Marker emitted by a trivial sandboxed execution probe.
 _MXC_PROBE_MARKER = "MXC_PROBE_OK"
 
+#: The container-shaped home directory inside a sandbox workspace. Defined once
+#: here and imported by the local runtime provider (logical -> host path
+#: mapping) and the sandbox-mode validator (managed-input destination checks).
+SANDBOX_HOME = "/home/user"
+
 #: The exact MXC request schema this adapter authors. ``1.0.0`` is the first
 #: stable contract; a spelling mismatch is rejected by the executor.
 MXC_SCHEMA_VERSION = "1.0.0"
@@ -406,11 +411,11 @@ async def _probe_trivial_execution(executor: str, *, platform_label: str, platfo
     missing marker is a typed failure — support is never claimed from a flag the
     binary rejects or from a config it cannot run.
     """
-    with tempfile.TemporaryDirectory(prefix="modulo-mxc-probe-") as probe_dir:
+    with tempfile.TemporaryDirectory(prefix="farna-control-mxc-probe-") as probe_dir:
         request = build_sandbox_request(
             SandboxPolicy(workspace_dir=probe_dir, command_timeout_seconds=_PROBE_TIMEOUT_SECONDS),
             ["/bin/sh", "-c", f"printf %s {_MXC_PROBE_MARKER}"],
-            container_id=f"modulo-mxc-probe-{uuid.uuid4().hex[:8]}",
+            container_id=f"farna-control-mxc-probe-{uuid.uuid4().hex[:8]}",
             platform=platform,
         )
         config_path = str(Path(probe_dir) / "probe-request.json")

@@ -58,6 +58,7 @@ from farna.core.runtime_provider import (
     WorkspaceSpec,
 )
 from farna.core.runtime_provider.process_sandbox import (
+    SANDBOX_HOME,
     ProcessSandbox,
     SandboxExecutorUnavailableError,
     SandboxPolicy,
@@ -70,13 +71,9 @@ _DEFAULT_CMD_TIMEOUT = 300
 #: Bound on how long destroy_workspace waits for active commands to stop.
 _DESTROY_WAIT_TIMEOUT = 30.0
 
-#: The container-shaped ``$HOME`` the node runner writes prompt/input/output
-#: under. Mapped onto the host workspace for the file-I/O primitives.
-_SANDBOX_HOME = "/home/user"
-
 #: Workspace-metadata keys a caller may use to tune the local sandbox.
-_METADATA_READONLY_PATHS = "modulo.sandbox.readonly_paths"
-_METADATA_EXTRA_ENV_PREFIX = "modulo.sandbox.env."
+_METADATA_READONLY_PATHS = "farna.sandbox.readonly_paths"
+_METADATA_EXTRA_ENV_PREFIX = "farna.sandbox.env."
 
 
 @dataclass(frozen=True)
@@ -142,10 +139,10 @@ def _resolve_workspace_path(workspace_dir: str, path: str) -> str:
         raise RuntimeProviderError(f"Invalid workspace path {path!r}")
     workspace = Path(workspace_dir).resolve()
     normalized = path.replace("\\", "/")
-    if normalized == _SANDBOX_HOME:
+    if normalized == SANDBOX_HOME:
         relative = Path()
-    elif normalized.startswith(_SANDBOX_HOME + "/"):
-        relative = Path(normalized[len(_SANDBOX_HOME) + 1 :])
+    elif normalized.startswith(SANDBOX_HOME + "/"):
+        relative = Path(normalized[len(SANDBOX_HOME) + 1 :])
     else:
         if normalized.startswith("/") or _WINDOWS_DRIVE_RE.match(normalized) or Path(path).is_absolute():
             raise RuntimeProviderError(f"Path {path!r} is outside the sandbox workspace; only /home/user/... or workspace-relative paths are allowed")
@@ -169,7 +166,7 @@ def _home_reference_boundary_ok(text: str, index: int) -> bool:
     """True when ``/home/user`` at *index* is a standalone path reference."""
     if index > 0 and (text[index - 1].isalnum() or text[index - 1] in "_/.-"):
         return False
-    end = index + len(_SANDBOX_HOME)
+    end = index + len(SANDBOX_HOME)
     return end >= len(text) or text[end] in _HOME_FOLLOW_CHARS
 
 
@@ -222,8 +219,8 @@ def _rewrite_home_references(text: str, workspace_path: str, platform: str) -> s
                 quote = None
         elif char in ("'", '"'):
             quote = char
-        if text.startswith(_SANDBOX_HOME, index) and _home_reference_boundary_ok(text, index):
-            suffix_start = index + len(_SANDBOX_HOME)
+        if text.startswith(SANDBOX_HOME, index) and _home_reference_boundary_ok(text, index):
+            suffix_start = index + len(SANDBOX_HOME)
             if platform == "win32":
                 token_end = _home_token_end(text, suffix_start, _WINDOWS_TOKEN_DELIMITERS)
                 mapped = _mapped_home_path(workspace_path, text[suffix_start:token_end], platform)
@@ -253,7 +250,7 @@ def _map_logical_paths_in_text(workspace_dir: str, text: str, *, platform: str |
     forward slashes, Windows backslashes), quoted for the target shell so a
     workspace path containing spaces (or non-ASCII) survives intact.
     """
-    if _SANDBOX_HOME not in text:
+    if SANDBOX_HOME not in text:
         return text
     workspace_path = str(Path(workspace_dir).resolve())
     target_platform = sys.platform if platform is None else platform
@@ -562,7 +559,7 @@ class LocalRuntimeProvider(RuntimeProvider):
         workspace_dir = self._require_workspace(provider_ref)
         mapped: dict[str, str] = {}
         for key, value in env.items():
-            if isinstance(value, str) and (value == _SANDBOX_HOME or value.startswith(_SANDBOX_HOME + "/")):
+            if isinstance(value, str) and (value == SANDBOX_HOME or value.startswith(SANDBOX_HOME + "/")):
                 mapped[key] = _resolve_workspace_path(workspace_dir, value)
             else:
                 mapped[key] = value
@@ -619,7 +616,7 @@ class LocalRuntimeProvider(RuntimeProvider):
             command_timeout_seconds=float(effective_timeout),
             extra_env=config.extra_env,
         )
-        container_id = f"modulo-{uuid.uuid4().hex[:16]}"
+        container_id = f"farna-control-{uuid.uuid4().hex[:16]}"
         async with self._semaphore:
             start = time.monotonic()
             try:

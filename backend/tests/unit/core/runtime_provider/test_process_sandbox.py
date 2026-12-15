@@ -1730,7 +1730,7 @@ class TestRealMxcExecutor:
             assert schema_written == "SCHEMA_OK"
             log_text = (await provider.read_file(ref, "/home/user/agent.log")).decode("utf-8", errors="replace")
             assert "NODE_OK" in log_text
-            assert not (spaced_ws / ".modulo-sandbox.cmd").exists()
+            assert not (spaced_ws / ".farna-sandbox.cmd").exists()
         finally:
             await provider.destroy_workspace(ref)
 
