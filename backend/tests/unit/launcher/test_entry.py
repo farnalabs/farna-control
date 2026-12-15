@@ -327,13 +327,12 @@ def test_boot_order_smoke_with_mocked_children(monkeypatch: pytest.MonkeyPatch, 
     assert serve_calls == [("127.0.0.1", 18000)]
 
 
-def test_database_ahead_refuses_before_settings_and_serve(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    """FAR-2659: the startup guard's non-None exit short-circuits the boot.
+def test_readable_skew_is_reported_before_settings_and_the_boot_proceeds(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """ADR 072: readable skew is reported and the boot proceeds, never refused.
 
-    The happy-path smoke test exercises the ``alignment_exit is None`` arc; this
-    pins the other arc: when ``_refuse_on_database_ahead`` returns the distinct
-    status, ``_run_foreground`` must return it WITHOUT building settings,
-    registering SAQ children or serving.
+    The launcher runs the shared alignment reporter before building settings,
+    registering SAQ children or serving; a readable ahead database is reported
+    by that reporter and the boot continues.
     """
     from farna.db import alignment
 
@@ -342,18 +341,21 @@ def test_database_ahead_refuses_before_settings_and_serve(monkeypatch: pytest.Mo
     monkeypatch.delenv("DATABASE_URL", raising=False)
     monkeypatch.delenv("REDIS_URL", raising=False)
     monkeypatch.setattr(alignment, "database_url_from_env", lambda: "postgresql://example/db")
+    reported: list[str] = []
 
-    def _ahead(_url: str) -> alignment.AlignmentResult:
-        raise alignment.DatabaseAheadError("REFUSED: database revision 9999_far_future_release is not known to this release")
+    def _report(url: str) -> alignment.AlignmentResult:
+        reported.append(url)
+        return alignment.check_alignment({"9999_far_future_release"}, {"0379_schema_release_identity"})
 
-    monkeypatch.setattr(alignment, "ensure_release_aligned", _ahead)
+    monkeypatch.setattr(alignment, "ensure_release_aligned", _report)
 
     code = run_start(tmp_path / "data", serve=lambda host, port, stop_event: order.append("serve"))
 
-    assert code == alignment.EXIT_DATABASE_AHEAD
-    assert "settings" not in order
-    assert "saq" not in order
-    assert "serve" not in order
+    assert code == 0
+    assert reported == ["postgresql://example/db"]
+    assert "settings" in order
+    assert "saq" in order
+    assert "serve" in order
     assert "lock-released" in order
 
 

@@ -251,7 +251,8 @@ curl -s -o /dev/null -w '%{http_code}\n' 'https://<your-domain>/install.sh?versi
 - [x] The in-product `farna-control upgrade <target-version>` performs the same
       verified flow: it stages and re-verifies the signed release, rejects a
       mismatched top-level identity, a tampered tarball, a PostgreSQL major
-      mismatch, a schema downgrade and a full disk before swapping, atomically
+      mismatch and a full disk before swapping, reports a readable schema skew
+      (direction and release distance) without refusing, atomically
       re-points `current`, writes an upgrade marker before boot, and prunes old
       versions without removing the referenced one
       (`backend/src/farna/launcher/upgrade.py`;
@@ -259,7 +260,7 @@ curl -s -o /dev/null -w '%{http_code}\n' 'https://<your-domain>/install.sh?versi
       `::test_extract_rejects_mismatched_top_level_identity`,
       `::test_verify_release_stage_refuses_a_tampered_tarball`,
       `::test_perform_upgrade_pg_major_mismatch_refuses`,
-      `::test_perform_upgrade_downgrade_refuses`,
+      `::test_perform_upgrade_reports_skew_without_refusing`,
       `::test_perform_upgrade_disk_preflight_refuses`,
       `::test_prune_versions_keeps_last_two_and_never_the_referenced`).
       <!-- behaviour: native-single-install-08 | tests: backend/tests/unit/launcher/test_upgrade.py::test_perform_upgrade_full_flow -->
