@@ -18,6 +18,22 @@ os.environ.setdefault("FARNA_CONTROL_ADMIN_PASSWORD", "test")
 
 
 @pytest.fixture(autouse=True)
+def _restore_feature_flag_overrides() -> Generator[None, None, None]:
+    """Clear the process-global test-only feature-flag overrides after every test.
+
+    ``FeatureFlagRegistry._overrides`` is class-level, so a ``set_override`` in
+    one unit test leaks into the next test in the same xdist worker and can
+    flip a default-OFF flag (e.g. ``library_collection``) active for an
+    unrelated reader. Restore the clean state after each test and leave the
+    module untouched when the test never imported the registry.
+    """
+    yield
+    module = sys.modules.get("farna.core.feature_flags")
+    if module is not None:
+        module.FeatureFlagRegistry._overrides.clear()
+
+
+@pytest.fixture(autouse=True)
 def _restore_app_dependency_overrides() -> Generator[None, None, None]:
     """Restore FastAPI dependency overrides after every unit test.
 
