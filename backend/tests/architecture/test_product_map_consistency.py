@@ -620,10 +620,7 @@ OWNED_PAGES = {
         "frontend/src/components/LockIcon.vue",
     ),
     "/admin/system/orgs": "frontend/src/views/AdminSystemOrgsView.vue",
-    "/admin/feature-flags": (
-        "frontend/src/views/AdminFeatureFlagsView.vue",
-        "frontend/src/components/shared/FilterBar.vue",
-    ),
+    "/admin/features": ("frontend/src/views/AdminFeaturesView.vue",),
     "/admin/housekeeping": (
         "frontend/src/views/AdminHousekeepingView.vue",
         "frontend/src/components/DbCapacityBanner.vue",

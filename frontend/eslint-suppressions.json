@@ -31,7 +31,7 @@
   },
   "src/__tests__/AdminOrgSettingsView.spec.ts": {
     "@typescript-eslint/no-explicit-any": {
-      "count": 13
+      "count": 9
     }
   },
   "src/__tests__/AdminSpendLimitsView.spec.ts": {
