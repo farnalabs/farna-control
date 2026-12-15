@@ -31,6 +31,7 @@ from farna.api.constants import MSG_RESOURCE_ALREADY_EXISTS
 from farna.api.db_error_handling import raise_session_contract_error
 from farna.api.dependencies import get_db_session
 from farna.api.routes.admin import _raise_bg_pgcode
+from farna.api.scim.errors import SCIM_TYPE_INVALID_SYNTAX, ScimJSONResponse, scim_error_body
 from farna.auth.jwt import TenantPrincipal
 from farna.auth.scim_auth import ScimPrincipal, get_scim_principal, require_scim_feature
 from farna.core.audit_coverage import (
@@ -70,7 +71,6 @@ from farna.db.models.account import Account
 from farna.db.models.team import Team
 from farna.db.rls import set_rls_org
 from farna.scim.schema import (
-    ERROR_SCHEMA_URN,
     GROUP_SCHEMA,
     LIST_RESPONSE_SCHEMA_URN,
     SERVICE_PROVIDER_CONFIG_SCHEMA_URN,
@@ -112,7 +112,16 @@ _SCIM_MACHINE_ACCOUNT_ID = uuid.UUID(int=0)
 _REASON_BREAK_GLASS_PROTECTED = "break_glass_protected"
 
 
-router = APIRouter(prefix="/scim/v2", tags=["scim"])
+# Every SCIM route renders success and failure as ``application/scim+json``;
+# each route's handler is wrapped by ``install_scim_error_rendering`` in
+# ``farna.api.main`` (where the router is mounted) so an exception raised by
+# the handler or any dependency (auth, plan gate, request validation) becomes
+# the one SCIM error document.
+router = APIRouter(
+    prefix="/scim/v2",
+    tags=["scim"],
+    default_response_class=ScimJSONResponse,
+)
 
 
 # ── Helpers ──────────────────────────────────────────────────────────
@@ -121,14 +130,17 @@ router = APIRouter(prefix="/scim/v2", tags=["scim"])
 _log = logging.getLogger(__name__)
 
 
-def _scim_error(status_code: int, detail: str) -> HTTPException:
+def _scim_error(status_code: int, detail: str, scim_type: str | None = None) -> HTTPException:
+    """Build the one SCIM error exception the route wrapper renders.
+
+    The envelope comes from the shared :func:`scim_error_body` builder so the
+    route layer and the renderer cannot drift. ``scim_type`` is the RFC 7644
+    keyword (``invalidFilter``, ``noTarget`` ...) where the failure names one;
+    the wrapper fills a status-appropriate default when it is omitted.
+    """
     return HTTPException(
         status_code=status_code,
-        detail={
-            "schemas": [ERROR_SCHEMA_URN],
-            "detail": detail,
-            "status": str(status_code),
-        },
+        detail=scim_error_body(status_code, detail, scim_type),
     )
 
 
@@ -927,6 +939,7 @@ def _apply_user_patch_ops(account: Account, operations: list[ScimPatchOperation]
             raise _scim_error(
                 status.HTTP_400_BAD_REQUEST,
                 f"Unsupported PATCH operation '{op.op}'. Supported: replace, remove, add",
+                SCIM_TYPE_INVALID_SYNTAX,
             )
         if op.op == "replace":
             op_deactivate, op_activate = _apply_user_replace_op(account, op)
@@ -1607,6 +1620,7 @@ async def patch_group(
                     raise _scim_error(
                         status.HTTP_400_BAD_REQUEST,
                         f"Unsupported PATCH operation '{op.op}'. Supported: replace, remove, add",
+                        SCIM_TYPE_INVALID_SYNTAX,
                     )
                 if op.op == "replace":
                     await _apply_replace_group_op(session, group, op, principal.organisation_id)

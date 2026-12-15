@@ -994,7 +994,21 @@ class ScimRateLimitMiddleware(BaseHTTPMiddleware):
 
     @staticmethod
     def _too_many(retry_after: int, detail: str) -> Response:
-        return ProblemDetail.from_type(ProblemType.RATE_LIMITED, detail=detail).to_response(
+        """Render a SCIM 429 as the RFC 7644 error envelope.
+
+        The limiter sits outside the SCIM router, so it must render the same
+        ``application/scim+json`` error document the router's error rendering
+        produces rather than the application-wide RFC 9457 Problem Details body.
+        The import is local: ``farna.api.scim.errors`` pulls in the SCIM schema
+        registry, and keeping it inside this branch avoids any chance of a
+        module-import cycle between the middleware and the SCIM surface.
+        """
+        from farna.api.scim.errors import SCIM_TYPE_TOO_MANY, scim_error_response
+
+        return scim_error_response(
+            429,
+            detail,
+            scim_type=SCIM_TYPE_TOO_MANY,
             headers={"Retry-After": str(max(1, retry_after))},
         )
 
