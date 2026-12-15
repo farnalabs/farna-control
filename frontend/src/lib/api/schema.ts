@@ -8513,7 +8513,7 @@ export interface paths {
         };
         /**
          * Get Policy Gate
-         * @description Read a PolicyGate for an check.
+         * @description Read a PolicyGate for a check.
          *
          *     Returns the gate's action and version.  Returns 404 when no gate exists
          *     (criterion 13).  The gate inherits the check's edit permission — no
@@ -8548,9 +8548,9 @@ export interface paths {
         put: operations["update_policy_gate_api_v1_checks__check_id__policy_gate_put"];
         /**
          * Create Policy Gate
-         * @description Create a PolicyGate for an check (operator or admin).
+         * @description Create a PolicyGate for a check (operator or admin).
          *
-         *     POST is CREATE-ONLY (FAR-1750, decision of record): an check that already
+         *     POST is CREATE-ONLY (FAR-1750, decision of record): a check that already
          *     has a live gate is refused with a typed 409 — updating (including
          *     changing ``evaluation_mode``) is ``PUT``, which is the single replace
          *     path. With ``evaluation_mode`` omitted, a fresh create defaults to
@@ -8772,7 +8772,7 @@ export interface paths {
         get?: never;
         /**
          * Update Suite Alerting
-         * @description Configure regression alerting for an check suite (FAR-379).
+         * @description Configure regression alerting for a check suite (FAR-379).
          *
          *     Admin only. Sets the suite's ``baseline_window`` / ``minimum_delta`` /
          *     ``cooldown`` so the Alerting layer knows WHEN and HOW OFTEN to page: a
@@ -8887,7 +8887,7 @@ export interface paths {
         get: operations["get_check_definition_api_v1_checks__check_id__get"];
         /**
          * Update Check Definition
-         * @description Update an check definition. Operator or admin only (FAR-735).
+         * @description Update a check definition. Operator or admin only (FAR-735).
          *
          *     Reads from the ``checks`` table (chunk 3b cutover).  The update is
          *     persisted via ``create_or_update_check`` which handles version stamping
@@ -8897,7 +8897,7 @@ export interface paths {
         post?: never;
         /**
          * Delete Check Definition
-         * @description Delete an check definition. Admin only.
+         * @description Delete a check definition. Admin only.
          *
          *     Reads from the ``checks`` table (chunk 3b cutover). Two-step soft-delete
          *     (FAR-309 PR B): a guardrail check is SOFT-deleted (``deleted_at`` /
@@ -8953,7 +8953,7 @@ export interface paths {
         };
         /**
          * Get Finding
-         * @description Read an check result or runless trigger-event guardrail finding.
+         * @description Read a check result or runless trigger-event guardrail finding.
          */
         get: operations["get_finding_api_v1_checks_findings__finding_id__get"];
         put?: never;
@@ -8975,7 +8975,7 @@ export interface paths {
         put?: never;
         /**
          * Resolve Finding
-         * @description Resolve an check/guardrail finding.
+         * @description Resolve a check/guardrail finding.
          *
          *     Marks a finding as accepted, dismissed, superseded, or pending. A
          *     resolution that OVERRIDES the computed finding (everything except the
@@ -9000,7 +9000,7 @@ export interface paths {
         };
         /**
          * Get Acceptance Rate
-         * @description Get the acceptance rate for an check/guardrail definition.
+         * @description Get the acceptance rate for a check/guardrail definition.
          *
          *     Returns the percentage of findings resolved as 'accepted' out of all
          *     findings with a non-pending resolution. Optional window_days parameter
@@ -9024,7 +9024,7 @@ export interface paths {
         };
         /**
          * Get Mute Policy
-         * @description Get the mute policy evaluation for an check/guardrail definition.
+         * @description Get the mute policy evaluation for a check/guardrail definition.
          *
          *     Returns whether the definition should be muted based on its acceptance
          *     rate and configured threshold, along with the current mute status.
@@ -9037,7 +9037,7 @@ export interface paths {
         head?: never;
         /**
          * Update Mute Policy
-         * @description Update the mute policy configuration for an check/guardrail definition.
+         * @description Update the mute policy configuration for a check/guardrail definition.
          *
          *     Sets the acceptance rate threshold and minimum outcomes required before
          *     auto-mute is evaluated. Setting either to null disables auto-mute.
@@ -9056,7 +9056,7 @@ export interface paths {
         put?: never;
         /**
          * Unmute Definition Endpoint
-         * @description Manually unmute an check/guardrail definition.
+         * @description Manually unmute a check/guardrail definition.
          *
          *     Clears the mute status and recomputes the acceptance rate.
          */
@@ -9098,7 +9098,7 @@ export interface paths {
         put?: never;
         /**
          * Create Check From Run
-         * @description Create an check definition pre-populated from run output. Operator or admin (FAR-735).
+         * @description Create a check definition pre-populated from run output. Operator or admin (FAR-735).
          */
         post: operations["create_check_from_run_api_v1_checks_from_run_post"];
         delete?: never;
