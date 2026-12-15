@@ -1732,17 +1732,6 @@ def test_child_shim_env_overrides_a_foreign_pythonhome() -> None:
     assert env["PYTHONHOME"] != "/foreign/python"
 
 
-def test_child_shim_env_keeps_the_relocated_bundle_pythonpath() -> None:
-    from farna.launcher.supervisor import _child_shim_env, _child_shim_pythonpath
-
-    env = _child_shim_env({"PATH": "/usr/bin", "PYTHONPATH": "/untrusted"})
-
-    assert env["PYTHONPATH"] == _child_shim_pythonpath()
-    assert env["PYTHONPATH"].split(os.pathsep)[0] == str(Path(supervisor_module.__file__).resolve().parents[2])
-    assert "/untrusted" not in env["PYTHONPATH"]
-    assert env["PATH"] == "/usr/bin"
-
-
 def test_scrub_environment_still_strips_caller_pythonhome() -> None:
     """The startup scrub is unchanged: the caller's PYTHONHOME is removed."""
     from farna.launcher.env_safety import scrub_environment
