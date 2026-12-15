@@ -56,7 +56,7 @@ def _org_scoped_tables() -> set[str]:
     # ``0351_baseline_rls`` text legitimately does not name it. Its policy shape
     # is pinned by ``tests/integration/test_rls_policy_gate.py`` instead.
     # ``onboarding_dismissal`` is excluded for the same reason: it is created
-    # post-baseline by migration 0379, which enables and forces its RLS with the
+    # post-baseline by migration 0380, which enables and forces its RLS with the
     # org+account isolation policy, so ``0351_baseline_rls`` legitimately does
     # not name it; its policy shape is pinned by the same RLS policy gate.
     return {name for name, table in Base.metadata.tables.items() if "organisation_id" in table.c and name not in {"organisations", "invitations", "onboarding_dismissal"}}
