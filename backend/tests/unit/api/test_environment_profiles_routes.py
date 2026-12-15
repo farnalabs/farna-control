@@ -405,6 +405,32 @@ class TestCreateProfile:
             resp = client.post(self.URL, json=payload)
         assert resp.status_code == 201
 
+    def test_create_local_omitted_network_policy_is_stored_as_deny(self, client: TestClient) -> None:
+        """FAR-3279: an API-created local profile omitting network_policy is DENY, not the schema default outbound."""
+        fake = _fake_profile(provider_type="local", config_json={"sandbox": {"engine": "mxc"}}, network_policy="none")
+        with (
+            patch(f"{_ROUTES}.create_environment_profile") as mock_create,
+            patch(f"{_ROUTES}.set_rls_org"),
+        ):
+            mock_create.return_value = fake
+            resp = client.post(self.URL, json={"name": "local-default-deny", "provider_type": "local", "config_json": {"sandbox": {"engine": "mxc"}}})
+        assert resp.status_code == 201
+        assert mock_create.call_args.kwargs["network_policy"] == "none"
+
+    def test_create_local_explicit_outbound_network_policy_is_honoured(self, client: TestClient) -> None:
+        fake = _fake_profile(provider_type="local", config_json={"sandbox": {"engine": "mxc"}}, network_policy="outbound")
+        with (
+            patch(f"{_ROUTES}.create_environment_profile") as mock_create,
+            patch(f"{_ROUTES}.set_rls_org"),
+        ):
+            mock_create.return_value = fake
+            resp = client.post(
+                self.URL,
+                json={"name": "local-outbound-opt-in", "provider_type": "local", "config_json": {"sandbox": {"engine": "mxc"}}, "network_policy": "outbound"},
+            )
+        assert resp.status_code == 201
+        assert mock_create.call_args.kwargs["network_policy"] == "outbound"
+
     def test_update_profile_invalid_provider_type_returns_422(self, client: TestClient) -> None:
         """The update boundary validates provider_type against the same vocabulary."""
         with (
@@ -542,6 +568,49 @@ class TestUpdateProfile:
             resp = client.put(f"{self.URL}/{_PROFILE_ID}", json={"name": "dup"})
         assert resp.status_code == 409
         assert "already exists" in resp.json()["detail"]
+
+    def test_update_transition_to_local_without_policy_stores_deny(self, client: TestClient) -> None:
+        """FAR-3279: moving a profile to local without supplying network_policy omits it -> deny."""
+        current = _fake_profile(provider_type="e2b", config_json={}, network_policy="outbound")
+        updated = _fake_profile(provider_type="local", config_json={"sandbox": {"engine": "mxc"}}, network_policy="none")
+        with (
+            patch(f"{_ROUTES}.get_environment_profile", new_callable=AsyncMock, return_value=current),
+            patch(f"{_ROUTES}.update_environment_profile", new_callable=AsyncMock, return_value=updated) as mock_update,
+            patch(f"{_ROUTES}.set_rls_org"),
+        ):
+            resp = client.put(
+                f"{self.URL}/{_PROFILE_ID}",
+                json={"provider_type": "local", "config_json": {"sandbox": {"engine": "mxc"}}},
+            )
+        assert resp.status_code == 200
+        assert mock_update.call_args.args[2]["network_policy"] == "none"
+
+    def test_update_local_existing_explicit_outbound_is_preserved(self, client: TestClient) -> None:
+        current = _fake_profile(provider_type="local", config_json={"sandbox": {"engine": "mxc"}}, network_policy="outbound")
+        updated = _fake_profile(provider_type="local", config_json={"sandbox": {"engine": "mxc"}, "timeout_seconds": 120}, network_policy="outbound")
+        with (
+            patch(f"{_ROUTES}.get_environment_profile", new_callable=AsyncMock, return_value=current),
+            patch(f"{_ROUTES}.update_environment_profile", new_callable=AsyncMock, return_value=updated) as mock_update,
+            patch(f"{_ROUTES}.set_rls_org"),
+        ):
+            resp = client.put(
+                f"{self.URL}/{_PROFILE_ID}",
+                json={"config_json": {"sandbox": {"engine": "mxc"}, "timeout_seconds": 120}},
+            )
+        assert resp.status_code == 200
+        assert "network_policy" not in mock_update.call_args.args[2]
+
+    def test_update_local_null_network_policy_is_stored_as_deny(self, client: TestClient) -> None:
+        current = _fake_profile(provider_type="local", config_json={"sandbox": {"engine": "mxc"}}, network_policy="outbound")
+        updated = _fake_profile(provider_type="local", config_json={"sandbox": {"engine": "mxc"}}, network_policy="none")
+        with (
+            patch(f"{_ROUTES}.get_environment_profile", new_callable=AsyncMock, return_value=current),
+            patch(f"{_ROUTES}.update_environment_profile", new_callable=AsyncMock, return_value=updated) as mock_update,
+            patch(f"{_ROUTES}.set_rls_org"),
+        ):
+            resp = client.put(f"{self.URL}/{_PROFILE_ID}", json={"network_policy": None})
+        assert resp.status_code == 200
+        assert mock_update.call_args.args[2]["network_policy"] == "none"
 
     def test_update_local_guard_missing_profile_returns_404(self, client: TestClient) -> None:
         with (
@@ -1086,6 +1155,101 @@ class TestProfileTestEndpoint:
         assert "refused" in body
         assert "networkpolicy" in body
         assert "provisioned" not in body
+
+    def test_profile_test_local_missing_sandbox_setting_streams_failed_without_hub(self, client: TestClient) -> None:
+        fake = _fake_profile(provider_type="local", config_json={}, network_policy="none")
+        hub = self._stub_hub("local")
+        with (
+            patch(f"{_ROUTES}.get_environment_profile", new_callable=AsyncMock, return_value=fake),
+            patch(f"{_ROUTES}.set_rls_org"),
+            patch(f"{_ROUTES}._get_hub", return_value=hub) as mock_get_hub,
+        ):
+            resp = client.post(f"{self.URL}/{_PROFILE_ID}/test")
+        assert resp.status_code == 200
+        assert "failed" in resp.text
+        assert "must declare an OS sandbox" in resp.text
+        assert "provisioned" not in resp.text
+        mock_get_hub.assert_not_called()
+
+    def test_profile_test_local_selected_policy_is_refused_without_hub(self, client: TestClient) -> None:
+        fake = _fake_profile(provider_type="local", config_json={"sandbox": {"engine": "mxc"}}, network_policy="selected")
+        hub = self._stub_hub("local")
+        with (
+            patch(f"{_ROUTES}.get_environment_profile", new_callable=AsyncMock, return_value=fake),
+            patch(f"{_ROUTES}.set_rls_org"),
+            patch(f"{_ROUTES}._get_hub", return_value=hub) as mock_get_hub,
+        ):
+            resp = client.post(f"{self.URL}/{_PROFILE_ID}/test")
+        assert resp.status_code == 200
+        assert "failed" in resp.text
+        assert "cannot enforce" in resp.text
+        assert "provisioned" not in resp.text
+        mock_get_hub.assert_not_called()
+
+    def test_profile_test_local_missing_executor_streams_failed_without_hub(self, client: TestClient) -> None:
+        from farna.core.runtime_provider.process_sandbox import SandboxExecutorUnavailableError
+
+        fake = _fake_profile(provider_type="local", config_json={"sandbox": {"engine": "mxc"}}, network_policy="none")
+        hub = self._stub_hub("local")
+        with (
+            patch(f"{_ROUTES}.get_environment_profile", new_callable=AsyncMock, return_value=fake),
+            patch(f"{_ROUTES}.set_rls_org"),
+            patch(
+                f"{_ROUTES}.discover_executor",
+                new_callable=AsyncMock,
+                side_effect=SandboxExecutorUnavailableError("No OS-sandbox executor found on this host", reason="missing"),
+            ),
+            patch(f"{_ROUTES}._get_hub", return_value=hub) as mock_get_hub,
+        ):
+            resp = client.post(f"{self.URL}/{_PROFILE_ID}/test")
+        assert resp.status_code == 200
+        assert "failed" in resp.text
+        assert "No OS-sandbox executor" in resp.text
+        assert "provisioned" not in resp.text
+        mock_get_hub.assert_not_called()
+
+    @pytest.mark.parametrize(
+        ("network_policy", "expected_spec_egress"),
+        [
+            pytest.param("none", "none", id="none-denied"),
+            pytest.param("outbound", "outbound", id="outbound-explicit"),
+        ],
+    )
+    def test_profile_test_local_uses_platform_probe_and_same_egress_resolution(
+        self,
+        client: TestClient,
+        network_policy: str,
+        expected_spec_egress: str,
+    ) -> None:
+        import sys
+
+        from farna.core.runtime_provider.process_sandbox import SandboxExecutorInfo
+
+        fake = _fake_profile(provider_type="local", config_json={"sandbox": {"engine": "mxc"}}, network_policy=network_policy)
+        hub = self._stub_hub("local")
+        provider = hub.get("local")  # type: ignore[union-attr]
+        with (
+            patch(f"{_ROUTES}.get_environment_profile", new_callable=AsyncMock, return_value=fake),
+            patch(f"{_ROUTES}.set_rls_org"),
+            patch(
+                f"{_ROUTES}.discover_executor",
+                new_callable=AsyncMock,
+                return_value=SandboxExecutorInfo(path="wxc-exec.exe", tier="fake", needs_dacl_augmentation=False),
+            ),
+            patch(f"{_ROUTES}._get_hub", return_value=hub),
+        ):
+            resp = client.post(f"{self.URL}/{_PROFILE_ID}/test")
+        assert resp.status_code == 200
+        assert "command_complete" in resp.text
+        assert "destroyed" in resp.text
+        spec = provider.create_workspace.await_args.args[0]
+        assert spec.egress_policy == expected_spec_egress
+        probe_command = provider.exec_command.await_args.args[1]
+        if sys.platform == "win32":
+            assert probe_command[:3] == ["cmd.exe", "/d", "/c"]
+            assert "echo" in probe_command[3].lower()
+        else:
+            assert probe_command[0] == "echo"
 
     def test_profile_test_unexpected_provider_error_streams_failed(self, client: TestClient) -> None:
         """An unexpected provider error mid-stream surfaces the generic failed

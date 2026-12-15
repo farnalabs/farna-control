@@ -567,16 +567,19 @@ local OS sandbox exists for a Docker-less evaluation or workstation install.
 - **Environment:** the child receives an explicit allowlist (PATH, HOME,
   TEMP/TMP, LANG, and on Windows `SYSTEMROOT`/`LOCALAPPDATA`). It never inherits
   `FERNET_KEY`, `SECRET_KEY`, `DATABASE_URL` or connector/model secrets. The
-  executor process itself (including its `--probe`) gets the same scrubbed
-  launcher environment.
+  executor process itself (including its discovery probe) gets the same
+  scrubbed launcher environment.
 - **Commands:** node_runner asks the provider how to wrap the command and where
   its log goes. The provider maps the workspace paths (`/home/user/...`) and
   the log file into the workspace grant and runs the command in a shell the
-  host actually ships: on Windows a generated `.cmd` wrapper under `cmd.exe
-  /d /c`; on POSIX `bash -c` (falling back to `/bin/sh -c`). **On Windows the
-  node's `agent_command` must be platform-native** (`cmd.exe`/PowerShell
-  syntax) — POSIX-shell-only commands and the Python-based loop-intercept
-  bridge are not available on the Windows local runner.
+  host actually ships: on Windows the mapped command line is passed directly to
+  `cmd.exe /d /s /c` (no wrapper file is written anywhere — not in the
+  agent-writable workspace, so there is no fixed path a pre-seeded reparse point
+  can redirect and concurrent commands cannot collide); on POSIX `bash -c`
+  (falling back to `/bin/sh -c`). **On Windows the node's `agent_command` must
+  be platform-native** (`cmd.exe`/PowerShell syntax) — POSIX-shell-only
+  commands and the Python-based loop-intercept bridge are not available on the
+  Windows local runner.
 - **Path confinement:** every file primitive and the command wrapper confines
   paths to the workspace root: `..` traversal, absolute host paths and
   symlinks/junctions resolving outside the workspace are refused.
@@ -598,13 +601,19 @@ The executor is resolved in this order (shared with the packaging work):
 where the platform binary is `wxc-exec.exe` (Windows), `lxc-exec` (Linux) or
 `mxc-exec-mac` (macOS). A `local` profile must declare
 `config_json.sandbox.engine = "mxc"`; a profile without one cannot be created
-or saved. At dispatch the executor is discovered with `<binary> --probe`; if it
-is missing or unusable the run **fails closed** with a typed error naming the
-binary and the remediation (`SandboxDispatchUnboundError`). There is no
-unsandboxed fallback. `farna-control doctor` and the Runners status route both
-consume the same shared local-runner status vocabulary: **available** (the
-current executor's `--probe` succeeded, within the discovery TTL),
-**executor missing**, or **executor unusable**. The Runners status carries an
+or saved. At dispatch the executor is discovered using the CLI its pinned
+platform binary actually implements: Windows `wxc-exec --probe` (AppContainer
+capability JSON), Linux `lxc-exec --available-backends` (JSON array, requiring
+a `bubblewrap` backend) plus a trivial sandboxed execution probe through
+`--config`, and macOS `mxc-exec-mac` (which has no probe flag) a trivial
+sandboxed execution probe through `--config`. Support is never claimed from a
+flag the binary rejects; if the executor is missing or any probe fails the run
+**fails closed** with a typed error naming the binary and the remediation
+(`SandboxDispatchUnboundError`). There is no unsandboxed fallback.
+`farna-control doctor` and the Runners status route both consume the same
+shared local-runner status vocabulary: **available** (the current executor's
+real platform probe succeeded, within the discovery TTL), **executor missing**,
+or **executor unusable**. The Runners status carries an
 `execution_path` derived from that status so the UI distinguishes a proven
 local sandbox from an executor that failed its probe ("unproven") and from "no
 execution path at all"; availability/proven is never reported without a

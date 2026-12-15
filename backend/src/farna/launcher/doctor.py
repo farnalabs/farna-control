@@ -1953,7 +1953,7 @@ def _probe_legacy_service_unit() -> bool:
 def _local_runner_status_probe() -> Any:
     """Run the ONE shared OS-sandbox status function (live probe) for doctor.
 
-    ``use_cache=False`` forces a fresh ``--probe`` of the current executor;
+    ``use_cache=False`` forces a fresh platform probe of the current executor;
     the vocabulary (available / executor_missing / executor_unusable) is the
     same one the Runners route consumes from ``local_runner_status``.
     """
