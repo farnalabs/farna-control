@@ -977,12 +977,57 @@ def _add_saq_children(supervisor: Any, settings: Any, composed: dict[str, str]) 
 # redis get PATH/HOME/locale/tmp plus nothing else — the operator's full
 # environment (proxy vars, tool config, secrets) must not leak into the
 # bundled daemons. Everything the services need is passed via argv/config.
+#
+# Windows needs more than the POSIX set: the bundled EDB PostgreSQL and the
+# native .NET GarnetServer children require the Windows OS/.NET system
+# variables. Without SystemRoot/USERPROFILE/APPDATA/LOCALAPPDATA/TEMP/TMP the
+# .NET 10 crypto/profile initialisation fails ("The requested service provider
+# could not be loaded or initialized"), and postgres.exe crash-loops without
+# SystemRoot/SystemDrive/WINDIR. These are OS/system variables only — the
+# operator's proxy vars, tool config and secrets stay excluded.
+# Windows environment names are case-insensitive (Python's os.environ
+# normalises them to uppercase, while direct callers may pass mixed case), so
+# the Windows lookup matches names case-insensitively.
 _BUNDLED_ENV_ALLOWLIST: tuple[str, ...] = ("PATH", "HOME", "LANG", "LC_ALL", "TMPDIR")
+
+_WINDOWS_BUNDLED_ENV_ALLOWLIST: tuple[str, ...] = (
+    *_BUNDLED_ENV_ALLOWLIST,
+    "SYSTEMROOT",
+    "SYSTEMDRIVE",
+    "WINDIR",
+    "TEMP",
+    "TMP",
+    "USERPROFILE",
+    "APPDATA",
+    "LOCALAPPDATA",
+    "HOMEDRIVE",
+    "HOMEPATH",
+    "PATHEXT",
+    "COMSPEC",
+    "PROGRAMDATA",
+    "ALLUSERSPROFILE",
+    "PROGRAMFILES",
+    "PROGRAMFILES(X86)",
+    "COMMONPROGRAMFILES",
+    "COMMONPROGRAMFILES(X86)",
+    "NUMBER_OF_PROCESSORS",
+    "PROCESSOR_ARCHITECTURE",
+    "PROCESSOR_IDENTIFIER",
+    "OS",
+    "COMPUTERNAME",
+    "USERNAME",
+    "USERDOMAIN",
+)
 
 
 def _bundled_service_env(base: dict[str, str]) -> dict[str, str]:
     """Allowlisted environment for the bundled postgres/redis children."""
-    return {name: base[name] for name in _BUNDLED_ENV_ALLOWLIST if name in base}
+    from farna.launcher.platform import is_windows
+
+    if not is_windows():
+        return {name: base[name] for name in _BUNDLED_ENV_ALLOWLIST if name in base}
+    upper_base = {name.upper(): value for name, value in base.items()}
+    return {name: upper_base[name] for name in _WINDOWS_BUNDLED_ENV_ALLOWLIST if name in upper_base}
 
 
 def _postgres_child(launcher_state: Any, pgdata: Path, bin_dir: Path, knobs: Any) -> Any:
