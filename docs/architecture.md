@@ -1175,6 +1175,22 @@ contracts. Add a focused architecture test only when the rule is genuinely
 outside import-linter's contract vocabulary, and document the reason beside the
 test.
 
+## Policy decision and enforcement boundary
+
+The Beta reference stack splits policy decisions from enforcement. The policy
+decision point (`backend/src/farna/core/policy_decision/`) lives in the control
+plane and owns policy authoring, policy decisions and their evidence; it records
+each decision with the policy bundle identity, version and canonical digest in
+`policy_decisions`. The read-only contract both sides share lives in
+`backend/src/farna/core/policy_bundle/`. The thin policy enforcement point
+(`backend/src/farna/core/policy_enforcement/`) runs on the runtime or runner
+side, consumes a read-only or baked policy bundle, imports only the bundle
+contract and applies only a control-plane outcome bound to that exact bundle
+version and digest; it performs no policy authoring and owns no policy decision
+store. Architecture tests in
+`backend/tests/architecture/test_policy_decision_boundary.py` enforce that
+boundary.
+
 ## Testing Strategy
 
 | Layer | Tool | Speed | DB |
