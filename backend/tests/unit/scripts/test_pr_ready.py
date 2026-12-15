@@ -491,6 +491,19 @@ def test_multiline_merge_down_revision_is_accepted(tmp_path):
     assert not report.blockers
 
 
+def test_intentional_fork_plus_merge_is_exempt_from_collision(tmp_path):
+    _write_migration(tmp_path, "0001_base.py", "0001", None)
+    fork_a = _write_migration(tmp_path, "0002_a.py", "0002", "0001")
+    fork_b = _write_migration(tmp_path, "0003_b.py", "0003", "0001")
+    merge = f"{mod.MIGRATIONS_PREFIX}0004_merge.py"
+    _write(tmp_path, merge, 'revision: str = "0004"\ndown_revision: tuple[str, str] | None = (\n    "0002",\n    "0003",\n)\n')
+    report = _report(tmp_path)
+
+    mod.check_migration(tmp_path, [fork_a, fork_b, merge], report)
+
+    assert not report.blockers
+
+
 def test_duplicate_migration_revision_is_a_blocker(tmp_path):
     _write_migration(tmp_path, "0001_base.py", "0001", None)
     child = _write_migration(tmp_path, "0002_child.py", "0001", "0001")
@@ -549,6 +562,63 @@ def test_workflow_referencing_a_missing_script_is_a_blocker(tmp_path):
 def test_invalid_workflow_yaml_is_a_blocker(tmp_path):
     rel = ".github/workflows/bad.yml"
     _write(tmp_path, rel, "jobs: [unclosed\n")
+    report = _report(tmp_path)
+
+    mod.check_workflow_contracts(tmp_path, [rel], report)
+
+    assert "workflow" in _checks(report)
+
+
+def test_workflow_ignores_longer_script_paths_and_comment_mentions(tmp_path):
+    _write(tmp_path, "backend/scripts/real.py", "print('ok')\n")
+    rel = ".github/workflows/check.yml"
+    _write(
+        tmp_path,
+        rel,
+        "jobs:\n  check:\n    runs-on: ubuntu-latest\n    steps:\n      - run: |\n          python backend/scripts/real.py\n          pytest tests/unit/scripts/test_missing.py\n          # see dogfood/pipeline-scripts/merge-queue.py\n",
+    )
+    report = _report(tmp_path)
+
+    mod.check_workflow_contracts(tmp_path, [rel], report)
+
+    assert not report.blockers
+
+
+def test_workflow_resolves_job_and_step_working_directory(tmp_path):
+    _write(tmp_path, "backend/scripts/scorer.py", "print('ok')\n")
+    _write(tmp_path, "scripts/root_tool.py", "print('ok')\n")
+    rel = ".github/workflows/check.yml"
+    _write(
+        tmp_path,
+        rel,
+        "jobs:\n"
+        "  scored:\n"
+        "    runs-on: ubuntu-latest\n"
+        "    defaults:\n"
+        "      run:\n"
+        "        working-directory: backend\n"
+        "    steps:\n"
+        "      - run: python scripts/scorer.py\n"
+        "  rooted:\n"
+        "    runs-on: ubuntu-latest\n"
+        "    steps:\n"
+        "      - working-directory: backend\n"
+        "        run: python ../scripts/root_tool.py\n",
+    )
+    report = _report(tmp_path)
+
+    mod.check_workflow_contracts(tmp_path, [rel], report)
+
+    assert not report.blockers
+
+
+def test_workflow_missing_script_under_working_directory_is_a_blocker(tmp_path):
+    rel = ".github/workflows/check.yml"
+    _write(
+        tmp_path,
+        rel,
+        "jobs:\n  scored:\n    runs-on: ubuntu-latest\n    defaults:\n      run:\n        working-directory: backend\n    steps:\n      - run: python scripts/missing.py\n",
+    )
     report = _report(tmp_path)
 
     mod.check_workflow_contracts(tmp_path, [rel], report)
@@ -656,6 +726,17 @@ def test_env_write_inside_try_finally_is_clean(tmp_path):
 
     assert not report.blockers
     assert not [entry for entry in report.advice if entry["check"] == "shared-state"]
+
+
+def test_env_write_only_in_finally_is_advice(tmp_path):
+    rel = "backend/tests/unit/test_leak.py"
+    _write(tmp_path, rel, 'import os\n\ndef test_x():\n    try:\n        pass\n    finally:\n        os.environ["LEAK"] = "1"\n')
+    report = _report(tmp_path)
+
+    mod.scan_shared_state(tmp_path, [rel], report)
+
+    assert not report.blockers
+    assert any(entry["check"] == "shared-state" for entry in report.advice)
 
 
 def test_module_scope_chdir_is_a_blocker(tmp_path):

@@ -76,18 +76,6 @@ _IMPORT_SPECIFIER_RES = (
     re.compile(r"""\brequire\s*\(\s*['"]([^'"]+)['"]"""),
 )
 
-#: Suites that cannot be exercised on a plain workstation. Mirrors the
-#: pre-push affected-tests profile; a deferred suite is reported, never silently
-#: skipped, and never claimed green.
-DEFERRED_SUITES: dict[str, str] = {
-    "integration": "needs Docker/testcontainers",
-    "docker": "needs Docker",
-    "e2e": "needs Playwright browsers and a running app",
-    "bdd": "browser/live-app scenarios; CI runs the self-contained subset",
-    "load": "load suite, not a correctness gate",
-    "conformance": "needs a live Kubernetes cluster",
-}
-
 #: Test roots an advisory history recommendation may name.  A history entry is
 #: never executed and never narrows the static selection.
 HISTORY_TEST_ROOTS = (BACKEND_TESTS_PREFIX, FRONTEND_SRC_PREFIX, "frontend/tests/")
@@ -113,21 +101,13 @@ _VERIFY_TEST_PATH_RE = re.compile(
 #: A positive integer option token with no sign or whitespace.
 _POSITIVE_INT_TOKEN_RE = re.compile(r"[1-9]\d{0,8}", re.ASCII)
 
-#: Static testid literals, mirroring the architecture product-map gate:
-#: plain ``data-testid``, bound single-quoted string, bound template literal,
-#: testid-valued component props (``row-testid`` etc.) and literal-only ternaries.
-_TESTID_LITERAL = re.compile(
-    r"(?<!:)data-testid=\"([a-zA-Z0-9_-]+)\""
-    r"|:data-testid=\"'([a-zA-Z0-9_-]+)'\""
-    r"|:data-testid=\"`([a-zA-Z0-9_-]+)`\""
-)
-_TESTID_ATTR_NAME = r"(?:[A-Za-z][\w-]*(?:testid|test-id)|testid|test-id)"
-_TESTID_ATTR_STATIC = re.compile(rf"""(?<![\w.:@-])({_TESTID_ATTR_NAME})\s*=\s*(?:"([a-zA-Z0-9_-]+)"|'([a-zA-Z0-9_-]+)')""")
-_TESTID_ATTR_BOUND = re.compile(rf"""(?<![\w.:@-])(?:v-bind:|:)({_TESTID_ATTR_NAME})\s*=\s*(?:"([^"]*)"|'([^']*)')""")
-_TESTID_STRING_LITERAL = re.compile(r"""^(?:'([a-zA-Z0-9_-]+)'|"([a-zA-Z0-9_-]+)"|`([a-zA-Z0-9_-]+)`)$""")
-_TESTID_TERNARY = re.compile(
-    r"""^[^?:]+\?\s*(?:'([a-zA-Z0-9_-]+)'|"([a-zA-Z0-9_-]+)"|`([a-zA-Z0-9_-]+)`)"""
-    r"""\s*:\s*(?:'([a-zA-Z0-9_-]+)'|"([a-zA-Z0-9_-]+)"|`([a-zA-Z0-9_-]+)`)$"""
+#: Workflow script references: a path token anchored at a path boundary so a
+#: longer path like ``backend/scripts/foo.py`` or ``tests/unit/scripts/foo.py``
+#: is not misread as a repo-root ``scripts/`` reference. Relative ``./`` and
+#: ``../`` prefixes are preserved and resolved against the job/step cwd.
+_SCRIPT_REF_RE = re.compile(
+    r"(?<![\w./-])(?:\.{1,2}/)*(?:scripts|\.github/scripts)/[A-Za-z0-9_./-]+\.(?:py|sh|ps1)(?![\w.-])",
+    re.ASCII,
 )
 OWNED_PAGES_TEST = "backend/tests/architecture/test_product_map_consistency.py"
 
@@ -379,12 +359,38 @@ def _load_module(path: Path, name: str) -> ModuleType | None:
     return module
 
 
+_SCRIPT_CACHE: dict[Path, ModuleType | None] = {}
+
+
+def _load_script(repo: Path, filename: str, module_name: str) -> ModuleType | None:
+    """Load a sibling script from *repo* or this script's own scripts directory."""
+    candidates = (repo / "scripts" / filename, Path(__file__).resolve().parent / filename)
+    for path in candidates:
+        resolved = path.resolve()
+        if resolved in _SCRIPT_CACHE:
+            module = _SCRIPT_CACHE[resolved]
+        else:
+            try:
+                module = _load_module(path, module_name)
+            except Exception:
+                module = None
+            _SCRIPT_CACHE[resolved] = module
+        if module is not None:
+            return module
+    return None
+
+
 def _load_affected(repo: Path) -> ModuleType | None:
     """Load the repo's own affected-tests discovery module."""
     try:
         return _load_module(repo / "scripts" / "run_affected_tests.py", "pr_ready_affected_tests")
     except Exception:
         return None
+
+
+def _load_affected_for_suites(repo: Path) -> ModuleType | None:
+    """Load the affected-tests module used for suite classification."""
+    return _load_affected(repo) or _load_script(repo, "run_affected_tests.py", "pr_ready_affected_suites")
 
 
 def _changed_test_sources(changed: list[str]) -> list[str]:
@@ -635,10 +641,6 @@ def scan_shared_state(repo: Path, changed: list[str], report: Report) -> None:
         _scan_shared_state_tree(rel, tree, report)
 
 
-def _expression(node: ast.AST) -> ast.AST:
-    return node.value if isinstance(node, ast.Expr) else node
-
-
 def _module_scope_expressions(node: ast.AST) -> Iterator[ast.AST]:
     """Yield expressions executed at import time, including nested blocks.
 
@@ -693,9 +695,26 @@ def _scan_shared_state_tree(rel: str, tree: ast.Module, report: Report) -> None:
             _scan_function_shared_state(rel, node, report, seen_function_findings)
 
 
+def _finally_cleanup_write(function: ast.AST, target: ast.AST, predicate: Callable[[ast.AST], bool]) -> bool:
+    """True when *target* is a finally-block cleanup for a write in the try body."""
+    for node in ast.walk(function):
+        if not isinstance(node, ast.Try) or not node.finalbody:
+            continue
+        in_finally = any(target is nested for stmt in node.finalbody for nested in ast.walk(stmt))
+        if not in_finally:
+            continue
+        if any(predicate(nested) for stmt in node.body for nested in ast.walk(stmt)):
+            return True
+    return False
+
+
+def _unprotected_write(function: ast.AST, target: ast.AST, predicate: Callable[[ast.AST], bool]) -> bool:
+    return not (_inside_try_finally(function, target) or _finally_cleanup_write(function, target, predicate))
+
+
 def _scan_function_shared_state(rel: str, node: ast.FunctionDef | ast.AsyncFunctionDef, report: Report, seen: set[str]) -> None:
     for child in ast.walk(node):
-        if _is_env_write(child) and not _inside_try_finally(node, child) and "env" not in seen:
+        if _is_env_write(child) and _unprotected_write(node, child, _is_env_write) and "env" not in seen:
             seen.add("env")
             report.advise(
                 "shared-state",
@@ -703,7 +722,7 @@ def _scan_function_shared_state(rel: str, node: ast.FunctionDef | ast.AsyncFunct
                 [rel],
                 "Use monkeypatch.setenv/delenv so teardown is automatic, or restore the previous value in a finally block.",
             )
-        if _is_chdir_call(child) and not _inside_try_finally(node, child) and "chdir" not in seen:
+        if _is_chdir_call(child) and _unprotected_write(node, child, _is_chdir_call) and "chdir" not in seen:
             seen.add("chdir")
             report.advise(
                 "shared-state",
@@ -716,7 +735,7 @@ def _scan_function_shared_state(rel: str, node: ast.FunctionDef | ast.AsyncFunct
 def _protected_children(node: ast.AST, protected: bool) -> Iterator[tuple[ast.AST, bool]]:
     for field, value in ast.iter_fields(node):
         children = value if isinstance(value, list) else [value]
-        protected_child = protected or (isinstance(node, ast.Try) and field in {"body", "finalbody"} and bool(node.finalbody))
+        protected_child = protected or (isinstance(node, ast.Try) and field == "body" and bool(node.finalbody))
         for child in children:
             if isinstance(child, ast.AST):
                 yield child, protected_child
@@ -1095,43 +1114,6 @@ def check_locales(repo: Path, changed: list[str], report: Report) -> None:
         report.check("locale", "pass", "literal i18n keys resolve")
 
 
-def _static_testids_in_expression(expression: str) -> set[str]:
-    """The literal testid(s) a bound attribute expression statically names."""
-    stripped = expression.strip()
-    literal = _TESTID_STRING_LITERAL.match(stripped)
-    if literal is not None:
-        return {group for group in literal.groups() if group}
-    ternary = _TESTID_TERNARY.match(stripped)
-    if ternary is not None:
-        return {group for group in ternary.groups() if group}
-    return set()
-
-
-def _static_testids_in_text(text: str) -> set[str]:
-    """Every statically-known testid literal, mirroring the product-map gate.
-
-    Covers plain/bound string/bound template ``data-testid`` and testid-valued
-    component props such as ``row-testid`` / ``prev-testid`` / bare ``testid``
-    (plain value, bound literal or literal-only ternary). A dynamic
-    ``:data-testid`` expression is deliberately not collected: the architecture
-    reverse route guard does not require it either, and it may evaluate to a
-    value the manifest cannot know.
-    """
-    found: set[str] = set()
-    for match in _TESTID_LITERAL.finditer(text):
-        found.update(group for group in match.groups() if group)
-    for match in _TESTID_ATTR_STATIC.finditer(text):
-        if match.group(1) == "data-testid":
-            continue
-        found.update(group for group in match.groups()[1:] if group)
-    for match in _TESTID_ATTR_BOUND.finditer(text):
-        if match.group(1) == "data-testid":
-            continue
-        expression = match.group(2) if match.group(2) is not None else match.group(3)
-        found.update(_static_testids_in_expression(expression))
-    return found
-
-
 def _is_owned_pages_assignment(node: ast.AST) -> bool:
     if not isinstance(node, ast.Assign) or len(node.targets) != 1:
         return False
@@ -1211,14 +1193,15 @@ def _changed_vue_sources(changed: list[str]) -> list[str]:
 
 
 def _new_testids_for_file(repo: Path, rel: str, merge_base: str | None) -> set[str] | None:
+    scanner = _load_script(repo, "testid_scanner.py", "pr_ready_testid_scanner")
     text = _save_text(repo, rel)
-    if text is None:
+    if scanner is None or text is None:
         return None
-    testids = _static_testids_in_text(text)
+    testids = scanner.static_testids_in_text(text)
     if merge_base is not None:
         base_text = _run_git(repo, "show", f"{merge_base}:{rel}", strip=False)
         if base_text is not None:
-            testids -= _static_testids_in_text(base_text)
+            testids -= scanner.static_testids_in_text(base_text)
     return testids
 
 
@@ -1261,6 +1244,10 @@ def check_testids(repo: Path, changed: list[str], report: Report, merge_base: st
     vue_sources = _changed_vue_sources(changed)
     if not vue_sources:
         report.check("testids", "pass", "no changed frontend view or component")
+        return
+    if _load_script(repo, "testid_scanner.py", "pr_ready_testid_scanner") is None:
+        report.defer("testids", "scripts/testid_scanner.py could not be loaded; route-scoped testid check deferred", vue_sources)
+        report.check("testids", "deferred", "scanner unavailable")
         return
     owned_pages = _owned_pages(repo)
     if owned_pages is None:
@@ -1325,48 +1312,40 @@ def _colliding_migrations(existing: dict[str, dict[str, Any]], changed_infos: di
     return others
 
 
-def _revision_and_prefix_messages(rel: str, info: dict[str, Any], existing: dict[str, dict[str, Any]], changed_infos: dict[str, dict[str, Any]]) -> list[str]:
-    messages: list[str] = []
-    revision = info["revision"]
-    duplicate_revisions = _colliding_migrations(existing, changed_infos, rel, lambda other: other["revision"] == revision)
-    if duplicate_revisions:
-        messages.append(f"revision {revision!r} already exists in {duplicate_revisions[0]}")
-    prefix = info["prefix"]
-    if prefix:
-        duplicate_prefixes = _colliding_migrations(existing, changed_infos, rel, lambda other: other["prefix"] == prefix)
-        if duplicate_prefixes:
-            messages.append(f"numeric prefix {prefix} already used by {duplicate_prefixes[0]}")
-    return messages
-
-
-def _parent_messages(rel: str, info: dict[str, Any], existing: dict[str, dict[str, Any]], changed_infos: dict[str, dict[str, Any]], known_revisions: set[str]) -> list[str]:
+def _chain_messages(rel: str, info: dict[str, Any], existing: dict[str, dict[str, Any]], changed_infos: dict[str, dict[str, Any]], known_revisions: set[str]) -> list[str]:
+    """Chain-integrity checks not covered by run_check_migration_heads.py."""
     messages: list[str] = []
     roots = _colliding_migrations(existing, changed_infos, rel, lambda other: other["parent"] is None)
     if info["parents"] == (None,) and roots:
         messages.append(f"creates a second migration root; the existing root is {roots[0]}")
     messages.extend(f"down_revision {parent!r} does not exist" for parent in info["parents"] if parent is not None and parent not in known_revisions)
-    if len(info["parents"]) == 1 and info["parent"] is not None:
-        shared = _colliding_migrations(existing, changed_infos, rel, lambda other: other["parent"] == info["parent"])
-        if shared:
-            messages.append(f"down_revision {info['parent']!r} is already the parent of {shared[0]}")
     return messages
 
 
-def _collision_messages(rel: str, info: dict[str, Any], existing: dict[str, dict[str, Any]], changed_infos: dict[str, dict[str, Any]], known_revisions: set[str]) -> list[str]:
-    return _revision_and_prefix_messages(rel, info, existing, changed_infos) + _parent_messages(rel, info, existing, changed_infos, known_revisions)
-
-
 def check_migration(repo: Path, changed: list[str], report: Report) -> None:
-    """Detect revision/prefix collisions introduced by changed migrations."""
+    """Detect migration collisions and chain breaks introduced by changed migrations.
+
+    Collision detection delegates to ``scripts/run_check_migration_heads.py`` so
+    the pre-commit gate and pr-ready apply the same rules, including its
+    intentional-fork exemption for merge-parent revisions.
+    """
     migrating = [path for path in changed if path.startswith(MIGRATIONS_PREFIX) and path.endswith(".py")]
     if not migrating:
         report.check("migration", "pass", "no migration changed")
+        return
+    checker = _load_script(repo, "run_check_migration_heads.py", "pr_ready_migration_heads")
+    if checker is None:
+        report.defer("migration", "scripts/run_check_migration_heads.py could not be loaded; migration collision check deferred", migrating)
+        report.check("migration", "deferred", "checker unavailable")
         return
     existing = _load_existing_migrations(repo)
     changed_infos, problems = _changed_migrations(repo, migrating, report)
     known_revisions = {info["revision"] for info in existing.values()} | {info["revision"] for info in changed_infos.values()}
     for rel, info in changed_infos.items():
-        problems.extend((rel, message) for message in _collision_messages(rel, info, existing, changed_infos, known_revisions))
+        problems.extend((rel, message) for message in _chain_messages(rel, info, existing, changed_infos, known_revisions))
+    changed_names = [Path(path).name for path in migrating]
+    for name, message in checker.collision_problems(repo / MIGRATIONS_PREFIX, changed_names):
+        problems.append((f"{MIGRATIONS_PREFIX}{name}", message))
     if problems:
         for rel, problem in problems:
             report.blocker("migration", f"{rel}: {problem}", [rel], "Renumber the migration to the next free prefix and point down_revision at the current head; run scripts/run_check_migration_heads.py.")
@@ -1430,25 +1409,72 @@ def _migration_info(text: str, name: str) -> dict[str, Any] | None:
     return {"revision": revision, "parent": parent, "parents": parents, "prefix": prefix_match.group(1) if prefix_match else None}
 
 
-def _step_problems(repo: Path, job_id: str, step: object) -> list[str]:
+def _default_working_directory(defaults: object) -> str | None:
+    if not isinstance(defaults, dict):
+        return ""
+    run = defaults.get("run")
+    if not isinstance(run, dict):
+        return ""
+    value = run.get("working-directory")
+    if not isinstance(value, str) or not value.strip():
+        return ""
+    normalized = value.strip().replace("\\", "/")
+    if normalized in {"${{ github.workspace }}", "${{github.workspace}}"}:
+        return ""
+    return None if "${{" in normalized else normalized
+
+
+def _step_working_directory(step: dict[str, Any], job_cwd: str | None) -> str | None:
+    value = step.get("working-directory")
+    if isinstance(value, str) and value.strip():
+        return _default_working_directory({"run": {"working-directory": value}})
+    return job_cwd
+
+
+def _script_candidates(run: str, working_directory: str | None) -> list[str]:
+    """Return anchored script reference tokens from non-comment run lines."""
+    if working_directory is None:
+        return []
+    tokens: list[str] = []
+    for line in run.splitlines():
+        if line.lstrip().startswith("#"):
+            continue
+        for token in _SCRIPT_REF_RE.findall(line):
+            if token not in tokens:
+                tokens.append(token)
+    return tokens
+
+
+def _script_reference_exists(repo: Path, token: str, working_directory: str) -> bool:
+    normalized = posixpath.normpath(posixpath.join(working_directory, token) if working_directory else token)
+    if normalized in {"..", "."} or normalized.startswith("../"):
+        return True
+    return (repo / normalized).is_file()
+
+
+def _step_problems(repo: Path, job_id: str, step: object, job_cwd: str | None = "") -> list[str]:
     if not isinstance(step, dict):
         return [f"job {job_id!r} has a non-mapping step"]
     problems: list[str] = []
     if "uses" not in step and "run" not in step:
         problems.append(f"job {job_id!r} has a step with neither uses nor run")
-    tokens = re.findall(r"(?:scripts|\.github/scripts)/[A-Za-z0-9_./-]+\.(?:py|sh|ps1)", str(step.get("run", "")))
-    problems.extend(f"step references missing script {token}" for token in tokens if not (repo / token).is_file())
+    working_directory = _step_working_directory(step, job_cwd)
+    run = str(step.get("run", ""))
+    tokens = _script_candidates(run, working_directory)
+    problems.extend(f"step references missing script {token}" for token in tokens if not _script_reference_exists(repo, token, working_directory or ""))
     return problems
 
 
-def _job_problems(repo: Path, job_id: str, job: object) -> list[str]:
+def _job_problems(repo: Path, job_id: str, job: object, workflow_cwd: str | None = "") -> list[str]:
     if not isinstance(job, dict):
         return [f"job {job_id!r} is not a mapping"]
     problems: list[str] = []
     if "runs-on" not in job and "uses" not in job:
         problems.append(f"job {job_id!r} has neither runs-on nor uses")
+    job_default = _default_working_directory(job.get("defaults"))
+    job_cwd = workflow_cwd if job_default == "" else job_default
     for step in job.get("steps") or []:
-        problems.extend(_step_problems(repo, job_id, step))
+        problems.extend(_step_problems(repo, job_id, step, job_cwd))
     return problems
 
 
@@ -1458,9 +1484,10 @@ def _parsed_workflow_problems(repo: Path, parsed: object) -> list[str]:
     jobs = parsed.get("jobs")
     if not isinstance(jobs, dict) or not jobs:
         return ["workflow has no jobs"]
+    workflow_cwd = _default_working_directory(parsed.get("defaults"))
     problems: list[str] = []
     for job_id, job in jobs.items():
-        problems.extend(_job_problems(repo, job_id, job))
+        problems.extend(_job_problems(repo, job_id, job, workflow_cwd))
     return problems
 
 
@@ -1580,27 +1607,28 @@ def history_recommendations(associations: list[dict[str, Any]], changed: list[st
     return sorted(recommendations, key=lambda item: (str(item["file"]), str(item["test"])))
 
 
-def _suite_of(path: str) -> str:
-    parts = Path(path).parts
-    return parts[2] if len(parts) >= 4 else "tests"
-
-
-def verify_boundaries(test_paths: list[str], max_files: int) -> tuple[list[str], list[dict[str, Any]]]:
+def verify_boundaries(test_paths: list[str], max_files: int, repo: Path | None = None) -> tuple[list[str], list[dict[str, Any]]]:
     """Split selected tests into runnable whole files and explicit deferrals."""
+    unique_paths = sorted(set(test_paths))
+    affected = _load_affected_for_suites(repo or Path(__file__).resolve().parent.parent)
+    if affected is None:
+        return [], [{"file": path, "reason": "suite classifier scripts/run_affected_tests.py is unavailable"} for path in unique_paths]
+    deferred_suites = affected._PREPUSH_DEFERRED_SUITES
     runnable: list[str] = []
     deferred: list[dict[str, Any]] = []
-    for path in sorted(set(test_paths)):
+    for path in unique_paths:
         if not path.startswith(BACKEND_TESTS_PREFIX) or not path.endswith(".py"):
             if _is_vitest_spec(path):
                 deferred.append({"file": path, "reason": "frontend Vitest suite deferred to CI; run pnpm --dir frontend exec vitest run <file>"})
             elif _is_e2e_spec(path):
-                deferred.append({"file": path, "reason": f"frontend e2e suite deferred: {DEFERRED_SUITES['e2e']}"})
+                deferred.append({"file": path, "reason": f"frontend e2e suite deferred: {deferred_suites.get('e2e', 'needs Playwright browsers and a running app')}"})
             else:
                 deferred.append({"file": path, "reason": "not a backend pytest file; run the frontend suite in CI"})
             continue
-        reason = DEFERRED_SUITES.get(_suite_of(path))
+        suite = affected._suite_of(path)
+        reason = deferred_suites.get(suite)
         if reason:
-            deferred.append({"file": path, "reason": f"suite [{_suite_of(path)}] deferred: {reason}"})
+            deferred.append({"file": path, "reason": f"suite [{suite}] deferred: {reason}"})
             continue
         runnable.append(path)
     if len(runnable) > max_files:
@@ -1620,7 +1648,7 @@ def run_verify(
 ) -> None:
     """Run selected whole test files serially, bounded by count, time and timeout."""
     report.verify["requested"] = True
-    runnable, deferred = verify_boundaries(test_paths, max_files)
+    runnable, deferred = verify_boundaries(test_paths, max_files, repo=repo)
     if extra_deferred:
         deferred = [*extra_deferred, *deferred]
     report.verify["deferred"] = deferred

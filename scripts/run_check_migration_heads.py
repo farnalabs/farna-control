@@ -127,12 +127,17 @@ def _merge_parent_revisions(content: str) -> set[str]:
     return set(re.findall(r"\"([^\"]+)\"", _slice_parent_block(lines, start)))
 
 
-def _collect_merge_parent_revisions(files: list[str]) -> tuple[set[str], dict[str, str]]:
+def _versions_files(versions_dir: Path) -> list[str]:
+    return sorted(p.name for p in versions_dir.iterdir() if p.name.endswith(".py") and p.name != "__init__.py")
+
+
+def _collect_merge_parent_revisions(files: list[str], versions_dir: Path | None = None) -> tuple[set[str], dict[str, str]]:
     """Return (merge_parent_revisions, file_revisions)."""
+    root = versions_dir if versions_dir is not None else Path(VERSIONS_DIR)
     merge_parent_revisions: set[str] = set()
     file_revisions: dict[str, str] = {}
     for name in files:
-        content = _read(str(Path(VERSIONS_DIR) / name))
+        content = _read(str(root / name))
         m = _RE_REVISION.search(content)
         if m:
             file_revisions[name] = m.group(1)
@@ -146,75 +151,90 @@ def _print_names(names: list[str]) -> None:
         print(f"  - {name}", file=sys.stderr)
 
 
-def _check_duplicate_prefixes(
-    files: list[str], changed: list[str], non_exempt: Callable[[list[str]], list[str]]
-) -> bool:
-    """Check 1: duplicate numeric filename prefixes. Returns True on collision."""
-    by_prefix: dict[str, list[str]] = {}
-    for name in files:
-        m = _RE_PREFIX.match(name)
-        if m:
-            by_prefix.setdefault(m.group(1), []).append(name)
-    failed = False
-    for prefix, raw_names in sorted(by_prefix.items()):
+def _duplicate_groups(
+    by_value: dict[str, list[str]],
+    changed: list[str],
+    non_exempt: Callable[[list[str]], list[str]],
+    kind: str,
+) -> list[tuple[str, str, list[str]]]:
+    groups: list[tuple[str, str, list[str]]] = []
+    for value, raw_names in sorted(by_value.items()):
         names = non_exempt(raw_names)
-        involves_changed = any(n in changed for n in names)
-        if len(names) > 1 and involves_changed:
-            print(f"FAIL: duplicate migration number '{prefix}' used by:", file=sys.stderr)
-            _print_names(names)
-            print(
-                "  > Renumber the one you're adding to the next free sequential number and fix its down_revision.",
-                file=sys.stderr,
-            )
-            failed = True
-    return failed
+        if len(names) > 1 and any(name in changed for name in names):
+            groups.append((kind, value, names))
+    return groups
 
 
-def _check_duplicate_revisions(
-    files: list[str], changed: list[str], non_exempt: Callable[[list[str]], list[str]]
-) -> bool:
-    """Check 2: duplicate revision ids and duplicate down_revision parents.
-
-    Reads file bodies from the module-level ``VERSIONS_DIR`` — the same source
-    ``_collect_merge_parent_revisions`` (which produces the ``non_exempt``
-    exemption) already reads, so the exemption and the collision scan always
-    see the same tree.
-    """
+def _revision_maps(versions_dir: Path, files: list[str]) -> tuple[dict[str, list[str]], dict[str, list[str]]]:
     revisions: dict[str, list[str]] = {}
     down_revisions: dict[str, list[str]] = {}
     for name in files:
-        content = _read(str(Path(VERSIONS_DIR) / name))
-        m = _RE_REVISION.search(content)
-        if m:
-            revisions.setdefault(m.group(1), []).append(name)
-        d = _RE_DOWN_STRING.search(content)
-        if d:
-            down_revisions.setdefault(d.group(1), []).append(name)
+        content = _read(str(versions_dir / name))
+        revision = _RE_REVISION.search(content)
+        if revision:
+            revisions.setdefault(revision.group(1), []).append(name)
+        down = _RE_DOWN_STRING.search(content)
+        if down:
+            down_revisions.setdefault(down.group(1), []).append(name)
+    return revisions, down_revisions
 
-    failed = False
-    for rev, raw_names in sorted(revisions.items()):
-        names = non_exempt(raw_names)
-        involves_changed = any(n in changed for n in names)
-        if len(names) > 1 and involves_changed:
-            print(f"FAIL: duplicate revision id '{rev}' declared in:", file=sys.stderr)
-            _print_names(names)
-            failed = True
 
-    for down, raw_names in sorted(down_revisions.items()):
-        names = non_exempt(raw_names)
-        involves_changed = any(n in changed for n in names)
-        if len(names) > 1 and involves_changed:
-            print(
-                f"FAIL: two migrations both declare down_revision '{down}' - this is an unintended branch:",
-                file=sys.stderr,
-            )
-            _print_names(names)
-            print(
-                "  > The one you're adding needs to be rebased on top of the other (renumber + fix down_revision).",
-                file=sys.stderr,
-            )
-            failed = True
-    return failed
+def _collision_groups(versions_dir: Path, changed: list[str]) -> list[tuple[str, str, list[str]]]:
+    """Return (kind, value, names) collisions involving changed migration files.
+
+    Intentional forks whose own revision appears as a parent in a merge
+    migration's tuple-form down_revision are exempt from every collision arm.
+    """
+    files = _versions_files(versions_dir)
+    merge_parent_revisions, file_revisions = _collect_merge_parent_revisions(files, versions_dir=versions_dir)
+
+    def non_exempt(names: list[str]) -> list[str]:
+        return [name for name in names if not (name in file_revisions and file_revisions[name] in merge_parent_revisions)]
+
+    by_prefix: dict[str, list[str]] = {}
+    for name in files:
+        prefix = _RE_PREFIX.match(name)
+        if prefix:
+            by_prefix.setdefault(prefix.group(1), []).append(name)
+    revisions, down_revisions = _revision_maps(versions_dir, files)
+    return _duplicate_groups(by_prefix, changed, non_exempt, "prefix") + _duplicate_groups(revisions, changed, non_exempt, "revision") + _duplicate_groups(down_revisions, changed, non_exempt, "down_revision")
+
+
+def collision_problems(versions_dir: Path, changed: list[str]) -> list[tuple[str, str]]:
+    """Return (migration filename, problem) for each changed colliding file."""
+    problems: list[tuple[str, str]] = []
+    for kind, value, names in _collision_groups(versions_dir, changed):
+        if kind == "prefix":
+            message = f"duplicate migration number {value!r} also used by {', '.join(names)}"
+        elif kind == "revision":
+            message = f"duplicate revision id {value!r} also declared by {', '.join(names)}"
+        else:
+            message = f"down_revision {value!r} is already the parent of {', '.join(names)}"
+        problems.extend((name, message) for name in names if name in changed)
+    return problems
+
+
+def _print_collision_group(kind: str, value: str, names: list[str]) -> None:
+    if kind == "prefix":
+        print(f"FAIL: duplicate migration number '{value}' used by:", file=sys.stderr)
+        _print_names(names)
+        print(
+            "  > Renumber the one you're adding to the next free sequential number and fix its down_revision.",
+            file=sys.stderr,
+        )
+    elif kind == "revision":
+        print(f"FAIL: duplicate revision id '{value}' declared in:", file=sys.stderr)
+        _print_names(names)
+    else:
+        print(
+            f"FAIL: two migrations both declare down_revision '{value}' - this is an unintended branch:",
+            file=sys.stderr,
+        )
+        _print_names(names)
+        print(
+            "  > The one you're adding needs to be rebased on top of the other (renumber + fix down_revision).",
+            file=sys.stderr,
+        )
 
 
 def _check_multiple_heads(repo_root: str) -> None:
@@ -278,19 +298,11 @@ def _main(argv: list[str] | None = None) -> int:
         # checking every file so the script is still useful ad hoc.
         changed_names = files
 
-    # ---- 0. Merge-parent revisions (intentional forks) ----
-    merge_parent_revisions, file_revisions = _collect_merge_parent_revisions(files)
-
-    def non_exempt(names: list[str]) -> list[str]:
-        return [n for n in names if not (n in file_revisions and file_revisions[n] in merge_parent_revisions)]
-
-    # ---- 1. Duplicate numeric prefixes ----
-    failed_prefixes = _check_duplicate_prefixes(files, changed_names, non_exempt)
-
-    # ---- 2. Duplicate revision / down_revision strings ----
-    failed_revisions = _check_duplicate_revisions(files, changed_names, non_exempt)
-
-    if failed_prefixes or failed_revisions:
+    # ---- 1/2. Collisions (intentional forks exempt) ----
+    groups = _collision_groups(Path(versions_dir), changed_names)
+    if groups:
+        for kind, value, names in groups:
+            _print_collision_group(kind, value, names)
         print(
             "\ncheck-migration-heads: FAILED - resolve the migration collisions above before committing.",
             file=sys.stderr,

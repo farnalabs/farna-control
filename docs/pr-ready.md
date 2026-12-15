@@ -47,15 +47,20 @@ Useful flags: `--base REF` (default `origin/main`), `--repo PATH`,
 - **testids**: static testids in changed views and changed owning
   components must be registered under their route's `elements` inventory in
   `frontend/src/manifest.yaml`, using the owning-view map from
-  `backend/tests/architecture/test_product_map_consistency.py`. Extraction
-  covers plain/bound string/bound template `data-testid` plus testid-valued
-  props such as `row-testid` and literal-only ternaries; only testids new since
-  the merge base are required.
+  `backend/tests/architecture/test_product_map_consistency.py` and the shared
+  `scripts/testid_scanner.py` extraction used by the architecture gate.
+  Extraction covers plain/bound string/bound template `data-testid` plus
+  testid-valued props such as `row-testid` and literal-only ternaries; only
+  testids new since the merge base are required.
 - **migration**: changed migrations must not duplicate a revision id or numeric
   prefix, and each `down_revision` must exist and not already have another
-  child.
+  child. Collision detection delegates to
+  `scripts/run_check_migration_heads.py` (including its intentional-fork
+  exemption for revisions listed as merge-migration parents).
 - **workflow**: changed workflows must parse, declare jobs and steps, and only
-  reference local scripts that exist.
+  reference local scripts that exist. Script references are anchored at a path
+  boundary, shell comment lines are ignored, and relative paths resolve against
+  the workflow/job/step `working-directory`.
 - **shared-state**: `os.environ` writes or `os.chdir` calls at module scope
   (including inside nested top-level `if`/`try`/`with`/`for` blocks) in changed
   unit tests (including `conftest.py`) are blockers; later tests in the same
