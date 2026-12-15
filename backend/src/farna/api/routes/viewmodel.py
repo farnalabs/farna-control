@@ -172,12 +172,16 @@ class PlanFlagInfo(BaseModel):
     either endpoint maps the same field names.
 
     FAR-3311: ``source`` records WHERE the effective ``currently_active`` came
-    from — ``instance`` (a system-level override decided it), ``organisation``
-    (an org ``feature_overrides`` entry decided it) or ``default`` (the
-    tier/entitlement/default state stands). ``currently_active`` folds the org
-    override in, so without ``source`` a client could not tell "disabled on this
-    instance" from "disabled for this organisation"; the remedies differ. It is
-    derived from the same single resolver that produces ``currently_active``.
+    from — ``instance`` (the instance layer decided it: the per-install kill
+    switch ``feature_flag_catalog.is_active = false`` or a system-level test
+    override), ``organisation`` (an org ``feature_overrides`` entry decided it)
+    or ``default`` (the tier/entitlement/default-OFF state stands).
+    ``currently_active`` folds the org override in, so without ``source`` a
+    client could not tell "disabled on this instance" from "disabled for this
+    organisation"; the remedies differ. It is derived from the same single
+    resolver that produces ``currently_active``: instance provenance comes from
+    the instance layer's own availability, not from the folded
+    ``currently_active``.
     """
 
     name: str
