@@ -421,6 +421,13 @@ def test_garnet_pin_falls_back_to_the_pinned_commit_when_the_tag_differs(windows
     assert windows_pins["GARNET_VERSION"] == "v2.2.15"
 
 
+def _write_backend_root(backend_root: Path) -> None:
+    """Write the backend root files staged beside ``backend/src`` (FAR-2346)."""
+    (backend_root / "alembic.ini").write_text("[alembic]\nscript_location = src/farna/db/migrations\n", encoding="utf-8")
+    (backend_root / "pyproject.toml").write_text('[project]\nname = "fixture"\n', encoding="utf-8")
+    (backend_root / "uv.lock").write_text("version = 1\n", encoding="utf-8")
+
+
 @requires_powershell
 def test_offline_staged_payload_contract(tmp_path: Path, repo_root: Path) -> None:
     """The staging function produces the payload layout the launcher expects."""
@@ -428,7 +435,8 @@ def test_offline_staged_payload_contract(tmp_path: Path, repo_root: Path) -> Non
     script = repo_root / "scripts" / "windows" / "build-launcher.ps1"
     fixture = tmp_path / "fixture"
     python_root = fixture / "python"
-    backend_source = fixture / "backend-src"
+    backend_root = fixture / "backend"
+    backend_source = backend_root / "src"
     site_packages = fixture / "site-packages"
     frontend_dist = fixture / "frontend-dist"
     launcher = fixture / LAUNCHER_EXE_NAME
@@ -440,6 +448,7 @@ def test_offline_staged_payload_contract(tmp_path: Path, repo_root: Path) -> Non
     # links it), so every fixture through Invoke-WindowsBundleStaging carries it.
     (python_root / "python3.dll").write_bytes(b"dll")
     (backend_source / "farna" / "__init__.py").write_text("", encoding="utf-8")
+    _write_backend_root(backend_root)
     (site_packages / "modulo_dep" / "__init__.py").write_text("", encoding="utf-8")
     (frontend_dist / "index.html").write_text("ok", encoding="utf-8")
     launcher.write_bytes(b"launcher")
@@ -452,12 +461,84 @@ def test_offline_staged_payload_contract(tmp_path: Path, repo_root: Path) -> Non
         stage / "runtime/bin/python3.exe",
         stage / "runtime/bin/python312.dll",
         stage / "backend/src/farna/__init__.py",
+        stage / "backend/alembic.ini",
+        stage / "backend/pyproject.toml",
+        stage / "backend/uv.lock",
         stage / "runtime/python/Lib/site-packages/modulo_dep/__init__.py",
         stage / "frontend-dist/index.html",
         stage / "bin" / LAUNCHER_EXE_NAME,
     ]
     for path in expected_files:
         assert path.is_file(), path
+    # FAR-2346: the staged Alembic config is byte-identical to the source, so
+    # the boot resolves backend/src/farna/db/migrations from the bundle.
+    assert (stage / "backend/alembic.ini").read_bytes() == (backend_root / "alembic.ini").read_bytes()
+
+
+@requires_powershell
+def test_staging_fails_loudly_when_the_backend_has_no_alembic_ini(tmp_path: Path, repo_root: Path) -> None:
+    """FAR-2346: a backend without alembic.ini must fail staging, not boot later."""
+    assert POWERSHELL is not None  # guaranteed by requires_powershell
+    script = repo_root / "scripts" / "windows" / "build-launcher.ps1"
+    fixture = tmp_path / "fixture"
+    python_root = fixture / "python"
+    backend_source = fixture / "backend" / "src"
+    site_packages = fixture / "site-packages"
+    frontend_dist = fixture / "frontend-dist"
+    launcher = fixture / LAUNCHER_EXE_NAME
+    for directory in (python_root, backend_source / "farna", site_packages, frontend_dist):
+        directory.mkdir(parents=True)
+    (python_root / "python.exe").write_bytes(b"python")
+    (python_root / "python312.dll").write_bytes(b"dll")
+    (python_root / "python3.dll").write_bytes(b"dll")
+    (backend_source / "farna" / "__init__.py").write_text("", encoding="utf-8")
+    (frontend_dist / "index.html").write_text("ok", encoding="utf-8")
+    launcher.write_bytes(b"launcher")
+    stage = tmp_path / "stage"
+
+    result = stage_bundle(script, stage, python_root, backend_source, site_packages, frontend_dist, launcher)
+    assert result.returncode != 0
+    assert "alembic.ini" in result.stderr
+    assert not (stage / "backend/alembic.ini").exists()
+
+
+@requires_powershell
+def test_staging_copies_alembic_ini_even_when_pyproject_and_lock_are_absent(tmp_path: Path, repo_root: Path) -> None:
+    """FAR-2346: only alembic.ini is required; pyproject.toml/uv.lock are optional."""
+    assert POWERSHELL is not None  # guaranteed by requires_powershell
+    script = repo_root / "scripts" / "windows" / "build-launcher.ps1"
+    fixture = tmp_path / "fixture"
+    python_root = fixture / "python"
+    backend_root = fixture / "backend"
+    backend_source = backend_root / "src"
+    site_packages = fixture / "site-packages"
+    frontend_dist = fixture / "frontend-dist"
+    launcher = fixture / LAUNCHER_EXE_NAME
+    for directory in (python_root, backend_source / "farna", site_packages, frontend_dist):
+        directory.mkdir(parents=True)
+    (python_root / "python.exe").write_bytes(b"python")
+    (python_root / "python312.dll").write_bytes(b"dll")
+    (python_root / "python3.dll").write_bytes(b"dll")
+    (backend_source / "farna" / "__init__.py").write_text("", encoding="utf-8")
+    (backend_root / "alembic.ini").write_text("[alembic]\n", encoding="utf-8")
+    (frontend_dist / "index.html").write_text("ok", encoding="utf-8")
+    launcher.write_bytes(b"launcher")
+    stage = tmp_path / "stage"
+
+    result = stage_bundle(script, stage, python_root, backend_source, site_packages, frontend_dist, launcher)
+    assert result.returncode == 0, result.stderr
+    assert (stage / "backend/alembic.ini").is_file()
+    assert not (stage / "backend/pyproject.toml").exists()
+    assert not (stage / "backend/uv.lock").exists()
+
+
+def test_windows_bundle_staging_and_contract_require_backend_alembic_ini(repo_root: Path) -> None:
+    """FAR-2346: the staging contract asserts backend/alembic.ini beside src."""
+    installer_contract = (repo_root / "scripts" / "test-windows-installer.ps1").read_text(encoding="utf-8")
+    assert "backend\\alembic.ini" in installer_contract
+    assert "backend\\pyproject.toml" in installer_contract
+    assert "backend\\uv.lock" in installer_contract
+    assert "staging did not ship the backend root file" in installer_contract.lower()
 
 
 def _stage_payload_sources(fixture: Path) -> tuple[Path, Path]:
@@ -512,7 +593,8 @@ def test_staging_flattens_the_postgres_and_garnet_payload_into_the_resolver_layo
     script = repo_root / "scripts" / "windows" / "build-launcher.ps1"
     fixture = tmp_path / "fixture"
     python_root = fixture / "python"
-    backend_source = fixture / "backend-src"
+    backend_root = fixture / "backend"
+    backend_source = backend_root / "src"
     site_packages = fixture / "site-packages"
     frontend_dist = fixture / "frontend-dist"
     launcher = fixture / LAUNCHER_EXE_NAME
@@ -522,6 +604,7 @@ def test_staging_flattens_the_postgres_and_garnet_payload_into_the_resolver_layo
     (python_root / "python312.dll").write_bytes(b"dll")
     (python_root / "python3.dll").write_bytes(b"dll")
     (backend_source / "farna" / "__init__.py").write_text("", encoding="utf-8")
+    _write_backend_root(backend_root)
     (frontend_dist / "index.html").write_text("ok", encoding="utf-8")
     launcher.write_bytes(b"launcher")
     postgres_root, garnet_publish = _stage_payload_sources(fixture)
@@ -557,6 +640,10 @@ def test_staging_flattens_the_postgres_and_garnet_payload_into_the_resolver_layo
     assert not (stage / "redis").exists()
     assert not (stage / "garnet").exists()
     assert (stage / "bin" / LAUNCHER_EXE_NAME).is_file()
+    # FAR-2346: the backend root files travel beside backend/src.
+    assert (stage / "backend/alembic.ini").is_file()
+    assert (stage / "backend/pyproject.toml").is_file()
+    assert (stage / "backend/uv.lock").is_file()
 
     # The produced tree passes the real build-time gate, which reads the
     # resolver's own requirement tuple.
@@ -591,7 +678,8 @@ def test_staged_bundle_writes_the_runtime_marker_the_installer_requires(tmp_path
     script = repo_root / "scripts" / "windows" / "build-launcher.ps1"
     fixture = tmp_path / "fixture"
     python_root = fixture / "python"
-    backend_source = fixture / "backend-src"
+    backend_root = fixture / "backend"
+    backend_source = backend_root / "src"
     site_packages = fixture / "site-packages"
     frontend_dist = fixture / "frontend-dist"
     launcher = fixture / LAUNCHER_EXE_NAME
@@ -603,6 +691,7 @@ def test_staged_bundle_writes_the_runtime_marker_the_installer_requires(tmp_path
     # links it), so every fixture through Invoke-WindowsBundleStaging carries it.
     (python_root / "python3.dll").write_bytes(b"dll")
     (backend_source / "farna" / "__init__.py").write_text("", encoding="utf-8")
+    _write_backend_root(backend_root)
     (frontend_dist / "index.html").write_text("ok", encoding="utf-8")
     launcher.write_bytes(b"launcher")
     stage = tmp_path / "stage"
@@ -623,8 +712,10 @@ def test_staging_twice_is_byte_identical_and_never_nests(tmp_path: Path, repo_ro
     fixture = tmp_path / "fixture"
     python_root = fixture / "python"
     # Name the backend source ``src`` so the historical push was
-    # Copy-Item -Destination backend/src, which nested backend/src/src.
-    backend_source = fixture / "src"
+    # Copy-Item -Destination backend/src, which nested backend/src/src. Its
+    # parent is the backend root that holds alembic.ini (FAR-2346).
+    backend_root = fixture / "backend"
+    backend_source = backend_root / "src"
     site_packages = fixture / "site-packages"
     frontend_dist = fixture / "frontend-dist"
     launcher = fixture / LAUNCHER_EXE_NAME
@@ -645,6 +736,7 @@ def test_staging_twice_is_byte_identical_and_never_nests(tmp_path: Path, repo_ro
     (python_root / "Lib" / "encodings" / "utf_8.py").write_bytes(b"codec")
     (backend_source / "farna" / "__init__.py").write_text("", encoding="utf-8")
     (backend_source / "farna" / "core" / "engine.py").write_text("engine", encoding="utf-8")
+    _write_backend_root(backend_root)
     (site_packages / "modulo_dep" / "__init__.py").write_text("", encoding="utf-8")
     (frontend_dist / "index.html").write_text("ok", encoding="utf-8")
     (frontend_dist / "assets" / "app.js").write_text("app", encoding="utf-8")
@@ -656,6 +748,7 @@ def test_staging_twice_is_byte_identical_and_never_nests(tmp_path: Path, repo_ro
     initial = snapshot_tree(stage)
     assert initial
     assert (stage / "backend/src/farna/core/engine.py").is_file()
+    assert (stage / "backend/alembic.ini").is_file()
 
     second = stage_bundle(
         script,
