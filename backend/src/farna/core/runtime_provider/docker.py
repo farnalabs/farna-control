@@ -14,6 +14,7 @@ from typing import Any
 
 import aiodocker
 
+from farna.core.egress_broker import assert_no_provider_credentials_in_container
 from farna.core.runtime_provider import ExecProcess, ExecResult, ExecStreamChunk, RuntimeProvider, WorkspaceSpec
 from farna.core.runtime_provider.endpoint_tls import (
     validate_docker_endpoint_tls as _validate_docker_endpoint_tls,
@@ -432,6 +433,10 @@ class DockerRuntimeProvider(RuntimeProvider):
         env = self._build_container_env(spec.labels)
         workspace_labels = self._build_workspace_labels(spec)
         network_mode = self._resolve_network_mode(spec)
+        assert_no_provider_credentials_in_container(
+            environment=spec.labels,
+            configuration={"labels": workspace_labels, "image": image, "network_mode": network_mode},
+        )
 
         # FAR-1036: log when root-user opt-out is used.
         if spec.allow_root_user:

@@ -69,6 +69,10 @@ from farna.core.bundled_runner.profile import (
     TEMPLATE_CONFIG_JSON,
     is_placeholder_bundled_runner_image_ref,
 )
+from farna.core.egress_broker import (
+    assert_no_provider_credentials_in_container,
+    decode_context_files_for_inspection,
+)
 from farna.core.runtime_provider import (
     ExecProcess,
     ProviderNotConfiguredError,
@@ -1180,6 +1184,10 @@ async def _provision_workspace(
         _sandbox_store_dispatch_marker_sandbox,
     )
 
+    assert_no_provider_credentials_in_container(
+        files=decode_context_files_for_inspection(request.context_files),
+        configuration={"rendered_prompt": request.rendered_prompt},
+    )
     attempt_key = await _sandbox_acquire_dispatch_marker(
         session_factory=session_factory,
         claim_lease=request.state.get("_claim_lease"),
@@ -1313,6 +1321,7 @@ async def _resolve_sandbox_envs_with_script_setup(
         sandbox_mode=sandbox_mode,
         env_vars_extra=env_vars_extra,
         runner_bindings=runner_bindings,
+        sandbox_timeout=sandbox_timeout,
     )
 
     script_lease_claimed = False
@@ -1356,6 +1365,7 @@ async def _resolve_sandbox_envs_with_script_setup(
     if issued is not None:
         sandbox_envs["FARNA_CONTROL_API_KEY"] = issued.secret
         sandbox_envs[RUN_CREDENTIAL_PROVENANCE_ENV] = issued.provenance
+    assert_no_provider_credentials_in_container(environment=sandbox_envs)
 
     return sandbox_envs, script_lease_claimed
 

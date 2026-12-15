@@ -81,6 +81,10 @@ from farna.core.capability_scope import filter_run_context_scope
 from farna.core.credential_issuer import (
     RUN_CREDENTIAL_PROVENANCE_ENV,
 )
+from farna.core.egress_broker import (
+    assert_no_provider_credentials_in_container,
+    decode_context_files_for_inspection,
+)
 from farna.core.eval_engine import EvalEngine
 from farna.core.guardrails.loop_intercept import (
     LoopInterceptConfig,
@@ -6604,6 +6608,7 @@ async def _sandbox_provision_and_materialise(
         sandbox = _provisioned.handle
 
         # Phase G: context files (see the helper).
+        assert_no_provider_credentials_in_container(files=decode_context_files_for_inspection(context_files))
         await _sandbox_upload_context_files(
             context_files,
             sandbox_id=_sandbox_id,
@@ -7135,6 +7140,7 @@ async def _sandbox_prepare_exec_environment(
             sandbox_mode=sandbox_mode,
             env_vars_extra=env_vars_extra,
             runner_bindings=_runner_bindings,
+            sandbox_timeout=_exec_ctx.sandbox_timeout,
         )
         sandbox_envs = {**_schema_dir_for_sandbox, **sandbox_envs}
         # FAR-296 Phase 4a: wall-clock spend budget — non-tick path. A very
@@ -7180,6 +7186,7 @@ async def _sandbox_prepare_exec_environment(
         if _issued_credential is not None:
             sandbox_envs["FARNA_CONTROL_API_KEY"] = _issued_credential.secret
             sandbox_envs[RUN_CREDENTIAL_PROVENANCE_ENV] = _issued_credential.provenance
+        assert_no_provider_credentials_in_container(environment=sandbox_envs)
     finally:
         _state.script_lease_claimed = _script_lease_claimed
     return sandbox_envs

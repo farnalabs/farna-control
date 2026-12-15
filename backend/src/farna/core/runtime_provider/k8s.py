@@ -477,6 +477,12 @@ class KubernetesRuntimeProvider(RuntimeProvider):
         annotations: dict[str, str],
     ) -> V1Pod:
         """Assemble the hardened workspace pod spec (Pod Security ``restricted``)."""
+        from farna.core.egress_broker import assert_no_provider_credentials_in_container
+
+        assert_no_provider_credentials_in_container(
+            environment=spec.labels,
+            configuration={"labels": labels, "annotations": annotations, "image": image},
+        )
         # Pod Security "restricted" stamps: uid 1001 + non-root unless the
         # profile explicitly opts in to root (Docker parity, FAR-1036). The
         # root branch deliberately passes NO run_as_* fields (the image's own

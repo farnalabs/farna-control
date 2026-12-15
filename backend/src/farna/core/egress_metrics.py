@@ -15,6 +15,8 @@ METRIC NAMES (stable, closed — never rename, adding a value is semver-visible)
     ``host`` + ``connector_type``.
 ``modulo_egress_rejected_total``  — one per SSRF/egress rejection, labelled
     ``host`` + ``connector_type`` + ``reason``.
+``farna_egress_broker_token_denied_total`` — one per denied broker token,
+    labelled ``reason``.
 
 REASON TAXONOMY (stable, closed)
 ----------------
@@ -64,6 +66,7 @@ DEFAULT_CONNECTOR_TYPE = "unknown"
 # Module-level handles — initialised once by _init().
 _pinned_total: Any = None
 _rejected_total: Any = None
+_broker_token_denied_total: Any = None
 
 
 def _get_meter() -> Any:
@@ -79,9 +82,9 @@ def _get_meter() -> Any:
 
 
 def _init() -> None:
-    global _pinned_total, _rejected_total
+    global _pinned_total, _rejected_total, _broker_token_denied_total
 
-    if _pinned_total is not None and _rejected_total is not None:
+    if _pinned_total is not None and _rejected_total is not None and _broker_token_denied_total is not None:
         return
 
     meter = _get_meter()
@@ -105,6 +108,15 @@ def _init() -> None:
         )
     except Exception:
         _log.warning("egress_metrics.rejected_counter_failed")
+
+    try:
+        _broker_token_denied_total = meter.create_counter(
+            name="farna_egress_broker_token_denied_total",
+            description="Total egress broker tokens denied by run scope, audience or expiry checks, labelled by reason",
+            unit="1",
+        )
+    except Exception:
+        _log.warning("egress_metrics.broker_token_denied_counter_failed")
 
     _log.info("egress_metrics.registered")
 
@@ -150,3 +162,12 @@ def record_rejected(connector_type: str, host: str, reason: str) -> None:
                     "reason": reason,
                 },
             )
+
+
+def record_broker_token_denied(reason: str) -> None:
+    """Record one denied egress broker token by its stable denial reason."""
+    if _broker_token_denied_total is None:
+        _init()
+    if _broker_token_denied_total is not None:
+        with contextlib.suppress(Exception):
+            _broker_token_denied_total.add(1, attributes={"reason": reason})

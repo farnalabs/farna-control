@@ -7,6 +7,15 @@ Covers the new lines in ``core/pipeline_engine/node_runner.py``:
 
 import uuid
 
+import pytest
+
+from farna.core.egress_broker import (
+    EGRESS_BROKER_AUDIENCE_ENV,
+    EGRESS_BROKER_TOKEN_ENV,
+    ProviderCredentialLeakError,
+    default_egress_broker,
+    reset_default_egress_broker,
+)
 from farna.core.pipeline_engine.node_runner import (
     _build_sandbox_envs,
     _conformance_ctx_cv,
@@ -15,27 +24,67 @@ from farna.core.pipeline_engine.node_runner import (
 )
 
 
-def test_build_sandbox_envs_injects_runner_bindings_between_profile_and_node():
+@pytest.fixture(autouse=True)
+def _reset_broker():
+    reset_default_egress_broker()
+    yield
+    reset_default_egress_broker()
+
+
+def test_build_sandbox_envs_issues_broker_token_instead_of_runner_bindings():
     env = _build_sandbox_envs(
         run_id="run-1",
         pipeline_id="pipe-1",
         org_id="org-1",
         input_json="{}",
         sandbox_mode="script",
-        env_vars_extra={"NODE_VAR": "node", "OPENAI_API_KEY": "node-key"},
+        env_vars_extra={"NODE_VAR": "node"},
         runner_bindings={"OPENAI_API_KEY": "binding-key", "ANTHROPIC_API_KEY": "binding-anthropic"},
+        sandbox_timeout=120,
     )
-    # System vars set exactly once.
     assert env["FARNA_CONTROL_RUN_ID"] == "run-1"
     assert env["FARNA_CONTROL_PIPELINE_ID"] == "pipe-1"
-    # Node env_vars_extra wins over runner bindings (THE NODE WINS).
-    assert env["OPENAI_API_KEY"] == "node-key"
-    # Runner bindings present where the node did not override.
-    assert env["ANTHROPIC_API_KEY"] == "binding-anthropic"
     assert env["NODE_VAR"] == "node"
+    assert "OPENAI_API_KEY" not in env
+    assert "ANTHROPIC_API_KEY" not in env
+    assert "binding-key" not in env.values()
+    assert "binding-anthropic" not in env.values()
+    assert EGRESS_BROKER_TOKEN_ENV in env
+    assert env[EGRESS_BROKER_AUDIENCE_ENV] == "model-egress"
+    host_credentials = default_egress_broker().resolve_host_credentials(
+        env[EGRESS_BROKER_TOKEN_ENV],
+        run_id="run-1",
+        audience="model-egress",
+    )
+    assert host_credentials == {"OPENAI_API_KEY": "binding-key", "ANTHROPIC_API_KEY": "binding-anthropic"}
 
 
-def test_build_sandbox_envs_no_bindings_is_noop():
+def test_build_sandbox_envs_rejects_provider_key_in_node_env_vars():
+    with pytest.raises(ProviderCredentialLeakError, match="environment"):
+        _build_sandbox_envs(
+            run_id="run-1",
+            pipeline_id="pipe-1",
+            org_id="org-1",
+            input_json="{}",
+            sandbox_mode="script",
+            env_vars_extra={"OPENAI_API_KEY": "node-key"},
+        )
+
+
+def test_build_sandbox_envs_rejects_runner_secret_under_another_env_name():
+    with pytest.raises(ProviderCredentialLeakError, match="environment"):
+        _build_sandbox_envs(
+            run_id="run-1",
+            pipeline_id="pipe-1",
+            org_id="org-1",
+            input_json="{}",
+            sandbox_mode="script",
+            env_vars_extra={"CUSTOM": "binding-key"},
+            runner_bindings={"OPENCODE_API_KEY": "binding-key"},
+        )
+
+
+def test_build_sandbox_envs_no_bindings_still_issues_token():
     env = _build_sandbox_envs(
         run_id="run-2",
         pipeline_id="pipe-2",
@@ -46,10 +95,13 @@ def test_build_sandbox_envs_no_bindings_is_noop():
     )
     assert "OPENAI_API_KEY" not in env
     assert env["A"] == "b"
+    assert EGRESS_BROKER_TOKEN_ENV in env
+    assert env[EGRESS_BROKER_AUDIENCE_ENV] == "model-egress"
 
 
-def test_build_sandbox_envs_non_script_injects_host_creds(monkeypatch):
+def test_build_sandbox_envs_non_script_injects_github_pat_but_no_opencode_provider_key(monkeypatch):
     monkeypatch.setenv("GITHUB_TOKEN", "host-pat")
+    monkeypatch.setenv("FARNA_CONTROL_OPENCODE_API_KEY", "host-opencode-key")
     env = _build_sandbox_envs(
         run_id="run-3",
         pipeline_id="pipe-3",
@@ -60,8 +112,18 @@ def test_build_sandbox_envs_non_script_injects_host_creds(monkeypatch):
         runner_bindings={"OPENAI_API_KEY": "binding-key"},
     )
     assert env["GITHUB_TOKEN"] == "host-pat"
-    assert "FARNA_CONTROL_OPENCODE_API_KEY" in env
-    assert env["OPENAI_API_KEY"] == "binding-key"
+    assert "FARNA_CONTROL_OPENCODE_API_KEY" not in env
+    assert "host-opencode-key" not in env.values()
+    assert "OPENAI_API_KEY" not in env
+    assert "binding-key" not in env.values()
+    assert EGRESS_BROKER_TOKEN_ENV in env
+    host_credentials = default_egress_broker().resolve_host_credentials(
+        env[EGRESS_BROKER_TOKEN_ENV],
+        run_id="run-3",
+        audience="model-egress",
+    )
+    assert host_credentials["FARNA_CONTROL_OPENCODE_API_KEY"] == "host-opencode-key"
+    assert host_credentials["OPENAI_API_KEY"] == "binding-key"
 
 
 class TestRunnerBindingEnvProfileId:

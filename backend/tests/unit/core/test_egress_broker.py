@@ -1,0 +1,610 @@
+"""Egress broker token minting, verification and container credential guard tests."""
+
+from __future__ import annotations
+
+import base64
+import json
+import logging
+import os
+import uuid
+from collections.abc import Iterator
+from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
+from typing import Any
+from unittest.mock import AsyncMock, MagicMock, patch
+
+import pytest
+
+from farna.core import egress_broker
+from farna.core.egress_broker import (
+    DENIAL_EXPIRED,
+    DENIAL_INVALID_TOKEN,
+    DENIAL_WRONG_AUDIENCE,
+    DENIAL_WRONG_RUN,
+    EGRESS_AUDIENCE_MODEL,
+    EGRESS_BROKER_AUDIENCE_ENV,
+    EGRESS_BROKER_TOKEN_ENV,
+    EGRESS_TOKEN_DENIED_EVENT_TYPE,
+    ERROR_CODE_BROKER_UNAVAILABLE,
+    ERROR_CODE_PROVIDER_CREDENTIAL_IN_CONTAINER,
+    ERROR_CODE_TOKEN_DENIED,
+    EgressBrokerError,
+    EgressBrokerUnavailableError,
+    EgressTokenBroker,
+    EgressTokenDeniedError,
+    ProviderCredentialLeakError,
+    assert_no_provider_credentials_in_container,
+    build_container_egress_env,
+    decode_context_files_for_inspection,
+    default_egress_broker,
+    inspect_container_for_provider_credentials,
+    inspect_container_snapshot_for_provider_credentials,
+    is_provider_credential_env_name,
+    reset_default_egress_broker,
+    resolve_egress_token_ttl,
+)
+
+_ORG_ID = "11111111-1111-1111-1111-111111111111"
+_RUN_ID = "22222222-2222-2222-2222-222222222222"
+_OTHER_RUN_ID = "33333333-3333-3333-3333-333333333333"
+_NOW = datetime(2026, 1, 2, 3, 4, 5, tzinfo=UTC)
+_PROVIDER_SECRET = "sk-provider-secret-value"
+
+
+@pytest.fixture(autouse=True)
+def _isolated_default_broker() -> Iterator[None]:
+    reset_default_egress_broker()
+    yield
+    reset_default_egress_broker()
+
+
+def _broker(**overrides: Any) -> EgressTokenBroker:
+    fields: dict[str, Any] = {"signing_key": "unit-test-signing-key", "clock": lambda: _NOW}
+    fields.update(overrides)
+    return EgressTokenBroker(**fields)
+
+
+def _deny(broker: EgressTokenBroker, token: str, *, run_id: str, audience: str, now: datetime | None = None) -> EgressTokenDeniedError:
+    with pytest.raises(EgressTokenDeniedError) as exc_info:
+        broker.verify_token(token, run_id=run_id, audience=audience, now=now)
+    return exc_info.value
+
+
+class TestTokenMinting:
+    def test_minted_token_is_opaque_and_bound_to_run_audience_and_expiry(self) -> None:
+        broker = _broker()
+        issued = broker.mint_token(
+            run_id=_RUN_ID,
+            audience=EGRESS_AUDIENCE_MODEL,
+            org_id=_ORG_ID,
+            ttl_seconds=120,
+            host_credentials={"OPENAI_API_KEY": _PROVIDER_SECRET},
+        )
+
+        assert issued.token.startswith("fecb1_")
+        assert _RUN_ID not in issued.token
+        assert _ORG_ID not in issued.token
+        assert EGRESS_AUDIENCE_MODEL not in issued.token
+        assert _PROVIDER_SECRET not in issued.token
+        assert _PROVIDER_SECRET not in repr(issued)
+        assert issued.expires_at == _NOW + timedelta(seconds=120)
+
+        claims = broker.verify_token(
+            issued.token,
+            run_id=_RUN_ID,
+            audience=EGRESS_AUDIENCE_MODEL,
+            now=_NOW + timedelta(seconds=60),
+        )
+        assert claims.token_id == issued.token_id
+        assert claims.run_id == _RUN_ID
+        assert claims.audience == EGRESS_AUDIENCE_MODEL
+        assert claims.org_id == _ORG_ID
+        assert claims.expires_at == issued.expires_at
+
+        repeated = broker.verify_token(issued.token, run_id=_RUN_ID, audience=EGRESS_AUDIENCE_MODEL, now=_NOW + timedelta(seconds=61))
+        assert repeated.token_id == issued.token_id
+        assert not broker._denials
+
+    def test_provider_credentials_stay_host_side_only(self) -> None:
+        broker = _broker()
+        env = build_container_egress_env(
+            run_id=_RUN_ID,
+            org_id=_ORG_ID,
+            ttl_seconds=300,
+            provider_credentials={"OPENAI_API_KEY": _PROVIDER_SECRET},
+            broker=broker,
+            now=_NOW,
+        )
+
+        assert set(env) == {EGRESS_BROKER_TOKEN_ENV, EGRESS_BROKER_AUDIENCE_ENV}
+        assert env[EGRESS_BROKER_AUDIENCE_ENV] == EGRESS_AUDIENCE_MODEL
+        assert _PROVIDER_SECRET not in env[EGRESS_BROKER_TOKEN_ENV]
+        assert all(_PROVIDER_SECRET not in value for value in env.values())
+        host_credentials = broker.resolve_host_credentials(
+            env[EGRESS_BROKER_TOKEN_ENV],
+            run_id=_RUN_ID,
+            audience=EGRESS_AUDIENCE_MODEL,
+            now=_NOW + timedelta(seconds=10),
+        )
+        assert host_credentials == {"OPENAI_API_KEY": _PROVIDER_SECRET}
+
+    def test_token_without_org_or_host_credentials_verifies_with_empty_host_lookup(self) -> None:
+        broker = _broker()
+        issued = broker.mint_token(run_id=_RUN_ID, audience="custom-audience", now=datetime(2026, 1, 2, 3, 4, 5))
+
+        claims = broker.verify_token(issued.token, run_id=_RUN_ID, audience="custom-audience", now=_NOW)
+        assert claims.org_id is None
+        assert claims.audience == "custom-audience"
+        assert not broker.resolve_host_credentials(issued.token, run_id=_RUN_ID, audience="custom-audience", now=_NOW)
+
+    def test_build_container_egress_env_uses_default_broker(self) -> None:
+        env = build_container_egress_env(run_id=_RUN_ID, org_id=_ORG_ID)
+
+        assert EGRESS_BROKER_TOKEN_ENV in env
+        assert env[EGRESS_BROKER_AUDIENCE_ENV] == EGRESS_AUDIENCE_MODEL
+        first = default_egress_broker()
+        second = default_egress_broker()
+        assert first is second
+
+    def test_mint_rejects_missing_and_invalid_arguments(self) -> None:
+        broker = _broker()
+        with pytest.raises(ValueError, match="run_id is required"):
+            broker.mint_token(run_id=None)  # type: ignore[arg-type]
+        with pytest.raises(ValueError, match="run_id must not be empty"):
+            broker.mint_token(run_id="   ")
+        with pytest.raises(ValueError, match="audience must not be empty"):
+            broker.mint_token(run_id=_RUN_ID, audience="")
+
+    @pytest.mark.parametrize("ttl", [0, -5, True, 3601, "300"])
+    def test_mint_rejects_out_of_range_or_non_integer_ttl(self, ttl: Any) -> None:
+        broker = _broker()
+        with pytest.raises(ValueError, match="ttl_seconds must be an integer"):
+            broker.mint_token(run_id=_RUN_ID, ttl_seconds=ttl)
+
+    def test_ttl_resolution_covers_timeout_boundaries(self) -> None:
+        assert resolve_egress_token_ttl(None) == 900
+        assert resolve_egress_token_ttl(True) == 900
+        assert resolve_egress_token_ttl("not-an-int") == 900
+        assert resolve_egress_token_ttl(0) == 900
+        assert resolve_egress_token_ttl(60) == 900
+        assert resolve_egress_token_ttl(1200) == 1500
+        assert resolve_egress_token_ttl(9999) == 3600
+
+
+class TestTokenDenials:
+    def _assert_recorded(
+        self,
+        broker: EgressTokenBroker,
+        *,
+        reason: str,
+        expected_run: str,
+        expected_audience: str,
+        occurred_at: datetime = _NOW,
+    ) -> None:
+        assert len(broker._denials) == 1
+        denial = broker._denials[0]
+        assert denial.reason == reason
+        assert denial.expected_run_id == expected_run
+        assert denial.expected_audience == expected_audience
+        assert len(denial.token_hash) == 64
+        assert denial.occurred_at == occurred_at
+
+    def test_token_replay_from_another_run_is_denied_and_recorded(self, caplog: pytest.LogCaptureFixture) -> None:
+        broker = _broker()
+        issued = broker.mint_token(run_id=_OTHER_RUN_ID, audience=EGRESS_AUDIENCE_MODEL, org_id=_ORG_ID)
+        with (
+            caplog.at_level(logging.WARNING, logger="farna.core.egress_broker"),
+            patch.object(egress_broker, "record_broker_token_denied") as metric,
+        ):
+            exc = _deny(broker, issued.token, run_id=_RUN_ID, audience=EGRESS_AUDIENCE_MODEL)
+
+        assert exc.reason == DENIAL_WRONG_RUN
+        assert exc.error_code == ERROR_CODE_TOKEN_DENIED
+        assert exc.denial.presented_run_id == _OTHER_RUN_ID
+        self._assert_recorded(broker, reason=DENIAL_WRONG_RUN, expected_run=_RUN_ID, expected_audience=EGRESS_AUDIENCE_MODEL)
+        metric.assert_called_once_with(DENIAL_WRONG_RUN)
+        assert "egress_broker.token_denied" in caplog.messages
+        assert issued.token not in caplog.text
+        assert _PROVIDER_SECRET not in repr(exc.denial)
+
+    def test_token_replay_from_wrong_audience_is_denied_and_recorded(self, caplog: pytest.LogCaptureFixture) -> None:
+        broker = _broker()
+        issued = broker.mint_token(run_id=_RUN_ID, audience="model-egress", org_id=_ORG_ID)
+        with (
+            caplog.at_level(logging.WARNING, logger="farna.core.egress_broker"),
+            patch.object(egress_broker, "record_broker_token_denied") as metric,
+        ):
+            exc = _deny(broker, issued.token, run_id=_RUN_ID, audience="general-egress")
+
+        assert exc.reason == DENIAL_WRONG_AUDIENCE
+        assert exc.denial.presented_audience == "model-egress"
+        self._assert_recorded(broker, reason=DENIAL_WRONG_AUDIENCE, expected_run=_RUN_ID, expected_audience="general-egress")
+        metric.assert_called_once_with(DENIAL_WRONG_AUDIENCE)
+        assert "egress_broker.token_denied" in caplog.messages
+        assert issued.token not in caplog.text
+
+    def test_token_after_expiry_is_denied_and_recorded(self, caplog: pytest.LogCaptureFixture) -> None:
+        broker = _broker()
+        issued = broker.mint_token(run_id=_RUN_ID, audience=EGRESS_AUDIENCE_MODEL, org_id=_ORG_ID, ttl_seconds=30)
+        with (
+            caplog.at_level(logging.WARNING, logger="farna.core.egress_broker"),
+            patch.object(egress_broker, "record_broker_token_denied") as metric,
+        ):
+            exc = _deny(broker, issued.token, run_id=_RUN_ID, audience=EGRESS_AUDIENCE_MODEL, now=_NOW + timedelta(seconds=30))
+
+        assert exc.reason == DENIAL_EXPIRED
+        self._assert_recorded(
+            broker,
+            reason=DENIAL_EXPIRED,
+            expected_run=_RUN_ID,
+            expected_audience=EGRESS_AUDIENCE_MODEL,
+            occurred_at=_NOW + timedelta(seconds=30),
+        )
+        metric.assert_called_once_with(DENIAL_EXPIRED)
+        assert "egress_broker.token_denied" in caplog.messages
+        assert issued.token not in caplog.text
+
+    @pytest.mark.parametrize(
+        "token",
+        [
+            pytest.param("not-a-broker-token", id="wrong-prefix"),
+            pytest.param("fecb1_@@@not-base64", id="invalid-charset"),
+            pytest.param("fecb1_AAAA", id="invalid-ciphertext"),
+            pytest.param("", id="empty"),
+        ],
+    )
+    def test_invalid_token_is_denied_and_recorded(self, token: str) -> None:
+        broker = _broker()
+        exc = _deny(broker, token, run_id=_RUN_ID, audience=EGRESS_AUDIENCE_MODEL)
+
+        assert exc.reason == DENIAL_INVALID_TOKEN
+        assert exc.denial.presented_run_id is None
+        assert len(broker._denials) == 1
+
+    def test_non_string_token_is_denied_and_recorded(self) -> None:
+        broker = _broker()
+        exc = _deny(broker, None, run_id=_RUN_ID, audience=EGRESS_AUDIENCE_MODEL)  # type: ignore[arg-type]
+
+        assert exc.reason == DENIAL_INVALID_TOKEN
+        assert len(broker._denials) == 1
+
+    def test_tampered_token_is_denied_and_recorded(self) -> None:
+        broker = _broker()
+        issued = broker.mint_token(run_id=_RUN_ID, audience=EGRESS_AUDIENCE_MODEL)
+        tampered = issued.token + "A"
+        exc = _deny(broker, tampered, run_id=_RUN_ID, audience=EGRESS_AUDIENCE_MODEL)
+
+        assert exc.reason == DENIAL_INVALID_TOKEN
+        assert len(broker._denials) == 1
+
+    @pytest.mark.parametrize(
+        "raw_payload",
+        [
+            pytest.param(b"\xff\xfe", id="invalid-utf8"),
+            pytest.param(b"not-json", id="invalid-json"),
+            pytest.param(b'["not-an-object"]', id="non-object-json"),
+        ],
+    )
+    def test_malformed_encrypted_payload_is_rejected_as_invalid_token(self, raw_payload: bytes) -> None:
+        broker = _broker()
+        token = "fecb1_" + broker._fernet().encrypt(raw_payload).decode("ascii")
+
+        assert broker._decrypt_payload(token) is None
+        exc = _deny(broker, token, run_id=_RUN_ID, audience=EGRESS_AUDIENCE_MODEL)
+        assert exc.reason == DENIAL_INVALID_TOKEN
+
+    @pytest.mark.parametrize(
+        "raw_payload",
+        [
+            pytest.param(b'{"v": 2, "jti": "x", "rid": "r", "aud": "a", "iat": 1, "exp": 2}', id="wrong-version"),
+            pytest.param(b'{"v": 1, "jti": "x", "rid": "r", "aud": "a", "iat": true, "exp": 2}', id="boolean-timestamp"),
+            pytest.param(b'{"v": 1, "jti": 4, "rid": "r", "aud": "a", "iat": 1, "exp": 2}', id="non-string-jti"),
+            pytest.param(b'{"v": 1, "jti": "x", "rid": "r", "aud": "a", "iat": 1}', id="missing-expiry"),
+        ],
+    )
+    def test_encrypted_payload_with_bad_claims_is_denied(self, raw_payload: bytes) -> None:
+        broker = _broker()
+        token = "fecb1_" + broker._fernet().encrypt(raw_payload).decode("ascii")
+
+        assert isinstance(broker._decrypt_payload(token), dict)
+        exc = _deny(broker, token, run_id=_RUN_ID, audience=EGRESS_AUDIENCE_MODEL)
+        assert exc.reason == DENIAL_INVALID_TOKEN
+
+    def test_denial_sink_receives_denial_and_failure_is_swallowed(self, caplog: pytest.LogCaptureFixture) -> None:
+        seen = []
+        broker = _broker(denial_sink=seen.append)
+        issued = broker.mint_token(run_id=_OTHER_RUN_ID, audience=EGRESS_AUDIENCE_MODEL)
+        _deny(broker, issued.token, run_id=_RUN_ID, audience=EGRESS_AUDIENCE_MODEL)
+        assert len(seen) == 1
+        assert seen[0].reason == DENIAL_WRONG_RUN
+
+        def _boom(_denial: Any) -> None:
+            raise RuntimeError("sink failed")
+
+        failing = _broker(denial_sink=_boom)
+        with caplog.at_level(logging.ERROR, logger="farna.core.egress_broker"):
+            exc = _deny(failing, issued.token, run_id=_RUN_ID, audience=EGRESS_AUDIENCE_MODEL)
+        assert exc.reason == DENIAL_WRONG_RUN
+        assert len(failing._denials) == 1
+        assert "egress_broker.denial_sink_failed" in caplog.messages
+
+
+class TestTokenHostSideState:
+    def test_prune_expired_removes_expired_host_credentials(self) -> None:
+        broker = _broker()
+        broker.mint_token(run_id=_RUN_ID, audience=EGRESS_AUDIENCE_MODEL, ttl_seconds=10, host_credentials={"OPENAI_API_KEY": _PROVIDER_SECRET})
+
+        assert broker.prune_expired(_NOW + timedelta(seconds=5)) == 0
+        assert broker.prune_expired(_NOW + timedelta(seconds=11)) == 1
+        assert broker.prune_expired(_NOW + timedelta(seconds=12)) == 0
+
+    def test_minting_prunes_previously_expired_host_credentials(self) -> None:
+        broker = _broker()
+        old = broker.mint_token(run_id=_RUN_ID, audience=EGRESS_AUDIENCE_MODEL, ttl_seconds=10, host_credentials={"OPENAI_API_KEY": _PROVIDER_SECRET})
+        broker.mint_token(run_id=_RUN_ID, audience=EGRESS_AUDIENCE_MODEL, ttl_seconds=10, now=_NOW + timedelta(seconds=20))
+
+        assert broker.prune_expired(_NOW + timedelta(seconds=20)) == 0
+        exc = _deny(broker, old.token, run_id=_RUN_ID, audience=EGRESS_AUDIENCE_MODEL, now=_NOW + timedelta(seconds=20))
+        assert exc.reason == DENIAL_EXPIRED
+
+    async def test_record_denial_audit_appends_safe_payload(self) -> None:
+        from farna.core.egress_broker_audit import record_egress_token_denial_audit
+
+        broker = _broker()
+        issued = broker.mint_token(run_id=_RUN_ID, audience=EGRESS_AUDIENCE_MODEL, org_id=_ORG_ID)
+        exc = _deny(broker, issued.token, run_id=_OTHER_RUN_ID, audience=EGRESS_AUDIENCE_MODEL)
+        with patch("farna.core.audit_logger.background.append_background_audit_event", new=AsyncMock(return_value=True)) as append:
+            recorded = await record_egress_token_denial_audit(exc.denial, session_factory=MagicMock())
+
+        assert recorded is True
+        kwargs = append.await_args.kwargs
+        assert kwargs["event_type"] == EGRESS_TOKEN_DENIED_EVENT_TYPE
+        assert kwargs["org_id"] == uuid.UUID(_ORG_ID)
+        assert kwargs["resource_id"] == uuid.UUID(_OTHER_RUN_ID)
+        assert kwargs["payload_json"]["reason"] == DENIAL_WRONG_RUN
+        assert kwargs["payload_json"]["token_hash"] == exc.denial.token_hash
+        assert issued.token not in json.dumps(kwargs["payload_json"])
+
+    async def test_record_denial_audit_skips_when_context_is_unusable(self) -> None:
+        from farna.core.egress_broker_audit import record_egress_token_denial_audit
+
+        broker = _broker()
+        issued = broker.mint_token(run_id=_RUN_ID, audience=EGRESS_AUDIENCE_MODEL)
+        exc = _deny(broker, issued.token, run_id=_OTHER_RUN_ID, audience=EGRESS_AUDIENCE_MODEL)
+
+        assert await record_egress_token_denial_audit(exc.denial, session_factory=None) is False
+        assert await record_egress_token_denial_audit(exc.denial, session_factory=MagicMock(), org_id=None) is False
+        assert await record_egress_token_denial_audit(exc.denial, session_factory=MagicMock(), org_id="not-a-uuid") is False
+
+
+class TestBrokerUnavailable:
+    def test_blank_signing_key_raises_unavailable(self) -> None:
+        broker = EgressTokenBroker(signing_key="   ")
+        with pytest.raises(EgressBrokerUnavailableError) as exc_info:
+            broker.mint_token(run_id=_RUN_ID)
+        assert exc_info.value.error_code == ERROR_CODE_BROKER_UNAVAILABLE
+
+    def test_settings_failure_raises_unavailable_when_env_has_no_key(self) -> None:
+        broker = _broker(signing_key=None)
+        with (
+            patch.dict(os.environ, {}, clear=True),
+            patch("farna.settings.get_settings", side_effect=RuntimeError("settings unavailable")),
+            pytest.raises(EgressBrokerUnavailableError, match="signing key is not configured"),
+        ):
+            broker.mint_token(run_id=_RUN_ID)
+
+    def test_settings_missing_attribute_falls_back_to_fernet_env(self) -> None:
+        broker = _broker(signing_key=None)
+        with (
+            patch.dict(os.environ, {"FERNET_KEY": "env-fallback-key"}, clear=True),
+            patch("farna.settings.get_settings", return_value=SimpleNamespace()),
+        ):
+            issued = broker.mint_token(run_id=_RUN_ID)
+            claims = broker.verify_token(issued.token, run_id=_RUN_ID, audience=EGRESS_AUDIENCE_MODEL)
+        assert claims.run_id == _RUN_ID
+
+    def test_blank_settings_key_raises_unavailable(self) -> None:
+        broker = _broker(signing_key=None)
+        with (
+            patch.dict(os.environ, {"FERNET_KEY": "env-must-not-mask-blank"}, clear=True),
+            patch("farna.settings.get_settings", return_value=SimpleNamespace(fernet_key="")),
+            pytest.raises(EgressBrokerUnavailableError, match="signing key is not configured"),
+        ):
+            broker._fernet()
+
+    def test_base_error_defaults_and_override(self) -> None:
+        default = EgressBrokerError("failure")
+        custom = EgressBrokerError("failure", error_code="egress.custom")
+        assert default.error_code == "egress.broker_error"
+        assert custom.error_code == "egress.custom"
+
+
+class TestCredentialGuard:
+    def test_provider_env_name_classification(self) -> None:
+        assert is_provider_credential_env_name("OPENAI_API_KEY")
+        assert is_provider_credential_env_name("some_custom_api_key")
+        assert is_provider_credential_env_name("CUSTOM_APIKEY")
+        assert is_provider_credential_env_name("FARNA_CONTROL_OPENCODE_API_KEY")
+        assert not is_provider_credential_env_name("FARNA_CONTROL_API_KEY")
+        assert not is_provider_credential_env_name("FARNA_CONTROL_EGRESS_BROKER_TOKEN")
+        assert not is_provider_credential_env_name("GITHUB_TOKEN")
+        assert not is_provider_credential_env_name("PATH")
+        assert not is_provider_credential_env_name("")
+        assert not is_provider_credential_env_name(None)
+        assert not is_provider_credential_env_name(123)  # type: ignore[arg-type]
+
+    def test_clean_container_surfaces_produce_no_findings(self) -> None:
+        findings = inspect_container_for_provider_credentials(
+            environment={
+                "FARNA_CONTROL_EGRESS_BROKER_TOKEN": "opaque-token",
+                "FARNA_CONTROL_EGRESS_BROKER_AUDIENCE": "model-egress",
+                "FARNA_CONTROL_API_KEY": "mk_run_key",
+                "GITHUB_TOKEN": "ghp-token",
+                "NODE_VAR": "value",
+            },
+            files={"/home/user/input.json": '{"task": "build"}', "/home/user/note.md": "GITHUB_TOKEN: present"},
+            configuration={"labels": {"run": "abc"}, "image": "runner:latest"},
+            secret_values=[_PROVIDER_SECRET, "", None],  # type: ignore[list-item]
+        )
+
+        assert not findings
+        assert_no_provider_credentials_in_container(environment={"NODE_VAR": "value"}, files={}, configuration={"ok": True})
+
+    def test_provider_key_in_environment_is_found_by_name_and_value(self) -> None:
+        findings = inspect_container_for_provider_credentials(
+            environment={
+                "OPENAI_API_KEY": "seed",
+                "NEUTRAL": f"prefix-{_PROVIDER_SECRET}-suffix",
+                "EMPTY": None,
+            },
+            secret_values=[_PROVIDER_SECRET],
+        )
+
+        sources = {(finding.surface, finding.source, finding.kind) for finding in findings}
+        assert ("environment", "OPENAI_API_KEY", "env_name") in sources
+        assert ("environment", "NEUTRAL", "secret_value") in sources
+
+    def test_provider_key_in_files_is_found_by_assignment_and_secret_value(self) -> None:
+        findings = inspect_container_for_provider_credentials(
+            files={
+                "/home/user/config.json": '{"OPENAI_API_KEY": "seed"}',
+                "/home/user/note.txt": f"token={_PROVIDER_SECRET}",
+                "/home/user/clean.txt": "nothing sensitive",
+            },
+            secret_values=[_PROVIDER_SECRET],
+        )
+
+        sources = {(finding.surface, finding.source, finding.kind) for finding in findings}
+        assert ("files", "/home/user/config.json", "env_name") in sources
+        assert ("files", "/home/user/note.txt", "secret_value") in sources
+        assert all(finding.source != "/home/user/clean.txt" for finding in findings)
+
+    def test_provider_key_in_configuration_shapes_is_found(self) -> None:
+        findings = inspect_container_for_provider_credentials(
+            configuration={
+                "Env": ["ANTHROPIC_API_KEY=seed", "SAFE=value"],
+                "Labels": {"OPENAI_API_KEY": "seed"},
+                "Nested": {"list": [{"note": f"value {_PROVIDER_SECRET}"}, 3, None, True]},
+                "Scalar": f"api={_PROVIDER_SECRET}",
+                "ScalarProvider": "GEMINI_API_KEY: seed",
+            },
+            secret_values=[_PROVIDER_SECRET],
+        )
+
+        pairs = {(finding.source, finding.kind) for finding in findings}
+        assert ("configuration.Env[0]", "env_name") in pairs
+        assert ("configuration.Labels.OPENAI_API_KEY", "env_name") in pairs
+        assert ("configuration.Nested.list[0].note", "secret_value") in pairs
+        assert ("configuration.Scalar", "secret_value") in pairs
+        assert ("configuration.ScalarProvider", "env_name") in pairs
+
+    def test_duplicate_finding_on_one_configuration_path_is_deduplicated(self) -> None:
+        findings = inspect_container_for_provider_credentials(
+            configuration={"DuplicateProvider": {"OPENAI_API_KEY": "OPENAI_API_KEY=seed"}},
+        )
+
+        matching = [finding for finding in findings if finding.source == "configuration.DuplicateProvider.OPENAI_API_KEY"]
+        assert len(matching) == 1
+        assert matching[0].kind == "env_name"
+
+    def test_assert_guard_fails_closed_with_named_code_and_surfaces(self) -> None:
+        with pytest.raises(ProviderCredentialLeakError) as exc_info:
+            assert_no_provider_credentials_in_container(
+                environment={"OPENAI_API_KEY": "seed"},
+                files={"/home/user/config": f"value {_PROVIDER_SECRET}"},
+                secret_values=[_PROVIDER_SECRET],
+            )
+
+        error = exc_info.value
+        assert error.error_code == ERROR_CODE_PROVIDER_CREDENTIAL_IN_CONTAINER
+        assert len(error.findings) == 2
+        surfaces = {finding.surface for finding in error.findings}
+        assert surfaces == {"environment", "files"}
+        assert "environment, files" in str(error)
+
+    def test_negative_seed_detects_provider_key_in_files_and_configuration(self) -> None:
+        with pytest.raises(ProviderCredentialLeakError, match="provider credential found"):
+            assert_no_provider_credentials_in_container(files={"/home/user/config.yaml": "OPENAI_API_KEY: seed"})
+        with pytest.raises(ProviderCredentialLeakError, match="provider credential found"):
+            assert_no_provider_credentials_in_container(configuration={"env": {"ANTHROPIC_API_KEY": "seed"}})
+
+    def test_docker_snapshot_inspection_reads_env_labels_and_mounts(self) -> None:
+        snapshot = {
+            "Config": {
+                "Image": "runner:latest",
+                "Env": ["SAFE=value", "OPENAI_API_KEY=seed", "MALFORMED_ENTRY", 42],
+                "Labels": {"OPENAI_API_KEY": "seed"},
+                "Cmd": ["sleep", "infinity"],
+                "Entrypoint": None,
+                "WorkingDir": "/home/user",
+                "User": "1001:1001",
+            },
+            "Mounts": [{"Source": "vol", "Destination": "/home/user"}],
+        }
+
+        findings = inspect_container_snapshot_for_provider_credentials(
+            snapshot,
+            files={"/home/user/config": f"prefix {_PROVIDER_SECRET}"},
+            secret_values=[_PROVIDER_SECRET],
+        )
+
+        surfaces = {finding.surface for finding in findings}
+        assert surfaces == {"environment", "files", "configuration"}
+        assert any(finding.source == "OPENAI_API_KEY" for finding in findings)
+
+    def test_docker_snapshot_without_config_mapping_uses_top_level_and_tolerates_bad_env(self) -> None:
+        findings = inspect_container_snapshot_for_provider_credentials(
+            {"Image": "runner:latest", "Env": "not-a-list"},
+            secret_values=[_PROVIDER_SECRET],
+        )
+        assert not findings
+
+        snapshot = {"Config": {"Env": [f"SAFE={_PROVIDER_SECRET}"]}}
+        findings = inspect_container_snapshot_for_provider_credentials(snapshot, secret_values=[_PROVIDER_SECRET])
+        assert any(finding.source == "SAFE" for finding in findings)
+
+    def test_decode_context_files_handles_plain_base64_and_invalid_base64(self) -> None:
+        encoded = base64.b64encode(b"OPENAI_API_KEY=seed").decode()
+        decoded = decode_context_files_for_inspection(
+            {
+                "/home/user/plain.txt": "plain",
+                "/home/user/config.b64": encoded,
+                "/home/user/broken.b64": "not-valid-base64!!!",
+            }
+        )
+
+        assert decoded["/home/user/plain.txt"] == "plain"
+        assert decoded["/home/user/config"] == "OPENAI_API_KEY=seed"
+        assert decoded["/home/user/broken"] == "not-valid-base64!!!"
+        assert not decode_context_files_for_inspection(None)
+        assert decode_context_files_for_inspection({"/home/user/int.txt": 5}) == {"/home/user/int.txt": "5"}
+
+    def test_decoded_context_file_provider_key_fails_guard(self) -> None:
+        encoded = base64.b64encode(b"ANTHROPIC_API_KEY=seed").decode()
+        decoded = decode_context_files_for_inspection({"/home/user/config.b64": encoded})
+        with pytest.raises(ProviderCredentialLeakError, match="files"):
+            assert_no_provider_credentials_in_container(files=decoded)
+
+
+def test_broker_token_replay_is_denied_and_recorded_for_run_audience_and_expiry(caplog: pytest.LogCaptureFixture) -> None:
+    broker = _broker()
+    issued = broker.mint_token(run_id=_RUN_ID, audience=EGRESS_AUDIENCE_MODEL, org_id=_ORG_ID, ttl_seconds=30)
+    cases = (
+        ("wrong-run", _OTHER_RUN_ID, EGRESS_AUDIENCE_MODEL, _NOW, DENIAL_WRONG_RUN),
+        ("wrong-audience", _RUN_ID, "general-egress", _NOW, DENIAL_WRONG_AUDIENCE),
+        ("expired", _RUN_ID, EGRESS_AUDIENCE_MODEL, _NOW + timedelta(seconds=31), DENIAL_EXPIRED),
+    )
+    with (
+        caplog.at_level(logging.WARNING, logger="farna.core.egress_broker"),
+        patch.object(egress_broker, "record_broker_token_denied") as metric,
+    ):
+        for label, expected_run, expected_audience, now, expected_reason in cases:
+            exc = _deny(broker, issued.token, run_id=expected_run, audience=expected_audience, now=now)
+            assert exc.reason == expected_reason, label
+            assert exc.error_code == ERROR_CODE_TOKEN_DENIED
+
+    reasons = [denial.reason for denial in broker._denials]
+    assert reasons == [DENIAL_WRONG_RUN, DENIAL_WRONG_AUDIENCE, DENIAL_EXPIRED]
+    assert metric.call_count == 3
+    assert caplog.text.count("egress_broker.token_denied") == 3
+    assert issued.token not in caplog.text

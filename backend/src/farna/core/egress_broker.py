@@ -1,0 +1,719 @@
+"""Control-plane egress broker tokens and container credential guard.
+
+The broker mints an opaque, short-lived, audience-bound token for a single run.
+The job container receives only that token; provider credentials stay host-side
+on the broker, keyed by the token, and never enter the container environment,
+mounted files or visible configuration.
+"""
+
+from __future__ import annotations
+
+import base64
+import hashlib
+import json
+import logging
+import os
+import re
+import threading
+import uuid
+from collections.abc import Callable, Iterable, Mapping, Sequence
+from dataclasses import dataclass, field
+from datetime import UTC, datetime, timedelta
+from typing import Any
+
+from cryptography.fernet import Fernet, InvalidToken
+
+from farna.core.egress_metrics import record_broker_token_denied
+
+_log = logging.getLogger(__name__)
+
+__all__ = [
+    "EGRESS_BROKER_URL_ENV",
+    "EGRESS_TOKEN_DENIAL_REASONS",
+    "EGRESS_TOKEN_DENIED_EVENT_TYPE",
+    "inspect_container_snapshot_for_provider_credentials",
+    "reset_default_egress_broker",
+]
+
+EGRESS_AUDIENCE_MODEL = "model-egress"
+EGRESS_BROKER_TOKEN_ENV = "FARNA_CONTROL_EGRESS_BROKER_TOKEN"
+EGRESS_BROKER_AUDIENCE_ENV = "FARNA_CONTROL_EGRESS_BROKER_AUDIENCE"
+EGRESS_BROKER_URL_ENV = "FARNA_CONTROL_EGRESS_BROKER_URL"
+
+DEFAULT_EGRESS_TOKEN_TTL_SECONDS = 900
+MAX_EGRESS_TOKEN_TTL_SECONDS = 3600
+EGRESS_TOKEN_TTL_GRACE_SECONDS = 300
+
+_TOKEN_PREFIX = "fecb1_"
+_PAYLOAD_VERSION = 1
+_EGRESS_TOKEN_CHARSET = re.compile(r"^fecb1_[A-Za-z0-9_=-]+$")
+
+DENIAL_INVALID_TOKEN = "invalid_token"
+DENIAL_EXPIRED = "expired"
+DENIAL_WRONG_RUN = "wrong_run"
+DENIAL_WRONG_AUDIENCE = "wrong_audience"
+EGRESS_TOKEN_DENIAL_REASONS: frozenset[str] = frozenset(
+    {
+        DENIAL_INVALID_TOKEN,
+        DENIAL_EXPIRED,
+        DENIAL_WRONG_RUN,
+        DENIAL_WRONG_AUDIENCE,
+    }
+)
+EGRESS_TOKEN_DENIED_EVENT_TYPE = "egress.broker_token_denied"
+
+ERROR_CODE_PROVIDER_CREDENTIAL_IN_CONTAINER = "egress.provider_credential_in_container"
+ERROR_CODE_BROKER_UNAVAILABLE = "egress.broker_unavailable"
+ERROR_CODE_TOKEN_DENIED = "egress.broker_token_denied"
+
+SURFACE_ENVIRONMENT = "environment"
+SURFACE_FILES = "files"
+SURFACE_CONFIGURATION = "configuration"
+
+_ALLOWED_PLATFORM_CREDENTIAL_ENV_VARS: frozenset[str] = frozenset(
+    {
+        "FARNA_CONTROL_API_KEY",
+        "FARNA_CONTROL_CREDENTIAL_PROVENANCE",
+        "FARNA_CONTROL_EGRESS_BROKER_TOKEN",
+        "FARNA_CONTROL_EGRESS_BROKER_AUDIENCE",
+        "FARNA_CONTROL_EGRESS_BROKER_URL",
+    }
+)
+
+PROVIDER_CREDENTIAL_ENV_VARS: frozenset[str] = frozenset(
+    {
+        "API_KEY",
+        "PROVIDER_API_KEY",
+        "OPENCODE_API_KEY",
+        "FARNA_CONTROL_OPENCODE_API_KEY",
+        "OPENAI_API_KEY",
+        "ANTHROPIC_API_KEY",
+        "GEMINI_API_KEY",
+        "GOOGLE_API_KEY",
+        "AZURE_OPENAI_API_KEY",
+        "DEEPSEEK_API_KEY",
+        "GROQ_API_KEY",
+        "MISTRAL_API_KEY",
+        "COHERE_API_KEY",
+        "PERPLEXITY_API_KEY",
+        "TOGETHER_API_KEY",
+        "TOGETHERAI_API_KEY",
+        "FIREWORKS_API_KEY",
+        "OPENROUTER_API_KEY",
+        "XAI_API_KEY",
+        "GROK_API_KEY",
+        "AI21_API_KEY",
+        "QWEN_API_KEY",
+        "DASHSCOPE_API_KEY",
+        "WATSONX_APIKEY",
+        "WATSONX_API_KEY",
+        "BEDROCK_API_KEY",
+        "VERTEXAI_API_KEY",
+        "OLLAMA_API_KEY",
+        "LM_STUDIO_API_KEY",
+        "LOCALAI_API_KEY",
+        "VLLM_API_KEY",
+        "TGI_API_KEY",
+        "LLAMACPP_API_KEY",
+        "JAN_API_KEY",
+        "AWS_SECRET_ACCESS_KEY",
+        "AWS_ACCESS_KEY_ID",
+    }
+)
+
+_ASSIGNMENT_RE = re.compile(r"""["']?([A-Za-z_][A-Za-z0-9_]*)["']?\s*[:=]""")
+
+
+def _utc_now() -> datetime:
+    return datetime.now(UTC)
+
+
+def _as_utc(value: datetime) -> datetime:
+    if value.tzinfo is None:
+        return value.replace(tzinfo=UTC)
+    return value.astimezone(UTC)
+
+
+def _required_text(value: Any, label: str) -> str:
+    if value is None:
+        raise ValueError(f"{label} is required")
+    text = str(value).strip()
+    if not text:
+        raise ValueError(f"{label} must not be empty")
+    return text
+
+
+def _hash_token(token: str) -> str:
+    return hashlib.sha256(token.encode("utf-8")).hexdigest()
+
+
+def resolve_egress_token_ttl(sandbox_timeout: int | None) -> int:
+    """Return the token lifetime in seconds for a sandbox dispatch timeout."""
+    if sandbox_timeout is None:
+        return DEFAULT_EGRESS_TOKEN_TTL_SECONDS
+    if isinstance(sandbox_timeout, bool):
+        return DEFAULT_EGRESS_TOKEN_TTL_SECONDS
+    try:
+        timeout = int(sandbox_timeout)
+    except (TypeError, ValueError):
+        return DEFAULT_EGRESS_TOKEN_TTL_SECONDS
+    if timeout <= 0:
+        return DEFAULT_EGRESS_TOKEN_TTL_SECONDS
+    return min(MAX_EGRESS_TOKEN_TTL_SECONDS, max(DEFAULT_EGRESS_TOKEN_TTL_SECONDS, timeout + EGRESS_TOKEN_TTL_GRACE_SECONDS))
+
+
+class EgressBrokerError(RuntimeError):
+    """Base error for egress broker and container credential guard failures."""
+
+    error_code = "egress.broker_error"
+
+    def __init__(self, message: str, *, error_code: str | None = None) -> None:
+        super().__init__(message)
+        self.error_code = error_code or type(self).error_code
+
+
+class EgressBrokerUnavailableError(EgressBrokerError):
+    """The broker cannot mint or verify tokens because its signing key is unavailable."""
+
+    error_code = ERROR_CODE_BROKER_UNAVAILABLE
+
+
+class EgressTokenDeniedError(EgressBrokerError):
+    """A presented broker token was denied for run scope, audience or expiry."""
+
+    error_code = ERROR_CODE_TOKEN_DENIED
+
+    def __init__(self, denial: EgressTokenDenial) -> None:
+        super().__init__(f"egress broker token denied: {denial.reason}", error_code=ERROR_CODE_TOKEN_DENIED)
+        self.denial = denial
+        self.reason = denial.reason
+
+
+class ProviderCredentialLeakError(EgressBrokerError):
+    """A provider credential was found in a surface visible to the job container."""
+
+    error_code = ERROR_CODE_PROVIDER_CREDENTIAL_IN_CONTAINER
+
+    def __init__(self, findings: Sequence[CredentialLeakFinding]) -> None:
+        self.findings = tuple(findings)
+        surfaces = ", ".join(sorted({finding.surface for finding in self.findings}))
+        super().__init__(f"provider credential found in job container {surfaces}; refusing dispatch", error_code=ERROR_CODE_PROVIDER_CREDENTIAL_IN_CONTAINER)
+
+
+@dataclass(frozen=True)
+class CredentialLeakFinding:
+    """One provider-credential leak observed on a container-visible surface."""
+
+    surface: str
+    source: str
+    kind: str
+
+
+@dataclass(frozen=True)
+class EgressTokenDenial:
+    """A recorded token denial; the raw token is never stored or rendered."""
+
+    reason: str
+    token_hash: str
+    expected_run_id: str
+    expected_audience: str
+    presented_run_id: str | None
+    presented_audience: str | None
+    org_id: str | None
+    occurred_at: datetime
+
+
+@dataclass(frozen=True)
+class IssuedEgressToken:
+    """A minted broker token; the token value is omitted from repr and equality."""
+
+    token: str = field(repr=False, compare=False)
+    token_id: str
+    run_id: str
+    audience: str
+    org_id: str | None
+    issued_at: datetime
+    expires_at: datetime
+
+
+@dataclass(frozen=True)
+class EgressTokenClaims:
+    """Verified claims carried inside an encrypted broker token."""
+
+    token_id: str
+    run_id: str
+    audience: str
+    org_id: str | None
+    issued_at: datetime
+    expires_at: datetime
+
+
+class EgressTokenBroker:
+    """Mints and verifies per-run, audience-bound, short-lived broker tokens."""
+
+    def __init__(
+        self,
+        *,
+        signing_key: str | None = None,
+        clock: Callable[[], datetime] | None = None,
+        denial_sink: Callable[[EgressTokenDenial], None] | None = None,
+    ) -> None:
+        self._signing_key = signing_key
+        self._clock = clock or _utc_now
+        self._denial_sink = denial_sink
+        self._denials: list[EgressTokenDenial] = []
+        self._host_credentials: dict[str, tuple[datetime, dict[str, str]]] = {}
+        self._fernet_cache: Fernet | None = None
+        self._lock = threading.Lock()
+
+    def _fernet(self) -> Fernet:
+        if self._fernet_cache is not None:
+            return self._fernet_cache
+        key_material = self._signing_key
+        if key_material is None:
+            try:
+                from farna.settings import get_settings
+
+                key_material = getattr(get_settings(), "fernet_key", None)
+            except Exception:
+                key_material = None
+            if key_material is None:
+                key_material = os.environ.get("FERNET_KEY")
+        if not key_material or not str(key_material).strip():
+            raise EgressBrokerUnavailableError("egress broker signing key is not configured")
+        derived = base64.urlsafe_b64encode(hashlib.sha256(str(key_material).encode("utf-8")).digest())
+        fernet = Fernet(derived)
+        self._fernet_cache = fernet
+        return fernet
+
+    def mint_token(
+        self,
+        *,
+        run_id: str | uuid.UUID,
+        audience: str = EGRESS_AUDIENCE_MODEL,
+        org_id: str | uuid.UUID | None = None,
+        ttl_seconds: int = DEFAULT_EGRESS_TOKEN_TTL_SECONDS,
+        now: datetime | None = None,
+        host_credentials: Mapping[str, str] | None = None,
+    ) -> IssuedEgressToken:
+        run_value = _required_text(run_id, "run_id")
+        audience_value = _required_text(audience, "audience")
+        if isinstance(ttl_seconds, bool) or not isinstance(ttl_seconds, int) or ttl_seconds <= 0 or ttl_seconds > MAX_EGRESS_TOKEN_TTL_SECONDS:
+            raise ValueError(f"ttl_seconds must be an integer between 1 and {MAX_EGRESS_TOKEN_TTL_SECONDS}")
+        issued_at = _as_utc(now or self._clock())
+        expires_at = issued_at + timedelta(seconds=ttl_seconds)
+        token_id = uuid.uuid4().hex
+        org_value = str(org_id) if org_id is not None else None
+        payload: dict[str, Any] = {
+            "v": _PAYLOAD_VERSION,
+            "jti": token_id,
+            "rid": run_value,
+            "aud": audience_value,
+            "org": org_value,
+            "iat": issued_at.timestamp(),
+            "exp": expires_at.timestamp(),
+        }
+        encrypted = self._fernet().encrypt(json.dumps(payload, separators=(",", ":"), sort_keys=True).encode("utf-8"))
+        token = _TOKEN_PREFIX + encrypted.decode("ascii")
+        with self._lock:
+            self._prune_expired_host_credentials(issued_at)
+            if host_credentials:
+                self._host_credentials[token_id] = (expires_at, {str(key): str(value) for key, value in host_credentials.items()})
+        return IssuedEgressToken(
+            token=token,
+            token_id=token_id,
+            run_id=run_value,
+            audience=audience_value,
+            org_id=org_value,
+            issued_at=issued_at,
+            expires_at=expires_at,
+        )
+
+    def verify_token(
+        self,
+        token: str,
+        *,
+        run_id: str | uuid.UUID,
+        audience: str,
+        now: datetime | None = None,
+    ) -> EgressTokenClaims:
+        expected_run = _required_text(run_id, "run_id")
+        expected_audience = _required_text(audience, "audience")
+        current = _as_utc(now or self._clock())
+        payload = self._decrypt_payload(token)
+        if payload is None:
+            denial = self._record_denial(
+                reason=DENIAL_INVALID_TOKEN,
+                token=token if isinstance(token, str) else "",
+                expected_run_id=expected_run,
+                expected_audience=expected_audience,
+                presented_run_id=None,
+                presented_audience=None,
+                org_id=None,
+                occurred_at=current,
+            )
+            raise EgressTokenDeniedError(denial)
+        presented_run = payload.get("rid") if isinstance(payload.get("rid"), str) else None
+        presented_audience = payload.get("aud") if isinstance(payload.get("aud"), str) else None
+        org_raw = payload.get("org") if isinstance(payload.get("org"), str) else None
+        token_id = payload.get("jti")
+        issued_raw = payload.get("iat")
+        expires_raw = payload.get("exp")
+        if payload.get("v") != _PAYLOAD_VERSION or not isinstance(token_id, str) or presented_run is None or presented_audience is None or isinstance(issued_raw, bool) or not isinstance(issued_raw, (int, float)) or isinstance(expires_raw, bool) or not isinstance(expires_raw, (int, float)):
+            denial = self._record_denial(
+                reason=DENIAL_INVALID_TOKEN,
+                token=token if isinstance(token, str) else "",
+                expected_run_id=expected_run,
+                expected_audience=expected_audience,
+                presented_run_id=presented_run,
+                presented_audience=presented_audience,
+                org_id=org_raw,
+                occurred_at=current,
+            )
+            raise EgressTokenDeniedError(denial)
+        issued_at = datetime.fromtimestamp(float(issued_raw), tz=UTC)
+        expires_at = datetime.fromtimestamp(float(expires_raw), tz=UTC)
+        if current >= expires_at:
+            denial = self._record_denial(
+                reason=DENIAL_EXPIRED,
+                token=token,
+                expected_run_id=expected_run,
+                expected_audience=expected_audience,
+                presented_run_id=presented_run,
+                presented_audience=presented_audience,
+                org_id=org_raw,
+                occurred_at=current,
+            )
+            raise EgressTokenDeniedError(denial)
+        if presented_run != expected_run:
+            denial = self._record_denial(
+                reason=DENIAL_WRONG_RUN,
+                token=token,
+                expected_run_id=expected_run,
+                expected_audience=expected_audience,
+                presented_run_id=presented_run,
+                presented_audience=presented_audience,
+                org_id=org_raw,
+                occurred_at=current,
+            )
+            raise EgressTokenDeniedError(denial)
+        if presented_audience != expected_audience:
+            denial = self._record_denial(
+                reason=DENIAL_WRONG_AUDIENCE,
+                token=token,
+                expected_run_id=expected_run,
+                expected_audience=expected_audience,
+                presented_run_id=presented_run,
+                presented_audience=presented_audience,
+                org_id=org_raw,
+                occurred_at=current,
+            )
+            raise EgressTokenDeniedError(denial)
+        return EgressTokenClaims(
+            token_id=token_id,
+            run_id=presented_run,
+            audience=presented_audience,
+            org_id=org_raw,
+            issued_at=issued_at,
+            expires_at=expires_at,
+        )
+
+    def resolve_host_credentials(  # vulture: ignore
+        self,
+        token: str,
+        *,
+        run_id: str | uuid.UUID,
+        audience: str,
+        now: datetime | None = None,
+    ) -> dict[str, str]:
+        claims = self.verify_token(token, run_id=run_id, audience=audience, now=now)
+        with self._lock:
+            entry = self._host_credentials.get(claims.token_id)
+        if entry is None:
+            return {}
+        return dict(entry[1])
+
+    def prune_expired(self, now: datetime | None = None) -> int:  # vulture: ignore
+        current = _as_utc(now or self._clock())
+        with self._lock:
+            return self._prune_expired_host_credentials(current)
+
+    def _prune_expired_host_credentials(self, now: datetime) -> int:
+        expired = [token_id for token_id, (expires_at, _credentials) in self._host_credentials.items() if expires_at <= now]
+        for token_id in expired:
+            del self._host_credentials[token_id]
+        return len(expired)
+
+    def _decrypt_payload(self, token: str) -> dict[str, Any] | None:
+        if not isinstance(token, str) or not token.startswith(_TOKEN_PREFIX) or not _EGRESS_TOKEN_CHARSET.match(token):
+            return None
+        try:
+            raw = self._fernet().decrypt(token[len(_TOKEN_PREFIX) :].encode("ascii"))
+        except (InvalidToken, ValueError, UnicodeEncodeError):
+            return None
+        try:
+            decoded = json.loads(raw.decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError):
+            return None
+        if not isinstance(decoded, dict):
+            return None
+        return decoded
+
+    def _record_denial(
+        self,
+        *,
+        reason: str,
+        token: str,
+        expected_run_id: str,
+        expected_audience: str,
+        presented_run_id: str | None,
+        presented_audience: str | None,
+        org_id: str | None,
+        occurred_at: datetime,
+    ) -> EgressTokenDenial:
+        denial = EgressTokenDenial(
+            reason=reason,
+            token_hash=_hash_token(token),
+            expected_run_id=expected_run_id,
+            expected_audience=expected_audience,
+            presented_run_id=presented_run_id,
+            presented_audience=presented_audience,
+            org_id=org_id,
+            occurred_at=occurred_at,
+        )
+        with self._lock:
+            self._denials.append(denial)
+        _log.warning(
+            "egress_broker.token_denied",
+            extra={
+                "reason": reason,
+                "token_hash": denial.token_hash,
+                "expected_run_id": expected_run_id,
+                "expected_audience": expected_audience,
+                "presented_run_id": presented_run_id,
+                "presented_audience": presented_audience,
+                "org_id": org_id,
+            },
+        )
+        record_broker_token_denied(reason)
+        if self._denial_sink is not None:
+            try:
+                self._denial_sink(denial)
+            except Exception:
+                _log.exception("egress_broker.denial_sink_failed", extra={"reason": reason})
+        return denial
+
+
+_default_broker: EgressTokenBroker | None = None
+_default_broker_lock = threading.Lock()
+
+
+def default_egress_broker() -> EgressTokenBroker:
+    """Return the process-wide control-plane egress broker."""
+    global _default_broker
+    with _default_broker_lock:
+        if _default_broker is None:
+            _default_broker = EgressTokenBroker()
+        return _default_broker
+
+
+def reset_default_egress_broker() -> None:  # vulture: ignore
+    """Drop the process-wide broker so tests can isolate broker state."""
+    global _default_broker
+    with _default_broker_lock:
+        _default_broker = None
+
+
+def build_container_egress_env(
+    *,
+    run_id: str | uuid.UUID,
+    org_id: str | uuid.UUID | None = None,
+    audience: str = EGRESS_AUDIENCE_MODEL,
+    ttl_seconds: int = DEFAULT_EGRESS_TOKEN_TTL_SECONDS,
+    provider_credentials: Mapping[str, str] | None = None,
+    broker: EgressTokenBroker | None = None,
+    now: datetime | None = None,
+) -> dict[str, str]:
+    """Mint a per-run broker token and return the env vars the container receives."""
+    resolved_broker = broker if broker is not None else default_egress_broker()
+    resolved_broker.prune_expired(now=now)
+    issued = resolved_broker.mint_token(
+        run_id=run_id,
+        audience=audience,
+        org_id=org_id,
+        ttl_seconds=ttl_seconds,
+        now=now,
+        host_credentials=provider_credentials,
+    )
+    if provider_credentials:
+        _ = resolved_broker.resolve_host_credentials(
+            issued.token,
+            run_id=issued.run_id,
+            audience=issued.audience,
+            now=issued.issued_at,
+        )
+    return {
+        EGRESS_BROKER_TOKEN_ENV: issued.token,
+        EGRESS_BROKER_AUDIENCE_ENV: issued.audience,
+    }
+
+
+def is_provider_credential_env_name(name: str | None) -> bool:
+    """Whether an environment variable name carries a model or provider credential."""
+    if not isinstance(name, str):
+        return False
+    normalized = name.strip().upper()
+    if not normalized:
+        return False
+    if normalized in _ALLOWED_PLATFORM_CREDENTIAL_ENV_VARS:
+        return False
+    if normalized in PROVIDER_CREDENTIAL_ENV_VARS:
+        return True
+    return normalized.endswith(("_API_KEY", "_APIKEY"))
+
+
+def _contains_secret(text: str, secret_values: Sequence[str]) -> bool:
+    if not text or not secret_values:
+        return False
+    return any(secret in text for secret in secret_values)
+
+
+def _provider_env_name_in_text(text: str) -> str | None:
+    for match in _ASSIGNMENT_RE.finditer(text):
+        name = match.group(1)
+        if is_provider_credential_env_name(name):
+            return name
+    return None
+
+
+def _append_finding(findings: list[CredentialLeakFinding], seen: set[tuple[str, str, str]], *, surface: str, source: str, kind: str) -> None:
+    key = (surface, source, kind)
+    if key in seen:
+        return
+    seen.add(key)
+    findings.append(CredentialLeakFinding(surface=surface, source=source, kind=kind))
+
+
+def _scan_configuration(
+    value: Any,
+    path: str,
+    secret_values: Sequence[str],
+    findings: list[CredentialLeakFinding],
+    seen: set[tuple[str, str, str]],
+) -> None:
+    if isinstance(value, Mapping):
+        for key, item in value.items():
+            key_text = str(key)
+            child_path = f"{path}.{key_text}"
+            if is_provider_credential_env_name(key_text):
+                _append_finding(findings, seen, surface=SURFACE_CONFIGURATION, source=child_path, kind="env_name")
+            _scan_configuration(item, child_path, secret_values, findings, seen)
+        return
+    if isinstance(value, (list, tuple, set)):
+        for index, item in enumerate(value):
+            _scan_configuration(item, f"{path}[{index}]", secret_values, findings, seen)
+        return
+    text = "" if value is None else str(value)
+    if _contains_secret(text, secret_values):
+        _append_finding(findings, seen, surface=SURFACE_CONFIGURATION, source=path, kind="secret_value")
+    provider_name = _provider_env_name_in_text(text)
+    if provider_name is not None:
+        _append_finding(findings, seen, surface=SURFACE_CONFIGURATION, source=path, kind="env_name")
+
+
+def inspect_container_for_provider_credentials(
+    *,
+    environment: Mapping[str, Any] | None = None,
+    files: Mapping[str, Any] | None = None,
+    configuration: Any = None,
+    secret_values: Iterable[str] | None = None,
+) -> list[CredentialLeakFinding]:
+    """Inspect container-visible surfaces for provider credentials."""
+    cleaned_secrets = tuple(sorted({value for value in (secret_values or ()) if isinstance(value, str) and value}))
+    findings: list[CredentialLeakFinding] = []
+    seen: set[tuple[str, str, str]] = set()
+    for raw_name, raw_value in (environment or {}).items():
+        name = str(raw_name)
+        text = "" if raw_value is None else str(raw_value)
+        if is_provider_credential_env_name(name):
+            _append_finding(findings, seen, surface=SURFACE_ENVIRONMENT, source=name, kind="env_name")
+        if _contains_secret(text, cleaned_secrets):
+            _append_finding(findings, seen, surface=SURFACE_ENVIRONMENT, source=name, kind="secret_value")
+    for raw_path, raw_content in (files or {}).items():
+        path = str(raw_path)
+        text = "" if raw_content is None else str(raw_content)
+        if _contains_secret(text, cleaned_secrets):
+            _append_finding(findings, seen, surface=SURFACE_FILES, source=path, kind="secret_value")
+        if _provider_env_name_in_text(text) is not None:
+            _append_finding(findings, seen, surface=SURFACE_FILES, source=path, kind="env_name")
+    if configuration is not None:
+        _scan_configuration(configuration, SURFACE_CONFIGURATION, cleaned_secrets, findings, seen)
+    return findings
+
+
+def inspect_container_snapshot_for_provider_credentials(  # vulture: ignore
+    snapshot: Mapping[str, Any],
+    *,
+    files: Mapping[str, Any] | None = None,
+    secret_values: Iterable[str] | None = None,
+) -> list[CredentialLeakFinding]:
+    """Inspect a container inspect snapshot plus mounted files for provider credentials."""
+    config = snapshot.get("Config")
+    if not isinstance(config, Mapping):
+        config = snapshot
+    environment: dict[str, str] = {}
+    raw_env = config.get("Env")
+    if isinstance(raw_env, list):
+        for entry in raw_env:
+            if isinstance(entry, str) and "=" in entry:
+                key, _, value = entry.partition("=")
+                environment[key] = value
+    configuration = {
+        "Image": config.get("Image"),
+        "Cmd": config.get("Cmd"),
+        "Entrypoint": config.get("Entrypoint"),
+        "WorkingDir": config.get("WorkingDir"),
+        "User": config.get("User"),
+        "Labels": config.get("Labels"),
+        "Mounts": snapshot.get("Mounts"),
+    }
+    return inspect_container_for_provider_credentials(
+        environment=environment,
+        files=files,
+        configuration=configuration,
+        secret_values=secret_values,
+    )
+
+
+def decode_context_files_for_inspection(context_files: Mapping[str, Any] | None) -> dict[str, str]:
+    """Decode node context files the same way the upload path does for inspection."""
+    decoded: dict[str, str] = {}
+    for raw_path, raw_content in (context_files or {}).items():
+        path = str(raw_path)
+        content = raw_content if isinstance(raw_content, str) else str(raw_content)
+        if path.endswith(".b64"):
+            path = path.removesuffix(".b64")
+            try:
+                content = base64.b64decode(content).decode()
+            except Exception:
+                content = raw_content if isinstance(raw_content, str) else str(raw_content)
+        decoded[path] = content
+    return decoded
+
+
+def assert_no_provider_credentials_in_container(
+    *,
+    environment: Mapping[str, Any] | None = None,
+    files: Mapping[str, Any] | None = None,
+    configuration: Any = None,
+    secret_values: Iterable[str] | None = None,
+) -> None:
+    """Fail closed when a provider credential is visible to the job container."""
+    findings = inspect_container_for_provider_credentials(
+        environment=environment,
+        files=files,
+        configuration=configuration,
+        secret_values=secret_values,
+    )
+    if findings:
+        raise ProviderCredentialLeakError(findings)

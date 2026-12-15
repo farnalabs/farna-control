@@ -8,6 +8,7 @@ NEVER created (pre-claim, re-dispatch safe).
 """
 
 import asyncio
+import logging
 import uuid
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -86,8 +87,15 @@ def _script_node_def(**overrides) -> dict:
     return node_def
 
 
-async def test_e2b_dispatch_sees_resolved_binding_and_node_wins() -> None:
-    """The resolved binding lands in the envs; the node env_vars_extra WINS."""
+async def test_e2b_dispatch_keeps_provider_binding_host_side_and_node_wins() -> None:
+    """Resolved provider bindings stay host-side; the container gets the broker token."""
+    from farna.core.egress_broker import (
+        EGRESS_BROKER_TOKEN_ENV,
+        default_egress_broker,
+        reset_default_egress_broker,
+    )
+
+    reset_default_egress_broker()
     fn = make_sandbox_agent_fn(_script_node_def())
     sandbox = _script_sandbox_mock()
 
@@ -105,11 +113,17 @@ async def test_e2b_dispatch_sees_resolved_binding_and_node_wins() -> None:
     assert result["telemetry"]["status"] == "completed"
     create_mock.assert_called_once()
     envs = sandbox.commands.run.call_args.kwargs["envs"]
-    assert envs["OPENCODE_API_KEY"] == "stanza-secret"
-    # THE NODE WINS (reviewbot GITHUB_TOKEN override keeps working).
+    assert "OPENCODE_API_KEY" not in envs
+    assert "stanza-secret" not in envs.values()
+    assert EGRESS_BROKER_TOKEN_ENV in envs
     assert envs["GH_TOKEN"] == "node-token"
-    # The FAR-296 reserved path stays set after the merge.
     assert envs["FARNA_CONTROL_ORG_ID"] == _ORG_ID
+    host_credentials = default_egress_broker().resolve_host_credentials(
+        envs[EGRESS_BROKER_TOKEN_ENV],
+        run_id=_run_state()["_run_id"],
+        audience="model-egress",
+    )
+    assert host_credentials["OPENCODE_API_KEY"] == "stanza-secret"
 
 
 async def test_local_tier_refusal_raises_before_sandbox_create() -> None:
@@ -308,3 +322,47 @@ async def test_air_gap_refusal_fails_before_sandbox_create() -> None:
     assert result["telemetry"]["error_type"] == "AirGapModelBackendRefusedError"
     assert "air-gap mode" in result["telemetry"]["error_message"]
     assert "gpt-4" in result["telemetry"]["error_message"]
+
+
+async def test_e2b_dispatch_rejects_provider_key_in_context_files_before_upload() -> None:
+    """Negative seed: a provider key in a context file never reaches the sandbox."""
+    node_def = _script_node_def(context_files={"config.env": "OPENAI_API_KEY=seeded-provider-key"})
+    fn = make_sandbox_agent_fn(node_def)
+    sandbox = _script_sandbox_mock()
+
+    with (
+        patch("e2b.AsyncSandbox.create", new=AsyncMock(return_value=sandbox)),
+        patch("farna.core.runner_bindings.resolve_agent_bindings", new=AsyncMock(return_value={})),
+    ):
+        result = await fn(_run_state())
+
+    assert result["telemetry"]["status"] == "failed"
+    assert result["telemetry"]["error_type"] == "ProviderCredentialLeakError"
+    sandbox.files.write.assert_not_awaited()
+
+
+async def test_e2b_dispatch_rejects_provider_key_in_node_env_before_exec(caplog: pytest.LogCaptureFixture) -> None:
+    """Negative seed: a provider key in node env_vars fails closed before exec."""
+    node_def: dict[str, Any] = {
+        "id": str(uuid.uuid4()),
+        "node_type": "sandbox_agent",
+        "position": {"x": 0, "y": 0},
+        "template_id": "opencode",
+        "mode": "llm",
+        "agent_commands": ["opencode run --auto --format json < /home/user/prompt.md"],
+        "agent_prompt": "Do the thing",
+        "env_vars": {"OPENAI_API_KEY": "seeded-provider-key"},
+    }
+    fn = make_sandbox_agent_fn(node_def)
+    sandbox = _script_sandbox_mock()
+
+    with (
+        caplog.at_level(logging.ERROR, logger="farna.core.pipeline_engine.node_runner"),
+        patch("e2b.AsyncSandbox.create", new=AsyncMock(return_value=sandbox)),
+    ):
+        result = await fn(_run_state())
+
+    assert result["telemetry"]["status"] == "failed"
+    assert "ProviderCredentialLeakError" in caplog.text
+    assert "provider credential found in job container environment" in caplog.text
+    sandbox.commands.run.assert_not_awaited()
