@@ -457,6 +457,10 @@ def _matching_marker_age(
     return max(age, 0)
 
 
+def _min_age(existing: int | None, age: int) -> int:
+    return age if existing is None else min(existing, age)
+
+
 def _matching_fingerprint_ages(
     current: dict[str, Any],
     comments: Sequence[dict[str, Any]],
@@ -480,9 +484,9 @@ def _matching_fingerprint_ages(
             if age is None:
                 continue
             if age <= ttl_seconds:
-                fresh_age = age if fresh_age is None else min(fresh_age, age)
+                fresh_age = _min_age(fresh_age, age)
             else:
-                expired_age = age if expired_age is None else min(expired_age, age)
+                expired_age = _min_age(expired_age, age)
     return fresh_age, expired_age
 
 
