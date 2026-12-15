@@ -261,7 +261,7 @@ jobs:
             echo "::error::Unit shard ${SHARD}/${TOTAL_SHARDS} selected no test files - the partition is broken, so this shard must not report success."
             exit 1
           fi
-      - name: Run unit tests (sharded, retried)
+      - name: Run unit tests (sharded, assertion-safe retry)
         shell: bash
         env:
           # One data file per shard: the `coverage` job downloads
@@ -275,23 +275,67 @@ jobs:
           while IFS= read -r other_shard_file; do
             IGNORE_ARGS+=("--ignore=${other_shard_file}")
           done < shard-ignores.txt
+          mkdir -p "${RUNNER_TEMP}/junit"
           for attempt in $(seq 1 "$MAX_ATTEMPTS"); do
+            XML="${RUNNER_TEMP}/junit/unit-shard-${{ matrix.shard }}-attempt${attempt}.xml"
             echo "--- unit shard ${{ matrix.shard }}/4, attempt ${attempt} of ${MAX_ATTEMPTS} (${#IGNORE_ARGS[@]} file(s) owned by other shards ignored) ---"
-            if uv run --no-build --no-sync pytest tests/unit/ \
+            set +e
+            uv run --no-build --no-sync pytest tests/unit/ \
                  -n 2 -x -q --timeout=120 --dist worksteal \
                  --cov=src/farna --cov-report= --cov-fail-under=0 \
                  -W "error::pytest.PytestUnraisableExceptionWarning" --disable-warnings \
-                 "${IGNORE_ARGS[@]}"; then
+                 --junitxml="${RUNNER_TEMP}/junit/unit-shard-${{ matrix.shard }}-attempt${attempt}.xml" \
+                 "${IGNORE_ARGS[@]}"
+            RC=$?
+            set -e
+            if [ "$RC" -eq 0 ]; then
               echo "Unit shard ${{ matrix.shard }} passed on attempt ${attempt}."
               exit 0
             fi
             if [ "$attempt" -lt "$MAX_ATTEMPTS" ]; then
-              echo "::warning::Unit shard ${{ matrix.shard }} did not complete on attempt ${attempt}/${MAX_ATTEMPTS}; retrying in ${BACKOFF_SECONDS}s."
-              sleep "$BACKOFF_SECONDS"
+              # Only a proven transient infrastructure kill is retried. A test
+              # that recorded a failed/error outcome is NEVER retried into green.
+              DECISION=$(python3 ../scripts/train_evidence.py classify-retry --exit-code "$RC" --evidence "$XML" --root backend | sed -n 1p)
+              if [ "$DECISION" = "retry" ]; then
+                cp -f "$XML" "${RUNNER_TEMP}/junit/flake-unit-shard-${{ matrix.shard }}-attempt${attempt}.xml" 2>/dev/null || true
+                echo "::warning::Unit shard ${{ matrix.shard }} attempt ${attempt}/${MAX_ATTEMPTS} proved transient infrastructure only (no test-level failure, exit ${RC}); retrying in ${BACKOFF_SECONDS}s."
+                sleep "$BACKOFF_SECONDS"
+                continue
+              fi
+              echo "::error::Unit shard ${{ matrix.shard }} failed with a non-transient cause on attempt ${attempt} (exit ${RC}) - not retried (an assertion is never retried into green)."
+              exit "$RC"
             fi
           done
           echo "::error::Unit shard ${{ matrix.shard }} failed on every one of ${MAX_ATTEMPTS} attempts."
           exit 1
+      - name: Collect sanitized unit test evidence (shard ${{ matrix.shard }})
+        if: always()
+        shell: bash
+        run: |
+          mkdir -p "${RUNNER_TEMP}/evidence"
+          REPORT_ARGS=()
+          for f in "${RUNNER_TEMP}"/junit/unit-shard-${{ matrix.shard }}-attempt*.xml; do
+            [ -f "$f" ] && REPORT_ARGS+=(--report "$f")
+          done
+          if [ "${#REPORT_ARGS[@]}" -gt 0 ]; then
+            python3 ../scripts/train_evidence.py collect --suite python \
+              --shard "backend-unit-shard-${{ matrix.shard }}" --root backend \
+              "${REPORT_ARGS[@]}" \
+              --out "${RUNNER_TEMP}/evidence/train-evidence-backend-unit-shard-${{ matrix.shard }}.json"
+          else
+            python3 ../scripts/train_evidence.py collect --suite python \
+              --shard "backend-unit-shard-${{ matrix.shard }}" --root backend \
+              --report "${RUNNER_TEMP}/junit/absent-unit-shard-${{ matrix.shard }}.xml" \
+              --out "${RUNNER_TEMP}/evidence/train-evidence-backend-unit-shard-${{ matrix.shard }}.json"
+          fi
+      - name: Upload unit test evidence (always)
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: train-evidence-backend-unit-shard-${{ matrix.shard }}
+          path: ${{ runner.temp }}/evidence/train-evidence-backend-unit-shard-${{ matrix.shard }}.json
+          if-no-files-found: error
+          retention-days: 30
       - name: Upload unit coverage data
         # if: always() so the coverage job can still report reached lines when the
         # suite failed. include-hidden-files: true is LOAD-BEARING: the data file
@@ -329,7 +373,9 @@ jobs:
       - run: bash ../scripts/uv_sync_with_retry.sh --frozen  # NOSONAR githubactions:S8541
       - name: Run architecture tests
         shell: bash
-        run: uv run --no-build --no-sync pytest tests/architecture/ -q --tb=short --timeout=120 -W "error::pytest.PytestUnraisableExceptionWarning" --disable-warnings -n auto
+        run: |
+          mkdir -p "${RUNNER_TEMP}/junit"
+          uv run --no-build --no-sync pytest tests/architecture/ -q --tb=short --timeout=120 -W "error::pytest.PytestUnraisableExceptionWarning" --disable-warnings -n auto --junitxml="${RUNNER_TEMP}/junit/nonunit-architecture.xml"
       - name: Fail on a loosened shrink-only baseline
         # The base is named explicitly: this runs on a train branch, so
         # GITHUB_BASE_REF is empty and the resolver would fall through to HEAD^.
@@ -344,20 +390,44 @@ jobs:
           uv run --no-build --project backend --no-sync python scripts/run_check_ratchet_baseline.py --base "origin/${TRAIN_BASE_REF}"
       - name: Run connector contract tests
         shell: bash
-        run: uv run --no-build --no-sync pytest tests/connectors/ -q --tb=short --timeout=180 -W "error::pytest.PytestUnraisableExceptionWarning" --disable-warnings
+        run: uv run --no-build --no-sync pytest tests/connectors/ -q --tb=short --timeout=180 -W "error::pytest.PytestUnraisableExceptionWarning" --disable-warnings --junitxml="${RUNNER_TEMP}/junit/nonunit-connectors.xml"
       - name: Run email settings BDD scenarios
         shell: bash
         run: >
           uv run --no-build --no-sync pytest tests/bdd/steps/test_email_settings.py
           tests/bdd/features/infra/test_health_steps.py
           -q --tb=short --timeout=120 -W "error::pytest.PytestUnraisableExceptionWarning" --disable-warnings
+          --junitxml="${RUNNER_TEMP}/junit/nonunit-email-bdd.xml"
       - name: Run repaired step-rot BDD modules
         shell: bash
         run: |
           uv run --no-build --no-sync pytest tests/bdd/steps/test_auth.py tests/bdd/steps/test_eval.py \
             tests/bdd/steps/test_eval_block_steps.py tests/bdd/steps/test_hitl.py \
             tests/bdd/steps/test_eval_scorer_gates.py \
-            -q --tb=short --timeout=120 -W "error::pytest.PytestUnraisableExceptionWarning" --disable-warnings
+            -q --tb=short --timeout=120 -W "error::pytest.PytestUnraisableExceptionWarning" --disable-warnings \
+            --junitxml="${RUNNER_TEMP}/junit/nonunit-bdd-modules.xml"
+      - name: Collect sanitized non-unit test evidence
+        if: always()
+        shell: bash
+        run: |
+          mkdir -p "${RUNNER_TEMP}/evidence"
+          REPORT_ARGS=()
+          for f in "${RUNNER_TEMP}"/junit/nonunit-*.xml; do
+            [ -f "$f" ] && REPORT_ARGS+=(--report "$f")
+          done
+          if [ "${#REPORT_ARGS[@]}" -gt 0 ]; then
+            python3 ../scripts/train_evidence.py collect --suite python --shard "backend-non-unit" --root backend "${REPORT_ARGS[@]}" --out "${RUNNER_TEMP}/evidence/train-evidence-backend-non-unit.json"
+          else
+            python3 ../scripts/train_evidence.py collect --suite python --shard "backend-non-unit" --root backend --report "${RUNNER_TEMP}/junit/absent-nonunit.xml" --out "${RUNNER_TEMP}/evidence/train-evidence-backend-non-unit.json"
+          fi
+      - name: Upload non-unit test evidence (always)
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: train-evidence-backend-non-unit
+          path: ${{ runner.temp }}/evidence/train-evidence-backend-non-unit.json
+          if-no-files-found: error
+          retention-days: 30
 
   integration:
     # Full integration suite (Testcontainers Postgres), 4 shards. deploy.yml's
@@ -430,26 +500,31 @@ jobs:
           # still leaves measurable evidence of which tests flaked (FAR-3159).
           mkdir -p "${RUNNER_TEMP}/junit"
           for attempt in $(seq 1 "$MAX_ATTEMPTS"); do
+            XML="${RUNNER_TEMP}/junit/integration-shard-${SHARD}-attempt${attempt}.xml"
             echo "--- Integration tests attempt ${attempt} of ${MAX_ATTEMPTS} ---"
             # --timeout-method=thread: a syscall-blocked test ignores SIGALRM, so
             # the default signal method never fires and the job dies silently.
-            if uv run --no-build --no-sync pytest tests/integration/ -m integration \
+            set +e
+            uv run --no-build --no-sync pytest tests/integration/ -m integration \
                  --ignore-glob='tests/integration/test_tier1b_*.py' \
                  -n 1 --dist loadgroup --timeout=300 --timeout-method=thread \
                  --cov=src/farna --cov-report=xml --cov-fail-under=0 \
                  -v -W "error::pytest.PytestUnraisableExceptionWarning" --disable-warnings \
                  --junitxml="${RUNNER_TEMP}/junit/integration-shard-${SHARD}-attempt${attempt}.xml" \
-                 "${SHARD_ARGS[@]}"; then
+                 "${SHARD_ARGS[@]}"
+            RC=$?
+            set -e
+            if [ "$RC" -eq 0 ]; then
               echo "Integration tests passed on attempt ${attempt}."
               exit 0
             fi
             if [ "$attempt" -lt "$MAX_ATTEMPTS" ]; then
               # Keep this attempt's XML under a flake- name so the retry cannot
               # erase the only durable record of which tests failed here.
-              cp -f "${RUNNER_TEMP}/junit/integration-shard-${SHARD}-attempt${attempt}.xml" "${RUNNER_TEMP}/junit/flake-shard-${SHARD}-attempt${attempt}.xml" 2>/dev/null || true
+              cp -f "$XML" "${RUNNER_TEMP}/junit/flake-shard-${SHARD}-attempt${attempt}.xml" 2>/dev/null || true
               # Name the tests that failed on this attempt. Best-effort only:
               # a missing or unparsable XML must never change the step outcome.
-              python3 - "${RUNNER_TEMP}/junit/integration-shard-${SHARD}-attempt${attempt}.xml" <<'PY' 2>/dev/null || true
+              python3 - "$XML" <<'PY' 2>/dev/null || true
           import sys
           import xml.etree.ElementTree as ET
 
@@ -465,8 +540,14 @@ jobs:
           for test_id in failed[:20]:
               print(f"::warning::Integration flake id: {test_id}")
           PY
-              echo "::warning::Integration shard ${SHARD} failed on attempt ${attempt}/${MAX_ATTEMPTS}; retrying in ${BACKOFF_SECONDS}s."
-              sleep "$BACKOFF_SECONDS"
+              DECISION=$(python3 ../scripts/train_evidence.py classify-retry --exit-code "$RC" --evidence "$XML" --root backend | sed -n 1p)
+              if [ "$DECISION" = "retry" ]; then
+                echo "::warning::Integration shard ${SHARD} attempt ${attempt}/${MAX_ATTEMPTS} proved transient infrastructure only (no test-level failure, exit ${RC}); retrying in ${BACKOFF_SECONDS}s."
+                sleep "$BACKOFF_SECONDS"
+                continue
+              fi
+              echo "::error::Integration shard ${SHARD} failed with a non-transient cause on attempt ${attempt} (exit ${RC}) - not retried (an assertion is never retried into green)."
+              exit "$RC"
             fi
           done
           echo "::error::Integration shard ${SHARD} failed on every one of ${MAX_ATTEMPTS} attempts."
@@ -489,6 +570,35 @@ jobs:
           name: integration-flake-shard-${{ matrix.shard }}
           path: ${{ runner.temp }}/junit/flake-*.xml
           if-no-files-found: ignore
+          retention-days: 30
+      - name: Collect sanitized integration test evidence (shard ${{ matrix.shard }})
+        if: always()
+        working-directory: backend
+        shell: bash
+        run: |
+          mkdir -p "${RUNNER_TEMP}/evidence"
+          REPORT_ARGS=()
+          for f in "${RUNNER_TEMP}"/junit/integration-shard-${{ matrix.shard }}-attempt*.xml; do
+            [ -f "$f" ] && REPORT_ARGS+=(--report "$f")
+          done
+          if [ "${#REPORT_ARGS[@]}" -gt 0 ]; then
+            python3 ../scripts/train_evidence.py collect --suite python \
+              --shard "integration-shard-${{ matrix.shard }}" --root backend \
+              "${REPORT_ARGS[@]}" \
+              --out "${RUNNER_TEMP}/evidence/train-evidence-integration-shard-${{ matrix.shard }}.json"
+          else
+            python3 ../scripts/train_evidence.py collect --suite python \
+              --shard "integration-shard-${{ matrix.shard }}" --root backend \
+              --report "${RUNNER_TEMP}/junit/absent-integration-shard-${{ matrix.shard }}.xml" \
+              --out "${RUNNER_TEMP}/evidence/train-evidence-integration-shard-${{ matrix.shard }}.json"
+          fi
+      - name: Upload integration test evidence (always)
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: train-evidence-integration-shard-${{ matrix.shard }}
+          path: ${{ runner.temp }}/evidence/train-evidence-integration-shard-${{ matrix.shard }}.json
+          if-no-files-found: error
           retention-days: 30
       - name: Stop Redis
         if: always()
@@ -531,14 +641,32 @@ jobs:
       - run: bash ../scripts/uv_sync_with_retry.sh --frozen  # NOSONAR githubactions:S8541
       - name: Run Tier 1b light connector + model-server suites
         run: |
+          mkdir -p "${RUNNER_TEMP}/junit"
           uv run --no-build --no-sync pytest \
             tests/integration/test_tier1b_connectors_light.py \
             tests/integration/test_tier1b_models_light.py \
             tests/integration/auth/test_keycloak_oidc_real_http_flow.py \
             tests/integration/auth/test_keycloak_saml_real_http_flow.py \
-            -q --tb=short --timeout=900 -W "error::pytest.PytestUnraisableExceptionWarning" --disable-warnings
+            -q --tb=short --timeout=900 -W "error::pytest.PytestUnraisableExceptionWarning" --disable-warnings \
+            --junitxml="${RUNNER_TEMP}/junit/tier1b.xml"
         env:
           TESTCONTAINERS_RYUK_DISABLED: "true"
+      - name: Collect sanitized tier1b test evidence
+        if: always()
+        shell: bash
+        run: |
+          mkdir -p "${RUNNER_TEMP}/evidence"
+          python3 ../scripts/train_evidence.py collect --suite python --shard "tier1b" --root backend \
+            --report "${RUNNER_TEMP}/junit/tier1b.xml" \
+            --out "${RUNNER_TEMP}/evidence/train-evidence-tier1b.json"
+      - name: Upload tier1b test evidence (always)
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: train-evidence-tier1b
+          path: ${{ runner.temp }}/evidence/train-evidence-tier1b.json
+          if-no-files-found: error
+          retention-days: 30
 
   frontend:
     # The fast remainder of the former ci.yml "Frontend and WCAG" job: lint,
@@ -588,8 +716,28 @@ jobs:
         # hardcodes 4, which starves setImmediate). v8+lcov produces
         # frontend/coverage/lcov.info for the changed-lines gate and Sonar.
         # Runs BEFORE the build so the coverage artifact is available to the
-        # coverage/sonar jobs as early as possible.
-        run: pnpm exec vitest run src --pool=threads --maxWorkers=2 --coverage --coverage.provider=v8 --coverage.reporter=lcov
+        # coverage/sonar jobs as early as possible. The JSON reporter feeds the
+        # sanitized train evidence artifact (collected always, even on failure).
+        run: |
+          mkdir -p "${RUNNER_TEMP}/junit"
+          pnpm exec vitest run src --pool=threads --maxWorkers=2 --coverage --coverage.provider=v8 --coverage.reporter=lcov \
+            --reporter=default --reporter=json --outputFile.json="${RUNNER_TEMP}/junit/vitest-frontend.json"
+      - name: Collect sanitized frontend test evidence
+        if: always()
+        shell: bash
+        run: |
+          mkdir -p "${RUNNER_TEMP}/evidence"
+          python3 ../scripts/train_evidence.py collect --suite vitest --shard "frontend" --root frontend \
+            --report "${RUNNER_TEMP}/junit/vitest-frontend.json" \
+            --out "${RUNNER_TEMP}/evidence/train-evidence-frontend.json"
+      - name: Upload frontend test evidence (always)
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: train-evidence-frontend
+          path: ${{ runner.temp }}/evidence/train-evidence-frontend.json
+          if-no-files-found: error
+          retention-days: 30
       - name: Upload frontend coverage report
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -793,7 +941,25 @@ jobs:
           cache-dependency-path: frontend/pnpm-lock.yaml
       - run: pnpm install --frozen-lockfile --ignore-scripts
       - name: Run unit tests (exact merge-queue invocation)
-        run: pnpm run test:unit
+        run: |
+          mkdir -p "${RUNNER_TEMP}/junit"
+          pnpm run test:unit -- --reporter=default --reporter=json --outputFile.json="${RUNNER_TEMP}/junit/vitest-frontend-unit-parity.json"
+      - name: Collect sanitized frontend unit parity test evidence
+        if: always()
+        shell: bash
+        run: |
+          mkdir -p "${RUNNER_TEMP}/evidence"
+          python3 ../scripts/train_evidence.py collect --suite vitest --shard "frontend-unit-parity" --root frontend \
+            --report "${RUNNER_TEMP}/junit/vitest-frontend-unit-parity.json" \
+            --out "${RUNNER_TEMP}/evidence/train-evidence-frontend-unit-parity.json"
+      - name: Upload frontend unit parity test evidence (always)
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: train-evidence-frontend-unit-parity
+          path: ${{ runner.temp }}/evidence/train-evidence-frontend-unit-parity.json
+          if-no-files-found: error
+          retention-days: 30
 
   runner-ci-harness:
     # FAR-773: the Bundled Runner harness (boots deploy/compose/runner-ci.yml -
@@ -1472,7 +1638,26 @@ jobs:
       - name: Run BDD tests (full suite)
         working-directory: backend
         timeout-minutes: 50
-        run: uv run --no-build --no-sync pytest tests/bdd/ -q --base-url http://localhost:4173 --timeout=120 -W "error::pytest.PytestUnraisableExceptionWarning" --disable-warnings
+        run: |
+          mkdir -p "${RUNNER_TEMP}/junit"
+          uv run --no-build --no-sync pytest tests/bdd/ -q --base-url http://localhost:4173 --timeout=120 -W "error::pytest.PytestUnraisableExceptionWarning" --disable-warnings --junitxml="${RUNNER_TEMP}/junit/bdd-full.xml"
+      - name: Collect sanitized BDD test evidence
+        if: always()
+        working-directory: backend
+        shell: bash
+        run: |
+          mkdir -p "${RUNNER_TEMP}/evidence"
+          python3 ../scripts/train_evidence.py collect --suite python --shard "bdd" --root backend \
+            --report "${RUNNER_TEMP}/junit/bdd-full.xml" \
+            --out "${RUNNER_TEMP}/evidence/train-evidence-bdd.json"
+      - name: Upload BDD test evidence (always)
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: train-evidence-bdd
+          path: ${{ runner.temp }}/evidence/train-evidence-bdd.json
+          if-no-files-found: error
+          retention-days: 30
       - name: Cleanup containers
         if: always()
         shell: bash
