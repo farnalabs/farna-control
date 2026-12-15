@@ -39,6 +39,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from collections.abc import Iterator
 from importlib.machinery import SourceFileLoader
 from importlib.util import module_from_spec, spec_from_loader
 from pathlib import Path
@@ -74,8 +75,25 @@ DEFERRED_SUITES: dict[str, str] = {
 HISTORY_TEST_ROOTS = ("backend/tests/", "frontend/src/", "frontend/tests/")
 
 _WINDOWS_ABSOLUTE_RE = re.compile(r"^(?:[A-Za-z]:[\\/]|\\\\)")
-_I18N_CALL_RE = re.compile(r"(?:\$t|\bt)\(\s*['\"]([A-Za-z0-9_.-]+)['\"]\s*[,)]")
-_TESTID_RE = re.compile(r"""(?<!:)data-testid\s*=\s*["']([A-Za-z0-9_-]+)["']""")
+_I18N_CALL_RE = re.compile(r"(?:\$t|(?<![.$\w])t)\(\s*['\"]([A-Za-z0-9_.-]+)['\"]\s*[,)]")
+
+#: Static testid literals, mirroring the architecture product-map gate:
+#: plain ``data-testid``, bound single-quoted string, bound template literal,
+#: testid-valued component props (``row-testid`` etc.) and literal-only ternaries.
+_TESTID_LITERAL = re.compile(
+    r"(?<!:)data-testid=\"([a-zA-Z0-9_-]+)\""
+    r"|:data-testid=\"'([a-zA-Z0-9_-]+)'\""
+    r"|:data-testid=\"`([a-zA-Z0-9_-]+)`\""
+)
+_TESTID_ATTR_NAME = r"(?:[A-Za-z][\w-]*(?:testid|test-id)|testid|test-id)"
+_TESTID_ATTR_STATIC = re.compile(rf"""(?<![\w.:@-])({_TESTID_ATTR_NAME})\s*=\s*(?:"([a-zA-Z0-9_-]+)"|'([a-zA-Z0-9_-]+)')""")
+_TESTID_ATTR_BOUND = re.compile(rf"""(?<![\w.:@-])(?:v-bind:|:)({_TESTID_ATTR_NAME})\s*=\s*(?:"([^"]*)"|'([^']*)')""")
+_TESTID_STRING_LITERAL = re.compile(r"""^(?:'([a-zA-Z0-9_-]+)'|"([a-zA-Z0-9_-]+)"|`([a-zA-Z0-9_-]+)`)$""")
+_TESTID_TERNARY = re.compile(
+    r"""^[^?:]+\?\s*(?:'([a-zA-Z0-9_-]+)'|"([a-zA-Z0-9_-]+)"|`([a-zA-Z0-9_-]+)`)"""
+    r"""\s*:\s*(?:'([a-zA-Z0-9_-]+)'|"([a-zA-Z0-9_-]+)"|`([a-zA-Z0-9_-]+)`)$"""
+)
+OWNED_PAGES_TEST = "backend/tests/architecture/test_product_map_consistency.py"
 
 
 class Scope:
@@ -146,7 +164,7 @@ class Report:
         }
 
 
-def _run_git(repo: Path, *args: str) -> str | None:
+def _run_git(repo: Path, *args: str, strip: bool = True) -> str | None:
     """Run a read-only git command; ``None`` means the command failed."""
     try:
         completed = subprocess.run(
@@ -160,19 +178,29 @@ def _run_git(repo: Path, *args: str) -> str | None:
         return None
     if completed.returncode != 0:
         return None
-    return completed.stdout.strip()
+    return completed.stdout.strip() if strip else completed.stdout
 
 
 def _status_paths(status_output: str) -> list[str]:
-    """Extract repo-relative paths from ``git status --porcelain`` output."""
+    """Extract repo-relative paths from ``git status --porcelain -z`` output.
+
+    NUL-separated entries preserve leading spaces in both the status columns and
+    the path; stripping the whole output or the path would corrupt modified
+    tracked paths and filenames with leading spaces. Rename/copy entries carry
+    the original path as the next NUL field, which is skipped.
+    """
     paths: list[str] = []
-    for line in status_output.splitlines():
-        if len(line) < 4:
+    entries = status_output.split("\0")
+    index = 0
+    while index < len(entries):
+        entry = entries[index]
+        index += 1
+        if len(entry) < 4:
             continue
-        raw = line[3:].strip()
-        if " -> " in raw:
-            raw = raw.split(" -> ", 1)[1]
-        raw = raw.strip().strip('"')
+        code = entry[:2]
+        raw = entry[3:]
+        if "R" in code or "C" in code:
+            index += 1
         if raw:
             paths.append(raw.replace("\\", "/"))
     return paths
@@ -189,7 +217,7 @@ def resolve_scope(repo: Path, base: str) -> Scope | None:
     if not merge_base:
         return None
     committed = _run_git(repo, "diff", "--name-only", f"{merge_base}...HEAD")
-    status = _run_git(repo, "status", "--porcelain", "--untracked-files=all")
+    status = _run_git(repo, "status", "--porcelain", "-z", "--untracked-files=all", strip=False)
     if committed is None or status is None:
         return None
     working = _status_paths(status)
@@ -327,6 +355,15 @@ def select_static_tests(repo: Path, changed: list[str], report: Report) -> list[
         if rel == LOCALE_FILE:
             selected.update(_tests_mentioning_name(repo, Path(rel).name))
 
+    for rel in changed:
+        if rel.startswith("backend/tests/") and Path(rel).name in {"conftest.py", "__init__.py"}:
+            report.defer(
+                "affected-tests",
+                f"{rel} is a conftest/support module; pytest collects no tests from it directly and auto-loads it into selected suites",
+                [rel],
+                "Run the suite whose conftest changed (or the affected tests); do not pass conftest.py as a pytest target.",
+            )
+
     surviving = sorted(path for path in selected if (repo / path).is_file())
     missing = sorted(path for path in selected if not (repo / path).is_file())
     if missing:
@@ -361,10 +398,35 @@ def _expression(node: ast.AST) -> ast.AST:
     return node.value if isinstance(node, ast.Expr) else node
 
 
+def _module_scope_expressions(node: ast.AST) -> Iterator[ast.AST]:
+    """Yield expressions executed at import time, including nested blocks.
+
+    Module-level ``if``/``try``/``with``/``for`` blocks run at import and their
+    writes leak exactly like a bare top-level assignment. Function bodies are
+    skipped (handled by the per-function scan); class bodies are import-time.
+    """
+    if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+        return
+    if isinstance(node, ast.Expr):
+        yield node.value
+        return
+    if isinstance(node, ast.ClassDef):
+        for child in node.body:
+            yield from _module_scope_expressions(child)
+        return
+    if isinstance(node, ast.stmt) and not isinstance(node, (ast.If, ast.For, ast.AsyncFor, ast.While, ast.With, ast.AsyncWith, ast.Try, ast.Match)):
+        yield node
+        return
+    for member in ast.iter_child_nodes(node):
+        if isinstance(member, (ast.stmt, ast.ExceptHandler, ast.match_case)):
+            yield from _module_scope_expressions(member)
+
+
 def _scan_shared_state_tree(rel: str, tree: ast.Module, report: Report) -> None:
-    module_env_writes = [node for node in tree.body if _is_env_write(_expression(node))]
-    module_chdir = [node for node in tree.body if _is_chdir_call(_expression(node))]
-    module_sys_path = [node for node in tree.body if _is_sys_path_mutation(_expression(node))]
+    module_expressions = list(_module_scope_expressions(tree))
+    module_env_writes = [node for node in module_expressions if _is_env_write(node)]
+    module_chdir = [node for node in module_expressions if _is_chdir_call(node)]
+    module_sys_path = [node for node in module_expressions if _is_sys_path_mutation(node)]
     if module_env_writes:
         message = f"{rel} mutates os.environ at import time; the change can leak into later tests in the same worker"
         if rel.startswith("backend/tests/unit/"):
@@ -504,16 +566,30 @@ def check_proof(repo: Path, changed: list[str], pr_body: str | None, base: str, 
 
 
 def run_proof_checker(repo: Path, changed: list[str], pr_body: str, base: str) -> tuple[int, str]:
-    """Invoke ``scripts/run_check_prove_the_fix.py`` (the real gate)."""
+    """Invoke ``scripts/run_check_prove_the_fix.py`` (the real gate).
+
+    The PR body is copied into a tempfile before the checker sees it: the real
+    checker's input-path guard rejects spaces and confines reads to the system
+    temp directory plus the repo, while a user-supplied path can contain spaces
+    or live under macOS ``/tmp`` (which resolves to ``/private/tmp``).
+    """
     script = repo / "scripts" / "run_check_prove_the_fix.py"
     if not script.is_file():
         return 2, "scripts/run_check_prove_the_fix.py is missing"
-    handle, changed_path = tempfile.mkstemp(prefix="pr-ready-changed-", suffix=".txt")
     try:
-        with os.fdopen(handle, "w", encoding="utf-8") as stream:
+        body_text = Path(pr_body).read_text(encoding="utf-8")
+    except OSError as exc:
+        return 2, f"could not read the PR body file: {exc}"
+    body_handle, body_copy_path = tempfile.mkstemp(prefix="pr-ready-body-", suffix=".md")
+    changed_path: str | None = None
+    try:
+        with os.fdopen(body_handle, "w", encoding="utf-8") as stream:
+            stream.write(body_text)
+        changed_handle, changed_path = tempfile.mkstemp(prefix="pr-ready-changed-", suffix=".txt")
+        with os.fdopen(changed_handle, "w", encoding="utf-8") as stream:
             stream.write("\n".join(changed) + "\n")
         completed = subprocess.run(
-            [sys.executable, str(script), "--pr-body", pr_body, "--changed-files", changed_path, "--repo-root", str(repo), "--base-ref", base],
+            [sys.executable, str(script), "--pr-body", body_copy_path, "--changed-files", changed_path, "--repo-root", str(repo), "--base-ref", base],
             capture_output=True,
             text=True,
             timeout=120,
@@ -522,7 +598,9 @@ def run_proof_checker(repo: Path, changed: list[str], pr_body: str, base: str) -
     except (OSError, subprocess.SubprocessError) as exc:
         return 2, f"could not run the prove-the-fix checker: {exc}"
     finally:
-        Path(changed_path).unlink(missing_ok=True)
+        Path(body_copy_path).unlink(missing_ok=True)
+        if changed_path is not None:
+            Path(changed_path).unlink(missing_ok=True)
     return completed.returncode, (completed.stderr or completed.stdout).strip()
 
 
@@ -677,9 +755,14 @@ def _parse_locale_keys(text: str) -> set[str] | None:
 
 def check_locales(repo: Path, changed: list[str], report: Report) -> None:
     """Verify literal $t() keys exist and a changed locale file parses."""
+    frontend_sources = [path for path in changed if path.startswith("frontend/src/") and path.endswith((".vue", ".ts", ".js")) and path != LOCALE_FILE]
     locale_text = _save_text(repo, LOCALE_FILE)
     if locale_text is None:
-        report.check("locale", "pass", "no locale file")
+        if frontend_sources or LOCALE_FILE in changed:
+            report.blocker("locale", f"{LOCALE_FILE} is missing; literal i18n keys cannot resolve", [LOCALE_FILE], "Restore frontend/src/locales/en-US.js or fix the locale filename.")
+            report.check("locale", "blocker", "locale file missing")
+        else:
+            report.check("locale", "pass", "no locale file")
         return
     locale_keys = _parse_locale_keys(locale_text)
     if locale_keys is None:
@@ -688,8 +771,6 @@ def check_locales(repo: Path, changed: list[str], report: Report) -> None:
         return
     if LOCALE_FILE in changed:
         report.check("locale", "pass", "locale file parses")
-    frontend_sources = [path for path in changed if path.startswith("frontend/src/") and path.endswith((".vue", ".ts", ".js")) and path != LOCALE_FILE]
-    top_level = {key.split(".", 1)[0] for key in locale_keys}
     missing: dict[str, list[str]] = {}
     for rel in frontend_sources:
         text = _save_text(repo, rel)
@@ -697,8 +778,6 @@ def check_locales(repo: Path, changed: list[str], report: Report) -> None:
             continue
         for key in sorted(set(_I18N_CALL_RE.findall(text))):
             if "." not in key or key.endswith((".", "_")):
-                continue
-            if key.split(".", 1)[0] not in top_level:
                 continue
             if key not in locale_keys:
                 missing.setdefault(rel, []).append(key)
@@ -715,39 +794,165 @@ def check_locales(repo: Path, changed: list[str], report: Report) -> None:
         report.check("locale", "pass", "literal i18n keys resolve")
 
 
-def check_testids(repo: Path, changed: list[str], report: Report) -> None:
-    """Register static data-testids from changed whole-page views in the manifest."""
-    views = [path for path in changed if path.startswith("frontend/src/views/") and path.endswith(".vue")]
-    components = [path for path in changed if path.startswith("frontend/src/components/") and path.endswith(".vue")]
-    if components:
-        report.defer("testids", "changed components may add static testids; the manifest owns whole-page view surfaces", components)
-    if not views:
-        report.check("testids", "pass", "no changed whole-page view")
+def _static_testids_in_expression(expression: str) -> set[str]:
+    """The literal testid(s) a bound attribute expression statically names."""
+    stripped = expression.strip()
+    literal = _TESTID_STRING_LITERAL.match(stripped)
+    if literal is not None:
+        return {group for group in literal.groups() if group}
+    ternary = _TESTID_TERNARY.match(stripped)
+    if ternary is not None:
+        return {group for group in ternary.groups() if group}
+    return set()
+
+
+def _static_testids_in_text(text: str) -> set[str]:
+    """Every statically-known testid literal, mirroring the product-map gate.
+
+    Covers plain/bound string/bound template ``data-testid`` and testid-valued
+    component props such as ``row-testid`` / ``prev-testid`` / bare ``testid``
+    (plain value, bound literal or literal-only ternary). A dynamic
+    ``:data-testid`` expression is deliberately not collected: the architecture
+    reverse route guard does not require it either, and it may evaluate to a
+    value the manifest cannot know.
+    """
+    found: set[str] = set()
+    for match in _TESTID_LITERAL.finditer(text):
+        found.update(group for group in match.groups() if group)
+    for match in _TESTID_ATTR_STATIC.finditer(text):
+        if match.group(1) == "data-testid":
+            continue
+        found.update(group for group in match.groups()[1:] if group)
+    for match in _TESTID_ATTR_BOUND.finditer(text):
+        if match.group(1) == "data-testid":
+            continue
+        expression = match.group(2) if match.group(2) is not None else match.group(3)
+        found.update(_static_testids_in_expression(expression))
+    return found
+
+
+def _owned_pages(repo: Path) -> dict[str, list[str]] | None:
+    """Load the architecture gate's route -> owning-view map from its AST.
+
+    Reading the literal ``OWNED_PAGES`` mapping keeps this check route-scoped
+    against the same ownership table the product-map architecture test enforces,
+    without importing the test module (which needs pytest/yaml at import time).
+    """
+    text = _save_text(repo, OWNED_PAGES_TEST)
+    if text is None:
+        return None
+    try:
+        tree = ast.parse(text)
+    except (SyntaxError, ValueError):
+        return None
+    for node in tree.body:
+        if not isinstance(node, ast.Assign) or len(node.targets) != 1:
+            continue
+        target = node.targets[0]
+        if not isinstance(target, ast.Name) or target.id != "OWNED_PAGES":
+            continue
+        try:
+            value = ast.literal_eval(node.value)
+        except (ValueError, SyntaxError):
+            return None
+        if not isinstance(value, dict):
+            return None
+        owned: dict[str, list[str]] = {}
+        for route, views in value.items():
+            if isinstance(views, str):
+                owned[str(route)] = [views]
+            elif isinstance(views, (tuple, list)):
+                owned[str(route)] = [str(item) for item in views]
+        return owned
+    return None
+
+
+def _manifest_elements(manifest: str, report: Report) -> dict[str, set[str]] | None:
+    """Load route -> documented testids from the manifest's elements mapping."""
+    try:
+        import yaml
+    except ImportError:
+        report.defer("testids", "PyYAML is unavailable; route-scoped testid check deferred to CI")
+        return None
+    try:
+        parsed = yaml.safe_load(manifest)
+    except yaml.YAMLError:
+        report.blocker("testids", f"{MANIFEST} is not valid YAML; elements cannot be read", [MANIFEST])
+        return None
+    if not isinstance(parsed, dict) or not isinstance(parsed.get("elements"), dict):
+        report.blocker("testids", f"{MANIFEST} has no elements mapping; static testids cannot be verified", [MANIFEST])
+        return None
+    documented: dict[str, set[str]] = {}
+    for route, items in parsed["elements"].items():
+        if not isinstance(items, list):
+            continue
+        ids = {str(item["testid"]) for item in items if isinstance(item, dict) and item.get("testid")}
+        documented[str(route)] = ids
+    return documented
+
+
+def check_testids(repo: Path, changed: list[str], report: Report, merge_base: str | None = None) -> None:
+    """Check static testids from changed views/owned components per route.
+
+    Only testids newly present relative to *merge_base* are required in the
+    route's elements inventory: pre-existing prop-form testids that the
+    architecture reverse gate does not require must not block an incidental
+    edit to the owning view.
+    """
+    vue_sources = [path for path in changed if path.startswith(("frontend/src/views/", "frontend/src/components/")) and path.endswith(".vue")]
+    if not vue_sources:
+        report.check("testids", "pass", "no changed frontend view or component")
+        return
+    owned_pages = _owned_pages(repo)
+    if owned_pages is None:
+        report.defer("testids", f"{OWNED_PAGES_TEST} OWNED_PAGES could not be read; route-scoped testid check deferred", vue_sources)
+        report.check("testids", "deferred", "OWNED_PAGES unavailable")
+        return
+    owned_views = {view for owned in owned_pages.values() for view in owned}
+    targets = [rel for rel in vue_sources if rel in owned_views]
+    unowned = [rel for rel in vue_sources if rel not in owned_views]
+    if unowned:
+        report.defer("testids", "changed views/components are not mapped owning views in OWNED_PAGES; route-scoped testid check skipped", unowned)
+    if not targets:
+        report.check("testids", "deferred", "no mapped owning view changed")
         return
     manifest = _save_text(repo, MANIFEST)
     if manifest is None:
-        report.blocker("testids", f"{MANIFEST} could not be read; static testids cannot be registered", views)
+        report.blocker("testids", f"{MANIFEST} could not be read; static testids cannot be registered", targets)
         report.check("testids", "blocker", "manifest missing")
         return
-    unregistered: dict[str, list[str]] = {}
-    for rel in views:
+    elements = _manifest_elements(manifest, report)
+    if elements is None:
+        report.check("testids", "deferred" if not report.blockers else "blocker", "manifest elements unavailable")
+        return
+    found_blocker = False
+    for rel in targets:
         text = _save_text(repo, rel)
         if text is None:
             continue
-        for testid in sorted(set(_TESTID_RE.findall(text))):
-            if not re.search(rf"(?m)^\s*-\s*testid:\s*[\"']?{re.escape(testid)}[\"']?\s*$", manifest):
-                unregistered.setdefault(rel, []).append(testid)
-    if unregistered:
-        for rel, testids in sorted(unregistered.items()):
-            report.blocker(
-                "testids",
-                f"{rel} ships static data-testids absent from the product map: {', '.join(testids)}",
-                [rel, MANIFEST],
-                "Add each testid to the route's elements inventory in frontend/src/manifest.yaml (backend/tests/architecture/test_product_map_consistency.py enforces this).",
-            )
-        report.check("testids", "blocker", "unregistered testids")
+        testids = _static_testids_in_text(text)
+        if merge_base is not None:
+            base_text = _run_git(repo, "show", f"{merge_base}:{rel}", strip=False)
+            if base_text is not None:
+                testids -= _static_testids_in_text(base_text)
+        if not testids:
+            continue
+        owning_routes = [route for route, owned in owned_pages.items() if rel in owned]
+        for route in owning_routes:
+            documented = elements.get(route, set())
+            missing = sorted(testids - documented)
+            if missing:
+                found_blocker = True
+                report.blocker(
+                    "testids",
+                    f"{rel} ships static testids missing from the product map elements for route {route}: {', '.join(missing)}",
+                    [rel, MANIFEST],
+                    f"Register each testid under elements[{route!r}] in frontend/src/manifest.yaml (backend/tests/architecture/test_product_map_consistency.py enforces this).",
+                )
+    if found_blocker:
+        report.check("testids", "blocker", "unregistered route testids")
         return
-    report.check("testids", "pass", "static testids registered")
+    report.check("testids", "pass", "static testids registered on their routes")
 
 
 def check_migration(repo: Path, changed: list[str], report: Report) -> None:
@@ -931,7 +1136,7 @@ def load_history(path: str, repo: Path) -> list[dict[str, Any]]:
         test = test.replace("\\", "/")
         if not _is_safe_repo_relative(file) or not _is_safe_repo_relative(test):
             raise ValueError(f"associations[{index}] has an unsafe path")
-        if not test.startswith(HISTORY_TEST_ROOTS) or not test.endswith((".py", ".ts", ".js")):
+        if not test.startswith(HISTORY_TEST_ROOTS) or not test.endswith((".py", ".ts", ".js", ".tsx", ".jsx")):
             raise ValueError(f"associations[{index}] test is not under a test root")
         if not isinstance(count, int) or isinstance(count, bool) or count <= 0:
             raise ValueError(f"associations[{index}] count must be a positive integer")
@@ -991,8 +1196,10 @@ def run_verify(repo: Path, test_paths: list[str], max_files: int, time_budget: f
     runnable, deferred = verify_boundaries(test_paths, max_files)
     report.verify["deferred"] = deferred
     if not runnable:
-        report.verify["deferred"] = [{"file": "", "reason": "no runnable backend test files were selected"}]
-        report.defer("verify", "no runnable backend test files were selected", suggestion="Check the selection or let CI run the suites above.")
+        if not deferred:
+            deferred.append({"file": "", "reason": "no runnable backend test files were selected"})
+        reasons = "; ".join(f"{entry['file'] or 'selection'}: {entry['reason']}" for entry in deferred)
+        report.defer("verify", f"no runnable backend test files were selected ({reasons})", suggestion="Check the selection or let CI run the suites above.")
         report.check("verify", "deferred", "nothing runnable")
         return
     started = time.monotonic()
@@ -1094,7 +1301,7 @@ def build_report(repo: Path, base: str, pr_body: str | None, history_path: str |
     scan_shared_state(repo, scope.changed, report)
     check_generated_schema(report, scope.changed)
     check_locales(repo, scope.changed, report)
-    check_testids(repo, scope.changed, report)
+    check_testids(repo, scope.changed, report, merge_base=scope.merge_base)
     check_migration(repo, scope.changed, report)
     check_workflow_contracts(repo, scope.changed, report)
 

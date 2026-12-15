@@ -12,6 +12,7 @@ from __future__ import annotations
 import json
 import shutil
 import subprocess
+import tempfile
 from importlib.machinery import SourceFileLoader
 from importlib.util import module_from_spec, spec_from_loader
 from pathlib import Path
@@ -85,6 +86,23 @@ def test_dirty_scope_includes_uncommitted_files(tmp_path):
     assert scope is not None
     assert scope.changed == ["docs/new.md"]
     assert scope.dirty
+
+
+def test_modified_tracked_file_is_in_dirty_scope(tmp_path):
+    _init_repo(tmp_path)
+    _write(tmp_path, "docs/start.md", "changed\n")
+
+    scope = mod.resolve_scope(tmp_path, "HEAD")
+
+    assert scope is not None
+    assert scope.changed == ["docs/start.md"]
+    assert scope.dirty
+
+
+def test_status_paths_preserve_leading_spaces_and_skip_rename_source():
+    output = " M docs/start.md\0??  leading.py\0R  new path.py\0old path.py\0"
+
+    assert mod._status_paths(output) == ["docs/start.md", " leading.py", "new path.py"]
 
 
 def test_unknown_scope_is_reported_and_never_guessed(tmp_path):
@@ -168,6 +186,20 @@ def test_real_checker_is_invoked_for_a_valid_body(tmp_path):
     assert "OK" in output
 
 
+def test_real_checker_accepts_a_body_path_with_spaces_under_tmp():
+    directory = tempfile.mkdtemp(prefix="pr ready body ", dir="/tmp")
+    try:
+        body = Path(directory) / "body file.md"
+        body.write_text("Proves: backend/tests/unit/scripts/test_pr_ready.py::test_clean_empty_scope_is_ready\n", encoding="utf-8")
+
+        code, output = mod.run_proof_checker(_REAL_REPO, ["backend/src/farna/fake.py", "backend/tests/unit/scripts/test_pr_ready.py"], str(body), "origin/main")
+    finally:
+        shutil.rmtree(directory, ignore_errors=True)
+
+    assert code == 0
+    assert "OK" in output
+
+
 def test_real_checker_rejects_a_missing_marker(tmp_path):
     body = tmp_path / "body.md"
     body.write_text("No marker here\n", encoding="utf-8")
@@ -233,6 +265,35 @@ def test_locale_keys_that_resolve_are_clean(tmp_path):
     assert not report.blockers
 
 
+def test_missing_locale_file_blocks_changed_frontend_source(tmp_path):
+    _write(tmp_path, "frontend/src/views/Foo.vue", "{{ $t('views.Foo.title') }}\n")
+    report = _report(tmp_path)
+
+    mod.check_locales(tmp_path, ["frontend/src/views/Foo.vue"], report)
+
+    assert "locale" in _checks(report)
+
+
+def test_unknown_i18n_namespace_is_a_blocker(tmp_path):
+    _write(tmp_path, mod.LOCALE_FILE, 'export default { "views": { "Foo": { "title": "Title" } } }\n')
+    _write(tmp_path, "frontend/src/views/Foo.vue", "{{ $t('unknownns.key') }}\n")
+    report = _report(tmp_path)
+
+    mod.check_locales(tmp_path, ["frontend/src/views/Foo.vue"], report)
+
+    assert "locale" in _checks(report)
+
+
+def test_method_t_call_is_not_treated_as_i18n(tmp_path):
+    _write(tmp_path, mod.LOCALE_FILE, 'export default { "views": { "Foo": { "title": "Title" } } }\n')
+    _write(tmp_path, "frontend/src/views/Foo.vue", "{{ this.t('unknownns.key') }}\n")
+    report = _report(tmp_path)
+
+    mod.check_locales(tmp_path, ["frontend/src/views/Foo.vue"], report)
+
+    assert not report.blockers
+
+
 def test_invalid_locale_syntax_is_a_blocker(tmp_path):
     _write(tmp_path, mod.LOCALE_FILE, "not an object\n")
     report = _report(tmp_path)
@@ -242,32 +303,122 @@ def test_invalid_locale_syntax_is_a_blocker(tmp_path):
     assert "locale" in _checks(report)
 
 
+def _write_testid_fixture(
+    tmp_path: Path,
+    views: dict[str, str],
+    elements: dict[str, list[str]],
+    owned: dict[str, str | tuple[str, ...]],
+) -> None:
+    _write(tmp_path, mod.OWNED_PAGES_TEST, f"OWNED_PAGES = {owned!r}\n")
+    manifest = ["elements:"]
+    for route, testids in elements.items():
+        manifest.append(f"  {route}:")
+        for testid in testids:
+            manifest.append(f"    - testid: {testid}")
+            manifest.append("      type: element")
+    _write(tmp_path, mod.MANIFEST, "\n".join(manifest) + "\n")
+    for rel, text in views.items():
+        _write(tmp_path, rel, text)
+
+
 def test_unregistered_static_testid_is_a_blocker(tmp_path):
-    _write(tmp_path, mod.MANIFEST, "elements:\n  - testid: known-testid\n")
-    _write(tmp_path, "frontend/src/views/Foo.vue", '<div data-testid="known-testid"></div><div data-testid="new-testid"></div>\n')
+    view = "frontend/src/views/Foo.vue"
+    _write_testid_fixture(tmp_path, {view: '<div data-testid="known-testid"></div><div data-testid="new-testid"></div>\n'}, {"/foo": ["known-testid"]}, {"/foo": view})
     report = _report(tmp_path)
 
-    mod.check_testids(tmp_path, ["frontend/src/views/Foo.vue"], report)
+    mod.check_testids(tmp_path, [view], report)
 
     assert "testids" in _checks(report)
 
 
 def test_a_longer_testid_does_not_register_its_prefix(tmp_path):
-    _write(tmp_path, mod.MANIFEST, "elements:\n  - testid: foo-bar\n")
-    _write(tmp_path, "frontend/src/views/Foo.vue", '<div data-testid="foo"></div>\n')
+    view = "frontend/src/views/Foo.vue"
+    _write_testid_fixture(tmp_path, {view: '<div data-testid="foo"></div>\n'}, {"/foo": ["foo-bar"]}, {"/foo": view})
     report = _report(tmp_path)
 
-    mod.check_testids(tmp_path, ["frontend/src/views/Foo.vue"], report)
+    mod.check_testids(tmp_path, [view], report)
 
     assert "testids" in _checks(report)
 
 
 def test_registered_static_testid_passes(tmp_path):
-    _write(tmp_path, mod.MANIFEST, "elements:\n  - testid: new-testid\n")
-    _write(tmp_path, "frontend/src/views/Foo.vue", '<div data-testid="new-testid"></div>\n')
+    view = "frontend/src/views/Foo.vue"
+    _write_testid_fixture(tmp_path, {view: '<div data-testid="new-testid"></div>\n'}, {"/foo": ["new-testid"]}, {"/foo": view})
     report = _report(tmp_path)
 
-    mod.check_testids(tmp_path, ["frontend/src/views/Foo.vue"], report)
+    mod.check_testids(tmp_path, [view], report)
+
+    assert not report.blockers
+
+
+def test_testid_registered_on_another_route_is_a_blocker(tmp_path):
+    view = "frontend/src/views/Foo.vue"
+    _write_testid_fixture(tmp_path, {view: '<div data-testid="new-testid"></div>\n'}, {"/foo": [], "/other": ["new-testid"]}, {"/foo": view, "/other": "frontend/src/views/Other.vue"})
+    report = _report(tmp_path)
+
+    mod.check_testids(tmp_path, [view], report)
+
+    assert "testids" in _checks(report)
+
+
+def test_bound_literal_testid_is_checked(tmp_path):
+    view = "frontend/src/views/Foo.vue"
+    _write_testid_fixture(tmp_path, {view: """<div :data-testid="'bound-id'"></div>\n"""}, {"/foo": []}, {"/foo": view})
+    report = _report(tmp_path)
+
+    mod.check_testids(tmp_path, [view], report)
+
+    assert "testids" in _checks(report)
+
+
+def test_row_testid_ternary_is_checked(tmp_path):
+    view = "frontend/src/views/Foo.vue"
+    source = """<DataTable :row-testid="isOpen ? 'row-open' : 'row-closed'" />\n"""
+    _write_testid_fixture(tmp_path, {view: source}, {"/foo": ["row-open"]}, {"/foo": view})
+    report = _report(tmp_path)
+
+    mod.check_testids(tmp_path, [view], report)
+
+    assert "testids" in _checks(report)
+
+
+def test_computed_row_testid_is_not_collected(tmp_path):
+    view = "frontend/src/views/Foo.vue"
+    source = """<DataTable :row-testid="isOpen ? 'row-open' : dynamic" />\n"""
+    _write_testid_fixture(tmp_path, {view: source}, {"/foo": []}, {"/foo": view})
+    report = _report(tmp_path)
+
+    mod.check_testids(tmp_path, [view], report)
+
+    assert not report.blockers
+
+
+def test_owned_component_row_testid_is_route_scoped(tmp_path):
+    view = "frontend/src/views/Foo.vue"
+    component = "frontend/src/components/Table.vue"
+    _write_testid_fixture(
+        tmp_path,
+        {view: "<div></div>\n", component: """<Table row-testid="missing-row" />\n"""},
+        {"/foo": []},
+        {"/foo": (view, component)},
+    )
+    report = _report(tmp_path)
+
+    mod.check_testids(tmp_path, [component], report)
+
+    assert "testids" in _checks(report)
+
+
+def test_preexisting_unregistered_testid_does_not_block_with_merge_base(tmp_path):
+    _init_repo(tmp_path)
+    view = "frontend/src/views/Foo.vue"
+    _write_testid_fixture(tmp_path, {view: '<div data-testid="old-id"></div>\n'}, {"/foo": []}, {"/foo": view})
+    _git(tmp_path, "add", "-A")
+    _git(tmp_path, "commit", "-q", "-m", "fixture")
+    _write(tmp_path, view, '<div data-testid="old-id"></div><!-- touched -->\n')
+    report = _report(tmp_path)
+
+    mod.check_testids(tmp_path, [view], report, merge_base="HEAD")
 
     assert not report.blockers
 
@@ -410,6 +561,26 @@ def test_module_scope_env_write_is_a_blocker(tmp_path):
     assert "shared-state" in _checks(report)
 
 
+def test_nested_module_level_env_block_is_a_blocker(tmp_path):
+    rel = "backend/tests/unit/test_leak.py"
+    _write(tmp_path, rel, 'import os\n\nif True:\n    os.environ["LEAK"] = "1"\n')
+    report = _report(tmp_path)
+
+    mod.scan_shared_state(tmp_path, [rel], report)
+
+    assert "shared-state" in _checks(report)
+
+
+def test_nested_module_level_chdir_block_is_a_blocker(tmp_path):
+    rel = "backend/tests/unit/test_leak.py"
+    _write(tmp_path, rel, 'import os\n\ntry:\n    os.chdir("/")\nexcept Exception:\n    pass\n')
+    report = _report(tmp_path)
+
+    mod.scan_shared_state(tmp_path, [rel], report)
+
+    assert "shared-state" in _checks(report)
+
+
 def test_changed_conftest_is_scanned_for_shared_state(tmp_path):
     rel = "backend/tests/unit/conftest.py"
     _write(tmp_path, rel, 'import os\n\nos.environ["LEAK"] = "1"\n')
@@ -418,6 +589,18 @@ def test_changed_conftest_is_scanned_for_shared_state(tmp_path):
     mod.scan_shared_state(tmp_path, [rel], report)
 
     assert "shared-state" in _checks(report)
+
+
+def test_changed_conftest_is_explicitly_deferred_in_selection(tmp_path):
+    rel = "backend/tests/unit/conftest.py"
+    _write(tmp_path, rel, "def pytest_configure(config):\n    pass\n")
+    report = _report(tmp_path)
+
+    selected = mod.select_static_tests(tmp_path, [rel], report)
+
+    deferred = [entry for entry in report.deferred if entry["check"] == "affected-tests" and rel in str(entry.get("files"))]
+    assert not selected
+    assert deferred
 
 
 def test_non_unit_suite_module_env_write_is_advice_not_a_blocker(tmp_path):
@@ -520,6 +703,25 @@ def test_history_recommends_a_test_for_a_changed_file(tmp_path):
     assert recommendations
     assert recommendations[0]["test"] == "backend/tests/unit/test_widget.py"
     assert not report.selected_tests
+
+
+def test_history_accepts_frontend_tsx_and_jsx_tests(tmp_path):
+    _write(tmp_path, "frontend/src/__tests__/Widget.spec.tsx", "export {}\n")
+    _write(tmp_path, "frontend/tests/widget.test.jsx", "export {}\n")
+    payload = {
+        "associations": [
+            {"file": "frontend/src/widget.ts", "test": "frontend/src/__tests__/Widget.spec.tsx", "count": 3, "confidence": "confirmed"},
+            {"file": "frontend/src/widget.ts", "test": "frontend/tests/widget.test.jsx", "count": 2, "confidence": "cooccurrence"},
+        ]
+    }
+    path = _history_file(tmp_path, payload)
+    report = _report(tmp_path)
+
+    associations = mod.load_history(path, tmp_path)
+    recommendations = mod.history_recommendations(associations, ["frontend/src/widget.ts"], report)
+
+    assert len(recommendations) == 2
+    assert {str(entry["test"]) for entry in recommendations} == {"frontend/src/__tests__/Widget.spec.tsx", "frontend/tests/widget.test.jsx"}
 
 
 def test_history_does_not_narrow_the_static_selection(tmp_path):
@@ -677,6 +879,17 @@ def test_verify_does_not_delete_an_inherited_pytest_temp_root(tmp_path, monkeypa
 
     assert code == 0
     assert inherited.is_dir()
+
+
+def test_verify_zero_runnable_preserves_individual_deferral_reasons(tmp_path):
+    report = _report(tmp_path)
+
+    mod.run_verify(tmp_path, ["backend/tests/integration/test_b.py", "frontend/src/__tests__/c.spec.ts"], 40, 600.0, 120, report)
+
+    reasons = {str(entry["file"]): str(entry["reason"]) for entry in report.verify["deferred"]}
+    assert "needs Docker/testcontainers" in reasons["backend/tests/integration/test_b.py"]
+    assert "frontend" in reasons["frontend/src/__tests__/c.spec.ts"]
+    assert len(report.verify["deferred"]) == 2
 
 
 def test_verify_with_no_selection_runs_nothing(tmp_path, monkeypatch):

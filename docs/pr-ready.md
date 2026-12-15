@@ -36,22 +36,30 @@ Useful flags: `--base REF` (default `origin/main`), `--repo PATH`,
   cannot be resolved is reported as `unknown` and exits 2. It never guesses and
   never falls back to the full suite.
 - **proof**: when product source (`backend/src/**`, `frontend/src/**`) changes,
-  `--pr-body` is required and is passed to
-  `scripts/run_check_prove_the_fix.py` verbatim. This tool does not re-implement
-  the marker rules.
-- **locale**: literal `$t('a.b')` keys in changed frontend files must exist in
-  `frontend/src/locales/en-US.js`; a changed locale file must parse.
-- **testids**: static `data-testid` literals in changed whole-page views must be
-  registered in `frontend/src/manifest.yaml` (`backend/tests/architecture/test_product_map_consistency.py`
-  enforces the same rule).
+  `--pr-body` is required. Its contents are copied to a tempfile before the real
+  `scripts/run_check_prove_the_fix.py` runs, so a path with spaces or under macOS
+  `/tmp` still works. This tool does not re-implement the marker rules.
+- **locale**: literal `$t('a.b')` (and bare `t('a.b')`, not method calls such
+  as `this.t(...)`) keys in changed frontend files must exist in
+  `frontend/src/locales/en-US.js`, including in existing namespaces; a missing
+  locale file or an unknown namespace is a blocker. Dynamic concatenations are
+  skipped. A changed locale file must parse.
+- **testids**: static testids in changed views and changed owning
+  components must be registered under their route's `elements` inventory in
+  `frontend/src/manifest.yaml`, using the owning-view map from
+  `backend/tests/architecture/test_product_map_consistency.py`. Extraction
+  covers plain/bound string/bound template `data-testid` plus testid-valued
+  props such as `row-testid` and literal-only ternaries; only testids new since
+  the merge base are required.
 - **migration**: changed migrations must not duplicate a revision id or numeric
   prefix, and each `down_revision` must exist and not already have another
   child.
 - **workflow**: changed workflows must parse, declare jobs and steps, and only
   reference local scripts that exist.
-- **shared-state**: module-scope `os.environ` writes or `os.chdir` calls in
-  changed unit tests (including `conftest.py`) are blockers; later tests in the
-  same worker would inherit the value. In architecture/BDD/integration suites,
+- **shared-state**: `os.environ` writes or `os.chdir` calls at module scope
+  (including inside nested top-level `if`/`try`/`with`/`for` blocks) in changed
+  unit tests (including `conftest.py`) are blockers; later tests in the same
+  worker would inherit the value. In architecture/BDD/integration suites,
   which may run as their own process, the same shape is advice. The finding
   names the writer and the cleanup.
 - **history**: malformed `--history` input is a blocker.
@@ -64,8 +72,10 @@ without `frontend/src/lib/api/schema.ts`, a function-scope environment write or
 
 **Deferred** items are reported, never silently skipped: Docker/browser suites
 under `--verify`, PR title/changelog metadata applied at creation time, schema
-freshness (CI owns the generated diff), and component-level testid review when a
-shared component changes.
+freshness (CI owns the generated diff), conftest/support-module changes (pytest
+collects no tests from them directly and auto-loads them into selected suites),
+unmapped views/components, and zero-runnable verify results that keep each
+individual deferral reason.
 
 ### Shared state
 
@@ -101,7 +111,8 @@ suites are deferred with their reason. Frontend suites are deferred to CI.
 
 `confidence` is `confirmed` or `cooccurrence` and `count` is a positive integer.
 Paths must be repo-relative and the test must live under `backend/tests/`,
-`frontend/src/` or `frontend/tests/`. History is advisory only: it never narrows
+`frontend/src/` or `frontend/tests/` with a `.py`, `.ts`, `.js`, `.tsx` or `.jsx`
+suffix. History is advisory only: it never narrows
 the static selection and `--verify` never executes a history-only path.
 
 ## Exit codes
