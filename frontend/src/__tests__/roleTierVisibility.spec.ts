@@ -21,7 +21,7 @@ import {
 } from '../router/roleTierVisibility'
 
 function planFacts(overrides: Partial<RoleTierPlanFacts> = {}): RoleTierPlanFacts {
-  return { loaded: true, devMode: false, hasEntitlement: () => true, ...overrides }
+  return { loaded: true, devMode: false, isDemoSession: false, hasEntitlement: () => true, ...overrides }
 }
 
 /** Facts with every input already resolved, so the evaluator cannot defer. */
@@ -63,7 +63,7 @@ describe('needsPlan', () => {
     expect(needsPlan({ requiredEntitlement: 'identity' })).toBe(true)
   })
 
-  it.each(['private_preview', 'in_dev'] as const)('needs the plan for a %s surface', (visibility) => {
+  it.each(['unreleased'] as const)('needs the plan for an %s surface', (visibility) => {
     expect(needsPlan({ visibility })).toBe(true)
   })
 
@@ -78,12 +78,12 @@ describe('needsPlan', () => {
     // Pinned deliberately: `Boolean(meta.requiredEntitlement)` is what the
     // guard has always used, so `''` does not trigger a plan fetch on its own.
     expect(needsPlan({ requiredEntitlement: '' })).toBe(false)
-    expect(needsPlan({ requiredEntitlement: '', visibility: 'in_dev' })).toBe(true)
+    expect(needsPlan({ requiredEntitlement: '', visibility: 'unreleased' })).toBe(true)
   })
 })
 
 describe('isHiddenSurface', () => {
-  it.each(['private_preview', 'in_dev'] as const)('recognises %s', (visibility) => {
+  it.each(['unreleased'] as const)('recognises %s', (visibility) => {
     expect(isHiddenSurface({ visibility })).toBe(true)
   })
 
@@ -97,11 +97,11 @@ describe('isHiddenSurface', () => {
 
 describe('hiddenSurfaceWarning', () => {
   it('names the route, the visibility and the cause, exactly as the guard logged it', () => {
-    expect(hiddenSurfaceWarning('runs-diff', 'private_preview')).toBe(
-      '[router] runs-diff is a private_preview surface and dev mode is off; redirecting to the dashboard',
+    expect(hiddenSurfaceWarning('runs-diff', 'unreleased')).toBe(
+      '[router] runs-diff is an unreleased surface and dev mode is off; redirecting to the dashboard',
     )
     expect(hiddenSurfaceWarning(undefined, undefined)).toBe(
-      '[router] undefined is a undefined surface and dev mode is off; redirecting to the dashboard',
+      '[router] undefined is an undefined surface and dev mode is off; redirecting to the dashboard',
     )
   })
 })
@@ -218,8 +218,8 @@ describe('decideRoleTierVisibility — the decision table', () => {
     expect(hasEntitlement).not.toHaveBeenCalled()
   })
 
-  it.each(['private_preview', 'in_dev'] as const)(
-    'bounces a %s surface when dev mode is off',
+  it.each(['unreleased'] as const)(
+    'bounces an %s surface when dev mode is off',
     (visibility) => {
       expect(decideRoleTierVisibility(facts({ meta: { visibility } }))).toEqual({
         outcome: 'dashboard',
@@ -228,17 +228,28 @@ describe('decideRoleTierVisibility — the decision table', () => {
     },
   )
 
-  it.each(['private_preview', 'in_dev'] as const)('admits a %s surface in dev mode', (visibility) => {
+  it.each(['unreleased'] as const)('admits an %s surface in dev mode', (visibility) => {
     expect(
       decideRoleTierVisibility(facts({ meta: { visibility }, plan: planFacts({ devMode: true }) })),
     ).toEqual({ outcome: 'allow' })
   })
 
+  it.each(['unreleased'] as const)(
+    'bounces an %s surface in a demo session even when dev mode is on',
+    (visibility) => {
+      expect(
+        decideRoleTierVisibility(
+          facts({ meta: { visibility }, plan: planFacts({ devMode: true, isDemoSession: true }) }),
+        ),
+      ).toEqual({ outcome: 'dashboard', reason: 'hidden_surface' })
+    },
+  )
+
   it('prefers the entitlement lock over the hidden-surface bounce', () => {
     expect(
       decideRoleTierVisibility(
         facts({
-          meta: { requiredEntitlement: 'identity', visibility: 'private_preview' },
+          meta: { requiredEntitlement: 'identity', visibility: 'unreleased' },
           plan: planFacts({ devMode: false, hasEntitlement: () => false }),
         }),
       ),

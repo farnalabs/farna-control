@@ -7,11 +7,16 @@ own executable's bin directory. The produced bundle looked complete to a
 file-existence checklist and could not boot: the resolver found no binaries where
 it looks, and ``initdb`` had no ``postgres.bki``.
 
+FAR-2323: the Windows bundle ships GarnetServer (native Windows/.NET) as its
+Redis-compatible server, so the Windows resolver tuple is ``initdb``,
+``postgres``, ``pg_isready`` and ``GarnetServer`` - no ``redis-server`` /
+``redis-cli``. POSIX keeps the existing Redis/Valkey tuple unchanged.
+
 ``scripts/windows/check_windows_bundle_payload.py`` is the build-time gate that
-asserts the produced tree against ``farna.launcher.entry``'s own requirement
-tuple. These tests drive that gate against the broken layout and the staged one,
-so the regression cannot return silently, and pin the gate's inputs (the
-executable names and the Windows ``.exe`` suffix) to the resolver.
+asserts the produced tree against the launcher's own Windows requirement tuple.
+These tests drive that gate against the broken layout and the staged one, so the
+regression cannot return silently, and pin the gate's inputs (the executable
+names and the Windows ``.exe`` suffix) to the resolver.
 """
 
 from __future__ import annotations
@@ -23,16 +28,18 @@ from types import ModuleType
 import pytest
 
 from farna.launcher import platform as launcher_platform
-from farna.launcher.entry import REQUIRED_BUNDLED_BINARIES
+from farna.launcher.entry import (
+    POSIX_REQUIRED_BUNDLED_BINARIES,
+    WINDOWS_REQUIRED_BUNDLED_BINARIES,
+)
 
 _REPO_ROOT = Path(__file__).resolve().parents[4]
 _GATE_PATH = _REPO_ROOT / "scripts" / "windows" / "check_windows_bundle_payload.py"
 
-# The delivered Windows executables. Postgres binaries plus the two canonical
-# Redis-compatible names the launcher asks for; the pinned Valkey release ships
-# them as valkey-*.exe and staging renames them.
+# The delivered Windows executables. PostgreSQL plus the Garnet server; POSIX
+# keeps redis-server/redis-cli.
 _POSTGRES_EXECUTABLES = ("initdb.exe", "postgres.exe", "pg_isready.exe")
-_REDIS_EXECUTABLES = ("redis-server.exe", "redis-cli.exe")
+_GARNET_EXECUTABLES = ("GarnetServer.exe",)
 _SHARE_FILES = ("postgres.bki", "postgresql.conf.sample", "extension/plpgsql.control")
 
 
@@ -57,9 +64,10 @@ def _write(path: Path, text: str = "fixture") -> None:
 
 def _stage_delivered_layout(root: Path) -> None:
     """The layout Invoke-WindowsBundleStaging produces: one bin dir plus share/lib."""
-    for executable in _POSTGRES_EXECUTABLES + _REDIS_EXECUTABLES:
+    for executable in _POSTGRES_EXECUTABLES + _GARNET_EXECUTABLES:
         _write(root / "bin" / executable)
     _write(root / "bin" / "modulo.exe")
+    _write(root / "bin" / "GarnetServer.dll")
     for relative in _SHARE_FILES:
         _write(root / "share" / relative)
     _write(root / "share" / "timezone" / "UTC")
@@ -67,23 +75,32 @@ def _stage_delivered_layout(root: Path) -> None:
 
 
 def _stage_bin_only_layout(root: Path) -> None:
-    """The pre-FAR-2556 layout: pg\\bin and redis\\valkey-*.exe, no share/lib."""
+    """The pre-FAR-2556 layout: pg\\bin and a separate server tree, no share/lib."""
     for executable in _POSTGRES_EXECUTABLES:
         _write(root / "pg" / "bin" / executable)
-    for executable in ("valkey-server.exe", "valkey-cli.exe"):
-        _write(root / "redis" / executable)
+    _write(root / "garnet" / "GarnetServer.exe")
     _write(root / "bin" / "modulo.exe")
 
 
-def test_gate_reads_its_executable_names_from_the_resolver(gate: ModuleType) -> None:
-    assert gate.required_executables() == tuple(f"{name}.exe" for name in REQUIRED_BUNDLED_BINARIES)
+def test_gate_reads_its_executable_names_from_the_windows_resolver(gate: ModuleType) -> None:
+    assert gate.required_executables() == tuple(f"{name}.exe" for name in WINDOWS_REQUIRED_BUNDLED_BINARIES)
+
+
+def test_windows_resolver_tuple_requires_garnet_and_drops_redis() -> None:
+    assert WINDOWS_REQUIRED_BUNDLED_BINARIES == ("initdb", "postgres", "pg_isready", "GarnetServer")
+    assert "redis-server" not in WINDOWS_REQUIRED_BUNDLED_BINARIES
+    assert "redis-cli" not in WINDOWS_REQUIRED_BUNDLED_BINARIES
+
+
+def test_posix_resolver_tuple_is_unchanged() -> None:
+    assert POSIX_REQUIRED_BUNDLED_BINARIES == ("initdb", "postgres", "pg_isready", "redis-server", "redis-cli")
 
 
 def test_gate_executable_suffix_matches_the_resolver_on_windows(gate: ModuleType, monkeypatch: pytest.MonkeyPatch) -> None:
     # binary_name() appends the platform suffix, so the gate's literal ".exe" is
     # correct only while that holds. Pin the two against each other.
     monkeypatch.setattr(launcher_platform, "is_windows", lambda: True)
-    for name, staged in zip(REQUIRED_BUNDLED_BINARIES, gate.required_executables(), strict=True):
+    for name, staged in zip(WINDOWS_REQUIRED_BUNDLED_BINARIES, gate.required_executables(), strict=True):
         assert launcher_platform.binary_name(name) == staged
 
 
@@ -148,14 +165,15 @@ def test_gate_rejects_a_missing_module_directory(gate: ModuleType, tmp_path: Pat
     assert any(problem.startswith("lib/ is missing") for problem in problems)
 
 
-def test_gate_rejects_an_unrenamed_redis_executable(gate: ModuleType, tmp_path: Path) -> None:
+def test_gate_rejects_a_bundle_that_still_ships_redis_instead_of_garnet(gate: ModuleType, tmp_path: Path) -> None:
     bundle = tmp_path / "bundle"
     _stage_delivered_layout(bundle)
-    (bundle / "bin" / "redis-server.exe").unlink()
-    _write(bundle / "bin" / "valkey-server.exe")
+    (bundle / "bin" / "GarnetServer.exe").unlink()
+    _write(bundle / "bin" / "redis-server.exe")
+    _write(bundle / "bin" / "redis-cli.exe")
 
     problems = gate.check_bundle(bundle)
-    assert any("bin/redis-server.exe" in problem for problem in problems)
+    assert any("bin/GarnetServer.exe" in problem for problem in problems)
 
 
 def test_gate_fails_when_the_bundle_root_is_missing(gate: ModuleType, tmp_path: Path) -> None:

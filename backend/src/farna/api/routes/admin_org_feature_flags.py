@@ -46,6 +46,7 @@ from farna.api.db_error_handling import handle_db_errors
 from farna.api.dependencies import get_db_session, require_permission, resolve_audit_principal
 from farna.api.routes._org_settings import apply_org_settings_patch_or_404
 from farna.api.routes.admin_feature_flags import (
+    ToggleFlagRequest,
     _build_registry,
     _emit_org_flag_override_audit,
     _invalidate_cache,
@@ -53,12 +54,10 @@ from farna.api.routes.admin_feature_flags import (
 from farna.auth.jwt import TenantPrincipal
 from farna.core.audit_coverage import audited
 from farna.core.feature_flags import (
-    HARD_DISABLED_FLAGS,
-    NON_ORG_OVERRIDABLE_FLAGS,
     FeatureFlag,
-    feature_overrides_from_settings,
-    resolve_flag_layers,
-    system_override_for,
+    flag_value_for_position,
+    org_flag_positions_from_settings,
+    resolve_flag_for_flag,
 )
 from farna.db.crud.organisation import get_organisation
 from farna.db.rls import set_rls_org
@@ -90,7 +89,10 @@ class OrgFeatureFlagItem(BaseModel):
     system-level override included) before any org override is applied;
     ``enabled`` is the effective state after the org override; ``overridden``
     reports whether the org has an explicit override, so the UI can distinguish
-    "on by default" from "on because someone set it".
+    "on by default" from "on because someone set it". FAR-3345: ``position``
+    is the organisation's own position — ``off`` / ``available`` / ``on`` — or
+    ``None`` when the org has no explicit entry (legacy boolean entries read as
+    ``on`` / ``off``).
     """
 
     name: str
@@ -98,14 +100,21 @@ class OrgFeatureFlagItem(BaseModel):
     enabled: bool
     overridden: bool
     default: bool
+    position: str | None = None
 
 
 class OrgFeatureFlagListResponse(BaseModel):
     flags: list[OrgFeatureFlagItem]
 
 
-class OrgFeatureFlagUpdateRequest(BaseModel):
-    enabled: bool
+class OrgFeatureFlagUpdateRequest(ToggleFlagRequest):
+    """Write body for the org-admin surface FAR-3345.
+
+    Same ``position`` / legacy ``enabled`` contract as
+    :class:`~farna.api.routes.admin_feature_flags.ToggleFlagRequest`; kept as a
+    named subclass so the endpoint keeps its own request schema in the OpenAPI
+    document. Writes emit only the canonical position enum.
+    """
 
 
 def _is_org_settable(flag: FeatureFlag) -> bool:
@@ -113,19 +122,22 @@ def _is_org_settable(flag: FeatureFlag) -> bool:
     return flag.name not in _DEDICATED_CONTROL_FLAGS and flag.tier == "community" and flag.org_admin_settable
 
 
-async def _read_org_overrides(session: AsyncSession, org_id: uuid.UUID) -> dict[str, bool]:
-    """Read the org's ``feature_overrides`` map (bool entries only).
+async def _read_org_positions(session: AsyncSession, org_id: uuid.UUID) -> dict[str, str]:
+    """Read the org's ``feature_overrides`` map as canonical positions.
 
-    Fails closed: a missing org is a 404 and a read error propagates to the
-    caller's typed status arms, so a failed read can never be mistaken for "no
-    overrides" and silently report the wrong effective state.
+    FAR-3345: accepts legacy boolean entries (true -> on, false -> off) and
+    the canonical enum alike, via the shared
+    ``core.feature_flags.org_flag_positions_from_settings`` reader; junk entries
+    are ignored. Fails closed: a missing org is a 404 and a read error
+    propagates to the caller's typed status arms, so a failed read can never be
+    mistaken for "no overrides" and silently report the wrong effective state.
     """
     async with session.begin():
         await set_rls_org(session, org_id)
         org = await get_organisation(session, org_id)
     if org is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=MSG_ORGANISATION_NOT_FOUND)
-    return feature_overrides_from_settings(getattr(org, "settings_json", None))
+    return org_flag_positions_from_settings(getattr(org, "settings_json", None))
 
 
 async def _resolve_settable_flag(
@@ -156,28 +168,25 @@ async def _resolve_settable_flag(
     return flag
 
 
-def _item(flag: FeatureFlag, *, org_override: bool | None, overridden: bool) -> OrgFeatureFlagItem:
+def _item(flag: FeatureFlag, *, org_position: str | None) -> OrgFeatureFlagItem:
     """One row resolved through the shared flag resolver.
 
     ``enabled`` is the composed effective state (a system kill switch wins, then
     an org position, then the instance value), so it agrees with ``resolve_flag``
     and the plan payload. ``default`` is the instance value before the org
     position applies; ``overridden`` reports whether the org has an explicit
-    entry.
+    entry; ``position`` is that entry as the canonical enum (``None`` when the
+    org has none). FAR-3345: ``Available`` and ``On`` both resolve the server
+    flag true; they differ only in the client-side default sidebar.
     """
-    resolution = resolve_flag_layers(
-        instance_active=flag.currently_active,
-        system_override=system_override_for(flag.name),
-        org_override=org_override,
-        hard_disabled=flag.name in HARD_DISABLED_FLAGS,
-        org_overridable=flag.name not in NON_ORG_OVERRIDABLE_FLAGS,
-    )
+    resolution = resolve_flag_for_flag(flag, flag_value_for_position(org_position))
     return OrgFeatureFlagItem(
         name=flag.name,
         description=flag.description,
         enabled=resolution.active,
-        overridden=overridden,
+        overridden=org_position is not None,
         default=flag.currently_active,
+        position=org_position,
     )
 
 
@@ -190,13 +199,12 @@ async def list_org_feature_flags(
 ) -> OrgFeatureFlagListResponse:
     """List the community-tier flags this org admin may set for their own org."""
     registry = await _build_registry(settings, session, current_user)
-    overrides = await _read_org_overrides(session, current_user.organisation_id)
+    positions = await _read_org_positions(session, current_user.organisation_id)
     return OrgFeatureFlagListResponse(
         flags=[
             _item(
                 flag,
-                org_override=overrides.get(flag.name),
-                overridden=flag.name in overrides,
+                org_position=positions.get(flag.name),
             )
             for flag in registry.list_flags()
             if _is_org_settable(flag)
@@ -216,23 +224,26 @@ async def set_org_feature_flag(
     session: Annotated[AsyncSession, Depends(get_db_session)],
     settings: Annotated[Settings, Depends(get_settings)],
 ) -> OrgFeatureFlagItem:
-    """Set (or update) this org's override for an org-settable flag."""
+    """Set (or update) this org's position for an org-settable flag."""
+    position = req.resolved_position()
+    enabled_bool = bool(flag_value_for_position(position))
     flag = await _resolve_settable_flag(settings, session, current_user, flag_name)
     async with session.begin():
         await set_rls_org(session, current_user.organisation_id)
         await apply_org_settings_patch_or_404(
             session,
             current_user.organisation_id,
-            nested_patch={"feature_overrides": {flag_name: req.enabled}},
+            nested_patch={"feature_overrides": {flag_name: position}},
         )
     await _invalidate_cache(settings, current_user.organisation_id)
     await _emit_org_flag_override_audit(
         session,
         current_user,
         flag_name=flag_name,
-        enabled=req.enabled,
+        enabled=enabled_bool,
+        position=position,
     )
-    return _item(flag, org_override=req.enabled, overridden=True)
+    return _item(flag, org_position=position)
 
 
 @router.delete(
@@ -280,4 +291,4 @@ async def clear_org_feature_flag(
         flag_name=flag_name,
         enabled=None,
     )
-    return _item(flag, org_override=None, overridden=False)
+    return _item(flag, org_position=None)

@@ -1,0 +1,484 @@
+"""FAR-3224: the SCIM media type and the one SCIM error envelope.
+
+Every success and every failure on the ``/scim`` surface must be served as
+``application/scim+json``, and every failure must be the RFC 7644 error
+document - never FastAPI's ``{"detail": ...}`` and never the application's
+RFC 9457 Problem Details body. These tests exercise the success responses, the
+request content types the surface accepts, and the failure paths that originate
+outside the route body (authentication, the plan gate, request validation) as
+well as inside it.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+from collections.abc import Callable, Generator
+from unittest.mock import AsyncMock, MagicMock, patch
+
+import pytest
+from fastapi import HTTPException
+from fastapi.exceptions import RequestValidationError
+from fastapi.testclient import TestClient
+from sqlalchemy.exc import SQLAlchemyError
+
+from farna.api.main import app
+from farna.api.routes.scim import _scim_error
+from farna.auth.scim_auth import get_scim_plan_context
+from farna.core.feature_flags import DbPlanContext, FeatureFlagRegistry
+from tests.unit.scim.helpers import (
+    AUTH_HEADERS,
+    GROUP_CREATE_BODY,
+    SCIM_MEDIA_TYPE,
+    TEAM_ID,
+    USER_CREATE_BODY,
+    USER_ID,
+    assert_scim_error,
+    assert_scim_media_type,
+    make_settings,
+    make_team,
+    make_user,
+)
+
+_ERROR_SCHEMA_URN = "urn:ietf:params:scim:api:messages:2.0:Error"
+
+
+def _team_plan() -> DbPlanContext:
+    """A plan context whose tier enables everything the ``team`` licence grants."""
+    return DbPlanContext(FeatureFlagRegistry(current_tier="team"))
+
+
+class _NoScimPlan:
+    """A plan context with SCIM switched off, to exercise the 402 gate."""
+
+    def feature_enabled(self, name: str) -> bool:
+        return False
+
+    def list_enabled_features(self) -> list[str]:
+        return []
+
+    def tier(self) -> str:
+        return "community"
+
+    def has_license_key(self) -> bool:
+        return False
+
+
+@pytest.fixture(autouse=True)
+def scim_feature_enabled() -> Generator[None, None, None]:
+    """Default every test to a plan that enables SCIM (tests override to disable)."""
+    app.dependency_overrides[get_scim_plan_context] = _team_plan
+    yield
+    app.dependency_overrides.pop(get_scim_plan_context, None)
+
+
+# ── Success responses ────────────────────────────────────────────────
+
+
+class TestSuccessfulResponsesUseTheScimMediaType:
+    def test_discovery_200(self, scim_client: Callable[..., TestClient]) -> None:
+        resp = scim_client().get("/scim/v2/ServiceProviderConfig", headers=AUTH_HEADERS)
+        assert resp.status_code == 200
+        assert_scim_media_type(resp)
+        assert resp.json()["schemas"] == ["urn:ietf:params:scim:schemas:core:2.0:ServiceProviderConfig"]
+
+    def test_list_200(self, scim_client: Callable[..., TestClient]) -> None:
+        with (
+            patch("farna.api.routes.scim.scim_list_users", new=AsyncMock(return_value=([make_user()], 1))),
+            patch("farna.api.routes.scim.scim_user_active_map", new=AsyncMock(return_value={})),
+            patch("farna.api.routes.scim.set_rls_org"),
+        ):
+            resp = scim_client().get("/scim/v2/Users", headers=AUTH_HEADERS)
+        assert resp.status_code == 200
+        assert_scim_media_type(resp)
+        assert resp.json()["totalResults"] == 1
+
+    def test_create_201(self, scim_client: Callable[..., TestClient]) -> None:
+        with (
+            patch("farna.api.routes.scim.get_account_by_email", new=AsyncMock(return_value=None)),
+            patch("farna.api.routes.scim.scim_create_user", new=AsyncMock(return_value=make_user())),
+            patch("farna.api.routes.scim.scim_user_active", new=AsyncMock(return_value=True)),
+            patch("farna.api.routes.scim.set_rls_org"),
+        ):
+            resp = scim_client().post("/scim/v2/Users", json=USER_CREATE_BODY, headers=AUTH_HEADERS)
+        assert resp.status_code == 201
+        assert_scim_media_type(resp)
+        assert resp.json()["userName"] == USER_CREATE_BODY["userName"]
+
+    def test_delete_204(self, scim_client: Callable[..., TestClient]) -> None:
+        with (
+            patch("farna.api.routes.scim.scim_get_user", new=AsyncMock(return_value=make_user())),
+            patch("farna.api.routes.scim._resolve_scim_admin_caller", new=AsyncMock(return_value=USER_ID)),
+            patch("farna.api.routes.scim.assert_not_last_admin", new=AsyncMock()),
+            patch("farna.api.routes.scim.scim_delete_user_by_id", new=AsyncMock(return_value=True)),
+            patch("farna.api.routes.scim.set_rls_org"),
+        ):
+            resp = scim_client().delete(f"/scim/v2/Users/{USER_ID}", headers=AUTH_HEADERS)
+        assert resp.status_code == 204
+        assert_scim_media_type(resp)
+        assert not resp.content
+
+    def test_group_create_201(self, scim_client: Callable[..., TestClient]) -> None:
+        with (
+            patch("farna.db.crud.team.get_team_by_name", new=AsyncMock(return_value=None)),
+            patch("farna.db.crud.org_membership.list_memberships_for_org", new=AsyncMock(return_value=[])),
+            patch("farna.api.routes.scim.scim_create_group", new=AsyncMock(return_value=make_team())),
+            patch("farna.api.routes.scim.scim_get_user", new=AsyncMock(return_value=make_user())),
+            patch("farna.api.routes.scim.scim_add_group_member", new=AsyncMock()),
+            patch("farna.api.routes.scim.set_rls_org"),
+        ):
+            resp = scim_client().post("/scim/v2/Groups", json=GROUP_CREATE_BODY, headers=AUTH_HEADERS)
+        assert resp.status_code == 201
+        assert_scim_media_type(resp)
+        assert resp.json()["displayName"] == GROUP_CREATE_BODY["displayName"]
+
+
+class TestRequestContentTypesAccepted:
+    def _post_user(self, client: TestClient, content_type: str):
+        headers = {**AUTH_HEADERS, "Content-Type": content_type}
+        with (
+            patch("farna.api.routes.scim.get_account_by_email", new=AsyncMock(return_value=None)),
+            patch("farna.api.routes.scim.scim_create_user", new=AsyncMock(return_value=make_user())),
+            patch("farna.api.routes.scim.scim_user_active", new=AsyncMock(return_value=True)),
+            patch("farna.api.routes.scim.set_rls_org"),
+        ):
+            return client.post("/scim/v2/Users", content=json.dumps(USER_CREATE_BODY), headers=headers)
+
+    def test_accepts_scim_json_body(self, scim_client: Callable[..., TestClient]) -> None:
+        resp = self._post_user(scim_client(), "application/scim+json")
+        assert resp.status_code == 201
+        assert_scim_media_type(resp)
+
+    def test_accepts_application_json_body(self, scim_client: Callable[..., TestClient]) -> None:
+        resp = self._post_user(scim_client(), "application/json")
+        assert resp.status_code == 201
+        assert_scim_media_type(resp)
+
+
+# ── Error responses ──────────────────────────────────────────────────
+
+
+class TestAuthenticationErrors:
+    def test_missing_token_is_a_scim_error_with_challenge(self, scim_client: Callable[..., TestClient]) -> None:
+        resp = scim_client(principal=False).get("/scim/v2/Users")
+        assert_scim_error(resp, 401)
+        assert resp.headers["www-authenticate"] == "Bearer"
+
+    def test_invalid_token_is_a_scim_error_with_challenge(self, scim_client: Callable[..., TestClient]) -> None:
+        resp = scim_client(principal=False).get("/scim/v2/Users", headers={"Authorization": "Bearer wrong-token"})
+        assert_scim_error(resp, 401)
+        assert resp.headers["www-authenticate"] == "Bearer"
+
+    def test_unconfigured_token_is_a_scim_error(self, scim_client: Callable[..., TestClient]) -> None:
+        client = scim_client(settings=lambda: make_settings(scim_token=""), principal=False)
+        resp = client.get("/scim/v2/Users", headers={"Authorization": "Bearer any-token"})
+        assert_scim_error(resp, 501)
+
+
+class TestPlanGate:
+    def test_plan_gate_is_a_scim_error_not_a_problem_body(self, scim_client: Callable[..., TestClient]) -> None:
+        resp = scim_client(plan_context=lambda: _NoScimPlan()).get("/scim/v2/Users", headers=AUTH_HEADERS)
+        body = assert_scim_error(resp, 402)
+        assert body["detail"] == "scim is not available on your plan"
+        assert "title" not in body
+
+
+class TestRouteFailures:
+    def test_unknown_user_is_404_no_target(self, scim_client: Callable[..., TestClient]) -> None:
+        with (
+            patch("farna.api.routes.scim.scim_get_user", new=AsyncMock(return_value=None)),
+            patch("farna.api.routes.scim.set_rls_org"),
+        ):
+            resp = scim_client().get(f"/scim/v2/Users/{USER_ID}", headers=AUTH_HEADERS)
+        assert_scim_error(resp, 404, scim_type="noTarget")
+
+    def test_duplicate_user_is_409_uniqueness(self, scim_client: Callable[..., TestClient]) -> None:
+        membership = MagicMock()
+        membership.deactivated_at = None
+        with (
+            patch("farna.api.routes.scim.get_account_by_email", new=AsyncMock(return_value=make_user())),
+            patch("farna.api.routes.scim.get_membership_by_account_and_org", new=AsyncMock(return_value=membership)),
+            patch("farna.api.routes.scim.set_rls_org"),
+        ):
+            resp = scim_client().post("/scim/v2/Users", json=USER_CREATE_BODY, headers=AUTH_HEADERS)
+        assert_scim_error(resp, 409, scim_type="uniqueness")
+
+    def test_unsupported_patch_operation_is_400_invalid_syntax(self, scim_client: Callable[..., TestClient]) -> None:
+        body = {"schemas": ["urn:ietf:params:scim:api:messages:2.0:PatchOp"], "Operations": [{"op": "merge"}]}
+        with (
+            patch("farna.api.routes.scim.scim_get_user", new=AsyncMock(return_value=make_user())),
+            patch("farna.api.routes.scim.set_rls_org"),
+        ):
+            resp = scim_client().patch(f"/scim/v2/Users/{USER_ID}", json=body, headers=AUTH_HEADERS)
+        assert_scim_error(resp, 400, scim_type="invalidSyntax")
+
+    def test_unsupported_patch_operation_on_group_is_400_invalid_syntax(self, scim_client: Callable[..., TestClient]) -> None:
+        body = {"schemas": ["urn:ietf:params:scim:api:messages:2.0:PatchOp"], "Operations": [{"op": "merge"}]}
+        with (
+            patch("farna.api.routes.scim.scim_get_group", new=AsyncMock(return_value=make_team())),
+            patch("farna.api.routes.scim.set_rls_org"),
+        ):
+            resp = scim_client().patch(f"/scim/v2/Groups/{TEAM_ID}", json=body, headers=AUTH_HEADERS)
+        assert_scim_error(resp, 400, scim_type="invalidSyntax")
+
+    def test_problem_exception_carries_the_status_scim_type(self, scim_client: Callable[..., TestClient]) -> None:
+        from farna.api.models.problem import ProblemException, ProblemType
+
+        error = ProblemException(ProblemType.BAD_REQUEST, "invalid group membership")
+        with (
+            patch("farna.api.routes.scim.scim_list_users", new=AsyncMock(side_effect=error)),
+            patch("farna.api.routes.scim.set_rls_org"),
+        ):
+            resp = scim_client().get("/scim/v2/Users", headers=AUTH_HEADERS)
+        body = assert_scim_error(resp, 400, scim_type="invalidValue")
+        assert body["detail"] == "invalid group membership"
+
+    def test_400_on_a_filter_request_is_invalid_filter(self, scim_client: Callable[..., TestClient]) -> None:
+        with (
+            patch(
+                "farna.api.routes.scim.scim_list_users",
+                new=AsyncMock(side_effect=HTTPException(status_code=400, detail="Unsupported filter")),
+            ),
+            patch("farna.api.routes.scim.set_rls_org"),
+        ):
+            resp = scim_client().get("/scim/v2/Users?filter=userName%20co%20%22a%22", headers=AUTH_HEADERS)
+        assert_scim_error(resp, 400, scim_type="invalidFilter")
+
+    def test_explicit_scim_type_is_carried(self, scim_client: Callable[..., TestClient]) -> None:
+        error = _scim_error(400, "Invalid attribute path 'nickName'", "invalidPath")
+        with (
+            patch("farna.api.routes.scim.scim_get_user", new=AsyncMock(side_effect=error)),
+            patch("farna.api.routes.scim.set_rls_org"),
+        ):
+            resp = scim_client().put(f"/scim/v2/Users/{USER_ID}", json=USER_CREATE_BODY, headers=AUTH_HEADERS)
+        assert_scim_error(resp, 400, scim_type="invalidPath")
+
+    def test_unexpected_error_is_500_scim(self, scim_client: Callable[..., TestClient]) -> None:
+        with (
+            patch("farna.api.routes.scim.scim_list_users", new=AsyncMock(side_effect=ValueError("boom"))),
+            patch("farna.api.routes.scim.set_rls_org"),
+        ):
+            resp = scim_client().get("/scim/v2/Users", headers=AUTH_HEADERS)
+        assert_scim_error(resp, 500)
+
+    def test_database_failure_is_503_scim(self, scim_client: Callable[..., TestClient]) -> None:
+        error = SQLAlchemyError("mock", "connection error", Exception("mock connection failure"))
+        with (
+            patch("farna.api.routes.scim.scim_list_users", new=AsyncMock(side_effect=error)),
+            patch("farna.api.routes.scim.set_rls_org"),
+        ):
+            resp = scim_client().get("/scim/v2/Users", headers=AUTH_HEADERS)
+        assert_scim_error(resp, 503)
+
+
+class TestSurfaceLevelErrors:
+    def test_unknown_scim_path_is_a_scim_404(self, scim_client: Callable[..., TestClient]) -> None:
+        resp = scim_client().get("/scim/v2/NoSuchThing", headers=AUTH_HEADERS)
+        assert_scim_error(resp, 404, scim_type="noTarget")
+
+    def test_wrong_method_is_a_scim_405_with_allow(self, scim_client: Callable[..., TestClient]) -> None:
+        resp = scim_client().put("/scim/v2/ServiceProviderConfig", json={}, headers=AUTH_HEADERS)
+        assert_scim_error(resp, 405)
+        assert "GET" in resp.headers["allow"]
+
+    def test_unknown_scim_path_is_problem_details_when_feature_off(
+        self,
+        scim_client: Callable[..., TestClient],
+    ) -> None:
+        from types import SimpleNamespace
+
+        with patch("farna.api.exception_handlers.get_settings", return_value=SimpleNamespace(scim_enabled=False)):
+            resp = scim_client().get("/scim/v2/NoSuchThing", headers=AUTH_HEADERS)
+        assert resp.status_code == 404
+        assert resp.json()["type"].startswith("urn:problem:modulo:")
+
+
+class TestRateLimitMapping:
+    def test_a_429_carries_retry_after_and_the_scim_envelope(self, scim_client: Callable[..., TestClient]) -> None:
+        def _over_the_limit() -> object:
+            raise HTTPException(
+                status_code=429,
+                detail="Too many SCIM requests",
+                headers={"Retry-After": "60"},
+            )
+
+        resp = scim_client(plan_context=_over_the_limit).get("/scim/v2/Users", headers=AUTH_HEADERS)
+        assert_scim_error(resp, 429, scim_type="tooMany")
+        assert resp.headers["retry-after"] == "60"
+
+
+# ── The renderer itself ──────────────────────────────────────────────
+
+
+class TestErrorRenderer:
+    def test_scim_path_matches_the_v2_surface_only(self) -> None:
+        from farna.api.scim.errors import is_scim_path
+
+        assert is_scim_path("/scim/v2")
+        assert is_scim_path("/scim/v2/Users")
+        assert not is_scim_path("/scim/v20")
+        assert not is_scim_path("/api/v1/scim/v2")
+
+    def test_status_is_a_string_and_the_schema_is_the_error_urn(self) -> None:
+        from farna.api.scim.errors import scim_error_body
+
+        body = scim_error_body(409, "conflict", "uniqueness")
+        assert body == {
+            "schemas": [_ERROR_SCHEMA_URN],
+            "detail": "conflict",
+            "status": "409",
+            "scimType": "uniqueness",
+        }
+
+    def test_scim_type_is_omitted_when_none(self) -> None:
+        from farna.api.scim.errors import scim_error_body
+
+        assert "scimType" not in scim_error_body(503, "unavailable")
+
+    def test_response_carries_the_media_type(self) -> None:
+        from farna.api.scim.errors import scim_error_response
+
+        response = scim_error_response(400, "bad", scim_type="invalidValue")
+        assert response.media_type == SCIM_MEDIA_TYPE
+        assert response.status_code == 400
+
+
+class TestDetailReduction:
+    """FastAPI's detail shapes all reduce to the one SCIM ``detail`` string."""
+
+    def test_plain_string(self) -> None:
+        from farna.api.scim.errors import _detail_text
+
+        assert _detail_text("boom") == "boom"
+
+    def test_mapping_uses_its_detail_key(self) -> None:
+        from farna.api.scim.errors import _detail_text
+
+        assert _detail_text({"detail": "nested", "error": "code"}) == "nested"
+
+    def test_mapping_falls_through_to_its_error_key(self) -> None:
+        from farna.api.scim.errors import _detail_text
+
+        assert _detail_text({"detail": 1, "error": "code"}) == "code"
+
+    def test_mapping_without_a_string_value_joins_scalars(self) -> None:
+        from farna.api.scim.errors import _detail_text
+
+        assert _detail_text({"first": "a", "second": "b"}) == "a; b"
+
+    def test_sequence_joins_scalars(self) -> None:
+        from farna.api.scim.errors import _detail_text
+
+        assert _detail_text(["a", 2]) == "a; 2"
+
+    def test_bytes_are_not_treated_as_a_sequence(self) -> None:
+        from farna.api.scim.errors import _detail_text
+
+        assert _detail_text(b"x") == "b'x'"
+
+    def test_none_names_the_failure(self) -> None:
+        from farna.api.scim.errors import _detail_text
+
+        assert _detail_text(None) == "The SCIM request failed"
+
+    def test_scalar_is_stringified(self) -> None:
+        from farna.api.scim.errors import _detail_text
+
+        assert _detail_text(7) == "7"
+
+    def test_join_with_nothing_usable_is_a_generic_message(self) -> None:
+        from farna.api.scim.errors import _join_values
+
+        assert _join_values([None, object()]) == "The SCIM request is invalid"
+
+    def test_validation_error_with_no_entries_is_generic(self) -> None:
+        from farna.api.scim.errors import _validation_detail
+
+        assert _validation_detail(RequestValidationError([])) == "The request is invalid"
+
+    def test_validation_error_names_the_offending_field(self) -> None:
+        from farna.api.scim.errors import _validation_detail
+
+        error = RequestValidationError([{"type": "missing", "loc": ("body", "userName"), "msg": "Field required", "input": {}}])
+        assert _validation_detail(error) == "userName: Field required"
+
+    def test_validation_error_without_a_location_is_the_message(self) -> None:
+        from farna.api.scim.errors import _validation_detail
+
+        error = RequestValidationError([{"type": "value_error", "loc": (), "msg": "Bad value", "input": {}}])
+        assert _validation_detail(error) == "Bad value"
+
+
+class TestErrorRenderingInstallation:
+    """The route handler wrapper swaps the scope handler map only for its request."""
+
+    @staticmethod
+    def _run(scope: dict[str, object], handle) -> None:
+        from farna.api.scim.errors import _handle_with_scim_errors
+
+        asyncio.run(_handle_with_scim_errors(handle, scope, AsyncMock(), AsyncMock()))
+
+    def test_absent_handler_map_is_installed_then_removed(self) -> None:
+        seen: dict[str, object] = {}
+
+        async def _handle(scope: dict[str, object], receive: object, send: object) -> None:
+            seen["present"] = "starlette.exception_handlers" in scope
+
+        scope: dict[str, object] = {"type": "http", "method": "GET"}
+        self._run(scope, _handle)
+        assert seen["present"] is True
+        assert "starlette.exception_handlers" not in scope
+
+    def test_installed_handler_map_is_restored(self) -> None:
+        original = ({}, {})
+
+        async def _handle(scope: dict[str, object], receive: object, send: object) -> None:
+            pass
+
+        scope: dict[str, object] = {"type": "http", "method": "GET", "starlette.exception_handlers": original}
+        self._run(scope, _handle)
+        assert scope["starlette.exception_handlers"] is original
+
+    def test_non_http_scope_passes_through_untouched(self) -> None:
+        seen: dict[str, object] = {}
+
+        async def _handle(scope: dict[str, object], receive: object, send: object) -> None:
+            seen["present"] = "starlette.exception_handlers" in scope
+
+        scope: dict[str, object] = {"type": "lifespan"}
+        self._run(scope, _handle)
+        assert seen["present"] is False
+
+    def test_install_wraps_an_apiroute_and_ignores_other_routes(self) -> None:
+        from fastapi.routing import APIRoute
+
+        from farna.api.scim.errors import install_scim_error_rendering
+
+        async def _endpoint() -> dict[str, object]:
+            return {}
+
+        route = APIRoute("/scim-test", _endpoint)
+        original = route.handle
+        install_scim_error_rendering([route, object()])
+        assert route.handle is not original
+
+
+def test_unhandled_dependency_exception_is_logged_and_rendered_as_scim(
+    caplog: pytest.LogCaptureFixture,
+    scim_client: Callable[..., TestClient],
+) -> None:
+    """An exception escaping a dependency (outside the route body) is still SCIM.
+
+    This is the wrapper's server-side backstop: the route's own ``except
+    Exception`` arm cannot see a dependency failure, so without this branch the
+    response would be a Problem Details 500.
+    """
+
+    def _boom() -> object:
+        raise ValueError("boom")
+
+    with caplog.at_level(logging.ERROR, logger="farna.api.scim.errors"):
+        resp = scim_client(plan_context=_boom).get("/scim/v2/Users", headers=AUTH_HEADERS)
+    assert_scim_error(resp, 500)
+    assert any(record.message == "scim.unhandled_error" for record in caplog.records)

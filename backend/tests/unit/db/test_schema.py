@@ -48,6 +48,12 @@ _ORG_SCOPED_EXEMPT_TABLES: frozenset[str] = frozenset(
         # RLS policy (migration 0321) — the exemption here is about the column
         # name, not the tenancy posture.
         "organisation_cost_state",
+        # schema_release (FAR-3204) is instance-wide schema provenance: a
+        # single row recording the release whose image produced the schema. It
+        # is stamped by the migration owner and read by the upgrade preflight
+        # before any org context exists, so it carries no organisation_id and
+        # deliberately has no RLS.
+        "schema_release",
     }
 )
 
@@ -71,6 +77,7 @@ def test_org_scoped_exempt_tables_is_pinned() -> None:
         "organisation_cost_state",
         "organisations",
         "run_events",
+        "schema_release",
         "system_audit_events",
         "system_config",
         "tier_catalog",
@@ -166,6 +173,7 @@ def test_initial_schema_contains_required_tables() -> None:
         "scheduled_reports",
         "snapshot_schema_pins",
         "schema_folders",
+        "schema_release",
         "schema_versions",
         "schemas",
         "secrets",

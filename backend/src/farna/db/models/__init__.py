@@ -97,6 +97,7 @@ from farna.db.models.run_node_outputs import RunNodeOutput
 from farna.db.models.runner_probe_cache import RunnerProbeCache
 from farna.db.models.scheduled_report import ScheduledReport
 from farna.db.models.schema import Schema, SchemaFolder, SchemaVersion
+from farna.db.models.schema_release import SCHEMA_RELEASE_ROW_ID, SchemaRelease
 from farna.db.models.secret import Secret
 from farna.db.models.snapshot_schema_pin import SnapshotSchemaPin
 from farna.db.models.spend_anomaly import SpendAnomaly
@@ -126,6 +127,7 @@ from farna.db.models.web_vital_event import WebVitalEvent
 from farna.db.models.webhook import WebhookDedupHash, WebhookPayload
 
 __all__ = [
+    "SCHEMA_RELEASE_ROW_ID",
     "Account",
     "Agent",
     "AgentRunnerBinding",
@@ -217,6 +219,7 @@ __all__ = [
     "ScheduledReport",
     "Schema",
     "SchemaFolder",
+    "SchemaRelease",
     "SchemaVersion",
     "Secret",
     "SnapshotSchemaPin",

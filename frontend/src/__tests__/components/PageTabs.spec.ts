@@ -5,6 +5,7 @@ import { createI18n } from 'vue-i18n'
 import { setActivePinia, createPinia } from 'pinia'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
+import type { LocationQuery, RouteLocationNormalizedLoaded } from 'vue-router'
 import enUS from '../../locales/en-US.js'
 
 const i18n = createI18n({
@@ -36,7 +37,35 @@ vi.mock('vue-router', () => ({
 
 import { useRoute } from 'vue-router'
 import { usePlanStore } from '../../stores/planStore'
-import PageTabs from '../../components/PageTabs.vue'
+import PageTabs, { type Tab } from '../../components/PageTabs.vue'
+
+/**
+ * Complete the partial route objects these specs mount with. The component
+ * reads only `path` and `query`, but the router's own type requires the rest.
+ */
+function routeAt(overrides: Partial<RouteLocationNormalizedLoaded>): RouteLocationNormalizedLoaded {
+  return {
+    name: undefined,
+    path: '/',
+    fullPath: overrides.path ?? '/',
+    params: {},
+    query: {},
+    hash: '',
+    matched: [],
+    meta: {},
+    redirectedFrom: undefined,
+    ...overrides,
+  }
+}
+
+/** Render a `LocationQuery` as the `?…` search string a route would carry. */
+function queryString(query: LocationQuery): string {
+  const params = new URLSearchParams()
+  for (const [key, value] of Object.entries(query)) {
+    params.append(key, Array.isArray(value) ? value.join(',') : String(value))
+  }
+  return params.toString()
+}
 
 /**
  * FAR-2665: a tab locks when its manifest route names a `required_entitlement`
@@ -55,8 +84,8 @@ function seedEntitlements(granted: string[]) {
   return store
 }
 
-function mountPageTabs(tabs: any[]) {
-  return mount(PageTabs as any, {
+function mountPageTabs(tabs: Tab[]) {
+  return mount(PageTabs, {
     props: { tabs },
     global: {
       plugins: [i18n],
@@ -70,17 +99,14 @@ function mountPageTabs(tabs: any[]) {
   })
 }
 
-function createWrapper(tabs: any[], routePath = '/evals/editor', query: Record<string, unknown> = {}) {
-  ;(useRoute as any).mockReturnValue({
-    path: routePath,
-    fullPath: Object.keys(query).length > 0 ? `${routePath}?${new URLSearchParams(query as Record<string, string>)}` : routePath,
-    params: {},
-    query,
-    hash: '',
-    matched: [],
-    name: null,
-    redirectedFrom: undefined,
-  })
+function createWrapper(tabs: Tab[], routePath = '/evals/editor', query: LocationQuery = {}) {
+  vi.mocked(useRoute).mockReturnValue(
+    routeAt({
+      path: routePath,
+      fullPath: Object.keys(query).length > 0 ? `${routePath}?${queryString(query)}` : routePath,
+      query,
+    }),
+  )
 
   return mountPageTabs(tabs)
 }
@@ -89,8 +115,8 @@ function createWrapper(tabs: any[], routePath = '/evals/editor', query: Record<s
  * Mount against an arbitrary route shape, including the partial route objects
  * some views are mounted with (no `query` at all).
  */
-function createWrapperForRoute(tabs: any[], route: Record<string, unknown>) {
-  ;(useRoute as any).mockReturnValue(route)
+function createWrapperForRoute(tabs: Tab[], route: Partial<RouteLocationNormalizedLoaded>) {
+  vi.mocked(useRoute).mockReturnValue(routeAt(route))
   return mountPageTabs(tabs)
 }
 
@@ -190,7 +216,7 @@ describe('PageTabs', () => {
   })
 
   it('renders badge with warning class', () => {
-    const tabs = [
+    const tabs: Tab[] = [
       { label: 'Alerts', to: '/alerts', badge: '3', badgeVariant: 'warning' },
     ]
     const wrapper = createWrapper(tabs)
@@ -199,7 +225,7 @@ describe('PageTabs', () => {
   })
 
   it('renders badge with destructive class', () => {
-    const tabs = [
+    const tabs: Tab[] = [
       { label: 'Alerts', to: '/alerts', badge: '3', badgeVariant: 'destructive' },
     ]
     const wrapper = createWrapper(tabs)
@@ -381,8 +407,9 @@ describe('PageTabs', () => {
   //
   // A tier-gated tab is never hidden: it keeps its place in the bar, leads
   // with a padlock, carries the "Available on the <plan> plan" tooltip, and
-  // links to the license page. The locked state comes from the manifest's
-  // route metadata + the plan store, so no view wiring is involved.
+  // links to the public pricing page in a new tab. The locked state comes from
+  // the manifest's route metadata + the plan store, so no view wiring is
+  // involved.
 
   describe('commercially locked tabs (FAR-47/FAR-2665)', () => {
     const costTabs = [
@@ -403,11 +430,16 @@ describe('PageTabs', () => {
       // Team-tier tabs lock (Overview + Spend Limits)…
       const locked = links[1]
       expect(locked.classes()).toContain('locked')
-      expect(locked.attributes('href')).toBe('/settings/license')
+      expect(locked.attributes('href')).toBe('https://farna.dev/control/pricing/')
+      expect(locked.attributes('target')).toBe('_blank')
+      expect(locked.attributes('rel')).toBe('noopener noreferrer')
       expect(locked.attributes('title')).toBe('Available on the Cost governance plan')
       expect(locked.find('[data-testid="lock-icon"]').exists()).toBe(true)
       expect(links[0].classes()).toContain('locked')
-      expect(links[0].attributes('href')).toBe('/settings/license')
+      expect(links[0].attributes('href')).toBe('https://farna.dev/control/pricing/')
+      // FAR-3324: a validated external upgrade link renders as a plain anchor.
+      expect(locked.element.tagName).toBe('A')
+      expect(links[0].element.tagName).toBe('A')
 
       // …while the community-tier sibling keeps its own destination, unlocked.
       expect(links[2].classes()).not.toContain('locked')
@@ -511,7 +543,9 @@ describe('PageTabs', () => {
 
       const link = wrapper.find('.page-tab')
       expect(link.classes()).toContain('locked')
-      expect(link.attributes('href')).toBe('/settings/license')
+      expect(link.attributes('href')).toBe('https://farna.dev/control/pricing/')
+      expect(link.attributes('target')).toBe('_blank')
+      expect(link.attributes('rel')).toBe('noopener noreferrer')
     })
   })
 })

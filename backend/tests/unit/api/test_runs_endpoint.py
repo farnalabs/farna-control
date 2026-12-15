@@ -19,7 +19,8 @@ from farna.api.dependencies import _get_engine, _get_session_factory, get_db_ses
 from farna.api.main import app
 from farna.api.middleware.sensitive_mask import SENSITIVE_VALUE_MASK
 from farna.api.routes import runs as runs_module
-from farna.api.routes.runs import RunNotFoundError, _validate_run_input_basics
+from farna.api.routes.runs import RunNotFoundError
+from farna.api.services.run_application import _validate_run_input_basics
 from farna.auth.dependencies import get_current_tenant_user, get_current_tenant_user_or_api_key, get_current_user
 from farna.auth.jwt import AuthenticatedPrincipal, TenantPrincipal
 from farna.core.exceptions import (
@@ -61,7 +62,7 @@ async def test_run_input_uses_legacy_target_when_new_target_is_null():
     }
 
     with pytest.raises(HTTPException, match="cycle detected"):
-        await _validate_run_input_basics(AsyncMock(), graph, MagicMock(), {})
+        await _validate_run_input_basics(AsyncMock(), graph, {})
 
 
 # ---------------------------------------------------------------------------
@@ -336,12 +337,12 @@ def test_trigger_run_returns_202(client: TestClient) -> None:
     run = _make_run()
 
     with (
-        patch("farna.api.routes.runs.get_pipeline", return_value=pipeline),
+        patch("farna.api.services.run_application.get_pipeline", return_value=pipeline),
         patch(
-            "farna.api.routes.runs.create_snapshot_from_live_graph",
+            "farna.api.services.run_application.create_snapshot_from_live_graph",
             return_value=_make_snapshot(),
         ),
-        patch("farna.api.routes.runs.create_run", return_value=run),
+        patch("farna.api.services.run_application.create_run", return_value=run),
         patch("farna.api.routes.runs.set_rls_org") as set_org,
         patch("farna.api.routes.runs.dispatch_run", new_callable=AsyncMock),
     ):
@@ -364,12 +365,12 @@ def test_trigger_run_body_includes_thread_id(client: TestClient) -> None:
     run = _make_run()
 
     with (
-        patch("farna.api.routes.runs.get_pipeline", return_value=pipeline),
+        patch("farna.api.services.run_application.get_pipeline", return_value=pipeline),
         patch(
-            "farna.api.routes.runs.create_snapshot_from_live_graph",
+            "farna.api.services.run_application.create_snapshot_from_live_graph",
             return_value=_make_snapshot(),
         ) as create_snapshot,
-        patch("farna.api.routes.runs.create_run", return_value=run) as create_run_mock,
+        patch("farna.api.services.run_application.create_run", return_value=run) as create_run_mock,
         patch("farna.api.routes.runs.set_rls_org"),
         patch("farna.api.routes.runs.dispatch_run", new_callable=AsyncMock),
     ):
@@ -394,7 +395,7 @@ def test_trigger_run_body_includes_thread_id(client: TestClient) -> None:
 
 def test_trigger_run_pipeline_not_found_returns_404(client: TestClient) -> None:
     with (
-        patch("farna.api.routes.runs.get_pipeline", return_value=None),
+        patch("farna.api.services.run_application.get_pipeline", return_value=None),
         patch("farna.api.routes.runs.set_rls_org"),
     ):
         resp = client.post(
@@ -414,13 +415,13 @@ def test_trigger_run_deleted_org_returns_409(client: TestClient) -> None:
     pipeline = _make_pipeline()
 
     with (
-        patch("farna.api.routes.runs.get_pipeline", return_value=pipeline),
+        patch("farna.api.services.run_application.get_pipeline", return_value=pipeline),
         patch(
-            "farna.api.routes.runs.create_snapshot_from_live_graph",
+            "farna.api.services.run_application.create_snapshot_from_live_graph",
             return_value=_make_snapshot(),
         ),
         patch(
-            "farna.api.routes.runs.create_run",
+            "farna.api.services.run_application.create_run",
             side_effect=OrgDeletedError(org_id=_ORG_ID, deleted=True),
         ),
         patch("farna.api.routes.runs.set_rls_org"),
@@ -438,13 +439,13 @@ def test_trigger_run_missing_org_returns_404(client: TestClient) -> None:
     pipeline = _make_pipeline()
 
     with (
-        patch("farna.api.routes.runs.get_pipeline", return_value=pipeline),
+        patch("farna.api.services.run_application.get_pipeline", return_value=pipeline),
         patch(
-            "farna.api.routes.runs.create_snapshot_from_live_graph",
+            "farna.api.services.run_application.create_snapshot_from_live_graph",
             return_value=_make_snapshot(),
         ),
         patch(
-            "farna.api.routes.runs.create_run",
+            "farna.api.services.run_application.create_run",
             side_effect=OrgDeletedError(org_id=_ORG_ID, deleted=False),
         ),
         patch("farna.api.routes.runs.set_rls_org"),
@@ -469,13 +470,13 @@ def test_trigger_run_non_runnable_pipeline_returns_409(client: TestClient, state
     pipeline = _make_pipeline()
 
     with (
-        patch("farna.api.routes.runs.get_pipeline", return_value=pipeline),
+        patch("farna.api.services.run_application.get_pipeline", return_value=pipeline),
         patch(
-            "farna.api.routes.runs.create_snapshot_from_live_graph",
+            "farna.api.services.run_application.create_snapshot_from_live_graph",
             return_value=_make_snapshot(),
         ),
         patch(
-            "farna.api.routes.runs.create_run",
+            "farna.api.services.run_application.create_run",
             side_effect=PipelineNotRunnableError(pipeline_id=_PIPELINE_ID, state=state),
         ),
         patch("farna.api.routes.runs.set_rls_org"),
@@ -495,13 +496,13 @@ def test_trigger_run_deployment_drain_returns_typed_409(client: TestClient) -> N
     pipeline = _make_pipeline()
 
     with (
-        patch("farna.api.routes.runs.get_pipeline", return_value=pipeline),
+        patch("farna.api.services.run_application.get_pipeline", return_value=pipeline),
         patch(
-            "farna.api.routes.runs.create_snapshot_from_live_graph",
+            "farna.api.services.run_application.create_snapshot_from_live_graph",
             return_value=_make_snapshot(),
         ),
         patch(
-            "farna.api.routes.runs.create_run",
+            "farna.api.services.run_application.create_run",
             side_effect=DeploymentDrainError(),
         ),
         patch("farna.api.routes.runs.set_rls_org"),
@@ -537,13 +538,13 @@ def test_trigger_run_rate_limit_conflict_returns_429(client: TestClient) -> None
     pipeline = _make_pipeline()
 
     with (
-        patch("farna.api.routes.runs.get_pipeline", return_value=pipeline),
+        patch("farna.api.services.run_application.get_pipeline", return_value=pipeline),
         patch(
-            "farna.api.routes.runs.create_snapshot_from_live_graph",
+            "farna.api.services.run_application.create_snapshot_from_live_graph",
             return_value=_make_snapshot(),
         ),
         patch(
-            "farna.api.routes.runs.create_run",
+            "farna.api.services.run_application.create_run",
             side_effect=RateLimitConflictError(pipeline_id=_PIPELINE_ID, rate_limit_key="key:abc"),
         ),
         patch("farna.api.routes.runs.set_rls_org"),
@@ -2039,12 +2040,12 @@ def test_run_response_all_new_fields_present_in_trigger_endpoint(client: TestCli
     run = _make_run(status="pending")
 
     with (
-        patch("farna.api.routes.runs.get_pipeline", return_value=pipeline),
+        patch("farna.api.services.run_application.get_pipeline", return_value=pipeline),
         patch(
-            "farna.api.routes.runs.create_snapshot_from_live_graph",
+            "farna.api.services.run_application.create_snapshot_from_live_graph",
             return_value=_make_snapshot(),
         ),
-        patch("farna.api.routes.runs.create_run", return_value=run),
+        patch("farna.api.services.run_application.create_run", return_value=run),
         patch("farna.api.routes.runs.set_rls_org"),
         patch("farna.api.routes.runs.dispatch_run", new_callable=AsyncMock),
     ):
@@ -2084,8 +2085,8 @@ def test_trigger_run_input_validation_cycle_detected(client: TestClient) -> None
     }
 
     with (
-        patch("farna.api.routes.runs.get_pipeline", return_value=pipeline),
-        patch("farna.api.routes.runs.create_snapshot_from_live_graph", return_value=snapshot),
+        patch("farna.api.services.run_application.get_pipeline", return_value=pipeline),
+        patch("farna.api.services.run_application.create_snapshot_from_live_graph", return_value=snapshot),
         patch("farna.api.routes.runs.set_rls_org"),
     ):
         resp = client.post(

@@ -16,12 +16,14 @@ from farna.api.main import app
 from farna.api.routes import dashboard as dashboard_route
 from farna.api.routes import onboarding as onboarding_route
 from farna.api.routes import scim as scim_route
+from farna.api.scim.patch import GroupPatchTarget, apply_group_patch_operations, parse_member_uuid
 from farna.auth.dependencies import get_current_tenant_user, get_current_user
 from farna.auth.jwt import AuthenticatedPrincipal, TenantPrincipal
 from farna.auth.scim_auth import get_scim_plan_context, get_scim_principal
 from farna.core.audit_coverage import audit_session
 from farna.core.feature_flags import DbPlanContext, FeatureFlagRegistry
 from farna.db.models.onboarding_progress import OnboardingProgress
+from farna.scim.schema import GROUP_SCHEMA
 from farna.settings import Settings, get_settings
 from tests.unit.api.mock_session import configure_mock_session
 
@@ -164,9 +166,9 @@ class TestScimCoverage:
         assert info.value.status_code == 404
 
     def test_member_uuid_shapes(self) -> None:
-        assert scim_route._iter_member_uuids({"value": str(_USER_ID)}) == [_USER_ID]
-        assert scim_route._iter_member_uuids([{"value": str(_USER_ID)}, {"value": "bad"}]) == [_USER_ID]
-        assert scim_route._parse_member_uuid(None) is None
+        assert parse_member_uuid(str(_USER_ID)) == _USER_ID
+        assert parse_member_uuid("bad") is None
+        assert parse_member_uuid(None) is None
 
     @pytest.mark.parametrize(
         ("path", "method", "target"),
@@ -186,23 +188,74 @@ class TestScimCoverage:
     async def test_group_member_helper_variants(self) -> None:
         session = AsyncMock()
         group = MagicMock(id=_USER_ID)
+        other_id = uuid.uuid4()
+        memberships = [MagicMock(account_id=_USER_ID), MagicMock(account_id=other_id)]
+        list_members = AsyncMock(return_value=memberships)
+        update_group = AsyncMock()
+        get_user = AsyncMock(return_value=MagicMock())
+        add_member = AsyncMock()
+        remove_member = AsyncMock()
         with patch.multiple(
             scim_route,
-            scim_list_group_members=AsyncMock(return_value=[]),
-            scim_update_group=AsyncMock(),
-            scim_get_user=AsyncMock(return_value=MagicMock()),
-            scim_add_group_member=AsyncMock(),
-            scim_remove_group_member=AsyncMock(),
+            scim_list_group_members=list_members,
+            scim_update_group=update_group,
+            scim_get_user=get_user,
+            scim_add_group_member=add_member,
+            scim_remove_group_member=remove_member,
         ):
-            await scim_route._apply_replace_group_op(
-                session,
-                group,
-                scim_route.ScimPatchOperation(op="replace", value={"displayName": "Renamed", "members": {"value": str(_USER_ID)}}),
-                _ORG_ID,
+
+            async def _rename(name: str) -> None:
+                await scim_route.scim_update_group(session, group, name=name)
+
+            async def _list_member_ids() -> list[uuid.UUID]:
+                rows = await scim_route.scim_list_group_members(session, group.id)
+                return [row.account_id for row in rows]
+
+            async def _add_member(user_id: uuid.UUID) -> None:
+                user = await scim_route.scim_get_user(session, _ORG_ID, user_id)
+                if not scim_route._skip_undisclosable_member(user):
+                    await scim_route.scim_add_group_member(
+                        session,
+                        org_id=_ORG_ID,
+                        team_id=group.id,
+                        user_id=user_id,
+                    )
+
+            async def _remove_member(user_id: uuid.UUID) -> None:
+                await scim_route.scim_remove_group_member(session, group.id, user_id)
+
+            target = GroupPatchTarget(
+                rename=_rename,
+                list_member_ids=_list_member_ids,
+                add_member=_add_member,
+                remove_member=_remove_member,
             )
-            await scim_route._apply_add_group_op(session, group, scim_route.ScimPatchOperation(op="add", value={"value": str(_USER_ID)}), _ORG_ID)
-            await scim_route._apply_remove_group_op(session, group, scim_route.ScimPatchOperation(op="remove", path=f'members[value eq "{_USER_ID}"]'))
-        assert group.id == _USER_ID
+            await apply_group_patch_operations(
+                target,
+                GROUP_SCHEMA,
+                [
+                    scim_route.ScimPatchOperation(
+                        op="replace",
+                        value={"displayName": "Renamed", "members": {"value": str(_USER_ID)}},
+                    )
+                ],
+            )
+            await apply_group_patch_operations(
+                target,
+                GROUP_SCHEMA,
+                [scim_route.ScimPatchOperation(op="add", path="members", value={"value": str(other_id)})],
+            )
+            await apply_group_patch_operations(
+                target,
+                GROUP_SCHEMA,
+                [scim_route.ScimPatchOperation(op="remove", path=f'members[value eq "{_USER_ID}"]')],
+            )
+        update_group.assert_awaited_once_with(session, group, name="Renamed")
+        remove_member.assert_any_await(session, group.id, other_id)
+        remove_member.assert_any_await(session, group.id, _USER_ID)
+        get_user.assert_awaited_once_with(session, _ORG_ID, other_id)
+        add_member.assert_awaited_once_with(session, org_id=_ORG_ID, team_id=group.id, user_id=other_id)
+        list_members.assert_awaited()
 
 
 class TestMeCoverage:

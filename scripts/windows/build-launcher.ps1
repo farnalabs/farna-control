@@ -9,14 +9,14 @@ param(
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 
-# The canonical Redis-compatible executables the bundled payload must expose.
-# farna.launcher.entry.REQUIRED_BUNDLED_BINARIES resolves ``redis-server`` and
-# ``redis-cli`` out of the bundle's single bin directory, and the pinned Valkey
-# release ships them as valkey-*.exe, so staging renames them. This literal is
-# the producer side; scripts/windows/check_windows_bundle_payload.py is the
-# build-time gate that reads the resolver's own tuple back off the staged tree,
-# so the two cannot drift apart silently.
-$script:BundledRedisExecutables = @('redis-server.exe', 'redis-cli.exe')
+# The canonical Redis-compatible executable the Windows bundle must expose.
+# farna.launcher.entry.WINDOWS_REQUIRED_BUNDLED_BINARIES resolves ``GarnetServer``
+# out of the bundle's single bin directory (FAR-2323: Garnet replaced the
+# MSYS2-built Valkey). This literal is the producer side;
+# scripts/windows/check_windows_bundle_payload.py is the build-time gate that
+# reads the resolver's own tuple back off the staged tree, so the two cannot
+# drift apart silently.
+$script:BundledGarnetExecutables = @('GarnetServer.exe')
 
 function Copy-DirectoryContents {
     [CmdletBinding()]
@@ -73,31 +73,24 @@ function Import-PostgresPayload {
     }
 }
 
-function Import-RedisPayload {
+function Import-GarnetPayload {
     [CmdletBinding()]
     param(
-        [Parameter(Mandatory)] [string]$RedisSource,
-        [hashtable]$RedisBinaryMap,
+        [Parameter(Mandatory)] [string]$GarnetSource,
         [Parameter(Mandatory)] [string]$StagePath
     )
 
-    if (-not $RedisBinaryMap) { throw 'Redis payload staging requires -RedisBinaryMap (canonical name -> source filename); without it the launcher cannot resolve redis-server/redis-cli' }
-    # Copy the WHOLE payload, not only the two entry points: a Windows build
-    # may ship adjacent runtime DLLs, and an executable whose dependent DLLs
-    # were left behind fails on the operator's host rather than here.
-    # FAR-2323: the Valkey binaries are built from pinned upstream source under
-    # MSYS2, so this directory also carries msys-2.0.dll and the gcc/MSYS support
-    # DLLs they link. Copying the whole directory is what puts those beside the
-    # executables, which is where Windows resolves them from (the application
-    # directory), so no PATH entry is needed for them.
-    Copy-DirectoryContents -Source $RedisSource -Destination (Join-Path $StagePath 'bin')
+    # Copy the WHOLE publish output, not only GarnetServer.exe: the
+    # self-contained win-x64 publish carries the .NET runtime, Garnet's own
+    # assemblies and any native dependencies beside the executable, and Windows
+    # resolves them from the application directory (bin\). A bin-only copy of
+    # the entry point would fail on the operator's host rather than here.
+    if (-not (Test-Path -LiteralPath $GarnetSource -PathType Container)) { throw "Garnet publish source directory is missing: $GarnetSource" }
+    Copy-DirectoryContents -Source $GarnetSource -Destination (Join-Path $StagePath 'bin')
     $stagedBin = Join-Path $StagePath 'bin'
-    foreach ($canonicalName in $script:BundledRedisExecutables) {
-        $sourceName = $RedisBinaryMap[$canonicalName]
-        if (-not $sourceName) { throw "Redis binary map has no entry for $canonicalName" }
-        $sourcePath = Join-Path $stagedBin $sourceName
-        if (-not (Test-Path -LiteralPath $sourcePath -PathType Leaf)) { throw "Redis payload source missing: $sourcePath (expected the file named by -RedisBinaryMap['$canonicalName'] under $RedisSource)" }
-        if ($sourceName -ne $canonicalName) { Move-Item -LiteralPath $sourcePath -Destination (Join-Path $stagedBin $canonicalName) -Force }
+    foreach ($canonicalName in $script:BundledGarnetExecutables) {
+        $sourcePath = Join-Path $GarnetSource $canonicalName
+        if (-not (Test-Path -LiteralPath $sourcePath -PathType Leaf)) { throw "Garnet publish source missing: $sourcePath (the self-contained publish output must contain $canonicalName)" }
         if (-not (Test-Path -LiteralPath (Join-Path $stagedBin $canonicalName) -PathType Leaf)) { throw "Bundle staging output missing: $(Join-Path $stagedBin $canonicalName)" }
     }
 }
@@ -156,15 +149,11 @@ function Invoke-WindowsBundleStaging {
         # scripts/windows/check_windows_bundle_payload.py fails the build when the
         # produced tree cannot satisfy the launcher.
         [string]$PostgresSource,
-        # FAR-2556: the bundled Redis (Valkey) payload directory. Its contents
-        # are merged into <bundle>\bin and the two entry points are renamed to the
-        # canonical names the launcher resolves, using -RedisBinaryMap.
-        [string]$RedisSource,
-        # Canonical bundle name -> filename in -RedisSource, e.g.
-        # @{ 'redis-server.exe' = 'valkey-server.exe' }. The canonical names are
-        # fixed by $script:BundledRedisExecutables; only the source names are
-        # caller-supplied (they come from the pinned release).
-        [hashtable]$RedisBinaryMap,
+        # FAR-2556 / FAR-2323: the Garnet self-contained publish directory.
+        # Its contents (GarnetServer.exe, the bundled .NET runtime and dependent
+        # assemblies) are merged into <bundle>\bin, where the launcher resolves
+        # GarnetServer.exe and Windows resolves the adjacent DLLs.
+        [string]$GarnetSource,
         [switch]$PreserveExisting
     )
 
@@ -190,7 +179,7 @@ function Invoke-WindowsBundleStaging {
     Copy-DirectoryContents -Source $BackendSource -Destination (Join-Path $StagePath 'backend/src')
     Copy-DirectoryContents -Source $SitePackagesSource -Destination (Join-Path $StagePath 'runtime/python/Lib/site-packages')
     Copy-DirectoryContents -Source $FrontendDistSource -Destination (Join-Path $StagePath 'frontend-dist')
-    # FAR-2556: stage the bundled PostgreSQL + Redis runtime payload. The launcher
+    # FAR-2556: stage the bundled PostgreSQL + Garnet runtime payload. The launcher
     # resolves every bundled executable from ONE directory (<bundle>\bin, which the
     # compiled launcher exports), and PostgreSQL finds share\ and lib\ by trimming
     # its own bin directory - so a payload staged as <bundle>\pg\bin passes a
@@ -205,8 +194,8 @@ function Invoke-WindowsBundleStaging {
     if ($PostgresSource) {
         Import-PostgresPayload -PostgresSource $PostgresSource -StagePath $StagePath
     }
-    if ($RedisSource) {
-        Import-RedisPayload -RedisSource $RedisSource -RedisBinaryMap $RedisBinaryMap -StagePath $StagePath
+    if ($GarnetSource) {
+        Import-GarnetPayload -GarnetSource $GarnetSource -StagePath $StagePath
     }
     Copy-Item -LiteralPath $LauncherPath -Destination (Join-Path $StagePath 'bin/modulo.exe') -Force
     # The launcher invokes runtime\bin\python3.exe; provide both interpreter entry points.
@@ -259,7 +248,7 @@ function Test-WindowsStagedRuntime {
     # The staged launcher is the executable at the contract path the installer
     # requires (the installer's BUNDLE_DIR\bin\ launcher contract) and that
     # Invoke-WindowsBundleStaging writes. Do NOT discover it as "the only .exe in
-    # bin": since FAR-2556 bin\ also holds the bundled PostgreSQL and Redis
+    # bin": since FAR-2556 bin\ also holds the bundled PostgreSQL and Garnet
     # executables, which is exactly the layout farna.launcher.entry resolves.
     $launcher = Join-Path $StagePath 'bin/modulo.exe'
     if (-not (Test-Path -LiteralPath $launcher -PathType Leaf)) {

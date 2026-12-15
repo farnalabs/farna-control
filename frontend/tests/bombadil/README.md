@@ -30,6 +30,23 @@ cd frontend
 pnpm install --frozen-lockfile
 ```
 
+### Type-checking the specification
+
+`frontend/tests/bombadil` is part of the frontend TypeScript project, so
+`pnpm run type-check` (CI's `vue-tsc --noEmit`, which runs on any change under
+`frontend/`) checks `specification.ts` together with the app. A type error in the
+specification fails CI instead of surfacing as a broken cron run. Run it by hand from
+`frontend/` after editing the specification:
+
+```bash
+cd frontend
+pnpm exec vue-tsc --noEmit
+```
+
+The pre-push `prepush-vue-tsc` hook is pattern-gated on `frontend/src/**` and
+`frontend/tests/bombadil/**`, so a change that touches only the specification triggers
+the same `vue-tsc` check locally as a change to product frontend code.
+
 ### Against the demo (the nightly target)
 
 ```bash
@@ -63,6 +80,30 @@ pnpm exec bombadil browser test --reproduce ../bombadil-trace/trace.bin \
 
 Reuse the **same options** as the original run, or a reproduction will diverge.
 
+### Inspecting the nightly's trace artifact
+
+The nightly workflow uploads the trace on **every** run, including a failing one, as the
+`bombadil-trace` artifact (`bombadil-nightly.yml`, `actions/upload-artifact`). Artifacts
+are kept for **14 days**. A nightly trace is roughly 128 MB, so 14 days keeps about
+1.8 GB of artifacts (30 days would be about 3.8 GB) while still covering a fortnight of
+triage for a violation.
+
+Download and unpack it for a failed run with the GitHub CLI, then inspect or replay it
+exactly as for a local trace:
+
+```bash
+gh run download <run-id> -R farnalabs/farna-control -n bombadil-trace -D bombadil-trace
+cd frontend
+pnpm exec bombadil browser inspect ../bombadil-trace/trace.bin   # interactive viewer
+pnpm exec bombadil browser test --reproduce ../bombadil-trace/trace.bin \
+  --allow-url '*://control.farna.dev/*' --headless \
+  https://control.farna.dev/demo tests/bombadil/specification.ts
+```
+
+Find `<run-id>` in the workflow's run list (`gh run list --workflow bombadil-nightly.yml`)
+or on the run page under Actions. Reuse the same options as the nightly when
+reproducing (see below).
+
 ### Against any other page
 
 The origin is a command-line argument, so the same specification works against a
@@ -82,6 +123,7 @@ our own.
 | `noConsoleErrors` | Bombadil default | No `console.error` on any captured state. |
 | `noServerErrorResponses` | **ours** | No resource request (fetch/XHR/script/stylesheet/image) answered **5xx**. |
 | `noReturnToLoginAfterAuthenticated` | **ours** | Once an authenticated surface has rendered, the run never returns to `/login`. |
+| `noSignOutClicks` | **ours** | No click on the demo's Sign out control was ever observed. This is the guard for the click filter — see below. |
 
 `noReturnToLoginAfterAuthenticated` is a guarantee, not a ban on `/login`. It is
 stated as an implication so the auto-login handshake is untouched: a `/login` state
@@ -133,6 +175,60 @@ action is a sign-out click fires on the unfiltered action set
 (`lastActionLabels = - Sign out`) and stays silent for a full run with the filter in
 place.
 
+### `noSignOutClicks` is the guard for that filter
+
+The filter matches a **UI label**, so a stale predicate would stop removing the click
+and the run would still exit 0 — a quiet, worthless night. `noSignOutClicks` closes
+that hole. It reads the action the browser actually **executed** (`state.lastAction`)
+rather than a template from a generator, and it reuses the filter's own fingerprint
+predicate, so the two cannot drift apart: any sign-out click that gets past the filter
+is exactly a click the property sees, and the run fails naming the control it clicked.
+
+What it catches: the generator being swapped for the unfiltered defaults, the filter
+being dropped or bypassed, a new action source that does not go through the filter, or
+a fingerprint shape at execution time that differs from the one the filter saw at
+generation time.
+
+What it does **not** catch, stated plainly: the filter and the property share one label
+predicate, so renaming the control in the UI blinds both at once. That case is still
+loud one step later, through `noReturnToLoginAfterAuthenticated` — a sign-out click
+lands on `/login` — but it is that property, not this one, that fires. Proved on a
+fixture: with the control relabelled `Log out`, 440 clicks on it produced **no**
+`noSignOutClicks` violation and exit 0.
+
+We also considered making the property fail when the filter itself stops removing
+anything (`actionsWithoutSignOut.length === defaultActions.length - 1`), which would
+catch a rename at once. It was rejected after testing: that condition is false on the
+very first captured state, because the demo route renders an empty shell before the
+sidebar exists, so the run aborted at 8 seconds with a violation that named nothing
+real. A guard whose false alarm is "the app had not booted yet" is noise, and this
+trial is only worth keeping if its signal is clean.
+
+## The nightly also checks the run reached the app
+
+Exit code 0 from Bombadil means "the time limit expired and no property was violated".
+It does **not** mean the fuzzer exercised the product: when the demo mint bucket
+(10 per hour per IP) is dry, `/demo` renders `/login`, Bombadil explores a login form,
+finds nothing wrong, and reports success. The workflow's preflight catches a bucket
+that is already dry at start-up; the **Assert the run reached the app** step is a
+second, independent check on the run's own output.
+
+It reads the **trace**, not the run summary: a clean run prints only
+`Test finished after time limit!` with no state or route counts, so the summary has
+nothing to assert on. `bombadil trace <trace> --json` emits one JSON object per
+captured state, and every state carries the property extractors' values — including
+`authenticatedSurfaceVisible`, the same `aside` landmark `noReturnToLoginAfterAuthenticated`
+keys on — plus the in-page location (`abstractLocation`). The step fails, with a
+message naming the likely causes, unless the run saw:
+
+- at least one captured state (otherwise nothing was exercised at all), **and**
+- at least one state with the authenticated app shell, **and**
+- at least one product route — an authenticated state whose path is neither `/demo`
+  nor `/login*`.
+
+It runs only when the fuzz step succeeded: a non-zero Bombadil exit is already loud,
+and the false green it guards against only exists on an exit-0 run.
+
 ## The demo 403s, and why there is no allowlist
 
 The demo auto-logs-in a viewer-scoped user. Every mutation it attempts is *meant* to
@@ -172,15 +268,21 @@ against a local fixture server rather than assumed (`--exit-on-violation`, 20s e
 | `/loud` | loads a script the server answers with **503** | exit `2`, `noServerErrorResponses was violated … serverErrorResponses = - 503 http://127.0.0.1:8099/boom.js` |
 | `/auth-then-login` | renders the same `<aside aria-labelledby="…navigation-heading">` the app shell owns, then sends the page to `/login` | exit `2`, `noReturnToLoginAfterAuthenticated was violated … authenticatedSurfaceVisible = true … onLoginPath = true` |
 | `/login` → `/app` | starts on a login-shaped page, then reaches a page with the authenticated surface (the normal handshake) | exit `0`, no violation — a `/login` state **before** authentication is legitimate |
+| `/signout` | an authenticated shell whose only control is a **Sign out** button, run with the filter removed | exit `2`, `noSignOutClicks was violated … observedSignOutClick = Sign out` |
+| `/signout-renamed` | the same page with the control relabelled **Log out**, filter removed | exit `0`, no violation, with **440 clicks** on that control in the trace — the shared label predicate no longer matches, which is the documented residual |
+| `/login-only` | a login form and nothing else (the dry-mint-budget shape) | run exits `0` — and the workflow's reachability assertion then exits `1` on its trace |
+| `/app` | an authenticated shell with product-route links | run exits `0` and the reachability assertion exits `0` (`1` product route) |
+| `/demo` | an authenticated shell at `/demo` only, no product route | the reachability assertion exits `1` on the third branch |
 
 The `/loud` result also proves Chrome actually populates
 `PerformanceResourceTiming.responseStatus` for this Bombadil build; without that the
-property would silently never fire. The two login-return fixtures are throwaway local
-pages, not committed: the first proves the guarantee fires (it is not vacuous), the
-second proves it does not fire on the start-up handshake. Separately, an inverted
-probe (fails the moment an authenticated surface is on screen) was run against the
-real demo to confirm the extractor matches the shipped app shell, so a silent
-guarantee on the nightly run is not mistaken for a vacuous one.
+property would silently never fire. The login-return, sign-out and reachability
+fixtures are throwaway local pages, not committed: the first proves the guarantee
+fires (it is not vacuous), the second proves it does not fire on the start-up
+handshake, and the rest prove each new check both fires and stays quiet. Separately,
+an inverted probe (fails the moment an authenticated surface is on screen) was run
+against the real demo to confirm the extractor matches the shipped app shell, so a
+silent guarantee on the nightly run is not mistaken for a vacuous one.
 
 ## The demo is rate limited — read this before debugging a quiet run
 
@@ -220,12 +322,18 @@ could exhaust the hourly budget. It is now filtered out of the action set (see
 What the filter cannot close is exhaustion from any other cause — a stale token, a
 shared IP that spent the budget, or a `/demo` load after the session died. In that
 state the SPA renders `/login` again and, without a guard, Bombadil would fuzz the
-login form and exit `0`. `noReturnToLoginAfterAuthenticated` exists to make that
-loud: once the run has seen the authenticated app shell, any later `/login` state is
-a property violation and the job exits `2` with a trace. The preflight still has a
-job too — it catches a budget that is already gone at start-up, before an
-authenticated surface has existed, which is the one case the guarantee deliberately
-does not cover.
+login form and exit `0`. Two things now catch that, at different moments:
+
+- the workflow's **Assert the run reached the app** step, which reads the finished
+  trace and fails unless the run saw the authenticated shell and a product route
+  (see above). This is the only check that catches a run which was never
+  authenticated at all;
+- `noReturnToLoginAfterAuthenticated`, which makes a *mid-run* loss loud: once the run
+  has seen the authenticated app shell, any later `/login` state is a property
+  violation and the job exits `2` with a trace.
+
+The preflight still has a job too — it catches a budget that is already gone at
+start-up, before any run time is spent.
 
 If you are iterating locally, remember every short run spends a mint; that is what
 exhausts the budget, not the nightly job.

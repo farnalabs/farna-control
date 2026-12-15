@@ -948,13 +948,41 @@ export interface paths {
          * Toggle Feature Flag
          * @description Toggle a feature flag for the caller's organisation — persists durably.
          *
-         *     Writes ``feature_overrides[flag_name]`` into the org's settings (the same
+         *     Writes ``feature_overrides[flag_name]`` into the ORG's settings (the same
          *     persistence path as ``PUT /{flag_name}/org-override``) and invalidates the
          *     list cache, so the toggle survives a fresh request/process and both
-         *     endpoints write the same truth. ``overridden: true`` is only returned
-         *     after the durable write has committed.
+         *     endpoints write the same truth. It never writes the INSTANCE layer (that is
+         *     ``PUT /{flag_name}/instance-availability``). ``overridden: true`` is only
+         *     returned after the durable write has committed.
          */
         put: operations["toggle_feature_flag_api_v1_admin_feature_flags__flag_name__put"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/admin/feature-flags/{flag_name}/instance-availability": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Set Feature Flag Instance Availability
+         * @description Set one flag's INSTANCE availability — the per-install kill switch.
+         *
+         *     Writes ``feature_flag_catalog.is_active`` (the instance layer), separate
+         *     from the organisation ``settings_json.feature_overrides`` map written by
+         *     ``PUT /{flag_name}`` and ``PUT /{flag_name}/org-override``.
+         *     ``available=false`` disables the flag for every organisation on this
+         *     install (an instance kill beats an organisation enable);
+         *     ``available=true`` restores its availability, clearing an instance kill.
+         */
+        put: operations["set_feature_flag_instance_availability_api_v1_admin_feature_flags__flag_name__instance_availability_put"];
         post?: never;
         delete?: never;
         options?: never;
@@ -1431,9 +1459,12 @@ export interface paths {
          *
          *     Writes ``feature_overrides[mcp_human_linked_hitl_authority]`` through the
          *     atomic nested patch (a single statement merging just this sub-field), so a
-         *     concurrent writer of a DIFFERENT flag override is not dropped. ``enabled``
-         *     False is the tightening direction: it refuses every MCP credential on a
-         *     ``human_only`` gate, restoring the pre-ADR-063 behaviour.
+         *     concurrent writer of a DIFFERENT flag override is not dropped. FAR-3345:
+         *     the durable value is the canonical position enum (``enabled`` True ->
+         *     ``on``, False -> ``off``), so this surface obeys the writes-emit-only-the-
+         *     enum rule. ``enabled`` False is the tightening direction: it refuses every
+         *     MCP credential on a ``human_only`` gate, restoring the pre-ADR-063
+         *     behaviour.
          */
         put: operations["set_org_mcp_authority_api_v1_admin_org_mcp_human_linked_hitl_authority_put"];
         post?: never;
@@ -1473,7 +1504,7 @@ export interface paths {
         get?: never;
         /**
          * Set Org Feature Flag
-         * @description Set (or update) this org's override for an org-settable flag.
+         * @description Set (or update) this org's position for an org-settable flag.
          */
         put: operations["set_org_feature_flag_api_v1_admin_org_feature_flags__flag_name__put"];
         post?: never;
@@ -1611,6 +1642,51 @@ export interface paths {
          *     (``record_success``).
          */
         post: operations["accept_invite_api_v1_auth_accept_invite_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/auth/accept-invite/validate": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Accept Invite Validate
+         * @description Report whether an invite token is usable, without redeeming it.
+         *
+         *     Unauthenticated by design — the token IS the credential, so this route must
+         *     never depend on an authenticated principal and never answers 401. It is
+         *     READ-ONLY for business state: it neither consumes the invitation, nor
+         *     extends ``expires_at``, nor mutates any row. Its only side effects are the
+         *     coarse ``audited_system`` event (the pre-auth probe is a security event, like
+         *     ``login_attempted``) and, for an unusable token, a rate-limit failure — so
+         *     the accept page can report a problem the moment it opens.
+         *
+         *     ``state`` is one of ``valid`` / ``expired`` / ``used`` / ``revoked`` /
+         *     ``not_found``, resolved in that precedence (used before revoked before
+         *     expired). ``email`` and ``organisation_name`` are returned ONLY for
+         *     ``state == "valid"``, never for an unusable token, and the response reveals
+         *     nothing about whether the invited email already has an account.
+         *
+         *     The non-locking token lookup runs inside ``bootstrap_read`` — the scoped
+         *     ``app.bootstrap_context`` grant ADR 070 §2 requires for the ``invitations``
+         *     RLS policy (migration 0368) — because no organisation context exists yet.
+         *     Unlike the accept path it uses neither the live-only read nor a row lock: a
+         *     probe must not lock the row it only inspects. Unusable tokens record an
+         *     IP-based rate-limit failure, and the probe is refused once ITS OWN budget is
+         *     exhausted — a bucket separate from the login / accept-invite one, so a burst
+         *     of probes (the page validates on every mount) can never lock anyone out of
+         *     signing in. A valid probe records nothing and clears nothing. The token is
+         *     taken in the body and is never logged.
+         */
+        post: operations["accept_invite_validate_api_v1_auth_accept_invite_validate_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -11879,6 +11955,32 @@ export interface components {
              */
             existing_account: boolean;
         };
+        /** AcceptInviteValidateRequest */
+        AcceptInviteValidateRequest: {
+            /** Token */
+            token: string;
+        };
+        /**
+         * AcceptInviteValidateResponse
+         * @description Read-only verdict on an invite token.
+         *
+         *     ``email`` and ``organisation_name`` are populated ONLY for
+         *     ``state == "valid"``; the route serialises with ``exclude_none`` so the
+         *     unusable states (``expired`` / ``used`` / ``revoked`` / ``not_found``) carry
+         *     just ``state`` on the wire. The fields are declared optional here because a
+         *     single response model serves every state; that is the documented contract.
+         */
+        AcceptInviteValidateResponse: {
+            /**
+             * State
+             * @enum {string}
+             */
+            state: "valid" | "expired" | "used" | "revoked" | "not_found";
+            /** Email */
+            email?: string | null;
+            /** Organisation Name */
+            organisation_name?: string | null;
+        };
         /** AcceptanceRateResponse */
         AcceptanceRateResponse: {
             /**
@@ -17103,6 +17205,24 @@ export interface components {
             /** Pipeline Name Override */
             pipeline_name_override?: string | null;
         };
+        /**
+         * InstanceAvailabilityRequest
+         * @description Request body for the INSTANCE-layer availability write.
+         */
+        InstanceAvailabilityRequest: {
+            /** Available */
+            available: boolean;
+        };
+        /**
+         * InstanceAvailabilityResponse
+         * @description The persisted INSTANCE-layer availability of one feature flag.
+         */
+        InstanceAvailabilityResponse: {
+            /** Name */
+            name: string;
+            /** Available */
+            available: boolean;
+        };
         /** InstanceSwitchUpdateRequest */
         InstanceSwitchUpdateRequest: {
             /** Enabled */
@@ -19072,7 +19192,10 @@ export interface components {
          *     system-level override included) before any org override is applied;
          *     ``enabled`` is the effective state after the org override; ``overridden``
          *     reports whether the org has an explicit override, so the UI can distinguish
-         *     "on by default" from "on because someone set it".
+         *     "on by default" from "on because someone set it". FAR-3345: ``position``
+         *     is the organisation's own position — ``off`` / ``available`` / ``on`` — or
+         *     ``None`` when the org has no explicit entry (legacy boolean entries read as
+         *     ``on`` / ``off``).
          */
         OrgFeatureFlagItem: {
             /** Name */
@@ -19085,16 +19208,28 @@ export interface components {
             overridden: boolean;
             /** Default */
             default: boolean;
+            /** Position */
+            position?: string | null;
         };
         /** OrgFeatureFlagListResponse */
         OrgFeatureFlagListResponse: {
             /** Flags */
             flags: components["schemas"]["OrgFeatureFlagItem"][];
         };
-        /** OrgFeatureFlagUpdateRequest */
+        /**
+         * OrgFeatureFlagUpdateRequest
+         * @description Write body for the org-admin surface FAR-3345.
+         *
+         *     Same ``position`` / legacy ``enabled`` contract as
+         *     :class:`~farna.api.routes.admin_feature_flags.ToggleFlagRequest`; kept as a
+         *     named subclass so the endpoint keeps its own request schema in the OpenAPI
+         *     document. Writes emit only the canonical position enum.
+         */
         OrgFeatureFlagUpdateRequest: {
             /** Enabled */
-            enabled: boolean;
+            enabled?: boolean | null;
+            /** Position */
+            position?: ("off" | "available" | "on") | null;
         };
         /** OrgGuardrailsKillSwitchResponse */
         OrgGuardrailsKillSwitchResponse: {
@@ -20363,12 +20498,26 @@ export interface components {
          *     either endpoint maps the same field names.
          *
          *     FAR-3311: ``source`` records WHERE the effective ``currently_active`` came
-         *     from — ``instance`` (a system-level override decided it), ``organisation``
-         *     (an org ``feature_overrides`` entry decided it) or ``default`` (the
-         *     tier/entitlement/default state stands). ``currently_active`` folds the org
-         *     override in, so without ``source`` a client could not tell "disabled on this
-         *     instance" from "disabled for this organisation"; the remedies differ. It is
-         *     derived from the same single resolver that produces ``currently_active``.
+         *     from — ``instance`` (the instance layer decided it: the per-install kill
+         *     switch ``feature_flag_catalog.is_active = false`` or a system-level test
+         *     override), ``organisation`` (an org ``feature_overrides`` entry decided it)
+         *     or ``default`` (the tier/entitlement/default-OFF state stands).
+         *     ``currently_active`` folds the org override in, so without ``source`` a
+         *     client could not tell "disabled on this instance" from "disabled for this
+         *     organisation"; the remedies differ. It is derived from the same single
+         *     resolver that produces ``currently_active``: instance provenance comes from
+         *     the instance layer's own availability, not from the folded
+         *     ``currently_active``.
+         *
+         *     FAR-3345: ``organisation_position`` is the organisation's own enablement
+         *     position for this flag — ``off`` / ``available`` / ``on`` — or ``None``
+         *     when the organisation has no explicit entry (inherit the registry default).
+         *     It is the raw organisation layer (legacy boolean entries read as ``on`` /
+         *     ``off``), independent of the effective state: ``Available`` and ``On`` both
+         *     make the flag allowed (``currently_active`` true) and differ only in the
+         *     default sidebar membership, which the client decides from this field
+         *     without a second request. The effective state still comes from the shared
+         *     resolver, so an instance kill wins over any organisation position.
          */
         PlanFlagInfo: {
             /** Name */
@@ -20383,6 +20532,8 @@ export interface components {
             depends_on?: string[] | null;
             /** Source */
             source: string;
+            /** Organisation Position */
+            organisation_position?: string | null;
         };
         /** PlanInfo */
         PlanInfo: {
@@ -24706,10 +24857,20 @@ export interface components {
                 [key: string]: unknown;
             };
         };
-        /** ToggleFlagRequest */
+        /**
+         * ToggleFlagRequest
+         * @description Org override write body: ``position`` FAR-3345 or legacy ``enabled``.
+         *
+         *     ``enabled`` is kept for the admin page that still sends it; it maps
+         *     ``true`` -> ``on`` and ``false`` -> ``off``. ``position`` accepts the
+         *     three-value enum directly (``off`` / ``available`` / ``on``). Writes emit
+         *     only the new enum form regardless of which field the caller used.
+         */
         ToggleFlagRequest: {
             /** Enabled */
-            enabled: boolean;
+            enabled?: boolean | null;
+            /** Position */
+            position?: ("off" | "available" | "on") | null;
         };
         /**
          * TrackerIntakeResponse
@@ -28054,6 +28215,43 @@ export interface operations {
             };
         };
     };
+    set_feature_flag_instance_availability_api_v1_admin_feature_flags__flag_name__instance_availability_put: {
+        parameters: {
+            query?: {
+                _fresh?: boolean;
+            };
+            header?: never;
+            path: {
+                flag_name: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["InstanceAvailabilityRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["InstanceAvailabilityResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProblemDetail"];
+                };
+            };
+        };
+    };
     get_org_flag_override_api_v1_admin_feature_flags__flag_name__org_override_get: {
         parameters: {
             query?: {
@@ -29509,6 +29707,41 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["AcceptInviteResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProblemDetail"];
+                };
+            };
+        };
+    };
+    accept_invite_validate_api_v1_auth_accept_invite_validate_post: {
+        parameters: {
+            query?: {
+                _fresh?: boolean;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AcceptInviteValidateRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AcceptInviteValidateResponse"];
                 };
             };
             /** @description Validation Error */

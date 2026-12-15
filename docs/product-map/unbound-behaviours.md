@@ -10,7 +10,7 @@ the stale-entry check until the entry is removed from the baseline.
 A behaviour whose intended test genuinely does not exist is a real coverage gap, not a
 paperwork gap. Write the test and bind it; do not delete the behaviour.
 
-Bound today: 707 of 950 ticked behaviours (321 node, 149 feature, 237 module strength).
+Bound today: 728 of 950 ticked behaviours (336 node, 155 feature, 237 module strength).
 Weak bindings (module-only): 237. This count is ratcheted shrink-only in the baseline.
 
 ## docs/product-map/admin/product-analytics.md
@@ -28,22 +28,8 @@ Derived status: `partial`
 
 Derived status: `partial`
 
-- `saml-integration-01` - `AuthnRequest` generation from the IdP metadata (optional SP signing)
-  - why: behaviour text names no test; only code paths (or nothing) are cited
-- `saml-integration-02` - `SAMLResponse` parsing with XML digital signature verification against the
-  - why: behaviour text names no test; only code paths (or nothing) are cited
-- `saml-integration-03` - IdP metadata parsing via `OneLogin_Saml2_IdPMetadataParser`
-  - why: behaviour text names no test; only code paths (or nothing) are cited
-- `saml-integration-04` - SAML ACS flow validates the assertion, resolves the provider, and issues a
-  - why: behaviour text names no test; only code paths (or nothing) are cited
 - `saml-integration-05` - Signed vs unsigned responses fail closed (no silent unsigned response accept)
   - why: behaviour text names no test; only code paths (or nothing) are cited
-- `saml-integration-06` - An assertion that parses but fails validation (bad signature, expired
-  - why: behaviour text names no test; only code paths (or nothing) are cited
-- `saml-integration-07` - Cross-org assertion reuse fails closed (FAR-1010): an assertion minted
-  - why: behaviour text cites a test artefact that does not resolve to a proving test
-- `saml-integration-08` - Per-organization provider isolation: metadata XML and the ACS surface
-  - why: behaviour text cites a test artefact that does not resolve to a proving test
 
 ## docs/product-map/auth/scim-provisioning.md
 
@@ -62,35 +48,7 @@ Derived status: `partial`
 
 Derived status: `partial`
 
-- `sso-provider-ui-01` - Admin can view the list of all configured SSO providers with type badges (O / S)
-  - why: behaviour text names no test; only code paths (or nothing) are cited
-- `sso-provider-ui-02` - Admin can add an OIDC provider (client ID, client secret, discovery URL, scopes)
-  - why: behaviour text names no test; only code paths (or nothing) are cited
-- `sso-provider-ui-03` - Admin can add a SAML 2.0 provider (metadata URL, metadata XML, entity ID)
-  - why: behaviour text names no test; only code paths (or nothing) are cited
-- `sso-provider-ui-04` - Provider form shows conditional fields based on selected type (OIDC vs SAML)
-  - why: behaviour text names no test; only code paths (or nothing) are cited
-- `sso-provider-ui-05` - Common fields per provider: name, auto-provision toggle, default role
-  - why: behaviour text names no test; only code paths (or nothing) are cited
-- `sso-provider-ui-06` - Admin can edit, enable/disable, and delete an SSO provider (confirmation dialog)
-  - why: behaviour text names no test; only code paths (or nothing) are cited
-- `sso-provider-ui-07` - Admin can test an SSO provider connection – OIDC resolves the discovery URL,
-  - why: behaviour text names no test; only code paths (or nothing) are cited
 - `sso-provider-ui-08` - Adds/edits/deletes/toggles raise audit events
-  - why: behaviour text names no test; only code paths (or nothing) are cited
-- `sso-provider-ui-09` - SSO provider management is admin-only (403 for non-admin)
-  - why: behaviour text names no test; only code paths (or nothing) are cited
-- `sso-provider-ui-10` - Duplicate provider name → 409 (with FOR UPDATE lock); empty update body → 400;
-  - why: behaviour text names no test; only code paths (or nothing) are cited
-- `sso-provider-ui-11` - ProgrammingError → 501 and SQLAlchemyError → 503 on the admin CRUD routes
-  - why: behaviour text names no test; only code paths (or nothing) are cited
-- `sso-provider-ui-12` - OIDC callback exchanges the code, verifies HMAC-signed state (CSRF), and issues a
-  - why: behaviour text names no test; only code paths (or nothing) are cited
-- `sso-provider-ui-13` - JIT provisioning creates the user with the provider's default role; group
-  - why: behaviour text names no test; only code paths (or nothing) are cited
-- `sso-provider-ui-14` - Configured SSO providers surface on the login page as buttons – `LoginView.vue`
-  - why: behaviour text names no test; only code paths (or nothing) are cited
-- `sso-provider-ui-15` - Deleting a provider warns that already-signed-in users are NOT signed out – their
   - why: behaviour text names no test; only code paths (or nothing) are cited
 
 ## docs/product-map/build/determination.md
@@ -687,7 +645,7 @@ Every clean binding is one of three strengths:
 - `feature` - a registered BDD feature file whose scenarios execute; scenario-level proof.
 - `module` - the test module as a whole; the weak form, tolerated while backfilling.
 
-Node: 321  Feature: 149  Module (weak): 237
+Node: 336  Feature: 155  Module (weak): 237
 
 ### Weak (module-only) bindings
 

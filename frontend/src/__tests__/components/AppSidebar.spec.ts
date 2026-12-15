@@ -337,7 +337,7 @@ describe('AppSidebar', () => {
       expect(hrefs.indexOf('/admin/errors')).toBeGreaterThan(hrefs.indexOf('/runs'))
     })
 
-    it('shows the Webhook Notifications link by default (real manifest, FAR-2235)', async () => {
+    it('omits the removed Notification delivery log row from RUNS even with its flag enabled (real manifest, FAR-3300)', async () => {
       mockMatchMedia(true)
       const wrapper = mountSidebar()
       const store = usePlanStore()
@@ -345,20 +345,22 @@ describe('AppSidebar', () => {
       store.features['webhook_notification_log'] = true
       await flushPromises()
       const runItems = wrapper.find('#sidebar-group-runs')
+      expect(runItems.exists()).toBe(true)
       const hrefs = runItems.findAll('a.sidebar-link').map((l) => l.attributes('href'))
-      expect(hrefs).toContain('/admin/notification-delivery')
+      expect(hrefs).toContain('/runs')
+      expect(hrefs).not.toContain('/admin/notification-delivery')
     })
 
-    it('shows the Webhook Notifications link when the flag is enabled (real manifest, FAR-656)', async () => {
+    it('keeps the removed Notification delivery log row out of the sidebar when the flag is off or on (real manifest, FAR-3300)', async () => {
       mockMatchMedia(true)
       const wrapper = mountSidebar()
       const store = usePlanStore()
       store.currentTier = 'team'
-      store.features['webhook_notification_log'] = true
+      store.features['webhook_notification_log'] = false
       await flushPromises()
       const runItems = wrapper.find('#sidebar-group-runs')
       const hrefs = runItems.findAll('a.sidebar-link').map((l) => l.attributes('href'))
-      expect(hrefs).toContain('/admin/notification-delivery')
+      expect(hrefs).not.toContain('/admin/notification-delivery')
     })
 
     it('emits open-command-palette when desktop SidebarFull emits open-command-palette', async () => {

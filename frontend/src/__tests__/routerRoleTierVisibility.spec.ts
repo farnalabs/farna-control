@@ -19,7 +19,7 @@
  *   - resolved permissions (held / not held)
  *   - plan knowledge (loaded / unknown, entitlement granted / refused, devMode)
  */
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 const { decodeJwtPayload, usePlanStore } = vi.hoisted(() => ({
   decodeJwtPayload: vi.fn(),
@@ -30,6 +30,7 @@ vi.mock('../lib/jwt', () => ({ decodeJwtPayload }))
 vi.mock('../stores/planStore', () => ({ usePlanStore }))
 
 import { enforceRoleTierVisibility } from '../router'
+import { setDemoSession } from '../lib/api/auth'
 
 type Meta = Record<string, unknown>
 
@@ -58,6 +59,7 @@ const planStore = {
 
 beforeEach(() => {
   vi.clearAllMocks()
+  setDemoSession(false)
   planStore.loaded = true
   planStore.features = {}
   planStore.devMode = false
@@ -67,6 +69,10 @@ beforeEach(() => {
   planStore.fetchPermissions.mockImplementation(async () => {})
   usePlanStore.mockReturnValue(planStore)
   decodeJwtPayload.mockReturnValue(null)
+})
+
+afterEach(() => {
+  setDemoSession(false)
 })
 
 describe('gate precedence — each refusal wins in guard order', () => {
@@ -136,7 +142,7 @@ describe('gate precedence — each refusal wins in guard order', () => {
     planStore.devMode = false
 
     const result = await enforceRoleTierVisibility(
-      routeOf({ requiredEntitlement: 'identity', visibility: 'private_preview' }),
+      routeOf({ requiredEntitlement: 'identity', visibility: 'unreleased' }),
       'tok',
     )
 
@@ -352,8 +358,8 @@ describe('entitlement and plan knowledge', () => {
 })
 
 describe('hidden surfaces (visibility + dev mode)', () => {
-  it.each(['private_preview', 'in_dev'] as const)(
-    'bounces a %s surface to the dashboard when dev mode is off, and says why',
+  it.each(['unreleased'] as const)(
+    'bounces an %s surface to the dashboard when dev mode is off, and says why',
     async (visibility) => {
       const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
       decodeJwtPayload.mockReturnValue({ org_role: 'admin' })
@@ -363,14 +369,14 @@ describe('hidden surfaces (visibility + dev mode)', () => {
 
       expect(result).toEqual({ name: 'dashboard' })
       expect(warn).toHaveBeenCalledWith(
-        `[router] probe-route is a ${visibility} surface and dev mode is off; redirecting to the dashboard`,
+        `[router] probe-route is an ${visibility} surface and dev mode is off; redirecting to the dashboard`,
       )
       warn.mockRestore()
     },
   )
 
-  it.each(['private_preview', 'in_dev'] as const)(
-    'admits a %s surface when dev mode is on',
+  it.each(['unreleased'] as const)(
+    'admits an %s surface when dev mode is on',
     async (visibility) => {
       decodeJwtPayload.mockReturnValue({ org_role: 'admin' })
       planStore.devMode = true
@@ -379,12 +385,27 @@ describe('hidden surfaces (visibility + dev mode)', () => {
     },
   )
 
+  it('bounces an unreleased surface for a demo session even when dev mode is on, and says why', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    decodeJwtPayload.mockReturnValue({ org_role: 'admin' })
+    planStore.devMode = true
+    setDemoSession(true)
+
+    const result = await enforceRoleTierVisibility(routeOf({ visibility: 'unreleased' }), 'tok')
+
+    expect(result).toEqual({ name: 'dashboard' })
+    expect(warn).toHaveBeenCalledWith(
+      '[router] probe-route is an unreleased surface and is hidden in a demo session; redirecting to the dashboard',
+    )
+    warn.mockRestore()
+  })
+
   it('does not warn when the surface is admitted', async () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
     decodeJwtPayload.mockReturnValue({ org_role: 'admin' })
     planStore.devMode = true
 
-    await enforceRoleTierVisibility(routeOf({ visibility: 'private_preview' }), 'tok')
+    await enforceRoleTierVisibility(routeOf({ visibility: 'unreleased' }), 'tok')
 
     expect(warn).not.toHaveBeenCalled()
     warn.mockRestore()

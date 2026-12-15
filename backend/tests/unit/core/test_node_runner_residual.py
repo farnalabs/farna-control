@@ -27,6 +27,7 @@ from pydantic import ValidationError
 
 import farna.core.pipeline_engine.llm_judge as llm_judge
 import farna.core.pipeline_engine.node_connector_seam as ncs
+import farna.core.pipeline_engine.node_hitl as node_hitl
 import farna.core.pipeline_engine.node_markers as node_markers
 import farna.core.pipeline_engine.node_runner as nr
 from farna.connectors.base import CIRun, CIRunLog, CIRunStatus
@@ -945,6 +946,13 @@ def test_gate_eval_envelope_falls_back_to_state_output():
     assert envelope["artifacts"] == [{"node_id": "n1", "status": "completed"}]
 
 
+def test_gate_eval_envelope_matching_artifact_without_output_and_no_state_output():
+    state = {"artifacts": [{"node_id": "n1", "status": "completed"}]}
+    envelope = nr._resolve_gate_eval_envelope(state, "n1")
+    assert "output" not in envelope
+    assert envelope["artifacts"] == [{"node_id": "n1", "status": "completed"}]
+
+
 def test_gate_eval_envelope_no_matching_artifact_uses_state():
     state = {"output": {"k": 1}, "artifacts": [{"node_id": "other", "output": {"z": 2}}]}
     envelope = nr._resolve_gate_eval_envelope(state, "n1")
@@ -1019,7 +1027,7 @@ async def test_reject_correction_inner_swallows_db_error(caplog):
 
 async def test_reject_correction_best_effort_dispatches_on_reject():
     inner = AsyncMock()
-    with patch.object(nr, "_dispatch_reject_correction_inner", inner):
+    with patch.object(node_hitl, "_dispatch_reject_correction_inner", inner):
         await nr._dispatch_reject_correction_best_effort(
             {"_run_id": "run-1", "output": {"k": 1}},
             {"action": "rejected"},
@@ -1033,7 +1041,7 @@ async def test_reject_correction_best_effort_dispatches_on_reject():
 
 async def test_reject_correction_best_effort_ignores_non_reject_or_missing_context():
     inner = AsyncMock()
-    with patch.object(nr, "_dispatch_reject_correction_inner", inner):
+    with patch.object(node_hitl, "_dispatch_reject_correction_inner", inner):
         await nr._dispatch_reject_correction_best_effort(
             {"_run_id": "run-1", "output": {"k": 1}},
             {"action": "approved"},

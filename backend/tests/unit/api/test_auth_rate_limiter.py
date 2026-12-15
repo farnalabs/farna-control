@@ -352,3 +352,100 @@ class TestAuthRateLimitMiddleware:
         assert resp.status_code == 200
         mock_limiter.check_login.assert_not_called()
         assert seen == [("test-bypass", "test-bypass")]
+
+
+class TestInviteValidateBudgetIsolation:
+    """FAR-3325: the invite-token probe gets its OWN budget, never the login one."""
+
+    @staticmethod
+    def _reset_limiters(monkeypatch: pytest.MonkeyPatch) -> None:
+        from farna.api.middleware import rate_limiter as rate_limiter_module
+
+        monkeypatch.setattr(rate_limiter_module, "_auth_rate_limiter", None)
+        monkeypatch.setattr(rate_limiter_module, "_invite_validate_rate_limiter", None)
+
+    def test_probe_budget_is_built_on_a_separate_key_namespace(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """The two buckets share a budget shape but never a Redis key space."""
+        from redis.asyncio import Redis
+
+        from farna.api.middleware.rate_limiter import get_auth_rate_limiter, get_invite_validate_rate_limiter
+
+        self._reset_limiters(monkeypatch)
+        monkeypatch.setattr(Redis, "from_url", staticmethod(lambda *_args, **_kwargs: MagicMock()))
+        settings = _make_settings().model_copy(update={"redis_url": "redis://localhost:6379/0", "auth_rate_limit_enabled": True})
+
+        login = get_auth_rate_limiter(settings)
+        probe = get_invite_validate_rate_limiter(settings)
+
+        assert login is not None
+        assert probe is not None
+        assert login is not probe
+        assert login._prefix == "auth_ratelimit:"
+        assert probe._prefix == "invite_validate_ratelimit:"
+        # Same configured budget: the probe is bounded, just elsewhere.
+        assert probe._max_attempts == login._max_attempts
+        assert probe._window_s == login._window_s
+
+    async def test_exhausting_the_probe_bucket_leaves_the_login_budget_intact(self) -> None:
+        """A burst on the probe bucket cannot lock an IP out of signing in."""
+        from fakeredis import FakeAsyncRedis
+
+        redis_client = FakeAsyncRedis(decode_responses=False)
+        login = AuthRateLimiter(redis_client=redis_client, prefix="auth_ratelimit:", max_attempts=3, window_s=60)
+        probe = AuthRateLimiter(redis_client=redis_client, prefix="invite_validate_ratelimit:", max_attempts=3, window_s=60)
+        try:
+            for _ in range(10):
+                await probe.record_failure("203.0.113.7")
+
+            probe_allowed, probe_retry_after = await probe.check_login("203.0.113.7")
+            login_allowed, login_retry_after = await login.check_login("203.0.113.7")
+        finally:
+            await redis_client.aclose()
+
+        assert probe_allowed is False, "the probe must still be bounded"
+        assert probe_retry_after > 0
+        assert login_allowed is True, "probe failures consumed the login lockout budget"
+        assert login_retry_after == 0
+
+    def test_probe_budget_is_a_singleton(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """One bucket per process, like the login budget (no per-request client)."""
+        from redis.asyncio import Redis
+
+        from farna.api.middleware import rate_limiter as rate_limiter_module
+
+        self._reset_limiters(monkeypatch)
+        monkeypatch.setattr(Redis, "from_url", staticmethod(lambda *_args, **_kwargs: MagicMock()))
+        settings = _make_settings().model_copy(update={"redis_url": "redis://localhost:6379/0", "auth_rate_limit_enabled": True})
+
+        first = rate_limiter_module.get_invite_validate_rate_limiter(settings)
+        second = rate_limiter_module.get_invite_validate_rate_limiter(settings)
+
+        assert first is second
+        assert first is not None
+
+    def test_probe_budget_is_absent_when_auth_rate_limiting_is_disabled(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """Degrades exactly like the login budget: no Redis, no bound from here."""
+        from farna.api.middleware.rate_limiter import get_invite_validate_rate_limiter
+
+        self._reset_limiters(monkeypatch)
+        settings = _make_settings().model_copy(update={"auth_rate_limit_enabled": False})
+
+        assert get_invite_validate_rate_limiter(settings) is None
+
+    def test_probe_budget_is_absent_when_redis_is_unconfigured(self, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture) -> None:
+        """No REDIS_URL: the probe is unbounded here, exactly like the login budget.
+
+        The warning names the PROBE namespace, so a degraded probe bucket is not
+        mistaken for a degraded login bucket in the logs.
+        """
+        import logging
+
+        from farna.api.middleware.rate_limiter import get_invite_validate_rate_limiter
+
+        self._reset_limiters(monkeypatch)
+        settings = _make_settings().model_copy(update={"redis_url": "", "auth_rate_limit_enabled": True})
+
+        with caplog.at_level(logging.WARNING, logger="farna.api.middleware.rate_limiter"):
+            assert get_invite_validate_rate_limiter(settings) is None
+
+        assert "invite_validate_ratelimit.no_redis_url" in caplog.text

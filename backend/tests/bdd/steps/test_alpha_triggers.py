@@ -64,13 +64,13 @@ def _patch_trigger_run(client, request, *, pipeline=None, run=None, payload=None
     run = run or make_mock_run(status="pending", trigger_type="manual")
     with (
         patch("farna.api.routes.runs.set_rls_org", new_callable=AsyncMock),
-        patch("farna.api.routes.runs.get_pipeline", new_callable=AsyncMock, return_value=pipeline),
+        patch("farna.api.services.run_application.get_pipeline", new_callable=AsyncMock, return_value=pipeline),
         patch(
-            "farna.api.routes.runs.create_snapshot_from_live_graph",
+            "farna.api.services.run_application.create_snapshot_from_live_graph",
             new_callable=AsyncMock,
             return_value=make_mock_snapshot(),
         ),
-        patch("farna.api.routes.runs.create_run", new_callable=AsyncMock, return_value=run) as create_run,
+        patch("farna.api.services.run_application.create_run", new_callable=AsyncMock, return_value=run) as create_run,
         patch("farna.api.routes.runs.dispatch_run", new_callable=AsyncMock),
     ):
         resp = client.post(

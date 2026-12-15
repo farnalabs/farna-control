@@ -37,11 +37,11 @@ vi.mock('vue-router', () => ({
   })),
 }))
 
-import PageTabs from '../../components/PageTabs.vue'
+import PageTabs, { type Tab } from '../../components/PageTabs.vue'
 import { usePlanStore } from '../../stores/planStore'
 
-function createWrapper(tabs: any[]) {
-  return mount(PageTabs as any, {
+function createWrapper(tabs: Tab[]) {
+  return mount(PageTabs, {
     props: { tabs },
     global: {
       plugins: [i18n],

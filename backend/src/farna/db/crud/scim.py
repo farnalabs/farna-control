@@ -454,8 +454,17 @@ async def scim_add_group_member(
     org_id: uuid.UUID,
     team_id: uuid.UUID,
     user_id: uuid.UUID,
-    role: str = "member",
+    role: str = "viewer",
 ) -> TeamMembership:
+    """Add a SCIM group member as a team membership.
+
+    FAR-3230: the default role must be a value ``ck_team_memberships_role``
+    accepts (viewer | runner | operator). It was ``"member"``, which the CHECK
+    constraint rejects on Postgres — every group-member add then failed with an
+    IntegrityError mapped to 409. ``viewer`` is the least-privileged valid role
+    and matches ``add_team_member``'s own default; no SCIM caller supplies a
+    role (it is never taken from the IdP payload).
+    """
     existing = await get_membership_by_team_and_account(session, team_id, user_id)
     if existing is not None:
         return existing

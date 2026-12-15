@@ -164,7 +164,7 @@ function adminToken(): string {
 describe('router permission navigation guard', () => {
   it('allows the compliance evidence index route when its permission exists', async () => {
     setAccessToken(adminToken())
-    // The route is a private_preview surface (FAR-2615): developer mode must be on
+    // The route is an unreleased surface (FAR-2615): developer mode must be on
     // so the only thing under test here is the permission check, not the gate.
     planStore.devMode = true
     planStore.userPermissions = ['compliance.evidence_index.read']
@@ -203,7 +203,7 @@ describe('router permission navigation guard', () => {
 
   it('redirects the compliance evidence index route when its permission is missing', async () => {
     setAccessToken(adminToken())
-    // Developer mode on so private_preview gating (FAR-2615) cannot be the reason
+    // Developer mode on so unreleased gating (FAR-2615) cannot be the reason
     // for the bounce: the refusal must be attributable to the missing permission.
     planStore.devMode = true
     planStore.userPermissions = []
@@ -487,31 +487,31 @@ describe('enforceRoleTierVisibility', () => {
     expect(result).toBe(true)
   })
 
-  it('redirects a private_preview route when devMode is off', async () => {
+  it('redirects an unreleased route when devMode is off', async () => {
     decodeJwtPayload.mockReturnValue({})
     planStore.devMode = false
     const result = await enforceRoleTierVisibility(
-      makeRoute('settings-assistant', { visibility: 'private_preview' }),
+      makeRoute('settings-assistant', { visibility: 'unreleased' }),
       'tok',
     )
     expect(result).toEqual({ name: 'dashboard' })
   })
 
-  it('allows a private_preview route when devMode is on', async () => {
+  it('allows an unreleased route when devMode is on', async () => {
     decodeJwtPayload.mockReturnValue({})
     planStore.devMode = true
     const result = await enforceRoleTierVisibility(
-      makeRoute('settings-assistant', { visibility: 'private_preview' }),
+      makeRoute('settings-assistant', { visibility: 'unreleased' }),
       'tok',
     )
     expect(result).toBe(true)
   })
 
-  it('redirects an in_dev route when devMode is off', async () => {
+  it('redirects an unreleased route on a dev-only path when devMode is off', async () => {
     decodeJwtPayload.mockReturnValue({})
     planStore.devMode = false
     const result = await enforceRoleTierVisibility(
-      makeRoute('some-dev-route', { visibility: 'in_dev' }),
+      makeRoute('some-dev-route', { visibility: 'unreleased' }),
       'tok',
     )
     expect(result).toEqual({ name: 'dashboard' })
@@ -547,7 +547,7 @@ describe('enforceRoleTierVisibility', () => {
   })
 })
 
-describe('/runs/diff private_preview gate (FAR-2248)', () => {
+describe('/runs/diff unreleased gate (FAR-2248)', () => {
   function hydratedRunsDiff(): any {
     const resolved = router.resolve('/runs/diff')
     const route = {
@@ -560,11 +560,11 @@ describe('/runs/diff private_preview gate (FAR-2248)', () => {
     return route
   }
 
-  it('hydrates the runs-diff manifest entry as private_preview, not the run-detail entry', () => {
+  it('hydrates the runs-diff manifest entry as unreleased, not the run-detail entry', () => {
     const route = hydratedRunsDiff()
 
     expect(route.name).toBe('runs-diff')
-    expect(route.meta.visibility).toBe('private_preview')
+    expect(route.meta.visibility).toBe('unreleased')
   })
 
   it('bounces to the dashboard and names the cause in the console when dev mode is off', async () => {
@@ -574,7 +574,7 @@ describe('/runs/diff private_preview gate (FAR-2248)', () => {
     const result = await enforceRoleTierVisibility(hydratedRunsDiff(), adminToken())
 
     expect(result).toEqual({ name: 'dashboard' })
-    expect(warn).toHaveBeenCalledWith(expect.stringContaining('runs-diff is a private_preview surface'))
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining('runs-diff is an unreleased surface'))
     warn.mockRestore()
   })
 

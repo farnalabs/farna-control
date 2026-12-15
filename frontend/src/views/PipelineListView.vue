@@ -451,6 +451,7 @@ import EmptyState from '../components/shared/EmptyState.vue'
 import { ChevronRight, Folder, FolderOpen, MoreVertical, FileStack } from '@lucide/vue'
 import { formatApiError, throwOnError } from '../lib/api/formatError'
 import { invalidFolderListMessage, isFolderList, type FolderItem } from '../lib/api/folders'
+import { createBlankPipeline } from '../lib/api/pipelines'
 import Button from 'primevue/button'
 import Select from '../components/shared/AppSelect.vue'
 import Menu from 'primevue/menu'
@@ -761,9 +762,12 @@ const showEmptyStateCreate = computed(
     !search.value,
 )
 
-function isConflict(err: unknown, response: Response | undefined): boolean {
-  if (response?.status === 409) return true
-  return (err as { status?: number } | undefined)?.status === 409
+function isConflict(err: unknown): boolean {
+  // FAR-3290: only the named name-collision 409 retries with a numbered name.
+  // Any other 409 (a generic integrity conflict) is surfaced on the first
+  // attempt instead of burning the retry budget.
+  const problem = err as { status?: number; code?: string } | undefined
+  return problem?.status === 409 && problem.code === 'pipeline_name_conflict'
 }
 
 async function createPipeline() {
@@ -780,24 +784,11 @@ async function createPipeline() {
       const name = attempt === 1
         ? t('views.PipelineListView.untitled_pipeline')
         : t('views.PipelineListView.untitled_pipeline_numbered', { n: attempt })
-      // Same blank-pipeline body shape as OnboardingWizard.createPipeline(),
-      // filed into the folder the empty state is scoped to. Bounded like the
-      // row-action toggles so a stalled create surfaces an error.
-      const { data, error: err, response } = await withTimeout(
-        api.POST('/api/v1/pipelines', {
-          body: {
-            name,
-            description: null,
-            visibility: 'org',
-            folder_id: selectedFolderId.value ?? null,
-            max_concurrent_runs: 10,
-            lock_wait_timeout_seconds: 30,
-            node_timeout_seconds: 300,
-            default_autonomy_level: 'manual_approval',
-            max_duration_seconds: 3600,
-            stale_run_timeout_minutes: 30,
-          },
-        }),
+      // Shared blank-pipeline body (createBlankPipeline), filed into the folder
+      // the empty state is scoped to. Bounded like the row-action toggles so a
+      // stalled create surfaces an error.
+      const { data, error: err } = await withTimeout(
+        createBlankPipeline(name, { folderId: selectedFolderId.value ?? null }),
         TOGGLE_REQUEST_TIMEOUT_MS,
         'Create pipeline',
       )
@@ -806,10 +797,9 @@ async function createPipeline() {
         break
       }
       // A name collision is expected (another "Untitled pipeline" exists) and
-      // retries with the next numbered name. A non-name 409 cannot be
-      // distinguished client-side, so every conflict retries — the attempt cap
-      // bounds that. Any other failure is surfaced, never navigated past.
-      const conflicted = isConflict(err, response)
+      // retries with the next numbered name. Any other failure is surfaced,
+      // never navigated past.
+      const conflicted = isConflict(err)
       if (!conflicted || attempt === CREATE_NAME_ATTEMPTS) {
         createError.value = t('views.PipelineListView.create_failed', { error: formatApiError(err) })
         createRetryable.value = !conflicted
