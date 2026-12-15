@@ -95,12 +95,20 @@ function mockApi(overrides: {
   plan?: { data?: unknown; error?: unknown }
   org?: { data?: unknown; error?: unknown }
   put?: { data?: unknown; error?: unknown }
+  planReject?: unknown
+  orgReject?: unknown
 } = {}) {
   const plan = overrides.plan ?? { data: planPayload, error: undefined }
   const org = overrides.org ?? { data: orgFlagsPayload, error: undefined }
   api.GET = vi.fn((path: string) => {
-    if (path === '/api/v1/plan') return Promise.resolve(plan)
-    if (path === '/api/v1/admin/org/feature-flags') return Promise.resolve(org)
+    if (path === '/api/v1/plan') {
+      if (overrides.planReject !== undefined) return Promise.reject(overrides.planReject)
+      return Promise.resolve(plan)
+    }
+    if (path === '/api/v1/admin/org/feature-flags') {
+      if (overrides.orgReject !== undefined) return Promise.reject(overrides.orgReject)
+      return Promise.resolve(org)
+    }
     return Promise.resolve({ data: null, error: 'Unknown route' })
   }) as unknown as typeof api.GET
   api.PUT = vi.fn().mockResolvedValue(overrides.put ?? { data: undefined, error: undefined }) as unknown as typeof api.PUT
@@ -257,5 +265,134 @@ describe('AdminFeaturesView', () => {
     expect(wrapper.findAll('[data-testid="feature-row"]')).toHaveLength(5)
     expect(wrapper.findAll('select')).toHaveLength(1)
     expect(wrapper.find('[data-testid="features-state-filter"]').exists()).toBe(true)
+  })
+
+  it('renders an em dash for a missing description and derives state from off and active defaults', async () => {
+    const plan = {
+      license: { tier: 'community', expires_at: null, org_id: null },
+      dev_mode: false,
+      entitlements: [],
+      flags: [
+        {
+          name: 'flag_off',
+          description: '',
+          tier: 'community',
+          currently_active: true,
+          source: 'default',
+          organisation_position: 'off',
+        },
+        {
+          name: 'flag_active',
+          description: 'Active default',
+          tier: 'community',
+          currently_active: true,
+          source: 'default',
+          organisation_position: null,
+        },
+      ],
+    }
+    const wrapper = await mountView({
+      plan: { data: plan, error: undefined },
+      org: { data: {}, error: undefined },
+    })
+    const rows = wrapper.findAll('[data-testid="feature-row"]')
+    expect(rows).toHaveLength(2)
+    expect(rows[0].findAll('p')[0].text()).toBe('—')
+    expect(rows[0].find('[data-testid="feature-state-chip"]').text()).toBe('Off')
+    expect(rows[1].find('[data-testid="feature-state-chip"]').text()).toBe('On')
+    expect((wrapper.find('[data-testid="feature-position-flag_off"]').element as HTMLSelectElement).value).toBe('off')
+    expect((wrapper.find('[data-testid="feature-position-flag_active"]').element as HTMLSelectElement).value).toBe('on')
+  })
+
+  it('resolves overridden org items when the plan omits an explicit position', async () => {
+    const plan = {
+      license: { tier: 'community', expires_at: null, org_id: null },
+      dev_mode: false,
+      entitlements: [],
+      flags: [
+        { name: 'over_on', description: 'On override', tier: 'community', currently_active: false, source: 'default', organisation_position: null },
+        { name: 'over_off', description: 'Off override', tier: 'community', currently_active: true, source: 'default', organisation_position: null },
+        { name: 'over_nonbool', description: 'Non-boolean enabled', tier: 'community', currently_active: false, source: 'default', organisation_position: null },
+      ],
+    }
+    const org = {
+      flags: [
+        { name: 'over_on', overridden: true, enabled: true, position: null },
+        { name: 'over_off', overridden: true, enabled: false, position: null },
+        { name: 'over_nonbool', overridden: true, enabled: 'yes', position: null },
+        {},
+        null,
+      ],
+    }
+    const wrapper = await mountView({
+      plan: { data: plan, error: undefined },
+      org: { data: org, error: undefined },
+    })
+    const rows = wrapper.findAll('[data-testid="feature-row"]')
+    expect(rows).toHaveLength(3)
+    expect((wrapper.find('[data-testid="feature-position-over_on"]').element as HTMLSelectElement).value).toBe('on')
+    expect((wrapper.find('[data-testid="feature-position-over_off"]').element as HTMLSelectElement).value).toBe('off')
+    expect((wrapper.find('[data-testid="feature-position-over_nonbool"]').element as HTMLSelectElement).value).toBe('off')
+    expect(rows.map((row) => row.find('[data-testid="feature-state-chip"]').text())).toEqual(['On', 'Off', 'Off'])
+  })
+
+  it('surfaces a rejected admin feature list request as an org load error', async () => {
+    const wrapper = await mountView({ orgReject: new Error('org down') })
+    expect(wrapper.find('[data-testid="features-org-load-error"]').text()).toContain('org down')
+    expect(wrapper.findAll('[data-testid="feature-row"]')).toHaveLength(5)
+    expect(wrapper.findAll('select')).toHaveLength(1)
+  })
+
+  it('reports a load error when the plan request rejects', async () => {
+    const wrapper = await mountView({ planReject: new Error('plan exploded') })
+    expect(wrapper.find('[data-testid="features-load-error"]').text()).toContain('plan exploded')
+  })
+
+  it('renders the empty state when the plan response carries no body', async () => {
+    const wrapper = await mountView({ plan: { data: null, error: undefined } })
+    expect(wrapper.find('[data-testid="features-empty"]').exists()).toBe(true)
+    expect(wrapper.findAll('[data-testid="feature-row"]')).toHaveLength(0)
+  })
+
+  it('ignores an invalid select value and a second change while a save is in flight', async () => {
+    const wrapper = await mountView()
+    const webhook = wrapper.find('[data-testid="feature-position-webhook_notification_log"]')
+    const webhookElement = webhook.element as HTMLSelectElement
+    webhookElement.value = 'bogus'
+    await webhook.trigger('change')
+    expect(webhookElement.value).toBe('on')
+    expect(vi.mocked(api.PUT)).not.toHaveBeenCalled()
+
+    let resolvePut: (value: { data: unknown; error: undefined }) => void = () => {}
+    const pending = new Promise<{ data: unknown; error: undefined }>((resolve) => {
+      resolvePut = resolve
+    })
+    api.PUT = vi.fn(() => pending) as unknown as typeof api.PUT
+
+    const charts = wrapper.find('[data-testid="feature-position-dashboard_charts"]')
+    await charts.setValue('off')
+    await webhook.setValue('off')
+    expect(webhookElement.value).toBe('on')
+    expect(vi.mocked(api.PUT)).toHaveBeenCalledTimes(1)
+
+    resolvePut({ data: { name: 'dashboard_charts', position: 'off', enabled: false }, error: undefined })
+    await flushPromises()
+    expect(wrapper.find('[data-testid="features-save-status"]').text()).toContain('Saved dashboard_charts.')
+  })
+
+  it('applies the requested position when the save response carries no body and reports a thrown save', async () => {
+    const wrapper = await mountView()
+    vi.mocked(api.PUT).mockResolvedValueOnce({ data: undefined, error: undefined } as never)
+    const select = wrapper.find('[data-testid="feature-position-dashboard_charts"]')
+    await select.setValue('off')
+    await flushPromises()
+    expect(wrapper.findAll('[data-testid="feature-state-chip"]')[1].text()).toBe('Off')
+    expect(wrapper.find('[data-testid="features-save-status"]').text()).toContain('Saved dashboard_charts.')
+
+    vi.mocked(api.PUT).mockRejectedValueOnce(new Error('network down'))
+    await select.setValue('on')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="features-save-error"]').text()).toContain('network down')
+    expect((wrapper.find('[data-testid="feature-position-dashboard_charts"]').element as HTMLSelectElement).value).toBe('off')
   })
 })

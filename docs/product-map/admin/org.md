@@ -94,7 +94,7 @@ kill-switch, authorization enforcement).
       (`frontend/src/manifest.yaml` testids). The page intentionally has no
       self-service organization-delete action: active-org deletion is refused by
       every self-service API route (403, FAR-2225)
-      <!-- behaviour: org-08 | tests: frontend/src/__tests__/AdminOrgSettingsView.spec.ts::renders the organisation info section, frontend/src/__tests__/AdminOrgSettingsView.spec.ts::renders the data export section, frontend/src/__tests__/AdminOrgSettingsView.spec.ts::exports the organisation data and offers download and re-export, frontend/src/__tests__/AdminOrgSettingsView.spec.ts::renders a toggle row for each org-settable feature flag, frontend/src/__tests__/AdminOrgSettingsView.spec.ts::does not render an organisation delete action -->
+      <!-- behaviour: org-08 | tests: frontend/src/__tests__/AdminOrgSettingsView.spec.ts::renders the organisation info section, frontend/src/__tests__/AdminOrgSettingsView.spec.ts::renders the data export section, frontend/src/__tests__/AdminOrgSettingsView.spec.ts::exports the organisation data and offers download and re-export, frontend/src/__tests__/AdminOrgSettingsView.spec.ts::renders no organisation feature-flags card on /admin/org (retired into /admin/features), frontend/src/__tests__/AdminOrgSettingsView.spec.ts::does not render an organisation delete action -->
 - [x] Self-service org profile (`GET`/`PUT /api/v1/admin/org` in
       `api/routes/admin.py`): admins read and rename the org (slug immutable -
       `test_update_org_ignores_slug_changes`) and regenerate the org API key
