@@ -144,13 +144,16 @@ def make_empty_execute_result(*, scalar_value: int | None = None) -> MagicMock:
 
     ``scalar``/``scalar_one`` return ``scalar_value`` (default ``None`` for a
     missing row; the strict mock passes ``0`` for its documented no-cap
-    contract).
+    contract). ``one`` returns the aggregate-row shape ``(0, None)`` so a
+    count/min reader such as ``count_admission_deferred_runs`` cannot raise
+    ``ValueError`` unpacking a bare ``MagicMock``.
     """
     result = MagicMock()
     result.scalar.return_value = scalar_value
     result.scalar_one.return_value = scalar_value
     result.scalar_one_or_none.return_value = None
     result.first.return_value = None
+    result.one.return_value = (0, None)
     result.one_or_none.return_value = None
     result.fetchone.return_value = None
     result.all.return_value = []
