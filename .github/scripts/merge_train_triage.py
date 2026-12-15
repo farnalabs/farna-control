@@ -211,6 +211,15 @@ def decide(
             reason="the admitted PR changed-files map is missing or unreadable",
             notified=everyone,
         )
+    unknown_prs = sorted(str(num) for num in everyone if not isinstance(pr_files.get(str(num)), list) or not all(isinstance(name, str) for name in pr_files.get(str(num), [])))
+    unknown_prs.extend(sorted(key for key, value in pr_files.items() if key not in {str(num) for num in everyone} and (not isinstance(value, list) or not all(isinstance(name, str) for name in value))))
+    if unknown_prs:
+        return _inconclusive(
+            failed_jobs=failed_jobs,
+            reports=reports,
+            reason=f"changed-file list is unknown for PR(s): {', '.join(unknown_prs)}",
+            notified=everyone,
+        )
     consumed = [by_shard[shard] for shard in expected]
     attribution = te.attribute_failures(consumed, pr_files)
     failing_files = list(attribution.get("failing_files") or [])

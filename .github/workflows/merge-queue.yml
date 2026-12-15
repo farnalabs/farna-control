@@ -1329,16 +1329,31 @@ jobs:
           # Changed files per admitted PR, written with file-based jq (large JSON
           # is never passed on the command line), and skipped entirely on the
           # revalidation-blocked path (the candidate was not validated this pass).
-          echo '{}' > /tmp/train_pr_files.json
+          # A failed, empty or malformed fetch is recorded as an explicit JSON
+          # `null` (unknown), never as `[]`: the triage helper fails closed to
+          # the conservative whole-batch/no-blame/no-repair path on an unknown
+          # entry, while a genuine `[]` empty PR files array is preserved.
+          # merge-train-pr-files-fetch:start
+          TRAIN_TMPDIR="${TRAIN_TMPDIR:-/tmp}"
+          PR_FILES_MAP="${TRAIN_TMPDIR}/train_pr_files.json"
+          echo '{}' > "$PR_FILES_MAP"
           if [ "$BLOCKED" != "true" ]; then
             for NUM in "${ADMITTED_ARR[@]}"; do
-              FILES_PATH="/tmp/train_pr_files_${NUM}.json"
-              if ! gh api --paginate --slurp "repos/$REPO/pulls/$NUM/files?per_page=100" --jq '[.[][] | .filename]' > "$FILES_PATH" 2>/dev/null; then
-                echo '[]' > "$FILES_PATH"
+              FILES_PATH="${TRAIN_TMPDIR}/train_pr_files_${NUM}.json"
+              FILES_NEXT="${TRAIN_TMPDIR}/train_pr_files.next.json"
+              if ! gh api --paginate --slurp "repos/$REPO/pulls/$NUM/files?per_page=100" --jq '[.[][] | .filename]' > "$FILES_PATH" 2>/dev/null \
+                 || ! jq -e 'type == "array" and all(.[]; type == "string")' "$FILES_PATH" > /dev/null 2>&1; then
+                printf 'null\n' > "$FILES_PATH"
               fi
-              jq --arg num "$NUM" --slurpfile files "$FILES_PATH" '.[$num] = $files[0]' /tmp/train_pr_files.json > /tmp/train_pr_files.next.json && mv /tmp/train_pr_files.next.json /tmp/train_pr_files.json
+              if ! jq --arg num "$NUM" --slurpfile files "$FILES_PATH" '.[$num] = $files[0]' "$PR_FILES_MAP" > "$FILES_NEXT" 2>/dev/null; then
+                echo "::warning::Could not record changed files for PR #${NUM}; treating its changed-file list as unknown."
+                printf 'null\n' > "$FILES_PATH"
+                jq --arg num "$NUM" --slurpfile files "$FILES_PATH" '.[$num] = $files[0]' "$PR_FILES_MAP" > "$FILES_NEXT"
+              fi
+              mv "$FILES_NEXT" "$PR_FILES_MAP"
             done
           fi
+          # merge-train-pr-files-fetch:end
 
           # Attribution is decided by the executable triage helper from the
           # sanitized train-evidence artifacts only. It is conservative: a
@@ -1346,7 +1361,7 @@ jobs:
           # unparseable report, or any unattributed failing file is inconclusive.
           if ! python3 .github/scripts/merge_train_triage.py \
                --evidence-dir /tmp/train-evidence \
-               --pr-files /tmp/train_pr_files.json \
+               --pr-files "$PR_FILES_MAP" \
                --failed-jobs "$FAILED_JOBS" \
                --admitted "$ADMITTED" \
                --blocked "$BLOCKED" \

@@ -14,10 +14,17 @@ pin the conservative attribution contract:
 from __future__ import annotations
 
 import json
+import os
+import shutil
+import subprocess
+import sys
+import textwrap
 from importlib.machinery import SourceFileLoader
 from importlib.util import module_from_spec, spec_from_loader
 from pathlib import Path
 from typing import Any
+
+import pytest
 
 
 def _load(script_name: str) -> Any:
@@ -284,3 +291,189 @@ def test_mixed_failed_jobs_are_conclusive_when_each_has_failure_evidence(tmp_pat
     assert decision["conclusive"] is True
     assert decision["implicated"] == [12, 13]
     assert decision["notify"] == [12, 13]
+
+
+def _repo_root() -> Path:
+    for parent in Path(__file__).resolve().parents:
+        if (parent / ".github" / "workflows" / "merge-queue.yml").exists():
+            return parent
+    raise RuntimeError("Could not find the repository root")
+
+
+def _workflow_pr_files_fetch_block() -> str:
+    workflow = (_repo_root() / ".github" / "workflows" / "merge-queue.yml").read_text(encoding="utf-8")
+    start = workflow.index("# merge-train-pr-files-fetch:start")
+    end = workflow.index("# merge-train-pr-files-fetch:end")
+    return textwrap.dedent(workflow[start:end])
+
+
+def _run_fetch_block(tmp_path: Path, modes: dict[str, str], outputs: dict[str, str]) -> dict[str, Any]:
+    """Execute the workflow's real changed-file fetch shell block with a fake gh."""
+    bash = shutil.which("bash")
+    if bash is None or shutil.which("jq") is None:
+        pytest.skip("bash and jq are required to execute the workflow fetch block")
+    fake_bin = tmp_path / "fake-bin"
+    fake_bin.mkdir()
+    fake_gh = fake_bin / "gh"
+    fake_gh.write_text(
+        "#!/usr/bin/env bash\n"
+        "set -euo pipefail\n"
+        'url=""\n'
+        'for arg in "$@"; do\n'
+        '  case "$arg" in\n'
+        '    repos/*/pulls/*/files*) url="$arg" ;;\n'
+        "  esac\n"
+        "done\n"
+        'rest="${url#repos/*/pulls/}"\n'
+        'num="${rest%%/*}"\n'
+        'mode=$(cat "$FAKE_GH_DIR/$num.mode")\n'
+        'case "$mode" in\n'
+        '  fail) echo "HTTP 500" >&2; exit 1 ;;\n'
+        "  empty) exit 0 ;;\n"
+        "  malformed) printf '[{\"filename\"'; exit 0 ;;\n"
+        '  valid) cat "$FAKE_GH_DIR/$num.out" ;;\n'
+        "  *) exit 2 ;;\n"
+        "esac\n",
+        encoding="utf-8",
+    )
+    fake_gh.chmod(0o755)
+    config_dir = tmp_path / "fake-gh-config"
+    config_dir.mkdir()
+    for num, mode in modes.items():
+        (config_dir / f"{num}.mode").write_text(mode, encoding="utf-8")
+    for num, output in outputs.items():
+        (config_dir / f"{num}.out").write_text(output, encoding="utf-8")
+    train_dir = tmp_path / "train"
+    train_dir.mkdir()
+    admitted = " ".join(sorted(modes))
+    script = f"set -euo pipefail\nBLOCKED=false\nREPO=owner/repo\nADMITTED_ARR=({admitted})\n" + _workflow_pr_files_fetch_block()
+    env = os.environ.copy()
+    env["PATH"] = f"{fake_bin}:{env['PATH']}"
+    env["TRAIN_TMPDIR"] = str(train_dir)
+    env["FAKE_GH_DIR"] = str(config_dir)
+    result = subprocess.run([bash, "-c", script], env=env, check=False, capture_output=True, text=True, timeout=60)  # noqa: S603 - resolved bash executable and workflow-authored script
+    assert result.returncode == 0, result.stderr
+    payload = json.loads((train_dir / "train_pr_files.json").read_text(encoding="utf-8"))
+    assert isinstance(payload, dict)
+    return payload
+
+
+def _run_triage_cli(tmp_path: Path, evidence: Path, pr_files_map: dict[str, Any], admitted: str) -> dict[str, Any]:
+    pr_files = tmp_path / "pr_files.json"
+    pr_files.write_text(json.dumps(pr_files_map), encoding="utf-8")
+    out = tmp_path / "decision.json"
+    helper = _repo_root() / ".github" / "scripts" / "merge_train_triage.py"
+    result = subprocess.run(  # noqa: S603 - sys.executable and fixed argv
+        [
+            sys.executable,
+            str(helper),
+            "--evidence-dir",
+            str(evidence),
+            "--pr-files",
+            str(pr_files),
+            "--failed-jobs",
+            "backend-unit (failure)",
+            "--admitted",
+            admitted,
+            "--blocked",
+            "false",
+            "--out",
+            str(out),
+        ],
+        check=False,
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert result.returncode == 0, result.stderr
+    payload = json.loads(out.read_text(encoding="utf-8"))
+    assert isinstance(payload, dict)
+    return payload
+
+
+def test_unknown_changed_files_is_inconclusive_and_notifies_whole_batch(tmp_path: Path) -> None:
+    """A null, malformed, missing or non-list entry is unknown, never 'no files'."""
+    evidence = tmp_path / "evidence"
+    evidence.mkdir()
+    _four_unit_shards(evidence, "backend/tests/unit/test_a.py")
+    bad_values: list[Any] = [None, "unknown", {"files": []}, [123]]
+    for bad in bad_values:
+        decision = triage.decide(
+            report_dir=evidence,
+            pr_files={"12": bad, "13": ["backend/tests/unit/test_a.py"]},
+            failed_jobs_raw="backend-unit (failure)",
+            admitted=[12, 13],
+            blocked=False,
+        )
+        assert decision["conclusive"] is False
+        assert not decision["implicated"]
+        assert decision["notify"] == [12, 13]
+        assert "changed-file list is unknown" in decision["reason"]
+    missing = triage.decide(
+        report_dir=evidence,
+        pr_files={"13": ["backend/tests/unit/test_a.py"]},
+        failed_jobs_raw="backend-unit (failure)",
+        admitted=[12, 13],
+        blocked=False,
+    )
+    assert missing["conclusive"] is False
+    assert not missing["implicated"]
+    assert missing["notify"] == [12, 13]
+
+
+def test_genuinely_empty_changed_files_array_is_preserved(tmp_path: Path) -> None:
+    """A real empty files array is a valid list and does not poison attribution."""
+    evidence = tmp_path / "evidence"
+    evidence.mkdir()
+    _four_unit_shards(evidence, "backend/tests/unit/test_a.py")
+    decision = triage.decide(
+        report_dir=evidence,
+        pr_files={"12": [], "13": ["backend/tests/unit/test_a.py"]},
+        failed_jobs_raw="backend-unit (failure)",
+        admitted=[12, 13],
+        blocked=False,
+    )
+    assert decision["conclusive"] is True
+    assert decision["implicated"] == [13]
+    assert decision["notify"] == [13]
+
+
+def test_workflow_fetch_failure_forces_whole_batch_unknown_decision(tmp_path: Path) -> None:
+    """Execute the real workflow fetch shell + triage helper on API failure, empty and malformed output."""
+    evidence = tmp_path / "evidence"
+    evidence.mkdir()
+    _four_unit_shards(evidence, "backend/tests/unit/test_a.py")
+    for mode in ("fail", "empty", "malformed"):
+        case_dir = tmp_path / mode
+        case_dir.mkdir()
+        payload = _run_fetch_block(
+            case_dir,
+            modes={"12": mode, "13": "valid"},
+            outputs={"13": '["backend/tests/unit/test_a.py"]'},
+        )
+        assert payload["12"] is None
+        assert payload["13"] == ["backend/tests/unit/test_a.py"]
+        decision = _run_triage_cli(case_dir, evidence, payload, "12 13")
+        assert decision["conclusive"] is False
+        assert not decision["implicated"]
+        assert decision["notify"] == [12, 13]
+        assert "changed-file list is unknown" in decision["reason"]
+
+
+def test_workflow_fetch_preserves_a_genuine_empty_files_array(tmp_path: Path) -> None:
+    """A successful fetch returning [] stays [] and attribution remains conclusive."""
+    evidence = tmp_path / "evidence"
+    evidence.mkdir()
+    _four_unit_shards(evidence, "backend/tests/unit/test_a.py")
+    payload = _run_fetch_block(
+        tmp_path,
+        modes={"12": "valid", "13": "valid"},
+        outputs={"12": "[]", "13": '["backend/tests/unit/test_a.py"]'},
+    )
+    assert isinstance(payload["12"], list)
+    assert not payload["12"]
+    assert payload["13"] == ["backend/tests/unit/test_a.py"]
+    decision = _run_triage_cli(tmp_path, evidence, payload, "12 13")
+    assert decision["conclusive"] is True
+    assert decision["implicated"] == [13]
+    assert decision["notify"] == [13]
