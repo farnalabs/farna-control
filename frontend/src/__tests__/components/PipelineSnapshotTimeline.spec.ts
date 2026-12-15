@@ -33,6 +33,11 @@ const SelectStub = {
 
 import PipelineSnapshotTimeline from '../../components/pipeline/PipelineSnapshotTimeline.vue'
 
+/** The `init` shape the timeline's paged GET sends (query page number). */
+interface ApiGetInit {
+  params?: { query?: { page?: number } }
+}
+
 interface TimelineSnapshot {
   id: string
   snapshot_version: number
@@ -452,8 +457,8 @@ describe('PipelineSnapshotTimeline', () => {
       makeSnapshot({ id: `snap-${101 - i}`, snapshot_version: 101 - i, created_kind: 'edit', tag: null }),
     )
     const older = makeSnapshot({ id: 'snap-oldest', snapshot_version: 1, created_kind: 'initial', tag: null })
-    apiGet.mockImplementation((_url: string, init?: any) => {
-      const page = (init?.params?.query?.page ?? 1) as number
+    apiGet.mockImplementation((_url: string, init?: ApiGetInit) => {
+      const page = init?.params?.query?.page ?? 1
       if (page === 1) return Promise.resolve({ data: { items: pageOne, total: 101 }, error: undefined })
       return Promise.resolve({ data: { items: [older], total: 101 }, error: undefined })
     })
@@ -653,8 +658,8 @@ describe('PipelineSnapshotTimeline — defensive branches and edge states', () =
 
   it('ignores a second Load more while one is already in flight (M1)', async () => {
     let resolvePage2: (value: unknown) => void = () => {}
-    apiGet.mockImplementation((_url: string, init?: any) => {
-      const page = (init?.params?.query?.page ?? 1) as number
+    apiGet.mockImplementation((_url: string, init?: ApiGetInit) => {
+      const page = init?.params?.query?.page ?? 1
       if (page === 1) return Promise.resolve({ data: { items: pageOf100(), total: 101 }, error: undefined })
       return new Promise((resolve) => { resolvePage2 = resolve })
     })
@@ -681,9 +686,9 @@ describe('PipelineSnapshotTimeline — defensive branches and edge states', () =
   it('ignores a stale Load more response superseded by a full reload (M6)', async () => {
     let resolvePage2: (value: unknown) => void = () => {}
     let call = 0
-    apiGet.mockImplementation((_url: string, init?: any) => {
+    apiGet.mockImplementation((_url: string, init?: ApiGetInit) => {
       call += 1
-      const page = (init?.params?.query?.page ?? 1) as number
+      const page = init?.params?.query?.page ?? 1
       if (page === 1) return Promise.resolve({ data: { items: pageOf100(), total: 101 }, error: undefined })
       if (call === 2) return new Promise((resolve) => { resolvePage2 = resolve })
       return Promise.resolve({ data: { items: pageOf100(), total: 101 }, error: undefined })
@@ -702,8 +707,8 @@ describe('PipelineSnapshotTimeline — defensive branches and edge states', () =
   })
 
   it('handles a null Load more payload as no additional rows', async () => {
-    apiGet.mockImplementation((_url: string, init?: any) => {
-      const page = (init?.params?.query?.page ?? 1) as number
+    apiGet.mockImplementation((_url: string, init?: ApiGetInit) => {
+      const page = init?.params?.query?.page ?? 1
       if (page === 1) return Promise.resolve({ data: { items: pageOf100(), total: 101 }, error: undefined })
       return Promise.resolve({ data: null, error: undefined })
     })
@@ -719,8 +724,8 @@ describe('PipelineSnapshotTimeline — defensive branches and edge states', () =
   })
 
   it('reports a thrown Load more failure without blanking rows (M1/M3)', async () => {
-    apiGet.mockImplementation((_url: string, init?: any) => {
-      const page = (init?.params?.query?.page ?? 1) as number
+    apiGet.mockImplementation((_url: string, init?: ApiGetInit) => {
+      const page = init?.params?.query?.page ?? 1
       if (page === 1) return Promise.resolve({ data: { items: pageOf100(), total: 101 }, error: undefined })
       return Promise.reject(new Error('page two down'))
     })
