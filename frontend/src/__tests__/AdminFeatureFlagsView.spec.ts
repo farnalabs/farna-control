@@ -18,7 +18,7 @@ interface RouteEntry {
 
 const routes = (manifest as { routes: Record<string, RouteEntry> }).routes
 
-describe('admin Features route (FAR-3346)', () => {
+describe('AdminFeatureFlagsView retirement (FAR-3346)', () => {
   it('maps /admin/features and redirects the retired /admin/feature-flags path', () => {
     const routerRoutes = router.getRoutes()
     expect(routerRoutes.find((route) => route.path === '/admin/feature-flags')?.redirect).toBe('/admin/features')
