@@ -79,7 +79,7 @@ export interface ApiResponse {
 }
 
 export type ApiGet = (url: string, init?: unknown) => Promise<ApiResponse>
-export type ApiCall = (...args: any[]) => any
+export type ApiCall = (url: string, init?: unknown) => Promise<ApiResponse>
 
 export interface ApiClientOptions {
   /** Replace a verb wholesale (pass a `vi.fn()` to keep `.mock` inspection). */
