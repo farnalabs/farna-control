@@ -508,6 +508,7 @@ _CHECK_RULES: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("frontend-e2e", re.compile(r"\bplaywright\s+test\b")),
 )
 _SCRIPT_PATTERN = re.compile(r"(?:\.\./)?scripts/(\w[\w.-]*\.py)\b")
+_ASSET_ARGUMENT_PATTERN = re.compile(r"--asset(?:\s+|=)\S+")
 _PYTEST_TARGET_PATTERN = re.compile(r"\bpytest\b(?P<rest>[^;&|]*)")
 _TEST_PATH_TOKEN = re.compile(r"(?:\.\./)?(?:backend/)?tests/[A-Za-z0-9_./*-]+")
 _PYTEST_SUITE_NAMES: tuple[str, ...] = ("tests/unit", "tests/architecture", "tests/integration", "tests/bdd", "tests/connectors", "tests/docker")
@@ -525,6 +526,8 @@ _KNOWN_INTENTIONAL_REPEATS: dict[tuple[str, str], str] = {
     (TRAIN_WORKFLOW, "script:merge_train_build.py"): "the build job composes the train; the merge job re-verifies the composed tree (--verify-composed-tree) before merging",
     (TRAIN_WORKFLOW, "script:release-freeze-check.py"): "the merge job re-checks the release freeze so a freeze that starts mid-train still blocks the merge",
     (VALIDATE_WORKFLOW, "frontend-build"): "the frontend job builds for coverage; the bdd job builds the app the live BDD suite serves",
+    (VALIDATE_WORKFLOW, "frontend-unit-tests"): "the frontend job runs vitest with coverage; frontend-unit-parity re-runs the exact 4-worker merge-queue invocation (FAR-1947) against the merged tree",
+    (VALIDATE_WORKFLOW, "script:train_evidence.py"): "each validation job collects its own sanitized shard evidence artifact (always, including retries) for train triage",
 }
 
 
@@ -577,6 +580,7 @@ def _pytest_check_keys(line: str) -> set[str]:
 
 def _check_keys_for_line(line: str) -> set[str]:
     """The set of check keys a single logical command line invokes."""
+    line = _ASSET_ARGUMENT_PATTERN.sub(" ", line)
     keys: set[str] = set()
     if _PYTEST_TARGET_PATTERN.search(line):
         keys.update(_pytest_check_keys(line))

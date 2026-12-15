@@ -645,6 +645,28 @@ def test_audit_workflows_classifies_parity_duplicates_and_installs(tmp_path: Pat
     assert audit["cached_jobs"] == {"ci.yml": 1, "merge-validate.yml": 1}
 
 
+def test_audit_workflows_ignores_script_paths_passed_as_asset_arguments(tmp_path: Path) -> None:
+    """A script listed as --asset is hashed, not invoked, so it is not a repeated check."""
+    workflows = tmp_path / "workflows"
+    workflows.mkdir()
+    _write_workflow(
+        workflows / "merge-queue.yml",
+        "Queue",
+        {
+            "admit": {"steps": [{"run": "python3 .github/scripts/merge_train_admit.py --out /tmp/manifest.json"}]},
+            "build": {"steps": [{"run": ("python3 .github/scripts/merge_train_fingerprint.py compute --asset .github/scripts/merge_train_admit.py --asset=scripts/train_evidence.py")}]},
+        },
+    )
+
+    audit = ci_efficiency.audit_workflows(workflows)
+    checks = {entry["check"]: entry for entry in audit["checks"]}
+
+    assert checks["script:merge_train_admit.py"]["classification"] == "single"
+    assert checks["script:merge_train_fingerprint.py"]["classification"] == "single"
+    assert "script:train_evidence.py" not in checks
+    assert not audit["within_workflow_duplicates"]
+
+
 def test_audit_workflows_flags_a_repeated_install_in_one_job(tmp_path: Path) -> None:
     """Two install commands in the same job are a duplicate, not isolation."""
     workflows = tmp_path / "workflows"

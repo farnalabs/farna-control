@@ -217,16 +217,20 @@ repository.
 
 - Jobs: `ci.yml` 21, `merge-validate.yml` 14, `merge-queue.yml` 7. Jobs with a
   dependency cache enabled: 12, 9, and 1 respectively.
-- Multiple-workflow occurrences (not assumed intentional): 7 -- `alembic`,
-  `frontend-lint`, `frontend-type-check`, `frontend-unit-tests`,
+- Multiple-workflow occurrences (not assumed intentional): 6 -- `alembic`,
+  `frontend-lint`, `frontend-type-check`,
   `pytest-suite:tests/architecture`, `script:run_check_ratchet_baseline.py`,
   and `script:run_coverage_gate.py`. Each is reported as
   `multiple-workflow-occurrences` for review, not as automatic intentional
   parity.
-- Within-workflow intentional guards (explicit rationale): 3 -- `frontend-build`
+- Within-workflow intentional guards (explicit rationale): 5 -- `frontend-build`
   (the frontend job builds for coverage, the BDD job builds the app the live
-  suite serves), the train build script (`--verify-composed-tree` in the merge
-  job), and the release-freeze check (re-checked in the merge job). These are
+  suite serves), `frontend-unit-tests` (the frontend job runs vitest with
+  coverage, `frontend-unit-parity` re-runs the exact 4-worker merge-queue
+  invocation against the merged tree), the train build script
+  (`--verify-composed-tree` in the merge job), the release-freeze check
+  (re-checked in the merge job), and `script:train_evidence.py` (each
+  validation job collects its own sanitized shard evidence artifact). These are
   reported as `within_workflow_guards`.
 - Unexplained within-workflow duplicate checks: 0.
 - Dependency installs: `uv-sync` in 16 jobs (`ci.yml` 10, `merge-validate.yml`
