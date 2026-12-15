@@ -291,10 +291,12 @@ matrix is:
 3. intentionally failed upgrade by replacing the app with an invalid
    `SECRET_KEY`, asserting readiness is no longer HTTP 200 and retaining the
    app logs;
-4. the previous image started on the forward-migrated database (the harness as
-   shipped predates ADR 072 and still asserts the old exit-78 `REFUSED:` line;
-   post-ADR-072 images boot and skip the migration instead, so the harness
-   assertion needs updating for them);
+4. the previous image started on the forward-migrated database: the harness
+   probes its alignment contract and asserts the matching behaviour - a
+   pre-ADR-072 predecessor refuses with exit 78 and the `REFUSED:` line, while a
+   post-ADR-072 predecessor boots, becomes ready (HTTP 200) and serves the newer
+   schema with the database revisions untouched (it skips the migration it does
+   not own);
 5. restore the verified pre-upgrade snapshot with the shipped
    `compose-restore.sh`; and
 6. start the previous release with `compose-rollback.sh` and verify readiness,
@@ -417,13 +419,13 @@ written into the same snapshot volume, next to the snapshot.
 **The RC matrix now asserts this leg (FAR-2674).**
 `scripts/verify_compose_upgrade_rollback.py` runs the documented recovery end to
 end: it verifies the new release's pre-upgrade snapshot, stops the app on the
-forward-migrated database, asserts the previous image is refused by the startup
-guard (exit 78 and the one `REFUSED:` line - the pre-ADR-072 contract the
-harness still encodes), restores the snapshot with the shipped
-`compose-restore.sh`, and starts the previous release with `compose-rollback.sh`
-on the restored database with the row written before the upgrade still present.
-Under ADR 072 a post-ADR-072 previous image boots against the forward-migrated
-database and skips its migration instead of refusing. The green path through
+forward-migrated database, probes which alignment contract the previous image
+implements (capability-aware, so older published images still work) and asserts
+either the pre-ADR-072 refusal (exit 78 and the one `REFUSED:` line) or the
+post-ADR-072 boot-and-serve behaviour (readiness HTTP 200, database revisions
+unchanged), restores the snapshot with the shipped `compose-restore.sh`, and
+starts the previous release with `compose-rollback.sh` on the restored database
+with the row written before the upgrade still present. The green path through
 that restore is still gated on FAR-2763, so a green matrix is evidence the leg
 is asserted and exercised, not that the restore has yet completed successfully
 against a real published pair.

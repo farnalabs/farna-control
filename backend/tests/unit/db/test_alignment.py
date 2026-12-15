@@ -142,6 +142,26 @@ def test_sync_url_leaves_an_already_sync_url_untouched() -> None:
 # ---------------------------------------------------------------------------
 
 
+def test_release_head_matches_the_alembic_current_head() -> None:
+    from alembic.config import Config
+    from alembic.script import ScriptDirectory
+
+    from farna.db.health_checks import resolve_alembic_ini, resolve_migration_script_location
+
+    ini = resolve_alembic_ini()
+    config = Config(str(ini))
+    config.set_main_option("script_location", str(resolve_migration_script_location(ini)))
+    head = ScriptDirectory.from_config(config).get_current_head()
+
+    assert head
+    assert alignment.release_head() == head
+
+
+def test_release_head_is_none_when_the_tree_cannot_be_read(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("farna.schema_release.schema_tree.release_head", lambda: (_ for _ in ()).throw(RuntimeError("bad tree")))
+    assert alignment.release_head() is None
+
+
 def test_release_revisions_contains_the_current_head() -> None:
     """The release revision set must include alembic's current head."""
     from alembic.config import Config
@@ -556,7 +576,7 @@ def test_evaluate_unmapped_head_revision_resolves_to_this_image_release(tmp_path
     url = _sqlite_url_with_versions(tmp_path, ("0999_untagged_revision",))
     monkeypatch.setattr(alignment, "release_revision_ids", lambda: frozenset({"0999_untagged_revision"}))
     monkeypatch.setattr(alignment, "app_version", lambda: "0.4.10")
-    monkeypatch.setattr(alignment, "_image_head", lambda: "0999_untagged_revision")
+    monkeypatch.setattr(alignment, "release_head", lambda: "0999_untagged_revision")
 
     report = alignment.evaluate_alignment(url)
     assert report.readable is True

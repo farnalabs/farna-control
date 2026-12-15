@@ -65,6 +65,7 @@ __all__ = [
     "main",
     "read_database_revisions",
     "release_distance",
+    "release_head",
     "release_revision_ids",
 ]
 
@@ -336,17 +337,25 @@ def _describe_alignment(
     return "; ".join(parts)
 
 
-def _image_head() -> str | None:
-    """This image's shipped migration head revision, or ``None`` when unreadable."""
+def release_head() -> str | None:
+    """This image's shipped migration head revision, or ``None`` when unreadable.
+
+    Used to resolve an unmapped database revision that equals this image's own
+    head to this image's release (ADR 072 Open 2), so a new migration number not
+    yet in the released-version record does not read as unreadable.
+    """
     from farna.schema_release.schema_tree import release_head_or_none
 
-    return release_head_or_none()
+    try:
+        return release_head_or_none()
+    except Exception:
+        return None
 
 
 def _probe_alignment(database_url: str) -> AlignmentReport:
     """Read the database and build the alignment report; raises on unreadable state."""
     image_release = normalise_version(app_version())
-    db_revisions, release, source = _read_schema_state(database_url, image_release, _image_head())
+    db_revisions, release, source = _read_schema_state(database_url, image_release, release_head())
     release_revisions = release_revision_ids()
     result = check_alignment(db_revisions, release_revisions)
     skew = release_distance(release, image_release)
