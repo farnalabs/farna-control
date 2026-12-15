@@ -56,7 +56,7 @@ _PATH_PATTERN = re.compile(
     r"(?:\.(?P<sub>[A-Za-z$][A-Za-z0-9_$-]*))?$"
 )
 _FILTER_PATTERN = re.compile(
-    r'^(?P<attribute>[A-Za-z$][A-Za-z0-9_$-]*)\s+eq\s+"(?P<value>[^"]*)"$',
+    r'^(?P<attribute>[A-Z$][A-Z0-9_$-]*)\s+eq\s+"(?P<value>[^"]*)"$',
     re.IGNORECASE,
 )
 
