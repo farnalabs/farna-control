@@ -30,6 +30,10 @@ from farna.api.team_scope import (
 )
 from farna.auth.dependencies import get_current_tenant_user
 from farna.auth.jwt import TenantPrincipal
+from farna.composition_root import (
+    evaluate_execution_environment_binding,
+    execution_environment_refusal_message,
+)
 from farna.core.air_gap import (
     air_gap_provider_type_filter,
     is_air_gap_mode_enabled,
@@ -852,6 +856,11 @@ async def _sandbox_test_stream(profile: EnvironmentProfile) -> AsyncIterator[str
             provider = hub.resolve(profile)
         except ProviderNotConfiguredError as exc:
             yield _sse_event("failed", str(exc))
+            return
+
+        binding_decision = evaluate_execution_environment_binding(provider)
+        if not binding_decision.eligible:
+            yield _sse_event("failed", execution_environment_refusal_message(binding_decision))
             return
 
         spec = _build_workspace_spec(profile)
