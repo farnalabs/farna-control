@@ -39,8 +39,8 @@ def contract_reference_manifest(port: Port) -> CapabilityManifest:
     contract = port_contract(port)
     identifier = f"contract-reference:{port.value}"
     digest = _sha256_digest(f"{identifier}:{contract.contract_version}")
-    capabilities = tuple(sorted(contract.capabilities))
-    events = tuple(sorted(contract.governance_events))
+    capabilities = sorted(contract.capabilities)
+    events = sorted(contract.governance_events)
     payload: dict[str, Any] = {
         "port": port.value,
         "contract_version": contract.contract_version,
@@ -49,12 +49,12 @@ def contract_reference_manifest(port: Port) -> CapabilityManifest:
             "version": contract.contract_version,
             "digest": digest,
         },
-        "required_capabilities": list(capabilities),
+        "required_capabilities": capabilities,
         "optional_capabilities": [],
         "degraded_modes": [],
         "configuration_schema": {"type": "object", "properties": {}},
         "credential_requirements": [],
-        "observability_events": list(events),
+        "observability_events": events,
         "adapter_private_events": [],
         "licence_metadata": {"licence": "BUSL-1.1", "bundled_components": []},
         "proof_references": [
