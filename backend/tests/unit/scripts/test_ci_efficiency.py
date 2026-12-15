@@ -743,6 +743,31 @@ def test_every_known_intentional_repeat_has_a_rationale_and_classifies_as_a_guar
         assert checks[check]["rationale"] == rationale
 
 
+def test_merge_validate_train_shards_repeat_is_classified_intentional(tmp_path: Path) -> None:
+    """A merge-validate repeat of script:train_shards.py is an intentional guard."""
+    workflows = tmp_path / "workflows"
+    workflows.mkdir()
+    _write_workflow(
+        workflows / "merge-validate.yml",
+        "Validate",
+        {
+            "train-shard-plan": {"steps": [{"run": "python3 ../scripts/train_shards.py plan --out /tmp/train_shards.json"}]},
+            "unit-shard-1": {"steps": [{"run": "python3 ../scripts/train_shards.py select --shard 1 --from /tmp/train_shards.json"}]},
+            "integration-shard-1": {"steps": [{"run": "python3 ../scripts/train_shards.py select --shard 1 --from /tmp/train_shards.json"}]},
+        },
+    )
+
+    audit = ci_efficiency.audit_workflows(workflows)
+    checks = {entry["check"]: entry for entry in audit["checks"]}
+
+    assert not audit["errors"]
+    assert not audit["within_workflow_duplicates"]
+    assert "script:train_shards.py" in audit["within_workflow_guards"]
+    assert checks["script:train_shards.py"]["classification"] == "intentional-parity"
+    assert checks["script:train_shards.py"]["scope"] == "within-workflow-guard"
+    assert checks["script:train_shards.py"]["rationale"] == ci_efficiency._KNOWN_INTENTIONAL_REPEATS[(ci_efficiency.VALIDATE_WORKFLOW, "script:train_shards.py")]
+
+
 def test_merged_train_workflow_repeats_are_all_explained_guards(tmp_path: Path) -> None:
     """The merged merge-train workflows' deliberate repeats classify as guards, not duplicates."""
     workflows = tmp_path / "workflows"

@@ -530,6 +530,7 @@ _KNOWN_INTENTIONAL_REPEATS: dict[tuple[str, str], str] = {
     (VALIDATE_WORKFLOW, "frontend-build"): "the frontend job builds for coverage; the bdd job builds the app the live BDD suite serves",
     (VALIDATE_WORKFLOW, "frontend-unit-tests"): "the frontend job runs vitest with coverage (--coverage, maxWorkers=2); the frontend-unit-parity job re-runs the exact merge-queue invocation without coverage to guard parity between PR and train runs",
     (VALIDATE_WORKFLOW, "script:train_evidence.py"): "each validation job emits its own per-job sanitized evidence artifact (distinct --shard and --out) for merge-train triage; the jobs run on independent runners, so one collector per shard is required",
+    (VALIDATE_WORKFLOW, "script:train_shards.py"): "the train-shard-plan job builds one sanitized timing snapshot artifact and the unit/integration shard jobs invoke the helper to select their exact-once partition from that shared snapshot, so the repeat is required",
 }
 
 
