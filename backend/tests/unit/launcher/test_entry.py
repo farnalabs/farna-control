@@ -24,6 +24,7 @@ from unittest.mock import MagicMock
 import pytest
 
 import farna.launcher.entry as entry_module
+import farna.launcher.platform as platform_module
 import farna.launcher.secrets_file as secrets_file_module
 import farna.settings as settings_module
 from farna.launcher.entry import BootError, default_data_dir, resolve_bin_dir, run_start
@@ -1062,8 +1063,9 @@ def test_resolve_bin_dir_param_env_and_default(monkeypatch: pytest.MonkeyPatch, 
     assert resolve_bin_dir() == Path(sys.prefix) / "bundled" / "bin"
 
 
-def test_redis_server_argv_never_carries_the_password(tmp_path: Path) -> None:
+def test_redis_server_argv_never_carries_the_password(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     """The password lives in the 0600 conf file — NEVER on the argv (cmdline)."""
+    monkeypatch.setattr(platform_module, "is_windows", lambda: False)
     password = "sekrit-redis-pw"
     argv = entry_module._redis_server_argv(tmp_path, 16379, password, tmp_path)
     assert Path(argv[0]).name.startswith("redis-server")
@@ -1078,6 +1080,68 @@ def test_redis_server_argv_never_carries_the_password(tmp_path: Path) -> None:
     if os.name == "posix":
         mode = conf_path.stat().st_mode & 0o777
         assert mode == 0o600
+
+
+def test_redis_server_argv_keeps_the_absolute_config_path_on_posix(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """POSIX behaviour is unchanged: argv[1] is the absolute config path."""
+    posix_conf = tmp_path / ".redis-conf-abc123"
+    monkeypatch.setattr(entry_module, "_write_redis_conf", lambda *_args, **_kwargs: posix_conf)
+    monkeypatch.setattr(platform_module, "is_windows", lambda: False)
+
+    argv = entry_module._redis_server_argv(tmp_path, 16379, "pw", tmp_path)
+
+    assert argv[1] == str(posix_conf)
+    assert Path(argv[1]).is_absolute()
+
+
+def test_redis_child_spawns_in_the_data_dir_on_windows(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """FAR-2323: Windows gives the Redis child the data dir as its cwd.
+
+    The relative config name is only openable because the child is spawned
+    there; the pair (cwd, relative argv[1]) is what the MSYS2 runtime resolves.
+    """
+    monkeypatch.setattr(platform_module, "is_windows", lambda: True)
+    from tests.unit.launcher.test_win_acl import install_fake_win_acl
+
+    install_fake_win_acl(monkeypatch)
+
+    child = entry_module._redis_child(LauncherStateLike(), SecretsLike(), tmp_path, tmp_path)
+
+    assert child.cwd_builder is not None
+    assert Path(child.cwd_builder()) == tmp_path
+    argv = child.argv_builder()
+    assert Path(argv[1]).name == argv[1]
+    assert SecretsLike.redis_password not in " ".join(argv)
+
+
+def test_redis_child_keeps_the_launcher_cwd_on_posix(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """POSIX spawning is unchanged: no cwd override, absolute config path."""
+    monkeypatch.setattr(platform_module, "is_windows", lambda: False)
+
+    child = entry_module._redis_child(LauncherStateLike(), SecretsLike(), tmp_path, tmp_path)
+
+    assert child.cwd_builder is None
+    argv = child.argv_builder()
+    assert Path(argv[1]).parent == tmp_path
+
+
+def test_redis_conf_uses_a_relative_dir_on_windows(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """FAR-2323: the same MSYS2 runtime cannot open an absolute `dir` either.
+
+    With the child spawned in the data dir, the relative ``redis`` directory
+    resolves there under the native cwd.
+    """
+    from tests.unit.launcher.test_win_acl import install_fake_win_acl
+
+    monkeypatch.setattr(platform_module, "is_windows", lambda: True)
+    install_fake_win_acl(monkeypatch)
+
+    conf_path = entry_module._write_redis_conf(tmp_path, 16379, "pw")
+
+    lines = conf_path.read_text(encoding="utf-8").splitlines()
+    dir_lines = [line for line in lines if line.startswith("dir ")]
+    assert dir_lines == [f'dir "{entry_module.REDIS_DIR_NAME}"']
+    assert (tmp_path / entry_module.REDIS_DIR_NAME).is_dir()
 
 
 def test_redis_conf_is_swept_with_sigkill_debris(tmp_path: Path) -> None:
@@ -2488,6 +2552,7 @@ def test_head_check_engine_is_pool_less() -> None:
 
 def test_redis_conf_pins_its_working_dir_inside_the_data_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """FAR-2581: without `dir`, Redis used the launching cwd (unwritable cwd = no boot)."""
+    monkeypatch.setattr(platform_module, "is_windows", lambda: False)
     data_dir = tmp_path / "Application Support" / "data"
     data_dir.mkdir(parents=True)
     monkeypatch.chdir(tmp_path)

@@ -337,7 +337,8 @@ def test_bundle_external_downloads_use_bounded_transient_retry_and_checksum_veri
     ]
     assert all('source "$GITHUB_WORKSPACE/.download-verified.sh"' in script for script in download_scripts)
     assert all("download_verified" in script for script in download_scripts)
-    assert text.count("-fsSL --proto") == 1
+    bundle_text = "\n".join(step.get("run", "") for step in steps)
+    assert bundle_text.count("-fsSL --proto") == 1
     assert text.count("--check --strict") >= 2
     assert "--retry 3" not in text
 

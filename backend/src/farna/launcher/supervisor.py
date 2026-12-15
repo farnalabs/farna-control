@@ -154,7 +154,7 @@ from collections import deque
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import IO, Any, NoReturn, Protocol, Self
+from typing import IO, Any, NoReturn, Protocol, Self, cast
 
 from farna.launcher import env_contract, parent_liveness, policy, win_lock
 from farna.launcher.initdb import _sweep_stale_tmp_dirs
@@ -316,6 +316,12 @@ class ChildProcess(Protocol):
 
 
 ChildSpawner = Callable[[list[str], dict[str, str] | None], ChildProcess]
+
+# A spawner that can also set the spawned child's working directory. Only a
+# ChildSpec that declares ``cwd_builder`` needs this shape; the default
+# spawner implements it. A plain two-argument spawner (the test seam most
+# callers pass) stays valid for every spec without a working directory.
+CwdChildSpawner = Callable[[list[str], dict[str, str] | None, str | Path], ChildProcess]
 
 
 @dataclass(frozen=True)
@@ -2633,6 +2639,12 @@ class ChildSpec:
     probe: Callable[[], bool | ProbeOutcome] | None = None
     start_condition: Callable[[], bool] | None = None
     env_builder: Callable[[dict[str, str]], dict[str, str]] | None = None
+    # Optional working directory for the spawned child. None keeps the
+    # launcher's own cwd. The bundled MSYS2 Redis server needs it on Windows:
+    # its runtime cannot open an absolute Windows path handed in argv, so the
+    # config is passed by bare filename and resolved against this cwd
+    # (see entry._redis_child).
+    cwd_builder: Callable[[], str | Path] | None = None
     shutdown_priority: int = 100
     # First teardown signal (SIGINT = PG fast shutdown); escalated to
     # SIGTERM then SIGKILL.
@@ -2952,7 +2964,14 @@ class Supervisor:
     def _spawn_locked(self, child: _Child) -> None:
         argv = child.spec.argv_builder()
         env = child.spec.env_builder(dict(os.environ)) if child.spec.env_builder else None
-        child.process = self._spawner(argv, env)
+        cwd = child.spec.cwd_builder() if child.spec.cwd_builder is not None else None
+        if cwd is None:
+            child.process = self._spawner(argv, env)
+        else:
+            # Declaring a cwd makes the spawner contract three-argument; the
+            # default spawner implements it and only such a spec (the Windows
+            # Redis child) needs it.
+            child.process = cast(CwdChildSpawner, self._spawner)(argv, env, cwd)
         child.next_spawn_at = None
         child.healthy = False
         child.spawned_at = self._clock()
@@ -3304,13 +3323,18 @@ def _resolve_bundled_postgres_version() -> str | None:
     return None
 
 
-def _default_spawner(argv: list[str], env: dict[str, str] | None) -> ChildProcess:
+def _default_spawner(argv: list[str], env: dict[str, str] | None, cwd: str | Path | None = None) -> ChildProcess:
     """Spawn a shim-wrapped child in its own process group (POSIX).
 
     stderr is captured through a bounded, drain-threaded pipe
     (:class:`_TailProcess`) so a crash's real traceback survives into the
     degraded record; stdout stays inherited (service output belongs in the
     launcher log, unbuffered by us).
+
+    ``cwd`` sets the spawned child's working directory (None keeps the
+    launcher's). The POSIX shim inherits it and hands it to the service it
+    spawns; on Windows the argv is unwrapped so it applies to the service
+    directly.
 
     The supervisor DECLARES supervision here: it writes its own pid into
     ``FARNA_CONTROL_SUPERVISED_PARENT`` so the shim arms its parent-death guard
@@ -3325,6 +3349,8 @@ def _default_spawner(argv: list[str], env: dict[str, str] | None) -> ChildProces
         "stderr": subprocess.PIPE,
         "start_new_session": sys.platform != "win32",
     }
+    if cwd is not None:
+        popen_kwargs["cwd"] = os.fspath(cwd)
     if sys.platform == "win32":
         # A new process group lets the Windows teardown target the child tree
         # with CTRL_BREAK_EVENT; the kill-on-close Job Object makes the tree die

@@ -61,7 +61,7 @@ from farna import lifecycle
 from farna.core import cron_helpers
 from farna.core.hitl_manager import AlreadyClaimedError, GateAlreadyDecidedError, GateNotFoundError, HITLManager
 from farna.core.pipeline_engine.executor import PipelineExecutor, SandboxCapacityExceededError
-from farna.core.pipeline_execution import ClaimSupersededError, claim_resume_run_async, claim_run_async, heartbeat_once, mark_complete
+from farna.core.pipeline_execution import ClaimSupersededError, claim_resume_run_async, claim_run_async, heartbeat_once, mark_complete, stale_run_recovery_sweep
 from farna.core.run_admission import evaluate_gate_claim_admission, park_expired_hitl_runs, reconcile_pipeline_slots
 from farna.db.crud.run import create_run, request_cancellation, transition_run
 from farna.db.rls import set_rls_org
@@ -1415,6 +1415,95 @@ async def _age_run_heartbeat(engine: AsyncEngine, org_id: uuid.UUID, run_id: uui
             text("UPDATE runs SET heartbeat_at = now() - interval '2 hours' WHERE id = :rid AND organisation_id = :oid"),
             {"rid": str(run_id), "oid": str(org_id)},
         )
+
+
+# ---------------------------------------------------------------------------
+# The queue-expiry / re-dispatch interleaving (FAR-3295)
+# ---------------------------------------------------------------------------
+async def _set_queue_timeout(engine: AsyncEngine, org_id: uuid.UUID, pipeline_id: uuid.UUID, seconds: int) -> None:
+    async with engine.connect() as conn, conn.begin():
+        await conn.execute(text("SELECT set_config('app.organisation_id', :val, true)"), {"val": str(org_id)})
+        await conn.execute(
+            text("UPDATE pipelines SET queue_timeout_seconds = :t WHERE id = :pid AND organisation_id = :oid"),
+            {"t": seconds, "pid": str(pipeline_id), "oid": str(org_id)},
+        )
+
+
+async def _age_run_created(engine: AsyncEngine, org_id: uuid.UUID, run_id: uuid.UUID, seconds: int) -> None:
+    async with engine.connect() as conn, conn.begin():
+        await conn.execute(text("SELECT set_config('app.organisation_id', :val, true)"), {"val": str(org_id)})
+        await conn.execute(
+            text("UPDATE runs SET created_at = now() - (:s * interval '1 second') WHERE id = :rid AND organisation_id = :oid"),
+            {"s": seconds, "rid": str(run_id), "oid": str(org_id)},
+        )
+
+
+async def _run_error_code_and_heartbeat(engine: AsyncEngine, org_id: uuid.UUID, run_id: uuid.UUID) -> Any:
+    async with engine.connect() as conn:
+        await conn.execute(text("SELECT set_config('app.organisation_id', :val, true)"), {"val": str(org_id)})
+        return (await conn.execute(text("SELECT error_code, heartbeat_at FROM runs WHERE id = :rid AND organisation_id = :oid"), {"rid": str(run_id), "oid": str(org_id)})).one()
+
+
+def _demote_one_run_at_capacity(machine: RunLifecycleMachine) -> uuid.UUID:
+    """Fill the cap-2 pipeline with two running runs, then demote a third for capacity."""
+    first = machine.admit()
+    machine.claim_run(first)
+    second = machine.admit()
+    machine.claim_run(second)
+    assert machine._run(machine.capacity_used()) == _PIPELINE_CAPACITY, "the pipeline must be full before the demote"
+    third = machine.admit()
+    machine.claim_run(third)
+    assert machine._run(machine._status(third)) == lifecycle.STATUS_PENDING, "a claim at cap must be demoted to pending"
+    return third
+
+
+def test_queue_expiry_supersedes_a_capacity_demoted_run(lifecycle_runtime: tuple[_LoopRunner, AsyncEngine]) -> None:
+    """Interleaving: claim, demote for capacity, queue expiry — a finite timeout supersedes.
+
+    Drives the REAL functions against Postgres: a claim at capacity demotes the run
+    ``pending`` with a capacity marker (``_admit_under_capacity``), then the REAL
+    ``stale_run_recovery_sweep`` runs its per-pipeline queue-expiry arm on a pipeline
+    with a finite ``queue_timeout_seconds`` and terminalises the aged run
+    ``rejected`` / ``queue.expired`` — a supersession, never a failure, and never a
+    re-dispatch (the expiry runs before the stranded re-dispatch arm).
+    """
+    runner, engine = lifecycle_runtime
+    observed: set[str] = set()
+    machine = RunLifecycleMachine(runner, engine, observed)
+    demoted = _demote_one_run_at_capacity(machine)
+    code_before, _hb = runner.run(_run_error_code_and_heartbeat(engine, machine.org_id, demoted))
+    assert code_before in {"pipeline_capacity", "org_capacity_limited"}, code_before
+
+    runner.run(_set_queue_timeout(engine, machine.org_id, machine.pipeline_id, 600))
+    runner.run(_age_run_created(engine, machine.org_id, demoted, 700))
+    runner.run(stale_run_recovery_sweep(engine, checkpoint_schema_present=False))
+
+    assert runner.run(machine._status(demoted)) == lifecycle.STATUS_REJECTED, "an aged capacity-queued run past a finite timeout must be superseded"
+    code_after, _hb2 = runner.run(_run_error_code_and_heartbeat(engine, machine.org_id, demoted))
+    assert code_after == "queue.expired", code_after
+
+
+def test_null_queue_timeout_leaves_a_demoted_run_redispatchable(lifecycle_runtime: tuple[_LoopRunner, AsyncEngine]) -> None:
+    """Interleaving: claim, demote for capacity, then re-dispatch under a NULL timeout.
+
+    A pipeline with a NULL ``queue_timeout_seconds`` is the deliberately-unbounded
+    queue: the SAME sweep neither expires the aged demoted run (no timeout) nor
+    strand it — the stranded re-dispatch arm refreshes its heartbeat so it stays
+    queued and re-dispatchable once capacity frees.
+    """
+    runner, engine = lifecycle_runtime
+    observed: set[str] = set()
+    machine = RunLifecycleMachine(runner, engine, observed)
+    demoted = _demote_one_run_at_capacity(machine)
+    runner.run(_age_run_created(engine, machine.org_id, demoted, 700))
+    runner.run(_age_run_heartbeat(engine, machine.org_id, demoted))
+    _code, heartbeat_before = runner.run(_run_error_code_and_heartbeat(engine, machine.org_id, demoted))
+
+    runner.run(stale_run_recovery_sweep(engine, checkpoint_schema_present=False))
+
+    assert runner.run(machine._status(demoted)) == lifecycle.STATUS_PENDING, "a NULL queue timeout must not expire the run"
+    _code2, heartbeat_after = runner.run(_run_error_code_and_heartbeat(engine, machine.org_id, demoted))
+    assert heartbeat_after > heartbeat_before, "the stranded re-dispatch must refresh the run's heartbeat (re-dispatchable)"
 
 
 # ---------------------------------------------------------------------------

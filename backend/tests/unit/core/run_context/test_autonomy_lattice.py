@@ -399,7 +399,7 @@ def test_recommendation_above_the_ceiling_is_clamped_and_flagged_for_the_audit()
 async def test_a_clamped_recommendation_emits_the_audit_event_and_a_granted_one_does_not() -> None:
     """The ``clamped`` flag is exactly what drives the clamp audit emission."""
     emitter = AsyncMock()
-    with patch("farna.core.pipeline_engine.node_runner.emit_autonomy_clamp_telemetry", new=emitter):
+    with patch("farna.core.pipeline_engine.node_hitl.emit_autonomy_clamp_telemetry", new=emitter):
         granted = AutonomyResolution(effective=_NOTIFY, requested=_NOTIFY, ceiling=_FULLY, clamped=False)
         await _emit_autonomy_clamp_event(session_factory=None, org_id=None, run_id=None, pipeline_id=None, review_id="gate", resolution=granted)
         assert emitter.await_count == 0

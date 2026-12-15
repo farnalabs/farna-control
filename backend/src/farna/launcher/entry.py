@@ -1020,8 +1020,14 @@ def _postgres_child(launcher_state: Any, pgdata: Path, bin_dir: Path, knobs: Any
 
 
 def _redis_child(launcher_state: Any, secrets: Any, bin_dir: Path, data_dir: Path) -> Any:
+    from farna.launcher.platform import is_windows
     from farna.launcher.supervisor import ChildSpec
 
+    # POSIX launches the bundled redis-server with an absolute config path and
+    # the launcher's cwd. Windows now launches the native GarnetServer (see
+    # _garnet_server_argv), which takes an absolute path and needs no MSYS
+    # workaround; the data-dir cwd override stays as a harmless safety net so
+    # any file the process writes stays inside the data dir.
     return ChildSpec(
         name="redis",
         # The password lives in a per-boot 0600 config file, NEVER on the
@@ -1029,6 +1035,7 @@ def _redis_child(launcher_state: Any, secrets: Any, bin_dir: Path, data_dir: Pat
         argv_builder=lambda: _redis_server_argv(bin_dir, launcher_state.redis_port, secrets.redis_password, data_dir),
         probe=_redis_ping_probe(bin_dir, launcher_state.redis_port, secrets.redis_password),
         env_builder=_bundled_service_env,
+        cwd_builder=(lambda: data_dir) if is_windows() else None,
         shutdown_priority=2,
     )
 
@@ -1036,10 +1043,13 @@ def _redis_child(launcher_state: Any, secrets: Any, bin_dir: Path, data_dir: Pat
 def _redis_server_argv(bin_dir: Path, port: int, password: str, data_dir: Path) -> list[str]:
     """Build the bundled Redis-compatible server invocation.
 
-    POSIX launches ``redis-server`` with a Redis config; Windows launches
-    ``GarnetServer`` with a Garnet JSON config. The password lives
-    in the per-boot 0600 config file, NEVER on argv (argv is world-readable via
-    ``/proc/<pid>/cmdline``).
+    Windows launches the native ``GarnetServer`` with a Garnet config; POSIX
+    launches ``redis-server`` with a Redis config file. Windows hands Garnet an
+    absolute config path (no MSYS workaround needed); the Redis child on POSIX
+    also keeps its absolute config path. The password lives in the per-boot
+    0600 config file, NEVER on argv (argv is world-readable via
+    ``/proc/<pid>/cmdline``). ``argv[0]`` is a native executable path
+    everywhere - the OS loader needs it as one.
     """
     from farna.launcher.initdb import _binary
     from farna.launcher.platform import is_windows
@@ -1082,20 +1092,27 @@ def _write_redis_conf(data_dir: Path, port: int, password: str) -> Path:
     import secrets as secrets_module
 
     from farna.db.bootstrap import _write_env_file
-    from farna.launcher.supervisor import REDIS_CONF_PREFIX
 
     # FAR-2581: pin Redis's working directory inside the data dir. Without a
     # ``dir`` directive Redis uses the launching process's cwd for any file it
     # writes, so `farna-control start` run from an unwritable/unreadable cwd
     # (another user's home, /) failed to boot the bundled Redis.
+    # FAR-2323: on Windows the MSYS2 Valkey cannot open an absolute Windows
+    # path (or '/c/...' rewrite) in ``dir`` either; its spawned cwd is the data
+    # dir, so the relative REDIS_DIR_NAME resolves there. POSIX keeps the
+    # absolute path unchanged.
+    from farna.launcher.platform import is_windows
+    from farna.launcher.supervisor import REDIS_CONF_PREFIX
+
     redis_dir = data_dir / REDIS_DIR_NAME
     redis_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+    dir_value = REDIS_DIR_NAME if is_windows() else str(redis_dir)
     content = "\n".join(
         [
             f"port {port}",
             f"bind {POSTGRES_HOST}",
             f"requirepass {password}",
-            f"dir {_redis_quote(str(redis_dir))}",
+            f"dir {_redis_quote(dir_value)}",
             'save ""',
             "appendonly no",
             "",
@@ -1106,8 +1123,6 @@ def _write_redis_conf(data_dir: Path, port: int, password: str) -> Path:
     # 0600 is a no-op on Windows; the Redis config carries requirepass, so give
     # it the same owner-only, non-inherited DACL the other credential files get
     # See FAR-3123. Lazy import: entry imports only env_safety at module level.
-    from farna.launcher.platform import is_windows
-
     if is_windows():
         from farna.launcher import win_acl
 
