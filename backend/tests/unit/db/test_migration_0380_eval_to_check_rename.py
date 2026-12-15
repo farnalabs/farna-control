@@ -166,3 +166,30 @@ def test_every_raw_execute_call_has_a_migration_gate_class() -> None:
             classified = "migration-gate:" in lines[probe]
             probe -= 1
         assert classified, f"unclassified raw SQL at line {index + 1}: {lines[index].strip()}"
+
+
+def test_downgrade_restores_check_json_keys_to_eval(monkeypatch: pytest.MonkeyPatch) -> None:
+    module = _load_migration()
+    params_seen: list[dict[str, str]] = []
+
+    class _ParamConn:
+        def execute(self, statement: Any, params: Any = None) -> _FakeResult:
+            if params:
+                params_seen.append(params)
+            return _FakeResult()
+
+    class _ParamOp:
+        def get_bind(self) -> _ParamConn:
+            return _ParamConn()
+
+    monkeypatch.setattr(module, "op", _ParamOp())
+
+    module.downgrade()
+
+    pairs = {(entry["old"], entry["new"]) for entry in params_seen if "old" in entry and "new" in entry}
+    expected_keys = ("check_definitions", "check_condition", "check_name", "check_before_interrupt")
+    for key in expected_keys:
+        old_key = f'"{key}"'
+        new_key = f'"{key.replace("check", "eval", 1)}"'
+        assert (old_key, new_key) in pairs
+    assert all(old != new for old, new in pairs)

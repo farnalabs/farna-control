@@ -226,7 +226,7 @@ def _rename_named_objects(
     token_sql = _token_rename_sql(replacements)
     conn.execute(  # migration-gate: additive-sql
         sa.text(
-            "DO $$ DECLARE r record; nn text; BEGIN "  # nosec B608 - internal rename constants only
+            "DO $$ DECLARE r record; nn text; BEGIN "  # noqa: S608  # nosec B608 - internal rename constants only
             "FOR r IN SELECT conrelid::regclass::text AS tbl, conname FROM pg_constraint "
             "WHERE connamespace='public'::regnamespace " + _exclude_clause("conname", exclude) + "LOOP "
             f"nn := r.conname; {token_sql}"
@@ -238,7 +238,7 @@ def _rename_named_objects(
     )
     conn.execute(  # migration-gate: additive-sql
         sa.text(
-            "DO $$ DECLARE r record; nn text; BEGIN "  # nosec B608 - internal rename constants only
+            "DO $$ DECLARE r record; nn text; BEGIN "  # noqa: S608  # nosec B608 - internal rename constants only
             "FOR r IN SELECT c.relname FROM pg_class c "
             "JOIN pg_namespace n ON n.oid = c.relnamespace "
             "WHERE n.nspname='public' AND c.relkind='i' " + _exclude_clause("c.relname", exclude) + "LOOP "
@@ -260,7 +260,7 @@ def _replace_check_value(conn: sa.Connection, table: str, constraint: str, old: 
     """
     conn.execute(  # migration-gate: additive-sql
         sa.text(
-            "DO $$ DECLARE d text; BEGIN "  # nosec B608 - internal rename constants only
+            "DO $$ DECLARE d text; BEGIN "  # noqa: S608  # nosec B608 - internal rename constants only
             "SELECT pg_get_constraintdef(oid) INTO d FROM pg_constraint "
             f"WHERE conrelid='{table}'::regclass AND conname='{constraint}'; "
             f"IF d IS NOT NULL AND position('{old}' in d) > 0 THEN "
@@ -280,7 +280,7 @@ def _rename_json_keys(conn: sa.Connection, table: str, column: str, src: str, ds
     for key in keys:
         conn.execute(  # migration-gate: data-only
             sa.text(
-                "UPDATE public."  # nosec B608 - identifiers validated, :old/:new bound
+                "UPDATE public."  # noqa: S608  # nosec B608 - identifiers validated, :old/:new bound
                 f"{tbl} SET {col} = replace({col}::text, :old, :new)::{cast} "
                 f"WHERE {col} IS NOT NULL AND position(:old in {col}::text) > 0"
             ),
@@ -293,6 +293,7 @@ def column_type(column: str) -> str:  # pragma: no cover - constant helper
 
 
 _GRAPH_KEYS = ("eval_definitions", "eval_condition", "eval_name", "eval_before_interrupt")
+_CHECK_GRAPH_KEYS = tuple(key.replace("eval", "check", 1) for key in _GRAPH_KEYS)
 
 
 def upgrade() -> None:
@@ -332,10 +333,10 @@ def downgrade() -> None:
     conn = op.get_bind()
 
     # Reverse the JSON key backfills first (tables still carry their new names).
-    _rename_json_keys(conn, "pipelines", "graph_nodes_json", "check", "eval", _GRAPH_KEYS)
-    _rename_json_keys(conn, "pipeline_snapshots", "graph_json", "check", "eval", _GRAPH_KEYS)
-    _rename_json_keys(conn, "pipeline_edges", "hitl_review_config", "check", "eval", _GRAPH_KEYS)
-    _rename_json_keys(conn, "library_primitives", "content_json", "check", "eval", ("eval_definitions",))
+    _rename_json_keys(conn, "pipelines", "graph_nodes_json", "check", "eval", _CHECK_GRAPH_KEYS)
+    _rename_json_keys(conn, "pipeline_snapshots", "graph_json", "check", "eval", _CHECK_GRAPH_KEYS)
+    _rename_json_keys(conn, "pipeline_edges", "hitl_review_config", "check", "eval", _CHECK_GRAPH_KEYS)
+    _rename_json_keys(conn, "library_primitives", "content_json", "check", "eval", ("check_definitions",))
 
     # Reverse the evidence key prefix and producer/subject vocabulary.
     conn.execute(sa.text("UPDATE public.evidence SET key = 'eval_' || substr(key, 7) WHERE key LIKE 'check!_%' ESCAPE '!'"))  # migration-gate: data-only
