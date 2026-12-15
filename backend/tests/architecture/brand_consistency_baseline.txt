@@ -1047,3 +1047,8 @@ backend/tests/docker/test_two_runners_capacity_e2e.py	1
 # RFC 9457 internal problem-type namespace pinned on the wire (the same frozen
 # `urn:problem:modulo:*` namespace as FAR-2992), not brand copy.
 backend/tests/unit/scim/test_scim_media_and_errors.py	1
+
+# Added for the five-layer flag-model composition test: `urn:problem:modulo:`
+# is the RFC 9457 internal problem-type namespace pinned on the wire (the same
+# frozen `urn:problem:modulo:*` namespace as FAR-2992), not brand copy.
+backend/tests/integration/test_flag_model_composition.py	1
