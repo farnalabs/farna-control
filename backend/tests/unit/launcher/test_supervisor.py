@@ -1777,7 +1777,7 @@ def test_child_shim_main_passes_pythonhome_to_the_service_child(
 
     result = supervisor_module.child_shim_main(
         [
-            "modulo-child-shim",
+            "farna-child-shim",
             "--parent-pid",
             str(os.getpid()),
             "--parent-starttime",
