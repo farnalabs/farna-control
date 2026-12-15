@@ -18,7 +18,7 @@ bdd:
 depends-on:
   - feat-sso
   - feat-teams-org-entity
-status: partial
+status: covered
 ---
 
 # SCIM 2.0 Provisioning
@@ -64,12 +64,12 @@ RLS and is audited fail-closed (ADR 047).
       capabilities truthfully: `patch` supported, `bulk` / `sort` / `etag` /
       `changePassword` not, `filter` supported with `maxResults: 100`, and a
       Bearer authentication scheme
-      <!-- behaviour: scim-provisioning-02 | tests: none -->
+      <!-- behaviour: scim-provisioning-02 | tests: backend/tests/unit/scim/test_scim_provisioning.py::test_service_provider_config_returns_patch_supported, backend/tests/unit/scim/test_scim_provisioning.py::test_capability_document_declares_unsupported_features -->
 - [x] `GET /scim/v2/Users` returns a SCIM `ListResponse`
       (`totalResults` / `itemsPerPage` / `startIndex` / `Resources`), paginated
       by `startIndex` (>= 1) and `count` (1–100, default 20) with an optional
       SCIM `filter`; `GET /scim/v2/Groups` mirrors it for teams
-      <!-- behaviour: scim-provisioning-03 | tests: none -->
+      <!-- behaviour: scim-provisioning-03 | tests: backend/tests/unit/scim/test_scim_provisioning.py::test_list_users_returns_scim_list_response, backend/tests/unit/scim/test_scim_provisioning.py::test_list_groups_returns_scim_list_response, backend/tests/unit/scim/test_scim_provisioning.py::test_filter_by_email_returns_matching, backend/tests/unit/scim/test_scim_provisioning.py::test_filter_no_match_returns_empty, backend/tests/unit/scim/test_scim_provisioning.py::test_groups_filter_no_match, backend/tests/unit/scim/test_scim_provisioning.py::test_second_page_returns_empty, backend/tests/unit/scim/test_scim_provisioning.py::test_count_exceeds_max_returns_400_invalid_value, backend/tests/unit/scim/test_scim_provisioning.py::test_count_zero_returns_400_invalid_value -->
 - [x] `POST /scim/v2/Users` JIT-provisions a Farna Control user: a brand-new account is
       created with `auth_provider="scim"`, a NULL `password_hash` (a
       password login on a SCIM account is 401 by design) and an org membership
@@ -95,7 +95,7 @@ RLS and is audited fail-closed (ADR 047).
       lockout is 409 with the guard's reason, and an unverifiable guard is 503
       (never a silent success that locks the org out)
       (`assert_not_last_admin`, `_resolve_scim_admin_caller`)
-      <!-- behaviour: scim-provisioning-06 | tests: none -->
+      <!-- behaviour: scim-provisioning-06 | tests: backend/tests/unit/scim/test_scim_provisioning.py::test_delete_without_an_active_admin_returns_409, backend/tests/unit/scim/test_scim_provisioning.py::test_replace_deactivate_without_an_active_admin_returns_409, backend/tests/unit/scim/test_scim_provisioning.py::test_patch_deactivate_without_an_active_admin_returns_409, backend/tests/unit/scim/test_scim_provisioning.py::test_last_admin_lockout_returns_409_with_guard_reason, backend/tests/unit/scim/test_scim_provisioning.py::test_unverifiable_last_admin_guard_returns_503 -->
 - [x] `POST /scim/v2/Groups` maps an IdP group to a Farna Control team (duplicate
       `displayName` → 409) and syncs its initial members; `PATCH`/`PUT`
       `/scim/v2/Groups/{group_id}` add/remove members and rename the team, and
@@ -110,7 +110,7 @@ RLS and is audited fail-closed (ADR 047).
       group equivalents; FAR-1472), attributed to that same resolved admin
       authority - a provisioning change that lands without an audit event fails
       the response rather than mutating membership unattributably
-      <!-- behaviour: scim-provisioning-08 | tests: none -->
+      <!-- behaviour: scim-provisioning-08 | tests: backend/tests/unit/scim/test_scim_mutation_audit.py::test_create_user, backend/tests/unit/scim/test_scim_mutation_audit.py::test_put_user, backend/tests/unit/scim/test_scim_mutation_audit.py::test_patch_user, backend/tests/unit/scim/test_scim_mutation_audit.py::test_delete_user, backend/tests/unit/scim/test_scim_mutation_audit.py::test_create_group, backend/tests/unit/scim/test_scim_mutation_audit.py::test_replace_group, backend/tests/unit/scim/test_scim_mutation_audit.py::test_patch_group, backend/tests/unit/scim/test_scim_mutation_audit.py::test_delete_group, backend/tests/unit/scim/test_scim_mutation_audit.py::test_forced_append_failure_aborts_the_transaction -->
 - [x] Database failures on the mutating routes map to honest SCIM status codes
       instead of a generic 500: `ProgrammingError` (missing migration) → 501,
       `IntegrityError` → 409 and other `SQLAlchemyError` → 503 - except a
@@ -146,6 +146,18 @@ RLS and is audited fail-closed (ADR 047).
 
 ## QA History
 
+- 2026-12-15: **Improve Architecture product-map walk** - bound the four
+  remaining frozen SCIM behaviours (`scim-provisioning-02`, `-03`, `-06`,
+  `-08`) to proving tests and cleared their shrink-only baseline entries.
+  `ServiceProviderConfig` binds to the capability-document tests; list
+  pagination/filter behaviour binds to the Users/Groups list and pagination
+  edge-case tests (the list tests now also pin `itemsPerPage` / `startIndex`);
+  the audit behaviour binds to the mutation-audit suite. Added real coverage for
+  the two unproven last-admin guard legs through delete, replace and patch: a
+  `LastAdminLockoutError` returns 409 with the guard's reason and a guard
+  `LastAdminLockoutUnavailableError` returns 503 without deactivating, plus
+  audit-event tests for PUT user and PUT/PATCH/DELETE group so every user/group
+  mutation route is proven to write its inline machine event.
 - 2026-11-30: **FAR-2956 disabled-by-default switch.** Duncan's decision: SCIM
   is not ready and was being advertised. The router is now mounted only when
   `FARNA_CONTROL_SCIM_ENABLED=true`, so the `/scim/v2/...` paths are absent from

@@ -74,7 +74,7 @@ def create_team_pipeline(name: str, visibility: str, team_name: str, request, ct
     team_id = uuid.UUID(ctx["teams"].get(team_name, {}).get("id", str(uuid.uuid4())))
     mock_pipeline = _make_mock_pipeline_full(name=name, visibility=visibility, owner_team_id=team_id)
     with (
-        patch("farna.api.routes.pipelines.create_pipeline", return_value=mock_pipeline),
+        patch("farna.api.routes.pipelines.create_pipeline_idempotent", return_value=(mock_pipeline, False)),
         patch("farna.api.routes.pipelines.set_rls_org"),
         patch("farna.api.routes.pipelines.set_rls_user_context"),
     ):

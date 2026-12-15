@@ -757,22 +757,6 @@
       "entry": "docs/product-map/auth/saml-integration.md",
       "reason": "behaviour text names no test; only code paths (or nothing) are cited"
     },
-    "scim-provisioning-02": {
-      "entry": "docs/product-map/auth/scim-provisioning.md",
-      "reason": "behaviour text names no test; only code paths (or nothing) are cited"
-    },
-    "scim-provisioning-03": {
-      "entry": "docs/product-map/auth/scim-provisioning.md",
-      "reason": "behaviour text names no test; only code paths (or nothing) are cited"
-    },
-    "scim-provisioning-06": {
-      "entry": "docs/product-map/auth/scim-provisioning.md",
-      "reason": "behaviour text names no test; only code paths (or nothing) are cited"
-    },
-    "scim-provisioning-08": {
-      "entry": "docs/product-map/auth/scim-provisioning.md",
-      "reason": "behaviour text names no test; only code paths (or nothing) are cited"
-    },
     "snapshot-versioning-01": {
       "entry": "docs/product-map/pipelines/snapshot-versioning.md",
       "reason": "behaviour text names no test; only code paths (or nothing) are cited"

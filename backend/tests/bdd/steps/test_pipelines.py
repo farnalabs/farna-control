@@ -286,9 +286,9 @@ def crud_post_pipeline(client, url: str, name: str, request: pytest.FixtureReque
 
     mock_pipeline = make_mock_pipeline(name=name)
     patcher = patch(
-        "farna.api.routes.pipelines.create_pipeline",
+        "farna.api.routes.pipelines.create_pipeline_idempotent",
         new_callable=AsyncMock,
-        return_value=mock_pipeline,
+        return_value=(mock_pipeline, False),
     )
     patcher.start()
     patches.append(patcher)
@@ -739,9 +739,9 @@ def validation_valid_minimal(client, request: pytest.FixtureRequest, patches: li
 
     mock_pipeline = make_mock_pipeline(name="single-llm-pipeline")
     patcher = patch(
-        "farna.api.routes.pipelines.create_pipeline",
+        "farna.api.routes.pipelines.create_pipeline_idempotent",
         new_callable=AsyncMock,
-        return_value=mock_pipeline,
+        return_value=(mock_pipeline, False),
     )
     patcher.start()
     patches.append(patcher)
