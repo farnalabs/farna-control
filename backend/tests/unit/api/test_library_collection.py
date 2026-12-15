@@ -156,6 +156,19 @@ def _build_client_default_flags(principal: AuthenticatedPrincipal) -> tuple[Test
     return test_client, mock_session
 
 
+@pytest.fixture(autouse=True)
+def _clear_feature_flag_overrides() -> Generator[None, None, None]:
+    """Clear the class-level ``FeatureFlagRegistry._overrides`` per test.
+
+    ``_build_client`` enables ``library_collection`` via ``set_override``,
+    which writes the process-global map; without this teardown the override
+    leaks into later test modules in the same pytest worker.
+    """
+    FeatureFlagRegistry._overrides.clear()
+    yield
+    FeatureFlagRegistry._overrides.clear()
+
+
 @pytest.fixture
 def client() -> Generator[TestClient, None, None]:
     test_client, _ = _build_client(_principal())
