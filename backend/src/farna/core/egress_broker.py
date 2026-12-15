@@ -29,7 +29,6 @@ _log = logging.getLogger(__name__)
 
 __all__ = [
     "EGRESS_TOKEN_DENIAL_REASONS",
-    "EGRESS_TOKEN_DENIED_EVENT_TYPE",
     "inspect_container_snapshot_for_provider_credentials",
     "reset_default_egress_broker",
 ]
@@ -58,8 +57,6 @@ EGRESS_TOKEN_DENIAL_REASONS: frozenset[str] = frozenset(
         DENIAL_WRONG_AUDIENCE,
     }
 )
-EGRESS_TOKEN_DENIED_EVENT_TYPE = "egress.broker_token_denied"
-
 ERROR_CODE_PROVIDER_CREDENTIAL_IN_CONTAINER = "egress.provider_credential_in_container"
 ERROR_CODE_BROKER_UNAVAILABLE = "egress.broker_unavailable"
 ERROR_CODE_TOKEN_DENIED = "egress.broker_token_denied"

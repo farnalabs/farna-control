@@ -1,13 +1,13 @@
-"""Per-agent Model Backend env-var bindings (FAR-592 / D6).
+"""Per-agent Model Backend credential bindings (FAR-592 / D6).
 
-A binding injects one decrypted Model Backend credential field into the
-agent's runner env under a named env var at provision time:
+A binding resolves one decrypted Model Backend credential field for a run:
 ``{backend X, target_env_var="OPENCODE_API_KEY", source_field="api_key"}``.
+The resolved credential is bound host-side on the egress broker behind the
+per-run broker token; the job container receives only that token.
 
-Standing-credential posture (ADR 029 amendment): the injected value is a
-user-configured credential readable by the agent's own code — that is the
-feature's purpose. Mitigations: reserved-var exclusion, audit-logged
-resolutions (never values), and a real FK so a bound backend cannot be deleted.
+Standing-credential posture: resolution happens host-side at provision time.
+Mitigations: reserved-var exclusion, audit-logged resolutions (never values),
+and a real FK so a bound backend cannot be deleted.
 
 The hub driven here is a FRESH, short-lived :class:`ModelBackendHub` per
 provisioning — the documented one-instance-per-run contract — resolving ONLY

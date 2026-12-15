@@ -1965,6 +1965,7 @@ async def run_bundled_runner_node(
             files={
                 **decode_context_files_for_inspection(context_files),
                 "/home/user/prompt.md": rendered_prompt,
+                "/home/user/input.json": input_json,
             },
             secret_values=collect_provider_secret_values(resolved_runner_bindings),
         )
