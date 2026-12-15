@@ -28,7 +28,8 @@ __all__ = [
 EVIDENCE_PACK_VERSION = "1"
 
 #: The pack format versions this build can verify. A pack whose signed
-#: ``manifest.pack_version`` is not a string in this set is refused as
+#: ``manifest.pack_version`` - or whose top-level envelope's ``pack_version``,
+#: when the envelope declares one - is not a string in this set is refused as
 #: ``unchecked`` by both the platform verifier and the standalone script, never
 #: attempted against a different format's checks. The set is a single membership
 #: check today but exists so a future format is a data change, not a second code

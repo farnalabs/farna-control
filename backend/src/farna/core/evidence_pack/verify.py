@@ -21,8 +21,9 @@ Every result also carries an explicit ``outcome`` (FAR-2813). Only
 ``OUTCOME_VERIFIED`` is a positive verdict; an input the verifier cannot check
 (an unknown key id, malformed or oversize input, an unusable key, an unsupported
 or non-string pack format version on a signed pack) reads ``OUTCOME_UNCHECKED``
-and an artefact with no signature reads ``OUTCOME_UNSIGNED`` (even when its
-format version is unsupported) — never ``OUTCOME_VERIFIED``. A well-formed,
+and an artefact with no signature value (no signature block, or a ``value`` that
+is not a non-empty string) reads ``OUTCOME_UNSIGNED`` (even when its format
+version is unsupported) — never ``OUTCOME_VERIFIED``. A well-formed,
 correctly signed pack whose own signed audit-chain outcome is not valid reads
 ``OUTCOME_NOT_VERIFIED``: its integrity is intact but the evidence it carries is
 not a verified one, so it must not be shown as green.
@@ -179,7 +180,7 @@ def verify_evidence_pack(pack: Mapping[str, Any], *, public_key_pem: str) -> Off
     manifest_errors = _validate_manifest(manifest)
     errors.extend(manifest_errors)
     manifest_ok = not manifest_errors
-    envelope_version_errors = _envelope_pack_version_errors(pack)
+    envelope_version_errors = _envelope_pack_version_errors(pack, manifest)
     errors.extend(envelope_version_errors)
     envelope_version_ok = not envelope_version_errors
 
@@ -247,11 +248,14 @@ def _classify_outcome(
     absent, malformed or oversize reads ``unchecked`` — unavailability is never
     upgraded to a tampering accusation, and never to ``verified``.
 
-    Precedence: a pack with no usable signature is ``unsigned`` first, even when
-    its declared format version is unsupported, so it is never ``unchecked`` and
-    never ``verified``. A signed pack whose manifest fails validation or whose
-    envelope declares an unsupported format version is ``unchecked`` - an
-    unrecognised version is not a tampering claim.
+    Precedence: the unsigned check is ``_has_signature_value`` - a pack whose
+    signature block is absent or not an object, or whose ``value`` is not a
+    non-empty string, carries no signature value and is ``unsigned`` first, even
+    when its declared format version is unsupported, so it is never ``unchecked``
+    and never ``verified``. A pack with a present non-empty signature value is
+    NOT unsigned: one whose manifest fails validation or whose envelope declares
+    an unsupported format version is ``unchecked`` (an unrecognised version is not
+    a tampering claim), and one whose body was tampered with is ``tampered``.
     """
     if not _has_signature_value(pack):
         return OUTCOME_UNSIGNED
@@ -375,7 +379,7 @@ def _pack_version_errors(manifest: Mapping[str, Any]) -> list[str]:
     return _pack_version_field_errors(manifest, "manifest")
 
 
-def _envelope_pack_version_errors(pack: Mapping[str, Any]) -> list[str]:
+def _envelope_pack_version_errors(pack: Mapping[str, Any], manifest: Mapping[str, Any]) -> list[str]:
     """Validate the top-level envelope's ``pack_version`` when it declares one.
 
     The exported pack carries ``pack_version`` both at the top level and inside
@@ -383,7 +387,13 @@ def _envelope_pack_version_errors(pack: Mapping[str, Any]) -> list[str]:
     envelope declares an unsupported or non-string version is still not this
     build's format, so it is refused as ``unchecked`` under the same
     string-membership rule. An absent envelope field relies on the manifest.
+
+    Checked only when the manifest's own ``pack_version`` is valid: when both
+    carry the same unsupported value the manifest error already refuses the pack,
+    and a second near-identical envelope error would be double-reporting.
     """
+    if _pack_version_errors(manifest):
+        return []
     return _pack_version_field_errors(pack, "envelope")
 
 

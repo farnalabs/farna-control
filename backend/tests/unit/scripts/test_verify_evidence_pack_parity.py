@@ -296,6 +296,22 @@ def _fixture_non_string_envelope_pack_version() -> tuple[str, str, dict[str, Any
     return json.dumps(pack), public_pem, pack
 
 
+def _fixture_unsupported_version_in_both() -> tuple[str, str, dict[str, Any] | None]:
+    """FAR-3277: manifest and envelope both declare ``"2"`` - refused once.
+
+    The manifest is mutated and re-signed, and the envelope carries the same
+    unsupported value. The refusal must name the manifest version only, with no
+    second near-identical envelope error.
+    """
+    api = _api()
+    private_pem, public_pem = api.generate_keypair()
+    pack = _build_pack(private_pem)
+    pack["manifest"]["pack_version"] = "2"
+    pack["signature"] = api.sign_manifest(pack["manifest"], private_pem)
+    pack["pack_version"] = "2"
+    return json.dumps(pack), public_pem, pack
+
+
 def _fixture_gapped_run_chain() -> tuple[str, str, dict[str, Any] | None]:
     private_pem, public_pem = _api().generate_keypair()
     events = _linked_events(2)
@@ -411,6 +427,7 @@ _CASES = [
     pytest.param(_fixture_float_one_pack_version, id="float-one-pack-version"),
     pytest.param(_fixture_unsupported_envelope_pack_version, id="unsupported-envelope-pack-version"),
     pytest.param(_fixture_non_string_envelope_pack_version, id="non-string-envelope-pack-version"),
+    pytest.param(_fixture_unsupported_version_in_both, id="unsupported-version-in-both"),
     pytest.param(_fixture_gapped_run_chain, id="gapped-run-chain"),
     pytest.param(_fixture_truncated_pack, id="truncated-pack"),
     pytest.param(_fixture_truncation_anchor_mismatch, id="truncation-anchor-mismatch"),
@@ -532,6 +549,29 @@ def test_unrecognised_pack_version_reads_unchecked_in_both_verifiers(build_fixtu
     standalone = json.loads(completed.stdout)
     assert completed.returncode == 2, completed.stderr
     assert standalone["outcome"] == "unchecked"
+
+
+def test_the_same_bad_version_in_both_places_is_reported_once(tmp_path: Path) -> None:
+    """FAR-3277: the same unsupported version in manifest and envelope reports one error.
+
+    Both verifiers must agree: the manifest's pack_version error refuses the pack
+    and the envelope check is suppressed, so no second near-identical error is
+    emitted.
+    """
+    api = _api()
+    pack_text, key_text, pack_obj = _fixture_unsupported_version_in_both()
+    assert pack_obj is not None
+    pack_path, key_path = _write_inputs(tmp_path, pack_text, key_text)
+
+    platform_result = api.verify_evidence_pack(pack_obj, public_key_pem=key_text)
+    version_errors = [message for message in platform_result.errors if "pack_version" in message]
+    assert version_errors == ["manifest 'pack_version' must be a supported version string (supported: 1); got '2'"]
+
+    completed = _run_script(pack_path, key_path, "--json")
+    standalone = json.loads(completed.stdout)
+    assert completed.returncode == 2, completed.stderr
+    assert standalone["outcome"] == "unchecked"
+    assert standalone["errors"] == list(platform_result.errors)
 
 
 @pytest.mark.parametrize(

@@ -7,10 +7,12 @@ Two commands:
   the signature (authorship), re-derives every file digest, and re-verifies the
   embedded audit chain. The manifest's `pack_version` (and the pack envelope's,
   when present) is enforced: it must be a string in the supported set (currently
-  `"1"`), and an unsupported or non-string version is refused as `2` unchecked.
-  The exit code follows the outcome: 0 verified, 1 tampered, 2 unchecked
-  (including an unsupported or non-string pack format version on a signed pack),
-  3 unsigned, 4 outcome not verified (see the command help).
+  `"1"`). For a signed pack, an unsupported or non-string version is refused as
+  `2` unchecked; an unsigned pack (no non-empty signature value) reads `3`
+  unsigned first, even when its version is unsupported. The exit code follows
+  the outcome: 0 verified, 1 tampered, 2 unchecked (including an unsupported or
+  non-string pack format version on a signed pack), 3 unsigned, 4 outcome not
+  verified (see the command help).
 * ``farna-control evidence public-key`` — print the instance's verification key (the
   same key published by the admin verification-key endpoint and embedded in
   every exported pack). On a native install the launcher mints this key on first

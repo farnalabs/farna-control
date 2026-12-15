@@ -32,8 +32,9 @@ It implements exactly the checks and the outcome/exit-code contract of
 Only ``verified`` is a positive verdict. An input the verifier cannot check (an
 unknown key id, malformed/oversize input, an unusable key, an unsupported or
 non-string pack format version on a signed pack) reads ``unchecked``; an artefact
-with no signature reads ``unsigned`` (even when its format version is
-unsupported, because the missing signature is checked first); and an intact
+with no signature value (no signature block, or a ``value`` that is not a
+non-empty string) reads ``unsigned`` (even when its format version is
+unsupported, because the signature-value check runs first); and an intact
 artefact whose own signed audit chain does not declare the evidence verified
 reads ``outcome_not_verified``. The verifier never raises on hostile input.
 
@@ -154,16 +155,19 @@ EXIT_SELF_CHECK_INCOMPLETE = 7
 TOOL_VERSION = "1.2.0"
 
 #: The evidence-pack format this verifier's checks are written against
-#: (``manifest.pack_version``). ``--self-check`` reports it as a fact about this
-#: build, and it is ENFORCED: a pack whose ``pack_version`` is not a string in
-#: :data:`SUPPORTED_PACK_VERSIONS` is refused as ``unchecked`` (exit 2), never
+#: (``manifest.pack_version``). ``--self-check`` renders the sorted
+#: :data:`SUPPORTED_PACK_VERSIONS` set as a fact about this build, and that set is
+#: ENFORCED: a pack whose ``manifest.pack_version`` - or whose top-level
+#: envelope's ``pack_version``, when the envelope declares one - is not a string
+#: in :data:`SUPPORTED_PACK_VERSIONS` is refused as ``unchecked`` (exit 2), never
 #: attempted against this format's checks. A parity test pins it to
 #: ``farna.core.evidence_pack.manifest.EVIDENCE_PACK_VERSION`` so the two can never
 #: drift apart silently.
 PACK_FORMAT = "1"
 
 #: The pack format versions this build can verify. A pack whose signed
-#: ``manifest.pack_version`` is not a string in this set reads ``unchecked``; a
+#: ``manifest.pack_version`` (or whose present top-level envelope
+#: ``pack_version``) is not a string in this set reads ``unchecked``; a
 #: non-string value (integer, list, null, bool) is a contradiction refused rather
 #: than coerced to its string form. A pack from a NEWER format is refused, not
 #: attempted: forward compatibility is a deliberate refusal, because a verifier
@@ -497,7 +501,7 @@ def verify_evidence_pack(pack: Mapping[str, Any], *, public_key_pem: str) -> Off
     manifest_errors = _validate_manifest(manifest)
     errors.extend(manifest_errors)
     manifest_ok = not manifest_errors
-    envelope_version_errors = _envelope_pack_version_errors(pack)
+    envelope_version_errors = _envelope_pack_version_errors(pack, manifest)
     errors.extend(envelope_version_errors)
     envelope_version_ok = not envelope_version_errors
 
@@ -546,11 +550,14 @@ def _classify_outcome(
 ) -> str:
     """Map the check results onto the outcome vocabulary (never over-claims).
 
-    Precedence: a pack with no usable signature is ``unsigned`` first, even when
-    its declared format version is unsupported, so it is never ``unchecked`` and
-    never ``verified``. A signed pack whose manifest fails validation or whose
-    envelope declares an unsupported format version is ``unchecked`` - an
-    unrecognised version is not a tampering claim.
+    Precedence: the unsigned check is ``_has_signature_value`` - a pack whose
+    signature block is absent or not an object, or whose ``value`` is not a
+    non-empty string, carries no signature value and is ``unsigned`` first, even
+    when its declared format version is unsupported, so it is never ``unchecked``
+    and never ``verified``. A pack with a present non-empty signature value is
+    NOT unsigned: one whose manifest fails validation or whose envelope declares
+    an unsupported format version is ``unchecked`` (an unrecognised version is not
+    a tampering claim), and one whose body was tampered with is ``tampered``.
     """
     if not _has_signature_value(pack):
         return OUTCOME_UNSIGNED
@@ -665,7 +672,7 @@ def _pack_version_errors(manifest: Mapping[str, Any]) -> list[str]:
     return _pack_version_field_errors(manifest, "manifest")
 
 
-def _envelope_pack_version_errors(pack: Mapping[str, Any]) -> list[str]:
+def _envelope_pack_version_errors(pack: Mapping[str, Any], manifest: Mapping[str, Any]) -> list[str]:
     """Validate the top-level envelope's ``pack_version`` when it declares one.
 
     The exported pack carries ``pack_version`` both at the top level and inside
@@ -673,7 +680,13 @@ def _envelope_pack_version_errors(pack: Mapping[str, Any]) -> list[str]:
     envelope declares an unsupported or non-string version is still not this
     build's format, so it is refused as ``unchecked`` under the same
     string-membership rule. An absent envelope field relies on the manifest.
+
+    Checked only when the manifest's own ``pack_version`` is valid: when both
+    carry the same unsupported value the manifest error already refuses the pack,
+    and a second near-identical envelope error would be double-reporting.
     """
+    if _pack_version_errors(manifest):
+        return []
     return _pack_version_field_errors(pack, "envelope")
 
 
@@ -1362,8 +1375,9 @@ def _build_parser() -> argparse.ArgumentParser:
             f"evidence-pack formats this build enforces ({supported_versions}), the path of the "
             "file it is running from, and that file's SHA-256, plus the exact "
             "by-hand command to reproduce the digest. The signed manifest's "
-            "pack_version is enforced: an unsupported or non-string version on a "
-            "signed pack is refused as unchecked (exit 2), never verified. It never renders a verdict "
+            "pack_version (and the pack envelope's, when present) is enforced: an "
+            "unsupported or non-string version on a signed pack is refused as "
+            "unchecked (exit 2), never verified. It never renders a verdict "
             "about its own integrity, and a bare --self-check compares nothing and "
             "exits 6. A supplied digest comparison (--expect-digest or "
             "--checksums) is the only pass/fail path: a mismatch exits 5, so a "
@@ -1409,8 +1423,8 @@ def _build_parser() -> argparse.ArgumentParser:
         help=(
             "Report this verifier's own version, the evidence-pack formats this build enforces "
             f"({supported_versions}), file path and SHA-256, plus the by-hand command to reproduce the digest. "
-            "The signed manifest's pack_version is enforced: an unsupported or non-string version on a "
-            "signed pack is refused as unchecked (exit 2), never verified. Prints facts "
+            "The signed manifest's pack_version (and the pack envelope's, when present) is enforced: an "
+            "unsupported or non-string version on a signed pack is refused as unchecked (exit 2), never verified. Prints facts "
             "and instructions only; it never claims its own integrity is good. Without --expect-digest "
             "or --checksums it compares nothing and exits 6. Exits 7 if it could not complete. "
             "Mutually exclusive with a pack."

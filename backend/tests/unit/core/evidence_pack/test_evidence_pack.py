@@ -887,7 +887,20 @@ class TestVerifyOutcomeVocabulary:
         expected_message = f"manifest 'pack_version' must be a supported version string (supported: 1); got {expected_got}"
         assert expected_message in result.errors
 
-    @pytest.mark.parametrize("version", ["2", 2, True, None, ["1"]])
+    @pytest.mark.parametrize(
+        "version",
+        [
+            pytest.param("2", id="unsupported-string"),
+            pytest.param(2, id="int"),
+            pytest.param(True, id="bool"),
+            pytest.param(None, id="none"),
+            pytest.param(["1"], id="list"),
+            pytest.param("", id="empty-string"),
+            pytest.param({}, id="dict"),
+            pytest.param(1, id="int-one-no-coercion"),
+            pytest.param(1.0, id="float-one-no-coercion"),
+        ],
+    )
     def test_an_unsupported_envelope_pack_version_reads_unchecked(self, version: Any) -> None:
         """FAR-3277: the top-level envelope's ``pack_version`` is enforced as well.
 
@@ -907,6 +920,24 @@ class TestVerifyOutcomeVocabulary:
         assert result.valid is False
         assert result.manifest_ok is True
         assert any("envelope 'pack_version'" in message for message in result.errors)
+
+    def test_the_same_bad_version_in_both_places_is_reported_once(self) -> None:
+        # FAR-3277: when the manifest and the envelope carry the same unsupported
+        # version, the manifest error already refuses the pack; the envelope error
+        # is suppressed so the refusal is reported once, not twice.
+        private_pem, public_pem = _keypair()
+        pack = _build(private_pem)
+        pack["manifest"]["pack_version"] = "2"
+        pack["pack_version"] = "2"
+        pack["signature"] = sign_manifest(pack["manifest"], private_pem)
+
+        result = verify_evidence_pack(pack, public_key_pem=public_pem)
+
+        assert result.outcome == OUTCOME_UNCHECKED
+        assert result.valid is False
+        assert result.manifest_ok is False
+        version_errors = [message for message in result.errors if "pack_version" in message]
+        assert version_errors == ["manifest 'pack_version' must be a supported version string (supported: 1); got '2'"]
 
     def test_an_absent_envelope_pack_version_relies_on_the_manifest(self) -> None:
         # FAR-3277: when the top-level envelope declares no pack_version, the

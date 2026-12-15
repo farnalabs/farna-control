@@ -382,16 +382,21 @@ else on a signed pack is reported as `unchecked` with exit code `2`, never
   format's rules would otherwise risk reporting a false `verified`. To check a
   newer pack, use a verifier build that supports that format.
 
-This enforcement is implemented by `farna-control` 0.4.10 and later and by the
-standalone verifier 1.2.0 and later. Earlier builds, including the published
-0.4.9, predate it and do not compare a pack's version against a supported set.
+This enforcement first ships in the release after `farna-control` 0.4.10 and in
+the standalone verifier 1.2.0 and later. Published `farna-control` 0.4.10 and
+earlier, and earlier verifier builds, predate it and do not compare a pack's
+version against a supported set.
 
-The classifier checks for an absent signature before the format version: a pack
-with no usable signature reads `unsigned` (exit `3`) even when its version is
-unsupported - never `verified`, and not `unchecked`. An unrecognised version on a
-signed pack is not a judgement of the pack's integrity (a `tampered` pack); it is
-refused as `unchecked` (exit `2`) because verification could not be completed
-under the rules this build knows.
+The classifier runs the unsigned check (`_has_signature_value`) before the
+format version. A pack whose signature block is absent or not an object, or whose
+`value` is not a non-empty string, has no signature value and reads `unsigned`
+(exit `3`) even when its version is unsupported - never `verified`, and not
+`unchecked`. A pack with a present non-empty signature value is not unsigned: an
+unsupported version on it reads `unchecked` (exit `2`), and a tampered body on it
+reads `tampered` (exit `1`). An unrecognised version on a signed pack is not a
+judgement of the pack's integrity (a `tampered` pack); it is refused as `unchecked`
+(exit `2`) because verification could not be completed under the rules this build
+knows.
 
 ## Verifying a pack with a single file (Python + cryptography only)
 
