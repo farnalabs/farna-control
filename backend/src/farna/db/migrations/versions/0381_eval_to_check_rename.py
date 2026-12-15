@@ -164,7 +164,11 @@ def _rename_object_name(
         return name
     for src, dst in replacements:
         pattern = rf"(^|_){re.escape(src)}(?=_|$)"
-        name = re.sub(pattern, lambda match, replacement=dst: f"{match.group(1)}{replacement}", name)
+
+        def _replace(match: re.Match[str], replacement: str = dst) -> str:
+            return f"{match.group(1)}{replacement}"
+
+        name = re.sub(pattern, _replace, name)
     return name
 
 
@@ -250,6 +254,48 @@ def _rename_named_objects(
     )
 
 
+#: Tenant-guard triggers on the renamed entity. Table/column renames preserve a
+#: trigger's name and its ``enforce_same_organisation`` string arguments, so the
+#: triggers must be recreated with the new table/column vocabulary (otherwise a
+#: write after the rename resolves the old ``evals`` table and fails).
+_TRIGGER_RENAMES_UPGRADE = (
+    ("check_results", "trg_eval_results_eval_id_tenant", "trg_check_results_check_id_tenant", ("check_id", "organisation_id"), "checks", "check_id"),
+    ("check_results", "trg_eval_results_run_id_tenant", "trg_check_results_run_id_tenant", ("run_id", "organisation_id"), "runs", "run_id"),
+    ("system_map_nodes", "trg_system_map_nodes_eval_id_tenant", "trg_system_map_nodes_check_id_tenant", ("check_id", "organisation_id"), "checks", "check_id"),
+)
+_TRIGGER_RENAMES_DOWNGRADE = (
+    ("eval_results", "trg_check_results_check_id_tenant", "trg_eval_results_eval_id_tenant", ("eval_id", "organisation_id"), "evals", "eval_id"),
+    ("eval_results", "trg_check_results_run_id_tenant", "trg_eval_results_run_id_tenant", ("run_id", "organisation_id"), "runs", "run_id"),
+    ("system_map_nodes", "trg_system_map_nodes_check_id_tenant", "trg_system_map_nodes_eval_id_tenant", ("eval_id", "organisation_id"), "evals", "eval_id"),
+)
+
+
+def _recreate_triggers(
+    conn: sa.Connection,
+    specs: tuple[tuple[str, str, str, tuple[str, ...], str, str], ...],
+) -> None:
+    """Recreate the tenant-guard triggers with the new name and target refs."""
+    for table, old, new, columns, ref_table, ref_col in specs:
+        tbl = _validate_identifier(table)
+        old_ident = _validate_identifier(old)
+        new_ident = _validate_identifier(new)
+        column_list = ", ".join(_validate_identifier(column) for column in columns)
+        ref_table_ident = _validate_identifier(ref_table)
+        ref_col_ident = _validate_identifier(ref_col)
+        conn.execute(  # migration-gate: additive-sql
+            sa.text(
+                "DO $$ BEGIN "  # noqa: S608  # nosec B608 - internal rename constants only
+                f"IF EXISTS (SELECT 1 FROM pg_trigger WHERE tgname='{old_ident}' AND tgrelid='public.{tbl}'::regclass) THEN "
+                f"EXECUTE 'DROP TRIGGER {old_ident} ON public.{tbl}'; "
+                "END IF; "
+                f"IF NOT EXISTS (SELECT 1 FROM pg_trigger WHERE tgname='{new_ident}' AND tgrelid='public.{tbl}'::regclass) THEN "
+                f"EXECUTE 'CREATE TRIGGER {new_ident} BEFORE INSERT OR UPDATE OF {column_list} ON public.{tbl} "
+                f"FOR EACH ROW EXECUTE FUNCTION public.enforce_same_organisation(''{ref_table_ident}'', ''{ref_col_ident}'')'; "
+                "END IF; END $$;"
+            )
+        )
+
+
 def _replace_check_value(conn: sa.Connection, table: str, constraint: str, old: str, new: str) -> None:
     """Drop+recreate a CHECK, rewriting ``old`` -> ``new`` in its definition.
 
@@ -302,6 +348,7 @@ def upgrade() -> None:
     _rename_tables(conn, _TABLE_RENAMES)
     _rename_columns(conn, _COLUMN_RENAMES)
     _rename_named_objects(conn, _OBJECT_RENAMES_UPGRADE)
+    _recreate_triggers(conn, _TRIGGER_RENAMES_UPGRADE)
 
     # Terminal run-status data (terminal-only; no in-flight run is mid-transition).
     conn.execute(sa.text("UPDATE public.runs SET status='check_failed' WHERE status='eval_failed'"))  # migration-gate: data-only
@@ -360,3 +407,4 @@ def downgrade() -> None:
         tuple((table, new, old) for table, old, new in _COLUMN_RENAMES),
     )
     _rename_tables(conn, tuple((new, old) for old, new in _TABLE_RENAMES))
+    _recreate_triggers(conn, _TRIGGER_RENAMES_DOWNGRADE)

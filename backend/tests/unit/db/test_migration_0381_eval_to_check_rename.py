@@ -116,6 +116,31 @@ def test_downgrade_backfills_before_recreating_check_constraints(monkeypatch: py
     assert "subject_type='eval'" in backfills
 
 
+def test_upgrade_recreates_tenant_triggers_with_check_vocabulary(monkeypatch: pytest.MonkeyPatch) -> None:
+    module, events = _recording_migration(monkeypatch)
+
+    module.upgrade()
+
+    sqls = "\n".join(sql for kind, sql in events if kind == "sql")
+    assert "trg_check_results_check_id_tenant" in sqls
+    assert "trg_check_results_run_id_tenant" in sqls
+    assert "trg_system_map_nodes_check_id_tenant" in sqls
+    assert "enforce_same_organisation(''checks'', ''check_id'')" in sqls
+    assert "trg_eval_results_eval_id_tenant" in sqls
+
+
+def test_downgrade_recreates_tenant_triggers_with_eval_vocabulary(monkeypatch: pytest.MonkeyPatch) -> None:
+    module, events = _recording_migration(monkeypatch)
+
+    module.downgrade()
+
+    sqls = "\n".join(sql for kind, sql in events if kind == "sql")
+    assert "trg_eval_results_eval_id_tenant" in sqls
+    assert "trg_system_map_nodes_eval_id_tenant" in sqls
+    assert "enforce_same_organisation(''evals'', ''eval_id'')" in sqls
+    assert "trg_check_results_check_id_tenant" in sqls
+
+
 def test_upgrade_token_renames_only_whole_entity_tokens() -> None:
     module = _load_migration()
     replacements = module._OBJECT_RENAMES_UPGRADE
