@@ -67,7 +67,7 @@ def _render_supported_stacks(stacks: Sequence[StackTuple]) -> list[str]:
     rows = [
         [
             _cell(stack.name, stack.id),
-            stack.id,
+            _cell(stack.id, "-"),
             stack.milestone,
             _cell(stack.versions.get("language"), "missing"),
             _cell(stack.versions.get("toolchain"), "missing"),
@@ -96,9 +96,9 @@ def _render_declared_stacks(stacks: Sequence[StackTuple]) -> list[str]:
     rows = [
         [
             _cell(stack.name, stack.id),
-            stack.id,
+            _cell(stack.id, "-"),
             stack.milestone,
-            stack.status,
+            _cell(stack.status, "-"),
             _cell(stack.versions.get("language"), "pending"),
             _cell(stack.versions.get("toolchain"), "pending"),
             _cell(stack.versions.get("package_manager"), "pending"),
@@ -126,11 +126,11 @@ def _render_components(manifest: VersionManifest) -> list[str]:
         rows.append(
             [
                 _cell(component.name, component.id),
-                component.id,
+                _cell(component.id, "-"),
                 _cell(component.version, "not recorded"),
                 _cell(component.digest, "not pinned"),
                 _cell(component.licence, "not recorded"),
-                component.status,
+                _cell(component.status, "-"),
                 _cell(detail, "-"),
             ]
         )
@@ -139,11 +139,11 @@ def _render_components(manifest: VersionManifest) -> list[str]:
     rows.append(
         [
             _cell(router.name, router.id),
-            router.id,
+            _cell(router.id, "-"),
             _cell(router.version, "not recorded"),
             _cell(router.digest, "not pinned"),
             _cell(router_licence, "not recorded"),
-            router.status,
+            _cell(router.status, "-"),
             _cell(_detail([router.pin_source, router.note, router.pending_reason]), "-"),
         ]
     )
@@ -162,8 +162,8 @@ def _render_capabilities(manifest: VersionManifest) -> list[str]:
                 _cell(entry.contract_version, "-"),
                 _cell(", ".join(entry.required), "-"),
                 _cell(", ".join(entry.optional), "-"),
-                entry.status,
-                _cell(entry.proof or entry.pending_reason, "-"),
+                _cell(entry.status, "-"),
+                _cell(entry.proof if entry.status == "supported" else entry.pending_reason, "-"),
             ]
             for entry in manifest.capabilities
         ]

@@ -207,8 +207,12 @@ def _validate_capability_manifest(entry: CapabilityManifest, index: int) -> None
     _require_text(entry.contract_version, f"{label} must record a contract version")
     if entry.status == "supported":
         _require_text(entry.proof, f"supported {label} must record a proof reference")
+        if entry.pending_reason is not None:
+            raise VersionManifestError(f"supported {label} must not record a pending reason")
         return
     _require_text(entry.pending_reason, f"pending {label} must state why it is pending")
+    if entry.proof is not None:
+        raise VersionManifestError(f"pending {label} must not record a proof reference")
 
 
 def _validate_capability_delta(delta: CapabilityDelta, index: int) -> None:
@@ -234,6 +238,8 @@ def _validate_manifest(manifest: VersionManifest) -> None:
     component_ids = [component.id for component in manifest.components]
     if len(component_ids) != len(set(component_ids)):
         raise VersionManifestError("component ids must be unique")
+    if "farna_router" in component_ids:
+        raise VersionManifestError("component id 'farna_router' is reserved for the bundled router block")
     for component in manifest.components:
         _validate_component(component)
     _validate_router(manifest.farna_router)

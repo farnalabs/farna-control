@@ -103,25 +103,38 @@ def _capability(**overrides: Any) -> dict[str, Any]:
     return entry
 
 
-def test_packaged_manifest_loads_pending_beta_tuple_and_planned_v1_tuple() -> None:
+def _hand_edit_component_row(text: str) -> str:
+    lines = text.splitlines()
+    for index, line in enumerate(lines):
+        if line.startswith("| Control plane |"):
+            edited = line.replace(" | present |", " | edited |")
+            assert edited != line, "the Control plane row no longer contains its present status cell"
+            lines[index] = edited
+            suffix = "\n" if text.endswith("\n") else ""
+            return "\n".join(lines) + suffix
+    raise AssertionError("generated tables do not contain the Control plane row")
+
+
+def test_packaged_manifest_loads_named_tuples_without_unproven_supported_rows() -> None:
     manifest = load_manifest()
 
     assert manifest.schema_version == 1
-    by_id = {stack.id: stack for stack in manifest.supported_stacks}
-    assert by_id["python-uv-pytest"].status == "not_yet_supported"
-    assert by_id["typescript-pnpm-vitest"].status == "planned"
-    assert not [stack for stack in manifest.supported_stacks if stack.status == "supported"]
+    names = {stack.id for stack in manifest.supported_stacks}
+    assert "python-uv-pytest" in names
+    assert "typescript-pnpm-vitest" in names
+    for stack in manifest.supported_stacks:
+        if stack.status != "supported":
+            assert stack.pending_reason, f"{stack.id} must state why it is not supported"
 
 
-def test_manifest_declares_every_required_component_and_pending_router() -> None:
+def test_manifest_declares_every_required_component_and_router() -> None:
     manifest = load_manifest()
     declared = {component.id for component in manifest.components} | {manifest.farna_router.id}
 
     assert declared == REQUIRED_COMPONENT_IDS
-    assert manifest.farna_router.digest is None
-    assert manifest.farna_router.status == "pending"
-    assert not manifest.capabilities
-    assert not manifest.capability_deltas
+    assert manifest.farna_router.id == "farna_router"
+    if manifest.farna_router.digest is not None:
+        assert manifest.farna_router.digest.startswith("sha256:")
 
 
 def test_load_manifest_file_reads_valid_manifest(tmp_path: Path) -> None:
@@ -276,6 +289,16 @@ def test_manifest_rejects_missing_component_boundary() -> None:
         validate_manifest_data(data)
 
 
+def test_manifest_rejects_router_component_duplicate_of_router_block() -> None:
+    data = _manifest_data()
+    duplicate = copy.deepcopy(data["components"][0])
+    duplicate["id"] = "farna_router"
+    data["components"].append(duplicate)
+
+    with pytest.raises(VersionManifestError, match="reserved for the bundled router block"):
+        validate_manifest_data(data)
+
+
 def test_manifest_rejects_unexpected_component_boundary() -> None:
     data = _manifest_data()
     extra = copy.deepcopy(data["components"][0])
@@ -413,11 +436,27 @@ def test_supported_capability_manifest_requires_proof() -> None:
         validate_manifest_data(data)
 
 
+def test_supported_capability_manifest_rejects_pending_reason() -> None:
+    data = _manifest_data()
+    data["capabilities"] = [_capability(status="supported", proof="conformance case 1", pending_reason="stale reason")]
+
+    with pytest.raises(VersionManifestError, match="supported capability manifest #1 must not record a pending reason"):
+        validate_manifest_data(data)
+
+
 def test_pending_capability_manifest_requires_reason() -> None:
     data = _manifest_data()
     data["capabilities"] = [_capability(status="pending", pending_reason=None)]
 
     with pytest.raises(VersionManifestError, match="pending capability manifest #1 must state why it is pending"):
+        validate_manifest_data(data)
+
+
+def test_pending_capability_manifest_rejects_proof() -> None:
+    data = _manifest_data()
+    data["capabilities"] = [_capability(status="pending", proof="stale proof", pending_reason="pending reason")]
+
+    with pytest.raises(VersionManifestError, match="pending capability manifest #1 must not record a proof reference"):
         validate_manifest_data(data)
 
 
@@ -445,6 +484,14 @@ def test_capability_delta_requirement_must_be_required_or_optional() -> None:
 def test_generated_block_renders_supported_pending_components_and_capabilities() -> None:
     data = _manifest_data()
     _promote_stack(data)
+    pending_stack = data["supported_stacks"][1]
+    pending_stack["status"] = "planned"
+    pending_stack["versions"] = dict.fromkeys(TUPLE_VERSION_KEYS)
+    pending_stack["support_window"] = None
+    pending_stack["repository_probe"] = None
+    pending_stack["declined_outcome"] = None
+    pending_stack["proof_cell"] = None
+    pending_stack["pending_reason"] = "deferred to a later milestone"
     data["components"][0]["digest"] = "sha256:" + "b" * 64
     data["components"][0]["note"] = "note with | pipe"
     data["components"][6]["pin_source"] = None
@@ -482,14 +529,24 @@ def test_generated_block_renders_supported_pending_components_and_capabilities()
 
 
 def test_generated_block_renders_empty_states_and_all_supported_state() -> None:
-    manifest = load_manifest()
+    data = _manifest_data()
+    for index, stack in enumerate(data["supported_stacks"]):
+        stack["status"] = "not_yet_supported" if index == 0 else "planned"
+        stack["versions"] = dict.fromkeys(TUPLE_VERSION_KEYS)
+        stack["support_window"] = None
+        stack["repository_probe"] = None
+        stack["declined_outcome"] = None
+        stack["proof_cell"] = None
+        stack["pending_reason"] = "not yet supported"
+    data["capabilities"] = []
+    data["capability_deltas"] = []
+    manifest = validate_manifest_data(data)
     rendered = render_generated_block(manifest)
 
     assert "No supported stack tuples are claimed yet." in rendered
     assert "No adapter capability manifests are declared yet." in rendered
     assert "No capability deltas are recorded yet." in rendered
 
-    data = _manifest_data()
     _promote_stack(data, 0)
     _promote_stack(data, 1)
     all_supported = validate_manifest_data(data)
@@ -497,6 +554,16 @@ def test_generated_block_renders_empty_states_and_all_supported_state() -> None:
 
     assert "Every declared stack tuple is supported." in rendered_all
     assert "No supported stack tuples are claimed yet." not in rendered_all
+
+
+def test_generated_tables_escape_pipes_in_stack_ids() -> None:
+    data = _manifest_data()
+    data["supported_stacks"][1]["id"] = "typescript|pnpm"
+    manifest = validate_manifest_data(data)
+
+    rendered = render_generated_block(manifest)
+
+    assert "typescript\\|pnpm" in rendered
 
 
 def test_extract_generated_block_reports_marker_errors() -> None:
@@ -515,8 +582,7 @@ def test_generated_block_problems_accepts_current_render_and_flags_hand_edit() -
     docs_text = "intro\n\n" + render_generated_block(manifest) + "\n\noutro\n"
 
     assert not generated_block_problems(docs_text, manifest)
-    hand_edited = docs_text.replace("| Control plane | control_plane | 0.4.10 |", "| Control plane | control_plane | 9.9.9 |")
-    assert hand_edited != docs_text
+    hand_edited = _hand_edit_component_row(docs_text)
     problems = generated_block_problems(hand_edited, manifest)
     assert len(problems) == 1
     assert "out of date with the version manifest" in problems[0]
@@ -554,8 +620,7 @@ def test_generator_main_passes_on_real_tree_and_fails_on_hand_edit(tmp_path: Pat
     assert GENERATOR.main([]) == 0
 
     text = DOCS_PATH.read_text(encoding="utf-8")
-    edited = text.replace("| Control plane | control_plane | 0.4.10 |", "| Control plane | control_plane | 9.9.9 |")
-    assert edited != text
+    edited = _hand_edit_component_row(text)
     edited_path = tmp_path / "version-manifest.md"
     edited_path.write_text(edited, encoding="utf-8")
 

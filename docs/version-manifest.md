@@ -1,6 +1,6 @@
 # Version Manifest
 
-The pinned version manifest at `backend/src/farna/version_manifest/manifest.yaml` is the single source of truth for the reference stack: supported stack tuples, the component inventory and digests, the bundled Farna Router digest and the capability declarations. The tables under [Generated tables](#generated-tables) are generated from it and must not be edited by hand.
+The pinned version manifest at `backend/src/farna/version_manifest/manifest.yaml` is the single source of truth for the reference-stack declarations: supported stack tuples, the component inventory and digests, the bundled Farna Router digest and the capability declarations. The product version values on the control plane and worker components mirror `backend/pyproject.toml` and are updated by `scripts/bump-version.py`. The tables under [Generated tables](#generated-tables) are generated from the manifest and must not be edited by hand.
 
 ## Regenerate and check
 
@@ -16,11 +16,11 @@ The check exits 0 only when the committed generated block equals a fresh render 
 uv run --project backend python scripts/generate_version_manifest_tables.py --write
 ```
 
-The same drift check runs in CI through the backend architecture suite in `backend/tests/architecture/test_version_manifest_tables.py`.
+The same drift check runs in CI through the backend architecture suite in `backend/tests/architecture/test_version_manifest_tables.py` when backend files change.
 
 ## Validation rules
 
-- A supported stack tuple must record exact numeric versions for language, toolchain, package manager, test and lint tooling, plus a support window, repository probe outcome, declined outcome and a passing proof cell. A tuple missing any of these fails generation with a named error and cannot appear in the supported table; it stays in the declared-but-not-supported table with its reason.
+- A supported stack tuple must record exact numeric versions for language, toolchain, package manager, test and lint tooling, plus a support window, repository probe outcome, declined outcome and a passing proof cell. A tuple missing any of these fails generation with a named error. A tuple that is not ready to be called supported must instead be recorded with a not-yet-supported or planned status and a reason, so it stays out of the supported table.
 - A component boundary must be one of the reference stack boundaries: control plane, worker, PostgreSQL, queue, runner service, per-run job container, enforcement sidecar and the bundled Farna Router gateway. A recorded digest must be `sha256:` followed by 64 lowercase hexadecimal characters. A component without a recorded digest is shown as not pinned.
 - A capability delta must record its port, adapter, capability, requirement (`required` or `optional`), reason and effect. An entry missing any field fails validation.
 - An adapter capability manifest must record its port, adapter and contract version. A supported entry must record a proof reference; a pending entry must state why it is pending.
@@ -33,7 +33,7 @@ The manifest records these gaps explicitly rather than inventing values or claim
 - The TypeScript with pnpm and vitest stack is deferred to v1 and is not supported.
 - Component image digests are not pinned by the current repository configuration. They are shown as not pinned and recorded when the packaging pins them.
 - The bundled Farna Router gateway is declared as a pending component with a null digest. Its digest is recorded here when the router packaging work pins the wrapped MIT gateway.
-- The current queue component is Redis 8 under RSALv2. The reference stack licence policy blocks Redis 8 and replaces it with Valkey or drops Redis before Beta; the component inventory notes this gap instead of hiding it.
+- The current queue component is Redis 8 (AGPLv3, RSALv2 or SSPLv1). The reference stack licence policy blocks Redis 8 and replaces it with Valkey or drops Redis before Beta; the component inventory notes this gap instead of hiding it.
 
 ## Generated tables
 
@@ -57,7 +57,7 @@ No supported stack tuples are claimed yet. A tuple is listed here only when the 
 | Control plane | control_plane | 0.4.10 | not pinned | BUSL-1.1 | present | backend/pyproject.toml [project].version; published image ghcr.io/farnalabs/farna-control |
 | Worker | worker | 0.4.10 | not pinned | BUSL-1.1 | present | backend/pyproject.toml [project].version; runs the shared backend image |
 | PostgreSQL | postgres | 16-alpine | not pinned | PostgreSQL | present | docker-compose.yml image tag; bundled native build pins 16.15 in scripts/bundle-versions.env |
-| Queue | queue | 8-alpine | not pinned | RSALv2 | present | docker-compose.yml image tag; bundled native build pins 8.0.2 in scripts/bundle-versions.env; The current stack uses Redis 8; the reference stack licence policy blocks Redis 8 and replaces it with Valkey or drops Redis before Beta. |
+| Queue | queue | 8-alpine | not pinned | AGPLv3 / RSALv2 / SSPLv1 | present | docker-compose.yml image tag; bundled native build pins 8.0.2 in scripts/bundle-versions.env; The current stack uses Redis 8; the reference stack licence policy blocks Redis 8 and replaces it with Valkey or drops Redis before Beta. |
 | Runner service | runner_service | not recorded | not pinned | BUSL-1.1 | pending | Existing runner-opencode image is published by the release pipeline and resolved to a digest at release time; The Beta reference runner image (digest-pinned, baking pi, Node 22.22 or later, the bootstrapper, the enforcement point and the policy bundle) is not built yet. |
 | Per-run job container | per_run_job_container | not recorded | not pinned | BUSL-1.1 | pending | Starts from the same digest-pinned reference runner image as the runner service, which is not built yet. |
 | Enforcement sidecar | enforcement_sidecar | not recorded | not pinned | BUSL-1.1 | pending | Not yet delivered in the reference stack; it carries the enforcement point and policy bundle for each job container. |

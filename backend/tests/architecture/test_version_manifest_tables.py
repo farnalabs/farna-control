@@ -11,12 +11,14 @@ from __future__ import annotations
 
 import importlib.util
 import sys
+import tomllib
 from pathlib import Path
 
 from farna.version_manifest import load_manifest
 
 _REPO_ROOT = Path(__file__).resolve().parent.parent.parent.parent
 _DOCS = _REPO_ROOT / "docs" / "version-manifest.md"
+_PYPROJECT = _REPO_ROOT / "backend" / "pyproject.toml"
 _GENERATOR_PATH = _REPO_ROOT / "scripts" / "generate_version_manifest_tables.py"
 
 
@@ -42,11 +44,22 @@ def test_generated_tables_match_the_manifest() -> None:
     assert not problems, "\n".join(problems)
 
 
+def _hand_edit_component_row(text: str) -> str:
+    lines = text.splitlines()
+    for index, line in enumerate(lines):
+        if line.startswith("| Control plane |"):
+            edited = line.replace(" | present |", " | edited |")
+            assert edited != line, "the Control plane row no longer contains its present status cell"
+            lines[index] = edited
+            suffix = "\n" if text.endswith("\n") else ""
+            return "\n".join(lines) + suffix
+    raise AssertionError("generated tables do not contain the Control plane row")
+
+
 def test_hand_edited_generated_table_fails_the_drift_check(tmp_path: Path) -> None:
     manifest = load_manifest()
     docs_text = _DOCS.read_text(encoding="utf-8")
-    hand_edited = docs_text.replace("| PostgreSQL | postgres | 16-alpine |", "| PostgreSQL | postgres | 15-alpine |")
-    assert hand_edited != docs_text, "the committed generated table no longer contains the expected PostgreSQL row"
+    hand_edited = _hand_edit_component_row(docs_text)
     edited_path = tmp_path / "version-manifest.md"
     edited_path.write_text(hand_edited, encoding="utf-8")
 
@@ -74,3 +87,13 @@ def test_generated_block_carries_all_required_tables() -> None:
     assert "### Component inventory" in rendered
     assert "### Adapter capability manifests" in rendered
     assert "### Capability deltas" in rendered
+
+
+def test_product_component_versions_mirror_pyproject() -> None:
+    manifest = load_manifest()
+    with _PYPROJECT.open("rb") as handle:
+        pyproject_version = tomllib.load(handle)["project"]["version"]
+    versions = {component.id: component.version for component in manifest.components}
+
+    assert versions["control_plane"] == pyproject_version
+    assert versions["worker"] == pyproject_version

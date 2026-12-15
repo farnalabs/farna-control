@@ -57,7 +57,7 @@ components:
     status: present
     version: "8-alpine"
     digest: null
-    licence: RSALv2
+    licence: "AGPLv3 / RSALv2 / SSPLv1"
     pin_source: "docker-compose.yml image tag; bundled native build pins 8.0.2 in scripts/bundle-versions.env"
     note: "The current stack uses Redis 8; the reference stack licence policy blocks Redis 8 and replaces it with Valkey or drops Redis before Beta."
   - id: runner_service
