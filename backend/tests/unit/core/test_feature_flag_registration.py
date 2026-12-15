@@ -184,7 +184,7 @@ class TestFeatureFlagModel:
             FeatureFlag(name="tier_flag", description="test", tier="community")  # type: ignore[call-arg]
 
     def test_tier_projection_is_community_for_a_behaviour_flag(self) -> None:
-        assert FeatureFlag(name="check_system", description="test").tier == "community"
+        assert FeatureFlag(name="eval_system", description="test").tier == "community"
 
     def test_tier_projection_is_team_for_an_entitled_flag(self) -> None:
         """Derived from ``core.entitlements`` — never declared on the flag."""

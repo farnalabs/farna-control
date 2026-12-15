@@ -210,7 +210,7 @@ def _patch_plan_deps(org: MagicMock | None, plan_ctx: MagicMock) -> object:
 def test_plan_bootstrap_200_for_non_system_admin() -> None:
     """The whole point: a viewer (not a system admin) reads the plan, not a 403."""
     org = _make_org()
-    plan_ctx = _plan_context([_flag("check_system", active=True)])
+    plan_ctx = _plan_context([_flag("eval_system", active=True)])
 
     with _plan_client_as(_VIEWER) as client, _patch_plan_deps(org, plan_ctx):
         resp = client.get("/api/v1/plan")
@@ -220,7 +220,7 @@ def test_plan_bootstrap_200_for_non_system_admin() -> None:
     assert body["license"]["tier"] == "community"
     assert body["dev_mode"] is True
     names = [f["name"] for f in body["flags"]]
-    assert "check_system" in names
+    assert "eval_system" in names
 
 
 def test_plan_bootstrap_serves_the_entitlement_registry_and_grant() -> None:
@@ -252,14 +252,14 @@ def test_plan_bootstrap_serves_the_entitlement_registry_and_grant() -> None:
 def test_plan_bootstrap_includes_inactive_flags_with_currently_active_false() -> None:
     """Inactive flags must be PRESENT (an active-only payload is the bug being fixed)."""
     org = _make_org()
-    plan_ctx = _plan_context([_flag("check_system", active=True)])
+    plan_ctx = _plan_context([_flag("eval_system", active=True)])
 
     with _plan_client_as(_VIEWER) as client, _patch_plan_deps(org, plan_ctx):
         resp = client.get("/api/v1/plan")
 
     assert resp.status_code == 200
     by_name = {f["name"]: f for f in resp.json()["flags"]}
-    assert by_name["check_system"]["currently_active"] is True
+    assert by_name["eval_system"]["currently_active"] is True
 
 
 def test_plan_bootstrap_applies_org_feature_overrides() -> None:
@@ -419,7 +419,7 @@ def test_plan_bootstrap_license_block_reports_expiry() -> None:
     from farna.core.license import LicenseData
 
     org = _make_org()
-    plan_ctx = _plan_context([_flag("check_system", active=True)], tier="team")
+    plan_ctx = _plan_context([_flag("eval_system", active=True)], tier="team")
     licence = LicenseData(
         tier="team",
         features=["sso"],
@@ -468,7 +468,7 @@ def test_plan_bootstrap_orgless_system_admin_still_resolves() -> None:
 def test_plan_bootstrap_programming_error_maps_to_501() -> None:
     """A schema-shape failure (ProgrammingError) answers 501 + migrations hint."""
     org = _make_org()
-    plan_ctx = _plan_context([_flag("check_system", active=True)])
+    plan_ctx = _plan_context([_flag("eval_system", active=True)])
 
     with (
         _plan_client_as(_VIEWER) as client,
@@ -509,7 +509,7 @@ def test_plan_bootstrap_sqlalchemy_error_maps_to_503() -> None:
 
 def test_plan_bootstrap_http_exception_reraised_unchanged() -> None:
     """A 404 raised by org resolution passes through the ladder untouched."""
-    plan_ctx = _plan_context([_flag("check_system", active=True)])
+    plan_ctx = _plan_context([_flag("eval_system", active=True)])
 
     # get_organisation -> None: the viewer HAS an org id, so _resolve_viewmodel_org
     # raises HTTPException(404) inside the try — the ladder must re-raise it.
@@ -657,10 +657,10 @@ def test_org_feature_overrides_non_dict_settings_is_empty() -> None:
 
 def test_org_feature_overrides_non_dict_override_map_is_empty() -> None:
     """A malformed feature_overrides value (list, scalar) is junk, not an overlay."""
-    org = _make_org(settings_json={"feature_overrides": ["check_system"]})
+    org = _make_org(settings_json={"feature_overrides": ["eval_system"]})
     assert not _org_feature_overrides(org)
 
-    org = _make_org(settings_json={"feature_overrides": "check_system"})
+    org = _make_org(settings_json={"feature_overrides": "eval_system"})
     assert not _org_feature_overrides(org)
 
 

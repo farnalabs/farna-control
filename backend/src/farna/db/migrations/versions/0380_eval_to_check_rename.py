@@ -87,8 +87,8 @@ def _validate_identifier(name: str) -> str:
     return name
 
 
-revision: str = "0379_eval_to_check_rename"
-down_revision: str | None = "0378_hitl_claims_pending_expiry_redrive"
+revision: str = "0380_eval_to_check_rename"
+down_revision: str | None = "0379_schema_release_identity"
 branch_labels: tuple[str, ...] | None = None
 depends_on: tuple[str, ...] | None = None
 
@@ -133,7 +133,7 @@ _COLUMN_RENAMES = (
 
 def _column_exists(conn: sa.Connection, table: str, column: str) -> bool:
     return bool(
-        conn.execute(
+        conn.execute(  # migration-gate: additive-sql
             sa.text("SELECT 1 FROM information_schema.columns WHERE table_schema='public' AND table_name=:t AND column_name=:c"),
             {"t": table, "c": column},
         ).scalar()
@@ -225,7 +225,7 @@ def _rename_json_keys(conn: sa.Connection, table: str, column: str, src: str, ds
     col = _validate_identifier(column)
     cast = column_type(column)
     for key in keys:
-        conn.execute(
+        conn.execute(  # migration-gate: data-only
             sa.text(
                 "UPDATE public."  # nosec B608 - identifiers validated, :old/:new bound
                 f"{tbl} SET {col} = replace({col}::text, :old, :new)::{cast} "
@@ -257,14 +257,14 @@ def upgrade() -> None:
     _replace_check_value(conn, "evidence", "ck_evidence_producer_type", "eval", "check")
 
     # Terminal run-status data (terminal-only; no in-flight run is mid-transition).
-    conn.execute(sa.text("UPDATE public.runs SET status='check_failed' WHERE status='eval_failed'"))
-    conn.execute(sa.text("UPDATE public.run_daily_facts SET status='check_failed' WHERE status='eval_failed'"))
+    conn.execute(sa.text("UPDATE public.runs SET status='check_failed' WHERE status='eval_failed'"))  # migration-gate: data-only
+    conn.execute(sa.text("UPDATE public.run_daily_facts SET status='check_failed' WHERE status='eval_failed'"))  # migration-gate: data-only
 
     # Library primitive type and evidence producer vocabulary.
-    conn.execute(sa.text("UPDATE public.library_primitives SET primitive_type='check' WHERE primitive_type='eval'"))
-    conn.execute(sa.text("UPDATE public.evidence SET producer_type='check' WHERE producer_type='eval'"))
-    conn.execute(sa.text("UPDATE public.evidence SET subject_type='check' WHERE subject_type='eval'"))
-    conn.execute(sa.text("UPDATE public.evidence SET key = 'check_' || substr(key, 6) WHERE key LIKE 'eval!_%' ESCAPE '!'"))
+    conn.execute(sa.text("UPDATE public.library_primitives SET primitive_type='check' WHERE primitive_type='eval'"))  # migration-gate: data-only
+    conn.execute(sa.text("UPDATE public.evidence SET producer_type='check' WHERE producer_type='eval'"))  # migration-gate: data-only
+    conn.execute(sa.text("UPDATE public.evidence SET subject_type='check' WHERE subject_type='eval'"))  # migration-gate: data-only
+    conn.execute(sa.text("UPDATE public.evidence SET key = 'check_' || substr(key, 6) WHERE key LIKE 'eval!_%' ESCAPE '!'"))  # migration-gate: data-only
 
     # Serialized graph / snapshot / edge / library JSON keys.
     _rename_json_keys(conn, "pipelines", "graph_nodes_json", "eval", "check", _GRAPH_KEYS)
@@ -283,12 +283,12 @@ def downgrade() -> None:
     _rename_json_keys(conn, "library_primitives", "content_json", "check", "eval", ("eval_definitions",))
 
     # Reverse the evidence key prefix and producer/subject vocabulary.
-    conn.execute(sa.text("UPDATE public.evidence SET key = 'eval_' || substr(key, 7) WHERE key LIKE 'check!_%' ESCAPE '!'"))
-    conn.execute(sa.text("UPDATE public.evidence SET producer_type='eval' WHERE producer_type='check'"))
-    conn.execute(sa.text("UPDATE public.evidence SET subject_type='eval' WHERE subject_type='check'"))
-    conn.execute(sa.text("UPDATE public.library_primitives SET primitive_type='eval' WHERE primitive_type='check'"))
-    conn.execute(sa.text("UPDATE public.run_daily_facts SET status='eval_failed' WHERE status='check_failed'"))
-    conn.execute(sa.text("UPDATE public.runs SET status='eval_failed' WHERE status='check_failed'"))
+    conn.execute(sa.text("UPDATE public.evidence SET key = 'eval_' || substr(key, 7) WHERE key LIKE 'check!_%' ESCAPE '!'"))  # migration-gate: data-only
+    conn.execute(sa.text("UPDATE public.evidence SET producer_type='eval' WHERE producer_type='check'"))  # migration-gate: data-only
+    conn.execute(sa.text("UPDATE public.evidence SET subject_type='eval' WHERE subject_type='check'"))  # migration-gate: data-only
+    conn.execute(sa.text("UPDATE public.library_primitives SET primitive_type='eval' WHERE primitive_type='check'"))  # migration-gate: data-only
+    conn.execute(sa.text("UPDATE public.run_daily_facts SET status='eval_failed' WHERE status='check_failed'"))  # migration-gate: data-only
+    conn.execute(sa.text("UPDATE public.runs SET status='eval_failed' WHERE status='check_failed'"))  # migration-gate: data-only
 
     # Reverse the CHECK *value* rewrites.
     _replace_check_value(conn, "runs", "ck_runs_status", "check_failed", "eval_failed")

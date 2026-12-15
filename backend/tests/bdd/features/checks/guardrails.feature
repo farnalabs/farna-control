@@ -41,7 +41,7 @@ Feature: Guardrail Detection Engine
   Scenario: A guardrail routed through the generic engine raises GuardrailMisroutedError
     Given a guardrail "never-here" with block action
     And the guardrail detects regex pattern "SECRET_[A-Z0-9]{8}" on field "body"
-    When the generic eval engine evaluates the guardrail directly
+    When the generic check engine evaluates the guardrail directly
     Then a GuardrailMisroutedError is raised
 
   Scenario: Guardrail with retry failure behaviour is rejected at validation
@@ -67,7 +67,7 @@ Feature: Guardrail Detection Engine
   Scenario: A block guardrail fires at run creation and the run never dispatches a node
     Given a pipeline with a bound block guardrail "no-secrets" detecting "SECRET_[A-Z0-9]{8}" on field "body"
     When a run is created with payload {"body": "leak SECRET_ABC12345"}
-    Then the run is terminal eval_failed with error_code eval_blocked
+    Then the run is terminal check_failed with error_code check_blocked
     And no node executed (no output, no telemetry, no claim)
 
   Scenario: The kill-switch downgrades a block guardrail to observe (shadow-only)
@@ -89,4 +89,4 @@ Feature: Guardrail Detection Engine
     When a run is created with payload {"body": "leak SECRET_ABC12345"}
     And the operator overrides the blocked run with a still-violating payload {"body": "still SECRET_XYZ99999"}
     Then the override is rejected
-    And the run is terminal eval_failed with error_code eval_blocked
+    And the run is terminal check_failed with error_code check_blocked

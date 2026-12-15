@@ -494,7 +494,7 @@ ignore = [
 # Eval->Check rename (ADR 075): builds identifier rename DDL from internal
 # 'eval'/'check' literals only (never user input) and uses quote_ident() for the
 # dynamic names - the same reviewed pattern as 0254.
-"src/farna/db/migrations/versions/0379_eval_to_check_rename.py" = ["S608"]
+"src/farna/db/migrations/versions/0380_eval_to_check_rename.py" = ["S608"]
 "src/farna/api/routes/triggers.py" = ["UP017"]
 "src/farna/core/cron_scheduler.py" = ["UP017"]
 "src/farna/core/reports/scheduler.py" = ["UP017"]

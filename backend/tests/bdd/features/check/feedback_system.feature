@@ -1,7 +1,7 @@
 Feature: Feedback System
   As a pipeline author
   I want to capture human feedback on pipeline output
-  So that I can detect eval gaps and trigger correction runs
+  So that I can detect check gaps and trigger correction runs
 
   Scenario: Create a human feedback record
     Given a pipeline run produced output
@@ -32,11 +32,11 @@ Feature: Feedback System
     When the status is changed to "pending"
     Then the transition is rejected
 
-  Scenario: Eval gap is detected when no eval catches a failure
+  Scenario: Check gap is detected when no check catches a failure
     Given a pipeline run produced output
-    And an eval suite that would pass the output
-    When the system detects an eval gap
-    Then the feedback record has eval_gap true
+    And an check suite that would pass the output
+    When the system detects an check gap
+    Then the feedback record has check_gap true
 
   Scenario: Correction run is spawned from feedback
     Given a feedback record with status "pending"

@@ -672,7 +672,7 @@ class TestGetFeatureFlag:
     def test_org_override_false_wins_in_single_flag_payload(self, client: TestClient) -> None:
         """A persisted org override of False must hide a flag that is active by
         tier — the override wins in BOTH directions, matching the list."""
-        org = _org_with_overrides(check_system=False)
+        org = _org_with_overrides(eval_system=False)
         with (
             patch(
                 "farna.api.routes.admin_feature_flags._build_registry",
@@ -684,9 +684,9 @@ class TestGetFeatureFlag:
                 return_value=org,
             ),
         ):
-            resp = client.get("/api/v1/admin/feature-flags/check_system")
+            resp = client.get("/api/v1/admin/feature-flags/eval_system")
         assert resp.status_code == 200
-        # check_system is community-tier (active on the mock registry);
+        # eval_system is community-tier (active on the mock registry);
         # the org override flips it to False.
         assert resp.json()["currently_active"] is False
 
@@ -981,7 +981,7 @@ class TestTogglePersistence:
             assert flag["currently_active"] is True
 
     def test_toggle_off_persists_and_second_request_sees_flag_inactive(self, client: TestClient) -> None:
-        """Disabling via toggle must persist too: check_system is active on
+        """Disabling via toggle must persist too: eval_system is active on
         community tier by default, so only the persisted org override can flip
         the second request's read to inactive."""
         org = _org_with_overrides()
@@ -1003,12 +1003,12 @@ class TestTogglePersistence:
                 return_value=redis_mock,
             ),
         ):
-            resp = client.put("/api/v1/admin/feature-flags/check_system", json={"enabled": False})
+            resp = client.put("/api/v1/admin/feature-flags/eval_system", json={"enabled": False})
             assert resp.status_code == 200
-            assert org.settings_json["feature_overrides"]["check_system"] == "off"
+            assert org.settings_json["feature_overrides"]["eval_system"] == "off"
             listing = client.get("/api/v1/admin/feature-flags")
             assert listing.status_code == 200
-            flag = next(f for f in listing.json()["flags"] if f["name"] == "check_system")
+            flag = next(f for f in listing.json()["flags"] if f["name"] == "eval_system")
             assert flag["currently_active"] is False
 
     def test_toggle_write_failure_never_claims_overridden(self, client: TestClient) -> None:
@@ -1581,9 +1581,9 @@ class TestOrgFlagOverrideAudit:
     def test_toggle_off_emits_override_set_audit(self, client: TestClient) -> None:
         audit = AsyncMock()
         with self._audit_env(org=_org_with_overrides(), audit=audit):
-            resp = client.put("/api/v1/admin/feature-flags/check_system", json={"enabled": False})
+            resp = client.put("/api/v1/admin/feature-flags/eval_system", json={"enabled": False})
         assert resp.status_code == 200
-        self._assert_set_audit(audit, flag_name="check_system", enabled=False)
+        self._assert_set_audit(audit, flag_name="eval_system", enabled=False)
 
     def test_set_org_override_emits_override_set_audit(self, client: TestClient) -> None:
         audit = AsyncMock()

@@ -871,7 +871,7 @@ async def test_ground_one_human_gate_evidence_returns_when_policy_gate_id_is_non
     """A DTO with no policy gate id has nothing to ground - it returns without
     invoking the resolver."""
     dto = MagicMock(policy_gate_id=None)
-    with patch("farna.core.eval_engine.policy_gate.resolve_human_evaluation") as resolve:
+    with patch("farna.core.check_engine.policy_gate.resolve_human_evaluation") as resolve:
         await nr._ground_one_human_gate_evidence(
             None,
             dto,

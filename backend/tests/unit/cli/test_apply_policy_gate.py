@@ -557,7 +557,8 @@ def _mock_current(
     routes: dict[str, respx.Route] = {}
     routes["pipelines_get"] = respx.get("https://api.test/api/v1/pipelines", params=_LIST_PARAMS).respond(json={"items": pipelines, "total": len(pipelines), "page": 1, "page_size": PAGE_SIZE})
     respx.get("https://api.test/api/v1/agents", params=_LIST_PARAMS).respond(json={"items": [{"id": AGENT_ID, "name": "worker"}], "total": 1, "page": 1, "page_size": PAGE_SIZE})
-    respx.get("https://api.test/api/v1/checks", params=_LIST_PARAMS).respond(json={"items": list(checks or []), "total": len(checks or []), "page": 1, "page_size": PAGE_SIZE})
+    if checks is not None:
+        respx.get("https://api.test/api/v1/checks", params=_LIST_PARAMS).respond(json={"items": list(checks), "total": len(checks), "page": 1, "page_size": PAGE_SIZE})
     for row in pipelines:
         payload = graph if graph is not None else {"nodes": [], "edges": [], "validation_issues": []}
         respx.get(f"https://api.test/api/v1/pipelines/{row['id']}/graph").respond(json=dict(payload))
@@ -586,7 +587,6 @@ class TestApplyReport:
         routes = _mock_current(
             [existing],
             graph=_graph_payload(gate=_gate("block")),
-            checks=[{"id": CHECK_ID, "pipeline_id": PIPELINE_ID, "node_id": NODE_ID}],
         )
         config = parse_apply_documents(_REMOVAL_BLOCK)
         with httpx.Client() as client:

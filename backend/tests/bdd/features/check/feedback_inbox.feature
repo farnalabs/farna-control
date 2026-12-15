@@ -1,7 +1,7 @@
-Feature: Feedback Review Inbox and Eval Proposals
+Feature: Feedback Review Inbox and Check Proposals
   As a pipeline author
-  I want a review queue and an eval proposal queue for human feedback on pipeline output
-  So that I can triage rejected output, spawn correction runs, and grow the eval suite
+  I want a review queue and an check proposal queue for human feedback on pipeline output
+  So that I can triage rejected output, spawn correction runs, and grow the check suite
 
   The `/api/v1/feedback/inbox` and `/api/v1/feedback/proposals` surfaces (PRD
   §8.20) host the review workflow: `GET /feedback/inbox` and
@@ -10,9 +10,9 @@ Feature: Feedback Review Inbox and Eval Proposals
   actions (`mark_reviewed` resolves the record, `dismiss` discards it,
   `create_correction_run` spawns a correction run and moves the record to
   `correcting`); `POST /feedback/{id}/detect-gap` reports whether a covering
-  eval exists; and `GET /feedback/proposals` lists the eval proposals queue so
+  check exists; and `GET /feedback/proposals` lists the check proposals queue so
   a human can publish a proposal (`POST /feedback/proposals/{id}/publish`) as a
-  live, pipeline/node-scoped `EvalDefinition`.
+  live, pipeline/node-scoped `CheckDefinition`.
 
   Scenario: The review inbox lists pending human feedback
     Given I am an admin feedback reviewer
@@ -70,42 +70,42 @@ Feature: Feedback Review Inbox and Eval Proposals
     When I review the feedback record "missing-rec" with action "mark_reviewed"
     Then the response status is 404
 
-  Scenario: Eval gap detection flags a record with no covering eval
+  Scenario: Check gap detection flags a record with no covering check
     Given I am an admin feedback reviewer
     And a feedback record with id "rec-1" is in the inbox
-    When I run eval-gap detection on the feedback record "rec-1"
+    When I run check-gap detection on the feedback record "rec-1"
     Then the response status is 200
-    And the detection response reports eval_gap true
+    And the detection response reports check_gap true
 
-  Scenario: The proposals queue lists eval-gap records
+  Scenario: The proposals queue lists check-gap records
     Given I am an admin feedback reviewer
-    And the organisation has an eval proposal record
+    And the organisation has an check proposal record
     When I request GET /api/v1/feedback/proposals
     Then the response status is 200
     And the proposals response contains the proposal record
 
-  Scenario: An eval-gap proposal publishes as a live eval definition
+  Scenario: An check-gap proposal publishes as a live check definition
     Given I am an admin feedback reviewer
-    And the organisation has an eval proposal record
-    When I publish the proposal "rec-1" as eval "answer-must-mention-42"
+    And the organisation has an check proposal record
+    When I publish the proposal "rec-1" as check "answer-must-mention-42"
     Then the response status is 201
-    And the published eval is scoped to the record's pipeline and node
-    And the published eval has type "regex"
+    And the published check is scoped to the record's pipeline and node
+    And the published check has type "regex"
 
-  Scenario: A non-eval-gap record cannot be published as a proposal
+  Scenario: A non-check-gap record cannot be published as a proposal
     Given I am an admin feedback reviewer
     And the organisation has a non-gap feedback record
-    When I publish the proposal "rec-1" as eval "answer-must-mention-42"
+    When I publish the proposal "rec-1" as check "answer-must-mention-42"
     Then the response status is 422
 
   Scenario: A resolved record cannot be published as a proposal
     Given I am an admin feedback reviewer
     And the organisation has a resolved feedback record
-    When I publish the proposal "rec-1" as eval "answer-must-mention-42"
+    When I publish the proposal "rec-1" as check "answer-must-mention-42"
     Then the response status is 409
 
   Scenario: Publishing a missing proposal returns 404
     Given I am an admin feedback reviewer
     And no feedback record exists
-    When I publish the proposal "missing-rec" as eval "answer-must-mention-42"
+    When I publish the proposal "missing-rec" as check "answer-must-mention-42"
     Then the response status is 404

@@ -108,7 +108,7 @@ async def test_plan_bootstrap_serves_effective_plan_to_non_admin(
     # FAR-2301: user-scoped MCP keys are default-ON, untouched by any overlay.
     assert flags["user_scoped_mcp_keys"]["currently_active"] is True
     # Untouched default flows through: community flag, no override.
-    assert flags["check_system"]["currently_active"] is True
+    assert flags["eval_system"]["currently_active"] is True
     # Full known set is served, not a filtered subset. Derive the expected set
     # from the registry single source of truth (_KNOWN_FLAGS -> catalog.FLAGS)
     # rather than a magic number, so retiring a flag (FAR-1819 dropped

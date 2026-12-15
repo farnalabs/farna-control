@@ -70,7 +70,7 @@ def _make_user(**overrides: object) -> MagicMock:
 def _make_mock_plan_context() -> MagicMock:
     ctx = MagicMock()
     flag = MagicMock()
-    flag.name = "check_system"
+    flag.name = "eval_system"
     flag.description = "Built-in check runner for LLM output quality gates"
     flag.tier = "community"
     flag.currently_active = True

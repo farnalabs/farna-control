@@ -79,7 +79,7 @@ import typing
 
 from farna.core.agent_event_evidence import _event_part
 from farna.core.capability_scope import filter_run_context_scope
-from farna.core.check_engine import CheckEngine, CheckResult
+from farna.core.check_engine import CheckEngine
 from farna.core.credential_issuer import (
     RUN_CREDENTIAL_PROVENANCE_ENV,
     IssuedRunCredential,
@@ -94,7 +94,6 @@ from farna.core.model_class_registry import effective_model_template_value
 from farna.core.parameter_validation import guard_resolved_parameters
 from farna.core.pipeline_engine import node_provider_seams as _provider_seams
 from farna.core.pipeline_engine.ancestor_refs import collect_injected_refs
-from farna.core.pipeline_engine.check_persist_order import CheckDefDTO, run_checks_persist_before_decide
 from farna.core.pipeline_engine.decorator import cancellable_node
 from farna.core.pipeline_engine.error_codes import (
     _CODE_CONNECTOR_FAILED,
@@ -249,25 +248,25 @@ from farna.core.pipeline_engine.node_hitl import _dispatch_reject_correction_bes
 from farna.core.pipeline_engine.node_hitl import _dispatch_reject_correction_inner as _dispatch_reject_correction_inner  # noqa: PLC0414 - explicit re-export
 from farna.core.pipeline_engine.node_hitl import _emit_autonomy_clamp_event as _emit_autonomy_clamp_event  # noqa: PLC0414 - explicit re-export
 from farna.core.pipeline_engine.node_hitl import _emit_autonomy_level_applied as _emit_autonomy_level_applied  # noqa: PLC0414 - explicit re-export
-from farna.core.pipeline_engine.node_hitl import _evaluate_eval_condition as _evaluate_eval_condition  # noqa: PLC0414 - explicit re-export
+from farna.core.pipeline_engine.node_hitl import _evaluate_check_condition as _evaluate_check_condition  # noqa: PLC0414 - explicit re-export
 from farna.core.pipeline_engine.node_hitl import _ground_human_gate_evidence as _ground_human_gate_evidence  # noqa: PLC0414 - explicit re-export
 from farna.core.pipeline_engine.node_hitl import _ground_human_gate_evidence_body as _ground_human_gate_evidence_body  # noqa: PLC0414 - explicit re-export
 from farna.core.pipeline_engine.node_hitl import _ground_one_human_gate_evidence as _ground_one_human_gate_evidence  # noqa: PLC0414 - explicit re-export
 from farna.core.pipeline_engine.node_hitl import _hitl_review_approve_reject_result as _hitl_review_approve_reject_result  # noqa: PLC0414 - explicit re-export
 from farna.core.pipeline_engine.node_hitl import _hitl_review_autonomy_result as _hitl_review_autonomy_result  # noqa: PLC0414 - explicit re-export
+from farna.core.pipeline_engine.node_hitl import _hitl_review_check_condition_skip as _hitl_review_check_condition_skip  # noqa: PLC0414 - explicit re-export
 from farna.core.pipeline_engine.node_hitl import _hitl_review_condition_evaluate as _hitl_review_condition_evaluate  # noqa: PLC0414 - explicit re-export
 from farna.core.pipeline_engine.node_hitl import _hitl_review_deliver_manual_result as _hitl_review_deliver_manual_result  # noqa: PLC0414 - explicit re-export
-from farna.core.pipeline_engine.node_hitl import _hitl_review_eval_condition_skip as _hitl_review_eval_condition_skip  # noqa: PLC0414 - explicit re-export
 from farna.core.pipeline_engine.node_hitl import _hitl_review_resume_result as _hitl_review_resume_result  # noqa: PLC0414 - explicit re-export
 from farna.core.pipeline_engine.node_hitl import _human_gated_dtos as _human_gated_dtos  # noqa: PLC0414 - explicit re-export
 from farna.core.pipeline_engine.node_hitl import _inject_answer_state as _inject_answer_state  # noqa: PLC0414 - explicit re-export
 from farna.core.pipeline_engine.node_hitl import _normalize_required_team_id as _normalize_required_team_id  # noqa: PLC0414 - explicit re-export
-from farna.core.pipeline_engine.node_hitl import _resolve_gate_eval_envelope as _resolve_gate_eval_envelope  # noqa: PLC0414 - explicit re-export
-from farna.core.pipeline_engine.node_hitl import _resolve_gate_eval_target as _resolve_gate_eval_target  # noqa: PLC0414 - explicit re-export
+from farna.core.pipeline_engine.node_hitl import _resolve_gate_check_envelope as _resolve_gate_check_envelope  # noqa: PLC0414 - explicit re-export
+from farna.core.pipeline_engine.node_hitl import _resolve_gate_check_target as _resolve_gate_check_target  # noqa: PLC0414 - explicit re-export
 from farna.core.pipeline_engine.node_hitl import _resolve_hitl_subject as _resolve_hitl_subject  # noqa: PLC0414 - explicit re-export
 from farna.core.pipeline_engine.node_hitl import _resolve_live_autonomy as _resolve_live_autonomy  # noqa: PLC0414 - explicit re-export
 from farna.core.pipeline_engine.node_hitl import _resolve_subject_parent_and_key as _resolve_subject_parent_and_key  # noqa: PLC0414 - explicit re-export
-from farna.core.pipeline_engine.node_hitl import _run_gate_evals as _run_gate_evals  # noqa: PLC0414 - explicit re-export
+from farna.core.pipeline_engine.node_hitl import _run_gate_checks as _run_gate_checks  # noqa: PLC0414 - explicit re-export
 from farna.core.pipeline_engine.node_hitl import _serialize_condition_value as _serialize_condition_value  # noqa: PLC0414 - explicit re-export
 from farna.core.pipeline_engine.node_hitl import _stamp_human_output_provenance as _stamp_human_output_provenance  # noqa: PLC0414 - explicit re-export
 from farna.core.pipeline_engine.node_hitl import _validate_approved_revision as _validate_approved_revision  # noqa: PLC0414 - explicit re-export
