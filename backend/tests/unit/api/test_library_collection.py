@@ -41,6 +41,14 @@ _TEAM_B = uuid.UUID("00000000-0000-0000-0000-00000000000b")
 _LICENCE_GATE_MANIFESTS = {"requirements.txt": "package==1.0.0\n"}
 
 
+@pytest.fixture(autouse=True)
+def _clean_global_overrides() -> Generator[None, None, None]:
+    """``_overrides`` is class-level and shared across instances; isolate each test."""
+    FeatureFlagRegistry._overrides.clear()
+    yield
+    FeatureFlagRegistry._overrides.clear()
+
+
 def _make_settings() -> Settings:
     return Settings(
         database_url="postgresql+asyncpg://localhost/test",
