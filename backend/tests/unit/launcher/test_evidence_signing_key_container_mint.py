@@ -284,6 +284,9 @@ class TestOwnerOnlyModeArms:
         private_pem, _ = evidence_key.generate_keypair()
         key_path.write_text(private_pem, encoding="utf-8")
         monkeypatch.setattr(evidence_key, "supports_posix_security_bits", lambda: False)
+        # The POSIX mode-check arm is what this pins; force the non-Windows
+        # branch so the test exercises it on every OS (CI is Linux).
+        monkeypatch.setattr(evidence_key, "is_windows", lambda: False)
 
         def _must_not_stat(_self: Path) -> object:
             raise AssertionError("the mode check must not run when POSIX security bits are unsupported")
