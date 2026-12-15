@@ -4,25 +4,31 @@
 # The verifier binaries are versioned by TOOL_VERSION in
 # scripts/verify_evidence_pack.py, not by the product version, so they ship on a
 # `verifier-v<TOOL_VERSION>` release rather than inside the product release. The
-# tag (or the workflow_dispatch `version` input, bare or with a verifier-v /
-# refs/tags prefix - normalised the same way as --check-release-version) must
-# equal TOOL_VERSION; a mismatch fails the run before anything is built.
+# workflow is tag-only: both a push to a `verifier-v*` tag and a
+# workflow_dispatch must run on the `verifier-v<version>` tag ref itself (a
+# dispatch from a branch is refused), and the tag must equal TOOL_VERSION; a
+# mismatch fails the run before anything is built.
 #
-# Signing-secret boundary: the signing credentials (the Windows/macOS signing
-# secrets AND MINISIGN_SECRET_KEY) MUST live as environment secrets in the
-# GitHub Environment `verifier-release`, which MUST be restricted to protected
-# `verifier-v*` tag refs (required reviewers optional), NOT at repository level.
-# The build job names that environment for the reusable verifier-binaries.yml
-# workflow and the release job declares `environment: verifier-release`
-# directly. Because the environment refuses any ref other than a verifier-v*
-# tag, a same-repo PR that edits its workflow to name the environment still
-# cannot obtain these secrets.
+# Signing-secret boundary: the verifier release REQUIRES an operator to create a
+# GitHub Environment `verifier-release`, restricted to protected `verifier-v*`
+# tag refs (required reviewers optional), and to store the Windows/macOS platform
+# signing credentials there as environment secrets, NOT at repository level.
+# MINISIGN_SECRET_KEY remains repository-scoped today: the product release
+# workflows read it there and those files are deliberately untouched, so this
+# environment protects the platform signing credentials only; moving the shared
+# key into a protected environment for all release workflows is a separate
+# follow-up. The build job names that environment for the reusable
+# verifier-binaries.yml workflow and the release job declares
+# `environment: verifier-release` directly. Because the environment refuses any
+# ref other than a verifier-v* tag, a same-repo PR that edits its workflow to
+# name the environment still cannot obtain these secrets.
 #
-# The verify-version job resolves the mutable tag ref ONCE to an immutable
-# commit SHA, proves that SHA is reachable from freshly fetched origin/main,
-# and requires the committed release/minisign.pub - a verifier release must be
-# signed - before the build starts. The build and release jobs check out that
-# resolved SHA, never the tag ref.
+# The verify-version job checks out the tag ref, resolves it ONCE to an immutable
+# commit SHA, freshly fetches origin/main and proves with pure git commands that
+# the SHA is reachable from origin/main BEFORE any repository helper runs, and
+# requires the committed release/minisign.pub - a verifier release must be signed
+# - before the build starts. The build and release jobs check out that resolved
+# SHA, never the tag ref.
 #
 # The release job signs SHA256SUMS with the same committed minisign key and the
 # byte-identical marked shell blocks used by the product release publishers,
@@ -36,55 +42,65 @@ on:
   push:
     tags:
       - "verifier-v*"
-  workflow_dispatch:
-    inputs:
-      version:
-        description: "Verifier TOOL_VERSION to release (must equal TOOL_VERSION in scripts/verify_evidence_pack.py); the tag verifier-v<version> must exist."
-        required: true
-        type: string
+  # Dispatch runs on the tag ref itself: select the verifier-v<version> tag in
+  # the "Use workflow from" picker, never a branch (there is no version input -
+  # the tag ref supplies the version and the attestation commit SHA). A non-tag
+  # ref fails the tag-ref validation in verify-version, and a protected
+  # environment restricted to verifier-v* tag refs would refuse it anyway.
+  workflow_dispatch: {}
 
 permissions:
   contents: read
 
 concurrency:
-  # One constant key for every verifier release, explicitly non-cancellable: a
-  # tag push, a workflow_dispatch with a bare version and one with a
-  # verifier-v-prefixed version all land in this same group, so the same version
-  # can never run twice concurrently whatever spelling the trigger or input
-  # used (GitHub expressions cannot slice a string to strip a prefix for a
-  # per-version key). A push to main runs verifier-ci.yml in its own
-  # verifier-ci-* group and can never cancel a verifier release build.
-  group: verifier-release
+  # Keyed per version tag ref: a tag push and a workflow_dispatch both run on the
+  # same `verifier-v<version>` tag ref (dispatch from a branch is refused), so
+  # github.ref_name is the tag name for both, while two different versions do
+  # not block one another. Explicitly non-cancellable: a release must never be
+  # cancelled by a later run for the same version. A push to main runs
+  # verifier-ci.yml in its own verifier-ci-* group and can never cancel a
+  # verifier release build.
+  group: verifier-release-${{ github.ref_name }}
   cancel-in-progress: false
 
 jobs:
   verify-version:
     name: Assert the release tag equals the verifier TOOL_VERSION
     runs-on: ubuntu-24.04
+    timeout-minutes: 15
     outputs:
       version: ${{ steps.check.outputs.version }}
       sha: ${{ steps.check.outputs.sha }}
     steps:
-      - name: Resolve the requested tag ref
+      - name: Validate the release tag ref
         id: tagref
         shell: bash
         env:
-          REQUESTED_VERSION: ${{ (github.event_name == 'push' && github.ref_name) || inputs.version }}
+          EVENT_NAME: ${{ github.event_name }}
+          REF: ${{ github.ref }}
+          REF_NAME: ${{ github.ref_name }}
         run: |
           set -euo pipefail
-          # Accept the same spellings as --check-release-version: a bare
-          # version, verifier-v<version> or refs/tags/verifier-v<version>.
-          # Normalise BEFORE constructing the tag ref so a prefixed
-          # workflow_dispatch input cannot yield refs/tags/verifier-vverifier-v...
-          raw="${REQUESTED_VERSION:?a release version or tag is required}"
-          raw="${raw#refs/tags/}"
-          raw="${raw#verifier-v}"
-          if [ -z "$raw" ]; then
-            echo "::error::the requested release version is empty after normalisation"
+          # Tag-only: both a verifier-v* tag push and a workflow_dispatch must run
+          # on the refs/tags/verifier-v<version> tag ref itself. Deriving the
+          # version from github.ref_name (never a free-text input) also makes the
+          # attestation GITHUB_SHA the tag commit. A dispatch from a branch fails
+          # closed here, and the protected environment (restricted to verifier-v*
+          # tag refs) would refuse it besides.
+          case "${REF:?a release ref is required}" in
+            refs/tags/verifier-v*) ;;
+            *)
+              echo "::error::the verifier release must run on a refs/tags/verifier-v* tag ref, not '${REF}' (event '${EVENT_NAME}'); dispatch workflow_dispatch on the verifier-v<version> tag, not a branch."
+              exit 1
+              ;;
+          esac
+          raw="${REF_NAME#verifier-v}"
+          if [ -z "$raw" ] || [ "refs/tags/verifier-v${raw}" != "$REF" ]; then
+            echo "::error::the release ref '${REF}' must be exactly refs/tags/verifier-v<version>"
             exit 1
           fi
-          echo "tag_ref=refs/tags/verifier-v${raw}" >> "$GITHUB_OUTPUT"
-          echo "Requested release tag: refs/tags/verifier-v${raw}"
+          echo "tag_ref=${REF}" >> "$GITHUB_OUTPUT"
+          echo "Requested release tag: ${REF}"
       - name: Check out the release tag
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -94,31 +110,45 @@ jobs:
           ref: ${{ steps.tagref.outputs.tag_ref }}
           fetch-depth: 0
           persist-credentials: false
-      - name: Assert TOOL_VERSION, resolve the immutable commit SHA, and require the committed signing key
-        id: check
+      - name: Resolve the tag commit and verify it is reachable from origin/main
+        id: ancestry
         shell: bash
         env:
           TAG_REF: ${{ steps.tagref.outputs.tag_ref }}
           GITHUB_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          # A verifier release is keyed by the verifier's own TOOL_VERSION, not
-          # the product version. A tag or input that disagrees with TOOL_VERSION
-          # would publish binaries under a release name that lies about the
-          # verifier they contain, so the build fails closed here first.
-          version="$(python3 scripts/build_verifier_binary.py --check-release-version "${TAG_REF:?a release tag ref is required}")"
+          # This gate runs ONLY git commands and shell builtins, before any
+          # repository helper: a tag that points at a commit not on main must not
+          # be able to execute code from that commit.
+          sha="$(git rev-parse "HEAD^{commit}")"
+          token_header="AUTHORIZATION: basic $(printf 'x-access-token:%s' "${GITHUB_TOKEN}" | base64 -w0)"
+          # The token is supplied only to this single git fetch invocation.
+          git -c "http.extraheader=${token_header}" fetch --no-tags origin +refs/heads/main:refs/remotes/origin/main
+          unset GITHUB_TOKEN token_header
           # The tag ref is mutable and would be re-resolved independently by
           # every later job. Resolve it ONCE here and pass this immutable commit
           # SHA to the build and release jobs.
-          sha="$(git rev-parse "HEAD^{commit}")"
-          # Prove the resolved commit is on main (freshly fetched, never a stale
-          # local ref) so a tag cannot point at an unreviewed commit.
-          token_header="AUTHORIZATION: basic $(printf 'x-access-token:%s' "${GITHUB_TOKEN}" | base64 -w0)"
-          git -c "http.extraheader=${token_header}" fetch --no-tags origin +refs/heads/main:refs/remotes/origin/main
           if ! git merge-base --is-ancestor "$sha" refs/remotes/origin/main; then
             echo "::error::the release tag ${TAG_REF} resolves to ${sha}, which is not reachable from origin/main; refusing to release a commit that is not on main."
             exit 1
           fi
+          echo "sha=${sha}" >> "$GITHUB_OUTPUT"
+      - name: Assert TOOL_VERSION and require the committed signing key
+        id: check
+        shell: bash
+        env:
+          TAG_REF: ${{ steps.tagref.outputs.tag_ref }}
+          SHA: ${{ steps.ancestry.outputs.sha }}
+        run: |
+          set -euo pipefail
+          # A verifier release is keyed by the verifier's own TOOL_VERSION, not
+          # the product version. A tag that disagrees with TOOL_VERSION would
+          # publish binaries under a release name that lies about the verifier
+          # they contain, so the build fails closed here first. This runs only
+          # after the pure-git ancestry gate proved the commit is on main.
+          sha="${SHA:?the ancestry gate must supply the resolved commit sha}"
+          version="$(python3 scripts/build_verifier_binary.py --check-release-version "${TAG_REF:?a release tag ref is required}")"
           # A verifier release MUST be signed. Fail before the build when the tag
           # has no committed public key, so no build is spent producing binaries
           # that cannot be published with a verifiable signature.
@@ -142,18 +172,27 @@ jobs:
       # ref) and proved reachable from origin/main; the reusable workflow has no
       # implicit caller-sha fallback.
       ref: ${{ needs.verify-version.outputs.sha }}
-      # Protected environment restricted to verifier-v* tag refs; the signing
-      # secrets live in it as environment secrets, never at repository level.
+      # The verifier release requires an operator to create the protected
+      # `verifier-release` environment (restricted to verifier-v* tag refs) and
+      # store the Windows/macOS platform signing credentials there as environment
+      # secrets.
       environment: verifier-release
       # A verifier release must be signed: an all-empty platform credential
       # group is a hard failure, not a warning.
       require_signing: true
-    # The called job declares `environment: verifier-release`, so the signing
-    # secrets are resolved from that environment. `inherit` forwards the
-    # caller's secret set rather than naming each secret here, because an
-    # environment secret is resolved in the job that names the environment (the
-    # called workflow's job), not in this caller job.
-    secrets: inherit
+    # Explicit mapping of every secret the reusable workflow consumes. GitHub
+    # resolves environment-scoped secrets for an explicitly mapped secret in the
+    # called job that declares the environment (`environment: verifier-release`
+    # in verifier-binaries.yml above), so a protected environment's secrets reach
+    # the called job through this mapping.
+    secrets:
+      WINDOWS_CERT_PFX_BASE64: ${{ secrets.WINDOWS_CERT_PFX_BASE64 }}
+      WINDOWS_CERT_PASSWORD: ${{ secrets.WINDOWS_CERT_PASSWORD }}
+      MACOS_DEVELOPER_ID_P12_BASE64: ${{ secrets.MACOS_DEVELOPER_ID_P12_BASE64 }}
+      MACOS_DEVELOPER_ID_P12_PASSWORD: ${{ secrets.MACOS_DEVELOPER_ID_P12_PASSWORD }}
+      MACOS_NOTARY_APPLE_ID: ${{ secrets.MACOS_NOTARY_APPLE_ID }}
+      MACOS_NOTARY_TEAM_ID: ${{ secrets.MACOS_NOTARY_TEAM_ID }}
+      MACOS_NOTARY_PASSWORD: ${{ secrets.MACOS_NOTARY_PASSWORD }}
     permissions:
       contents: read
 
@@ -163,8 +202,10 @@ jobs:
       - verify-version
       - build
     runs-on: ubuntu-24.04
-    # Protected environment restricted to verifier-v* tag refs; this job reads
-    # MINISIGN_SECRET_KEY from it.
+    # `environment: verifier-release` is the environment the verifier release
+    # requires an operator to provision, restricted to verifier-v* tag refs. This
+    # job reads MINISIGN_SECRET_KEY, which remains repository-scoped today
+    # because the untouched product release workflows read it there.
     environment: verifier-release
     timeout-minutes: 30
     permissions:
@@ -174,6 +215,7 @@ jobs:
     env:
       VERSION: ${{ needs.verify-version.outputs.version }}
       TAG: verifier-v${{ needs.verify-version.outputs.version }}
+      RELEASE_SHA: ${{ needs.verify-version.outputs.sha }}
     steps:
       - name: Check out the resolved release commit
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -351,6 +393,29 @@ jobs:
         with:
           subject-path: ${{ steps.assets.outputs.paths }}
 
+      - name: Verify the release tag still peels to the verified commit before publishing
+        shell: bash
+        run: |
+          set -euo pipefail
+          # gh release create/edit/upload --verify-tag only checks that the tag
+          # exists. A tag force-moved after verify-version would bind the release
+          # to a different commit, so re-peel the remote tag and require the
+          # verified SHA immediately before publishing.
+          peeled="$(git ls-remote origin "refs/tags/${TAG}^{}" | awk '{print $1}')"
+          if [ -z "$peeled" ]; then
+            # A lightweight tag is not advertised with a peeled ^{} line; its
+            # direct ref is then the commit itself.
+            peeled="$(git ls-remote origin "refs/tags/${TAG}" | awk '{print $1}')"
+          fi
+          if [ -z "$peeled" ]; then
+            echo "::error::could not resolve refs/tags/${TAG}^{} on origin; refusing to publish"
+            exit 1
+          fi
+          if [ "$peeled" != "${RELEASE_SHA}" ]; then
+            echo "::error::refs/tags/${TAG}^{} resolves to ${peeled}, not the verified commit ${RELEASE_SHA}; refusing to publish"
+            exit 1
+          fi
+
       - name: Create or update the verifier GitHub release
         shell: bash
         env:
@@ -376,6 +441,26 @@ jobs:
               --verify-tag \
               --title "Farna Control evidence verifier ${VERSION}" \
               --notes "Standalone evidence verifier binaries, version ${VERSION}. Verify the checksum list with scripts/verify_release_checksums.sh (minisign 2.0.0 or later) and each binary's build provenance with gh attestation verify."
+          fi
+
+      - name: Verify the release tag still peels to the verified commit before proving the published assets
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Same mutable-tag recheck, immediately before the post-upload
+          # download: a tag moved after the publish check must fail the proof
+          # rather than verify assets bound to a different commit.
+          peeled="$(git ls-remote origin "refs/tags/${TAG}^{}" | awk '{print $1}')"
+          if [ -z "$peeled" ]; then
+            peeled="$(git ls-remote origin "refs/tags/${TAG}" | awk '{print $1}')"
+          fi
+          if [ -z "$peeled" ]; then
+            echo "::error::could not resolve refs/tags/${TAG}^{} on origin; refusing to verify the published assets"
+            exit 1
+          fi
+          if [ "$peeled" != "${RELEASE_SHA}" ]; then
+            echo "::error::refs/tags/${TAG}^{} resolves to ${peeled}, not the verified commit ${RELEASE_SHA}; refusing to verify the published assets"
+            exit 1
           fi
 
       - name: Download the published assets and prove them with the shipped checksum script

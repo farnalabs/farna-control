@@ -527,10 +527,20 @@ caveats as
     gh attestation verify <binary> --repo farnalabs/farna-control \
       --signer-workflow farnalabs/farna-control/.github/workflows/verifier-release.yml
 
-The verifier-release signing secrets (the Windows and macOS signing
-credentials and `MINISIGN_SECRET_KEY`) live in the protected GitHub Environment
-`verifier-release`, restricted to `verifier-v*` tag refs, not at repository
-level.
+The verifier release is tag-only: a `verifier-v*` tag push and a
+`workflow_dispatch` both run on the `verifier-v<version>` tag ref itself
+(`workflow_dispatch` has no version input - select the tag in the "Use workflow
+from" picker, not a branch), so a dispatch from a branch is refused and the
+build-provenance attestation's commit SHA is the tag commit.
+
+The verifier release requires an operator to create the GitHub Environment
+`verifier-release`, restricted to `verifier-v*` tag refs, and to store the
+Windows and macOS platform signing credentials there as environment secrets.
+`MINISIGN_SECRET_KEY` remains repository-scoped today: the product release
+workflows read it there and those files are deliberately untouched, so the
+environment protects the platform signing credentials. Moving the shared key
+into a protected environment for every release workflow is a separate
+follow-up.
 
 ## Proving it offline
 

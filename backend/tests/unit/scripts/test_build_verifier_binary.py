@@ -14,7 +14,9 @@ verify behaviour.
 from __future__ import annotations
 
 import importlib.util
+import os
 import re
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -104,6 +106,39 @@ def _run_build_script(*args: str) -> subprocess.CompletedProcess[str]:
         check=False,
         timeout=60,
     )
+
+
+def _working_bash() -> str | None:
+    """Return a bash that actually runs (the WSL stub on Windows does not)."""
+    candidates: list[str] = []
+    found = shutil.which("bash")
+    if found:
+        candidates.append(found)
+    for path in (
+        "C:/Program Files/Git/bin/bash.exe",
+        "C:/Program Files/Git/usr/bin/bash.exe",
+    ):
+        if Path(path).is_file() and path not in candidates:
+            candidates.append(path)
+    for candidate in candidates:
+        try:
+            probe = subprocess.run(  # noqa: S603 - fixed interpreter under test
+                [candidate, "-c", "echo bash-ok"],
+                capture_output=True,
+                text=True,
+                check=False,
+                timeout=15,
+            )
+        except OSError:
+            continue
+        if probe.returncode == 0 and probe.stdout.strip() == "bash-ok":
+            return candidate
+    return None
+
+
+def _release_recheck_steps() -> list[tuple[int, dict[str, Any]]]:
+    release = _load_workflow(RELEASE_WORKFLOW)["jobs"]["release"]
+    return [(index, dict(step)) for index, step in enumerate(release["steps"]) if "git ls-remote origin" in str(step.get("run") or "")]
 
 
 def test_the_build_entry_and_spec_exist() -> None:
@@ -269,7 +304,7 @@ def test_the_reusable_workflow_is_workflow_call_only_with_an_explicit_ref_enviro
 
     secrets = call["secrets"]
     # MINISIGN_SECRET_KEY is not part of the reusable workflow's secret set: the
-    # release job reads it directly from the protected environment.
+    # release job reads it directly.
     assert set(secrets) == EXPECTED_CALL_SECRETS
     assert "MINISIGN_SECRET_KEY" not in secrets
     for name in EXPECTED_CALL_SECRETS:
@@ -315,7 +350,7 @@ def test_the_ci_workflow_triggers_on_pr_and_push_paths_and_passes_no_secrets() -
 
 
 def test_the_pr_path_passes_no_secrets_and_the_release_path_uses_the_protected_environment() -> None:
-    """The PR path supplies NO secrets; the release/signing jobs carry the protected environment."""
+    """The PR path supplies NO secrets; the release/signing jobs name the environment the release requires."""
     ci_workflow = _load_workflow(CI_WORKFLOW)
     for job in ci_workflow["jobs"].values():
         assert isinstance(job, dict)
@@ -323,10 +358,11 @@ def test_the_pr_path_passes_no_secrets_and_the_release_path_uses_the_protected_e
 
     release_workflow = _load_workflow(RELEASE_WORKFLOW)
     build_job = release_workflow["jobs"]["build"]
-    # The called workflow's job names the environment; the caller inherits the
-    # secret set rather than naming secrets whose environment scope resolves in
-    # the called job.
-    assert build_job["secrets"] == "inherit"
+    # Explicit mapping, never `inherit`: GitHub resolves environment-scoped
+    # secrets for an explicitly mapped secret in the called job that declares
+    # the environment.
+    assert build_job["secrets"] == {name: f"${{{{ secrets.{name} }}}}" for name in sorted(EXPECTED_CALL_SECRETS)}
+    assert build_job["secrets"] != "inherit"
     assert build_job["with"]["environment"] == PROTECTED_ENVIRONMENT
     assert build_job["with"]["require_signing"] is True
 
@@ -539,21 +575,23 @@ def test_the_signing_steps_are_gated_on_their_secret_groups_in_three_cases() -> 
 
 
 def test_the_release_triggers_and_concurrency_isolate_it_from_pr_and_main_pushes() -> None:
-    """The verifier release is tag/dispatch keyed and is never cancelled by an unrelated push."""
+    """The verifier release is tag-only and is never cancelled by an unrelated push."""
     workflow = _load_workflow(RELEASE_WORKFLOW)
     triggers = _triggers(workflow)
     assert triggers["push"]["tags"] == ["verifier-v*"]
-    dispatch_inputs = triggers["workflow_dispatch"]["inputs"]
-    assert set(dispatch_inputs) == {"version"}
-    assert dispatch_inputs["version"]["required"] is True
+    # Tag-only dispatch: no free-text version input; the tag ref supplies both
+    # the version and the attestation commit.
+    assert "workflow_dispatch" in triggers
+    assert not triggers["workflow_dispatch"]
+    assert "inputs.version" not in RELEASE_WORKFLOW.read_text(encoding="utf-8")
 
     release_concurrency = workflow["concurrency"]
     assert release_concurrency["cancel-in-progress"] is False
-    # One constant group: a tag push and a workflow_dispatch (whatever prefix
-    # spelling the input used) share the same key, so the same version can never
-    # run twice concurrently.
-    assert release_concurrency["group"] == "verifier-release"
-    assert "${{" not in str(release_concurrency["group"])
+    # Keyed per version tag ref: push and dispatch both run on the same
+    # verifier-v<version> tag ref, so github.ref_name is the tag name for both,
+    # and two different versions do not block one another.
+    assert release_concurrency["group"] == "verifier-release-${{ github.ref_name }}"
+    assert "github.ref_name" in str(release_concurrency["group"])
     assert "verifier-ci" not in str(release_concurrency["group"])
 
     ci_concurrency = _load_workflow(CI_WORKFLOW)["concurrency"]
@@ -566,43 +604,121 @@ def test_the_release_triggers_and_concurrency_isolate_it_from_pr_and_main_pushes
     assert "concurrency" not in _workflow()
 
 
+def test_a_workflow_dispatch_from_a_non_tag_ref_fails_closed(tmp_path: Path) -> None:
+    """A branch dispatch cannot satisfy the tag-only, protected-environment contract."""
+    workflow = _load_workflow(RELEASE_WORKFLOW)
+    tagref = _step_named(workflow["jobs"]["verify-version"], "Validate the release tag ref")
+    script = tagref["run"]
+    assert "refs/tags/verifier-v*" in script
+    assert "github.ref_name" in str(tagref["env"]["REF_NAME"])
+
+    bash = _working_bash()
+    if bash is None:
+        pytest.skip("no working bash interpreter available to execute the tag-ref validation")
+    script_path = tmp_path / "tagref.sh"
+    script_path.write_text(script, encoding="utf-8")
+
+    non_tag_output = tmp_path / "non-tag-output.txt"
+    non_tag = subprocess.run(  # noqa: S603 - fixed interpreter running workflow-owned shell
+        [bash, script_path.as_posix()],
+        env={
+            **os.environ,
+            "EVENT_NAME": "workflow_dispatch",
+            "REF": "refs/heads/main",
+            "REF_NAME": "main",
+            "GITHUB_OUTPUT": non_tag_output.as_posix(),
+        },
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=60,
+    )
+    assert non_tag.returncode != 0, "a workflow_dispatch from a non-tag ref must fail"
+    non_tag_output_text = non_tag.stdout + non_tag.stderr
+    assert "refs/tags/verifier-v*" in non_tag_output_text
+    assert "refs/heads/main" in non_tag_output_text
+    assert not non_tag_output.exists()
+
+    # A well-formed tag ref passes and supplies the tag_ref output.
+    tag_output = tmp_path / "tag-output.txt"
+    tagged = subprocess.run(  # noqa: S603 - fixed interpreter running workflow-owned shell
+        [bash, script_path.as_posix()],
+        env={
+            **os.environ,
+            "EVENT_NAME": "workflow_dispatch",
+            "REF": "refs/tags/verifier-v1.2.3",
+            "REF_NAME": "verifier-v1.2.3",
+            "GITHUB_OUTPUT": tag_output.as_posix(),
+        },
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=60,
+    )
+    assert tagged.returncode == 0, tagged.stderr
+    assert "tag_ref=refs/tags/verifier-v1.2.3" in tag_output.read_text(encoding="utf-8")
+
+
 def test_the_release_workflow_asserts_tool_version_and_passes_the_resolved_sha_not_the_tag() -> None:
-    """verify-version normalises the input, resolves the tag ONCE to a commit SHA, proves it on main, and passes that SHA on."""
+    """verify-version resolves the tag ONCE to a commit SHA, proves it on main, and passes that SHA on."""
     workflow = _load_workflow(RELEASE_WORKFLOW)
     job = workflow["jobs"]["verify-version"]
+    assert job["timeout-minutes"] > 0, "verify-version needs a bounded timeout"
     assert job["outputs"]["version"] == "${{ steps.check.outputs.version }}"
     assert job["outputs"]["sha"] == "${{ steps.check.outputs.sha }}"
     assert "ref" not in job["outputs"]
 
-    tagref = _step_named(job, "Resolve the requested tag ref")
+    tagref = _step_named(job, "Validate the release tag ref")
     assert tagref["id"] == "tagref"
-    assert "github.ref_name" in str(tagref["env"]["REQUESTED_VERSION"])
-    assert "inputs.version" in str(tagref["env"]["REQUESTED_VERSION"])
+    assert tagref["env"]["REF"] == "${{ github.ref }}"
+    assert tagref["env"]["REF_NAME"] == "${{ github.ref_name }}"
     normalise = tagref["run"]
-    # Normalises the same prefixes as --check-release-version before building the tag ref.
-    assert 'raw="${raw#refs/tags/}"' in normalise
-    assert 'raw="${raw#verifier-v}"' in normalise
-    assert 'echo "tag_ref=refs/tags/verifier-v${raw}" >> "$GITHUB_OUTPUT"' in normalise
+    # The tag ref is the only input: it must be refs/tags/verifier-v<version>.
+    assert "refs/tags/verifier-v*" in normalise
+    assert 'raw="${REF_NAME#verifier-v}"' in normalise
+    assert 'echo "tag_ref=${REF}" >> "$GITHUB_OUTPUT"' in normalise
 
     checkout = next(step for step in job["steps"] if str(step.get("uses", "")).startswith("actions/checkout@"))
     assert checkout["with"]["ref"] == "${{ steps.tagref.outputs.tag_ref }}"
     assert checkout["with"]["persist-credentials"] is False
     assert checkout["with"]["fetch-depth"] == 0
 
-    check = _step_named(job, "Assert TOOL_VERSION, resolve the immutable commit SHA, and require the committed signing key")
+    ancestry = _step_named(job, "Resolve the tag commit and verify it is reachable from origin/main")
+    ancestry_index = next(index for index, step in enumerate(job["steps"]) if step.get("name") == "Resolve the tag commit and verify it is reachable from origin/main")
+    ancestry_script = ancestry["run"]
+    # Pure git, before any repository helper: resolve HEAD, fetch main, merge-base.
+    assert 'sha="$(git rev-parse "HEAD^{commit}")"' in ancestry_script
+    assert 'echo "sha=${sha}"' in ancestry_script
+    assert "git -c" in ancestry_script
+    assert "fetch --no-tags origin +refs/heads/main:refs/remotes/origin/main" in ancestry_script
+    assert 'git merge-base --is-ancestor "$sha" refs/remotes/origin/main' in ancestry_script
+    assert "not reachable from origin/main" in ancestry_script
+    assert "build_verifier_binary.py" not in ancestry_script
+    assert "python" not in ancestry_script
+    assert "unset GITHUB_TOKEN token_header" in ancestry_script
+
+    check_name = "Assert TOOL_VERSION and require the committed signing key"
+    check = _step_named(job, check_name)
+    check_index = next(index for index, step in enumerate(job["steps"]) if step.get("name") == check_name)
+    assert ancestry_index < check_index, "the ancestry gate must run before the repository helpers"
     assert check["id"] == "check"
+    assert check["env"]["SHA"] == "${{ steps.ancestry.outputs.sha }}"
+    assert "GITHUB_TOKEN" not in check["env"], "the helper must not receive a GitHub token"
     script = check["run"]
     assert "python3 scripts/build_verifier_binary.py --check-release-version" in script
     assert "scripts/build_verifier_binary.py --print-release-assets" in script
-    # Resolved once to an immutable commit SHA.
-    assert 'sha="$(git rev-parse' in script
     assert 'echo "sha=${sha}"' in script
     assert '"$GITHUB_OUTPUT"' in script
-    # And proved reachable from freshly fetched origin/main.
-    assert "git -c" in script
-    assert "fetch --no-tags origin +refs/heads/main:refs/remotes/origin/main" in script
-    assert 'git merge-base --is-ancestor "$sha" refs/remotes/origin/main' in script
-    assert "not reachable from origin/main" in script
+
+    # Ordered across the job, merge-base precedes the first helper call, and no
+    # step before the ancestry gate invokes a repository helper.
+    ordered = "\n".join(str(step.get("run") or "") for step in job["steps"])
+    assert ordered.index("git merge-base --is-ancestor") < ordered.index("scripts/build_verifier_binary.py")
+    for step in job["steps"][:ancestry_index]:
+        assert "build_verifier_binary.py" not in str(step.get("run") or "")
+    # The GitHub token is confined to the single ancestry step that fetches main.
+    token_steps = [str(step.get("name")) for step in job["steps"] if "GITHUB_TOKEN" in (step.get("env") or {})]
+    assert token_steps == ["Resolve the tag commit and verify it is reachable from origin/main"]
 
     build = workflow["jobs"]["build"]
     assert build["uses"] == "./.github/workflows/verifier-binaries.yml"
@@ -614,6 +730,7 @@ def test_the_release_workflow_asserts_tool_version_and_passes_the_resolved_sha_n
     release = workflow["jobs"]["release"]
     assert release["env"]["TAG"] == "verifier-v${{ needs.verify-version.outputs.version }}"
     assert release["env"]["VERSION"] == "${{ needs.verify-version.outputs.version }}"
+    assert release["env"]["RELEASE_SHA"] == "${{ needs.verify-version.outputs.sha }}"
     assert release["needs"] == ["verify-version", "build"]
     release_checkout = next(step for step in release["steps"] if str(step.get("uses", "")).startswith("actions/checkout@"))
     assert release_checkout["with"]["ref"] == "${{ needs.verify-version.outputs.sha }}"
@@ -624,7 +741,7 @@ def test_the_release_fails_before_the_build_when_the_tag_has_no_committed_signin
     """A verifier release MUST be signed: the committed public key is checked before the build starts."""
     workflow = _load_workflow(RELEASE_WORKFLOW)
     job = workflow["jobs"]["verify-version"]
-    check = _step_named(job, "Assert TOOL_VERSION, resolve the immutable commit SHA, and require the committed signing key")
+    check = _step_named(job, "Assert TOOL_VERSION and require the committed signing key")
     script = check["run"]
     assert "if [ ! -s release/minisign.pub ]; then" in script
     assert "the tag has no committed release/minisign.pub; verifier releases require it" in script
@@ -738,3 +855,82 @@ def test_the_release_workflow_publishes_a_signed_checksum_list_and_the_committed
     install = _step_named(release, "Install the pinned minisign the sign step needs")
     assert "# >>> far-3268 minisign install" in install["run"]
     assert "# >>> far-3268 sign and verify" in sign_step["run"]
+
+
+def test_the_release_rechecks_the_remote_tag_sha_immediately_before_publish_and_before_proof() -> None:
+    """A force-moved tag must fail immediately before publishing and again before the post-upload proof."""
+    release = _load_workflow(RELEASE_WORKFLOW)["jobs"]["release"]
+    assert release["env"]["RELEASE_SHA"] == "${{ needs.verify-version.outputs.sha }}"
+    rechecks = _release_recheck_steps()
+    assert len(rechecks) == 2, f"expected two remote tag SHA rechecks, found {len(rechecks)}"
+
+    publish_index = next(index for index, step in enumerate(release["steps"]) if step.get("name") == "Create or update the verifier GitHub release")
+    audit_index = next(index for index, step in enumerate(release["steps"]) if step.get("name") == "Download the published assets and prove them with the shipped checksum script")
+    recheck_indices = [index for index, _step in rechecks]
+    assert recheck_indices == [publish_index - 1, audit_index - 1], "each tag-SHA recheck must sit immediately before its publish/proof step"
+    for _index, step in rechecks:
+        script = step["run"]
+        assert 'git ls-remote origin "refs/tags/${TAG}^{}"' in script
+        assert '"$peeled" != "${RELEASE_SHA}"' in script
+        assert "exit 1" in script
+        assert "refusing to" in script
+
+
+def test_the_tag_sha_recheck_fails_when_the_remote_tag_moved_and_passes_on_the_verified_sha(tmp_path: Path) -> None:
+    """Execute both recheck scripts: a moved tag fails closed, the verified SHA passes."""
+    rechecks = _release_recheck_steps()
+    assert len(rechecks) == 2
+    bash = _working_bash()
+    if bash is None:
+        pytest.skip("no working bash interpreter available to execute the tag-SHA rechecks")
+
+    verified_sha = "a" * 40
+    moved_sha = "b" * 40
+    for index, step in rechecks:
+        wrapper = tmp_path / f"recheck-{index}.sh"
+        fake_git = "git() {\n  printf '%s\\trefs/tags/verifier-v1.2.3^{}\\n' \"${FAKE_SHA}\"\n}\n"
+        wrapper.write_text(fake_git + step["run"], encoding="utf-8")
+        env_base = {
+            **os.environ,
+            "TAG": "verifier-v1.2.3",
+            "RELEASE_SHA": verified_sha,
+        }
+        moved = subprocess.run(  # noqa: S603 - fixed interpreter running workflow-owned shell
+            [bash, wrapper.as_posix()],
+            env={**env_base, "FAKE_SHA": moved_sha},
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=60,
+        )
+        assert moved.returncode != 0, "a remote tag moved off the verified commit must fail the check"
+        moved_output = moved.stdout + moved.stderr
+        assert "refusing to" in moved_output
+        assert moved_sha in moved_output
+        assert verified_sha in moved_output
+
+        verified = subprocess.run(  # noqa: S603 - fixed interpreter running workflow-owned shell
+            [bash, wrapper.as_posix()],
+            env={**env_base, "FAKE_SHA": verified_sha},
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=60,
+        )
+        assert verified.returncode == 0, verified.stdout + verified.stderr
+
+
+def test_the_docs_state_the_signing_environment_as_a_requirement_not_a_present_fact() -> None:
+    """The docs must not claim the protected environment already exists, and must state the repository-scoped key honestly."""
+    docs = (REPO_ROOT / "docs" / "offline-verifiable-evidence.md").read_text(encoding="utf-8")
+    flat = " ".join(docs.split())
+
+    assert "live in the protected GitHub Environment" not in flat
+    assert "restricted to `verifier-v*` tag refs, not at repository level" not in flat
+    assert "requires an operator to create the GitHub Environment `verifier-release`, restricted to `verifier-v*` tag refs" in flat
+    assert "`MINISIGN_SECRET_KEY` remains repository-scoped today" in flat
+    assert "product release workflows read it there" in flat
+    assert "deliberately untouched" in flat
+    assert "separate follow-up" in flat
+    assert "dispatch from a branch is refused" in flat
+    assert "no version input" in flat

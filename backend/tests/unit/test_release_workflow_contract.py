@@ -4749,10 +4749,15 @@ def test_the_verifier_release_inlines_its_own_copies_of_the_signing_blocks() -> 
 
 def test_the_verifier_release_workflow_is_keyed_by_tool_version_and_fails_on_mismatch() -> None:
     """FAR-3262: the tag verifier-v<TOOL_VERSION> cannot disagree with the verifier it ships."""
-    workflow = yaml.safe_load(VERIFIER_RELEASE_WORKFLOW.read_text(encoding="utf-8"))
+    workflow_text = VERIFIER_RELEASE_WORKFLOW.read_text(encoding="utf-8")
+    workflow = yaml.safe_load(workflow_text)
     triggers = workflow.get("on", workflow.get(True))
     assert triggers["push"]["tags"] == ["verifier-v*"]
-    assert triggers["workflow_dispatch"]["inputs"]["version"]["required"] is True
+    # Tag-only dispatch: no version input; the workflow_dispatch runs on the
+    # verifier-v<version> tag ref itself.
+    assert "workflow_dispatch" in triggers
+    assert not triggers["workflow_dispatch"]
+    assert "inputs.version" not in workflow_text
 
     version_job = workflow["jobs"]["verify-version"]
     check = next(step for step in version_job["steps"] if step.get("id") == "check")

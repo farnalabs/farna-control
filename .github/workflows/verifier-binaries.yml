@@ -18,19 +18,23 @@
 # repository secrets and runs the PR's own edited workflow file, so "the PR
 # workflow names no secrets" is NOT a control. The control is the GitHub
 # Environment named by the caller's `environment` input: the job below runs in
-# that environment, and verifier-release.yml passes the protected
-# `verifier-release` environment, which MUST be restricted to protected
-# `verifier-v*` tag refs (required reviewers optional) and MUST hold every
-# signing credential as an environment secret, not at repository level:
-# WINDOWS_CERT_PFX_BASE64, WINDOWS_CERT_PASSWORD,
+# that environment. verifier-release.yml names the `verifier-release`
+# environment, and the verifier release REQUIRES an operator to create that
+# environment restricted to protected `verifier-v*` tag refs (required reviewers
+# optional) and to store the Windows/macOS platform signing credentials there as
+# environment secrets: WINDOWS_CERT_PFX_BASE64, WINDOWS_CERT_PASSWORD,
 # MACOS_DEVELOPER_ID_P12_BASE64, MACOS_DEVELOPER_ID_P12_PASSWORD,
-# MACOS_NOTARY_APPLE_ID, MACOS_NOTARY_TEAM_ID, MACOS_NOTARY_PASSWORD and
-# MINISIGN_SECRET_KEY (the last is read directly by verifier-release.yml's
-# release job, never by this reusable workflow). verifier-ci.yml passes the
-# unprotected `verifier-ci` environment (which holds no signing secrets) and
-# require_signing: false, so a PR never reaches the protected environment's
-# secrets even if it edits its workflow file to name that environment: the
-# environment's ref restriction refuses the job on a PR ref.
+# MACOS_NOTARY_APPLE_ID, MACOS_NOTARY_TEAM_ID and MACOS_NOTARY_PASSWORD.
+# MINISIGN_SECRET_KEY is read directly by verifier-release.yml's release job and
+# remains repository-scoped today: the product release workflows read it there
+# and those files are deliberately untouched, so this environment protects the
+# platform signing credentials; moving the shared key into a protected
+# environment for every release workflow is a separate follow-up.
+# verifier-ci.yml passes the unprotected `verifier-ci` environment (which holds
+# no signing secrets) and require_signing: false, so a PR never reaches the
+# protected environment's secrets even if it edits its workflow file to name
+# that environment: the environment's ref restriction refuses the job on a PR
+# ref.
 #
 # Code signing (FAR-3262): the Windows binary is Authenticode signed and the
 # macOS binaries are Developer ID signed and notarized. Each signing step is
@@ -50,7 +54,7 @@ on:
         required: true
         type: string
       environment:
-        description: "GitHub Environment this job runs in. verifier-release.yml passes the protected 'verifier-release' environment (restricted to verifier-v* tag refs) that holds the signing secrets as environment secrets; verifier-ci.yml passes the unprotected 'verifier-ci' environment and no signing secrets."
+        description: "GitHub Environment this job runs in. verifier-release.yml passes the 'verifier-release' environment the verifier release requires an operator to create (restricted to verifier-v* tag refs) to hold the Windows/macOS signing credentials as environment secrets; verifier-ci.yml passes the unprotected 'verifier-ci' environment and no signing secrets."
         required: true
         type: string
       require_signing:
@@ -59,25 +63,25 @@ on:
         type: boolean
     secrets:
       WINDOWS_CERT_PFX_BASE64:
-        description: "Base64-encoded Authenticode code-signing PFX for the Windows verifier binary. Lives in the caller-named environment, never at repository level."
+        description: "Base64-encoded Authenticode code-signing PFX for the Windows verifier binary. Must be stored in the caller-named environment (the operator-provisioned verifier-release environment for a release), never at repository level."
         required: false
       WINDOWS_CERT_PASSWORD:
-        description: "Password for WINDOWS_CERT_PFX_BASE64. Lives in the caller-named environment."
+        description: "Password for WINDOWS_CERT_PFX_BASE64. Must be stored in the caller-named environment."
         required: false
       MACOS_DEVELOPER_ID_P12_BASE64:
-        description: "Base64-encoded Developer ID Application P12 for the macOS verifier binaries. Lives in the caller-named environment, never at repository level."
+        description: "Base64-encoded Developer ID Application P12 for the macOS verifier binaries. Must be stored in the caller-named environment (the operator-provisioned verifier-release environment for a release), never at repository level."
         required: false
       MACOS_DEVELOPER_ID_P12_PASSWORD:
-        description: "Password for MACOS_DEVELOPER_ID_P12_BASE64. Lives in the caller-named environment."
+        description: "Password for MACOS_DEVELOPER_ID_P12_BASE64. Must be stored in the caller-named environment."
         required: false
       MACOS_NOTARY_APPLE_ID:
-        description: "Apple ID for notarytool. Lives in the caller-named environment."
+        description: "Apple ID for notarytool. Must be stored in the caller-named environment."
         required: false
       MACOS_NOTARY_TEAM_ID:
-        description: "Apple team ID for notarytool. Lives in the caller-named environment."
+        description: "Apple team ID for notarytool. Must be stored in the caller-named environment."
         required: false
       MACOS_NOTARY_PASSWORD:
-        description: "App-specific password for notarytool. Lives in the caller-named environment."
+        description: "App-specific password for notarytool. Must be stored in the caller-named environment."
         required: false
 
 permissions:
@@ -97,10 +101,11 @@ jobs:
     name: Build and smoke ${{ matrix.os_name }} ${{ matrix.arch }}
     runs-on: ${{ matrix.runner }}
     # The caller names the GitHub Environment this job runs in. verifier-release
-    # passes the protected `verifier-release` environment (restricted to
-    # verifier-v* tag refs; the signing secrets live in it as environment
-    # secrets). verifier-ci passes the unprotected `verifier-ci` environment,
-    # which carries no secrets, so a PR never reaches the signing credentials.
+    # passes the `verifier-release` environment the verifier release requires an
+    # operator to create (restricted to verifier-v* tag refs) to hold the
+    # Windows/macOS signing credentials as environment secrets. verifier-ci passes
+    # the unprotected `verifier-ci` environment, which carries no secrets, so a PR
+    # never reaches the signing credentials.
     environment: ${{ inputs.environment }}
     # macOS notarization can take many minutes; 30 minutes was too tight once
     # notarytool --wait is part of the job.

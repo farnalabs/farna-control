@@ -5,12 +5,13 @@
 # credentials and require_signing: false, so PR CI stays usable without any
 # secrets and an all-empty platform credential group only warns. Naming no
 # secrets here is NOT the security boundary (a same-repo pull_request workflow
-# can edit its own workflow file); the boundary is the protected GitHub
-# Environment `verifier-release`, restricted to verifier-v* tag refs, which
-# holds the signing secrets as environment secrets. This workflow names the
-# unprotected `verifier-ci` environment, which holds no secrets, so a PR run
-# can never reach the signing credentials even if it edits this file to name
-# the protected environment: the environment's ref restriction refuses it.
+# can edit its own workflow file); the boundary is the GitHub Environment
+# `verifier-release`, which the verifier release requires an operator to create
+# restricted to verifier-v* tag refs and to store the Windows/macOS signing
+# credentials in as environment secrets. This workflow names the unprotected
+# `verifier-ci` environment, which holds no secrets, so a PR run can never reach
+# the signing credentials even if it edits this file to name the protected
+# environment: the environment's ref restriction refuses it.
 name: "Verifier CI"
 
 on:
@@ -53,9 +54,10 @@ jobs:
     uses: ./.github/workflows/verifier-binaries.yml
     with:
       ref: ${{ github.ref }}
-      # Unprotected environment that holds no signing secrets; the protected
-      # `verifier-release` environment (verifier-v* tags only) is the only one
-      # carrying credentials and is named solely by verifier-release.yml.
+      # Unprotected environment that holds no signing secrets; the
+      # `verifier-release` environment the verifier release requires an operator
+      # to create (restricted to verifier-v* tags) is the only one carrying
+      # credentials and is named solely by verifier-release.yml.
       environment: verifier-ci
       require_signing: false
     permissions:
