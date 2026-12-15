@@ -235,12 +235,14 @@ def read_database_revisions(database_url: str) -> frozenset[str]:
             engine.dispose()
 
 
-def _read_schema_state(database_url: str, image_release: str) -> tuple[frozenset[str], str | None, str]:
+def _read_schema_state(database_url: str, image_release: str, image_head: str | None) -> tuple[frozenset[str], str | None, str]:
     """Read revisions + release identity in ONE connection (ADR 072 Open 2).
 
     The stamped ``schema_release`` identity is authoritative; a database that
-    predates the carrier falls back to the update-check echo and then the
-    generated revision->release map.  Any read failure becomes
+    predates the carrier falls back to the update-check echo, then the
+    generated revision->release map, and finally the shipped head revision
+    (``image_head``, so an as-yet-unreleased head migration still resolves to
+    this image's release). Any read failure becomes
     :class:`AlignmentCheckError` so the caller fails open at boot.
     """
     from sqlalchemy import create_engine, inspect, text
@@ -259,7 +261,12 @@ def _read_schema_state(database_url: str, image_release: str) -> tuple[frozenset
                 revisions = frozenset(str(row[0]) for row in rows)
             else:
                 revisions = frozenset()
-            release, source = resolve_release_identity(connection, revisions=revisions, image_release=image_release)
+            release, source = resolve_release_identity(
+                connection,
+                revisions=revisions,
+                image_release=image_release,
+                image_head=image_head,
+            )
         return revisions, release, source
     except (SQLAlchemyError, ValueError) as exc:
         raise AlignmentCheckError(f"could not read alembic_version: {exc}") from exc
@@ -315,7 +322,7 @@ def _describe_alignment(
         db_label = database_release or "unrecorded"
         parts.append(f"DATABASE AHEAD (release distance unknown): database records revision(s) not shipped by this image ({image_release}); database release {db_label}")
     else:
-        db_label = database_release or f"unrecorded ({database_release_source})"
+        db_label = "unrecorded" if database_release_source == "unrecorded" else f"unrecorded ({database_release_source})"
         parts.append(f"DATABASE RELEASE DISTANCE UNKNOWN: database release {db_label}, image release {image_release}")
     if unknown:
         parts.append(f"database records revision(s) this image does not ship: {unknown}")
@@ -329,10 +336,17 @@ def _describe_alignment(
     return "; ".join(parts)
 
 
+def _image_head() -> str | None:
+    """This image's shipped migration head revision, or ``None`` when unreadable."""
+    from farna.schema_release.schema_tree import release_head_or_none
+
+    return release_head_or_none()
+
+
 def _probe_alignment(database_url: str) -> AlignmentReport:
     """Read the database and build the alignment report; raises on unreadable state."""
     image_release = normalise_version(app_version())
-    db_revisions, release, source = _read_schema_state(database_url, image_release)
+    db_revisions, release, source = _read_schema_state(database_url, image_release, _image_head())
     release_revisions = release_revision_ids()
     result = check_alignment(db_revisions, release_revisions)
     skew = release_distance(release, image_release)

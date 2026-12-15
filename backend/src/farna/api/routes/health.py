@@ -61,6 +61,7 @@ from farna.core.cron_helpers import DISPATCHER_RECONCILE_TICK_SECONDS, read_disp
 from farna.core.health_alerts import report_event_loop_stall_attribution
 from farna.core.ssrf import pinned_async_client
 from farna.db.migration_guard import DivergenceCheckResult, check_migration_divergence
+from farna.schema_release.db_reader import resolve_release_identity_async
 from farna.schema_release.distance import (
     DIRECTION_AHEAD,
     DIRECTION_ALIGNED,
@@ -904,16 +905,33 @@ async def _check_migrations() -> CheckResult:
 # ---------------------------------------------------------------------------
 
 
-def _read_runtime_release_identity(database_url: str, image_release: str) -> tuple[str | None, str]:
-    """Read the database release identity over a read-only sync connection.
+async def _read_runtime_release_identity(engine: Any, image_release: str, image_head: str | None) -> tuple[str | None, str]:
+    """Read the database release identity on the pooled async engine's connection.
 
-    Runs in a worker thread (``asyncio.to_thread``) so the readiness probe
-    never blocks the event loop; delegates to the ONE identity reader in
-    :mod:`farna.schema_release.db_reader`.
+    Runs in the existing event loop (no worker thread, no fresh sync engine or
+    connection per probe), delegating to the ONE async identity reader in
+    :mod:`farna.schema_release.db_reader`. ``image_head`` is this image's shipped
+    head revision so an at-head database without a stamped identity resolves to
+    this image's release.
     """
-    from farna.schema_release.db_reader import read_release_identity_from_url
+    async with engine.connect() as connection:
+        return await resolve_release_identity_async(connection, image_release=image_release, image_head=image_head)
 
-    return read_release_identity_from_url(database_url, image_release=image_release)
+
+def _image_head_revision(settings: Settings) -> str | None:
+    """This image's single Alembic head revision (cached tree), or ``None``.
+
+    Reuses the same process-wide cached migration-tree parse the migrations
+    check uses; callers run it off the event loop via ``asyncio.to_thread``.
+    """
+    try:
+        heads = _load_repo_heads(settings)
+    except Exception as exc:
+        _log.warning("health._check_schema_alignment image head unreadable: %s", exc)
+        return None
+    if len(heads) == 1:
+        return next(iter(heads))
+    return None
 
 
 def _schema_alignment_unreadable_result(problem: str, probes: int, latency_ms: float) -> CheckResult:
@@ -936,7 +954,8 @@ def _schema_alignment_skew_detail(database_release: str, image_release: str, ske
     if skew.direction == DIRECTION_ALIGNED:
         return f"database release {database_release} aligned with image release {image_release}"
     distance = f"by {skew.releases_apart} release(s)" if skew.releases_apart is not None else "by an unknown number of releases"
-    detail = f"database release {database_release} is {skew.direction} of image release {image_release} {distance}"
+    relation = "ahead of" if skew.direction == DIRECTION_AHEAD else "behind"
+    detail = f"database release {database_release} is {relation} image release {image_release} {distance}"
     if not skew.supported:
         detail += " (beyond the supported adjacent-release rollover; best effort)"
     if skew.direction == DIRECTION_AHEAD:
@@ -960,11 +979,13 @@ async def _check_schema_alignment() -> CheckResult:
     timeout = _per_check_timeout(settings, "health_timeout_seconds")
     start = time.monotonic()
     image_release = normalise_version(get_version())
+
+    async def _probe() -> tuple[str | None, str]:
+        image_head = await asyncio.to_thread(_image_head_revision, settings)
+        return await _read_runtime_release_identity(get_or_create_engine(settings), image_release, image_head)
+
     try:
-        database_release, source = await asyncio.wait_for(
-            asyncio.to_thread(_read_runtime_release_identity, settings.database_url, image_release),
-            timeout=timeout,
-        )
+        database_release, source = await asyncio.wait_for(_probe(), timeout=timeout)
     except TimeoutError:
         _log.warning("health._check_schema_alignment timed out", exc_info=True)
         _consecutive_schema_alignment_unreadable_probes += 1

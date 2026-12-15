@@ -243,11 +243,12 @@ previous-release image boots and serves the newer schema. Readiness reports
 `schema_alignment: degraded` with the distance and stays HTTP 200 on skew; a
 sustained unreadable release identity degrades and only escalates to unavailable
 after the ADR 043 grace tier. The launcher preflight stays fail-closed when the
-live state is unreadable, not on readable skew. Remaining shape-specific gaps:
-the native bundle's boot lifespan migration path and the Fly per-machine
-entrypoint fallback still run `alembic upgrade heads` against an ahead database
-(they are outside this ticket's changed code), so a native or Fly worker-group
-rollback still fails there; Compose and Helm rollback boots.
+live state is unreadable, not on readable skew. The Fly per-machine entrypoint
+also asks the reporter in report mode and skips its fallback migration on ahead
+(closing part of FAR-3349), so Fly rollback boots too. Remaining shape-specific
+gap: the native bundle's boot lifespan migration path still runs
+`alembic upgrade heads` against an ahead database, so a native rollback still
+fails there; Compose, Helm and Fly rollback boots.
 
 The supported claim is the **adjacent rollover**: the previous release serving
 the new schema. That is the only distance rehearsed. Beyond it the result is
@@ -678,10 +679,9 @@ The boot entrypoint usually finds the database already at head and skips its
 migration work. Fly takes no pre-upgrade snapshot, and there is no switch to
 enable one: a schema-changing Fly deploy needs an out-of-band backup first. The
 boot entrypoint keeps a bounded unguarded fallback migration if its at-head probe
-reports the database behind or ahead; that probe does not yet treat an ahead
-database as a skip, so a Fly worker-group rollback still lands in the fallback
-(known gap - see
-[rollback and recovery](#rollback-and-recovery-roll-forward-never-downgrade)).
+reports the database behind; it asks the alignment reporter in report mode and
+skips that fallback when the database is ahead (ADR 072 Decision 3, part of
+FAR-3349), so a Fly rollback boots and serves the existing schema.
 
 1. **Run the preflight** from the target release against the live database.
    Proxy the database and point the target release's CLI at it:

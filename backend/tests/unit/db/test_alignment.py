@@ -1,10 +1,9 @@
-"""FAR-2659: the shared database/app release alignment guard.
+"""The shared database/app release alignment reporter (ADR 072).
 
-The guard reads the revision(s) alembic already records in
-``alembic_version`` and compares them with the revisions this release ships.
-A database AHEAD of the release must refuse with a legible one-liner and a
-distinct status; a database behind or exactly at the release's head must
-proceed so a normal forward upgrade is unaffected.
+The guard reads the revision(s) alembic records in ``alembic_version`` and the
+database's stamped release identity, reports the direction and release distance
+loudly, and NEVER refuses on skew: a database behind, at, or ahead of this
+image proceeds. An unreadable database fails open at boot with a warning.
 """
 
 from __future__ import annotations
@@ -547,3 +546,22 @@ def test_evaluate_without_an_alembic_version_table_is_readable(tmp_path: Path, m
     assert report.readable is True
     assert report.state == alignment.STATE_OK
     assert not report.alignment.db_revisions
+    assert report.message is not None
+    assert "database release unrecorded," in report.message
+    assert "unrecorded (unrecorded)" not in report.message
+
+
+def test_evaluate_unmapped_head_revision_resolves_to_this_image_release(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """An unmapped head revision with no stamped identity resolves via the shipped head."""
+    url = _sqlite_url_with_versions(tmp_path, ("0999_untagged_revision",))
+    monkeypatch.setattr(alignment, "release_revision_ids", lambda: frozenset({"0999_untagged_revision"}))
+    monkeypatch.setattr(alignment, "app_version", lambda: "0.4.10")
+    monkeypatch.setattr(alignment, "_image_head", lambda: "0999_untagged_revision")
+
+    report = alignment.evaluate_alignment(url)
+    assert report.readable is True
+    assert report.state == alignment.STATE_OK
+    assert report.database_release == "0.4.10"
+    assert report.database_release_source == "this release's head"
+    assert report.skew.direction == "aligned"
+    assert report.message is None

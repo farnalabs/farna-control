@@ -245,3 +245,180 @@ def test_has_table_returns_false_when_inspection_faults(monkeypatch: pytest.Monk
 
     monkeypatch.setattr("sqlalchemy.inspect", _boom)
     assert _has_table(object(), "schema_release") is False
+
+
+def _sqlite_db_with_echo(path: Path, *, revision: str, echo: str) -> None:
+    engine = create_engine(f"sqlite:///{path}")
+    try:
+        with engine.begin() as connection:
+            connection.execute(text("CREATE TABLE alembic_version (version_num VARCHAR(255) NOT NULL PRIMARY KEY)"))
+            connection.execute(text("INSERT INTO alembic_version (version_num) VALUES (:v)"), {"v": revision})
+            connection.execute(text("CREATE TABLE system_config (key VARCHAR(255) NOT NULL, value TEXT)"))
+            connection.execute(text("INSERT INTO system_config VALUES ('update_check.last_result', :v)"), {"v": echo})
+    finally:
+        engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_async_resolver_reads_stamped_identity_echo_and_head(tmp_path: Path) -> None:
+    from sqlalchemy.ext.asyncio import create_async_engine
+
+    from farna.schema_release.db_reader import SOURCE_ECHO, SOURCE_HEAD, SOURCE_IDENTITY, resolve_release_identity_async
+
+    stamped = tmp_path / "async-stamped.db"
+    _sqlite_db(stamped, revision="0372_collection_install_owner_team", release="0.4.10")
+    echo = tmp_path / "async-echo.db"
+    _sqlite_db_with_echo(echo, revision="0000_unknown", echo='{"running_version": "0.4.0"}')
+    head = tmp_path / "async-head.db"
+    _sqlite_db(head, revision="0999_untagged_revision", release=None)
+
+    for db_path, expected in [
+        (stamped, ("0.4.10", SOURCE_IDENTITY)),
+        (echo, ("0.4.0", SOURCE_ECHO)),
+    ]:
+        engine = create_async_engine(f"sqlite+aiosqlite:///{db_path}")
+        try:
+            async with engine.connect() as connection:
+                assert await resolve_release_identity_async(connection, image_release="0.4.10") == expected
+        finally:
+            await engine.dispose()
+
+    head_engine = create_async_engine(f"sqlite+aiosqlite:///{head}")
+    try:
+        async with head_engine.connect() as connection:
+            assert await resolve_release_identity_async(
+                connection,
+                image_release="0.4.10",
+                image_head="0999_untagged_revision",
+            ) == ("0.4.10", SOURCE_HEAD)
+    finally:
+        await head_engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_async_revision_and_empty_system_config_fallbacks(tmp_path: Path) -> None:
+    from sqlalchemy.ext.asyncio import create_async_engine
+
+    from farna.schema_release.db_reader import SOURCE_UNRECORDED, resolve_release_identity_async
+
+    mapped = tmp_path / "async-mapped.db"
+    _sqlite_db(mapped, revision="0376_run_events", release=None)
+    engine = create_async_engine(f"sqlite+aiosqlite:///{mapped}")
+    try:
+        async with engine.connect() as connection:
+            assert await resolve_release_identity_async(connection) == ("0.4.10", SOURCE_REVISION)
+    finally:
+        await engine.dispose()
+
+    empty_echo = tmp_path / "async-empty-echo.db"
+    raw = create_engine(f"sqlite:///{empty_echo}")
+    try:
+        with raw.begin() as connection:
+            connection.execute(text("CREATE TABLE system_config (key VARCHAR(255) NOT NULL, value TEXT)"))
+    finally:
+        raw.dispose()
+    echo_engine = create_async_engine(f"sqlite+aiosqlite:///{empty_echo}")
+    try:
+        async with echo_engine.connect() as connection:
+            assert await resolve_release_identity_async(connection) == (None, SOURCE_UNRECORDED)
+    finally:
+        await echo_engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_async_reader_fault_branches_fail_safe() -> None:
+    from sqlalchemy.exc import SQLAlchemyError
+
+    from farna.schema_release.db_reader import (
+        SchemaReadError,
+        _has_table_async,
+        _read_identity_release_async,
+        _read_update_check_echo_async,
+        read_alembic_revisions_async,
+        read_release_identity_async,
+    )
+
+    class _InspectFailingConnection:
+        async def execute(self, *_args: object, **_kwargs: object) -> object:
+            raise SQLAlchemyError("boom")
+
+        async def run_sync(self, *_args: object, **_kwargs: object) -> object:
+            raise SQLAlchemyError("boom")
+
+    class _ExecuteFailingConnection:
+        async def execute(self, *_args: object, **_kwargs: object) -> object:
+            raise SQLAlchemyError("boom")
+
+        async def run_sync(self, *_args: object, **_kwargs: object) -> object:
+            return True
+
+    inspect_failing = _InspectFailingConnection()  # type: ignore[arg-type]
+    assert await _has_table_async(inspect_failing, "schema_release") is False
+    assert await _read_identity_release_async(inspect_failing) is None
+    assert await _read_update_check_echo_async(inspect_failing) is None
+
+    execute_failing = _ExecuteFailingConnection()  # type: ignore[arg-type]
+    assert await _has_table_async(execute_failing, "schema_release") is True
+    assert await _read_identity_release_async(execute_failing) is None
+    assert await _read_update_check_echo_async(execute_failing) is None
+    assert await read_release_identity_async(execute_failing) == (None, "unrecorded")
+    with pytest.raises(SchemaReadError, match="could not connect"):
+        await read_alembic_revisions_async(execute_failing)
+
+
+def test_release_head_or_none_returns_none_on_unreadable_tree(monkeypatch: pytest.MonkeyPatch) -> None:
+    from farna.schema_release import schema_tree
+
+    monkeypatch.setattr(schema_tree, "release_head", lambda: "0379_schema_release_identity")
+    assert schema_tree.release_head_or_none() == "0379_schema_release_identity"
+
+    def _boom() -> str:
+        raise schema_tree.SchemaTreeError("unreadable")
+
+    monkeypatch.setattr(schema_tree, "release_head", _boom)
+    assert schema_tree.release_head_or_none() is None
+
+
+def test_identity_value_is_none_when_the_carrier_has_no_row(tmp_path: Path) -> None:
+    path = tmp_path / "empty-carrier.db"
+    engine = create_engine(f"sqlite:///{path}")
+    try:
+        with engine.begin() as connection:
+            connection.execute(text("CREATE TABLE schema_release (id SMALLINT PRIMARY KEY, release VARCHAR(32) NOT NULL, stamped_at TEXT NOT NULL)"))
+            connection.execute(text("CREATE TABLE alembic_version (version_num VARCHAR(255) NOT NULL PRIMARY KEY)"))
+            connection.execute(text("INSERT INTO alembic_version VALUES ('0376_run_events')"))
+        with engine.connect() as connection:
+            release, source = resolve_release_identity(connection)
+    finally:
+        engine.dispose()
+    assert release == "0.4.10"
+    assert source == SOURCE_REVISION
+
+
+def test_sync_echo_swallows_execute_fault(monkeypatch: pytest.MonkeyPatch) -> None:
+    from sqlalchemy.exc import SQLAlchemyError
+
+    from farna.schema_release.db_reader import _read_update_check_echo
+
+    class _FailingConnection:
+        def execute(self, *_args: object, **_kwargs: object) -> object:
+            raise SQLAlchemyError("boom")
+
+    monkeypatch.setattr("farna.schema_release.db_reader._has_table", lambda _connection, _name: True)
+    assert _read_update_check_echo(_FailingConnection()) is None  # type: ignore[arg-type]
+
+
+@pytest.mark.asyncio
+async def test_async_echo_without_a_running_version_is_unrecorded(tmp_path: Path) -> None:
+    from sqlalchemy.ext.asyncio import create_async_engine
+
+    from farna.schema_release.db_reader import resolve_release_identity_async
+
+    path = tmp_path / "async-latest-only.db"
+    _sqlite_db_with_echo(path, revision="0000_unknown", echo='{"latest_version": "0.9.9"}')
+    engine = create_async_engine(f"sqlite+aiosqlite:///{path}")
+    try:
+        async with engine.connect() as connection:
+            assert await resolve_release_identity_async(connection) == (None, SOURCE_UNRECORDED)
+    finally:
+        await engine.dispose()

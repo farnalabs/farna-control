@@ -454,8 +454,9 @@ The release-alignment reporter (`python3 -m farna.db.alignment`) runs in both
 direction and distance and exits 0 rather than refusing; `release.sh` asks it
 in report mode and skips `alembic upgrade heads` when the database is ahead of
 this image, so the deploy continues and the machines serve the existing schema.
-The Fly machine entrypoint's own at-head probe does not yet treat an ahead
-database as a skip (its bounded fallback loop still runs) - a known gap.
+The Fly machine entrypoint asks the reporter in report mode too and skips its
+bounded fallback loop when the database is ahead (ADR 072 Decision 3; closes
+part of FAR-3349).
 
 ### Self-Hosted (Bare Metal / VM)
 

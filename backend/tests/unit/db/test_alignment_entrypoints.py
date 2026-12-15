@@ -337,7 +337,10 @@ def test_fly_machine_entrypoint_skips_when_the_release_command_already_migrated(
 _FLY_RELEASE_PYTHON_STUB = """#!/bin/sh
 printf 'python %s\\n' "$*" >> "${STUB_LOG:?}"
 case "$*" in
-  *farna.db.alignment*--report*) printf '%s\\n' "${STUB_ALIGN:-}" ;;
+  *farna.db.alignment*--report*)
+    printf '%s\\n' "${STUB_ALIGN:-}"
+    exit "${STUB_ALIGN_RC:-0}"
+    ;;
 esac
 exit 0
 """
@@ -397,3 +400,114 @@ def test_fly_release_skips_migration_when_database_is_ahead(
         assert not _alembic_calls(calls), f"the Fly release command must NOT migrate when the database is ahead; calls={calls!r}"
         assert "SKIP MIGRATION" in result.stderr
         assert "AHEAD" in result.stderr
+
+
+@pytest.mark.posix_only
+def test_fly_release_logs_when_the_alignment_reporter_crash_falls_back(tmp_path: Path) -> None:
+    """A reporter crash is not silent: release.sh logs the fallback and migrates."""
+    app_root = tmp_path / "app"
+    (app_root / "deploy" / "fly").mkdir(parents=True)
+    (app_root / "deploy" / "fly" / "bootstrap_db.py").write_text("pass\n", encoding="utf-8")
+    release_tmp = tmp_path / "tmp"
+    release_tmp.mkdir()
+    stub_bin = tmp_path / "bin"
+    stub_bin.mkdir()
+    log_path = tmp_path / "calls.log"
+    _write_stub(stub_bin, "python3", _FLY_RELEASE_PYTHON_STUB)
+    _write_stub(stub_bin, "alembic", _LOG_STUB.format(name="alembic"))
+    env = {
+        "PATH": os.pathsep.join((str(stub_bin), "/usr/bin", "/bin")),
+        "STUB_LOG": str(log_path),
+        "STUB_ALIGN": "",
+        "STUB_ALIGN_RC": "1",
+        "HOME": str(tmp_path / "home"),
+        "FARNA_CONTROL_APP_ROOT": str(app_root),
+        "FARNA_CONTROL_RELEASE_TMP": str(release_tmp),
+    }
+    result = subprocess.run(  # noqa: S603 - fixed argv, the shipped release script under test
+        ["/bin/bash", str(_FLY_RELEASE)],
+        check=False,
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert result.returncode == 0, f"deploy/fly/release.sh must still proceed; rc={result.returncode}\nstderr:\n{result.stderr}"
+    assert "alignment reporter failed" in result.stderr
+    calls = log_path.read_text(encoding="utf-8").splitlines() if log_path.exists() else []
+    assert any(call.startswith("alembic upgrade") for call in calls), f"a reporter crash falls back to the migration loop; calls={calls!r}"
+
+
+_FLY_ENTRYPOINT_PYTHON_STUB = """#!/bin/sh
+printf 'python %s\\n' "$*" >> "${STUB_LOG:?}"
+if [ "$1" = "-" ]; then
+  body="$(cat)"
+  case "$body" in
+    *alembic.config*) exit 1 ;;
+    *) exit 0 ;;
+  esac
+fi
+case "$*" in
+  *farna.launcher.policy*)
+    printf 'SLIDING_WINDOW_S=300\\nSLIDING_CRASH_LIMIT=5\\nSLIDING_RESTART_SLEEP_S=1\\n'
+    ;;
+  *farna.db.alignment*--report*)
+    printf '%s\\n' "${STUB_ALIGN:-}"
+    ;;
+esac
+exit 0
+"""
+
+
+@pytest.mark.posix_only
+@pytest.mark.parametrize(
+    ("align_state", "expect_alembic"),
+    [("ahead", False), ("ok", True)],
+    ids=["database-ahead-skips-fallback", "database-not-ahead-falls-through"],
+)
+def test_fly_entrypoint_fallback_checks_the_alignment_verdict(
+    tmp_path: Path,
+    align_state: str,
+    expect_alembic: bool,
+) -> None:
+    """ADR 072 Decision 3 / FAR-3349: EXECUTE deploy/fly/entrypoint.sh in app mode.
+
+    The per-machine entrypoint asks the alignment reporter in report mode and
+    must SKIP the ``alembic upgrade heads`` fallback when the database is ahead
+    (never attempt an unknown revision). With a non-ahead verdict the existing
+    at-head probe / fallback path runs.
+    """
+    stub_bin = tmp_path / "bin"
+    stub_bin.mkdir()
+    log_path = tmp_path / "calls.log"
+    _write_stub(stub_bin, "python3", _FLY_ENTRYPOINT_PYTHON_STUB)
+    for name in ("alembic", "nginx", "uvicorn"):
+        _write_stub(stub_bin, name, _LOG_STUB.format(name=name))
+    policy_file = tmp_path / "policy.env"
+    env = {
+        "PATH": os.pathsep.join((str(stub_bin), "/usr/bin", "/bin")),
+        "STUB_LOG": str(log_path),
+        "STUB_ALIGN": align_state,
+        "HOME": str(tmp_path / "home"),
+        "FLY_PROCESS_GROUP": "app",
+        "POLICY_ENV_FILE": str(policy_file),
+        "PORT": "18000",
+    }
+    result = subprocess.run(  # noqa: S603 - fixed argv, the shipped entrypoint under test
+        ["/bin/bash", str(_FLY_ENTRYPOINT)],
+        check=False,
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert result.returncode == 0, f"deploy/fly/entrypoint.sh must boot; rc={result.returncode}\nstdout:\n{result.stdout}\nstderr:\n{result.stderr}"
+    calls = log_path.read_text(encoding="utf-8").splitlines() if log_path.exists() else []
+    alembic_calls = [call for call in calls if call.startswith("alembic upgrade")]
+    if expect_alembic:
+        assert alembic_calls, f"expected the fallback migration loop to run; calls={calls!r}"
+    else:
+        assert not alembic_calls, f"the Fly entrypoint must NOT run alembic when the database is ahead; calls={calls!r}"
+        assert "database is AHEAD of this image" in result.stdout
+    assert any("nginx" in call for call in calls)
+    assert any("uvicorn" in call for call in calls)

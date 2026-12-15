@@ -12,6 +12,7 @@ from __future__ import annotations
 
 from contextlib import ExitStack
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -77,10 +78,12 @@ async def _run_check(
     read_error: Exception | None = None,
 ) -> CheckResult:
     settings = _settings()
-    identity_reader = MagicMock(side_effect=read_error) if read_error is not None else MagicMock(return_value=(database_release, source))
+    identity_reader = AsyncMock(side_effect=read_error) if read_error is not None else AsyncMock(return_value=(database_release, source))
     with (
         patch("farna.api.routes.health.get_settings", return_value=settings),
         patch("farna.api.routes.health.get_version", return_value=image_release),
+        patch("farna.api.routes.health.get_or_create_engine", MagicMock(return_value=MagicMock())),
+        patch("farna.api.routes.health._image_head_revision", MagicMock(return_value="0379_schema_release_identity")),
         patch("farna.api.routes.health._read_runtime_release_identity", identity_reader),
     ):
         return await _check_schema_alignment()
@@ -124,7 +127,8 @@ async def test_pod_several_releases_behind_reports_distance() -> None:
     result = await _run_check(database_release="0.4.0", image_release="0.4.10")
     assert result.status == "degraded"
     assert result.detail is not None
-    assert "behind of" in result.detail
+    assert "behind image release" in result.detail
+    assert "behind of" not in result.detail
     assert "by 9 release(s)" in result.detail
     assert "migrates the schema forward" in result.detail
 
@@ -180,7 +184,9 @@ def test_skew_aggregate_is_ready_http_200_never_unavailable() -> None:
             _patch_other_checks(),
             patch("farna.api.routes.health.get_settings", return_value=settings),
             patch("farna.api.routes.health.get_version", return_value="0.4.9"),
-            patch("farna.api.routes.health._read_runtime_release_identity", MagicMock(return_value=("0.4.10", "schema_release"))),
+            patch("farna.api.routes.health.get_or_create_engine", MagicMock(return_value=MagicMock())),
+            patch("farna.api.routes.health._image_head_revision", MagicMock(return_value="0379_schema_release_identity")),
+            patch("farna.api.routes.health._read_runtime_release_identity", AsyncMock(return_value=("0.4.10", "schema_release"))),
         ):
             response = TestClient(app).get("/healthz/ready")
         assert response.status_code == 200
@@ -202,7 +208,9 @@ def test_sustained_unreadable_identity_escalates_the_aggregate_to_unavailable() 
             _patch_other_checks(),
             patch("farna.api.routes.health.get_settings", return_value=settings),
             patch("farna.api.routes.health.get_version", return_value="0.4.10"),
-            patch("farna.api.routes.health._read_runtime_release_identity", MagicMock(side_effect=RuntimeError("connection refused"))),
+            patch("farna.api.routes.health.get_or_create_engine", MagicMock(return_value=MagicMock())),
+            patch("farna.api.routes.health._image_head_revision", MagicMock(return_value="0379_schema_release_identity")),
+            patch("farna.api.routes.health._read_runtime_release_identity", AsyncMock(side_effect=RuntimeError("connection refused"))),
         ):
             client = TestClient(app)
             first = client.get("/healthz/ready")
@@ -225,9 +233,11 @@ async def test_evaluate_readiness_exposes_schema_alignment_check() -> None:
         _patch_other_checks(),
         patch("farna.api.routes.health.get_settings", return_value=_settings()),
         patch("farna.api.routes.health.get_version", return_value="0.4.10"),
+        patch("farna.api.routes.health.get_or_create_engine", MagicMock(return_value=MagicMock())),
+        patch("farna.api.routes.health._image_head_revision", MagicMock(return_value="0379_schema_release_identity")),
         patch(
             "farna.api.routes.health._read_runtime_release_identity",
-            MagicMock(return_value=("0.4.10", "schema_release")),
+            AsyncMock(return_value=("0.4.10", "schema_release")),
         ),
     ):
         result = await evaluate_readiness()
@@ -244,9 +254,11 @@ def test_rollback_previous_image_stays_ready_with_the_distance_in_detail() -> No
             _patch_other_checks(),
             patch("farna.api.routes.health.get_settings", return_value=settings),
             patch("farna.api.routes.health.get_version", return_value="0.4.9"),
+            patch("farna.api.routes.health.get_or_create_engine", MagicMock(return_value=MagicMock())),
+            patch("farna.api.routes.health._image_head_revision", MagicMock(return_value="0379_schema_release_identity")),
             patch(
                 "farna.api.routes.health._read_runtime_release_identity",
-                MagicMock(return_value=("0.4.10", "schema_release")),
+                AsyncMock(return_value=("0.4.10", "schema_release")),
             ),
         ):
             response = TestClient(app).get("/healthz/ready")
@@ -267,9 +279,11 @@ async def test_timeout_is_degraded_and_counts_as_unreadable() -> None:
     with (
         patch("farna.api.routes.health.get_settings", return_value=settings),
         patch("farna.api.routes.health.get_version", return_value="0.4.10"),
+        patch("farna.api.routes.health.get_or_create_engine", MagicMock(return_value=MagicMock())),
+        patch("farna.api.routes.health._image_head_revision", MagicMock(return_value="0379_schema_release_identity")),
         patch(
             "farna.api.routes.health._read_runtime_release_identity",
-            MagicMock(side_effect=TimeoutError("timed out")),
+            AsyncMock(side_effect=TimeoutError("timed out")),
         ),
     ):
         result = await _check_schema_alignment()
@@ -288,13 +302,76 @@ async def test_unknown_direction_with_a_readable_release_counts_as_unreadable() 
     assert "(1/4 probes)" in result.detail
 
 
-def test_read_runtime_release_identity_delegates_to_the_shared_reader() -> None:
+class _AsyncConnectionContext:
+    def __init__(self, connection: object) -> None:
+        self._connection = connection
+
+    async def __aenter__(self) -> object:
+        return self._connection
+
+    async def __aexit__(self, *exc: object) -> bool:
+        return False
+
+
+@pytest.mark.asyncio
+async def test_read_runtime_release_identity_delegates_to_the_async_reader() -> None:
     from farna.api.routes import health as health_module
 
+    connection = object()
+    engine = MagicMock()
+    engine.connect.return_value = _AsyncConnectionContext(connection)
     with patch(
-        "farna.schema_release.db_reader.read_release_identity_from_url",
-        MagicMock(return_value=("0.4.10", "schema_release")),
+        "farna.api.routes.health.resolve_release_identity_async",
+        AsyncMock(return_value=("0.4.10", "this release's head")),
     ) as reader:
-        result = health_module._read_runtime_release_identity("postgresql://example/db", "0.4.10")
-    assert result == ("0.4.10", "schema_release")
-    reader.assert_called_once_with("postgresql://example/db", image_release="0.4.10")
+        result = await health_module._read_runtime_release_identity(engine, "0.4.10", "0999_untagged")
+    assert result == ("0.4.10", "this release's head")
+    reader.assert_awaited_once_with(connection, image_release="0.4.10", image_head="0999_untagged")
+
+
+@pytest.mark.asyncio
+async def test_unmapped_head_revision_resolves_to_the_image_release_not_unavailable(tmp_path: Path) -> None:
+    """Finding 2: an unmapped head revision with no stamped identity resolves
+    via the shipped head wiring and readiness is ok/degraded, never unavailable."""
+    import sqlite3
+
+    from sqlalchemy.ext.asyncio import create_async_engine
+
+    db_path = tmp_path / "head.db"
+    raw = sqlite3.connect(db_path)
+    raw.execute("CREATE TABLE alembic_version (version_num VARCHAR(255) NOT NULL PRIMARY KEY)")
+    raw.execute("INSERT INTO alembic_version VALUES ('0999_untagged_revision')")
+    raw.commit()
+    raw.close()
+    async_engine = create_async_engine(f"sqlite+aiosqlite:///{db_path}")
+    settings = _settings()
+    try:
+        with (
+            patch("farna.api.routes.health.get_settings", return_value=settings),
+            patch("farna.api.routes.health.get_version", return_value="0.4.10"),
+            patch("farna.api.routes.health._image_head_revision", MagicMock(return_value="0999_untagged_revision")),
+            patch("farna.api.routes.health.get_or_create_engine", MagicMock(return_value=async_engine)),
+        ):
+            for _ in range(5):
+                result = await _check_schema_alignment()
+                assert result.status == "ok"
+                assert result.detail is not None
+                assert "aligned" in result.detail
+    finally:
+        await async_engine.dispose()
+
+
+def test_image_head_revision_reads_the_cached_single_head(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(health_mod, "_load_repo_heads", lambda _settings: {"0379_schema_release_identity"})
+    assert health_mod._image_head_revision(_settings()) == "0379_schema_release_identity"
+
+
+def test_image_head_revision_is_none_when_ambiguous_or_unreadable(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(health_mod, "_load_repo_heads", lambda _settings: {"head-a", "head-b"})
+    assert health_mod._image_head_revision(_settings()) is None
+
+    def _boom(_settings: Settings) -> set[str]:
+        raise RuntimeError("tree unreadable")
+
+    monkeypatch.setattr(health_mod, "_load_repo_heads", _boom)
+    assert health_mod._image_head_revision(_settings()) is None
