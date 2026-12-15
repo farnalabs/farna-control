@@ -103,6 +103,9 @@ class _FakeGroup:
         if member_id in self.member_ids:
             self.member_ids.remove(member_id)
 
+    async def set_external_id(self, external_id: str | None) -> None:
+        self.calls.append(("externalId", external_id))
+
 
 def _group_target(group: _FakeGroup) -> GroupPatchTarget:
     return GroupPatchTarget(
@@ -110,6 +113,7 @@ def _group_target(group: _FakeGroup) -> GroupPatchTarget:
         list_member_ids=group.list_member_ids,
         add_member=group.add_member,
         remove_member=group.remove_member,
+        set_external_id=group.set_external_id,
     )
 
 
@@ -451,6 +455,32 @@ def test_user_add_username_applies() -> None:
     assert account.email == "added@example.com"
 
 
+@pytest.mark.parametrize(
+    ("operation", "expected_changed", "expected_external_id"),
+    [
+        pytest.param({"op": "replace", "path": "externalId", "value": "idp-1"}, True, "idp-1", id="replace"),
+        pytest.param({"op": "add", "path": "externalId", "value": "idp-2"}, True, "idp-2", id="add"),
+        pytest.param({"op": "remove", "path": "externalId"}, True, None, id="remove"),
+    ],
+)
+def test_user_external_id_patch_sets_outcome(
+    operation: dict[str, object],
+    expected_changed: bool,
+    expected_external_id: str | None,
+) -> None:
+    account = _Account(email="user@example.com", display_name="User Name")
+    outcome = apply_user_patch_operations(account, USER_SCHEMA, [ScimPatchOperation(**operation)])
+    assert outcome.external_id_changed is expected_changed
+    assert outcome.external_id == expected_external_id
+
+
+def test_user_external_id_absent_leaves_outcome_unset() -> None:
+    account = _Account(email="user@example.com", display_name="User Name")
+    outcome = apply_user_patch_operations(account, USER_SCHEMA, [ScimPatchOperation(op="replace", path="active", value=True)])
+    assert outcome.external_id_changed is False
+    assert outcome.external_id is None
+
+
 def test_user_engine_rejects_unhandled_registry_attribute() -> None:
     account = _Account(email="user@example.com", display_name="User Name")
     detail = _apply_user_error(
@@ -645,6 +675,41 @@ def test_group_add_invalid_member_uuid_is_invalid_value() -> None:
     )
     assert detail["scimType"] == SCIM_TYPE_INVALID_VALUE
     assert not group.calls
+
+
+@pytest.mark.parametrize(
+    ("operation", "expected_external_id"),
+    [
+        pytest.param({"op": "replace", "path": "externalId", "value": "grp-1"}, "grp-1", id="replace"),
+        pytest.param({"op": "remove", "path": "externalId"}, None, id="remove"),
+    ],
+)
+def test_group_external_id_patch_calls_target(
+    operation: dict[str, object],
+    expected_external_id: str | None,
+) -> None:
+    group = _FakeGroup([])
+    _apply_group(group, GROUP_SCHEMA, [ScimPatchOperation(**operation)])
+    assert group.calls == [("externalId", expected_external_id)]
+
+
+def test_group_external_id_patch_without_target_callback_is_invalid_path() -> None:
+    group = _FakeGroup([])
+    target = GroupPatchTarget(
+        rename=group.rename,
+        list_member_ids=group.list_member_ids,
+        add_member=group.add_member,
+        remove_member=group.remove_member,
+    )
+    with pytest.raises(HTTPException) as exc_info:
+        asyncio.run(
+            apply_group_patch_operations(
+                target,
+                GROUP_SCHEMA,
+                [ScimPatchOperation(op="replace", path="externalId", value="grp-1")],
+            )
+        )
+    assert exc_info.value.status_code == 400
 
 
 def test_group_engine_rejects_unhandled_registry_attribute() -> None:

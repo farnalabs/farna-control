@@ -33,12 +33,12 @@ A malformed filter, an unknown attribute or an unsupported operator raises
 ``scimType: invalidFilter`` (RFC 7644 section 3.12). A bad filter never reaches
 the database and never becomes a 500.
 
-FAR-3226 seam
--------------
-``externalId`` is accepted on writes but not persisted yet (the response echoes
-the Farna Control resource id). It is therefore NOT filterable: a reference to it
-is rejected as an unknown attribute with a dedicated message. When FAR-3226
-persists it, add an ``_Attribute`` for it to the resource allowlist below.
+``externalId``
+--------------
+The client-supplied ``externalId`` is persisted per organisation on the
+membership (Users) and the team (Groups), so it is filterable on both resources
+using the text operators (``eq``, ``ne``, ``co``, ``sw``, ``ew``, ``pr``). It is
+matched case-insensitively like the other caseExact=false string attributes.
 """
 
 from __future__ import annotations
@@ -80,11 +80,6 @@ _SCALAR_OPERATORS: Final[frozenset[str]] = frozenset({"eq", "ne", "pr"})
 #: operator that is valid but not meaningful for an attribute's type.
 _ALL_OPERATORS: Final[frozenset[str]] = frozenset({"eq", "ne", "co", "sw", "ew", "pr"})
 
-#: Attribute names accepted on the protocol but not yet filterable. ``externalId``
-#: is not persisted yet; naming it here gives the seam an explicit message
-#: instead of the generic "unknown attribute" one.
-_PENDING_ATTRIBUTES: Final[frozenset[str]] = frozenset({"externalid"})
-
 
 class ScimFilterError(Exception):
     """A filter that is malformed, names an unknown attribute or a bad operator.
@@ -120,21 +115,25 @@ class _Attribute:
 
 #: Users: ``userName`` (the account email), ``displayName`` (the account display
 #: name), ``emails.value`` (the same projected email), ``active`` (membership-
-#: scoped: ``org_memberships.deactivated_at``) and ``id``.
+#: scoped: ``org_memberships.deactivated_at``), ``externalId`` (membership-
+#: scoped IdP identifier) and ``id``.
 _USER_FILTER_ATTRIBUTES: Mapping[str, _Attribute] = MappingProxyType(
     {
         "username": _Attribute("userName", _KIND_TEXT, Account.email),
         "displayname": _Attribute("displayName", _KIND_TEXT, Account.display_name),
         "emails.value": _Attribute("emails.value", _KIND_TEXT, Account.email),
         "active": _Attribute("active", _KIND_ACTIVE, OrgMembership.deactivated_at),
+        "externalid": _Attribute("externalId", _KIND_TEXT, OrgMembership.scim_external_id),
         "id": _Attribute("id", _KIND_UUID, Account.id),
     }
 )
 
-#: Groups: ``displayName`` (the team name) and ``id``.
+#: Groups: ``displayName`` (the team name), ``externalId`` (the IdP identifier)
+#: and ``id``.
 _GROUP_FILTER_ATTRIBUTES: Mapping[str, _Attribute] = MappingProxyType(
     {
         "displayname": _Attribute("displayName", _KIND_TEXT, Team.name),
+        "externalid": _Attribute("externalId", _KIND_TEXT, Team.scim_external_id),
         "id": _Attribute("id", _KIND_UUID, Team.id),
     }
 )
@@ -351,8 +350,6 @@ class _Parser:
         attribute = self._attributes.get(lowered)
         if attribute is not None:
             return attribute
-        if lowered in _PENDING_ATTRIBUTES:
-            raise ScimFilterError(f"Filtering on '{path}' is not supported yet: the attribute is not persisted")
         raise ScimFilterError(f"Unknown filter attribute '{path}'")
 
     # -- token helpers -------------------------------------------------

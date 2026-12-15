@@ -31,7 +31,7 @@ from typing import Any
 import pytest
 from httpx import AsyncClient
 from sqlalchemy import text
-from sqlalchemy.exc import ProgrammingError, SQLAlchemyError
+from sqlalchemy.exc import IntegrityError, ProgrammingError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
 from tests.integration.scim.conftest import ScimSeed, scim_headers
 
@@ -45,22 +45,32 @@ _PATCH_SCHEMA = "urn:ietf:params:scim:api:messages:2.0:PatchOp"
 # ── payload builders ─────────────────────────────────────────────────
 
 
-def _user_body(user_name: str, *, active: bool = True) -> dict[str, Any]:
-    return {
+def _user_body(user_name: str, *, active: bool = True, external_id: str | None = None) -> dict[str, Any]:
+    body: dict[str, Any] = {
         "schemas": [_USER_SCHEMA],
         "userName": user_name,
         "name": {"formatted": user_name},
         "emails": [{"value": user_name, "primary": True}],
         "active": active,
     }
+    if external_id is not None:
+        body["externalId"] = external_id
+    return body
 
 
-def _group_body(display_name: str, members: list[uuid.UUID]) -> dict[str, Any]:
-    return {
+def _group_body(display_name: str, members: list[uuid.UUID], *, external_id: str | None = None) -> dict[str, Any]:
+    body: dict[str, Any] = {
         "schemas": [_GROUP_SCHEMA],
         "displayName": display_name,
         "members": [{"value": str(member), "type": "User"} for member in members],
     }
+    if external_id is not None:
+        body["externalId"] = external_id
+    return body
+
+
+def _unique_external_id(prefix: str) -> str:
+    return f"{prefix}-ext-{uuid.uuid4().hex[:10]}"
 
 
 def _patch_active(active: bool) -> dict[str, Any]:
@@ -622,3 +632,259 @@ async def test_group_creation_persists_a_valid_member(
     assert after_remove.status_code == 200, after_remove.text
     assert not after_remove.json()["members"]
     assert await _team_member_count(db_engine, group_id) == 0
+
+
+# ── externalId (FAR-3226) ────────────────────────────────────────────
+
+
+async def _count_rows_with_external_id(engine: AsyncEngine, table: str, org_id: uuid.UUID, external_id: str) -> int:
+    statement = text("SELECT count(*) FROM teams WHERE organisation_id = :oid AND scim_external_id = :ext") if table == "teams" else text("SELECT count(*) FROM org_memberships WHERE organisation_id = :oid AND scim_external_id = :ext")
+    async with engine.connect() as conn:
+        return int(
+            (
+                await conn.execute(
+                    statement,
+                    {"oid": str(org_id), "ext": external_id},
+                )
+            ).scalar_one()
+        )
+
+
+async def test_user_external_id_is_persisted_echoed_filtered_and_patchable(
+    scim_client: AsyncClient,
+    scim_seed: ScimSeed,
+) -> None:
+    external_id = _unique_external_id("user")
+    email = _unique_email("external-id")
+
+    created = await scim_client.post(
+        "/scim/v2/Users",
+        json=_user_body(email, external_id=external_id),
+        headers=scim_headers(),
+    )
+    assert created.status_code == 201, created.text
+    assert created.json()["externalId"] == external_id
+    user_id = created.json()["id"]
+
+    fetched = await scim_client.get(f"/scim/v2/Users/{user_id}", headers=scim_headers())
+    assert fetched.status_code == 200, fetched.text
+    assert fetched.json()["externalId"] == external_id
+
+    listed = await scim_client.get(
+        "/scim/v2/Users",
+        params={"filter": f'externalId eq "{external_id}"'},
+        headers=scim_headers(),
+    )
+    assert listed.status_code == 200, listed.text
+    assert listed.json()["totalResults"] == 1
+    assert [resource["id"] for resource in listed.json()["Resources"]] == [user_id]
+
+    replaced = await scim_client.put(
+        f"/scim/v2/Users/{user_id}",
+        json=_user_body(email, external_id="replaced-" + external_id),
+        headers=scim_headers(),
+    )
+    assert replaced.status_code == 200, replaced.text
+    assert replaced.json()["externalId"] == "replaced-" + external_id
+
+    patched = await scim_client.patch(
+        f"/scim/v2/Users/{user_id}",
+        json={
+            "schemas": [_PATCH_SCHEMA],
+            "Operations": [{"op": "replace", "path": "externalId", "value": "patched-" + external_id}],
+        },
+        headers=scim_headers(),
+    )
+    assert patched.status_code == 200, patched.text
+    assert patched.json()["externalId"] == "patched-" + external_id
+
+    removed = await scim_client.patch(
+        f"/scim/v2/Users/{user_id}",
+        json={"schemas": [_PATCH_SCHEMA], "Operations": [{"op": "remove", "path": "externalId"}]},
+        headers=scim_headers(),
+    )
+    assert removed.status_code == 200, removed.text
+    assert "externalId" not in removed.json()
+    after_remove = await scim_client.get(f"/scim/v2/Users/{user_id}", headers=scim_headers())
+    assert "externalId" not in after_remove.json()
+
+
+async def test_user_create_is_idempotent_on_external_id(
+    scim_client: AsyncClient,
+    scim_seed: ScimSeed,
+    db_engine: AsyncEngine,
+) -> None:
+    external_id = _unique_external_id("idem-user")
+    email = _unique_email("idem-user")
+    body = _user_body(email, external_id=external_id)
+
+    first = await scim_client.post("/scim/v2/Users", json=body, headers=scim_headers())
+    assert first.status_code == 201, first.text
+    second = await scim_client.post("/scim/v2/Users", json=body, headers=scim_headers())
+    assert second.status_code == 200, second.text
+    assert second.json()["id"] == first.json()["id"]
+    assert await _count_rows_with_external_id(db_engine, "org_memberships", scim_seed.org_id, external_id) == 1
+
+    other = await scim_client.post(
+        "/scim/v2/Users",
+        json=_user_body(_unique_email("other-user"), external_id=_unique_external_id("other-user")),
+        headers=scim_headers(),
+    )
+    assert other.status_code == 201, other.text
+    assert other.json()["id"] != first.json()["id"]
+
+    deleted = await scim_client.delete(f"/scim/v2/Users/{first.json()['id']}", headers=scim_headers())
+    assert deleted.status_code == 204, deleted.text
+    recreated = await scim_client.post("/scim/v2/Users", json=body, headers=scim_headers())
+    assert recreated.status_code == 201, recreated.text
+    assert recreated.json()["id"] == first.json()["id"]
+    assert recreated.json()["active"] is True
+
+
+async def test_group_external_id_persists_is_idempotent_filtered_and_patchable(
+    scim_client: AsyncClient,
+    scim_seed: ScimSeed,
+    db_engine: AsyncEngine,
+) -> None:
+    external_id = _unique_external_id("group")
+    name = _unique_group_name()
+    body = _group_body(name, [scim_seed.live_id], external_id=external_id)
+
+    created = await scim_client.post("/scim/v2/Groups", json=body, headers=scim_headers())
+    assert created.status_code == 201, created.text
+    assert created.json()["externalId"] == external_id
+    group_id = created.json()["id"]
+
+    fetched = await scim_client.get(f"/scim/v2/Groups/{group_id}", headers=scim_headers())
+    assert fetched.status_code == 200, fetched.text
+    assert fetched.json()["externalId"] == external_id
+
+    listed = await scim_client.get(
+        "/scim/v2/Groups",
+        params={"filter": f'externalId eq "{external_id}"'},
+        headers=scim_headers(),
+    )
+    assert listed.status_code == 200, listed.text
+    assert listed.json()["totalResults"] == 1
+    assert [resource["id"] for resource in listed.json()["Resources"]] == [group_id]
+
+    duplicate = await scim_client.post("/scim/v2/Groups", json=body, headers=scim_headers())
+    assert duplicate.status_code == 200, duplicate.text
+    assert duplicate.json()["id"] == group_id
+    assert await _count_rows_with_external_id(db_engine, "teams", scim_seed.org_id, external_id) == 1
+
+    patched = await scim_client.patch(
+        f"/scim/v2/Groups/{group_id}",
+        json={
+            "schemas": [_PATCH_SCHEMA],
+            "Operations": [{"op": "replace", "path": "externalId", "value": "patched-" + external_id}],
+        },
+        headers=scim_headers(),
+    )
+    assert patched.status_code == 200, patched.text
+    assert patched.json()["externalId"] == "patched-" + external_id
+
+    replaced = await scim_client.put(
+        f"/scim/v2/Groups/{group_id}",
+        json=_group_body(name, [], external_id="replaced-" + external_id),
+        headers=scim_headers(),
+    )
+    assert replaced.status_code == 200, replaced.text
+    assert replaced.json()["externalId"] == "replaced-" + external_id
+
+
+async def test_same_external_id_in_a_different_org_does_not_collide(
+    scim_client: AsyncClient,
+    scim_seed: ScimSeed,
+) -> None:
+    from farna.api.main import app
+    from farna.auth.scim_auth import ScimPrincipal, get_scim_principal
+
+    user_external_id = _unique_external_id("cross-user")
+    group_external_id = _unique_external_id("cross-group")
+
+    user = await scim_client.post(
+        "/scim/v2/Users",
+        json=_user_body(_unique_email("cross-a"), external_id=user_external_id),
+        headers=scim_headers(),
+    )
+    assert user.status_code == 201, user.text
+    group = await scim_client.post(
+        "/scim/v2/Groups",
+        json=_group_body(_unique_group_name(), [], external_id=group_external_id),
+        headers=scim_headers(),
+    )
+    assert group.status_code == 201, group.text
+
+    app.dependency_overrides[get_scim_principal] = lambda: ScimPrincipal(organisation_id=scim_seed.foreign_org_id)
+
+    foreign_user = await scim_client.post(
+        "/scim/v2/Users",
+        json=_user_body(_unique_email("cross-b"), external_id=user_external_id),
+        headers=scim_headers(),
+    )
+    assert foreign_user.status_code == 201, foreign_user.text
+    assert foreign_user.json()["id"] != user.json()["id"]
+    foreign_group = await scim_client.post(
+        "/scim/v2/Groups",
+        json=_group_body(_unique_group_name(), [], external_id=group_external_id),
+        headers=scim_headers(),
+    )
+    assert foreign_group.status_code == 201, foreign_group.text
+    assert foreign_group.json()["id"] != group.json()["id"]
+
+
+async def test_partial_unique_indexes_enforce_per_org_external_id(
+    db_engine: AsyncEngine,
+    scim_seed: ScimSeed,
+) -> None:
+    external_id = _unique_external_id("uniq")
+
+    async with db_engine.begin() as conn:
+        await conn.execute(
+            text("UPDATE org_memberships SET scim_external_id = :ext WHERE organisation_id = :oid AND account_id = :aid"),
+            {"ext": external_id, "oid": str(scim_seed.org_id), "aid": str(scim_seed.admin_id)},
+        )
+    with pytest.raises(IntegrityError):
+        async with db_engine.begin() as conn:
+            await conn.execute(
+                text("UPDATE org_memberships SET scim_external_id = :ext WHERE organisation_id = :oid AND account_id = :aid"),
+                {"ext": external_id, "oid": str(scim_seed.org_id), "aid": str(scim_seed.live_id)},
+            )
+
+    team_a = uuid.uuid4()
+    team_b = uuid.uuid4()
+    team_deleted = uuid.uuid4()
+    async with db_engine.begin() as conn:
+        await conn.execute(
+            text("INSERT INTO teams (id, organisation_id, name, account_id, notification_endpoints, settings, scim_external_id) VALUES (:id, :oid, :name, :aid, '[]'::jsonb, '{}'::jsonb, :ext)"),
+            {
+                "id": str(team_a),
+                "oid": str(scim_seed.org_id),
+                "name": _unique_group_name(),
+                "aid": str(scim_seed.admin_id),
+                "ext": external_id,
+            },
+        )
+        await conn.execute(
+            text("INSERT INTO teams (id, organisation_id, name, account_id, notification_endpoints, settings, scim_external_id, deleted_at) VALUES (:id, :oid, :name, :aid, '[]'::jsonb, '{}'::jsonb, :ext, CURRENT_TIMESTAMP)"),
+            {
+                "id": str(team_deleted),
+                "oid": str(scim_seed.org_id),
+                "name": _unique_group_name(),
+                "aid": str(scim_seed.admin_id),
+                "ext": external_id,
+            },
+        )
+    with pytest.raises(IntegrityError):
+        async with db_engine.begin() as conn:
+            await conn.execute(
+                text("INSERT INTO teams (id, organisation_id, name, account_id, notification_endpoints, settings, scim_external_id) VALUES (:id, :oid, :name, :aid, '[]'::jsonb, '{}'::jsonb, :ext)"),
+                {
+                    "id": str(team_b),
+                    "oid": str(scim_seed.org_id),
+                    "name": _unique_group_name(),
+                    "aid": str(scim_seed.admin_id),
+                    "ext": external_id,
+                },
+            )

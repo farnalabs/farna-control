@@ -340,8 +340,7 @@ _EXTERNAL_ID_ATTRIBUTE = _string(
     "externalId",
     "The identifier an IdP assigns to the resource.",
     common=True,
-    implemented=False,
-    note="Accepted by the request model but never persisted; the response echoes the Farna Control resource id instead.",
+    note="Persisted and echoed; unique within an organisation where present, not globally.",
 )
 
 _META_ATTRIBUTE = _complex(

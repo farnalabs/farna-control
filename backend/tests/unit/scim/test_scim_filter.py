@@ -89,11 +89,17 @@ def _account(account_id: uuid.UUID, email: str, display_name: str, *, active: bo
     )
 
 
-def _membership(account_id: uuid.UUID, *, deactivated_at: datetime | None = None) -> OrgMembership:
-    return OrgMembership(organisation_id=_ORG_ID, account_id=account_id, role="runner", deactivated_at=deactivated_at)
+def _membership(account_id: uuid.UUID, *, deactivated_at: datetime | None = None, scim_external_id: str | None = None) -> OrgMembership:
+    return OrgMembership(
+        organisation_id=_ORG_ID,
+        account_id=account_id,
+        role="runner",
+        deactivated_at=deactivated_at,
+        scim_external_id=scim_external_id,
+    )
 
 
-def _team(team_id: uuid.UUID, name: str) -> Team:
+def _team(team_id: uuid.UUID, name: str, *, scim_external_id: str | None = None) -> Team:
     return Team(
         id=team_id,
         organisation_id=_ORG_ID,
@@ -101,6 +107,7 @@ def _team(team_id: uuid.UUID, name: str) -> Team:
         account_id=_ALICE,
         notification_endpoints=[],
         settings={},
+        scim_external_id=scim_external_id,
     )
 
 
@@ -115,14 +122,20 @@ async def _seed(session: AsyncSession) -> None:
         # ``active`` is membership-scoped, so this user must read as active.
         session.add(_account(_BANNED, "banned@example.com", "Banned User", active=False))
         session.add(_account(_WEIRD, "weird%_@example.com", "Weird Percent"))
-        session.add(_membership(_ALICE))
-        session.add(_membership(_BOB))
-        session.add(_membership(_CAROL, deactivated_at=datetime(2025, 1, 1, tzinfo=UTC)))
-        session.add(_membership(_BANNED))
-        session.add(_membership(_WEIRD))
-        session.add(_team(_ENG, "Engineering"))
-        session.add(_team(_SALES, "Sales"))
-        session.add(_team(_ENG_OPS, "Engine Ops"))
+        session.add(_membership(_ALICE, scim_external_id="ext-alice"))
+        session.add(_membership(_BOB, scim_external_id="ext-bob"))
+        session.add(
+            _membership(
+                _CAROL,
+                deactivated_at=datetime(2025, 1, 1, tzinfo=UTC),
+                scim_external_id="ext-carol",
+            )
+        )
+        session.add(_membership(_BANNED, scim_external_id="ext-banned"))
+        session.add(_membership(_WEIRD, scim_external_id="ext-weird"))
+        session.add(_team(_ENG, "Engineering", scim_external_id="ext-eng"))
+        session.add(_team(_SALES, "Sales", scim_external_id="ext-sales"))
+        session.add(_team(_ENG_OPS, "Engine Ops", scim_external_id="ext-eng-ops"))
 
 
 @pytest.fixture
@@ -179,6 +192,9 @@ class TestAcceptedGrammar:
             'userName co "ali"',
             'userName sw "ali"',
             'userName ew "com"',
+            'externalId eq "ext-alice"',
+            "externalId pr",
+            'externalId co "alice"',
             "active pr",
             "active eq true",
             "userName pr",
@@ -200,6 +216,9 @@ class TestAcceptedGrammar:
             "userName-co",
             "userName-sw",
             "userName-ew",
+            "externalId-eq",
+            "externalId-pr",
+            "externalId-co",
             "active-pr",
             "active-eq-true",
             "userName-pr",
@@ -224,9 +243,22 @@ class TestAcceptedGrammar:
             'displayName co "Eng"',
             'displayName sw "Eng"',
             'displayName ew "eering"',
+            'externalId eq "ext-eng"',
+            "externalId pr",
             'id eq "00000000-0000-0000-0000-000000000020"',
             "displayName pr",
             'displayName eq "Engineering" and displayName ne "Sales"',
+        ],
+        ids=[
+            "displayName-eq",
+            "displayName-co",
+            "displayName-sw",
+            "displayName-ew",
+            "externalId-eq",
+            "externalId-pr",
+            "id-eq",
+            "displayName-pr",
+            "and-ne",
         ],
     )
     def test_group_filter_parses(self, filter_text: str) -> None:
@@ -267,7 +299,6 @@ _MALFORMED_FILTERS = [
     "userName eq",
     'userName gt "x"',
     'userName le "x"',
-    'externalId eq "x"',
     'nope eq "x"',
     '(userName eq "a"',
     'userName eq "a")',
@@ -297,10 +328,6 @@ class TestRejectedGrammar:
     def test_unknown_attribute_names_the_attribute(self) -> None:
         with pytest.raises(ScimFilterError, match="nope"):
             parse_user_filter('nope eq "x"')
-
-    def test_external_id_is_rejected_with_a_seam_message(self) -> None:
-        with pytest.raises(ScimFilterError, match="externalId"):
-            parse_user_filter('externalId eq "x"')
 
     def test_unsupported_operator_names_the_operator(self) -> None:
         with pytest.raises(ScimFilterError, match="gt"):
@@ -400,6 +427,13 @@ class TestUserFilterSemantics:
             ('userName co "ali"', {"alice@example.com"}),
             ('userName sw "ali"', {"alice@example.com"}),
             ('displayName ew "Smith"', {"alice@example.com"}),
+            ('externalId eq "ext-alice"', {"alice@example.com"}),
+            ('externalId eq "EXT-ALICE"', {"alice@example.com"}),
+            ("externalId pr", _ACTIVE_MEMBERS | {"carol@example.com"}),
+            (
+                'externalId ne "ext-alice"',
+                (_ACTIVE_MEMBERS - {"alice@example.com"}) | {"carol@example.com"},
+            ),
             ("active pr", _ACTIVE_MEMBERS | {"carol@example.com"}),
             # active is MEMBERSHIP-scoped: the globally-banned user with a live
             # membership is active; the live account with a tombstone is not.
@@ -427,6 +461,10 @@ class TestUserFilterSemantics:
             "userName-co",
             "userName-sw",
             "displayName-ew",
+            "externalId-eq",
+            "externalId-eq-case-insensitive",
+            "externalId-pr",
+            "externalId-ne",
             "active-pr",
             "active-eq-true",
             "active-eq-true-quoted",
@@ -462,6 +500,10 @@ class TestGroupFilterSemantics:
             ('displayName co "Eng"', {"Engineering", "Engine Ops"}),
             ('displayName sw "Eng"', {"Engineering", "Engine Ops"}),
             ('displayName ew "eering"', {"Engineering"}),
+            ('externalId eq "ext-eng"', {"Engineering"}),
+            ('externalId eq "EXT-ENG"', {"Engineering"}),
+            ("externalId pr", {"Engineering", "Sales", "Engine Ops"}),
+            ('externalId ne "ext-eng"', {"Sales", "Engine Ops"}),
             ("displayName pr", {"Engineering", "Sales", "Engine Ops"}),
             ('not (displayName co "Eng")', {"Sales"}),
             ('displayName eq "Engineering" or displayName eq "Sales"', {"Engineering", "Sales"}),
@@ -474,6 +516,10 @@ class TestGroupFilterSemantics:
             "co",
             "sw",
             "ew",
+            "externalId-eq",
+            "externalId-eq-case-insensitive",
+            "externalId-pr",
+            "externalId-ne",
             "pr",
             "not-co",
             "or",
@@ -519,3 +565,17 @@ class TestCrudFilterWiring:
             items, total = await scim_list_groups(session, _ORG_ID)
         assert len(items) == 3
         assert total == 3
+
+    async def test_list_users_filters_by_external_id(self, session: AsyncSession) -> None:
+        expression = parse_user_filter('externalId eq "ext-alice"')
+        async with session.begin():
+            items, total = await scim_list_users(session, _ORG_ID, filter_expression=expression)
+        assert [account.email for account in items] == ["alice@example.com"]
+        assert total == 1
+
+    async def test_list_groups_filters_by_external_id(self, session: AsyncSession) -> None:
+        expression = parse_group_filter('externalId eq "ext-eng"')
+        async with session.begin():
+            items, total = await scim_list_groups(session, _ORG_ID, filter_expression=expression)
+        assert [team.name for team in items] == ["Engineering"]
+        assert total == 1
