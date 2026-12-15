@@ -204,6 +204,7 @@ jobs:
         shard: [1, 2, 3, 4]
     permissions:
       contents: read
+      actions: read
     defaults:
       run:
         working-directory: backend
@@ -229,6 +230,35 @@ jobs:
       - name: Install the pinned minisign verifier
         uses: ./.github/actions/sign-release-checksums
       - run: bash ../scripts/uv_sync_with_retry.sh --frozen  # NOSONAR githubactions:S8541: the lockfile pins source-archive deps (pytest-bdd, ibm-cos-sdk); --frozen pins exact revisions so builds are deterministic.
+      - name: Download bounded main timing evidence (unit)
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          HISTORY_DIR: ${{ runner.temp }}/shard-history/backend-unit
+        run: |
+          set -euo pipefail
+          mkdir -p "$HISTORY_DIR"
+          RUNS_FILE="$(mktemp)"
+          trap 'rm -f "$RUNS_FILE"' EXIT
+          # Bounded, read-only history: at most five recent SUCCESSFUL runs on
+          # main from the workflows that persist train-evidence-* artifacts.
+          # Only validated JSON is parsed later; nothing from history is executed.
+          for WORKFLOW in merge-queue.yml merge-validate.yml; do
+            if ! timeout 60s gh run list --repo "$REPO" --workflow "$WORKFLOW" --branch main --status success --limit 5 --json databaseId,headBranch,conclusion 2>/dev/null > "${RUNS_FILE}.${WORKFLOW}"; then
+              echo "::warning::Could not list successful main runs for ${WORKFLOW}; continuing without that timing history."
+              : > "${RUNS_FILE}.${WORKFLOW}"
+            fi
+          done
+          RUN_IDS="$(jq -rs 'add // [] | map(select(.headBranch == "main" and .conclusion == "success") | .databaseId) | unique | .[:5][]' "${RUNS_FILE}".* 2>/dev/null || true)"
+          rm -f "${RUNS_FILE}".*
+          while IFS= read -r RUN_ID; do
+            [ -n "$RUN_ID" ] || continue
+            case "$RUN_ID" in *[!0-9]*) continue ;; esac
+            if timeout 120s gh run download "$RUN_ID" --repo "$REPO" --pattern 'train-evidence-backend-unit-shard-*' --dir "${HISTORY_DIR}/run-${RUN_ID}" >/dev/null 2>&1; then
+              echo "Downloaded bounded unit timing evidence from successful main run ${RUN_ID}."
+            fi
+          done <<< "$RUN_IDS"
       - name: Select this shard's test files
         shell: bash
         env:
@@ -252,8 +282,11 @@ jobs:
             echo "::error::the unit test-file selection lists ${LISTED} file(s) but ${ON_DISK} exist on disk - the shard partition would silently skip tests."
             exit 1
           fi
-          awk -v s="$SHARD" -v n="$TOTAL_SHARDS" 'NR % n == s - 1' "$LIST" > shard-files.txt
-          awk -v s="$SHARD" -v n="$TOTAL_SHARDS" 'NR % n != s - 1' "$LIST" > shard-ignores.txt
+          python3 ../scripts/train_shards.py select \
+            --list "$LIST" --shard "$SHARD" --total-shards "$TOTAL_SHARDS" \
+            --root backend --suite python \
+            --history-dir "${RUNNER_TEMP}/shard-history/backend-unit" \
+            --files-out shard-files.txt --ignores-out shard-ignores.txt
           SELECTED=$(wc -l < shard-files.txt)
           echo "Unit shard ${SHARD}/${TOTAL_SHARDS}: ${SELECTED} test file(s) assigned, $(wc -l < shard-ignores.txt) owned by other shards."
           cat shard-files.txt
@@ -443,6 +476,7 @@ jobs:
     timeout-minutes: 90
     permissions:
       contents: read
+      actions: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -456,6 +490,35 @@ jobs:
       - name: Sync deps
         working-directory: backend
         run: bash ../scripts/uv_sync_with_retry.sh --frozen  # NOSONAR githubactions:S8541
+      - name: Download bounded main timing evidence (integration)
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          HISTORY_DIR: ${{ runner.temp }}/shard-history/integration
+        run: |
+          set -euo pipefail
+          mkdir -p "$HISTORY_DIR"
+          RUNS_FILE="$(mktemp)"
+          trap 'rm -f "$RUNS_FILE"' EXIT
+          # Bounded, read-only history: at most five recent SUCCESSFUL runs on
+          # main from the workflows that persist train-evidence-* artifacts.
+          # Only validated JSON is parsed later; nothing from history is executed.
+          for WORKFLOW in merge-queue.yml merge-validate.yml; do
+            if ! timeout 60s gh run list --repo "$REPO" --workflow "$WORKFLOW" --branch main --status success --limit 5 --json databaseId,headBranch,conclusion 2>/dev/null > "${RUNS_FILE}.${WORKFLOW}"; then
+              echo "::warning::Could not list successful main runs for ${WORKFLOW}; continuing without that timing history."
+              : > "${RUNS_FILE}.${WORKFLOW}"
+            fi
+          done
+          RUN_IDS="$(jq -rs 'add // [] | map(select(.headBranch == "main" and .conclusion == "success") | .databaseId) | unique | .[:5][]' "${RUNS_FILE}".* 2>/dev/null || true)"
+          rm -f "${RUNS_FILE}".*
+          while IFS= read -r RUN_ID; do
+            [ -n "$RUN_ID" ] || continue
+            case "$RUN_ID" in *[!0-9]*) continue ;; esac
+            if timeout 120s gh run download "$RUN_ID" --repo "$REPO" --pattern 'train-evidence-integration-shard-*' --dir "${HISTORY_DIR}/run-${RUN_ID}" >/dev/null 2>&1; then
+              echo "Downloaded bounded integration timing evidence from successful main run ${RUN_ID}."
+            fi
+          done <<< "$RUN_IDS"
       # Redis is required by test_rate_bucket_redis.py (localhost:6379).
       - name: Start Redis
         shell: bash
@@ -468,6 +531,27 @@ jobs:
           done
           docker exec modulo-ci-redis redis-cli ping 2>/dev/null \
             || { echo "::error::Redis did not become ready within 120s"; exit 1; }
+      - name: Select this shard's integration test files
+        working-directory: backend
+        shell: bash
+        env:
+          SHARD: ${{ matrix.shard }}
+        run: |
+          set -euo pipefail
+          TOTAL_SHARDS=4
+          LIST="$(mktemp)"
+          trap 'rm -f "$LIST"' EXIT
+          find tests/integration -type f -name 'test_*.py' ! -name 'test_tier1b_*.py' | LC_ALL=C sort > "$LIST"
+          python3 ../scripts/train_shards.py select \
+            --list "$LIST" --shard "$SHARD" --total-shards "$TOTAL_SHARDS" \
+            --root backend --suite python \
+            --history-dir "${RUNNER_TEMP}/shard-history/integration" \
+            --pin 'tests/integration/auth/test_keycloak_*=4' \
+            --pin 'tests/integration/auth/test_oidc_*=4' \
+            --pin 'tests/integration/auth/test_saml_*=4' \
+            --pin 'tests/integration/test_sso_licence_degradation.py=4' \
+            --exclusive-shard 4 \
+            --files-out shard-files.txt --ignores-out shard-ignores.txt
       - name: Integration tests
         working-directory: backend
         shell: bash
@@ -476,22 +560,9 @@ jobs:
           TOTAL_SHARDS=4
           export COVERAGE_FILE=".coverage.integration-${SHARD}"
           SHARD_ARGS=()
-          NON_AUTH_SHARDS=(1 2 3)
-          NON_AUTH_INDEX=0
           while IFS= read -r test_file; do
-            if [[ "$test_file" == tests/integration/auth/test_keycloak_* || \
-                  "$test_file" == tests/integration/auth/test_oidc_* || \
-                  "$test_file" == tests/integration/auth/test_saml_* || \
-                  "$test_file" == tests/integration/test_sso_licence_degradation.py ]]; then
-              TARGET_SHARD=4
-            else
-              TARGET_SHARD="${NON_AUTH_SHARDS[$((NON_AUTH_INDEX % ${#NON_AUTH_SHARDS[@]}))]}"
-              NON_AUTH_INDEX=$((NON_AUTH_INDEX + 1))
-            fi
-            if [ "$TARGET_SHARD" -ne "$SHARD" ]; then
-              SHARD_ARGS+=("--ignore=${test_file}")
-            fi
-          done < <(find tests/integration -type f -name 'test_*.py' ! -name 'test_tier1b_*.py' | LC_ALL=C sort)
+            SHARD_ARGS+=("--ignore=${test_file}")
+          done < shard-ignores.txt
 
           echo "Running integration shard ${SHARD}/${TOTAL_SHARDS} with COVERAGE_FILE=${COVERAGE_FILE} (${#SHARD_ARGS[@]} file(s) ignored)"
           MAX_ATTEMPTS=2
@@ -1236,7 +1307,7 @@ jobs:
                 CE_REASON="$(curl -sS --max-time 30 -H "Authorization: Bearer ${SONAR_TOKEN}" "${SONAR_HOST_URL}/api/ce/task?id=${TASK_ID}" 2>/dev/null | jq -r '.task.errorMessage // .errors[0].msg // empty' 2>/dev/null || true)"
                 echo "::notice::SonarCloud CE task ${TASK_ID} failed server-side: ${CE_REASON:-<no errorMessage returned>}"
               fi
-              if printf '%s' "$CE_REASON" | grep -qi "a newer report has already been processed"; then
+              if grep -qi "a newer report has already been processed" <<< "$CE_REASON"; then
                 echo "::notice::SonarCloud report for this commit was superseded by a newer commit's analysis; skipping the stale report (non-fatal)."
                 exit 0
               fi
