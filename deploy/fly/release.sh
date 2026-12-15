@@ -11,6 +11,10 @@ set -e
 # URLs, role bootstrap) so the release instance prepares the DB exactly like an
 # app boot would, then applies migrations with a bounded retry loop.
 
+# Production defaults match the Fly image layout (/app and /tmp). The two
+# overrides exist solely so the entrypoint contract tests can execute this
+# script against a throwaway app root and release tmp directory without touching
+# the host filesystem; leave them unset in production.
 APP_ROOT="${FARNA_CONTROL_APP_ROOT:-/app}"
 RELEASE_TMP="${FARNA_CONTROL_RELEASE_TMP:-/tmp}"
 export PYTHONPATH="$APP_ROOT/src:${PYTHONPATH:-}"

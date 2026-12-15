@@ -323,8 +323,10 @@ def _describe_alignment(
         db_label = database_release or "unrecorded"
         parts.append(f"DATABASE AHEAD (release distance unknown): database records revision(s) not shipped by this image ({image_release}); database release {db_label}")
     else:
-        db_label = "unrecorded" if database_release_source == "unrecorded" else f"unrecorded ({database_release_source})"
-        parts.append(f"DATABASE RELEASE DISTANCE UNKNOWN: database release {db_label}, image release {image_release}")
+        unknown_label = database_release
+        if unknown_label is None:
+            unknown_label = "unrecorded" if database_release_source == "unrecorded" else f"unrecorded ({database_release_source})"
+        parts.append(f"DATABASE RELEASE DISTANCE UNKNOWN: database release {unknown_label}, image release {image_release}")
     if unknown:
         parts.append(f"database records revision(s) this image does not ship: {unknown}")
     parts.append(skew.detail)

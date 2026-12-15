@@ -294,12 +294,26 @@ async def test_timeout_is_degraded_and_counts_as_unreadable() -> None:
 
 
 @pytest.mark.asyncio
-async def test_unknown_direction_with_a_readable_release_counts_as_unreadable() -> None:
-    result = await _run_check(database_release="not-a-release", image_release="not-an-image")
-    assert result.status == "degraded"
-    assert result.detail is not None
-    assert "database release identity unreadable" in result.detail
-    assert "(1/4 probes)" in result.detail
+async def test_unknown_direction_with_a_readable_release_stays_degraded_and_does_not_escalate() -> None:
+    """Only genuine read failures or a missing identity advance the grace counter.
+
+    A readable database paired with an uncomparable image release is still skew:
+    degraded-only, never unavailable, and it resets any prior unreadable streak.
+    """
+    unreadable = await _run_check(database_release=None, source="unrecorded")
+    assert unreadable.status == "degraded"
+    assert health_mod._consecutive_schema_alignment_unreadable_probes == 1
+
+    for _ in range(5):
+        result = await _run_check(database_release="not-a-release", image_release="not-an-image")
+        assert result.status == "degraded"
+        assert result.detail is not None
+        assert "not-a-release" in result.detail
+        assert "not-an-image" in result.detail
+        assert "cannot be ordered" in result.detail
+        assert "database release identity unreadable" not in result.detail
+        assert "probes)" not in result.detail
+        assert health_mod._consecutive_schema_alignment_unreadable_probes == 0
 
 
 class _AsyncConnectionContext:

@@ -953,6 +953,8 @@ def _schema_alignment_skew_detail(database_release: str, image_release: str, ske
     """The readiness detail: direction, release distance, and the ADR 072 action."""
     if skew.direction == DIRECTION_ALIGNED:
         return f"database release {database_release} aligned with image release {image_release}"
+    if skew.direction == DIRECTION_UNKNOWN:
+        return f"database release {database_release} and image release {image_release} cannot be ordered ({skew.detail}); this image serves the existing schema without migrating (ADR 072 Decision 3); skew is reported degraded, never unavailable"
     distance = f"by {skew.releases_apart} release(s)" if skew.releases_apart is not None else "by an unknown number of releases"
     relation = "ahead of" if skew.direction == DIRECTION_AHEAD else "behind"
     detail = f"database release {database_release} is {relation} image release {image_release} {distance}"
@@ -969,10 +971,11 @@ async def _check_schema_alignment() -> CheckResult:
     """ADR 072 schema/release alignment sub-check (degraded-only on skew).
 
     ``ok`` when the database is at this release; ``degraded`` with the direction
-    and release distance in every other readable case - never ``unavailable``.
-    An unreadable release identity is ``degraded`` and advances the ADR 043
-    Decision 3 consecutive-probe counter, escalating to ``unavailable`` only
-    after the grace tier; a transient read never gates.
+    and release distance in every other readable case - including a readable
+    release whose direction cannot be inferred - and never ``unavailable``.
+    Only a genuine read failure or a missing release identity advances the ADR 043
+    Decision 3 consecutive-probe counter, escalating to ``unavailable`` after the
+    grace tier; a transient read never gates.
     """
     global _consecutive_schema_alignment_unreadable_probes
     settings = get_settings()
@@ -1004,11 +1007,6 @@ async def _check_schema_alignment() -> CheckResult:
         return _schema_alignment_unreadable_result(problem, _consecutive_schema_alignment_unreadable_probes, latency_ms)
 
     skew = release_distance(database_release, image_release)
-    if skew.direction == DIRECTION_UNKNOWN:
-        _consecutive_schema_alignment_unreadable_probes += 1
-        problem = f"database release identity unreadable (database={database_release}, source={source}, image={image_release}): {skew.detail}"
-        return _schema_alignment_unreadable_result(problem, _consecutive_schema_alignment_unreadable_probes, latency_ms)
-
     _consecutive_schema_alignment_unreadable_probes = 0
     status: Literal["ok", "degraded"] = "ok" if skew.direction == DIRECTION_ALIGNED else "degraded"
     return CheckResult(

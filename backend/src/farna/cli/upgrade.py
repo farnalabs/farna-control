@@ -196,11 +196,10 @@ def _resolve_current_release(
     """
     from farna.schema_release.preflight import SOURCE_OVERRIDE, derive_current_release
     from farna.schema_release.query import normalise_version
-    from farna.schema_release.record import RELEASE_VERSIONS
 
     if current_release is not None:
         return normalise_version(current_release), SOURCE_OVERRIDE
-    if stored_release is not None and normalise_version(stored_release) in RELEASE_VERSIONS:
+    if stored_release is not None:
         return normalise_version(stored_release), stored_source
     return derive_current_release(revision, target, head)
 

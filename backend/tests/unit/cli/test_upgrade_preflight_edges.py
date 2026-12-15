@@ -21,7 +21,7 @@ from farna.schema_release.migration_classifier import ClassifierUnavailableError
 from farna.schema_release.schema_tree import SchemaTreeError
 
 
-def _db(path: Path, revisions: list[str], *, system_config: str | None = None) -> Path:
+def _db(path: Path, revisions: list[str], *, system_config: str | None = None, schema_release: str | None = None) -> Path:
     connection = sqlite3.connect(path)
     connection.execute("CREATE TABLE alembic_version (version_num VARCHAR(32) NOT NULL)")
     for revision in revisions:
@@ -29,6 +29,9 @@ def _db(path: Path, revisions: list[str], *, system_config: str | None = None) -
     if system_config is not None:
         connection.execute("CREATE TABLE system_config (key VARCHAR(255) NOT NULL, value TEXT)")
         connection.execute("INSERT INTO system_config VALUES ('update_check.last_result', ?)", (system_config,))
+    if schema_release is not None:
+        connection.execute("CREATE TABLE schema_release (id SMALLINT PRIMARY KEY, release VARCHAR(32) NOT NULL)")
+        connection.execute("INSERT INTO schema_release VALUES (1, ?)", (schema_release,))
     connection.commit()
     connection.close()
     return path
@@ -101,6 +104,21 @@ def test_stored_running_version_is_a_fallback_for_an_unrecorded_revision(tmp_pat
     result = _invoke(db, "--target-release", "0.4.0")
     assert result.exit_code == 0
     assert "release 0.4.0 (system_config)" in result.output
+
+
+def test_stamped_identity_outside_the_record_remains_authoritative(tmp_path: Path) -> None:
+    """A stamped release newer than this image's record is named, not replaced by
+    the revision map (which would misreport it as the older mapped release)."""
+    db = _db(
+        tmp_path / "stamped-newer.db",
+        ["0372_collection_install_owner_team"],
+        schema_release="0.4.11",
+    )
+    result = _invoke(db, "--target-release", "0.4.10")
+    assert result.exit_code == 5
+    assert "release 0.4.11 (schema_release)" in result.output
+    assert "release 0.3.335" not in result.output
+    assert "Verdict:           UNKNOWN" in result.output
 
 
 def test_the_revision_map_is_used_for_a_non_stop_revision(tmp_path: Path) -> None:

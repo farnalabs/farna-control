@@ -144,14 +144,18 @@ Supporting evidence recorded by the run:
      necessarily moves clients between instances, so zero downtime cannot be
      claimed until run events are shared (Redis relay wired, or the ring/state
      persisted and replayable across processes).
-2. **There is no decided readiness skew policy for a database ahead of the image
-   (assertion A).** FROM keeps serving and stays HTTP 200, but reports
-   `migrations: degraded` (`backend/src/farna/api/routes/health.py::_migration_image_lag_detail`).
-   Meanwhile a *restarted* FROM instance is refused outright at startup by
-   `backend/src/farna/db/alignment.py` (exit `78`). So "the old release can serve
-   the new schema" is true only for an instance that is already running; the skew
-   policy for readiness during the window is blocked on the skew ADR ticket
-   named in FAR-3129. Until then a rolling upgrade cannot gate readiness on a
+2. **The readiness skew policy for a database ahead of the image is decided in
+   ADR 072 (assertion A).** FROM keeps serving and stays HTTP 200, reporting
+   `migrations: degraded` and the `schema_alignment` sub-check degraded with the
+   direction and release distance
+   (`backend/src/farna/api/routes/health.py::_check_schema_alignment`). Skew is
+   degraded-only and never escalates readiness to unavailable; only a genuine
+   read failure or a missing release identity advances the grace-tier counter. A
+   *restarted* FROM instance no longer refuses at startup:
+   `backend/src/farna/db/alignment.py` is a reporter that exits 0 on readable
+   skew, and the entrypoints skip `alembic upgrade heads` when the database is
+   ahead (ADR 072 Decisions 1/3). The old release therefore both stays ready and
+   restarts onto the new schema, so a rolling upgrade can gate readiness on a
    skew-tolerant signal.
 3. **Run takeover latency: measured, and the slow path is not the one first
    suspected (FAR-3149).** The single `B-queue-shared` observation (~3.5s on one

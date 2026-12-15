@@ -323,6 +323,22 @@ def test_main_unreadable_database_proceeds_with_warning(tmp_path: Path, monkeypa
     assert "could not read" in stderr
 
 
+def test_unknown_distance_report_names_a_readable_database_release(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A readable release whose distance is unknown is named, not collapsed to 'unrecorded'."""
+    url = _sqlite_url_with_release(tmp_path, ("0001_baseline",), "not-a-release")
+    monkeypatch.setattr(alignment, "release_revision_ids", lambda: frozenset({"0001_baseline"}))
+    monkeypatch.setattr(alignment, "app_version", lambda: "not-an-image")
+
+    report = alignment.evaluate_alignment(url)
+
+    assert report.readable is True
+    assert report.database_release == "not-a-release"
+    assert report.database_release_source == "schema_release"
+    assert report.message is not None
+    assert "DATABASE RELEASE DISTANCE UNKNOWN: database release not-a-release, image release not-an-image" in report.message
+    assert "unrecorded (schema_release)" not in report.message
+
+
 def test_main_unreadable_release_identity_does_not_refuse_skew(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
     """A database with an unknown revision and no stamped release identity is
     reported as ahead-with-unknown-distance and still exits 0 (never 78)."""
@@ -410,11 +426,11 @@ def test_unreadable_release_tree_is_a_check_error(tmp_path: Path, monkeypatch: p
 # ---------------------------------------------------------------------------
 # FAR-3132 / ADR 072 Decision 3: the report mode an entrypoint branches on.
 #
-# The default mode keeps the refusal (``EXIT_DATABASE_AHEAD``) for every caller
-# that does not own the migration decision. ``--report`` is the mode a container
-# entrypoint uses: it prints ONE verdict token on stdout, the loud human reason
-# on stderr, and ALWAYS returns 0 so the entrypoint - not the guard - decides
-# whether to skip the migration.
+# Both modes are reporters: there is no refusal exit status for skew. The default
+# mode prints the loud human report and ALWAYS returns 0. ``--report`` is the
+# mode a container entrypoint uses: it prints ONE verdict token on stdout, the
+# loud human reason on stderr, and ALWAYS returns 0 so the entrypoint - not the
+# guard - decides whether to skip the migration.
 # ---------------------------------------------------------------------------
 
 
