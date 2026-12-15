@@ -140,7 +140,7 @@ def test_capture_allowlist_accepts_permitted_metadata(record_class: str) -> None
 
 
 def test_capture_validation_returns_a_deep_copy() -> None:
-    payload = _ALLOWED_PAYLOADS["configuration_snapshot"]
+    payload = json.loads(json.dumps(_ALLOWED_PAYLOADS["configuration_snapshot"]))
     validated = validate_capture_payload("configuration_snapshot", payload)
     payload["configuration"]["trigger_type"] = "webhook"
     assert validated["configuration"]["trigger_type"] == "manual"

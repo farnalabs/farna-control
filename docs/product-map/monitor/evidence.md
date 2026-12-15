@@ -134,7 +134,7 @@ compatibility alias to the same view.
       `observation_captures` (migration 0381) persists validated records keyed
       to the run, and run creation records the allowlisted configuration
       snapshot through the same capture boundary
-      <!-- behaviour: evidence-09 | tests: backend/tests/unit/core/test_capture_allowlist.py::test_capture_allowlist_rejects_raw_reasoning_memory_and_private_state_fields -->
+      <!-- behaviour: evidence-09 | tests: backend/tests/unit/core/test_capture_allowlist.py::test_capture_allowlist_rejects_raw_reasoning_memory_and_private_state_fields, backend/tests/unit/db/test_observation_capture.py::test_seeded_run_persists_only_allowlisted_configuration_capture -->
 
 ## Redaction rule editor
 
