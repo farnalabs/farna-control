@@ -1264,7 +1264,6 @@ async def test_guard_a_skips_when_prior_attempt_marked_delivery_done():
     fn = make_sandbox_agent_fn(
         _base_node_def(timeout_seconds=30, delivery_sentinel=_SENTINEL),
         session_factory=_factory,
-        single_sandbox_node=True,
     )
     settings = MagicMock(idempotency_gate_enabled=True)
     state = _run_state()
@@ -1300,7 +1299,6 @@ async def test_guard_a_skips_after_success_persisted_marker():
     fn = make_sandbox_agent_fn(
         _base_node_def(timeout_seconds=30, delivery_sentinel=_SENTINEL),
         session_factory=_factory,
-        single_sandbox_node=True,
     )
     settings = MagicMock(idempotency_gate_enabled=True)
     state = _run_state()
@@ -1351,7 +1349,6 @@ async def test_guard_a_skips_when_gate_disabled_by_kill_switch():
     fn = make_sandbox_agent_fn(
         _base_node_def(timeout_seconds=30, delivery_sentinel=_SENTINEL),
         session_factory=_factory,
-        single_sandbox_node=True,
     )
     settings = MagicMock(idempotency_gate_enabled=False)
     state = _run_state()
@@ -1487,11 +1484,10 @@ async def test_cancelled_node_unreadable_log_fail_open_reraises():
     assert marker.get("delivery_done") is not True, "unreadable log -> no sentinel observed -> no delivery_done"
 
 
-async def test_guard_a_inert_when_multi_node():
-    """FAR-228 guard A single-node scope: on a MULTI-node graph
-    (single_sandbox_node=False) guard A is INERT — even with a prior
-    delivery_done marker the node provisions a sandbox normally (the gate must
-    not skip a node in a pipeline with other sandbox nodes)."""
+async def test_guard_a_skips_multi_node_graph_on_own_marker():
+    """Guard A per-node scope: a sentinel-carrying sandbox node on a
+    multi-node graph consults its OWN delivery_done marker and returns the
+    skipped envelope without provisioning a sandbox."""
     row = _FakeRunRow()
     row.raw_output_markers = {
         f"run:{_RUN_ID}:node:n1:1": {
@@ -1508,7 +1504,6 @@ async def test_guard_a_inert_when_multi_node():
     fn = make_sandbox_agent_fn(
         _base_node_def(timeout_seconds=30, delivery_sentinel=_SENTINEL),
         session_factory=_factory,
-        single_sandbox_node=False,
     )
     settings = MagicMock(idempotency_gate_enabled=True)
     state = _run_state()
@@ -1520,7 +1515,71 @@ async def test_guard_a_inert_when_multi_node():
     ):
         result = await fn(state)
 
-    sandbox.commands.run.assert_awaited_once(), "multi-node -> guard A must not skip, sandbox is provisioned"
+    sandbox.commands.run.assert_not_awaited(), "multi-node graph -> own marker skips the node"
+    assert result["artifacts"][0]["status"] == "skipped"
+    assert result["artifacts"][0]["output"]["output_json"]["idempotency_gate"] == "email_sent"
+    assert result["artifacts"][0]["output"]["output_json"]["delivery_done"] is True
+
+
+async def test_guard_a_provisions_when_node_has_no_marker():
+    """A sentinel-carrying node with NO delivery_done marker for
+    itself is not skipped — it provisions normally."""
+    row = _FakeRunRow()
+    row.raw_output_markers = {}
+    sandbox = _make_sandbox_mock()
+
+    def _factory() -> _RetentionSession:
+        return _RetentionSession(row)
+
+    fn = make_sandbox_agent_fn(
+        _base_node_def(timeout_seconds=30, delivery_sentinel=_SENTINEL),
+        session_factory=_factory,
+    )
+    settings = MagicMock(idempotency_gate_enabled=True)
+    state = _run_state()
+    state["_claim_lease"] = "tok-claim"
+    state["_run_id"] = _RUN_ID
+    with (
+        patch("e2b.AsyncSandbox.create", new=AsyncMock(return_value=sandbox)),
+        patch("farna.settings.get_settings", return_value=settings),
+    ):
+        result = await fn(state)
+
+    sandbox.commands.run.assert_awaited_once(), "no own marker -> provision normally"
+    assert result["telemetry"]["status"] == "completed"
+
+
+async def test_guard_a_sibling_marker_does_not_skip_this_node():
+    """A sibling node's delivery_done marker never skips a node whose
+    own id is different — the marker lookup is keyed on node_id too."""
+    row = _FakeRunRow()
+    row.raw_output_markers = {
+        f"run:{_RUN_ID}:node:n2:1": {
+            "_modulo_marker": True,
+            "delivery_done": True,
+            "attempt_key": f"run:{_RUN_ID}:node:n2:1",
+        }
+    }
+    sandbox = _make_sandbox_mock()
+
+    def _factory() -> _RetentionSession:
+        return _RetentionSession(row)
+
+    fn = make_sandbox_agent_fn(
+        _base_node_def(timeout_seconds=30, delivery_sentinel=_SENTINEL),
+        session_factory=_factory,
+    )
+    settings = MagicMock(idempotency_gate_enabled=True)
+    state = _run_state()
+    state["_claim_lease"] = "tok-claim"
+    state["_run_id"] = _RUN_ID
+    with (
+        patch("e2b.AsyncSandbox.create", new=AsyncMock(return_value=sandbox)),
+        patch("farna.settings.get_settings", return_value=settings),
+    ):
+        result = await fn(state)
+
+    sandbox.commands.run.assert_awaited_once(), "sibling marker must not skip node n1"
     assert result["telemetry"]["status"] == "completed"
 
 

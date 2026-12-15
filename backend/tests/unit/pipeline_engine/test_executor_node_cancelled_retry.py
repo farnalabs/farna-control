@@ -1662,10 +1662,11 @@ async def test_execute_gate_superseded_never_suppresses():
     mock_finalize.assert_not_awaited()
 
 
-async def test_execute_gate_multi_node_inert():
-    """FAR-228 guard B single-node scope: on a graph with TWO sandbox_agent nodes
-    the gate is INERT — a transient failure of node-b (with a delivery marker)
-    is NOT suppressed and retries exactly as before (pending-reset + re-raise)."""
+async def test_execute_gate_suppresses_retry_on_multi_node_graph():
+    """Guard B per-node scope: on a graph with TWO sandbox_agent nodes
+    a transient failure of node-b whose OWN marker carries delivery_done=True
+    is SUPPRESSED — the run completes COMPLETE with error_code
+    harness.idempotency_gate and no pending-reset."""
     from farna.core.pipeline_engine.node_runner import SandboxNodeFailedError
 
     run = _make_run(claim_count=10, node_attempt_count=1, claim_token="tok-claim-abc")
@@ -1686,6 +1687,60 @@ async def test_execute_gate_multi_node_inert():
     factory = _make_session_factory(session)
     compiled = _mock_compiled_raising(SandboxNodeFailedError("stalled", node_id="node-b"))
     registry = _mock_registry()
+    broker = registry.get_or_create.return_value
+    settings = MagicMock(saq_run_retries=5, idempotency_gate_enabled=True)
+
+    with (
+        patch("farna.core.pipeline_engine.executor.async_sessionmaker", return_value=factory),
+        patch("farna.core.pipeline_engine.executor.get_run", return_value=run),
+        patch("farna.core.pipeline_engine.executor.update_run_status", new=AsyncMock()),
+        patch("farna.core.pipeline_engine.executor.finalize_cost", new=AsyncMock()) as mock_finalize,
+        patch("farna.core.pipeline_engine.executor.set_rls_org"),
+        patch("farna.core.pipeline_engine.executor.set_rls_execution_context"),
+        patch("farna.core.pipeline_engine.executor.get_or_compile", return_value=compiled),
+        patch("farna.core.pipeline_engine.executor.get_registry", return_value=registry),
+        patch("farna.core.pipeline_engine.executor.GraphValidator", new=_mock_graph_validator()),
+        patch.object(PipelineExecutor, "_check_capacity", _bypass_capacity),
+        patch("farna.settings.get_settings", return_value=settings),
+    ):
+        executor = PipelineExecutor(MagicMock())
+        result = await executor.execute(run_id=run.id, org_id=uuid.uuid4(), input_payload={}, claim_token="tok-claim-abc")
+
+    assert result is run
+    call = mock_finalize.await_args
+    assert call is not None
+    assert call.kwargs["status"] == "complete"
+    assert call.kwargs.get("error_code") == "harness.idempotency_gate"
+    assert not any("status='pending'" in s for s in statements), "multi-node own marker -> suppressed, no reset"
+    publish_args = [c.args for c in broker.publish.call_args_list]
+    assert not any(a[0] == "run_failed" for a in publish_args)
+    assert [a[0] for a in publish_args].count("run_completed") == 1
+    assert call.kwargs["segment_completed_node_outputs"]["node-b"]["artifacts"][0]["status"] == "skipped"
+
+
+async def test_execute_gate_sibling_marker_does_not_suppress_other_node():
+    """A sibling node's delivery_done marker does not suppress a
+    transient failure of a DIFFERENT node — the gate must reset + re-raise."""
+    from farna.core.pipeline_engine.node_runner import SandboxNodeFailedError
+
+    run = _make_run(claim_count=10, node_attempt_count=1, claim_token="tok-claim-abc")
+    key = f"run:{run.id}:node:node-b:1"
+    run.raw_output_markers = {key: {"_modulo_marker": True, "delivery_done": True, "attempt_key": key}}
+    run.cancellation_requested = False
+    snapshot = _make_snapshot(
+        {
+            "nodes": [
+                {"id": "node-a", "node_type": "sandbox_agent", "role": None},
+                {"id": "node-b", "node_type": "sandbox_agent", "role": None},
+            ],
+            "edges": [],
+        }
+    )
+    statements: list[str] = []
+    session = _make_session(snapshot, statements=statements)
+    factory = _make_session_factory(session)
+    compiled = _mock_compiled_raising(SandboxNodeFailedError("stalled", node_id="node-a"))
+    registry = _mock_registry()
     settings = MagicMock(saq_run_retries=5, idempotency_gate_enabled=True)
 
     with (
@@ -1704,7 +1759,7 @@ async def test_execute_gate_multi_node_inert():
         with pytest.raises(SandboxNodeFailedError):
             await executor.execute(run_id=run.id, org_id=uuid.uuid4(), input_payload={}, claim_token="tok-claim-abc")
 
-    assert any("status='pending'" in s for s in statements), "multi-node -> gate must not fire, reset + re-raise"
+    assert any("status='pending'" in s for s in statements), "sibling marker -> gate must not fire, reset + re-raise"
     mock_finalize.assert_not_awaited()
 
 

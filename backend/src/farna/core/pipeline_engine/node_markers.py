@@ -577,7 +577,7 @@ def _idempotency_gate_skipped_envelope(node_id: str, *, gate_tag: str = "email_s
     The ``output_json`` sub-key is REQUIRED so ``_split_sandbox_agent`` returns
     a proper dict into ``outputs_json[node_id]`` (not None); the skip marker
     makes ``_node_output_has_valid_artifact`` count it, so ``work_intact``
-    computes True for the single-node gated run; and ``idempotency_gate`` is
+    computes True for a gated node; and ``idempotency_gate`` is
     what suppresses agent_signal re-firing (NEVER ``status == "skipped"`` —
     template-error skips fire today).
 
