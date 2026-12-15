@@ -626,6 +626,36 @@ def test_workflow_missing_script_under_working_directory_is_a_blocker(tmp_path):
     assert "workflow" in _checks(report)
 
 
+def test_workflow_job_without_steps_is_a_blocker(tmp_path):
+    rel = ".github/workflows/check.yml"
+    _write(tmp_path, rel, "jobs:\n  empty:\n    runs-on: ubuntu-latest\n")
+    report = _report(tmp_path)
+
+    mod.check_workflow_contracts(tmp_path, [rel], report)
+
+    assert any("has no steps" in blocker["message"] for blocker in report.blockers)
+
+
+def test_workflow_job_with_empty_steps_is_a_blocker(tmp_path):
+    rel = ".github/workflows/check.yml"
+    _write(tmp_path, rel, "jobs:\n  empty:\n    runs-on: ubuntu-latest\n    steps: []\n")
+    report = _report(tmp_path)
+
+    mod.check_workflow_contracts(tmp_path, [rel], report)
+
+    assert any("has no steps" in blocker["message"] for blocker in report.blockers)
+
+
+def test_workflow_reusable_workflow_job_without_steps_passes(tmp_path):
+    rel = ".github/workflows/check.yml"
+    _write(tmp_path, rel, "jobs:\n  call:\n    uses: ./.github/workflows/other.yml\n")
+    report = _report(tmp_path)
+
+    mod.check_workflow_contracts(tmp_path, [rel], report)
+
+    assert not report.blockers
+
+
 # ---------------------------------------------------------------------------
 # Shared state at the writer
 # ---------------------------------------------------------------------------

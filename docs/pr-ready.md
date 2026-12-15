@@ -57,10 +57,11 @@ Useful flags: `--base REF` (default `origin/main`), `--repo PATH`,
   child. Collision detection delegates to
   `scripts/run_check_migration_heads.py` (including its intentional-fork
   exemption for revisions listed as merge-migration parents).
-- **workflow**: changed workflows must parse, declare jobs and steps, and only
-  reference local scripts that exist. Script references are anchored at a path
-  boundary, shell comment lines are ignored, and relative paths resolve against
-  the workflow/job/step `working-directory`.
+- **workflow**: changed workflows must parse, declare jobs, and declare steps for
+  each job that is not a reusable-workflow call, and only reference local scripts
+  that exist. Script references are anchored at a path boundary, shell comment
+  lines are ignored, and relative paths resolve against the workflow/job/step
+  `working-directory`.
 - **shared-state**: `os.environ` writes or `os.chdir` calls at module scope
   (including inside nested top-level `if`/`try`/`with`/`for` blocks) in changed
   unit tests (including `conftest.py`) are blockers; later tests in the same

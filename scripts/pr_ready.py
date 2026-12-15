@@ -1471,9 +1471,15 @@ def _job_problems(repo: Path, job_id: str, job: object, workflow_cwd: str | None
     problems: list[str] = []
     if "runs-on" not in job and "uses" not in job:
         problems.append(f"job {job_id!r} has neither runs-on nor uses")
+    if "uses" in job:
+        return problems
+    steps = job.get("steps")
+    if not isinstance(steps, list) or not steps:
+        problems.append(f"job {job_id!r} has no steps")
+        return problems
     job_default = _default_working_directory(job.get("defaults"))
     job_cwd = workflow_cwd if job_default == "" else job_default
-    for step in job.get("steps") or []:
+    for step in steps:
         problems.extend(_step_problems(repo, job_id, step, job_cwd))
     return problems
 
