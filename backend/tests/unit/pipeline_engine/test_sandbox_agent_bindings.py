@@ -1,10 +1,8 @@
-"""FAR-592 (D6): the E2B dispatch path sees per-agent runner bindings.
+"""E2B dispatch handling of per-agent runner bindings and egress broker tokens.
 
-Fake-sandbox acceptance (the established ``AsyncSandbox.create`` mock style):
-the resolved binding lands in the sandbox envs between the profile/host
-credentials and the node ``env_vars_extra``, and a resolution failure or a
-Local-tier refusal raises BEFORE ``AsyncSandbox.create`` — the sandbox is
-NEVER created (pre-claim, re-dispatch safe).
+Fake-sandbox acceptance: resolved provider bindings stay host-side on the
+egress broker and the sandbox env receives only the per-run broker token; a
+resolution failure or Local-tier refusal raises BEFORE ``AsyncSandbox.create``.
 """
 
 import asyncio
@@ -325,19 +323,23 @@ async def test_air_gap_refusal_fails_before_sandbox_create() -> None:
 
 
 async def test_e2b_dispatch_rejects_provider_key_in_context_files_before_upload() -> None:
-    """Negative seed: a provider key in a context file never reaches the sandbox."""
-    node_def = _script_node_def(context_files={"config.env": "OPENAI_API_KEY=seeded-provider-key"})
+    """Negative seed: a provider key value in a context file never reaches the sandbox."""
+    node_def = _script_node_def(context_files={"config.env": "key=seeded-provider-key"})
     fn = make_sandbox_agent_fn(node_def)
     sandbox = _script_sandbox_mock()
 
     with (
-        patch("e2b.AsyncSandbox.create", new=AsyncMock(return_value=sandbox)),
-        patch("farna.core.runner_bindings.resolve_agent_bindings", new=AsyncMock(return_value={})),
+        patch("e2b.AsyncSandbox.create", new=AsyncMock(return_value=sandbox)) as create_mock,
+        patch(
+            "farna.core.runner_bindings.resolve_agent_bindings",
+            new=AsyncMock(return_value={"OPENCODE_API_KEY": "seeded-provider-key"}),
+        ),
     ):
         result = await fn(_run_state())
 
     assert result["telemetry"]["status"] == "failed"
     assert result["telemetry"]["error_type"] == "ProviderCredentialLeakError"
+    create_mock.assert_not_called()
     sandbox.files.write.assert_not_awaited()
 
 

@@ -16,7 +16,8 @@ METRIC NAMES (stable, closed — never rename, adding a value is semver-visible)
 ``modulo_egress_rejected_total``  — one per SSRF/egress rejection, labelled
     ``host`` + ``connector_type`` + ``reason``.
 ``farna_egress_broker_token_denied_total`` — one per denied broker token,
-    labelled ``reason``.
+    labelled ``reason`` (``invalid_token``, ``expired``, ``wrong_run`` or
+    ``wrong_audience``).
 
 REASON TAXONOMY (stable, closed)
 ----------------

@@ -4,11 +4,12 @@ prd: 7.7
 adr: []
 code:
   - backend/src/farna/core/egress_broker.py
-  - backend/src/farna/core/egress_broker_audit.py
   - backend/src/farna/core/egress_metrics.py
   - backend/src/farna/core/pipeline_engine/node_sandbox_commands.py
+  - backend/src/farna/core/pipeline_engine/node_runner.py
   - backend/src/farna/core/bundled_runner/runner_dispatch.py
   - backend/src/farna/core/runtime_provider/docker.py
+  - backend/src/farna/core/runtime_provider/k8s.py
 unit-tests:
   - backend/tests/unit/core/test_egress_broker.py
   - backend/tests/unit/core/test_egress_metrics.py
@@ -26,7 +27,8 @@ token for each run. The job container receives only that token; provider
 credentials stay host-side on the broker and never enter the container
 environment, mounted files or visible configuration. Token verification denies
 reuse from another run, from the wrong audience and after expiry, recording
-each denial in the broker ledger, metrics and audit helper.
+each denial in the broker ledger, the structured log and the denied-token
+metric.
 
 ## Behaviors
 

@@ -375,12 +375,18 @@ async def test_run_bundled_runner_node_never_passes_provider_key_to_exec(patch_n
     assert EGRESS_BROKER_TOKEN_ENV in exec_env
 
 
-async def test_run_bundled_runner_node_rejects_seeded_provider_key_in_context_files(patch_node_runner) -> None:
-    """Negative seed: a provider key in a context file fails closed before workspace creation."""
+async def test_run_bundled_runner_node_rejects_seeded_provider_key_in_context_files(patch_node_runner, monkeypatch) -> None:
+    """Negative seed: a provider key value in a context file fails closed before workspace creation."""
+    import farna.core.pipeline_engine.node_runner as nrm
     from farna.core.egress_broker import ProviderCredentialLeakError
 
+    monkeypatch.setattr(
+        nrm,
+        "_sandbox_resolve_runner_bindings",
+        AsyncMock(return_value={"OPENCODE_API_KEY": "seeded-provider-key"}),
+    )
     provider = _FakeProvider()
-    cfg = _config(context_files={"config.env": "OPENAI_API_KEY=seeded-provider-key"})
+    cfg = _config(context_files={"config.env": "key=seeded-provider-key"})
     with pytest.raises(ProviderCredentialLeakError, match="files"):
         await runner_dispatch.run_bundled_runner_node(_state(), cfg, _route(provider))
     assert not provider.created

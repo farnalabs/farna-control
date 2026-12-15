@@ -3,15 +3,13 @@
 from __future__ import annotations
 
 import base64
-import json
 import logging
 import os
-import uuid
 from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import Any
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import patch
 
 import pytest
 
@@ -24,7 +22,6 @@ from farna.core.egress_broker import (
     EGRESS_AUDIENCE_MODEL,
     EGRESS_BROKER_AUDIENCE_ENV,
     EGRESS_BROKER_TOKEN_ENV,
-    EGRESS_TOKEN_DENIED_EVENT_TYPE,
     ERROR_CODE_BROKER_UNAVAILABLE,
     ERROR_CODE_PROVIDER_CREDENTIAL_IN_CONTAINER,
     ERROR_CODE_TOKEN_DENIED,
@@ -35,6 +32,7 @@ from farna.core.egress_broker import (
     ProviderCredentialLeakError,
     assert_no_provider_credentials_in_container,
     build_container_egress_env,
+    collect_provider_secret_values,
     decode_context_files_for_inspection,
     default_egress_broker,
     inspect_container_for_provider_credentials,
@@ -135,6 +133,7 @@ class TestTokenMinting:
         claims = broker.verify_token(issued.token, run_id=_RUN_ID, audience="custom-audience", now=_NOW)
         assert claims.org_id is None
         assert claims.audience == "custom-audience"
+        assert claims.host_credentials_expected is False
         assert not broker.resolve_host_credentials(issued.token, run_id=_RUN_ID, audience="custom-audience", now=_NOW)
 
     def test_build_container_egress_env_uses_default_broker(self) -> None:
@@ -299,6 +298,7 @@ class TestTokenDenials:
             pytest.param(b'{"v": 2, "jti": "x", "rid": "r", "aud": "a", "iat": 1, "exp": 2}', id="wrong-version"),
             pytest.param(b'{"v": 1, "jti": "x", "rid": "r", "aud": "a", "iat": true, "exp": 2}', id="boolean-timestamp"),
             pytest.param(b'{"v": 1, "jti": 4, "rid": "r", "aud": "a", "iat": 1, "exp": 2}', id="non-string-jti"),
+            pytest.param(b'{"v": 1, "jti": "x", "rid": "r", "aud": "a", "iat": 1, "exp": 2, "hcr": "yes"}', id="non-boolean-hcr"),
             pytest.param(b'{"v": 1, "jti": "x", "rid": "r", "aud": "a", "iat": 1}', id="missing-expiry"),
         ],
     )
@@ -347,34 +347,29 @@ class TestTokenHostSideState:
         exc = _deny(broker, old.token, run_id=_RUN_ID, audience=EGRESS_AUDIENCE_MODEL, now=_NOW + timedelta(seconds=20))
         assert exc.reason == DENIAL_EXPIRED
 
-    async def test_record_denial_audit_appends_safe_payload(self) -> None:
-        from farna.core.egress_broker_audit import record_egress_token_denial_audit
-
+    def test_host_credentials_expected_missing_fails_closed(self) -> None:
         broker = _broker()
-        issued = broker.mint_token(run_id=_RUN_ID, audience=EGRESS_AUDIENCE_MODEL, org_id=_ORG_ID)
-        exc = _deny(broker, issued.token, run_id=_OTHER_RUN_ID, audience=EGRESS_AUDIENCE_MODEL)
-        with patch("farna.core.audit_logger.background.append_background_audit_event", new=AsyncMock(return_value=True)) as append:
-            recorded = await record_egress_token_denial_audit(exc.denial, session_factory=MagicMock())
+        issued = broker.mint_token(run_id=_RUN_ID, audience=EGRESS_AUDIENCE_MODEL, host_credentials={"OPENAI_API_KEY": _PROVIDER_SECRET})
+        broker._host_credentials.clear()
 
-        assert recorded is True
-        kwargs = append.await_args.kwargs
-        assert kwargs["event_type"] == EGRESS_TOKEN_DENIED_EVENT_TYPE
-        assert kwargs["org_id"] == uuid.UUID(_ORG_ID)
-        assert kwargs["resource_id"] == uuid.UUID(_OTHER_RUN_ID)
-        assert kwargs["payload_json"]["reason"] == DENIAL_WRONG_RUN
-        assert kwargs["payload_json"]["token_hash"] == exc.denial.token_hash
-        assert issued.token not in json.dumps(kwargs["payload_json"])
+        claims = broker.verify_token(issued.token, run_id=_RUN_ID, audience=EGRESS_AUDIENCE_MODEL)
+        assert claims.host_credentials_expected is True
+        with pytest.raises(EgressBrokerUnavailableError, match="host credentials are unavailable"):
+            broker.resolve_host_credentials(issued.token, run_id=_RUN_ID, audience=EGRESS_AUDIENCE_MODEL)
 
-    async def test_record_denial_audit_skips_when_context_is_unusable(self) -> None:
-        from farna.core.egress_broker_audit import record_egress_token_denial_audit
+    def test_build_container_egress_env_fails_closed_when_broker_loses_host_binding(self) -> None:
+        class _UnboundBroker(EgressTokenBroker):
+            def resolve_host_credentials(self, token: str, *, run_id: object, audience: str, now: object = None) -> dict[str, str]:
+                return {}
 
-        broker = _broker()
-        issued = broker.mint_token(run_id=_RUN_ID, audience=EGRESS_AUDIENCE_MODEL)
-        exc = _deny(broker, issued.token, run_id=_OTHER_RUN_ID, audience=EGRESS_AUDIENCE_MODEL)
-
-        assert await record_egress_token_denial_audit(exc.denial, session_factory=None) is False
-        assert await record_egress_token_denial_audit(exc.denial, session_factory=MagicMock(), org_id=None) is False
-        assert await record_egress_token_denial_audit(exc.denial, session_factory=MagicMock(), org_id="not-a-uuid") is False
+        broker = _UnboundBroker(signing_key="unit-test-signing-key", clock=lambda: _NOW)
+        with pytest.raises(EgressBrokerUnavailableError, match="host credential binding is unavailable"):
+            build_container_egress_env(
+                run_id=_RUN_ID,
+                provider_credentials={"OPENAI_API_KEY": _PROVIDER_SECRET},
+                broker=broker,
+                now=_NOW,
+            )
 
 
 class TestBrokerUnavailable:
@@ -422,9 +417,13 @@ class TestBrokerUnavailable:
 class TestCredentialGuard:
     def test_provider_env_name_classification(self) -> None:
         assert is_provider_credential_env_name("OPENAI_API_KEY")
-        assert is_provider_credential_env_name("some_custom_api_key")
-        assert is_provider_credential_env_name("CUSTOM_APIKEY")
+        assert is_provider_credential_env_name("OPENAI_EXTRA_API_KEY")
+        assert is_provider_credential_env_name("PROVIDER_API_KEY")
         assert is_provider_credential_env_name("FARNA_CONTROL_OPENCODE_API_KEY")
+        assert not is_provider_credential_env_name("some_custom_api_key")
+        assert not is_provider_credential_env_name("CUSTOM_APIKEY")
+        assert not is_provider_credential_env_name("LINEAR_API_KEY")
+        assert not is_provider_credential_env_name("TAVILY_API_KEY")
         assert not is_provider_credential_env_name("FARNA_CONTROL_API_KEY")
         assert not is_provider_credential_env_name("FARNA_CONTROL_EGRESS_BROKER_TOKEN")
         assert not is_provider_credential_env_name("GITHUB_TOKEN")
@@ -432,6 +431,16 @@ class TestCredentialGuard:
         assert not is_provider_credential_env_name("")
         assert not is_provider_credential_env_name(None)
         assert not is_provider_credential_env_name(123)  # type: ignore[arg-type]
+
+    def test_collect_provider_secret_values_deduplicates_and_skips_empty(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setenv("FARNA_CONTROL_OPENCODE_API_KEY", "host-opencode-key")
+        values = collect_provider_secret_values(
+            {"OPENAI_API_KEY": "provider-secret", "ANTHROPIC_API_KEY": "provider-secret", "EMPTY": ""},
+        )
+        assert values == ("provider-secret", "host-opencode-key")
+        assert collect_provider_secret_values({"OPENAI_API_KEY": "x"}, include_host_opencode=False) == ("x",)
+        monkeypatch.setenv("FARNA_CONTROL_OPENCODE_API_KEY", "")
+        assert collect_provider_secret_values(None) == ()
 
     def test_clean_container_surfaces_produce_no_findings(self) -> None:
         findings = inspect_container_for_provider_credentials(
@@ -464,10 +473,11 @@ class TestCredentialGuard:
         assert ("environment", "OPENAI_API_KEY", "env_name") in sources
         assert ("environment", "NEUTRAL", "secret_value") in sources
 
-    def test_provider_key_in_files_is_found_by_assignment_and_secret_value(self) -> None:
+    def test_provider_key_in_files_is_found_by_secret_value_only(self) -> None:
         findings = inspect_container_for_provider_credentials(
             files={
-                "/home/user/config.json": '{"OPENAI_API_KEY": "seed"}',
+                "/home/user/config.json": f'{{"key": "{_PROVIDER_SECRET}"}}',
+                "/home/user/doc.md": "OPENAI_API_KEY=your-api-key-here",
                 "/home/user/note.txt": f"token={_PROVIDER_SECRET}",
                 "/home/user/clean.txt": "nothing sensitive",
             },
@@ -475,37 +485,29 @@ class TestCredentialGuard:
         )
 
         sources = {(finding.surface, finding.source, finding.kind) for finding in findings}
-        assert ("files", "/home/user/config.json", "env_name") in sources
+        assert ("files", "/home/user/config.json", "secret_value") in sources
         assert ("files", "/home/user/note.txt", "secret_value") in sources
+        assert all(finding.source != "/home/user/doc.md" for finding in findings)
         assert all(finding.source != "/home/user/clean.txt" for finding in findings)
 
     def test_provider_key_in_configuration_shapes_is_found(self) -> None:
         findings = inspect_container_for_provider_credentials(
             configuration={
-                "Env": ["ANTHROPIC_API_KEY=seed", "SAFE=value"],
+                "Env": [f"ANTHROPIC_API_KEY={_PROVIDER_SECRET}", "SAFE=value"],
                 "Labels": {"OPENAI_API_KEY": "seed"},
                 "Nested": {"list": [{"note": f"value {_PROVIDER_SECRET}"}, 3, None, True]},
                 "Scalar": f"api={_PROVIDER_SECRET}",
-                "ScalarProvider": "GEMINI_API_KEY: seed",
+                "ScalarDocumentation": "GEMINI_API_KEY: your-key-here",
             },
             secret_values=[_PROVIDER_SECRET],
         )
 
         pairs = {(finding.source, finding.kind) for finding in findings}
-        assert ("configuration.Env[0]", "env_name") in pairs
+        assert ("configuration.Env[0]", "secret_value") in pairs
         assert ("configuration.Labels.OPENAI_API_KEY", "env_name") in pairs
         assert ("configuration.Nested.list[0].note", "secret_value") in pairs
         assert ("configuration.Scalar", "secret_value") in pairs
-        assert ("configuration.ScalarProvider", "env_name") in pairs
-
-    def test_duplicate_finding_on_one_configuration_path_is_deduplicated(self) -> None:
-        findings = inspect_container_for_provider_credentials(
-            configuration={"DuplicateProvider": {"OPENAI_API_KEY": "OPENAI_API_KEY=seed"}},
-        )
-
-        matching = [finding for finding in findings if finding.source == "configuration.DuplicateProvider.OPENAI_API_KEY"]
-        assert len(matching) == 1
-        assert matching[0].kind == "env_name"
+        assert all(source != "configuration.ScalarDocumentation" for source, _kind in pairs)
 
     def test_assert_guard_fails_closed_with_named_code_and_surfaces(self) -> None:
         with pytest.raises(ProviderCredentialLeakError) as exc_info:
@@ -524,7 +526,10 @@ class TestCredentialGuard:
 
     def test_negative_seed_detects_provider_key_in_files_and_configuration(self) -> None:
         with pytest.raises(ProviderCredentialLeakError, match="provider credential found"):
-            assert_no_provider_credentials_in_container(files={"/home/user/config.yaml": "OPENAI_API_KEY: seed"})
+            assert_no_provider_credentials_in_container(
+                files={"/home/user/config.yaml": f"key: {_PROVIDER_SECRET}"},
+                secret_values=[_PROVIDER_SECRET],
+            )
         with pytest.raises(ProviderCredentialLeakError, match="provider credential found"):
             assert_no_provider_credentials_in_container(configuration={"env": {"ANTHROPIC_API_KEY": "seed"}})
 
@@ -580,10 +585,10 @@ class TestCredentialGuard:
         assert decode_context_files_for_inspection({"/home/user/int.txt": 5}) == {"/home/user/int.txt": "5"}
 
     def test_decoded_context_file_provider_key_fails_guard(self) -> None:
-        encoded = base64.b64encode(b"ANTHROPIC_API_KEY=seed").decode()
+        encoded = base64.b64encode(f"key={_PROVIDER_SECRET}".encode()).decode()
         decoded = decode_context_files_for_inspection({"/home/user/config.b64": encoded})
         with pytest.raises(ProviderCredentialLeakError, match="files"):
-            assert_no_provider_credentials_in_container(files=decoded)
+            assert_no_provider_credentials_in_container(files=decoded, secret_values=[_PROVIDER_SECRET])
 
 
 def test_broker_token_replay_is_denied_and_recorded_for_run_audience_and_expiry(caplog: pytest.LogCaptureFixture) -> None:

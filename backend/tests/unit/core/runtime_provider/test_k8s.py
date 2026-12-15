@@ -38,6 +38,7 @@ from kubernetes_asyncio.client.exceptions import ApiException
 
 import farna.core.runtime_provider.k8s as k8s_mod
 from farna.core.bundled_runner import runner_reconciler
+from farna.core.egress_broker import ProviderCredentialLeakError
 from farna.core.runtime_provider import (
     BackendUnreachableError,
     ExecResult,
@@ -373,6 +374,15 @@ class TestCreateWorkspace:
         assert body.metadata.labels[k8s_mod._PROVIDER_LABEL] == k8s_mod._PROVIDER_LABEL_VALUE
         assert body.metadata.annotations[k8s_mod._MACHINE_ANNOTATION] == provider._deployment_identity()
         assert int(body.metadata.labels[k8s_mod._CREATED_AT_LABEL]) > 0
+
+    async def test_create_refuses_provider_credential_in_env_labels(self) -> None:
+        core = AsyncMock()
+        provider = _provider(core=core)
+
+        with pytest.raises(ProviderCredentialLeakError, match="environment"):
+            await provider.create_workspace(_spec(labels={"OPENAI_API_KEY": "seeded-provider-key"}))
+
+        core.create_namespaced_pod.assert_not_awaited()
 
     async def test_metadata_cannot_restamp_a_reserved_identity_label(self) -> None:
         """Reserved identity keys are stamped AFTER the metadata loop (F2).

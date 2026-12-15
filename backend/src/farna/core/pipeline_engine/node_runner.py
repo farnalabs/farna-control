@@ -83,6 +83,7 @@ from farna.core.credential_issuer import (
 )
 from farna.core.egress_broker import (
     assert_no_provider_credentials_in_container,
+    collect_provider_secret_values,
     decode_context_files_for_inspection,
 )
 from farna.core.eval_engine import EvalEngine
@@ -5734,9 +5735,10 @@ async def _sandbox_resolve_runner_bindings(
     (or a Local tier refusal) leaves the sandbox NEVER created and the script
     PROCESS never started: both error classes stay pre-claim/re-dispatch safe.
     A fresh short-lived hub per dispatch resolves ONLY the referenced backends
-    and is explicitly disposed inside ``resolve_agent_bindings``. Precedence is
-    deliberate: profile secrets < runner bindings < node ``env_vars_extra`` —
-    THE NODE WINS (see ``_build_sandbox_envs``).
+    and is explicitly disposed inside ``resolve_agent_bindings``. Resolved
+    bindings are provider credentials retained host-side on the egress broker
+    and never merged into the job container environment (see
+    ``_build_sandbox_envs``).
     """
     from farna.core.model_backend_hub import AirGapModelBackendRefusedError
     from farna.core.runner_bindings import (
@@ -6585,6 +6587,15 @@ async def _sandbox_provision_and_materialise(
         _schema_dir_for_sandbox: dict[str, str] = {
             "FARNA_CONTROL_SCHEMA_DIR": "/home/user/schemas",
         }
+        _provider_secret_values = collect_provider_secret_values(_state.runner_bindings)
+        assert_no_provider_credentials_in_container(
+            files={
+                **decode_context_files_for_inspection(context_files),
+                "/home/user/prompt.md": rendered_prompt,
+                "/home/user/input.json": json.dumps(raw_input, default=str),
+            },
+            secret_values=_provider_secret_values,
+        )
 
         # Phase F: create the workspace (rate-limit backoff + provisioning
         # watchdog — see the helper) and wrap its handle.
@@ -6608,7 +6619,6 @@ async def _sandbox_provision_and_materialise(
         sandbox = _provisioned.handle
 
         # Phase G: context files (see the helper).
-        assert_no_provider_credentials_in_container(files=decode_context_files_for_inspection(context_files))
         await _sandbox_upload_context_files(
             context_files,
             sandbox_id=_sandbox_id,
@@ -7127,11 +7137,8 @@ async def _sandbox_prepare_exec_environment(
         # farna-reviewbot PAT, not the default GITHUB_TOKEN identity).
         # The reserved-prefix validator already prevents overriding
         # FARNA_CONTROL_* vars, so update() below is the sanctioned override.
-        # FAR-592 (D6): ``_runner_bindings`` was resolved BEFORE the sandbox
-        # was created (see the provision-time block above the
-        # ``AsyncSandbox.create`` loop) and merges between the profile
-        # creds and the node envs — THE NODE WINS (see _build_sandbox_envs
-        # docstring for the deliberate precedence).
+        # Resolved runner bindings stay host-side on the egress broker; the
+        # container environment receives only the per-run broker token.
         sandbox_envs = _build_sandbox_envs(
             run_id=run_id,
             pipeline_id=pipeline_id,

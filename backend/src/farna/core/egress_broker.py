@@ -19,7 +19,7 @@ import uuid
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
-from typing import Any
+from typing import Any, cast
 
 from cryptography.fernet import Fernet, InvalidToken
 
@@ -28,7 +28,6 @@ from farna.core.egress_metrics import record_broker_token_denied
 _log = logging.getLogger(__name__)
 
 __all__ = [
-    "EGRESS_BROKER_URL_ENV",
     "EGRESS_TOKEN_DENIAL_REASONS",
     "EGRESS_TOKEN_DENIED_EVENT_TYPE",
     "inspect_container_snapshot_for_provider_credentials",
@@ -38,7 +37,6 @@ __all__ = [
 EGRESS_AUDIENCE_MODEL = "model-egress"
 EGRESS_BROKER_TOKEN_ENV = "FARNA_CONTROL_EGRESS_BROKER_TOKEN"
 EGRESS_BROKER_AUDIENCE_ENV = "FARNA_CONTROL_EGRESS_BROKER_AUDIENCE"
-EGRESS_BROKER_URL_ENV = "FARNA_CONTROL_EGRESS_BROKER_URL"
 
 DEFAULT_EGRESS_TOKEN_TTL_SECONDS = 900
 MAX_EGRESS_TOKEN_TTL_SECONDS = 3600
@@ -76,7 +74,6 @@ _ALLOWED_PLATFORM_CREDENTIAL_ENV_VARS: frozenset[str] = frozenset(
         "FARNA_CONTROL_CREDENTIAL_PROVENANCE",
         "FARNA_CONTROL_EGRESS_BROKER_TOKEN",
         "FARNA_CONTROL_EGRESS_BROKER_AUDIENCE",
-        "FARNA_CONTROL_EGRESS_BROKER_URL",
     }
 )
 
@@ -121,7 +118,40 @@ PROVIDER_CREDENTIAL_ENV_VARS: frozenset[str] = frozenset(
     }
 )
 
-_ASSIGNMENT_RE = re.compile(r"""["']?([A-Za-z_][A-Za-z0-9_]*)["']?\s*[:=]""")
+_PROVIDER_ENV_PREFIXES: tuple[str, ...] = (
+    "OPENAI",
+    "ANTHROPIC",
+    "GEMINI",
+    "GOOGLE",
+    "AZURE_OPENAI",
+    "DEEPSEEK",
+    "GROQ",
+    "MISTRAL",
+    "COHERE",
+    "PERPLEXITY",
+    "TOGETHER",
+    "FIREWORKS",
+    "OPENROUTER",
+    "XAI",
+    "GROK",
+    "AI21",
+    "QWEN",
+    "DASHSCOPE",
+    "WATSONX",
+    "BEDROCK",
+    "VERTEX",
+    "OLLAMA",
+    "LM_STUDIO",
+    "LOCALAI",
+    "VLLM",
+    "TGI",
+    "LLAMACPP",
+    "JAN",
+    "OPENCODE",
+    "FARNA_CONTROL_OPENCODE",
+    "PROVIDER",
+    "AWS",
+)
 
 
 def _utc_now() -> datetime:
@@ -246,6 +276,7 @@ class EgressTokenClaims:
     org_id: str | None
     issued_at: datetime
     expires_at: datetime
+    host_credentials_expected: bool = False
 
 
 class EgressTokenBroker:
@@ -310,6 +341,7 @@ class EgressTokenBroker:
             "rid": run_value,
             "aud": audience_value,
             "org": org_value,
+            "hcr": bool(host_credentials),
             "iat": issued_at.timestamp(),
             "exp": expires_at.timestamp(),
         }
@@ -359,7 +391,19 @@ class EgressTokenBroker:
         token_id = payload.get("jti")
         issued_raw = payload.get("iat")
         expires_raw = payload.get("exp")
-        if payload.get("v") != _PAYLOAD_VERSION or not isinstance(token_id, str) or presented_run is None or presented_audience is None or isinstance(issued_raw, bool) or not isinstance(issued_raw, (int, float)) or isinstance(expires_raw, bool) or not isinstance(expires_raw, (int, float)):
+        host_credentials_expected = payload.get("hcr", False)
+        valid_claims = (
+            payload.get("v") == _PAYLOAD_VERSION
+            and isinstance(token_id, str)
+            and presented_run is not None
+            and presented_audience is not None
+            and isinstance(host_credentials_expected, bool)
+            and not isinstance(issued_raw, bool)
+            and isinstance(issued_raw, (int, float))
+            and not isinstance(expires_raw, bool)
+            and isinstance(expires_raw, (int, float))
+        )
+        if not valid_claims:
             denial = self._record_denial(
                 reason=DENIAL_INVALID_TOKEN,
                 token=token if isinstance(token, str) else "",
@@ -371,8 +415,8 @@ class EgressTokenBroker:
                 occurred_at=current,
             )
             raise EgressTokenDeniedError(denial)
-        issued_at = datetime.fromtimestamp(float(issued_raw), tz=UTC)
-        expires_at = datetime.fromtimestamp(float(expires_raw), tz=UTC)
+        issued_at = datetime.fromtimestamp(float(cast("float", issued_raw)), tz=UTC)
+        expires_at = datetime.fromtimestamp(float(cast("float", expires_raw)), tz=UTC)
         if current >= expires_at:
             denial = self._record_denial(
                 reason=DENIAL_EXPIRED,
@@ -410,15 +454,16 @@ class EgressTokenBroker:
             )
             raise EgressTokenDeniedError(denial)
         return EgressTokenClaims(
-            token_id=token_id,
+            token_id=cast("str", token_id),
             run_id=presented_run,
             audience=presented_audience,
             org_id=org_raw,
             issued_at=issued_at,
             expires_at=expires_at,
+            host_credentials_expected=host_credentials_expected,
         )
 
-    def resolve_host_credentials(  # vulture: ignore
+    def resolve_host_credentials(
         self,
         token: str,
         *,
@@ -430,10 +475,12 @@ class EgressTokenBroker:
         with self._lock:
             entry = self._host_credentials.get(claims.token_id)
         if entry is None:
+            if claims.host_credentials_expected:
+                raise EgressBrokerUnavailableError("egress broker host credentials are unavailable for token")
             return {}
         return dict(entry[1])
 
-    def prune_expired(self, now: datetime | None = None) -> int:  # vulture: ignore
+    def prune_expired(self, now: datetime | None = None) -> int:
         current = _as_utc(now or self._clock())
         with self._lock:
             return self._prune_expired_host_credentials(current)
@@ -517,7 +564,7 @@ def default_egress_broker() -> EgressTokenBroker:
         return _default_broker
 
 
-def reset_default_egress_broker() -> None:  # vulture: ignore
+def reset_default_egress_broker() -> None:
     """Drop the process-wide broker so tests can isolate broker state."""
     global _default_broker
     with _default_broker_lock:
@@ -546,12 +593,15 @@ def build_container_egress_env(
         host_credentials=provider_credentials,
     )
     if provider_credentials:
-        _ = resolved_broker.resolve_host_credentials(
+        expected = {str(key): str(value) for key, value in provider_credentials.items()}
+        bound = resolved_broker.resolve_host_credentials(
             issued.token,
             run_id=issued.run_id,
             audience=issued.audience,
             now=issued.issued_at,
         )
+        if bound != expected:
+            raise EgressBrokerUnavailableError("egress broker host credential binding is unavailable")
     return {
         EGRESS_BROKER_TOKEN_ENV: issued.token,
         EGRESS_BROKER_AUDIENCE_ENV: issued.audience,
@@ -569,7 +619,21 @@ def is_provider_credential_env_name(name: str | None) -> bool:
         return False
     if normalized in PROVIDER_CREDENTIAL_ENV_VARS:
         return True
-    return normalized.endswith(("_API_KEY", "_APIKEY"))
+    return normalized.endswith(("_API_KEY", "_APIKEY")) and normalized.startswith(_PROVIDER_ENV_PREFIXES)
+
+
+def collect_provider_secret_values(
+    provider_credentials: Mapping[str, str] | None = None,
+    *,
+    include_host_opencode: bool = True,
+) -> tuple[str, ...]:
+    """Return the plaintext provider secrets a dispatch must keep out of the container."""
+    values = [str(value) for value in (provider_credentials or {}).values() if value]
+    if include_host_opencode:
+        host_key = os.environ.get("FARNA_CONTROL_OPENCODE_API_KEY", "")
+        if host_key:
+            values.append(host_key)
+    return tuple(dict.fromkeys(values))
 
 
 def _contains_secret(text: str, secret_values: Sequence[str]) -> bool:
@@ -578,47 +642,27 @@ def _contains_secret(text: str, secret_values: Sequence[str]) -> bool:
     return any(secret in text for secret in secret_values)
 
 
-def _provider_env_name_in_text(text: str) -> str | None:
-    for match in _ASSIGNMENT_RE.finditer(text):
-        name = match.group(1)
-        if is_provider_credential_env_name(name):
-            return name
-    return None
-
-
-def _append_finding(findings: list[CredentialLeakFinding], seen: set[tuple[str, str, str]], *, surface: str, source: str, kind: str) -> None:
-    key = (surface, source, kind)
-    if key in seen:
-        return
-    seen.add(key)
-    findings.append(CredentialLeakFinding(surface=surface, source=source, kind=kind))
-
-
 def _scan_configuration(
     value: Any,
     path: str,
     secret_values: Sequence[str],
     findings: list[CredentialLeakFinding],
-    seen: set[tuple[str, str, str]],
 ) -> None:
     if isinstance(value, Mapping):
         for key, item in value.items():
             key_text = str(key)
             child_path = f"{path}.{key_text}"
             if is_provider_credential_env_name(key_text):
-                _append_finding(findings, seen, surface=SURFACE_CONFIGURATION, source=child_path, kind="env_name")
-            _scan_configuration(item, child_path, secret_values, findings, seen)
+                findings.append(CredentialLeakFinding(surface=SURFACE_CONFIGURATION, source=child_path, kind="env_name"))
+            _scan_configuration(item, child_path, secret_values, findings)
         return
     if isinstance(value, (list, tuple, set)):
         for index, item in enumerate(value):
-            _scan_configuration(item, f"{path}[{index}]", secret_values, findings, seen)
+            _scan_configuration(item, f"{path}[{index}]", secret_values, findings)
         return
     text = "" if value is None else str(value)
     if _contains_secret(text, secret_values):
-        _append_finding(findings, seen, surface=SURFACE_CONFIGURATION, source=path, kind="secret_value")
-    provider_name = _provider_env_name_in_text(text)
-    if provider_name is not None:
-        _append_finding(findings, seen, surface=SURFACE_CONFIGURATION, source=path, kind="env_name")
+        findings.append(CredentialLeakFinding(surface=SURFACE_CONFIGURATION, source=path, kind="secret_value"))
 
 
 def inspect_container_for_provider_credentials(
@@ -631,27 +675,24 @@ def inspect_container_for_provider_credentials(
     """Inspect container-visible surfaces for provider credentials."""
     cleaned_secrets = tuple(sorted({value for value in (secret_values or ()) if isinstance(value, str) and value}))
     findings: list[CredentialLeakFinding] = []
-    seen: set[tuple[str, str, str]] = set()
     for raw_name, raw_value in (environment or {}).items():
         name = str(raw_name)
         text = "" if raw_value is None else str(raw_value)
         if is_provider_credential_env_name(name):
-            _append_finding(findings, seen, surface=SURFACE_ENVIRONMENT, source=name, kind="env_name")
+            findings.append(CredentialLeakFinding(surface=SURFACE_ENVIRONMENT, source=name, kind="env_name"))
         if _contains_secret(text, cleaned_secrets):
-            _append_finding(findings, seen, surface=SURFACE_ENVIRONMENT, source=name, kind="secret_value")
+            findings.append(CredentialLeakFinding(surface=SURFACE_ENVIRONMENT, source=name, kind="secret_value"))
     for raw_path, raw_content in (files or {}).items():
         path = str(raw_path)
         text = "" if raw_content is None else str(raw_content)
         if _contains_secret(text, cleaned_secrets):
-            _append_finding(findings, seen, surface=SURFACE_FILES, source=path, kind="secret_value")
-        if _provider_env_name_in_text(text) is not None:
-            _append_finding(findings, seen, surface=SURFACE_FILES, source=path, kind="env_name")
+            findings.append(CredentialLeakFinding(surface=SURFACE_FILES, source=path, kind="secret_value"))
     if configuration is not None:
-        _scan_configuration(configuration, SURFACE_CONFIGURATION, cleaned_secrets, findings, seen)
+        _scan_configuration(configuration, SURFACE_CONFIGURATION, cleaned_secrets, findings)
     return findings
 
 
-def inspect_container_snapshot_for_provider_credentials(  # vulture: ignore
+def inspect_container_snapshot_for_provider_credentials(
     snapshot: Mapping[str, Any],
     *,
     files: Mapping[str, Any] | None = None,

@@ -35,11 +35,11 @@ timeout values for it (:func:`validate_e2b_dispatch_timeout`, GraphValidator
 parity at <=3300, no silent clamp).
 
 Environment contract: the workspace env is assembled by the shared
-:func:`farna.core.pipeline_engine.node_runner._build_sandbox_envs` with the
-SAME precedence as the E2B path (profile/host credentials < per-agent Model
-Backend runner bindings < node ``env_vars_extra``). The bindings are resolved
-through :func:`_sandbox_resolve_runner_bindings` at provision time; dropping
-that layer here silently left an agent with no ``OPENCODE_API_KEY`` (FAR-3003).
+:func:`farna.core.pipeline_engine.node_runner._build_sandbox_envs`. Per-agent
+Model Backend runner bindings are resolved through
+:func:`_sandbox_resolve_runner_bindings` before workspace provisioning and stay
+host-side on the egress broker; the container environment receives only the
+per-run broker token, never a provider credential.
 
 Pull-request path limitation (FAR-3003): the shipped ``runner-opencode`` image
 installs ``git``, ``curl``, ``jq`` and ``opencode`` but NOT the GitHub CLI. An
@@ -71,6 +71,7 @@ from farna.core.bundled_runner.profile import (
 )
 from farna.core.egress_broker import (
     assert_no_provider_credentials_in_container,
+    collect_provider_secret_values,
     decode_context_files_for_inspection,
 )
 from farna.core.runtime_provider import (
@@ -1184,10 +1185,6 @@ async def _provision_workspace(
         _sandbox_store_dispatch_marker_sandbox,
     )
 
-    assert_no_provider_credentials_in_container(
-        files=decode_context_files_for_inspection(request.context_files),
-        configuration={"rendered_prompt": request.rendered_prompt},
-    )
     attempt_key = await _sandbox_acquire_dispatch_marker(
         session_factory=session_factory,
         claim_lease=request.state.get("_claim_lease"),
@@ -1263,6 +1260,7 @@ async def _resolve_sandbox_envs_with_script_setup(
     sandbox_timeout: int,
     input_json: str,
     provider: str,
+    runner_bindings: dict[str, str] | None = None,
 ) -> tuple[dict[str, str], bool]:
     """Resolve sandbox env vars and perform pre-run setup.
 
@@ -1272,13 +1270,10 @@ async def _resolve_sandbox_envs_with_script_setup(
     (script AND llm) issues a run-scoped credential through the
     ``CredentialIssuer`` seam (FAR-1690 A1) and stamps its issuance provenance.
 
-    Per-agent Model Backend credential bindings (FAR-592 / D6) are resolved
-    through the SAME ``_sandbox_resolve_runner_bindings`` seam the E2B path
-    uses, and merged by ``_build_sandbox_envs`` in the shared precedence order
-    (profile/host creds < runner bindings < node ``env_vars_extra``). Without
-    this the bundled runner silently dropped a binding such as
-    ``OPENCODE_API_KEY``, so OpenCode ran with no key and exited 1
-    (FAR-3003).
+    Per-agent Model Backend credential bindings are resolved through the
+    shared ``_sandbox_resolve_runner_bindings`` seam. Resolved bindings stay
+    host-side on the egress broker; ``_build_sandbox_envs`` places only the
+    per-run broker token and audience in the container environment.
     """
     from farna.core.credential_issuer import RUN_CREDENTIAL_PROVENANCE_ENV
     from farna.core.pipeline_engine.node_runner import (
@@ -1293,13 +1288,14 @@ async def _resolve_sandbox_envs_with_script_setup(
         resolve_env_var_refs,
     )
 
-    runner_bindings: dict[str, str] = await _sandbox_resolve_runner_bindings(
-        agent_id=_parse_uuid(node_def.get("agent_id")),
-        session_factory=session_factory,
-        org_id=org_id,
-        run_id=run_id,
-        node_id=node_def.get("node_id", ""),
-    )
+    if runner_bindings is None:
+        runner_bindings = await _sandbox_resolve_runner_bindings(
+            agent_id=_parse_uuid(node_def.get("agent_id")),
+            session_factory=session_factory,
+            org_id=org_id,
+            run_id=run_id,
+            node_id=node_def.get("node_id", ""),
+        )
 
     env_vars_extra: dict[str, str] = await resolve_env_var_refs(
         node_def.get("env_vars") or {},
@@ -1956,6 +1952,23 @@ async def run_bundled_runner_node(
             return template_result
         rendered_prompt, rendered_agent_command, input_json = template_result
 
+        from farna.core.pipeline_engine.node_runner import _sandbox_resolve_runner_bindings
+
+        resolved_runner_bindings = await _sandbox_resolve_runner_bindings(
+            agent_id=_parse_uuid(node_def.get("agent_id")),
+            session_factory=session_factory,
+            org_id=org_id,
+            run_id=run_id,
+            node_id=node_id,
+        )
+        assert_no_provider_credentials_in_container(
+            files={
+                **decode_context_files_for_inspection(context_files),
+                "/home/user/prompt.md": rendered_prompt,
+            },
+            secret_values=collect_provider_secret_values(resolved_runner_bindings),
+        )
+
         # DB-atomic dispatch fence (same fenced WHERE as the E2B path).
         provision = await _provision_workspace(
             session_factory,
@@ -2014,6 +2027,7 @@ async def run_bundled_runner_node(
             sandbox_timeout=sandbox_timeout,
             input_json=input_json,
             provider=route.provider_type,
+            runner_bindings=resolved_runner_bindings,
         )
 
         effective_command = rendered_agent_command

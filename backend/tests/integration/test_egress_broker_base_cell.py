@@ -106,7 +106,7 @@ async def test_live_base_cell_carries_broker_token_and_no_provider_credential() 
         assert not snapshot_findings
         assert _PROVIDER_SECRET not in str(snapshot)
 
-        seeded_write = await provider.exec_command(ref, ["sh", "-c", "printf 'OPENAI_API_KEY=seeded-key\\n' > /tmp/seeded.env"])
+        seeded_write = await provider.exec_command(ref, ["sh", "-c", f"printf 'key={_PROVIDER_SECRET}\\n' > /tmp/seeded.env"])
         assert seeded_write.exit_code == 0
         seeded_read = await provider.exec_command(ref, ["cat", "/tmp/seeded.env"])
         with pytest.raises(ProviderCredentialLeakError, match="files"):
