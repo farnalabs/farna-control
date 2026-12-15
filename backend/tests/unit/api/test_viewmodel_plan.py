@@ -80,6 +80,22 @@ def _reset_license_state() -> Generator[None, None, None]:
     set_public_key(_LICENSE_PUBLIC_KEY_HEX)
 
 
+@pytest.fixture(autouse=True)
+def _reset_feature_flag_overrides() -> Generator[None, None, None]:
+    """Isolate the class-level instance override map from sibling tests.
+
+    ``FeatureFlagRegistry._overrides`` is process-global and some sibling unit
+    tests write it without restoring; ``/api/v1/plan`` reads it through
+    ``system_override_for``, so a leaked override would turn a default-OFF flag
+    active here.
+    """
+    saved = dict(FeatureFlagRegistry._overrides)
+    FeatureFlagRegistry._overrides.clear()
+    yield
+    FeatureFlagRegistry._overrides.clear()
+    FeatureFlagRegistry._overrides.update(saved)
+
+
 def _make_settings(dev_mode: bool = True, license_key: str = "") -> Settings:
     return Settings(
         database_url="postgresql+asyncpg://localhost/test",
