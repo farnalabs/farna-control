@@ -4937,7 +4937,7 @@ async def count_admission_deferred_runs(session: AsyncSession) -> tuple[int, dat
     an operator can see how long the drain has been holding work). Instance-wide
     by design — the drain is instance-wide, so the read runs on the system
     session (BYPASSRLS) like the sandbox-population count beside it. Deliberately
-    unindexed (see migration 0379): a bounded scan on a rarely-called operator
+    unindexed (see migration 0380): a bounded scan on a rarely-called operator
     endpoint is cheaper than a write-blocking index build on ``runs``.
     """
     stmt = select(func.count(), func.min(Run.admission_deferred_at)).where(Run.admission_deferred_at.is_not(None))

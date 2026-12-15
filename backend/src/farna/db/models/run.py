@@ -551,7 +551,7 @@ class Run(OrgScoped):
     # Enqueue-failure audit timestamp (migration 0074) — set when a SAQ
     # dispatch enqueue fails so dispatcher_reconcile can fail the run.
     enqueue_failed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
-    # FAR-3135 (migration 0379): the deploy drain DEFERRED this run's admission.
+    # FAR-3135 (migration 0380): the deploy drain DEFERRED this run's admission.
     # A fire-originated run (cron/polling/ongoing/webhook/agent_signal/
     # slack_app_mention) whose snapshot graph dispatches a sandbox agent is
     # PERSISTED in ``pending`` with this marker instead of being refused, so a
