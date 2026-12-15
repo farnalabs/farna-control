@@ -999,6 +999,64 @@ async def test_provider_commands_run_routes_through_provider_shell_seam() -> Non
     assert recorded["exec"] == ("sbx-seam", ["seam-shell", "/c", "echo hi"], 5)
 
 
+async def test_sandbox_exec_command_threads_cmd_timeout_for_a_timeout_aware_provider() -> None:
+    """FAR-3279: a provider declaring supports_command_timeout receives cmd_timeout."""
+    from types import SimpleNamespace
+
+    recorded: dict[str, Any] = {}
+
+    class _StreamingProvider:
+        supports_command_timeout = True
+
+        async def exec_command_stream(
+            self,
+            provider_ref: str,
+            command: list[str],
+            *,
+            environment: dict[str, str] | None = None,
+            cmd_timeout: int | None = None,
+        ) -> object:
+            recorded["call"] = (provider_ref, command, environment, cmd_timeout)
+            return object()
+
+    state = SimpleNamespace(dispatch_provider=_StreamingProvider(), sandbox_id="sbx-timeout-aware")
+    prepared = nr._SandboxPreparedCommand(
+        sandbox_envs={"FARNA_CONTROL_SCHEMA_DIR": "/mapped/schemas"},
+        wrapped_command="(echo hi) > /home/user/agent.log 2>&1",
+        raw_command="echo hi",
+    )
+    runtime = SimpleNamespace(
+        watchdog=MagicMock(),
+        stall_timeout=30,
+        stall=SimpleNamespace(last_activity=MagicMock(return_value=0.0)),
+    )
+
+    async def _wait(cmd_handle: object, **kwargs: object) -> tuple[str, None]:
+        return ("done", None)
+
+    with (
+        patch.object(nr, "_wait_command_with_exec_process", new=_wait),
+        patch.object(nr, "_emit_script_span_event", new=lambda *a, **k: None),
+    ):
+        outcome = await nr._sandbox_exec_command(
+            state,  # type: ignore[arg-type]
+            prepared,
+            runtime,  # type: ignore[arg-type]
+            node_id="n-timeout",
+            run_id="r-timeout",
+            sandbox_mode="script",
+            rendered_agent_command="echo hi",
+            sandbox_timeout=42,
+        )
+
+    assert outcome == ("done", None)
+    provider_ref, command, environment, cmd_timeout = recorded["call"]
+    assert provider_ref == "sbx-timeout-aware"
+    assert command == ["bash", "-c", "(echo hi) > /home/user/agent.log 2>&1"]
+    assert environment == {"FARNA_CONTROL_SCHEMA_DIR": "/mapped/schemas"}
+    assert cmd_timeout == 42
+
+
 def test_provider_mediated_handle_has_no_legacy_files_surface() -> None:
     """Touching ``files`` on the ABC-mediated handle is loud, never a downgrade."""
     handle = _ProviderMediatedHandle(MagicMock(), "sbx-handle")
