@@ -148,6 +148,22 @@ def test_repo_relative_sanitises(raw: str, root: str, expected: str | None) -> N
     assert te.repo_relative(raw, root) == expected
 
 
+def test_round_seconds_rejects_nan_and_negative_and_caps() -> None:
+    """NaN and negative durations become 0.0; huge durations cap at 24h."""
+    assert te._round_seconds(float("nan")) == 0.0
+    assert te._round_seconds(-0.5) == 0.0
+    assert te._round_seconds(1.23456) == pytest.approx(1.235)
+    assert te._round_seconds(10**9) == 86400.0
+
+
+def test_collect_junit_nan_time_is_sanitised_to_zero(tmp_path: Path) -> None:
+    """A NaN time attribute from a runner report sanitises to 0.0 seconds."""
+    xml = '<testsuite tests="1"><testcase classname="tests.unit.test_a" name="test_nan" file="tests/unit/test_a.py" time="nan" /></testsuite>'
+    (tmp_path / "nan.xml").write_text(xml, encoding="utf-8")
+    payload = te.collect_reports([tmp_path / "nan.xml"], "backend", "python", "s")
+    assert payload["tests"] == [{"file": "backend/tests/unit/test_a.py", "seconds": 0.0, "outcome": "passed"}]
+
+
 def test_classify_retry_never_retries_an_assertion() -> None:
     """A recorded failed test outcome is never retried, whatever the exit code."""
     tests = [{"file": "backend/tests/unit/test_a.py", "seconds": 0.1, "outcome": "failed"}]

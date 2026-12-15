@@ -56,6 +56,7 @@ import argparse
 import datetime as dt
 import hashlib
 import json
+import math
 import re
 import sys
 import xml.etree.ElementTree as ET
@@ -94,7 +95,7 @@ def _round_seconds(value: Any) -> float:
         seconds = float(value)
     except (TypeError, ValueError):
         return 0.0
-    if seconds != seconds or seconds < 0:  # noqa: PLR0124 - NaN self-comparison
+    if math.isnan(seconds) or seconds < 0:
         return 0.0
     return round(min(seconds, 86400.0), 3)
 

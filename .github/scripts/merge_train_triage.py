@@ -27,8 +27,8 @@ from __future__ import annotations
 
 import argparse
 import json
-import re
 import sys
+import tempfile
 from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
@@ -54,6 +54,19 @@ JOB_SHARDS: dict[str, tuple[str, ...]] = {
 }
 
 
+def _strip_result_suffix(entry: str) -> str:
+    """Remove a trailing `` (result)`` suffix without a backtracking regex."""
+    if not entry.endswith(")"):
+        return entry
+    open_paren = entry.rfind("(")
+    if open_paren < 0:
+        return entry
+    result = entry[open_paren + 1 : -1]
+    if result and all(("A" <= ch <= "Z") or ("a" <= ch <= "z") or ch == "_" for ch in result):
+        return entry[:open_paren].rstrip()
+    return entry
+
+
 def parse_failed_jobs(raw: str) -> list[str]:
     """Split ``"a (failure), b (timed_out)"`` into job names, preserving all.
 
@@ -65,10 +78,30 @@ def parse_failed_jobs(raw: str) -> list[str]:
         entry = chunk.strip()
         if not entry:
             continue
-        name = re.sub(r"\s*\([A-Za-z_]+\)\s*$", "", entry).strip()
+        name = _strip_result_suffix(entry).strip()
         if name:
             jobs.append(name)
     return jobs
+
+
+def resolve_within(raw_path: str, bases: Sequence[Path]) -> Path:
+    """Resolve ``raw_path`` and require it to sit inside one of ``bases``.
+
+    Raises ``SystemExit`` for anything that escapes the allowed directories
+    (e.g. ``../escape``), so a CLI-supplied path cannot be read or written
+    outside the workspace / process temp dir.
+    """
+    resolved = Path(raw_path).expanduser().resolve()
+    for base in bases:
+        if resolved.is_relative_to(base.resolve()):
+            return resolved
+    allowed = ", ".join(str(base) for base in bases)
+    raise SystemExit(f"::error::refusing path {raw_path!r}: outside {allowed}")
+
+
+def _allowed_bases() -> tuple[Path, ...]:
+    """Directories CLI paths may be read from or written to."""
+    return (_REPO_ROOT.resolve(), Path(tempfile.gettempdir()).resolve())
 
 
 def _read_payload(path: Path) -> dict[str, Any] | None:
@@ -258,9 +291,10 @@ def decide(
     }
 
 
-def _load_pr_files(path: Path) -> dict[str, Any] | None:
+def _load_pr_files(path: Path | str) -> dict[str, Any] | None:
+    resolved = resolve_within(str(path), _allowed_bases())
     try:
-        payload = json.loads(path.read_text(encoding="utf-8"))
+        payload = json.loads(resolved.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError):
         return None
     if not isinstance(payload, dict):
@@ -285,11 +319,13 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main(argv: Sequence[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
+    bases = _allowed_bases()
     pr_files: dict[str, Any] | None = None
     if args.pr_files:
-        pr_files = _load_pr_files(Path(args.pr_files))
+        pr_files = _load_pr_files(args.pr_files)
+    evidence_dir = resolve_within(args.evidence_dir, bases) if args.evidence_dir else None
     decision = decide(
-        report_dir=Path(args.evidence_dir) if args.evidence_dir else None,
+        report_dir=evidence_dir,
         pr_files=pr_files,
         failed_jobs_raw=args.failed_jobs,
         admitted=_parse_admitted(args.admitted),
@@ -297,7 +333,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     )
     text = json.dumps(decision, indent=2, sort_keys=True)
     if args.out:
-        out_path = Path(args.out)
+        out_path = resolve_within(args.out, bases)
         out_path.parent.mkdir(parents=True, exist_ok=True)
         out_path.write_text(text + "\n", encoding="utf-8")
     print(json.dumps({k: decision[k] for k in ("conclusive", "implicated", "notify", "reason")}, sort_keys=True))

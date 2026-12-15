@@ -244,6 +244,60 @@ def test_parse_failed_jobs_handles_multiple_results() -> None:
     assert parsed == ["backend-unit", "bdd", "sonar-new-issues"]
 
 
+def test_parse_failed_jobs_strips_only_valid_trailing_result_suffix() -> None:
+    """Only a trailing ASCII ``(result)`` suffix is removed from an entry."""
+    parsed = triage.parse_failed_jobs("plain, weird), nested (a(b)), empty (), spaced\t(timed_out), a (x) (failure)")
+    assert parsed == ["plain", "weird)", "nested (a(b))", "empty ()", "spaced", "a (x)"]
+
+
+def test_resolve_within_accepts_path_inside_base(tmp_path: Path) -> None:
+    base = (tmp_path / "workspace").resolve()
+    base.mkdir()
+    accepted = base / "pr_files.json"
+    resolved = triage.resolve_within(str(accepted), (base,))
+    assert resolved == accepted
+    assert resolved.is_relative_to(base)
+
+
+def test_resolve_within_rejects_parent_escape(tmp_path: Path) -> None:
+    base = (tmp_path / "workspace").resolve()
+    base.mkdir()
+    escape = base / ".." / "escape.json"
+    with pytest.raises(SystemExit, match="refusing path"):
+        triage.resolve_within(str(escape), (base,))
+
+
+def _isolated_tmp(monkeypatch, tmp_path: Path) -> Path:
+    isolated_tmp = (tmp_path / "isolated_tmp").resolve()
+    isolated_tmp.mkdir()
+    monkeypatch.setattr(triage.tempfile, "gettempdir", lambda: str(isolated_tmp))
+    return isolated_tmp
+
+
+def test_main_rejects_pr_files_outside_allowed_bases(monkeypatch, tmp_path: Path) -> None:
+    allowed = _isolated_tmp(monkeypatch, tmp_path)
+    escape = tmp_path / "escape_pr_files.json"
+    escape.write_text("{}", encoding="utf-8")
+    with pytest.raises(SystemExit, match="refusing path"):
+        triage.main(["--pr-files", str(escape), "--out", str(allowed / "decision.json")])
+
+
+def test_main_rejects_evidence_dir_outside_allowed_bases(monkeypatch, tmp_path: Path) -> None:
+    allowed = _isolated_tmp(monkeypatch, tmp_path)
+    escape = tmp_path / "escape_evidence"
+    escape.mkdir()
+    with pytest.raises(SystemExit, match="refusing path"):
+        triage.main(["--evidence-dir", str(escape), "--out", str(allowed / "decision.json")])
+
+
+def test_main_rejects_out_path_outside_allowed_bases(monkeypatch, tmp_path: Path) -> None:
+    _isolated_tmp(monkeypatch, tmp_path)
+    escape = tmp_path / "escape_decision.json"
+    with pytest.raises(SystemExit, match="refusing path"):
+        triage.main(["--out", str(escape)])
+    assert not escape.exists()
+
+
 def test_every_failed_job_must_record_a_failure_outcome(tmp_path: Path) -> None:
     """A failed job whose report is non-empty but all-passing keeps attribution inconclusive."""
     evidence = tmp_path / "evidence"
