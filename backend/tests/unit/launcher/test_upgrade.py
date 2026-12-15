@@ -685,7 +685,7 @@ def test_perform_upgrade_pg_major_mismatch_refuses(tmp_path, monkeypatch, patche
 @pytest.mark.skipif(os.name != "posix", reason="posix symlinks only (TODO(P3) windows seam)")
 def test_perform_upgrade_reports_skew_without_refusing(tmp_path, monkeypatch, patched_trust_store, caplog):
     """ADR 072 Decision 1: a readable database ahead of the target is reported
-    with the dashboard distance and the upgrade is NOT refused."""
+    with the release distance and the upgrade is NOT refused."""
     from farna.launcher import upgrade as upgrade_module
 
     data_dir = tmp_path / "data"

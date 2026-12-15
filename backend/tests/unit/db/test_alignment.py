@@ -339,6 +339,15 @@ def test_unknown_distance_report_names_a_readable_database_release(tmp_path: Pat
     assert "unrecorded (schema_release)" not in report.message
 
 
+def test_describe_alignment_names_the_missing_release_source() -> None:
+    """A missing release with a named source keeps the source in the label."""
+    result = alignment.AlignmentResult(frozenset(), frozenset())
+    skew = alignment.SkewStatus("unknown", None, False, "distance unknown")
+    message = alignment._describe_alignment(result, skew, None, "schema_release", "0.4.10")
+    assert message is not None
+    assert "database release unrecorded (schema_release), image release 0.4.10" in message
+
+
 def test_main_unreadable_release_identity_does_not_refuse_skew(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
     """A database with an unknown revision and no stamped release identity is
     reported as ahead-with-unknown-distance and still exits 0 (never 78)."""

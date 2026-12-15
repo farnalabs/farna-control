@@ -251,7 +251,8 @@ curl -s -o /dev/null -w '%{http_code}\n' 'https://<your-domain>/install.sh?versi
 - [x] The in-product `farna-control upgrade <target-version>` performs the same
       verified flow: it stages and re-verifies the signed release, rejects a
       mismatched top-level identity, a tampered tarball, a PostgreSQL major
-      mismatch, a schema downgrade and a full disk before swapping, atomically
+      mismatch and a full disk before swapping, reports a readable schema skew
+      (direction and release distance) without refusing, atomically
       re-points `current`, writes an upgrade marker before boot, and prunes old
       versions without removing the referenced one
       (`backend/src/farna/launcher/upgrade.py`;
