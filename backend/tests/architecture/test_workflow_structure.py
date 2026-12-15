@@ -1018,6 +1018,7 @@ def test_landing_integrity_polls_mergeability_between_verdict_and_merge() -> Non
 
 TRIAGE_FAILURE_STEP_NAME = "Triage build/validation failure"
 FAILURE_FILES_HELPER = ".github/scripts/merge_train_failure_files.py"
+TRAIN_EVIDENCE_HELPER = ".github/scripts/merge_train_triage.py"
 
 
 def test_merge_train_admits_a_batch_of_four_by_default() -> None:
@@ -1258,12 +1259,14 @@ def test_merge_train_admission_records_the_head_and_audits_a_nominated_override(
 
 
 def test_failed_train_triage_repairs_the_batch_instead_of_reselecting() -> None:
-    """A failed batch is repaired in place: no hold, same batch, fixer dispatched.
+    """A failed batch is triaged in place from sanitized evidence: no hold.
 
-    The triage parses the failing log, implicates the admitted PRs whose changed
-    files intersect the named paths (or the whole batch when the intersection is
-    empty), posts the failing jobs + run URL per implicated PR, and dispatches the
-    Branch Fixer with both the batch and the implicated set.
+    The triage consumes the uploaded sanitized train-evidence artifacts (never a
+    scraped console log), implicates the admitted PRs whose changed files
+    intersect the failing test files conservatively, posts the failing jobs +
+    run URL per implicated PR, and dispatches the Branch Fixer with both the
+    batch and the implicated set ONLY when attribution is conclusive - an
+    unknown attribution notifies the batch but never dispatches a blanket repair.
     """
     steps = _merge_job_steps()
     triage = _merge_step_named(steps, TRIAGE_FAILURE_STEP_NAME)
@@ -1274,12 +1277,18 @@ def test_failed_train_triage_repairs_the_batch_instead_of_reselecting() -> None:
         violations.append(f"  {TRIAGE_FAILURE_STEP_NAME!r}: no longer triggers on a failed build/validate ({condition!r})")
     if 'for NUM in "${ADMITTED_ARR[@]}"; do' not in run:
         violations.append(f"  {TRIAGE_FAILURE_STEP_NAME!r}: does not iterate the admitted batch")
-    if FAILURE_FILES_HELPER not in run:
-        violations.append(f"  {TRIAGE_FAILURE_STEP_NAME!r}: does not parse the failing log with {FAILURE_FILES_HELPER}")
-    if 'gh api --paginate "repos/$REPO/pulls/$NUM/files' not in run:
-        violations.append(f"  {TRIAGE_FAILURE_STEP_NAME!r}: does not read each admitted PR's changed files to implicate it")
+    if TRAIN_EVIDENCE_HELPER not in run:
+        violations.append(f"  {TRIAGE_FAILURE_STEP_NAME!r}: does not consume sanitized evidence with {TRAIN_EVIDENCE_HELPER}")
+    if "--argjson" in run:
+        violations.append(f"  {TRIAGE_FAILURE_STEP_NAME!r}: passes large JSON inline with --argjson instead of a file-based jq read")
+    if "gh run view" in run or "--log-failed" in run:
+        violations.append(f"  {TRIAGE_FAILURE_STEP_NAME!r}: scrapes the run console log instead of consuming uploaded train-evidence artifacts")
+    if 'ATTRIBUTION_CONCLUSIVE" = "true"' not in run:
+        violations.append(f"  {TRIAGE_FAILURE_STEP_NAME!r}: does not gate the Branch Fixer dispatch on conclusive attribution (never a blanket repair on unknowns)")
+    if '"repos/$REPO/pulls/$NUM/files' not in run or "--slurp" not in run:
+        violations.append(f"  {TRIAGE_FAILURE_STEP_NAME!r}: does not read each admitted PR's changed files (paginated with --slurp) to implicate it")
     if "IMPLICATED=" not in run or 'IMPLICATED="$ADMITTED"' not in run:
-        violations.append(f"  {TRIAGE_FAILURE_STEP_NAME!r}: does not fall back to the whole batch when no PR touches a named file")
+        violations.append(f"  {TRIAGE_FAILURE_STEP_NAME!r}: does not name the whole batch for notification when no PR touches a failing file")
     if 'gh pr comment "$NUM"' not in run:
         violations.append(f"  {TRIAGE_FAILURE_STEP_NAME!r}: does not post a durable comment on the implicated PR(s)")
     if "FAILING" not in run or "/actions/runs/" not in run:
