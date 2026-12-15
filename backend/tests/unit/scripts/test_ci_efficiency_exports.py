@@ -431,7 +431,8 @@ def test_render_audit_only_lists_duplicates_and_installs() -> None:
         "workflows": ["ci.yml"],
         "jobs": {"ci.yml": 2},
         "cached_jobs": {"ci.yml": 1},
-        "cross_workflow_parity": ["frontend-lint"],
+        "multiple_workflow_occurrences": ["frontend-lint"],
+        "within_workflow_guards": ["frontend-build"],
         "within_workflow_duplicates": [
             {
                 "check": "backend-ruff",
@@ -444,7 +445,7 @@ def test_render_audit_only_lists_duplicates_and_installs() -> None:
                 "install": "uv-sync",
                 "occurrences": [{"workflow": "ci.yml", "jobs": ["lint"]}],
                 "occurrence_count": 1,
-                "classification": "intentional-parity: per-job isolation",
+                "classification": "per-job-isolation",
             }
         ],
         "repeated_lines_within_job": [],
@@ -455,7 +456,9 @@ def test_render_audit_only_lists_duplicates_and_installs() -> None:
 
     assert "backend-ruff" in rendered
     assert "frontend-lint" in rendered
+    assert "frontend-build" in rendered
     assert "uv-sync" in rendered
+    assert "Multiple-workflow occurrences (not assumed intentional)" in rendered
 
 
 def test_history_cli_non_utf8_input_exits_two(capsys: pytest.CaptureFixture[str], tmp_path: Path) -> None:
@@ -487,3 +490,76 @@ def test_durations_cli_unwritable_output_exits_two(capsys: pytest.CaptureFixture
 
     assert code == 2
     assert "cannot write" in capsys.readouterr().err
+
+
+def test_history_filters_to_pr_ready_compatible_test_roots_and_suffixes() -> None:
+    """pr_ready rejects a whole history file on one bad test entry, so drop it here."""
+    history = {
+        "runs": [
+            {
+                "changed_paths": ["backend/src/x.py"],
+                "failures": [
+                    {"file": "backend/tests/unit/test_x.py"},
+                    {"file": "frontend/src/App.spec.ts"},
+                    {"file": "frontend/src/App.spec.tsx"},
+                    {"file": "scripts/test_x.py"},
+                    {"file": "backend/tests/unit/test_x.txt"},
+                ],
+            }
+        ]
+    }
+
+    result = ci_efficiency.build_associations(history)
+
+    exported_tests = {entry["test"] for entry in result["associations"]}
+    assert exported_tests == {"backend/tests/unit/test_x.py", "frontend/src/App.spec.ts"}
+    for entry in result["associations"]:
+        assert entry["test"].startswith(ci_efficiency.PR_READY_TEST_ROOTS)
+        assert entry["test"].endswith(ci_efficiency.PR_READY_TEST_SUFFIXES)
+
+
+def test_collect_durations_accepts_train_evidence_schema_version_one(tmp_path: Path) -> None:
+    """A payload shaped like scripts/train_evidence.py output is read."""
+    root = tmp_path / "artifacts"
+    root.mkdir()
+    _write_evidence(
+        root,
+        "train-evidence-1",
+        {
+            "schema_version": 1,
+            "shard": "backend-unit-1",
+            "suite": "python",
+            "summarised": {"tests_count": 1, "counts": {"passed": 1, "failed": 0, "error": 0, "skipped": 0}, "total_seconds": 2.5, "has_failures": False, "failing_files": []},
+            "tests": [{"file": "backend/tests/unit/test_x.py", "seconds": 2.5, "outcome": "passed"}],
+        },
+    )
+
+    durations, tallies = ci_efficiency.collect_durations(root)
+
+    assert durations == {"backend/tests/unit/test_x.py": pytest.approx(2.5)}
+    assert tallies["unreadable_artifacts"] == 0
+
+
+def test_collect_durations_rejects_unsupported_schema_version(tmp_path: Path) -> None:
+    root = tmp_path / "artifacts"
+    root.mkdir()
+    _write_evidence(
+        root,
+        "train-evidence-1",
+        {"schema_version": 2, "tests": [{"file": "backend/tests/unit/test_x.py", "seconds": 2.5, "outcome": "passed"}]},
+    )
+    _write_evidence(
+        root,
+        "train-evidence-2",
+        {"schema_version": "1", "tests": [{"file": "backend/tests/unit/test_y.py", "seconds": 2.5, "outcome": "passed"}]},
+    )
+
+    durations, tallies = ci_efficiency.collect_durations(root)
+
+    assert not durations
+    assert tallies["unreadable_artifacts"] == 2
+
+
+def test_duration_outcomes_match_train_evidence_contract() -> None:
+    assert frozenset({"passed", "failed", "error", "skipped"}) == ci_efficiency.KNOWN_OUTCOMES
+    assert ci_efficiency.SUPPORTED_EVIDENCE_SCHEMA_VERSION == 1

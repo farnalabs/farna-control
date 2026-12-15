@@ -12,34 +12,42 @@ What it measures
 ``--measure`` samples completed (and in-progress) runs of two workflows:
 
 * ``ci.yml`` (``CI: Fast Validation``) -- one entry per pull request. The
-  first-attempt success rate is computed from attempt 1's conclusion, fetched
-  from ``/actions/runs/{id}/attempts/1`` when the run has been re-run.
+  genuine first-attempt outcome is attempt 1's run conclusion, fetched from
+  ``/actions/runs/{id}/attempts/1`` when the run has been re-run.
 * ``merge-queue.yml`` (``Merge: Queue``) -- the merge train. A train is
-  *active* when its ``Merge train: build`` job ran (a candidate was admitted);
-  *first-candidate success* is an active train whose attempt-1
-  ``Merge train: merge`` job concluded success.
+  *active* when its ``Merge train: build`` job ran (a candidate was admitted).
+  The genuine first-attempt outcome is attempt 1's run conclusion, reported
+  separately from the merge-job-success *proxy* and from unknown/unavailable
+  evidence; the proxy is never presented as genuine validation success.
 
 It reports runner minutes per merged PR, throughput (merged PRs per day),
 repeated spend (re-run + cancelled minutes), and an explicit uncategorised
 bucket for jobs whose time cannot be attributed (for example a non-PR CI run,
 or a job with missing timestamps). Every gap is counted, never silently dropped.
+A ``quality`` block marks the data capped, partial or errored; unmatched
+population ratios (minutes per merged PR, per day, merged PRs/day, active
+trains/day) are suppressed (null with a reason) on any of those flags, and every
+ratio carries an explicit denominator label alongside its numerator/denominator.
 
 Duplicate-check and dependency-install audit
 --------------------------------------------
 The static audit parses the workflow files under ``--workflows-dir`` and
 classifies repeated checks/installs:
 
-* ``intentional-parity`` -- the same check runs in PR CI and the merge-train
-  validation workflow, because the train re-validates the combined tree.
-* ``intentional-parity: per-job isolation`` -- a dependency install repeated
-  across jobs; each job runs on its own runner, so a repeat is required.
+* ``within-workflow-guard`` (classification ``intentional-parity``) -- a known
+  guard re-runs in a second job for an explicitly documented reason.
+* ``multiple-workflow-occurrences`` -- a check appears in more than one
+  workflow; never assumed intentional, listed for review.
+* ``per-job-isolation`` -- a dependency install repeated across jobs; each job
+  runs on its own runner, so a repeat is required.
 * ``duplicate-within-workflow`` -- the same check runs in more than one job of
   one workflow; reported for review.
 * ``duplicate: repeated within one job`` -- the same command runs twice in the
   same job.
 
 The observed audit (from job metadata and their step names/timings) counts the
-install-marked steps that actually ran and the runner seconds they consumed.
+install-marked steps that actually ran (skipped jobs/steps ignored) and the
+runner seconds they consumed.
 
 Local exports
 -------------
@@ -50,13 +58,19 @@ Local exports
     tests naming convention ``test_<stem>.py`` / ``test_<stem>_*.py`` for a
     Python source file, or ``<stem>.spec.ts`` / ``<stem>.test.ts`` for a
     frontend source file). Any other overlap is ``cooccurrence`` -- mere
-    overlap is never reported as causation.
+    overlap is never reported as causation. Test paths are restricted to the
+    ``pr_ready`` history contract (roots ``backend/tests/``, ``frontend/src/``,
+    ``frontend/tests/``; suffixes ``.py``, ``.ts``, ``.js``) so a written file
+    is never rejected by ``scripts/pr_ready.py``.
 
 ``--artifacts-root`` + ``--durations-out``
     Read ``train-evidence-*`` artifacts (a directory or JSON file per artifact)
     whose JSON has ``{"tests": [{"file", "seconds", "outcome"}]}`` and export a
-    repo-relative path -> mean seconds map. Missing, unreadable, untrusted and
-    malformed entries are skipped and tallied, never trusted.
+    repo-relative path -> mean seconds map. The contract matches
+    ``scripts/train_evidence.py``: outcomes are ``passed``/``failed``/``error``/
+    ``skipped``, seconds are bounded to ``[0, 86400]``, and ``schema_version``
+    may be absent or integer ``1``. Missing, unreadable, untrusted and malformed
+    entries are skipped and tallied, never trusted.
 
 Usage
 -----
@@ -84,6 +98,7 @@ from collections import Counter, defaultdict
 from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
+from datetime import time as dt_time
 from pathlib import Path, PurePosixPath
 from typing import Any
 from urllib.parse import urlencode
@@ -115,8 +130,18 @@ TRAIN_MERGE_JOB = "Merge train: merge"
 REPO_PATTERN = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
 #: Conclusions that count as a failed first attempt for the success rate.
 FAILURE_CONCLUSIONS = frozenset({"failure", "timed_out", "startup_failure", "action_required"})
-#: Outcomes accepted in a ``train-evidence-*`` tests entry.
-KNOWN_OUTCOMES = frozenset({"passed", "failed", "skipped", "error", "xfail", "xpassed"})
+#: Outcomes accepted in a ``train-evidence-*`` tests entry. These are the exact
+#: four outcomes ``scripts/train_evidence.py`` (branch dist/train-evidence) can
+#: emit; anything else is untrusted and skipped.
+KNOWN_OUTCOMES = frozenset({"passed", "failed", "error", "skipped"})
+#: Evidence schema version emitted by ``scripts/train_evidence.py``.
+SUPPORTED_EVIDENCE_SCHEMA_VERSION = 1
+#: Test roots/extensions ``scripts/pr_ready.py`` accepts in --history entries
+#: (branch dist/pr-ready; HISTORY_TEST_ROOTS + its suffix check). Keeping the
+#: association export inside this contract means a history file we write can
+#: never be rejected by pr_ready as an unsafe/invalid entry.
+PR_READY_TEST_ROOTS = ("backend/tests/", "frontend/src/", "frontend/tests/")
+PR_READY_TEST_SUFFIXES = (".py", ".ts", ".js")
 #: An implausibly long single-file duration is treated as untrusted input.
 MAX_FILE_SECONDS = 24 * 60 * 60
 #: An artifact JSON larger than this is treated as untrusted and not parsed.
@@ -660,7 +685,6 @@ def audit_workflows(workflows_dir: Path) -> dict[str, Any]:
         within_workflows = [workflow_name for workflow_name, job_ids in by_workflow.items() if len(job_ids) > 1]
         known_read = [_KNOWN_INTENTIONAL_REPEATS.get((workflow_name, check)) for workflow_name in within_workflows]
         within_duplicate = bool(within_workflows) and not all(known_read)
-        cross_parity = CI_WORKFLOW in by_workflow and VALIDATE_WORKFLOW in by_workflow
         if within_duplicate:
             classification = "duplicate-within-workflow"
             scope = "within-workflow"
@@ -669,14 +693,12 @@ def audit_workflows(workflows_dir: Path) -> dict[str, Any]:
             classification = "intentional-parity"
             scope = "within-workflow-guard"
             rationale = "; ".join(known_read[i] for i in range(len(within_workflows)) if known_read[i])
-        elif cross_parity:
-            classification = "intentional-parity"
-            scope = "cross-workflow"
-            rationale = "PR CI and the merge train both validate it; the train re-checks the combined tree before merge"
         elif len(by_workflow) > 1:
-            classification = "intentional-parity"
-            scope = "multi-workflow"
-            rationale = "the check runs in multiple workflows: " + ", ".join(sorted(by_workflow))
+            # Multiple-workflow occurrences are NOT assumed intentional: only an
+            # explicit rationale makes a repeat deliberate.
+            classification = "multiple-workflow-occurrences"
+            scope = "multiple-workflow"
+            rationale = "appears in multiple workflows (" + ", ".join(sorted(by_workflow)) + "); not assumed intentional - add an explicit rationale if deliberate"
         else:
             classification = "single"
             scope = "single"
@@ -693,7 +715,7 @@ def audit_workflows(workflows_dir: Path) -> dict[str, Any]:
         )
 
     duplicates = [entry for entry in checks if entry["classification"] == "duplicate-within-workflow"]
-    parity = [entry for entry in checks if entry["scope"] == "cross-workflow"]
+    multi_workflow = [entry for entry in checks if entry["scope"] == "multiple-workflow"]
     guards = [entry for entry in checks if entry["scope"] == "within-workflow-guard"]
 
     install_occurrences: dict[str, dict[str, list[str]]] = {}
@@ -710,7 +732,7 @@ def audit_workflows(workflows_dir: Path) -> dict[str, Any]:
             for job_id, count in sorted(counters.get(key, Counter()).items()):
                 if count > 1:
                     repeated_within_job.append({"workflow": workflow_name, "job": job_id})
-        classification = "duplicate: repeated within one job" if repeated_within_job else "intentional-parity: per-job isolation"
+        classification = "duplicate: repeated within one job" if repeated_within_job else "per-job-isolation"
         rationale = "the same install command appears twice in one job" if repeated_within_job else "each job runs on its own runner, so a per-job dependency install is required; caching is reported below"
         installs.append(
             {
@@ -738,8 +760,8 @@ def audit_workflows(workflows_dir: Path) -> dict[str, Any]:
         "jobs": {name: data["jobs"] for name, data in per_workflow.items()},
         "cached_jobs": {name: data["cached_jobs"] for name, data in per_workflow.items()},
         "checks": checks,
-        "cross_workflow_parity": [entry["check"] for entry in parity],
         "within_workflow_guards": [entry["check"] for entry in guards],
+        "multiple_workflow_occurrences": [entry["check"] for entry in multi_workflow],
         "within_workflow_duplicates": duplicates,
         "installs": installs,
         "repeated_lines_within_job": repeated_lines,
@@ -753,7 +775,7 @@ def audit_workflows(workflows_dir: Path) -> dict[str, Any]:
 
 
 def _as_test_file(raw: Any) -> str | None:
-    """Resolve a failure entry (string or dict) to a repo-relative test path."""
+    """Resolve a failure entry (string or dict) to a pr_ready-compatible test path."""
     if isinstance(raw, str):
         candidate: Any = raw.split("::", 1)[0]
     elif isinstance(raw, dict):
@@ -764,7 +786,14 @@ def _as_test_file(raw: Any) -> str | None:
                 candidate = test_ref.split("::", 1)[0]
     else:
         return None
-    return _normalise_repo_path(candidate)
+    path = _normalise_repo_path(candidate)
+    if path is None:
+        return None
+    # pr_ready rejects the WHOLE history file if any entry names a test outside
+    # its roots or with an unsupported suffix, so never export one.
+    if not path.startswith(PR_READY_TEST_ROOTS) or not path.endswith(PR_READY_TEST_SUFFIXES):
+        return None
+    return path
 
 
 def _test_stem_matches(test_stem: str, source_stem: str) -> bool:
@@ -931,7 +960,14 @@ def collect_durations(root: Path) -> tuple[dict[str, float], dict[str, int]]:
             except (OSError, json.JSONDecodeError, UnicodeDecodeError):
                 tallies["unreadable_artifacts"] += 1
                 continue
-            tests = payload.get("tests") if isinstance(payload, dict) else None
+            if not isinstance(payload, dict):
+                tallies["unreadable_artifacts"] += 1
+                continue
+            schema_version = payload.get("schema_version")
+            if schema_version is not None and (isinstance(schema_version, bool) or schema_version != SUPPORTED_EVIDENCE_SCHEMA_VERSION):
+                tallies["unreadable_artifacts"] += 1
+                continue
+            tests = payload.get("tests")
             if not isinstance(tests, list):
                 tallies["unreadable_artifacts"] += 1
                 continue
@@ -1105,7 +1141,10 @@ def _fetch_merged_pr_count(client: GhClient, repo: str, since: datetime, until: 
     GitHub search is date-granular (whole UTC days) and caps total_count at
     1000 per query; both limits are documented in ``docs/ci-efficiency.md``.
     """
-    query = f"repo:{repo} is:pr is:merged merged:{since:%Y-%m-%d}..{until:%Y-%m-%d}"
+    # Search dates are inclusive; align the upper date to the exclusive-midnight
+    # window form so a [D 00:00, D+1 00:00) window counts day D only.
+    end_date = (until - timedelta(days=1)).date() if until.time() == dt_time(0, 0, 0) else until.date()
+    query = f"repo:{repo} is:pr is:merged merged:{since:%Y-%m-%d}..{end_date:%Y-%m-%d}"
     payload = client.api("search/issues", {"q": query, "per_page": "1", "page": "1"})
     if not isinstance(payload, dict):
         raise GhError("search/issues returned an unexpected payload")
@@ -1186,10 +1225,29 @@ def _job_tally(run: WorkflowRun) -> dict[str, int]:
     return {"skipped": skipped, "missing_timing": missing, "executed": executed}
 
 
-def _rate(numerator: int, denominator: int) -> float | None:
-    if denominator <= 0:
-        return None
-    return numerator / denominator
+def _ratio(
+    numerator: float,
+    denominator: float,
+    *,
+    denominator_label: str,
+    suppressed: str | None = None,
+    sample_flags: Sequence[str] = (),
+) -> dict[str, Any]:
+    """Build a labelled ratio, suppressed (value None) when data cannot support it."""
+    reason = suppressed
+    if reason is None and denominator <= 0:
+        reason = "denominator is 0"
+    value: float | None = None
+    if reason is None:
+        value = _round(numerator / denominator, 4)
+    return {
+        "value": value,
+        "numerator": numerator if isinstance(numerator, int) else _round(float(numerator), 3),
+        "denominator": denominator if isinstance(denominator, int) else _round(float(denominator), 3),
+        "denominator_label": denominator_label,
+        "suppressed": reason,
+        "sample_flags": list(sample_flags),
+    }
 
 
 def compute_metrics(
@@ -1208,13 +1266,11 @@ def compute_metrics(
         "in_progress": 0,
         "noop_runs": 0,
         "cancelled_runs": 0,
-        "first_attempt_available": 0,
+        "retried_runs": 0,
         "first_attempt_success": 0,
         "first_attempt_failure": 0,
         "first_attempt_other": 0,
-        "retried_runs": 0,
         "first_attempt_unavailable": 0,
-        "first_attempt_success_rate": None,
     }
     train = {
         "runs": 0,
@@ -1222,11 +1278,14 @@ def compute_metrics(
         "in_progress": 0,
         "noop_runs": 0,
         "cancelled_runs": 0,
-        "active_first_attempts": 0,
-        "merged_first_attempt": 0,
         "retried_runs": 0,
-        "first_attempt_unavailable": 0,
-        "first_candidate_success_rate": None,
+        "active_trains": 0,
+        "genuine_success": 0,
+        "genuine_failure": 0,
+        "genuine_other": 0,
+        "proxy_merged": 0,
+        "proxy_not_merged": 0,
+        "attempt1_unavailable": 0,
     }
 
     minutes = {
@@ -1272,7 +1331,7 @@ def compute_metrics(
                 first = run.attempt(1)
                 first_is_final = run.status == "completed" or run.attempt_count > 1
                 if not first_is_final:
-                    pass  # an in-progress first attempt has no outcome yet
+                    pass  # an in-progress first attempt is never labelled a no-op
                 elif first is None or not first.jobs_available:
                     pr_ci["first_attempt_unavailable"] += 1
                 elif first.conclusion == "cancelled":
@@ -1281,10 +1340,8 @@ def compute_metrics(
                 elif not _executed(first.jobs):
                     pr_ci["noop_runs"] += 1
                 elif first.conclusion == "success":
-                    pr_ci["first_attempt_available"] += 1
                     pr_ci["first_attempt_success"] += 1
                 elif first.conclusion in FAILURE_CONCLUSIONS:
-                    pr_ci["first_attempt_available"] += 1
                     pr_ci["first_attempt_failure"] += 1
                 else:
                     pr_ci["first_attempt_other"] += 1
@@ -1300,18 +1357,29 @@ def compute_metrics(
             first = run.attempt(1)
             first_is_final = run.status == "completed" or run.attempt_count > 1
             if not first_is_final:
-                pass  # an in-progress first train attempt has no outcome yet
+                pass  # an in-progress first train attempt is never labelled a no-op
             elif first is None or not first.jobs_available:
-                train["first_attempt_unavailable"] += 1
+                train["attempt1_unavailable"] += 1
             elif first.conclusion == "cancelled":
                 train["cancelled_runs"] += 1
                 cancelled_runs += 1
             elif not _executed(first.jobs) or not _has_executed_job(first.jobs, TRAIN_BUILD_JOB):
                 train["noop_runs"] += 1
             else:
-                train["active_first_attempts"] += 1
+                train["active_trains"] += 1
+                # Genuine first-attempt train outcome: the attempt-1 run result.
+                if first.conclusion == "success":
+                    train["genuine_success"] += 1
+                elif first.conclusion in FAILURE_CONCLUSIONS:
+                    train["genuine_failure"] += 1
+                else:
+                    train["genuine_other"] += 1
+                # Proxy outcome, reported separately: the merge job's success
+                # does not prove every validation job passed.
                 if _job_success(first.jobs, TRAIN_MERGE_JOB):
-                    train["merged_first_attempt"] += 1
+                    train["proxy_merged"] += 1
+                else:
+                    train["proxy_not_merged"] += 1
 
         buckets = _bucketed_minutes(run)
         for key in (
@@ -1335,7 +1403,11 @@ def compute_metrics(
                 observed_job_names[job.name] += 1
                 if job.conclusion not in ("skipped", ""):
                     name_counter[job.name] += 1
+                if job.conclusion == "skipped":
+                    continue
                 for step in job.steps:
+                    if step.conclusion == "skipped":
+                        continue
                     if _INSTALL_STEP_PATTERN.search(step.name):
                         observed_install_steps[step.name] += 1
                         if step.minutes is not None:
@@ -1345,8 +1417,84 @@ def compute_metrics(
                 if count > 1:
                     repeated_job_names[job_name] += 1
 
-    pr_ci["first_attempt_success_rate"] = _rate(pr_ci["first_attempt_success"], pr_ci["first_attempt_available"])
-    train["first_candidate_success_rate"] = _rate(train["merged_first_attempt"], train["active_first_attempts"])
+    # --- data-quality flags drive which ratios may be published ------------
+    sample_ci = sample.get("ci") if isinstance(sample.get("ci"), dict) else {}
+    sample_train = sample.get("train") if isinstance(sample.get("train"), dict) else {}
+    ci_runs_truncated = int(sample_ci.get("runs_truncated", 0) or 0)
+    train_runs_truncated = int(sample_train.get("runs_truncated", 0) or 0)
+    ci_listing_truncated = bool(sample_ci.get("listing_truncated", False))
+    train_listing_truncated = bool(sample_train.get("listing_truncated", False))
+
+    capped_reasons: list[str] = []
+    if ci_listing_truncated:
+        capped_reasons.append("ci.yml listing capped at max pages")
+    if train_listing_truncated:
+        capped_reasons.append("merge-queue.yml listing capped at max pages")
+    if ci_runs_truncated:
+        capped_reasons.append(f"ci.yml run cap skipped {ci_runs_truncated} in-window run(s)")
+    if train_runs_truncated:
+        capped_reasons.append(f"merge-queue.yml run cap skipped {train_runs_truncated} in-window run(s)")
+    merged_search_capped = merged_prs >= 1000
+    if merged_search_capped:
+        capped_reasons.append("merged-PR search total capped at 1000")
+
+    in_progress_total = pr_ci["in_progress"] + train["in_progress"]
+    partial_reasons: list[str] = []
+    if in_progress_total:
+        partial_reasons.append(f"{in_progress_total} in-progress run(s) in sample")
+    if missing_timing_jobs:
+        partial_reasons.append(f"{missing_timing_jobs} job(s) with missing timing")
+    whole_day_end = until.time() == dt_time(0, 0, 0) or (until + timedelta(microseconds=1)).time() == dt_time(0, 0, 0)
+    window_whole_days = since.time() == dt_time(0, 0, 0) and whole_day_end
+    if not window_whole_days:
+        partial_reasons.append("window bounds are not whole UTC days (merged-PR count is date-granular)")
+
+    error_reasons: list[str] = []
+    if fetch_stats.fetch_errors:
+        error_reasons.append(f"{fetch_stats.fetch_errors} fetch error(s)")
+    if fetch_stats.attempts_unmeasured:
+        error_reasons.append(f"{fetch_stats.attempts_unmeasured} attempt(s) unmeasured")
+    if fetch_stats.runs_without_created_at:
+        error_reasons.append(f"{fetch_stats.runs_without_created_at} run(s) without created_at")
+    unavailable_total = pr_ci["first_attempt_unavailable"] + train["attempt1_unavailable"]
+    if unavailable_total:
+        error_reasons.append(f"{unavailable_total} first attempt(s) unavailable")
+
+    flags = [
+        name
+        for name, present in (
+            ("capped", bool(capped_reasons)),
+            ("partial", bool(partial_reasons)),
+            ("error", bool(error_reasons)),
+        )
+        if present
+    ]
+    quality = {
+        "capped": bool(capped_reasons),
+        "partial": bool(partial_reasons),
+        "error": bool(error_reasons),
+        "flags": flags,
+        "reasons": capped_reasons + partial_reasons + error_reasons,
+        "capped_reasons": capped_reasons,
+        "partial_reasons": partial_reasons,
+        "error_reasons": error_reasons,
+        "listing_truncated": {"ci": ci_listing_truncated, "train": train_listing_truncated},
+        "runs_truncated": {"ci": ci_runs_truncated, "train": train_runs_truncated},
+        "in_progress_runs": in_progress_total,
+        "missing_timing_jobs": missing_timing_jobs,
+        "merged_search_capped": merged_search_capped,
+        "window_whole_days": window_whole_days,
+    }
+
+    suppress_unmatched_parts: list[str] = []
+    if quality["capped"]:
+        suppress_unmatched_parts.append("capped sample")
+    if quality["partial"]:
+        suppress_unmatched_parts.append("partial data")
+    if quality["error"]:
+        suppress_unmatched_parts.append("error/incomplete data")
+    unmatched_suppressed = "; ".join(suppress_unmatched_parts) or None
+    rate_suppressed = "error/incomplete data" if quality["error"] else None
 
     window_seconds = (until - since).total_seconds()
     days = window_seconds / 86400.0 if window_seconds > 0 else 0.0
@@ -1357,13 +1505,113 @@ def compute_metrics(
     repeated_minutes = minutes["rerun"] + minutes["cancelled"]
     total_minutes = minutes["total"]
 
+    pr_decided = pr_ci["first_attempt_success"] + pr_ci["first_attempt_failure"]
+    train_decided = train["genuine_success"] + train["genuine_failure"]
+    ratios = {
+        "pr_ci_first_attempt_success": _ratio(
+            pr_ci["first_attempt_success"],
+            pr_decided,
+            denominator_label="decided PR CI first attempts (success + failure)",
+            suppressed=rate_suppressed,
+            sample_flags=flags,
+        ),
+        "train_first_attempt_genuine_success": _ratio(
+            train["genuine_success"],
+            train_decided,
+            denominator_label="active trains with a decided attempt-1 run conclusion (success + failure)",
+            suppressed=rate_suppressed,
+            sample_flags=flags,
+        ),
+        "train_first_attempt_merge_proxy_success": _ratio(
+            train["proxy_merged"],
+            train["active_trains"],
+            denominator_label="active trains (proxy: Merge train: merge job success; not validation proof)",
+            suppressed=rate_suppressed,
+            sample_flags=flags,
+        ),
+        "runner_minutes_per_merged_pr": _ratio(
+            total_minutes,
+            merged_prs,
+            denominator_label="merged PRs in window (GitHub search; date-granular)",
+            suppressed=unmatched_suppressed,
+            sample_flags=flags,
+        ),
+        "runner_minutes_per_day": _ratio(
+            total_minutes,
+            days,
+            denominator_label="window days",
+            suppressed=unmatched_suppressed,
+            sample_flags=flags,
+        ),
+        "merged_prs_per_day": _ratio(
+            merged_prs,
+            days,
+            denominator_label="window days",
+            suppressed=unmatched_suppressed,
+            sample_flags=flags,
+        ),
+        "active_trains_per_day": _ratio(
+            train["active_trains"],
+            days,
+            denominator_label="window days (sampled active trains)",
+            suppressed=unmatched_suppressed,
+            sample_flags=flags,
+        ),
+        "repeated_spend_share_of_total": _ratio(
+            repeated_minutes,
+            total_minutes,
+            denominator_label="measured runner minutes in sample",
+            suppressed=rate_suppressed if total_minutes > 0 else "no measured minutes",
+            sample_flags=flags,
+        ),
+    }
+
     report: dict[str, Any] = {
         "generated_at": _iso(datetime.now(UTC)),
         "window": {"since": _iso(since), "until": _iso(until), "days": _round(days, 3)},
+        "quality": quality,
         "sample": sample,
-        "pr_ci": pr_ci,
-        "train": train,
+        "pr_ci": {
+            "runs": pr_ci["runs"],
+            "completed": pr_ci["completed"],
+            "in_progress": pr_ci["in_progress"],
+            "noop_runs": pr_ci["noop_runs"],
+            "cancelled_runs": pr_ci["cancelled_runs"],
+            "retried_runs": pr_ci["retried_runs"],
+            "first_attempt": {
+                "decided": pr_decided,
+                "success": pr_ci["first_attempt_success"],
+                "failure": pr_ci["first_attempt_failure"],
+                "other": pr_ci["first_attempt_other"],
+                "unavailable": pr_ci["first_attempt_unavailable"],
+                "success_rate": ratios["pr_ci_first_attempt_success"]["value"],
+            },
+        },
+        "train": {
+            "runs": train["runs"],
+            "completed": train["completed"],
+            "in_progress": train["in_progress"],
+            "noop_runs": train["noop_runs"],
+            "cancelled_runs": train["cancelled_runs"],
+            "retried_runs": train["retried_runs"],
+            "active_trains": train["active_trains"],
+            "genuine_first_attempt": {
+                "decided": train_decided,
+                "success": train["genuine_success"],
+                "failure": train["genuine_failure"],
+                "other": train["genuine_other"],
+                "success_rate": ratios["train_first_attempt_genuine_success"]["value"],
+            },
+            "merge_proxy": {
+                "merged": train["proxy_merged"],
+                "not_merged": train["proxy_not_merged"],
+                "active": train["active_trains"],
+                "success_rate": ratios["train_first_attempt_merge_proxy_success"]["value"],
+            },
+            "unknown": {"attempt1_unavailable": train["attempt1_unavailable"]},
+        },
         "merged_prs": merged_prs,
+        "ratios": ratios,
         "runner_minutes": {
             "total": _round(total_minutes),
             "first_attempt": _round(minutes["first_attempt"]),
@@ -1373,22 +1621,22 @@ def compute_metrics(
             "cancelled": _round(minutes["cancelled"]),
             "train_noop_overhead": _round(minutes["train_noop_overhead"]),
             "uncategorised": _round(minutes["uncategorised"]),
-            "per_merged_pr": _round(total_minutes / merged_prs) if merged_prs > 0 else None,
-            "per_day": _round(total_minutes / days) if days > 0 else None,
+            "per_merged_pr": ratios["runner_minutes_per_merged_pr"]["value"],
+            "per_day": ratios["runner_minutes_per_day"]["value"],
             "missing_timing_jobs": missing_timing_jobs,
             "skipped_jobs": skipped_jobs,
         },
         "throughput": {
             "merged_prs": merged_prs,
-            "merged_prs_per_day": _round(merged_prs / days) if days > 0 else None,
-            "active_trains_per_day": _round(train["active_first_attempts"] / days) if days > 0 else None,
+            "merged_prs_per_day": ratios["merged_prs_per_day"]["value"],
+            "active_trains_per_day": ratios["active_trains_per_day"]["value"],
             "days": _round(days, 3),
         },
         "repeated_spend": {
             "minutes": _round(repeated_minutes),
             "rerun_minutes": _round(minutes["rerun"]),
             "cancelled_minutes": _round(minutes["cancelled"]),
-            "share_of_total": _round(repeated_minutes / total_minutes) if total_minutes > 0 else None,
+            "share_of_total": ratios["repeated_spend_share_of_total"]["value"],
             "retried_runs": retried_runs,
             "cancelled_runs": cancelled_runs,
         },
@@ -1401,7 +1649,7 @@ def compute_metrics(
             "fetch_errors": fetch_stats.fetch_errors,
             "runs_without_created_at": fetch_stats.runs_without_created_at,
             "attempts_unmeasured": fetch_stats.attempts_unmeasured,
-            "first_attempt_unavailable": pr_ci["first_attempt_unavailable"] + train["first_attempt_unavailable"],
+            "first_attempt_unavailable": unavailable_total,
             "missing_timing_jobs": missing_timing_jobs,
         },
         "observed_audit": {
@@ -1474,7 +1722,6 @@ def render_report(report: dict[str, Any]) -> str:
     pr_ci = report.get("pr_ci", {})
     train = report.get("train", {})
     minutes = report.get("runner_minutes", {})
-    throughput = report.get("throughput", {})
     repeated = report.get("repeated_spend", {})
     uncategorised = report.get("uncategorised", {})
     missing = report.get("missing_data", {})
@@ -1483,48 +1730,68 @@ def render_report(report: dict[str, Any]) -> str:
     sample_ci = sample.get("ci", {})
     sample_train = sample.get("train", {})
     listing_truncated = bool(sample_ci.get("listing_truncated", False)) or bool(sample_train.get("listing_truncated", False))
+    quality = report.get("quality", {})
+    ratios = report.get("ratios", {})
+    pr_first = pr_ci.get("first_attempt", {})
+    train_genuine = train.get("genuine_first_attempt", {})
+    train_proxy = train.get("merge_proxy", {})
+    train_unknown = train.get("unknown", {})
+
+    def ratio_text(name: str, *, percent: bool = False) -> str:
+        entry = ratios.get(name, {})
+        label = entry.get("denominator_label", "unlabelled")
+        numerator = entry.get("numerator")
+        denominator = entry.get("denominator")
+        value = entry.get("value")
+        if value is None:
+            return f"suppressed ({entry.get('suppressed', 'unavailable')}) [numerator {numerator} / denominator {denominator}: {label}]"
+        shown = _percent(value) if percent else f"{value}"
+        return f"{shown} [numerator {numerator} / denominator {denominator}: {label}]"
+
     sample_line = f"Sample: {sample.get('runs_examined', 0)} runs examined; ci truncated runs={sample_ci.get('runs_truncated', 0)}, train truncated runs={sample_train.get('runs_truncated', 0)}, listing truncated={listing_truncated}"
+    quality_line = f"- Data quality: flags={quality.get('flags', []) or ['complete']}; {'; '.join(quality.get('reasons', [])) or 'no caveats'}"
     pr_line = (
-        f"- PR CI (first attempt): {pr_ci.get('runs', 0)} runs, {pr_ci.get('first_attempt_available', 0)} decided, "
-        f"{pr_ci.get('first_attempt_success', 0)} success, {pr_ci.get('first_attempt_failure', 0)} failure -> "
-        f"rate {_percent(pr_ci.get('first_attempt_success_rate'))} "
-        f"(retried {pr_ci.get('retried_runs', 0)}, cancelled {pr_ci.get('cancelled_runs', 0)}, "
-        f"noop {pr_ci.get('noop_runs', 0)}, in progress {pr_ci.get('in_progress', 0)}, "
-        f"first attempt unavailable {pr_ci.get('first_attempt_unavailable', 0)})"
+        f"- PR CI first attempt (genuine): {pr_first.get('decided', 0)} decided ({pr_first.get('success', 0)} success, "
+        f"{pr_first.get('failure', 0)} failure); rate {ratio_text('pr_ci_first_attempt_success', percent=True)}; "
+        f"other {pr_first.get('other', 0)}, unavailable {pr_first.get('unavailable', 0)}; runs {pr_ci.get('runs', 0)} "
+        f"(in progress {pr_ci.get('in_progress', 0)}, cancelled {pr_ci.get('cancelled_runs', 0)}, "
+        f"noop {pr_ci.get('noop_runs', 0)}, retried {pr_ci.get('retried_runs', 0)})"
     )
     train_line = (
-        f"- Merge train (first candidate): {train.get('active_first_attempts', 0)} active trains, "
-        f"{train.get('merged_first_attempt', 0)} merged on attempt 1 -> "
-        f"rate {_percent(train.get('first_candidate_success_rate'))} "
-        f"(noop {train.get('noop_runs', 0)}, cancelled {train.get('cancelled_runs', 0)}, "
-        f"in progress {train.get('in_progress', 0)}, retried {train.get('retried_runs', 0)})"
+        f"- Merge train first attempt (genuine run conclusion): {train_genuine.get('decided', 0)} decided "
+        f"({train_genuine.get('success', 0)} success, {train_genuine.get('failure', 0)} failure); "
+        f"rate {ratio_text('train_first_attempt_genuine_success', percent=True)}; other {train_genuine.get('other', 0)}; "
+        f"active trains {train.get('active_trains', 0)}; unknown attempt-1 {train_unknown.get('attempt1_unavailable', 0)}"
     )
+    proxy_line = f"- Merge train merge-job proxy (NOT genuine validation success): {train_proxy.get('merged', 0)}/{train_proxy.get('active', 0)} merge jobs succeeded; rate {ratio_text('train_first_attempt_merge_proxy_success', percent=True)}"
     minutes_line = (
-        f"- Total: {minutes.get('total', 0)} min ({minutes.get('per_day', 0)} min/day); "
+        f"- Total: {minutes.get('total', 0)} min; per day {ratio_text('runner_minutes_per_day')} min/day; "
         f"first-attempt {minutes.get('first_attempt', 0)} (PR CI {minutes.get('pr_ci_first_attempt', 0)}, "
         f"train {minutes.get('train_first_attempt', 0)}); rerun {minutes.get('rerun', 0)}; "
         f"cancelled {minutes.get('cancelled', 0)}; train no-op overhead {minutes.get('train_noop_overhead', 0)}; "
         f"uncategorised {minutes.get('uncategorised', 0)}"
     )
-    per_pr_line = f"- Per merged PR: {minutes.get('per_merged_pr') if minutes.get('per_merged_pr') is not None else 'n/a'} min ({report.get('merged_prs', 0)} merged PRs in window)"
-    throughput_line = f"- Throughput: {throughput.get('merged_prs_per_day') if throughput.get('merged_prs_per_day') is not None else 'n/a'} merged PRs/day; {throughput.get('active_trains_per_day') if throughput.get('active_trains_per_day') is not None else 'n/a'} active trains/day"
+    per_pr_line = f"- Per merged PR: {ratio_text('runner_minutes_per_merged_pr')} min ({report.get('merged_prs', 0)} merged PRs in window; date-granular search count)"
+    throughput_line = f"- Throughput: merged PRs/day {ratio_text('merged_prs_per_day')}; active trains/day {ratio_text('active_trains_per_day')}"
     repeated_line = (
-        f"- Repeated spend: {repeated.get('minutes', 0)} min ({_percent(repeated.get('share_of_total'))} of total); "
+        f"- Repeated spend: {repeated.get('minutes', 0)} min; share of total {ratio_text('repeated_spend_share_of_total', percent=True)}; "
         f"rerun {repeated.get('rerun_minutes', 0)} min across {repeated.get('retried_runs', 0)} retried runs; "
         f"cancelled {repeated.get('cancelled_minutes', 0)} min across {repeated.get('cancelled_runs', 0)} cancelled runs"
     )
     missing_line = f"- Missing data: fetch errors {missing.get('fetch_errors', 0)}, first attempt unavailable {missing.get('first_attempt_unavailable', 0)}, attempts unmeasured {missing.get('attempts_unmeasured', 0)}, runs without created_at {missing.get('runs_without_created_at', 0)}"
-    observed_line = f"- Install-marked steps: {sum(observed.get('install_steps', {}).values())} across examined runs, {observed.get('install_step_seconds', 0)} s in {observed.get('install_steps_timed', 0)} timed steps"
+    observed_line = f"- Install-marked steps (skipped steps excluded): {sum(observed.get('install_steps', {}).values())} across examined runs, {observed.get('install_step_seconds', 0)} s in {observed.get('install_steps_timed', 0)} timed steps"
 
     lines = [
         "# CI efficiency (read-only)",
         "",
         f"Window: {window.get('since', '?')} .. {window.get('until', '?')} ({window.get('days', 0)} days)",
         sample_line,
+        quality_line,
         "",
         "## First-attempt outcomes",
         pr_line,
         train_line,
+        proxy_line,
         "",
         "## Runner minutes",
         minutes_line,
@@ -1551,8 +1818,10 @@ def render_report(report: dict[str, Any]) -> str:
     if isinstance(audit, dict) and audit.get("checks") is not None:
         lines.extend(["", "## Workflow audit (static)"])
         duplicates = audit.get("within_workflow_duplicates", [])
-        parity = audit.get("cross_workflow_parity", [])
-        lines.append(f"- Intentional parity checks (PR CI + merge train): {len(parity)}: " + ", ".join(parity))
+        multi = audit.get("multiple_workflow_occurrences", [])
+        guards = audit.get("within_workflow_guards", [])
+        lines.append(f"- Multiple-workflow occurrences (not assumed intentional): {len(multi)}: " + ", ".join(multi))
+        lines.append(f"- Within-workflow intentional guards (explicit rationale): {len(guards)}: " + ", ".join(guards))
         if duplicates:
             for entry in duplicates:
                 jobs = "; ".join(f"{occ['workflow']}: {', '.join(occ['jobs'])}" for occ in entry["occurrences"])
@@ -1773,10 +2042,17 @@ def render_audit_only(audit: dict[str, Any]) -> str:
     lines.append(f"Jobs: {audit.get('jobs', {})}")
     lines.append(f"Jobs with dependency cache enabled: {audit.get('cached_jobs', {})}")
     lines.append("")
-    lines.append("## Cross-workflow intentional parity (PR CI + merge train)")
-    parity = audit.get("cross_workflow_parity", [])
-    if parity:
-        lines.extend(f"- {check}" for check in parity)
+    lines.append("## Multiple-workflow occurrences (not assumed intentional)")
+    multi = audit.get("multiple_workflow_occurrences", [])
+    if multi:
+        lines.extend(f"- {check}" for check in multi)
+    else:
+        lines.append("- none")
+    lines.append("")
+    lines.append("## Within-workflow intentional guards (explicit rationale)")
+    guards = audit.get("within_workflow_guards", [])
+    if guards:
+        lines.extend(f"- {check}" for check in guards)
     else:
         lines.append("- none")
     lines.append("")

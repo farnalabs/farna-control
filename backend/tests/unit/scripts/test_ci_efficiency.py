@@ -220,18 +220,27 @@ def test_compute_metrics_classifies_retries_noops_skips_cancellations_and_missin
 
     pr_ci = report["pr_ci"]
     assert pr_ci["runs"] == 6
-    assert pr_ci["first_attempt_available"] == 4
-    assert pr_ci["first_attempt_success"] == 2
-    assert pr_ci["first_attempt_failure"] == 2
-    assert pr_ci["first_attempt_success_rate"] == pytest.approx(0.5)
+    first = pr_ci["first_attempt"]
+    assert first["decided"] == 4
+    assert first["success"] == 2
+    assert first["failure"] == 2
+    assert first["other"] == 0
+    assert first["unavailable"] == 0
+    assert first["success_rate"] == pytest.approx(0.5)
     assert pr_ci["cancelled_runs"] == 1
     assert pr_ci["noop_runs"] == 1
     assert pr_ci["retried_runs"] == 1
 
     train = report["train"]
-    assert train["active_first_attempts"] == 2
-    assert train["merged_first_attempt"] == 1
-    assert train["first_candidate_success_rate"] == pytest.approx(0.5)
+    assert train["active_trains"] == 2
+    genuine = train["genuine_first_attempt"]
+    assert genuine["success"] == 1
+    assert genuine["failure"] == 1
+    assert genuine["success_rate"] == pytest.approx(0.5)
+    proxy = train["merge_proxy"]
+    assert proxy["merged"] == 1
+    assert proxy["not_merged"] == 1
+    assert proxy["success_rate"] == pytest.approx(0.5)
     assert train["noop_runs"] == 1
     assert train["cancelled_runs"] == 1
 
@@ -244,7 +253,8 @@ def test_compute_metrics_classifies_retries_noops_skips_cancellations_and_missin
     assert minutes["train_noop_overhead"] == pytest.approx(1.0)
     assert minutes["uncategorised"] == pytest.approx(4.0)
     assert minutes["total"] == pytest.approx(65.0)
-    assert minutes["per_merged_pr"] == pytest.approx(16.25)
+    # The missing-timing job makes the sample partial, so unmatched ratios are suppressed.
+    assert minutes["per_merged_pr"] is None
     assert minutes["missing_timing_jobs"] == 1
     assert minutes["skipped_jobs"] == 2
 
@@ -252,13 +262,30 @@ def test_compute_metrics_classifies_retries_noops_skips_cancellations_and_missin
     assert repeated["minutes"] == pytest.approx(9.0)
     assert repeated["rerun_minutes"] == pytest.approx(4.0)
     assert repeated["cancelled_minutes"] == pytest.approx(5.0)
-    assert repeated["share_of_total"] == pytest.approx(0.138)
+    assert repeated["share_of_total"] == pytest.approx(0.1385)
     assert repeated["retried_runs"] == 1
     assert repeated["cancelled_runs"] == 2
 
     throughput = report["throughput"]
-    assert throughput["merged_prs_per_day"] == pytest.approx(4.0)
-    assert throughput["active_trains_per_day"] == pytest.approx(2.0)
+    assert throughput["merged_prs_per_day"] is None
+    assert throughput["active_trains_per_day"] is None
+
+    quality = report["quality"]
+    assert quality["flags"] == ["partial"]
+    assert quality["partial"] is True
+    assert quality["capped"] is False
+    assert quality["error"] is False
+    assert any("missing timing" in reason for reason in quality["reasons"])
+
+    ratios = report["ratios"]
+    assert ratios["runner_minutes_per_merged_pr"]["value"] is None
+    assert "partial" in ratios["runner_minutes_per_merged_pr"]["suppressed"]
+    assert ratios["runner_minutes_per_merged_pr"]["denominator_label"]
+    assert ratios["pr_ci_first_attempt_success"]["value"] == pytest.approx(0.5)
+    assert ratios["pr_ci_first_attempt_success"]["denominator_label"]
+    assert ratios["train_first_attempt_genuine_success"]["value"] == pytest.approx(0.5)
+    assert ratios["train_first_attempt_merge_proxy_success"]["value"] == pytest.approx(0.5)
+    assert "proxy" in ratios["train_first_attempt_merge_proxy_success"]["denominator_label"]
 
     uncategorised = report["uncategorised"]
     assert uncategorised["runs"] == 1
@@ -286,49 +313,77 @@ def test_compute_metrics_handles_unavailable_first_attempt_and_rates_are_none() 
         sample={"runs_examined": 2},
     )
 
-    assert report["pr_ci"]["first_attempt_unavailable"] == 1
-    assert report["train"]["first_attempt_unavailable"] == 1
-    assert report["pr_ci"]["first_attempt_success_rate"] is None
-    assert report["train"]["first_candidate_success_rate"] is None
+    assert report["pr_ci"]["first_attempt"]["unavailable"] == 1
+    assert report["train"]["unknown"]["attempt1_unavailable"] == 1
+    assert report["pr_ci"]["first_attempt"]["success_rate"] is None
+    assert report["train"]["genuine_first_attempt"]["success_rate"] is None
+    assert report["train"]["merge_proxy"]["success_rate"] is None
     assert report["runner_minutes"]["per_merged_pr"] is None
     assert report["missing_data"]["first_attempt_unavailable"] == 2
+    assert report["quality"]["error"] is True
+    assert report["ratios"]["pr_ci_first_attempt_success"]["suppressed"] == "error/incomplete data"
 
 
 def test_compute_metrics_ignores_in_progress_runs_for_outcomes_but_keeps_spend() -> None:
-    """An in-progress run is not a decided outcome; its spent minutes still count."""
-    in_progress = _run(
+    """An in-progress run is not a no-op or decided outcome; its spent minutes count."""
+    in_progress_ci = _run(
         workflow="ci",
         status="in_progress",
         conclusion="",
         attempts=(_attempt(1, "", (_job("Test", "", 7.0),)),),
     )
+    in_progress_train = _run(
+        workflow="train",
+        run_id=2,
+        status="in_progress",
+        conclusion="",
+        attempts=(
+            _attempt(
+                1,
+                "",
+                (),
+            ),
+        ),
+    )
     since = datetime(2026, 12, 14, 0, 0, tzinfo=UTC)
 
     report = ci_efficiency.compute_metrics(
-        [in_progress],
+        [in_progress_ci, in_progress_train],
         merged_prs=1,
         since=since,
         until=since + timedelta(days=1),
         fetch_stats=ci_efficiency._FetchStats(),
-        sample={"runs_examined": 1},
+        sample={"runs_examined": 2},
     )
 
     assert report["pr_ci"]["in_progress"] == 1
-    assert report["pr_ci"]["first_attempt_available"] == 0
-    assert report["pr_ci"]["first_attempt_success_rate"] is None
+    assert report["pr_ci"]["noop_runs"] == 0
+    assert report["pr_ci"]["first_attempt"]["decided"] == 0
+    assert report["pr_ci"]["first_attempt"]["success_rate"] is None
+    assert report["train"]["in_progress"] == 1
+    assert report["train"]["noop_runs"] == 0
+    assert report["train"]["genuine_first_attempt"]["success_rate"] is None
     assert report["runner_minutes"]["pr_ci_first_attempt"] == pytest.approx(7.0)
+    assert report["quality"]["partial"] is True
+    assert any("in-progress" in reason for reason in report["quality"]["partial_reasons"])
 
 
 def test_observed_audit_counts_install_named_steps_only() -> None:
-    """Observed install steps exclude lockfile-drift wording, include real installs."""
+    """Observed install steps exclude lockfile-drift wording and skipped steps/jobs."""
     steps = [
         {"name": "Install backend deps", "conclusion": "success", "started_at": "2026-12-14T12:00:00Z", "completed_at": "2026-12-14T12:01:00Z"},
         {"name": "Sync backend dependencies", "conclusion": "success", "started_at": "2026-12-14T12:01:00Z", "completed_at": "2026-12-14T12:02:00Z"},
+        {"name": "Install skipped step", "conclusion": "skipped", "started_at": "2026-12-14T12:01:00Z", "completed_at": "2026-12-14T12:02:00Z"},
         {"name": "Check backend/uv.lock is in sync with backend/pyproject.toml", "conclusion": "success", "started_at": "2026-12-14T12:02:00Z", "completed_at": "2026-12-14T12:03:00Z"},
         {"name": "Lint (Backend)", "conclusion": "success", "started_at": "2026-12-14T12:03:00Z", "completed_at": "2026-12-14T12:04:00Z"},
     ]
     raw = _raw_job("Lint (Backend)", steps=steps)
-    jobs = ci_efficiency._parse_jobs([raw])
+    skipped_job = _raw_job(
+        "Skipped install job",
+        "skipped",
+        steps=[{"name": "Install backend deps", "conclusion": "skipped", "started_at": "2026-12-14T12:00:00Z", "completed_at": "2026-12-14T12:01:00Z"}],
+    )
+    jobs = ci_efficiency._parse_jobs([raw, skipped_job])
     run = _run(workflow="ci", attempts=(_attempt(1, "success", jobs),))
     since = datetime(2026, 12, 14, 0, 0, tzinfo=UTC)
 
@@ -344,6 +399,7 @@ def test_observed_audit_counts_install_named_steps_only() -> None:
     install_steps = report["observed_audit"]["install_steps"]
     assert install_steps.get("Install backend deps") == 1
     assert install_steps.get("Sync backend dependencies") == 1
+    assert "Install skipped step" not in install_steps
     assert "Check backend/uv.lock is in sync with backend/pyproject.toml" not in install_steps
     assert "Lint (Backend)" not in install_steps
     assert report["observed_audit"]["install_step_seconds"] == pytest.approx(120.0)
@@ -392,10 +448,12 @@ def test_measure_fetches_bounded_window_paginates_and_reports_retries() -> None:
     assert report["sample"]["ci"]["runs_selected"] == 2
     assert report["merged_prs"] == 3
     assert report["pr_ci"]["retried_runs"] == 1
-    assert report["pr_ci"]["first_attempt_failure"] == 1
-    assert report["pr_ci"]["first_attempt_success"] == 1
-    assert report["pr_ci"]["first_attempt_success_rate"] == pytest.approx(0.5)
+    assert report["pr_ci"]["first_attempt"]["failure"] == 1
+    assert report["pr_ci"]["first_attempt"]["success"] == 1
+    assert report["pr_ci"]["first_attempt"]["success_rate"] == pytest.approx(0.5)
     assert report["repeated_spend"]["rerun_minutes"] == pytest.approx(10.0)
+    assert report["quality"]["capped"] is False
+    assert report["quality"]["error"] is False
 
     workflow_calls = [call for call in fake.calls if "/actions/workflows/ci.yml/runs" in call]
     assert workflow_calls
@@ -571,7 +629,10 @@ def test_audit_workflows_classifies_parity_duplicates_and_installs(tmp_path: Pat
     assert not audit["errors"]
 
     checks = {entry["check"]: entry for entry in audit["checks"]}
-    assert checks["pytest-suite:tests/architecture"]["classification"] == "intentional-parity"
+    assert checks["pytest-suite:tests/architecture"]["classification"] == "multiple-workflow-occurrences"
+    assert checks["pytest-suite:tests/architecture"]["scope"] == "multiple-workflow"
+    assert "pytest-suite:tests/architecture" in audit["multiple_workflow_occurrences"]
+    assert "pytest-suite:tests/architecture" not in audit["within_workflow_guards"]
     assert checks["frontend-lint"]["classification"] == "single"
     duplicate = checks["pytest-file:tests/architecture/test_a.py"]
     assert duplicate["classification"] == "duplicate-within-workflow"
@@ -579,7 +640,7 @@ def test_audit_workflows_classifies_parity_duplicates_and_installs(tmp_path: Pat
 
     installs = {entry["install"]: entry for entry in audit["installs"]}
     assert installs["uv-sync"]["occurrence_count"] == 2
-    assert installs["uv-sync"]["classification"] == "intentional-parity: per-job isolation"
+    assert installs["uv-sync"]["classification"] == "per-job-isolation"
     assert installs["pnpm-install"]["occurrence_count"] == 1
     assert audit["cached_jobs"] == {"ci.yml": 1, "merge-validate.yml": 1}
 
@@ -864,10 +925,19 @@ def test_other_first_attempt_conclusion_is_outside_the_rate_denominator() -> Non
     )
 
     pr_ci = report["pr_ci"]
-    assert pr_ci["first_attempt_available"] == 1
-    assert pr_ci["first_attempt_success"] == 1
-    assert pr_ci["first_attempt_other"] == 1
-    assert pr_ci["first_attempt_success_rate"] == pytest.approx(1.0)
+    assert pr_ci["first_attempt"]["decided"] == 1
+    assert pr_ci["first_attempt"]["success"] == 1
+    assert pr_ci["first_attempt"]["other"] == 1
+    assert pr_ci["first_attempt"]["success_rate"] == pytest.approx(1.0)
+    assert not report["quality"]["flags"]
+    assert report["runner_minutes"]["per_merged_pr"] == pytest.approx(20.0)
+    assert report["throughput"]["merged_prs_per_day"] == pytest.approx(1.0)
+    assert report["throughput"]["active_trains_per_day"] == pytest.approx(0.0)
+    ratio = report["ratios"]["runner_minutes_per_merged_pr"]
+    assert ratio["denominator_label"] == "merged PRs in window (GitHub search; date-granular)"
+    assert ratio["numerator"] == pytest.approx(20.0)
+    assert ratio["denominator"] == 1
+    assert ratio["suppressed"] is None
 
 
 def test_job_tally_includes_missing_timing_and_skips_from_earlier_attempts() -> None:
@@ -917,9 +987,10 @@ def test_in_progress_rerun_still_counts_a_final_first_attempt_outcome() -> None:
     )
 
     assert report["pr_ci"]["in_progress"] == 1
-    assert report["pr_ci"]["first_attempt_available"] == 1
-    assert report["pr_ci"]["first_attempt_failure"] == 1
-    assert report["pr_ci"]["first_attempt_success_rate"] == pytest.approx(0.0)
+    assert report["pr_ci"]["noop_runs"] == 0
+    assert report["pr_ci"]["first_attempt"]["decided"] == 1
+    assert report["pr_ci"]["first_attempt"]["failure"] == 1
+    assert report["pr_ci"]["first_attempt"]["success_rate"] == pytest.approx(0.0)
 
 
 def test_cancelled_non_pr_ci_run_is_uncategorised_not_cancelled_spend() -> None:
@@ -947,7 +1018,7 @@ def test_cancelled_non_pr_ci_run_is_uncategorised_not_cancelled_spend() -> None:
     assert report["repeated_spend"]["cancelled_minutes"] == pytest.approx(0.0)
 
 
-def test_audit_workflows_separates_cross_workflow_parity_from_within_workflow_guards(tmp_path: Path) -> None:
+def test_audit_workflows_does_not_auto_parity_multiple_workflows_and_keeps_explicit_guards(tmp_path: Path) -> None:
     workflows = tmp_path / "wf"
     workflows.mkdir()
     _write_workflow(workflows / "ci.yml", "CI", {"lint": {"steps": [{"run": "uv run ruff check ."}]}})
@@ -964,8 +1035,11 @@ def test_audit_workflows_separates_cross_workflow_parity_from_within_workflow_gu
     audit = ci_efficiency.audit_workflows(workflows)
     checks = {entry["check"]: entry for entry in audit["checks"]}
 
-    assert "backend-ruff" in audit["cross_workflow_parity"]
-    assert "script:merge_train_build.py" not in audit["cross_workflow_parity"]
+    assert "backend-ruff" in audit["multiple_workflow_occurrences"]
+    assert "backend-ruff" not in audit["within_workflow_guards"]
+    assert checks["backend-ruff"]["classification"] == "multiple-workflow-occurrences"
+    assert checks["backend-ruff"]["scope"] == "multiple-workflow"
+    assert "script:merge_train_build.py" not in audit["multiple_workflow_occurrences"]
     assert "script:merge_train_build.py" in audit["within_workflow_guards"]
     assert checks["script:merge_train_build.py"]["classification"] == "intentional-parity"
     assert checks["script:merge_train_build.py"]["scope"] == "within-workflow-guard"
@@ -980,7 +1054,149 @@ def test_audit_workflows_does_not_call_a_two_workflow_check_single(tmp_path: Pat
     audit = ci_efficiency.audit_workflows(workflows)
     checks = {entry["check"]: entry for entry in audit["checks"]}
 
-    assert checks["backend-ruff"]["classification"] == "intentional-parity"
-    assert checks["backend-ruff"]["scope"] == "multi-workflow"
+    assert checks["backend-ruff"]["classification"] == "multiple-workflow-occurrences"
+    assert checks["backend-ruff"]["scope"] == "multiple-workflow"
     assert "ci.yml" in checks["backend-ruff"]["rationale"]
     assert "merge-queue.yml" in checks["backend-ruff"]["rationale"]
+
+
+def test_capped_sample_suppresses_unmatched_ratios_and_labels_denominators() -> None:
+    run = _run(workflow="ci", attempts=(_attempt(1, "success", (_job("Test", "success", 10.0),)),))
+    since = datetime(2026, 12, 14, 0, 0, tzinfo=UTC)
+
+    report = ci_efficiency.compute_metrics(
+        [run],
+        merged_prs=5,
+        since=since,
+        until=since + timedelta(days=1),
+        fetch_stats=ci_efficiency._FetchStats(),
+        sample={
+            "runs_examined": 1,
+            "ci": {"listing_truncated": True, "runs_truncated": 3},
+            "train": {"listing_truncated": False, "runs_truncated": 0},
+        },
+    )
+
+    assert report["quality"]["capped"] is True
+    assert report["quality"]["flags"] == ["capped"]
+    assert any("capped" in reason for reason in report["quality"]["capped_reasons"])
+    for key in (
+        "runner_minutes_per_merged_pr",
+        "runner_minutes_per_day",
+        "merged_prs_per_day",
+        "active_trains_per_day",
+    ):
+        ratio = report["ratios"][key]
+        assert ratio["value"] is None
+        assert ratio["suppressed"] == "capped sample"
+        assert ratio["denominator_label"]
+        assert isinstance(ratio["numerator"], (int, float))
+        assert isinstance(ratio["denominator"], (int, float))
+    assert report["runner_minutes"]["per_merged_pr"] is None
+    assert report["throughput"]["merged_prs_per_day"] is None
+    assert report["throughput"]["active_trains_per_day"] is None
+
+    # A matched rate over the sampled decisions stays, labelled as sampled.
+    pr_rate = report["ratios"]["pr_ci_first_attempt_success"]
+    assert pr_rate["value"] == pytest.approx(1.0)
+    assert pr_rate["sample_flags"] == ["capped"]
+    assert pr_rate["denominator_label"] == "decided PR CI first attempts (success + failure)"
+
+
+def test_partial_window_and_in_progress_suppress_unmatched_ratios() -> None:
+    run = _run(workflow="ci", attempts=(_attempt(1, "success", (_job("Test", "success", 10.0),)),))
+    since = datetime(2026, 12, 14, 10, 30, tzinfo=UTC)
+
+    report = ci_efficiency.compute_metrics(
+        [run],
+        merged_prs=2,
+        since=since,
+        until=since + timedelta(days=1),
+        fetch_stats=ci_efficiency._FetchStats(),
+        sample={"runs_examined": 1},
+    )
+
+    assert report["quality"]["partial"] is True
+    assert any("whole UTC days" in reason for reason in report["quality"]["partial_reasons"])
+    assert report["runner_minutes"]["per_merged_pr"] is None
+    assert "partial" in report["ratios"]["runner_minutes_per_merged_pr"]["suppressed"]
+    assert report["throughput"]["active_trains_per_day"] is None
+    assert report["ratios"]["pr_ci_first_attempt_success"]["value"] == pytest.approx(1.0)
+
+
+def test_train_genuine_first_attempt_is_separate_from_merge_job_proxy() -> None:
+    def active_run(run_id: int, conclusion: str, merge_conclusion: str, *, event: str = "schedule") -> ci_efficiency.WorkflowRun:
+        return _run(
+            workflow="train",
+            run_id=run_id,
+            event=event,
+            conclusion=conclusion,
+            attempts=(
+                _attempt(
+                    1,
+                    conclusion,
+                    (
+                        _job("Merge train: build", "success", 2.0),
+                        _job("Merge train: merge", merge_conclusion, 2.0),
+                    ),
+                ),
+            ),
+        )
+
+    runs = [
+        active_run(1, "success", "success"),
+        active_run(2, "failure", "success"),
+        active_run(3, "failure", "failure"),
+    ]
+    since = datetime(2026, 12, 14, 0, 0, tzinfo=UTC)
+
+    report = ci_efficiency.compute_metrics(
+        runs,
+        merged_prs=1,
+        since=since,
+        until=since + timedelta(days=1),
+        fetch_stats=ci_efficiency._FetchStats(),
+        sample={"runs_examined": 3},
+    )
+
+    train = report["train"]
+    assert train["active_trains"] == 3
+    genuine = train["genuine_first_attempt"]
+    assert genuine["decided"] == 3
+    assert genuine["success"] == 1
+    assert genuine["failure"] == 2
+    assert genuine["success_rate"] == pytest.approx(0.3333)
+    proxy = train["merge_proxy"]
+    assert proxy["active"] == 3
+    assert proxy["merged"] == 2
+    assert proxy["not_merged"] == 1
+    assert proxy["success_rate"] == pytest.approx(0.6667)
+    assert "proxy" in report["ratios"]["train_first_attempt_merge_proxy_success"]["denominator_label"]
+    assert "run conclusion" in report["ratios"]["train_first_attempt_genuine_success"]["denominator_label"]
+    assert not report["quality"]["flags"]
+
+
+def test_train_unknown_attempt1_is_not_counted_as_noop_or_rate() -> None:
+    run = _run(
+        workflow="train",
+        event="schedule",
+        attempts=(_attempt(1, "", (), available=False),),
+    )
+    since = datetime(2026, 12, 14, 0, 0, tzinfo=UTC)
+
+    report = ci_efficiency.compute_metrics(
+        [run],
+        merged_prs=1,
+        since=since,
+        until=since + timedelta(days=1),
+        fetch_stats=ci_efficiency._FetchStats(),
+        sample={"runs_examined": 1},
+    )
+
+    train = report["train"]
+    assert train["noop_runs"] == 0
+    assert train["unknown"]["attempt1_unavailable"] == 1
+    assert train["active_trains"] == 0
+    assert train["genuine_first_attempt"]["success_rate"] is None
+    assert train["merge_proxy"]["success_rate"] is None
+    assert report["quality"]["error"] is True
