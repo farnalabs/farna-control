@@ -366,6 +366,38 @@ capture below shows a tampered record rejected with
 The same check is available programmatically via `verify_evidence_pack`, which
 returns an `OfflineVerificationResult` broken out by check.
 
+### Format versions and forward compatibility
+
+Every pack's signed manifest carries a `pack_version`, and the exported pack
+envelope carries one too. A verifier accepts only a pack whose `pack_version`
+(both the manifest's and, when the envelope declares one, the envelope's) is a
+**string** in the set of formats it was built to check (today, `1`). Anything
+else on a signed pack is reported as `unchecked` with exit code `2`, never
+`verified`:
+
+- a **non-string** value (`2`, `true`, `null`, a list) is a contradiction and is
+  refused, not coerced to its string form;
+- a **newer format** (`"2"`, `"3"`, ...) is refused, not attempted. This is a
+  deliberate forward-compatibility rule: a verifier that does not carry a newer
+  format's rules would otherwise risk reporting a false `verified`. To check a
+  newer pack, use a verifier build that supports that format.
+
+This enforcement first ships in the release after `farna-control` 0.4.10 and in
+the standalone verifier 1.2.0 and later. Published `farna-control` 0.4.10 and
+earlier, and earlier verifier builds, predate it and do not compare a pack's
+version against a supported set.
+
+The classifier runs the unsigned check (`_has_signature_value`) before the
+format version. A pack whose signature block is absent or not an object, or whose
+`value` is not a non-empty string, has no signature value and reads `unsigned`
+(exit `3`) even when its version is unsupported - never `verified`, and not
+`unchecked`. A pack with a present non-empty signature value is not unsigned: an
+unsupported version on it reads `unchecked` (exit `2`), and a tampered body on it
+reads `tampered` (exit `1`). An unrecognised version on a signed pack is not a
+judgement of the pack's integrity (a `tampered` pack); it is refused as `unchecked`
+(exit `2`) because verification could not be completed under the rules this build
+knows.
+
 ## Verifying a pack with a single file (Python + cryptography only)
 
 When installing the full CLI is unnecessary, verification is also available as
@@ -406,12 +438,11 @@ complete because an unexpected error stopped it finishing. A self-check run neve
 
 A verifier cannot prove its own integrity: a replaced binary would print its own
 reassurance. So it does not claim one. `--self-check` reports **facts only** — the
-tool version, the evidence-pack format this build is written against (printed as
-`pack format:           1 (targeted, not enforced)`, because nothing enforces a
-pack's format against it yet), the path of the file it is running from, and the
-SHA-256 of that file's bytes (the script file, or `sys.executable` for a bundled
-executable) — plus the exact by-hand command to reproduce the digest, so the file
-can be checked without running this code at all:
+tool version, the evidence-pack formats this build enforces (printed as
+`pack format:           1 (enforced)`, the sorted supported set), the path of the
+file it is running from, and the SHA-256 of that file's bytes (the script file, or
+`sys.executable` for a bundled executable) — plus the exact by-hand command to
+reproduce the digest, so the file can be checked without running this code at all:
 
 ```
 python verify_evidence_pack.py --self-check
