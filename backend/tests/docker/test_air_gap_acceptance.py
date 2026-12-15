@@ -442,7 +442,7 @@ async def test_live_sandbox_agent_script_mode_runs_under_deny_all(runner_image: 
         "context_files": {"/home/user/main.js": _NODE_LIVE_SCRIPT},
         "timeout_seconds": 120,
     }
-    config = _build_sandbox_node_config(node_def, session_factory=None, single_sandbox_node=False)
+    config = _build_sandbox_node_config(node_def, session_factory=None)
     state = {
         "run_context": {"input": {"task": "air-gap-acceptance"}},
         "_run_id": str(run_id),

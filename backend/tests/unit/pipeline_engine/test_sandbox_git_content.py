@@ -40,7 +40,7 @@ def _llm_config(**overrides):
         "agent_commands": [_COMMAND],
     }
     node_def.update(overrides)
-    return _build_sandbox_node_config(node_def, session_factory=None, single_sandbox_node=True)
+    return _build_sandbox_node_config(node_def, session_factory=None)
 
 
 def _script_config(**overrides):
@@ -52,7 +52,7 @@ def _script_config(**overrides):
         "script_command": "echo hi",
     }
     node_def.update(overrides)
-    return _build_sandbox_node_config(node_def, session_factory=None, single_sandbox_node=True)
+    return _build_sandbox_node_config(node_def, session_factory=None)
 
 
 async def test_resolve_config_passthrough_without_refs() -> None:

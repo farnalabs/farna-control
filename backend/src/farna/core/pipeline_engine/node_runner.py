@@ -5158,7 +5158,6 @@ class _SandboxNodeConfig:
     single_pr_per_run: bool
     loop_intercept_config: LoopInterceptConfig | None
     session_factory: Callable[..., Any] | None
-    single_sandbox_node: bool
     # FAR-800: managed workspace inputs.  List of input dicts from the node
     # definition (url, dest, ref, connector_instance_id).  Resolved host-side
     # before sandbox creation, provisioned inside the sandbox.
@@ -9388,7 +9387,6 @@ async def _sandbox_agent_impl(  # NOSONAR S3776 - sandbox root dispatch; delegat
     single_pr_per_run = config.single_pr_per_run
     loop_intercept_config = config.loop_intercept_config
     session_factory = config.session_factory
-    single_sandbox_node = config.single_sandbox_node
     workspace_inputs = config.workspace_inputs
     schema_id = config.schema_id
     schema_version = config.schema_version
@@ -9671,16 +9669,18 @@ async def _sandbox_agent_impl(  # NOSONAR S3776 - sandbox root dispatch; delegat
     # definitive "confirmed no create".
     _gh_guard_install_status: str | None = None
 
-    # FAR-228 guard A (early skipped-return / fallback): when the run has
-    # ALREADY delivered (a prior attempt's marker carries delivery_done=True)
-    # and this is the opt-in single-node case, return the SKIPPED ENVELOPE
-    # without provisioning a sandbox. Non-opt-in nodes pay ZERO here (no
-    # settings read, no DB read). Fail-open in every direction: a settings
+    # FAR-228 guard A (early skipped-return / fallback): when THIS node has
+    # ALREADY delivered (a prior attempt's marker for this node carries
+    # delivery_done=True), return the SKIPPED ENVELOPE without provisioning a
+    # sandbox. The marker lookup is per-node (run_id + node_id in the
+    # attempt_key), so this is safe on multi-node graphs: a sibling node's
+    # marker never matches. Nodes without a delivery_sentinel pay ZERO here
+    # (no settings read, no DB read). Fail-open in every direction: a settings
     # read error, a DB read error, or a non-matching marker all proceed to
     # provision normally. The run then completes COMPLETE via the normal
     # path (_stream_graph publishes run_completed); the phantom
     # node_attempt_count increment is accepted by design.
-    if delivery_sentinel and single_sandbox_node:
+    if delivery_sentinel:
         _gate_enabled = True
         try:
             from farna.settings import get_settings
@@ -10515,7 +10515,6 @@ def _build_sandbox_node_config(
     node_def: dict[str, Any],
     *,
     session_factory: Callable[..., Any] | None,
-    single_sandbox_node: bool,
     pipeline_stdout_retention_config: dict[str, Any] | None = None,
 ) -> _SandboxNodeConfig:
     """Read + validate a sandbox_agent node's config from ``node_def``.
@@ -10605,8 +10604,9 @@ def _build_sandbox_node_config(
     # "tail" default when there is no pipeline default).
     stdout_retention_mode, stdout_max_bytes = _resolve_stdout_retention(node_def, pipeline_stdout_retention_config)
     # FAR-228: the opt-in delivery sentinel (full-line marker in sandbox output
-    # that proves the side effect — e.g. an email — was sent) and the
-    # single-node guard (the gate is inert on multi-node graphs).
+    # that proves the side effect — e.g. an email — was sent). The idempotency
+    # gate keys its marker lookup per node (run_id + node_id), so any graph
+    # shape can carry a sentinel node.
     delivery_sentinel: str | None = node_def.get("delivery_sentinel")
     delivery_sentinel = delivery_sentinel if isinstance(delivery_sentinel, str) and delivery_sentinel else None
 
@@ -10664,7 +10664,6 @@ def _build_sandbox_node_config(
         single_pr_per_run=single_pr_per_run,
         loop_intercept_config=loop_intercept_config,
         session_factory=session_factory,
-        single_sandbox_node=single_sandbox_node,
         workspace_inputs=node_def.get("workspace_inputs") or [],
         schema_id=_schema_id,
         schema_version=_schema_version,
@@ -10676,7 +10675,6 @@ def make_sandbox_agent_fn(
     *,
     timeout: float | None = None,
     session_factory: Callable[..., Any] | None = None,
-    single_sandbox_node: bool = False,
     pipeline_stdout_retention_config: dict[str, Any] | None = None,
 ) -> Any:
     """Return a decorated async node function that dispatches work to an external
@@ -10732,7 +10730,6 @@ def make_sandbox_agent_fn(
     config = _build_sandbox_node_config(
         node_def,
         session_factory=session_factory,
-        single_sandbox_node=single_sandbox_node,
         pipeline_stdout_retention_config=pipeline_stdout_retention_config,
     )
     node_id = config.node_id
