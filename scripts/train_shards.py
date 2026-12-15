@@ -19,6 +19,11 @@ This helper keeps the exact-once partition and adds a measured mode:
     safely and never abort the run. Per-file durations are the mean of the
     per-source totals across the valid sources that mention the file.
 
+``snapshot``
+    Merge the bounded timing history for each named suite into one deterministic
+    sanitised JSON artifact, including empty/fallback entries, so every shard in
+    a run reads the exact same timing snapshot.
+
 ``assign_shards``
     Partition the exact selected file set once across the requested shards.
     With measurable per-file durations the files are placed longest-first onto
@@ -53,6 +58,7 @@ from pathlib import Path
 from typing import Any
 
 SCHEMA_VERSION = 1
+SNAPSHOT_SCHEMA_VERSION = 1
 
 #: Outcomes permitted by the downstream evidence contract.
 OUTCOMES = frozenset({"passed", "failed", "error", "skipped"})
@@ -159,7 +165,10 @@ def _parse_evidence(
         raw_seconds = entry.get("seconds")
         if isinstance(raw_seconds, bool) or not isinstance(raw_seconds, (int, float)):
             raise ValueError("test entry seconds is invalid")
-        seconds = float(raw_seconds)
+        try:
+            seconds = float(raw_seconds)
+        except (OverflowError, ValueError) as exc:
+            raise ValueError("test entry seconds is out of bounds") from exc
         if not math.isfinite(seconds) or seconds < 0.0 or seconds > MAX_ENTRY_SECONDS:
             raise ValueError("test entry seconds is out of bounds")
         outcome = entry.get("outcome")
@@ -280,7 +289,7 @@ def load_history(
                 suite=suite,
                 max_entries=max_entries,
             )
-        except (OSError, UnicodeDecodeError, json.JSONDecodeError, ValueError) as exc:
+        except (OSError, UnicodeDecodeError, json.JSONDecodeError, ValueError, OverflowError, RecursionError) as exc:
             skipped.append(f"{path.name}: {exc}")
             continue
         sources_loaded += 1
@@ -295,6 +304,101 @@ def load_history(
         sources_skipped=len(skipped),
         entries_loaded=entries_loaded,
         skipped=tuple(skipped),
+    )
+
+
+def build_snapshot(
+    histories: Mapping[str, Sequence[Path | str]],
+    *,
+    root: str = "",
+    suite: str | None = "python",
+    max_files: int = DEFAULT_MAX_HISTORY_FILES,
+    max_file_bytes: int = DEFAULT_MAX_HISTORY_BYTES,
+    max_entries: int = DEFAULT_MAX_HISTORY_ENTRIES,
+    filename_prefix: str = HISTORY_FILENAME_PREFIX,
+) -> dict[str, Any]:
+    """Merge and sanitise timing history for each named suite into one snapshot.
+
+    Every requested suite gets an entry even when all of its history is absent,
+    unreadable or invalid: the durations mapping is then empty and the suite
+    records ``fallback: true`` so shards deterministically use round-robin.
+    """
+    suites: dict[str, Any] = {}
+    for name in sorted(histories):
+        if not isinstance(name, str) or not name.strip() or "=" in name:
+            raise ValueError(f"invalid snapshot suite name: {name!r}")
+        loaded = load_history(
+            histories[name],
+            root=root,
+            suite=suite,
+            max_files=max_files,
+            max_file_bytes=max_file_bytes,
+            max_entries=max_entries,
+            filename_prefix=filename_prefix,
+        )
+        suites[name] = {
+            "durations": dict(sorted(loaded.durations.items())),
+            "sources_loaded": loaded.sources_loaded,
+            "sources_skipped": loaded.sources_skipped,
+            "entries_loaded": loaded.entries_loaded,
+            "fallback": not bool(loaded.durations),
+        }
+    return {
+        "schema_version": SNAPSHOT_SCHEMA_VERSION,
+        "suites": suites,
+    }
+
+
+def write_snapshot(path_text: str, snapshot: Mapping[str, Any]) -> None:
+    """Write ``snapshot`` as deterministic, UTF-8 JSON (LF line endings)."""
+    path = Path(path_text)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    text = json.dumps(snapshot, sort_keys=True, indent=2, ensure_ascii=True) + "\n"
+    path.write_text(text, encoding="utf-8", newline="\n")
+
+
+def load_snapshot(
+    path: Path | str,
+    suite_key: str,
+    *,
+    root: str = "",
+) -> HistoryLoad:
+    """Load one named suite's durations from a merged timing snapshot.
+
+    The snapshot is a trusted current-run artifact but is still validated: an
+    unreadable, malformed or unknown suite fails loudly instead of silently
+    falling back, which would hide broken plan/shard wiring.
+    """
+    snapshot_path = Path(path)
+    try:
+        payload = json.loads(snapshot_path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError, ValueError, OverflowError, RecursionError) as exc:
+        raise ValueError(f"timing snapshot unreadable: {exc}") from exc
+    if not isinstance(payload, dict) or payload.get("schema_version") != SNAPSHOT_SCHEMA_VERSION:
+        raise ValueError("timing snapshot has an unsupported schema_version")
+    suites = payload.get("suites")
+    if not isinstance(suites, dict):
+        raise ValueError("timing snapshot suites is not an object")
+    suite_payload = suites.get(suite_key)
+    if not isinstance(suite_payload, dict):
+        raise ValueError(f"timing snapshot has no {suite_key!r} suite")
+    raw_durations = suite_payload.get("durations")
+    if not isinstance(raw_durations, dict):
+        raise ValueError(f"timing snapshot {suite_key!r} durations is not an object")
+    durations = _canonical_durations(raw_durations, root)
+
+    def _count(name: str) -> int:
+        value = suite_payload.get(name, 0)
+        if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+            return 0
+        return value
+
+    return HistoryLoad(
+        durations=durations,
+        sources_loaded=_count("sources_loaded"),
+        sources_skipped=_count("sources_skipped"),
+        entries_loaded=_count("entries_loaded"),
+        skipped=(),
     )
 
 
@@ -344,7 +448,7 @@ def _canonical_durations(durations: Mapping[str, float], root: str) -> dict[str,
             continue
         try:
             seconds = float(raw_seconds)
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             continue
         if not math.isfinite(seconds) or seconds < 0.0:
             continue
@@ -481,14 +585,23 @@ def _write_lines(path_text: str, lines: Sequence[str]) -> None:
 
 def _cli_select(args: argparse.Namespace) -> int:
     pins = [_parse_pin(raw) for raw in args.pin]
-    loaded = load_history(
-        [Path(path) for path in args.history_dir],
-        root=args.root,
-        suite=args.suite,
-        max_files=args.max_history_files,
-        max_file_bytes=args.max_history_bytes,
-        max_entries=args.max_history_entries,
-    )
+    if args.snapshot:
+        if args.history_dir:
+            raise ValueError("--snapshot cannot be combined with --history-dir")
+        if not args.snapshot_key:
+            raise ValueError("--snapshot requires --snapshot-key")
+        loaded = load_snapshot(args.snapshot, args.snapshot_key, root=args.root)
+    else:
+        if args.snapshot_key:
+            raise ValueError("--snapshot-key requires --snapshot")
+        loaded = load_history(
+            [Path(path) for path in args.history_dir],
+            root=args.root,
+            suite=args.suite,
+            max_files=args.max_history_files,
+            max_file_bytes=args.max_history_bytes,
+            max_entries=args.max_history_entries,
+        )
     files = _read_file_list(args.list)
     partition = assign_shards(
         files,
@@ -511,15 +624,53 @@ def _cli_select(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cli_snapshot(args: argparse.Namespace) -> int:
+    histories: dict[str, list[Path]] = {}
+    for raw in args.history:
+        name, sep, path_text = raw.partition("=")
+        if not sep or not name.strip() or not path_text:
+            raise ValueError(f"invalid --history entry: {raw!r} (expected NAME=DIR)")
+        suite_name = name.strip()
+        if suite_name in histories:
+            raise ValueError(f"duplicate --history suite name: {suite_name!r}")
+        histories[suite_name] = [Path(path_text)]
+    if not histories:
+        raise ValueError("snapshot requires at least one --history NAME=DIR")
+    snapshot = build_snapshot(
+        histories,
+        root=args.root,
+        suite=args.suite,
+        max_files=args.max_history_files,
+        max_file_bytes=args.max_history_bytes,
+        max_entries=args.max_history_entries,
+    )
+    write_snapshot(args.out, snapshot)
+    for name, suite_payload in snapshot["suites"].items():
+        print(f"snapshot suite {name}: {len(suite_payload['durations'])} file(s), sources_loaded={suite_payload['sources_loaded']} sources_skipped={suite_payload['sources_skipped']} fallback={suite_payload['fallback']}")
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="Measured per-file duration balancing for merge-train test shards")
     sub = parser.add_subparsers(dest="command", required=True)
+
+    snapshot = sub.add_parser("snapshot", help="Merge and sanitise timing history into one snapshot artifact")
+    snapshot.add_argument("--history", action="append", default=[], metavar="NAME=DIR", help="Named timing-history directory (repeatable)")
+    snapshot.add_argument("--out", required=True, help="Write the merged timing snapshot JSON here")
+    snapshot.add_argument("--root", default="", help="Repo-relative working directory the evidence paths are relative to")
+    snapshot.add_argument("--suite", default="python", help="Evidence suite to accept (empty accepts any)")
+    snapshot.add_argument("--max-history-files", type=int, default=DEFAULT_MAX_HISTORY_FILES)
+    snapshot.add_argument("--max-history-bytes", type=int, default=DEFAULT_MAX_HISTORY_BYTES)
+    snapshot.add_argument("--max-history-entries", type=int, default=DEFAULT_MAX_HISTORY_ENTRIES)
+    snapshot.set_defaults(func=_cli_snapshot)
 
     select = sub.add_parser("select", help="Select one shard's files and its ignores")
     select.add_argument("--list", required=True, help="File listing test paths (one per line), or '-' for stdin")
     select.add_argument("--shard", type=int, required=True, help="1-based shard number to select")
     select.add_argument("--total-shards", type=int, required=True)
     select.add_argument("--history-dir", action="append", default=[], help="Directory of train-evidence-*.json timing history")
+    select.add_argument("--snapshot", default="", help="Merged timing snapshot JSON from the plan job")
+    select.add_argument("--snapshot-key", default="", help="Named suite entry to read from --snapshot")
     select.add_argument("--root", default="", help="Repo-relative working directory the selected paths are relative to")
     select.add_argument("--suite", default="python", help="Evidence suite to accept (empty accepts any)")
     select.add_argument("--pin", action="append", default=[], help="Glob=SHARD pin (repeatable)")

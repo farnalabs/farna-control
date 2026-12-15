@@ -315,25 +315,147 @@ def test_integration_pins_preserve_auth_shard_and_exclusion_rules() -> None:
     assert len(measured_non_auth) == len(set(measured_non_auth))
 
 
+def test_snapshot_validation_and_select_argument_errors(tmp_path: Path) -> None:
+    """Malformed snapshots and contradictory select arguments fail loudly, never silently fallback."""
+    with pytest.raises(ValueError, match="invalid snapshot suite name"):
+        ts.build_snapshot({"": []})
+    with pytest.raises(ValueError, match="invalid snapshot suite name"):
+        ts.build_snapshot({"bad=name": []})
+    out = tmp_path / "snapshot.json"
+    assert ts.main(["snapshot", "--out", str(out)]) == 2
+    assert ts.main(["snapshot", "--history", "missing-equals", "--out", str(out)]) == 2
+    assert ts.main(["snapshot", "--history", "a=one", "--history", "a=two", "--out", str(out)]) == 2
+    for name, content in (
+        ("missing.json", None),
+        ("bad.json", "{not-json"),
+        ("nested.json", "[" * 3000 + "]" * 3000),
+        ("schema.json", json.dumps({"schema_version": 999, "suites": {}})),
+        ("suites-list.json", json.dumps({"schema_version": 1, "suites": []})),
+        ("suite-missing.json", json.dumps({"schema_version": 1, "suites": {}})),
+        ("durations-list.json", json.dumps({"schema_version": 1, "suites": {"backend-unit": {"durations": []}}})),
+    ):
+        path = tmp_path / name
+        if content is not None:
+            path.write_text(content, encoding="utf-8")
+        with pytest.raises(ValueError, match="timing snapshot"):
+            ts.load_snapshot(path, "backend-unit")
+    sanitised = tmp_path / "sanitised.json"
+    sanitised.write_text(
+        json.dumps(
+            {
+                "schema_version": 1,
+                "suites": {
+                    "backend-unit": {
+                        "durations": {
+                            "backend/tests/unit/test_ok.py": 2.0,
+                            "backend/tests/unit/test_huge.py": 10**400,
+                            "backend/tests/unit/test_bool.py": True,
+                            "/abs/test_bad.py": 1.0,
+                        },
+                        "sources_loaded": True,
+                        "sources_skipped": -1,
+                        "entries_loaded": "many",
+                    }
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    loaded = ts.load_snapshot(sanitised, "backend-unit", root="backend")
+    assert loaded.durations == {"backend/tests/unit/test_ok.py": 2.0}
+    assert loaded.sources_loaded == 0
+    assert loaded.sources_skipped == 0
+    assert loaded.entries_loaded == 0
+    list_file = tmp_path / "files.txt"
+    list_file.write_text("tests/unit/test_ok.py\n", encoding="utf-8")
+    history = tmp_path / "history"
+    history.mkdir()
+    common = ["select", "--list", str(list_file), "--shard", "1", "--total-shards", "1", "--root", "backend"]
+    assert ts.main([*common, "--snapshot", str(sanitised), "--history-dir", str(history)]) == 2
+    assert ts.main([*common, "--snapshot", str(sanitised)]) == 2
+    assert ts.main([*common, "--snapshot-key", "backend-unit"]) == 2
+
+
+def _job_step(job_name: str, predicate: Any) -> dict[str, Any] | None:
+    workflow = yaml.safe_load(MERGE_VALIDATE.read_text(encoding="utf-8"))
+    job = workflow["jobs"].get(job_name) or {}
+    for step in job.get("steps") or []:
+        if isinstance(step, dict) and predicate(step):
+            return step
+    return None
+
+
+def _needs(job: dict[str, Any]) -> set[str]:
+    raw = job.get("needs") or []
+    if isinstance(raw, str):
+        return {raw}
+    return set(raw)
+
+
 def test_workflow_wires_measured_shards_and_preserves_marker_fixture_rules() -> None:
-    """merge-validate uses bounded main history, keeps markers/fixtures and exact selections."""
+    """merge-validate builds one timing snapshot before shards and keeps markers/fixtures/exact selections."""
     workflow = yaml.safe_load(MERGE_VALIDATE.read_text(encoding="utf-8"))
     jobs = workflow["jobs"]
+    assert jobs["train-shard-plan"]["permissions"] == {"contents": "read", "actions": "read"}
     assert jobs["backend-unit"]["permissions"] == {"contents": "read", "actions": "read"}
     assert jobs["integration"]["permissions"] == {"contents": "read", "actions": "read"}
+    assert jobs["backend-unit"]["strategy"]["matrix"]["shard"] == [1, 2, 3, 4]
+    assert jobs["integration"]["strategy"]["matrix"]["shard"] == [1, 2, 3, 4]
+    plan_run = _load_job_run("train-shard-plan")
     unit_run = _load_job_run("backend-unit")
     integration_run = _load_job_run("integration")
     violation_reasons: list[str] = []
+    violation_reasons.extend(
+        f"train-shard-plan missing {needle!r}"
+        for needle in (
+            "gh run list",
+            "--branch main",
+            "--status success",
+            "--limit 5",
+            "train-evidence-backend-unit-shard-*",
+            "train-evidence-integration-shard-*",
+            "gh run download",
+            "train_shards.py snapshot",
+            '--history "backend-unit=',
+            '--history "integration=',
+            "train-shard-timing.json",
+        )
+        if needle not in plan_run
+    )
+    plan_upload = _job_step(
+        "train-shard-plan",
+        lambda step: str(step.get("uses") or "").startswith("actions/upload-artifact@") and (step.get("with") or {}).get("name") == "train-shard-timing",
+    )
+    if plan_upload is None:
+        violation_reasons.append("train-shard-plan does not upload the train-shard-timing snapshot artifact")
+    else:
+        if plan_upload.get("if") != "always()":
+            violation_reasons.append("train-shard-plan snapshot upload is not if: always()")
+        upload_with = plan_upload.get("with") or {}
+        if upload_with.get("if-no-files-found") != "error":
+            violation_reasons.append("train-shard-plan snapshot upload must fail when the snapshot is missing")
+        if "train-shard-timing.json" not in str(upload_with.get("path") or ""):
+            violation_reasons.append("train-shard-plan snapshot upload path does not name train-shard-timing.json")
+    for job_name in ("backend-unit", "integration"):
+        job = jobs[job_name]
+        if "train-shard-plan" not in _needs(job):
+            violation_reasons.append(f"{job_name} does not depend on train-shard-plan")
+        download_step = _job_step(
+            job_name,
+            lambda step: str(step.get("uses") or "").startswith("actions/download-artifact@") and (step.get("with") or {}).get("name") == "train-shard-timing",
+        )
+        if download_step is None:
+            violation_reasons.append(f"{job_name} does not download the train-shard-timing snapshot artifact")
+        elif "run-id" in (download_step.get("with") or {}):
+            violation_reasons.append(f"{job_name} timing snapshot download is not the current-run artifact (run-id set)")
     violation_reasons.extend(
         f"backend-unit missing {needle!r}"
         for needle in (
             "train_shards.py select",
             "--root backend --suite python",
-            "--history-dir",
-            "--branch main",
-            "--status success",
-            "--limit 5",
-            "train-evidence-backend-unit-shard-*",
+            "--snapshot",
+            "--snapshot-key backend-unit",
+            "train-shard-timing.json",
             "pytest tests/unit/",
             "(^|/)test_[^/]*\\.py$",
         )
@@ -343,11 +465,9 @@ def test_workflow_wires_measured_shards_and_preserves_marker_fixture_rules() -> 
         f"integration missing {needle!r}"
         for needle in (
             "train_shards.py select",
-            "--history-dir",
-            "--branch main",
-            "--status success",
-            "--limit 5",
-            "train-evidence-integration-shard-*",
+            "--snapshot",
+            "--snapshot-key integration",
+            "train-shard-timing.json",
             "--pin 'tests/integration/auth/test_keycloak_*=4'",
             "--pin 'tests/integration/auth/test_oidc_*=4'",
             "--pin 'tests/integration/auth/test_saml_*=4'",
@@ -359,11 +479,141 @@ def test_workflow_wires_measured_shards_and_preserves_marker_fixture_rules() -> 
         )
         if needle not in integration_run
     )
+    for job_name, run_text in (("backend-unit", unit_run), ("integration", integration_run)):
+        for forbidden in ("gh run list", "gh run download", "shard-history"):
+            if forbidden in run_text:
+                violation_reasons.append(f"{job_name} still fetches timing history itself ({forbidden!r}) instead of using the plan snapshot")
+    summary = jobs["summary"]
+    if "train-shard-plan" not in _needs(summary):
+        violation_reasons.append("summary does not depend on train-shard-plan, so a plan failure could be masked as skipped shards")
+    if "R_TRAIN_SHARD_PLAN" not in str(summary):
+        violation_reasons.append("summary does not report the train-shard-plan result")
     raw_workflow = MERGE_VALIDATE.read_text(encoding="utf-8")
     if "git ls-files -- 'tests/unit/'" not in raw_workflow:
         violation_reasons.append("unit selection lost its exhaustive git ls-files selector")
-    if "find tests/unit -type f -name 'test_*.py'" not in raw_workflow:
+    if "find tests/unit -type f -name 'test_*.py' | wc -l" not in raw_workflow and "find tests/unit -type f -name 'test_*.py'" not in raw_workflow:
         violation_reasons.append("unit selection lost its on-disk fixture-file count check")
     if "conftest.py" in unit_run:
         violation_reasons.append("unit selection should not enumerate conftest.py fixture files")
     assert not violation_reasons, "merge-validate shard wiring drifted:\n" + "\n".join(violation_reasons)
+
+
+def test_snapshot_command_merges_sanitises_and_selects_from_one_artifact(tmp_path: Path) -> None:
+    """The plan snapshot merges trusted history once, records empty fallback and drives shard selection."""
+    unit_history = tmp_path / "unit-history"
+    unit_history.mkdir()
+    _write_evidence(
+        unit_history,
+        "train-evidence-unit.json",
+        [_entry("backend/tests/unit/test_a.py", 8.0), _entry("backend/tests/unit/test_b.py", 4.0)],
+    )
+    bad = unit_history / "train-evidence-huge.json"
+    bad.write_text(
+        json.dumps(
+            {
+                "schema_version": 1,
+                "suite": "python",
+                "tests": [{"file": "backend/tests/unit/test_evil.py", "seconds": 10**400, "outcome": "passed"}],
+            }
+        ),
+        encoding="utf-8",
+    )
+    integration_history = tmp_path / "integration-history"
+    integration_history.mkdir()
+    snapshot_file = tmp_path / "plans" / "train-shard-timing.json"
+    rc = ts.main(
+        [
+            "snapshot",
+            "--root",
+            "backend",
+            "--suite",
+            "python",
+            "--history",
+            f"backend-unit={unit_history}",
+            "--history",
+            f"integration={integration_history}",
+            "--out",
+            str(snapshot_file),
+        ]
+    )
+    assert rc == 0
+    snapshot = json.loads(snapshot_file.read_text(encoding="utf-8"))
+    assert snapshot["schema_version"] == ts.SNAPSHOT_SCHEMA_VERSION
+    assert snapshot["suites"]["backend-unit"]["durations"] == {
+        "backend/tests/unit/test_a.py": 8.0,
+        "backend/tests/unit/test_b.py": 4.0,
+    }
+    assert snapshot["suites"]["backend-unit"]["fallback"] is False
+    assert snapshot["suites"]["backend-unit"]["sources_skipped"] >= 1
+    assert snapshot["suites"]["integration"] == {
+        "durations": {},
+        "sources_loaded": 0,
+        "sources_skipped": 0,
+        "entries_loaded": 0,
+        "fallback": True,
+    }
+    files = ["tests/unit/test_a.py", "tests/unit/test_b.py", "tests/unit/test_c.py"]
+    list_file = tmp_path / "files.txt"
+    list_file.write_text("".join(f"{item}\n" for item in files), encoding="utf-8")
+    selected_by_shard: list[str] = []
+    for shard in (1, 2):
+        files_out = tmp_path / f"files-{shard}.txt"
+        ignores_out = tmp_path / f"ignores-{shard}.txt"
+        assert (
+            ts.main(
+                [
+                    "select",
+                    "--list",
+                    str(list_file),
+                    "--shard",
+                    str(shard),
+                    "--total-shards",
+                    "2",
+                    "--root",
+                    "backend",
+                    "--suite",
+                    "python",
+                    "--snapshot",
+                    str(snapshot_file),
+                    "--snapshot-key",
+                    "backend-unit",
+                    "--files-out",
+                    str(files_out),
+                    "--ignores-out",
+                    str(ignores_out),
+                ]
+            )
+            == 0
+        )
+        selected_by_shard.extend(files_out.read_text(encoding="utf-8").splitlines())
+    assert sorted(selected_by_shard) == sorted(files)
+    assert len(set(selected_by_shard)) == len(files)
+
+
+def test_history_skips_huge_integer_and_deeply_nested_json_sources(tmp_path: Path) -> None:
+    """Overflowing numeric values and recursion-bomb JSON are skipped without aborting valid history."""
+    history = tmp_path / "history"
+    history.mkdir()
+    _write_evidence(
+        history,
+        "train-evidence-good.json",
+        [_entry("backend/tests/unit/test_good.py", 3.0)],
+    )
+    (history / "train-evidence-huge-int.json").write_text(
+        json.dumps(
+            {
+                "schema_version": 1,
+                "suite": "python",
+                "tests": [{"file": "backend/tests/unit/test_huge.py", "seconds": 10**400, "outcome": "passed"}],
+            }
+        ),
+        encoding="utf-8",
+    )
+    (history / "train-evidence-nested.json").write_text(
+        '{"schema_version": 1, "suite": "python", "tests": ' + "[" * 3000 + "]" * 3000 + "}",
+        encoding="utf-8",
+    )
+    loaded = ts.load_history([history], root="backend", suite="python")
+    assert loaded.durations == {"backend/tests/unit/test_good.py": 3.0}
+    assert loaded.sources_loaded == 1
+    assert loaded.sources_skipped >= 2
