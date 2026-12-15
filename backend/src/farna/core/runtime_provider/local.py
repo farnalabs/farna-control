@@ -438,12 +438,18 @@ class LocalRuntimeProvider(RuntimeProvider):
             yield item
 
     async def destroy_workspace(self, provider_ref: str) -> None:
-        """Stop any live command for the workspace, then remove its temp dir."""
-        workspace_dir = self._workspaces.pop(provider_ref, None)
-        self._configs.pop(provider_ref, None)
+        """Stop any live command for the workspace, then remove its temp dir.
+
+        State is only forgotten after the wait succeeds: on timeout the
+        registration (workspace path, config and active runs) is kept intact so
+        a retry or ``close()`` can still find and remove the temp directory.
+        """
+        workspace_dir = self._workspaces.get(provider_ref)
         if workspace_dir is None:
+            self._configs.pop(provider_ref, None)
+            self._active_runs.pop(provider_ref, None)
             return
-        active = list(self._active_runs.pop(provider_ref, set()))
+        active = list(self._active_runs.get(provider_ref, set()))
         for abort, _finished in active:
             abort.set()
         if active:
@@ -451,6 +457,9 @@ class LocalRuntimeProvider(RuntimeProvider):
                 await asyncio.wait_for(asyncio.gather(*(finished.wait() for _abort, finished in active)), timeout=_DESTROY_WAIT_TIMEOUT)
             except TimeoutError as exc:
                 raise RuntimeProviderError(f"Refusing to delete workspace {provider_ref}: an active command has not terminated") from exc
+        self._workspaces.pop(provider_ref, None)
+        self._configs.pop(provider_ref, None)
+        self._active_runs.pop(provider_ref, None)
         try:
             await asyncio.to_thread(shutil.rmtree, workspace_dir, ignore_errors=True)
         except asyncio.CancelledError:
@@ -657,13 +666,13 @@ def _build_posix_shell_argv(command: str, host_log: str | None) -> list[str]:
 def _build_windows_shell_argv(workspace_dir: str, command: str, host_log: str | None) -> list[str]:
     """Windows argv: pass the mapped command line directly to ``cmd.exe /d /s /c``.
 
-    No file is written: the encoded-command invocation avoids the
+    No file is written: the direct ``cmd.exe /d /s /c`` command line avoids the
     agent-writable workspace entirely (so there is no fixed wrapper path to
     follow a reparse point, collide between concurrent commands, or leak when a
-    run fails). The executor sets the process cwd to the workspace, so the
-    wrapper does not need a ``cd`` step (and ``cd`` inside an AppContainer can
-    itself be denied). Output is redirected via cmd's parenthesized grouping so
-    the command's exit code is preserved.
+    run fails). The executor sets the process cwd to the workspace, so no
+    ``cd`` step is needed (and ``cd`` inside an AppContainer can itself be
+    denied). Output is redirected via cmd's parenthesized grouping so the
+    command's exit code is preserved.
     """
     _ = workspace_dir
     from farna.core.runtime_provider.process_sandbox import _quote_windows_arg

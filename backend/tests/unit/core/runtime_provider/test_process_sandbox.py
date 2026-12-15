@@ -43,6 +43,13 @@ def _clear_cache() -> None:
     _ps_module._DISCOVERY_CACHE.clear()
 
 
+def _make_executable(path: Path) -> Path:
+    """Mark a fake executor executable on POSIX so resolution accepts it."""
+    if sys.platform != "win32":
+        path.chmod(0o755)
+    return path
+
+
 #: The real executor is resolved from the environment (never hardcoded); the
 #: real-executor proofs skip when it is not supplied so CI is not host-bound.
 REAL_EXECUTOR = os.environ.get("FARNA_CONTROL_MXC_EXECUTOR", "").strip()
@@ -153,6 +160,7 @@ class TestExecutorResolution:
     def test_explicit_env_path_returned(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         fake = tmp_path / "wxc-exec.exe"
         fake.write_text("x", encoding="utf-8")
+        _make_executable(fake)
         monkeypatch.setenv("FARNA_CONTROL_MXC_EXECUTOR", str(fake))
         assert resolve_mxc_executor() == str(fake)
 
@@ -235,6 +243,7 @@ class TestStatusAndEdges:
     def test_peek_discovery_cache_reports_current_executor_entry(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         fake = tmp_path / "wxc-exec.exe"
         fake.write_bytes(b"executor-bytes")
+        _make_executable(fake)
         monkeypatch.setenv("FARNA_CONTROL_MXC_EXECUTOR", str(fake))
         _clear_cache()
         key, _ = _ps_module._cache_key_for(str(fake))
@@ -249,6 +258,7 @@ class TestStatusAndEdges:
     def test_peek_discovery_cache_expired_entry_is_none(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         fake = tmp_path / "wxc-exec.exe"
         fake.write_bytes(b"executor-bytes")
+        _make_executable(fake)
         monkeypatch.setenv("FARNA_CONTROL_MXC_EXECUTOR", str(fake))
         _clear_cache()
         key, _ = _ps_module._cache_key_for(str(fake))
@@ -265,6 +275,8 @@ class TestStatusAndEdges:
         second = tmp_path / "second.exe"
         first.write_bytes(b"one")
         second.write_bytes(b"two-different-size")
+        _make_executable(first)
+        _make_executable(second)
         _clear_cache()
         key, _ = _ps_module._cache_key_for(str(first))
         info = SandboxExecutorInfo(path=str(first), tier="t", needs_dacl_augmentation=False)
@@ -278,6 +290,7 @@ class TestStatusAndEdges:
     async def test_discovery_cache_key_includes_size_and_reprobes_after_ttl(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         fake = tmp_path / "wxc-exec.exe"
         fake.write_bytes(b"one")
+        _make_executable(fake)
         monkeypatch.setenv("FARNA_CONTROL_MXC_EXECUTOR", str(fake))
         _clear_cache()
         calls: list[str] = []
@@ -315,6 +328,7 @@ class TestStatusAndEdges:
     async def test_discover_without_cache_always_probes(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         fake = tmp_path / "wxc-exec.exe"
         fake.write_bytes(b"one")
+        _make_executable(fake)
         monkeypatch.setenv("FARNA_CONTROL_MXC_EXECUTOR", str(fake))
         _clear_cache()
         calls: list[str] = []
@@ -461,7 +475,7 @@ class TestProbeAndRunEdgeCases:
 
         monkeypatch.setattr(_ps_module.asyncio, "create_subprocess_exec", _proc)
         with pytest.raises(SandboxExecutorUnavailableError, match="unexpected probe shape"):
-            await _ps_module._run_probe("array-json-exec")
+            await _ps_module._run_probe("array-json-exec", platform="win32")
 
     async def test_probe_passes_scrubbed_executor_env(self, monkeypatch: pytest.MonkeyPatch) -> None:
         captured: dict[str, object] = {}
@@ -473,7 +487,7 @@ class TestProbeAndRunEdgeCases:
         monkeypatch.setenv("FERNET_KEY", "SEEDED_FERNET_SECRET_ZZZ")
         monkeypatch.setenv("DATABASE_URL", "postgres://SEEDED_DB_ZZZ")
         monkeypatch.setattr(_ps_module.asyncio, "create_subprocess_exec", _proc)
-        await _ps_module._run_probe("fake-exec")
+        await _ps_module._run_probe("fake-exec", platform="win32")
         env = captured.get("env")
         assert isinstance(env, dict)
         assert "FERNET_KEY" not in env

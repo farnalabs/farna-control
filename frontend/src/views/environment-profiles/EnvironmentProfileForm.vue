@@ -347,8 +347,9 @@ const formTierLabel = computed(() => {
 })
 
 // Provider options offered by the form. The backend provider_type vocabulary
-// (FAR-1051) is local_docker / e2b / kubernetes; `local` and `runner_docker`
-// are system-seeded and not offered for manual creation.
+// (FAR-1051) is local_docker / e2b / kubernetes; FAR-3279 adds the OS-sandboxed
+// `local` option for manual creation, while `runner_docker` remains
+// system-seeded and is not offered here.
 const providerTypeOptions = computed(() => [
   { value: 'local', label: t('views.EnvironmentProfileForm.local_os_sandbox') },
   { value: 'local_docker', label: t('views.EnvironmentProfileForm.local_docker') },

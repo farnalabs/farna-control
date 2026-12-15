@@ -682,14 +682,24 @@ class TestCoverageEdgePaths:
         monkeypatch.setattr(local_mod, "_DESTROY_WAIT_TIMEOUT", 0.01)
         ref = await provider.create_workspace(spec)
         workspace_dir = provider._workspaces[ref]
+        config = provider._configs[ref]
         abort = asyncio.Event()
         finished = asyncio.Event()
         provider._active_runs.setdefault(ref, set()).add((abort, finished))
         try:
             with pytest.raises(RuntimeProviderError, match="Refusing to delete workspace"):
                 await provider.destroy_workspace(ref)
+            assert abort.is_set()
             assert await Path(workspace_dir).exists()
-            assert not provider._workspaces
+            assert provider._workspaces.get(ref) == workspace_dir
+            assert provider._configs.get(ref) == config
+            assert (abort, finished) in provider._active_runs.get(ref, set())
+            finished.set()
+            await provider.destroy_workspace(ref)
+            assert ref not in provider._workspaces
+            assert ref not in provider._configs
+            assert ref not in provider._active_runs
+            assert not await Path(workspace_dir).exists()
         finally:
             finished.set()
             shutil.rmtree(workspace_dir, ignore_errors=True)
