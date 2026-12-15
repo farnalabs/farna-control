@@ -1182,6 +1182,30 @@ def effective_feature_flags(
     return [flag for flag, _resolution in effective_flag_resolutions(plan_ctx, org_overrides)]
 
 
+async def _read_entity_settings(
+    session: Any,
+    load_row: Callable[[Any], Awaitable[Any]],
+    settings_attr: str,
+) -> tuple[Any, Any]:
+    """Load the entity row and its settings mapping inside one open transaction."""
+    entity = await load_row(session)
+    settings = getattr(entity, settings_attr, None) if entity is not None else None
+    return entity, settings
+
+
+def _override_value_from_settings(settings: Any, flag_name: str) -> bool | None:
+    """Read one flag's stored override as a server-flag boolean, or ``None``."""
+    if not settings:
+        return None
+    overrides = settings.get("feature_overrides", {})
+    if flag_name not in overrides:
+        return None
+    position = position_from_stored(overrides[flag_name])
+    if position is None:
+        return None
+    return position != FLAG_POSITION_OFF
+
+
 class FeatureFlagRegistry:
     """Knows all feature flags and derives active status from granted ENTITLEMENTS.
 
@@ -1601,18 +1625,12 @@ class FeatureFlagRegistry:
                     # Test doubles may expose an async ``in_transaction``; await it.
                     in_transaction = await in_transaction
                 if in_transaction:
-                    entity = await load_row(session)
-                    settings = getattr(entity, settings_attr, None) if entity is not None else None
+                    entity, settings = await _read_entity_settings(session, load_row, settings_attr)
                 else:
                     async with session.begin():
-                        entity = await load_row(session)
-                        settings = getattr(entity, settings_attr, None) if entity is not None else None
-                if entity and settings:
-                    overrides = settings.get("feature_overrides", {})
-                    if flag_name in overrides:
-                        position = position_from_stored(overrides[flag_name])
-                        if position is not None:
-                            return position != FLAG_POSITION_OFF
+                        entity, settings = await _read_entity_settings(session, load_row, settings_attr)
+                if entity:
+                    return _override_value_from_settings(settings, flag_name)
         except asyncio.CancelledError:
             raise
         except Exception:

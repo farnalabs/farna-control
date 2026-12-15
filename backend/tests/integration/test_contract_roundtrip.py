@@ -1050,6 +1050,19 @@ CONTRACT_SAMPLED_ROUTES: tuple[dict[str, str], ...] = (
         "operation_id": "get_feature_flag_api_v1_admin_feature_flags__flag_name__get",
     },
     {
+        # FAR-3345 changed both org-override handlers (three-position write and
+        # the canonical position read). They serve an inline ``dict[str, Any]``
+        # body, so pin the wire shape purely deterministically here.
+        "path": "/api/v1/admin/feature-flags/{flag_name}/org-override",
+        "method": "get",
+        "operation_id": "get_org_flag_override_api_v1_admin_feature_flags__flag_name__org_override_get",
+    },
+    {
+        "path": "/api/v1/admin/feature-flags/{flag_name}/org-override",
+        "method": "put",
+        "operation_id": "set_org_flag_override_api_v1_admin_feature_flags__flag_name__org_override_put",
+    },
+    {
         # FAR-3341 changed ``get_org_mcp_authority`` to compose the flag through
         # the single resolver. Its response shape is deterministic
         # (``McpAuthorityResponse``), so pin it here against the named model.
@@ -2261,6 +2274,13 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
     "/api/v1/admin/feature-flags/{flag_name}/instance-availability": {
         "name": "sso",
         "available": True,
+    },
+    # FAR-3345: both org-override handlers serve the same inline two-key body
+    # (legacy boolean + canonical position), so one representative payload pins
+    # the deterministic contract for GET and PUT.
+    "/api/v1/admin/feature-flags/{flag_name}/org-override": {
+        "override": True,
+        "position": "available",
     },
     "/api/v1/plan": {
         "license": {"tier": "community"},
