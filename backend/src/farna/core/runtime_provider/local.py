@@ -405,7 +405,7 @@ class LocalRuntimeProvider(RuntimeProvider):
                 result = await self._run_in_sandbox(workspace_dir, command, config=config, cmd_timeout=cmd_timeout, abort_event=abort)
             except (SandboxExecutorUnavailableError, RuntimeProviderError) as exc:
                 process.error = str(exc)
-            except Exception as exc:  # pragma: no cover - defensive
+            except Exception as exc:
                 process.error = f"{type(exc).__name__}: {exc}"
             else:
                 if result.stdout:
@@ -632,7 +632,7 @@ class LocalRuntimeProvider(RuntimeProvider):
                 raise
             except asyncio.CancelledError:
                 raise
-            except Exception as exc:  # pragma: no cover - defensive
+            except Exception as exc:
                 _log.exception("LocalRuntimeProvider sandbox exec failed")
                 duration = int((time.monotonic() - start) * 1000)
                 return ExecResult(exit_code=-1, stdout="", stderr=f"Command execution failed: {type(exc).__name__}: {exc}", duration_ms=duration)
