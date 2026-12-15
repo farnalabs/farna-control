@@ -701,9 +701,10 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
       # FAR-3268: tests/unit/scripts/test_verify_release_checksums.py runs the
-      # shipped release-checksum verifier against a committed fixture, and FAILS
-      # (never skips) in CI when minisign is absent. Install the same pinned
-      # binary the release signer uses, so the auditor script is proven here.
+      # shipped release-checksum verifier against a committed fixture and skips
+      # with an explicit reason when minisign is absent (so a merge train using
+      # main's workflow copy cannot deadlock). Install the same pinned binary
+      # the release signer uses, so the auditor script is proven here.
       - name: Install the pinned minisign verifier
         if: needs.changes.outputs.backend != 'false'
         uses: ./.github/actions/sign-release-checksums
@@ -1266,9 +1267,9 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
       # FAR-3268: the changed test modules can include
-      # tests/unit/scripts/test_verify_release_checksums.py, which FAILS (never
-      # skips) in CI when minisign is absent, so install the pinned binary here
-      # too - as backend-affected-tests and merge-validate.yml do.
+      # tests/unit/scripts/test_verify_release_checksums.py, which skips with an
+      # explicit reason when minisign is absent, so install the pinned binary
+      # here too - as backend-affected-tests and merge-validate.yml do.
       - name: Install the pinned minisign verifier
         uses: ./.github/actions/sign-release-checksums
       - uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78
