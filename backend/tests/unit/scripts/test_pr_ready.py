@@ -730,6 +730,33 @@ def test_workflow_mutation_diff_shell_comments_and_parent_script(tmp_path):
     assert not report.blockers
 
 
+def test_script_candidates_preserve_relative_prefixes_and_extensions():
+    line = "python ./scripts/root.py && bash ../scripts/nested.sh && pwsh .github/scripts/check.ps1 && python backend/scripts/longer.py && pytest tests/unit/scripts/test_missing.py"
+
+    assert mod._script_candidates(line, "") == [
+        "./scripts/root.py",
+        "../scripts/nested.sh",
+        ".github/scripts/check.ps1",
+    ]
+
+
+def test_script_candidates_ignore_pathological_non_matching_token():
+    line = "python scripts/" + "a." * 4000 + "txt"
+
+    assert not mod._script_candidates(line, "")
+
+
+def test_workflow_handles_pathological_non_matching_script_like_line(tmp_path):
+    _write(tmp_path, "scripts/ok.py", _OK_SCRIPT)
+    noisy = "scripts/" + "a." * 2000 + "txt"
+    workflow = _write_workflow(tmp_path, f"python {noisy} ./scripts/ok.py")
+    report = _report(tmp_path)
+
+    mod.check_workflow_contracts(tmp_path, [workflow], report)
+
+    assert not report.blockers
+
+
 # ---------------------------------------------------------------------------
 # Shared state at the writer
 # ---------------------------------------------------------------------------
