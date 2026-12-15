@@ -4,6 +4,7 @@ prd: 7.7
 adr: []
 code:
   - backend/src/farna/core/egress_broker.py
+  - backend/src/farna/api/routes/egress_broker.py
   - backend/src/farna/core/egress_metrics.py
   - backend/src/farna/core/pipeline_engine/node_sandbox_commands.py
   - backend/src/farna/core/pipeline_engine/node_runner.py
@@ -11,24 +12,29 @@ code:
   - backend/src/farna/core/runtime_provider/docker.py
   - backend/src/farna/core/runtime_provider/k8s.py
 unit-tests:
+  - backend/tests/unit/api/test_egress_broker_proxy.py
   - backend/tests/unit/core/test_egress_broker.py
   - backend/tests/unit/core/test_egress_metrics.py
   - backend/tests/unit/core/pipeline_engine/test_runner_binding_env_injection.py
   - backend/tests/integration/test_egress_broker_base_cell.py
 bdd: []
 depends-on: []
-status: covered
+status: partial
 ---
 
 # Egress Broker Tokens
 
 The control-plane egress broker mints an opaque, short-lived, audience-bound
 token for each run. The job container receives only that token; provider
-credentials stay host-side on the broker and never enter the container
-environment, mounted files or visible configuration. Token verification denies
-reuse from another run, from the wrong audience and after expiry, recording
-each denial in the broker ledger, the structured log and the denied-token
-metric.
+credentials are sealed inside the authenticated-encryption token payload and
+stay host-side — they never enter the container environment, mounted files or
+visible configuration. The production consumer is the control-plane proxy
+route ``POST /api/v1/egress/broker/{run_id}/proxy/{upstream_path:path}``: it
+verifies the presented token against the run, the ``model-egress`` audience
+and expiry, resolves the host-side credential and injects it on the outbound
+upstream request. Token verification denies reuse from another run, from the
+wrong audience and after expiry, recording each denial in the bounded broker
+ledger, the structured log and the denied-token metric.
 
 ## Behaviors
 
@@ -40,3 +46,11 @@ metric.
 - [x] Broker tokens are scoped to run and audience, expire, and cannot be
       replayed by another run or audience; each denial is recorded
       <!-- behaviour: egress-broker-02 | tests: backend/tests/unit/core/test_egress_broker.py::test_broker_token_replay_is_denied_and_recorded_for_run_audience_and_expiry -->
+- [x] The control-plane broker consumer redeems the per-run token on the
+      mediated proxy path and injects the host-side provider credential; a
+      token minted by one broker process is redeemable by a restarted or fresh
+      broker process, and a denied replay is rejected by the consumer route
+      <!-- behaviour: egress-broker-03 | tests: backend/tests/unit/api/test_egress_broker_proxy.py::test_minted_token_is_redeemed_and_host_credential_injected, backend/tests/unit/api/test_egress_broker_proxy.py::test_replayed_wrong_audience_and_expired_tokens_are_denied_and_recorded, backend/tests/unit/core/test_egress_broker.py::test_host_credentials_resolve_across_broker_instances_and_after_restart -->
+- [ ] Full model-egress mediation (all endpoints, endpoint profiles and general
+      egress) — deferred to EGRESS-02 / EGRESS-03 / EGRESS-04.
+      <!-- behaviour: egress-broker-04 | tests: -->

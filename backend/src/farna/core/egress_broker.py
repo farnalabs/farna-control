@@ -1,9 +1,13 @@
 """Control-plane egress broker tokens and container credential guard.
 
 The broker mints an opaque, short-lived, audience-bound token for a single run.
-The job container receives only that token; provider credentials stay host-side
-on the broker, keyed by the token, and never enter the container environment,
-mounted files or visible configuration.
+The job container receives only that token; provider credentials are sealed
+inside the authenticated-encryption token payload (readable only by a broker
+holding the signing key) and injected host-side by the production proxy
+consumer, so they never enter the container environment, mounted files or
+visible configuration. Because the credential is carried in the encrypted token
+rather than a process-local dict, any broker process (or a restarted broker)
+sharing the signing key can verify and redeem it.
 """
 
 from __future__ import annotations
@@ -16,10 +20,12 @@ import os
 import re
 import threading
 import uuid
+from collections import deque
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import Any, cast
+from urllib.parse import quote
 
 from cryptography.fernet import Fernet, InvalidToken
 
@@ -29,13 +35,37 @@ _log = logging.getLogger(__name__)
 
 __all__ = [
     "EGRESS_TOKEN_DENIAL_REASONS",
+    "build_egress_broker_proxy_base_url",
+    "build_opencode_egress_config",
     "inspect_container_snapshot_for_provider_credentials",
     "reset_default_egress_broker",
+    "select_provider_credential",
 ]
 
 EGRESS_AUDIENCE_MODEL = "model-egress"
 EGRESS_BROKER_TOKEN_ENV = "FARNA_CONTROL_EGRESS_BROKER_TOKEN"
 EGRESS_BROKER_AUDIENCE_ENV = "FARNA_CONTROL_EGRESS_BROKER_AUDIENCE"
+EGRESS_BROKER_URL_ENV = "FARNA_CONTROL_EGRESS_BROKER_URL"
+EGRESS_BROKER_PROXY_PATH_TEMPLATE = "/api/v1/egress/broker/{run_id}/proxy"
+
+#: Upper bound on the in-memory denial ledger (the authoritative record is the
+#: structured log + denied-token metric + optional denial_sink). Entries also
+#: age out after the retention window.
+MAX_RECORDED_DENIALS = 500
+DENIAL_RETENTION_SECONDS = 3600
+
+#: Credential selection priority for the mediated model proxy. Recognised
+#: provider credential env names are injected; anything unrecognised is ignored.
+_CREDENTIAL_PRIORITY: tuple[str, ...] = (
+    "OPENCODE_API_KEY",
+    "FARNA_CONTROL_OPENCODE_API_KEY",
+    "OPENAI_API_KEY",
+    "ANTHROPIC_API_KEY",
+    "GEMINI_API_KEY",
+    "OPENROUTER_API_KEY",
+    "DEEPSEEK_API_KEY",
+    "GROQ_API_KEY",
+)
 
 DEFAULT_EGRESS_TOKEN_TTL_SECONDS = 900
 MAX_EGRESS_TOKEN_TTL_SECONDS = 3600
@@ -265,7 +295,12 @@ class IssuedEgressToken:
 
 @dataclass(frozen=True)
 class EgressTokenClaims:
-    """Verified claims carried inside an encrypted broker token."""
+    """Verified claims carried inside an encrypted broker token.
+
+    ``host_credentials`` is excluded from repr and equality so a provider
+    credential sealed in the token is never rendered in a log line or a test
+    failure message.
+    """
 
     token_id: str
     run_id: str
@@ -274,6 +309,7 @@ class EgressTokenClaims:
     issued_at: datetime
     expires_at: datetime
     host_credentials_expected: bool = False
+    host_credentials: Mapping[str, str] = field(default_factory=dict, repr=False, compare=False)
 
 
 class EgressTokenBroker:
@@ -289,8 +325,7 @@ class EgressTokenBroker:
         self._signing_key = signing_key
         self._clock = clock or _utc_now
         self._denial_sink = denial_sink
-        self._denials: list[EgressTokenDenial] = []
-        self._host_credentials: dict[str, tuple[datetime, dict[str, str]]] = {}
+        self._denials: deque[EgressTokenDenial] = deque(maxlen=MAX_RECORDED_DENIALS)
         self._fernet_cache: Fernet | None = None
         self._lock = threading.Lock()
 
@@ -342,12 +377,10 @@ class EgressTokenBroker:
             "iat": issued_at.timestamp(),
             "exp": expires_at.timestamp(),
         }
+        if host_credentials:
+            payload["hcred"] = {str(key): str(value) for key, value in host_credentials.items()}
         encrypted = self._fernet().encrypt(json.dumps(payload, separators=(",", ":"), sort_keys=True).encode("utf-8"))
         token = _TOKEN_PREFIX + encrypted.decode("ascii")
-        with self._lock:
-            self._prune_expired_host_credentials(issued_at)
-            if host_credentials:
-                self._host_credentials[token_id] = (expires_at, {str(key): str(value) for key, value in host_credentials.items()})
         return IssuedEgressToken(
             token=token,
             token_id=token_id,
@@ -389,12 +422,24 @@ class EgressTokenBroker:
         issued_raw = payload.get("iat")
         expires_raw = payload.get("exp")
         host_credentials_expected = payload.get("hcr", False)
+        raw_host_credentials = payload.get("hcred")
+        valid_host_credentials = False
+        if host_credentials_expected is True:
+            if isinstance(raw_host_credentials, Mapping) and raw_host_credentials:
+                valid_host_credentials = True
+                for key, value in raw_host_credentials.items():
+                    if not isinstance(key, str) or not isinstance(value, str):
+                        valid_host_credentials = False
+                        break
+        elif raw_host_credentials in (None, {}):
+            valid_host_credentials = True
         valid_claims = (
             payload.get("v") == _PAYLOAD_VERSION
             and isinstance(token_id, str)
             and presented_run is not None
             and presented_audience is not None
             and isinstance(host_credentials_expected, bool)
+            and valid_host_credentials
             and not isinstance(issued_raw, bool)
             and isinstance(issued_raw, (int, float))
             and not isinstance(expires_raw, bool)
@@ -450,6 +495,9 @@ class EgressTokenBroker:
                 occurred_at=current,
             )
             raise EgressTokenDeniedError(denial)
+        sealed_credentials: dict[str, str] = {}
+        if host_credentials_expected is True and isinstance(raw_host_credentials, Mapping):
+            sealed_credentials = {str(key): str(value) for key, value in raw_host_credentials.items()}
         return EgressTokenClaims(
             token_id=cast("str", token_id),
             run_id=presented_run,
@@ -458,6 +506,7 @@ class EgressTokenBroker:
             issued_at=issued_at,
             expires_at=expires_at,
             host_credentials_expected=host_credentials_expected,
+            host_credentials=sealed_credentials,
         )
 
     def resolve_host_credentials(
@@ -469,24 +518,22 @@ class EgressTokenBroker:
         now: datetime | None = None,
     ) -> dict[str, str]:
         claims = self.verify_token(token, run_id=run_id, audience=audience, now=now)
-        with self._lock:
-            entry = self._host_credentials.get(claims.token_id)
-        if entry is None:
-            if claims.host_credentials_expected:
-                raise EgressBrokerUnavailableError("egress broker host credentials are unavailable for token")
+        if not claims.host_credentials_expected:
             return {}
-        return dict(entry[1])
+        return dict(claims.host_credentials)
 
     def prune_expired(self, now: datetime | None = None) -> int:
+        """Age out denial-ledger entries; credentials live only inside tokens."""
         current = _as_utc(now or self._clock())
         with self._lock:
-            return self._prune_expired_host_credentials(current)
+            return self._prune_expired_denials(current)
 
-    def _prune_expired_host_credentials(self, now: datetime) -> int:
-        expired = [token_id for token_id, (expires_at, _credentials) in self._host_credentials.items() if expires_at <= now]
-        for token_id in expired:
-            del self._host_credentials[token_id]
-        return len(expired)
+    def _prune_expired_denials(self, now: datetime) -> int:
+        cutoff = now - timedelta(seconds=DENIAL_RETENTION_SECONDS)
+        kept = deque((denial for denial in self._denials if denial.occurred_at >= cutoff), maxlen=MAX_RECORDED_DENIALS)
+        removed = len(self._denials) - len(kept)
+        self._denials = kept
+        return removed
 
     def _decrypt_payload(self, token: str) -> dict[str, Any] | None:
         if not isinstance(token, str) or not token.startswith(_TOKEN_PREFIX) or not _EGRESS_TOKEN_CHARSET.match(token):
@@ -526,6 +573,7 @@ class EgressTokenBroker:
             occurred_at=occurred_at,
         )
         with self._lock:
+            self._prune_expired_denials(occurred_at)
             self._denials.append(denial)
         _log.warning(
             "egress_broker.token_denied",
@@ -603,6 +651,85 @@ def build_container_egress_env(
         EGRESS_BROKER_TOKEN_ENV: issued.token,
         EGRESS_BROKER_AUDIENCE_ENV: issued.audience,
     }
+
+
+def resolve_egress_broker_public_url() -> str:
+    """Resolve the control-plane base URL job containers use to reach the broker."""
+    try:
+        from farna.core.runtime_config.key_bridge import get_public_url
+        from farna.settings import get_settings
+
+        resolved = str(get_public_url(get_settings()) or "")
+    except Exception:
+        resolved = ""
+    if not resolved:
+        resolved = os.environ.get("FARNA_CONTROL_PUBLIC_URL", "") or "http://localhost:8000"
+    return resolved.rstrip("/")
+
+
+def build_egress_broker_proxy_base_url(run_id: str | uuid.UUID, public_url: str) -> str:
+    """Return the run-scoped broker proxy base URL the job container calls."""
+    run_value = _required_text(run_id, "run_id")
+    base = _required_text(public_url, "public_url").rstrip("/")
+    path = EGRESS_BROKER_PROXY_PATH_TEMPLATE.format(run_id=quote(run_value, safe=""))
+    return f"{base}{path}"
+
+
+def select_provider_credential(credentials: Mapping[str, str]) -> tuple[str, str] | None:
+    """Pick the host-side provider credential to inject for a mediated call.
+
+    Only recognised provider-credential env names are eligible; an arbitrary
+    binding target is never forwarded to an upstream provider. Returns
+    ``(env_name, value)`` or ``None`` when no provider credential is bound.
+    """
+    cleaned = {str(key): str(value) for key, value in credentials.items() if value}
+    for name in _CREDENTIAL_PRIORITY:
+        if name in cleaned and is_provider_credential_env_name(name):
+            return name, cleaned[name]
+    for name in sorted(cleaned):
+        if is_provider_credential_env_name(name):
+            return name, cleaned[name]
+    return None
+
+
+def build_opencode_egress_config(
+    *,
+    broker_proxy_base_url: str,
+    token: str,
+    existing_content: str | None = None,
+) -> str:
+    """Build the OPENCODE_CONFIG_CONTENT routing OpenCode through the broker.
+
+    The provider's ``baseURL`` points at the run-scoped control-plane broker
+    proxy and its ``apiKey`` is the opaque per-run broker token (never a
+    provider key). Any existing JSON config content is preserved and only the
+    provider endpoint options are overlaid.
+    """
+    merged: dict[str, Any] = {}
+    if existing_content:
+        try:
+            parsed = json.loads(existing_content)
+        except (TypeError, ValueError):
+            parsed = None
+        if isinstance(parsed, dict):
+            merged = parsed
+    providers = merged.get("provider")
+    if not isinstance(providers, dict):
+        providers = {}
+        merged["provider"] = providers
+    base_url = f"{broker_proxy_base_url.rstrip('/')}/v1"
+    for provider_id in ("opencode-go", "opencode"):
+        entry = providers.get(provider_id)
+        if not isinstance(entry, dict):
+            entry = {}
+            providers[provider_id] = entry
+        options = entry.get("options")
+        if not isinstance(options, dict):
+            options = {}
+            entry["options"] = options
+        options["baseURL"] = base_url
+        options["apiKey"] = token
+    return json.dumps(merged, separators=(",", ":"), sort_keys=True)
 
 
 def is_provider_credential_env_name(name: str | None) -> bool:

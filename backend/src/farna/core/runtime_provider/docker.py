@@ -436,6 +436,7 @@ class DockerRuntimeProvider(RuntimeProvider):
         assert_no_provider_credentials_in_container(
             environment=spec.labels,
             configuration={"labels": workspace_labels, "image": image, "network_mode": network_mode},
+            secret_values=spec.secret_values,
         )
 
         # FAR-1036: log when root-user opt-out is used.

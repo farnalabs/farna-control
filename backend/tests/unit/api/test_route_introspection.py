@@ -169,6 +169,7 @@ EXEMPT: dict[tuple[str, str], str] = {
     # deploy workflow calls it), so a permission tag cannot gate it — the same
     # shared-secret channel as SCIM/webhooks.
     ("POST", "/api/v1/deployment/drain"): "deploy drain shared-secret Bearer channel",
+    ("POST", "/api/v1/egress/broker/{run_id}/proxy/{upstream_path:path}"): "egress broker token (per-run bearer token verified by the broker)",
     # admin.py user/team/publisher/purge/retention routes: inline org_role==admin
     # checks in the handler (gated but not tagged). Tracked for conversion to
     # require_permission dependencies in a follow-up sweep.

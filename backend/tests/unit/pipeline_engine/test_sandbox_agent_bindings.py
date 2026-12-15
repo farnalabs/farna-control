@@ -343,6 +343,35 @@ async def test_e2b_dispatch_rejects_provider_key_in_context_files_before_upload(
     sandbox.files.write.assert_not_awaited()
 
 
+async def test_e2b_dispatch_rejects_provider_key_in_agent_commands_before_create() -> None:
+    """Negative seed: a provider key seeded into agent_commands never reaches the sandbox."""
+    node_def: dict[str, Any] = {
+        "id": str(uuid.uuid4()),
+        "node_type": "sandbox_agent",
+        "position": {"x": 0, "y": 0},
+        "template_id": "opencode",
+        "mode": "llm",
+        "agent_commands": ["OPENAI_API_KEY=seeded-provider-key opencode run --auto"],
+        "agent_prompt": "Do the thing",
+        "agent_id": _AGENT_ID,
+    }
+    fn = make_sandbox_agent_fn(node_def)
+    sandbox = _script_sandbox_mock()
+
+    with (
+        patch("e2b.AsyncSandbox.create", new=AsyncMock(return_value=sandbox)) as create_mock,
+        patch(
+            "farna.core.runner_bindings.resolve_agent_bindings",
+            new=AsyncMock(return_value={"OPENCODE_API_KEY": "seeded-provider-key"}),
+        ),
+    ):
+        result = await fn(_run_state())
+
+    assert result["telemetry"]["status"] == "failed"
+    assert result["telemetry"]["error_type"] == "ProviderCredentialLeakError"
+    create_mock.assert_not_called()
+
+
 async def test_e2b_dispatch_rejects_provider_key_in_node_env_before_exec(caplog: pytest.LogCaptureFixture) -> None:
     """Negative seed: a provider key in node env_vars fails closed before exec."""
     node_def: dict[str, Any] = {

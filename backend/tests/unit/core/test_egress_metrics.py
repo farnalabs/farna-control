@@ -88,6 +88,29 @@ class TestEgressMetricsRecords:
             egress_metrics.record_broker_token_denied("wrong_run")
         counters["farna_egress_broker_token_denied_total"].add.assert_called_once_with(1, attributes={"reason": "wrong_run"})
 
+    def test_init_is_idempotent_when_all_handles_present(self) -> None:
+        meter, _counters = _storage_meter()
+        with patch.object(egress_metrics, "_get_meter", return_value=meter):
+            egress_metrics.record_pinned("github", "api.github.com")
+            egress_metrics._init()
+        assert meter.create_counter.call_count == 3
+
+    def test_broker_token_denied_counter_creation_failure_is_swallowed(self) -> None:
+        meter = MagicMock()
+        created: list[str] = []
+
+        def mk_counter(name: str, *, description: str = "", unit: str = "1") -> MagicMock:
+            created.append(name)
+            if name == "farna_egress_broker_token_denied_total":
+                raise RuntimeError("instrument unsupported")
+            return MagicMock()
+
+        meter.create_counter.side_effect = mk_counter
+        with patch.object(egress_metrics, "_get_meter", return_value=meter):
+            egress_metrics.record_broker_token_denied("expired")
+        assert created == ["modulo_egress_pinned_total", "modulo_egress_rejected_total", "farna_egress_broker_token_denied_total"]
+        assert egress_metrics._broker_token_denied_total is None
+
     def test_noop_when_no_meter_provider(self) -> None:
         with patch.object(egress_metrics, "_get_meter", return_value=None):
             egress_metrics.record_pinned("github", "api.github.com")

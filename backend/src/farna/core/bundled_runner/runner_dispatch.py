@@ -549,6 +549,7 @@ def _workspace_spec_for_dispatch(
     run_uuid: uuid.UUID | None,
     node_egress_policy: str | None = None,
     node_egress_allowlist: list[dict[str, str | int]] | None = None,
+    secret_values: tuple[str, ...] = (),
 ) -> WorkspaceSpec:
     """Build the hardened WorkspaceSpec for a Bundled Runner dispatch.
 
@@ -661,6 +662,7 @@ def _workspace_spec_for_dispatch(
         labels={},
         workspace_metadata={key: value for key, value in metadata.items() if value},
         workspace_network=validated_network,
+        secret_values=tuple(secret_values),
     )
 
 
@@ -1167,6 +1169,7 @@ class _ProvisionRequest:
     rendered_prompt: str
     node_egress_policy: str | None = None
     node_egress_allowlist: list[dict[str, str | int]] | None = None
+    secret_values: tuple[str, ...] = ()
 
 
 async def _provision_workspace(
@@ -1208,6 +1211,7 @@ async def _provision_workspace(
         run_uuid=request.run_uuid,
         node_egress_policy=request.node_egress_policy,
         node_egress_allowlist=request.node_egress_allowlist,
+        secret_values=request.secret_values,
     )
     provider_ref = await provider.create_workspace(spec)
     _emit_script_span_event(
@@ -1961,13 +1965,19 @@ async def run_bundled_runner_node(
             run_id=run_id,
             node_id=node_id,
         )
+        _provider_secret_values = collect_provider_secret_values(resolved_runner_bindings)
         assert_no_provider_credentials_in_container(
             files={
                 **decode_context_files_for_inspection(context_files),
                 "/home/user/prompt.md": rendered_prompt,
                 "/home/user/input.json": input_json,
+                "/home/user/agent_command.sh": rendered_agent_command,
             },
-            secret_values=collect_provider_secret_values(resolved_runner_bindings),
+            configuration={
+                "agent_commands": node_def.get("agent_commands") or [agent_command],
+                "rendered_agent_command": rendered_agent_command,
+            },
+            secret_values=_provider_secret_values,
         )
 
         # DB-atomic dispatch fence (same fenced WHERE as the E2B path).
@@ -1988,6 +1998,7 @@ async def run_bundled_runner_node(
                 rendered_prompt=rendered_prompt,
                 node_egress_policy=node_def.get("egress_policy"),
                 node_egress_allowlist=node_def.get("egress_allowlist"),
+                secret_values=_provider_secret_values,
             ),
         )
         attempt_key = provision.attempt_key

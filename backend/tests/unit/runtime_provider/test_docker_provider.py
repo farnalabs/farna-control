@@ -188,6 +188,30 @@ async def test_create_workspace_refuses_provider_credential_in_env_labels(
     mock_docker_client.containers.create.assert_not_called()
 
 
+async def test_create_workspace_refuses_secret_value_under_neutral_label_name(
+    provider: DockerRuntimeProvider,
+    mock_docker_client: MagicMock,
+) -> None:
+    from farna.core.egress_broker import ProviderCredentialLeakError
+
+    spec = _make_spec(labels={"NEUTRAL": "seeded-provider-key"}, secret_values=("seeded-provider-key",))
+    with pytest.raises(ProviderCredentialLeakError, match="environment"):
+        await provider.create_workspace(spec)
+    mock_docker_client.containers.create.assert_not_called()
+
+
+async def test_create_workspace_refuses_secret_value_in_visible_metadata(
+    provider: DockerRuntimeProvider,
+    mock_docker_client: MagicMock,
+) -> None:
+    from farna.core.egress_broker import ProviderCredentialLeakError
+
+    spec = _make_spec(workspace_metadata={"note": "seeded-provider-key"}, secret_values=("seeded-provider-key",))
+    with pytest.raises(ProviderCredentialLeakError, match="configuration"):
+        await provider.create_workspace(spec)
+    mock_docker_client.containers.create.assert_not_called()
+
+
 async def test_create_workspace_repo_fields_are_ignored_no_clone(
     provider: DockerRuntimeProvider,
     mock_docker_client: MagicMock,

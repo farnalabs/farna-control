@@ -5,6 +5,7 @@ Covers the new lines in ``core/pipeline_engine/node_runner.py``:
 ``_runner_binding_env_profile_id()`` (the Local tier-refusal signal).
 """
 
+import json
 import uuid
 
 import pytest
@@ -12,6 +13,7 @@ import pytest
 from farna.core.egress_broker import (
     EGRESS_BROKER_AUDIENCE_ENV,
     EGRESS_BROKER_TOKEN_ENV,
+    EGRESS_BROKER_URL_ENV,
     ProviderCredentialLeakError,
     default_egress_broker,
     reset_default_egress_broker,
@@ -97,6 +99,8 @@ def test_build_sandbox_envs_no_bindings_still_issues_token():
     assert env["A"] == "b"
     assert EGRESS_BROKER_TOKEN_ENV in env
     assert env[EGRESS_BROKER_AUDIENCE_ENV] == "model-egress"
+    assert EGRESS_BROKER_URL_ENV not in env
+    assert "OPENCODE_CONFIG_CONTENT" not in env
 
 
 def test_build_sandbox_envs_non_script_injects_github_pat_but_no_opencode_provider_key(monkeypatch):
@@ -124,6 +128,27 @@ def test_build_sandbox_envs_non_script_injects_github_pat_but_no_opencode_provid
     )
     assert host_credentials["FARNA_CONTROL_OPENCODE_API_KEY"] == "host-opencode-key"
     assert host_credentials["OPENAI_API_KEY"] == "binding-key"
+    assert EGRESS_BROKER_URL_ENV in env
+    broker_token = env[EGRESS_BROKER_TOKEN_ENV]
+    opencode_config = json.loads(env["OPENCODE_CONFIG_CONTENT"])
+    options = opencode_config["provider"]["opencode-go"]["options"]
+    assert options["apiKey"] == broker_token
+    assert options["baseURL"].endswith("/api/v1/egress/broker/run-3/proxy/v1")
+    assert "host-opencode-key" not in env["OPENCODE_CONFIG_CONTENT"]
+    assert "binding-key" not in env["OPENCODE_CONFIG_CONTENT"]
+
+
+def test_build_sandbox_envs_rejects_provider_key_smuggled_in_opencode_config_content():
+    with pytest.raises(ProviderCredentialLeakError, match="environment"):
+        _build_sandbox_envs(
+            run_id="run-4",
+            pipeline_id="pipe-4",
+            org_id="org-4",
+            input_json="{}",
+            sandbox_mode="llm",
+            env_vars_extra={"OPENCODE_CONFIG_CONTENT": json.dumps({"provider": {"opencode-go": {"options": {"apiKey": "binding-key"}}}})},
+            runner_bindings={"OPENCODE_API_KEY": "binding-key"},
+        )
 
 
 class TestRunnerBindingEnvProfileId:

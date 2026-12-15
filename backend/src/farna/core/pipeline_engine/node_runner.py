@@ -6138,6 +6138,7 @@ async def _sandbox_create_workspace(  # NOSONAR S3776 - one provisioning step; t
     _route_provider: Any,
     _route_image_ref: str | None,
     _resolved_provider: str,
+    secret_values: tuple[str, ...] = (),
 ) -> _SandboxProvisioned:
     """Phase F: create the workspace, wrap its handle and stamp its id.
 
@@ -6191,6 +6192,7 @@ async def _sandbox_create_workspace(  # NOSONAR S3776 - one provisioning step; t
         resource_limits=dict(resource_limits or {}),
         egress_policy=_egress_resolved.policy,
         workspace_metadata=dict(_metadata),
+        secret_values=tuple(secret_values),
     )
     try:
         while True:
@@ -6529,6 +6531,7 @@ class _SandboxMaterialiseRequest:
     context_files: dict[str, str]
     raw_input: Any
     rendered_prompt: str
+    rendered_agent_command: str
     _route_provider: Any
     _route_image_ref: str | None
     _resolved_provider: str
@@ -6568,6 +6571,7 @@ async def _sandbox_provision_and_materialise(
     context_files = request.context_files
     raw_input = request.raw_input
     rendered_prompt = request.rendered_prompt
+    rendered_agent_command = request.rendered_agent_command
     _route_provider = request._route_provider
     _route_image_ref = request._route_image_ref
     _resolved_provider = request._resolved_provider
@@ -6593,6 +6597,11 @@ async def _sandbox_provision_and_materialise(
                 **decode_context_files_for_inspection(context_files),
                 "/home/user/prompt.md": rendered_prompt,
                 "/home/user/input.json": json.dumps(raw_input, default=str),
+                "/home/user/agent_command.sh": rendered_agent_command,
+            },
+            configuration={
+                "agent_commands": node_def.get("agent_commands") or [],
+                "rendered_agent_command": rendered_agent_command,
             },
             secret_values=_provider_secret_values,
         )
@@ -6613,6 +6622,7 @@ async def _sandbox_provision_and_materialise(
             _route_provider=_route_provider,
             _route_image_ref=_route_image_ref,
             _resolved_provider=_resolved_provider,
+            secret_values=_provider_secret_values,
         )
         _dispatch_provider = _provisioned.dispatch_provider
         _sandbox_id = _provisioned.sandbox_id
@@ -9776,6 +9786,7 @@ async def _sandbox_agent_impl(  # NOSONAR S3776 - sandbox root dispatch; delegat
                 context_files=context_files,
                 raw_input=raw_input,
                 rendered_prompt=rendered_prompt,
+                rendered_agent_command=rendered_agent_command,
                 _route_provider=_route_provider,
                 _route_image_ref=_route_image_ref,
                 _resolved_provider=_resolved_provider,

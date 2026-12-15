@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+import json
 import logging
 import os
 from collections.abc import Iterator
@@ -17,6 +18,7 @@ from farna.core import egress_broker
 from farna.core.egress_broker import (
     DENIAL_EXPIRED,
     DENIAL_INVALID_TOKEN,
+    DENIAL_RETENTION_SECONDS,
     DENIAL_WRONG_AUDIENCE,
     DENIAL_WRONG_RUN,
     EGRESS_AUDIENCE_MODEL,
@@ -25,6 +27,7 @@ from farna.core.egress_broker import (
     ERROR_CODE_BROKER_UNAVAILABLE,
     ERROR_CODE_PROVIDER_CREDENTIAL_IN_CONTAINER,
     ERROR_CODE_TOKEN_DENIED,
+    MAX_RECORDED_DENIALS,
     EgressBrokerError,
     EgressBrokerUnavailableError,
     EgressTokenBroker,
@@ -32,6 +35,8 @@ from farna.core.egress_broker import (
     ProviderCredentialLeakError,
     assert_no_provider_credentials_in_container,
     build_container_egress_env,
+    build_egress_broker_proxy_base_url,
+    build_opencode_egress_config,
     collect_provider_secret_values,
     decode_context_files_for_inspection,
     default_egress_broker,
@@ -40,6 +45,7 @@ from farna.core.egress_broker import (
     is_provider_credential_env_name,
     reset_default_egress_broker,
     resolve_egress_token_ttl,
+    select_provider_credential,
 )
 
 _ORG_ID = "11111111-1111-1111-1111-111111111111"
@@ -299,6 +305,8 @@ class TestTokenDenials:
             pytest.param(b'{"v": 1, "jti": "x", "rid": "r", "aud": "a", "iat": true, "exp": 2}', id="boolean-timestamp"),
             pytest.param(b'{"v": 1, "jti": 4, "rid": "r", "aud": "a", "iat": 1, "exp": 2}', id="non-string-jti"),
             pytest.param(b'{"v": 1, "jti": "x", "rid": "r", "aud": "a", "iat": 1, "exp": 2, "hcr": "yes"}', id="non-boolean-hcr"),
+            pytest.param(b'{"v": 1, "jti": "x", "rid": "r", "aud": "a", "iat": 1, "exp": 2, "hcr": true, "hcred": {"OPENAI_API_KEY": 5}}', id="non-string-host-credential"),
+            pytest.param(b'{"v": 1, "jti": "x", "rid": "r", "aud": "a", "iat": 1, "exp": 2, "hcr": false, "hcred": {"OPENAI_API_KEY": "x"}}', id="hcr-false-with-credentials"),
             pytest.param(b'{"v": 1, "jti": "x", "rid": "r", "aud": "a", "iat": 1}', id="missing-expiry"),
         ],
     )
@@ -330,32 +338,88 @@ class TestTokenDenials:
 
 
 class TestTokenHostSideState:
-    def test_prune_expired_removes_expired_host_credentials(self) -> None:
+    def test_host_credentials_resolve_across_broker_instances_and_after_restart(self) -> None:
+        minting_broker = _broker()
+        issued = minting_broker.mint_token(
+            run_id=_RUN_ID,
+            audience=EGRESS_AUDIENCE_MODEL,
+            host_credentials={"OPENAI_API_KEY": _PROVIDER_SECRET},
+        )
+        fresh_broker = EgressTokenBroker(signing_key="unit-test-signing-key", clock=lambda: _NOW)
+
+        resolved = fresh_broker.resolve_host_credentials(
+            issued.token,
+            run_id=_RUN_ID,
+            audience=EGRESS_AUDIENCE_MODEL,
+            now=_NOW + timedelta(seconds=10),
+        )
+
+        assert resolved == {"OPENAI_API_KEY": _PROVIDER_SECRET}
+        assert _PROVIDER_SECRET not in repr(
+            fresh_broker.verify_token(issued.token, run_id=_RUN_ID, audience=EGRESS_AUDIENCE_MODEL, now=_NOW),
+        )
+
+    def test_token_minted_by_one_broker_is_denied_by_another_signing_key(self) -> None:
+        issued = _broker().mint_token(run_id=_RUN_ID, audience=EGRESS_AUDIENCE_MODEL, host_credentials={"OPENAI_API_KEY": _PROVIDER_SECRET})
+        other = EgressTokenBroker(signing_key="a-different-signing-key", clock=lambda: _NOW)
+
+        exc = _deny(other, issued.token, run_id=_RUN_ID, audience=EGRESS_AUDIENCE_MODEL)
+        assert exc.reason == DENIAL_INVALID_TOKEN
+        assert len(other._denials) == 1
+
+    def test_expired_token_cannot_resolve_host_credentials(self) -> None:
         broker = _broker()
-        broker.mint_token(run_id=_RUN_ID, audience=EGRESS_AUDIENCE_MODEL, ttl_seconds=10, host_credentials={"OPENAI_API_KEY": _PROVIDER_SECRET})
+        issued = broker.mint_token(
+            run_id=_RUN_ID,
+            audience=EGRESS_AUDIENCE_MODEL,
+            ttl_seconds=10,
+            host_credentials={"OPENAI_API_KEY": _PROVIDER_SECRET},
+        )
 
-        assert broker.prune_expired(_NOW + timedelta(seconds=5)) == 0
-        assert broker.prune_expired(_NOW + timedelta(seconds=11)) == 1
-        assert broker.prune_expired(_NOW + timedelta(seconds=12)) == 0
+        with pytest.raises(EgressTokenDeniedError) as exc_info:
+            broker.resolve_host_credentials(
+                issued.token,
+                run_id=_RUN_ID,
+                audience=EGRESS_AUDIENCE_MODEL,
+                now=_NOW + timedelta(seconds=11),
+            )
 
-    def test_minting_prunes_previously_expired_host_credentials(self) -> None:
+        assert exc_info.value.reason == DENIAL_EXPIRED
+
+    def test_host_credentials_expected_missing_fails_closed(self) -> None:
+        broker = _broker()
+        payload = {
+            "v": 1,
+            "jti": "token-id",
+            "rid": _RUN_ID,
+            "aud": EGRESS_AUDIENCE_MODEL,
+            "org": None,
+            "hcr": True,
+            "iat": _NOW.timestamp(),
+            "exp": (_NOW + timedelta(seconds=60)).timestamp(),
+        }
+        token = "fecb1_" + broker._fernet().encrypt(json.dumps(payload).encode("utf-8")).decode("ascii")
+
+        exc = _deny(broker, token, run_id=_RUN_ID, audience=EGRESS_AUDIENCE_MODEL)
+        assert exc.reason == DENIAL_INVALID_TOKEN
+
+    def test_minting_prunes_previously_expired_token_but_still_denies_it(self) -> None:
         broker = _broker()
         old = broker.mint_token(run_id=_RUN_ID, audience=EGRESS_AUDIENCE_MODEL, ttl_seconds=10, host_credentials={"OPENAI_API_KEY": _PROVIDER_SECRET})
         broker.mint_token(run_id=_RUN_ID, audience=EGRESS_AUDIENCE_MODEL, ttl_seconds=10, now=_NOW + timedelta(seconds=20))
 
-        assert broker.prune_expired(_NOW + timedelta(seconds=20)) == 0
         exc = _deny(broker, old.token, run_id=_RUN_ID, audience=EGRESS_AUDIENCE_MODEL, now=_NOW + timedelta(seconds=20))
         assert exc.reason == DENIAL_EXPIRED
 
-    def test_host_credentials_expected_missing_fails_closed(self) -> None:
+    def test_denial_ledger_is_bounded_and_expires(self) -> None:
         broker = _broker()
-        issued = broker.mint_token(run_id=_RUN_ID, audience=EGRESS_AUDIENCE_MODEL, host_credentials={"OPENAI_API_KEY": _PROVIDER_SECRET})
-        broker._host_credentials.clear()
+        issued = broker.mint_token(run_id=_OTHER_RUN_ID, audience=EGRESS_AUDIENCE_MODEL)
+        for _ in range(MAX_RECORDED_DENIALS + 5):
+            _deny(broker, issued.token, run_id=_RUN_ID, audience=EGRESS_AUDIENCE_MODEL)
 
-        claims = broker.verify_token(issued.token, run_id=_RUN_ID, audience=EGRESS_AUDIENCE_MODEL)
-        assert claims.host_credentials_expected is True
-        with pytest.raises(EgressBrokerUnavailableError, match="host credentials are unavailable"):
-            broker.resolve_host_credentials(issued.token, run_id=_RUN_ID, audience=EGRESS_AUDIENCE_MODEL)
+        assert len(broker._denials) == MAX_RECORDED_DENIALS
+        assert broker.prune_expired(_NOW + timedelta(seconds=DENIAL_RETENTION_SECONDS + 1)) == MAX_RECORDED_DENIALS
+        assert not broker._denials
 
     def test_build_container_egress_env_fails_closed_when_broker_loses_host_binding(self) -> None:
         class _UnboundBroker(EgressTokenBroker):
@@ -370,6 +434,56 @@ class TestTokenHostSideState:
                 broker=broker,
                 now=_NOW,
             )
+
+
+class TestProxyHelpers:
+    def test_proxy_base_url_is_run_scoped_and_quoted(self) -> None:
+        assert build_egress_broker_proxy_base_url(_RUN_ID, "https://control.example.com/") == f"https://control.example.com/api/v1/egress/broker/{_RUN_ID}/proxy"
+        assert build_egress_broker_proxy_base_url("run/with space", "http://localhost:8000") == "http://localhost:8000/api/v1/egress/broker/run%2Fwith%20space/proxy"
+        with pytest.raises(ValueError, match="run_id must not be empty"):
+            build_egress_broker_proxy_base_url("   ", "http://localhost:8000")
+
+    def test_opencode_config_routes_provider_at_broker_and_preserves_existing_content(self) -> None:
+        rendered = build_opencode_egress_config(
+            broker_proxy_base_url="http://broker.local/api/v1/egress/broker/r1/proxy",
+            token="fecb1_opaque",
+            existing_content=json.dumps({"model": "opencode-go/demo", "provider": {"other": {"npm": "pkg"}}}),
+        )
+        parsed = json.loads(rendered)
+
+        assert parsed["model"] == "opencode-go/demo"
+        assert parsed["provider"]["other"] == {"npm": "pkg"}
+        for provider_id in ("opencode-go", "opencode"):
+            options = parsed["provider"][provider_id]["options"]
+            assert options["baseURL"] == "http://broker.local/api/v1/egress/broker/r1/proxy/v1"
+            assert options["apiKey"] == "fecb1_opaque"
+
+        default_rendered = json.loads(build_opencode_egress_config(broker_proxy_base_url="http://broker.local/proxy", token="tok", existing_content="not-json"))
+        assert default_rendered["provider"]["opencode-go"]["options"]["apiKey"] == "tok"
+        assert json.loads(build_opencode_egress_config(broker_proxy_base_url="http://b/proxy", token="t"))["provider"]["opencode"]["options"]["baseURL"] == "http://b/proxy/v1"
+
+        existing_provider_config = json.dumps(
+            {
+                "provider": {
+                    "opencode-go": {"options": {"baseURL": "old", "extra": "kept"}},
+                    "opencode": {"options": {"apiKey": "old"}},
+                }
+            }
+        )
+        overlaid = json.loads(build_opencode_egress_config(broker_proxy_base_url="http://b/proxy", token="new-token", existing_content=existing_provider_config))
+        assert overlaid["provider"]["opencode-go"]["options"] == {"baseURL": "http://b/proxy/v1", "extra": "kept", "apiKey": "new-token"}
+        assert overlaid["provider"]["opencode"]["options"]["apiKey"] == "new-token"
+
+    def test_select_provider_credential_prefers_known_provider_names(self) -> None:
+        selected = select_provider_credential(
+            {"OPENAI_API_KEY": "openai-key", "OPENCODE_API_KEY": "opencode-key", "ANTHROPIC_API_KEY": "anthropic-key"},
+        )
+        assert selected == ("OPENCODE_API_KEY", "opencode-key")
+
+        assert select_provider_credential({"CUSTOM": "not-provider", "OPENAI_API_KEY": "openai-key"}) == ("OPENAI_API_KEY", "openai-key")
+        assert select_provider_credential({"MISTRAL_API_KEY": "mistral-key"}) == ("MISTRAL_API_KEY", "mistral-key")
+        assert select_provider_credential({"CUSTOM": "not-provider"}) is None
+        assert select_provider_credential({"OPENAI_API_KEY": ""}) is None
 
 
 class TestBrokerUnavailable:

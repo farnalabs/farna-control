@@ -103,9 +103,10 @@ async def _read_log_tail_via_provider(
     arm ignores it entirely (unchanged).
 
     Credential scrubbing: the returned tail is a LIVE WORKSPACE LOG — the
-    sandbox runs with ``GITHUB_TOKEN`` (a PAT) and ``OPENCODE_API_KEY``
-    injected, and agent ``git push``/``clone``/``gh`` output routinely embeds
-    tokenized URLs (``https://x-access-token:<PAT>@github.com/...``). Every
+    sandbox runs with ``GITHUB_TOKEN`` (a PAT) and a per-run egress broker
+    token injected (host-side provider credentials never enter the container),
+    and agent ``git push``/``clone``/``gh`` output routinely embeds tokenized
+    URLs (``https://x-access-token:<PAT>@github.com/...``). Every
     consumer persists this value (``sandbox_log_tail`` on the node telemetry /
     retention markers, and inside the no-output error message), so it is
     masked HERE at the single capture seam with the canonical value masker,

@@ -39,8 +39,13 @@ from farna.core.credential_issuer import (
     default_credential_issuer,
 )
 from farna.core.egress_broker import (
+    EGRESS_BROKER_TOKEN_ENV,
+    EGRESS_BROKER_URL_ENV,
     assert_no_provider_credentials_in_container,
     build_container_egress_env,
+    build_egress_broker_proxy_base_url,
+    build_opencode_egress_config,
+    resolve_egress_broker_public_url,
     resolve_egress_token_ttl,
 )
 from farna.core.guardrails.loop_intercept import (
@@ -1023,14 +1028,22 @@ def _build_sandbox_envs(
         environment=sandbox_envs,
         secret_values=host_provider_credentials.values(),
     )
-    sandbox_envs.update(
-        build_container_egress_env(
-            run_id=run_id,
-            org_id=org_id,
-            ttl_seconds=resolve_egress_token_ttl(sandbox_timeout),
-            provider_credentials=host_provider_credentials or None,
-        )
+    broker_env = build_container_egress_env(
+        run_id=run_id,
+        org_id=org_id,
+        ttl_seconds=resolve_egress_token_ttl(sandbox_timeout),
+        provider_credentials=host_provider_credentials or None,
     )
+    sandbox_envs.update(broker_env)
+    if sandbox_mode != "script":
+        broker_proxy_base = build_egress_broker_proxy_base_url(run_id, resolve_egress_broker_public_url())
+        sandbox_envs[EGRESS_BROKER_URL_ENV] = broker_proxy_base
+        existing_opencode_config = sandbox_envs.get("OPENCODE_CONFIG_CONTENT")
+        sandbox_envs["OPENCODE_CONFIG_CONTENT"] = build_opencode_egress_config(
+            broker_proxy_base_url=broker_proxy_base,
+            token=broker_env[EGRESS_BROKER_TOKEN_ENV],
+            existing_content=existing_opencode_config if isinstance(existing_opencode_config, str) else None,
+        )
     return sandbox_envs
 
 

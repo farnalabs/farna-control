@@ -349,6 +349,11 @@ class WorkspaceSpec:
     # workspace runs as a non-root uid unless the profile explicitly opts
     # in to root.  Used only by the Docker and Kubernetes providers; E2B/Local ignore it.
     allow_root_user: bool = False
+    # Host-side provider credential VALUES the dispatch resolved for this run.
+    # Never injected into the workspace; carried so a provider's container/pod
+    # credential guard can detect a value leak under an arbitrary env or label
+    # name (by value, not only by provider env-var name).
+    secret_values: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)

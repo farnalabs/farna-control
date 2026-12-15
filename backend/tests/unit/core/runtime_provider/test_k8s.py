@@ -384,6 +384,15 @@ class TestCreateWorkspace:
 
         core.create_namespaced_pod.assert_not_awaited()
 
+    async def test_create_refuses_secret_value_under_neutral_label_name(self) -> None:
+        core = AsyncMock()
+        provider = _provider(core=core)
+
+        with pytest.raises(ProviderCredentialLeakError, match="environment"):
+            await provider.create_workspace(_spec(labels={"NEUTRAL": "seeded-provider-key"}, secret_values=("seeded-provider-key",)))
+
+        core.create_namespaced_pod.assert_not_awaited()
+
     async def test_metadata_cannot_restamp_a_reserved_identity_label(self) -> None:
         """Reserved identity keys are stamped AFTER the metadata loop (F2).
 

@@ -482,6 +482,7 @@ class KubernetesRuntimeProvider(RuntimeProvider):
         assert_no_provider_credentials_in_container(
             environment=spec.labels,
             configuration={"labels": labels, "annotations": annotations, "image": image},
+            secret_values=spec.secret_values,
         )
         # Pod Security "restricted" stamps: uid 1001 + non-root unless the
         # profile explicitly opts in to root (Docker parity, FAR-1036). The
