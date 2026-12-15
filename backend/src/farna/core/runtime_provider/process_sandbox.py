@@ -94,6 +94,9 @@ _EXECUTOR_NAME_BY_PLATFORM: dict[str, str] = {
 _DEFAULT_COMMAND_TIMEOUT_SECONDS = 300
 _GRACE_KILL_TIMEOUT = 5
 _WAIT_FOR_EXIT_SECONDS = 10.0
+#: Bound on draining an executor's already-terminated communicate() task before
+#: the run gives up on its stdio and returns empty buffers.
+_COMMUNICATE_DRAIN_TIMEOUT = 2.0
 _PROBE_TIMEOUT_SECONDS = 60
 _DISCOVERY_CACHE_TTL_SECONDS = 30.0
 #: Extra wall-clock headroom over ``policy.command_timeout_seconds`` so the
@@ -282,16 +285,17 @@ class SandboxPolicy:
     extra_env: tuple[tuple[str, str], ...] = ()
 
 
-def platform_executor_name() -> str | None:
+def platform_executor_name(platform: str | None = None) -> str | None:
     """Return the platform executor binary name, or ``None`` if unsupported."""
-    return _EXECUTOR_NAME_BY_PLATFORM.get(sys.platform)
+    return _EXECUTOR_NAME_BY_PLATFORM.get(sys.platform if platform is None else platform)
 
 
-def _platform_containment() -> str:
+def _platform_containment(platform: str | None = None) -> str:
     """Return the concrete ``containment`` backend for this platform."""
-    containment = _CONTAINMENT_BY_PLATFORM.get(sys.platform)
+    target = sys.platform if platform is None else platform
+    containment = _CONTAINMENT_BY_PLATFORM.get(target)
     if containment is None:
-        raise SandboxExecutorUnavailableError(f"The OS sandbox is not supported on platform '{sys.platform}'. Supported platforms are Windows (wxc-exec.exe), Linux (lxc-exec) and macOS (mxc-exec-mac). Use the Docker or E2B runner tier instead.", reason="unusable")
+        raise SandboxExecutorUnavailableError(f"The OS sandbox is not supported on platform '{target}'. Supported platforms are Windows (wxc-exec.exe), Linux (lxc-exec) and macOS (mxc-exec-mac). Use the Docker or E2B runner tier instead.", reason="unusable")
     return containment
 
 
@@ -316,7 +320,7 @@ def _validate_executor_path(candidate: str, *, source: str) -> str:
     return str(path)
 
 
-def resolve_mxc_executor(*, install_root: str | None = None) -> str | None:
+def resolve_mxc_executor(*, install_root: str | None = None, platform: str | None = None) -> str | None:
     """Resolve and validate the executor path, or ``None`` when none is present.
 
     Resolution order (shared with FAR-3318):
@@ -329,12 +333,14 @@ def resolve_mxc_executor(*, install_root: str | None = None) -> str | None:
        (:func:`farna.launcher.upgrade.default_install_root`, i.e.
        ``FARNA_CONTROL_INSTALL_ROOT`` or the launcher default).
     3. ``PATH`` — a system-installed executor.
+
+    ``platform`` (an OS name, default ``sys.platform``) is the injectable seam.
     """
     explicit = (os.environ.get(MXC_EXECUTOR_ENV) or "").strip()
     if explicit:
         return _validate_executor_path(explicit, source=MXC_EXECUTOR_ENV)
 
-    binary = platform_executor_name()
+    binary = platform_executor_name(platform)
     if binary is None:
         return None
     root = install_root if install_root is not None else _default_install_root()
@@ -347,8 +353,8 @@ def resolve_mxc_executor(*, install_root: str | None = None) -> str | None:
     return None
 
 
-def _executor_resolution_trail(*, install_root: str | None = None) -> str:
-    binary = platform_executor_name() or "<unsupported platform>"
+def _executor_resolution_trail(*, install_root: str | None = None, platform: str | None = None) -> str:
+    binary = platform_executor_name(platform) or "<unsupported platform>"
     root = install_root if install_root is not None else _default_install_root()
     steps = [
         f"set {MXC_EXECUTOR_ENV} to the executor path",
@@ -358,7 +364,7 @@ def _executor_resolution_trail(*, install_root: str | None = None) -> str:
     return f"No OS-sandbox executor found on this host (looked for {binary}). Tried: " + "; ".join(steps) + ". Install the MXC executor (packaged with the native install) or bind a Docker or E2B runner profile."
 
 
-async def _capture_executor_command(executor: str, args: list[str], *, context: str) -> tuple[int, bytes, bytes]:
+async def _capture_executor_command(executor: str, args: list[str], *, context: str, platform: str | None = None) -> tuple[int, bytes, bytes]:
     """Run the executor with *args* under the scrubbed launcher environment.
 
     The executor process receives ONLY :func:`_executor_environment` (the same
@@ -366,14 +372,18 @@ async def _capture_executor_command(executor: str, args: list[str], *, context: 
     ``FERNET_KEY`` / ``DATABASE_URL``. A start failure or timeout is a typed
     :class:`SandboxExecutorUnavailableError`; a non-zero exit is returned to the
     caller so it can surface the executor's own stderr.
+
+    ``platform`` (an OS name, default ``sys.platform``) is the injectable seam
+    tests use to exercise the Windows and POSIX branch families on any host.
     """
+    target = sys.platform if platform is None else platform
     spawn_kwargs: dict[str, Any] = {
         "stdin": asyncio.subprocess.DEVNULL,
         "stdout": asyncio.subprocess.PIPE,
         "stderr": asyncio.subprocess.PIPE,
         "env": _executor_environment(),
     }
-    if sys.platform != "win32":
+    if target != "win32":
         spawn_kwargs["start_new_session"] = True
     try:
         proc = await asyncio.create_subprocess_exec(executor, *args, **spawn_kwargs)
@@ -387,7 +397,7 @@ async def _capture_executor_command(executor: str, args: list[str], *, context: 
     return (proc.returncode if proc.returncode is not None else -1), stdout, stderr
 
 
-async def _probe_trivial_execution(executor: str, *, platform_label: str) -> None:
+async def _probe_trivial_execution(executor: str, *, platform_label: str, platform: str | None = None) -> None:
     """Prove the executor can actually run a trivial sandboxed command.
 
     Used on platforms whose executor has no standalone capability flag (macOS,
@@ -401,10 +411,11 @@ async def _probe_trivial_execution(executor: str, *, platform_label: str) -> Non
             SandboxPolicy(workspace_dir=probe_dir, command_timeout_seconds=_PROBE_TIMEOUT_SECONDS),
             ["/bin/sh", "-c", f"printf %s {_MXC_PROBE_MARKER}"],
             container_id=f"modulo-mxc-probe-{uuid.uuid4().hex[:8]}",
+            platform=platform,
         )
         config_path = str(Path(probe_dir) / "probe-request.json")
         await asyncio.to_thread(Path(config_path).write_text, json.dumps(request), encoding="utf-8")
-        returncode, stdout, stderr = await _capture_executor_command(executor, ["--config", config_path], context=f"'{platform_label}' execution probe")
+        returncode, stdout, stderr = await _capture_executor_command(executor, ["--config", config_path], context=f"'{platform_label}' execution probe", platform=platform)
         stdout_text = (stdout or b"").decode("utf-8", errors="replace")
         stderr_detail = (stderr or b"").decode("utf-8", errors="replace").strip()[:300]
         if returncode != 0 or _MXC_PROBE_MARKER not in stdout_text:
@@ -415,9 +426,9 @@ async def _probe_trivial_execution(executor: str, *, platform_label: str) -> Non
             )
 
 
-async def _probe_windows(executor: str) -> dict[str, Any]:
+async def _probe_windows(executor: str, *, platform: str | None = None) -> dict[str, Any]:
     """Windows ``wxc-exec --probe`` emits the AppContainer capability object."""
-    returncode, stdout, stderr = await _capture_executor_command(executor, ["--probe"], context="'--probe'")
+    returncode, stdout, stderr = await _capture_executor_command(executor, ["--probe"], context="'--probe'", platform=platform)
     if returncode != 0:
         detail = (stderr or b"").decode("utf-8", errors="replace").strip()[:300]
         raise SandboxExecutorUnavailableError(f"The OS-sandbox executor '{executor} --probe' exited {returncode}" + (f": {detail}" if detail else "") + ". The executor is unusable on this host; the OS sandbox controls cannot be confirmed.", reason="unusable")
@@ -430,9 +441,9 @@ async def _probe_windows(executor: str) -> dict[str, Any]:
     return parsed
 
 
-async def _probe_linux(executor: str) -> dict[str, Any]:
+async def _probe_linux(executor: str, *, platform: str | None = None) -> dict[str, Any]:
     """Linux ``lxc-exec --available-backends`` plus a trivial execution probe."""
-    returncode, stdout, stderr = await _capture_executor_command(executor, ["--available-backends"], context="'--available-backends'")
+    returncode, stdout, stderr = await _capture_executor_command(executor, ["--available-backends"], context="'--available-backends'", platform=platform)
     if returncode != 0:
         detail = (stderr or b"").decode("utf-8", errors="replace").strip()[:300]
         raise SandboxExecutorUnavailableError(f"The OS-sandbox executor '{executor} --available-backends' exited {returncode}" + (f": {detail}" if detail else "") + ". The executor is unusable on this host; the OS sandbox controls cannot be confirmed.", reason="unusable")
@@ -447,7 +458,7 @@ async def _probe_linux(executor: str) -> dict[str, Any]:
     if bubblewrap is None:
         reported = [str(entry.get("backend")) for entry in entries]
         raise SandboxExecutorUnavailableError(f"The OS-sandbox executor '{executor}' reported no usable bubblewrap containment backend (available: {reported or 'none'}). The executor is unusable on this host.", reason="unusable")
-    await _probe_trivial_execution(executor, platform_label="linux")
+    await _probe_trivial_execution(executor, platform_label="linux", platform=platform)
     warnings = bubblewrap.get("warnings") or []
     tier = bubblewrap.get("tier") or bubblewrap.get("backend") or "bubblewrap"
     return {
@@ -458,9 +469,9 @@ async def _probe_linux(executor: str) -> dict[str, Any]:
     }
 
 
-async def _probe_macos(executor: str) -> dict[str, Any]:
+async def _probe_macos(executor: str, *, platform: str | None = None) -> dict[str, Any]:
     """macOS ``mxc-exec-mac`` has no probe flag; prove via a trivial execution."""
-    await _probe_trivial_execution(executor, platform_label="macos")
+    await _probe_trivial_execution(executor, platform_label="macos", platform=platform)
     return {
         "tier": "seatbelt",
         "needsDaclAugmentation": False,
@@ -469,7 +480,7 @@ async def _probe_macos(executor: str) -> dict[str, Any]:
     }
 
 
-async def _run_probe(executor: str) -> dict[str, Any]:
+async def _run_probe(executor: str, *, platform: str | None = None) -> dict[str, Any]:
     """Run the platform's real discovery probe and return capability evidence.
 
     Each platform uses the CLI its pinned executor actually implements:
@@ -479,14 +490,18 @@ async def _run_probe(executor: str) -> dict[str, Any]:
       sandboxed execution probe through ``--config``;
     - macOS: no probe flag exists on ``mxc-exec-mac``, so a trivial sandboxed
       execution probe through ``--config`` is the evidence.
+
+    ``platform`` (an OS name, default ``sys.platform``) is the injectable seam
+    so a test on any host exercises every platform's probe path.
     """
-    if sys.platform == "win32":
-        return await _probe_windows(executor)
-    if sys.platform == "linux":
-        return await _probe_linux(executor)
-    if sys.platform == "darwin":
-        return await _probe_macos(executor)
-    raise SandboxExecutorUnavailableError(f"The OS sandbox is not supported on platform '{sys.platform}'. Supported platforms are Windows (wxc-exec.exe), Linux (lxc-exec) and macOS (mxc-exec-mac). Use the Docker or E2B runner tier instead.", reason="unusable")
+    target = sys.platform if platform is None else platform
+    if target == "win32":
+        return await _probe_windows(executor, platform=target)
+    if target == "linux":
+        return await _probe_linux(executor, platform=target)
+    if target == "darwin":
+        return await _probe_macos(executor, platform=target)
+    raise SandboxExecutorUnavailableError(f"The OS sandbox is not supported on platform '{target}'. Supported platforms are Windows (wxc-exec.exe), Linux (lxc-exec) and macOS (mxc-exec-mac). Use the Docker or E2B runner tier instead.", reason="unusable")
 
 
 @dataclass(frozen=True)
@@ -511,6 +526,7 @@ async def discover_executor(
     *,
     install_root: str | None = None,
     use_cache: bool = True,
+    platform: str | None = None,
 ) -> SandboxExecutorInfo:
     """Resolve and probe the executor, returning its host/backend capabilities.
 
@@ -523,9 +539,9 @@ async def discover_executor(
     expire after :data:`_DISCOVERY_CACHE_TTL_SECONDS`. Only a successful probe
     is cached.
     """
-    executor = resolve_mxc_executor(install_root=install_root)
+    executor = resolve_mxc_executor(install_root=install_root, platform=platform)
     if not executor:
-        raise SandboxExecutorUnavailableError(_executor_resolution_trail(install_root=install_root), reason="missing")
+        raise SandboxExecutorUnavailableError(_executor_resolution_trail(install_root=install_root, platform=platform), reason="missing")
     if use_cache:
         # peek_discovery_cache keys by the CURRENT executor's resolved path +
         # mtime + size and enforces the TTL; only a fresh successful probe is
@@ -536,7 +552,7 @@ async def discover_executor(
     cache_key, resolved_path = await asyncio.to_thread(_cache_key_for, executor)
 
     try:
-        probe = await _run_probe(executor)
+        probe = await _run_probe(executor, platform=platform)
     except SandboxExecutorUnavailableError:
         _DISCOVERY_CACHE.pop(cache_key, None)
         raise
@@ -554,7 +570,7 @@ async def discover_executor(
     return info
 
 
-def peek_discovery_cache(executor: str | None = None, *, install_root: str | None = None) -> SandboxExecutorInfo | None:
+def peek_discovery_cache(executor: str | None = None, *, install_root: str | None = None, platform: str | None = None) -> SandboxExecutorInfo | None:
     """Return the fresh cached probe result for the CURRENTLY resolved executor.
 
     Never probes. Looks up the cache entry keyed by the current executor's
@@ -564,7 +580,7 @@ def peek_discovery_cache(executor: str | None = None, *, install_root: str | Non
     another executor's or an expired probe.
     """
     try:
-        target = executor if executor is not None else resolve_mxc_executor(install_root=install_root)
+        target = executor if executor is not None else resolve_mxc_executor(install_root=install_root, platform=platform)
     except SandboxExecutorUnavailableError:
         return None
     if not target:
@@ -602,7 +618,7 @@ class LocalRunnerStatus:
     tier: str | None = None
 
 
-async def local_runner_status(*, use_cache: bool = True) -> LocalRunnerStatus:
+async def local_runner_status(*, use_cache: bool = True, platform: str | None = None) -> LocalRunnerStatus:
     """Resolve and classify the local runner (never raises).
 
     The ONE shared status function for doctor and the Runners route. Doctor
@@ -613,7 +629,7 @@ async def local_runner_status(*, use_cache: bool = True) -> LocalRunnerStatus:
     cache is visible here (the cache is process-local).
     """
     try:
-        info = await discover_executor(use_cache=use_cache)
+        info = await discover_executor(use_cache=use_cache, platform=platform)
     except SandboxExecutorUnavailableError as exc:
         state = "executor_missing" if exc.reason == "missing" else "executor_unusable"
         return LocalRunnerStatus(state=state, detail=str(exc))
@@ -647,20 +663,23 @@ def _stat_executor(executor: str) -> tuple[str, float, int]:
 # ---------------------------------------------------------------------------
 
 
-def _build_environment(policy: SandboxPolicy) -> list[str]:
+def _build_environment(policy: SandboxPolicy, *, platform: str | None = None) -> list[str]:
     """Build the child ``process.env`` as ``KEY=VALUE`` strings (the scrub allowlist).
 
     Only names in :data:`_CHILD_ENV_ALLOWLIST` (present in this process) plus
     the policy's explicit ``extra_env`` are included. On Windows the
     process-container backend requires ``SYSTEMROOT`` and ``LOCALAPPDATA``
     present — they are added (presence-only) when the host omits them.
+
+    ``platform`` (an OS name, default ``sys.platform``) is the injectable seam.
     """
+    target = sys.platform if platform is None else platform
     env: dict[str, str] = {}
     for name in _CHILD_ENV_ALLOWLIST:
         value = os.environ.get(name)
         if value is not None:
             env[name] = value
-    if sys.platform == "win32":
+    if target == "win32":
         # Presence-only requirement: any value satisfies the OS launch check.
         env.setdefault("SYSTEMROOT", os.environ.get("SYSTEMROOT") or "C:\\Windows")
         env.setdefault("LOCALAPPDATA", os.environ.get("LOCALAPPDATA") or tempfile.gettempdir())
@@ -750,16 +769,21 @@ def _join_command(command: list[str], *, platform: str | None = None) -> str:
     return _join_command_posix(command)
 
 
-def build_sandbox_request(policy: SandboxPolicy, command: list[str], *, container_id: str) -> dict[str, Any]:
+def build_sandbox_request(policy: SandboxPolicy, command: list[str], *, container_id: str, platform: str | None = None) -> dict[str, Any]:
     """Build the MXC ``1.0.0`` request JSON for one command (pure, testable).
 
     Network is **denied by default** via an empty capability set. ``allow_network``
     adds the ``internetClient`` capability — the only enforceable egress control
     on the AppContainer fallback (schema 0.8 explicit rules need PSEC/25H2+).
+
+    ``platform`` (an OS name, default ``sys.platform``) selects the containment
+    backend, command-line serializer and child-environment defaults, so a test
+    on any host can exercise both the Windows and the POSIX request shapes.
     """
     if not command:
         raise ValueError("build_sandbox_request requires a non-empty command")
-    containment = _platform_containment()
+    target = sys.platform if platform is None else platform
+    containment = _platform_containment(target)
     timeout_ms = max(0, int(policy.command_timeout_seconds * 1000))
     workspace_abs = str(Path(policy.workspace_dir).resolve())
     readwrite = [workspace_abs]
@@ -774,10 +798,10 @@ def build_sandbox_request(policy: SandboxPolicy, command: list[str], *, containe
         "containerId": container_id,
         "containment": containment,
         "process": {
-            "commandLine": _join_command(command),
+            "commandLine": _join_command(command, platform=target),
             "cwd": workspace_abs,
             "timeout": timeout_ms,
-            "env": _build_environment(policy),
+            "env": _build_environment(policy, platform=target),
             # Explicit allowlist only: never layer the backend's default env.
             "inheritDefaultEnv": False,
         },
@@ -802,14 +826,15 @@ def build_sandbox_request(policy: SandboxPolicy, command: list[str], *, containe
     return request
 
 
-async def _spawn_executor(executor_argv: list[str], config_path: str, log_path: str) -> asyncio.subprocess.Process:
+async def _spawn_executor(executor_argv: list[str], config_path: str, log_path: str, *, platform: str | None = None) -> asyncio.subprocess.Process:
+    target = sys.platform if platform is None else platform
     spawn_kwargs: dict[str, Any] = {
         "stdin": asyncio.subprocess.DEVNULL,
         "stdout": asyncio.subprocess.PIPE,
         "stderr": asyncio.subprocess.PIPE,
         "env": _executor_environment(),
     }
-    if sys.platform != "win32":
+    if target != "win32":
         # New session => its own process group, so a kill can terminate the
         # executor AND every descendant it spawned.
         spawn_kwargs["start_new_session"] = True
@@ -874,9 +899,10 @@ def _alive_tracked_pids(tracked: list[tuple[int, float]]) -> list[int]:
     return alive
 
 
-def _probe_posix_group_alive(pgid: int) -> bool:
+def _probe_posix_group_alive(pgid: int, *, platform: str | None = None) -> bool:
     """Return True while any process in *pgid* exists (POSIX only)."""
-    if sys.platform == "win32":
+    target = sys.platform if platform is None else platform
+    if target == "win32":
         return False
     try:
         os.killpg(pgid, 0)
@@ -922,7 +948,7 @@ async def _run_taskkill(pid: int) -> str | None:
     return None
 
 
-async def _terminate_process_tree(proc: asyncio.subprocess.Process) -> None:
+async def _terminate_process_tree(proc: asyncio.subprocess.Process, *, platform: str | None = None) -> None:
     """Terminate *proc* AND its descendant process tree, then CONFIRM it is gone.
 
     POSIX: the executor is started in its own session/process group, so
@@ -937,14 +963,17 @@ async def _terminate_process_tree(proc: asyncio.subprocess.Process) -> None:
     verified dead (psutil, pinned by create_time). If the tree cannot be
     confirmed gone a typed :class:`RuntimeProviderError` is raised — never a
     "torn down" claim while a child may still run.
+
+    ``platform`` (an OS name, default ``sys.platform``) is the injectable seam.
     """
+    target = sys.platform if platform is None else platform
     pid = proc.pid
     if pid is None:
         return
     tracked = await asyncio.to_thread(_snapshot_process_tree, pid)
     taskkill_issue: str | None = None
     pgid: int | None = None
-    if sys.platform == "win32":
+    if target == "win32":
         taskkill_issue = await _run_taskkill(pid)
         if taskkill_issue is not None:
             _log.warning("ProcessSandbox taskkill issue for pid %s: %s", pid, taskkill_issue)
@@ -990,9 +1019,9 @@ async def _terminate_process_tree(proc: asyncio.subprocess.Process) -> None:
     # POSIX: probe the whole process group until it is empty.
     if pgid is not None:
         group_deadline = time.monotonic() + _GRACE_KILL_TIMEOUT
-        while _probe_posix_group_alive(pgid) and time.monotonic() < group_deadline:  # noqa: ASYNC110 - bounded poll of a process-group existence probe
+        while _probe_posix_group_alive(pgid, platform=target) and time.monotonic() < group_deadline:  # noqa: ASYNC110 - bounded poll of a process-group existence probe
             await asyncio.sleep(0.05)
-        if _probe_posix_group_alive(pgid):
+        if _probe_posix_group_alive(pgid, platform=target):
             raise RuntimeProviderError(f"The sandboxed command process group {pgid} (executor PID {pid}) is still alive after termination; refusing to report it as torn down.")
 
 
@@ -1009,15 +1038,20 @@ class ProcessSandbox:
         *,
         install_root: str | None = None,
         executor_argv: list[str] | None = None,
+        platform: str | None = None,
     ) -> None:
         self._install_root = install_root
         self._executor_argv_override = executor_argv
+        #: Injectable OS-name seam (default ``sys.platform``). Production never
+        #: sets it; tests inject ``win32``/``linux``/``darwin`` so both branch
+        #: families run on either host.
+        self._platform = platform
 
     async def discover(self) -> SandboxExecutorInfo:
         """Discover and probe the executor (raises when unavailable)."""
         if self._executor_argv_override is not None:
             return SandboxExecutorInfo(path=self._executor_argv_override[0], tier="fake", needs_dacl_augmentation=False)
-        return await discover_executor(install_root=self._install_root)
+        return await discover_executor(install_root=self._install_root, platform=self._platform)
 
     def _executor_argv(self, info: SandboxExecutorInfo) -> list[str]:
         if self._executor_argv_override is not None:
@@ -1050,7 +1084,7 @@ class ProcessSandbox:
         if abort_event is not None and abort_event.is_set():
             return ExecResult(exit_code=-1, stdout="", stderr="Command cancelled before start (sandbox torn down)", duration_ms=0)
         info = await self.discover()
-        request = build_sandbox_request(policy, command, container_id=container_id)
+        request = build_sandbox_request(policy, command, container_id=container_id, platform=self._platform)
         start = time.monotonic()
 
         fd, config_path = tempfile.mkstemp(prefix="mxc-req-", suffix=".json")
@@ -1059,7 +1093,7 @@ class ProcessSandbox:
                 json.dump(request, handle)
             log_path = config_path + ".log"
             try:
-                proc = await _spawn_executor(self._executor_argv(info), config_path, log_path)
+                proc = await _spawn_executor(self._executor_argv(info), config_path, log_path, platform=self._platform)
             except (FileNotFoundError, PermissionError, OSError) as exc:
                 raise SandboxExecutorUnavailableError(f"The OS-sandbox executor at '{info.path}' could not be started ({exc}). It is missing, not executable, or blocked by the OS. Reinstall the MXC executor or correct {MXC_EXECUTOR_ENV}.") from exc
 
@@ -1084,12 +1118,12 @@ class ProcessSandbox:
                         aborted = True
                     else:
                         timed_out = True
-                    await _terminate_process_tree(proc)
+                    await _terminate_process_tree(proc, platform=self._platform)
                     if comm_task.done():
                         stdout_b, stderr_b = comm_task.result()
                     else:
                         try:
-                            stdout_b, stderr_b = await asyncio.wait_for(asyncio.shield(comm_task), timeout=2.0)
+                            stdout_b, stderr_b = await asyncio.wait_for(asyncio.shield(comm_task), timeout=_COMMUNICATE_DRAIN_TIMEOUT)
                         except (TimeoutError, asyncio.CancelledError):
                             comm_task.cancel()
                             await asyncio.gather(comm_task, return_exceptions=True)
@@ -1106,7 +1140,7 @@ class ProcessSandbox:
                     comm_task.cancel()
                     await asyncio.gather(comm_task, return_exceptions=True)
                 try:
-                    await _terminate_process_tree(proc)
+                    await _terminate_process_tree(proc, platform=self._platform)
                 except asyncio.CancelledError:
                     raise
                 except Exception:
