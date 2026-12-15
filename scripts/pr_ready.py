@@ -1778,6 +1778,21 @@ def _validated_base(report: Report, base: str) -> str | None:
     return safe_base
 
 
+def _apply_history(report: Report, history_path: str | None, repo: Path, changed: list[str]) -> None:
+    """Record skipped/invalid/valid advisory history results on the report."""
+    if not history_path:
+        report.check("history", "skipped", "no --history file supplied")
+        return
+    try:
+        associations = load_history(history_path, repo)
+    except (ValueError, TypeError) as exc:
+        report.blocker("history", f"invalid --history input: {exc}", suggestion="Provide {associations:[{file, test, count, confidence}]} with repo-relative test paths.")
+        report.check("history", "blocker", "invalid input")
+        return
+    report.history_recommendations = history_recommendations(associations, changed, report)
+    report.check("history", "pass", f"{len(report.history_recommendations)} recommendation(s)")
+
+
 def build_report(repo: Path, base: str, pr_body: str | None, history_path: str | None, verify_requested: bool, allow_dirty: bool, max_files: int, time_budget: float, per_file_timeout: int) -> tuple[Report, int | None]:
     """Build the report; a non-None exit code means the run must stop."""
     report = Report(base, repo)
@@ -1838,17 +1853,7 @@ def build_report(repo: Path, base: str, pr_body: str | None, history_path: str |
     check_migration(repo, scope.changed, report)
     check_workflow_contracts(repo, scope.changed, report)
 
-    if history_path:
-        try:
-            associations = load_history(history_path, repo)
-        except (ValueError, TypeError) as exc:
-            report.blocker("history", f"invalid --history input: {exc}", suggestion="Provide {associations:[{file, test, count, confidence}]} with repo-relative test paths.")
-            report.check("history", "blocker", "invalid input")
-        else:
-            report.history_recommendations = history_recommendations(associations, scope.changed, report)
-            report.check("history", "pass", f"{len(report.history_recommendations)} recommendation(s)")
-    else:
-        report.check("history", "skipped", "no --history file supplied")
+    _apply_history(report, history_path, repo, scope.changed)
 
     if verify_requested:
         run_verify(repo, report.selected_tests, max_files, time_budget, per_file_timeout, report, extra_deferred=verify_extra_deferred)
