@@ -64,7 +64,11 @@ def _to_sync_url(url: str) -> str:
     if qs.get("ssl") == ["disable"]:
         del qs["ssl"]
     new_query = urlencode(qs, doseq=True) if qs else ""
-    return urlunparse(parsed._replace(query=new_query))
+    # Rebuild by hand: urlunparse treats ``//`` as an authority marker and omits
+    # it for a netloc-less scheme such as sqlite, turning an absolute
+    # ``sqlite:////abs/path`` into the invalid ``sqlite://abs/path``.
+    base = f"{parsed.scheme}://{parsed.netloc}{parsed.path}"
+    return f"{base}?{new_query}" if new_query else base
 
 
 # Migration advisory lock — the SAME key the app lifespan runner uses
@@ -301,6 +305,26 @@ if config is not None:
     # Load backend/.env and pick the migration target. Raises rather than
     # silently migrating a database that was not the configured one.
     resolve_migration_url(config)
+
+
+def _stamp_schema_release(connection: Connection) -> None:
+    """Record this image's release as the database's schema identity.
+
+    Runs inside the migration transaction, immediately after a successful online
+    upgrade, so the identity and the schema commit together. A database that
+    predates the carrier (migration 0379) legitimately has no identity yet: the
+    helper reports that and the run proceeds (fail-open, with a log). Any real
+    write fault propagates - the identity is part of the upgrade, not a
+    best-effort afterthought.
+    """
+    from farna.schema_release.stamp import stamp_release_identity
+    from farna.version import get_version
+
+    release = get_version()
+    if stamp_release_identity(connection, release):
+        _log.info("schema_release.identity_stamped release=%s", release)
+    else:
+        _log.debug("schema_release.identity_table_absent -- identity not stamped (migration 0379 not applied)")
 
 
 def _detect_backend(url: str) -> str:
@@ -757,17 +781,33 @@ def run_migrations_online() -> None:
     sync_url = _to_sync_url(url)
 
     engine = create_engine(sync_url, poolclass=NullPool)
+    is_upgrade = _invocation_is_upgrade()
     try:
-        if _invocation_is_upgrade() and _db_is_at_head(engine):
+        if is_upgrade and _db_is_at_head(engine):
             _log.info("startup.migrations_already_at_head -- skipping migration run")
             if _rehearsal_requested():
                 _rehearsal_print("=== MIGRATION REHEARSAL (ALEMBIC_REHEARSAL=1): DB already at head - nothing to rehearse ===")
+                return
+            # The schema is already at head, so no migration runs and the stamp
+            # after a forward upgrade never fires. A database that reached head
+            # outside this environment (``alembic stamp head``, a restored dump)
+            # would otherwise never record a release identity and stay on the
+            # revision-map fallback for good. Stamp it here in its own forward
+            # transaction: ``schema_release`` is a single idempotent row, so the
+            # upsert needs no migration run and no advisory lock.
+            with engine.begin() as connection:
+                _stamp_schema_release(connection)
             return
         if _rehearsal_requested():
             _run_migrations_rehearsal(engine, url)
             return
         with _migration_advisory_lock(engine, url), engine.begin() as connection:
             do_run_migrations(connection)
+            # The migration owner records the schema identity only on a forward
+            # upgrade: a downgrade must never claim the newer image produced the
+            # (older) schema, and rehearsal rolled the whole run back above.
+            if is_upgrade:
+                _stamp_schema_release(connection)
     finally:
         engine.dispose()
 
