@@ -259,7 +259,7 @@ jobs:
             }
             $pfxPassword = $null
             $pfxBase64 = $null
-            & $signtool sign /sha1 $thumbprint /fd SHA256 /tr 'http://timestamp.digicert.com' /td SHA256 $binary
+            & $signtool sign /sha1 $thumbprint /fd SHA256 /tr 'https://timestamp.digicert.com' /td SHA256 $binary
             if ($LASTEXITCODE -ne 0) { throw "signtool sign failed with exit code $LASTEXITCODE" }
             & $signtool verify /pa /v $binary
             if ($LASTEXITCODE -ne 0) { throw "signtool verify failed with exit code $LASTEXITCODE" }
