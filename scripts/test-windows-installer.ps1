@@ -366,7 +366,7 @@ try {
     $fxSite = [System.IO.Path]::Combine($stagedFixtureDir, 'site-packages')
     $fxFrontend = [System.IO.Path]::Combine($stagedFixtureDir, 'frontend-dist')
     $fxLauncher = [System.IO.Path]::Combine($stagedFixtureDir, 'launcher.exe')
-    New-Item -ItemType Directory -Path $fxPython, ([System.IO.Path]::Combine($fxBackend, 'modulo')), $fxSite, $fxFrontend -Force | Out-Null
+    New-Item -ItemType Directory -Path $fxPython, ([System.IO.Path]::Combine($fxBackend, 'farna')), $fxSite, $fxFrontend -Force | Out-Null
     [System.IO.File]::WriteAllText([System.IO.Path]::Combine($fxPython, 'python.exe'), 'python')
     [System.IO.File]::WriteAllText([System.IO.Path]::Combine($fxPython, 'python312.dll'), 'dll')
     # PBS ships these at the Python root; the staging function mirrors every
@@ -374,7 +374,7 @@ try {
     # presence, so the fixture must carry them too.
     [System.IO.File]::WriteAllText([System.IO.Path]::Combine($fxPython, 'python3.dll'), 'dll')
     [System.IO.File]::WriteAllText([System.IO.Path]::Combine($fxPython, 'vcruntime140.dll'), 'dll')
-    [System.IO.File]::WriteAllText([System.IO.Path]::Combine($fxBackend, 'modulo', '__init__.py'), '')
+    [System.IO.File]::WriteAllText([System.IO.Path]::Combine($fxBackend, 'farna', '__init__.py'), '')
     [System.IO.File]::WriteAllText([System.IO.Path]::Combine($fxBackendRoot, 'alembic.ini'), "[alembic]`nscript_location = src/farna/db/migrations`n")
     [System.IO.File]::WriteAllText([System.IO.Path]::Combine($fxBackendRoot, 'pyproject.toml'), '[project]')
     [System.IO.File]::WriteAllText([System.IO.Path]::Combine($fxBackendRoot, 'uv.lock'), 'version = 1')

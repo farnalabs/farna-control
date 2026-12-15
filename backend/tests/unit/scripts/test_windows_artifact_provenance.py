@@ -428,11 +428,8 @@ def _write_backend_root(backend_root: Path) -> None:
     (backend_root / "uv.lock").write_text("version = 1\n", encoding="utf-8")
 
 
-@requires_powershell
-def test_offline_staged_payload_contract(tmp_path: Path, repo_root: Path) -> None:
-    """The staging function produces the payload layout the launcher expects."""
-    assert POWERSHELL is not None  # guaranteed by requires_powershell
-    script = repo_root / "scripts" / "windows" / "build-launcher.ps1"
+def _make_bundle_fixture(tmp_path: Path) -> tuple[Path, Path, Path, Path, Path, Path, Path]:
+    """Create the minimal payload ``Invoke-WindowsBundleStaging`` accepts."""
     fixture = tmp_path / "fixture"
     python_root = fixture / "python"
     backend_root = fixture / "backend"
@@ -440,7 +437,7 @@ def test_offline_staged_payload_contract(tmp_path: Path, repo_root: Path) -> Non
     site_packages = fixture / "site-packages"
     frontend_dist = fixture / "frontend-dist"
     launcher = fixture / LAUNCHER_EXE_NAME
-    for directory in (python_root, backend_source / "farna", site_packages / "modulo_dep", frontend_dist):
+    for directory in (python_root, backend_source / "farna", site_packages, frontend_dist):
         directory.mkdir(parents=True)
     (python_root / "python.exe").write_bytes(b"python")
     (python_root / "python312.dll").write_bytes(b"dll")
@@ -448,11 +445,20 @@ def test_offline_staged_payload_contract(tmp_path: Path, repo_root: Path) -> Non
     # links it), so every fixture through Invoke-WindowsBundleStaging carries it.
     (python_root / "python3.dll").write_bytes(b"dll")
     (backend_source / "farna" / "__init__.py").write_text("", encoding="utf-8")
-    _write_backend_root(backend_root)
-    (site_packages / "modulo_dep" / "__init__.py").write_text("", encoding="utf-8")
     (frontend_dist / "index.html").write_text("ok", encoding="utf-8")
     launcher.write_bytes(b"launcher")
-    stage = tmp_path / "stage"
+    return python_root, backend_root, backend_source, site_packages, frontend_dist, launcher, tmp_path / "stage"
+
+
+@requires_powershell
+def test_offline_staged_payload_contract(tmp_path: Path, repo_root: Path) -> None:
+    """The staging function produces the payload layout the launcher expects."""
+    assert POWERSHELL is not None  # guaranteed by requires_powershell
+    script = repo_root / "scripts" / "windows" / "build-launcher.ps1"
+    python_root, backend_root, backend_source, site_packages, frontend_dist, launcher, stage = _make_bundle_fixture(tmp_path)
+    (site_packages / "modulo_dep").mkdir()
+    (site_packages / "modulo_dep" / "__init__.py").write_text("", encoding="utf-8")
+    _write_backend_root(backend_root)
     result = stage_bundle(script, stage, python_root, backend_source, site_packages, frontend_dist, launcher)
     assert result.returncode == 0, result.stderr
     expected_files = [
@@ -480,23 +486,10 @@ def test_staging_fails_loudly_when_the_backend_has_no_alembic_ini(tmp_path: Path
     """FAR-2346: a backend without alembic.ini must fail staging, not boot later."""
     assert POWERSHELL is not None  # guaranteed by requires_powershell
     script = repo_root / "scripts" / "windows" / "build-launcher.ps1"
-    fixture = tmp_path / "fixture"
-    python_root = fixture / "python"
-    backend_source = fixture / "backend" / "src"
-    site_packages = fixture / "site-packages"
-    frontend_dist = fixture / "frontend-dist"
-    launcher = fixture / LAUNCHER_EXE_NAME
-    for directory in (python_root, backend_source / "farna", site_packages, frontend_dist):
-        directory.mkdir(parents=True)
-    (python_root / "python.exe").write_bytes(b"python")
-    (python_root / "python312.dll").write_bytes(b"dll")
-    (python_root / "python3.dll").write_bytes(b"dll")
-    (backend_source / "farna" / "__init__.py").write_text("", encoding="utf-8")
-    (frontend_dist / "index.html").write_text("ok", encoding="utf-8")
-    launcher.write_bytes(b"launcher")
-    stage = tmp_path / "stage"
+    python_root, backend_root, backend_source, site_packages, frontend_dist, launcher, stage = _make_bundle_fixture(tmp_path)
 
     result = stage_bundle(script, stage, python_root, backend_source, site_packages, frontend_dist, launcher)
+    assert not (backend_root / "alembic.ini").exists()
     assert result.returncode != 0
     assert "alembic.ini" in result.stderr
     assert not (stage / "backend/alembic.ini").exists()
@@ -507,23 +500,8 @@ def test_staging_copies_alembic_ini_even_when_pyproject_and_lock_are_absent(tmp_
     """FAR-2346: only alembic.ini is required; pyproject.toml/uv.lock are optional."""
     assert POWERSHELL is not None  # guaranteed by requires_powershell
     script = repo_root / "scripts" / "windows" / "build-launcher.ps1"
-    fixture = tmp_path / "fixture"
-    python_root = fixture / "python"
-    backend_root = fixture / "backend"
-    backend_source = backend_root / "src"
-    site_packages = fixture / "site-packages"
-    frontend_dist = fixture / "frontend-dist"
-    launcher = fixture / LAUNCHER_EXE_NAME
-    for directory in (python_root, backend_source / "farna", site_packages, frontend_dist):
-        directory.mkdir(parents=True)
-    (python_root / "python.exe").write_bytes(b"python")
-    (python_root / "python312.dll").write_bytes(b"dll")
-    (python_root / "python3.dll").write_bytes(b"dll")
-    (backend_source / "farna" / "__init__.py").write_text("", encoding="utf-8")
+    python_root, backend_root, backend_source, site_packages, frontend_dist, launcher, stage = _make_bundle_fixture(tmp_path)
     (backend_root / "alembic.ini").write_text("[alembic]\n", encoding="utf-8")
-    (frontend_dist / "index.html").write_text("ok", encoding="utf-8")
-    launcher.write_bytes(b"launcher")
-    stage = tmp_path / "stage"
 
     result = stage_bundle(script, stage, python_root, backend_source, site_packages, frontend_dist, launcher)
     assert result.returncode == 0, result.stderr
@@ -591,24 +569,9 @@ def test_staging_flattens_the_postgres_and_garnet_payload_into_the_resolver_layo
     """FAR-2556 / FAR-2323: the staged tree is the layout farna.launcher.entry resolves."""
     assert POWERSHELL is not None  # guaranteed by requires_powershell
     script = repo_root / "scripts" / "windows" / "build-launcher.ps1"
-    fixture = tmp_path / "fixture"
-    python_root = fixture / "python"
-    backend_root = fixture / "backend"
-    backend_source = backend_root / "src"
-    site_packages = fixture / "site-packages"
-    frontend_dist = fixture / "frontend-dist"
-    launcher = fixture / LAUNCHER_EXE_NAME
-    for directory in (python_root, backend_source / "farna", site_packages, frontend_dist):
-        directory.mkdir(parents=True)
-    (python_root / "python.exe").write_bytes(b"python")
-    (python_root / "python312.dll").write_bytes(b"dll")
-    (python_root / "python3.dll").write_bytes(b"dll")
-    (backend_source / "farna" / "__init__.py").write_text("", encoding="utf-8")
+    python_root, backend_root, backend_source, site_packages, frontend_dist, launcher, stage = _make_bundle_fixture(tmp_path)
     _write_backend_root(backend_root)
-    (frontend_dist / "index.html").write_text("ok", encoding="utf-8")
-    launcher.write_bytes(b"launcher")
-    postgres_root, garnet_publish = _stage_payload_sources(fixture)
-    stage = tmp_path / "stage"
+    postgres_root, garnet_publish = _stage_payload_sources(tmp_path / "fixture")
 
     result = stage_bundle(
         script,
@@ -676,25 +639,8 @@ def test_staged_bundle_writes_the_runtime_marker_the_installer_requires(tmp_path
     """modulo.iss refuses to compile without modulo-runtime.json at the bundle root."""
     assert POWERSHELL is not None  # guaranteed by requires_powershell
     script = repo_root / "scripts" / "windows" / "build-launcher.ps1"
-    fixture = tmp_path / "fixture"
-    python_root = fixture / "python"
-    backend_root = fixture / "backend"
-    backend_source = backend_root / "src"
-    site_packages = fixture / "site-packages"
-    frontend_dist = fixture / "frontend-dist"
-    launcher = fixture / LAUNCHER_EXE_NAME
-    for directory in (python_root, backend_source / "farna", site_packages, frontend_dist):
-        directory.mkdir(parents=True)
-    (python_root / "python.exe").write_bytes(b"python")
-    (python_root / "python312.dll").write_bytes(b"dll")
-    # FAR-3120: python3.dll is a required staging input (the abi3 _rust wheel
-    # links it), so every fixture through Invoke-WindowsBundleStaging carries it.
-    (python_root / "python3.dll").write_bytes(b"dll")
-    (backend_source / "farna" / "__init__.py").write_text("", encoding="utf-8")
+    python_root, backend_root, backend_source, site_packages, frontend_dist, launcher, stage = _make_bundle_fixture(tmp_path)
     _write_backend_root(backend_root)
-    (frontend_dist / "index.html").write_text("ok", encoding="utf-8")
-    launcher.write_bytes(b"launcher")
-    stage = tmp_path / "stage"
     result = stage_bundle(script, stage, python_root, backend_source, site_packages, frontend_dist, launcher, version="1.2.3")
     assert result.returncode == 0, result.stderr
     marker = json.loads((stage / "modulo-runtime.json").read_text(encoding="utf-8"))
@@ -709,16 +655,10 @@ def test_staging_twice_is_byte_identical_and_never_nests(tmp_path: Path, repo_ro
     """Re-staging in preserve-existing mode must be idempotent for every payload."""
     assert POWERSHELL is not None  # guaranteed by requires_powershell
     script = repo_root / "scripts" / "windows" / "build-launcher.ps1"
-    fixture = tmp_path / "fixture"
-    python_root = fixture / "python"
+    python_root, backend_root, backend_source, site_packages, frontend_dist, launcher, stage = _make_bundle_fixture(tmp_path)
     # Name the backend source ``src`` so the historical push was
     # Copy-Item -Destination backend/src, which nested backend/src/src. Its
     # parent is the backend root that holds alembic.ini (FAR-2346).
-    backend_root = fixture / "backend"
-    backend_source = backend_root / "src"
-    site_packages = fixture / "site-packages"
-    frontend_dist = fixture / "frontend-dist"
-    launcher = fixture / LAUNCHER_EXE_NAME
     for directory in (
         python_root / "DLLs",
         python_root / "Lib" / "encodings",
@@ -727,21 +667,12 @@ def test_staging_twice_is_byte_identical_and_never_nests(tmp_path: Path, repo_ro
         frontend_dist / "assets",
     ):
         directory.mkdir(parents=True)
-    (python_root / "python.exe").write_bytes(b"python")
-    (python_root / "python312.dll").write_bytes(b"dll")
-    # FAR-3120: python3.dll is a required staging input (the abi3 _rust wheel
-    # links it), so every fixture through Invoke-WindowsBundleStaging carries it.
-    (python_root / "python3.dll").write_bytes(b"dll")
     (python_root / "DLLs" / "vcruntime140.dll").write_bytes(b"runtime")
     (python_root / "Lib" / "encodings" / "utf_8.py").write_bytes(b"codec")
-    (backend_source / "farna" / "__init__.py").write_text("", encoding="utf-8")
     (backend_source / "farna" / "core" / "engine.py").write_text("engine", encoding="utf-8")
     _write_backend_root(backend_root)
     (site_packages / "modulo_dep" / "__init__.py").write_text("", encoding="utf-8")
-    (frontend_dist / "index.html").write_text("ok", encoding="utf-8")
     (frontend_dist / "assets" / "app.js").write_text("app", encoding="utf-8")
-    launcher.write_bytes(b"launcher")
-    stage = tmp_path / "stage"
 
     first = stage_bundle(script, stage, python_root, backend_source, site_packages, frontend_dist, launcher)
     assert first.returncode == 0, first.stderr
