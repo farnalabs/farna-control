@@ -413,7 +413,7 @@ def _evaluate(database_url: str | None) -> tuple[str, str | None]:
     return report.state, report.message
 
 
-def main(argv: Sequence[str] | None = None) -> int:
+def main(argv: Sequence[str] | None = None) -> int:  # NOSONAR python:S3516 - ADR 072 Decision 1: the boot guard never refuses on skew, so main always returns 0
     """Entrypoint for ``python -m farna.db.alignment``.
 
     ADR 072 Decision 1: the guard never refuses on skew.  Both modes report the
