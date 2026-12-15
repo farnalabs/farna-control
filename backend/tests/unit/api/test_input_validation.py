@@ -108,7 +108,7 @@ def test_pipeline_create_valid_minimal(client: TestClient) -> None:
     pipeline.updated_at = datetime(2025, 1, 1, tzinfo=UTC)
 
     with (
-        patch("farna.api.routes.pipelines.create_pipeline", return_value=pipeline),
+        patch("farna.api.routes.pipelines.create_pipeline_idempotent", return_value=(pipeline, False)),
         patch("farna.api.routes.pipelines.set_rls_org"),
     ):
         resp = client.post("/api/v1/pipelines", json={"name": "Test"})

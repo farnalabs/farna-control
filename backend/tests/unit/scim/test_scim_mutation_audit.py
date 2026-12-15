@@ -22,6 +22,10 @@ from tests.unit.scim.helpers import (
 _EVENT_TARGET = "farna.api.routes.scim.append_machine_audit_event"
 _MOCK_USER = make_user()
 _MOCK_TEAM = make_team()
+_GROUP_RENAME_BODY = {
+    "schemas": ["urn:ietf:params:scim:api:messages:2.0:PatchOp"],
+    "Operations": [{"op": "replace", "path": "displayName", "value": "Platform"}],
+}
 
 
 @pytest.fixture(autouse=True)
@@ -105,6 +109,77 @@ class TestSuccessfulMutationWritesOneMachineEvent:
         kwargs = emit.call_args.kwargs
         assert kwargs["event_type"] == "scim_group_created"
         assert kwargs["resource_id"] == TEAM_ID
+
+    def test_put_user(self, scim_client: Callable[..., TestClient]) -> None:
+        client = scim_client()
+        with (
+            patch(_EVENT_TARGET, new=AsyncMock()) as emit,
+            patch("farna.api.routes.scim.scim_get_user", new=AsyncMock(return_value=_MOCK_USER)),
+            patch("farna.api.routes.scim.scim_update_user", new=AsyncMock(return_value=_MOCK_USER)),
+            patch("farna.api.routes.scim.scim_user_active", new=AsyncMock(return_value=True)),
+            patch("farna.api.routes.scim.set_rls_org"),
+        ):
+            resp = client.put(f"/scim/v2/Users/{USER_ID}", json=USER_CREATE_BODY, headers=AUTH_HEADERS)
+        assert resp.status_code == 200
+        emit.assert_awaited_once()
+        kwargs = emit.call_args.kwargs
+        assert kwargs["event_type"] == "scim_user_updated"
+        assert kwargs["resource_type"] == "scim_user"
+        assert kwargs["resource_id"] == USER_ID
+        assert kwargs["channel"] == "scim"
+
+    def test_replace_group(self, scim_client: Callable[..., TestClient]) -> None:
+        client = scim_client()
+        body = {**GROUP_CREATE_BODY, "members": []}
+        with (
+            patch(_EVENT_TARGET, new=AsyncMock()) as emit,
+            patch("farna.api.routes.scim.scim_get_group", new=AsyncMock(return_value=_MOCK_TEAM)),
+            patch("farna.api.routes.scim.scim_update_group", new=AsyncMock()),
+            patch("farna.api.routes.scim.scim_list_group_members", new=AsyncMock(return_value=[])),
+            patch("farna.api.routes.scim.set_rls_org"),
+        ):
+            resp = client.put(f"/scim/v2/Groups/{TEAM_ID}", json=body, headers=AUTH_HEADERS)
+        assert resp.status_code == 200
+        emit.assert_awaited_once()
+        kwargs = emit.call_args.kwargs
+        assert kwargs["event_type"] == "scim_group_updated"
+        assert kwargs["resource_type"] == "scim_group"
+        assert kwargs["resource_id"] == TEAM_ID
+        assert kwargs["channel"] == "scim"
+
+    def test_patch_group(self, scim_client: Callable[..., TestClient]) -> None:
+        client = scim_client()
+        with (
+            patch(_EVENT_TARGET, new=AsyncMock()) as emit,
+            patch("farna.api.routes.scim.scim_get_group", new=AsyncMock(return_value=_MOCK_TEAM)),
+            patch("farna.api.routes.scim.scim_update_group", new=AsyncMock()),
+            patch("farna.api.routes.scim.scim_list_group_members", new=AsyncMock(return_value=[])),
+            patch("farna.api.routes.scim.set_rls_org"),
+        ):
+            resp = client.patch(f"/scim/v2/Groups/{TEAM_ID}", json=_GROUP_RENAME_BODY, headers=AUTH_HEADERS)
+        assert resp.status_code == 200
+        emit.assert_awaited_once()
+        kwargs = emit.call_args.kwargs
+        assert kwargs["event_type"] == "scim_group_updated"
+        assert kwargs["resource_type"] == "scim_group"
+        assert kwargs["resource_id"] == TEAM_ID
+        assert kwargs["channel"] == "scim"
+
+    def test_delete_group(self, scim_client: Callable[..., TestClient]) -> None:
+        client = scim_client()
+        with (
+            patch(_EVENT_TARGET, new=AsyncMock()) as emit,
+            patch("farna.api.routes.scim.scim_delete_group_by_id", new=AsyncMock(return_value=True)),
+            patch("farna.api.routes.scim.set_rls_org"),
+        ):
+            resp = client.delete(f"/scim/v2/Groups/{TEAM_ID}", headers=AUTH_HEADERS)
+        assert resp.status_code == 204
+        emit.assert_awaited_once()
+        kwargs = emit.call_args.kwargs
+        assert kwargs["event_type"] == "scim_group_deleted"
+        assert kwargs["resource_type"] == "scim_group"
+        assert kwargs["resource_id"] == TEAM_ID
+        assert kwargs["channel"] == "scim"
 
 
 class TestAuditFailureRollsBackTheMutation:

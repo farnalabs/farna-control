@@ -366,6 +366,38 @@ capture below shows a tampered record rejected with
 The same check is available programmatically via `verify_evidence_pack`, which
 returns an `OfflineVerificationResult` broken out by check.
 
+### Format versions and forward compatibility
+
+Every pack's signed manifest carries a `pack_version`, and the exported pack
+envelope carries one too. A verifier accepts only a pack whose `pack_version`
+(both the manifest's and, when the envelope declares one, the envelope's) is a
+**string** in the set of formats it was built to check (today, `1`). Anything
+else on a signed pack is reported as `unchecked` with exit code `2`, never
+`verified`:
+
+- a **non-string** value (`2`, `true`, `null`, a list) is a contradiction and is
+  refused, not coerced to its string form;
+- a **newer format** (`"2"`, `"3"`, ...) is refused, not attempted. This is a
+  deliberate forward-compatibility rule: a verifier that does not carry a newer
+  format's rules would otherwise risk reporting a false `verified`. To check a
+  newer pack, use a verifier build that supports that format.
+
+This enforcement first ships in the release after `farna-control` 0.4.10 and in
+the standalone verifier 1.2.0 and later. Published `farna-control` 0.4.10 and
+earlier, and earlier verifier builds, predate it and do not compare a pack's
+version against a supported set.
+
+The classifier runs the unsigned check (`_has_signature_value`) before the
+format version. A pack whose signature block is absent or not an object, or whose
+`value` is not a non-empty string, has no signature value and reads `unsigned`
+(exit `3`) even when its version is unsupported - never `verified`, and not
+`unchecked`. A pack with a present non-empty signature value is not unsigned: an
+unsupported version on it reads `unchecked` (exit `2`), and a tampered body on it
+reads `tampered` (exit `1`). An unrecognised version on a signed pack is not a
+judgement of the pack's integrity (a `tampered` pack); it is refused as `unchecked`
+(exit `2`) because verification could not be completed under the rules this build
+knows.
+
 ## Verifying a pack with a single file (Python + cryptography only)
 
 When installing the full CLI is unnecessary, verification is also available as
@@ -406,12 +438,11 @@ complete because an unexpected error stopped it finishing. A self-check run neve
 
 A verifier cannot prove its own integrity: a replaced binary would print its own
 reassurance. So it does not claim one. `--self-check` reports **facts only** — the
-tool version, the evidence-pack format this build is written against (printed as
-`pack format:           1 (targeted, not enforced)`, because nothing enforces a
-pack's format against it yet), the path of the file it is running from, and the
-SHA-256 of that file's bytes (the script file, or `sys.executable` for a bundled
-executable) — plus the exact by-hand command to reproduce the digest, so the file
-can be checked without running this code at all:
+tool version, the evidence-pack formats this build enforces (printed as
+`pack format:           1 (enforced)`, the sorted supported set), the path of the
+file it is running from, and the SHA-256 of that file's bytes (the script file, or
+`sys.executable` for a bundled executable) — plus the exact by-hand command to
+reproduce the digest, so the file can be checked without running this code at all:
 
 ```
 python verify_evidence_pack.py --self-check
@@ -523,14 +554,16 @@ move it.
 A default install **mints its own signing key on first boot with no manual
 step** (FAR-2903). The native launcher generates an Ed25519 keypair, writes the
 private key to `<data-dir>/evidence-signing-key.pem` with owner-only (`0600`)
-permissions, and points the app at it through the 0600 `config.env`. A container
-install mints through the same function on first boot (FAR-2911): the Compose and
-Helm entrypoints write the key to the mounted evidence directory
-(`/var/lib/farna/evidence`, a named volume or a PVC) and export
-`FARNA_CONTROL_EVIDENCE_SIGNING_KEY_FILE` to the app. The key is reused on every
-later boot; it is never logged and never rotated automatically. On a container
-install the publish command reads the minted key from the mounted evidence
-directory. Images built with the container CLI fix set
+permissions, and points the app at it through the 0600 `config.env`. A Compose
+install mints through the same function on first boot (FAR-2911): the entrypoint
+writes the key to the mounted evidence directory (`/var/lib/farna/evidence`, a
+named volume) and exports `FARNA_CONTROL_EVIDENCE_SIGNING_KEY_FILE` to the app. A
+Helm install delivers the same key as a shared Kubernetes Secret mounted
+read-only at the same path (FAR-3133): the chart generates it once (or an
+operator supplies `existingSecret`), and the entrypoint reuses the mounted file.
+The key is reused on every later boot; it is never logged and never rotated
+automatically. On a container install the publish command reads the key from the
+mounted evidence directory. Images built with the container CLI fix set
 `FARNA_CONTROL_EVIDENCE_CLI_KEY_DIR`, so it works directly from a
 `docker compose exec backend` shell:
 
@@ -563,7 +596,13 @@ silently unable to sign.
 - `FARNA_CONTROL_EVIDENCE_EXPORTER_IDENTITY` - an optional human-readable identity
   stamped into the signed manifest (defaults to `farna-control`).
 
-Key rotation is out of scope for this capability.
+Key rotation is a deliberate operator action, never automatic. On the Helm chart
+the procedure (archive the current public key, install the new key in the Secret
+or `existingSecret`, roll the backend pods, verify a new pack against the new key
+and an old pack against the archived one) is in the chart README, "Evidence
+signing key". It keeps verification working across the overlap because each pack
+embeds the public key that signed it: keep both public keys until every pack
+signed under the old one is outside your retention window.
 
 ## Out of scope (explicitly)
 
