@@ -75,6 +75,7 @@ class Component(BaseModel):
     name: str
     status: Literal["present", "pending"]
     version: str | None = None
+    version_source: str | None = None
     digest: str | None = None
     licence: str
     pin_source: str | None = None
@@ -174,20 +175,24 @@ def _validate_digest(label: str, digest: str | None) -> None:
         raise VersionManifestError(f"{label} digest {digest!r} must be a sha256 digest of 64 lowercase hex characters")
 
 
-def _validate_presence(label: str, status: str, version: str | None, digest: str | None, pending_reason: str | None) -> None:
+def _validate_presence(label: str, status: str, version: str | None, digest: str | None, pending_reason: str | None, version_source: str | None = None) -> None:
     if status == "pending":
         _require_text(pending_reason, f"pending {label} must state why it is pending")
         return
-    if (version is None or not version.strip()) and digest is None:
-        raise VersionManifestError(f"{label} must record a version or a digest")
+    has_version = version is not None and bool(version.strip())
+    has_source = version_source is not None and bool(version_source.strip())
+    if not has_version and digest is None and not has_source:
+        raise VersionManifestError(f"{label} must record a version, a version source or a digest")
 
 
 def _validate_component(component: Component) -> None:
     _require_text(component.id, "component id must not be blank")
     _require_text(component.name, f"component {component.id!r} must record a name")
     _require_text(component.licence, f"component {component.id!r} must record a licence")
+    if component.version_source is not None:
+        _require_text(component.version_source, f"component {component.id!r} version_source must not be blank")
     _validate_digest(f"component {component.id!r}", component.digest)
-    _validate_presence(f"component {component.id!r}", component.status, component.version, component.digest, component.pending_reason)
+    _validate_presence(f"component {component.id!r}", component.status, component.version, component.digest, component.pending_reason, component.version_source)
 
 
 def _validate_router(router: FarnaRouterComponent) -> None:

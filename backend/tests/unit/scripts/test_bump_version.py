@@ -187,40 +187,6 @@ def test_write_version_uv_lock_drifted_raises(root_tmp):
     assert 'version = "9.9.9"' in path.read_text(encoding="utf-8")
 
 
-def test_read_version_manifest(root_tmp, monkeypatch):
-    path = root_tmp / "manifest.yaml"
-    path.write_text(_VERSION_MANIFEST_FIXTURE, encoding="utf-8")
-    monkeypatch.setattr(bv, "VERSION_MANIFEST", path)
-
-    assert bv.read_version(path) == "1.2.3"
-
-
-def test_write_version_manifest_updates_control_plane_and_worker(root_tmp, monkeypatch):
-    path = root_tmp / "manifest.yaml"
-    path.write_text(_VERSION_MANIFEST_FIXTURE, encoding="utf-8")
-    monkeypatch.setattr(bv, "VERSION_MANIFEST", path)
-
-    bv.write_version(path, "1.2.3", "2.0.0")
-
-    content = path.read_text(encoding="utf-8")
-    assert content.count('version: "2.0.0"') == 2
-    assert 'version: "16-alpine"' in content
-    assert 'version: "1.2.3"' not in content
-
-
-def test_write_version_manifest_drifted_component_raises(root_tmp, monkeypatch):
-    path = root_tmp / "manifest.yaml"
-    drifted = _VERSION_MANIFEST_FIXTURE.replace('  - id: worker\n    name: Worker\n    status: present\n    version: "1.2.3"', '  - id: worker\n    name: Worker\n    status: present\n    version: "9.9.9"')
-    assert drifted != _VERSION_MANIFEST_FIXTURE
-    path.write_text(drifted, encoding="utf-8")
-    monkeypatch.setattr(bv, "VERSION_MANIFEST", path)
-
-    with pytest.raises(ValueError, match="drifted"):
-        bv.write_version(path, "1.2.3", "2.0.0")
-
-    assert path.read_text(encoding="utf-8") == drifted
-
-
 def test_write_version_already_at_target_raises(root_tmp):
     """Setting a file to the version it already has is a no-op -> hard error."""
     path = root_tmp / "pyproject.toml"
@@ -306,33 +272,8 @@ source = { editable = "." }
 """
 
 
-_VERSION_MANIFEST_FIXTURE = """schema_version: 1
-components:
-  - id: control_plane
-    name: Control plane
-    status: present
-    version: "1.2.3"
-    digest: null
-    licence: BUSL-1.1
-    pin_source: "backend/pyproject.toml [project].version"
-  - id: worker
-    name: Worker
-    status: present
-    version: "1.2.3"
-    digest: null
-    licence: BUSL-1.1
-    pin_source: "backend/pyproject.toml [project].version"
-  - id: postgres
-    name: PostgreSQL
-    status: present
-    version: "16-alpine"
-    digest: null
-    licence: PostgreSQL
-"""
-
-
 def _setup_main(root_tmp):
-    """Create all five version targets at 1.2.3 and return them."""
+    """Create all four version targets at 1.2.3 and return them."""
     pyproject = root_tmp / "pyproject.toml"
     pyproject.write_text('[project]\nname = "modulo"\nversion = "1.2.3"\n')
     uv_lock = root_tmp / "uv.lock"
@@ -341,77 +282,66 @@ def _setup_main(root_tmp):
     package.write_text('{"name": "modulo", "version": "1.2.3"}\n')
     chart = root_tmp / "Chart.yaml"
     chart.write_text('apiVersion: v2\nname: modulo\nversion: 1.2.3\nappVersion: "1.2.3"\n')
-    manifest = root_tmp / "manifest.yaml"
-    manifest.write_text(_VERSION_MANIFEST_FIXTURE, encoding="utf-8")
-    return pyproject, uv_lock, package, chart, manifest
+    return pyproject, uv_lock, package, chart
 
 
 def test_main_bumps_patch_by_default(monkeypatch, root_tmp, capsys):
-    pyproject, uv_lock, package, chart, manifest = _setup_main(root_tmp)
+    pyproject, uv_lock, package, chart = _setup_main(root_tmp)
     monkeypatch.setattr(sys, "argv", ["bump-version.py"])
     with (
         patch.object(bv, "BACKEND_PYPROJECT", pyproject),
         patch.object(bv, "BACKEND_UV_LOCK", uv_lock),
         patch.object(bv, "FRONTEND_PACKAGE", package),
         patch.object(bv, "HELM_CHART", chart),
-        patch.object(bv, "VERSION_MANIFEST", manifest),
     ):
         bv.main()
     assert 'version = "1.2.4"' in pyproject.read_text()
     assert 'name = "farna-control"\nversion = "1.2.4"' in uv_lock.read_text(encoding="utf-8")
     assert '"version": "1.2.4"' in package.read_text()
     assert 'appVersion: "1.2.4"' in chart.read_text()
-    manifest_content = manifest.read_text(encoding="utf-8")
-    assert manifest_content.count('version: "1.2.4"') == 2
-    assert 'version: "16-alpine"' in manifest_content
     out = capsys.readouterr().out
     assert "Bumping patch version: 1.2.3 -> 1.2.4" in out
 
 
 def test_main_bumps_requested_part(monkeypatch, root_tmp):
-    pyproject, uv_lock, package, chart, manifest = _setup_main(root_tmp)
+    pyproject, uv_lock, package, chart = _setup_main(root_tmp)
     monkeypatch.setattr(sys, "argv", ["bump-version.py", "minor"])
     with (
         patch.object(bv, "BACKEND_PYPROJECT", pyproject),
         patch.object(bv, "BACKEND_UV_LOCK", uv_lock),
         patch.object(bv, "FRONTEND_PACKAGE", package),
         patch.object(bv, "HELM_CHART", chart),
-        patch.object(bv, "VERSION_MANIFEST", manifest),
     ):
         bv.main()
     assert 'version = "1.3.0"' in pyproject.read_text()
     assert '"version": "1.3.0"' in package.read_text()
     assert "version: 1.3.0" in chart.read_text()
-    assert manifest.read_text(encoding="utf-8").count('version: "1.3.0"') == 2
 
 
 def test_main_bumps_major(monkeypatch, root_tmp):
-    pyproject, uv_lock, package, chart, manifest = _setup_main(root_tmp)
+    pyproject, uv_lock, package, chart = _setup_main(root_tmp)
     monkeypatch.setattr(sys, "argv", ["bump-version.py", "major"])
     with (
         patch.object(bv, "BACKEND_PYPROJECT", pyproject),
         patch.object(bv, "BACKEND_UV_LOCK", uv_lock),
         patch.object(bv, "FRONTEND_PACKAGE", package),
         patch.object(bv, "HELM_CHART", chart),
-        patch.object(bv, "VERSION_MANIFEST", manifest),
     ):
         bv.main()
     assert 'version = "2.0.0"' in pyproject.read_text()
     assert '"version": "2.0.0"' in package.read_text()
     assert "version: 2.0.0" in chart.read_text()
-    assert manifest.read_text(encoding="utf-8").count('version: "2.0.0"') == 2
 
 
 def test_main_set_writes_explicit_version(monkeypatch, root_tmp, capsys):
-    """--set X.Y.Z writes the exact version to all five targets."""
-    pyproject, uv_lock, package, chart, manifest = _setup_main(root_tmp)
+    """--set X.Y.Z writes the exact version to all four targets."""
+    pyproject, uv_lock, package, chart = _setup_main(root_tmp)
     monkeypatch.setattr(sys, "argv", ["bump-version.py", "--set", "2.5.0"])
     with (
         patch.object(bv, "BACKEND_PYPROJECT", pyproject),
         patch.object(bv, "BACKEND_UV_LOCK", uv_lock),
         patch.object(bv, "FRONTEND_PACKAGE", package),
         patch.object(bv, "HELM_CHART", chart),
-        patch.object(bv, "VERSION_MANIFEST", manifest),
     ):
         bv.main()
     assert 'version = "2.5.0"' in pyproject.read_text()
@@ -419,7 +349,6 @@ def test_main_set_writes_explicit_version(monkeypatch, root_tmp, capsys):
     chart_content = chart.read_text()
     assert "version: 2.5.0" in chart_content
     assert 'appVersion: "2.5.0"' in chart_content
-    assert manifest.read_text(encoding="utf-8").count('version: "2.5.0"') == 2
     out = capsys.readouterr().out
     assert "Setting version: 1.2.3 -> 2.5.0" in out
 
@@ -444,7 +373,7 @@ def test_main_fails_loud_when_a_target_has_drifted(monkeypatch, root_tmp, capsys
     exited 0. Against that old behaviour this test FAILS (main() returns
     normally instead of raising SystemExit, and pyproject gets bumped).
     """
-    pyproject, uv_lock, package, chart, manifest = _setup_main(root_tmp)
+    pyproject, uv_lock, package, chart = _setup_main(root_tmp)
     package.write_text('{"name": "modulo", "version": "9.9.9"}\n')
     monkeypatch.setattr(sys, "argv", ["bump-version.py", "patch"])
     with (
@@ -452,7 +381,6 @@ def test_main_fails_loud_when_a_target_has_drifted(monkeypatch, root_tmp, capsys
         patch.object(bv, "BACKEND_UV_LOCK", uv_lock),
         patch.object(bv, "FRONTEND_PACKAGE", package),
         patch.object(bv, "HELM_CHART", chart),
-        patch.object(bv, "VERSION_MANIFEST", manifest),
         pytest.raises(SystemExit) as exc,
     ):
         bv.main()
@@ -465,7 +393,6 @@ def test_main_fails_loud_when_a_target_has_drifted(monkeypatch, root_tmp, capsys
     assert 'version = "1.2.3"' in pyproject.read_text()
     assert 'version = "1.2.3"' in uv_lock.read_text(encoding="utf-8")
     assert "version: 1.2.3" in chart.read_text()
-    assert manifest.read_text(encoding="utf-8") == _VERSION_MANIFEST_FIXTURE
 
 
 def test_main_set_fails_when_all_targets_already_at_version(monkeypatch, root_tmp, capsys):
@@ -475,15 +402,14 @@ def test_main_set_fails_when_all_targets_already_at_version(monkeypatch, root_tm
     mode, so the run aborted on "invalid part" and never emitted the
     already-at-target diagnosis asserted below.
     """
-    pyproject, uv_lock, package, chart, manifest = _setup_main(root_tmp)
-    before = (pyproject.read_bytes(), uv_lock.read_bytes(), package.read_bytes(), chart.read_bytes(), manifest.read_bytes())
+    pyproject, uv_lock, package, chart = _setup_main(root_tmp)
+    before = (pyproject.read_bytes(), uv_lock.read_bytes(), package.read_bytes(), chart.read_bytes())
     monkeypatch.setattr(sys, "argv", ["bump-version.py", "--set", "1.2.3"])
     with (
         patch.object(bv, "BACKEND_PYPROJECT", pyproject),
         patch.object(bv, "BACKEND_UV_LOCK", uv_lock),
         patch.object(bv, "FRONTEND_PACKAGE", package),
         patch.object(bv, "HELM_CHART", chart),
-        patch.object(bv, "VERSION_MANIFEST", manifest),
         pytest.raises(SystemExit) as exc,
     ):
         bv.main()
@@ -491,7 +417,7 @@ def test_main_set_fails_when_all_targets_already_at_version(monkeypatch, root_tm
     out = capsys.readouterr().out
     assert "no files were written" in out
     assert "already at version 1.2.3" in out
-    after = (pyproject.read_bytes(), uv_lock.read_bytes(), package.read_bytes(), chart.read_bytes(), manifest.read_bytes())
+    after = (pyproject.read_bytes(), uv_lock.read_bytes(), package.read_bytes(), chart.read_bytes())
     assert after == before
 
 

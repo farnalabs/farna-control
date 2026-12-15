@@ -1,6 +1,6 @@
 # Version Manifest
 
-The pinned version manifest at `backend/src/farna/version_manifest/manifest.yaml` is the single source of truth for the reference-stack declarations: supported stack tuples, the component inventory and digests, the bundled Farna Router digest and the capability declarations. The product version values on the control plane and worker components mirror `backend/pyproject.toml` and are updated by `scripts/bump-version.py`. The tables under [Generated tables](#generated-tables) are generated from the manifest and must not be edited by hand.
+The pinned version manifest at `backend/src/farna/version_manifest/manifest.yaml` is the single source of truth for the reference-stack declarations: supported stack tuples, the component inventory and digests, the bundled Farna Router digest and the capability declarations. The control plane and worker components reference the product version from `backend/pyproject.toml` through `version_source` rather than duplicating it. The tables under [Generated tables](#generated-tables) are generated from the manifest and must not be edited by hand.
 
 ## Regenerate and check
 
@@ -21,7 +21,7 @@ The same drift check runs in CI through the backend architecture suite in `backe
 ## Validation rules
 
 - A supported stack tuple must record exact numeric versions for language, toolchain, package manager, test and lint tooling, plus a support window, repository probe outcome, declined outcome and a passing proof cell. A tuple missing any of these fails generation with a named error. A tuple that is not ready to be called supported must instead be recorded with a not-yet-supported or planned status and a reason, so it stays out of the supported table.
-- A component boundary must be one of the reference stack boundaries: control plane, worker, PostgreSQL, queue, runner service, per-run job container, enforcement sidecar and the bundled Farna Router gateway. A recorded digest must be `sha256:` followed by 64 lowercase hexadecimal characters. A component without a recorded digest is shown as not pinned.
+- A component boundary must be one of the reference stack boundaries: control plane, worker, PostgreSQL, queue, runner service, per-run job container, enforcement sidecar and the bundled Farna Router gateway. A present component must record a literal version, a version source or a digest. A recorded digest must be `sha256:` followed by 64 lowercase hexadecimal characters. A component without a recorded digest is shown as not pinned.
 - A capability delta must record its port, adapter, capability, requirement (`required` or `optional`), reason and effect. An entry missing any field fails validation.
 - An adapter capability manifest must record its port, adapter and contract version. A supported entry must record a proof reference; a pending entry must state why it is pending.
 
@@ -54,8 +54,8 @@ No supported stack tuples are claimed yet. A tuple is listed here only when the 
 
 | Component | ID | Version | Digest | Licence | Status | Pin source / pending reason |
 | --- | --- | --- | --- | --- | --- | --- |
-| Control plane | control_plane | 0.4.10 | not pinned | BUSL-1.1 | present | backend/pyproject.toml [project].version; published image ghcr.io/farnalabs/farna-control |
-| Worker | worker | 0.4.10 | not pinned | BUSL-1.1 | present | backend/pyproject.toml [project].version; runs the shared backend image |
+| Control plane | control_plane | source: backend/pyproject.toml [project].version | not pinned | BUSL-1.1 | present | published image ghcr.io/farnalabs/farna-control |
+| Worker | worker | source: backend/pyproject.toml [project].version | not pinned | BUSL-1.1 | present | runs the shared backend image |
 | PostgreSQL | postgres | 16-alpine | not pinned | PostgreSQL | present | docker-compose.yml image tag; bundled native build pins 16.15 in scripts/bundle-versions.env |
 | Queue | queue | 8-alpine | not pinned | AGPLv3 / RSALv2 / SSPLv1 | present | docker-compose.yml image tag; bundled native build pins 8.0.2 in scripts/bundle-versions.env; The current stack uses Redis 8; the reference stack licence policy blocks Redis 8 and replaces it with Valkey or drops Redis before Beta. |
 | Runner service | runner_service | not recorded | not pinned | BUSL-1.1 | pending | Existing runner-opencode image is published by the release pipeline and resolved to a digest at release time; The Beta reference runner image (digest-pinned, baking pi, Node 22.22 or later, the bootstrapper, the enforcement point and the policy bundle) is not built yet. |

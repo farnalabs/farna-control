@@ -34,17 +34,19 @@ components:
   - id: control_plane
     name: Control plane
     status: present
-    version: "0.4.10"
+    version: null
+    version_source: "backend/pyproject.toml [project].version"
     digest: null
     licence: BUSL-1.1
-    pin_source: "backend/pyproject.toml [project].version; published image ghcr.io/farnalabs/farna-control"
+    pin_source: "published image ghcr.io/farnalabs/farna-control"
   - id: worker
     name: Worker
     status: present
-    version: "0.4.10"
+    version: null
+    version_source: "backend/pyproject.toml [project].version"
     digest: null
     licence: BUSL-1.1
-    pin_source: "backend/pyproject.toml [project].version; runs the shared backend image"
+    pin_source: "runs the shared backend image"
   - id: postgres
     name: PostgreSQL
     status: present

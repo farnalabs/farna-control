@@ -10,8 +10,6 @@ reads the current version from there and writes it to every mirror:
   ``farna-control`` package entry — uv records the project version there)
 * ``frontend/package.json``             ``"version": "X.Y.Z"``
 * ``deploy/helm/farna-control/Chart.yaml``     ``version: X.Y.Z`` AND ``appVersion: "X.Y.Z"``
-* ``backend/src/farna/version_manifest/manifest.yaml``  the ``control_plane``
-  and ``worker`` component ``version`` values
 
 Every version file carries a plain numeric ``X.Y.Z`` only. A pre-release
 suffix (``-rc1``) lives in GIT TAGS ONLY (e.g. ``v0.4.0-rc1``) and is never
@@ -39,7 +37,6 @@ BACKEND_PYPROJECT = PROJECT_ROOT / "backend" / "pyproject.toml"
 BACKEND_UV_LOCK = PROJECT_ROOT / "backend" / UV_LOCK_FILENAME
 FRONTEND_PACKAGE = PROJECT_ROOT / "frontend" / "package.json"
 HELM_CHART = PROJECT_ROOT / "deploy" / "helm" / "farna-control" / "Chart.yaml"
-VERSION_MANIFEST = PROJECT_ROOT / "backend" / "src" / "farna" / "version_manifest" / "manifest.yaml"
 
 _VALID_PARTS = {"major", "minor", "patch"}
 _SET_VERSION_RE = re.compile(r"^\d+\.\d+\.\d+$")
@@ -50,26 +47,11 @@ _SET_VERSION_RE = re.compile(r"^\d+\.\d+\.\d+$")
 # contract below reports instead of silently skipping the mirror.
 _UV_LOCK_FARNA_BLOCK_RE = re.compile(r'(?m)^\[\[package\]\]\r?\nname = "farna-control"\r?\nversion = "([^"]+)"')
 
-_VERSION_MANIFEST_COMPONENT_IDS = ("control_plane", "worker")
-_MANIFEST_COMPONENT_VERSION_RE = re.compile(r'(?m)^  - id: (?:control_plane|worker)\r?\n(?:    [^\r\n]+\r?\n)*?    version:\s*"([^"]+)"')
-
-
-def _manifest_component_patterns(old_version: str, new_version: str) -> list[tuple[re.Pattern[str], str]]:
-    return [
-        (
-            re.compile(rf'(?m)^(  - id: {component_id}\r?\n(?:    [^\r\n]+\r?\n)*?    version: )"{re.escape(old_version)}"'),
-            rf'\g<1>"{new_version}"',
-        )
-        for component_id in _VERSION_MANIFEST_COMPONENT_IDS
-    ]
-
 
 def _extract_version(content: str, path: Path) -> str | None:
     """Pull the version value out of one target file's content."""
     if path.name == UV_LOCK_FILENAME:
         m = _UV_LOCK_FARNA_BLOCK_RE.search(content)
-    elif path == VERSION_MANIFEST:
-        m = _MANIFEST_COMPONENT_VERSION_RE.search(content)
     elif path.suffix == ".toml":
         m = re.search(r'(?m)^version\s*=\s*"([^"]+)"', content)
     elif path.suffix in (".yaml", ".yml"):
@@ -81,7 +63,7 @@ def _extract_version(content: str, path: Path) -> str | None:
 
 
 def read_version(path: Path) -> str | None:
-    """Extract version from pyproject.toml, uv.lock, package.json, Chart.yaml or the version manifest."""
+    """Extract version from pyproject.toml, uv.lock, package.json or Chart.yaml."""
     return _extract_version(path.read_text(encoding="utf-8"), path)
 
 
@@ -108,8 +90,6 @@ def _field_patterns(path: Path, old_version: str, new_version: str) -> list[tupl
                 rf'\g<1>"{new_version}"',
             ),
         ]
-    if path == VERSION_MANIFEST:
-        return _manifest_component_patterns(old_version, new_version)
     if path.suffix == ".toml":
         return [
             (re.compile(rf'(?m)^version\s*=\s*"{re.escape(old_version)}"'), f'version = "{new_version}"'),
@@ -247,7 +227,7 @@ def main() -> None:
         new = bump(old, value)
         print(f"Bumping {value} version: {old} -> {new}")
     try:
-        apply_version(old, new, (BACKEND_PYPROJECT, BACKEND_UV_LOCK, FRONTEND_PACKAGE, HELM_CHART, VERSION_MANIFEST))
+        apply_version(old, new, (BACKEND_PYPROJECT, BACKEND_UV_LOCK, FRONTEND_PACKAGE, HELM_CHART))
     except ValueError as exc:
         print(f"ERROR: {exc}")
         sys.exit(1)

@@ -130,11 +130,15 @@ def test_packaged_manifest_loads_named_tuples_without_unproven_supported_rows() 
 def test_manifest_declares_every_required_component_and_router() -> None:
     manifest = load_manifest()
     declared = {component.id for component in manifest.components} | {manifest.farna_router.id}
+    components = {component.id: component for component in manifest.components}
 
     assert declared == REQUIRED_COMPONENT_IDS
     assert manifest.farna_router.id == "farna_router"
     if manifest.farna_router.digest is not None:
         assert manifest.farna_router.digest.startswith("sha256:")
+    for component_id in ("control_plane", "worker"):
+        assert components[component_id].version is None
+        assert components[component_id].version_source == "backend/pyproject.toml [project].version"
 
 
 def test_load_manifest_file_reads_valid_manifest(tmp_path: Path) -> None:
@@ -342,12 +346,21 @@ def test_component_valid_digest_is_accepted() -> None:
     assert manifest.components[0].digest == "sha256:" + "a" * 64
 
 
-def test_present_component_requires_version_or_digest() -> None:
+def test_present_component_requires_version_source_or_digest() -> None:
     data = _manifest_data()
     data["components"][0]["version"] = None
+    data["components"][0]["version_source"] = None
     data["components"][0]["digest"] = None
 
-    with pytest.raises(VersionManifestError, match="must record a version or a digest"):
+    with pytest.raises(VersionManifestError, match="must record a version, a version source or a digest"):
+        validate_manifest_data(data)
+
+
+def test_component_version_source_must_not_be_blank() -> None:
+    data = _manifest_data()
+    data["components"][0]["version_source"] = "  "
+
+    with pytest.raises(VersionManifestError, match="version_source must not be blank"):
         validate_manifest_data(data)
 
 
@@ -406,7 +419,7 @@ def test_router_present_requires_version_or_digest() -> None:
     data["farna_router"]["version"] = None
     data["farna_router"]["digest"] = None
 
-    with pytest.raises(VersionManifestError, match="Farna Router must record a version or a digest"):
+    with pytest.raises(VersionManifestError, match="Farna Router must record a version, a version source or a digest"):
         validate_manifest_data(data)
 
 
@@ -518,6 +531,7 @@ def test_generated_block_renders_supported_pending_components_and_capabilities()
     assert "TypeScript with pnpm and vitest" in declared_section
     assert "planned" in declared_section
     assert "sha256:" + "b" * 64 in components_section
+    assert "source: backend/pyproject.toml [project].version" in components_section
     assert "note with \\| pipe" in components_section
     assert "Farna Router gateway" in components_section
     assert "MIT (wrapped gateway); BUSL-1.1 (wrapper)" in components_section
@@ -564,6 +578,17 @@ def test_generated_tables_escape_pipes_in_stack_ids() -> None:
     rendered = render_generated_block(manifest)
 
     assert "typescript\\|pnpm" in rendered
+
+
+def test_generated_tables_escape_backslashes_before_pipes() -> None:
+    data = _manifest_data()
+    data["supported_stacks"][1]["id"] = "typescript\\|pnpm"
+    manifest = validate_manifest_data(data)
+
+    rendered = render_generated_block(manifest)
+
+    expected = "typescript" + "\\\\" + "\\|" + "pnpm"
+    assert expected in rendered
 
 
 def test_extract_generated_block_reports_marker_errors() -> None:

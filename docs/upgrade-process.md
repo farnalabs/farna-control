@@ -13,7 +13,6 @@ The **single source of truth** for the product version is `backend/pyproject.tom
 | `backend/uv.lock` | `version` on the editable `farna-control` package entry |
 | `frontend/package.json` | `"version"` |
 | `deploy/helm/farna-control/Chart.yaml` | `version` and `appVersion` |
-| `backend/src/farna/version_manifest/manifest.yaml` | `version` on the `control_plane` and `worker` components |
 
 All of these files carry a plain numeric `X.Y.Z`. A pre-release suffix (`-rc1`) lives in the **git tag only** (e.g. `v0.4.0-rc1`) and is never written into the files.
 

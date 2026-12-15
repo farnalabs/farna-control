@@ -11,14 +11,12 @@ from __future__ import annotations
 
 import importlib.util
 import sys
-import tomllib
 from pathlib import Path
 
 from farna.version_manifest import load_manifest
 
 _REPO_ROOT = Path(__file__).resolve().parent.parent.parent.parent
 _DOCS = _REPO_ROOT / "docs" / "version-manifest.md"
-_PYPROJECT = _REPO_ROOT / "backend" / "pyproject.toml"
 _GENERATOR_PATH = _REPO_ROOT / "scripts" / "generate_version_manifest_tables.py"
 
 
@@ -89,11 +87,11 @@ def test_generated_block_carries_all_required_tables() -> None:
     assert "### Capability deltas" in rendered
 
 
-def test_product_component_versions_mirror_pyproject() -> None:
+def test_product_version_components_reference_pyproject_without_duplicating_version() -> None:
     manifest = load_manifest()
-    with _PYPROJECT.open("rb") as handle:
-        pyproject_version = tomllib.load(handle)["project"]["version"]
-    versions = {component.id: component.version for component in manifest.components}
+    components = {component.id: component for component in manifest.components}
 
-    assert versions["control_plane"] == pyproject_version
-    assert versions["worker"] == pyproject_version
+    for component_id in ("control_plane", "worker"):
+        component = components[component_id]
+        assert component.version is None
+        assert component.version_source == "backend/pyproject.toml [project].version"

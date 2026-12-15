@@ -44,7 +44,7 @@ GENERATED_END = "<!-- version-manifest:end -->"
 def _cell(value: str | None, fallback: str) -> str:
     if value is None or not value.strip():
         return fallback
-    return value.replace("|", "\\|").replace("\n", " ").strip()
+    return value.replace("\\", "\\\\").replace("|", "\\|").replace("\n", " ").strip()
 
 
 def _detail(parts: Sequence[str | None]) -> str:
@@ -123,11 +123,17 @@ def _render_components(manifest: VersionManifest) -> list[str]:
     rows: list[list[str]] = []
     for component in manifest.components:
         detail = _detail([component.pin_source, component.note, component.pending_reason])
+        if component.version is not None and component.version.strip():
+            version_text = component.version
+        elif component.version_source is not None and component.version_source.strip():
+            version_text = f"source: {component.version_source}"
+        else:
+            version_text = "not recorded"
         rows.append(
             [
                 _cell(component.name, component.id),
                 _cell(component.id, "-"),
-                _cell(component.version, "not recorded"),
+                _cell(version_text, "not recorded"),
                 _cell(component.digest, "not pinned"),
                 _cell(component.licence, "not recorded"),
                 _cell(component.status, "-"),
