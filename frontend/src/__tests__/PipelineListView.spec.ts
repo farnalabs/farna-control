@@ -272,15 +272,15 @@ describe('PipelineListView create action (FAR-3223)', () => {
 
   const conflict = () => ({
     data: undefined,
-    error: { status: 409, title: 'Conflict', detail: 'Pipeline name already exists' },
+    error: { status: 409, title: 'Conflict', detail: 'Pipeline name already exists', code: 'pipeline_name_conflict' },
     response: new Response(null, { status: 409 }),
   })
 
-  // A typed-client error can arrive without a `Response` object; the 409 is
-  // then recognised from the problem detail's status alone.
+  // A typed-client error can arrive without a `Response` object; the conflict
+  // is then recognised from the problem detail's code alone.
   const conflictWithoutResponse = () => ({
     data: undefined,
-    error: { status: 409, title: 'Conflict', detail: 'Pipeline name already exists' },
+    error: { status: 409, title: 'Conflict', detail: 'Pipeline name already exists', code: 'pipeline_name_conflict' },
     response: undefined,
   })
 
@@ -555,6 +555,25 @@ describe('PipelineListView create action (FAR-3223)', () => {
     expect(wrapper.find('[data-testid="pipeline-list-create-error"]').exists()).toBe(true)
     // Retrying the same five names cannot succeed, so no retry is offered.
     expect(wrapper.find('[data-testid="pipeline-list-create-error"] [data-testid="error-alert-retry"]').exists()).toBe(false)
+
+    wrapper.unmount()
+  })
+
+  it('surfaces a generic 409 without retrying or navigating', async () => {
+    postMock.mockResolvedValueOnce({
+      data: undefined,
+      error: { status: 409, title: 'Conflict', detail: 'Resource conflict. The operation could not be completed.' },
+      response: new Response(null, { status: 409 }),
+    })
+    const wrapper = await mountList()
+
+    await wrapper.find(createTestId).trigger('click')
+    await flushPromises()
+    await nextTick()
+
+    expect(postMock).toHaveBeenCalledTimes(1)
+    expect(editorNavigations()).toHaveLength(0)
+    expect(wrapper.find('[data-testid="pipeline-list-create-error"]').exists()).toBe(true)
 
     wrapper.unmount()
   })
