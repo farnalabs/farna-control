@@ -698,10 +698,10 @@ def _bdd_create_pipeline(name: str, client, request) -> None:
         create_return = None
     else:
         create_side_effect = None
-        create_return = _make_mock_pipeline_full(name=name)
+        create_return = (_make_mock_pipeline_full(name=name), False)
     with (
         patch(
-            "farna.api.routes.pipelines.create_pipeline",
+            "farna.api.routes.pipelines.create_pipeline_idempotent",
             side_effect=create_side_effect,
             return_value=create_return,
         ),
