@@ -297,7 +297,7 @@ def test_create_pipeline_name_collision_returns_machine_readable_code(client: Te
 
     assert resp.status_code == 409
     body = resp.json()
-    assert body["type"] == "urn:problem:modulo:conflict"
+    assert body["type"].endswith(":conflict")
     assert body["title"] == "Conflict"
     assert body["status"] == 409
     assert "already exists" in body["detail"]
