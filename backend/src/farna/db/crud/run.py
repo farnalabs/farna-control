@@ -4941,7 +4941,10 @@ async def count_admission_deferred_runs(session: AsyncSession) -> tuple[int, dat
     endpoint is cheaper than a write-blocking index build on ``runs``.
     """
     stmt = select(func.count(), func.min(Run.admission_deferred_at)).where(Run.admission_deferred_at.is_not(None))
-    count, oldest = (await session.execute(stmt)).one()
+    row = (await session.execute(stmt)).one_or_none()
+    if row is None:
+        return 0, None
+    count, oldest = row
     return int(count or 0), oldest
 
 

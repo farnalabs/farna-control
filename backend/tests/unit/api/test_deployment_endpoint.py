@@ -43,6 +43,7 @@ def client() -> Generator[TestClient, None, None]:
     # FAR-3135: ``deployment_info`` also aggregates the deferred-admission
     # population, which reads ``.one()`` -> (count, oldest marker).
     result.one.return_value = (0, None)
+    result.one_or_none.return_value = (0, None)
     session.execute = AsyncMock(return_value=result)
     app.dependency_overrides[get_settings] = _make_settings
     app.dependency_overrides[deployment.get_system_db_session] = lambda: session
@@ -209,6 +210,7 @@ class TestDeploymentInfo:
         result = MagicMock()
         result.scalar_one.return_value = 3
         result.one.return_value = (0, None)
+        result.one_or_none.return_value = (0, None)
         session.execute = AsyncMock(return_value=result)
         body = client.get("/api/v1/deployment").json()
         assert body["active_sandbox_runs"] == 3
@@ -218,6 +220,7 @@ class TestDeploymentInfo:
         result = MagicMock()
         result.scalar_one.return_value = 0
         result.one.return_value = (0, None)
+        result.one_or_none.return_value = (0, None)
         session.execute = AsyncMock(return_value=result)
         client.get("/api/v1/deployment")
         statements = [str(call.args[0]) for call in session.execute.call_args_list]
@@ -236,6 +239,7 @@ class TestDeploymentInfo:
         result.scalar_one.return_value = 0
         oldest = datetime(2026, 1, 1, 12, 0, tzinfo=UTC)
         result.one.return_value = (4, oldest)
+        result.one_or_none.return_value = (4, oldest)
         session.execute = AsyncMock(return_value=result)
 
         body = client.get("/api/v1/deployment").json()
@@ -259,6 +263,7 @@ class TestDeploymentInfo:
         result = MagicMock()
         result.scalar_one.return_value = 0
         result.one.return_value = (2, datetime(2026, 1, 1, tzinfo=UTC))
+        result.one_or_none.return_value = (2, datetime(2026, 1, 1, tzinfo=UTC))
         session.execute = AsyncMock(return_value=result)
         with (
             patch.dict("os.environ", {"FARNA_CONTROL_DEPLOY_DRAIN_TOKEN": "right"}, clear=False),

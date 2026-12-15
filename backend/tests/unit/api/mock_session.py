@@ -151,6 +151,7 @@ def make_empty_execute_result(*, scalar_value: int | None = None) -> MagicMock:
     result.scalar_one.return_value = scalar_value
     result.scalar_one_or_none.return_value = None
     result.first.return_value = None
+    result.one_or_none.return_value = None
     result.fetchone.return_value = None
     result.all.return_value = []
     scalars_mock = MagicMock()

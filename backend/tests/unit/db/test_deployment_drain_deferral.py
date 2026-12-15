@@ -255,6 +255,20 @@ class TestOperatorVisibility:
         assert count == 0
         assert oldest is None
 
+    async def test_count_defaults_to_zero_when_the_query_returns_no_row(self) -> None:
+        """A result with no row is the empty population, never an unpack error."""
+        from unittest.mock import AsyncMock, MagicMock
+
+        session = MagicMock()
+        result = MagicMock()
+        result.one_or_none.return_value = None
+        session.execute = AsyncMock(return_value=result)
+
+        count, oldest = await count_admission_deferred_runs(session)
+
+        assert count == 0
+        assert oldest is None
+
     async def test_a_deferred_run_is_queryable_by_its_marker(self, session: AsyncSession) -> None:
         """The operator's drill-down: the run is a normal pending row."""
         await _seed(session)

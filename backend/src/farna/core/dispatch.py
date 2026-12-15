@@ -762,6 +762,25 @@ async def _handle_terminal_run_at_dispatch(run: Run, org_id: uuid.UUID, rid: uui
     _log.info("dispatch_run: run %s already terminal (%s) — not dispatched", rid, run.status)
 
 
+async def _held_by_deploy_drain(session: AsyncSession, run: Run | None, rid: uuid.UUID) -> bool:
+    """Whether the active deploy drain holds this admission-deferred run.
+
+    FAR-3135: a fire-originated run during a drain is persisted PENDING with
+    ``admission_deferred_at`` rather than refused. Hold it — no enqueue, no
+    dispatched_at — until the drain releases; ``dispatcher_reconcile`` re-drives
+    the pending leg and the first pass after release clears the marker and
+    enqueues. DEBUG only: this is a deliberate hold, not a failure, and the
+    deferred population is visible on GET /api/v1/deployment.
+    """
+    if run is None or getattr(run, "admission_deferred_at", None) is None:
+        return False
+    if not await _deployment_drain_released(session):
+        _log.debug("dispatch_run: run %s admission-deferred by the active deploy drain (no enqueue)", rid)
+        return True
+    await _clear_admission_deferral(session, rid)
+    return False
+
+
 async def _deployment_drain_released(session: AsyncSession) -> bool:
     """True when the deploy drain is NOT active.
 
@@ -885,18 +904,8 @@ async def dispatch_run(
                 # verdict — after the caller has committed the run and snapshot.
                 await _handle_terminal_run_at_dispatch(run, oid, rid)
                 return ("terminal_skipped", None)
-            if run is not None and getattr(run, "admission_deferred_at", None) is not None:
-                # FAR-3135: an active deploy drain deferred this run's admission
-                # (a fire-originated run persisted PENDING rather than refused).
-                # Hold it — no enqueue, no dispatched_at — until the drain
-                # releases; `dispatcher_reconcile` re-drives the pending leg and
-                # the first pass after release clears the marker and enqueues.
-                # DEBUG only: this is a deliberate hold, not a failure, and the
-                # deferred population is visible on GET /api/v1/deployment.
-                if not await _deployment_drain_released(session):
-                    _log.debug("dispatch_run: run %s admission-deferred by the active deploy drain (no enqueue)", rid)
-                    return ("deferred", None)
-                await _clear_admission_deferral(session, rid)
+            if await _held_by_deploy_drain(session, run, rid):
+                return ("deferred", None)
             if await _capacity_deferred(session, rid):
                 _log.info("dispatch_run: run %s capacity-deferred (no enqueue)", rid)
                 return ("deferred", None)
