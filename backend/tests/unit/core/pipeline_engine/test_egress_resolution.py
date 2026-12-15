@@ -899,6 +899,42 @@ def test_kubernetes_tier_restrictive_posture_target_is_declared() -> None:
     assert egress_mod._TIER_ENFORCEMENT["local"] == {"default": True, "deny_all": True, "selected": False}
 
 
+@pytest.mark.parametrize(
+    ("profile_network", "expected_capability"),
+    [
+        pytest.param(None, False, id="unset-deny"),
+        pytest.param("none", False, id="none-deny"),
+        pytest.param("outbound", True, id="outbound-opt-in-allow"),
+        pytest.param("selected", None, id="selected-refused-unknown"),
+    ],
+)
+def test_local_sandbox_capability_agrees_with_resolution(
+    profile_network: str | None,
+    expected_capability: bool | None,
+) -> None:
+    """sandbox_mode capability, dispatch resolution and /test spec map agree for local."""
+    from farna.core.pipeline_engine.egress import spec_egress_for_canonical
+
+    caps = derive_sandbox_capabilities(
+        {"node_type": "sandbox_agent"},
+        profile_network_policy=profile_network,
+        provider_type="local",
+    )
+    assert caps[SANDBOX_CAPABILITY_EGRESS] is expected_capability
+    resolution = resolve_egress(
+        node_egress_policy=None,
+        node_egress_allowlist=None,
+        profile_network_policy=profile_network,
+        tier="local",
+    )
+    if resolution.refusal is not None:
+        assert expected_capability is None
+        return
+    spec_egress = spec_egress_for_canonical(resolution.policy)
+    assert (spec_egress == "outbound") is (expected_capability is True)
+    assert (resolution.policy is None) is (expected_capability is True)
+
+
 def _expected_posture(tier: str, expected_policy: str | None, expect_refusal: bool) -> EgressPosture:
     """The posture a case must yield: NONE unless a restrictive policy resolves.
 

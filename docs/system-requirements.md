@@ -447,8 +447,11 @@ untrusted agent code.
   git-credential scoping (those requests are refused, not silently dropped).
 - **Commands:** node_runner asks the provider how to wrap the command and where
   its log goes; the local provider maps workspace paths and the log into the
-  workspace grant and runs in the host shell (Windows `cmd.exe` `.cmd` wrapper,
-  POSIX `bash`/`sh`). On Windows `agent_command` must be platform-native.
+  workspace grant and runs in the host shell (Windows `cmd.exe /d /s /c` direct
+  command line with no wrapper file, POSIX `bash`/`sh`). On Windows
+  `agent_command` must be platform-native. Discovery uses each binary's real
+  CLI: `wxc-exec --probe` on Windows, `lxc-exec --available-backends` plus a
+  trivial execution probe on Linux, and a trivial execution probe on macOS.
 - **Environment:** the sandboxed child gets an explicit allowlist and never the
   backend's `FERNET_KEY` / `DATABASE_URL` / connector secrets.
 

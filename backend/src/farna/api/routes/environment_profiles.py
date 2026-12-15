@@ -3,6 +3,7 @@
 import asyncio
 import json
 import logging
+import sys
 import uuid
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime
@@ -42,6 +43,13 @@ from farna.core.runtime_provider import (
     build_hub,
 )
 from farna.core.runtime_provider.hub import RuntimeProviderHub
+from farna.core.runtime_provider.process_sandbox import (
+    LocalSandboxConfigError,
+    SandboxExecutorUnavailableError,
+    discover_executor,
+    local_unsupported_controls,
+    require_local_sandbox_setting,
+)
 from farna.core.team_visibility import (
     ENVIRONMENT_PROFILE_BINDING_TEAM_MISMATCH,
     environment_profile_team_mismatch,
@@ -124,15 +132,14 @@ def _assert_local_profile_config(
     """
     if (provider_type or "").strip().lower() != "local":
         return
-    from farna.core.runtime_provider.process_sandbox import (
-        local_unsupported_controls,
-        require_local_sandbox_setting,
-    )
-
     require_local_sandbox_setting(config_json)
     unsupported = local_unsupported_controls(config_json, network_policy)
     if unsupported is not None:
         raise ValueError(f"The OS-sandboxed local runner cannot enforce {unsupported} on this host. Choose a network policy of 'none' or 'outbound', or use a Docker or Kubernetes profile for a selective allowlist.")
+
+
+def _is_local_provider_type(provider_type: str | None) -> bool:
+    return (provider_type or "").strip().lower() == "local"
 
 
 class ProfileCreate(BaseModel):
@@ -303,7 +310,13 @@ async def create_profile(
             await set_rls_user_context(session, principal.account_id, principal.org_role)
             # FAR-3279: a `local` profile is OS-sandboxed only — it must declare
             # config_json.sandbox.engine = "mxc" (and no unsupported control).
-            _assert_local_profile_config(req.provider_type, req.config_json, req.network_policy)
+            # An OMITTED network_policy for a local profile is DENY, never the
+            # schema-wide "outbound" default: only an explicitly supplied
+            # "outbound" opts in to egress (distinguished via model_fields_set).
+            network_policy = req.network_policy
+            if _is_local_provider_type(req.provider_type) and "network_policy" not in req.model_fields_set:
+                network_policy = "none"
+            _assert_local_profile_config(req.provider_type, req.config_json, network_policy)
             # FAR-2919: a client-supplied ``owner_team_id`` is an ASSIGNMENT and
             # must pass the shared owner-team gate before it is persisted —
             # same validator every other owner-team resource uses (issue #1793,
@@ -321,7 +334,7 @@ async def create_profile(
                 capabilities=req.capabilities,
                 max_node_seconds=req.max_node_seconds,
                 config_json=req.config_json,
-                network_policy=req.network_policy,
+                network_policy=network_policy,
                 initialisation_strategy=req.initialisation_strategy,
                 secret_refs=req.secret_refs,
                 persistence_policy=req.persistence_policy,
@@ -555,11 +568,24 @@ async def update_profile(
                 current_local = await get_environment_profile(session, profile_id)
                 if current_local is None:
                     raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=MSG_ENVIRONMENT_PROFILE_NOT_FOUND)
-                _assert_local_profile_config(
-                    updates.get("provider_type", current_local.provider_type),
-                    updates.get("config_json", current_local.config_json),
-                    updates.get("network_policy", current_local.network_policy),
-                )
+                merged_provider_type = updates.get("provider_type", current_local.provider_type)
+                merged_config = updates.get("config_json", current_local.config_json)
+                if "network_policy" in updates:
+                    merged_policy = updates.get("network_policy")
+                else:
+                    was_local = _is_local_provider_type(current_local.provider_type)
+                    # A profile transitioned to local without supplying a
+                    # policy has OMITTED it -> deny (never inherit a permissive
+                    # default from the old provider type).
+                    merged_policy = current_local.network_policy if was_local else "none"
+                if merged_policy is None:
+                    merged_policy = "none"
+                _assert_local_profile_config(merged_provider_type, merged_config, merged_policy)
+                if _is_local_provider_type(merged_provider_type):
+                    policy_explicitly_null = "network_policy" in updates and updates.get("network_policy") is None
+                    policy_omitted_on_transition = "network_policy" not in updates and not _is_local_provider_type(current_local.provider_type)
+                    if policy_explicitly_null or policy_omitted_on_transition:
+                        updates["network_policy"] = "none"
             profile = await update_environment_profile(session, profile_id, updates)
             if profile is not None:
                 # Refresh IN-TRANSACTION: ``updated_at`` is DB-computed
@@ -869,6 +895,40 @@ def _air_gap_refusal_event(profile: EnvironmentProfile) -> str | None:
     return _sse_event("failed", message)
 
 
+async def _local_profile_test_refusal(profile: EnvironmentProfile) -> str | None:
+    """Run the SAME local guards dispatch runs, returning a failed SSE event or None.
+
+    A ``local`` profile must declare its OS sandbox (config_json.sandbox.engine
+    = 'mxc'), must not request a control the OS sandbox cannot enforce, and the
+    host executor must be discoverable (its real platform probe must pass). A
+    refusal never builds a hub or provisions a workspace.
+    """
+    if not _is_local_provider_type(profile.provider_type):
+        return None
+    try:
+        require_local_sandbox_setting(profile.config_json)
+    except LocalSandboxConfigError as exc:
+        return _sse_event("failed", str(exc))
+    unsupported = local_unsupported_controls(profile.config_json, profile.network_policy)
+    if unsupported is not None:
+        return _sse_event(
+            "failed",
+            f"The OS-sandboxed local runner cannot enforce {unsupported} on this host. Choose a network policy of 'none' or 'outbound', drop the read-only seal, or bind a Docker or E2B profile.",
+        )
+    try:
+        await discover_executor()
+    except SandboxExecutorUnavailableError as exc:
+        return _sse_event("failed", str(exc))
+    return None
+
+
+def _sandbox_probe_command() -> list[str]:
+    """Platform-native echo probe command (Windows has no ``echo.exe``)."""
+    if sys.platform == "win32":
+        return ["cmd.exe", "/d", "/c", "echo Hello from Farna Control sandbox"]
+    return ["echo", "Hello from Farna Control sandbox"]
+
+
 async def _sandbox_test_stream(profile: EnvironmentProfile) -> AsyncIterator[str]:
     """Stream sandbox lifecycle events as SSE."""
     provider_ref: str | None = None
@@ -887,6 +947,13 @@ async def _sandbox_test_stream(profile: EnvironmentProfile) -> AsyncIterator[str
             yield air_gap_failure
             return
 
+        # FAR-3279: a local profile goes through the same fail-closed guards as
+        # dispatch BEFORE a hub is built or a workspace is provisioned.
+        local_failure = await _local_profile_test_refusal(profile)
+        if local_failure is not None:
+            yield local_failure
+            return
+
         await asyncio.sleep(0.5)
 
         hub = _get_hub()
@@ -902,7 +969,7 @@ async def _sandbox_test_stream(profile: EnvironmentProfile) -> AsyncIterator[str
         await asyncio.sleep(0.3)
 
         yield _sse_event("command_start", 'Executing: echo "Hello from Farna Control sandbox"')
-        result = await provider.exec_command(provider_ref, ["echo", "Hello from Farna Control sandbox"], cmd_timeout=30)
+        result = await provider.exec_command(provider_ref, _sandbox_probe_command(), cmd_timeout=30)
         yield _sse_event(
             "command_complete",
             json.dumps(
