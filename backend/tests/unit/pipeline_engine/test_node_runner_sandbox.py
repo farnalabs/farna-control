@@ -3164,6 +3164,52 @@ def test_classify_no_output_cause_json_null():
     assert "JSON null" in cause
 
 
+def test_classify_no_output_cause_valid_json_returns_empty():
+    from farna.core.pipeline_engine.node_runner import _classify_no_output_cause
+
+    cause = _classify_no_output_cause(read_error="", read_raw='{"summary": "ok"}')
+    assert cause == ""
+
+
+def test_build_no_output_message_omits_sandbox_id_when_absent():
+    from farna.core.pipeline_engine.node_runner import _build_no_output_message
+
+    message = _build_no_output_message(exit_code=1, stdout_raw="", stderr_raw="", sandbox_id=None)
+    assert "sandbox id:" not in message
+
+
+def test_build_schema_failure_message_includes_sandbox_id_and_tails():
+    from farna.core.pipeline_engine.node_runner import _build_schema_failure_message
+
+    message = _build_schema_failure_message(
+        schema_exc="bad output",
+        sandbox_id="sbx-schema",
+        stdout_raw="stdout-body",
+        stderr_raw="stderr-body",
+        log_tail="log-body",
+    )
+    assert "sandbox id: sbx-schema" in message
+    assert "--- sandbox log tail ---" in message
+    assert "--- stderr tail ---" in message
+    assert "--- stdout tail ---" in message
+
+
+def test_build_schema_failure_message_omits_sandbox_id_when_absent():
+    from farna.core.pipeline_engine.node_runner import _build_schema_failure_message
+
+    message = _build_schema_failure_message(
+        schema_exc="bad output",
+        sandbox_id=None,
+        stdout_raw="",
+        stderr_raw="",
+        log_tail="",
+    )
+    assert "sandbox id:" not in message
+    assert "--- sandbox log tail ---" not in message
+    assert "--- stderr tail ---" not in message
+    assert "--- stdout tail ---" not in message
+
+
 async def test_missing_output_json_message_names_missing_file():
     """FAR-487: a failed output.json read whose error names a missing file is
     reported as MISSING — distinguishing 'the agent never wrote it' from a
