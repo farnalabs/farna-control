@@ -1725,7 +1725,7 @@ async def test_execute_gate_sibling_marker_does_not_suppress_other_node():
 
     run = _make_run(claim_count=10, node_attempt_count=1, claim_token="tok-claim-abc")
     key = f"run:{run.id}:node:node-b:1"
-    run.raw_output_markers = {key: {"_modulo_marker": True, "delivery_done": True, "attempt_key": key}}
+    run.raw_output_markers = {key: {"delivery_done": True, "attempt_key": key}}
     run.cancellation_requested = False
     snapshot = _make_snapshot(
         {

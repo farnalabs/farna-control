@@ -1555,7 +1555,6 @@ async def test_guard_a_sibling_marker_does_not_skip_this_node():
     row = _FakeRunRow()
     row.raw_output_markers = {
         f"run:{_RUN_ID}:node:n2:1": {
-            "_modulo_marker": True,
             "delivery_done": True,
             "attempt_key": f"run:{_RUN_ID}:node:n2:1",
         }
