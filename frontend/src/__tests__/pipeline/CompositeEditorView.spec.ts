@@ -1,4 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
+import type { Node as FlowNode } from '@vue-flow/core'
 import { mount, flushPromises } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 import { nextTick } from 'vue'
@@ -134,6 +135,17 @@ async function flush() {
   await nextTick()
 }
 
+// The `<script setup>` binding this assertion drives — named here because a
+// setup binding is not part of the component's public instance type.
+interface CompositeEditorSetup {
+  flowNodes: FlowNode[]
+}
+
+function isCompositeEditorSetup(value: unknown): value is CompositeEditorSetup {
+  if (typeof value !== 'object' || value === null) return false
+  return 'flowNodes' in value && Array.isArray(value.flowNodes)
+}
+
 describe('CompositeEditorView', () => {
   beforeEach(() => {
     setActivePinia(createPinia())
@@ -258,7 +270,10 @@ describe('CompositeEditorView', () => {
 
     expect(wrapper.text()).toContain('DISPATCH')
     expect(wrapper.text()).toContain('Fire job')
-    const vm = wrapper.vm as unknown as Record<string, any>
+    const vm: unknown = wrapper.vm
+    if (!isCompositeEditorSetup(vm)) {
+      throw new Error('CompositeEditorView setup bindings are not exposed on the instance')
+    }
     expect(vm.flowNodes).toEqual([
       { id: 'd1', type: 'dispatch', position: { x: 0, y: 0 }, data: { label: 'Fire job' } },
     ])
