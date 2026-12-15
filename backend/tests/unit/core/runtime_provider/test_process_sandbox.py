@@ -343,6 +343,33 @@ class TestStatusAndEdges:
         assert len(calls) == 2
         _clear_cache()
 
+    async def test_discover_failed_probe_evicts_cached_entry_and_reraises(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        fake = tmp_path / "wxc-exec.exe"
+        fake.write_bytes(b"one")
+        _make_executable(fake)
+        monkeypatch.setenv(_ps_module.MXC_EXECUTOR_ENV, str(fake))
+        _clear_cache()
+        cache_key, _ = _ps_module._cache_key_for(str(fake))
+        stale_info = SandboxExecutorInfo(path=str(fake), tier="stale", needs_dacl_augmentation=False)
+        _ps_module._DISCOVERY_CACHE[cache_key] = _ps_module._DiscoveryCacheEntry(info=stale_info, stored_at=time.monotonic())
+
+        async def _failing_probe(executor: str, **kwargs: object) -> dict[str, object]:
+            raise SandboxExecutorUnavailableError("probe failed on this host", reason="unusable")
+
+        monkeypatch.setattr(_ps_module, "_run_probe", _failing_probe)
+        try:
+            with pytest.raises(SandboxExecutorUnavailableError, match="probe failed on this host") as excinfo:
+                await discover_executor(use_cache=False)
+            assert excinfo.value.reason == "unusable"
+            assert cache_key not in _ps_module._DISCOVERY_CACHE
+            assert _ps_module.peek_discovery_cache(str(fake)) is None
+        finally:
+            _clear_cache()
+
     def test_summary_reports_dacl_augmentation(self) -> None:
         info = SandboxExecutorInfo(path="wxc-exec.exe", tier=None, needs_dacl_augmentation=True)
         summary = info.summary()
@@ -411,6 +438,13 @@ class TestStatusAndEdges:
         assert _ps_module._quote_windows_arg("C:\\dir with space\\") == r'"C:\dir with space\\"'
         assert _ps_module._quote_windows_arg("trail\\") == "trail\\"
         assert _ps_module._join_command_windows(["exe", "a b", 'q"uote', "trail dir\\"]) == r'exe "a b" "q\"uote" "trail dir\\"'
+
+    def test_windows_join_preserves_cmd_shell_script_quoting(self) -> None:
+        command = ["cmd.exe", "/d", "/s", "/c", 'echo "hi" > "out file.txt"']
+        assert _ps_module._is_windows_cmd_shell_script(command) is True
+        assert _ps_module._join_command_windows(command) == 'cmd.exe /d /s /c "echo "hi" > "out file.txt""'
+        assert _ps_module._join_command(command, platform="win32") == 'cmd.exe /d /s /c "echo "hi" > "out file.txt""'
+        assert _ps_module._is_windows_cmd_shell_script(["cmd.exe", "/d", "/c", "echo hi"]) is False
 
     def test_posix_quoting_handles_metacharacters_and_quotes(self) -> None:
         tokens = ["echo", "a b", "it's", "x; rm -rf /", "$HOME", 'a"b', "C:\\dir\\", "safe/word-1"]
@@ -762,6 +796,42 @@ class TestPlatformDiscoveryProbes:
             await _ps_module._run_probe("mxc-exec")
         assert excinfo.value.reason == "unusable"
 
+    async def test_windows_probe_nonzero_with_stderr_includes_detail(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        async def _proc(*args: object, **kwargs: object) -> object:
+            return self._FakeProc(returncode=3, stderr=b"probe denied")
+
+        monkeypatch.setattr(_ps_module.asyncio, "create_subprocess_exec", _proc)
+        with pytest.raises(SandboxExecutorUnavailableError, match=r"exited 3: probe denied") as excinfo:
+            await _ps_module._run_probe("wxc-exec.exe", platform="win32")
+        assert excinfo.value.reason == "unusable"
+
+    async def test_windows_probe_nonzero_without_stderr_detail(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        async def _proc(*args: object, **kwargs: object) -> object:
+            return self._FakeProc(returncode=4)
+
+        monkeypatch.setattr(_ps_module.asyncio, "create_subprocess_exec", _proc)
+        with pytest.raises(SandboxExecutorUnavailableError, match=r"exited 4\. The executor is unusable") as excinfo:
+            await _ps_module._run_probe("wxc-exec.exe", platform="win32")
+        assert excinfo.value.reason == "unusable"
+
+    async def test_windows_probe_invalid_json_is_unusable(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        async def _proc(*args: object, **kwargs: object) -> object:
+            return self._FakeProc(returncode=0, stdout=b"not-json")
+
+        monkeypatch.setattr(_ps_module.asyncio, "create_subprocess_exec", _proc)
+        with pytest.raises(SandboxExecutorUnavailableError, match="did not emit valid JSON") as excinfo:
+            await _ps_module._run_probe("wxc-exec.exe", platform="win32")
+        assert excinfo.value.reason == "unusable"
+
+    async def test_windows_probe_non_object_json_is_unusable(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        async def _proc(*args: object, **kwargs: object) -> object:
+            return self._FakeProc(returncode=0, stdout=b"[1, 2]")
+
+        monkeypatch.setattr(_ps_module.asyncio, "create_subprocess_exec", _proc)
+        with pytest.raises(SandboxExecutorUnavailableError, match="not a JSON object") as excinfo:
+            await _ps_module._run_probe("wxc-exec.exe", platform="win32")
+        assert excinfo.value.reason == "unusable"
+
 
 class TestCancellationAndTerminationConfirmation:
     async def test_cancelling_run_terminates_process_tree_and_leaves_no_children(self, tmp_path: Path) -> None:
@@ -905,6 +975,58 @@ class TestCancellationAndTerminationConfirmation:
         monkeypatch.setattr(_ps_module.asyncio, "create_subprocess_exec", _hang)
         assert "timed out" in (await _ps_module._run_taskkill(1) or "")
 
+    async def test_taskkill_nonzero_detail_falls_back_to_stdout_and_omits_empty_detail(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        class _Killer:
+            def __init__(self, *, returncode: int, stdout: bytes = b"", stderr: bytes = b"") -> None:
+                self.returncode = returncode
+                self._stdout = stdout
+                self._stderr = stderr
+
+            async def communicate(self) -> tuple[bytes, bytes]:
+                return self._stdout, self._stderr
+
+            def kill(self) -> None:
+                return None
+
+            async def wait(self) -> int:
+                return self.returncode
+
+        async def _stdout_detail(*args: object, **kwargs: object) -> object:
+            return _Killer(returncode=2, stdout=b"stdout detail")
+
+        monkeypatch.setattr(_ps_module.asyncio, "create_subprocess_exec", _stdout_detail)
+        stdout_issue = await _ps_module._run_taskkill(1)
+        assert stdout_issue == "taskkill exited 2: stdout detail"
+
+        async def _empty_detail(*args: object, **kwargs: object) -> object:
+            return _Killer(returncode=5)
+
+        monkeypatch.setattr(_ps_module.asyncio, "create_subprocess_exec", _empty_detail)
+        empty_issue = await _ps_module._run_taskkill(1)
+        assert empty_issue == "taskkill exited 5"
+
+    async def test_taskkill_zero_exit_returns_none(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        class _Killer:
+            returncode = 0
+
+            async def communicate(self) -> tuple[bytes, bytes]:
+                return b"", b""
+
+            def kill(self) -> None:
+                return None
+
+            async def wait(self) -> int:
+                return 0
+
+        async def _ok(*args: object, **kwargs: object) -> object:
+            return _Killer()
+
+        monkeypatch.setattr(_ps_module.asyncio, "create_subprocess_exec", _ok)
+        assert await _ps_module._run_taskkill(1) is None
+
 
 class TestPlatformMatrix:
     """The injected platform seam: every platform branch runs on either host."""
@@ -1006,6 +1128,18 @@ class TestPlatformMatrix:
 
 
 class TestExecutorResolutionEdges:
+    def test_resolve_rejects_directory_explicit_executor_as_not_regular_file(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        directory = tmp_path / "executor-dir"
+        directory.mkdir()
+        monkeypatch.setenv(_ps_module.MXC_EXECUTOR_ENV, str(directory))
+        with pytest.raises(SandboxExecutorUnavailableError, match="not a regular file") as excinfo:
+            resolve_mxc_executor()
+        assert excinfo.value.reason == "unusable"
+
     def test_validate_executor_path_is_file_oserror_raises_typed(
         self,
         tmp_path: Path,

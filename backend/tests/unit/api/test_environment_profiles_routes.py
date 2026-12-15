@@ -622,6 +622,34 @@ class TestUpdateProfile:
         assert resp.status_code == 404
         mock_update.assert_not_awaited()
 
+    def test_update_profile_normalizes_capabilities_to_capabilities_json(self, client: TestClient) -> None:
+        updated = _fake_profile(capabilities=["docker", "gpu"])
+        with (
+            patch(f"{_ROUTES}.update_environment_profile", new_callable=AsyncMock, return_value=updated) as mock_update,
+            patch(f"{_ROUTES}.set_rls_org"),
+        ):
+            resp = client.put(f"{self.URL}/{_PROFILE_ID}", json={"capabilities": ["docker", "gpu"]})
+        assert resp.status_code == 200
+        updates = mock_update.call_args.args[2]
+        assert updates["capabilities_json"] == ["docker", "gpu"]
+        assert "capabilities" not in updates
+        assert "secret_refs_json" not in updates
+        assert resp.json()["capabilities"] == ["docker", "gpu"]
+
+    def test_update_profile_normalizes_secret_refs_to_secret_refs_json(self, client: TestClient) -> None:
+        updated = _fake_profile(secret_refs=["vault-a", "vault-b"])
+        with (
+            patch(f"{_ROUTES}.update_environment_profile", new_callable=AsyncMock, return_value=updated) as mock_update,
+            patch(f"{_ROUTES}.set_rls_org"),
+        ):
+            resp = client.put(f"{self.URL}/{_PROFILE_ID}", json={"secret_refs": ["vault-a", "vault-b"]})
+        assert resp.status_code == 200
+        updates = mock_update.call_args.args[2]
+        assert updates["secret_refs_json"] == ["vault-a", "vault-b"]
+        assert "secret_refs" not in updates
+        assert "capabilities_json" not in updates
+        assert resp.json()["secret_refs"] == ["vault-a", "vault-b"]
+
 
 class TestScopeChangeBindingGuard:
     """FAR-1558 F2: a profile scope change must never strand a binding.
@@ -1400,6 +1428,40 @@ class TestSandboxStreamHelpers:
         await _close_runtime_hub(hub)
 
         assert "Failed to close runtime provider hub" in caplog.text
+
+
+_PROBE_CMD_WINDOWS = ["cmd.exe", "/d", "/c", "echo Hello from Farna Control sandbox"]
+_PROBE_CMD_POSIX = ["echo", "Hello from Farna Control sandbox"]
+
+
+class TestSandboxProbeCommand:
+    """FAR-3279: the echo probe follows the PROFILE sandbox OS, not the host."""
+
+    def test_local_on_windows_uses_cmd_exe(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        from farna.api.routes import environment_profiles as routes
+
+        monkeypatch.setattr(routes.sys, "platform", "win32")
+        assert routes._sandbox_probe_command("local") == _PROBE_CMD_WINDOWS
+
+    def test_local_on_windows_normalizes_case_and_whitespace(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        from farna.api.routes import environment_profiles as routes
+
+        monkeypatch.setattr(routes.sys, "platform", "win32")
+        assert routes._sandbox_probe_command("  LOCAL ") == _PROBE_CMD_WINDOWS
+
+    @pytest.mark.parametrize("provider_type", ["local_docker", "runner_docker", "e2b", "kubernetes", "", None])
+    def test_non_local_on_windows_stays_posix(self, monkeypatch: pytest.MonkeyPatch, provider_type: str | None) -> None:
+        from farna.api.routes import environment_profiles as routes
+
+        monkeypatch.setattr(routes.sys, "platform", "win32")
+        assert routes._sandbox_probe_command(provider_type) == _PROBE_CMD_POSIX
+
+    @pytest.mark.parametrize("platform", ["linux", "darwin"])
+    def test_local_on_posix_uses_echo(self, monkeypatch: pytest.MonkeyPatch, platform: str) -> None:
+        from farna.api.routes import environment_profiles as routes
+
+        monkeypatch.setattr(routes.sys, "platform", platform)
+        assert routes._sandbox_probe_command("local") == _PROBE_CMD_POSIX
 
 
 def test_get_hub_builds_fresh_hub() -> None:
