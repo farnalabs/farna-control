@@ -282,7 +282,7 @@ class TestStatusAndEdges:
         _clear_cache()
         calls: list[str] = []
 
-        async def _probe(executor: str) -> dict[str, object]:
+        async def _probe(executor: str, **kwargs: object) -> dict[str, object]:
             calls.append(executor)
             return {"tier": "fake", "needsDaclAugmentation": False, "warnings": [], "probes": {}}
 
@@ -319,7 +319,7 @@ class TestStatusAndEdges:
         _clear_cache()
         calls: list[str] = []
 
-        async def _probe(executor: str) -> dict[str, object]:
+        async def _probe(executor: str, **kwargs: object) -> dict[str, object]:
             calls.append(executor)
             return {"tier": "fake"}
 
@@ -345,7 +345,7 @@ class TestStatusAndEdges:
 
     def test_resolve_returns_none_without_platform_executor(self, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.delenv(_ps_module.MXC_EXECUTOR_ENV, raising=False)
-        monkeypatch.setattr(_ps_module, "platform_executor_name", lambda: None)
+        monkeypatch.setattr(_ps_module, "platform_executor_name", lambda *args, **kwargs: None)
         assert resolve_mxc_executor() is None
 
     def test_build_environment_non_windows_path(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -847,7 +847,7 @@ class TestCancellationAndTerminationConfirmation:
         monkeypatch.setattr(_ps_module, "_GRACE_KILL_TIMEOUT", 0.01)
         monkeypatch.setattr(_ps_module.os, "getpgid", lambda pid: 4242, raising=False)
         monkeypatch.setattr(_ps_module.os, "killpg", lambda pgid, sig: None, raising=False)
-        monkeypatch.setattr(_ps_module, "_probe_posix_group_alive", lambda pgid: True)
+        monkeypatch.setattr(_ps_module, "_probe_posix_group_alive", lambda pgid, **kwargs: True)
         with pytest.raises(RuntimeProviderError, match=r"process group 4242.*still alive"):
             await _ps_module._terminate_process_tree(self._FakeProcess())  # type: ignore[arg-type]
 
@@ -890,6 +890,659 @@ class TestCancellationAndTerminationConfirmation:
 
         monkeypatch.setattr(_ps_module.asyncio, "create_subprocess_exec", _hang)
         assert "timed out" in (await _ps_module._run_taskkill(1) or "")
+
+
+class TestPlatformMatrix:
+    """The injected platform seam: every platform branch runs on either host."""
+
+    @pytest.mark.parametrize(
+        ("platform", "containment", "capability_key"),
+        [
+            pytest.param("win32", "processcontainer", "processContainer", id="windows"),
+            pytest.param("linux", "bubblewrap", "network", id="linux"),
+            pytest.param("darwin", "seatbelt", "network", id="macos"),
+        ],
+    )
+    def test_request_shape_follows_injected_platform(
+        self,
+        tmp_path: Path,
+        platform: str,
+        containment: str,
+        capability_key: str,
+    ) -> None:
+        request = build_sandbox_request(
+            SandboxPolicy(workspace_dir=str(tmp_path)),
+            ["echo", "a b"],
+            container_id="t",
+            platform=platform,
+        )
+        assert request["containment"] == containment
+        assert capability_key in request
+        other_key = "network" if capability_key == "processContainer" else "processContainer"
+        assert other_key not in request
+        assert request["process"]["commandLine"] == _ps_module._join_command(["echo", "a b"], platform=platform)
+
+    @pytest.mark.parametrize("platform", ["linux", "darwin"])
+    def test_posix_request_network_allow_opt_in(self, tmp_path: Path, platform: str) -> None:
+        request = build_sandbox_request(
+            SandboxPolicy(workspace_dir=str(tmp_path), allow_network=True),
+            ["echo", "hi"],
+            container_id="t",
+            platform=platform,
+        )
+        assert request["network"]["egress"]["default"] == "allow"
+
+    def test_windows_request_carries_capability_allow_opt_in(self, tmp_path: Path) -> None:
+        request = build_sandbox_request(
+            SandboxPolicy(workspace_dir=str(tmp_path), allow_network=True),
+            ["echo", "hi"],
+            container_id="t",
+            platform="win32",
+        )
+        assert request["processContainer"] == {"capabilities": ["internetClient"]}
+
+    def test_windows_environment_presence_defaults_on_any_host(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        monkeypatch.delenv("SYSTEMROOT", raising=False)
+        monkeypatch.delenv("LOCALAPPDATA", raising=False)
+        entries = _ps_module._build_environment(SandboxPolicy(workspace_dir=str(tmp_path)), platform="win32")
+        keys = {entry.split("=", 1)[0] for entry in entries}
+        assert "SYSTEMROOT" in keys
+        assert "LOCALAPPDATA" in keys
+
+    def test_distinct_temp_dir_is_appended_to_readwrite_paths(self, tmp_path: Path) -> None:
+        workspace = tmp_path / "ws"
+        workspace.mkdir()
+        scratch = tmp_path / "scratch"
+        scratch.mkdir()
+        request = build_sandbox_request(
+            SandboxPolicy(workspace_dir=str(workspace), temp_dir=str(scratch)),
+            ["echo", "hi"],
+            container_id="t",
+            platform="linux",
+        )
+        readwrite = request["filesystem"]["readwritePaths"]
+        assert str(workspace.resolve()) in readwrite
+        assert str(scratch.resolve()) in readwrite
+
+    def test_unsupported_platform_request_raises_typed(self, tmp_path: Path) -> None:
+        with pytest.raises(SandboxExecutorUnavailableError, match="not supported on platform 'sunos'"):
+            build_sandbox_request(
+                SandboxPolicy(workspace_dir=str(tmp_path)),
+                ["echo", "hi"],
+                container_id="t",
+                platform="sunos",
+            )
+
+    async def test_spawn_executor_sets_new_session_only_on_posix(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        captured: list[dict[str, object]] = []
+
+        async def _proc(*args: object, **kwargs: object) -> object:
+            captured.append(kwargs)
+            return object()
+
+        monkeypatch.setattr(_ps_module.asyncio, "create_subprocess_exec", _proc)
+        await _ps_module._spawn_executor(["exe"], "cfg.json", "cfg.log", platform="linux")
+        await _ps_module._spawn_executor(["exe"], "cfg.json", "cfg.log", platform="win32")
+        assert captured[0].get("start_new_session") is True
+        assert "start_new_session" not in captured[1]
+
+
+class TestExecutorResolutionEdges:
+    def test_validate_executor_path_is_file_oserror_raises_typed(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        class _DeniedPath:
+            def __init__(self, path: object) -> None:
+                self._path = path
+
+            def exists(self) -> bool:
+                return True
+
+            def is_file(self) -> bool:
+                raise OSError("denied")
+
+            def __str__(self) -> str:
+                return str(self._path)
+
+        monkeypatch.setattr(_ps_module, "Path", _DeniedPath)
+        with pytest.raises(SandboxExecutorUnavailableError, match="cannot be inspected") as excinfo:
+            _ps_module._validate_executor_path(str(tmp_path / "exec"), source="test")
+        assert excinfo.value.reason == "unusable"
+
+    def test_resolve_uses_which_path_candidate(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.delenv(_ps_module.MXC_EXECUTOR_ENV, raising=False)
+        monkeypatch.setattr(_ps_module, "platform_executor_name", lambda platform=None: "lxc-exec")
+        on_path = tmp_path / "on-path-executor"
+        on_path.write_text("x", encoding="utf-8")
+        if sys.platform != "win32":
+            on_path.chmod(0o755)
+        monkeypatch.setattr(_ps_module.shutil, "which", lambda name: str(on_path) if name == "lxc-exec" else None)
+        assert resolve_mxc_executor(install_root=str(tmp_path / "nowhere")) == str(on_path)
+
+    def test_peek_discovery_cache_resolution_error_is_none(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        monkeypatch.setenv(_ps_module.MXC_EXECUTOR_ENV, str(tmp_path / "missing-executor"))
+        assert _ps_module.peek_discovery_cache() is None
+
+
+class TestProcessTreeBranches:
+    def test_snapshot_missing_process_is_empty(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        import psutil
+
+        def _no_such(pid: int) -> object:
+            raise psutil.NoSuchProcess(pid)
+
+        monkeypatch.setattr(psutil, "Process", _no_such)
+        assert not _ps_module._snapshot_process_tree(999999)
+
+    def test_snapshot_inspection_error_raises_typed(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        import psutil
+
+        def _error(pid: int) -> object:
+            raise psutil.Error("denied")
+
+        monkeypatch.setattr(psutil, "Process", _error)
+        with pytest.raises(RuntimeProviderError, match="Cannot inspect the process tree"):
+            _ps_module._snapshot_process_tree(123)
+
+    def test_snapshot_children_missing_returns_parent_only(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        import psutil
+
+        class _Parent:
+            pid = 123
+
+            def create_time(self) -> float:
+                return 1.0
+
+            def children(self, recursive: bool = True) -> list[object]:
+                raise psutil.NoSuchProcess(123)
+
+        monkeypatch.setattr(psutil, "Process", lambda pid: _Parent())
+        assert _ps_module._snapshot_process_tree(123) == [(123, 1.0)]
+
+    def test_snapshot_children_error_raises_typed(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        import psutil
+
+        class _Parent:
+            pid = 123
+
+            def create_time(self) -> float:
+                return 1.0
+
+            def children(self, recursive: bool = True) -> list[object]:
+                raise psutil.Error("cannot enumerate")
+
+        monkeypatch.setattr(psutil, "Process", lambda pid: _Parent())
+        with pytest.raises(RuntimeProviderError, match="Cannot enumerate the descendant tree"):
+            _ps_module._snapshot_process_tree(123)
+
+    def test_alive_tracked_pids_filters_recycled_zombie_missing_and_errors(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        import psutil
+
+        class _Proc:
+            def __init__(self, create_time_value: float = 1.0, status_value: str = "running") -> None:
+                self._create_time = create_time_value
+                self._status = status_value
+
+            def create_time(self) -> float:
+                return self._create_time
+
+            def status(self) -> str:
+                return self._status
+
+        procs = {
+            1: _Proc(create_time_value=99.0),
+            2: _Proc(status_value=psutil.STATUS_ZOMBIE),
+            3: _Proc(),
+        }
+
+        def _process(pid: int) -> object:
+            if pid == 4:
+                raise psutil.NoSuchProcess(pid)
+            if pid == 5:
+                raise psutil.Error("access denied")
+            return procs[pid]
+
+        monkeypatch.setattr(psutil, "Process", _process)
+        tracked = [(1, 1.0), (2, 1.0), (3, 1.0), (4, 1.0), (5, 1.0)]
+        assert _ps_module._alive_tracked_pids(tracked) == [3, 5]
+
+
+class TestPosixGroupProbe:
+    def test_windows_platform_is_always_dead(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        called: list[tuple[int, int]] = []
+        monkeypatch.setattr(_ps_module.os, "killpg", lambda pgid, sig: called.append((pgid, sig)), raising=False)
+        assert _ps_module._probe_posix_group_alive(123, platform="win32") is False
+        assert not called
+
+    @pytest.mark.parametrize(
+        ("exc", "expected"),
+        [
+            pytest.param(ProcessLookupError("gone"), False, id="gone"),
+            pytest.param(PermissionError("denied"), True, id="permission"),
+            pytest.param(OSError("other"), True, id="oserror"),
+            pytest.param(None, True, id="alive"),
+        ],
+    )
+    def test_posix_outcomes(self, monkeypatch: pytest.MonkeyPatch, exc: BaseException | None, expected: bool) -> None:
+        def _killpg(pgid: int, sig: int) -> None:
+            if exc is not None:
+                raise exc
+
+        monkeypatch.setattr(_ps_module.os, "killpg", _killpg, raising=False)
+        assert _ps_module._probe_posix_group_alive(123, platform="linux") is expected
+
+
+class TestTerminationEscalation:
+    class _Proc:
+        def __init__(self, *, pid: int = 4242, returncode: int | None = 0) -> None:
+            self.pid = pid
+            self.returncode = returncode
+            self.killed = False
+
+        def kill(self) -> None:
+            self.killed = True
+
+        async def wait(self) -> int:
+            return 0
+
+    class _TimeoutProc(_Proc):
+        def __init__(self, *, returncode: int | None, settle: bool) -> None:
+            super().__init__(returncode=returncode)
+            self._settle = settle
+            self.wait_calls = 0
+
+        async def wait(self) -> int:
+            self.wait_calls += 1
+            if self.wait_calls == 1 or not self._settle:
+                raise TimeoutError
+            return 0
+
+    async def test_posix_getpgid_missing_process_skips_group_kill(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        def _getpgid(pid: int) -> int:
+            raise ProcessLookupError
+
+        def _killpg(pgid: int, sig: int) -> None:
+            pytest.fail("killpg must not be called when the process group is already gone")
+
+        monkeypatch.setattr(_ps_module, "_snapshot_process_tree", lambda pid: [])
+        monkeypatch.setattr(_ps_module.os, "getpgid", _getpgid, raising=False)
+        monkeypatch.setattr(_ps_module.os, "killpg", _killpg, raising=False)
+        await _ps_module._terminate_process_tree(self._Proc(), platform="linux")
+
+    async def test_posix_getpgid_error_raises_typed(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        def _getpgid(pid: int) -> int:
+            raise OSError("inspect failed")
+
+        monkeypatch.setattr(_ps_module, "_snapshot_process_tree", lambda pid: [])
+        monkeypatch.setattr(_ps_module.os, "getpgid", _getpgid, raising=False)
+        with pytest.raises(RuntimeProviderError, match="Cannot determine the process group"):
+            await _ps_module._terminate_process_tree(self._Proc(), platform="linux")
+
+    async def test_posix_killpg_process_gone_then_group_empty_returns(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        def _killpg(pgid: int, sig: int) -> None:
+            raise ProcessLookupError
+
+        monkeypatch.setattr(_ps_module, "_snapshot_process_tree", lambda pid: [])
+        monkeypatch.setattr(_ps_module.signal, "SIGKILL", 9, raising=False)
+        monkeypatch.setattr(_ps_module.os, "getpgid", lambda pid: 4242, raising=False)
+        monkeypatch.setattr(_ps_module.os, "killpg", _killpg, raising=False)
+        monkeypatch.setattr(_ps_module, "_probe_posix_group_alive", lambda pgid, **kwargs: False)
+        await _ps_module._terminate_process_tree(self._Proc(), platform="linux")
+
+    async def test_wait_timeout_escalates_to_direct_kill(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        async def _no_issue(pid: int) -> str | None:
+            return None
+
+        monkeypatch.setattr(_ps_module, "_snapshot_process_tree", lambda pid: [])
+        monkeypatch.setattr(_ps_module, "_run_taskkill", _no_issue)
+        proc = self._TimeoutProc(returncode=None, settle=True)
+        await _ps_module._terminate_process_tree(proc, platform="win32")  # type: ignore[arg-type]
+        assert proc.killed is True
+        assert proc.wait_calls == 2
+
+    async def test_wait_timeout_after_kill_raises_typed_without_taskkill_detail(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        async def _no_issue(pid: int) -> str | None:
+            return None
+
+        monkeypatch.setattr(_ps_module, "_snapshot_process_tree", lambda pid: [])
+        monkeypatch.setattr(_ps_module, "_run_taskkill", _no_issue)
+        proc = self._TimeoutProc(returncode=None, settle=False)
+        with pytest.raises(RuntimeProviderError, match="did not exit after termination was requested;") as excinfo:
+            await _ps_module._terminate_process_tree(proc, platform="win32")  # type: ignore[arg-type]
+        assert "taskkill" not in str(excinfo.value)
+        assert proc.killed is True
+
+    async def test_windows_wait_timeout_reports_taskkill_issue_detail(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        async def _issue(pid: int) -> str:
+            return "taskkill exited 1: denied"
+
+        monkeypatch.setattr(_ps_module, "_snapshot_process_tree", lambda pid: [])
+        monkeypatch.setattr(_ps_module, "_run_taskkill", _issue)
+        proc = self._TimeoutProc(returncode=1, settle=False)
+        with pytest.raises(RuntimeProviderError, match=r"did not exit after termination was requested \(taskkill exited 1: denied\)"):
+            await _ps_module._terminate_process_tree(proc, platform="win32")  # type: ignore[arg-type]
+        assert proc.killed is False
+
+
+class TestRunCancellationBranches:
+    class _FakeRunningProc:
+        def __init__(self, *, pid: int = 4242, communicate: object = None, returncode: int | None = None) -> None:
+            self.pid = pid
+            self.returncode = returncode
+            self._communicate = communicate
+            self.killed = False
+
+        async def communicate(self) -> tuple[bytes, bytes]:
+            if self._communicate is not None:
+                return await self._communicate()  # type: ignore[misc]
+            return b"out", b"err"
+
+        def kill(self) -> None:
+            self.killed = True
+
+    async def test_abort_set_before_start_returns_cancelled(self, tmp_path: Path) -> None:
+        sandbox = ProcessSandbox(executor_argv=[str(tmp_path / "never-started")])
+        abort = asyncio.Event()
+        abort.set()
+        result = await sandbox.run(
+            SandboxPolicy(workspace_dir=str(tmp_path)),
+            ["echo", "hi"],
+            container_id="c",
+            abort_event=abort,
+        )
+        assert result.exit_code == -1
+        assert "Command cancelled before start" in result.stderr
+
+    async def test_abort_drains_communicate_after_termination(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        finish = asyncio.Event()
+
+        async def _communicate() -> tuple[bytes, bytes]:
+            await finish.wait()
+            return b"partial-out", b"partial-err"
+
+        proc = self._FakeRunningProc(communicate=_communicate)
+
+        async def _spawn(*args: object, **kwargs: object) -> object:
+            return proc
+
+        async def _terminate(p: object, **kwargs: object) -> None:
+            finish.set()
+
+        monkeypatch.setattr(_ps_module, "_spawn_executor", _spawn)
+        monkeypatch.setattr(_ps_module, "_terminate_process_tree", _terminate)
+        sandbox = ProcessSandbox(executor_argv=["fake-exec"], platform="linux")
+        abort = asyncio.Event()
+
+        async def _set_soon() -> None:
+            await asyncio.sleep(0.01)
+            abort.set()
+
+        setter = asyncio.create_task(_set_soon())
+        try:
+            result = await sandbox.run(
+                SandboxPolicy(workspace_dir=str(tmp_path), command_timeout_seconds=30),
+                ["echo", "hi"],
+                container_id="c",
+                abort_event=abort,
+            )
+        finally:
+            await asyncio.gather(setter, return_exceptions=True)
+        assert result.exit_code == -1
+        assert "cancelled" in result.stderr
+        assert "partial-out" in result.stdout
+
+    async def test_abort_when_communicate_never_drains_times_out_cleanly(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        monkeypatch.setattr(_ps_module, "_COMMUNICATE_DRAIN_TIMEOUT", 0.01)
+        never = asyncio.Event()
+
+        async def _communicate() -> tuple[bytes, bytes]:
+            await never.wait()
+            return b"", b""
+
+        proc = self._FakeRunningProc(communicate=_communicate)
+
+        async def _spawn(*args: object, **kwargs: object) -> object:
+            return proc
+
+        async def _terminate(p: object, **kwargs: object) -> None:
+            return None
+
+        monkeypatch.setattr(_ps_module, "_spawn_executor", _spawn)
+        monkeypatch.setattr(_ps_module, "_terminate_process_tree", _terminate)
+        sandbox = ProcessSandbox(executor_argv=["fake-exec"], platform="linux")
+        abort = asyncio.Event()
+
+        async def _set_soon() -> None:
+            await asyncio.sleep(0.01)
+            abort.set()
+
+        setter = asyncio.create_task(_set_soon())
+        try:
+            result = await sandbox.run(
+                SandboxPolicy(workspace_dir=str(tmp_path), command_timeout_seconds=30),
+                ["echo", "hi"],
+                container_id="c",
+                abort_event=abort,
+            )
+        finally:
+            await asyncio.gather(setter, return_exceptions=True)
+        assert result.exit_code == -1
+        assert "cancelled" in result.stderr
+
+    async def test_cancellation_cancels_pending_tasks_and_logs_terminate_failure(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        started = asyncio.Event()
+        never = asyncio.Event()
+
+        async def _communicate() -> tuple[bytes, bytes]:
+            started.set()
+            await never.wait()
+            return b"", b""
+
+        proc = self._FakeRunningProc(communicate=_communicate)
+
+        async def _spawn(*args: object, **kwargs: object) -> object:
+            return proc
+
+        async def _terminate(p: object, **kwargs: object) -> None:
+            raise RuntimeError("kill failed")
+
+        monkeypatch.setattr(_ps_module, "_spawn_executor", _spawn)
+        monkeypatch.setattr(_ps_module, "_terminate_process_tree", _terminate)
+        sandbox = ProcessSandbox(executor_argv=["fake-exec"], platform="linux")
+        abort = asyncio.Event()
+        task = asyncio.create_task(
+            sandbox.run(
+                SandboxPolicy(workspace_dir=str(tmp_path), command_timeout_seconds=30),
+                ["echo", "hi"],
+                container_id="c",
+                abort_event=abort,
+            )
+        )
+        await started.wait()
+        task.cancel()
+        with caplog.at_level("ERROR", logger="farna.core.runtime_provider.process_sandbox"), pytest.raises(asyncio.CancelledError):
+            await task
+        assert "failed to terminate the executor tree after cancellation" in caplog.text
+
+    async def test_cancellation_reraises_when_terminate_is_cancelled(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        started = asyncio.Event()
+        never = asyncio.Event()
+
+        async def _communicate() -> tuple[bytes, bytes]:
+            started.set()
+            await never.wait()
+            return b"", b""
+
+        proc = self._FakeRunningProc(communicate=_communicate)
+
+        async def _spawn(*args: object, **kwargs: object) -> object:
+            return proc
+
+        async def _terminate(p: object, **kwargs: object) -> None:
+            raise asyncio.CancelledError
+
+        monkeypatch.setattr(_ps_module, "_spawn_executor", _spawn)
+        monkeypatch.setattr(_ps_module, "_terminate_process_tree", _terminate)
+        sandbox = ProcessSandbox(executor_argv=["fake-exec"], platform="linux")
+        task = asyncio.create_task(
+            sandbox.run(
+                SandboxPolicy(workspace_dir=str(tmp_path), command_timeout_seconds=30),
+                ["echo", "hi"],
+                container_id="c",
+            )
+        )
+        await started.wait()
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+    async def test_cancellation_during_termination_with_communicate_already_done(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        finish = asyncio.Event()
+
+        async def _communicate() -> tuple[bytes, bytes]:
+            await finish.wait()
+            return b"", b""
+
+        proc = self._FakeRunningProc(communicate=_communicate)
+
+        async def _spawn(*args: object, **kwargs: object) -> object:
+            return proc
+
+        calls = {"n": 0}
+
+        async def _terminate(p: object, **kwargs: object) -> None:
+            calls["n"] += 1
+            if calls["n"] == 1:
+                finish.set()
+                await asyncio.sleep(0)
+                raise asyncio.CancelledError
+
+        monkeypatch.setattr(_ps_module, "_spawn_executor", _spawn)
+        monkeypatch.setattr(_ps_module, "_terminate_process_tree", _terminate)
+        sandbox = ProcessSandbox(executor_argv=["fake-exec"], platform="linux")
+        abort = asyncio.Event()
+
+        async def _abort_soon() -> None:
+            await asyncio.sleep(0.01)
+            abort.set()
+
+        setter = asyncio.create_task(_abort_soon())
+        try:
+            with pytest.raises(asyncio.CancelledError):
+                await sandbox.run(
+                    SandboxPolicy(workspace_dir=str(tmp_path), command_timeout_seconds=30),
+                    ["echo", "hi"],
+                    container_id="c",
+                    abort_event=abort,
+                )
+        finally:
+            await asyncio.gather(setter, return_exceptions=True)
+        assert calls["n"] == 2
+
+    async def test_completion_cancels_pending_abort_watcher(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        proc = self._FakeRunningProc(returncode=0)
+
+        async def _spawn(*args: object, **kwargs: object) -> object:
+            return proc
+
+        monkeypatch.setattr(_ps_module, "_spawn_executor", _spawn)
+        sandbox = ProcessSandbox(executor_argv=["fake-exec"], platform="linux")
+        abort = asyncio.Event()
+        result = await sandbox.run(
+            SandboxPolicy(workspace_dir=str(tmp_path), command_timeout_seconds=30),
+            ["echo", "hi"],
+            container_id="c",
+            abort_event=abort,
+        )
+        assert result.exit_code == 0
+        assert result.stdout == "out"
+
+    async def test_terminate_failure_cancels_pending_communicate_in_finally(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        started = asyncio.Event()
+        never = asyncio.Event()
+
+        async def _communicate() -> tuple[bytes, bytes]:
+            started.set()
+            await never.wait()
+            return b"", b""
+
+        proc = self._FakeRunningProc(communicate=_communicate)
+
+        async def _spawn(*args: object, **kwargs: object) -> object:
+            return proc
+
+        async def _terminate(p: object, **kwargs: object) -> None:
+            raise RuntimeProviderError("tree stuck")
+
+        monkeypatch.setattr(_ps_module, "_spawn_executor", _spawn)
+        monkeypatch.setattr(_ps_module, "_terminate_process_tree", _terminate)
+        sandbox = ProcessSandbox(executor_argv=["fake-exec"], platform="linux")
+        abort = asyncio.Event()
+        task = asyncio.create_task(
+            sandbox.run(
+                SandboxPolicy(workspace_dir=str(tmp_path), command_timeout_seconds=30),
+                ["echo", "hi"],
+                container_id="c",
+                abort_event=abort,
+            )
+        )
+        await started.wait()
+        abort.set()
+        with pytest.raises(RuntimeProviderError, match="tree stuck"):
+            await task
+
+
+class TestCleanupTemp:
+    def test_cleanup_temp_swallows_oserror_for_a_directory(self, tmp_path: Path) -> None:
+        directory = tmp_path / "cannot-unlink-dir"
+        directory.mkdir()
+        _ps_module._cleanup_temp(str(directory))
+        assert directory.exists()
 
 
 @pytest.mark.skipif(not _REAL_PRESENT, reason="FARNA_CONTROL_MXC_EXECUTOR not set to an existing executor")
