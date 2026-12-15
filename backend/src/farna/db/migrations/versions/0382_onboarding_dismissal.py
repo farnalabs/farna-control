@@ -43,8 +43,8 @@ Downgrade
 Drops the table (and its policy/index). **DATA LOSS** for every dismissal
 recorded after this migration, and the legacy reset is not reversible.
 
-Revision ID: 0380_onboarding_dismissal
-Revises: 0379_schema_release_identity
+Revision ID: 0382_onboarding_dismissal
+Revises: 0380_pipeline_create_idempotency
 Create Date: 2026-12-14
 """
 
@@ -53,8 +53,8 @@ from __future__ import annotations
 import sqlalchemy as sa
 from alembic import op
 
-revision: str = "0380_onboarding_dismissal"
-down_revision: str | None = "0379_schema_release_identity"
+revision: str = "0382_onboarding_dismissal"
+down_revision: str | None = "0380_pipeline_create_idempotency"
 branch_labels = None
 depends_on = None
 

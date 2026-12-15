@@ -154,7 +154,7 @@ _BOOTSTRAP_GRANT_TABLES: dict[str, str] = {
 # tenant table appears without one), the count changes and this gate must be
 # updated as a reviewed act rather than silently drifting. Currently 105 public
 # tables carry both ``relrowsecurity`` and ``organisation_id`` (0368 moved the
-# last two application-owned tables in; 0380 adds ``onboarding_dismissal``; the
+# last two application-owned tables in; 0382 adds ``onboarding_dismissal``; the
 # three runtime-managed LangGraph checkpoint tables still carry
 # ``organisation_id`` without RLS and are outside ADR 070's invariant by
 # definition).
