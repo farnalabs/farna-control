@@ -20,11 +20,13 @@
 # Environment named by the caller's `environment` input: the job below runs in
 # that environment. verifier-release.yml names the `verifier-release`
 # environment, and the verifier release REQUIRES an operator to create that
-# environment restricted to protected `verifier-v*` tag refs (required reviewers
-# optional) and to store the Windows/macOS platform signing credentials there as
-# environment secrets: WINDOWS_CERT_PFX_BASE64, WINDOWS_CERT_PASSWORD,
-# MACOS_DEVELOPER_ID_P12_BASE64, MACOS_DEVELOPER_ID_P12_PASSWORD,
-# MACOS_NOTARY_APPLE_ID, MACOS_NOTARY_TEAM_ID and MACOS_NOTARY_PASSWORD.
+# environment RESTRICTED TO THE `main` BRANCH with REQUIRED REVIEWERS
+# (mandatory: a release pauses for human approval before any environment job
+# starts) and to store the seven Windows/macOS platform signing credentials
+# there as environment secrets: WINDOWS_CERT_PFX_BASE64,
+# WINDOWS_CERT_PASSWORD, MACOS_DEVELOPER_ID_P12_BASE64,
+# MACOS_DEVELOPER_ID_P12_PASSWORD, MACOS_NOTARY_APPLE_ID,
+# MACOS_NOTARY_TEAM_ID and MACOS_NOTARY_PASSWORD.
 # MINISIGN_SECRET_KEY is read directly by verifier-release.yml's release job and
 # remains repository-scoped today: the product release workflows read it there
 # and those files are deliberately untouched, so this environment protects the
@@ -33,8 +35,9 @@
 # verifier-ci.yml passes the unprotected `verifier-ci` environment (which holds
 # no signing secrets) and require_signing: false, so a PR never reaches the
 # protected environment's secrets even if it edits its workflow file to name
-# that environment: the environment's ref restriction refuses the job on a PR
-# ref.
+# that environment: a pull_request ref is not the `main` branch, so the
+# environment's main-branch restriction refuses the job, and verifier-release.yml
+# itself is dispatchable only from `main`.
 #
 # Code signing (FAR-3262): the Windows binary is Authenticode signed and the
 # macOS binaries are Developer ID signed and notarized. Each signing step is
@@ -50,11 +53,11 @@ on:
   workflow_call:
     inputs:
       ref:
-        description: "Immutable commit ref to build. Required: the caller supplies it explicitly (verifier-ci.yml passes the triggering ref; verifier-release.yml passes the commit SHA that verify-version resolved from the verifier-v<version> tag)."
+        description: "Immutable commit ref to build. Required: the caller supplies it explicitly (verifier-ci.yml passes the triggering ref; verifier-release.yml passes the commit SHA that verify-version resolved from refs/tags/verifier-v<version> and proved reachable from origin/main)."
         required: true
         type: string
       environment:
-        description: "GitHub Environment this job runs in. verifier-release.yml passes the 'verifier-release' environment the verifier release requires an operator to create (restricted to verifier-v* tag refs) to hold the Windows/macOS signing credentials as environment secrets; verifier-ci.yml passes the unprotected 'verifier-ci' environment and no signing secrets."
+        description: "GitHub Environment this job runs in. verifier-release.yml passes the 'verifier-release' environment the verifier release requires an operator to create (restricted to the main branch, with required reviewers mandatory for a release) to hold the Windows/macOS signing credentials as environment secrets; verifier-ci.yml passes the unprotected 'verifier-ci' environment and no signing secrets."
         required: true
         type: string
       require_signing:
@@ -102,10 +105,11 @@ jobs:
     runs-on: ${{ matrix.runner }}
     # The caller names the GitHub Environment this job runs in. verifier-release
     # passes the `verifier-release` environment the verifier release requires an
-    # operator to create (restricted to verifier-v* tag refs) to hold the
-    # Windows/macOS signing credentials as environment secrets. verifier-ci passes
-    # the unprotected `verifier-ci` environment, which carries no secrets, so a PR
-    # never reaches the signing credentials.
+    # operator to create (restricted to the main branch, with required reviewers
+    # mandatory for a release) to hold the Windows/macOS signing credentials as
+    # environment secrets. verifier-ci passes the unprotected `verifier-ci`
+    # environment, which carries no secrets, so a PR never reaches the signing
+    # credentials.
     environment: ${{ inputs.environment }}
     # macOS notarization can take many minutes; 30 minutes was too tight once
     # notarytool --wait is part of the job.

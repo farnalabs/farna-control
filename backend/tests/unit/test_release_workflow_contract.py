@@ -4752,12 +4752,14 @@ def test_the_verifier_release_workflow_is_keyed_by_tool_version_and_fails_on_mis
     workflow_text = VERIFIER_RELEASE_WORKFLOW.read_text(encoding="utf-8")
     workflow = yaml.safe_load(workflow_text)
     triggers = workflow.get("on", workflow.get(True))
-    assert triggers["push"]["tags"] == ["verifier-v*"]
-    # Tag-only dispatch: no version input; the workflow_dispatch runs on the
-    # verifier-v<version> tag ref itself.
+    # Dispatch-only from the default branch with a required version input: no
+    # push (tag) trigger, so the workflow definition that runs is main's
+    # reviewed copy rather than whatever file sits at a tag commit.
+    assert "push" not in triggers
     assert "workflow_dispatch" in triggers
-    assert not triggers["workflow_dispatch"]
-    assert "inputs.version" not in workflow_text
+    assert triggers["workflow_dispatch"]["inputs"]["version"]["required"] is True
+    assert "REQUESTED_VERSION: ${{ inputs.version }}" in workflow_text
+    assert "refs/heads/main" in workflow_text
 
     version_job = workflow["jobs"]["verify-version"]
     check = next(step for step in version_job["steps"] if step.get("id") == "check")

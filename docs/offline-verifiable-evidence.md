@@ -527,20 +527,53 @@ caveats as
     gh attestation verify <binary> --repo farnalabs/farna-control \
       --signer-workflow farnalabs/farna-control/.github/workflows/verifier-release.yml
 
-The verifier release is tag-only: a `verifier-v*` tag push and a
-`workflow_dispatch` both run on the `verifier-v<version>` tag ref itself
-(`workflow_dispatch` has no version input - select the tag in the "Use workflow
-from" picker, not a branch), so a dispatch from a branch is refused and the
-build-provenance attestation's commit SHA is the tag commit.
+The verifier release is driven from the default branch. `verifier-release.yml`
+has no `push` trigger and accepts only a `workflow_dispatch` from `main`: a tag
+push or a dispatch on a tag ref would run the workflow file as it exists at that
+ref, so an off-main tag commit carrying an edited workflow would run its own
+edited copy. To run a release, open Actions, choose "Verifier release", select
+the `main` branch in the "Use workflow from" picker and supply the required
+`version` input (a bare semver such as `1.1.1`, or `verifier-v1.1.1`); any other
+dispatch ref fails closed. The workflow definition that runs is therefore
+main's reviewed copy. It resolves `refs/tags/verifier-v<version>` on origin to a
+commit SHA using git only (a missing tag fails), reads `TOOL_VERSION` from that
+tag commit's `scripts/verify_evidence_pack.py` with `git show` and parses the
+constant as text without executing anything from the tag, requires it to equal
+the requested version, freshly fetches `origin/main` and requires the SHA to be
+an ancestor of `origin/main` before checking the commit out by its explicit SHA
+and building it. The build and release jobs receive that verified SHA, never
+the mutable tag.
+
+The attestation names the run's main commit, not the tag commit. The
+build-provenance action binds the attestation to the workflow run's commit and
+ref (`github.sha`, the dispatched default-branch commit that ran the reviewed
+workflow definition), while the binaries are built from the verified tag SHA
+the workflow resolved and proved on main. The signer workflow identity is
+`verifier-release.yml` on `refs/heads/main`; pin the dispatching main commit
+with `--source-ref refs/heads/main` and `--source-digest <main commit sha>` if
+you need it.
 
 The verifier release requires an operator to create the GitHub Environment
-`verifier-release`, restricted to `verifier-v*` tag refs, and to store the
-Windows and macOS platform signing credentials there as environment secrets.
+`verifier-release` restricted to the `main` branch, with required reviewers set
+(required reviewers are mandatory: a release must pause for human approval
+before any job in the environment starts), and to store the seven Windows and
+macOS platform signing credentials there as environment secrets (Windows:
+`WINDOWS_CERT_PFX_BASE64` and `WINDOWS_CERT_PASSWORD`; macOS:
+`MACOS_DEVELOPER_ID_P12_BASE64`, `MACOS_DEVELOPER_ID_P12_PASSWORD`,
+`MACOS_NOTARY_APPLE_ID`, `MACOS_NOTARY_TEAM_ID` and `MACOS_NOTARY_PASSWORD`).
 `MINISIGN_SECRET_KEY` remains repository-scoped today: the product release
 workflows read it there and those files are deliberately untouched, so the
-environment protects the platform signing credentials. Moving the shared key
+environment protects the platform signing credentials; moving the shared key
 into a protected environment for every release workflow is a separate
-follow-up.
+follow-up. Because the environment is restricted to the `main` branch, a
+same-repo pull request (whose ref is not `main`) cannot reach its secrets even
+if it edits its workflow file to name the environment.
+
+Recommended hardening: add a repository tag ruleset (or immutable releases)
+blocking force-push and deletion of `refs/tags/verifier-v*`. That ruleset is the
+closure for a force-moved tag; the two `git ls-remote` tag-SHA rechecks in the
+release job (immediately before publishing and immediately before the
+post-upload proof) are detection of a move, not prevention.
 
 ## Proving it offline
 

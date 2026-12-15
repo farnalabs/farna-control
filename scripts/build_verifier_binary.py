@@ -63,13 +63,23 @@ def executable_name(os_name: str) -> str:
     raise SystemExit(f"unsupported target OS {os_name!r}; expected one of: linux, macos, windows")
 
 
-def read_tool_version(source: Path = VERIFIER_SOURCE) -> str:
-    """Return the verifier's own TOOL_VERSION from the canonical source."""
-    text = source.read_text(encoding="utf-8")
+def parse_tool_version(text: str, source: str = "<text>") -> str:
+    """Return TOOL_VERSION parsed from verifier-source *text* as plain text.
+
+    The constant is matched with a regular expression and the text is never
+    executed. The release workflow uses this to read the version out of a tag
+    commit's ``scripts/verify_evidence_pack.py`` blob (via ``git show``) before
+    that commit has been proved reachable from ``origin/main`` or checked out.
+    """
     match = TOOL_VERSION_PATTERN.search(text)
     if match is None:
         raise SystemExit(f"TOOL_VERSION not found in {source}")
     return match.group(1)
+
+
+def read_tool_version(source: Path = VERIFIER_SOURCE) -> str:
+    """Return the verifier's own TOOL_VERSION from the canonical source."""
+    return parse_tool_version(source.read_text(encoding="utf-8"), str(source))
 
 
 def normalize_release_version(value: str) -> str:
@@ -187,6 +197,11 @@ def main(argv: Sequence[str] | None = None) -> int:
         help="Print the canonical verifier TOOL_VERSION and exit without building (no build dependencies required).",
     )
     mode.add_argument(
+        "--print-version-from-stdin",
+        action="store_true",
+        help=("Read verifier-source TEXT from stdin, parse its TOOL_VERSION constant as plain text (the text is never executed) and print the version. Used to read a tag commit's scripts/verify_evidence_pack.py via `git show` without running any code from the tag."),
+    )
+    mode.add_argument(
         "--print-release-assets",
         action="store_true",
         help="Print the expected release asset name for every supported target and exit without building.",
@@ -213,6 +228,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = parser.parse_args(argv)
     if args.print_version:
         print(read_tool_version())
+        return 0
+    if args.print_version_from_stdin:
+        print(parse_tool_version(sys.stdin.read(), "<stdin>"))
         return 0
     if args.print_release_assets:
         for asset in expected_release_assets(read_tool_version()):
