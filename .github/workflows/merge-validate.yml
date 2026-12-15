@@ -218,8 +218,9 @@ jobs:
           enable-cache: true
       # FAR-3268: the unit suite includes
       # tests/unit/scripts/test_verify_release_checksums.py, which runs the shipped
-      # release-checksum verifier and FAILS (never skips) in CI when minisign is
-      # absent. Install the pinned binary so the merge train proves it too.
+      # release-checksum verifier and skips with an explicit reason when minisign
+      # is absent (so a train using main's workflow copy cannot deadlock). Install
+      # the pinned binary so the merge train proves it too.
       #
       # A local action is safe HERE because the checkout above is the merge-train
       # branch, i.e. the current commit: only a job that checks out a HISTORICAL

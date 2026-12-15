@@ -4695,6 +4695,14 @@ def test_only_current_commit_jobs_use_the_local_signing_action() -> None:
     signing_callers = {name for name, _job, target in local_uses if target == f"./.github/actions/{_SIGNING_ACTION}"}
     assert signing_callers == _CURRENT_COMMIT_ACTION_CALLERS, f"the local signing action must be used only by {sorted(_CURRENT_COMMIT_ACTION_CALLERS)}, found {sorted(signing_callers)}"
 
+    signing_sites = {(name, job) for name, job, target in local_uses if target == f"./.github/actions/{_SIGNING_ACTION}"}
+    expected_sites = {
+        ("ci.yml", "backend-affected-tests"),
+        ("ci.yml", "transport-policy"),
+        ("merge-validate.yml", "backend-unit"),
+    }
+    assert signing_sites == expected_sites, f"the minisign install is missing from a job that runs test_verify_release_checksums.py: expected={sorted(expected_sites)}, found={sorted(signing_sites)}"
+
     for path in [*_workflow_files(), _ACTION_FILE, REPO_ROOT / ".gitignore", REPO_ROOT / ".dockerignore"]:
         if not path.is_file():
             continue
