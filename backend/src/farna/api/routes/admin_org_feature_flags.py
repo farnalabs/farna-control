@@ -53,12 +53,9 @@ from farna.api.routes.admin_feature_flags import (
 from farna.auth.jwt import TenantPrincipal
 from farna.core.audit_coverage import audited
 from farna.core.feature_flags import (
-    HARD_DISABLED_FLAGS,
-    NON_ORG_OVERRIDABLE_FLAGS,
     FeatureFlag,
     feature_overrides_from_settings,
-    resolve_flag_layers,
-    system_override_for,
+    resolve_flag_for_flag,
 )
 from farna.db.crud.organisation import get_organisation
 from farna.db.rls import set_rls_org
@@ -165,13 +162,7 @@ def _item(flag: FeatureFlag, *, org_override: bool | None, overridden: bool) -> 
     position applies; ``overridden`` reports whether the org has an explicit
     entry.
     """
-    resolution = resolve_flag_layers(
-        instance_active=flag.currently_active,
-        system_override=system_override_for(flag.name),
-        org_override=org_override,
-        hard_disabled=flag.name in HARD_DISABLED_FLAGS,
-        org_overridable=flag.name not in NON_ORG_OVERRIDABLE_FLAGS,
-    )
+    resolution = resolve_flag_for_flag(flag, org_override)
     return OrgFeatureFlagItem(
         name=flag.name,
         description=flag.description,

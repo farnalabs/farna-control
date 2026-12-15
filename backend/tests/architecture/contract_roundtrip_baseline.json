@@ -512,7 +512,6 @@
     "put /api/v1/admin/costs/limits/teams/{team_id}",
     "put /api/v1/admin/dev-mode",
     "put /api/v1/admin/evidence-retention",
-    "put /api/v1/admin/feature-flags/{flag_name}",
     "put /api/v1/admin/feature-flags/{flag_name}/org-override",
     "put /api/v1/admin/monitor-config",
     "put /api/v1/admin/notifications/{webhook_id}",

@@ -356,6 +356,30 @@ SAMPLED_ROUTES: tuple[dict[str, Any], ...] = (
         "expected_status": 200,
     },
     {
+        # FAR-3323: the admin feature-flag writers. The toggle writes only the
+        # fresh write_org's feature_overrides; the instance-availability write
+        # updates the shared catalog row (available=true is the seeded state, so
+        # the live sample leaves no install-wide kill behind). Both require a
+        # system-admin token, which the sample opts into with ``system_admin``.
+        "path": "/api/v1/admin/feature-flags/{flag_name}",
+        "request_path": "/api/v1/admin/feature-flags/webhook_trigger",
+        "method": "put",
+        "operation_id": "toggle_feature_flag_api_v1_admin_feature_flags__flag_name__put",
+        "request_json": {"enabled": True},
+        "expected_status": 200,
+        "system_admin": True,
+    },
+    {
+        "path": "/api/v1/admin/feature-flags/{flag_name}/instance-availability",
+        "request_path": "/api/v1/admin/feature-flags/eval_system/instance-availability",
+        "method": "put",
+        "operation_id": "set_feature_flag_instance_availability_api_v1_admin_feature_flags__flag_name__instance_availability_put",
+        "request_json": {"available": True},
+        "expected_status": 200,
+        "system_admin": True,
+        "seed_catalog": True,
+    },
+    {
         # FAR-3325 added the read-only invite-token probe. An unusable token makes
         # the live call deterministic with no seeding: the terminal ``not_found``
         # verdict the accept page renders IS the live body, checked against both
@@ -2223,6 +2247,21 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
         "currently_active": False,
         "depends_on": None,
     },
+    # FAR-3323: the org-toggle PUT shares the ``{flag_name}`` path with the GET
+    # but additionally reports ``overridden``; the instance-availability PUT
+    # returns the named ``InstanceAvailabilityResponse``.
+    "put /api/v1/admin/feature-flags/{flag_name}": {
+        "name": "sso",
+        "description": "Single sign-on",
+        "tier": "team",
+        "currently_active": True,
+        "depends_on": None,
+        "overridden": True,
+    },
+    "/api/v1/admin/feature-flags/{flag_name}/instance-availability": {
+        "name": "sso",
+        "available": True,
+    },
     "/api/v1/plan": {
         "license": {"tier": "community"},
         "dev_mode": False,
@@ -3620,16 +3659,44 @@ def test_machine_only_routes_are_absent_from_the_frontend_schema() -> None:
 # ---------------------------------------------------------------------------
 # Live round-trip
 # ---------------------------------------------------------------------------
-def _token(org_id: uuid.UUID, user_id: uuid.UUID) -> str:
+def _token(org_id: uuid.UUID, user_id: uuid.UUID, *, is_system_admin: bool = False) -> str:
     return create_access_token(
         subject=f"user-{user_id.hex[:8]}",
         secret_key=_VALID_32,
         organisation_id=str(org_id),
         account_id=str(user_id),
         org_role="admin",
-        is_system_admin=False,
+        is_system_admin=is_system_admin,
         client_kind="browser",
     )
+
+
+async def _seed_feature_flag_catalog(engine: Any) -> None:
+    """Materialise the boot-seed feature-flag catalog in the integration DB.
+
+    ``integration_client`` builds the ASGI app without its startup lifespan, so
+    ``_seed_tier_catalog`` never runs; the instance-availability route writes a
+    catalog row and a live round-trip therefore needs the rows present. Mirrors
+    the boot seed: tiers are insert-only and flags reconcile the code columns
+    WITHOUT overwriting the per-install ``is_active`` kill switch.
+    """
+    from farna.core.seed_data.catalog import FLAGS, TIERS
+
+    async with engine.begin() as conn:
+        for tier in TIERS:
+            await conn.execute(
+                text("INSERT INTO tier_catalog (tier_id, label, rank, requires_license, description) VALUES (:tier_id, :label, :rank, :requires_license, :description) ON CONFLICT (tier_id) DO NOTHING"),
+                tier,
+            )
+        for flag in FLAGS:
+            params = {
+                **flag,
+                "depends_on": json.dumps(flag["depends_on"]) if flag["depends_on"] is not None else None,
+            }
+            await conn.execute(
+                text("INSERT INTO feature_flag_catalog (name, description, tier_id, depends_on, is_active) VALUES (:name, :description, :tier_id, :depends_on, true) ON CONFLICT (name) DO UPDATE SET description = EXCLUDED.description, tier_id = EXCLUDED.tier_id, depends_on = EXCLUDED.depends_on"),
+                params,
+            )
 
 
 async def _seed_template_primitive(engine: Any, org_id: uuid.UUID, account_id: uuid.UUID) -> uuid.UUID:
@@ -3885,11 +3952,13 @@ async def test_live_response_matches_openapi_and_generated_type(
     else:
         org_id, account_id = write_org
 
+    if sample.get("seed_catalog"):
+        await _seed_feature_flag_catalog(db_engine)
     if sample.get("seed_template"):
         template_id = await _seed_template_primitive(db_engine, org_id, account_id)
         url = sample["path"].replace("{primitive_id}", str(template_id)).replace("{template_id}", str(template_id))
 
-    headers = {"Authorization": f"Bearer {_token(org_id, account_id)}"}
+    headers = {"Authorization": f"Bearer {_token(org_id, account_id, is_system_admin=bool(sample.get('system_admin')))}"}
     if "{profile_id}" in url:
         # A write route whose path names an existing row needs one. Create it
         # through the same real API in the same fresh org, so the seeding path
