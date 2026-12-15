@@ -10,8 +10,8 @@ the stale-entry check until the entry is removed from the baseline.
 A behaviour whose intended test genuinely does not exist is a real coverage gap, not a
 paperwork gap. Write the test and bind it; do not delete the behaviour.
 
-Bound today: 728 of 950 ticked behaviours (336 node, 155 feature, 237 module strength).
-Weak bindings (module-only): 237. This count is ratcheted shrink-only in the baseline.
+Bound today: 728 of 950 ticked behaviours (337 node, 155 feature, 236 module strength).
+Weak bindings (module-only): 236. This count is ratcheted shrink-only in the baseline.
 
 ## docs/product-map/admin/product-analytics.md
 
@@ -645,7 +645,7 @@ Every clean binding is one of three strengths:
 - `feature` - a registered BDD feature file whose scenarios execute; scenario-level proof.
 - `module` - the test module as a whole; the weak form, tolerated while backfilling.
 
-Node: 336  Feature: 155  Module (weak): 237
+Node: 337  Feature: 155  Module (weak): 236
 
 ### Weak (module-only) bindings
 
@@ -934,8 +934,6 @@ test. The list is ratcheted shrink-only in the baseline: it may not grow.
   - refs: backend/tests/unit/api/test_admin_feature_flags.py
 - `org-06` - Retired internal flags stay off the customer-facing catalog:
   - refs: backend/tests/unit/api/test_admin_feature_flags.py, backend/tests/unit/core/test_feature_flag_registry.py
-- `org-07` - Org admins govern their own organization's low-sensitivity community
-  - refs: backend/tests/unit/api/test_admin_org_feature_flags.py
 - `org-09` - Self-service org profile (`GET`/`PUT /api/v1/admin/org` in
   - refs: backend/tests/unit/api/test_admin.py
 - `org-entity-06` - Org-lifecycle evidence survives a hard delete (FAR-1517): because the

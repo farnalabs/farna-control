@@ -581,6 +581,34 @@ describe('AdminFeaturesView', () => {
     expect(wrapper.find('[data-testid="features-save-status"]').text()).toContain('Saved availability for instance_off_flag.')
   })
 
+  it('toggles developer mode from the Advanced settings disclosure', async () => {
+    authState.isSystemAdmin = true
+    const wrapper = await mountView()
+    await wrapper.find('[data-testid="features-advanced-toggle"]').trigger('click')
+
+    vi.mocked(api.PUT).mockResolvedValueOnce({ data: { enabled: true }, error: undefined } as never)
+    await wrapper.find('[data-testid="developer-mode-toggle"]').trigger('click')
+    await flushPromises()
+    expect(vi.mocked(api.PUT)).toHaveBeenCalledWith('/api/v1/admin/dev-mode', { body: { enabled: true } })
+    expect(wrapper.find('[data-testid="developer-mode-toggle"]').attributes('aria-checked')).toBe('true')
+
+    vi.mocked(api.PUT).mockResolvedValueOnce({ data: undefined, error: undefined } as never)
+    await wrapper.find('[data-testid="developer-mode-toggle"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="developer-mode-toggle"]').attributes('aria-checked')).toBe('false')
+
+    vi.mocked(api.PUT).mockResolvedValueOnce({ data: null, error: 'nope' } as never)
+    await wrapper.find('[data-testid="developer-mode-toggle"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="developer-mode-error"]').text()).toContain('nope')
+    expect(wrapper.find('[data-testid="developer-mode-toggle"]').attributes('aria-checked')).toBe('false')
+
+    vi.mocked(api.PUT).mockRejectedValueOnce(new Error('dev network down'))
+    await wrapper.find('[data-testid="developer-mode-error"] [data-testid="error-alert-retry"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="developer-mode-error"]').text()).toContain('dev network down')
+  })
+
   it('renders pulse skeleton placeholders and reports a timeout when the load stalls', async () => {
     vi.useFakeTimers()
     try {

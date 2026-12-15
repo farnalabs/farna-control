@@ -52,6 +52,29 @@
           class="mt-3 divide-y divide-border rounded-lg border border-border"
           data-testid="features-advanced-panel"
         >
+          <div class="flex items-start justify-between gap-4 p-3">
+            <div class="min-w-0 flex-1">
+              <p class="text-sm font-medium">{{ $t('views.AdminFeaturesView.developer_mode') }}</p>
+              <p class="text-xs text-muted-foreground">
+                {{ $t('views.AdminFeaturesView.developer_mode_description') }}
+              </p>
+              <ErrorAlert
+                v-if="devModeError"
+                compact
+                class="mt-2"
+                :message="devModeError"
+                :on-retry="retryDevMode"
+                data-testid="developer-mode-error"
+              />
+            </div>
+            <ToggleSwitch
+              :checked="devModeEnabled"
+              :toggling="devModeSaving"
+              :label="$t('views.AdminFeaturesView.developer_mode')"
+              data-testid="developer-mode-toggle"
+              @toggle="toggleDevMode"
+            />
+          </div>
           <div
             v-for="row in rows"
             :key="row.flag.name"
@@ -77,7 +100,7 @@
     </div>
 
     <div v-if="loading" class="mt-6" data-testid="features-loading">
-      <output class="sr-only" aria-live="polite">{{ $t('views.AdminFeaturesView.loading') }}</output>
+      <p class="sr-only" aria-live="polite">{{ $t('views.AdminFeaturesView.loading') }}</p>
       <div aria-hidden="true" aria-busy="true" class="space-y-3">
         <div v-for="i in 5" :key="i" class="rounded-lg border border-border p-4">
           <SkeletonBlock height-class="h-4 w-40" />
@@ -341,6 +364,10 @@ const instanceSavingFlag = ref<string | null>(null)
 const advancedOpen = ref(false)
 const saveError = ref<string | null>(null)
 const saveMessage = ref<string | null>(null)
+const devModeEnabled = ref(false)
+const devModeSaving = ref(false)
+const devModeError = ref<string | null>(null)
+const devModeTarget = ref(false)
 
 function validPosition(value: unknown): FlagPositionValue | null {
   if (value === 'off' || value === 'available' || value === 'on') return value
@@ -473,6 +500,8 @@ async function loadFeatures(): Promise<void> {
     const planData = planResp.data as PlanResponse | undefined
     planFlags.value = planData?.flags ?? []
     entitlements.value = planData?.entitlements ?? []
+    devModeEnabled.value = planData?.dev_mode === true
+    devModeTarget.value = devModeEnabled.value
 
     const orgResult = orgResp as { data?: unknown; error?: unknown }
     if (orgResult.error) {
@@ -553,6 +582,38 @@ async function onPositionChange(row: FeatureRow, event: Event): Promise<void> {
   } finally {
     savingFlag.value = null
   }
+}
+
+async function applyDevMode(enabled: boolean): Promise<void> {
+  devModeError.value = null
+  devModeTarget.value = enabled
+  devModeSaving.value = true
+  try {
+    const resp = await api.PUT('/api/v1/admin/dev-mode', { body: { enabled } })
+    if (resp.error) {
+      devModeError.value = t('views.AdminFeaturesView.dev_mode_failed', {
+        error: formatApiError(resp.error),
+      })
+      return
+    }
+    const data = resp.data as { enabled?: boolean } | undefined
+    devModeEnabled.value = typeof data?.enabled === 'boolean' ? data.enabled : enabled
+    devModeTarget.value = devModeEnabled.value
+  } catch (e: unknown) {
+    devModeError.value = t('views.AdminFeaturesView.dev_mode_failed', {
+      error: formatApiError(e),
+    })
+  } finally {
+    devModeSaving.value = false
+  }
+}
+
+function toggleDevMode(enabled: boolean): void {
+  void applyDevMode(enabled)
+}
+
+function retryDevMode(): void {
+  void applyDevMode(devModeTarget.value)
 }
 
 async function onInstanceToggle(row: FeatureRow, next: boolean): Promise<void> {
