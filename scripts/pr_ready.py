@@ -106,7 +106,7 @@ _POSITIVE_INT_TOKEN_RE = re.compile(r"[1-9]\d{0,8}", re.ASCII)
 #: is not misread as a repo-root ``scripts/`` reference. Relative ``./`` and
 #: ``../`` prefixes are preserved and resolved against the job/step cwd.
 _SCRIPT_REF_RE = re.compile(
-    r"(?<![\w./-])(?:\.{1,2}/)*(?:scripts|\.github/scripts)/[A-Za-z0-9_./-]+\.(?:py|sh|ps1)(?![\w.-])",
+    r"(?<![\w./-])(?:\./|\.\./)*(?:scripts|\.github/scripts)/[A-Za-z0-9_/-]+(?:\.[A-Za-z0-9_/-]+)*\.(?:py|sh|ps1)(?![\w.-])",
     re.ASCII,
 )
 OWNED_PAGES_TEST = "backend/tests/architecture/test_product_map_consistency.py"
