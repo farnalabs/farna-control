@@ -172,8 +172,7 @@ async def test_transient_read_error_never_gates_and_a_readable_probe_resets_the_
     assert "(1/4 probes)" in again.detail
 
 
-@pytest.mark.asyncio
-async def test_skew_aggregate_is_ready_http_200_never_unavailable() -> None:
+def test_skew_aggregate_is_ready_http_200_never_unavailable() -> None:
     settings = _settings()
     app.dependency_overrides[get_settings] = lambda: settings
     try:
@@ -195,8 +194,7 @@ async def test_skew_aggregate_is_ready_http_200_never_unavailable() -> None:
         app.dependency_overrides.clear()
 
 
-@pytest.mark.asyncio
-async def test_sustained_unreadable_identity_escalates_the_aggregate_to_unavailable() -> None:
+def test_sustained_unreadable_identity_escalates_the_aggregate_to_unavailable() -> None:
     settings = _settings()
     app.dependency_overrides[get_settings] = lambda: settings
     try:
@@ -236,8 +234,7 @@ async def test_evaluate_readiness_exposes_schema_alignment_check() -> None:
     assert result.checks["schema_alignment"].status == "ok"
 
 
-@pytest.mark.asyncio
-async def test_rollback_previous_image_stays_ready_with_the_distance_in_detail() -> None:
+def test_rollback_previous_image_stays_ready_with_the_distance_in_detail() -> None:
     """A previous image rolled back onto the newer schema reports the distance
     in readiness detail and stays ready (HTTP 200), never unavailable."""
     settings = _settings()
@@ -262,3 +259,42 @@ async def test_rollback_previous_image_stays_ready_with_the_distance_in_detail()
         assert "by 1 release(s)" in detail
     finally:
         app.dependency_overrides.clear()
+
+
+@pytest.mark.asyncio
+async def test_timeout_is_degraded_and_counts_as_unreadable() -> None:
+    settings = _settings()
+    with (
+        patch("farna.api.routes.health.get_settings", return_value=settings),
+        patch("farna.api.routes.health.get_version", return_value="0.4.10"),
+        patch(
+            "farna.api.routes.health._read_runtime_release_identity",
+            MagicMock(side_effect=TimeoutError("timed out")),
+        ),
+    ):
+        result = await _check_schema_alignment()
+    assert result.status == "degraded"
+    assert result.detail is not None
+    assert "timed out" in result.detail
+    assert "(1/4 probes)" in result.detail
+
+
+@pytest.mark.asyncio
+async def test_unknown_direction_with_a_readable_release_counts_as_unreadable() -> None:
+    result = await _run_check(database_release="not-a-release", image_release="not-an-image")
+    assert result.status == "degraded"
+    assert result.detail is not None
+    assert "database release identity unreadable" in result.detail
+    assert "(1/4 probes)" in result.detail
+
+
+def test_read_runtime_release_identity_delegates_to_the_shared_reader() -> None:
+    from farna.api.routes import health as health_module
+
+    with patch(
+        "farna.schema_release.db_reader.read_release_identity_from_url",
+        MagicMock(return_value=("0.4.10", "schema_release")),
+    ) as reader:
+        result = health_module._read_runtime_release_identity("postgresql://example/db", "0.4.10")
+    assert result == ("0.4.10", "schema_release")
+    reader.assert_called_once_with("postgresql://example/db", image_release="0.4.10")

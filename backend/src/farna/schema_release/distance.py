@@ -73,8 +73,6 @@ def _numeric_version_key(version: str) -> tuple[int, ...] | None:
     release sequence has gaps, so version arithmetic would miscount).
     """
     parts = version.split(".")
-    if not parts:
-        return None
     for part in parts:
         if not part.isdigit():
             return None
@@ -122,8 +120,6 @@ def release_distance(database_release: str | None, image_release: str | None) ->
     current_index = RELEASE_VERSIONS.index(current)
     target_index = RELEASE_VERSIONS.index(target)
     delta = target_index - current_index
-    if delta == 0:
-        return SkewStatus(DIRECTION_ALIGNED, 0, True, "the database is at this release")
     direction = DIRECTION_BEHIND if delta > 0 else DIRECTION_AHEAD
     distance = abs(delta)
     supported = distance <= SUPPORTED_ROLLOVER_DISTANCE

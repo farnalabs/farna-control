@@ -177,3 +177,27 @@ def test_duplicate_preflight_registration_is_refused(monkeypatch: pytest.MonkeyP
     monkeypatch.setitem(upgrade_group.commands, "preflight", click.Command("other"))
     with pytest.raises(RuntimeError):
         _init_once_register_upgrade_preflight()
+
+
+def test_schema_read_error_on_engine_construction_is_a_usage_error(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    db = _db(tmp_path / "engine-schema-error.db", ["0372_collection_install_owner_team"])
+
+    def _raise(_url: str) -> None:
+        raise SchemaReadError("connection refused")
+
+    monkeypatch.setattr("farna.schema_release.db_reader.open_read_only_engine", _raise)
+    result = _invoke(db)
+    assert result.exit_code == 2
+    assert "connection refused" in result.output
+
+
+def test_unreadable_release_head_tree_falls_back_to_unknown_head(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    db = _db(tmp_path / "head-tree-error.db", ["0372_collection_install_owner_team"])
+
+    def _raise() -> str:
+        raise SchemaTreeError("tree unreadable")
+
+    monkeypatch.setattr("farna.schema_release.schema_tree.release_head", _raise)
+    result = _invoke(db, "--target-release", "0.4.0")
+    assert result.exit_code == 0
+    assert "Verdict:" in result.output

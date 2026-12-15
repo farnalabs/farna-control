@@ -3233,3 +3233,35 @@ def test_extract_rejects_checksum_entry_with_missing_parent_directory(tmp_path: 
         handle.add(bundle, arcname=bundle.name, recursive=True)
     with pytest.raises(UpgradeError, match="unsafe artifact path"):
         upgrade_module.extract_and_verify_bundle(archive, tmp_path / "extract")
+
+
+def test_release_for_revisions_maps_one_release_and_skips_unknown() -> None:
+    from farna.launcher import upgrade as upgrade_module
+
+    assert upgrade_module._release_for_revisions(["unknown", "0376_run_events"]) == "0.4.10"
+    assert upgrade_module._release_for_revisions(["9999_future_release"]) is None
+    assert upgrade_module._release_for_revisions(["0376_run_events", "0372_collection_install_owner_team"]) is None
+    assert upgrade_module._release_for_revisions([]) is None
+
+
+def test_report_skew_logs_a_behind_distance(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture) -> None:
+    from farna.launcher import upgrade as upgrade_module
+
+    monkeypatch.setattr(upgrade_module, "_bundle_alembic_revisions", lambda _: {"0373_licence_gate"})
+    bundle_dir = tmp_path / "bundle"
+    bundle_dir.mkdir()
+    with caplog.at_level(logging.INFO, logger="farna.launcher.upgrade"):
+        upgrade_module.check_no_downgrade(["0373_licence_gate"], None, bundle_dir, target_release="0.4.10")
+    assert "direction=behind" in caplog.text
+    assert "releases_apart=9" in caplog.text
+
+
+def test_report_skew_aligned_logs_nothing(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture) -> None:
+    from farna.launcher import upgrade as upgrade_module
+
+    monkeypatch.setattr(upgrade_module, "_bundle_alembic_revisions", lambda _: {"0378_hitl_claims_pending_expiry_redrive"})
+    bundle_dir = tmp_path / "bundle"
+    bundle_dir.mkdir()
+    with caplog.at_level(logging.INFO, logger="farna.launcher.upgrade"):
+        upgrade_module.check_no_downgrade(["0378_hitl_claims_pending_expiry_redrive"], None, bundle_dir, target_release="0.4.10")
+    assert "upgrade.skew_reported" not in caplog.text

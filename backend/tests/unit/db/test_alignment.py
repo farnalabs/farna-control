@@ -510,3 +510,40 @@ def test_default_mode_never_refuses_ahead(tmp_path: Path, monkeypatch: pytest.Mo
 
     assert alignment.main([]) == 0
     assert "DATABASE AHEAD" in capsys.readouterr().out
+
+
+def test_main_aligned_clean_is_quiet(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    """An aligned database with a matching stamped identity logs nothing and exits 0."""
+    url = _sqlite_url_with_release(tmp_path, ("0001_baseline",), "0.4.10")
+    monkeypatch.setenv("DATABASE_ADMIN_URL", url)
+    monkeypatch.delenv("DATABASE_URL", raising=False)
+    monkeypatch.setattr(alignment, "release_revision_ids", lambda: frozenset({"0001_baseline"}))
+    monkeypatch.setattr(alignment, "app_version", lambda: "0.4.10")
+
+    assert alignment.main([]) == 0
+    captured = capsys.readouterr()
+    assert not captured.out
+    assert not captured.err
+
+
+def test_ensure_release_aligned_logs_aligned_at_debug(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture) -> None:
+    url = _sqlite_url_with_release(tmp_path, ("0001_baseline",), "0.4.10")
+    monkeypatch.setattr(alignment, "release_revision_ids", lambda: frozenset({"0001_baseline"}))
+    monkeypatch.setattr(alignment, "app_version", lambda: "0.4.10")
+
+    with caplog.at_level("DEBUG", logger="farna.db.alignment"):
+        result = alignment.ensure_release_aligned(url)
+    assert result.aligned is True
+    assert "aligned with image release" in caplog.text
+
+
+def test_evaluate_without_an_alembic_version_table_is_readable(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A database with no alembic_version table reads as no revisions (not an error)."""
+    url = _sqlite_url_with_versions(tmp_path, (), table=False)
+    monkeypatch.setattr(alignment, "release_revision_ids", lambda: frozenset())
+    monkeypatch.setattr(alignment, "app_version", lambda: "0.4.10")
+
+    report = alignment.evaluate_alignment(url)
+    assert report.readable is True
+    assert report.state == alignment.STATE_OK
+    assert not report.alignment.db_revisions

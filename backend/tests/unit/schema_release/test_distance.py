@@ -154,3 +154,94 @@ def test_distance_normalises_version_prefixes(
     skew = distance.release_distance(database_release, image_release)
     assert skew.direction == expected_direction
     assert skew.releases_apart == expected_distance
+
+
+def test_missing_image_release_is_unknown_distance() -> None:
+    skew = distance.release_distance("0.4.10", None)
+    assert skew.direction == distance.DIRECTION_UNKNOWN
+    assert skew.releases_apart is None
+    assert "image has no readable release identity" in skew.detail
+
+
+def test_unparseable_out_of_record_release_is_unknown_distance() -> None:
+    skew = distance.release_distance("not-a-release", "0.4.10")
+    assert skew.direction == distance.DIRECTION_UNKNOWN
+    assert skew.releases_apart is None
+    assert "not-a-release is not covered" in skew.detail
+
+
+def test_out_of_record_image_release_is_unknown_distance() -> None:
+    skew = distance.release_distance("0.4.10", "custom-image")
+    assert skew.direction == distance.DIRECTION_UNKNOWN
+    assert skew.releases_apart is None
+    assert "custom-image is not covered" in skew.detail
+
+
+def test_numeric_but_uncovered_versions_infer_direction_without_inventing_distance() -> None:
+    skew = distance.release_distance("0.4.10", "0.9.0")
+    assert skew.direction == distance.DIRECTION_BEHIND
+    assert skew.releases_apart is None
+    assert skew.supported is False
+
+
+def test_image_head_maps_to_the_image_release(tmp_path: Path) -> None:
+    path = tmp_path / "head.db"
+    _sqlite_db(path, revision="0999_untagged", release=None)
+    engine = create_engine(f"sqlite:///{path}")
+    try:
+        with engine.connect() as connection:
+            release, source = resolve_release_identity(
+                connection,
+                image_release="0.4.11",
+                image_head="0999_untagged",
+            )
+    finally:
+        engine.dispose()
+    assert release == "0.4.11"
+    assert source == "this release's head"
+
+
+def test_multiple_revisions_without_identity_are_unrecorded(tmp_path: Path) -> None:
+    path = tmp_path / "multi.db"
+    engine = create_engine(f"sqlite:///{path}")
+    try:
+        with engine.begin() as connection:
+            connection.execute(text("CREATE TABLE alembic_version (version_num VARCHAR(255) NOT NULL PRIMARY KEY)"))
+            connection.execute(text("INSERT INTO alembic_version (version_num) VALUES ('0376_run_events')"))
+            connection.execute(text("INSERT INTO alembic_version (version_num) VALUES ('0378_hitl_claims_pending_expiry_redrive')"))
+        with engine.connect() as connection:
+            release, source = resolve_release_identity(connection)
+    finally:
+        engine.dispose()
+    assert release is None
+    assert source == SOURCE_UNRECORDED
+
+
+def test_read_release_identity_from_url_reads_a_sqlite_database(tmp_path: Path) -> None:
+    from farna.schema_release.db_reader import read_release_identity_from_url
+
+    path = tmp_path / "url.db"
+    _sqlite_db(path, revision="0376_run_events", release="0.4.10")
+    release, source = read_release_identity_from_url(f"sqlite:///{path}", image_release="0.4.10")
+    assert release == "0.4.10"
+    assert source == SOURCE_IDENTITY
+
+
+def test_read_release_identity_from_url_without_a_url_is_unrecorded(monkeypatch: pytest.MonkeyPatch) -> None:
+    from farna.schema_release.db_reader import read_release_identity_from_url
+
+    monkeypatch.delenv("DATABASE_ADMIN_URL", raising=False)
+    monkeypatch.delenv("DATABASE_URL", raising=False)
+    assert read_release_identity_from_url() == (None, SOURCE_UNRECORDED)
+
+
+def test_has_table_returns_false_when_inspection_faults(monkeypatch: pytest.MonkeyPatch) -> None:
+    from sqlalchemy.exc import SQLAlchemyError
+
+    from farna.schema_release.db_reader import _has_table
+
+    def _boom(_connection: object) -> object:
+        raise SQLAlchemyError("inspection failed")
+
+    monkeypatch.setattr("sqlalchemy.inspect", _boom)
+    assert _has_table(object(), "schema_release") is False

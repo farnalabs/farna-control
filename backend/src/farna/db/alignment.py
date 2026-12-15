@@ -248,7 +248,7 @@ def _read_schema_state(database_url: str, image_release: str) -> tuple[frozenset
     from sqlalchemy.exc import SQLAlchemyError
     from sqlalchemy.pool import NullPool
 
-    from farna.schema_release.db_reader import SchemaReadError, resolve_release_identity
+    from farna.schema_release.db_reader import resolve_release_identity
 
     engine: Engine | None = None
     try:
@@ -261,8 +261,6 @@ def _read_schema_state(database_url: str, image_release: str) -> tuple[frozenset
                 revisions = frozenset()
             release, source = resolve_release_identity(connection, revisions=revisions, image_release=image_release)
         return revisions, release, source
-    except SchemaReadError as exc:
-        raise AlignmentCheckError(f"could not read alembic_version: {exc}") from exc
     except (SQLAlchemyError, ValueError) as exc:
         raise AlignmentCheckError(f"could not read alembic_version: {exc}") from exc
     finally:
@@ -321,8 +319,7 @@ def _describe_alignment(
         parts.append(f"DATABASE RELEASE DISTANCE UNKNOWN: database release {db_label}, image release {image_release}")
     if unknown:
         parts.append(f"database records revision(s) this image does not ship: {unknown}")
-    if skew.detail:
-        parts.append(skew.detail)
+    parts.append(skew.detail)
     if skew.direction == DIRECTION_AHEAD or ahead:
         parts.append(
             f"This image boots and serves the existing schema without migrating (ADR 072 Decision 3). Recovery: deploy the release that owns the database, or restore a pre-upgrade snapshot with `{RECOVERY_COMMAND}` only if the schema is invalid or data is corrupt; never downgrade the schema."
