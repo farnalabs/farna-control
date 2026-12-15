@@ -1713,6 +1713,88 @@ def test_child_shim_main_abandons_on_recorded_starttime_change(
     assert child_shim_main(argv) == 2
 
 
+def test_child_shim_env_sets_pythonhome_from_interpreter_base_prefix() -> None:
+    """FAR-2346: the bundled shim interpreter needs its stdlib root declared."""
+    from farna.launcher.supervisor import _child_shim_env
+
+    env = _child_shim_env({})
+
+    assert env["PYTHONHOME"] == sys.base_prefix
+
+
+def test_child_shim_env_overrides_a_foreign_pythonhome() -> None:
+    """A caller-supplied PYTHONHOME is never forwarded to the shim."""
+    from farna.launcher.supervisor import _child_shim_env
+
+    env = _child_shim_env({"PYTHONHOME": "/foreign/python"})
+
+    assert env["PYTHONHOME"] == sys.base_prefix
+    assert env["PYTHONHOME"] != "/foreign/python"
+
+
+def test_child_shim_env_keeps_the_relocated_bundle_pythonpath() -> None:
+    from farna.launcher.supervisor import _child_shim_env, _child_shim_pythonpath
+
+    env = _child_shim_env({"PATH": "/usr/bin", "PYTHONPATH": "/untrusted"})
+
+    assert env["PYTHONPATH"] == _child_shim_pythonpath()
+    assert env["PYTHONPATH"].split(os.pathsep)[0] == str(Path(supervisor_module.__file__).resolve().parents[2])
+    assert "/untrusted" not in env["PYTHONPATH"]
+    assert env["PATH"] == "/usr/bin"
+
+
+def test_scrub_environment_still_strips_caller_pythonhome() -> None:
+    """The startup scrub is unchanged: the caller's PYTHONHOME is removed."""
+    from farna.launcher.env_safety import scrub_environment
+
+    scrubbed = scrub_environment({"PYTHONHOME": "/foreign/python", "PATH": "/usr/bin"})
+
+    assert "PYTHONHOME" not in scrubbed
+    assert scrubbed["PATH"] == "/usr/bin"
+
+
+def test_child_shim_main_passes_pythonhome_to_the_service_child(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The SAQ/service child spawned by the shim inherits PYTHONHOME."""
+    captured: dict[str, object] = {}
+
+    class _CompletedChild:
+        def poll(self) -> int:
+            return 0
+
+        def wait(self, timeout: float | None = None) -> int:
+            return 0
+
+    def fake_popen(argv: list[str], **kwargs: object) -> _CompletedChild:
+        captured["argv"] = argv
+        captured["env"] = kwargs["env"]
+        return _CompletedChild()
+
+    monkeypatch.setattr(supervisor_module.subprocess, "Popen", fake_popen)
+    monkeypatch.setattr(supervisor_module, "read_proc_starttime", lambda _pid: 1)
+    monkeypatch.setenv("PYTHONHOME", sys.base_prefix)
+
+    result = supervisor_module.child_shim_main(
+        [
+            "modulo-child-shim",
+            "--parent-pid",
+            str(os.getpid()),
+            "--parent-starttime",
+            "1",
+            "--",
+            sys.executable,
+            "-c",
+            "pass",
+        ]
+    )
+
+    assert result == 0
+    child_env = captured["env"]
+    assert isinstance(child_env, dict)
+    assert child_env["PYTHONHOME"] == sys.base_prefix
+
+
 # ---------------------------------------------------------------------------
 # Real-process supervisor tests (Linux CI; skipped elsewhere)
 # ---------------------------------------------------------------------------
