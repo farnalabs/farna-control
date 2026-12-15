@@ -56,6 +56,7 @@ from farna.db.models.base import Base
 from farna.db.models.journey import Journey
 from farna.db.models.lifecycle_map_stage import LifecycleMapStage
 from farna.db.models.organisation import Organisation
+from farna.db.models.policy_decision import PolicyDecisionRecord
 from farna.db.models.run import Run
 from farna.db.models.run_daily_facts import JourneyFact
 from farna.db.models.run_node_outputs import RunNodeOutput
@@ -87,6 +88,7 @@ _TABLES: list[Table] = cast(
         Journey.__table__,
         LifecycleMapStage.__table__,
         Run.__table__,
+        PolicyDecisionRecord.__table__,
         RunNodeOutput.__table__,
         Organisation.__table__,
         JourneyFact.__table__,

@@ -896,6 +896,21 @@ def test_the_fail_closed_spelling_is_what_the_schema_uses(tenant_policy_census: 
 _ORG_GUC_OUTSIDE_CENSUS: frozenset[str] = frozenset({"collection_install_entity", "organisation_cost_state"})
 
 
+async def test_policy_decisions_enables_and_forces_row_level_security(db_engine: AsyncEngine) -> None:
+    """Migration 0381 must ENABLE and FORCE RLS on policy_decisions.
+
+    FORCE matters because the table's owner (farna_control_migrate) bypasses
+    ENABLE-only RLS; removing the FORCE statement from the migration leaves
+    this assertion failing while every policy-shape check still passes.
+    """
+    async with db_engine.connect() as conn:
+        row = (await conn.execute(text("SELECT relrowsecurity, relforcerowsecurity FROM pg_class WHERE oid = to_regclass('public.policy_decisions')"))).one()
+        assert row.relrowsecurity, "ENABLE ROW LEVEL SECURITY missing"
+        assert row.relforcerowsecurity, "FORCE ROW LEVEL SECURITY missing — owner would bypass RLS"
+        policy_names = {name for (name,) in (await conn.execute(text("SELECT policyname FROM pg_policies WHERE tablename = 'policy_decisions'"))).fetchall()}
+        assert policy_names == {"rls_org_isolation"}, f"unexpected policy set on policy_decisions: {sorted(policy_names)}"
+
+
 async def test_org_guc_reads_outside_the_tenant_census_are_null_safe(
     db_engine: AsyncEngine,
     tenant_policy_census: dict[str, TablePolicies],
@@ -1208,9 +1223,9 @@ def test_widened_arms_are_recorded_order_independently(predicate: str, expected_
 # ``onboarding_progress`` is org-scoped by design and is the subject of migration
 # 0366: its org-unset probe is the behavioural proof that an unset context yields
 # zero rows instead of the ``DBAPIError`` the 0351 predicate raised.
-_BEHAVIOURAL_TABLES: tuple[str, ...] = ("pipelines", "runs", "connector_instances", "model_backends", "system_maps", "onboarding_progress")
+_BEHAVIOURAL_TABLES: tuple[str, ...] = ("pipelines", "runs", "connector_instances", "model_backends", "system_maps", "onboarding_progress", "policy_decisions")
 _TEAM_SCOPED_TABLES: frozenset[str] = frozenset({"pipelines", "connector_instances", "model_backends", "system_maps"})
-_ORG_SCOPED_TABLES: frozenset[str] = frozenset({"runs", "onboarding_progress"})
+_ORG_SCOPED_TABLES: frozenset[str] = frozenset({"runs", "onboarding_progress", "policy_decisions"})
 
 # Rows seeded per behavioural table. Every table except ``onboarding_progress``
 # gets two rows per organisation so the cross-team probe has a sibling team to be
@@ -1225,6 +1240,7 @@ _BEHAVIOURAL_ROW_ALIASES: dict[str, tuple[str, ...]] = {
     "model_backends": ("a1", "a2", "b1", "b2"),
     "system_maps": ("a1", "a2", "b1", "b2"),
     "onboarding_progress": ("a1", "b1"),
+    "policy_decisions": ("a1", "a2", "b1", "b2"),
 }
 
 _ROW_SELECTS: dict[str, str] = {
@@ -1234,6 +1250,7 @@ _ROW_SELECTS: dict[str, str] = {
     "model_backends": "SELECT id::text FROM model_backends WHERE id = ANY(:ids)",
     "system_maps": "SELECT id::text FROM system_maps WHERE id = ANY(:ids)",
     "onboarding_progress": "SELECT id::text FROM onboarding_progress WHERE id = ANY(:ids)",
+    "policy_decisions": "SELECT id::text FROM policy_decisions WHERE id = ANY(:ids)",
 }
 
 _ORGANISATION_INSERT = "INSERT INTO organisations (id, name, slug, settings_json) VALUES (:id, :name, :slug, '{}'::json)"
@@ -1258,6 +1275,12 @@ _SYSTEM_MAP_INSERT = "INSERT INTO system_maps (id, organisation_id, name, accoun
 # seeded once per org (no team, no owner) — completed/skipped/dismissed carry
 # server defaults.
 _ONBOARDING_PROGRESS_INSERT = "INSERT INTO onboarding_progress (id, organisation_id) VALUES (:id, :oid)"
+_POLICY_DECISION_INSERT = (
+    "INSERT INTO policy_decisions (id, organisation_id, decision_point, subject, action, outcome, reason, "
+    "policy_bundle_id, policy_bundle_version, policy_bundle_digest, evidence_json) "
+    "VALUES (:id, :oid, 'control_plane', :subject, 'sandbox.dispatch', 'allow', 'matched_policy_rule:allow-sandbox-dispatch', "
+    "'farna-control-floor', '2026.12.1', :digest, '{}'::jsonb)"
+)
 
 
 @dataclass(frozen=True)
@@ -1322,6 +1345,15 @@ async def _seed_tenant_world(db_engine: AsyncEngine) -> TenantSeed:
                 {"id": str(rows["model_backends"][alias]), "oid": org_id, "name": f"{slug}-backend-{alias}", "tid": team_id, "aid": account_id, "secret": b"\x00"},
             )
             await conn.execute(text(_SYSTEM_MAP_INSERT), {"id": str(rows["system_maps"][alias]), "oid": org_id, "name": f"{slug}-map-{alias}", "aid": account_id, "tid": team_id})
+            await conn.execute(
+                text(_POLICY_DECISION_INSERT),
+                {
+                    "id": str(rows["policy_decisions"][alias]),
+                    "oid": org_id,
+                    "subject": f"run:{slug}-{alias}",
+                    "digest": "dbde40bba3e263ea85db8f1590a44e88070372d2a4082522c8d001bedef97d84",
+                },
+            )
 
         # One ``onboarding_progress`` row per organisation (unique on
         # ``organisation_id``): the org-unset probe only proves "zero rows" if a
@@ -1356,6 +1388,7 @@ async def _cleanup_tenant_world(db_engine: AsyncEngine, seed: TenantSeed) -> Non
             "DELETE FROM connector_instances WHERE organisation_id = ANY(:orgs)",
             "DELETE FROM model_backends WHERE organisation_id = ANY(:orgs)",
             "DELETE FROM system_maps WHERE organisation_id = ANY(:orgs)",
+            "DELETE FROM policy_decisions WHERE organisation_id = ANY(:orgs)",
             "DELETE FROM onboarding_progress WHERE organisation_id = ANY(:orgs)",
             "DELETE FROM team_memberships WHERE organisation_id = ANY(:orgs)",
             "DELETE FROM teams WHERE organisation_id = ANY(:orgs)",

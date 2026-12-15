@@ -6,7 +6,7 @@ import pytest
 
 from farna.core.policy_bundle import PolicyOutcome, PolicyRule, parse_baked_bundle
 from farna.core.policy_decision.authoring import author_policy_bundle
-from farna.core.policy_enforcement import PolicyEnforcementError, PolicyEnforcementPoint
+from farna.core.policy_enforcement import PolicyEnforcementError, PolicyEnforcementPoint, enforce_policy_outcome
 
 
 def _baked_bundle(effect: PolicyOutcome = PolicyOutcome.DENY, *, action: str = "sandbox.dispatch"):
@@ -112,6 +112,20 @@ def test_enforcement_point_uses_first_matching_rule_precedence() -> None:
             bundle_version=authored.version,
             bundle_digest=authored.digest,
         )
+
+
+def test_enforce_policy_outcome_helper_applies_control_plane_outcome() -> None:
+    authored, baked = _baked_bundle(PolicyOutcome.ALLOW)
+    enforcement = PolicyEnforcementPoint(baked)
+    result = enforce_policy_outcome(
+        enforcement,
+        action="sandbox.dispatch",
+        outcome=PolicyOutcome.ALLOW,
+        bundle_version=authored.version,
+        bundle_digest=authored.digest,
+    )
+    assert result.outcome is PolicyOutcome.ALLOW
+    assert result.bundle_digest == authored.digest
 
 
 def test_enforcement_point_rejects_invalid_outcome_and_non_baked_bundle() -> None:

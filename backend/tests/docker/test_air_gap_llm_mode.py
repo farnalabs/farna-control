@@ -52,6 +52,7 @@ import re
 import uuid
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import AsyncMock, patch
 
 import aiodocker
 import pytest
@@ -481,7 +482,10 @@ async def test_live_sandbox_agent_llm_mode_runs_under_deny_all(runner_image: str
     }
     leftovers: list[str] = []
     try:
-        result = await asyncio.wait_for(run_bundled_runner_node(state, config, route), timeout=240)
+        # This live runtime harness has no control-plane database; policy
+        # decision enforcement is covered by the runner policy-gate unit tests.
+        with patch("farna.core.bundled_runner.policy_gate.enforce_runner_dispatch_policy", new=AsyncMock()):
+            result = await asyncio.wait_for(run_bundled_runner_node(state, config, route), timeout=240)
 
         telemetry = result["telemetry"]
         assert telemetry["status"] == "completed", telemetry

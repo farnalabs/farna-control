@@ -19,7 +19,7 @@ from farna.core.policy_bundle import (
     load_baked_bundle,
     parse_baked_bundle,
 )
-from farna.core.policy_decision.authoring import author_policy_bundle
+from farna.core.policy_decision.authoring import PolicyBundle, PolicyBundleAuthoringError, author_policy_bundle, bake_policy_bundle
 
 
 def _bundle():
@@ -140,6 +140,48 @@ def test_rule_validation_and_canonical_dict() -> None:
         PolicyRule(rule_id="", action="sandbox.dispatch", effect=PolicyOutcome.ALLOW)
     with pytest.raises(PolicyBundleFormatError):
         PolicyRule(rule_id="r1", action="sandbox.dispatch", effect="allow")  # type: ignore[arg-type]
+
+
+def test_baked_bundle_rejects_non_tuple_rules_and_duplicate_rule_ids() -> None:
+    rule = PolicyRule(rule_id="dup", action="sandbox.dispatch", effect=PolicyOutcome.ALLOW)
+    with pytest.raises(PolicyBundleFormatError, match="rules must be a tuple"):
+        BakedPolicyBundle(bundle_id="b", version="1", digest="x", rules=[rule])  # type: ignore[arg-type]
+    with pytest.raises(PolicyBundleFormatError, match="duplicate policy rule id"):
+        BakedPolicyBundle(bundle_id="b", version="1", digest="0" * 64, rules=(rule, rule))
+
+
+def test_parse_rejects_missing_fields_and_malformed_rules() -> None:
+    base = {"schema": POLICY_BUNDLE_SCHEMA, "bundle_id": "b", "version": "1", "digest": "0" * 64, "rules": []}
+    missing_bundle_id = {key: value for key, value in base.items() if key != "bundle_id"}
+    with pytest.raises(PolicyBundleFormatError, match="bundle_id"):
+        parse_baked_bundle(json.dumps(missing_bundle_id).encode("utf-8"))
+    not_a_list = {**base, "rules": {"rule_id": "r1"}}
+    with pytest.raises(PolicyBundleFormatError, match="must be a list"):
+        parse_baked_bundle(json.dumps(not_a_list).encode("utf-8"))
+    not_an_object = {**base, "rules": [42]}
+    with pytest.raises(PolicyBundleFormatError, match="must be an object"):
+        parse_baked_bundle(json.dumps(not_an_object).encode("utf-8"))
+    bad_description = {
+        **base,
+        "rules": [{"rule_id": "r1", "action": "sandbox.dispatch", "effect": "allow", "description": 7}],
+    }
+    with pytest.raises(PolicyBundleFormatError, match="description must be a string"):
+        parse_baked_bundle(json.dumps(bad_description).encode("utf-8"))
+
+
+def test_authored_bundle_rejects_non_tuple_rules_and_non_rule_entries() -> None:
+    rule = PolicyRule(rule_id="r1", action="sandbox.dispatch", effect=PolicyOutcome.ALLOW)
+    with pytest.raises(PolicyBundleAuthoringError, match="rules must be a tuple"):
+        PolicyBundle(bundle_id="b", version="1", rules=[rule])  # type: ignore[arg-type]
+    with pytest.raises(PolicyBundleAuthoringError, match="PolicyRule instances"):
+        PolicyBundle(bundle_id="b", version="1", rules=("not-a-rule",))  # type: ignore[arg-type]
+
+
+def test_bake_policy_bundle_returns_verifiable_bytes() -> None:
+    bundle = _bundle()
+    baked = bake_policy_bundle(bundle)
+    assert baked == bundle.to_baked_bytes()
+    assert parse_baked_bundle(baked, expected_digest=bundle.digest).digest == bundle.digest
 
 
 def test_compute_digest_covers_rule_order() -> None:

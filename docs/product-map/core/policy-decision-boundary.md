@@ -11,9 +11,12 @@ code:
 unit-tests:
   - backend/tests/architecture/test_policy_decision_boundary.py
   - backend/tests/integration/test_policy_decision_control_plane.py
+  - backend/tests/unit/core/bundled_runner/test_policy_gate.py
   - backend/tests/unit/core/policy_bundle/test_policy_bundle.py
+  - backend/tests/unit/core/policy_decision/test_control_plane.py
   - backend/tests/unit/core/policy_decision/test_policy_decision_point.py
   - backend/tests/unit/core/policy_enforcement/test_policy_enforcement.py
+  - backend/tests/unit/db/test_journey_create_run.py
 bdd: []
 depends-on: []
 status: covered
@@ -41,11 +44,15 @@ decision store. This infra-only surface has no UI route.
       <!-- behaviour: policy-decision-boundary-04 | tests: backend/tests/unit/core/policy_enforcement/test_policy_enforcement.py::test_enforcement_point_fails_closed_on_outcome_bundle_mismatch, backend/tests/unit/core/policy_enforcement/test_policy_enforcement.py::test_enforcement_point_applies_matching_control_plane_outcome, backend/tests/unit/core/policy_enforcement/test_policy_enforcement.py::test_enforcement_point_fails_closed_when_outcome_disagrees_with_bundle, backend/tests/unit/core/policy_enforcement/test_policy_enforcement.py::test_enforcement_point_fails_closed_on_unlisted_action_allow -->
 - [x] Policy evaluation fails closed to deny when no authored bundle rule matches the requested action
       <!-- behaviour: policy-decision-boundary-05 | tests: backend/tests/unit/core/policy_decision/test_policy_decision_point.py::test_evaluate_defaults_to_deny_when_no_rule_matches -->
+- [x] The run-mint control-plane path records a policy decision for every run created, bound to the authored control-plane bundle version and digest
+      <!-- behaviour: policy-decision-boundary-06 | tests: backend/tests/unit/db/test_journey_create_run.py::test_create_run_records_control_plane_policy_decision, backend/tests/unit/core/policy_decision/test_control_plane.py::test_record_run_dispatch_policy_decision_records_bundle_identity_and_digest -->
+- [x] The runner dispatch path enforces the recorded control-plane outcome against the read-only baked policy bundle before a job starts, failing closed when the decision is absent, mismatched or denied
+      <!-- behaviour: policy-decision-boundary-07 | tests: backend/tests/unit/core/bundled_runner/test_policy_gate.py::test_runner_dispatch_enforces_recorded_control_plane_allow_decision, backend/tests/unit/core/bundled_runner/test_policy_gate.py::test_runner_dispatch_fails_closed_without_a_control_plane_decision, backend/tests/unit/core/bundled_runner/test_policy_gate.py::test_runner_dispatch_fails_closed_on_bundle_mismatch, backend/tests/unit/core/bundled_runner/test_runner_dispatch_node.py::test_run_bundled_runner_node_fails_closed_without_policy_decision -->
 
 ## Known Gaps
 
-- The policy decision point and enforcement point are delivered as the control-plane and runtime/runner-side boundary components with integration and architecture proofs; the run-mint/dispatch call site, runner-image policy bundle bake and in-container enforcement (including rejection of writes to the bundle and fail-closed absence) are delivered by the follow-on FLOOR requirements.
+- The run-mint control-plane path records a policy decision for every created run and the Bundled Runner dispatch path enforces it against the read-only baked policy bundle. The legacy E2B sandbox route does not yet call the enforcement point; runner-image policy bundle bake, pinning the bundle digest in the run snapshot and in-container enforcement (including rejection of writes to the bundle) are delivered by the follow-on FLOOR requirements.
 
 ## QA History
 
-- 2026-12-15: Added the control-plane policy decision point, read-only policy bundle contract, thin enforcement point, policy_decisions persistence and proofs.
+- 2026-12-15: Added the control-plane policy decision point, read-only policy bundle contract, thin enforcement point, policy_decisions persistence and proofs; wired the run-mint decision recording and Bundled Runner enforcement call sites with unit proofs.

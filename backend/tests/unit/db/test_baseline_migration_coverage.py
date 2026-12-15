@@ -62,6 +62,16 @@ def _org_scoped_tables() -> set[str]:
     return {name for name, table in Base.metadata.tables.items() if "organisation_id" in table.c and name not in {"organisations"} | _POST_BASELINE_RLS_TABLES}
 
 
+def test_policy_decisions_migration_enables_and_forces_rls() -> None:
+    """Migration 0381 owns RLS for policy_decisions; FORCE must not be lost."""
+    migration = _load_version_module("0381_policy_decisions.py")
+    source = (_VERSIONS / "0381_policy_decisions.py").read_text(encoding="utf-8")
+    assert migration.revision == "0381_policy_decisions"
+    assert "ALTER TABLE public.policy_decisions ENABLE ROW LEVEL SECURITY" in source
+    assert "ALTER TABLE public.policy_decisions FORCE ROW LEVEL SECURITY" in source
+    assert "CREATE POLICY rls_org_isolation ON public.policy_decisions" in source
+
+
 def test_baseline_preserves_org_isolation_and_force_rls() -> None:
     """Every org-scoped ORM table is enabled, forced, and policy-protected."""
     org_tables = _org_scoped_tables()

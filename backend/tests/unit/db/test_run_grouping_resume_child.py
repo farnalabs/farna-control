@@ -44,6 +44,7 @@ from farna.db.models.journey import Journey
 from farna.db.models.organisation import Organisation
 from farna.db.models.pipeline import Pipeline
 from farna.db.models.pipeline_snapshot import PipelineSnapshot
+from farna.db.models.policy_decision import PolicyDecisionRecord
 from farna.db.models.run import RUN_GROUP_KIND_RESUME, RUN_GROUP_KIND_RETRY, Run
 from farna.db.models.system_config import SystemConfig
 from farna.db.models.team import Team
@@ -65,6 +66,7 @@ _TABLES: list[Table] = cast(
         Pipeline.__table__,
         Team.__table__,
         Run.__table__,
+        PolicyDecisionRecord.__table__,
         PipelineSnapshot.__table__,
         Journey.__table__,
         VariantGroup.__table__,
