@@ -92,11 +92,15 @@ def test_helm_embedded_redis_auth_runtime_wiring() -> None:
         # The REDIS_URL in the Secret is base64-encoded. Extract it, decode, and verify.
         import yaml
 
+        # The chart renders more than one Secret (e.g. the evidence signing
+        # key), so find the one carrying REDIS_URL rather than assuming the
+        # first Secret is the application Secret.
         redis_url_b64 = None
         for doc in yaml.safe_load_all(rendered):
             if doc and doc.get("kind") == "Secret":
-                redis_url_b64 = doc.get("data", {}).get("REDIS_URL")
-                break
+                redis_url_b64 = (doc.get("data") or {}).get("REDIS_URL")
+                if redis_url_b64 is not None:
+                    break
         assert redis_url_b64 is not None, "REDIS_URL not found in rendered Secret"
         redis_url_plain = base64.b64decode(redis_url_b64).decode()
         assert redis_url_plain == "redis://:runtime-test-password@redis-auth-test-farna-control-redis:6379/0"

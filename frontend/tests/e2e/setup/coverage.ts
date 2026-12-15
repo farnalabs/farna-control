@@ -1,9 +1,21 @@
 import { existsSync, mkdirSync, writeFileSync } from 'node:fs'
+import type { Profiler } from 'node:inspector'
 import { join, resolve } from 'node:path'
-import type { Page } from '@playwright/test'
+import type { CDPSession, Page } from '@playwright/test'
 
 const FRONTEND_DIR = resolve(__dirname, '../../..')
 const COVERAGE_DIR = resolve(__dirname, '../../../.coverage/e2e')
+
+// A V8 script coverage entry, already mapped back to a source file path.
+export interface E2ECoverageEntry {
+  path: string
+  functions: Profiler.FunctionCoverage[]
+}
+
+// The CDP session must outlive startCoverage() and be reachable from
+// stopCoverage(), so it is keyed by the page it belongs to rather than being
+// attached as ad-hoc state on Playwright's own Page object.
+const cdpSessions = new WeakMap<Page, CDPSession>()
 
 function viteUrlToPath(url: string): string {
   try {
@@ -19,7 +31,7 @@ export async function startCoverage(page: Page): Promise<void> {
     const cdp = await page.context().newCDPSession(page)
     await cdp.send('Profiler.enable')
     await cdp.send('Profiler.startPreciseCoverage', { callCount: true, detailed: true })
-    ;(page as any).__cdpSession = cdp
+    cdpSessions.set(page, cdp)
   } catch (e) {
     console.warn('[e2e-coverage] failed to start CDP coverage session', e)
   }
@@ -27,21 +39,20 @@ export async function startCoverage(page: Page): Promise<void> {
 
 export async function stopCoverage(page: Page): Promise<void> {
   try {
-    const cdp = (page as any).__cdpSession
+    const cdp = cdpSessions.get(page)
     if (!cdp) return
-    const result: { result: { scriptId: string; url: string; functions: any[] }[] } =
-      await cdp.send('Profiler.takePreciseCoverage')
+    const result = await cdp.send('Profiler.takePreciseCoverage')
     await cdp.send('Profiler.stopPreciseCoverage')
     await cdp.detach()
 
-    const coverageData: any[] = []
+    const coverageData: E2ECoverageEntry[] = []
     for (const entry of result.result) {
       if (!entry.url.includes('/src/') || entry.url.includes('node_modules')) continue
       coverageData.push({
         path: viteUrlToPath(entry.url),
-        functions: entry.functions.map((f: any) => ({
+        functions: entry.functions.map((f) => ({
           functionName: f.functionName,
-          ranges: (f.ranges || []).map((r: any) => ({ startOffset: r.startOffset, endOffset: r.endOffset, count: r.count ?? 0 })),
+          ranges: (f.ranges || []).map((r) => ({ startOffset: r.startOffset, endOffset: r.endOffset, count: r.count ?? 0 })),
           isBlockCoverage: f.isBlockCoverage,
         })),
       })

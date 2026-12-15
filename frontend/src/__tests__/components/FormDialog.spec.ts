@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
+import Dialog from 'primevue/dialog'
 
 import FormDialog from '../../components/shared/FormDialog.vue'
 import Button from '../../components/ui/Button.vue'
@@ -103,6 +104,43 @@ describe('FormDialog accessible name (real PrimeVue Dialog)', () => {
     const label = document.getElementById(labelledBy!)
     expect(label).not.toBeNull()
     expect(label!.textContent).toContain('Create Lifecycle Map')
+
+    wrapper.unmount()
+    document.querySelectorAll('.p-dialog-mask').forEach((el) => el.remove())
+  })
+})
+
+describe('FormDialog drag disabled (FAR-3333)', () => {
+  // PrimeVue Dialog defaults to draggable and its header mousedown handler
+  // dereferences the container template ref. Vue clears that ref when the
+  // dialog starts leaving while the header stays mounted for the leave
+  // transition, so a mousedown on the leaving header threw
+  // "Cannot read properties of null (reading 'style')". FormDialog must opt
+  // out of the drag behaviour so the handler never touches the cleared ref.
+  it('does not enable PrimeVue drag and stays inert when the container ref is cleared on a header mousedown', async () => {
+    const errors: unknown[] = []
+    const wrapper = mount(FormDialog, {
+      attachTo: document.body,
+      props: { open: true, title: 'Create Guardrail' },
+      global: {
+        mocks: { $t: (key: string) => key },
+        config: { errorHandler: (err: unknown) => { errors.push(err) } },
+      },
+    })
+    await flushPromises()
+
+    const dialog = wrapper.findComponent(Dialog)
+
+    // Simulate Vue clearing the container ref at the start of the leave
+    // transition while the header is still in the DOM.
+    ;(dialog.vm as unknown as { containerRef: (el: HTMLElement | null) => void }).containerRef(null)
+    const header = document.body.querySelector<HTMLElement>('.p-dialog-header')
+    expect(header).not.toBeNull()
+    header!.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true }))
+    await flushPromises()
+
+    expect(errors).toEqual([])
+    expect(dialog.props('draggable')).toBe(false)
 
     wrapper.unmount()
     document.querySelectorAll('.p-dialog-mask').forEach((el) => el.remove())
