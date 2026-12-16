@@ -44,12 +44,12 @@ The harness:
 | A-from-readiness | FROM's readiness body is internally consistent with its own checks (a database ahead of the image is expected to report the `schema_alignment` sub-check degraded with the release distance, never unavailable, not to crash). | pass |
 | B-handover | A run FROM started and left parked is handed over and completed by TO, with exactly one review (no duplicate side effect). | pass |
 | B-queue-shared | The FROM runs worker is frozen (`SIGSTOP`, proven by `/proc/<pid>/stat` state `T`); a run enqueued by FROM is then drained by TO on the shared Redis queue, exactly once. | pass |
-| C-events-across-reconnect | A client that read run events from FROM, disconnected, then reconnected to TO receives the run's events across the gap. | **fail (today)** |
+| C-events-across-reconnect | A client that read run events from FROM, disconnected, then reconnected to TO receives the run's events across the gap. | pass |
 | D-seeded-data | The seeded organisation, pipeline, completed run and API key survive the migration and are correct through both releases, plus an application-independent probe row. | pass |
 
 Exit status is 0 when every assertion matches its expectation and 1 otherwise.
-C's expected-red status is part of the matrix, so a green scheduled run does not
-mean C passed — read `matrix.json`.
+Every assertion now expects pass; an HTTP error (including a 500) or an empty
+replay fails assertion C.
 
 ## Commands
 
@@ -67,7 +67,8 @@ python3 scripts/verify_compose_coexistence.py \
 the checkout and tags it `ghcr.io/farnalabs/farna-control:coexistence-head`.
 Pass `--to-tag <published>` (or `--to-image <ref>`) with `--no-build` to rehearse
 two already-published releases instead — faster, and it is how the baseline below
-was recorded.
+was recorded. That baseline predates FAR-3134; the durable replay shipped since,
+so assertion C is now expected to pass.
 
 The harness always tears its Compose project down (`docker compose down
 --volumes --remove-orphans`) in a `finally` block, and it generates its secrets
@@ -131,7 +132,8 @@ Supporting evidence recorded by the run:
 ## Ranked blockers (the delivery order for the rest of the HA work)
 
 1. **Run events do not cross a process or release boundary (assertion C, the top
-   blocker).**
+   blocker; resolved by FAR-3134 — replay now reads the durable `run_events` log,
+   see [`run-event-continuity.md`](run-event-continuity.md)).**
    - `backend/src/farna/core/pipeline_engine/event_broker.py`: `BrokerRegistry`
      is a module-level singleton per process, and each `RunEventBroker` buffers
      its replay ring in a process-local `deque(maxlen=100)`. `configure_registry`
@@ -264,8 +266,9 @@ cluster/install/port-forward plumbing is the new work.
 from the newest stable `v*` tag (or an input), building the current checkout as
 TO, and uploading `matrix.json`/`report.txt`/the transcript/the `pg_dump` as an
 artifact. It is deliberately **not** a required per-PR check: it needs Docker,
-builds the all-in-one image, and takes several minutes. A green run means the
-expectation set held (C is still expected red); read the matrix, not the colour.
+builds the all-in-one image, and takes several minutes. A green run means every
+assertion met its expectation, including C replaying events across the release
+gap; read the matrix for the per-assertion detail.
 
 ## Caveats
 
