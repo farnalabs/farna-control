@@ -958,6 +958,26 @@ class RenameMapping:
     evidence: str
 
 
+def _normalize_route_rename_key(value: Any, *, source: str) -> tuple[str, str]:
+    """Validate and split a ``METHOD /path`` route mapping key."""
+    if not isinstance(value, str):
+        raise RatchetError(f"{source}: route mapping key must be a 'METHOD /path' string, got {value!r}")
+    method, separator, path = value.partition(" ")
+    if not separator or not method or not path or " " in path or "\t" in value:
+        raise RatchetError(f"{source}: route mapping key {value!r} must name a full 'METHOD /path' pair")
+    if method != method.upper() or not method.isalpha() or not path.startswith("/"):
+        raise RatchetError(f"{source}: route mapping key {value!r} must be an uppercase HTTP method followed by an absolute path")
+    return method, path
+
+
+def _normalize_pair3_rename_key(value: Any, *, source: str) -> tuple[str, str, str]:
+    """Validate a ``[family, left, right]`` predicate mapping key."""
+    if not isinstance(value, list) or len(value) != 3 or not all(isinstance(part, str) and part for part in value):
+        raise RatchetError(f"{source}: duplicate-predicate mapping key must be a 3-element list [family, left, right], got {value!r}")
+    family, left, right = value
+    return family, left, right
+
+
 def _normalize_rename_key(ratchet_key: str, value: Any, *, source: str) -> Any:
     """Validate and normalize a mapping key for *ratchet_key*.
 
@@ -968,18 +988,9 @@ def _normalize_rename_key(ratchet_key: str, value: Any, *, source: str) -> Any:
     """
     kind = _RENAME_KEY_KINDS.get(ratchet_key, "string")
     if kind == "route":
-        if not isinstance(value, str):
-            raise RatchetError(f"{source}: route mapping key must be a 'METHOD /path' string, got {value!r}")
-        method, separator, path = value.partition(" ")
-        if not separator or not method or not path or " " in path or "\t" in value:
-            raise RatchetError(f"{source}: route mapping key {value!r} must name a full 'METHOD /path' pair")
-        if method != method.upper() or not method.isalpha() or not path.startswith("/"):
-            raise RatchetError(f"{source}: route mapping key {value!r} must be an uppercase HTTP method followed by an absolute path")
-        return method, path
+        return _normalize_route_rename_key(value, source=source)
     if kind == "pair3":
-        if not isinstance(value, list) or len(value) != 3 or not all(isinstance(part, str) and part for part in value):
-            raise RatchetError(f"{source}: duplicate-predicate mapping key must be a 3-element list [family, left, right], got {value!r}")
-        return tuple(value)
+        return _normalize_pair3_rename_key(value, source=source)
     if not isinstance(value, str) or not value:
         raise RatchetError(f"{source}: mapping key must be a non-empty string, got {value!r}")
     return value

@@ -88,6 +88,11 @@ def _validate_identifier(name: str) -> str:
 
 
 _UUID_DEFAULT_SQL = "gen_random_uuid()"
+_ORGANISATIONS_ID_FK = "organisations.id"
+_TEAMS_ID_FK = "teams.id"
+_ACCOUNTS_ID_FK = "accounts.id"
+_SET_NULL_ONDELETE = "SET NULL"
+_ACTIVE_ROW_PREDICATE_SQL = "deleted_at IS NULL"
 _APP_ROLES: tuple[str, ...] = ("farna_control_app", "farna_control_system")
 _GRANT_IF_ROLE_EXISTS = """
 DO $$
@@ -560,8 +565,8 @@ def _create_new_tables() -> None:
         sa.Column("minimum_delta", sa.Numeric(precision=8, scale=4), nullable=True),
         sa.Column("cooldown", sa.Integer(), nullable=True),
         sa.PrimaryKeyConstraint("id", name="check_suites_pkey"),
-        sa.ForeignKeyConstraint(["organisation_id"], ["organisations.id"], ondelete="CASCADE", name="check_suites_organisation_id_fkey"),
-        sa.ForeignKeyConstraint(["owner_team_id"], ["teams.id"], ondelete="RESTRICT", name="check_suites_owner_team_id_fkey"),
+        sa.ForeignKeyConstraint(["organisation_id"], [_ORGANISATIONS_ID_FK], ondelete="CASCADE", name="check_suites_organisation_id_fkey"),
+        sa.ForeignKeyConstraint(["owner_team_id"], [_TEAMS_ID_FK], ondelete="RESTRICT", name="check_suites_owner_team_id_fkey"),
         sa.UniqueConstraint("organisation_id", "legacy_suite_id", name="uq_check_suites_org_legacy_suite_id"),
         sa.CheckConstraint("visibility IN ('org', 'team')", name="ck_check_suites_visibility"),
         sa.CheckConstraint("visibility = 'org' OR owner_team_id IS NOT NULL", name="ck_check_suites_team_owner"),
@@ -587,14 +592,14 @@ def _create_new_tables() -> None:
         sa.Column("deleted_at", sa.DateTime(timezone=True), nullable=True),
         sa.Column("deleted_by", sa.Uuid(), nullable=True),
         sa.PrimaryKeyConstraint("id", name="check_datasets_pkey"),
-        sa.ForeignKeyConstraint(["organisation_id"], ["organisations.id"], ondelete="CASCADE", name="check_datasets_organisation_id_fkey"),
-        sa.ForeignKeyConstraint(["owner_team_id"], ["teams.id"], ondelete="SET NULL", name="check_datasets_owner_team_id_fkey"),
+        sa.ForeignKeyConstraint(["organisation_id"], [_ORGANISATIONS_ID_FK], ondelete="CASCADE", name="check_datasets_organisation_id_fkey"),
+        sa.ForeignKeyConstraint(["owner_team_id"], [_TEAMS_ID_FK], ondelete=_SET_NULL_ONDELETE, name="check_datasets_owner_team_id_fkey"),
         sa.CheckConstraint("visibility IN ('org', 'team')", name="ck_check_datasets_visibility"),
         sa.CheckConstraint("version >= 1", name="ck_check_datasets_version_gte_1"),
     )
     op.create_index("ix_check_datasets_organisation_id", "check_datasets", ["organisation_id"])
     op.create_index("ix_check_datasets_owner_team_id", "check_datasets", ["owner_team_id"])
-    op.create_index("uq_check_datasets_org_name_active", "check_datasets", ["organisation_id", "name"], unique=True, postgresql_where=sa.text("deleted_at IS NULL"))
+    op.create_index("uq_check_datasets_org_name_active", "check_datasets", ["organisation_id", "name"], unique=True, postgresql_where=sa.text(_ACTIVE_ROW_PREDICATE_SQL))
 
     # ---- checks -----------------------------------------------------------
     op.create_table(
@@ -623,11 +628,11 @@ def _create_new_tables() -> None:
         sa.Column("mute_threshold", sa.Float(), nullable=True),
         sa.Column("mute_min_outcomes", sa.Integer(), nullable=True),
         sa.PrimaryKeyConstraint("id", name="checks_pkey"),
-        sa.ForeignKeyConstraint(["organisation_id"], ["organisations.id"], ondelete="CASCADE", name="checks_organisation_id_fkey"),
+        sa.ForeignKeyConstraint(["organisation_id"], [_ORGANISATIONS_ID_FK], ondelete="CASCADE", name="checks_organisation_id_fkey"),
         sa.ForeignKeyConstraint(["pipeline_id"], ["pipelines.id"], ondelete="CASCADE", name="checks_pipeline_id_fkey"),
-        sa.ForeignKeyConstraint(["check_suite_id"], ["check_suites.id"], ondelete="SET NULL", name="checks_check_suite_id_fkey"),
-        sa.ForeignKeyConstraint(["account_id"], ["accounts.id"], ondelete="RESTRICT", name="checks_account_id_fkey"),
-        sa.ForeignKeyConstraint(["muted_by"], ["accounts.id"], ondelete="SET NULL", name="checks_muted_by_fkey"),
+        sa.ForeignKeyConstraint(["check_suite_id"], ["check_suites.id"], ondelete=_SET_NULL_ONDELETE, name="checks_check_suite_id_fkey"),
+        sa.ForeignKeyConstraint(["account_id"], [_ACCOUNTS_ID_FK], ondelete="RESTRICT", name="checks_account_id_fkey"),
+        sa.ForeignKeyConstraint(["muted_by"], [_ACCOUNTS_ID_FK], ondelete=_SET_NULL_ONDELETE, name="checks_muted_by_fkey"),
         sa.UniqueConstraint("id", "organisation_id", name="uq_checks_id_organisation_id"),
         sa.CheckConstraint("check_type IN ('model_judge', 'regex', 'json_schema', 'custom_function', 'guardrail', 'human_set')", name="ck_checks_type"),
         sa.CheckConstraint("pass_threshold IS NULL OR pass_threshold BETWEEN 0 AND 1", name="ck_checks_pass_threshold"),
@@ -637,7 +642,7 @@ def _create_new_tables() -> None:
     op.create_index("ix_checks_account_id", "checks", ["account_id"])
     op.create_index("ix_checks_organisation_id", "checks", ["organisation_id"])
     op.create_index("ix_checks_pipeline_id", "checks", ["pipeline_id"])
-    op.create_index("ix_checks_org_is_muted", "checks", ["organisation_id", "is_muted"], postgresql_where=sa.text("deleted_at IS NULL"))
+    op.create_index("ix_checks_org_is_muted", "checks", ["organisation_id", "is_muted"], postgresql_where=sa.text(_ACTIVE_ROW_PREDICATE_SQL))
 
     # ---- check_cases ------------------------------------------------------
     op.create_table(
@@ -653,14 +658,14 @@ def _create_new_tables() -> None:
         sa.Column("input_payload", postgresql.JSONB(astext_type=sa.Text()), nullable=False),
         sa.Column("expected_output", postgresql.JSONB(astext_type=sa.Text()), nullable=True),
         sa.PrimaryKeyConstraint("id", name="check_cases_pkey"),
-        sa.ForeignKeyConstraint(["organisation_id"], ["organisations.id"], ondelete="CASCADE", name="check_cases_organisation_id_fkey"),
+        sa.ForeignKeyConstraint(["organisation_id"], [_ORGANISATIONS_ID_FK], ondelete="CASCADE", name="check_cases_organisation_id_fkey"),
         sa.ForeignKeyConstraint(["dataset_id"], ["check_datasets.id"], ondelete="RESTRICT", name="check_cases_dataset_id_fkey"),
     )
     op.create_index("ix_check_cases_dataset_id", "check_cases", ["dataset_id"])
     op.create_index("ix_check_cases_input_hash", "check_cases", ["input_hash"])
     op.create_index("ix_check_cases_org_dataset", "check_cases", ["organisation_id", "dataset_id"])
     op.create_index("ix_check_cases_organisation_id", "check_cases", ["organisation_id"])
-    op.create_index("uq_check_cases_dataset_hash_active", "check_cases", ["dataset_id", "input_hash"], unique=True, postgresql_where=sa.text("deleted_at IS NULL"))
+    op.create_index("uq_check_cases_dataset_hash_active", "check_cases", ["dataset_id", "input_hash"], unique=True, postgresql_where=sa.text(_ACTIVE_ROW_PREDICATE_SQL))
 
     # ---- check_suite_runs -------------------------------------------------
     op.create_table(
@@ -695,12 +700,12 @@ def _create_new_tables() -> None:
         sa.Column("error_detail", sa.String(length=2000), nullable=True),
         sa.Column("extra", sa.JSON(), nullable=True),
         sa.PrimaryKeyConstraint("id", name="check_suite_runs_pkey"),
-        sa.ForeignKeyConstraint(["organisation_id"], ["organisations.id"], ondelete="CASCADE", name="check_suite_runs_organisation_id_fkey"),
-        sa.ForeignKeyConstraint(["owner_team_id"], ["teams.id"], ondelete="RESTRICT", name="check_suite_runs_owner_team_id_fkey"),
+        sa.ForeignKeyConstraint(["organisation_id"], [_ORGANISATIONS_ID_FK], ondelete="CASCADE", name="check_suite_runs_organisation_id_fkey"),
+        sa.ForeignKeyConstraint(["owner_team_id"], [_TEAMS_ID_FK], ondelete="RESTRICT", name="check_suite_runs_owner_team_id_fkey"),
         sa.ForeignKeyConstraint(["suite_id"], ["check_suites.id"], ondelete="RESTRICT", name="check_suite_runs_suite_id_fkey"),
         sa.ForeignKeyConstraint(["dataset_id"], ["check_datasets.id"], ondelete="RESTRICT", name="check_suite_runs_dataset_id_fkey"),
         sa.ForeignKeyConstraint(["model_backend_id"], ["model_backends.id"], ondelete="RESTRICT", name="check_suite_runs_model_backend_id_fkey"),
-        sa.ForeignKeyConstraint(["baseline_run_id"], ["check_suite_runs.id"], ondelete="SET NULL", name="check_suite_runs_baseline_run_id_fkey"),
+        sa.ForeignKeyConstraint(["baseline_run_id"], ["check_suite_runs.id"], ondelete=_SET_NULL_ONDELETE, name="check_suite_runs_baseline_run_id_fkey"),
         sa.CheckConstraint("state IN ('pending','running','completed','partial','failed','cancelled')", name="ck_suite_runs_state"),
         sa.CheckConstraint("total_cases >= 0 AND passed_cases >= 0 AND failed_cases >= 0 AND excluded_case_count >= 0", name="ck_suite_runs_case_counts"),
         sa.CheckConstraint("(passed_cases + failed_cases) + excluded_case_count <= total_cases", name="ck_suite_runs_case_counts_consistent"),
@@ -753,11 +758,11 @@ def _create_new_tables() -> None:
         sa.Column("resolved_at", sa.DateTime(timezone=True), nullable=True),
         sa.Column("resolved_by", sa.Uuid(), nullable=True),
         sa.PrimaryKeyConstraint("id", name="check_results_pkey"),
-        sa.ForeignKeyConstraint(["organisation_id"], ["organisations.id"], ondelete="CASCADE", name="check_results_organisation_id_fkey"),
+        sa.ForeignKeyConstraint(["organisation_id"], [_ORGANISATIONS_ID_FK], ondelete="CASCADE", name="check_results_organisation_id_fkey"),
         sa.ForeignKeyConstraint(["check_id", "organisation_id"], ["checks.id", "checks.organisation_id"], ondelete="CASCADE", name="fk_check_results_check_org"),
         sa.ForeignKeyConstraint(["run_id"], ["runs.id"], ondelete="CASCADE", name="check_results_run_id_fkey"),
         sa.ForeignKeyConstraint(["suite_run_id"], ["check_suite_runs.id"], ondelete="CASCADE", name="fk_check_results_suite_run_id"),
-        sa.ForeignKeyConstraint(["resolved_by"], ["accounts.id"], ondelete="SET NULL", name="check_results_resolved_by_fkey"),
+        sa.ForeignKeyConstraint(["resolved_by"], [_ACCOUNTS_ID_FK], ondelete=_SET_NULL_ONDELETE, name="check_results_resolved_by_fkey"),
         sa.CheckConstraint("outcome IN ('pass', 'fail', 'error')", name="ck_check_results_outcome"),
         sa.CheckConstraint(
             "judge_confidence_kind IS NULL OR judge_confidence_kind IN ('vendor_claimed_calibrated', 'model_self_reported', 'unavailable')",
