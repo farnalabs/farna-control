@@ -299,6 +299,7 @@ def test_shim_extractors_find_the_shipped_names() -> None:
     assert sets[_MACOS_BUNDLE] == {
         "FARNA_CONTROL_BUNDLED_BIN_DIR",
         "FARNA_CONTROL_FRONTEND_DIST",
+        "FARNA_CONTROL_INSTALL_ROOT",
         "FARNA_CONTROL_SERVE_SPA",
     }
     # FAR-2563: the Windows launcher sets the SPA pair too (a new capability -
@@ -309,6 +310,7 @@ def test_shim_extractors_find_the_shipped_names() -> None:
     assert sets[_WINDOWS_LAUNCHER] == {
         "FARNA_CONTROL_BUNDLED_BIN_DIR",
         "FARNA_CONTROL_FRONTEND_DIST",
+        "FARNA_CONTROL_INSTALL_ROOT",
         "FARNA_CONTROL_SERVE_SPA",
     }
     # FAR-3085: the Linux bundle launcher serves the SPA and states its install
