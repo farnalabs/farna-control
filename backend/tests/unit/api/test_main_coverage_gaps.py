@@ -5,25 +5,34 @@ exercising the boot path the existing suite leaves uncovered: the migration
 runner + advisory lock, boot guards and seeds, the full lifespan (startup +
 teardown), license/OTel configuration, plugin discovery, and the retention
 loop. Unit tier: every external seam (DB engine/factory, alembic, Redis,
-checkpointer, seed CRUD) is patched at its module boundary - nothing connects.
+checkpointer, seed CRUD) is patched at its module boundary - nothing connects
+to a database server (the alignment tests use a throwaway SQLite file).
 """
 
 import asyncio
 import logging
 import uuid
 from contextlib import suppress
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, ClassVar, Self
 from unittest.mock import ANY, AsyncMock, MagicMock
 
 import pytest
 from cryptography.fernet import Fernet
+from sqlalchemy import create_engine, text
 from sqlalchemy.exc import SQLAlchemyError
 
 import farna.api.main as main
+from farna.db import alignment
 from farna.db import capacity as db_capacity
 from farna.settings import Settings
 from tests.unit.api.mock_session import configure_rls_preamble
+
+# The unpatched in-process alignment evaluation, captured before any test
+# helper replaces the seam with an AsyncMock (FAR-3349 tests exercise the real
+# wiring against a SQLite database).
+_REAL_ALIGNMENT_REPORT = main._alignment_report
 
 
 @pytest.fixture(autouse=True)
@@ -496,6 +505,7 @@ def _patch_lifespan_seams(monkeypatch: pytest.MonkeyPatch, settings: Settings) -
     _patch_db_seams(monkeypatch, engine, _mock_factory(session))
     monkeypatch.setattr(main, "get_settings", lambda: settings)
     monkeypatch.setattr(main, "_db_is_at_migration_head", AsyncMock(return_value=True))
+    monkeypatch.setattr(main, "_alignment_report", AsyncMock(return_value=None))
     monkeypatch.setattr("farna.settings.validate_break_glass_boot", MagicMock())
     monkeypatch.setattr(main, "setup_otel", MagicMock())
     monkeypatch.setattr("farna.core.license.check_production_public_key", MagicMock())
@@ -901,8 +911,23 @@ async def test_alembic_head_guard_reraises_cancelled(monkeypatch: pytest.MonkeyP
 # ── _migration_advisory_lock / _run_migrations ──
 
 
+def _alignment_report(state: str, *, direction: str = "aligned", releases_apart: int | None = 0, message: str | None = None) -> alignment.AlignmentReport:
+    """A canned AlignmentReport for the mocked alignment seam."""
+    return alignment.AlignmentReport(
+        state=state,
+        alignment=alignment.AlignmentResult(frozenset(), frozenset()),
+        skew=alignment.SkewStatus(direction, releases_apart, True, "test detail"),
+        database_release="0.4.10",
+        database_release_source="schema_release",
+        image_release="0.4.10",
+        readable=True,
+        message=message,
+    )
+
+
 def _patch_migration_env(monkeypatch: pytest.MonkeyPatch, engine: MagicMock) -> None:
     _patch_db_seams(monkeypatch, engine, _mock_factory(_mock_session()))
+    monkeypatch.setattr(main, "_alignment_report", AsyncMock(return_value=_alignment_report(alignment.STATE_OK)))
     monkeypatch.setattr("alembic.command.upgrade", MagicMock())
     monkeypatch.setattr("farna.db.migrations.env._to_sync_url", lambda url: url)
     monkeypatch.setattr("farna.db.migrations.env.set_lock_held_by_caller", MagicMock())
@@ -917,11 +942,16 @@ async def test_run_migrations_bootstraps_even_when_already_at_head(monkeypatch: 
     FARNA_CONTROL_SYSTEM_DATABASE_URL reconciles the farna_control_system password without a
     manual ``python -m farna.db.bootstrap_role`` step.
     """
+    monkeypatch.delenv("FARNA_CONTROL_SKIP_BOOT_MIGRATION", raising=False)
+    monkeypatch.setattr(main, "_alignment_report", AsyncMock(return_value=_alignment_report(alignment.STATE_OK)))
     monkeypatch.setattr(main, "_db_is_at_migration_head", AsyncMock(return_value=True))
+    upgrade = MagicMock()
+    monkeypatch.setattr("alembic.command.upgrade", upgrade)
     bootstrap = AsyncMock()
     monkeypatch.setattr(main, "_run_bootstrap", bootstrap)
     await main._run_migrations(_make_settings())
     assert bootstrap.await_count == 1
+    assert upgrade.call_count == 0
 
 
 @pytest.mark.anyio
@@ -971,6 +1001,193 @@ async def test_run_migrations_unexpected_error_no_retry(monkeypatch: pytest.Monk
     monkeypatch.setattr(main, "asyncio", fake_asyncio)
     with pytest.raises(RuntimeError, match="FATAL"):
         await main._run_migrations(settings)
+
+
+def _sqlite_url_with_versions(tmp_path: Path, versions: tuple[str, ...]) -> str:
+    """A SQLite database whose alembic_version holds *versions*."""
+    url = f"sqlite:///{tmp_path.as_posix()}/lifespan_alignment.db"
+    engine = create_engine(url)
+    try:
+        with engine.begin() as connection:
+            connection.execute(text("CREATE TABLE alembic_version (version_num VARCHAR(255) NOT NULL PRIMARY KEY)"))
+            for version in versions:
+                connection.execute(text("INSERT INTO alembic_version (version_num) VALUES (:v)"), {"v": version})
+    finally:
+        engine.dispose()
+    return url
+
+
+def _sqlite_url_with_release(tmp_path: Path, versions: tuple[str, ...], release: str) -> str:
+    """A SQLite database with a stamped schema_release identity row."""
+    url = _sqlite_url_with_versions(tmp_path, versions)
+    engine = create_engine(url)
+    try:
+        with engine.begin() as connection:
+            connection.execute(text("CREATE TABLE schema_release (id SMALLINT PRIMARY KEY, release VARCHAR(32) NOT NULL, stamped_at TEXT NOT NULL)"))
+            connection.execute(text("INSERT INTO schema_release VALUES (1, :release, '2026-12-15T00:00:00Z')"), {"release": release})
+    finally:
+        engine.dispose()
+    return url
+
+
+@pytest.mark.parametrize("value", ["1", "true", "TRUE", "yes"])
+def test_boot_migration_skip_env_matches_the_entrypoint_truthy_set(value: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    """FAR-3349: the lifespan env guard matches the entrypoints' shell case values."""
+    monkeypatch.setenv("FARNA_CONTROL_SKIP_BOOT_MIGRATION", value)
+    assert main._boot_migration_owned_by_a_separate_step() is True
+
+
+@pytest.mark.parametrize("value", ["", "0", "false"])
+def test_boot_migration_skip_env_ignores_falsy_values(value: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("FARNA_CONTROL_SKIP_BOOT_MIGRATION", value)
+    assert main._boot_migration_owned_by_a_separate_step() is False
+
+
+@pytest.mark.anyio
+async def test_alignment_report_fails_open_on_unexpected_error(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """ADR 072 Decision 6: an unexpected alignment error is not-ahead, never a boot failure."""
+
+    def _boom(_url: str) -> alignment.AlignmentReport:
+        raise RuntimeError("unexpected alignment failure")
+
+    monkeypatch.setattr("farna.db.alignment.evaluate_alignment", _boom)
+
+    with caplog.at_level(logging.WARNING, logger="farna.api.main"):
+        report = await _REAL_ALIGNMENT_REPORT(_make_settings())
+
+    assert report is None
+    assert "startup.alignment_check_failed" in caplog.text
+
+
+@pytest.mark.anyio
+async def test_run_migrations_skips_when_database_is_ahead(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """FAR-3349 / ADR 072 Decision 3: an ahead database skips the migration loudly.
+
+    Uses the REAL shared alignment evaluation (against SQLite) to prove the
+    lifespan path calls it in-process and carries the direction and release
+    distance into the log. No alembic run and no at-head probe happen.
+    """
+    url = _sqlite_url_with_release(tmp_path, ("9999_far_future_release",), "0.4.10")
+    monkeypatch.delenv("DATABASE_ADMIN_URL", raising=False)
+    monkeypatch.delenv("FARNA_CONTROL_SKIP_BOOT_MIGRATION", raising=False)
+    monkeypatch.setattr(alignment, "release_revision_ids", lambda: frozenset({"0001_baseline"}))
+    monkeypatch.setattr(alignment, "app_version", lambda: "0.4.9")
+    monkeypatch.setattr(main, "_alignment_report", _REAL_ALIGNMENT_REPORT)
+    monkeypatch.setattr(main, "_run_bootstrap", AsyncMock())
+    head_probe = AsyncMock(return_value=False)
+    monkeypatch.setattr(main, "_db_is_at_migration_head", head_probe)
+    upgrade = MagicMock()
+    monkeypatch.setattr("alembic.command.upgrade", upgrade)
+
+    with caplog.at_level(logging.WARNING, logger="farna.api.main"):
+        await main._run_migrations(_make_settings(database_url=url, db="sqlite"))
+
+    assert upgrade.call_count == 0
+    assert head_probe.await_count == 0
+    assert "startup.migrations_skipped_database_ahead" in caplog.text
+    assert "direction=ahead" in caplog.text
+    assert "releases_apart=1" in caplog.text
+    assert "DATABASE AHEAD" in caplog.text
+    assert "by 1 release(s)" in caplog.text
+
+
+@pytest.mark.anyio
+async def test_run_migrations_migrates_when_database_is_behind(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """FAR-3349: a database behind the image still migrates as before.
+
+    Real alignment evaluation reports STATE_OK (behind by release distance) and
+    the migration runner executes ``alembic upgrade heads``.
+    """
+    url = _sqlite_url_with_release(tmp_path, ("0001_baseline",), "0.4.8")
+    monkeypatch.delenv("DATABASE_ADMIN_URL", raising=False)
+    monkeypatch.delenv("FARNA_CONTROL_SKIP_BOOT_MIGRATION", raising=False)
+    monkeypatch.setattr(alignment, "release_revision_ids", lambda: frozenset({"0001_baseline", "0002_head"}))
+    monkeypatch.setattr(alignment, "app_version", lambda: "0.4.10")
+    monkeypatch.setattr(main, "_alignment_report", _REAL_ALIGNMENT_REPORT)
+    bootstrap = AsyncMock()
+    monkeypatch.setattr(main, "_run_bootstrap", bootstrap)
+    monkeypatch.setattr(main, "_db_is_at_migration_head", AsyncMock(return_value=False))
+    _patch_db_seams(monkeypatch, _mock_engine(_result(scalar_one=True)), _mock_factory(_mock_session()))
+    monkeypatch.setattr("farna.db.migrations.env._to_sync_url", lambda url: url)
+    monkeypatch.setattr("farna.db.migrations.env.set_lock_held_by_caller", MagicMock())
+    upgrade = MagicMock()
+    monkeypatch.setattr("alembic.command.upgrade", upgrade)
+
+    with caplog.at_level(logging.INFO, logger="farna.api.main"):
+        await main._run_migrations(_make_settings(database_url=url, db="sqlite"))
+
+    assert upgrade.call_count == 1
+    assert bootstrap.await_count == 2
+    assert "startup.migrations_complete" in caplog.text
+    assert "migrations_skipped_database_ahead" not in caplog.text
+
+
+@pytest.mark.anyio
+async def test_lifespan_serves_when_database_is_ahead(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """FAR-3349 acceptance: an ahead database skips the migration and the app serves."""
+    url = _sqlite_url_with_release(tmp_path, ("9999_far_future_release",), "0.4.10")
+    settings = _make_settings(database_url=url, db="sqlite")
+    _patch_lifespan_seams(monkeypatch, settings)
+    monkeypatch.delenv("DATABASE_ADMIN_URL", raising=False)
+    monkeypatch.delenv("FARNA_CONTROL_SKIP_BOOT_MIGRATION", raising=False)
+    monkeypatch.setattr(alignment, "release_revision_ids", lambda: frozenset({"0001_baseline"}))
+    monkeypatch.setattr(alignment, "app_version", lambda: "0.4.9")
+    monkeypatch.setattr(main, "_alignment_report", _REAL_ALIGNMENT_REPORT)
+    monkeypatch.setattr(main, "_run_bootstrap", AsyncMock())
+    monkeypatch.setattr(main, "_db_is_at_migration_head", AsyncMock(return_value=False))
+    upgrade = MagicMock()
+    monkeypatch.setattr("alembic.command.upgrade", upgrade)
+
+    async with main._lifespan(main.app):
+        pass
+
+    assert upgrade.call_count == 0
+
+
+@pytest.mark.anyio
+async def test_run_migrations_skips_when_a_separate_step_owns_the_schema(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """FAR-3349 single-owner: the Helm Job's skip env wins in the lifespan too.
+
+    The chart sets FARNA_CONTROL_SKIP_BOOT_MIGRATION=1 on every workload and the
+    entrypoint already skips; the lifespan must not migrate on the pod's behalf,
+    even before consulting alignment or the head probe.
+    """
+    monkeypatch.setenv("FARNA_CONTROL_SKIP_BOOT_MIGRATION", "1")
+    alignment_probe = AsyncMock(return_value=_alignment_report(alignment.STATE_OK))
+    monkeypatch.setattr(main, "_alignment_report", alignment_probe)
+    bootstrap = AsyncMock()
+    monkeypatch.setattr(main, "_run_bootstrap", bootstrap)
+    head_probe = AsyncMock(return_value=False)
+    monkeypatch.setattr(main, "_db_is_at_migration_head", head_probe)
+    upgrade = MagicMock()
+    monkeypatch.setattr("alembic.command.upgrade", upgrade)
+
+    with caplog.at_level(logging.INFO, logger="farna.api.main"):
+        await main._run_migrations(_make_settings())
+
+    assert bootstrap.await_count == 1
+    assert upgrade.call_count == 0
+    assert head_probe.await_count == 0
+    assert alignment_probe.await_count == 0
+    assert "startup.migrations_skipped_external_owner" in caplog.text
+    assert "FARNA_CONTROL_SKIP_BOOT_MIGRATION" in caplog.text
 
 
 @pytest.mark.anyio
