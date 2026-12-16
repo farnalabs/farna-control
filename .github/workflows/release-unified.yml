@@ -1135,11 +1135,17 @@ jobs:
 
       - name: Verify SBOM generation
         env:
+          # Only a Windows-including release ships the native Windows
+          # components, so the SBOM records them only when the release opts in.
           INCLUDE_WINDOWS: ${{ inputs.include_windows }}
         run: |
           # --no-sync/--no-build + an exact pin (S8541/S8544): no dependency
           # build scripts run and the one dependency is a verified version.
-          uv run --no-project --no-sync --no-build --with pyyaml==6.0.3 python backend/scripts/generate-sbom.py --output sbom.json
+          windows_arg=""
+          if [ "${INCLUDE_WINDOWS}" = "true" ]; then
+            windows_arg="--include-windows"
+          fi
+          uv run --no-project --no-sync --no-build --with pyyaml==6.0.3 python backend/scripts/generate-sbom.py --output sbom.json $windows_arg
           uv run --no-project --no-sync --no-build python - <<'PY'
           import json, sys
           with open("sbom.json", encoding="utf-8") as f:
@@ -7188,10 +7194,6 @@ jobs:
     timeout-minutes: 90
     permissions:
       contents: read
-    env:
-      # FAR-3126: native Windows payload components appear in the SBOM only
-      # when the release includes Windows.
-      INCLUDE_WINDOWS: ${{ inputs.include_windows }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -7207,7 +7209,16 @@ jobs:
       - name: Generate the CycloneDX SBOM
         # --no-sync/--no-build + an exact pin (S8541/S8544): no dependency
         # build scripts run and the one dependency is a verified version.
-        run: uv run --no-project --no-sync --no-build --with pyyaml==6.0.3 python backend/scripts/generate-sbom.py --output sbom.json
+        env:
+          # FAR-3126: native Windows payload components appear in the SBOM only
+          # when the release includes Windows.
+          INCLUDE_WINDOWS: ${{ inputs.include_windows }}
+        run: |
+          windows_arg=""
+          if [ "${INCLUDE_WINDOWS}" = "true" ]; then
+            windows_arg="--include-windows"
+          fi
+          uv run --no-project --no-sync --no-build --with pyyaml==6.0.3 python backend/scripts/generate-sbom.py --output sbom.json $windows_arg
 
       - name: Verify the SBOM is valid CycloneDX
         shell: bash

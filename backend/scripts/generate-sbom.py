@@ -50,12 +50,25 @@ def _safe_input_path(path: Path, root: Path | None = None) -> Path:
 
 
 def load_payload_manifest(raw_path: str, root: Path | None = None) -> dict[str, Any]:
-    """Load a Windows payload manifest from a validated path inside *root*."""
+    """Load a Windows payload manifest from a validated path inside *root*.
+
+    The manifest must be an existing regular file inside the root, contain valid
+    JSON and decode to a JSON object; every failure raises ``ValueError`` so a
+    malformed manifest fails closed instead of producing a partial SBOM.
+    """
     manifest_path = _safe_input_path(Path(raw_path), root)
     if not manifest_path.is_file():
         raise ValueError(f"Windows payload manifest does not exist: {raw_path}")
-    with manifest_path.open(encoding="utf-8") as manifest_handle:
-        return json.load(manifest_handle)
+    try:
+        with manifest_path.open(encoding="utf-8") as manifest_handle:
+            loaded = json.load(manifest_handle)
+    except json.JSONDecodeError as exc:
+        raise ValueError(f"Windows payload manifest is not valid JSON: {exc}") from exc
+    except OSError as exc:
+        raise ValueError(f"Could not read Windows payload manifest: {exc}") from exc
+    if not isinstance(loaded, dict):
+        raise ValueError("Windows payload manifest must be a JSON object")
+    return loaded
 
 
 def parse_uv_lock(lock_path: Path) -> list[dict[str, Any]]:
@@ -372,7 +385,7 @@ def main() -> None:
         "--include-windows",
         action="store_true",
         default=os.environ.get("INCLUDE_WINDOWS", "").strip().lower() == "true",
-        help="Include the native Windows payload components (Garnet, CPython, PostgreSQL)",
+        help="Include the native Windows payload components (Garnet, CPython, PostgreSQL); defaults to $INCLUDE_WINDOWS == true",
     )
     args = parser.parse_args()
 

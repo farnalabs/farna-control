@@ -1186,6 +1186,10 @@ def test_installer_attestation_is_minted_in_the_signing_job(installer_workflow_s
 
     digest_step = next(step for step in steps if step.get("name") == "Verify signed installer and record its digest")
     assert "Add-Member -NotePropertyName installer" in digest_step["run"]
+    assert "Add-Member -NotePropertyName installer_sha256" in digest_step["run"]
+    assert "Add-Member -NotePropertyName signature" in digest_step["run"]
+    assert "kind = 'authenticode'" in digest_step["run"]
+    assert "signed = $true" in digest_step["run"]
     assert "Get-FileHash -Algorithm SHA256" in digest_step["run"]
 
     attest_step = next(step for step in steps if str(step.get("uses", "")).startswith("actions/attest-build-provenance@"))
@@ -1220,6 +1224,28 @@ def test_installer_provenance_manifest_carries_payload_and_toolchain(installer_w
         "image_version = $imageVersion",
     ):
         assert expected in script, expected
+
+
+def test_installer_manifest_records_release_identity_fields(installer_workflow_source: str) -> None:
+    """FAR-3124: the installer manifest carries version/commit_sha/installer_sha256 and program_files."""
+    workflow = yaml.safe_load(installer_workflow_source)
+    build_steps = workflow["jobs"]["build"]["steps"]
+    write_step = next(step for step in build_steps if step.get("name") == "Write installer provenance manifest")
+    script = write_step["run"]
+    assert "git rev-parse HEAD" in script
+    assert "commit_sha = $commitSha" in script
+    assert "installer_sha256 = $installerSha256" in script
+    assert "signed = $false" in script
+    assert "program_files = $programFiles" in script
+    assert "STAGED_LAUNCHER_REL" in script
+    assert "STAGED_RUNTIME_MARKER_REL" in script
+    assert "NOTICE: staged Windows bundle does not include manifest.json" in script
+    # The build job records the unsigned installer; only the sign job adds signature.
+    assert "signature" not in script
+    stage = next(step for step in build_steps if step.get("name") == "Stage native Windows payload")
+    stage_script = stage["run"]
+    assert "STAGED_LAUNCHER_REL=$launcherRel" in stage_script
+    assert "STAGED_RUNTIME_MARKER_REL=$runtimeMarkerRel" in stage_script
 
 
 def test_inno_setup_is_pinned_with_version_and_digest_in_installer_workflow(installer_workflow_source: str, repo_root: Path) -> None:

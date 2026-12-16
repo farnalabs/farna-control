@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+import sys
 from importlib.machinery import SourceFileLoader
 from importlib.util import module_from_spec, spec_from_loader
 from pathlib import Path
@@ -408,3 +410,93 @@ def test_payload_manifest_path_rejects_an_absolute_path_outside_the_root(tmp_pat
     root.mkdir()
     with pytest.raises(ValueError, match="resolves outside"):
         mod.load_payload_manifest(str(outside), root)
+
+
+def test_payload_manifest_rejects_invalid_json_and_non_object(tmp_path):
+    invalid = tmp_path / "invalid.json"
+    invalid.write_text("{not json", encoding="utf-8")
+    non_object = tmp_path / "list.json"
+    non_object.write_text("[]", encoding="utf-8")
+    with pytest.raises(ValueError, match="not valid JSON"):
+        mod.load_payload_manifest(str(invalid), tmp_path)
+    with pytest.raises(ValueError, match="must be a JSON object"):
+        mod.load_payload_manifest(str(non_object), tmp_path)
+
+
+def _windows_pins() -> dict[str, str]:
+    pins: dict[str, str] = {}
+    pins_path = script_path.parent.parent.parent / "scripts" / "bundle-versions-windows.env"
+    for raw in pins_path.read_text(encoding="utf-8").splitlines():
+        line = raw.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, value = line.split("=", 1)
+        pins[key] = value
+    return pins
+
+
+def _valid_payload_manifest() -> dict[str, object]:
+    pins = _windows_pins()
+    return {
+        "garnet": {"server_sha256": "a" * 64, "publish_sha256": "b" * 64, "dotnet_sdk": "10.0.405"},
+        "python": {"archive_sha256": pins["PBS_WIN_X64_SHA256"]},
+        "postgres": {"archive_sha256": pins["PG_WIN_X64_ZIP_SHA256"]},
+    }
+
+
+def _run_cli(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, *arguments: str) -> dict[str, object]:
+    monkeypatch.delenv("INCLUDE_WINDOWS", raising=False)
+    monkeypatch.delenv("WINDOWS_PAYLOAD_MANIFEST", raising=False)
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(sys, "argv", ["generate-sbom.py", *arguments])
+    mod.main()
+    return json.loads((tmp_path / "sbom.json").read_text(encoding="utf-8"))
+
+
+def test_cli_excludes_native_windows_components_by_default(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
+    """A Linux-only release SBOM does not carry the Windows runtime components."""
+    doc = _run_cli(monkeypatch, tmp_path, "--output", "sbom.json")
+    names = {component["name"] for component in doc["components"]}
+    assert "Garnet" not in names
+    assert "CPython" not in names
+    assert "PostgreSQL" not in names
+
+
+def test_cli_includes_native_windows_components_with_flag(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
+    doc = _run_cli(monkeypatch, tmp_path, "--output", "sbom.json", "--include-windows")
+    names = {component["name"] for component in doc["components"]}
+    assert {"Garnet", "CPython", "PostgreSQL"} <= names
+
+
+def test_cli_records_payload_manifest_garnet_digests_when_windows_included(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
+    (tmp_path / "manifest.json").write_text(json.dumps(_valid_payload_manifest()), encoding="utf-8")
+    doc = _run_cli(monkeypatch, tmp_path, "--output", "sbom.json", "--include-windows", "--payload-manifest", "manifest.json")
+    garnet = next(component for component in doc["components"] if component["name"] == "Garnet")
+    properties = {prop["name"]: prop["value"] for prop in garnet["properties"]}
+    assert properties["farnalabs:server-sha256"] == "a" * 64
+    assert properties["farnalabs:publish-sha256"] == "b" * 64
+    assert properties["farnalabs:dotnet-sdk"] == "10.0.405"
+
+
+def test_cli_rejects_payload_manifest_without_include_windows(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
+    (tmp_path / "manifest.json").write_text("{}", encoding="utf-8")
+    monkeypatch.delenv("INCLUDE_WINDOWS", raising=False)
+    monkeypatch.delenv("WINDOWS_PAYLOAD_MANIFEST", raising=False)
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(sys, "argv", ["generate-sbom.py", "--output", "sbom.json", "--payload-manifest", "manifest.json"])
+    with pytest.raises(ValueError, match="requires --include-windows"):
+        mod.main()
+
+
+def test_cli_payload_manifest_parse_errors_fail_closed(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
+    (tmp_path / "bad.json").write_text("{not json", encoding="utf-8")
+    (tmp_path / "list.json").write_text("[]", encoding="utf-8")
+    monkeypatch.delenv("INCLUDE_WINDOWS", raising=False)
+    monkeypatch.delenv("WINDOWS_PAYLOAD_MANIFEST", raising=False)
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(sys, "argv", ["generate-sbom.py", "--include-windows", "--payload-manifest", "bad.json"])
+    with pytest.raises(ValueError, match="not valid JSON"):
+        mod.main()
+    monkeypatch.setattr(sys, "argv", ["generate-sbom.py", "--include-windows", "--payload-manifest", "list.json"])
+    with pytest.raises(ValueError, match="must be a JSON object"):
+        mod.main()

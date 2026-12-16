@@ -247,18 +247,36 @@ Inside `windows-installer.yml`:
    shaped like the PostgreSQL install prefix the parameter consumes. It then
    compiles `modulo.iss` with
    `ISCC /DVERSION_NUM=<version> /DBUNDLE_ARCH=amd64 /DBUNDLE_DIR=<staged>`,
-   writes `windows-installer-manifest.json` (attested payload digest, payload
-   manifest digests/toolchain, installer toolchain) and uploads
-   `windows-installer-unsigned-<version>`.
+   writes `windows-installer-manifest.json` (release identity fields, attested
+   payload digest, payload manifest digests/toolchain, installer toolchain) and
+   uploads `windows-installer-unsigned-<version>`.
 2. Job `sign` downloads that artefact, signs the installer with the existing Azure
    Trusted Signing flow (`azure/login` OIDC with `AZURE_CLIENT_ID`,
    `AZURE_TENANT_ID`, `AZURE_SUBSCRIPTION_ID`, then
    `Azure/trusted-signing-action` against the `farnasigning` account and the
-   `farna-public-trust` certificate profile), records the signed installer's
-   SHA-256 in `windows-installer-manifest.json`, attests the signed installer
-   with `actions/attest-build-provenance`, and uploads the public
-   `windows-installer-<version>` artefact the release manifest consumes. No
-   secret value is ever printed. There is no separate download-and-attest job.
+   `farna-public-trust` certificate profile), rewrites the manifest with the
+   signed installer's SHA-256 and an Authenticode signature record, attests the
+   signed installer with `actions/attest-build-provenance`, and uploads the
+   public `windows-installer-<version>` artefact the release manifest consumes.
+   No secret value is ever printed. There is no separate download-and-attest
+   job.
+
+### Installer provenance manifest (`windows-installer-provenance-v1`)
+
+`windows-installer-manifest.json` travels beside the installer in the artifact.
+Its top-level fields are:
+
+| Field | Meaning |
+|---|---|
+| `schema` | `windows-installer-provenance-v1` |
+| `version` | Release version, non-empty |
+| `commit_sha` | 40-character lowercase commit SHA actually checked out and built |
+| `installer_sha256` | 64-character lowercase SHA-256 of the installer file: the compiled unsigned installer from the build job, replaced with the signed installer digest by the sign job |
+| `installer` | `{filename, sha256, signed}` for the installer file (`signed` becomes `true` in the sign job) |
+| `program_files` | `[{path, sha256}]` for the key installed program files from the staged bundle: the launcher under `bin/`, the runtime marker, and `manifest.json` when the staged bundle carries it; `path` is POSIX-separated relative to the install root and `sha256` is lowercase hex |
+| `signature` | `{"kind": "authenticode"}`, added by the sign job after Azure Trusted Signing (absent from the build job's manifest) |
+| `payload` | Attested payload artifact identity, its verified `sha256`, and the embedded payload manifest |
+| `toolchain` | Pinned installer and payload toolchain versions and runner image |
 
 The Inno Setup compiler is pinned in `scripts/bundle-versions-windows.env`
 (`INNO_SETUP_VERSION`, `INNO_SETUP_URL`, `INNO_SETUP_SHA256`): both
