@@ -85,13 +85,14 @@ async def sqlite_factory(tmp_path: Path) -> AsyncGenerator[async_sessionmaker[As
         await engine.dispose()
 
 
-def _snapshot_writer() -> Any:
+def _snapshot_writer(nodes: list[dict[str, Any]] | None = None) -> Any:
     """A stand-in for create_snapshot_from_live_graph that emits REAL rows.
 
     Writes one ``PipelineSnapshot`` and one ``SnapshotSchemaPin`` row into the
     passed session and flushes them, so the enclosing transaction's
     commit/rollback decision is observable as database state.
     """
+    graph_nodes = [{"id": str(uuid.uuid4())}] if nodes is None else nodes
 
     async def _write(session: AsyncSession, *, pipeline_id: uuid.UUID, account_id: uuid.UUID | None = None, **_kwargs: Any) -> PipelineSnapshot:
         snapshot_id = uuid.uuid4()
@@ -101,7 +102,7 @@ def _snapshot_writer() -> Any:
             pipeline_id=pipeline_id,
             snapshot_version=1,
             account_id=account_id,
-            graph_json={"nodes": [{"id": str(uuid.uuid4())}]},
+            graph_json={"nodes": graph_nodes},
             connector_bindings_json=[],
             schema_pins_json=[],
             prompt_pins_json=[],
@@ -124,7 +125,12 @@ def _snapshot_writer() -> Any:
     return _write
 
 
-def _patches(factory: async_sessionmaker[AsyncSession], create_run: AsyncMock) -> tuple[Any, ...]:
+def _patches(
+    factory: async_sessionmaker[AsyncSession],
+    create_run: AsyncMock,
+    *,
+    snapshot_writer: Any = None,
+) -> tuple[Any, ...]:
     return (
         patch.object(ms, "_get_session_factory", MagicMock(return_value=factory)),
         patch.object(ms, "validate_current_auth", new=AsyncMock(return_value=True)),
@@ -135,7 +141,7 @@ def _patches(factory: async_sessionmaker[AsyncSession], create_run: AsyncMock) -
         patch.object(ms, "dispatch_run", new=AsyncMock()),
         patch(
             "farna.db.crud.pipeline_snapshot.create_snapshot_from_live_graph",
-            new=_snapshot_writer(),
+            new=_snapshot_writer() if snapshot_writer is None else snapshot_writer,
         ),
         patch("farna.db.crud.run.create_run", new=create_run),
     )
@@ -185,6 +191,25 @@ class TestTriggerRefusalRollsBackSnapshot(_Ctx):
                 stack.enter_context(patcher)
             result = await trigger_pipeline(pipeline_id=str(pipeline_id))
         assert result["error"] == expected_error
+
+        snapshots, pins = await _committed_row_counts(sqlite_factory)
+        assert snapshots == 0
+        assert pins == 0
+
+    async def test_empty_graph_refusal_commits_no_snapshot_or_pin_rows(
+        self,
+        sqlite_factory: async_sessionmaker[AsyncSession],
+    ) -> None:
+        """FAR-3381 fresh-eyes follow-up: an empty graph is refused after the
+        snapshot is created; that refusal must also unwind the transaction."""
+        create_run = AsyncMock()
+        with ExitStack() as stack:
+            for patcher in _patches(sqlite_factory, create_run, snapshot_writer=_snapshot_writer(nodes=[])):
+                stack.enter_context(patcher)
+            result = await trigger_pipeline(pipeline_id=str(uuid.uuid4()))
+        assert result["error"] == "validation_failed"
+        assert "no nodes" in result["detail"]
+        create_run.assert_not_called()
 
         snapshots, pins = await _committed_row_counts(sqlite_factory)
         assert snapshots == 0

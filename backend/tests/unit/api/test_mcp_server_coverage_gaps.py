@@ -2346,7 +2346,12 @@ class TestTriggerPipelinePaths(_AuthContext):
         assert err is not None
         assert err["error"] == "snapshot_failed"
 
-    async def test_create_manual_run_empty_graph(self) -> None:
+    async def test_create_manual_run_empty_graph_propagates_refusal(self) -> None:
+        """FAR-3381: an empty graph is refused after the snapshot row exists,
+        so the refusal must escape the session body (rollback) rather than
+        return an error dict that commits the snapshot."""
+        from farna.api.mcp_tools.runs import _EmptyPipelineGraphError
+
         pipeline = MagicMock()
         pipeline.owner_team_id = None
         snapshot = MagicMock()
@@ -2357,10 +2362,10 @@ class TestTriggerPipelinePaths(_AuthContext):
                 "farna.db.crud.pipeline_snapshot.create_snapshot_from_live_graph",
                 new=AsyncMock(return_value=snapshot),
             ),
+            pytest.raises(_EmptyPipelineGraphError) as exc_info,
         ):
-            _run_id, _thread_id, err = await _create_manual_run(_mock_session(), _ORG_ID, uuid.uuid4(), str(uuid.uuid4()), {})
-        assert err is not None
-        assert err["error"] == "validation_failed"
+            await _create_manual_run(_mock_session(), _ORG_ID, uuid.uuid4(), str(uuid.uuid4()), {})
+        assert "no nodes" in str(exc_info.value)
 
     async def test_create_manual_run_unbound_slot_propagates_refusal(self) -> None:
         """FAR-3381: the refusal escapes _create_manual_run so the enclosing
@@ -2496,6 +2501,17 @@ class TestTriggerPipelinePaths(_AuthContext):
         with patch.object(ms, "_trigger_pipeline_impl", side_effect=StorageExhaustedError("full")):
             result = await ms.trigger_pipeline(pipeline_id=str(uuid.uuid4()))
         assert result["error"] == "storage_exhausted"
+
+    async def test_empty_graph_refusal_mapping(self) -> None:
+        """FAR-3381: the post-snapshot empty-graph refusal is caught at the
+        tool level so the snapshot rolls back, while keeping the envelope."""
+        from farna.api.mcp_tools.runs import _EmptyPipelineGraphError
+
+        pipeline_id = str(uuid.uuid4())
+        with patch.object(ms, "_trigger_pipeline_impl", side_effect=_EmptyPipelineGraphError(pipeline_id)):
+            result = await ms.trigger_pipeline(pipeline_id=pipeline_id)
+        assert result["error"] == "validation_failed"
+        assert "no nodes" in result["detail"]
 
     async def test_unbound_slot_error_mapping(self) -> None:
         """FAR-3381: binding refusals are caught at the tool level (like
