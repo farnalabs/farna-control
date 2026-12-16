@@ -15,6 +15,9 @@ METRIC NAMES (stable, closed — never rename, adding a value is semver-visible)
     ``host`` + ``connector_type``.
 ``modulo_egress_rejected_total``  — one per SSRF/egress rejection, labelled
     ``host`` + ``connector_type`` + ``reason``.
+``farna_egress_broker_token_denied_total`` — one per denied broker token,
+    labelled ``reason`` (``invalid_token``, ``expired``, ``wrong_run`` or
+    ``wrong_audience``).
 
 REASON TAXONOMY (stable, closed)
 ----------------
@@ -61,9 +64,14 @@ _REASONS = frozenset(
 # explicit type (see the per-connector staged rollout in docs/architecture.md).
 DEFAULT_CONNECTOR_TYPE = "unknown"
 
+PINNED_COUNTER_NAME = "modulo_egress_pinned_total"
+REJECTED_COUNTER_NAME = "modulo_egress_rejected_total"
+BROKER_TOKEN_DENIED_COUNTER_NAME = "farna_egress_broker_token_denied_total"
+
 # Module-level handles — initialised once by _init().
 _pinned_total: Any = None
 _rejected_total: Any = None
+_broker_token_denied_total: Any = None
 
 
 def _get_meter() -> Any:
@@ -79,32 +87,44 @@ def _get_meter() -> Any:
 
 
 def _init() -> None:
-    global _pinned_total, _rejected_total
+    global _pinned_total, _rejected_total, _broker_token_denied_total
 
-    if _pinned_total is not None and _rejected_total is not None:
+    if _pinned_total is not None and _rejected_total is not None and _broker_token_denied_total is not None:
         return
 
     meter = _get_meter()
     if meter is None:
         return
 
-    try:
-        _pinned_total = meter.create_counter(
-            name="modulo_egress_pinned_total",
-            description="Total pinned egress clients/transports built, labelled by destination host and connector type",
-            unit="1",
-        )
-    except Exception:
-        _log.warning("egress_metrics.pinned_counter_failed")
+    if _pinned_total is None:
+        try:
+            _pinned_total = meter.create_counter(
+                name=PINNED_COUNTER_NAME,
+                description="Total pinned egress clients/transports built, labelled by destination host and connector type",
+                unit="1",
+            )
+        except Exception:
+            _log.warning("egress_metrics.pinned_counter_failed")
 
-    try:
-        _rejected_total = meter.create_counter(
-            name="modulo_egress_rejected_total",
-            description="Total egress requests rejected by the SSRF guard, labelled by host, connector type and reason",
-            unit="1",
-        )
-    except Exception:
-        _log.warning("egress_metrics.rejected_counter_failed")
+    if _rejected_total is None:
+        try:
+            _rejected_total = meter.create_counter(
+                name=REJECTED_COUNTER_NAME,
+                description="Total egress requests rejected by the SSRF guard, labelled by host, connector type and reason",
+                unit="1",
+            )
+        except Exception:
+            _log.warning("egress_metrics.rejected_counter_failed")
+
+    if _broker_token_denied_total is None:
+        try:
+            _broker_token_denied_total = meter.create_counter(
+                name=BROKER_TOKEN_DENIED_COUNTER_NAME,
+                description="Total egress broker tokens denied by run scope, audience or expiry checks, labelled by reason",
+                unit="1",
+            )
+        except Exception:
+            _log.warning("egress_metrics.broker_token_denied_counter_failed")
 
     _log.info("egress_metrics.registered")
 
@@ -150,3 +170,12 @@ def record_rejected(connector_type: str, host: str, reason: str) -> None:
                     "reason": reason,
                 },
             )
+
+
+def record_broker_token_denied(reason: str) -> None:
+    """Record one denied egress broker token by its stable denial reason."""
+    if _broker_token_denied_total is None:
+        _init()
+    if _broker_token_denied_total is not None:
+        with contextlib.suppress(Exception):
+            _broker_token_denied_total.add(1, attributes={"reason": reason})

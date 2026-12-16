@@ -235,6 +235,15 @@ class TestShouldRateLimit:
         mw = RateLimitMiddleware(app=FastAPI(), settings=make_settings(), registry=_registry())
         assert mw._should_rate_limit(make_mock_request(path="/api/v1/triggers")) is True
 
+    def test_rate_limits_egress_broker_proxy_path(self):
+        mw = RateLimitMiddleware(app=FastAPI(), settings=make_settings(), registry=_registry())
+        path = "/api/v1/egress/broker/run-1/proxy/OPENAI_API_KEY/v1/chat/completions"
+        request = make_mock_request(method="POST", path=path)
+        assert mw._should_rate_limit(request) is True
+        rule = mw._rule_for(request)
+        assert rule.path_prefix == "/api/v1/egress/broker"
+        assert (rule.max_requests, rule.window_s) == (60, 60)
+
     def test_false_for_non_rule_path(self):
         mw = RateLimitMiddleware(app=FastAPI(), settings=make_settings(), registry=_registry())
         assert mw._should_rate_limit(make_mock_request(path="/api/v1/other")) is False

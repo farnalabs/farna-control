@@ -526,7 +526,7 @@ async def test_provider_rate_limit_enters_the_existing_backoff_then_queue_timeou
     )
 
     with (
-        patch("farna.core.pipeline_engine.node_runner._SANDBOX_RATE_LIMIT_BASE_BACKOFF_S", 0),
+        patch("farna.core.pipeline_engine.sandbox_agent.provisioning._SANDBOX_RATE_LIMIT_BASE_BACKOFF_S", 0),
         pytest.raises(SandboxQueueTimeoutError) as excinfo,
     ):
         await make_sandbox_agent_fn(_base_node_def())(_run_state())
@@ -549,7 +549,7 @@ async def test_provider_wrapped_sdk_rate_limit_still_backs_off(monkeypatch: pyte
     dispatch = install_fake_dispatch(monkeypatch, ref="sbx-wrapped-429", create_exception=wrapped)
 
     with (
-        patch("farna.core.pipeline_engine.node_runner._SANDBOX_RATE_LIMIT_BASE_BACKOFF_S", 0),
+        patch("farna.core.pipeline_engine.sandbox_agent.provisioning._SANDBOX_RATE_LIMIT_BASE_BACKOFF_S", 0),
         pytest.raises(SandboxQueueTimeoutError),
     ):
         await make_sandbox_agent_fn(_base_node_def())(_run_state())
