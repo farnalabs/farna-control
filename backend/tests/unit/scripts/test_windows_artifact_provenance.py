@@ -828,6 +828,17 @@ def test_build_launcher_help_check_flattens_multiline_output(build_script_source
     assert "$help -notmatch" not in function
 
 
+def test_launcher_contract_helper_joins_output_before_matching(repo_root: Path) -> None:
+    """FAR-2346: create-windows-launcher.ps1 joins --help output before -notmatch."""
+    helper = (repo_root / "scripts" / "create-windows-launcher.ps1").read_text(encoding="utf-8")
+    assert '$helpText = $helpResult -join "`n"' in helper
+    assert 'if ($helpText -notmatch "\\b$cmd\\b")' in helper
+    assert "if ($helpResult -notmatch" not in helper
+    assert '$doctorHelpText = $doctorHelp -join "`n"' in helper
+    assert "if ($doctorHelpText -notmatch '--report')" in helper
+    assert "if ($doctorHelp -notmatch '--report')" not in helper
+
+
 def test_manifest_round_trip(tmp_path: Path, workflow_source: str) -> None:
     manifest_step = workflow_step_run(workflow_source, "Create manifest and payload archive")
     # Every manifest field must be sourced from a pin, a verified download or the
