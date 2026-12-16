@@ -35,12 +35,14 @@ from sqlalchemy.exc import (
 )
 
 from farna.api.db_error_handling import handle_db_errors, prime_stream, reemit_primed_stream
+from farna.composition_root.selection import EXECUTION_ENVIRONMENT_SLOT_REQUIREMENT
 from farna.core.exceptions import (
     DeploymentDrainError,
     OrgDeletedError,
     PipelineNotRunnableError,
     TriggersPausedError,
 )
+from farna.ports import BindingDecision, BindingRefusedError, UnboundSlotError
 
 
 def _integrity_error() -> IntegrityError:
@@ -975,3 +977,38 @@ class TestManualNodeOutputSchemaErrorMapping:
             _translate_wrapped_exception(exc, "test_prefix")
         assert excinfo.value.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
         assert "node-123" in excinfo.value.detail
+
+
+class TestInstallationBindingRefusals:
+    async def test_unbound_slot_maps_to_409_with_named_refusal(self) -> None:
+        error = UnboundSlotError(EXECUTION_ENVIRONMENT_SLOT_REQUIREMENT, cause="no provider")
+
+        @handle_db_errors("test.unbound_slot")
+        async def fail() -> None:
+            raise error
+
+        with pytest.raises(HTTPException) as exc_info:
+            await _run(fail())
+        assert exc_info.value.status_code == status.HTTP_409_CONFLICT
+        assert error.slot in exc_info.value.detail
+        assert error.requirement in exc_info.value.detail
+
+    async def test_binding_refused_maps_to_409_with_capability_message(self) -> None:
+        decision = BindingDecision(
+            port="execution_environment",
+            eligible=False,
+            refusal_code="missing_required_capability",
+            missing_required=("workspace.exec",),
+            capability_deltas=(),
+            available_capabilities=frozenset(),
+        )
+        error = BindingRefusedError(decision, adapter_identity="test-adapter")
+
+        @handle_db_errors("test.binding_refused")
+        async def fail() -> None:
+            raise error
+
+        with pytest.raises(HTTPException) as exc_info:
+            await _run(fail())
+        assert exc_info.value.status_code == status.HTTP_409_CONFLICT
+        assert exc_info.value.detail == "This execution environment does not provide required capabilities: workspace.exec."

@@ -10,6 +10,7 @@ import pytest
 from fastapi import HTTPException, status
 
 from farna.api.services import run_application as run_application_module
+from farna.composition_root.binding_validation import validate_snapshot_installation_bindings
 from farna.composition_root.selection import EXECUTION_ENVIRONMENT_SLOT_REQUIREMENT
 from farna.ports import (
     BindingDecision,
@@ -18,20 +19,27 @@ from farna.ports import (
 )
 
 
-async def test_mint_run_installation_bindings_skips_a_snapshot_without_a_bound_profile() -> None:
+@pytest.mark.parametrize("raw_profile_id", [None, "not-a-uuid"])
+async def test_mint_run_installation_bindings_rejects_a_snapshot_without_a_valid_bound_profile(raw_profile_id: object) -> None:
     session = AsyncMock()
-    assert await run_application_module.mint_run_installation_bindings(session, SimpleNamespace(environment_profile_id=None)) is None
-    assert await run_application_module.mint_run_installation_bindings(session, SimpleNamespace(environment_profile_id="not-a-uuid")) is None
+    snapshot = SimpleNamespace(environment_profile_id=raw_profile_id)
+    with pytest.raises(UnboundSlotError) as exc_info:
+        await validate_snapshot_installation_bindings(session, snapshot)
+
+    error = exc_info.value
+    assert error.slot == EXECUTION_ENVIRONMENT_SLOT_REQUIREMENT.slot
+    assert error.requirement == EXECUTION_ENVIRONMENT_SLOT_REQUIREMENT.requirement
+    assert error.cause is not None
 
 
 async def test_mint_run_installation_bindings_rejects_a_missing_bound_profile() -> None:
     profile_id = uuid.uuid4()
     snapshot = SimpleNamespace(environment_profile_id=profile_id)
     with (
-        patch.object(run_application_module, "get_environment_profile", AsyncMock(return_value=None)),
+        patch("farna.db.crud.environment_profile.get_environment_profile", AsyncMock(return_value=None)),
         pytest.raises(UnboundSlotError) as exc_info,
     ):
-        await run_application_module.mint_run_installation_bindings(AsyncMock(), snapshot)
+        await validate_snapshot_installation_bindings(AsyncMock(), snapshot)
 
     error = exc_info.value
     assert error.slot == EXECUTION_ENVIRONMENT_SLOT_REQUIREMENT.slot
@@ -43,31 +51,46 @@ async def test_mint_run_installation_bindings_rejects_a_missing_bound_profile() 
 async def test_mint_run_installation_bindings_selects_and_assembles_a_bound_profile() -> None:
     profile_id = uuid.uuid4()
     profile = SimpleNamespace(id=profile_id)
-    assembled = MagicMock()
+    decision = MagicMock()
     snapshot = SimpleNamespace(environment_profile_id=profile_id)
     with (
-        patch.object(run_application_module, "get_environment_profile", AsyncMock(return_value=profile)),
-        patch.object(run_application_module, "mint_installation_bindings", return_value=assembled) as mint,
+        patch("farna.db.crud.environment_profile.get_environment_profile", AsyncMock(return_value=profile)),
+        patch("farna.composition_root.binding_validation.validate_installation_bindings", return_value=decision) as validate,
     ):
-        result = await run_application_module.mint_run_installation_bindings(AsyncMock(), snapshot)
+        result = await validate_snapshot_installation_bindings(AsyncMock(), snapshot)
 
-    assert result is assembled
-    mint.assert_called_once_with(profile)
+    assert result is decision
+    validate.assert_called_once_with(profile, hub=None)
 
 
-async def test_require_run_mint_bindings_maps_an_unbound_slot_to_409() -> None:
+async def test_manual_run_maps_an_unbound_slot_at_create_run_to_409() -> None:
+    profile_id = uuid.uuid4()
+    pipeline_id = uuid.uuid4()
+    snapshot = SimpleNamespace(id=uuid.uuid4(), graph_json={"nodes": [], "edges": []})
+    pipeline = SimpleNamespace(id=pipeline_id, owner_team_id=None)
+    principal = SimpleNamespace(organisation_id=uuid.uuid4(), account_id=uuid.uuid4())
     error = UnboundSlotError(EXECUTION_ENVIRONMENT_SLOT_REQUIREMENT, cause="no provider")
     with (
-        patch.object(run_application_module, "mint_run_installation_bindings", AsyncMock(side_effect=error)),
+        patch.object(run_application_module, "get_pipeline", AsyncMock(return_value=pipeline)),
+        patch.object(run_application_module, "create_snapshot_from_live_graph", AsyncMock(return_value=snapshot)),
+        patch.object(run_application_module, "_validate_run_input_basics", AsyncMock()),
+        patch.object(run_application_module, "_enforce_trigger_rate_limit", AsyncMock(return_value=None)),
+        patch.object(run_application_module, "enforce_principal_team_scope"),
+        patch.object(run_application_module, "create_run", AsyncMock(side_effect=error)),
         pytest.raises(HTTPException) as exc_info,
     ):
-        await run_application_module._require_run_mint_bindings(AsyncMock(), MagicMock())
+        await run_application_module.create_manual_run(
+            AsyncMock(),
+            principal,
+            run_application_module.ManualRunCommand(pipeline_id=pipeline_id, input_payload={}),
+        )
 
     assert exc_info.value.status_code == status.HTTP_409_CONFLICT
     assert exc_info.value.detail == str(error)
+    assert profile_id is not None
 
 
-async def test_require_run_mint_bindings_maps_a_binding_refusal_to_409() -> None:
+async def test_rerun_maps_a_binding_refusal_at_create_run_to_409() -> None:
     decision = BindingDecision(
         port="execution_environment",
         eligible=False,
@@ -77,11 +100,27 @@ async def test_require_run_mint_bindings_maps_a_binding_refusal_to_409() -> None
         available_capabilities=frozenset(),
     )
     error = BindingRefusedError(decision, adapter_identity="test-adapter")
+    pipeline_id = uuid.uuid4()
+    snapshot = SimpleNamespace(id=uuid.uuid4(), graph_json={"nodes": [], "edges": []})
+    source_run = SimpleNamespace(
+        id=uuid.uuid4(),
+        pipeline_id=pipeline_id,
+        snapshot_id=snapshot.id,
+        status="complete",
+        input_payload={},
+    )
+    pipeline = SimpleNamespace(id=pipeline_id, owner_team_id=None)
+    session = MagicMock()
+    session.execute = AsyncMock(return_value=MagicMock(scalar_one_or_none=MagicMock(return_value=snapshot)))
+    principal = SimpleNamespace(organisation_id=uuid.uuid4(), account_id=uuid.uuid4())
     with (
-        patch.object(run_application_module, "mint_run_installation_bindings", AsyncMock(side_effect=error)),
+        patch.object(run_application_module, "get_pipeline", AsyncMock(return_value=pipeline)),
+        patch.object(run_application_module, "_require_rerun_team_gate", AsyncMock()),
+        patch.object(run_application_module, "_validate_run_input_basics", AsyncMock()),
+        patch.object(run_application_module, "create_run", AsyncMock(side_effect=error)),
         pytest.raises(HTTPException) as exc_info,
     ):
-        await run_application_module._require_run_mint_bindings(AsyncMock(), MagicMock())
+        await run_application_module.create_rerun_run(session, principal, source_run)
 
     assert exc_info.value.status_code == status.HTTP_409_CONFLICT
     assert exc_info.value.detail == "This execution environment does not provide required capabilities: workspace.exec."

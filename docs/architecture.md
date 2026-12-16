@@ -1177,13 +1177,26 @@ assembly for an installation happen only in the composition root:
 `farna.composition_root.selection.select_execution_environment_provider` is the
 sole production caller of `RuntimeProviderHub.resolve` (and its registration
 lookups), and `farna.composition_root.installation.mint_installation_bindings`
-selects, assembles and validates every bound slot. An unbound required slot
-raises `UnboundSlotError` naming the slot and requirement at the run-creation
-mint (REST manual/rerun and MCP manual trigger) and at every bound-provider
-sandbox dispatch route resolution before any sandbox job starts; the returned
-assembly drives the profile test's provisioning. Architecture tests confine
-concrete adapter imports, adapter assembly calls and runtime-provider binding
-selection to that package.
+selects, assembles and validates every bound slot. Every run-creation origin
+converges on `create_run`, whose shared mint gate
+(`farna.composition_root.binding_validation.validate_snapshot_installation_bindings`)
+validates the frozen snapshot's bound profile before any run row is inserted or
+job starts: a profile-less snapshot, a missing profile row, or a provider the
+hub cannot resolve fails closed with `UnboundSlotError` naming the slot and
+requirement, and an ineligible capability binding fails closed with
+`BindingRefusedError` naming the refusal and missing capabilities; REST surfaces
+map both to 409 via `mint_refusal_http`. The validation module is
+adapter-free so the DB seam can invoke the composition root without making
+`farna.core` transitively import `farna.adapters`; the structural
+manifest/probe view is shared with the execution-environment adapter through
+`farna.core.runtime_provider.execution_environment_capabilities`. This covers REST manual and
+rerun, MCP manual trigger, trigger test, webhook/replay/tracker intake,
+cron/polling/ongoing fire jobs, agent signal, Slack app_mention, feedback
+correction and variant weighted/batch runs; the dispatch-route resolution gate
+stays as a second fail-closed backstop before a sandbox job starts. The
+returned assembly drives the profile test's provisioning. Architecture tests
+confine concrete adapter imports, adapter assembly calls and runtime-provider
+binding selection to that package.
 
 ### Boundary exceptions
 

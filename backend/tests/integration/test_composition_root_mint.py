@@ -82,7 +82,7 @@ async def _seed_pipeline_with_binding(
     db_engine: AsyncEngine,
     org_id: uuid.UUID,
     account_id: uuid.UUID,
-    profile_id: uuid.UUID,
+    profile_id: uuid.UUID | None,
 ) -> uuid.UUID:
     pipeline_id = uuid.uuid4()
     async with db_engine.begin() as conn:
@@ -100,18 +100,19 @@ async def _seed_pipeline_with_binding(
                 "aid": str(account_id),
                 "name": f"mint-pipeline-{pipeline_id.hex[:8]}",
                 "graph": json.dumps(_MINIMAL_GRAPH_NODES),
-                "pid": str(profile_id),
+                "pid": str(profile_id) if profile_id is not None else None,
             },
         )
     return pipeline_id
 
 
-async def _cleanup(db_engine: AsyncEngine, pipeline_id: uuid.UUID, profile_id: uuid.UUID) -> None:
+async def _cleanup(db_engine: AsyncEngine, pipeline_id: uuid.UUID, profile_id: uuid.UUID | None) -> None:
     async with db_engine.begin() as conn:
         await conn.execute(text("DELETE FROM runs WHERE pipeline_id = :id"), {"id": str(pipeline_id)})
         await conn.execute(text("DELETE FROM pipeline_snapshots WHERE pipeline_id = :id"), {"id": str(pipeline_id)})
         await conn.execute(text("DELETE FROM pipelines WHERE id = :id"), {"id": str(pipeline_id)})
-        await conn.execute(text("DELETE FROM environment_profiles WHERE id = :id"), {"id": str(profile_id)})
+        if profile_id is not None:
+            await conn.execute(text("DELETE FROM environment_profiles WHERE id = :id"), {"id": str(profile_id)})
 
 
 async def _run_count(db_engine: AsyncEngine, pipeline_id: uuid.UUID) -> int:
@@ -152,6 +153,30 @@ async def test_run_creation_mint_rejects_unbound_required_slot_before_any_run_or
     finally:
         await _cleanup(db_engine, pipeline_id, profile_id)
         RuntimeConfigStore.reset()
+
+
+async def test_profile_less_installation_is_rejected_at_mint_before_any_run_or_job_exists(
+    integration_client: AsyncClient,
+    db_engine: AsyncEngine,
+    test_org: uuid.UUID,
+    test_user: uuid.UUID,
+) -> None:
+    """A profile-less installation has an unbound required slot and fails closed at mint."""
+    pipeline_id = await _seed_pipeline_with_binding(db_engine, test_org, test_user, None)
+    try:
+        response = await integration_client.post(
+            "/api/v1/runs",
+            json={"pipeline_id": str(pipeline_id)},
+            headers=_auth_headers(test_org, test_user),
+        )
+        assert response.status_code == 409, response.text
+        detail = str(response.json().get("detail", ""))
+        assert SLOT_EXECUTION_ENVIRONMENT in detail
+        assert EXECUTION_ENVIRONMENT_SLOT_REQUIREMENT.requirement in detail
+        assert "no execution-environment binding profile is selected" in detail
+        assert await _run_count(db_engine, pipeline_id) == 0
+    finally:
+        await _cleanup(db_engine, pipeline_id, None)
 
 
 async def test_run_creation_mint_accepts_a_bound_installation_slot(

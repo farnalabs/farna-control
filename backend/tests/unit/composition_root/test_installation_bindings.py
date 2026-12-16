@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import uuid
 from types import SimpleNamespace
 from typing import Any, cast
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
@@ -148,3 +150,45 @@ def test_required_installation_slots_name_the_execution_environment_requirement(
     )
     for capability in SANDBOX_TEST_REQUIRED_CAPABILITIES:
         assert capability in EXECUTION_ENVIRONMENT_SLOT_REQUIREMENT.requirement
+
+
+def test_adapter_free_validation_accepts_a_bound_runnable_provider() -> None:
+    from farna.composition_root.binding_validation import validate_installation_bindings
+
+    hub = _hub_with("local", _BareProvider())
+    decision = validate_installation_bindings(SimpleNamespace(provider_type="local"), hub=hub)
+    assert decision.eligible is True
+    assert decision.refusal_code is None
+
+
+def test_adapter_free_validation_rejects_a_profile_less_installation() -> None:
+    from farna.composition_root.binding_validation import validate_installation_bindings
+
+    with pytest.raises(UnboundSlotError) as exc_info:
+        validate_installation_bindings(None, hub=RuntimeProviderHub())
+    error = exc_info.value
+    assert error.slot == SLOT_EXECUTION_ENVIRONMENT
+    assert error.requirement == EXECUTION_ENVIRONMENT_SLOT_REQUIREMENT.requirement
+    assert error.cause == "no execution-environment binding profile is selected"
+
+
+def test_adapter_free_validation_rejects_an_ineligible_bound_provider() -> None:
+    from farna.composition_root.binding_validation import validate_installation_bindings
+
+    hub = _hub_with("empty-provider", _NoCapabilityProvider())
+    with pytest.raises(BindingRefusedError) as exc_info:
+        validate_installation_bindings(SimpleNamespace(provider_type="empty-provider"), hub=hub)
+    assert exc_info.value.code == REFUSAL_PROBE_FAILED
+
+
+async def test_snapshot_validation_resolves_the_bound_profile_row() -> None:
+    from farna.composition_root.binding_validation import validate_snapshot_installation_bindings
+
+    profile = SimpleNamespace(id=uuid.uuid4(), provider_type="local")
+    session = MagicMock()
+    hub = _hub_with("local", _BareProvider())
+    with patch("farna.db.crud.environment_profile.get_environment_profile", AsyncMock(return_value=profile)) as load:
+        decision = await validate_snapshot_installation_bindings(session, SimpleNamespace(environment_profile_id=profile.id), hub=hub)
+
+    assert decision.eligible is True
+    load.assert_awaited_once_with(session, profile.id)

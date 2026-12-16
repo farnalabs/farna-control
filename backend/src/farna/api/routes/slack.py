@@ -28,7 +28,7 @@ from sqlalchemy.exc import ProgrammingError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
 
 from farna.api.constants import MSG_INTERNAL_SERVER_ERROR
-from farna.api.db_error_handling import handle_db_errors, raise_session_contract_error
+from farna.api.db_error_handling import handle_db_errors, mint_refusal_http, raise_session_contract_error
 from farna.api.db_error_reporting import log_service_unavailable
 from farna.api.dependencies import (
     _get_engine,
@@ -81,6 +81,7 @@ from farna.db.models.run import Run
 from farna.db.models.trigger import Trigger
 from farna.db.rls import set_rls_execution_context, set_rls_org
 from farna.db.settings_resolver import ensure_triggers_resumable
+from farna.ports import BindingRefusedError, UnboundSlotError
 from farna.settings import get_settings
 from farna.version import get_version
 
@@ -690,6 +691,8 @@ async def receive_slack_event(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail="Database operation failed. Please try again later.",
         ) from None
+    except (UnboundSlotError, BindingRefusedError) as exc:
+        raise mint_refusal_http(exc) from None
     except HTTPException:
         raise
     except Exception:

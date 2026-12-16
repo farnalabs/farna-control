@@ -2379,7 +2379,7 @@ class TestTriggerPipelinePaths(_AuthContext):
                 new=AsyncMock(return_value=snapshot),
             ),
             patch(
-                "farna.api.services.run_application.mint_run_installation_bindings",
+                "farna.db.crud.run.create_run",
                 new=AsyncMock(side_effect=error),
             ),
         ):
@@ -2412,7 +2412,7 @@ class TestTriggerPipelinePaths(_AuthContext):
                 new=AsyncMock(return_value=snapshot),
             ),
             patch(
-                "farna.api.services.run_application.mint_run_installation_bindings",
+                "farna.db.crud.run.create_run",
                 new=AsyncMock(side_effect=error),
             ),
         ):

@@ -15,7 +15,7 @@ from farna.api.constants import (
     MSG_RESOURCE_ALREADY_EXISTS,
     MSG_UNEXPECTED_ERROR,
 )
-from farna.api.db_error_handling import handle_db_errors, raise_session_contract_error
+from farna.api.db_error_handling import handle_db_errors, mint_refusal_http, raise_session_contract_error
 from farna.api.dependencies import get_db_session, require_permission
 from farna.api.pagination_params import validate_page
 from farna.api.routes.runs import _mask_output_value, _serialize_node_token_usage, pipeline_not_runnable_http
@@ -42,6 +42,7 @@ from farna.db.crud.variant_group import (
     validate_batch_ownership,
 )
 from farna.db.rls import set_rls_org, set_rls_user_context
+from farna.ports import BindingRefusedError, UnboundSlotError
 
 _CODE_VARIANTS_CREATE_GROUP = "variants.create_group"
 _MSG_UNEXPECTED_ERROR_VARIANT_GROUP = "Unexpected error in variant group endpoint"
@@ -632,6 +633,8 @@ async def run_variant(
             exc.state,
         )
         raise pipeline_not_runnable_http(exc) from None
+    except (UnboundSlotError, BindingRefusedError) as exc:
+        raise mint_refusal_http(exc) from None
     except HTTPException:
         raise
     except Exception:
@@ -733,6 +736,8 @@ async def run_batch(
             exc.state,
         )
         raise pipeline_not_runnable_http(exc) from None
+    except (UnboundSlotError, BindingRefusedError) as exc:
+        raise mint_refusal_http(exc) from None
     except HTTPException:
         raise
     except Exception:

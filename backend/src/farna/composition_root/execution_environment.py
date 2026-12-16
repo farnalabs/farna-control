@@ -8,37 +8,18 @@ from farna.adapters.execution_environment import (
     EXECUTION_ENVIRONMENT_CONTRACT_VERSION,
     RuntimeProviderAdapter,
 )
+from farna.composition_root.binding_validation import SANDBOX_TEST_REQUIRED_CAPABILITIES
 from farna.core.controller import decide_binding
 from farna.core.runtime_provider import RuntimeProvider
-from farna.ports import (
-    REFUSAL_CONTRACT_VERSION_MISMATCH,
-    REFUSAL_MISSING_REQUIRED_CAPABILITY,
-    REFUSAL_PORT_MISMATCH,
-    REFUSAL_PROBE_FAILED,
-    REFUSAL_UNDECLARED_CAPABILITY,
-    BindingDecision,
-    BindingRefusedError,
-)
-from farna.ports.execution_environment import (
-    CAPABILITY_WORKSPACE_CREATE,
-    CAPABILITY_WORKSPACE_EXEC,
-    CAPABILITY_WORKSPACE_TEARDOWN,
-)
-
-SANDBOX_TEST_REQUIRED_CAPABILITIES: frozenset[str] = frozenset(
-    {
-        CAPABILITY_WORKSPACE_CREATE,
-        CAPABILITY_WORKSPACE_EXEC,
-        CAPABILITY_WORKSPACE_TEARDOWN,
-    },
-)
+from farna.core.runtime_provider.execution_environment_capabilities import execution_environment_provider_identity
+from farna.ports import BindingDecision, BindingRefusedError, binding_refusal_message
 
 
 def build_execution_environment_adapter(provider: RuntimeProvider) -> RuntimeProviderAdapter:
     """Assemble the execution-environment adapter for a bound runtime provider."""
     return RuntimeProviderAdapter(
         provider,
-        adapter_identity=_provider_identity(provider),
+        adapter_identity=execution_environment_provider_identity(provider),
         contract_version=EXECUTION_ENVIRONMENT_CONTRACT_VERSION,
     )
 
@@ -65,22 +46,4 @@ def require_execution_environment_binding(
 
 def execution_environment_refusal_message(decision: BindingDecision) -> str:
     """Build the operator-facing refusal sentence for an ineligible binding."""
-    if decision.refusal_code == REFUSAL_MISSING_REQUIRED_CAPABILITY:
-        missing = ", ".join(decision.missing_required)
-        return f"This execution environment does not provide required capabilities: {missing}."
-    if decision.refusal_code == REFUSAL_PORT_MISMATCH:
-        return "This execution environment binding did not match the execution-environment port."
-    if decision.refusal_code == REFUSAL_CONTRACT_VERSION_MISMATCH:
-        return "This execution environment binding uses an incompatible contract version."
-    if decision.refusal_code == REFUSAL_PROBE_FAILED:
-        return "The execution environment capability probe failed."
-    if decision.refusal_code == REFUSAL_UNDECLARED_CAPABILITY:
-        return "The execution environment capability probe reported undeclared capabilities."
-    return "This execution environment binding cannot satisfy the required capabilities."
-
-
-def _provider_identity(provider: RuntimeProvider) -> str:
-    raw_identity = getattr(provider, "provider_id", None)
-    if isinstance(raw_identity, str) and raw_identity.strip():
-        return raw_identity.strip()
-    return type(provider).__name__
+    return binding_refusal_message(decision)

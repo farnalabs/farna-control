@@ -35,6 +35,7 @@ from fastapi.testclient import TestClient
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 
 from farna.auth.secret_storage import DecryptionError
+from farna.composition_root.selection import EXECUTION_ENVIRONMENT_SLOT_REQUIREMENT
 from farna.core.library import branch_fixer as b
 from farna.core.pipeline_engine.node_runner import make_router_node_fn
 from farna.core.trigger_engine import (
@@ -63,6 +64,7 @@ from farna.core.trigger_engine import (
     verify_timestamp,
 )
 from farna.db.models.trigger import Trigger
+from farna.ports import UnboundSlotError
 from tests.unit.api.mock_session import configure_mock_session
 
 # ---------------------------------------------------------------------------
@@ -851,6 +853,31 @@ async def test_handle_webhook_success_no_hmac() -> None:
     # A delivery that created a run stamps the trigger's last-fired time so the
     # trigger list reflects the real fire (cron/polling do the same).
     assert isinstance(trigger.last_fired_at, datetime.datetime)
+
+
+async def test_handle_webhook_create_run_unbound_slot_propagates_named_refusal() -> None:
+    trigger = _make_trigger()
+    session = _make_session(trigger=trigger, active_run_count=0)
+    error = UnboundSlotError(EXECUTION_ENVIRONMENT_SLOT_REQUIREMENT, cause="no provider")
+
+    with (
+        patch("farna.core.trigger_engine.create_run", new_callable=AsyncMock, side_effect=error),
+        patch("farna.core.trigger_engine.time.time", return_value=_VALID_TS),
+        pytest.raises(UnboundSlotError) as exc_info,
+    ):
+        await TriggerEngine().handle_webhook(
+            session,
+            trigger_id=trigger.id,
+            org_id=_ORG,
+            raw_body=_RAW_BODY,
+            raw_payload=_RAW_PAYLOAD,
+            hmac_signature=None,
+            modulo_timestamp=str(_VALID_TS),
+            snapshot_id=_SNAP,
+        )
+
+    assert exc_info.value.slot == EXECUTION_ENVIRONMENT_SLOT_REQUIREMENT.slot
+    assert exc_info.value.requirement == EXECUTION_ENVIRONMENT_SLOT_REQUIREMENT.requirement
 
 
 async def test_handle_webhook_success_with_hmac() -> None:

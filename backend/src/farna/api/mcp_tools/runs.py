@@ -206,7 +206,6 @@ async def _create_manual_run(
     payload: dict[str, Any],
     work_item_refs: list[dict[str, Any]] | None = None,
 ) -> tuple[uuid.UUID | None, str | None, dict[str, Any] | None]:
-    from farna.api.services.run_application import mint_run_installation_bindings
     from farna.composition_root.execution_environment import execution_environment_refusal_message
     from farna.db.crud.pipeline_snapshot import create_snapshot_from_live_graph
     from farna.db.crud.run import create_run
@@ -233,30 +232,29 @@ async def _create_manual_run(
             },
         )
     try:
-        await mint_run_installation_bindings(s, snapshot)
+        run = await create_run(
+            s,
+            org_id=org_id,
+            pipeline_id=pid,
+            snapshot_id=snapshot.id,
+            trigger_type="manual",
+            input_payload=payload,
+            # FAR-794 slice 2a: MCP caller-supplied refs; provenance is
+            # engine-assigned (caller) inside create_run — the wire source is
+            # never trusted.
+            work_item_refs=work_item_refs,
+            # FAR-620 run attribution: manual MCP-triggered runs are stamped with
+            # the CALLER's account (the account of the authenticating credential).
+            # This enables the reject→correction guardrail dispatch
+            # (feedback_manager) which requires a non-null run.account_id, and
+            # keeps manual runs attributable no matter which surface triggered
+            # them. Webhook/cron/agent_signal child runs stay legitimately NULL.
+            account_id=uid,
+        )
     except UnboundSlotError as exc:
         return None, None, {"error": "binding_unbound", "detail": str(exc)}
     except BindingRefusedError as exc:
         return None, None, {"error": "binding_refused", "detail": execution_environment_refusal_message(exc.decision)}
-    run = await create_run(
-        s,
-        org_id=org_id,
-        pipeline_id=pid,
-        snapshot_id=snapshot.id,
-        trigger_type="manual",
-        input_payload=payload,
-        # FAR-794 slice 2a: MCP caller-supplied refs; provenance is
-        # engine-assigned (caller) inside create_run — the wire source is
-        # never trusted.
-        work_item_refs=work_item_refs,
-        # FAR-620 run attribution: manual MCP-triggered runs are stamped with
-        # the CALLER's account (the account of the authenticating credential).
-        # This enables the reject→correction guardrail dispatch
-        # (feedback_manager) which requires a non-null run.account_id, and
-        # keeps manual runs attributable no matter which surface triggered
-        # them. Webhook/cron/agent_signal child runs stay legitimately NULL.
-        account_id=uid,
-    )
     return run.id, run.langgraph_thread_id, None
 
 
