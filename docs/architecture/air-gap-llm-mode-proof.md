@@ -266,21 +266,26 @@ So the test injects:
   `http://127.0.0.1:<port>/v1` and which declares the model id used on the
   `--model` flag, so the CLI does not need the hosted model registry.
 - **Environment**, via `env_vars` if the pinned CLI requires a key or a config
-  path environment variable. llm mode already injects
-  `FARNA_CONTROL_OPENCODE_API_KEY` for the node
-  (`backend/src/farna/core/pipeline_engine/node_runner.py:10266-10268`); the
-  stub's configured api key can be a dummy value, so an empty host key is not a
-  problem.
+  path environment variable. llm mode no longer injects
+  `FARNA_CONTROL_OPENCODE_API_KEY`: `_build_sandbox_envs`
+  (`backend/src/farna/core/pipeline_engine/node_sandbox_commands.py`) mints a
+  per-run, short-lived, audience-bound egress broker token
+  (`FARNA_CONTROL_EGRESS_BROKER_TOKEN` / `..._AUDIENCE`), exposes the broker
+  URL and writes `OPENCODE_CONFIG_CONTENT` pointing OpenCode's provider at the
+  control-plane broker proxy with the opaque token; the host-side provider
+  credential is injected by the broker and never enters the container. The
+  stub's configured api key can therefore still be a dummy value.
 
 **The model-backend and base_url path, stated precisely.** Farna Control's Model
 Backend `base_url` is a property of the **in-process** HTTP provider
 (`backend/src/farna/model_backends/opencode/__init__.py:29`), which is used by
 agent nodes that call a model from the backend process. It does **not**
-configure the OpenCode CLI inside a `sandbox_agent` workspace. The only Model
-Backend value injected into the sandbox is a credential field: the runner
-binding surface resolves `api_key` and nothing else
-(`backend/src/farna/db/runner_binding_constraints.py:66-81`). There is no
-`base_url` injection into the sandbox.
+configure the OpenCode CLI inside a `sandbox_agent` workspace. The runner
+binding surface resolves only `api_key`
+(`backend/src/farna/db/runner_binding_constraints.py:66-81`); that credential
+is retained host-side on the egress broker behind the per-run token and is not
+injected into the sandbox. There is no `base_url` injection into the sandbox
+beyond the broker proxy endpoint in `OPENCODE_CONFIG_CONTENT`.
 
 Therefore the sandbox CLI's endpoint is set **only** by the OpenCode config the
 test injects. If the pinned OpenCode CLI (`1.18.29`,

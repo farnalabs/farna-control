@@ -2857,9 +2857,10 @@ async def get_run_logs(
     tail); no raw payload is added.
 
     Credential scrubbing: a retained workspace tail is agent-authored text from
-    a sandbox that runs with ``GITHUB_TOKEN`` / ``OPENCODE_API_KEY`` injected, so
-    it can embed a credential (a tokenized ``git push`` URL is the canonical
-    case). The tail is masked at capture
+    a sandbox that runs with ``GITHUB_TOKEN`` and a per-run egress broker token
+    injected (provider credentials stay host-side on the broker), so it can
+    embed a credential (a tokenized ``git push`` URL is the canonical case).
+    The tail is masked at capture
     (``node_runner._read_log_tail_via_provider``), and the excerpt is ALSO
     scrubbed here with the canonical value masker so a tail stored by an older
     release — or by any writer that bypassed the seam — can never be served

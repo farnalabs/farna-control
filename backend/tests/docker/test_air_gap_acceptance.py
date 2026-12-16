@@ -177,6 +177,7 @@ class _EntrypointNeutralisedProvider(DockerRuntimeProvider):
         workspace_labels: dict[str, str],
         *,
         allow_root_user: bool = False,
+        egress_broker_enabled: bool = False,
     ) -> dict[str, Any]:
         config = DockerRuntimeProvider._build_container_config(
             image,
@@ -185,6 +186,7 @@ class _EntrypointNeutralisedProvider(DockerRuntimeProvider):
             network_mode,
             workspace_labels,
             allow_root_user=allow_root_user,
+            egress_broker_enabled=egress_broker_enabled,
         )
         config["Entrypoint"] = ["/usr/bin/tini", "--"]
         return config

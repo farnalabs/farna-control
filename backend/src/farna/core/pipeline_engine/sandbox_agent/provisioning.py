@@ -31,6 +31,11 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, NamedTuple
 
+from farna.core.egress_broker import (
+    assert_no_provider_credentials_in_container,
+    collect_provider_secret_values,
+    decode_context_files_for_inspection,
+)
 from farna.core.guardrails.loop_intercept import LoopInterceptConfig
 from farna.core.pipeline_engine import node_provider_seams as _provider_seams
 from farna.core.pipeline_engine.node_runner_common import (
@@ -341,21 +346,35 @@ class _SandboxProvisioned(NamedTuple):
     handle: Any
 
 
+@dataclass(frozen=True)
+class _SandboxCreateWorkspaceRequest:
+    """The phase F provisioning inputs ``_sandbox_create_workspace`` consumes.
+
+    Grouped into one immutable request so the helper takes the shared
+    ``_exec_ctx`` plus this bundle instead of a long keyword-only parameter
+    list (Sonar S107). Field names and order mirror the former parameters
+    exactly and the call site builds it from the same locals, so every value
+    passed is unchanged.
+    """
+
+    node_id: str
+    run_id: str
+    org_id: str
+    template_id: str
+    sandbox_mode: str
+    sandbox_timeout: int
+    resource_limits: dict[str, Any] | None
+    _metadata: dict[str, str]
+    _egress_resolved: Any
+    _route_provider: Any
+    _route_image_ref: str | None
+    _resolved_provider: str
+    secret_values: tuple[str, ...] = ()
+
+
 async def _sandbox_create_workspace(  # NOSONAR S3776 - one provisioning step; the nested rate-limit backoff + provisioning watchdog are a single documented retry contract
     _exec_ctx: _SandboxExecContext,
-    *,
-    node_id: str,
-    run_id: str,
-    org_id: str,
-    template_id: str,
-    sandbox_mode: str,
-    sandbox_timeout: int,
-    resource_limits: dict[str, Any] | None,
-    _metadata: dict[str, str],
-    _egress_resolved: Any,
-    _route_provider: Any,
-    _route_image_ref: str | None,
-    _resolved_provider: str,
+    request: _SandboxCreateWorkspaceRequest,
 ) -> _SandboxProvisioned:
     """Phase F: create the workspace, wrap its handle and stamp its id.
 
@@ -377,6 +396,19 @@ async def _sandbox_create_workspace(  # NOSONAR S3776 - one provisioning step; t
     from farna.core.pipeline_engine.egress import spec_egress_for_canonical
     from farna.core.runtime_provider import RuntimeProviderError, WorkspaceSpec
 
+    node_id = request.node_id
+    run_id = request.run_id
+    org_id = request.org_id
+    template_id = request.template_id
+    sandbox_mode = request.sandbox_mode
+    sandbox_timeout = request.sandbox_timeout
+    resource_limits = request.resource_limits
+    _metadata = request._metadata
+    _egress_resolved = request._egress_resolved
+    _route_provider = request._route_provider
+    _route_image_ref = request._route_image_ref
+    _resolved_provider = request._resolved_provider
+    secret_values = request.secret_values
     _rate_limit_attempt = 0
     _provision_timeout = _sandbox_provisioning_timeout()
     _dispatch_spec: WorkspaceSpec | None = None
@@ -415,6 +447,8 @@ async def _sandbox_create_workspace(  # NOSONAR S3776 - one provisioning step; t
         # and the sandbox_mode capability derivation can never disagree.
         egress_policy=spec_egress_for_canonical(_egress_resolved.policy),
         workspace_metadata=dict(_metadata),
+        secret_values=tuple(secret_values),
+        egress_broker_enabled=True,
     )
     try:
         while True:
@@ -753,6 +787,7 @@ class _SandboxMaterialiseRequest:
     context_files: dict[str, str]
     raw_input: Any
     rendered_prompt: str
+    rendered_agent_command: str
     _route_provider: Any
     _route_image_ref: str | None
     _resolved_provider: str
@@ -792,6 +827,7 @@ async def _sandbox_provision_and_materialise(
     context_files = request.context_files
     raw_input = request.raw_input
     rendered_prompt = request.rendered_prompt
+    rendered_agent_command = request.rendered_agent_command
     _route_provider = request._route_provider
     _route_image_ref = request._route_image_ref
     _resolved_provider = request._resolved_provider
@@ -811,23 +847,40 @@ async def _sandbox_provision_and_materialise(
         _schema_dir_for_sandbox: dict[str, str] = {
             "FARNA_CONTROL_SCHEMA_DIR": "/home/user/schemas",
         }
+        _provider_secret_values = collect_provider_secret_values(_state.runner_bindings)
+        assert_no_provider_credentials_in_container(
+            files={
+                **decode_context_files_for_inspection(context_files),
+                "/home/user/prompt.md": rendered_prompt,
+                "/home/user/input.json": json.dumps(raw_input, default=str),
+                "/home/user/agent_command.sh": rendered_agent_command,
+            },
+            configuration={
+                "agent_commands": node_def.get("agent_commands") or [],
+                "rendered_agent_command": rendered_agent_command,
+            },
+            secret_values=_provider_secret_values,
+        )
 
         # Phase F: create the workspace (rate-limit backoff + provisioning
         # watchdog — see the helper) and wrap its handle.
         _provisioned = await _sandbox_create_workspace(
             _exec_ctx,
-            node_id=node_id,
-            run_id=run_id,
-            org_id=org_id,
-            template_id=template_id,
-            sandbox_mode=sandbox_mode,
-            sandbox_timeout=sandbox_timeout,
-            resource_limits=resource_limits,
-            _metadata=_metadata,
-            _egress_resolved=_egress_resolved,
-            _route_provider=_route_provider,
-            _route_image_ref=_route_image_ref,
-            _resolved_provider=_resolved_provider,
+            _SandboxCreateWorkspaceRequest(
+                node_id=node_id,
+                run_id=run_id,
+                org_id=org_id,
+                template_id=template_id,
+                sandbox_mode=sandbox_mode,
+                sandbox_timeout=sandbox_timeout,
+                resource_limits=resource_limits,
+                _metadata=_metadata,
+                _egress_resolved=_egress_resolved,
+                _route_provider=_route_provider,
+                _route_image_ref=_route_image_ref,
+                _resolved_provider=_resolved_provider,
+                secret_values=_provider_secret_values,
+            ),
         )
         _dispatch_provider = _provisioned.dispatch_provider
         _sandbox_id = _provisioned.sandbox_id

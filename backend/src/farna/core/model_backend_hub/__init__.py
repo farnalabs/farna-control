@@ -23,6 +23,7 @@ from langchain_core.messages import BaseMessage
 
 from farna.core import air_gap
 from farna.core.plugin_registry import get_plugin_registry
+from farna.core.provider_endpoints import PROVIDER_BASE_URLS
 from farna.core.secrets_backend import SecretsBackend
 from farna.model_backends.base import HealthResult, ModelBackendBase
 from farna.util import sanitise_log_value
@@ -654,23 +655,23 @@ _NON_OPENAI_COMPATIBLE: dict[str, str] = {
 }
 
 _OPENAI_COMPATIBLE_BACKENDS: dict[str, str | None] = {
-    "ai21": "https://api.ai21.com/studio/v1",
-    "deepseek": "https://api.deepseek.com/v1",
-    "fireworks": "https://api.fireworks.ai/inference/v1",
-    "grok": "https://api.x.ai/v1",
-    "groq": "https://api.groq.com/openai/v1",
+    "ai21": PROVIDER_BASE_URLS["ai21"],
+    "deepseek": PROVIDER_BASE_URLS["deepseek"],
+    "fireworks": PROVIDER_BASE_URLS["fireworks"],
+    "grok": PROVIDER_BASE_URLS["grok"],
+    "groq": PROVIDER_BASE_URLS["groq"],
     "jan": "http://localhost:1337/v1",
     "llamacpp": _LOCALHOST_V1_URL,
     "lm_studio": "http://localhost:1234/v1",
     "localai": _LOCALHOST_V1_URL,
     "ollama": "http://localhost:11434/v1",
     "openai": None,
-    "opencode": "https://opencode.ai/zen/go/v1",
-    "openrouter": "https://openrouter.ai/api/v1",
-    "perplexity": "https://api.perplexity.ai",
-    "qwen": "https://dashscope.aliyuncs.com/compatible-mode/v1",
+    "opencode": PROVIDER_BASE_URLS["opencode"],
+    "openrouter": PROVIDER_BASE_URLS["openrouter"],
+    "perplexity": PROVIDER_BASE_URLS["perplexity"],
+    "qwen": PROVIDER_BASE_URLS["qwen"],
     "tgi": _LOCALHOST_V1_URL,
-    "togetherai": "https://api.together.xyz/v1",
+    "togetherai": PROVIDER_BASE_URLS["togetherai"],
     "vllm": "http://localhost:8000/v1",
 }
 

@@ -56,9 +56,10 @@ _RAW_OUTPUT_MARKER_PERSIST_TIMEOUT = 5.0
 _IDEMPOTENCY_GATE_READ_TIMEOUT = 3.0
 
 # Credential redaction for retained raw output (QA round 2): sandbox
-# commands run with OPENCODE_API_KEY and GITHUB_TOKEN (a PAT) injected, and
-# agent ``git push``/``git clone``/``gh`` output routinely embeds tokenized
-# URLs like ``https://x-access-token:<PAT>@github.com/...``. The stored
+# commands run with GITHUB_TOKEN (a PAT) and a per-run egress broker token
+# injected (provider credentials stay host-side on the broker), and agent
+# ``git push``/``git clone``/``gh`` output routinely embeds tokenized URLs
+# like ``https://x-access-token:<PAT>@github.com/...``. The stored
 # ``raw_output`` field is scrubbed BEFORE persistence so credentials never
 # enter it unmasked. ``_TOKENIZED_GIT_URL_PATTERN`` strips the userinfo from
 # any ``http(s)://...@host`` URL; ``_TOKEN_VALUE_PATTERN`` defensively masks
