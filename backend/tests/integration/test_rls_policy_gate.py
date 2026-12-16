@@ -152,13 +152,14 @@ _BOOTSTRAP_GRANT_TABLES: dict[str, str] = {
 
 # The tenant-table census is deliberate: if a table drops out of RLS (or a new
 # tenant table appears without one), the count changes and this gate must be
-# updated as a reviewed act rather than silently drifting. Currently 105 public
+# updated as a reviewed act rather than silently drifting. Currently 106 public
 # tables carry both ``relrowsecurity`` and ``organisation_id`` (0368 moved the
-# last two application-owned tables in; 0381 added ``policy_decisions``; the
+# last two application-owned tables in; 0382 adds ``onboarding_dismissal``;
+# 0384 adds ``policy_decisions``; the
 # three runtime-managed LangGraph checkpoint tables still carry
 # ``organisation_id`` without RLS and are outside ADR 070's invariant by
 # definition).
-_EXPECTED_TENANT_TABLE_COUNT = 105
+_EXPECTED_TENANT_TABLE_COUNT = 106
 
 # The exception list is now only the two deliberate global-asset catalogues.
 _REQUIRED_EXEMPTIONS: dict[str, str] = {
@@ -897,7 +898,7 @@ _ORG_GUC_OUTSIDE_CENSUS: frozenset[str] = frozenset({"collection_install_entity"
 
 
 async def test_policy_decisions_enables_and_forces_row_level_security(db_engine: AsyncEngine) -> None:
-    """Migration 0381 must ENABLE and FORCE RLS on policy_decisions.
+    """Migration 0384 must ENABLE and FORCE RLS on policy_decisions.
 
     FORCE matters because the table's owner (farna_control_migrate) bypasses
     ENABLE-only RLS; removing the FORCE statement from the migration leaves
@@ -918,7 +919,7 @@ async def test_org_guc_reads_outside_the_tenant_census_are_null_safe(
     """The invariant must not stop at the census boundary.
 
     ``collection_install_entity`` and ``organisation_cost_state`` are RLS-enabled
-    but are keyed by another tenant column, so they sit outside the 105-table
+    but are keyed by another tenant column, so they sit outside the 106-table
     census — yet their policies read ``app.organisation_id`` and would raise on an
     unset context in exactly the way 0366 fixed. Sweeping every RLS policy (not
     just the census) is what makes the rule a property of the *read* rather than

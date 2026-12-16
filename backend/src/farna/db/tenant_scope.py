@@ -228,6 +228,7 @@ _ENTRIES: tuple[TableScope, ...] = (
     TableScope("feedback_records", TenantScope.ACCOUNT, owner_column="account_id"),
     TableScope("notification_preferences", TenantScope.ACCOUNT, owner_column="account_id"),
     TableScope("notifications", TenantScope.ACCOUNT, owner_column="target_user_id"),
+    TableScope("onboarding_dismissal", TenantScope.ACCOUNT, owner_column="account_id"),
     TableScope("saved_views", TenantScope.ACCOUNT, owner_column="account_id"),
     # ── org_global: governance and audit ledgers ────────────────────────────
     TableScope("audit_chain_heads", TenantScope.ORG_GLOBAL, justification="Hash-chain head per organisation; per-team filtering would leak the chain through the gaps and make verification impossible (ADR 070 §6)."),

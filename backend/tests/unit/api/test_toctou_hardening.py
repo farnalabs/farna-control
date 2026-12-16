@@ -41,6 +41,7 @@ from farna.db.models.error_notification_rule import DeletedDefault, ErrorNotific
 from farna.db.models.eval import Eval
 from farna.db.models.eval_result import EvalResult
 from farna.db.models.journey import Journey
+from farna.db.models.observation_capture import ObservationCapture
 from farna.db.models.organisation import Organisation
 from farna.db.models.pipeline import Pipeline
 from farna.db.models.pipeline_snapshot import PipelineSnapshot
@@ -244,6 +245,7 @@ async def sqlite_engine() -> AsyncEngine:
             DeletedDefault.__table__,
             TeamMembership.__table__,
             SystemConfig.__table__,
+            ObservationCapture.__table__,
         ],
     )
     async with eng.begin() as conn:

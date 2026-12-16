@@ -53,20 +53,24 @@ _RENAME_MIGRATION = _load_version_module("0362_rename_legacy_db_objects.py")
 #: ``0351_baseline_rls`` legitimately does not name them. Each later migration
 #: enables and forces RLS itself and the policy shape is pinned by
 #: ``tests/integration/test_rls_policy_gate.py``.
-_POST_BASELINE_RLS_TABLES: frozenset[str] = frozenset({"invitations", "policy_decisions"})
+_POST_BASELINE_RLS_TABLES: frozenset[str] = frozenset({"invitations", "onboarding_dismissal", "policy_decisions"})
 
 
 def _org_scoped_tables() -> set[str]:
-    # ``organisations`` is the root tenant (no RLS by design). Post-baseline
-    # tables are excluded because their RLS ships in their own migration.
+    # ``organisations`` is the root tenant (no RLS by design). Tables created
+    # after the frozen 0351 baseline are excluded because their RLS ships in
+    # their own migration: ``invitations`` (0368), ``onboarding_dismissal``
+    # (0382) and ``policy_decisions`` (0384) each enable and force RLS in that
+    # migration, and their policy shape is pinned by
+    # ``tests/integration/test_rls_policy_gate.py``.
     return {name for name, table in Base.metadata.tables.items() if "organisation_id" in table.c and name not in {"organisations"} | _POST_BASELINE_RLS_TABLES}
 
 
 def test_policy_decisions_migration_enables_and_forces_rls() -> None:
-    """Migration 0381 owns RLS for policy_decisions; FORCE must not be lost."""
-    migration = _load_version_module("0382_policy_decisions.py")
-    source = (_VERSIONS / "0382_policy_decisions.py").read_text(encoding="utf-8")
-    assert migration.revision == "0382_policy_decisions"
+    """Migration 0384 owns RLS for policy_decisions; FORCE must not be lost."""
+    migration = _load_version_module("0384_policy_decisions.py")
+    source = (_VERSIONS / "0384_policy_decisions.py").read_text(encoding="utf-8")
+    assert migration.revision == "0384_policy_decisions"
     assert "ALTER TABLE public.policy_decisions ENABLE ROW LEVEL SECURITY" in source
     assert "ALTER TABLE public.policy_decisions FORCE ROW LEVEL SECURITY" in source
     assert "CREATE POLICY rls_org_isolation ON public.policy_decisions" in source

@@ -29,7 +29,7 @@ PEP_ROOT = SRC_ROOT / "core" / "policy_enforcement"
 CONTROL_PLANE_ROOT = SRC_ROOT / "core" / "policy_decision"
 BUNDLE_ROOT = SRC_ROOT / "core" / "policy_bundle"
 POLICY_DECISION_MODEL = SRC_ROOT / "db" / "models" / "policy_decision.py"
-POLICY_DECISION_MIGRATION = SRC_ROOT / "db" / "migrations" / "versions" / "0382_policy_decisions.py"
+POLICY_DECISION_MIGRATION = SRC_ROOT / "db" / "migrations" / "versions" / "0384_policy_decisions.py"
 POLICY_DECISION_PRODUCT_MAP = REPO_ROOT / "docs" / "product-map" / "core" / "policy-decision-boundary.md"
 
 _ALLOWED_STDLIB_IMPORTS = frozenset({"__future__", "collections.abc", "dataclasses", "enum", "types", "typing"})

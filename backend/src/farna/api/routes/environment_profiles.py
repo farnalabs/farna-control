@@ -3,6 +3,7 @@
 import asyncio
 import json
 import logging
+import sys
 import uuid
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime
@@ -30,6 +31,10 @@ from farna.api.team_scope import (
 )
 from farna.auth.dependencies import get_current_tenant_user
 from farna.auth.jwt import TenantPrincipal
+from farna.composition_root import (
+    execution_environment_refusal_message,
+    require_execution_environment_binding,
+)
 from farna.core.air_gap import (
     air_gap_provider_type_filter,
     is_air_gap_mode_enabled,
@@ -42,6 +47,13 @@ from farna.core.runtime_provider import (
     build_hub,
 )
 from farna.core.runtime_provider.hub import RuntimeProviderHub
+from farna.core.runtime_provider.process_sandbox import (
+    LocalSandboxConfigError,
+    SandboxExecutorUnavailableError,
+    discover_executor,
+    local_unsupported_controls,
+    require_local_sandbox_setting,
+)
 from farna.core.team_visibility import (
     ENVIRONMENT_PROFILE_BINDING_TEAM_MISMATCH,
     environment_profile_team_mismatch,
@@ -59,6 +71,7 @@ from farna.db.crud.team_scope import team_blind_org_scope
 from farna.db.models.environment_profile import PROVIDER_TYPES, EnvironmentProfile
 from farna.db.models.pipeline import Pipeline
 from farna.db.rls import set_rls_org, set_rls_user_context
+from farna.ports import BindingRefusedError
 from farna.util import WorkspaceNetworkValidationError
 
 _CODE_ENVIRONMENT_PROFILES_CREATE_PROFILE = "environment_profiles.create_profile"
@@ -107,6 +120,31 @@ _PROVIDER_TYPE_VOCABULARY = tuple(sorted(PROVIDER_TYPES))
 _PROVIDER_TYPE_PATTERN = "^(" + "|".join(_PROVIDER_TYPE_VOCABULARY) + ")$"
 
 _PROFILE_TYPE_HELP = f"One of: {', '.join(_PROVIDER_TYPE_VOCABULARY)} (the provider_type vocabulary)."
+
+
+def _assert_local_profile_config(
+    provider_type: str | None,
+    config_json: dict[str, Any] | None,
+    network_policy: str | None,
+) -> None:
+    """FAR-3279: a ``local`` profile cannot be created/saved without an OS sandbox.
+
+    The local runner is OS-sandboxed only, so an explicit
+    ``config_json.sandbox.engine = "mxc"`` is mandatory. An isolation control the
+    OS sandbox cannot enforce (a selective egress allowlist) is refused here too,
+    never silently dropped. Both raise :class:`ValueError`, which the create/
+    update routes already map to a 422 user-input error.
+    """
+    if (provider_type or "").strip().lower() != "local":
+        return
+    require_local_sandbox_setting(config_json)
+    unsupported = local_unsupported_controls(config_json, network_policy)
+    if unsupported is not None:
+        raise ValueError(f"The OS-sandboxed local runner cannot enforce {unsupported} on this host. Choose a network policy of 'none' or 'outbound', or use a Docker or Kubernetes profile for a selective allowlist.")
+
+
+def _is_local_provider_type(provider_type: str | None) -> bool:
+    return (provider_type or "").strip().lower() == "local"
 
 
 class ProfileCreate(BaseModel):
@@ -275,6 +313,15 @@ async def create_profile(
         async with session.begin():
             await set_rls_org(session, principal.organisation_id)
             await set_rls_user_context(session, principal.account_id, principal.org_role)
+            # FAR-3279: a `local` profile is OS-sandboxed only — it must declare
+            # config_json.sandbox.engine = "mxc" (and no unsupported control).
+            # An OMITTED network_policy for a local profile is DENY, never the
+            # schema-wide "outbound" default: only an explicitly supplied
+            # "outbound" opts in to egress (distinguished via model_fields_set).
+            network_policy = req.network_policy
+            if _is_local_provider_type(req.provider_type) and "network_policy" not in req.model_fields_set:
+                network_policy = "none"
+            _assert_local_profile_config(req.provider_type, req.config_json, network_policy)
             # FAR-2919: a client-supplied ``owner_team_id`` is an ASSIGNMENT and
             # must pass the shared owner-team gate before it is persisted —
             # same validator every other owner-team resource uses (issue #1793,
@@ -292,7 +339,7 @@ async def create_profile(
                 capabilities=req.capabilities,
                 max_node_seconds=req.max_node_seconds,
                 config_json=req.config_json,
-                network_policy=req.network_policy,
+                network_policy=network_policy,
                 initialisation_strategy=req.initialisation_strategy,
                 secret_refs=req.secret_refs,
                 persistence_policy=req.persistence_policy,
@@ -463,6 +510,106 @@ async def _assert_scope_change_keeps_bindings_eligible(
         )
 
 
+def _normalize_profile_update_payload(req: ProfileUpdate) -> dict[str, Any]:
+    updates = req.model_dump(exclude_unset=True)
+    if "capabilities" in updates:
+        updates["capabilities_json"] = updates.pop("capabilities")
+    if "secret_refs" in updates:
+        updates["secret_refs_json"] = updates.pop("secret_refs")
+    return updates
+
+
+async def _apply_profile_scope_guards(
+    session: AsyncSession,
+    *,
+    profile_id: uuid.UUID,
+    principal: TenantPrincipal,
+    updates: dict[str, Any],
+) -> None:
+    # FAR-2919: resolve the CURRENT row in-transaction BEFORE any guard
+    # or write — the shared transition validator needs the stored
+    # owner team/visibility as the "from" side, and the route previously
+    # only discovered a missing profile when the CRUD call returned
+    # None. A missing row 404s HERE, with the same detail the tail-of-
+    # route 404 uses, so "profile does not exist" never surfaces as a
+    # 403 from the ownership check on a row that is not there. Loaded
+    # only when this request actually re-scopes the profile, so a plain
+    # field update keeps its single CRUD read.
+    if "visibility" in updates or "owner_team_id" in updates:
+        current = await get_environment_profile(session, profile_id)
+        if current is None:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=MSG_ENVIRONMENT_PROFILE_NOT_FOUND)
+        # FAR-2919: ownership/authorisation FIRST — the shared
+        # transition validator (owner-membership + the credential's own
+        # team boundary, FAR-2781) over CURRENT vs NEW scope. A caller
+        # who may not hand the profile to a team must not learn whether
+        # any pipeline is bound to it, so this precedes the binding
+        # guard.
+        await validate_team_transition_for_update(
+            session,
+            principal,
+            current_owner_team_id=current.owner_team_id,
+            current_visibility=current.visibility,
+            new_owner_team_id=updates.get("owner_team_id", current.owner_team_id),
+            new_visibility=updates.get("visibility", current.visibility),
+        )
+    # FAR-1558 F2: fail closed BEFORE any write when the scope change
+    # would strand an existing pipeline binding (see the helper).
+    await _assert_scope_change_keeps_bindings_eligible(
+        session,
+        profile_id=profile_id,
+        org_id=principal.organisation_id,
+        updates=updates,
+    )
+
+
+def _merged_local_network_policy(current_local: EnvironmentProfile, updates: dict[str, Any]) -> str:
+    if "network_policy" in updates:
+        policy = updates.get("network_policy")
+    else:
+        was_local = _is_local_provider_type(current_local.provider_type)
+        # A profile transitioned to local without supplying a policy has
+        # OMITTED it -> deny (never inherit a permissive default from the old
+        # provider type).
+        policy = current_local.network_policy if was_local else "none"
+    return "none" if policy is None else policy
+
+
+def _normalize_omitted_local_network_policy(
+    current_local: EnvironmentProfile,
+    updates: dict[str, Any],
+    merged_provider_type: str | None,
+) -> None:
+    if not _is_local_provider_type(merged_provider_type):
+        return
+    policy_explicitly_null = "network_policy" in updates and updates.get("network_policy") is None
+    policy_omitted_on_transition = "network_policy" not in updates and not _is_local_provider_type(current_local.provider_type)
+    if policy_explicitly_null or policy_omitted_on_transition:
+        updates["network_policy"] = "none"
+
+
+async def _revalidate_local_profile_update(
+    session: AsyncSession,
+    *,
+    profile_id: uuid.UUID,
+    updates: dict[str, Any],
+) -> None:
+    # FAR-3279: re-validate a `local` profile against the MERGED state
+    # when this update touches provider_type / config_json /
+    # network_policy. A stored local row edited into an unsandboxed
+    # state (or one requesting an unsupported control) is refused.
+    if not ("provider_type" in updates or "config_json" in updates or "network_policy" in updates):
+        return
+    current_local = await get_environment_profile(session, profile_id)
+    if current_local is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=MSG_ENVIRONMENT_PROFILE_NOT_FOUND)
+    merged_provider_type = updates.get("provider_type", current_local.provider_type)
+    merged_config = updates.get("config_json", current_local.config_json)
+    merged_policy = _merged_local_network_policy(current_local, updates)
+    _assert_local_profile_config(merged_provider_type, merged_config, merged_policy)
+    _normalize_omitted_local_network_policy(current_local, updates, merged_provider_type)
+
+
 @router.put(
     "/{profile_id}",
     dependencies=[Depends(audited("environment_profile_updated", "environment_profile", principal_dep=get_current_tenant_user))],
@@ -474,50 +621,18 @@ async def update_profile(
     session: AsyncSession = Depends(get_db_session),
     principal: TenantPrincipal = require_permission("environment_profile.update"),
 ) -> ProfileResponse:
-    updates = req.model_dump(exclude_unset=True)
-    if "capabilities" in updates:
-        updates["capabilities_json"] = updates.pop("capabilities")
-    if "secret_refs" in updates:
-        updates["secret_refs_json"] = updates.pop("secret_refs")
+    updates = _normalize_profile_update_payload(req)
     try:
         async with session.begin():
             await set_rls_org(session, principal.organisation_id)
             await set_rls_user_context(session, principal.account_id, principal.org_role)
-            # FAR-2919: resolve the CURRENT row in-transaction BEFORE any guard
-            # or write — the shared transition validator needs the stored
-            # owner team/visibility as the "from" side, and the route previously
-            # only discovered a missing profile when the CRUD call returned
-            # None. A missing row 404s HERE, with the same detail the tail-of-
-            # route 404 uses, so "profile does not exist" never surfaces as a
-            # 403 from the ownership check on a row that is not there. Loaded
-            # only when this request actually re-scopes the profile, so a plain
-            # field update keeps its single CRUD read.
-            if "visibility" in updates or "owner_team_id" in updates:
-                current = await get_environment_profile(session, profile_id)
-                if current is None:
-                    raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=MSG_ENVIRONMENT_PROFILE_NOT_FOUND)
-                # FAR-2919: ownership/authorisation FIRST — the shared
-                # transition validator (owner-membership + the credential's own
-                # team boundary, FAR-2781) over CURRENT vs NEW scope. A caller
-                # who may not hand the profile to a team must not learn whether
-                # any pipeline is bound to it, so this precedes the binding
-                # guard.
-                await validate_team_transition_for_update(
-                    session,
-                    principal,
-                    current_owner_team_id=current.owner_team_id,
-                    current_visibility=current.visibility,
-                    new_owner_team_id=updates.get("owner_team_id", current.owner_team_id),
-                    new_visibility=updates.get("visibility", current.visibility),
-                )
-            # FAR-1558 F2: fail closed BEFORE any write when the scope change
-            # would strand an existing pipeline binding (see the helper).
-            await _assert_scope_change_keeps_bindings_eligible(
+            await _apply_profile_scope_guards(
                 session,
                 profile_id=profile_id,
-                org_id=principal.organisation_id,
+                principal=principal,
                 updates=updates,
             )
+            await _revalidate_local_profile_update(session, profile_id=profile_id, updates=updates)
             profile = await update_environment_profile(session, profile_id, updates)
             if profile is not None:
                 # Refresh IN-TRANSACTION: ``updated_at`` is DB-computed
@@ -827,6 +942,48 @@ def _air_gap_refusal_event(profile: EnvironmentProfile) -> str | None:
     return _sse_event("failed", message)
 
 
+async def _local_profile_test_refusal(profile: EnvironmentProfile) -> str | None:
+    """Run the SAME local guards dispatch runs, returning a failed SSE event or None.
+
+    A ``local`` profile must declare its OS sandbox (config_json.sandbox.engine
+    = 'mxc'), must not request a control the OS sandbox cannot enforce, and the
+    host executor must be discoverable (its real platform probe must pass). A
+    refusal never builds a hub or provisions a workspace.
+    """
+    if not _is_local_provider_type(profile.provider_type):
+        return None
+    try:
+        require_local_sandbox_setting(profile.config_json)
+    except LocalSandboxConfigError as exc:
+        return _sse_event("failed", str(exc))
+    unsupported = local_unsupported_controls(profile.config_json, profile.network_policy)
+    if unsupported is not None:
+        return _sse_event(
+            "failed",
+            f"The OS-sandboxed local runner cannot enforce {unsupported} on this host. Choose a network policy of 'none' or 'outbound', drop the read-only seal, or bind a Docker or E2B profile.",
+        )
+    try:
+        await discover_executor()
+    except SandboxExecutorUnavailableError as exc:
+        return _sse_event("failed", str(exc))
+    return None
+
+
+def _sandbox_probe_command(provider_type: str | None) -> list[str]:
+    """Echo probe command the PROFILE's sandbox can actually run.
+
+    The command follows the sandbox's OS, not the host's: only a ``local``
+    profile executes on this host (where Windows has no ``echo.exe``, so the
+    host-native form is ``cmd.exe /d /c echo ...`` on win32 and ``echo``
+    elsewhere). Every container/remote provider (``runner_docker``,
+    ``local_docker``, ``e2b``, ``kubernetes``) runs in a POSIX sandbox, where a
+    host-selected ``cmd.exe`` argv would fail.
+    """
+    if (provider_type or "").strip().lower() == "local" and sys.platform == "win32":
+        return ["cmd.exe", "/d", "/c", "echo Hello from Farna Control sandbox"]
+    return ["echo", "Hello from Farna Control sandbox"]
+
+
 async def _sandbox_test_stream(profile: EnvironmentProfile) -> AsyncIterator[str]:
     """Stream sandbox lifecycle events as SSE."""
     provider_ref: str | None = None
@@ -845,6 +1002,13 @@ async def _sandbox_test_stream(profile: EnvironmentProfile) -> AsyncIterator[str
             yield air_gap_failure
             return
 
+        # FAR-3279: a local profile goes through the same fail-closed guards as
+        # dispatch BEFORE a hub is built or a workspace is provisioned.
+        local_failure = await _local_profile_test_refusal(profile)
+        if local_failure is not None:
+            yield local_failure
+            return
+
         await asyncio.sleep(0.5)
 
         hub = _get_hub()
@@ -854,13 +1018,19 @@ async def _sandbox_test_stream(profile: EnvironmentProfile) -> AsyncIterator[str
             yield _sse_event("failed", str(exc))
             return
 
+        try:
+            require_execution_environment_binding(provider)
+        except BindingRefusedError as exc:
+            yield _sse_event("failed", execution_environment_refusal_message(exc.decision))
+            return
+
         spec = _build_workspace_spec(profile)
         provider_ref = await provider.create_workspace(spec)
         yield _sse_event("provisioned", f"Workspace created via {type(provider).__name__}: {provider_ref}")
         await asyncio.sleep(0.3)
 
         yield _sse_event("command_start", 'Executing: echo "Hello from Farna Control sandbox"')
-        result = await provider.exec_command(provider_ref, ["echo", "Hello from Farna Control sandbox"], cmd_timeout=30)
+        result = await provider.exec_command(provider_ref, _sandbox_probe_command(profile.provider_type), cmd_timeout=30)
         yield _sse_event(
             "command_complete",
             json.dumps(

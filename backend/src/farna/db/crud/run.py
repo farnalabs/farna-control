@@ -33,6 +33,7 @@ from farna.core.exceptions import (
 from farna.db.crud._gate_advisory_lock import acquire_deployment_drain_lock
 from farna.db.crud.base import PageResult
 from farna.db.crud.notifications import create_notification
+from farna.db.crud.observation_capture import capture_record, configuration_snapshot_payload
 from farna.db.crud.organisation import get_organisation
 from farna.db.crud.pagination import CursorPaginator
 from farna.db.crud.run_node_outputs import (
@@ -2529,7 +2530,12 @@ async def create_run(
     )
     # FAR-1141 / ADR-042: the run executes its FROZEN snapshot, so the origin
     # classification reads THAT snapshot's graph.
-    execution_origin = await _read_run_execution_origin(session, snapshot_id)
+    execution_origin, capture_payload = await _read_snapshot_capture_source(
+        session,
+        snapshot_id=snapshot_id,
+        pipeline_id=pipeline_id,
+        trigger_type=trigger_type,
+    )
 
     run = _build_created_run(
         run_id=run_id,
@@ -2553,6 +2559,12 @@ async def create_run(
     from farna.core.policy_decision.control_plane import record_run_dispatch_policy_decision
 
     await record_run_dispatch_policy_decision(session, organisation_id=org_id, run_id=run_id)
+    capture_record(
+        session,
+        run_id=run_id,
+        record_class="configuration_snapshot",
+        payload=capture_payload,
+    )
     await _finalise_created_run(
         session,
         run,
@@ -2787,16 +2799,21 @@ async def _resolve_run_creation_identity(
     )
 
 
-async def _read_run_execution_origin(session: AsyncSession, snapshot_id: uuid.UUID) -> str | None:
-    """Classify the run's execution origin from its FROZEN snapshot graph (FAR-1141).
+async def _read_snapshot_capture_source(
+    session: AsyncSession,
+    *,
+    snapshot_id: uuid.UUID,
+    pipeline_id: uuid.UUID,
+    trigger_type: str,
+) -> tuple[str | None, dict[str, Any]]:
+    """Read the frozen snapshot's execution origin and allowlisted capture configuration.
 
     The run executes its FROZEN snapshot (``snapshot_id``), never the live
     pipeline, so the classification reads THAT snapshot's graph — the same
     source every other run-scoped graph read uses (see
-    ``_run_declares_single_pr_per_run``). Nothing else on this path already
-    carries the node list (the guardrail / policy-gate reads above select PIN
-    columns only), so this is one extra indexed PK SELECT per created run, not
-    a second read of a value we already had.
+    ``_run_declares_single_pr_per_run``). The same indexed PK SELECT supplies
+    the configuration-snapshot capture fields, so create_run performs one read
+    for both.
 
     An absent snapshot row or an unreadable graph degrades to NULL ("origin
     not recorded") — an unproven origin must never be claimed as
@@ -2805,8 +2822,39 @@ async def _read_run_execution_origin(session: AsyncSession, snapshot_id: uuid.UU
     silent failure path): it fails run creation loudly instead of persisting a
     run whose externally-executed work would read as Modulo-executed.
     """
-    snapshot_graph = (await session.execute(select(PipelineSnapshot.graph_json).where(PipelineSnapshot.id == snapshot_id))).scalar_one_or_none()
-    return EXECUTION_ORIGIN_DISPATCHED if graph_contains_dispatch(snapshot_graph) else None
+    row = (
+        await session.execute(
+            select(
+                PipelineSnapshot.graph_json,
+                PipelineSnapshot.environment_profile_id,
+                PipelineSnapshot.default_autonomy_level,
+                PipelineSnapshot.max_autonomy_level,
+            ).where(PipelineSnapshot.id == snapshot_id)
+        )
+    ).one_or_none()
+    if row is None:
+        graph_json = None
+        execution_origin = None
+        environment_profile_id = None
+        default_autonomy_level = None
+        max_autonomy_level = None
+    else:
+        graph_json = row.graph_json
+        execution_origin = EXECUTION_ORIGIN_DISPATCHED if graph_contains_dispatch(graph_json) else None
+        environment_profile_id = row.environment_profile_id
+        default_autonomy_level = row.default_autonomy_level
+        max_autonomy_level = row.max_autonomy_level
+    payload = configuration_snapshot_payload(
+        snapshot_id=snapshot_id,
+        pipeline_id=pipeline_id,
+        trigger_type=trigger_type,
+        execution_origin=execution_origin,
+        environment_profile_id=environment_profile_id,
+        default_autonomy_level=default_autonomy_level,
+        max_autonomy_level=max_autonomy_level,
+        graph_json=graph_json,
+    )
+    return execution_origin, payload
 
 
 def _build_created_run(

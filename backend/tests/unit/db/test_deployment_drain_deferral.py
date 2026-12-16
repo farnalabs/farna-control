@@ -34,6 +34,7 @@ from farna.db.crud.run import (
 from farna.db.models.base import Base
 from farna.db.models.eval import Eval
 from farna.db.models.journey import Journey
+from farna.db.models.observation_capture import ObservationCapture
 from farna.db.models.organisation import Organisation
 from farna.db.models.pipeline import Pipeline
 from farna.db.models.pipeline_snapshot import PipelineSnapshot
@@ -58,6 +59,7 @@ _TABLES = cast(
         VariantGroup.__table__,
         Eval.__table__,
         SystemConfig.__table__,
+        ObservationCapture.__table__,
     ],
 )
 
