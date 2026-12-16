@@ -10,7 +10,7 @@ adapters; adapter assembly stays in
 
 from __future__ import annotations
 
-from typing import Any, Protocol
+from typing import Any
 
 from farna.ports.bindings import (
     SLOT_EXECUTION_ENVIRONMENT,
@@ -31,18 +31,10 @@ EXECUTION_ENVIRONMENT_SLOT_REQUIREMENT = SlotRequirement(
 REQUIRED_INSTALLATION_SLOTS: tuple[SlotRequirement, ...] = (EXECUTION_ENVIRONMENT_SLOT_REQUIREMENT,)
 
 
-class RuntimeProviderHubLike(Protocol):
-    """The hub operations the composition root needs to select a provider binding."""
-
-    def resolve(self, profile: Any) -> Any: ...
-
-    def get(self, name: str) -> Any: ...
-
-
 def select_execution_environment_provider(
     profile: Any | None,
     *,
-    hub: RuntimeProviderHubLike,
+    hub: Any,
     unbound_error_types: tuple[type[Exception], ...],
 ) -> Any:
     """Select the execution-environment provider binding for *profile*.
@@ -69,11 +61,11 @@ def select_execution_environment_provider(
         raise UnboundSlotError(EXECUTION_ENVIRONMENT_SLOT_REQUIREMENT, cause=str(exc)) from exc
 
 
-def select_registered_execution_environment_provider(hub: RuntimeProviderHubLike, provider_name: str) -> Any | None:
+def select_registered_execution_environment_provider(hub: Any, provider_name: str) -> Any | None:
     """Return a provider registered on *hub* by name, if any (legacy E2B route)."""
     return hub.get(provider_name)
 
 
-def is_runtime_provider_registered(hub: RuntimeProviderHubLike, provider_name: str) -> bool:
+def is_runtime_provider_registered(hub: Any, provider_name: str) -> bool:
     """Whether *provider_name* is registered on the runtime-provider *hub*."""
     return select_registered_execution_environment_provider(hub, provider_name) is not None

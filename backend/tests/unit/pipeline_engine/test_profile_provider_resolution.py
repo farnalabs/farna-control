@@ -30,6 +30,7 @@ import pytest
 
 from farna.core.pipeline_engine import node_provider_seams
 from farna.core.pipeline_engine import node_runner as nr
+from farna.core.pipeline_engine.node_provider_seams import _build_log_tail_provider as _real_build_log_tail_provider
 from farna.core.pipeline_engine.node_runner import (
     SandboxTierRefusedError,
     _apply_isolation_via_provider,
@@ -128,6 +129,22 @@ def _isolation_kwargs(**overrides: Any) -> dict[str, Any]:
 # ---------------------------------------------------------------------------
 # Route classification
 # ---------------------------------------------------------------------------
+
+
+def test_build_log_tail_provider_uses_composition_root_registered_selection(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The legacy E2B probe's hub lookup is a composition-root selection."""
+    sentinel = object()
+    calls: list[tuple[object, str]] = []
+
+    def _select(hub: object, name: str) -> object:
+        calls.append((hub, name))
+        return sentinel
+
+    monkeypatch.setattr("farna.core.runtime_provider.hub.RuntimeProviderHub.initialise", lambda self, config: None)
+    monkeypatch.setattr("farna.composition_root.selection.select_registered_execution_environment_provider", _select)
+    assert _real_build_log_tail_provider("unit-key") is sentinel
+    assert len(calls) == 1
+    assert calls[0][1] == "e2b"
 
 
 def test_route_classification_keeps_the_legacy_e2b_default() -> None:

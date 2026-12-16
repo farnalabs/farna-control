@@ -13,7 +13,11 @@ from farna.composition_root.installation import (
     REQUIRED_INSTALLATION_SLOTS,
     mint_installation_bindings,
 )
-from farna.composition_root.selection import select_execution_environment_provider
+from farna.composition_root.selection import (
+    is_runtime_provider_registered,
+    select_execution_environment_provider,
+    select_registered_execution_environment_provider,
+)
 from farna.core.runtime_provider import RuntimeProvider
 from farna.core.runtime_provider.hub import RuntimeProviderHub
 from farna.ports import (
@@ -117,6 +121,15 @@ def test_mint_rejects_bound_slot_that_fails_the_capability_decision() -> None:
     with pytest.raises(BindingRefusedError) as exc_info:
         mint_installation_bindings(profile, hub=hub)
     assert exc_info.value.code == REFUSAL_PROBE_FAILED
+
+
+def test_select_registered_execution_environment_provider_reads_the_hub_registry() -> None:
+    provider = _BareProvider()
+    hub = _hub_with("bare-test-provider", provider)
+    assert select_registered_execution_environment_provider(hub, "bare-test-provider") is provider
+    assert select_registered_execution_environment_provider(hub, "missing") is None
+    assert is_runtime_provider_registered(hub, "bare-test-provider") is True
+    assert is_runtime_provider_registered(hub, "missing") is False
 
 
 def test_unbound_slot_error_without_a_cause_omits_the_cause_clause() -> None:
