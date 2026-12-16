@@ -114,6 +114,7 @@ from farna.core.spend_ceiling import (
     cents_from_usd,
     evaluate_spend_ceilings,
 )
+from farna.credential_redaction import scrub_text_credentials
 from farna.db.background import background_session
 from farna.db.crud.daily_run_count import org_level_predicate
 from farna.db.crud.organisation_cost_state import get_org_cost_state, increment_org_cumulative_spend
@@ -2063,7 +2064,7 @@ async def _apply_spend_ceiling_gate(
     locked.ledger_refused_at = datetime.now(UTC)
     locked.status = "cost_ceiling_exceeded"
     locked.error_code = decision.reason
-    locked.error_detail = decision.message
+    locked.error_detail = scrub_text_credentials(decision.message)
     _log.info(
         "cost_ledger.ceiling_exceeded",
         extra={

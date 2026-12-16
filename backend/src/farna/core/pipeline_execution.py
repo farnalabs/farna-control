@@ -62,6 +62,7 @@ from farna.core.dispatch_phases import (
     PHASE_SPEND_CHECK,
     PHASE_STREAMING,
 )
+from farna.credential_redaction import scrub_text_credentials
 from farna.db.background import background_session
 from farna.db.crud.run import get_run
 from farna.db.models.run_attempt import (
@@ -1691,7 +1692,7 @@ async def fail_run_terminal(
             {
                 "rid": run_id,
                 "code": error_code,
-                "detail": error_detail[:5000],
+                "detail": scrub_text_credentials(error_detail[:5000]),
                 "tok": claim_token,
             },
         )

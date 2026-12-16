@@ -240,6 +240,19 @@ def mask_secret_values_in_text(text: str) -> str:
     return masked
 
 
+def scrub_text_credentials(text: str | None) -> str | None:
+    """Mask credential-shaped values in free text (None-safe for optional columns).
+
+    Used by durable error-detail writers so a secret embedded in an exception
+    message is redacted before it reaches ``runs.error_detail``.
+    """
+    if text is None:
+        return None
+    if not isinstance(text, str):
+        text = str(text)
+    return mask_secret_values_in_text(text)
+
+
 def is_sensitive_key(key: str) -> bool:
     """Return True when *key* is credential-shaped."""
     key_lower = key.lower().replace("-", "_").replace(" ", "_")
@@ -350,4 +363,5 @@ __all__ = [
     "is_sensitive_key",
     "mask_secret_values_in_text",
     "scrub_credentials",
+    "scrub_text_credentials",
 ]

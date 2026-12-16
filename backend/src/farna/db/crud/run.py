@@ -31,6 +31,7 @@ from farna.core.exceptions import (
     PipelineNotRunnableError,
     RateLimitConflictError,
 )
+from farna.credential_redaction import scrub_text_credentials
 from farna.db.crud._gate_advisory_lock import acquire_deployment_drain_lock
 from farna.db.crud.base import PageResult
 from farna.db.crud.notifications import create_notification
@@ -2075,7 +2076,7 @@ def _stamp_guardrail_blocked_run(run: Run, guardrail_block_message: str) -> None
     """
     run.status = "eval_failed"
     run.error_code = "eval_blocked"
-    run.error_detail = guardrail_block_message
+    run.error_detail = scrub_text_credentials(guardrail_block_message)
     run.completed_at = datetime.now(UTC)
 
 
@@ -2168,7 +2169,7 @@ async def _persist_guardrail_eval_results(
                 outcome="pass" if gr.passed else "fail",
                 passed=gr.passed,
                 score=gr.score,
-                detail=(gr.detail or "")[:2000],
+                detail=scrub_text_credentials((gr.detail or "")[:2000]),
                 observed=guardrail_observed_by_eval.get(gr.eval_id, False),
             )
         )
@@ -4035,7 +4036,7 @@ def _apply_run_error_fields(run: Run, update: _RunStatusUpdate) -> None:
     if update.error_code is not None:
         run.error_code = update.error_code
     if update.error_detail is not None:
-        run.error_detail = update.error_detail
+        run.error_detail = scrub_text_credentials(update.error_detail)
 
 
 def _apply_run_cost_fields(run: Run, update: _RunStatusUpdate) -> None:
@@ -4506,7 +4507,7 @@ async def _update_run_status_fenced(
             "from_status": update.from_status,
             "not_status": update.not_status,
             "error_code": update.error_code,
-            "error_detail": update.error_detail,
+            "error_detail": scrub_text_credentials(update.error_detail),
             "total_tokens": update.total_tokens,
             "total_cost_usd": update.total_cost_usd,
             "cost_breakdown_sentinel": update.cost_breakdown is _COST_BREAKDOWN_SENTINEL,
@@ -4692,7 +4693,7 @@ async def transition_run(
             "rid": str(run_id),
             "oid": str(org_id),
             "error_code": error_code,
-            "error_detail": error_detail,
+            "error_detail": scrub_text_credentials(error_detail),
             "tok": claim_token,
             "allowed_from": sorted(allowed_from),
         },

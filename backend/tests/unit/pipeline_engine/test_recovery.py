@@ -9,6 +9,7 @@ Tests that ``recover_node``:
 - Uses pipeline-level FOR UPDATE to prevent concurrent races
 """
 
+import json
 import uuid
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -26,6 +27,7 @@ from farna.core.pipeline_engine.recovery import (
     guardrail_override,
     recover_node,
 )
+from farna.credential_redaction import REDACTED_VALUE
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -204,6 +206,45 @@ async def test_recover_node_with_valid_input():
     # origin — present as a key with the row's own value (NULL for a
     # Modulo-executed run), never omitted (audit payloads are immutable).
     assert audit_kwargs["payload_json"]["execution_origin"] is None
+
+
+@pytest.mark.asyncio
+async def test_recover_node_scrubs_credentials_before_persisting_markers():
+    """OBS-02: operator recovery input is credential-scrubbed before it is
+    written to the node outputs and telemetry sides."""
+    seeded = "ghp_" + ("a" * 40)
+    run = _make_run(status="failed", outputs_json={})
+    session = _mock_session()
+    captured: dict[str, Any] = {}
+
+    with (
+        patch("farna.core.pipeline_engine.recovery.get_run", return_value=run),
+        patch("farna.core.pipeline_engine.recovery.read_run_blobs", _stub_blob_reader(run)),
+        patch("farna.db.crud.run_node_outputs.read_run_blobs", _stub_blob_reader(run)),
+        patch("farna.core.pipeline_engine.recovery.append_audit_event", AsyncMock()),
+        patch("farna.db.crud.run.write_run_outputs_from_run", _capturing_store_write(captured)),
+    ):
+        pipeline_result = MagicMock()
+        pipeline_result.scalar_one.return_value = MagicMock()
+        snapshot_result = MagicMock()
+        snapshot_result.scalar_one_or_none.return_value = _make_snapshot()
+        locked_result = MagicMock()
+        locked_result.scalar_one_or_none.return_value = _RUN_ID
+        session.execute = AsyncMock(side_effect=[pipeline_result, snapshot_result, locked_result])
+        await recover_node(
+            session,
+            org_id=_ORG_ID,
+            run_id=_RUN_ID,
+            node_id=_NODE_ID,
+            input_data={"review": "approved", "api_key": seeded, "comments": f"use {seeded}"},
+            actor_id=_ACTOR_ID,
+        )
+
+    captured_text = json.dumps(captured, default=str)
+    assert seeded not in captured_text
+    assert captured["outputs"][_NODE_ID]["review"] == "approved"
+    assert captured["outputs"][_NODE_ID]["api_key"] == REDACTED_VALUE
+    assert captured["telemetry"][_NODE_ID]["recovery_input"]["api_key"] == REDACTED_VALUE
 
 
 @pytest.mark.asyncio

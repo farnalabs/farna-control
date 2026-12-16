@@ -14,10 +14,13 @@ from datetime import UTC, datetime
 from typing import Any
 
 import pytest
-from sqlalchemy import select
+from langchain_core.messages import BaseMessage
+from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncEngine, async_sessionmaker
 
+import farna.core.pipeline_execution as pe
 import farna.db.crud.observation_capture as capture_crud
+import farna.db.models  # noqa: F401  (registers every table for the durable-record scan)
 from farna.api.routes.runs import _resolve_masked_input_payload
 from farna.capture.contract import CAPTURE_SCHEMA_VERSION, CaptureForbiddenFieldError
 from farna.capture.redaction import CaptureScrubError, capture_tombstone_payload
@@ -26,16 +29,25 @@ from farna.core.crypto import generate_keypair
 from farna.core.evidence_pack import AUDIT_EVENTS_FILE, build_evidence_pack, decode_ndjson, verify_evidence_pack
 from farna.core.evidence_pack.manifest import RUN_RECORD_FILE
 from farna.core.evidence_pack.run_record import build_run_record, encode_run_record
+from farna.core.model_backend_hub import ModelBackendHub
+from farna.core.pipeline_engine.decorator import set_model_backend_hub
+from farna.core.pipeline_engine.executor import PipelineExecutor
+from farna.core.pipeline_engine.recovery import recover_node
 from farna.db.crud.observation_capture import capture_record
-from farna.db.crud.run import create_run
+from farna.db.crud.run import create_run, update_run_status
+from farna.db.crud.variant_group import upsert_batch_state
 from farna.db.models.account import Account
 from farna.db.models.audit_event import AuditEvent
+from farna.db.models.base import Base
 from farna.db.models.observation_capture import ObservationCapture
 from farna.db.models.organisation import Organisation
 from farna.db.models.pipeline import Pipeline
 from farna.db.models.pipeline_snapshot import PipelineSnapshot
 from farna.db.models.run import Run
 from farna.db.rls import set_rls_org
+from farna.model_backends.base import ModelBackendBase
+from farna.model_backends.stub.backend import StubModelBackend
+from farna.settings import get_settings
 
 pytestmark = pytest.mark.integration
 
@@ -319,3 +331,255 @@ async def test_real_postgres_scrub_failure_writes_tombstone_and_no_raw_row(
         assert _SEEDED_CREDENTIAL not in json.dumps(row.payload, default=str)
         assert "approval-secret" not in json.dumps(row.payload, default=str)
         assert "actor_id" not in row.payload
+
+
+class _StubAdapter(ModelBackendBase):
+    """Adapts StubModelBackend (BaseChatModel) to ModelBackendBase async invoke."""
+
+    def __init__(self, fixture_map: dict[str, str]) -> None:
+        self._inner = StubModelBackend(fixture_map)
+
+    async def invoke(self, messages: list[BaseMessage], **kwargs: Any) -> BaseMessage:
+        return await self._inner.ainvoke(messages, **kwargs)
+
+    def stream(self, messages: list[BaseMessage], tools: list[dict] | None = None, **kwargs: Any) -> Any:
+        return self._inner.astream(messages, tools=tools, **kwargs)
+
+    @property
+    def backend_id(self) -> str:
+        return "stub"
+
+
+async def _assert_secret_absent_from_org_rows(
+    db_engine: AsyncEngine,
+    *,
+    org_id: uuid.UUID,
+    account_id: uuid.UUID,
+    run_ids: list[uuid.UUID],
+    secret: str,
+) -> None:
+    """Serialise every durable row reachable from this org/account/run set and
+    assert the seeded credential appears nowhere."""
+    async with db_engine.connect() as conn:
+        for table in Base.metadata.sorted_tables:
+            columns = table.c
+            # Raw SELECT * avoids ORM-declared column drift against the
+            # migration-built schema; every matching row is serialised.
+            quoted_table = f'"{table.name}"'
+            params: dict[str, Any] = {}
+            if "organisation_id" in columns:
+                where = '"organisation_id" = :org'
+                params = {"org": org_id}
+            elif "org_id" in columns:
+                where = '"org_id" = :org'
+                params = {"org": org_id}
+            elif "run_id" in columns:
+                clauses: list[str] = []
+                for idx, rid in enumerate(run_ids):
+                    clauses.append(f'"run_id" = :rid{idx}')
+                    params[f"rid{idx}"] = rid
+                where = " OR ".join(clauses)
+            elif table.name == "accounts":
+                where = '"id" = :org'
+                params = {"org": account_id}
+            elif table.name == "organisations":
+                where = '"id" = :org'
+                params = {"org": org_id}
+            else:
+                continue
+            # Table/column names come from Base metadata; values stay bound.
+            result = await conn.execute(text(f"SELECT * FROM {quoted_table} WHERE {where}"), params)  # noqa: S608
+            rows = [dict(row) for row in result.mappings().all()]
+            serialised = json.dumps(rows, default=str)
+            assert secret not in serialised, f"seeded credential persisted in durable table {table.name}"
+
+
+async def test_real_postgres_seeded_credential_absent_from_every_durable_record_after_real_run(
+    db_engine: AsyncEngine,
+    app_engine: AsyncEngine,
+    migrated_db_url: str,
+) -> None:
+    """OBS-02: execute a real PipelineExecutor run whose input and node output
+    carry a seeded credential, exercise the recovery/error-detail and variant
+    batch-state durable sinks, then scan every durable row, operator view and
+    signed evidence output for the credential."""
+    del migrated_db_url
+    org_id = uuid.uuid4()
+    account_id = uuid.uuid4()
+    pipeline_id = uuid.uuid4()
+    snapshot_id = uuid.uuid4()
+    node_id = str(uuid.uuid4())
+    backend_id = uuid.uuid4()
+    graph = {
+        "nodes": [
+            {
+                "id": node_id,
+                "agent_id": str(uuid.uuid4()),
+                "role": "agent",
+                "prompt_template": "Hello {{ state.run_context.input.name }}",
+                "model_backend_id": str(backend_id),
+            }
+        ],
+        "edges": [],
+    }
+    factory = async_sessionmaker(db_engine, expire_on_commit=False)
+    async with factory() as session:
+        session.add(Organisation(id=org_id, name="Real Run Credential Org", slug=f"realcred-{org_id.hex[:8]}"))
+        session.add(Account(id=account_id, email=f"realcred-{account_id.hex[:8]}@example.com", display_name="Real Run Credential User"))
+        await session.flush()
+        session.add(Pipeline(id=pipeline_id, organisation_id=org_id, name="Real Run Credential Pipeline", account_id=account_id))
+        await session.flush()
+        session.add(
+            PipelineSnapshot(
+                id=snapshot_id,
+                organisation_id=org_id,
+                pipeline_id=pipeline_id,
+                snapshot_version=1,
+                graph_json=graph,
+                connector_bindings_json=[],
+                schema_pins_json=[],
+                prompt_pins_json=[],
+                model_backend_pins_json=[],
+                config_json={},
+                run_context_defaults={},
+            )
+        )
+        await session.commit()
+
+    async with factory() as session, session.begin():
+        await set_rls_org(session, org_id)
+        run = await create_run(
+            session,
+            org_id=org_id,
+            pipeline_id=pipeline_id,
+            snapshot_id=snapshot_id,
+            trigger_type="manual",
+            input_payload={"name": "World", "api_key": _SEEDED_CREDENTIAL, "notes": f"use {_SEEDED_CREDENTIAL}"},
+            account_id=account_id,
+        )
+        run_id = run.id
+        stored_input = dict(run.input_payload or {})
+
+    claim_token = await pe.claim_run_async(app_engine, str(run_id), str(org_id))
+    assert claim_token is not None, "claim must succeed under RLS"
+    hub = ModelBackendHub()
+    await hub.__aenter__()
+    hub.register(
+        backend_id,
+        _StubAdapter(
+            {
+                "Hello World": json.dumps(
+                    {
+                        "greeting": "Hello, World!",
+                        "leaked_token": _SEEDED_CREDENTIAL,
+                        "api_key": "opaque-api-secret",
+                    }
+                )
+            }
+        ),
+    )
+    set_model_backend_hub(hub)
+    settings = get_settings()
+    conn_string = str(settings.database_url).replace("+asyncpg", "").replace("+psycopg", "")
+    executor = PipelineExecutor(db_engine, checkpointer_conn_string=conn_string)
+    try:
+        final = await executor.execute(
+            run_id=run_id,
+            org_id=org_id,
+            input_payload=stored_input,
+            claim_token=claim_token,
+        )
+    finally:
+        set_model_backend_hub(None)
+        await hub.__aexit__(None, None, None)
+    assert final.status == "complete", f"run must complete, got {final.status}"
+
+    # Exercise the other durable sinks with the same seeded credential: a
+    # failed run's error_detail + node recovery markers, and batch state.
+    second_run_id = uuid.uuid4()
+    async with factory() as session, session.begin():
+        await set_rls_org(session, org_id)
+        second = await create_run(
+            session,
+            org_id=org_id,
+            pipeline_id=pipeline_id,
+            snapshot_id=snapshot_id,
+            trigger_type="manual",
+            input_payload={"name": "World"},
+            account_id=account_id,
+        )
+        second_run_id = second.id
+        await update_run_status(
+            session,
+            second_run_id,
+            "failed",
+            error_code="executor_failed",
+            error_detail=f"upstream failed using {_SEEDED_CREDENTIAL}",
+        )
+        await recover_node(
+            session,
+            org_id=org_id,
+            run_id=second_run_id,
+            node_id=node_id,
+            input_data={"review": "approved", "api_key": _SEEDED_CREDENTIAL, "notes": f"use {_SEEDED_CREDENTIAL}"},
+            actor_id=account_id,
+        )
+        await upsert_batch_state(
+            session,
+            batch_id=uuid.uuid4(),
+            org_id=org_id,
+            input_payload={"api_key": _SEEDED_CREDENTIAL, "notes": f"use {_SEEDED_CREDENTIAL}"},
+        )
+
+    run_ids = [run_id, second_run_id]
+    await _assert_secret_absent_from_org_rows(
+        db_engine,
+        org_id=org_id,
+        account_id=account_id,
+        run_ids=run_ids,
+        secret=_SEEDED_CREDENTIAL,
+    )
+
+    async with factory() as session:
+        run = await session.get(Run, run_id)
+        assert run is not None
+        events = (await session.execute(select(AuditEvent).where(AuditEvent.resource_id == run_id))).scalars().all()
+        persisted_input = json.dumps(run.input_payload, default=str)
+        operator_view = json.dumps(_resolve_masked_input_payload(run), default=str)
+        receipt = json.dumps(build_run_record(run), default=str)
+        run_record_bytes = encode_run_record(run).decode("utf-8")
+        audits_text = json.dumps([event.payload_json for event in events], default=str)
+        for surface in (persisted_input, operator_view, receipt, run_record_bytes, audits_text):
+            assert _SEEDED_CREDENTIAL not in surface
+            assert "opaque-api-secret" not in surface
+
+        private_pem, public_pem = generate_keypair()
+        event_dicts = [
+            {
+                "id": str(event.id),
+                "event_type": event.event_type,
+                "actor_user_id": None,
+                "resource_type": event.resource_type,
+                "resource_id": str(event.resource_id),
+                "payload_json": event.payload_json,
+                "request_id": event.request_id,
+                "previous_hash": event.previous_hash,
+                "created_at": event.created_at.isoformat(),
+            }
+            for event in events
+        ]
+        pack = build_evidence_pack(
+            organisation_id=str(run.organisation_id),
+            events=event_dicts,
+            extra_files={RUN_RECORD_FILE: encode_run_record(run)},
+            run_ids=[str(run_id)],
+            private_key_pem=private_pem,
+            scope="run",
+        )
+        pack_text = json.dumps(pack)
+        assert _SEEDED_CREDENTIAL not in pack_text
+        event_bytes = base64.b64decode(pack["files"][AUDIT_EVENTS_FILE]["content_b64"])
+        record_bytes = base64.b64decode(pack["files"][RUN_RECORD_FILE]["content_b64"])
+        assert _SEEDED_CREDENTIAL not in json.dumps(decode_ndjson(event_bytes))
+        assert _SEEDED_CREDENTIAL not in record_bytes.decode("utf-8")
+        assert verify_evidence_pack(pack, public_key_pem=public_pem).valid is True

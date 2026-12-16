@@ -140,10 +140,12 @@ compatibility alias to the same view.
       to the run, and run creation records the allowlisted configuration
       snapshot through the same capture boundary
       <!-- behaviour: evidence-09 | tests: backend/tests/unit/core/test_capture_allowlist.py::test_capture_allowlist_rejects_raw_reasoning_memory_and_private_state_fields, backend/tests/unit/db/test_observation_capture.py::test_seeded_run_persists_only_allowlisted_configuration_capture -->
-- [x] Redaction runs before durable capture, audit and evidence writes; a
-      seeded credential is absent from stored input, capture rows, audit event
-      payloads, operator-facing run values and signed evidence files
-      <!-- behaviour: evidence-10 | tests: backend/tests/unit/db/test_observation_capture.py::test_redaction_runs_before_insert, backend/tests/integration/test_observation_capture.py::test_real_postgres_seeded_credential_is_absent_from_capture_audit_and_pack -->
+- [x] Redaction runs before every durable write - run input and error detail,
+      node outputs and telemetry, node-recovery markers, variant-batch state,
+      capture rows, audit event payloads and evidence files - and a seeded
+      credential is absent from every durable record, operator view and signed
+      evidence output after a real run
+      <!-- behaviour: evidence-10 | tests: backend/tests/unit/db/test_observation_capture.py::test_redaction_runs_before_insert, backend/tests/unit/db/crud/test_run_node_outputs_repo.py::test_replace_scrubs_credentials_from_outputs_and_telemetry, backend/tests/integration/test_observation_capture.py::test_real_postgres_seeded_credential_is_absent_from_capture_audit_and_pack, backend/tests/integration/test_observation_capture.py::test_real_postgres_seeded_credential_absent_from_every_durable_record_after_real_run -->
 - [x] A scrub failure writes only a tombstone capture payload and marks the
       capture degraded; the failed value is absent from the row and evidence
       output

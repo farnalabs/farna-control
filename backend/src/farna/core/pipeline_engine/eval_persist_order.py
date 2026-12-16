@@ -44,6 +44,7 @@ from farna.core.eval_engine.policy_gate import (
     build_decision_row,
     resolve_policy_gate,
 )
+from farna.credential_redaction import scrub_text_credentials
 from farna.db.models.eval_result import EvalResult as EvalResultModel
 from farna.db.rls import set_rls_execution_context, set_rls_org
 
@@ -381,7 +382,7 @@ async def _persist_eval_outcome(
                 judge_result_json=verdict.to_json() if verdict is not None else None,
                 judge_confidence_kind=(verdict.confidence_kind.value if verdict is not None else None),
                 error_code=(verdict.error_code.value if verdict is not None and verdict.error_code is not None else None),
-                detail=eval_result.detail,
+                detail=scrub_text_credentials(eval_result.detail),
             )
             session.add(eval_result_row)
             await session.flush()

@@ -12,6 +12,7 @@ from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 from unittest.mock import patch as _patch
 
+from farna.credential_redaction import REDACTED_VALUE
 from farna.db.crud.variant_group import (
     get_all_state_batch_ids,
     get_batch_runs,
@@ -155,6 +156,42 @@ class TestUpsertBatchState:
         assert result is existing
         assert existing.name == "n"
         session.add.assert_not_called()
+
+    async def test_insert_scrubs_credentials_from_input_payload(self) -> None:
+        org_id = uuid.uuid4()
+        batch_id = uuid.uuid4()
+        seeded = "ghp_" + ("a" * 40)
+        session = _make_session()
+        with _patch_get_batch_state(None):
+            result = await upsert_batch_state(
+                session,
+                batch_id=batch_id,
+                org_id=org_id,
+                input_payload={"topic": f"use {seeded}", "api_key": "opaque-api-secret"},
+            )
+        stored = result.input_payload
+        assert stored is not None
+        assert seeded not in str(stored)
+        assert "opaque-api-secret" not in str(stored)
+        assert stored["api_key"] == REDACTED_VALUE
+
+    async def test_update_scrubs_credentials_from_input_payload(self) -> None:
+        org_id = uuid.uuid4()
+        batch_id = uuid.uuid4()
+        seeded = "ghp_" + ("a" * 40)
+        existing = VariantBatchState(batch_id=batch_id)
+        session = _make_session()
+        with _patch_get_batch_state(existing):
+            result = await upsert_batch_state(
+                session,
+                batch_id=batch_id,
+                org_id=org_id,
+                input_payload={"token": seeded},
+            )
+        assert result is existing
+        assert existing.input_payload is not None
+        assert seeded not in str(existing.input_payload)
+        assert existing.input_payload["token"] == REDACTED_VALUE
 
     async def test_noop_update_when_fields_omitted(self) -> None:
         batch_id = uuid.uuid4()
