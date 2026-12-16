@@ -483,6 +483,12 @@ def _run_foreground(
 ) -> int:
     import time as time_module
 
+    from farna.core.event_loop_policy import install_windows_selector_event_loop_policy
+
+    # FAR-2346: install the Windows selector loop policy before any loop is
+    # created (the uvicorn loop is created later in the serve function).
+    install_windows_selector_event_loop_policy()
+
     from farna.launcher import initdb as initdb_module
     from farna.launcher import policy, secrets_file
     from farna.launcher import state as state_module
@@ -1509,13 +1515,19 @@ def _serve_api(
     import uvicorn
 
     from farna.api.main import app, set_startup_ready_callback
+    from farna.launcher.platform import is_windows
 
     signalled = threading.Event()
     announce_ready = ready_fd is not None or ready_callback is not None
 
     if announce_ready:
         set_startup_ready_callback(_make_ready_callback(signalled, ready_fd, ready_callback))
-    config = uvicorn.Config(app, host=host, port=port, server_header=False)
+    # FAR-2346: uvicorn 0.36's default loop="auto" explicitly supplies a loop
+    # factory (ProactorEventLoop on win32), overriding the process's
+    # WindowsSelectorEventLoopPolicy that async psycopg requires. loop="none"
+    # returns no factory so Server.run's asyncio.run defers to the installed
+    # policy; POSIX keeps loop="auto" (uvloop).
+    config = uvicorn.Config(app, host=host, port=port, server_header=False, loop="none" if is_windows() else "auto")
     server = uvicorn.Server(config)
     # The entry owns signal handling (SIGINT/SIGTERM must drive the ordered
     # teardown, not uvicorn's own handler).

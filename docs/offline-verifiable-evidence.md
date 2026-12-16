@@ -5,6 +5,10 @@ describes the mechanism that produces and checks it.
 
 The buyer-facing explanation is at https://farna.dev/control/docs/offline-verifiable-evidence.
 
+Auditors can follow the reader-facing page at https://farna.dev/verifier/ for a
+browser-friendly walkthrough of verifying an exported pack and the distribution
+routes; this document remains the engineering reference.
+
 The design rationale for one canonical verifier with many packaging front-ends is
 ADR 073, One canonical evidence verifier, many packaging front-ends
 (`Repos/devtools/adr/073-evidence-verifier-single-implementation.md` in the private
