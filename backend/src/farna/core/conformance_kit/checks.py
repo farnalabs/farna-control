@@ -34,10 +34,11 @@ def canonical_diff(expected: Any, actual: Any, path: str = "") -> tuple[str, ...
         return _canonical_mapping_diff(expected, actual, path)
     if isinstance(expected, list) and isinstance(actual, list):
         return _canonical_sequence_diff(expected, actual, path)
+    diagnostics: list[str] = []
     if expected != actual:
         prefix = f"{path}: " if path else ""
-        return (f"{prefix}expected {expected!r}, got {actual!r}",)
-    return ()
+        diagnostics.append(f"{prefix}expected {expected!r}, got {actual!r}")
+    return tuple(diagnostics)
 
 
 def _canonical_mapping_diff(
@@ -139,11 +140,12 @@ def validate_provenance_record(record: FieldProvenance) -> tuple[str, ...]:
 
 def check_capability_probe(adapter: AdapterUnderTest) -> tuple[str, ...]:
     """Run the closed capability probe against the adapter under test."""
+    diagnostics: list[str] = []
     try:
         run_capability_probe(adapter.manifest, adapter.exercised_capabilities)
     except CapabilityManifestError as exc:
-        return (f"capability_probe: {exc.error_code}: {exc}",)
-    return ()
+        diagnostics.append(f"capability_probe: {exc.error_code}: {exc}")
+    return tuple(diagnostics)
 
 
 def check_governance_envelope_diff(adapter: AdapterUnderTest) -> tuple[str, ...]:
