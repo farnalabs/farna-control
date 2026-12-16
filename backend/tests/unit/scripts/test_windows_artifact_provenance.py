@@ -725,6 +725,25 @@ def test_launcher_contract(launcher_source: str) -> None:
     assert "return FALSE" in launcher_source
 
 
+def test_launcher_path_is_bundle_bin_then_runtime_bin(launcher_source: str) -> None:
+    """FAR-2346: PATH is <bundle>\\bin;<bundle>\\runtime\\bin with no redis or pg entries.
+
+    FAR-2556 moved every bundled PostgreSQL/Redis executable into
+    <bundle>\\bin, so the old composition
+    (redis\\;<bundle>\\pg\\bin;<bundle>\\runtime\\bin) named directories that no
+    longer exist and omitted the directory holding the bundled binaries. Pin
+    the exact composition so reverting to the stale PATH fails this test.
+    """
+    assignments = [line.strip() for line in launcher_source.splitlines() if line.strip().startswith(("wcscpy(path_value,", "wcscat(path_value,"))]
+    assert assignments == [
+        "wcscpy(path_value, bundle_bin_dir);",
+        'wcscat(path_value, L";");',
+        "wcscat(path_value, runtime_bin);",
+    ]
+    assert "redis_dir" not in launcher_source
+    assert "pg_bin" not in launcher_source
+
+
 def test_launcher_command_line_size_includes_fixed_invocation(launcher_source: str) -> None:
     build_start = launcher_source.index("static wchar_t *build_command_line")
     build_end = launcher_source.index("static BOOL build_pythonpath", build_start)
@@ -780,6 +799,44 @@ def test_workflow_contract(workflow_source: str, build_script_source: str) -> No
     assert "Get-Date -AsUTC" in workflow_source
     assert "subject-path: windows-artifacts/windows-native-artifacts.zip" in workflow_source
     assert "--help" in workflow_source
+
+
+def test_staged_launcher_help_check_flattens_multiline_output(workflow_source: str) -> None:
+    """The launcher --help gate flattens PowerShell's line array before matching (FAR-2346).
+
+    ``-notmatch`` over an array filters per line and is truthy whenever any line
+    lacks the product name, so the multi-line help output must be joined first.
+    """
+    step = workflow_step_run(workflow_source, STAGED_RUNTIME_STEP_NAME)
+    assert "$helpText = $help -join" in step
+    assert "($helpText -notmatch 'farna-control')" in step
+    assert "$help -notmatch" not in step
+
+
+def test_build_launcher_help_check_flattens_multiline_output(build_script_source: str) -> None:
+    """build-launcher.ps1's staged --help gate flattens output before matching (FAR-2346).
+
+    ``Test-WindowsStagedRuntime`` runs ``--help`` and the same array-``-notmatch``
+    bug applies: without flattening, any multi-line help output makes the gate
+    throw even when every line is fine. Mirror the workflow assertion.
+    """
+    start = build_script_source.index("function Test-WindowsStagedRuntime")
+    end = build_script_source.index("function Save-ProcessEnvVar", start)
+    function = build_script_source[start:end]
+    assert '$helpText = $help -join "`n"' in function
+    assert "($helpText -notmatch 'Usage')" in function
+    assert "$help -notmatch" not in function
+
+
+def test_launcher_contract_helper_joins_output_before_matching(repo_root: Path) -> None:
+    """FAR-2346: create-windows-launcher.ps1 joins --help output before -notmatch."""
+    helper = (repo_root / "scripts" / "create-windows-launcher.ps1").read_text(encoding="utf-8")
+    assert '$helpText = $helpResult -join "`n"' in helper
+    assert 'if ($helpText -notmatch "\\b$cmd\\b")' in helper
+    assert "if ($helpResult -notmatch" not in helper
+    assert '$doctorHelpText = $doctorHelp -join "`n"' in helper
+    assert "if ($doctorHelpText -notmatch '--report')" in helper
+    assert "if ($doctorHelp -notmatch '--report')" not in helper
 
 
 def test_manifest_round_trip(tmp_path: Path, workflow_source: str) -> None:

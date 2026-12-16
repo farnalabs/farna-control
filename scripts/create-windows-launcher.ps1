@@ -56,9 +56,14 @@ if ($LASTEXITCODE -ne 0) {
     throw "Windows launcher --help failed with exit code ${LASTEXITCODE}: $helpResult"
 }
 
+# PowerShell -notmatch over the captured native output array filters line by
+# line and is truthy whenever any line lacks the pattern (FAR-2346), so flatten
+# the multi-line help into one string before matching.
+$helpText = $helpResult -join "`n"
+
 $missingCommands = @()
 foreach ($cmd in $requiredCommands) {
-    if ($helpResult -notmatch "\b$cmd\b") {
+    if ($helpText -notmatch "\b$cmd\b") {
         $missingCommands += $cmd
     }
 }
@@ -71,7 +76,8 @@ $doctorHelp = & $OutputPath doctor --help 2>&1
 if ($LASTEXITCODE -ne 0) {
     throw "Windows launcher doctor --help failed with exit code ${LASTEXITCODE}: $doctorHelp"
 }
-if ($doctorHelp -notmatch '--report') {
+$doctorHelpText = $doctorHelp -join "`n"
+if ($doctorHelpText -notmatch '--report') {
     throw "Windows launcher doctor command missing --report flag"
 }
 
