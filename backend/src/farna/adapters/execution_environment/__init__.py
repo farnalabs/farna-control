@@ -99,7 +99,16 @@ class RuntimeProviderAdapter:
 
     def probe(self) -> CapabilityProbeResult:
         declared = self.manifest().supported_capabilities
-        observed = frozenset(capability for capability in declared if _capability_available(self._provider, capability))
+        try:
+            observed = frozenset(capability for capability in declared if _capability_available(self._provider, capability))
+        except Exception as exc:
+            return CapabilityProbeResult(
+                port=EXECUTION_ENVIRONMENT_PORT,
+                contract_version=self._contract_version,
+                observed_capabilities=frozenset(),
+                succeeded=False,
+                detail=f"provider capability probe raised {type(exc).__name__}: {exc}",
+            )
         succeeded = bool(observed) or isinstance(self._provider, RuntimeProvider)
         detail = "" if succeeded else "provider exposes no execution-environment capability method"
         return CapabilityProbeResult(
