@@ -926,8 +926,49 @@ def _wrap_sandbox_command_with_log_redirect(wrapped_cmd: str, log_path: str) -> 
     (`PYFAR647 ) > log` never matches the bare delimiter → unterminated
     heredoc → bash exit 2 → the agent never runs). A command that already
     ends with a newline just gains a harmless blank line before the paren.
+
+    This is the POSIX-container-shaped wrap used by E2B/Docker/Kubernetes.
+    A provider that declares ``sandbox_shell_argv`` (the OS-sandboxed local
+    runner) supplies its own shell + log redirect instead — see
+    :func:`_sandbox_command_argv_for_provider`.
     """
     return f"(\n{wrapped_cmd}\n) > {log_path} 2>&1"
+
+
+def _sandbox_map_exec_environment(provider: Any, provider_ref: str, environment: dict[str, str]) -> dict[str, str]:
+    """Let a provider map its logical workspace paths in the command environment.
+
+    Providers that declare ``map_sandbox_env`` (the OS-sandboxed local runner)
+    rewrite ``/home/user/...`` env VALUES to real host workspace paths; all
+    other providers receive the environment unchanged.
+    """
+    mapper = getattr(provider, "map_sandbox_env", None)
+    if callable(mapper):
+        mapped: dict[str, str] = mapper(provider_ref, environment)
+        return mapped
+    return environment
+
+
+def _sandbox_command_argv_for_provider(
+    provider: Any,
+    provider_ref: str,
+    *,
+    wrapped_command: str,
+    raw_command: str,
+    log_path: str,
+) -> list[str]:
+    """Build the exec argv for the dispatch provider.
+
+    A provider that declares ``sandbox_shell_argv`` (the OS-sandboxed local
+    runner) owns both the host shell choice (Windows ``cmd.exe`` vs POSIX
+    ``bash``) and the log redirect into its mapped workspace; every other
+    provider keeps the historical container-shaped ``bash -c`` wrap.
+    """
+    builder = getattr(provider, "sandbox_shell_argv", None)
+    if callable(builder):
+        argv: list[str] = builder(provider_ref, raw_command, log_path=log_path)
+        return argv
+    return ["bash", "-c", wrapped_command]
 
 
 # FAR-296 Phase 3b-3: platform-side resource-cap killer cadence. The killer
@@ -6149,6 +6190,7 @@ async def _sandbox_create_workspace(  # NOSONAR S3776 - one provisioning step; t
     (create AND the backoff sleeps) is bounded and a bound breach fails
     RETRYABLY within the window.
     """
+    from farna.core.pipeline_engine.egress import spec_egress_for_canonical
     from farna.core.runtime_provider import RuntimeProviderError, WorkspaceSpec
 
     _rate_limit_attempt = 0
@@ -6182,7 +6224,12 @@ async def _sandbox_create_workspace(  # NOSONAR S3776 - one provisioning step; t
         image_ref=_route_image_ref or template_id,
         timeout_seconds=int(sandbox_timeout + _SANDBOX_LIFETIME_GRACE_S),
         resource_limits=dict(resource_limits or {}),
-        egress_policy=_egress_resolved.policy,
+        # One explicit allow/deny action for every provider: the canonical
+        # resolution is mapped once through the shared helper into the
+        # WorkspaceSpec dialect ("outbound" = ALLOW, "none" = DENY). The local
+        # OS-sandboxed provider consumes this same value, so dispatch, /test,
+        # and the sandbox_mode capability derivation can never disagree.
+        egress_policy=spec_egress_for_canonical(_egress_resolved.policy),
         workspace_metadata=dict(_metadata),
     )
     try:
@@ -7397,6 +7444,9 @@ class _SandboxPreparedCommand(NamedTuple):
 
     sandbox_envs: dict[str, str]
     wrapped_command: str
+    #: The pre-redirect command (bridge-wrapped) for providers that build their
+    #: own platform shell + log redirect via ``sandbox_shell_argv``.
+    raw_command: str = ""
 
 
 @dataclass(frozen=True)
@@ -7494,10 +7544,16 @@ async def _sandbox_prepare_command(
         run_id=run_id,
         node_id=node_id,
     )
+    sandbox_envs = _sandbox_map_exec_environment(
+        _state.dispatch_provider,
+        _state.sandbox_id or "",
+        sandbox_envs,
+    )
     wrapped_command = _wrap_sandbox_command_with_log_redirect(_bridge_wrapped_command, _SANDBOX_LOG_PATH)
     return _SandboxPreparedCommand(
         sandbox_envs=sandbox_envs,
         wrapped_command=wrapped_command,
+        raw_command=_bridge_wrapped_command,
     )
 
 
@@ -7522,17 +7578,28 @@ async def _sandbox_exec_command(
     watchdog = _runtime.watchdog
     _cmd_start_bound = min(sandbox_timeout, 120)
     _exec_process: Any = None
+    _dispatch_provider = _provider_seams._require_dispatch_provider(_state.dispatch_provider)
+    # FAR-1470: E2B/Docker/Kubernetes use bash, not sh — ``sh`` on the sandbox
+    # image is dash, which has no ``pipefail`` and aborted any
+    # ``set -euo pipefail`` agent command. bash -c (NOT -lc) matches today's env
+    # behaviour exactly. The OS-sandboxed local provider supplies its own
+    # platform shell + mapped log redirect via ``sandbox_shell_argv``.
+    _command_argv = _sandbox_command_argv_for_provider(
+        _dispatch_provider,
+        _state.sandbox_id or "",
+        wrapped_command=_prepared.wrapped_command,
+        raw_command=_prepared.raw_command or _prepared.wrapped_command,
+        log_path=_SANDBOX_LOG_PATH,
+    )
+    _stream_kwargs: dict[str, Any] = {}
+    if getattr(_dispatch_provider, "supports_command_timeout", False):
+        _stream_kwargs["cmd_timeout"] = sandbox_timeout
     _exec_process = await asyncio.wait_for(
-        _provider_seams._require_dispatch_provider(_state.dispatch_provider).exec_command_stream(
+        _dispatch_provider.exec_command_stream(
             _state.sandbox_id or "",
-            # FAR-1470: bash, not sh — ``sh`` on the sandbox image is
-            # dash, which has no ``pipefail`` and aborted any
-            # ``set -euo pipefail`` agent command. bash -c (NOT -lc)
-            # matches today's env behaviour exactly: ``sh -c`` was a
-            # non-login shell inheriting the exec env, and a login
-            # shell would re-source the profile and change PATH.
-            ["bash", "-c", _prepared.wrapped_command],
+            _command_argv,
             environment=_prepared.sandbox_envs,
+            **_stream_kwargs,
         ),
         timeout=_cmd_start_bound,
     )
@@ -9473,8 +9540,12 @@ async def _sandbox_agent_impl(  # NOSONAR S3776 - sandbox root dispatch; delegat
     # PipelineSnapshot.environment_profile_id — consumed at dispatch).
     #  - runner_docker -> the Bundled Runner path (hub-resolved Docker
     #    provider, hardened workspace, streaming exec) — both sandbox modes.
-    #  - local / legacy-inert local_docker -> dispatch-unbound: the typed
-    #    config error propagates (operator re-binds deliberately; the old
+    #  - local -> the provider-mediated path via the OS-sandboxed local
+    #    route (requires an explicit config_json.sandbox.engine setting and a
+    #    discovered MXC executor; fails closed with a typed config error
+    #    otherwise — never a bare host-process fallback).
+    #  - legacy-inert local_docker -> dispatch-unbound: the typed config error
+    #    propagates (operator re-binds deliberately; the old
     #    conformance-context-only binding never silently activates).
     #  - e2b -> the legacy E2B path below, with a LOUD dispatch-time timeout
     #    validation (GraphValidator parity, no silent clamp).
@@ -9490,11 +9561,12 @@ async def _sandbox_agent_impl(  # NOSONAR S3776 - sandbox root dispatch; delegat
     #  and selects NO provider, never a silent fallback.
     #
     # FAR-1051: the route below may carry a HUB-RESOLVED provider
-    # (kubernetes). Pre-bound at function scope — BEFORE route resolution
-    # assigns them — so the provisioning site and the finally-block teardown
-    # reference them directly on every path (FAR-1315 pre-bind pattern). The
-    # runner_docker route returns above, and the e2b/none routes carry no
-    # provider, so only a hub-resolved (kubernetes) route populates them.
+    # (kubernetes, or the OS-sandboxed local provider). Pre-bound at function
+    # scope — BEFORE route resolution assigns them — so the provisioning site
+    # and the finally-block teardown reference them directly on every path
+    # (FAR-1315 pre-bind pattern). The runner_docker route returns above, and
+    # the e2b/none routes carry no provider, so only a hub-resolved
+    # (kubernetes or local) route populates them.
     # Disposal: the dispatch's finally acloses the hub. On the pre-try
     # early-return paths (template / idempotency skips) the route's provider
     # has NOT been used yet — its API client is built lazily on first use —
@@ -9540,10 +9612,11 @@ async def _sandbox_agent_impl(  # NOSONAR S3776 - sandbox root dispatch; delegat
         if _route.profile is not None:
             # FAR-1051: the bound profile's declared provider type drives BOTH
             # the marker attribution and the create / isolation / file-IO
-            # provider resolution below. Only "e2b" and "kubernetes" can reach
-            # this point ("runner_docker" returned above; local/local_docker
-            # raise in route resolution), so the value doubles as the egress
-            # tier name (both are registered in _TIER_ENFORCEMENT).
+            # provider resolution below. Only "e2b", "kubernetes" and the
+            # OS-sandboxed "local" route can reach this point ("runner_docker"
+            # returned above; the legacy-inert "local_docker" raises in route
+            # resolution), so the value doubles as the egress tier name (all
+            # three are registered in _TIER_ENFORCEMENT).
             _resolved_provider = str(_route.provider_type)
             # FAR-1051: the route resolved — and fail-loud VALIDATED — the
             # profile's provider through its hub (kubernetes). Reuse THAT

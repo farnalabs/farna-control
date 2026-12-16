@@ -48,9 +48,9 @@ from datetime import UTC, datetime
 from pathlib import Path, PureWindowsPath
 from typing import IO, Any
 
+from farna.launcher import env_contract
 from farna.launcher import manifest as manifest_module
 from farna.launcher.entry import APP_DB_NAME
-from farna.launcher.env_contract import INSTALL_ROOT_ENV, read_env
 from farna.launcher.env_safety import scrub_os_environment
 from farna.launcher.initdb import _binary
 from farna.launcher.manifest import ManifestSecurityError, ReleaseManifest
@@ -1464,10 +1464,7 @@ _PRESSURE_RESTORE_MANIFEST_NAME = _RESTORE_MANIFEST_NAME
 
 def default_install_root() -> Path:
     """Per-user install root (install.sh's own default + env override)."""
-    from_env = read_env(os.environ, INSTALL_ROOT_ENV)
-    if from_env:
-        return Path(from_env).expanduser()
-    return Path.home() / ".local" / "opt" / "farna-control"
+    return env_contract.default_install_root()
 
 
 def _strip_bundle_prefix(version_text: str) -> str:
