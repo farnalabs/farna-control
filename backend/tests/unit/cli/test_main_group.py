@@ -140,41 +140,31 @@ def test_module_invocation_runs_the_cli() -> None:
 
     Without an ``if __name__ == '__main__'`` guard the module only imports and
     exits 0 silently, so ``modulo.exe start --data-dir ...`` produced no output
-    and no state.json. Pin the real module-invocation path in a subprocess.
+    and no state.json. Click derives the program name from the ``-m`` module
+    path, so the guard must also pin the product name: the launcher's
+    ``modulo.exe --help`` verification checks the usage line contains
+    ``farna-control``. Pin both the invocation and the help usage line in a
+    subprocess.
     """
-    result = subprocess.run(
+    version_result = subprocess.run(
         [sys.executable, "-m", "farna.cli.main", "--version"],
         capture_output=True,
         text=True,
         timeout=300,
         check=False,
     )
-    assert result.returncode == 0, result.stderr
-    assert result.stdout.startswith("farna-control ")
+    assert version_result.returncode == 0, version_result.stderr
+    assert version_result.stdout.startswith("farna-control ")
 
-
-def test_module_invocation_help_uses_product_program_name() -> None:
-    """The Windows launcher verification checks ``modulo.exe --help`` (FAR-2346).
-
-    Click derives the program name from the ``-m`` module path, so without an
-    explicit ``prog_name`` the help prints ``python -m farna.cli.main`` and the
-    launcher's product-name check fails. Pin the help usage line in a subprocess.
-    """
-    result = subprocess.run(
+    help_result = subprocess.run(
         [sys.executable, "-m", "farna.cli.main", "--help"],
         capture_output=True,
         text=True,
         timeout=300,
         check=False,
     )
-    assert result.returncode == 0, result.stderr
-    assert "Usage: farna-control" in result.stdout
-
-
-def test_module_has_main_guard() -> None:
-    """Source-level guard so the module invocation can never revert to a no-op."""
-    source = Path(cli_main.__file__).read_text(encoding="utf-8")
-    assert 'if __name__ == "__main__":\n    cli(prog_name="farna-control")\n' in source
+    assert help_result.returncode == 0, help_result.stderr
+    assert "Usage: farna-control" in help_result.stdout
 
 
 # ---------------------------------------------------------------------------

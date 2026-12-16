@@ -725,6 +725,25 @@ def test_launcher_contract(launcher_source: str) -> None:
     assert "return FALSE" in launcher_source
 
 
+def test_launcher_path_is_bundle_bin_then_runtime_bin(launcher_source: str) -> None:
+    """FAR-2346: PATH is <bundle>\\bin;<bundle>\\runtime\\bin with no redis or pg entries.
+
+    FAR-2556 moved every bundled PostgreSQL/Redis executable into
+    <bundle>\\bin, so the old composition
+    (redis\\;<bundle>\\pg\\bin;<bundle>\\runtime\\bin) named directories that no
+    longer exist and omitted the directory holding the bundled binaries. Pin
+    the exact composition so reverting to the stale PATH fails this test.
+    """
+    assignments = [line.strip() for line in launcher_source.splitlines() if line.strip().startswith(("wcscpy(path_value,", "wcscat(path_value,"))]
+    assert assignments == [
+        "wcscpy(path_value, bundle_bin_dir);",
+        'wcscat(path_value, L";");',
+        "wcscat(path_value, runtime_bin);",
+    ]
+    assert "redis_dir" not in launcher_source
+    assert "pg_bin" not in launcher_source
+
+
 def test_launcher_command_line_size_includes_fixed_invocation(launcher_source: str) -> None:
     build_start = launcher_source.index("static wchar_t *build_command_line")
     build_end = launcher_source.index("static BOOL build_pythonpath", build_start)

@@ -642,15 +642,10 @@ jobs:
           # Mirror the C launcher's build_clean_environment/build_pythonpath: the
           # launcher exports PYTHONHOME=<bundle>\runtime\python, a PYTHONPATH of
           # backend\src + runtime\python\Lib\site-packages + runtime\Lib, and a
-          # PATH whose last entry (runtime\bin) is what puts the staged
-          # python3.dll / python312.dll / VC runtime beside the interpreter.
-          # FAR-2556 moved every bundled PostgreSQL/Redis executable into
-          # <bundle>\bin, so that is the payload directory on PATH; the compiled
-          # launcher still names redis\ and pg\bin there, which no longer exist
-          # (harmless - Windows skips non-existent PATH entries, and the resolver
-          # invokes every bundled binary by absolute path). Aligning that string
-          # belongs to the real Windows boot work (FAR-3124), which owns the C
-          # source.
+          # PATH of <bundle>\bin;<bundle>\runtime\bin (FAR-2346; FAR-2556 moved
+          # every bundled PostgreSQL/Redis executable into <bundle>\bin), with
+          # runtime\bin last so the staged python3.dll / python312.dll / VC
+          # runtime sit beside the interpreter.
           $pythonHome = Join-Path $stage 'runtime/python'
           $pythonPath = (@(
             (Join-Path $stage 'backend/src'),
