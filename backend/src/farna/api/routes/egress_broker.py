@@ -81,7 +81,7 @@ def _verify_broker_token(
     broker = default_egress_broker()
     try:
         claims = broker.verify_token(token, run_id=run_id, audience=EGRESS_AUDIENCE_MODEL)
-        credentials = broker.resolve_host_credentials(token, run_id=run_id, audience=EGRESS_AUDIENCE_MODEL)
+        credentials = dict(claims.host_credentials) if claims.host_credentials_expected else {}
     except EgressTokenDeniedError as exc:
         status_code = status.HTTP_403_FORBIDDEN if exc.reason in {DENIAL_WRONG_RUN, DENIAL_WRONG_AUDIENCE} else status.HTTP_401_UNAUTHORIZED
         raise HTTPException(status_code=status_code, detail=f"{exc.error_code}: {exc.reason}") from exc

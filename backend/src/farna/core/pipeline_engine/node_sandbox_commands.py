@@ -994,6 +994,43 @@ def _build_sandbox_node_envelope(
     }
 
 
+def _host_provider_credentials(
+    *,
+    sandbox_mode: str,
+    runner_bindings: dict[str, str] | None,
+) -> dict[str, str]:
+    host_provider_credentials: dict[str, str] = dict(runner_bindings or {})
+    if sandbox_mode != "script":
+        host_opencode_key = os.environ.get("FARNA_CONTROL_OPENCODE_API_KEY", "")
+        if host_opencode_key:
+            host_provider_credentials.setdefault("FARNA_CONTROL_OPENCODE_API_KEY", host_opencode_key)
+    return host_provider_credentials
+
+
+def _validate_host_provider_credentials(
+    *,
+    sandbox_mode: str,
+    host_provider_credentials: dict[str, str],
+) -> None:
+    unsupported_targets = sorted(name for name in host_provider_credentials if name not in PROVIDER_UPSTREAM_URLS)
+    if unsupported_targets:
+        raise EgressBrokerBindingUnsupportedError(f"runner binding target env var(s) {unsupported_targets} have no mediated egress broker provider endpoint; bind a supported provider credential (for example OPENCODE_API_KEY / OPENAI_API_KEY / ANTHROPIC_API_KEY) or remove the binding")
+    if sandbox_mode == "script" and host_provider_credentials:
+        raise EgressBrokerBindingUnsupportedError("script-mode sandbox cannot receive a runner binding credential (the job container never receives provider keys); remove the runner binding or use a mediated model-capable sandbox")
+
+
+def validate_runner_binding_targets(
+    *,
+    sandbox_mode: str,
+    runner_bindings: dict[str, str] | None,
+) -> None:
+    """Fail closed on unmediable runner bindings before workspace provisioning."""
+    _validate_host_provider_credentials(
+        sandbox_mode=sandbox_mode,
+        host_provider_credentials=_host_provider_credentials(sandbox_mode=sandbox_mode, runner_bindings=runner_bindings),
+    )
+
+
 def _build_sandbox_envs(
     *,
     run_id: str,
@@ -1020,22 +1057,18 @@ def _build_sandbox_envs(
         "FARNA_CONTROL_ORG_ID": org_id,
         "FARNA_CONTROL_INPUT_PAYLOAD": input_json,
     }
-    host_provider_credentials: dict[str, str] = dict(runner_bindings or {})
+    host_provider_credentials = _host_provider_credentials(sandbox_mode=sandbox_mode, runner_bindings=runner_bindings)
     if sandbox_mode != "script":
-        host_opencode_key = os.environ.get("FARNA_CONTROL_OPENCODE_API_KEY", "")
-        if host_opencode_key:
-            host_provider_credentials.setdefault("FARNA_CONTROL_OPENCODE_API_KEY", host_opencode_key)
         sandbox_envs["GITHUB_TOKEN"] = os.environ.get("GITHUB_DOGFOOD_PAT_ALL", "") or os.environ.get("GITHUB_DOGFOOD_PAT_WR", "") or os.environ.get("GITHUB_TOKEN", "")
     sandbox_envs.update(env_vars_extra)
     assert_no_provider_credentials_in_container(
         environment=sandbox_envs,
         secret_values=host_provider_credentials.values(),
     )
-    unsupported_targets = sorted(name for name in host_provider_credentials if name not in PROVIDER_UPSTREAM_URLS)
-    if unsupported_targets:
-        raise EgressBrokerBindingUnsupportedError(f"runner binding target env var(s) {unsupported_targets} have no mediated egress broker provider endpoint; bind a supported provider credential (for example OPENCODE_API_KEY / OPENAI_API_KEY / ANTHROPIC_API_KEY) or remove the binding")
-    if sandbox_mode == "script" and host_provider_credentials:
-        raise EgressBrokerBindingUnsupportedError("script-mode sandbox cannot receive a runner binding credential (the job container never receives provider keys); remove the runner binding or use a mediated model-capable sandbox")
+    _validate_host_provider_credentials(
+        sandbox_mode=sandbox_mode,
+        host_provider_credentials=host_provider_credentials,
+    )
     broker_env = build_container_egress_env(
         run_id=run_id,
         org_id=org_id,

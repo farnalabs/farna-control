@@ -241,6 +241,46 @@ def test_token_without_a_bound_credential_for_selector_returns_503(monkeypatch: 
     assert "requested provider credential is not bound" in response.json()["detail"]
 
 
+def test_token_without_any_bound_credentials_returns_503(monkeypatch: pytest.MonkeyPatch) -> None:
+    broker = _clone_broker()
+    _use_broker(monkeypatch, broker)
+    issued = broker.mint_token(
+        run_id=_RUN_ID,
+        audience=EGRESS_AUDIENCE_MODEL,
+        org_id=_ORG_ID,
+        now=_NOW,
+    )
+
+    response = TestClient(app).post(_BROKER_URL, headers={"Authorization": f"Bearer {issued.token}"})
+
+    assert response.status_code == 503
+    assert "requested provider credential is not bound" in response.json()["detail"]
+
+
+def test_credentials_are_resolved_from_the_single_verification_pass(monkeypatch: pytest.MonkeyPatch) -> None:
+    broker = _clone_broker()
+    issued = broker.mint_token(
+        run_id=_RUN_ID,
+        audience=EGRESS_AUDIENCE_MODEL,
+        org_id=_ORG_ID,
+        host_credentials={"OPENCODE_API_KEY": _PROVIDER_SECRET},
+        now=_NOW,
+    )
+
+    def _fail_resolve(*_args: Any, **_kwargs: Any) -> dict[str, str]:
+        raise AssertionError("resolve_host_credentials must not be called on the route hot path")
+
+    monkeypatch.setattr(broker, "resolve_host_credentials", _fail_resolve)
+    _use_broker(monkeypatch, broker)
+    fake_client = _FakeClient()
+    monkeypatch.setattr(egress_route, "pinned_async_client", AsyncMock(return_value=fake_client))
+
+    response = TestClient(app).post(_BROKER_URL, headers={"Authorization": f"Bearer {issued.token}"})
+
+    assert response.status_code == 200
+    assert fake_client.requests[0]["headers"]["Authorization"] == f"Bearer {_PROVIDER_SECRET}"
+
+
 def test_unsupported_credential_selector_returns_400(monkeypatch: pytest.MonkeyPatch) -> None:
     broker = _clone_broker()
     _use_broker(monkeypatch, broker)

@@ -1958,7 +1958,7 @@ async def run_bundled_runner_node(
             return template_result
         rendered_prompt, rendered_agent_command, input_json = template_result
 
-        from farna.core.pipeline_engine.node_runner import _sandbox_resolve_runner_bindings
+        from farna.core.pipeline_engine.node_runner import _sandbox_resolve_runner_bindings, validate_runner_binding_targets
 
         resolved_runner_bindings = await _sandbox_resolve_runner_bindings(
             agent_id=_parse_uuid(node_def.get("agent_id")),
@@ -1980,6 +1980,10 @@ async def run_bundled_runner_node(
                 "rendered_agent_command": rendered_agent_command,
             },
             secret_values=_provider_secret_values,
+        )
+        validate_runner_binding_targets(
+            sandbox_mode=sandbox_mode,
+            runner_bindings=resolved_runner_bindings,
         )
 
         # DB-atomic dispatch fence (same fenced WHERE as the E2B path).

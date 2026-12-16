@@ -159,7 +159,7 @@ class TestTokenMinting:
         with pytest.raises(ValueError, match="audience must not be empty"):
             broker.mint_token(run_id=_RUN_ID, audience="")
 
-    @pytest.mark.parametrize("ttl", [0, -5, True, 3601, "300"])
+    @pytest.mark.parametrize("ttl", [0, -5, True, 86701, "300"])
     def test_mint_rejects_out_of_range_or_non_integer_ttl(self, ttl: Any) -> None:
         broker = _broker()
         with pytest.raises(ValueError, match="ttl_seconds must be an integer"):
@@ -172,7 +172,9 @@ class TestTokenMinting:
         assert resolve_egress_token_ttl(0) == 900
         assert resolve_egress_token_ttl(60) == 900
         assert resolve_egress_token_ttl(1200) == 1500
-        assert resolve_egress_token_ttl(9999) == 3600
+        assert resolve_egress_token_ttl(7200) == 7500
+        assert resolve_egress_token_ttl(9999) == 10299
+        assert resolve_egress_token_ttl(86400) == 86700
 
 
 class TestTokenDenials:

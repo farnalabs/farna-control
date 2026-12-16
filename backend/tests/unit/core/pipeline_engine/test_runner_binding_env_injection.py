@@ -34,7 +34,8 @@ def _reset_broker():
     reset_default_egress_broker()
 
 
-def test_build_sandbox_envs_issues_broker_token_instead_of_runner_bindings():
+def test_build_sandbox_envs_issues_broker_token_instead_of_runner_bindings(monkeypatch):
+    monkeypatch.delenv("FARNA_CONTROL_OPENCODE_API_KEY", raising=False)
     env = _build_sandbox_envs(
         run_id="run-1",
         pipeline_id="pipe-1",

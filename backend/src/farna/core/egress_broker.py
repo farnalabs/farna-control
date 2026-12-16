@@ -105,8 +105,11 @@ PROVIDER_OPENCODE_IDS: dict[str, tuple[str, ...]] = {
 }
 
 DEFAULT_EGRESS_TOKEN_TTL_SECONDS = 900
-MAX_EGRESS_TOKEN_TTL_SECONDS = 3600
 EGRESS_TOKEN_TTL_GRACE_SECONDS = 300
+#: Sandbox dispatch timeouts are capped by ``SAQ_RUN_TIMEOUT`` (max 86400s);
+#: the token lifetime must cover that timeout plus the expiry grace so a
+#: legitimate long-running sandbox never gets 401s mid-run with no refresh.
+MAX_EGRESS_TOKEN_TTL_SECONDS = 86_400 + EGRESS_TOKEN_TTL_GRACE_SECONDS
 
 _TOKEN_PREFIX = "fecb1_"
 _PAYLOAD_VERSION = 1

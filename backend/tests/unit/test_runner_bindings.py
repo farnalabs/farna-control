@@ -149,8 +149,9 @@ class TestErrorCodeMapping:
         assert SandboxTierRefusedError.__name__ == "SandboxTierRefusedError"
 
 
-def test_precedence_runner_bindings_stay_host_side_behind_broker_token() -> None:
+def test_precedence_runner_bindings_stay_host_side_behind_broker_token(monkeypatch: pytest.MonkeyPatch) -> None:
     """Runner bindings never enter the container; the node env_vars_extra still wins."""
+    monkeypatch.delenv("FARNA_CONTROL_OPENCODE_API_KEY", raising=False)
     from farna.core.egress_broker import (
         EGRESS_BROKER_TOKEN_ENV,
         EgressBrokerBindingUnsupportedError,

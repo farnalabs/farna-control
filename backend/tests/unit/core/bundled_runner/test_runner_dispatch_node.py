@@ -431,6 +431,47 @@ async def test_run_bundled_runner_node_rejects_seeded_provider_key_before_exec(p
     assert not provider.stream_environments
 
 
+async def test_run_bundled_runner_node_refuses_script_mode_binding_before_provisioning(patch_node_runner, monkeypatch) -> None:
+    """Script-mode runner bindings fail closed before any workspace is created."""
+    import farna.core.pipeline_engine.node_runner as nrm
+    from farna.core.egress_broker import EgressBrokerBindingUnsupportedError
+
+    monkeypatch.setattr(
+        nrm,
+        "_sandbox_resolve_runner_bindings",
+        AsyncMock(return_value={"OPENCODE_API_KEY": "binding-key"}),
+    )
+    provider = _FakeProvider()
+    cfg = _config(
+        sandbox_mode="script",
+        node_def={"node_id": "node-1", "agent_id": str(uuid.uuid4()), "capability_scope": {}},
+    )
+    with pytest.raises(EgressBrokerBindingUnsupportedError, match="script-mode sandbox"):
+        await runner_dispatch.run_bundled_runner_node(_state(), cfg, _route(provider))
+    assert not provider.created
+
+
+async def test_run_bundled_runner_node_refuses_unmediated_binding_before_provisioning(patch_node_runner, monkeypatch) -> None:
+    """Unsupported runner-binding targets fail closed before any workspace is created."""
+    import farna.core.pipeline_engine.node_runner as nrm
+    from farna.core.egress_broker import EgressBrokerBindingUnsupportedError
+
+    monkeypatch.setattr(
+        nrm,
+        "_sandbox_resolve_runner_bindings",
+        AsyncMock(return_value={"CUSTOM_SECRET": "binding-key"}),
+    )
+    provider = _FakeProvider()
+    cfg = _config(
+        sandbox_mode="llm",
+        agent_prompt_template="Hello {{ input.q }}",
+        node_def={"node_id": "node-1", "agent_id": str(uuid.uuid4()), "capability_scope": {}},
+    )
+    with pytest.raises(EgressBrokerBindingUnsupportedError, match="no mediated egress broker provider endpoint"):
+        await runner_dispatch.run_bundled_runner_node(_state(), cfg, _route(provider))
+    assert not provider.created
+
+
 async def test_run_llm_mode_happy_path(patch_node_runner) -> None:
     cfg = _config(sandbox_mode="llm", agent_prompt_template="Hello {{ input.q }}")
     out = await runner_dispatch.run_bundled_runner_node(_state(), cfg, _route())

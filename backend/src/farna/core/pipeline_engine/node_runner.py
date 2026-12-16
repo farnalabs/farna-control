@@ -473,6 +473,7 @@ from farna.core.pipeline_engine.node_sandbox_commands import _secret_ref_re as _
 from farna.core.pipeline_engine.node_sandbox_commands import _set_envelope_sentinels as _set_envelope_sentinels  # noqa: PLC0414 - explicit re-export
 from farna.core.pipeline_engine.node_sandbox_commands import _wait_command_with_exec_process as _wait_command_with_exec_process  # noqa: PLC0414 - explicit re-export
 from farna.core.pipeline_engine.node_sandbox_commands import resolve_env_var_refs as resolve_env_var_refs  # noqa: PLC0414 - explicit re-export
+from farna.core.pipeline_engine.node_sandbox_commands import validate_runner_binding_targets as validate_runner_binding_targets  # noqa: PLC0414 - explicit re-export
 from farna.core.pipeline_engine.retry_policy import NO_OUTPUT_TRANSIENT_SIGNAL_ATTR
 from farna.core.pipeline_engine.sandbox_errors import (
     SandboxNodeFailedError as SandboxNodeFailedError,  # noqa: PLC0414 - explicit re-export
