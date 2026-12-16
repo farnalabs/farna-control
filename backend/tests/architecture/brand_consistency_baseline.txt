@@ -1050,6 +1050,12 @@ backend/tests/docker/test_two_runners_capacity_e2e.py	1
 # `urn:problem:modulo:*` namespace as FAR-2992), not brand copy.
 backend/tests/unit/scim/test_scim_media_and_errors.py	1
 
+# Added by FAR-3370 (core adapter boundary): the boundary architecture test pins
+# the frozen import-linter contract name `core-does-not-import-modulo-cloud`
+# (declared in backend/.importlinter and already baselined there) - an internal
+# identifier, not brand copy. Count frozen at the one occurrence in that test.
+backend/tests/architecture/test_core_adapter_boundary.py	1
+
 # Added for the five-layer flag-model composition test: `urn:problem:modulo:`
 # is the RFC 9457 internal problem-type namespace pinned on the wire (the same
 # frozen `urn:problem:modulo:*` namespace as FAR-2992), not brand copy.
