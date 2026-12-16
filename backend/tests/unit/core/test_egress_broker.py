@@ -45,7 +45,6 @@ from farna.core.egress_broker import (
     is_provider_credential_env_name,
     reset_default_egress_broker,
     resolve_egress_token_ttl,
-    select_provider_credential,
 )
 
 _ORG_ID = "11111111-1111-1111-1111-111111111111"
@@ -494,18 +493,6 @@ class TestProxyHelpers:
         assert set(multi["provider"]) == {"openai", "anthropic"}
         assert multi["provider"]["openai"]["options"]["baseURL"] == "http://b/proxy/OPENAI_API_KEY/v1"
         assert multi["provider"]["anthropic"]["options"]["baseURL"] == "http://b/proxy/ANTHROPIC_API_KEY/v1"
-
-    def test_select_provider_credential_prefers_known_provider_names(self) -> None:
-        selected = select_provider_credential(
-            {"OPENAI_API_KEY": "openai-key", "OPENCODE_API_KEY": "opencode-key", "ANTHROPIC_API_KEY": "anthropic-key"},
-        )
-        assert selected == ("OPENCODE_API_KEY", "opencode-key")
-
-        assert select_provider_credential({"CUSTOM": "not-provider", "OPENAI_API_KEY": "openai-key"}) == ("OPENAI_API_KEY", "openai-key")
-        assert select_provider_credential({"MISTRAL_API_KEY": "mistral-key"}) == ("MISTRAL_API_KEY", "mistral-key")
-        assert select_provider_credential({"CUSTOM": "not-provider"}) is None
-        assert select_provider_credential({"COHERE_API_KEY": "unmapped-provider"}) is None
-        assert select_provider_credential({"OPENAI_API_KEY": ""}) is None
 
 
 class TestResolveBrokerBaseUrl:

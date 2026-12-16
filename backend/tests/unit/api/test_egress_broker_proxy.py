@@ -273,7 +273,7 @@ def test_multi_credential_token_routes_each_selector_to_its_own_provider(monkeyp
     client = TestClient(app)
 
     opener = client.post(_broker_url("OPENCODE_API_KEY"), headers={"Authorization": f"Bearer {issued.token}"})
-    anthropic = client.post(_broker_url("ANTHROPIC_API_KEY"), headers={"Authorization": f"Bearer {issued.token}"})
+    anthropic = client.post(_broker_url("ANTHROPIC_API_KEY"), headers={"x-api-key": issued.token})
 
     assert opener.status_code == 200
     assert anthropic.status_code == 200
@@ -353,7 +353,8 @@ def test_upstream_failure_returns_502_and_closes_client(monkeypatch: pytest.Monk
     assert fake_client.closed is True
 
 
-def test_anthropic_credential_uses_x_api_key_and_provider_endpoint(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_anthropic_client_sends_broker_token_in_x_api_key_and_gets_provider_key(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Real Anthropic client shape: broker token in x-api-key, no Authorization header."""
     broker = _clone_broker()
     _use_broker(monkeypatch, broker)
     issued = broker.mint_token(
@@ -366,14 +367,34 @@ def test_anthropic_credential_uses_x_api_key_and_provider_endpoint(monkeypatch: 
     fake_client = _FakeClient()
     monkeypatch.setattr(egress_route, "pinned_async_client", AsyncMock(return_value=fake_client))
 
-    response = TestClient(app).post(_broker_url("ANTHROPIC_API_KEY"), headers={"Authorization": f"Bearer {issued.token}"})
+    response = TestClient(app).post(
+        f"/api/v1/egress/broker/{_RUN_ID}/proxy/ANTHROPIC_API_KEY/v1/messages",
+        headers={"x-api-key": issued.token, "anthropic-version": "2023-06-01"},
+        content=b'{"model":"claude","messages":[]}',
+    )
 
     assert response.status_code == 200
     request = fake_client.requests[0]
-    assert request["url"] == "https://api.anthropic.com/v1/chat/completions"
+    assert request["url"] == "https://api.anthropic.com/v1/messages"
     assert request["headers"]["x-api-key"] == "sk-ant-secret"
     assert request["headers"]["anthropic-version"] == "2023-06-01"
     assert "Authorization" not in request["headers"]
+    assert issued.token not in str(request["headers"])
+
+
+@pytest.mark.parametrize("x_api_key", ["", "   ", "not-a-broker-token", "fecb1_forged"])
+def test_invalid_x_api_key_token_is_denied_as_invalid_and_recorded(
+    monkeypatch: pytest.MonkeyPatch,
+    x_api_key: str,
+) -> None:
+    broker = _clone_broker()
+    _use_broker(monkeypatch, broker)
+
+    response = TestClient(app).post(_broker_url("ANTHROPIC_API_KEY"), headers={"x-api-key": x_api_key})
+
+    assert response.status_code == 401
+    assert DENIAL_INVALID_TOKEN in response.json()["detail"]
+    assert [denial.reason for denial in broker._denials] == [DENIAL_INVALID_TOKEN]
 
 
 @pytest.mark.parametrize("path", ["v1/../secret", "v1//chat", "", "v1/chat?x=1", "v1/chat x"])

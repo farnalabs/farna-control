@@ -34,14 +34,12 @@ from farna.core.egress_metrics import record_broker_token_denied
 _log = logging.getLogger(__name__)
 
 __all__ = [
-    "EGRESS_TOKEN_DENIAL_REASONS",
     "PROVIDER_OPENCODE_IDS",
     "PROVIDER_UPSTREAM_URLS",
     "build_egress_broker_proxy_base_url",
     "build_opencode_egress_config",
     "inspect_container_snapshot_for_provider_credentials",
     "reset_default_egress_broker",
-    "select_provider_credential",
 ]
 
 EGRESS_AUDIENCE_MODEL = "model-egress"
@@ -118,14 +116,6 @@ DENIAL_INVALID_TOKEN = "invalid_token"
 DENIAL_EXPIRED = "expired"
 DENIAL_WRONG_RUN = "wrong_run"
 DENIAL_WRONG_AUDIENCE = "wrong_audience"
-EGRESS_TOKEN_DENIAL_REASONS: frozenset[str] = frozenset(
-    {
-        DENIAL_INVALID_TOKEN,
-        DENIAL_EXPIRED,
-        DENIAL_WRONG_RUN,
-        DENIAL_WRONG_AUDIENCE,
-    }
-)
 ERROR_CODE_PROVIDER_CREDENTIAL_IN_CONTAINER = "egress.provider_credential_in_container"
 ERROR_CODE_BROKER_UNAVAILABLE = "egress.broker_unavailable"
 ERROR_CODE_TOKEN_DENIED = "egress.broker_token_denied"
@@ -744,22 +734,6 @@ def build_egress_broker_proxy_base_url(run_id: str | uuid.UUID, base_url: str) -
     base = _required_text(base_url, "base_url").rstrip("/")
     path = EGRESS_BROKER_PROXY_PATH_TEMPLATE.format(run_id=quote(run_value, safe=""))
     return f"{base}{path}"
-
-
-def select_provider_credential(credentials: Mapping[str, str]) -> tuple[str, str] | None:
-    """Pick the host-side provider credential to inject for a mediated call.
-
-    Only credentials with a mediated direct-provider endpoint are eligible; an
-    arbitrary binding target or unsupported provider name is never forwarded to
-    an upstream provider. Returns ``(env_name, value)`` or ``None``.
-    """
-    cleaned = {str(key): str(value) for key, value in credentials.items() if value and str(key) in PROVIDER_UPSTREAM_URLS}
-    for name in _CREDENTIAL_PRIORITY:
-        if name in cleaned:
-            return name, cleaned[name]
-    for name in sorted(cleaned):
-        return name, cleaned[name]
-    return None
 
 
 def build_opencode_egress_config(

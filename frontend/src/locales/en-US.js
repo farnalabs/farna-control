@@ -1867,7 +1867,7 @@ export default {
       "watch_globs": "Watch Globs",
       "env_vars": "Env Vars",
       "runner_bindings": "Runner Bindings",
-      "runner_bindings_help": "Inject a Model Backend credential into this agent's runner env (configure once, reuse everywhere). The node's Env Vars still win.",
+      "runner_bindings_help": "Route this agent's model calls through the host-side egress broker using a Model Backend credential (configure once, reuse everywhere). The credential never enters the runner environment; the node's Env Vars still win for other non-provider variables.",
       "runner_bindings_none": "No runner bindings on this agent.",
       "runner_bindings_backend": "Model backend",
       "runner_bindings_backend_placeholder": "Backend",

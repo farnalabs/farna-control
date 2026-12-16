@@ -2,13 +2,15 @@
 
 URL: ``POST /api/v1/egress/broker/{run_id}/proxy/{credential_env}/{upstream_path:path}``
 
-Auth: the ``Authorization: Bearer <token>`` header carries the opaque,
-short-lived, per-run broker token minted by :mod:`farna.core.egress_broker`
-(EGRESS-01). The token is verified against the run id in the path and the
-``model-egress`` audience, and against expiry; a token replayed from another
-run, presented for the wrong audience or expired is denied and recorded
-(EGRESS-05). On success the handler resolves the host-side provider credential
-sealed inside the token and injects it on the outbound request to the provider
+Auth: the opaque, short-lived, per-run broker token minted by
+:mod:`farna.core.egress_broker` (EGRESS-01) is presented in the
+``Authorization: Bearer <token>`` header, or in the ``x-api-key`` header for
+providers whose SDK authenticates that way (Anthropic — OpenCode sends the
+configured ``apiKey`` there). The token is verified against the run id in the
+path and the ``model-egress`` audience, and against expiry; a token replayed
+from another run, presented for the wrong audience or expired is denied and
+recorded (EGRESS-05). On success the handler resolves the host-side provider
+credential sealed inside the token and injects it on the outbound request to the provider
 endpoint — the provider key never enters the job container. The upstream call
 is made through the SSRF-pinned client so the destination is validated and
 pinned.
@@ -47,23 +49,35 @@ _SAFE_UPSTREAM_PATH = re.compile(r"^[A-Za-z0-9._~:/-]+$")
 _SAFE_CREDENTIAL_SELECTOR = re.compile(r"^[A-Za-z0-9_]+$")
 
 
-def _extract_bearer_token(authorization: str | None) -> str:
-    """Extract the bearer token, returning "" so an empty token is denied + recorded."""
-    if not authorization:
-        return ""
-    scheme, _, credentials = authorization.partition(" ")
-    if scheme.lower() != "bearer":
-        return ""
-    return credentials.strip()
+def _extract_broker_token(authorization: str | None, x_api_key: str | None) -> str:
+    """Extract the broker token from Authorization: Bearer or x-api-key.
+
+    Anthropic SDK clients (including OpenCode's ``anthropic`` provider) send
+    their configured API key in ``x-api-key``, while other providers send a
+    bearer token in ``Authorization``. Both carry the same opaque broker token
+    and are verified identically; the token falls back to ``x-api-key`` when
+    ``Authorization`` carries no non-empty bearer token, and an absent or empty
+    token returns "" so the verification path denies and records it.
+    """
+    if authorization:
+        scheme, _, credentials = authorization.partition(" ")
+        if scheme.lower() == "bearer":
+            token = credentials.strip()
+            if token:
+                return token
+    if x_api_key:
+        return x_api_key.strip()
+    return ""
 
 
 def _verify_broker_token(
     authorization: str | None,
+    x_api_key: str | None,
     *,
     run_id: str,
 ) -> tuple[str, EgressTokenClaims, dict[str, str]]:
     """Verify the presented broker token and resolve host-side credentials."""
-    token = _extract_bearer_token(authorization)
+    token = _extract_broker_token(authorization, x_api_key)
     broker = default_egress_broker()
     try:
         claims = broker.verify_token(token, run_id=run_id, audience=EGRESS_AUDIENCE_MODEL)
@@ -145,9 +159,10 @@ async def proxy_model_egress(
     upstream_path: str,
     request: Request,
     authorization: str | None = Header(default=None),
+    x_api_key: str | None = Header(default=None, alias="x-api-key"),
 ) -> StreamingResponse:
     """Mediate one model call: verify the run token and inject the selected host credential."""
-    _token, claims, credentials = _verify_broker_token(authorization, run_id=run_id)
+    _token, claims, credentials = _verify_broker_token(authorization, x_api_key, run_id=run_id)
     bind_audit_org(request, claims.org_id)
     bind_audit_actor_source(request, "egress_broker_token")
     if not _SAFE_CREDENTIAL_SELECTOR.match(credential_env) or credential_env not in PROVIDER_UPSTREAM_URLS:
