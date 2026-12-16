@@ -453,7 +453,22 @@ class TestUpdateCompositeTemplateCommit:
                 template.sub_pipeline_graph_json = graph
             return template
 
+        transaction_state = {"active": False, "refresh_saw_active": False}
+        begin_cm = MagicMock()
+
+        async def _enter() -> None:
+            transaction_state["active"] = True
+
+        async def _exit(*_args: object) -> bool:
+            transaction_state["active"] = False
+            return False
+
+        begin_cm.__aenter__ = AsyncMock(side_effect=_enter)
+        begin_cm.__aexit__ = AsyncMock(side_effect=_exit)
+        mock_session.begin = MagicMock(return_value=begin_cm)
+
         async def _refresh(instance: object) -> None:
+            transaction_state["refresh_saw_active"] = bool(transaction_state["active"])
             if isinstance(instance, _ExpiredCompositeTemplate):
                 instance._refreshed = True
                 instance._updated_at = db_updated_at
@@ -478,6 +493,10 @@ class TestUpdateCompositeTemplateCommit:
         assert read_resp.status_code == 200, read_resp.text
         assert read_resp.json()["sub_pipeline_graph_json"] == new_graph
         mock_session.refresh.assert_awaited()
+        # Pin the refresh INSIDE the active transaction: a post-commit refresh
+        # raises on the real autobegin=False session (500), so the fix only
+        # works while the transaction is open.
+        assert transaction_state["refresh_saw_active"] is True
         emit.assert_awaited_once()
         assert emit.await_args.kwargs["payload"]["outcome"] == "success"
 
