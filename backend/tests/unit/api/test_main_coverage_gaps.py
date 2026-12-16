@@ -1044,6 +1044,25 @@ def test_boot_migration_skip_env_ignores_falsy_values(value: str, monkeypatch: p
 
 
 @pytest.mark.anyio
+async def test_alignment_report_fails_open_on_unexpected_error(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """ADR 072 Decision 6: an unexpected alignment error is not-ahead, never a boot failure."""
+
+    def _boom(_url: str) -> alignment.AlignmentReport:
+        raise RuntimeError("unexpected alignment failure")
+
+    monkeypatch.setattr("farna.db.alignment.evaluate_alignment", _boom)
+
+    with caplog.at_level(logging.WARNING, logger="farna.api.main"):
+        report = await _REAL_ALIGNMENT_REPORT(_make_settings())
+
+    assert report is None
+    assert "startup.alignment_check_failed" in caplog.text
+
+
+@pytest.mark.anyio
 async def test_run_migrations_skips_when_database_is_ahead(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
