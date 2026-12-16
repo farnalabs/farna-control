@@ -82,6 +82,40 @@ def store(engine: AsyncEngine) -> RunEventStore:
     return RunEventStore(async_sessionmaker(engine, expire_on_commit=False))
 
 
+@pytest.fixture
+def autobegin_false_store(engine: AsyncEngine) -> RunEventStore:
+    """Store on a session factory matching production (``autobegin=False``)."""
+    return RunEventStore(async_sessionmaker(engine, expire_on_commit=False, autobegin=False))
+
+
+async def test_autobegin_false_factory_runs_append_max_seq_and_read_since(autobegin_false_store: RunEventStore) -> None:
+    """Regression FAR-3445: the API/executor factories are ``autobegin=False``."""
+    run_id = uuid.uuid4()
+    await autobegin_false_store.append_batch([_event(run_id, 1), _event(run_id, 2)])
+
+    assert await autobegin_false_store.max_seq(run_id) == 2
+    page = await autobegin_false_store.read_since(run_id, 1)
+
+    assert [event.seq for event in page.events] == [2]
+    assert not page.cursor_expired
+
+
+async def test_autobegin_false_factory_max_seq_starts_a_transaction(autobegin_false_store: RunEventStore) -> None:
+    """``max_seq`` on an empty run must not raise outside a transaction."""
+    run_id = uuid.uuid4()
+    await autobegin_false_store.append_batch([_event(run_id, 1)])
+
+    assert await autobegin_false_store.max_seq(run_id) == 1
+
+
+async def test_autobegin_false_factory_read_since_empty_starts_a_transaction(autobegin_false_store: RunEventStore) -> None:
+    """An empty first read still executes SQL, so it needs its own transaction."""
+    page = await autobegin_false_store.read_since(uuid.uuid4(), 0)
+
+    assert not page.events
+    assert not page.cursor_expired
+
+
 # ---------------------------------------------------------------------------
 # Durable replay survives the process
 # ---------------------------------------------------------------------------

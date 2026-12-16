@@ -3,7 +3,7 @@
 import asyncio
 import logging
 import uuid
-from typing import Any
+from typing import Any, Literal
 
 from fastapi import Depends, HTTPException, status
 from fastapi.responses import JSONResponse
@@ -24,7 +24,7 @@ from farna.api.routes.admin_assistant import (
     get_user_skills,
 )
 from farna.api.routes.auth import PasswordChangeResponse, mint_password_change_response
-from farna.auth.dependencies import get_current_tenant_user
+from farna.auth.dependencies import get_current_tenant_user, get_current_tenant_user_or_api_key
 from farna.auth.jwt import TenantPrincipal
 from farna.auth.passwords import hash_password, validate_password_strength, verify_password
 from farna.auth.permissions import ASSISTANT_USE_PERMISSION
@@ -33,11 +33,17 @@ from farna.core.assistant.context_source_service import (
     ContextSourceResponseItem,
 )
 from farna.core.audit_coverage import audited
+from farna.core.feature_visibility import (
+    VISIBILITY_INHERIT,
+    is_known_feature_flag,
+    normalize_feature_visibility_preferences,
+)
 from farna.core.hitl_email_alerts import normalize_hitl_email_prefs
 from farna.core.principals import is_service_account
 from farna.db.crud.account import (
     AccountNotFoundError,
     get_account_by_id,
+    set_feature_visibility_preference,
     set_hitl_email_preference,
     update_account_preferences,
 )
@@ -240,6 +246,92 @@ async def update_hitl_email_preferences(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=_MSG_ACCOUNT_NOT_FOUND) from None
 
     return _hitl_email_pref_payload(merged)
+
+
+# ── User-level sidebar feature-visibility preferences ──────────────────
+
+
+class FeatureVisibilityResponse(BaseModel):
+    """Canonical view of the caller's own sidebar feature-visibility preferences.
+
+    Only valid stored entries are returned; an absent entry means inherit (the
+    client falls back to the organisation default). This is a personal
+    preference only: it never changes whether a feature is allowed, only
+    whether it appears in the person's sidebar.
+    """
+
+    preferences: dict[str, str] = Field(default_factory=dict)
+
+
+class FeatureVisibilityUpdate(BaseModel):
+    """PUT body for one feature-visibility preference.
+
+    ``hide`` and ``show`` are the two explicit states; ``inherit`` clears the
+    stored entry so the organisation default applies again.
+    """
+
+    value: Literal["hide", "show", "inherit"]
+
+
+def _feature_visibility_payload(preferences: Any) -> dict[str, Any]:
+    """Normalise the stored ``feature_visibility`` preference block to the API shape."""
+    return {"preferences": normalize_feature_visibility_preferences(preferences)}
+
+
+# A new read accepts an ``mk_`` org API key (the read-credential guard requires
+# a new read to be mk_-capable unless it is genuinely public), but the payload
+# is still the caller's OWN preferences and a service-principal account is
+# refused as unknown by ``_require_human_account`` below.
+@router.get("/me/feature-visibility", response_model=FeatureVisibilityResponse)
+@handle_db_errors("me.get_feature_visibility")
+async def get_feature_visibility(
+    current_user: TenantPrincipal = Depends(get_current_tenant_user_or_api_key),
+    session: AsyncSession = Depends(get_db_session),
+) -> dict[str, Any]:
+    """Return the caller's own sidebar feature-visibility preferences (absent = inherit)."""
+    async with session.begin():
+        account = await get_account_by_id(session, current_user.account_id)
+
+    account = _require_human_account(account)
+    return _feature_visibility_payload(account.preferences)
+
+
+@router.put(
+    "/me/feature-visibility/{flag_name}",
+    response_model=FeatureVisibilityResponse,
+    dependencies=[Depends(audited("feature_visibility_preferences_updated", "user_settings", principal_dep=get_current_tenant_user))],
+)
+@handle_db_errors("me.update_feature_visibility")
+async def update_feature_visibility(
+    flag_name: str,
+    req: FeatureVisibilityUpdate,
+    current_user: TenantPrincipal = Depends(get_current_tenant_user),
+    session: AsyncSession = Depends(get_db_session),
+) -> dict[str, Any]:
+    """Persist one sidebar feature-visibility preference for the caller's own account.
+
+    The preference is recorded even when the feature is currently off,
+    unavailable, disallowed or not licensed for the organisation: the personal
+    layer never changes whether a feature is allowed, so a stored preference is
+    simply remembered and stays inert until the feature becomes available. Use
+    ``inherit`` to clear the entry and return to the organisation default. An
+    unknown flag name returns 404.
+    """
+    if not is_known_feature_flag(flag_name):
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Unknown feature flag: {flag_name}")
+    stored_value: str | None = None if req.value == VISIBILITY_INHERIT else req.value
+    try:
+        async with session.begin():
+            merged = await set_feature_visibility_preference(
+                session,
+                current_user.account_id,
+                flag_name=flag_name,
+                value=stored_value,
+            )
+    except AccountNotFoundError:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=_MSG_ACCOUNT_NOT_FOUND) from None
+
+    return _feature_visibility_payload(merged)
 
 
 @router.put(

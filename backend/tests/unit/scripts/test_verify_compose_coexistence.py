@@ -213,7 +213,7 @@ def test_reconnect_reads_events_from_a_client_relative_cursor(tmp_path: Path) ->
     assert recorded.evidence["to_events_count"] == 2
 
 
-def test_reconnect_assertion_is_green_only_when_to_replays_events(tmp_path: Path) -> None:
+def test_reconnect_assertion_fails_when_to_replays_no_events(tmp_path: Path) -> None:
     rehearsal = _base_rehearsal(tmp_path)
     rehearsal._seeded = {"inflight_run_id": "run-1"}
     rehearsal.read_run_events = lambda *a, **k: []  # type: ignore[method-assign]
@@ -221,10 +221,38 @@ def test_reconnect_assertion_is_green_only_when_to_replays_events(tmp_path: Path
     rehearsal.assert_events_across_reconnect("to-token", [{"seq": 3, "event_type": "started"}])
 
     recorded = rehearsal.result[-1]
-    # C is expected to fail today; with no TO events the observed status is FAIL,
-    # which *matches* the expectation (expected=fail).
+    assert recorded.expected == "pass"
     assert recorded.status == "FAIL"
+    assert recorded.matches_expectation is False
+
+
+def test_reconnect_assertion_passes_when_to_replays_events(tmp_path: Path) -> None:
+    rehearsal = _base_rehearsal(tmp_path)
+    rehearsal._seeded = {"inflight_run_id": "run-1"}
+    rehearsal.read_run_events = lambda *a, **k: [{"seq": 1, "event_type": "started"}]  # type: ignore[method-assign]
+
+    rehearsal.assert_events_across_reconnect("to-token", [{"seq": 1, "event_type": "started"}])
+
+    recorded = rehearsal.result[-1]
+    assert recorded.expected == "pass"
+    assert recorded.status == "PASS"
     assert recorded.matches_expectation is True
+    assert recorded.evidence["to_events_count"] == 1
+
+
+def test_reconnect_assertion_records_failure_on_a_500_response(tmp_path: Path) -> None:
+    rehearsal = _base_rehearsal(tmp_path)
+    rehearsal._seeded = {"inflight_run_id": "run-1"}
+    rehearsal._curl = lambda *a, **k: (500, {"detail": "session outside transaction"}, "body")  # type: ignore[method-assign]
+
+    rehearsal.assert_events_across_reconnect("to-token", [{"seq": 1, "event_type": "started"}])
+
+    recorded = rehearsal.result[-1]
+    assert recorded.expected == "pass"
+    assert recorded.status == "FAIL"
+    assert recorded.matches_expectation is False
+    assert "HTTP 500" in recorded.detail
+    assert "HTTP 500" in recorded.evidence["read_error"]
 
 
 # --------------------------------------------------------------------------
@@ -321,11 +349,12 @@ def test_matrix_passes_only_when_every_assertion_matches_its_expectation() -> No
 
 def test_report_renders_each_assertion_and_the_verdict() -> None:
     meta = {"from_image": "a", "from_version": "1", "to_image": "b", "to_version": "2", "compose_file": "c", "project_name": "p", "from_port": 1, "to_port": 2, "host": "h"}
-    matrix = render_matrix([_assertion("A-from-serves", "pass", "PASS"), _assertion("C-events-across-reconnect", "fail", "FAIL")], meta)
+    matrix = render_matrix([_assertion("A-from-serves", "pass", "PASS"), _assertion("C-events-across-reconnect", "pass", "PASS")], meta)
     report = render_report(matrix)
     assert "A-from-serves" in report
     assert "C-events-across-reconnect" in report
     assert "All expectations matched: True" in report
+    assert "expected red" not in report
 
 
 def test_final_evidence_redacts_matrix_and_report(tmp_path: Path) -> None:

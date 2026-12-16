@@ -107,7 +107,16 @@ def build_execution_environment_probe(
 ) -> CapabilityProbeResult:
     """Probe *provider* for the execution-environment capabilities it observes."""
     resolved_manifest = manifest if manifest is not None else build_execution_environment_manifest(provider, adapter_identity=execution_environment_provider_identity(provider), contract_version=contract_version)
-    observed = frozenset(capability for capability in resolved_manifest.supported_capabilities if _capability_available(provider, capability))
+    try:
+        observed = frozenset(capability for capability in resolved_manifest.supported_capabilities if _capability_available(provider, capability))
+    except Exception as exc:
+        return CapabilityProbeResult(
+            port=EXECUTION_ENVIRONMENT_PORT,
+            contract_version=contract_version,
+            observed_capabilities=frozenset(),
+            succeeded=False,
+            detail=f"provider capability probe raised {type(exc).__name__}: {exc}",
+        )
     succeeded = bool(observed) or isinstance(provider, RuntimeProvider)
     detail = "" if succeeded else "provider exposes no execution-environment capability method"
     return CapabilityProbeResult(

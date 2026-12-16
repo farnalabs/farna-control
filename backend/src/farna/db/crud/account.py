@@ -33,6 +33,13 @@ _logger = logging.getLogger(__name__)
 # one literal, ONE writer of the block (:func:`set_hitl_email_preference`).
 PREFERENCE_KEY = "hitl_email"
 
+# Key under ``Account.preferences`` holding the per-account sidebar
+# feature-visibility preferences (a map of feature-flag name to ``"hide"`` or
+# ``"show"``; an absent entry means inherit). Stored on the ACCOUNT, not the
+# org membership, so a preference follows the account across organisations.
+# One literal, ONE writer of the block (:func:`set_feature_visibility_preference`).
+FEATURE_VISIBILITY_PREFERENCE_KEY = "feature_visibility"
+
 
 class AccountNotFoundError(LookupError):
     """Raised when a preferences write targets a missing account (404-loud).
@@ -201,6 +208,46 @@ async def set_hitl_email_preference(
         existing = current.get(PREFERENCE_KEY)
         block["pipeline_overrides"] = dict(existing.get("pipeline_overrides", {})) if isinstance(existing, dict) and isinstance(existing.get("pipeline_overrides"), dict) else {}
     merged = {**current, PREFERENCE_KEY: block}
+    account.preferences = merged
+    await session.flush()
+    return merged
+
+
+async def set_feature_visibility_preference(
+    session: AsyncSession,
+    account_id: uuid.UUID,
+    *,
+    flag_name: str,
+    value: str | None,
+) -> dict[str, object]:
+    """Write ONE entry of the account's ``feature_visibility`` preference block.
+
+    The single writer of the per-account ``feature_visibility`` key — a map of
+    feature-flag name to ``"hide"`` or ``"show"``, where absence means inherit.
+    Same write discipline as :func:`set_hitl_email_preference`:
+
+    - row-locked (``FOR UPDATE``) — serialises against every other
+      ``Account.preferences`` writer, so a preference write can never drop a
+      sibling top-level key (``hitl_email``, ``theme``) or another flag's entry;
+    - ``feature_visibility``-only merge — every other top-level preferences key
+      is preserved untouched;
+    - ``value=None`` CLEARS the entry (the caller's ``inherit``), so absence is
+      the stored representation of "no explicit preference";
+    - 404-loud via ``AccountNotFoundError``;
+    - begin-AGNOSTIC — operates inside the caller's transaction and NEVER
+      calls ``begin()``.
+
+    Returns the merged preferences blob.
+    """
+    account = await _get_account_locked(session, account_id)
+    current = account.preferences if isinstance(account.preferences, dict) else {}
+    existing = current.get(FEATURE_VISIBILITY_PREFERENCE_KEY)
+    block: dict[str, object] = dict(existing) if isinstance(existing, dict) else {}
+    if value is None:
+        block.pop(flag_name, None)
+    else:
+        block[flag_name] = value
+    merged = {**current, FEATURE_VISIBILITY_PREFERENCE_KEY: block}
     account.preferences = merged
     await session.flush()
     return merged

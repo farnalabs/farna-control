@@ -99,4 +99,4 @@ def test_real_execution_environment_adapter_runs_the_same_conformance_decision()
     assert decision.refusal_code is None
     assert not decision.missing_required
     delta_capabilities = tuple(delta.capability for delta in decision.capability_deltas)
-    assert delta_capabilities == (CAPABILITY_LOG_TAIL,)
+    assert not delta_capabilities

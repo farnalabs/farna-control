@@ -457,8 +457,10 @@ direction and distance and exits 0 rather than refusing; `release.sh` asks it
 in report mode and skips `alembic upgrade heads` when the database is ahead of
 this image, so the deploy continues and the machines serve the existing schema.
 The Fly machine entrypoint asks the reporter in report mode too and skips its
-bounded fallback loop when the database is ahead (ADR 072 Decision 3; closes
-part of FAR-3349).
+bounded fallback loop when the database is ahead, and the application lifespan
+(the native bundle and bare uvicorn) consults the same alignment report
+in-process and skips `alembic upgrade heads` on an ahead database (ADR 072
+Decision 3; FAR-3349).
 
 ### Self-Hosted (Bare Metal / VM)
 
