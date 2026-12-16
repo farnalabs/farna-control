@@ -1101,6 +1101,14 @@ OpenTelemetry-native. Default exporter: stdout JSON. Configurable OTLP/**HTTP** 
 
 ---
 
+## Design notes
+
+Detailed design notes for cross-cutting work live under `docs/design/`:
+
+- [E2B Provider-Conformance Rewire](design/e2b-provider-conformance-rewire.md) - inventory and flag-gated plan for moving the E2B managed-sandbox dispatch onto the RuntimeProvider contract (FAR-1050); slices R4 to R6 shipped and retired the flag
+- [Execution Graph Composition](design/execution-graph-composition.md) - execution-graph composition ergonomics: routing and branching, fan-out/fan-in, conditional transitions, HITL as a step, and node-level tool and context scoping (FAR-402)
+- [Feature Enablement](design/feature-enablement.md) - feature enablement and personal sidebar visibility: the enablement model, the admin and personal Features pages, disabled-state copy, and the demo treatment (FAR-3310)
+
 ## Architecture Decision Records
 
 ADRs document key trade-offs and are maintained alongside this project's private development tooling (migrated out of this repo 2026-09-02, FAR-434).

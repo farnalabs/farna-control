@@ -506,9 +506,9 @@ def _when_post_group(display_name: str, user_id: str, scim_client: Any, request:
     mock_team.updated_at = None
 
     with (
-        patch("farna.db.crud.team.get_team_by_name", return_value=None),
+        patch("farna.api.routes.scim.get_team_by_name", return_value=None),
         patch("farna.db.crud.user.list_users_for_org", create=True, return_value=[_MOCK_USER]),
-        patch("farna.db.crud.org_membership.list_memberships_for_org", return_value=[]),
+        patch("farna.api.routes.scim.list_memberships_for_org", return_value=[]),
         patch("farna.api.routes.scim.scim_create_group", return_value=mock_team),
         patch("farna.api.routes.scim.set_rls_org"),
     ):

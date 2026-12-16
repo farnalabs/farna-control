@@ -1,5 +1,5 @@
 <template>
-  <div v-if="store.isActive" class="onboarding-banner">
+  <div v-if="store.isActive && !firstRunStore.suppressesBanner" class="onboarding-banner">
     <Disclosure
       :open="expanded"
       controls="onboarding-banner-checklist"
@@ -119,10 +119,12 @@
 import { ref, computed, onMounted } from 'vue'
 import { useRouter } from 'vue-router'
 import { useOnboardingStore, type OnboardingAction } from '../../composables/useOnboarding'
+import { useFirstRunOnboardingStore } from '../../stores/onboardingFirstRun'
 import Button from '../ui/Button.vue'
 import Disclosure from '../ui/Disclosure.vue'
 
 const store = useOnboardingStore()
+const firstRunStore = useFirstRunOnboardingStore()
 const router = useRouter()
 const expanded = ref(false)
 

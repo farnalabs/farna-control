@@ -38,7 +38,9 @@ from farna.auth.jwt import AuthenticatedPrincipal, TenantPrincipal
 from farna.core.audit_coverage import audited
 from farna.core.audit_logger import append_audit_event_isolated
 from farna.core.feature_flags import (
+    HARD_DISABLED_FLAGS,
     INTERNAL_FLAGS,
+    NON_ORG_OVERRIDABLE_FLAGS,
     RETIRED_INTERNAL_FLAGS,
     FeatureFlagRegistry,
     feature_overrides_from_settings,
@@ -68,6 +70,8 @@ _CODE_FEATURE_FLAGS_TOGGLE_FAILED = "feature_flags.toggle_failed"
 _CODE_FEATURE_FLAGS_GET_ORG = "feature_flags.get_org_override_failed"
 _CODE_FEATURE_FLAGS_SET_ORG = "feature_flags.set_org_override_failed"
 _CODE_FEATURE_FLAGS_CLEAR_ORG = "feature_flags.clear_org_override_failed"
+_CODE_FLAG_NOT_ORG_OVERRIDABLE = "flag_not_org_overridable"
+_CODE_FLAG_HARD_DISABLED = "flag_hard_disabled"
 _MSG_ORG_ID_REQUIRED = "Organisation ID required for org-scoped feature flag operations"
 
 
@@ -338,6 +342,41 @@ def _enforce_team_tier_gate(
         )
 
 
+def _reject_non_org_overridable(flag_name: str) -> None:
+    """Refuse an org-layer write for a flag no organisation position can change.
+
+    FAR-3433: ``HARD_DISABLED_FLAGS`` / ``NON_ORG_OVERRIDABLE_FLAGS`` members
+    ignore every organisation override (the resolver short-circuits them off),
+    so persisting an org override would be a durable write no reader ever
+    honours — a silent no-op reported as 200. Refuse it with a typed 409 instead.
+    """
+    if flag_name in HARD_DISABLED_FLAGS or flag_name in NON_ORG_OVERRIDABLE_FLAGS:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail={
+                "error": _CODE_FLAG_NOT_ORG_OVERRIDABLE,
+                "detail": f"Feature flag '{flag_name}' cannot be overridden for an organisation.",
+            },
+        )
+
+
+def _reject_hard_disabled_instance_write(flag_name: str) -> None:
+    """Refuse an instance-availability write for a build hard-disabled flag.
+
+    FAR-3433: ``HARD_DISABLED_FLAGS`` is a code-level gate that beats the
+    instance layer too, so an availability write could never change any
+    resolution. Refuse it rather than reporting 200 for an inert write.
+    """
+    if flag_name in HARD_DISABLED_FLAGS:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail={
+                "error": _CODE_FLAG_HARD_DISABLED,
+                "detail": f"Feature flag '{flag_name}' is hard-disabled by the build and its instance availability cannot be set.",
+            },
+        )
+
+
 async def _apply_org_flag_override(
     settings: Settings,
     session: AsyncSession,
@@ -349,8 +388,9 @@ async def _apply_org_flag_override(
 
     Shared by the toggle (``PUT /{flag_name}``) and org-override
     (``PUT /{flag_name}/org-override``) endpoints so both apply the same
-    org-id check, flag-existence check, team-tier gate, durable write and
-    cache invalidation. ``position`` is the canonical FAR-3345 position.
+    org-id check, flag-existence check, non-overridable refusal, team-tier
+    gate, durable write and cache invalidation. ``position`` is the canonical
+    FAR-3345 position.
     """
     if current_user.organisation_id is None:
         raise HTTPException(
@@ -370,6 +410,7 @@ async def _apply_org_flag_override(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"Unknown feature flag: {flag_name}",
         )
+    _reject_non_org_overridable(flag_name)
     _enforce_team_tier_gate(flag, flag_name, registry, bool(flag_value_for_position(position)))
     await _write_org_override(session, current_user.organisation_id, flag_name, position)
     await _invalidate_cache(settings, current_user.organisation_id)
@@ -841,6 +882,7 @@ async def set_feature_flag_instance_availability(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"Unknown feature flag: {flag_name}",
         )
+    _reject_hard_disabled_instance_write(flag_name)
     updated = await _write_instance_availability(session, flag_name, req.available)
     if not updated:
         raise HTTPException(
