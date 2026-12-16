@@ -521,3 +521,63 @@ async def test_sandbox_runner_binding_resolution_refuses_live_fallback_on_mismat
     finally:
         clear_run_binding_snapshot()
     assert not captured
+
+
+async def test_sandbox_runner_binding_resolution_loads_missing_snapshot_for_run() -> None:
+    """Run-scoped dispatch mints/loads the immutable snapshot instead of reading live config."""
+    from farna.binding_snapshot import (
+        build_slot_snapshots,
+        clear_run_binding_snapshot,
+        get_run_binding_snapshot,
+    )
+
+    snapshots = build_slot_snapshots()
+    run_id = uuid.uuid4()
+    org_id = uuid.uuid4()
+    captured: dict[str, Any] = {}
+
+    async def _resolve(**kwargs: Any) -> dict[str, str]:
+        captured.update(kwargs)
+        return {"OPENCODE_API_KEY": "secret"}
+
+    clear_run_binding_snapshot()
+    node_runner.set_conformance_ctx(None, str(org_id), None, None, [], False, run_id)
+    try:
+        with (
+            patch("farna.binding_snapshot.ensure_run_binding_snapshot", new=AsyncMock(return_value=snapshots)),
+            patch("farna.core.runner_bindings.resolve_agent_bindings", new=_resolve),
+        ):
+            resolved = await node_runner._sandbox_resolve_runner_bindings(
+                agent_id=uuid.uuid4(),
+                session_factory=object(),
+                org_id=str(org_id),
+                run_id=str(run_id),
+                node_id="n1",
+            )
+        assert resolved == {"OPENCODE_API_KEY": "secret"}
+        assert captured["frozen_snapshot"] is snapshots
+        assert get_run_binding_snapshot() is snapshots
+    finally:
+        node_runner.set_conformance_ctx(None, None, None, None, [], False, None)
+        clear_run_binding_snapshot()
+
+
+async def test_sandbox_runner_binding_resolution_refuses_unresolved_snapshot() -> None:
+    from farna.binding_snapshot import clear_run_binding_snapshot
+
+    clear_run_binding_snapshot()
+    run_id = uuid.uuid4()
+    org_id = uuid.uuid4()
+    node_runner.set_conformance_ctx(None, str(org_id), None, None, [], False, run_id)
+    try:
+        with patch("farna.binding_snapshot.ensure_run_binding_snapshot", new=AsyncMock(return_value=None)), pytest.raises(SandboxBindingResolutionError, match="could not be resolved"):
+            await node_runner._sandbox_resolve_runner_bindings(
+                agent_id=uuid.uuid4(),
+                session_factory=object(),
+                org_id=str(org_id),
+                run_id=str(run_id),
+                node_id="n1",
+            )
+    finally:
+        node_runner.set_conformance_ctx(None, None, None, None, [], False, None)
+        clear_run_binding_snapshot()

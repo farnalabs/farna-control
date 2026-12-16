@@ -4313,12 +4313,16 @@ async def _sandbox_resolve_runner_bindings(
         if frozen_bindings_snapshot is not None and snapshot_run_id is not None and current_run_id is not None and snapshot_run_id != current_run_id:
             frozen_bindings_snapshot = None
             snapshot_mismatch = True
-        if frozen_bindings_snapshot is None and current_run_id is not None and org_uuid is not None and session_factory is not None:
+        ctx = get_conformance_ctx()
+        run_scoped = ctx is not None and len(ctx) > 6 and ctx[6] is not None
+        if frozen_bindings_snapshot is None and run_scoped and current_run_id is not None and org_uuid is not None and session_factory is not None:
             frozen_bindings_snapshot = await ensure_run_binding_snapshot(cast("Any", session_factory), org_id=org_uuid, run_id=current_run_id)
             if frozen_bindings_snapshot is not None:
                 set_run_binding_snapshot(frozen_bindings_snapshot, run_id=current_run_id)
             else:
                 snapshot_mismatch = True
+        elif frozen_bindings_snapshot is None and run_scoped:
+            snapshot_mismatch = True
         if frozen_bindings_snapshot is None and snapshot_mismatch:
             raise AgentBindingResolutionError("Run binding snapshot could not be resolved for this run; refusing live runner-binding dispatch.")
         _runner_bindings = await asyncio.wait_for(

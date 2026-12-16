@@ -54,6 +54,16 @@ from farna.otel_bridge import trace_id_for_thread
 from tests.unit.api.mock_session import make_empty_execute_result
 
 
+@pytest.fixture(autouse=True)
+def _stub_binding_snapshot_dependencies(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Mocked-session executor tests do not run the full binding-snapshot mint."""
+    monkeypatch.setattr(
+        "farna.core.pipeline_engine.executor_parts.run_execute.ensure_run_binding_snapshot_in_session",
+        AsyncMock(return_value=None),
+    )
+    monkeypatch.setattr(PipelineExecutor, "_init_model_backend_hub", AsyncMock(return_value=None))
+
+
 class _InterruptState(TypedDict, total=False):
     artifacts: list[dict[str, Any]]
 

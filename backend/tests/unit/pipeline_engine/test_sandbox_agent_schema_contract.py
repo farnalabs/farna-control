@@ -545,3 +545,46 @@ async def test_schema_contract_provider_run_scoped_without_session_fails_closed(
     finally:
         set_conformance_ctx(None, None, None, None, [], False, None)
         clear_run_binding_snapshot()
+
+
+async def test_schema_contract_provider_loads_frozen_snapshot_from_run_context() -> None:
+    """A run-scoped lookup loads the run's immutable snapshot instead of reading live rows."""
+    from farna.binding_snapshot import (
+        build_slot_snapshots,
+        clear_run_binding_snapshot,
+        get_run_binding_snapshot,
+        set_run_binding_snapshot,
+    )
+    from farna.core.pipeline_engine.node_runner import set_conformance_ctx
+
+    run_id = uuid.uuid4()
+    org_id = uuid.uuid4()
+    backend_id = str(uuid.uuid4())
+    agent_id = uuid.uuid4()
+    snapshots = build_slot_snapshots(
+        graph_json={"nodes": [{"id": "n1", "model_backend_id": backend_id}], "edges": []},
+        model_backend_pins_json=[{"model_backend_id": backend_id, "model_id": "frozen-model"}],
+        model_backend_lookup={
+            backend_id: {
+                "provider": "FrozenProvider",
+                "model_id": "frozen-model",
+                "default_params": {},
+                "fallback_backend_ids": None,
+            }
+        },
+    )
+    wrong_snapshots = build_slot_snapshots()
+    set_run_binding_snapshot(wrong_snapshots, run_id=uuid.uuid4())
+    set_conformance_ctx(None, str(org_id), None, None, [], False, run_id)
+    try:
+        with patch("farna.binding_snapshot.ensure_run_binding_snapshot", new=AsyncMock(return_value=snapshots)):
+            provider = await _resolve_provider_id_from_agent(
+                object(),
+                agent_id,
+                node_def={"model_backend_id": backend_id},
+            )
+        assert provider == "frozenprovider"
+        assert get_run_binding_snapshot() is snapshots
+    finally:
+        set_conformance_ctx(None, None, None, None, [], False, None)
+        clear_run_binding_snapshot()

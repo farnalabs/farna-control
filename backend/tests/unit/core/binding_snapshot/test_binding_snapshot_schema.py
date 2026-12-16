@@ -612,3 +612,31 @@ def test_frozen_slot_helpers_tolerate_malformed_binding_config() -> None:
         )
     )
     assert set(frozen_model_backends(mixed_model)) == {"m"}
+
+
+def test_execution_environment_capability_helpers_handle_missing_provider() -> None:
+    from unittest.mock import patch
+
+    from farna.execution_environment_capabilities import (
+        declared_optional_capabilities_for_provider_class,
+        execution_environment_capabilities_for_provider_class,
+        execution_environment_capabilities_for_provider_type,
+        provider_identity_for_class,
+        runtime_provider_class_for_type,
+    )
+
+    assert runtime_provider_class_for_type(None) is None
+    assert provider_identity_for_class(None, fallback="none") == "none"
+
+    class _AnonymousProvider:
+        pass
+
+    assert provider_identity_for_class(_AnonymousProvider, fallback="x") == "_AnonymousProvider"
+    assert not declared_optional_capabilities_for_provider_class(None)
+    assert not execution_environment_capabilities_for_provider_class(None)
+    assert "log.tail" in execution_environment_capabilities_for_provider_type("e2b")
+    with patch("farna.execution_environment_capabilities.importlib.import_module", side_effect=ImportError("missing")):
+        assert runtime_provider_class_for_type("e2b") is None
+    with patch("farna.execution_environment_capabilities.importlib.import_module") as import_module:
+        import_module.return_value = SimpleNamespace(E2BRuntimeProvider="not-a-class")
+        assert runtime_provider_class_for_type("e2b") is None
