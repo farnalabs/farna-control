@@ -416,6 +416,29 @@ async def _alignment_report(settings: Settings) -> "AlignmentReport | None":
         return None
 
 
+async def _boot_migration_must_be_skipped(settings: Settings) -> bool:
+    """True when this boot must not run migrations (external owner or DB ahead)."""
+    if _boot_migration_owned_by_a_separate_step():
+        logger.info(
+            "startup.migrations_skipped_external_owner -- %s is set; a separate migration step owns this schema (ADR 072 Decision 3)",
+            _SKIP_BOOT_MIGRATION_ENV,
+        )
+        return True
+
+    from farna.db.alignment import STATE_AHEAD
+
+    alignment_report = await _alignment_report(settings)
+    if alignment_report is not None and alignment_report.state == STATE_AHEAD:
+        logger.warning(
+            "startup.migrations_skipped_database_ahead -- direction=%s releases_apart=%s: %s",
+            alignment_report.skew.direction,
+            alignment_report.skew.releases_apart,
+            alignment_report.message,
+        )
+        return True
+    return False
+
+
 async def _run_migrations(settings: Settings) -> None:
     """Run Alembic migrations to head, with a bounded retry loop and FATAL exhaustion.
 
@@ -452,7 +475,6 @@ async def _run_migrations(settings: Settings) -> None:
     from alembic import command
     from alembic.config import Config
 
-    from farna.db.alignment import STATE_AHEAD
     from farna.db.migrations.env import _to_sync_url
 
     alembic_ini = _resolve_alembic_ini()
@@ -465,28 +487,13 @@ async def _run_migrations(settings: Settings) -> None:
     # FAR-3349 / ADR 072 Decision 3: single migration owner. The Helm chart's
     # migration Job owns the schema and sets FARNA_CONTROL_SKIP_BOOT_MIGRATION
     # on every workload; the entrypoint already skipped, so the lifespan must
-    # never migrate on the pod's behalf. Checked first so the external owner's
-    # skip always wins over the head and alignment checks below.
-    if _boot_migration_owned_by_a_separate_step():
-        logger.info(
-            "startup.migrations_skipped_external_owner -- %s is set; a separate migration step owns this schema (ADR 072 Decision 3)",
-            _SKIP_BOOT_MIGRATION_ENV,
-        )
-        return
-
-    # FAR-3349 / ADR 072 Decision 3: a database AHEAD of this image (a rollback,
-    # or an N-1 image during a rolling upgrade) must skip the migration it does
-    # not own and serve the existing schema. Migrate as before when at head or
-    # behind; unreadable state fails open in evaluate_alignment (STATE_OK), so
-    # the migration runner reports the real fault (ADR 072 Decision 6).
-    alignment_report = await _alignment_report(settings)
-    if alignment_report is not None and alignment_report.state == STATE_AHEAD:
-        logger.warning(
-            "startup.migrations_skipped_database_ahead -- direction=%s releases_apart=%s: %s",
-            alignment_report.skew.direction,
-            alignment_report.skew.releases_apart,
-            alignment_report.message,
-        )
+    # never migrate on the pod's behalf. A database AHEAD of this image (a
+    # rollback, or an N-1 image during a rolling upgrade) must also skip the
+    # migration it does not own and serve the existing schema. Migrate as
+    # before when at head or behind; unreadable state fails open in
+    # evaluate_alignment (STATE_OK), so the migration runner reports the real
+    # fault (ADR 072 Decision 6).
+    if await _boot_migration_must_be_skipped(settings):
         return
 
     if await _db_is_at_migration_head(settings):
