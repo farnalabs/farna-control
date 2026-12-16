@@ -14,6 +14,7 @@ from farna.core.capability_manifest.errors import (
 CURRENT_MAJOR = 1
 CURRENT_MINOR = 0
 CURRENT_CONTRACT_VERSION = f"{CURRENT_MAJOR}.{CURRENT_MINOR}"
+CURRENT_KIT_CONTRACT_VERSION = "1.0"
 
 _VERSION_PATTERN = re.compile(r"^(\d+)\.(\d+)$")
 

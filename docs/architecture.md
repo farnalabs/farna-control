@@ -1174,6 +1174,18 @@ package. `backend/src/farna/composition_root/execution_environment.py` is the on
 importer of the execution-environment adapter and evaluates the sandbox-test
 binding through that core decision before provisioning.
 
+### Versioned conformance kit and adapter registration
+
+`backend/src/farna/core/conformance_kit/` runs one versioned component list
+against an adapter under test, real or fault-injecting fake: capability probe,
+canonical governance-envelope diff, per-field provenance table, fault battery,
+edge battery, captured-wire fixtures and negative controls. Each result records
+the kit contract version, port contract version, adapter digest and manifest
+digest. `ConformanceKitRegistry` stores kit results and gates adapter registration
+on a stored passing result for the current contract version, adapter digest and
+kit contract version; a changed adapter digest without a fresh passing result is
+refused with `AdapterRegistrationBlockedError`.
+
 ### Boundary exceptions
 
 An `ignore_imports` entry is a deliberate transitional seam, not a general escape hatch.
