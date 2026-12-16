@@ -72,7 +72,7 @@ from farna.db.crud.team_scope import team_blind_org_scope
 from farna.db.models.environment_profile import PROVIDER_TYPES, EnvironmentProfile
 from farna.db.models.pipeline import Pipeline
 from farna.db.rls import set_rls_org, set_rls_user_context
-from farna.ports import BindingRefusedError
+from farna.ports import BindingRefusedError, UnboundSlotError
 from farna.util import WorkspaceNetworkValidationError
 
 _CODE_ENVIRONMENT_PROFILES_CREATE_PROFILE = "environment_profiles.create_profile"
@@ -1021,6 +1021,9 @@ async def _sandbox_test_stream(profile: EnvironmentProfile) -> AsyncIterator[str
 
         try:
             mint_installation_bindings(InstallationBindingSelection(execution_environment=provider))
+        except UnboundSlotError as exc:
+            yield _sse_event("failed", str(exc))
+            return
         except BindingRefusedError as exc:
             yield _sse_event("failed", execution_environment_refusal_message(exc.decision))
             return

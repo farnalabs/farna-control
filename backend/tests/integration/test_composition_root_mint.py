@@ -1,55 +1,34 @@
-"""Integration test: composition-root mint rejects unbound required slots (ARCH-04)."""
+"""Integration test: unbound required slot refused before any sandbox job starts (ARCH-04)."""
 
 from __future__ import annotations
 
-from typing import Any, cast
+from types import SimpleNamespace
+from unittest.mock import patch
+from uuid import uuid4
 
 import pytest
 
-from farna.composition_root import (
-    REQUIRED_INSTALLATION_SLOTS,
-    InstallationBindingSelection,
-    mint_installation_bindings,
-)
-from farna.core.runtime_provider import RuntimeProvider
-from farna.ports import SLOT_EXECUTION_ENVIRONMENT, UnboundSlotError
+from farna.api.routes import environment_profiles as ep
+from farna.composition_root import REQUIRED_INSTALLATION_SLOTS
+from farna.ports import SLOT_EXECUTION_ENVIRONMENT
 
 pytestmark = pytest.mark.integration
 
 
-class _RecordingProvider:
-    provider_id = "recording-provider"
-
-    def __init__(self) -> None:
-        self.job_calls: list[str] = []
-
-    async def create_workspace(self, spec: Any) -> str:
-        self.job_calls.append("create_workspace")
-        return "workspace-ref"
-
-    async def exec_command(self, provider_ref: str, command: list[str], **kwargs: Any) -> Any:
-        self.job_calls.append("exec_command")
-        raise AssertionError("no job command may start")
-
-    async def destroy_workspace(self, provider_ref: str) -> None:
-        self.job_calls.append("destroy_workspace")
+class _UnboundSlotHub:
+    def resolve(self, profile: object) -> None:
+        return None
 
 
 async def test_missing_required_binding_fails_at_mint_before_any_job_starts() -> None:
-    provider = cast("RuntimeProvider", _RecordingProvider())
-    selection = InstallationBindingSelection(execution_environment=None)
-
-    async def start_installation_job() -> None:
-        mint_installation_bindings(selection)
-        await provider.create_workspace(object())
-
-    with pytest.raises(UnboundSlotError) as exc_info:
-        await start_installation_job()
-
-    error = exc_info.value
+    profile = SimpleNamespace(id=uuid4(), provider_type="local_docker")
+    with patch.object(ep, "_get_hub", return_value=_UnboundSlotHub()):
+        events = [event async for event in ep._sandbox_test_stream(profile)]
+    body = "".join(events)
     requirement = REQUIRED_INSTALLATION_SLOTS[0]
-    assert error.slot == SLOT_EXECUTION_ENVIRONMENT
-    assert error.requirement == requirement.requirement
-    assert SLOT_EXECUTION_ENVIRONMENT in str(error)
-    assert requirement.requirement in str(error)
-    assert not cast("_RecordingProvider", provider).job_calls
+    assert '"event": "failed"' in body
+    assert SLOT_EXECUTION_ENVIRONMENT in body
+    assert requirement.requirement in body
+    assert '"event": "provisioned"' not in body
+    assert '"event": "command_start"' not in body
+    assert '"event": "destroyed"' not in body
