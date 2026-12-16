@@ -21,9 +21,13 @@
 #   1. mode=seed    ref=<baseline commit, e.g. main>
 #      Runs the full backend unit suite with --testmon, writes
 #      backend/.testmondata and uploads it as artifact `testmon-testmondata`.
-#   2. mode=measure ref=<commit under test, e.g. a PR head SHA>
-#      Downloads the latest unexpired `testmon-testmondata` artifact and
-#      measures what test selection collects and runs against that checkout.
+#   2. mode=measure ref=<commit under test, e.g. a PR head SHA> [seed_run_id=<seed run id>]
+#      Downloads the unexpired `testmon-testmondata` artifact from the given
+#      seed workflow run (or, when seed_run_id is empty, the newest unexpired
+#      artifact produced by this workflow) and measures what test selection
+#      collects and runs against that checkout. The measure job summary records
+#      the seed baseline run id, head SHA and branch so the measurement is
+#      attributable to a known baseline.
 #
 # Two repo-config interactions this workflow accounts for
 # --------------------------------------------------------
@@ -59,6 +63,11 @@ on:
         required: false
         type: string
         default: main
+      seed_run_id:
+        description: "Measure mode only: workflow run id of the seed run providing the testmon-testmondata artifact (empty = newest unexpired artifact from this workflow)"
+        required: false
+        type: string
+        default: ""
 
 env:
   # Fixed, non-production test fallbacks, same shape as merge-validate.yml: a
@@ -243,35 +252,95 @@ jobs:
           include-hidden-files: true
           retention-days: 7
 
-      - name: "Measure: resolve latest testmon-testmondata artifact"
+      - name: "Measure: resolve testmon-testmondata artifact baseline"
         id: seed-artifact
         if: inputs.mode == 'measure'
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
+          SEED_RUN_ID: ${{ inputs.seed_run_id }}
         run: |
           set -euo pipefail
-          artifacts="$(gh api "/repos/${REPO}/actions/artifacts?name=testmon-testmondata&per_page=100")"
-          resolved="$(ARTIFACTS_JSON="${artifacts}" python3 - <<'PY'
+          if [ -n "${SEED_RUN_ID}" ]; then
+            seed_run="$(gh api "/repos/${REPO}/actions/runs/${SEED_RUN_ID}")"
+            artifacts="$(gh api "/repos/${REPO}/actions/runs/${SEED_RUN_ID}/artifacts?name=testmon-testmondata&per_page=100")"
+            workflow_runs="{}"
+          else
+            seed_run="{}"
+            artifacts="$(gh api "/repos/${REPO}/actions/artifacts?name=testmon-testmondata&per_page=100")"
+            workflow_runs="$(gh api "/repos/${REPO}/actions/workflows/testmon-spike.yml/runs?per_page=100")"
+          fi
+          resolved="$(ARTIFACTS_JSON="${artifacts}" WORKFLOW_RUNS_JSON="${workflow_runs}" SEED_RUN_JSON="${seed_run}" SEED_RUN_ID="${SEED_RUN_ID}" python3 - <<'PY'
           import json
           import os
+          import sys
 
-          data = json.loads(os.environ["ARTIFACTS_JSON"])
-          active = [a for a in data.get("artifacts", []) if not a.get("expired")]
+          workflow_path = ".github/workflows/testmon-spike.yml"
+          seed_run_id = os.environ.get("SEED_RUN_ID", "").strip()
+          artifacts_data = json.loads(os.environ["ARTIFACTS_JSON"])
+          artifacts = artifacts_data.get("artifacts", [])
+
+          if seed_run_id:
+              run = json.loads(os.environ["SEED_RUN_JSON"])
+              run_path = str(run.get("path", ""))
+              if run_path != workflow_path:
+                  print(f"::error::seed_run_id={seed_run_id} belongs to workflow path {run_path!r}, not {workflow_path!r}")
+                  sys.exit(1)
+              expected_run_id = str(run.get("id"))
+              candidates = [
+                  a for a in artifacts
+                  if str(a.get("workflow_run", {}).get("id")) == expected_run_id
+              ]
+              run_lookup = {expected_run_id: run}
+          else:
+              runs_data = json.loads(os.environ["WORKFLOW_RUNS_JSON"])
+              run_lookup = {
+                  str(r.get("id")): r for r in runs_data.get("workflow_runs", [])
+              }
+              candidates = [
+                  a for a in artifacts
+                  if str(a.get("workflow_run", {}).get("id")) in run_lookup
+              ]
+
+          active = [a for a in candidates if not a.get("expired")]
           active.sort(key=lambda a: a.get("created_at", ""), reverse=True)
           if active:
-              a = active[0]
-              print(a["workflow_run"]["id"], a["id"], a.get("created_at", ""))
+              artifact = active[0]
+              run_id = str(artifact["workflow_run"]["id"])
+              run = run_lookup.get(run_id, {})
+              workflow_run = artifact.get("workflow_run", {})
+              head_sha = run.get("head_sha") or workflow_run.get("head_sha", "")
+              head_branch = run.get("head_branch") or workflow_run.get("head_branch", "")
+              html_url = run.get("html_url", "")
+              print("\t".join([
+                  run_id,
+                  str(artifact["id"]),
+                  artifact.get("created_at", ""),
+                  head_sha,
+                  head_branch,
+                  html_url,
+              ]))
           PY
           )"
           if [ -z "${resolved}" ]; then
-            echo "::error::No unexpired testmon-testmondata artifact was found. Run this workflow with mode=seed first (on the baseline ref), then re-run mode=measure."
+            if [ -n "${SEED_RUN_ID}" ]; then
+              echo "::error::No unexpired testmon-testmondata artifact was found on seed run ${SEED_RUN_ID}. Run this workflow with mode=seed first, then re-run mode=measure with that run id."
+            else
+              echo "::error::No unexpired testmon-testmondata artifact from this workflow was found. Run this workflow with mode=seed first (on the baseline ref), then re-run mode=measure with seed_run_id set to that seed run id."
+            fi
             exit 1
           fi
-          read -r run_id artifact_id created_at <<< "${resolved}"
-          echo "Using seed artifact id=${artifact_id} created=${created_at} from workflow run id=${run_id}"
-          echo "run_id=${run_id}" >> "$GITHUB_OUTPUT"
+          IFS=$'\t' read -r run_id artifact_id created_at seed_head_sha seed_head_branch seed_run_url <<< "${resolved}"
+          echo "Using seed artifact id=${artifact_id} created=${created_at} from workflow run id=${run_id} head_sha=${seed_head_sha} head_branch=${seed_head_branch}"
+          {
+            echo "run_id=${run_id}"
+            echo "artifact_id=${artifact_id}"
+            echo "created_at=${created_at}"
+            echo "seed_head_sha=${seed_head_sha}"
+            echo "seed_head_branch=${seed_head_branch}"
+            echo "seed_run_url=${seed_run_url}"
+          } >> "$GITHUB_OUTPUT"
 
       - name: "Measure: download testmon-testmondata artifact"
         if: inputs.mode == 'measure'
@@ -392,6 +461,10 @@ jobs:
           TESTMON_VERSION: ${{ steps.install-testmon.outputs.version }}
           TIMED_RC: ${{ steps.timed-run.outputs.rc }}
           TIMED_WALL: ${{ steps.timed-run.outputs.wall_seconds }}
+          SEED_RUN_ID_RESOLVED: ${{ steps.seed-artifact.outputs.run_id }}
+          SEED_HEAD_SHA: ${{ steps.seed-artifact.outputs.seed_head_sha }}
+          SEED_HEAD_BRANCH: ${{ steps.seed-artifact.outputs.seed_head_branch }}
+          SEED_ARTIFACT_CREATED: ${{ steps.seed-artifact.outputs.created_at }}
         run: |
           set -euo pipefail
           python3 - <<'PY'
@@ -497,6 +570,10 @@ jobs:
               "",
               f"- mode: measure",
               f"- ref: `{os.environ.get('TARGET_REF', '')}`",
+              f"- seed baseline workflow run id: `{os.environ.get('SEED_RUN_ID_RESOLVED', '')}`",
+              f"- seed baseline head SHA: `{os.environ.get('SEED_HEAD_SHA', '')}`",
+              f"- seed baseline branch: `{os.environ.get('SEED_HEAD_BRANCH', '')}`",
+              f"- seed artifact created at: `{os.environ.get('SEED_ARTIFACT_CREATED', '')}`",
               f"- testmon version: `{os.environ.get('TESTMON_VERSION', '')}`",
               f"- baseline collect (no testmon): {baseline_counts['selected']} collected; node ids={len(baseline_ids)}; summary: `{baseline_counts['line']}`",
               f"- plain `--testmon` collect-only: {plain_counts['selected']} collected, {plain_counts['deselected']} deselected; plain selection: {mode_label} (`{plain_header}`)",
