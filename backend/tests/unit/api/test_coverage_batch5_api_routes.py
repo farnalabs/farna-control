@@ -276,7 +276,7 @@ class TestScimRouteDispatch:
             ),
         ):
             response = TestClient(app).get(
-                "/scim/v2/Users?filter=userName%20eq%20%5C%22user@example.com%5C%22&startIndex=2&count=1",
+                "/scim/v2/Users?filter=userName%20eq%20%22user@example.com%22&startIndex=2&count=1",
                 headers={"Authorization": f"Bearer {_SCIM_TOKEN}"},
             )
         assert response.status_code == 200

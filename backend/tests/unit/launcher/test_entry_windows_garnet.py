@@ -260,3 +260,118 @@ def test_posix_server_argv_is_unchanged(tmp_path: Path, monkeypatch: pytest.Monk
     content = Path(argv[1]).read_text(encoding="utf-8")
     assert "requirepass pw" in content
     assert f"dir {entry_module._redis_quote(str(tmp_path / entry_module.REDIS_DIR_NAME))}" in content
+
+
+# ---------------------------------------------------------------------------
+# Bundled-service environment allowlist on Windows (FAR-2346)
+# ---------------------------------------------------------------------------
+
+
+_WINDOWS_SYSTEM_ENV = {
+    "SystemRoot": r"C:\Windows",
+    "WinDir": r"C:\Windows",
+    "SystemDrive": "C:",
+    "userprofile": r"C:\Users\dev",
+    "APPDATA": r"C:\Users\dev\AppData\Roaming",
+    "LocalAppData": r"C:\Users\dev\AppData\Local",
+    "Temp": r"C:\Users\dev\AppData\Local\Temp",
+    "TMP": r"C:\Temp",
+    "PathExt": ".COM;.EXE;.BAT;.CMD",
+    "Path": r"C:\bundle\bin",
+}
+
+_EXCLUDED_OPERATOR_ENV = {
+    "http_proxy": "http://proxy:3128",
+    "HTTPS_PROXY": "http://proxy:3128",
+    "NO_PROXY": "localhost,127.0.0.1",
+    "SOME_SECRET_TOKEN": "operator-secret",
+    "FARNA_CONTROL_DATABASE_URL": "postgresql://user:secret@host/db",
+}
+
+
+def test_windows_bundled_service_env_delivers_system_vars_case_insensitively(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Windows system variables are matched case-insensitively; proxy and secret vars stay out."""
+    monkeypatch.setattr(platform_module, "is_windows", lambda: True)
+
+    env = entry_module._bundled_service_env({**_WINDOWS_SYSTEM_ENV, **_EXCLUDED_OPERATOR_ENV})
+
+    assert env == {
+        "PATH": r"C:\bundle\bin",
+        "SYSTEMROOT": r"C:\Windows",
+        "SYSTEMDRIVE": "C:",
+        "WINDIR": r"C:\Windows",
+        "TEMP": r"C:\Users\dev\AppData\Local\Temp",
+        "TMP": r"C:\Temp",
+        "USERPROFILE": r"C:\Users\dev",
+        "APPDATA": r"C:\Users\dev\AppData\Roaming",
+        "LOCALAPPDATA": r"C:\Users\dev\AppData\Local",
+        "PATHEXT": ".COM;.EXE;.BAT;.CMD",
+    }
+    assert "HTTP_PROXY" not in env
+    assert "HTTPS_PROXY" not in env
+    assert "NO_PROXY" not in env
+    assert "SOME_SECRET_TOKEN" not in env
+    assert "FARNA_CONTROL_DATABASE_URL" not in env
+
+
+class _LauncherState:
+    postgres_port = 15432
+    redis_port = 16379
+
+
+class _SupervisorKnobs:
+    pg_fast_shutdown_timeout = 15.0
+
+
+class _Secrets:
+    redis_password = "pw"
+
+
+def test_windows_postgres_and_garnet_children_receive_system_env_and_drop_proxy_and_secrets(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(platform_module, "is_windows", lambda: True)
+    pg_child = entry_module._postgres_child(_LauncherState(), Path("pgdata"), Path("bin"), _SupervisorKnobs())
+    redis_child = entry_module._redis_child(_LauncherState(), _Secrets(), Path("bin"), Path("data"))
+    base = {**_WINDOWS_SYSTEM_ENV, **_EXCLUDED_OPERATOR_ENV}
+
+    for builder in (pg_child.env_builder, redis_child.env_builder):
+        env = builder(base)
+        assert env["SYSTEMROOT"] == r"C:\Windows"
+        assert env["USERPROFILE"] == r"C:\Users\dev"
+        assert env["APPDATA"] == r"C:\Users\dev\AppData\Roaming"
+        assert env["LOCALAPPDATA"] == r"C:\Users\dev\AppData\Local"
+        assert env["TEMP"] == r"C:\Users\dev\AppData\Local\Temp"
+        assert env["TMP"] == r"C:\Temp"
+        assert env["WINDIR"] == r"C:\Windows"
+        assert env["SYSTEMDRIVE"] == "C:"
+        assert env["PATHEXT"] == ".COM;.EXE;.BAT;.CMD"
+        assert "HTTP_PROXY" not in env
+        assert "HTTPS_PROXY" not in env
+        assert "NO_PROXY" not in env
+        assert "SOME_SECRET_TOKEN" not in env
+
+
+def test_posix_bundled_service_env_still_excludes_windows_system_vars(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(platform_module, "is_windows", lambda: False)
+    base = {
+        "PATH": "/usr/bin",
+        "HOME": "/root",
+        "LANG": "C.UTF-8",
+        "LC_ALL": "C.UTF-8",
+        "TMPDIR": "/tmp",
+        "SYSTEMROOT": r"C:\Windows",
+        "USERPROFILE": r"C:\Users\dev",
+        "APPDATA": r"C:\Users\dev\AppData\Roaming",
+        "LOCALAPPDATA": r"C:\Users\dev\AppData\Local",
+        "TEMP": r"C:\Temp",
+        "TMP": r"C:\Temp",
+        "WINDIR": r"C:\Windows",
+        "SYSTEMDRIVE": "C:",
+        "PATHEXT": ".EXE",
+        **_EXCLUDED_OPERATOR_ENV,
+    }
+
+    env = entry_module._bundled_service_env(base)
+
+    assert env == {"PATH": "/usr/bin", "HOME": "/root", "LANG": "C.UTF-8", "LC_ALL": "C.UTF-8", "TMPDIR": "/tmp"}
