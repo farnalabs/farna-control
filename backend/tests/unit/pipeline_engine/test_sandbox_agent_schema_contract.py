@@ -588,3 +588,24 @@ async def test_schema_contract_provider_loads_frozen_snapshot_from_run_context()
     finally:
         set_conformance_ctx(None, None, None, None, [], False, None)
         clear_run_binding_snapshot()
+
+
+async def test_schema_contract_provider_run_scoped_snapshot_error_fails_advisory() -> None:
+    """A snapshot-load exception degrades the advisory contract to None, never raising."""
+    from farna.binding_snapshot import clear_run_binding_snapshot
+    from farna.core.pipeline_engine.node_runner import set_conformance_ctx
+
+    run_id = uuid.uuid4()
+    org_id = uuid.uuid4()
+    clear_run_binding_snapshot()
+    set_conformance_ctx(None, str(org_id), None, None, [], False, run_id)
+    try:
+        with patch(
+            "farna.binding_snapshot.ensure_run_binding_snapshot",
+            new=AsyncMock(side_effect=RuntimeError("db down")),
+        ):
+            provider = await _resolve_provider_id_from_agent(object(), uuid.uuid4())
+        assert provider is None
+    finally:
+        set_conformance_ctx(None, None, None, None, [], False, None)
+        clear_run_binding_snapshot()

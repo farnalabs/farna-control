@@ -232,7 +232,15 @@ async def _resolve_provider_id_from_agent(
     if run_uuid is not None:
         org_uuid = _parse_uuid_opt(ctx[1]) if ctx is not None and len(ctx) > 1 else None
         if org_uuid is not None and session_factory is not None:
-            snapshots = await ensure_run_binding_snapshot(session_factory, org_id=org_uuid, run_id=run_uuid)
+            try:
+                snapshots = await ensure_run_binding_snapshot(session_factory, org_id=org_uuid, run_id=run_uuid)
+            except Exception:
+                _log.warning(
+                    "contract.snapshot_resolve_failed",
+                    extra={"run_id": str(run_uuid), "agent_id": str(agent_id)},
+                    exc_info=True,
+                )
+                return None
             if snapshots is None:
                 _log.warning("contract.snapshot_unresolved", extra={"run_id": str(run_uuid), "agent_id": str(agent_id)})
                 return None
