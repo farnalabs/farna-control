@@ -1,13 +1,59 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
-import type { Mock } from 'vitest'
 import { mount, flushPromises, type VueWrapper } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 import { nextTick } from 'vue'
+import type { components } from '../lib/api/schema'
+
+type ProblemDetail = components['schemas']['ProblemDetail']
+
+/** A gate fixture: the generated ReviewResponse plus the legacy fields the tests exercise. */
+type GateFixture = Omit<components['schemas']['ReviewResponse'], 'claimed_by_me' | 'context'> & {
+  claimed_by_me?: boolean
+  created_at?: string | null
+  context?: unknown
+}
+
+type ReviewListOverrides = Partial<
+  Pick<components['schemas']['ReviewListResponse'], 'total' | 'page' | 'page_size'>
+>
+
+/** The request init a mocked GET/POST observes from the view. */
+interface ApiRequestOptions {
+  params?: {
+    query?: {
+      status?: string
+      page?: number
+      page_size?: number
+    }
+    path?: {
+      run_id?: string
+      review_id?: string
+    }
+  }
+  body?: {
+    reason?: string
+    claim_token?: string
+    expiry_minutes?: number
+  }
+}
+
+interface ApiMockResult {
+  data?: unknown
+  error?: ProblemDetail
+  response?: { ok?: boolean }
+}
+
+type ApiMockCall = (url: string, options?: ApiRequestOptions) => Promise<ApiMockResult>
+
+const { apiGet, apiPost } = vi.hoisted(() => ({
+  apiGet: vi.fn<ApiMockCall>(),
+  apiPost: vi.fn<ApiMockCall>(),
+}))
 
 vi.mock('../lib/api/client', () => ({
   api: {
-    GET: vi.fn(),
-    POST: vi.fn().mockResolvedValue({ data: null, error: undefined }),
+    GET: apiGet,
+    POST: apiPost,
   },
   getAccessToken: vi.fn().mockReturnValue(`h.${btoa(JSON.stringify({ org_role: 'operator' }))}.s`),
 }))
@@ -18,7 +64,7 @@ import SettingsHitlReviewView from '../views/SettingsHitlReviewView.vue'
 import FilterBar from '../components/shared/FilterBar.vue'
 import { useHitlReviewState, resetHitlReviewState } from '../composables/useHitlReviewState'
 
-const PENDING_GATE = {
+const PENDING_GATE: GateFixture = {
   run_id: '550e8400-e29b-41d4-a716-446655440000',
   review_id: 'approval-gate-1',
   pipeline_id: '660e8400-e29b-41d4-a716-446655440001',
@@ -30,7 +76,7 @@ const PENDING_GATE = {
   created_at: '2025-06-30T10:00:00Z',
 }
 
-function claimedGate(overrides: Record<string, unknown> = {}) {
+function claimedGate(overrides: Partial<GateFixture> = {}): GateFixture {
   return {
     ...PENDING_GATE,
     claimed_by: 'reviewer@team',
@@ -43,14 +89,14 @@ const GATES_URL = '/api/v1/hitl/reviews'
 const PAGE_SIZE = 25
 
 /** The /hitl/reviews envelope (FAR-692): items/total/page/page_size. */
-function gatesResponse(gates: unknown[], overrides: Record<string, unknown> = {}) {
+function gatesResponse(gates: GateFixture[], overrides: ReviewListOverrides = {}): ApiMockResult {
   return {
     data: { items: gates, total: gates.length, page: 1, page_size: PAGE_SIZE, ...overrides },
     error: undefined,
   }
 }
 
-function mockGetWithGates(gates: unknown[], overrides: Record<string, unknown> = {}) {
+function mockGetWithGates(gates: GateFixture[], overrides: ReviewListOverrides = {}): ApiMockCall {
   return (url: string) => {
     if (url === GATES_URL) {
       return Promise.resolve(gatesResponse(gates, overrides))
@@ -62,7 +108,7 @@ function mockGetWithGates(gates: unknown[], overrides: Record<string, unknown> =
   }
 }
 
-function pendingGateRow() {
+function pendingGateRow(): GateFixture {
   return {
     run_id: '550e8400-e29b-41d4-a716-446655440000',
     review_id: 'approval-gate-1',
@@ -76,7 +122,7 @@ function pendingGateRow() {
   }
 }
 
-function problemDetail(detail: string, type = 'urn:problem:modulo:conflict') {
+function problemDetail(detail: string, type = 'urn:problem:modulo:conflict'): ProblemDetail {
   // Shape produced by the api client wrapper: FastAPI's ProblemDetail body
   // (type/title/status/detail) or a raw {detail} normalized by toProblemDetail.
   return {
@@ -95,6 +141,36 @@ async function expandFirstGate(wrapper: VueWrapper) {
   await nextTick()
 }
 
+/** The view bindings the tests drive directly through `wrapper.vm`. */
+interface ReviewSetup {
+  goToPage: (target: number) => void
+  dateFrom: string
+  dateTo: string
+  searchQuery: string
+  gates: unknown[]
+  pipelines: unknown[]
+}
+
+function isReviewSetup(value: unknown): value is ReviewSetup {
+  if (typeof value !== 'object' || value === null) return false
+  return (
+    'goToPage' in value && typeof value.goToPage === 'function' &&
+    'dateFrom' in value && typeof value.dateFrom === 'string' &&
+    'dateTo' in value && typeof value.dateTo === 'string' &&
+    'searchQuery' in value && typeof value.searchQuery === 'string' &&
+    'gates' in value && Array.isArray(value.gates) &&
+    'pipelines' in value && Array.isArray(value.pipelines)
+  )
+}
+
+function reviewSetup(wrapper: VueWrapper): ReviewSetup {
+  const vm: unknown = wrapper.vm
+  if (!isReviewSetup(vm)) {
+    throw new Error('SettingsHitlReviewView setup is missing an expected binding')
+  }
+  return vm
+}
+
 describe('SettingsHitlReviewView', () => {
   let wrapper: VueWrapper | null = null
 
@@ -110,8 +186,7 @@ describe('SettingsHitlReviewView', () => {
   })
 
   it('renders without crashing', async () => {
-    const { api } = await import('../lib/api/client');
-    (api.GET as any).mockImplementation(mockGetWithGates([]))
+    apiGet.mockImplementation(mockGetWithGates([]))
 
     wrapper = mount(SettingsHitlReviewView, {
       global: { stubs: { FeatureGate: { template: '<div><slot /></div>' }, RouterLink: { template: '<a :href="to"><slot /></a>', props: ['to'] } } },
@@ -124,8 +199,7 @@ describe('SettingsHitlReviewView', () => {
   })
 
   it('shows loading spinner initially', async () => {
-    const { api } = await import('../lib/api/client');
-    (api.GET as any).mockReturnValue(new Promise(() => {}))
+    apiGet.mockReturnValue(new Promise(() => {}))
 
     wrapper = mount(SettingsHitlReviewView, {
       global: { stubs: { FeatureGate: { template: '<div><slot /></div>' }, RouterLink: { template: '<a :href="to"><slot /></a>', props: ['to'] } } },
@@ -135,8 +209,7 @@ describe('SettingsHitlReviewView', () => {
   })
 
   it('renders gates list', async () => {
-    const { api } = await import('../lib/api/client');
-    (api.GET as any).mockImplementation(mockGetWithGates([PENDING_GATE]))
+    apiGet.mockImplementation(mockGetWithGates([PENDING_GATE]))
 
     wrapper = mount(SettingsHitlReviewView, {
       global: { stubs: { FeatureGate: { template: '<div><slot /></div>' }, RouterLink: { template: '<a :href="to"><slot /></a>', props: ['to'] } } },
@@ -148,8 +221,7 @@ describe('SettingsHitlReviewView', () => {
   })
 
   it('expands gate detail panel on click', async () => {
-    const { api } = await import('../lib/api/client');
-    (api.GET as any).mockImplementation(mockGetWithGates([PENDING_GATE]))
+    apiGet.mockImplementation(mockGetWithGates([PENDING_GATE]))
 
     wrapper = mount(SettingsHitlReviewView, {
       global: { stubs: { FeatureGate: { template: '<div><slot /></div>' }, RouterLink: { template: '<a :href="to"><slot /></a>', props: ['to'] } } },
@@ -167,8 +239,7 @@ describe('SettingsHitlReviewView', () => {
   })
 
   it('does not re-fetch gates when typing in the search box (client-side filtering)', async () => {
-    const { api } = await import('../lib/api/client')
-    ;(api.GET as any).mockImplementation((url: string) => {
+    ;apiGet.mockImplementation((url: string) => {
       if (url === GATES_URL) {
         return Promise.resolve(gatesResponse([
           PENDING_GATE,
@@ -205,9 +276,9 @@ describe('SettingsHitlReviewView', () => {
     await flushPromises()
     await nextTick()
 
-    const callsAfterMount = (api.GET as any).mock.calls.length
+    const callsAfterMount = apiGet.mock.calls.length
     expect(callsAfterMount).toBeGreaterThan(0)
-    const pendingCallsAfterMount = (api.GET as any).mock.calls.filter((c: unknown[]) => c[0] === GATES_URL).length
+    const pendingCallsAfterMount = apiGet.mock.calls.filter((c) => c[0] === GATES_URL).length
 
     const searchInput = wrapper!.find('[data-testid="filter-bar-search"]')
     expect(searchInput.exists()).toBe(true)
@@ -216,8 +287,8 @@ describe('SettingsHitlReviewView', () => {
     await flushPromises()
     await nextTick()
 
-    expect((api.GET as any).mock.calls.length).toBe(callsAfterMount)
-    expect((api.GET as any).mock.calls.filter((c: unknown[]) => c[0] === GATES_URL).length).toBe(pendingCallsAfterMount)
+    expect(apiGet.mock.calls.length).toBe(callsAfterMount)
+    expect(apiGet.mock.calls.filter((c) => c[0] === GATES_URL).length).toBe(pendingCallsAfterMount)
 
     expect(wrapper!.text()).toContain('Alpha')
     expect(wrapper!.text()).not.toContain('Beta')
@@ -227,15 +298,14 @@ describe('SettingsHitlReviewView', () => {
     // The shared card owns the claim token: claiming immediately reveals
     // approve/reject (no page reload needed), and a decision re-fetches the
     // gate list, so the decided gate leaves the review page.
-    const { api } = await import('../lib/api/client')
-    let serverGates: Record<string, unknown>[] = [{ ...PENDING_GATE }]
-    ;(api.GET as any).mockImplementation((url: string) => {
+    let serverGates: GateFixture[] = [{ ...PENDING_GATE }]
+    ;apiGet.mockImplementation((url: string) => {
       if (url === GATES_URL) {
         return Promise.resolve(gatesResponse(serverGates))
       }
       return Promise.resolve({ data: { items: [] }, error: undefined })
     })
-    ;(api.POST as any).mockImplementation((url: string) => {
+    ;apiPost.mockImplementation((url: string) => {
       if (url.endsWith('/claim')) {
         serverGates = serverGates.map((g) => ({ ...g, claimed_by: 'reviewer@team', claimed_at: '2025-06-30T10:05:00Z' }))
         return Promise.resolve({ data: { claim_token: 'tok-1', expires_at: '2025-06-30T10:20:00Z' }, error: undefined })
@@ -283,9 +353,8 @@ describe('SettingsHitlReviewView', () => {
     // (the backend pending list excluded them), leaving no approve/reject
     // path after a reload. The claimed gate must stay listed and the card
     // must offer the token-recovery (re-claim) path.
-    const { api } = await import('../lib/api/client')
-    ;(api.GET as any).mockImplementation(mockGetWithGates([claimedGate()]))
-    ;(api.POST as any).mockImplementation((url: string) => {
+    ;apiGet.mockImplementation(mockGetWithGates([claimedGate()]))
+    ;apiPost.mockImplementation((url: string) => {
       if (url.endsWith('/claim')) {
         return Promise.resolve({ data: { claim_token: 'tok-2', expires_at: '2025-06-30T10:20:00Z' }, error: undefined })
       }
@@ -322,7 +391,6 @@ describe('SettingsHitlReviewView', () => {
     // The status filter maps to GET /hitl/reviews' `status` query param — the
     // server does the filtering, so the mock honours the requested param:
     // undecided (default) serves both gates, 'claimed' only the claimed one.
-    const { api } = await import('../lib/api/client')
     const claimed = claimedGate()
     const deployPending = {
       ...PENDING_GATE,
@@ -330,7 +398,7 @@ describe('SettingsHitlReviewView', () => {
       review_id: 'deploy-gate-1',
       pipeline_id: '660e8400-e29b-41d4-a716-446655440003',
     }
-    ;(api.GET as any).mockImplementation((url: string, options: Record<string, any> = {}) => {
+    ;apiGet.mockImplementation((url: string, options: ApiRequestOptions = {}) => {
       if (url === GATES_URL) {
         const status = options?.params?.query?.status
         if (status === 'claimed') {
@@ -351,30 +419,29 @@ describe('SettingsHitlReviewView', () => {
     await nextTick()
 
     // Default load: no filter selected → status=undecided on the new endpoint.
-    const firstGatesCall = (api.GET as any).mock.calls.find((c: unknown[]) => c[0] === GATES_URL)
+    const firstGatesCall = apiGet.mock.calls.find((c) => c[0] === GATES_URL)
     expect(firstGatesCall).toBeDefined()
     expect(firstGatesCall![1]?.params?.query?.status).toBe('undecided')
     expect(wrapper!.text()).toContain('#approval')
     expect(wrapper!.text()).toContain('#deploy-g')
 
-    const gatesCallsBefore = (api.GET as any).mock.calls.filter((c: unknown[]) => c[0] === GATES_URL).length
+    const gatesCallsBefore = apiGet.mock.calls.filter((c) => c[0] === GATES_URL).length
     wrapper!.findComponent(FilterBar).vm.$emit('update:filter', 'status', 'claimed')
     await flushPromises()
     await nextTick()
 
     // The filter change re-queries the NEW endpoint with the mapped param,
     // and the server-side filtering removes the undecided row.
-    const gatesCallsAfter = (api.GET as any).mock.calls.filter((c: unknown[]) => c[0] === GATES_URL).length
+    const gatesCallsAfter = apiGet.mock.calls.filter((c) => c[0] === GATES_URL).length
     expect(gatesCallsAfter).toBe(gatesCallsBefore + 1)
-    const filterCall = (api.GET as any).mock.calls.filter((c: unknown[]) => c[0] === GATES_URL)[gatesCallsAfter - 1]
+    const filterCall = apiGet.mock.calls.filter((c) => c[0] === GATES_URL)[gatesCallsAfter - 1]
     expect(filterCall[1]?.params?.query?.status).toBe('claimed')
     expect(wrapper!.text()).toContain('#approval')
     expect(wrapper!.text()).not.toContain('#deploy-g')
   })
 
   it('renders the run link inside the expanded gate card', async () => {
-    const { api } = await import('../lib/api/client');
-    (api.GET as any).mockImplementation(mockGetWithGates([PENDING_GATE]))
+    apiGet.mockImplementation(mockGetWithGates([PENDING_GATE]))
 
     wrapper = mount(SettingsHitlReviewView, {
       global: { stubs: { FeatureGate: { template: '<div><slot /></div>' }, RouterLink: { template: '<a :href="to"><slot /></a>', props: ['to'] } } },
@@ -391,10 +458,9 @@ describe('SettingsHitlReviewView', () => {
   })
 
   it('maps a run-not-awaiting 409 to a specific view-level banner and re-fetches the list', async () => {
-    const { api } = await import('../lib/api/client')
     const gates = [pendingGateRow()]
-    ;(api.GET as any).mockImplementation(mockGetWithGates(gates))
-    ;(api.POST as any).mockResolvedValue({
+    ;apiGet.mockImplementation(mockGetWithGates(gates))
+    ;apiPost.mockResolvedValue({
       data: null,
       error: problemDetail(
         'Run 550e8400-e29b-41d4-a716-446655440000 is not awaiting a human decision (status: complete)',
@@ -409,7 +475,7 @@ describe('SettingsHitlReviewView', () => {
     await nextTick()
     await expandFirstGate(wrapper!)
 
-    const pendingCallsBefore = (api.GET as any).mock.calls.filter((c: unknown[]) => c[0] === GATES_URL).length
+    const pendingCallsBefore = apiGet.mock.calls.filter((c) => c[0] === GATES_URL).length
     // FAR-686: the claim button lives in the shared gate card.
     const claimButton = wrapper!.find('[data-testid="hitl-gate-claim"]')
     expect(claimButton.exists()).toBe(true)
@@ -425,14 +491,13 @@ describe('SettingsHitlReviewView', () => {
     expect(banner.exists()).toBe(true)
     expect(banner.text()).toContain('no longer waiting for a human decision')
     expect(banner.text()).toContain('status: complete')
-    const pendingCallsAfter = (api.GET as any).mock.calls.filter((c: unknown[]) => c[0] === GATES_URL).length
+    const pendingCallsAfter = apiGet.mock.calls.filter((c) => c[0] === GATES_URL).length
     expect(pendingCallsAfter).toBe(pendingCallsBefore + 1)
   })
 
   it('maps an already-claimed 409 to a specific view-level banner', async () => {
-    const { api } = await import('../lib/api/client')
-    ;(api.GET as any).mockImplementation(mockGetWithGates([pendingGateRow()]))
-    ;(api.POST as any).mockResolvedValue({
+    ;apiGet.mockImplementation(mockGetWithGates([pendingGateRow()]))
+    ;apiPost.mockResolvedValue({
       data: null,
       error: problemDetail(
         "Gate 'approval-gate-1' on run 550e8400-e29b-41d4-a716-446655440000 is already claimed",
@@ -457,9 +522,8 @@ describe('SettingsHitlReviewView', () => {
   })
 
   it('maps a typed already-decided 409 to a specific view-level banner (FAR-645)', async () => {
-    const { api } = await import('../lib/api/client')
-    ;(api.GET as any).mockImplementation(mockGetWithGates([pendingGateRow()]))
-    ;(api.POST as any).mockResolvedValue({
+    ;apiGet.mockImplementation(mockGetWithGates([pendingGateRow()]))
+    ;apiPost.mockResolvedValue({
       data: null,
       error: problemDetail(
         "Gate 'approval-gate-1' on run 550e8400-e29b-41d4-a716-446655440000 already has a decision",
@@ -484,12 +548,11 @@ describe('SettingsHitlReviewView', () => {
   })
 
   it('falls back to the backend detail for an unknown problem type (no prose matching, FAR-645)', async () => {
-    const { api } = await import('../lib/api/client')
-    ;(api.GET as any).mockImplementation(mockGetWithGates([pendingGateRow()]))
+    ;apiGet.mockImplementation(mockGetWithGates([pendingGateRow()]))
     // The detail prose still says "already claimed", but the generic conflict
     // type must NOT be substring-matched anymore: only the typed problems get
     // the specific i18n message, everything else renders the raw detail.
-    ;(api.POST as any).mockResolvedValue({
+    ;apiPost.mockResolvedValue({
       data: null,
       error: problemDetail("Gate 'approval-gate-1' is already claimed"),
     })
@@ -512,9 +575,8 @@ describe('SettingsHitlReviewView', () => {
   })
 
   it('re-fetches the list even when the claim throws a network error', async () => {
-    const { api } = await import('../lib/api/client')
-    ;(api.GET as any).mockImplementation(mockGetWithGates([pendingGateRow()]))
-    ;(api.POST as any).mockRejectedValue(new Error('network down'))
+    ;apiGet.mockImplementation(mockGetWithGates([pendingGateRow()]))
+    ;apiPost.mockRejectedValue(new Error('network down'))
 
     wrapper = mount(SettingsHitlReviewView, {
       global: { stubs: { FeatureGate: { template: '<div><slot /></div>' }, RouterLink: { template: '<a :href="to"><slot /></a>', props: ['to'] } } },
@@ -523,7 +585,7 @@ describe('SettingsHitlReviewView', () => {
     await nextTick()
     await expandFirstGate(wrapper!)
 
-    const pendingCallsBefore = (api.GET as any).mock.calls.filter((c: unknown[]) => c[0] === GATES_URL).length
+    const pendingCallsBefore = apiGet.mock.calls.filter((c) => c[0] === GATES_URL).length
     await wrapper!.find('[data-testid="hitl-gate-claim"]').trigger('click')
     await flushPromises()
     await nextTick()
@@ -531,7 +593,7 @@ describe('SettingsHitlReviewView', () => {
     // Network errors land in the catch path: the row on screen may be stale
     // (the claim may have landed before the connection dropped), so the
     // refresh must fire here too ÔÇö not only for API-error failures (FAR-612).
-    const pendingCallsAfter = (api.GET as any).mock.calls.filter((c: unknown[]) => c[0] === GATES_URL).length
+    const pendingCallsAfter = apiGet.mock.calls.filter((c) => c[0] === GATES_URL).length
     expect(pendingCallsAfter).toBe(pendingCallsBefore + 1)
     const banner = wrapper!.find('[data-testid="hitl-review-claim-failure-banner"]')
     expect(banner.exists()).toBe(true)
@@ -539,14 +601,13 @@ describe('SettingsHitlReviewView', () => {
   })
 
   it('renders a claimed-by-another gate with a re-claim path and no approve/reject buttons', async () => {
-    const { api } = await import('../lib/api/client')
     const claimedByOther = {
       ...pendingGateRow(),
       claimed_by: '999e8400-e29b-41d4-a716-446655440009',
       claimed_at: '2025-06-30T11:00:00Z',
       expires_at: '2025-06-30T11:15:00Z',
     }
-    ;(api.GET as any).mockImplementation(mockGetWithGates([claimedByOther]))
+    ;apiGet.mockImplementation(mockGetWithGates([claimedByOther]))
 
     wrapper = mount(SettingsHitlReviewView, {
       global: { stubs: { FeatureGate: { template: '<div><slot /></div>' }, RouterLink: { template: '<a :href="to"><slot /></a>', props: ['to'] } } },
@@ -566,9 +627,8 @@ describe('SettingsHitlReviewView', () => {
   })
 
   it('renders approve/reject buttons after this session claims the gate', async () => {
-    const { api } = await import('../lib/api/client')
-    ;(api.GET as any).mockImplementation(mockGetWithGates([pendingGateRow()]))
-    ;(api.POST as any).mockResolvedValue({
+    ;apiGet.mockImplementation(mockGetWithGates([pendingGateRow()]))
+    ;apiPost.mockResolvedValue({
       data: {
         run_id: '550e8400-e29b-41d4-a716-446655440000',
         review_id: 'approval-gate-1',
@@ -594,8 +654,7 @@ describe('SettingsHitlReviewView', () => {
     expect(wrapper!.find('[data-testid="hitl-gate-claim"]').exists()).toBe(false)
   })
   it('shows the decision briefing in the expanded panel (FAR-613)', async () => {
-    const { api } = await import('../lib/api/client')
-    ;(api.GET as any).mockImplementation((url: string) => {
+    ;apiGet.mockImplementation((url: string) => {
       if (url === GATES_URL) {
         return Promise.resolve(gatesResponse([
           {
@@ -643,8 +702,7 @@ describe('SettingsHitlReviewView', () => {
   })
 
   it('renders the muted no-description fallback for a legacy gate (FAR-613)', async () => {
-    const { api } = await import('../lib/api/client')
-    ;(api.GET as any).mockImplementation(mockGetWithGates([
+    ;apiGet.mockImplementation(mockGetWithGates([
       {
         run_id: '550e8400-e29b-41d4-a716-446655440000',
         review_id: 'approval-gate-1',
@@ -680,10 +738,9 @@ describe('SettingsHitlReviewView', () => {
     // The 30s auto-refresh / filter refetches must NOT flip `loading`: the
     // list branch stays mounted, so the expanded card's notes textarea keeps
     // its focus (and its in-session token) instead of being unmounted mid-edit.
-    const { api } = await import('../lib/api/client')
-    let holdRefetch: ((value: unknown) => void) | null = null
+    let holdRefetch: ((value: ApiMockResult) => void) | null = null
     let refetchPending = false
-    ;(api.GET as any).mockImplementation((url: string) => {
+    ;apiGet.mockImplementation((url: string) => {
       if (url === GATES_URL) {
         if (refetchPending) {
           return new Promise((resolve) => { holdRefetch = resolve })
@@ -692,7 +749,7 @@ describe('SettingsHitlReviewView', () => {
       }
       return Promise.resolve({ data: { items: [] }, error: undefined })
     })
-    ;(api.POST as any).mockResolvedValue({
+    ;apiPost.mockResolvedValue({
       data: { claim_token: 'tok-1', expires_at: '2025-06-30T10:20:00Z' },
       error: undefined,
     })
@@ -718,13 +775,13 @@ describe('SettingsHitlReviewView', () => {
     expect(document.activeElement).toBe(notes.element)
 
     // Trigger a refetch (filter change -> loadGates()) and hold it in flight.
-    const pendingCallsBefore = (api.GET as any).mock.calls.filter((c: unknown[]) => c[0] === GATES_URL).length
+    const pendingCallsBefore = apiGet.mock.calls.filter((c) => c[0] === GATES_URL).length
     refetchPending = true
     wrapper!.findComponent(FilterBar).vm.$emit('update:filter', 'status', 'pending')
     await nextTick()
     await nextTick()
 
-    const pendingCallsDuring = (api.GET as any).mock.calls.filter((c: unknown[]) => c[0] === GATES_URL).length
+    const pendingCallsDuring = apiGet.mock.calls.filter((c) => c[0] === GATES_URL).length
     expect(pendingCallsDuring).toBe(pendingCallsBefore + 1)
     // silentRefetch: no spinner swap — the list branch (and the focused
     // textarea) stay mounted while the refetch is in flight.
@@ -745,7 +802,6 @@ describe('SettingsHitlReviewView', () => {
   })
 
   it('renders pagination when total exceeds the page size and navigates pages (FAR-692)', async () => {
-    const { api } = await import('../lib/api/client')
     const pageOneGate = { ...pendingGateRow() }
     const pageTwoGate = {
       ...pendingGateRow(),
@@ -753,7 +809,7 @@ describe('SettingsHitlReviewView', () => {
       review_id: 'deploy-gate-1',
       pipeline_id: '660e8400-e29b-41d4-a716-446655440003',
     }
-    ;(api.GET as any).mockImplementation((url: string, options: Record<string, any> = {}) => {
+    ;apiGet.mockImplementation((url: string, options: ApiRequestOptions = {}) => {
       if (url === GATES_URL) {
         const q = options?.params?.query || {}
         if (q.page === 2) {
@@ -783,14 +839,14 @@ describe('SettingsHitlReviewView', () => {
     expect(wrapper!.find('[data-testid="hitl-review-page-indicator"]').attributes('aria-live')).toBe('polite')
     expect(wrapper!.text()).toContain('Page 1 of 2')
 
-    const gatesCallsBefore = (api.GET as any).mock.calls.filter((c: unknown[]) => c[0] === GATES_URL).length
+    const gatesCallsBefore = apiGet.mock.calls.filter((c) => c[0] === GATES_URL).length
     await next.trigger('click')
     await flushPromises()
     await nextTick()
 
     // Next navigates to page 2 via the page query param; the page-2 gate row
     // renders and the bounds flip (Prev enabled, Next disabled at the top).
-    const gatesCalls = (api.GET as any).mock.calls.filter((c: unknown[]) => c[0] === GATES_URL)
+    const gatesCalls = apiGet.mock.calls.filter((c) => c[0] === GATES_URL)
     expect(gatesCalls.length).toBe(gatesCallsBefore + 1)
     expect(gatesCalls[gatesCalls.length - 1][1]?.params?.query?.page).toBe(2)
     expect(wrapper!.text()).toContain('Page 2 of 2')
@@ -800,8 +856,7 @@ describe('SettingsHitlReviewView', () => {
   })
 
   it('hides pagination when total fits within one page (FAR-692)', async () => {
-    const { api } = await import('../lib/api/client')
-    ;(api.GET as any).mockImplementation(mockGetWithGates([pendingGateRow()], { total: 2 }))
+    ;apiGet.mockImplementation(mockGetWithGates([pendingGateRow()], { total: 2 }))
 
     wrapper = mount(SettingsHitlReviewView, {
       global: { stubs: { FeatureGate: { template: '<div><slot /></div>' }, RouterLink: { template: '<a :href="to"><slot /></a>', props: ['to'] } } },
@@ -818,7 +873,6 @@ describe('SettingsHitlReviewView', () => {
     // The history view lists decided gates; they render through the SAME
     // HitlReviewCard — its status computed shows the decision banner and no
     // claim/approve/reject controls (no duplicated decision rendering).
-    const { api } = await import('../lib/api/client')
     const approvedGate = {
       ...pendingGateRow(),
       claimed_by: '999e8400-e29b-41d4-a716-446655440009',
@@ -826,7 +880,7 @@ describe('SettingsHitlReviewView', () => {
       decision: 'approved',
       decision_at: '2025-06-30T12:00:00Z',
     }
-    ;(api.GET as any).mockImplementation(mockGetWithGates([approvedGate]))
+    ;apiGet.mockImplementation(mockGetWithGates([approvedGate]))
 
     wrapper = mount(SettingsHitlReviewView, {
       global: { stubs: { FeatureGate: { template: '<div><slot /></div>' }, RouterLink: { template: '<a :href="to"><slot /></a>', props: ['to'] } } },
@@ -846,8 +900,7 @@ describe('SettingsHitlReviewView', () => {
   })
 
   it('resets to page 1 when the status filter changes (FAR-692)', async () => {
-    const { api } = await import('../lib/api/client')
-    ;(api.GET as any).mockImplementation((url: string, options: Record<string, any> = {}) => {
+    ;apiGet.mockImplementation((url: string, options: ApiRequestOptions = {}) => {
       if (url === GATES_URL) {
         const q = options?.params?.query || {}
         return Promise.resolve(gatesResponse([pendingGateRow()], { total: 26, page: q.page ?? 1 }))
@@ -871,15 +924,14 @@ describe('SettingsHitlReviewView', () => {
     await flushPromises()
     await nextTick()
 
-    const gatesCalls = (api.GET as any).mock.calls.filter((c: unknown[]) => c[0] === GATES_URL)
+    const gatesCalls = apiGet.mock.calls.filter((c) => c[0] === GATES_URL)
     const lastQuery = gatesCalls[gatesCalls.length - 1][1]?.params?.query
     expect(lastQuery?.page).toBe(1)
     expect(lastQuery?.status).toBe('approved')
   })
 
   it('stacks review metadata below the primary row content on narrow screens', async () => {
-    const { api } = await import('../lib/api/client')
-    ;(api.GET as any).mockImplementation(mockGetWithGates([pendingGateRow()]))
+    ;apiGet.mockImplementation(mockGetWithGates([pendingGateRow()]))
 
     wrapper = mount(SettingsHitlReviewView, {
       global: { stubs: { FeatureGate: { template: '<div><slot /></div>' }, RouterLink: { template: '<a :href="to"><slot /></a>', props: ['to'] } } },
@@ -894,8 +946,7 @@ describe('SettingsHitlReviewView', () => {
   })
 
   it('renders column headers above the gate rows (FAR-727)', async () => {
-    const { api } = await import('../lib/api/client')
-    ;(api.GET as any).mockImplementation(mockGetWithGates([pendingGateRow()]))
+    ;apiGet.mockImplementation(mockGetWithGates([pendingGateRow()]))
 
     wrapper = mount(SettingsHitlReviewView, {
       global: { stubs: { FeatureGate: { template: '<div><slot /></div>' }, RouterLink: { template: '<a :href="to"><slot /></a>', props: ['to'] } } },
@@ -913,8 +964,7 @@ describe('SettingsHitlReviewView', () => {
   })
 
   it('reserves the expand-chevron track in the column header so labels align with body values (FAR-2365)', async () => {
-    const { api } = await import('../lib/api/client')
-    ;(api.GET as any).mockImplementation(mockGetWithGates([pendingGateRow()]))
+    ;apiGet.mockImplementation(mockGetWithGates([pendingGateRow()]))
 
     wrapper = mount(SettingsHitlReviewView, {
       global: { stubs: { FeatureGate: { template: '<div><slot /></div>' }, RouterLink: { template: '<a :href="to"><slot /></a>', props: ['to'] } } },
@@ -940,8 +990,7 @@ describe('SettingsHitlReviewView', () => {
     // THE reported bug: rows rendered `#d6b2c25b` because the name was
     // resolved client-side from the (paginated) /pipelines list. The
     // endpoint's pipeline_name must win and the raw ID must never show.
-    const { api } = await import('../lib/api/client')
-    ;(api.GET as any).mockImplementation((url: string) => {
+    ;apiGet.mockImplementation((url: string) => {
       if (url === GATES_URL) {
         return Promise.resolve(gatesResponse([{ ...pendingGateRow(), pipeline_name: 'PR Reviewer' }]))
       }
@@ -960,8 +1009,7 @@ describe('SettingsHitlReviewView', () => {
   })
 
   it('falls back to the cached pipelines-list name for legacy payloads without pipeline_name (FAR-727)', async () => {
-    const { api } = await import('../lib/api/client')
-    ;(api.GET as any).mockImplementation((url: string) => {
+    ;apiGet.mockImplementation((url: string) => {
       if (url === GATES_URL) {
         return Promise.resolve(gatesResponse([pendingGateRow()]))
       }
@@ -986,8 +1034,7 @@ describe('SettingsHitlReviewView', () => {
   it('shows the deleted-pipeline fallback only when no name resolves at all (FAR-727)', async () => {
     // pipeline_name absent AND the cached list has nothing: the pipeline row
     // is gone (deleted) — the only case where an ID may render.
-    const { api } = await import('../lib/api/client')
-    ;(api.GET as any).mockImplementation((url: string) => {
+    ;apiGet.mockImplementation((url: string) => {
       if (url === GATES_URL) {
         return Promise.resolve(gatesResponse([pendingGateRow()]))
       }
@@ -1004,8 +1051,7 @@ describe('SettingsHitlReviewView', () => {
   })
 
   it('renders the server-resolved gate label instead of the raw node-ID prefix (FAR-727)', async () => {
-    const { api } = await import('../lib/api/client')
-    ;(api.GET as any).mockImplementation(mockGetWithGates([{ ...pendingGateRow(), label: 'Needs human approval' }]))
+    ;apiGet.mockImplementation(mockGetWithGates([{ ...pendingGateRow(), label: 'Needs human approval' }]))
 
     wrapper = mount(SettingsHitlReviewView, {
       global: { stubs: { FeatureGate: { template: '<div><slot /></div>' }, RouterLink: { template: '<a :href="to"><slot /></a>', props: ['to'] } } },
@@ -1023,8 +1069,7 @@ describe('SettingsHitlReviewView', () => {
     // "No pending HITL gates" — operators saw an empty review queue during an
     // outage. A fetch failure is NOT an empty queue: the error panel must
     // replace the empty state and offer a Retry button.
-    const { api } = await import('../lib/api/client')
-    ;(api.GET as any).mockImplementation((url: string) => {
+    ;apiGet.mockImplementation((url: string) => {
       if (url === GATES_URL) {
         return Promise.resolve({
           data: null,
@@ -1047,8 +1092,7 @@ describe('SettingsHitlReviewView', () => {
   })
 
   it('renders the fetch-error state when the gates request rejects (FAR-768)', async () => {
-    const { api } = await import('../lib/api/client')
-    ;(api.GET as any).mockImplementation((url: string) => {
+    ;apiGet.mockImplementation((url: string) => {
       if (url === GATES_URL) {
         return Promise.reject(new Error('network down'))
       }
@@ -1066,9 +1110,8 @@ describe('SettingsHitlReviewView', () => {
   })
 
   it('re-invokes the gates fetch when Retry is clicked (FAR-768)', async () => {
-    const { api } = await import('../lib/api/client')
     let gatesCalls = 0
-    ;(api.GET as any).mockImplementation((url: string) => {
+    ;apiGet.mockImplementation((url: string) => {
       if (url === GATES_URL) {
         gatesCalls++
         if (gatesCalls === 1) {
@@ -1089,21 +1132,20 @@ describe('SettingsHitlReviewView', () => {
     await nextTick()
 
     expect(wrapper!.find('[data-testid="hitl-review-fetch-error"]').exists()).toBe(true)
-    const callsBeforeRetry = (api.GET as any).mock.calls.filter((c: unknown[]) => c[0] === GATES_URL).length
+    const callsBeforeRetry = apiGet.mock.calls.filter((c) => c[0] === GATES_URL).length
 
     await wrapper!.find('[data-testid="hitl-review-retry"]').trigger('click')
     await flushPromises()
     await nextTick()
 
-    const callsAfterRetry = (api.GET as any).mock.calls.filter((c: unknown[]) => c[0] === GATES_URL).length
+    const callsAfterRetry = apiGet.mock.calls.filter((c) => c[0] === GATES_URL).length
     expect(callsAfterRetry).toBe(callsBeforeRetry + 1)
     expect(wrapper!.find('[data-testid="hitl-review-fetch-error"]').exists()).toBe(false)
     expect(wrapper!.text()).toContain('#approval')
   })
 
   it('renders the empty state ONLY on a successful response with zero rows (FAR-768)', async () => {
-    const { api } = await import('../lib/api/client');
-    (api.GET as any).mockImplementation(mockGetWithGates([]))
+    apiGet.mockImplementation(mockGetWithGates([]))
 
     wrapper = mount(SettingsHitlReviewView, {
       global: { stubs: { FeatureGate: { template: '<div><slot /></div>' }, RouterLink: { template: '<a :href="to"><slot /></a>', props: ['to'] } } },
@@ -1120,8 +1162,7 @@ describe('SettingsHitlReviewView', () => {
     // the api client wrapper returning { data: undefined, error: undefined }
     // (see client.ts). The fetcher MUST treat a missing envelope as a failure —
     // otherwise the empty state ("No pending HITL gates") masks an outage.
-    const { api } = await import('../lib/api/client')
-    ;(api.GET as any).mockImplementation((url: string) => {
+    ;apiGet.mockImplementation((url: string) => {
       if (url === GATES_URL) {
         // The exact shape the auth wrapper returns when the refresh fails:
         // response, data and error all undefined.
@@ -1142,8 +1183,7 @@ describe('SettingsHitlReviewView', () => {
   })
 
   it('renders gate rows on a successful response with rows (FAR-768)', async () => {
-    const { api } = await import('../lib/api/client');
-    (api.GET as any).mockImplementation(mockGetWithGates([PENDING_GATE]))
+    apiGet.mockImplementation(mockGetWithGates([PENDING_GATE]))
 
     wrapper = mount(SettingsHitlReviewView, {
       global: { stubs: { FeatureGate: { template: '<div><slot /></div>' }, RouterLink: { template: '<a :href="to"><slot /></a>', props: ['to'] } } },
@@ -1158,9 +1198,8 @@ describe('SettingsHitlReviewView', () => {
   })
 
   it('truncates long gate descriptions in the collapsed-row snippet to 120 chars (FAR-858)', async () => {
-    const { api } = await import('../lib/api/client')
     const longDesc = 'A'.repeat(200)
-    ;(api.GET as any).mockImplementation(mockGetWithGates([{ ...pendingGateRow(), description: longDesc }]))
+    ;apiGet.mockImplementation(mockGetWithGates([{ ...pendingGateRow(), description: longDesc }]))
 
     wrapper = mount(SettingsHitlReviewView, {
       global: { stubs: { FeatureGate: { template: '<div><slot /></div>' }, RouterLink: { template: '<a :href="to"><slot /></a>', props: ['to'] } } },
@@ -1176,9 +1215,8 @@ describe('SettingsHitlReviewView', () => {
   })
 
   it('truncates long condition_result values in the snippet to 120 chars (FAR-858)', async () => {
-    const { api } = await import('../lib/api/client')
     const longValue = 'B'.repeat(200)
-    ;(api.GET as any).mockImplementation(mockGetWithGates([{
+    ;apiGet.mockImplementation(mockGetWithGates([{
       ...pendingGateRow(),
       description: null,
       context: { condition_result: { value: longValue } },
@@ -1197,9 +1235,8 @@ describe('SettingsHitlReviewView', () => {
   })
 
   it('does not truncate short descriptions in the snippet (FAR-858)', async () => {
-    const { api } = await import('../lib/api/client')
     const shortDesc = 'Short description'
-    ;(api.GET as any).mockImplementation(mockGetWithGates([{ ...pendingGateRow(), description: shortDesc }]))
+    ;apiGet.mockImplementation(mockGetWithGates([{ ...pendingGateRow(), description: shortDesc }]))
 
     wrapper = mount(SettingsHitlReviewView, {
       global: { stubs: { FeatureGate: { template: '<div><slot /></div>' }, RouterLink: { template: '<a :href="to"><slot /></a>', props: ['to'] } } },
@@ -1215,8 +1252,7 @@ describe('SettingsHitlReviewView', () => {
   // ---- FAR-861: bulk selection + bulk operations ----
 
   it('shows a checkbox per row and a select-all checkbox in the column header', async () => {
-    const { api } = await import('../lib/api/client');
-    (api.GET as any).mockImplementation(mockGetWithGates([PENDING_GATE, { ...PENDING_GATE, review_id: 'deploy-gate-1' }]))
+    apiGet.mockImplementation(mockGetWithGates([PENDING_GATE, { ...PENDING_GATE, review_id: 'deploy-gate-1' }]))
 
     wrapper = mount(SettingsHitlReviewView, {
       global: { stubs: { FeatureGate: { template: '<div><slot /></div>' }, RouterLink: { template: '<a :href="to"><slot /></a>', props: ['to'] } } },
@@ -1233,8 +1269,7 @@ describe('SettingsHitlReviewView', () => {
   })
 
   it('select-all toggles all row checkboxes', async () => {
-    const { api } = await import('../lib/api/client');
-    (api.GET as any).mockImplementation(mockGetWithGates([PENDING_GATE, { ...PENDING_GATE, review_id: 'deploy-gate-1' }]))
+    apiGet.mockImplementation(mockGetWithGates([PENDING_GATE, { ...PENDING_GATE, review_id: 'deploy-gate-1' }]))
 
     wrapper = mount(SettingsHitlReviewView, {
       global: { stubs: { FeatureGate: { template: '<div><slot /></div>' }, RouterLink: { template: '<a :href="to"><slot /></a>', props: ['to'] } } },
@@ -1256,8 +1291,7 @@ describe('SettingsHitlReviewView', () => {
   })
 
   it('individual row checkbox toggles selection and shows bulk bar', async () => {
-    const { api } = await import('../lib/api/client');
-    (api.GET as any).mockImplementation(mockGetWithGates([PENDING_GATE]))
+    apiGet.mockImplementation(mockGetWithGates([PENDING_GATE]))
 
     wrapper = mount(SettingsHitlReviewView, {
       global: { stubs: { FeatureGate: { template: '<div><slot /></div>' }, RouterLink: { template: '<a :href="to"><slot /></a>', props: ['to'] } } },
@@ -1276,12 +1310,11 @@ describe('SettingsHitlReviewView', () => {
   })
 
   it('bulk claim claims each selected unclaimed gate and reports outcomes', async () => {
-    const { api } = await import('../lib/api/client')
     const gate1 = PENDING_GATE
     const gate2 = { ...PENDING_GATE, run_id: '550e8400-e29b-41d4-a716-446655440002', review_id: 'deploy-gate-1' }
-    ;(api.GET as any).mockImplementation(mockGetWithGates([gate1, gate2]))
+    ;apiGet.mockImplementation(mockGetWithGates([gate1, gate2]))
     let claimCount = 0
-    ;(api.POST as any).mockImplementation((url: string) => {
+    ;apiPost.mockImplementation((url: string) => {
       if (url.endsWith('/claim')) {
         claimCount++
         if (claimCount === 1) {
@@ -1315,10 +1348,9 @@ describe('SettingsHitlReviewView', () => {
   })
 
   it('bulk claim is sequential: only one claim request is in flight at a time', async () => {
-    const { api } = await import('../lib/api/client')
     const gate1 = PENDING_GATE
     const gate2 = { ...PENDING_GATE, run_id: '550e8400-e29b-41d4-a716-446655440002', review_id: 'deploy-gate-1' }
-    ;(api.GET as any).mockImplementation(mockGetWithGates([gate1, gate2]))
+    ;apiGet.mockImplementation(mockGetWithGates([gate1, gate2]))
 
     // Hold each claim request open until the test releases it, and record how
     // many are concurrently in flight. A Promise.all implementation would
@@ -1327,7 +1359,7 @@ describe('SettingsHitlReviewView', () => {
     let inFlight = 0
     let maxInFlight = 0
     const release: Array<() => void> = []
-    ;(api.POST as any).mockImplementation((url: string) => {
+    ;apiPost.mockImplementation((url: string) => {
       if (!url.endsWith('/claim')) {
         return Promise.resolve({ data: { ok: true }, error: undefined })
       }
@@ -1370,11 +1402,10 @@ describe('SettingsHitlReviewView', () => {
   })
 
   it('bulk reject sends a shared reason to each selected claimed gate', async () => {
-    const { api } = await import('../lib/api/client')
     const claimed = claimedGate({ claimed_by_me: true })
     const claimed2 = { ...claimed, review_id: 'deploy-gate-1', run_id: '550e8400-e29b-41d4-a716-446655440002' }
-    ;(api.GET as any).mockImplementation(mockGetWithGates([claimed, claimed2]))
-    ;(api.POST as any).mockImplementation((url: string) => {
+    ;apiGet.mockImplementation(mockGetWithGates([claimed, claimed2]))
+    ;apiPost.mockImplementation((url: string) => {
       if (url.endsWith('/claim')) {
         return Promise.resolve({ data: { claim_token: 'tok-1', expires_at: '2025-06-30T10:20:00Z' }, error: undefined })
       }
@@ -1416,18 +1447,17 @@ describe('SettingsHitlReviewView', () => {
     await flushPromises()
     await nextTick()
 
-    const rejectCalls = (api.POST as any).mock.calls.filter((c: unknown[]) => (c[0] as string).endsWith('/reject'))
+    const rejectCalls = apiPost.mock.calls.filter((c) => c[0].endsWith('/reject'))
     expect(rejectCalls).toHaveLength(2)
     for (const call of rejectCalls) {
-      expect((call as any)[1].body.reason).toBe('Does not meet criteria')
+      expect(call[1]?.body?.reason).toBe('Does not meet criteria')
     }
   })
 
   it('bulk reject is sequential: only one reject request is in flight at a time', async () => {
-    const { api } = await import('../lib/api/client')
     const claimed = claimedGate({ claimed_by_me: true })
     const claimed2 = { ...claimed, review_id: 'deploy-gate-1', run_id: '550e8400-e29b-41d4-a716-446655440002' }
-    ;(api.GET as any).mockImplementation(mockGetWithGates([claimed, claimed2]))
+    ;apiGet.mockImplementation(mockGetWithGates([claimed, claimed2]))
 
     // Hold each reject request open until the test releases it, recording how
     // many are concurrently in flight. A Promise.all implementation would start
@@ -1436,7 +1466,7 @@ describe('SettingsHitlReviewView', () => {
     let inFlight = 0
     let maxInFlight = 0
     const release: Array<() => void> = []
-    ;(api.POST as any).mockImplementation((url: string) => {
+    ;apiPost.mockImplementation((url: string) => {
       if (!url.endsWith('/reject')) {
         return Promise.resolve({ data: { ok: true }, error: undefined })
       }
@@ -1485,12 +1515,11 @@ describe('SettingsHitlReviewView', () => {
   })
 
   it('bulk reject reports partial failure when some gates fail', async () => {
-    const { api } = await import('../lib/api/client')
     const claimed = claimedGate({ claimed_by_me: true })
     const claimed2 = { ...claimed, review_id: 'deploy-gate-1', run_id: '550e8400-e29b-41d4-a716-446655440002' }
-    ;(api.GET as any).mockImplementation(mockGetWithGates([claimed, claimed2]))
+    ;apiGet.mockImplementation(mockGetWithGates([claimed, claimed2]))
     let rejectCount = 0
-    ;(api.POST as any).mockImplementation((url: string) => {
+    ;apiPost.mockImplementation((url: string) => {
       if (url.endsWith('/claim')) {
         return Promise.resolve({ data: { claim_token: 'tok-1', expires_at: '2025-06-30T10:20:00Z' }, error: undefined })
       }
@@ -1539,20 +1568,19 @@ describe('SettingsHitlReviewView', () => {
   })
 
   it('keeps the outcome report visible when every bulk reject succeeds and the gates leave the list', async () => {
-    const { api } = await import('../lib/api/client')
     const claimed = claimedGate({ claimed_by_me: true })
     const claimed2 = { ...claimed, review_id: 'deploy-gate-1', run_id: '550e8400-e29b-41d4-a716-446655440002' }
     // First fetch lists the two claimed gates; the post-action refetch returns
     // an empty list because the successfully-rejected gates left the queue.
     let getCount = 0
-    ;(api.GET as any).mockImplementation((url: string) => {
+    ;apiGet.mockImplementation((url: string) => {
       if (url !== GATES_URL) {
         return Promise.resolve({ data: { items: [] }, error: undefined })
       }
       getCount++
       return Promise.resolve(gatesResponse(getCount === 1 ? [claimed, claimed2] : []))
     })
-    ;(api.POST as any).mockImplementation((url: string) => {
+    ;apiPost.mockImplementation((url: string) => {
       if (url.endsWith('/claim')) {
         return Promise.resolve({ data: { claim_token: 'tok-1', expires_at: '2025-06-30T10:20:00Z' }, error: undefined })
       }
@@ -1593,8 +1621,7 @@ describe('SettingsHitlReviewView', () => {
   })
 
   it('clear selection resets all checkboxes and hides the bulk bar', async () => {
-    const { api } = await import('../lib/api/client');
-    (api.GET as any).mockImplementation(mockGetWithGates([PENDING_GATE]))
+    apiGet.mockImplementation(mockGetWithGates([PENDING_GATE]))
 
     wrapper = mount(SettingsHitlReviewView, {
       global: { stubs: { FeatureGate: { template: '<div><slot /></div>' }, RouterLink: { template: '<a :href="to"><slot /></a>', props: ['to'] } } },
@@ -1616,8 +1643,7 @@ describe('SettingsHitlReviewView', () => {
   })
 
   it('bulk bar is hidden when no gates are selected', async () => {
-    const { api } = await import('../lib/api/client');
-    (api.GET as any).mockImplementation(mockGetWithGates([PENDING_GATE]))
+    apiGet.mockImplementation(mockGetWithGates([PENDING_GATE]))
 
     wrapper = mount(SettingsHitlReviewView, {
       global: { stubs: { FeatureGate: { template: '<div><slot /></div>' }, RouterLink: { template: '<a :href="to"><slot /></a>', props: ['to'] } } },
@@ -1629,7 +1655,6 @@ describe('SettingsHitlReviewView', () => {
   })
 
   it('bulk claim skips already-decided gates and reports them as skipped', async () => {
-    const { api } = await import('../lib/api/client')
     const approvedGate = {
       ...PENDING_GATE,
       review_id: 'approved-gate',
@@ -1637,8 +1662,8 @@ describe('SettingsHitlReviewView', () => {
       decision: 'approved',
       decision_at: '2025-06-30T11:00:00Z',
     }
-    ;(api.GET as any).mockImplementation(mockGetWithGates([PENDING_GATE, approvedGate]))
-    ;(api.POST as any).mockImplementation((url: string) => {
+    ;apiGet.mockImplementation(mockGetWithGates([PENDING_GATE, approvedGate]))
+    ;apiPost.mockImplementation((url: string) => {
       if (url.endsWith('/claim')) {
         return Promise.resolve({ data: { claim_token: 'tok-1', expires_at: '2025-06-30T10:20:00Z' }, error: undefined })
       }
@@ -1666,8 +1691,7 @@ describe('SettingsHitlReviewView', () => {
   })
 
   it('registers testids on the bulk clear and bulk-reject cancel buttons (VIS-4)', async () => {
-    const { api } = await import('../lib/api/client');
-    (api.GET as any).mockImplementation(mockGetWithGates([claimedGate({ claimed_by_me: true })]))
+    apiGet.mockImplementation(mockGetWithGates([claimedGate({ claimed_by_me: true })]))
 
     wrapper = mount(SettingsHitlReviewView, {
       global: { stubs: { FeatureGate: { template: '<div><slot /></div>' }, RouterLink: { template: '<a :href="to"><slot /></a>', props: ['to'] } } },
@@ -1692,9 +1716,8 @@ describe('SettingsHitlReviewView', () => {
   })
 
   it('bulk claim reports an own claimed gate distinctly from another reviewer', async () => {
-    const { api } = await import('../lib/api/client')
     const mine = claimedGate({ claimed_by_me: true })
-    ;(api.GET as any).mockImplementation(mockGetWithGates([mine]))
+    ;apiGet.mockImplementation(mockGetWithGates([mine]))
 
     wrapper = mount(SettingsHitlReviewView, {
       global: { stubs: { FeatureGate: { template: '<div><slot /></div>' }, RouterLink: { template: '<a :href="to"><slot /></a>', props: ['to'] } } },
@@ -1712,14 +1735,13 @@ describe('SettingsHitlReviewView', () => {
     expect(outcomes.exists()).toBe(true)
     expect(outcomes.text()).toContain('Skipped (already claimed by you)')
     expect(outcomes.text()).not.toContain('claimed by another reviewer')
-    const claimCalls = (api.POST as any).mock.calls.filter((c: unknown[]) => (c[0] as string).endsWith('/claim'))
+    const claimCalls = apiPost.mock.calls.filter((c) => c[0].endsWith('/claim'))
     expect(claimCalls).toHaveLength(0)
   })
 
   it('bulk reject reports an own claim without a token as expired, not another reviewer', async () => {
-    const { api } = await import('../lib/api/client')
     const mine = claimedGate({ claimed_by_me: true })
-    ;(api.GET as any).mockImplementation(mockGetWithGates([mine]))
+    ;apiGet.mockImplementation(mockGetWithGates([mine]))
 
     wrapper = mount(SettingsHitlReviewView, {
       global: { stubs: { FeatureGate: { template: '<div><slot /></div>' }, RouterLink: { template: '<a :href="to"><slot /></a>', props: ['to'] } } },
@@ -1739,13 +1761,12 @@ describe('SettingsHitlReviewView', () => {
     expect(outcomes.exists()).toBe(true)
     expect(outcomes.text()).toContain('Skipped (your claim expired')
     expect(outcomes.text()).not.toContain('claimed by another reviewer')
-    const rejectCalls = (api.POST as any).mock.calls.filter((c: unknown[]) => (c[0] as string).endsWith('/reject'))
+    const rejectCalls = apiPost.mock.calls.filter((c) => c[0].endsWith('/reject'))
     expect(rejectCalls).toHaveLength(0)
   })
 
   it('prunes the selection when a refetch drops a previously-selected gate', async () => {
-    const { api } = await import('../lib/api/client');
-    (api.GET as any).mockImplementation(mockGetWithGates([PENDING_GATE]))
+    apiGet.mockImplementation(mockGetWithGates([PENDING_GATE]))
 
     wrapper = mount(SettingsHitlReviewView, {
       global: { stubs: { FeatureGate: { template: '<div><slot /></div>' }, RouterLink: { template: '<a :href="to"><slot /></a>', props: ['to'] } } },
@@ -1758,7 +1779,7 @@ describe('SettingsHitlReviewView', () => {
     expect(wrapper!.find('[data-testid="hitl-review-bulk-bar"]').exists()).toBe(true)
 
     // The gate is gone from the next page of results (decided / terminal run).
-    ;(api.GET as any).mockImplementation(mockGetWithGates([]))
+    ;apiGet.mockImplementation(mockGetWithGates([]))
     wrapper!.findComponent(FilterBar).vm.$emit('update:filter', 'status', 'claimed')
     await flushPromises()
     await nextTick()
@@ -1780,8 +1801,7 @@ describe('SettingsHitlReviewView — goToPage guards', () => {
   afterEach(() => { wrapper?.unmount(); wrapper = null })
 
   it('goToPage with target < 1 is a no-op', async () => {
-    const { api } = await import('../lib/api/client');
-    (api.GET as any).mockImplementation(mockGetWithGates([PENDING_GATE], { total: 26 }))
+    apiGet.mockImplementation(mockGetWithGates([PENDING_GATE], { total: 26 }))
 
     wrapper = mount(SettingsHitlReviewView, {
       global: { stubs: { FeatureGate: { template: '<div><slot /></div>' } } },
@@ -1794,17 +1814,16 @@ describe('SettingsHitlReviewView — goToPage guards', () => {
     await flushPromises()
     await nextTick()
 
-    const callsBefore = (api.GET as any).mock.calls.filter((c: unknown[]) => c[0] === GATES_URL).length
+    const callsBefore = apiGet.mock.calls.filter((c) => c[0] === GATES_URL).length
     // go to page 0 — should be a no-op
-    const vm = wrapper!.vm as unknown as { goToPage: (n: number) => void }
+    const vm = reviewSetup(wrapper!)
     vm.goToPage(0)
     await nextTick()
-    expect((api.GET as any).mock.calls.filter((c: unknown[]) => c[0] === GATES_URL).length).toBe(callsBefore)
+    expect(apiGet.mock.calls.filter((c) => c[0] === GATES_URL).length).toBe(callsBefore)
   })
 
   it('goToPage with target > totalPages is a no-op', async () => {
-    const { api } = await import('../lib/api/client');
-    (api.GET as any).mockImplementation(mockGetWithGates([PENDING_GATE], { total: 26 }))
+    apiGet.mockImplementation(mockGetWithGates([PENDING_GATE], { total: 26 }))
 
     wrapper = mount(SettingsHitlReviewView, {
       global: { stubs: { FeatureGate: { template: '<div><slot /></div>' } } },
@@ -1812,16 +1831,15 @@ describe('SettingsHitlReviewView — goToPage guards', () => {
     await flushPromises()
     await nextTick()
 
-    const callsBefore = (api.GET as any).mock.calls.filter((c: unknown[]) => c[0] === GATES_URL).length
-    const vm = wrapper!.vm as unknown as { goToPage: (n: number) => void }
+    const callsBefore = apiGet.mock.calls.filter((c) => c[0] === GATES_URL).length
+    const vm = reviewSetup(wrapper!)
     vm.goToPage(999)
     await nextTick()
-    expect((api.GET as any).mock.calls.filter((c: unknown[]) => c[0] === GATES_URL).length).toBe(callsBefore)
+    expect(apiGet.mock.calls.filter((c) => c[0] === GATES_URL).length).toBe(callsBefore)
   })
 
   it('goToPage with target === currentPage is a no-op', async () => {
-    const { api } = await import('../lib/api/client');
-    (api.GET as any).mockImplementation(mockGetWithGates([PENDING_GATE], { total: 26 }))
+    apiGet.mockImplementation(mockGetWithGates([PENDING_GATE], { total: 26 }))
 
     wrapper = mount(SettingsHitlReviewView, {
       global: { stubs: { FeatureGate: { template: '<div><slot /></div>' } } },
@@ -1829,11 +1847,11 @@ describe('SettingsHitlReviewView — goToPage guards', () => {
     await flushPromises()
     await nextTick()
 
-    const callsBefore = (api.GET as any).mock.calls.filter((c: unknown[]) => c[0] === GATES_URL).length
-    const vm = wrapper!.vm as unknown as { goToPage: (n: number) => void }
+    const callsBefore = apiGet.mock.calls.filter((c) => c[0] === GATES_URL).length
+    const vm = reviewSetup(wrapper!)
     vm.goToPage(1)
     await nextTick()
-    expect((api.GET as any).mock.calls.filter((c: unknown[]) => c[0] === GATES_URL).length).toBe(callsBefore)
+    expect(apiGet.mock.calls.filter((c) => c[0] === GATES_URL).length).toBe(callsBefore)
   })
 })
 
@@ -1850,8 +1868,7 @@ describe('SettingsHitlReviewView — statusBadgeClass fallback', () => {
   afterEach(() => { wrapper?.unmount(); wrapper = null })
 
   it('applies the slate fallback badge for an unknown status', async () => {
-    const { api } = await import('../lib/api/client');
-    (api.GET as any).mockImplementation(mockGetWithGates([PENDING_GATE]))
+    apiGet.mockImplementation(mockGetWithGates([PENDING_GATE]))
 
     wrapper = mount(SettingsHitlReviewView, {
       global: { stubs: { FeatureGate: { template: '<div><slot /></div>' } } },
@@ -1880,10 +1897,9 @@ describe('SettingsHitlReviewView — matchesDate branches', () => {
   afterEach(() => { wrapper?.unmount(); wrapper = null })
 
   it('hides gates whose created_at is before the dateFrom filter', async () => {
-    const { api } = await import('../lib/api/client')
     const earlyGate = { ...PENDING_GATE, created_at: '2025-01-01T10:00:00Z' }
     const lateGate = { ...PENDING_GATE, run_id: '550e8400-e29b-41d4-a716-446655440002', review_id: 'deploy-gate-1', created_at: '2025-06-30T10:00:00Z' }
-    ;(api.GET as any).mockImplementation(mockGetWithGates([earlyGate, lateGate]))
+    ;apiGet.mockImplementation(mockGetWithGates([earlyGate, lateGate]))
 
     wrapper = mount(SettingsHitlReviewView, {
       global: { stubs: { FeatureGate: { template: '<div><slot /></div>' } } },
@@ -1891,7 +1907,7 @@ describe('SettingsHitlReviewView — matchesDate branches', () => {
     await flushPromises()
     await nextTick()
 
-    const vm = wrapper!.vm as unknown as { dateFrom: string; dateTo: string }
+    const vm = reviewSetup(wrapper!)
     vm.dateFrom = '2025-06-01'
     await nextTick()
 
@@ -1901,10 +1917,9 @@ describe('SettingsHitlReviewView — matchesDate branches', () => {
   })
 
   it('hides gates whose created_at is after the dateTo filter', async () => {
-    const { api } = await import('../lib/api/client')
     const earlyGate = { ...PENDING_GATE, created_at: '2025-01-01T10:00:00Z' }
     const lateGate = { ...PENDING_GATE, run_id: '550e8400-e29b-41d4-a716-446655440002', review_id: 'deploy-gate-1', created_at: '2025-06-30T10:00:00Z' }
-    ;(api.GET as any).mockImplementation(mockGetWithGates([earlyGate, lateGate]))
+    ;apiGet.mockImplementation(mockGetWithGates([earlyGate, lateGate]))
 
     wrapper = mount(SettingsHitlReviewView, {
       global: { stubs: { FeatureGate: { template: '<div><slot /></div>' } } },
@@ -1912,7 +1927,7 @@ describe('SettingsHitlReviewView — matchesDate branches', () => {
     await flushPromises()
     await nextTick()
 
-    const vm = wrapper!.vm as unknown as { dateTo: string }
+    const vm = reviewSetup(wrapper!)
     vm.dateTo = '2025-03-01'
     await nextTick()
 
@@ -1921,9 +1936,8 @@ describe('SettingsHitlReviewView — matchesDate branches', () => {
   })
 
   it('falls back to claimed_at when created_at is absent', async () => {
-    const { api } = await import('../lib/api/client')
     const gate = { ...PENDING_GATE, created_at: undefined, claimed_at: '2025-06-30T10:00:00Z' }
-    ;(api.GET as any).mockImplementation(mockGetWithGates([gate]))
+    ;apiGet.mockImplementation(mockGetWithGates([gate]))
 
     wrapper = mount(SettingsHitlReviewView, {
       global: { stubs: { FeatureGate: { template: '<div><slot /></div>' } } },
@@ -1931,7 +1945,7 @@ describe('SettingsHitlReviewView — matchesDate branches', () => {
     await flushPromises()
     await nextTick()
 
-    const vm = wrapper!.vm as unknown as { dateFrom: string }
+    const vm = reviewSetup(wrapper!)
     vm.dateFrom = '2025-06-01'
     await nextTick()
 
@@ -1939,9 +1953,8 @@ describe('SettingsHitlReviewView — matchesDate branches', () => {
   })
 
   it('returns false when neither created_at nor claimed_at is set', async () => {
-    const { api } = await import('../lib/api/client')
     const gate = { ...PENDING_GATE, created_at: null, claimed_at: null }
-    ;(api.GET as any).mockImplementation(mockGetWithGates([gate]))
+    ;apiGet.mockImplementation(mockGetWithGates([gate]))
 
     wrapper = mount(SettingsHitlReviewView, {
       global: { stubs: { FeatureGate: { template: '<div><slot /></div>' } } },
@@ -1949,7 +1962,7 @@ describe('SettingsHitlReviewView — matchesDate branches', () => {
     await flushPromises()
     await nextTick()
 
-    const vm = wrapper!.vm as unknown as { dateFrom: string }
+    const vm = reviewSetup(wrapper!)
     vm.dateFrom = '2025-06-01'
     await nextTick()
 
@@ -1957,9 +1970,8 @@ describe('SettingsHitlReviewView — matchesDate branches', () => {
   })
 
   it('returns false when the timestamp is an invalid date', async () => {
-    const { api } = await import('../lib/api/client')
     const gate = { ...PENDING_GATE, created_at: 'not-a-date' }
-    ;(api.GET as any).mockImplementation(mockGetWithGates([gate]))
+    ;apiGet.mockImplementation(mockGetWithGates([gate]))
 
     wrapper = mount(SettingsHitlReviewView, {
       global: { stubs: { FeatureGate: { template: '<div><slot /></div>' } } },
@@ -1967,7 +1979,7 @@ describe('SettingsHitlReviewView — matchesDate branches', () => {
     await flushPromises()
     await nextTick()
 
-    const vm = wrapper!.vm as unknown as { dateFrom: string }
+    const vm = reviewSetup(wrapper!)
     vm.dateFrom = '2025-06-01'
     await nextTick()
 
@@ -1975,9 +1987,8 @@ describe('SettingsHitlReviewView — matchesDate branches', () => {
   })
 
   it('shows gates within both dateFrom and dateTo range', async () => {
-    const { api } = await import('../lib/api/client')
     const gate = { ...PENDING_GATE, created_at: '2025-06-15T10:00:00Z' }
-    ;(api.GET as any).mockImplementation(mockGetWithGates([gate]))
+    ;apiGet.mockImplementation(mockGetWithGates([gate]))
 
     wrapper = mount(SettingsHitlReviewView, {
       global: { stubs: { FeatureGate: { template: '<div><slot /></div>' } } },
@@ -1985,7 +1996,7 @@ describe('SettingsHitlReviewView — matchesDate branches', () => {
     await flushPromises()
     await nextTick()
 
-    const vm = wrapper!.vm as unknown as { dateFrom: string; dateTo: string }
+    const vm = reviewSetup(wrapper!)
     vm.dateFrom = '2025-06-01'
     vm.dateTo = '2025-06-30'
     await nextTick()
@@ -2007,10 +2018,9 @@ describe('SettingsHitlReviewView — bulk claim skip claimed-by-other', () => {
   afterEach(() => { wrapper?.unmount(); wrapper = null })
 
   it('bulk claim skips a gate claimed by another reviewer', async () => {
-    const { api } = await import('../lib/api/client')
     const claimedByOther = { ...PENDING_GATE, claimed_by: 'other-user', claimed_by_me: false }
-    ;(api.GET as any).mockImplementation(mockGetWithGates([PENDING_GATE, claimedByOther]))
-    ;(api.POST as any).mockImplementation((url: string) => {
+    ;apiGet.mockImplementation(mockGetWithGates([PENDING_GATE, claimedByOther]))
+    ;apiPost.mockImplementation((url: string) => {
       if (url.endsWith('/claim')) {
         return Promise.resolve({ data: { claim_token: 'tok-1', expires_at: '2025-06-30T10:20:00Z' }, error: undefined })
       }
@@ -2030,7 +2040,7 @@ describe('SettingsHitlReviewView — bulk claim skip claimed-by-other', () => {
     await nextTick()
 
     // Only 1 claim call (the pending gate); the claimed-by-other is skipped
-    const claimCalls = (api.POST as any).mock.calls.filter((c: unknown[]) => (c[0] as string).endsWith('/claim'))
+    const claimCalls = apiPost.mock.calls.filter((c) => c[0].endsWith('/claim'))
     expect(claimCalls).toHaveLength(1)
 
     const outcomes = wrapper.find('[data-testid="hitl-review-bulk-outcomes"]')
@@ -2052,9 +2062,8 @@ describe('SettingsHitlReviewView — bulk reject skip-pending', () => {
   afterEach(() => { wrapper?.unmount(); wrapper = null })
 
   it('bulk reject skips an unclaimed (pending) gate', async () => {
-    const { api } = await import('../lib/api/client');
-    (api.GET as any).mockImplementation(mockGetWithGates([PENDING_GATE]))
-    ;(api.POST as any).mockResolvedValue({ data: null, error: undefined })
+    apiGet.mockImplementation(mockGetWithGates([PENDING_GATE]))
+    ;apiPost.mockResolvedValue({ data: null, error: undefined })
 
     wrapper = mount(SettingsHitlReviewView, {
       global: { stubs: { FeatureGate: { template: '<div><slot /></div>' } } },
@@ -2070,7 +2079,7 @@ describe('SettingsHitlReviewView — bulk reject skip-pending', () => {
     await flushPromises()
     await nextTick()
 
-    const rejectCalls = (api.POST as any).mock.calls.filter((c: unknown[]) => (c[0] as string).endsWith('/reject'))
+    const rejectCalls = apiPost.mock.calls.filter((c) => c[0].endsWith('/reject'))
     expect(rejectCalls).toHaveLength(0)
 
     const outcomes = wrapper.find('[data-testid="hitl-review-bulk-outcomes"]')
@@ -2092,10 +2101,9 @@ describe('SettingsHitlReviewView — bulk reject skip-claimed-by-other', () => {
   afterEach(() => { wrapper?.unmount(); wrapper = null })
 
   it('bulk reject skips a gate claimed by another reviewer without a token', async () => {
-    const { api } = await import('../lib/api/client')
     const claimedByOther = { ...PENDING_GATE, claimed_by: 'other-user', claimed_by_me: false }
-    ;(api.GET as any).mockImplementation(mockGetWithGates([claimedByOther]))
-    ;(api.POST as any).mockResolvedValue({ data: null, error: undefined })
+    ;apiGet.mockImplementation(mockGetWithGates([claimedByOther]))
+    ;apiPost.mockResolvedValue({ data: null, error: undefined })
 
     wrapper = mount(SettingsHitlReviewView, {
       global: { stubs: { FeatureGate: { template: '<div><slot /></div>' } } },
@@ -2111,7 +2119,7 @@ describe('SettingsHitlReviewView — bulk reject skip-claimed-by-other', () => {
     await flushPromises()
     await nextTick()
 
-    const rejectCalls = (api.POST as any).mock.calls.filter((c: unknown[]) => (c[0] as string).endsWith('/reject'))
+    const rejectCalls = apiPost.mock.calls.filter((c) => c[0].endsWith('/reject'))
     expect(rejectCalls).toHaveLength(0)
 
     const outcomes = wrapper.find('[data-testid="hitl-review-bulk-outcomes"]')
@@ -2133,9 +2141,8 @@ describe('SettingsHitlReviewView — dismissBulkOutcomes', () => {
   afterEach(() => { wrapper?.unmount(); wrapper = null })
 
   it('dismiss button hides the outcomes panel', async () => {
-    const { api } = await import('../lib/api/client');
-    (api.GET as any).mockImplementation(mockGetWithGates([claimedGate({ claimed_by_me: true })]))
-    ;(api.POST as any).mockImplementation((url: string) => {
+    apiGet.mockImplementation(mockGetWithGates([claimedGate({ claimed_by_me: true })]))
+    ;apiPost.mockImplementation((url: string) => {
       if (url.endsWith('/claim')) {
         return Promise.resolve({ data: { claim_token: 'tok-1', expires_at: '2025-06-30T10:20:00Z' }, error: undefined })
       }
@@ -2176,8 +2183,7 @@ describe('SettingsHitlReviewView — gateDescriptionSnippet branches', () => {
   afterEach(() => { wrapper?.unmount(); wrapper = null })
 
   it('shows no snippet when description is whitespace-only', async () => {
-    const { api } = await import('../lib/api/client');
-    (api.GET as any).mockImplementation(mockGetWithGates([{ ...pendingGateRow(), description: '   ', context: null }]))
+    apiGet.mockImplementation(mockGetWithGates([{ ...pendingGateRow(), description: '   ', context: null }]))
 
     wrapper = mount(SettingsHitlReviewView, {
       global: { stubs: { FeatureGate: { template: '<div><slot /></div>' } } },
@@ -2189,8 +2195,7 @@ describe('SettingsHitlReviewView — gateDescriptionSnippet branches', () => {
   })
 
   it('extracts snippet from condition_result.value when description is absent', async () => {
-    const { api } = await import('../lib/api/client');
-    (api.GET as any).mockImplementation(mockGetWithGates([{
+    apiGet.mockImplementation(mockGetWithGates([{
       ...pendingGateRow(),
       description: null,
       context: { condition_result: { value: 'Looks good to merge' } },
@@ -2208,8 +2213,7 @@ describe('SettingsHitlReviewView — gateDescriptionSnippet branches', () => {
   })
 
   it('shows no snippet when condition_result.value is not a string', async () => {
-    const { api } = await import('../lib/api/client');
-    (api.GET as any).mockImplementation(mockGetWithGates([{
+    apiGet.mockImplementation(mockGetWithGates([{
       ...pendingGateRow(),
       description: null,
       context: { condition_result: { value: 123 } },
@@ -2225,8 +2229,7 @@ describe('SettingsHitlReviewView — gateDescriptionSnippet branches', () => {
   })
 
   it('shows no snippet when condition_result is an array', async () => {
-    const { api } = await import('../lib/api/client');
-    (api.GET as any).mockImplementation(mockGetWithGates([{
+    apiGet.mockImplementation(mockGetWithGates([{
       ...pendingGateRow(),
       description: null,
       context: { condition_result: ['a', 'b'] },
@@ -2242,8 +2245,7 @@ describe('SettingsHitlReviewView — gateDescriptionSnippet branches', () => {
   })
 
   it('shows no snippet when context is an array', async () => {
-    const { api } = await import('../lib/api/client');
-    (api.GET as any).mockImplementation(mockGetWithGates([{
+    apiGet.mockImplementation(mockGetWithGates([{
       ...pendingGateRow(),
       description: null,
       context: ['not', 'an', 'object'],
@@ -2277,9 +2279,8 @@ describe('SettingsHitlReviewView — claim failure banner timer', () => {
   })
 
   it('clearClaimFailureBanner clears the timer', async () => {
-    const { api } = await import('../lib/api/client');
-    (api.GET as any).mockImplementation(mockGetWithGates([pendingGateRow()]))
-    ;(api.POST as any).mockResolvedValue({
+    apiGet.mockImplementation(mockGetWithGates([pendingGateRow()]))
+    ;apiPost.mockResolvedValue({
       data: null,
       error: problemDetail(
         'Run not awaiting decision',
@@ -2326,9 +2327,8 @@ describe('SettingsHitlReviewView — onClaimFailed re-fetch failure', () => {
   afterEach(() => { wrapper?.unmount(); wrapper = null })
 
   it('keeps the banner visible even when the re-fetch after claim failure also fails', async () => {
-    const { api } = await import('../lib/api/client')
     let gatesCalls = 0
-    ;(api.GET as any).mockImplementation((url: string) => {
+    ;apiGet.mockImplementation((url: string) => {
       if (url === GATES_URL) {
         gatesCalls++
         if (gatesCalls === 1) {
@@ -2339,7 +2339,7 @@ describe('SettingsHitlReviewView — onClaimFailed re-fetch failure', () => {
       }
       return Promise.resolve({ data: { items: [] }, error: undefined })
     })
-    ;(api.POST as any).mockResolvedValue({
+    ;apiPost.mockResolvedValue({
       data: null,
       error: problemDetail(
         'Run not awaiting decision',
@@ -2377,10 +2377,9 @@ describe('SettingsHitlReviewView — bulk reject catch path', () => {
   afterEach(() => { wrapper?.unmount(); wrapper = null })
 
   it('bulk reject catches a network error and reports it', async () => {
-    const { api } = await import('../lib/api/client')
     const mine = claimedGate({ claimed_by_me: true })
-    ;(api.GET as any).mockImplementation(mockGetWithGates([mine]))
-    ;(api.POST as any).mockImplementation((url: string) => {
+    ;apiGet.mockImplementation(mockGetWithGates([mine]))
+    ;apiPost.mockImplementation((url: string) => {
       if (url.endsWith('/reject')) {
         return Promise.reject(new Error('network down'))
       }
@@ -2427,9 +2426,8 @@ describe('SettingsHitlReviewView — bulk claim catch path', () => {
   afterEach(() => { wrapper?.unmount(); wrapper = null })
 
   it('bulk claim catches a network error and reports it', async () => {
-    const { api } = await import('../lib/api/client');
-    (api.GET as any).mockImplementation(mockGetWithGates([PENDING_GATE]))
-    ;(api.POST as any).mockRejectedValue(new Error('network down'))
+    apiGet.mockImplementation(mockGetWithGates([PENDING_GATE]))
+    ;apiPost.mockRejectedValue(new Error('network down'))
 
     wrapper = mount(SettingsHitlReviewView, {
       global: { stubs: { FeatureGate: { template: '<div><slot /></div>' } } },
@@ -2466,10 +2464,9 @@ describe('SettingsHitlReviewView — pipeline filter and search', () => {
   afterEach(() => { wrapper?.unmount(); wrapper = null })
 
   it('pipeline filter hides non-matching gates', async () => {
-    const { api } = await import('../lib/api/client')
     const gate1 = { ...PENDING_GATE, pipeline_name: 'Alpha' }
     const gate2 = { ...PENDING_GATE, run_id: '550e8400-e29b-41d4-a716-446655440002', review_id: 'deploy-gate-1', pipeline_name: 'Beta' }
-    ;(api.GET as any).mockImplementation(mockGetWithGates([gate1, gate2]))
+    ;apiGet.mockImplementation(mockGetWithGates([gate1, gate2]))
 
     wrapper = mount(SettingsHitlReviewView, {
       global: { stubs: { FeatureGate: { template: '<div><slot /></div>' } } },
@@ -2500,8 +2497,7 @@ describe('SettingsHitlReviewView — pipeline filter and search', () => {
   })
 
   it('search matches by gate ID', async () => {
-    const { api } = await import('../lib/api/client');
-    (api.GET as any).mockImplementation(mockGetWithGates([PENDING_GATE]))
+    apiGet.mockImplementation(mockGetWithGates([PENDING_GATE]))
 
     wrapper = mount(SettingsHitlReviewView, {
       global: { stubs: { FeatureGate: { template: '<div><slot /></div>' } } },
@@ -2509,7 +2505,7 @@ describe('SettingsHitlReviewView — pipeline filter and search', () => {
     await flushPromises()
     await nextTick()
 
-    const vm = wrapper!.vm as unknown as { searchQuery: string }
+    const vm = reviewSetup(wrapper!)
     vm.searchQuery = 'approval-gate-1'
     await nextTick()
 
@@ -2517,8 +2513,7 @@ describe('SettingsHitlReviewView — pipeline filter and search', () => {
   })
 
   it('search hides non-matching gates', async () => {
-    const { api } = await import('../lib/api/client');
-    (api.GET as any).mockImplementation(mockGetWithGates([PENDING_GATE, { ...PENDING_GATE, review_id: 'deploy-gate-1', pipeline_name: 'Beta' }]))
+    apiGet.mockImplementation(mockGetWithGates([PENDING_GATE, { ...PENDING_GATE, review_id: 'deploy-gate-1', pipeline_name: 'Beta' }]))
 
     wrapper = mount(SettingsHitlReviewView, {
       global: { stubs: { FeatureGate: { template: '<div><slot /></div>' } } },
@@ -2526,7 +2521,7 @@ describe('SettingsHitlReviewView — pipeline filter and search', () => {
     await flushPromises()
     await nextTick()
 
-    const vm = wrapper!.vm as unknown as { searchQuery: string }
+    const vm = reviewSetup(wrapper!)
     vm.searchQuery = 'nonexistent'
     await nextTick()
 
@@ -2548,8 +2543,7 @@ describe('SettingsHitlReviewView — matchesSearch by name', () => {
   afterEach(() => { wrapper?.unmount(); wrapper = null })
 
   it('search matches by pipeline display name', async () => {
-    const { api } = await import('../lib/api/client');
-    (api.GET as any).mockImplementation((url: string) => {
+    apiGet.mockImplementation((url: string) => {
       if (url === GATES_URL) {
         return Promise.resolve(gatesResponse([{ ...pendingGateRow(), pipeline_name: 'PR Reviewer' }]))
       }
@@ -2562,7 +2556,7 @@ describe('SettingsHitlReviewView — matchesSearch by name', () => {
     await flushPromises()
     await nextTick()
 
-    const vm = wrapper!.vm as unknown as { searchQuery: string }
+    const vm = reviewSetup(wrapper!)
     vm.searchQuery = 'PR Rev'
     await nextTick()
 
@@ -2570,8 +2564,7 @@ describe('SettingsHitlReviewView — matchesSearch by name', () => {
   })
 
   it('search matches the gate node name shown in the row', async () => {
-    const { api } = await import('../lib/api/client');
-    (api.GET as any).mockImplementation((url: string) => {
+    apiGet.mockImplementation((url: string) => {
       if (url === GATES_URL) {
         return Promise.resolve(gatesResponse([
           { ...pendingGateRow(), pipeline_name: 'PR Reviewer', label: 'Release approval' },
@@ -2589,7 +2582,7 @@ describe('SettingsHitlReviewView — matchesSearch by name', () => {
 
     // The search placeholder promises "pipeline or node name"; the row renders
     // the gate's label as the node name, so it must be searchable.
-    const vm = wrapper!.vm as unknown as { searchQuery: string }
+    const vm = reviewSetup(wrapper!)
     vm.searchQuery = 'release app'
     await nextTick()
 
@@ -2611,7 +2604,6 @@ describe('SettingsHitlReviewView — bulk reject skip-already-decided', () => {
   afterEach(() => { wrapper?.unmount(); wrapper = null })
 
   it('bulk reject skips an approved gate without calling the reject endpoint', async () => {
-    const { api } = await import('../lib/api/client')
     const approved = {
       ...PENDING_GATE,
       review_id: 'approved-gate',
@@ -2619,8 +2611,8 @@ describe('SettingsHitlReviewView — bulk reject skip-already-decided', () => {
       decision: 'approved',
       decision_at: '2025-06-30T11:00:00Z',
     }
-    ;(api.GET as any).mockImplementation(mockGetWithGates([approved]))
-    ;(api.POST as any).mockResolvedValue({ data: null, error: undefined })
+    ;apiGet.mockImplementation(mockGetWithGates([approved]))
+    ;apiPost.mockResolvedValue({ data: null, error: undefined })
 
     wrapper = mount(SettingsHitlReviewView, {
       global: { stubs: { FeatureGate: { template: '<div><slot /></div>' } } },
@@ -2636,7 +2628,7 @@ describe('SettingsHitlReviewView — bulk reject skip-already-decided', () => {
     await flushPromises()
     await nextTick()
 
-    const rejectCalls = (api.POST as any).mock.calls.filter((c: unknown[]) => (c[0] as string).endsWith('/reject'))
+    const rejectCalls = apiPost.mock.calls.filter((c) => c[0].endsWith('/reject'))
     expect(rejectCalls).toHaveLength(0)
     expect(wrapper.find('[data-testid="hitl-review-bulk-outcomes"]').text()).toContain('Skipped (already decided)')
   })
@@ -2655,9 +2647,8 @@ describe('SettingsHitlReviewView — bulk claim empty envelope', () => {
   afterEach(() => { wrapper?.unmount(); wrapper = null })
 
   it('records no outcome and no failure when the claim returns neither data nor error', async () => {
-    const { api } = await import('../lib/api/client');
-    (api.GET as any).mockImplementation(mockGetWithGates([PENDING_GATE]))
-    ;(api.POST as any).mockResolvedValue({ data: null, error: undefined })
+    apiGet.mockImplementation(mockGetWithGates([PENDING_GATE]))
+    ;apiPost.mockResolvedValue({ data: null, error: undefined })
 
     wrapper = mount(SettingsHitlReviewView, {
       global: { stubs: { FeatureGate: { template: '<div><slot /></div>' } } },
@@ -2696,8 +2687,7 @@ describe('SettingsHitlReviewView — auto-refresh', () => {
   })
 
   it('reloads gates when the 30s auto-refresh interval fires', async () => {
-    const { api } = await import('../lib/api/client')
-    ;(api.GET as any).mockImplementation(mockGetWithGates([pendingGateRow()]))
+    ;apiGet.mockImplementation(mockGetWithGates([pendingGateRow()]))
 
     wrapper = mount(SettingsHitlReviewView, {
       global: { stubs: { FeatureGate: { template: '<div><slot /></div>' } } },
@@ -2706,7 +2696,7 @@ describe('SettingsHitlReviewView — auto-refresh', () => {
     await nextTick()
 
     const gateLoads = () =>
-      (api.GET as any).mock.calls.filter((c: unknown[]) => c[0] === GATES_URL).length
+      apiGet.mock.calls.filter((c) => c[0] === GATES_URL).length
     const before = gateLoads()
 
     await vi.advanceTimersByTimeAsync(30000)
@@ -2725,8 +2715,7 @@ describe('SettingsHitlReviewView — defensive payload edges', () => {
   })
 
   it('treats a reviews envelope that omits items as an empty gate list', async () => {
-    const { api } = await import('../lib/api/client')
-    ;(api.GET as Mock).mockImplementation((url: string) =>
+    ;apiGet.mockImplementation((url: string) =>
       url === GATES_URL
         ? Promise.resolve({ data: { total: 0 }, error: undefined })
         : Promise.resolve({ data: { items: [] }, error: undefined }),
@@ -2736,14 +2725,13 @@ describe('SettingsHitlReviewView — defensive payload edges', () => {
     })
     await flushPromises()
     await nextTick()
-    const vm = wrapper.vm as unknown as { gates: unknown[] }
+    const vm = reviewSetup(wrapper)
     expect(vm.gates).toHaveLength(0)
     wrapper.unmount()
   })
 
   it('treats a pipelines payload with no data envelope as an empty filter list', async () => {
-    const { api } = await import('../lib/api/client')
-    ;(api.GET as Mock).mockImplementation((url: string) =>
+    ;apiGet.mockImplementation((url: string) =>
       url === '/api/v1/pipelines'
         ? Promise.resolve({ data: undefined, error: undefined })
         : Promise.resolve({ data: { items: [], total: 0 }, error: undefined }),
@@ -2753,7 +2741,7 @@ describe('SettingsHitlReviewView — defensive payload edges', () => {
     })
     await flushPromises()
     await nextTick()
-    const vm = wrapper.vm as unknown as { pipelines: unknown[] }
+    const vm = reviewSetup(wrapper)
     expect(vm.pipelines).toHaveLength(0)
     wrapper.unmount()
   })
