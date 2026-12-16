@@ -114,6 +114,7 @@ def make_user(**overrides: object) -> MagicMock:
     user.auth_provider = overrides.get("auth_provider", "scim")
     user.created_at = overrides.get("created_at", NOW)
     user.updated_at = overrides.get("updated_at", NOW)
+    user.scim_external_id = overrides.get("external_id")
     return user
 
 
@@ -127,6 +128,7 @@ def make_team(**overrides: object) -> MagicMock:
     team.created_by = overrides.get("created_by", USER_ID)
     team.created_at = overrides.get("created_at", NOW)
     team.updated_at = overrides.get("updated_at", NOW)
+    team.scim_external_id = overrides.get("scim_external_id")
     return team
 
 

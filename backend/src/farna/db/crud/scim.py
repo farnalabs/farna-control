@@ -16,11 +16,26 @@ For the single-organisation Beta, ``accounts.email`` and
 ``accounts.display_name`` remain account-global and are still updated by SCIM
 (email is the SCIM ``userName`` identity); that is a deliberate, tracked scope
 boundary, not an oversight.
+
+FAR-3226 (externalId)
+---------------------
+The client-supplied SCIM ``externalId`` is persisted per organisation on the
+resource the SCIM resource actually is: the org membership for Users and the
+team for Groups. It is nullable (absent means NULL) and unique within an
+organisation where present (partial unique indexes in migration 0384). Create
+idempotency is keyed on it: the route resolves a POST carrying an existing
+externalId to the existing live resource (HTTP 200, unchanged) instead of
+creating a duplicate, uniformly for Users and Groups. A tombstoned User
+membership is revived in place through :func:`scim_revive_user` (the partial
+unique index includes deactivated rows, so a second insert would collide). The
+helpers here expose lookup by externalId, bulk read for response projection,
+update, revival and create persistence.
 """
 
 import logging
 import uuid
 from datetime import UTC, datetime
+from typing import Final
 
 from sqlalchemy import ColumnElement, func, select, text
 from sqlalchemy import update as sa_update
@@ -96,6 +111,7 @@ async def scim_create_user(
     display_name: str,
     active: bool = True,
     org_role: str = "runner",
+    external_id: str | None = None,
 ) -> Account:
     existing = await get_account_by_email(session, email)
     if existing is not None:
@@ -123,6 +139,7 @@ async def scim_create_user(
         # membership tombstone; a global ban is operator-only.
         if not active:
             membership.deactivated_at = datetime.now(UTC)
+        membership.scim_external_id = external_id
         await session.flush()
         return existing
 
@@ -144,10 +161,76 @@ async def scim_create_user(
         org_id=org_id,
         role=org_role,
     )
+    membership.scim_external_id = external_id
     if not active:
         membership.deactivated_at = datetime.now(UTC)
-        await session.flush()
+    await session.flush()
     return account
+
+
+async def scim_revive_user(
+    session: AsyncSession,
+    account: Account,
+    *,
+    org_id: uuid.UUID,
+    email: str,
+    display_name: str,
+    active: bool = True,
+    external_id: str | None = None,
+) -> Account:
+    """Revive a tombstoned SCIM membership addressed by its externalId.
+
+    The partial unique index on ``(organisation_id, scim_external_id)`` also
+    covers deactivated memberships, so a re-POST carrying an externalId that
+    matches a tombstoned membership must revive THAT membership instead of
+    inserting a second one. Identity fields are updated in place (the IdP may
+    re-push the person under a new userName), the membership's role is
+    preserved, and ``accounts.active`` is never written — that global flag is
+    the operator-only ban.
+    """
+    _refuse_if_break_glass(account, "create")
+    membership = await get_membership_by_account_and_org(session, account.id, org_id)
+    if membership is None:
+        raise ValueError(f"SCIM revive for account {account.id} has no membership in organisation {org_id}")
+    apply_updates(account, {"email": email, "display_name": display_name})
+    account.password_hash = None
+    membership.deactivated_at = None if active else datetime.now(UTC)
+    membership.scim_external_id = external_id
+    await session.flush()
+    await session.refresh(account)
+    return account
+
+
+async def scim_get_user_by_external_id(session: AsyncSession, org_id: uuid.UUID, external_id: str) -> Account | None:
+    """Resolve the SCIM User in *org_id* whose membership carries *external_id*."""
+    stmt = (
+        select(Account)
+        .join(OrgMembership, Account.id == OrgMembership.account_id)
+        .where(
+            OrgMembership.organisation_id == org_id,
+            OrgMembership.scim_external_id == external_id,
+        )
+    )
+    return (await session.execute(stmt)).scalar_one_or_none()
+
+
+async def scim_set_user_external_id(
+    session: AsyncSession,
+    *,
+    org_id: uuid.UUID,
+    account_id: uuid.UUID,
+    external_id: str | None,
+) -> None:
+    """Persist the membership-scoped SCIM externalId for a User resource."""
+    await session.execute(
+        sa_update(OrgMembership)
+        .where(
+            OrgMembership.account_id == account_id,
+            OrgMembership.organisation_id == org_id,
+        )
+        .values(scim_external_id=external_id)
+    )
+    await session.flush()
 
 
 async def scim_get_user(session: AsyncSession, org_id: uuid.UUID, user_id: uuid.UUID) -> Account | None:
@@ -157,6 +240,9 @@ async def scim_get_user(session: AsyncSession, org_id: uuid.UUID, user_id: uuid.
     membership = await get_membership_by_account_and_org(session, user_id, org_id)
     if membership is None:
         return None
+    # Carry the membership-scoped SCIM externalId on the returned resource so
+    # the route serialises it without an extra lookup. Transient, per load.
+    account.scim_external_id = membership.scim_external_id  # type: ignore[attr-defined]
     return account
 
 
@@ -366,9 +452,12 @@ async def scim_list_users(
         count_q = select(func.count()).select_from(OrgMembership).join(Account, Account.id == OrgMembership.account_id).where(*conditions)
         total = (await session.execute(count_q)).scalar() or 0
 
-        query = select(Account).join(OrgMembership, Account.id == OrgMembership.account_id).where(*conditions).order_by(Account.created_at).offset(max(0, start_index - 1)).limit(count)
-        result = await session.execute(query)
-        items = list(result.scalars().all())
+        query = select(Account, OrgMembership.scim_external_id).join(OrgMembership, Account.id == OrgMembership.account_id).where(*conditions).order_by(Account.created_at).offset(max(0, start_index - 1)).limit(count)
+        rows = (await session.execute(query)).all()
+        items = []
+        for account, external_id in rows:
+            account.scim_external_id = external_id  # type: ignore[attr-defined]
+            items.append(account)
     except ProgrammingError:
         # FAR-3244: never answer a broken/unmigrated database with an empty
         # collection. Log at the boundary and let the route taxonomy apply
@@ -382,6 +471,7 @@ async def scim_list_users(
 
 
 _NIL_UUID = uuid.UUID(int=0)
+_SCIM_EXTERNAL_ID_UNSET: Final = object()
 
 
 async def scim_create_group(
@@ -391,16 +481,34 @@ async def scim_create_group(
     display_name: str,
     account_id: uuid.UUID | None = None,
     description: str | None = None,
+    external_id: str | None = None,
 ) -> Team:
     if account_id is None:
         account_id = _NIL_UUID
-    return await create_team(
+    team = await create_team(
         session,
         org_id=org_id,
         name=display_name,
         account_id=account_id,
         description=description,
     )
+    if external_id is not None:
+        team.scim_external_id = external_id
+        await session.flush()
+        # Populate the onupdate ``updated_at`` while the request transaction is
+        # open (the response build runs on an autobegin-disabled session).
+        await session.refresh(team)
+    return team
+
+
+async def scim_get_group_by_external_id(session: AsyncSession, org_id: uuid.UUID, external_id: str) -> Team | None:
+    """Resolve the live SCIM Group in *org_id* carrying *external_id*."""
+    stmt = select(Team).where(
+        Team.organisation_id == org_id,
+        Team.scim_external_id == external_id,
+        Team.deleted_at.is_(None),
+    )
+    return (await session.execute(stmt)).scalar_one_or_none()
 
 
 async def scim_get_group(session: AsyncSession, team_id: uuid.UUID) -> Team | None:
@@ -412,13 +520,22 @@ async def scim_update_group(
     team: Team,
     *,
     name: str | None = None,
+    external_id: object = _SCIM_EXTERNAL_ID_UNSET,
 ) -> Team | None:
     updates: dict[str, object] = {}
     if name is not None:
         updates["name"] = name
+    if external_id is not _SCIM_EXTERNAL_ID_UNSET:
+        updates["scim_external_id"] = external_id
     if not updates:
         return team
-    return await update_team(session, team.id, updates)
+    updated = await update_team(session, team.id, updates)
+    if updated is not None:
+        # Populate server-generated onupdate columns (e.g. updated_at) while the
+        # request transaction is open, so the response build does not lazy-load
+        # on an autobegin-disabled AsyncSession.
+        await session.refresh(updated)
+    return updated
 
 
 async def scim_delete_group_by_id(session: AsyncSession, team_id: uuid.UUID) -> bool:
@@ -436,8 +553,8 @@ async def scim_list_groups(
     """List the org's SCIM groups, optionally narrowed by a parsed filter.
 
     ``filter_expression`` is the RFC 7644 predicate from
-    ``farna.api.scim.filter`` (``displayName`` / ``id``), applied to both the
-    count and the page; ``None`` means no filter.
+    ``farna.api.scim.filter`` (``displayName`` / ``externalId`` / ``id``),
+    applied to both the count and the page; ``None`` means no filter.
     """
     conditions = [Team.organisation_id == org_id, Team.deleted_at.is_(None)]
     if filter_expression is not None:

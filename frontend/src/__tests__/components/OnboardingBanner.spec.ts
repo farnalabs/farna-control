@@ -16,6 +16,8 @@ vi.mock('../../lib/api/client', () => ({
 
 import OnboardingBanner from '../../components/onboarding/OnboardingBanner.vue'
 import { useOnboardingStore, type OnboardingAction } from '../../composables/useOnboarding'
+import { useFirstRunOnboardingStore } from '../../stores/onboardingFirstRun'
+import { getAccessToken } from '../../lib/api/client'
 
 const router = createRouter({
   history: createWebHistory(),
@@ -71,6 +73,36 @@ describe('OnboardingBanner', () => {
     await flushPromises()
     expect(wrapper.find('[data-testid="onboarding-banner-checklist"]').exists()).toBe(true)
     expect(wrapper.find('[data-testid="onboarding-action-a1"]').exists()).toBe(true)
+  })
+
+  it('stays hidden while the first-run wizard owns the onboarding decision', async () => {
+    vi.mocked(getAccessToken).mockReturnValue(
+      `x.${btoa(JSON.stringify({ sub: 'admin@farna.test', org_role: 'admin', is_system_admin: false }))}.y`,
+    )
+    const store = useOnboardingStore()
+    store.ready = true
+    store.isFirstRun = true
+    store.dismissed = false
+    store.progressPct = 20
+    store.actions = [makeAction({ id: 'a1' })]
+    const firstRunStore = useFirstRunOnboardingStore()
+    firstRunStore.loaded = true
+    firstRunStore.readiness = {
+      model_backend_configured: false,
+      pipeline_exists: false,
+      successful_terminal_run_exists: false,
+      runner_readiness: { state: 'unknown', runner: null, reason: null, fix: null, required_for_first_run: false },
+      actionable_steps: ['model_backend'],
+      dismissed: false,
+      should_show: true,
+    }
+    const wrapper = mount(OnboardingBanner, {
+      global: { plugins: [router] },
+    })
+    await nextTick()
+    await flushPromises()
+    expect(firstRunStore.suppressesBanner).toBe(true)
+    expect(wrapper.find('[data-testid="onboarding-banner-trigger"]').exists()).toBe(false)
   })
 
   it('shows the store error when an onboarding action fails', async () => {

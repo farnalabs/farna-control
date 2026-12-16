@@ -2567,6 +2567,107 @@ class TestInstanceAvailabilityCacheInvalidation:
 
 
 # ---------------------------------------------------------------------------
+# Refusing inert writes for build hard-disabled flags (FAR-3433)
+# ---------------------------------------------------------------------------
+# A hard-disabled / non-org-overridable flag ignores every org and instance
+# position, so accepting a write for it would persist a durable value that no
+# reader honours — a silent 200 for a no-op. The write routes refuse it with a
+# typed 409 instead; clearing a legacy override stays allowed as cleanup.
+
+
+class TestInertWritesRefused:
+    def test_toggle_hard_disabled_flag_is_refused_without_writing(self, client: TestClient) -> None:
+        writer = AsyncMock()
+        cache = AsyncMock()
+        audit = AsyncMock()
+        with (
+            patch(
+                "farna.api.routes.admin_feature_flags._build_registry",
+                return_value=_mock_registry(),
+            ),
+            patch("farna.api.routes.admin_feature_flags._write_org_override", new=writer),
+            patch("farna.api.routes.admin_feature_flags._invalidate_cache", new=cache),
+            patch("farna.api.routes.admin_feature_flags.append_audit_event_isolated", new=audit),
+        ):
+            resp = client.put("/api/v1/admin/feature-flags/assistant", json={"position": "on"})
+        assert resp.status_code == 409
+        body = resp.json()
+        assert body["code"] == "flag_not_org_overridable"
+        assert "assistant" in body["detail"]
+        writer.assert_not_awaited()
+        cache.assert_not_awaited()
+        audit.assert_not_awaited()
+
+    def test_org_override_hard_disabled_flag_is_refused_without_writing(self, client: TestClient) -> None:
+        writer = AsyncMock()
+        cache = AsyncMock()
+        audit = AsyncMock()
+        with (
+            patch(
+                "farna.api.routes.admin_feature_flags._build_registry",
+                return_value=_mock_registry(),
+            ),
+            patch("farna.api.routes.admin_feature_flags._write_org_override", new=writer),
+            patch("farna.api.routes.admin_feature_flags._invalidate_cache", new=cache),
+            patch("farna.api.routes.admin_feature_flags.append_audit_event_isolated", new=audit),
+        ):
+            resp = client.put(
+                "/api/v1/admin/feature-flags/assistant/org-override",
+                json={"enabled": True},
+            )
+        assert resp.status_code == 409
+        body = resp.json()
+        assert body["code"] == "flag_not_org_overridable"
+        assert "assistant" in body["detail"]
+        writer.assert_not_awaited()
+        cache.assert_not_awaited()
+        audit.assert_not_awaited()
+
+    def test_instance_availability_hard_disabled_flag_is_refused_in_both_directions(self, client: TestClient) -> None:
+        writer = AsyncMock(return_value=True)
+        cache = AsyncMock()
+        audit = AsyncMock()
+        with (
+            patch(
+                "farna.api.routes.admin_feature_flags._build_registry",
+                return_value=_mock_registry(),
+            ),
+            patch("farna.api.routes.admin_feature_flags._write_instance_availability", new=writer),
+            patch("farna.api.routes.admin_feature_flags._invalidate_all_flag_caches", new=cache),
+            patch("farna.api.routes.admin_feature_flags.append_audit_event_isolated", new=audit),
+        ):
+            for available in (True, False):
+                resp = client.put(
+                    "/api/v1/admin/feature-flags/assistant/instance-availability",
+                    json={"available": available},
+                )
+                assert resp.status_code == 409
+                body = resp.json()
+                assert body["code"] == "flag_hard_disabled"
+                assert "assistant" in body["detail"]
+        writer.assert_not_awaited()
+        cache.assert_not_awaited()
+        audit.assert_not_awaited()
+
+    def test_clear_org_override_for_hard_disabled_flag_still_clears(self, client: TestClient) -> None:
+        """Clearing a legacy stored override stays allowed: cleanup is not a write."""
+        with (
+            patch(
+                "farna.api.routes.admin_feature_flags.apply_org_settings_patch_or_404",
+                new_callable=AsyncMock,
+            ),
+            patch(
+                "farna.api.routes.admin_feature_flags.Redis.from_url",
+                new_callable=MagicMock,
+                return_value=AsyncMock(),
+            ),
+        ):
+            resp = client.delete("/api/v1/admin/feature-flags/assistant/org-override")
+        assert resp.status_code == 200
+        assert resp.json() == {"override": None}
+
+
+# ---------------------------------------------------------------------------
 # Three-position organisation override (FAR-3345)
 # ---------------------------------------------------------------------------
 # The org override is a three-value position enum (off / available / on).
