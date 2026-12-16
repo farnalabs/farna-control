@@ -258,6 +258,7 @@ const AUTHENTICATED_ROUTES = [
   '/admin/assistant',
   '/admin/costs', '/admin/costs/limits', '/admin/costs/controls', '/admin/costs/components',
   '/admin/org',
+  '/admin/features',
   '/settings/assistant', '/settings/email', '/settings/guardrails', '/settings/license', '/settings/mcp', '/settings/notifications',
 ] as const
 
@@ -268,7 +269,6 @@ const AUTHENTICATED_ROUTES = [
 // target can mint — staging authenticates as a real non-system org admin and
 // has no in-product way to grant `is_system_admin`.
 const SYSTEM_ADMIN_ROUTES = [
-  '/admin/feature-flags',
   '/admin/system/orgs',
   '/admin/product-analytics',
   '/settings/error-forwarders',
@@ -297,7 +297,7 @@ const LIGHT_AUTHENTICATED_ROUTES = AUTHENTICATED_ROUTES.filter((p) => !LIGHT_EXC
  * rendering the route's subtree) leaves the page as a bare shell: the URL is
  * right and axe sees no violations, so a `pathname` guard alone passes while
  * the actual content never rendered. That is exactly how /admin/feature-flags
- * and /admin/assistant once slipped through (a wrong mock response, not a
+ * (now /admin/features) and /admin/assistant once slipped through (a wrong mock response, not a
  * layout problem). Attach this BEFORE the navigation and assert it is empty
  * afterwards so a crashed render FAILS the route instead of passing vacuously.
  *
