@@ -482,10 +482,12 @@ from farna.core.pipeline_engine.sandbox_agent.execution import _sandbox_apply_po
 from farna.core.pipeline_engine.sandbox_agent.execution import _sandbox_apply_runtime_policy as _sandbox_apply_runtime_policy  # noqa: PLC0414 - explicit re-export
 from farna.core.pipeline_engine.sandbox_agent.execution import _sandbox_build_exec_runtime as _sandbox_build_exec_runtime  # noqa: PLC0414 - explicit re-export
 from farna.core.pipeline_engine.sandbox_agent.execution import _sandbox_capture_output_streams as _sandbox_capture_output_streams  # noqa: PLC0414 - explicit re-export
+from farna.core.pipeline_engine.sandbox_agent.execution import _sandbox_command_argv_for_provider as _sandbox_command_argv_for_provider  # noqa: PLC0414 - explicit re-export
 from farna.core.pipeline_engine.sandbox_agent.execution import _sandbox_derive_command_error as _sandbox_derive_command_error  # noqa: PLC0414 - explicit re-export
 from farna.core.pipeline_engine.sandbox_agent.execution import _sandbox_exec_command as _sandbox_exec_command  # noqa: PLC0414 - explicit re-export
 from farna.core.pipeline_engine.sandbox_agent.execution import _sandbox_final_drain_and_drift as _sandbox_final_drain_and_drift  # noqa: PLC0414 - explicit re-export
 from farna.core.pipeline_engine.sandbox_agent.execution import _sandbox_init_exec_artifact_writer as _sandbox_init_exec_artifact_writer  # noqa: PLC0414 - explicit re-export
+from farna.core.pipeline_engine.sandbox_agent.execution import _sandbox_map_exec_environment as _sandbox_map_exec_environment  # noqa: PLC0414 - explicit re-export
 from farna.core.pipeline_engine.sandbox_agent.execution import _sandbox_prepare_command as _sandbox_prepare_command  # noqa: PLC0414 - explicit re-export
 from farna.core.pipeline_engine.sandbox_agent.execution import _sandbox_prepare_exec_environment as _sandbox_prepare_exec_environment  # noqa: PLC0414 - explicit re-export
 from farna.core.pipeline_engine.sandbox_agent.execution import _sandbox_read_output_json as _sandbox_read_output_json  # noqa: PLC0414 - explicit re-export
@@ -4898,6 +4900,7 @@ async def _sandbox_create_workspace(  # NOSONAR S3776 - one provisioning step; t
     (create AND the backoff sleeps) is bounded and a bound breach fails
     RETRYABLY within the window.
     """
+    from farna.core.pipeline_engine.egress import spec_egress_for_canonical
     from farna.core.runtime_provider import RuntimeProviderError, WorkspaceSpec
 
     _rate_limit_attempt = 0
@@ -4931,7 +4934,12 @@ async def _sandbox_create_workspace(  # NOSONAR S3776 - one provisioning step; t
         image_ref=_route_image_ref or template_id,
         timeout_seconds=int(sandbox_timeout + _SANDBOX_LIFETIME_GRACE_S),
         resource_limits=dict(resource_limits or {}),
-        egress_policy=_egress_resolved.policy,
+        # One explicit allow/deny action for every provider: the canonical
+        # resolution is mapped once through the shared helper into the
+        # WorkspaceSpec dialect ("outbound" = ALLOW, "none" = DENY). The local
+        # OS-sandboxed provider consumes this same value, so dispatch, /test,
+        # and the sandbox_mode capability derivation can never disagree.
+        egress_policy=spec_egress_for_canonical(_egress_resolved.policy),
         workspace_metadata=dict(_metadata),
     )
     try:
@@ -6511,8 +6519,12 @@ async def _sandbox_agent_impl(  # NOSONAR S3776 - sandbox root dispatch; delegat
     # PipelineSnapshot.environment_profile_id — consumed at dispatch).
     #  - runner_docker -> the Bundled Runner path (hub-resolved Docker
     #    provider, hardened workspace, streaming exec) — both sandbox modes.
-    #  - local / legacy-inert local_docker -> dispatch-unbound: the typed
-    #    config error propagates (operator re-binds deliberately; the old
+    #  - local -> the provider-mediated path via the OS-sandboxed local
+    #    route (requires an explicit config_json.sandbox.engine setting and a
+    #    discovered MXC executor; fails closed with a typed config error
+    #    otherwise — never a bare host-process fallback).
+    #  - legacy-inert local_docker -> dispatch-unbound: the typed config error
+    #    propagates (operator re-binds deliberately; the old
     #    conformance-context-only binding never silently activates).
     #  - e2b -> the legacy E2B path below, with a LOUD dispatch-time timeout
     #    validation (GraphValidator parity, no silent clamp).
@@ -6528,11 +6540,12 @@ async def _sandbox_agent_impl(  # NOSONAR S3776 - sandbox root dispatch; delegat
     #  and selects NO provider, never a silent fallback.
     #
     # FAR-1051: the route below may carry a HUB-RESOLVED provider
-    # (kubernetes). Pre-bound at function scope — BEFORE route resolution
-    # assigns them — so the provisioning site and the finally-block teardown
-    # reference them directly on every path (FAR-1315 pre-bind pattern). The
-    # runner_docker route returns above, and the e2b/none routes carry no
-    # provider, so only a hub-resolved (kubernetes) route populates them.
+    # (kubernetes, or the OS-sandboxed local provider). Pre-bound at function
+    # scope — BEFORE route resolution assigns them — so the provisioning site
+    # and the finally-block teardown reference them directly on every path
+    # (FAR-1315 pre-bind pattern). The runner_docker route returns above, and
+    # the e2b/none routes carry no provider, so only a hub-resolved
+    # (kubernetes or local) route populates them.
     # Disposal: the dispatch's finally acloses the hub. On the pre-try
     # early-return paths (template / idempotency skips) the route's provider
     # has NOT been used yet — its API client is built lazily on first use —
@@ -6578,10 +6591,11 @@ async def _sandbox_agent_impl(  # NOSONAR S3776 - sandbox root dispatch; delegat
         if _route.profile is not None:
             # FAR-1051: the bound profile's declared provider type drives BOTH
             # the marker attribution and the create / isolation / file-IO
-            # provider resolution below. Only "e2b" and "kubernetes" can reach
-            # this point ("runner_docker" returned above; local/local_docker
-            # raise in route resolution), so the value doubles as the egress
-            # tier name (both are registered in _TIER_ENFORCEMENT).
+            # provider resolution below. Only "e2b", "kubernetes" and the
+            # OS-sandboxed "local" route can reach this point ("runner_docker"
+            # returned above; the legacy-inert "local_docker" raises in route
+            # resolution), so the value doubles as the egress tier name (all
+            # three are registered in _TIER_ENFORCEMENT).
             _resolved_provider = str(_route.provider_type)
             # FAR-1051: the route resolved — and fail-loud VALIDATED — the
             # profile's provider through its hub (kubernetes). Reuse THAT

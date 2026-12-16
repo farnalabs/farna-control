@@ -888,7 +888,9 @@ def build_hub(max_local_concurrency: int = 2) -> RuntimeProviderHub:
 
     Registration matrix (env-gated, operator opt-in = consent):
 
-    - ``local`` — always registered (host-process fallback tier).
+    - ``local`` — always registered (the OS-sandboxed local tier: every
+      command runs through the MXC process sandbox; there is no unsandboxed
+      host-process fallback).
     - ``e2b`` — registered when ``FARNA_CONTROL_E2B_API_KEY`` is set (env var or
       runtime override — both resolved via ``key_bridge.get_e2b_api_key``,
       the same bridge the node-runner enforcement check uses, FAR-1159).
