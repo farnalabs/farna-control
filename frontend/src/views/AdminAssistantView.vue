@@ -610,7 +610,7 @@ watch(() => configData.value, (cfg) => {
   modelConfig.contextWindow = c.default_context_window ?? 200000
   modelConfig.allowedProviders = [...(c.allowed_providers ?? ['anthropic'])]
   modelConfig.allowedModels = (c.allowed_models ?? []).join(', ')
-  const modelBackendId = (c as unknown as { model_backend_id?: string | null }).model_backend_id
+  const modelBackendId = c.model_backend_id
   modelConfig.modelBackendId = typeof modelBackendId === 'string' ? modelBackendId : ''
   systemPrompt.value = c.system_prompt || ''
   guidance.value = c.additional_guidance || ''

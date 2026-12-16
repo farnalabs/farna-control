@@ -1,6 +1,7 @@
 import { ref, type Ref } from 'vue'
 import { api } from '../lib/api/client'
 import { formatApiError } from '../lib/api/formatError'
+import type { components } from '../lib/api/schema'
 import { useOrgRoleGate } from './usePipelineEditorPermissions'
 
 /**
@@ -22,17 +23,7 @@ export function useAssistantPermissions() {
   return { canUseAssistant: gate(ASSISTANT_PERMISSION_ROLES['assistant.use']) }
 }
 
-export interface AssistantCapabilities {
-  tier: string
-  enabled: boolean
-  capabilities: string[]
-  ui_read: boolean
-  edits: boolean
-}
-
-interface CapabilitiesClient {
-  GET: (path: string, init?: Record<string, unknown>) => Promise<{ data?: unknown; error?: unknown }>
-}
+export type AssistantCapabilities = components['schemas']['AssistantCapabilitiesResponse']
 
 /**
  * Load the signed-in user's effective assistant capability tier.
@@ -60,13 +51,17 @@ export function useAssistantCapabilities() {
     loading.value = true
     error.value = null
     try {
-      const resp = await (api as unknown as CapabilitiesClient).GET('/api/v1/me/assistant/capabilities')
+      const resp = await api.GET('/api/v1/me/assistant/capabilities')
       if (resp.error) {
         failClosed()
         error.value = formatApiError(resp.error)
         return
       }
-      const data = (resp.data ?? {}) as Partial<AssistantCapabilities>
+      const data = resp.data
+      if (!data) {
+        failClosed()
+        return
+      }
       tier.value = typeof data.tier === 'string' ? data.tier : 'disabled'
       capabilities.value = Array.isArray(data.capabilities)
         ? data.capabilities.filter((item): item is string => typeof item === 'string')

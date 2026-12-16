@@ -282,6 +282,7 @@ import SearchInput from '../components/ui/SearchInput.vue'
 import ToggleSwitch from '../components/shared/ToggleSwitch.vue'
 import { useCurrentUser } from '../composables/useCurrentUser'
 import { api } from '../lib/api/client'
+import type { components } from '../lib/api/schema'
 import { formatApiError } from '../lib/api/formatError'
 import { withTimeout } from '../lib/asyncUtils'
 import { usePlanStore } from '../stores/planStore'
@@ -337,18 +338,9 @@ interface DevModeResponse {
   source?: string
 }
 
-interface AssistantCapabilityTier {
-  value: string
-  capabilities: string[]
-}
-
-interface AssistantCapabilityResponse {
-  stored_tier?: string
-  effective_tier?: string
-  hard_disabled?: boolean
-  capabilities?: string[]
-  tiers?: AssistantCapabilityTier[]
-}
+type AssistantCapabilityTier = components['schemas']['AssistantCapabilityTierInfo']
+type AssistantCapabilityResponse = components['schemas']['AssistantCapabilityResponse']
+type AssistantCapabilityUpdateRequest = components['schemas']['AssistantCapabilityUpdateRequest']
 
 interface FeatureRow {
   flag: PlanFlag
@@ -701,8 +693,7 @@ async function onPositionChange(row: FeatureRow, event: Event): Promise<void> {
   }
 }
 
-function applyAssistantCapability(data: unknown): void {
-  const payload = (data ?? {}) as AssistantCapabilityResponse
+function applyAssistantCapability(payload: AssistantCapabilityResponse): void {
   assistantCapability.value = {
     ...payload,
     tiers: Array.isArray(payload.tiers) ? payload.tiers : [],
@@ -717,16 +708,14 @@ async function loadAssistantCapability(): Promise<void> {
   assistantCapabilityLoading.value = true
   assistantCapabilityError.value = null
   try {
-    const resp = await (api.GET as unknown as (path: string) => Promise<{ data?: unknown; error?: unknown }>)(
-      '/api/v1/admin/feature-flags/assistant-capability',
-    )
+    const resp = await api.GET('/api/v1/admin/feature-flags/assistant-capability')
     if (resp.error) {
       assistantCapabilityError.value = t('views.AdminFeaturesView.assistant_capability_load_failed', {
         error: formatApiError(resp.error),
       })
       return
     }
-    applyAssistantCapability(resp.data)
+    if (resp.data) applyAssistantCapability(resp.data)
   } catch (e: unknown) {
     assistantCapabilityError.value = t('views.AdminFeaturesView.assistant_capability_load_failed', {
       error: formatApiError(e),
@@ -752,12 +741,8 @@ async function onAssistantCapabilityChange(event: Event): Promise<void> {
   assistantCapabilityMessage.value = null
   assistantCapabilitySaving.value = true
   try {
-    const resp = await (
-      api.PUT as unknown as (
-        path: string,
-        init: Record<string, unknown>,
-      ) => Promise<{ data?: unknown; error?: unknown }>
-    )('/api/v1/admin/feature-flags/assistant-capability', { body: { tier: next } })
+    const update: AssistantCapabilityUpdateRequest = { tier: next }
+    const resp = await api.PUT('/api/v1/admin/feature-flags/assistant-capability', { body: update })
     if (resp.error) {
       assistantCapabilitySaveError.value = t('views.AdminFeaturesView.assistant_capability_save_failed', {
         error: formatApiError(resp.error),
@@ -765,7 +750,7 @@ async function onAssistantCapabilityChange(event: Event): Promise<void> {
       select.value = previous
       return
     }
-    applyAssistantCapability(resp.data)
+    if (resp.data) applyAssistantCapability(resp.data)
     assistantCapabilityMessage.value = t('views.AdminFeaturesView.assistant_capability_saved')
   } catch (e: unknown) {
     assistantCapabilitySaveError.value = t('views.AdminFeaturesView.assistant_capability_save_failed', {
