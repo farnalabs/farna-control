@@ -19,6 +19,8 @@ from farna.binding_snapshot import (
 from farna.binding_snapshot.schema import SlotBindingSnapshot
 from farna.db.crud.run import create_run
 from farna.db.models.account import Account
+from farna.db.models.agent import Agent
+from farna.db.models.agent_runner_binding import AgentRunnerBinding
 from farna.db.models.base import Base
 from farna.db.models.environment_profile import EnvironmentProfile
 from farna.db.models.eval import Eval
@@ -46,6 +48,8 @@ _TABLES: list[Table] = cast(
         Organisation.__table__,
         Account.__table__,
         Team.__table__,
+        Agent.__table__,
+        AgentRunnerBinding.__table__,
         Pipeline.__table__,
         PipelineSnapshot.__table__,
         EnvironmentProfile.__table__,
@@ -162,7 +166,13 @@ async def test_base_cell_run_records_populated_snapshot_for_every_slot(session: 
         assert row.adapter_identifier
         assert row.adapter_digest.startswith("sha256:")
         assert row.manifest_digest.startswith("sha256:")
-        assert row.resolved_capabilities
+        if row.slot in {"model_endpoint", "execution_environment"}:
+            assert row.resolved_capabilities
+        else:
+            assert not row.resolved_capabilities
+            assert row.adapter_identifier == f"unbound:{row.slot}"
+            assert row.capability_deltas
+            assert all(delta["reason"] == "unbound" for delta in row.capability_deltas)
         assert isinstance(row.capability_deltas, list)
         assert set(row.model_identity_provenance) == {
             "model_requested_classes",
@@ -187,20 +197,18 @@ async def test_base_cell_run_records_populated_snapshot_for_every_slot(session: 
         "usage.report",
     }
     execution_row = next(row for row in rows if row.slot == "execution_environment")
-    assert execution_row.adapter_identifier == "execution_environment/e2b"
+    assert execution_row.adapter_identifier == "e2b"
     assert execution_row.binding_config["environment_profile"]["provider_type"] == "e2b"
     assert execution_row.resolved_capabilities == [
+        "isolation.enforce",
+        "log.tail",
         "workspace.create",
         "workspace.exec",
         "workspace.file.read",
         "workspace.file.write",
         "workspace.teardown",
     ]
-    assert {delta["capability"] for delta in execution_row.capability_deltas} == {
-        "egress.mediate",
-        "isolation.enforce",
-        "log.tail",
-    }
+    assert {delta["capability"] for delta in execution_row.capability_deltas} == {"egress.mediate"}
 
 
 async def test_snapshot_row_cannot_be_updated_after_mint(session: AsyncSession) -> None:
@@ -364,3 +372,92 @@ async def test_mint_freezes_model_judge_eval_backend(session: AsyncSession) -> N
     assert set(frozen) == {str(_BACKEND), str(judge_id)}
     assert frozen[str(judge_id)]["provider"] == "openai"
     assert set(model_row.model_requested_identities) == {"planner-model", "judge-model"}
+
+
+async def test_mint_excludes_disabled_model_backend(session: AsyncSession) -> None:
+    await _seed(session)
+    backend = (await session.execute(select(ModelBackend).where(ModelBackend.id == _BACKEND))).scalar_one()
+    backend.status = "disabled"
+    await session.flush()
+    run = await create_run(
+        session,
+        org_id=_ORG,
+        pipeline_id=_PIPELINE,
+        snapshot_id=_SNAPSHOT,
+        trigger_type="manual",
+        input_payload={},
+    )
+    await session.flush()
+    model_row = next(row for row in await _snapshot_rows(session, run.id) if row.slot == "model_endpoint")
+    assert not model_row.binding_config["model_backends"]
+    assert model_row.adapter_identifier == "unbound:model_endpoint"
+    assert not model_row.resolved_capabilities
+    assert model_row.model_requested_identities == ["planner-model"]
+
+
+async def test_mint_freezes_runner_binding_definitions_and_backend_facts(session: AsyncSession) -> None:
+    await _seed(session)
+    agent_id = uuid.uuid4()
+    session.add(
+        Agent(
+            id=agent_id,
+            organisation_id=_ORG,
+            account_id=_ACCOUNT,
+            name="binding-agent",
+            prompt_template="do work",
+        )
+    )
+    session.add(
+        AgentRunnerBinding(
+            organisation_id=_ORG,
+            account_id=_ACCOUNT,
+            agent_id=agent_id,
+            model_backend_id=_BACKEND,
+            target_env_var="OPENCODE_API_KEY",
+            source_field="api_key",
+        )
+    )
+    snapshot = await session.get(PipelineSnapshot, _SNAPSHOT)
+    assert snapshot is not None
+    snapshot.graph_json = {
+        "nodes": [
+            {
+                "id": "node-1",
+                "node_type": "agent",
+                "agent_id": str(agent_id),
+                "model_class": "builder",
+                "model_backend_id": str(_BACKEND),
+                "_model_origin": "node_model_class",
+                "_resolved_model": "planner-model",
+            }
+        ],
+        "edges": [],
+    }
+    await session.flush()
+    run = await create_run(
+        session,
+        org_id=_ORG,
+        pipeline_id=_PIPELINE,
+        snapshot_id=_SNAPSHOT,
+        trigger_type="manual",
+        input_payload={},
+    )
+    await session.flush()
+    rows = await _snapshot_rows(session, run.id)
+    model_row = next(row for row in rows if row.slot == "model_endpoint")
+    frozen_model = {entry["model_backend_id"]: entry for entry in model_row.binding_config["model_backends"]}
+    assert frozen_model[str(_BACKEND)]["name"] == "snapshot-backend"
+    execution_row = next(row for row in rows if row.slot == "execution_environment")
+    agents = {entry["agent_id"]: entry for entry in execution_row.binding_config["conformance_agents"]}
+    assert agents[str(agent_id)]["name"] == "binding-agent"
+    assert agents[str(agent_id)]["runner_bindings"] == [
+        {
+            "target_env_var": "OPENCODE_API_KEY",
+            "source_field": "api_key",
+            "model_backend_id": str(_BACKEND),
+        }
+    ]
+    backend_facts = {entry["model_backend_id"]: entry for entry in execution_row.binding_config["runner_binding_backends"]}
+    assert backend_facts[str(_BACKEND)]["name"] == "snapshot-backend"
+    assert backend_facts[str(_BACKEND)]["provider"] == "custom"
+    assert backend_facts[str(_BACKEND)]["model_id"] == "planner-model"

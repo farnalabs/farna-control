@@ -19,13 +19,16 @@ from farna.binding_snapshot import (
     SnapshotProvenanceClass,
     base_cell_slot_manifests,
     build_slot_snapshots,
+    frozen_conformance_agent_entries,
     frozen_environment_profile,
     frozen_model_backends,
+    frozen_runner_binding_backends,
     validate_complete_slot_set,
 )
 from farna.binding_snapshot.schema import MODEL_IDENTITY_PROVENANCE_FIELDS
 from farna.core.capability_manifest import Port, contract_reference_manifest
 from farna.db.models.run_binding_snapshot import RunBindingSnapshot
+from farna.port_contracts import port_contract
 
 _REQUIRED_SLOT_ATTRIBUTES = (
     "slot",
@@ -175,7 +178,13 @@ def test_base_cell_run_populates_every_slot_field() -> None:
         assert snapshot.adapter_version
         assert snapshot.adapter_digest.startswith("sha256:")
         assert snapshot.manifest_digest.startswith("sha256:")
-        assert snapshot.resolved_capabilities
+        if snapshot.slot in {"model_endpoint", "execution_environment"}:
+            assert snapshot.resolved_capabilities
+        else:
+            assert not snapshot.resolved_capabilities
+            assert snapshot.adapter_identifier == f"unbound:{snapshot.slot}"
+            assert {delta.capability for delta in snapshot.capability_deltas} == port_contract(Port(snapshot.slot)).capabilities
+            assert all(delta.reason == "unbound" for delta in snapshot.capability_deltas)
         assert isinstance(snapshot.capability_deltas, tuple)
         assert set(snapshot.model_identity_provenance) == set(MODEL_IDENTITY_PROVENANCE_FIELDS)
         for provenance in snapshot.model_identity_provenance.values():
@@ -226,20 +235,18 @@ def test_base_cell_run_populates_every_slot_field() -> None:
     assert frozen_profile is not None
     assert frozen_profile.provider_type == "e2b"
     assert frozen_profile.image_ref == "python:3.12-slim"
-    execution_baseline = (
+    assert execution_slot.adapter_identifier == "e2b"
+    assert execution_slot.resolved_capabilities == (
+        "isolation.enforce",
+        "log.tail",
         "workspace.create",
         "workspace.exec",
         "workspace.file.read",
         "workspace.file.write",
         "workspace.teardown",
     )
-    assert execution_slot.resolved_capabilities == execution_baseline
     execution_deltas = {delta.capability: delta for delta in execution_slot.capability_deltas}
-    assert set(execution_deltas) == {
-        "egress.mediate",
-        "isolation.enforce",
-        "log.tail",
-    }
+    assert set(execution_deltas) == {"egress.mediate"}
     assert all(not delta.required for delta in execution_deltas.values())
 
 
@@ -249,6 +256,8 @@ def test_concrete_execution_capabilities_use_adapter_interface_not_profile_envir
     snapshots = build_slot_snapshots(**inputs)
     execution_slot = next(snapshot for snapshot in snapshots if snapshot.slot == "execution_environment")
     assert execution_slot.resolved_capabilities == (
+        "isolation.enforce",
+        "log.tail",
         "workspace.create",
         "workspace.exec",
         "workspace.file.read",
@@ -257,11 +266,7 @@ def test_concrete_execution_capabilities_use_adapter_interface_not_profile_envir
     )
     assert "docker" not in execution_slot.resolved_capabilities
     assert "git" not in execution_slot.resolved_capabilities
-    assert {delta.capability for delta in execution_slot.capability_deltas} == {
-        "egress.mediate",
-        "isolation.enforce",
-        "log.tail",
-    }
+    assert {delta.capability for delta in execution_slot.capability_deltas} == {"egress.mediate"}
     assert inputs["environment_profile"].capabilities_json
     assert execution_slot.binding_config["environment_profile"]["capabilities_json"] == ["git", "docker", "network:github.com"]
 
@@ -420,3 +425,190 @@ def test_unresolved_model_backend_pin_is_not_frozen_as_resolved() -> None:
     model_slot = next(snapshot for snapshot in snapshots if snapshot.slot == "model_endpoint")
     assert not frozen_model_backends(model_slot)
     assert model_slot.model_requested_identities == ("ghost-model",)
+
+
+@pytest.mark.parametrize(
+    ("provider_type", "adapter_identifier", "expected_capabilities", "expected_deltas"),
+    [
+        (
+            "runner_docker",
+            "runner_docker",
+            (
+                "workspace.create",
+                "workspace.exec",
+                "workspace.file.read",
+                "workspace.file.write",
+                "workspace.teardown",
+            ),
+            {"egress.mediate", "isolation.enforce", "log.tail"},
+        ),
+        (
+            "local",
+            "local",
+            (
+                "isolation.enforce",
+                "log.tail",
+                "workspace.create",
+                "workspace.exec",
+                "workspace.file.read",
+                "workspace.file.write",
+                "workspace.teardown",
+            ),
+            {"egress.mediate"},
+        ),
+    ],
+)
+def test_execution_environment_capabilities_follow_concrete_provider_class(
+    provider_type: str,
+    adapter_identifier: str,
+    expected_capabilities: tuple[str, ...],
+    expected_deltas: set[str],
+) -> None:
+    inputs = _mint_inputs()
+    inputs["environment_profile"].provider_type = provider_type
+    snapshots = build_slot_snapshots(**inputs)
+    execution_slot = next(snapshot for snapshot in snapshots if snapshot.slot == "execution_environment")
+    assert execution_slot.adapter_identifier == adapter_identifier
+    assert execution_slot.resolved_capabilities == expected_capabilities
+    assert {delta.capability for delta in execution_slot.capability_deltas} == expected_deltas
+
+
+def test_unresolved_execution_environment_provider_records_unbound_state() -> None:
+    inputs = _mint_inputs()
+    inputs["environment_profile"].provider_type = "not-a-real-provider"
+    snapshots = build_slot_snapshots(**inputs)
+    execution_slot = next(snapshot for snapshot in snapshots if snapshot.slot == "execution_environment")
+    assert execution_slot.adapter_identifier == "unbound:execution_environment"
+    assert not execution_slot.resolved_capabilities
+    assert {delta.capability for delta in execution_slot.capability_deltas} == port_contract(Port.EXECUTION_ENVIRONMENT).capabilities
+    assert frozen_environment_profile(execution_slot).provider_type == "not-a-real-provider"
+
+
+@pytest.mark.parametrize("provider", ["anthropic", "openai"])
+def test_model_endpoint_capabilities_include_structured_when_adapter_declares_it(provider: str) -> None:
+    inputs = _mint_inputs()
+    backend_id = inputs["model_backend_pins_json"][0]["model_backend_id"]
+    inputs["model_backend_lookup"][backend_id]["provider"] = provider
+    snapshots = build_slot_snapshots(**inputs)
+    model_slot = next(snapshot for snapshot in snapshots if snapshot.slot == "model_endpoint")
+    assert "completion.structured" in model_slot.resolved_capabilities
+    assert "completion.structured" not in {delta.capability for delta in model_slot.capability_deltas}
+
+
+def test_model_endpoint_capabilities_intersect_mixed_bound_providers() -> None:
+    requested_backend = str(uuid.uuid4())
+    fallback_backend = str(uuid.uuid4())
+    snapshots = build_slot_snapshots(
+        graph_json={"nodes": [{"id": "n1", "model_backend_id": requested_backend}], "edges": []},
+        model_backend_pins_json=[],
+        model_backend_lookup={
+            requested_backend: {
+                "provider": "openai",
+                "model_id": "requested-model",
+                "default_params": {},
+                "fallback_backend_ids": [fallback_backend],
+            },
+            fallback_backend: {
+                "provider": "custom",
+                "model_id": "fallback-model",
+                "default_params": {},
+                "fallback_backend_ids": None,
+            },
+        },
+    )
+    model_slot = next(snapshot for snapshot in snapshots if snapshot.slot == "model_endpoint")
+    assert model_slot.resolved_capabilities == ("completion.invoke", "completion.stream", "health.probe")
+    assert "completion.structured" in {delta.capability for delta in model_slot.capability_deltas}
+
+
+def test_unbound_run_records_honest_deltas_without_claimed_capabilities() -> None:
+    snapshots = build_slot_snapshots()
+    for snapshot in snapshots:
+        assert snapshot.adapter_identifier == f"unbound:{snapshot.slot}"
+        assert not snapshot.resolved_capabilities
+        assert {delta.capability for delta in snapshot.capability_deltas} == port_contract(Port(snapshot.slot)).capabilities
+        assert all(delta.reason == "unbound" for delta in snapshot.capability_deltas)
+
+
+def test_frozen_runner_binding_helpers_read_only_execution_slot() -> None:
+    from farna.binding_snapshot import frozen_conformance_agent_entries, frozen_runner_binding_backends
+
+    agent_id = str(uuid.uuid4())
+    backend_id = str(uuid.uuid4())
+    snapshots = build_slot_snapshots(
+        conformance_agents=(
+            {
+                "agent_id": agent_id,
+                "present": True,
+                "name": "Bound Agent",
+                "runner_bindings": [
+                    {
+                        "target_env_var": "OPENCODE_API_KEY",
+                        "source_field": "api_key",
+                        "model_backend_id": backend_id,
+                    }
+                ],
+            },
+        ),
+        runner_binding_backends=(
+            {
+                "model_backend_id": backend_id,
+                "name": "bound-backend",
+                "provider": "openai",
+                "model_id": "bound-model",
+                "default_params": {},
+                "fallback_backend_ids": [],
+            },
+        ),
+    )
+    execution_slot = next(snapshot for snapshot in snapshots if snapshot.slot == "execution_environment")
+    agents = frozen_conformance_agent_entries(execution_slot)
+    assert agents[agent_id]["runner_bindings"][0]["model_backend_id"] == backend_id
+    backends = frozen_runner_binding_backends(execution_slot)
+    assert backends[backend_id]["model_id"] == "bound-model"
+    model_slot = next(snapshot for snapshot in snapshots if snapshot.slot == "model_endpoint")
+    assert not frozen_conformance_agent_entries(None)
+    assert not frozen_runner_binding_backends(None)
+    assert not frozen_conformance_agent_entries(model_slot)
+    assert not frozen_runner_binding_backends(model_slot)
+
+
+def test_frozen_slot_helpers_tolerate_malformed_binding_config() -> None:
+    snapshots = build_slot_snapshots()
+    execution_slot = next(snapshot for snapshot in snapshots if snapshot.slot == "execution_environment")
+    model_slot = next(snapshot for snapshot in snapshots if snapshot.slot == "model_endpoint")
+    assert frozen_environment_profile(None) is None
+    assert frozen_environment_profile(model_slot) is None
+    malformed_execution = SlotBindingSnapshot(
+        **_snapshot_kwargs(
+            execution_slot,
+            binding_config={
+                "environment_profile": "not-a-mapping",
+                "conformance_agents": "not-a-list",
+                "runner_binding_backends": "not-a-list",
+            },
+        )
+    )
+    assert frozen_environment_profile(malformed_execution) is None
+    assert not frozen_conformance_agent_entries(malformed_execution)
+    assert not frozen_runner_binding_backends(malformed_execution)
+    mixed_execution = SlotBindingSnapshot(
+        **_snapshot_kwargs(
+            execution_slot,
+            binding_config={
+                "conformance_agents": ["not-a-mapping", {"agent_id": None}, {"agent_id": "a", "name": "A"}],
+                "runner_binding_backends": ["not-a-mapping", {"model_backend_id": None}, {"model_backend_id": " b ", "name": "B"}],
+            },
+        )
+    )
+    assert set(frozen_conformance_agent_entries(mixed_execution)) == {"a"}
+    assert set(frozen_runner_binding_backends(mixed_execution)) == {"b"}
+    malformed_model = SlotBindingSnapshot(**_snapshot_kwargs(model_slot, binding_config={"model_backends": "not-a-list"}))
+    assert not frozen_model_backends(malformed_model)
+    mixed_model = SlotBindingSnapshot(
+        **_snapshot_kwargs(
+            model_slot,
+            binding_config={"model_backends": ["not-a-mapping", {"model_backend_id": None}, {"model_backend_id": " m "}]},
+        )
+    )
+    assert set(frozen_model_backends(mixed_model)) == {"m"}

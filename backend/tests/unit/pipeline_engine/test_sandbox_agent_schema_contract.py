@@ -512,3 +512,36 @@ async def test_schema_contract_provider_snapshot_does_not_fall_back_to_live_when
     finally:
         clear_run_binding_snapshot()
     assert provider is None
+
+
+async def test_schema_contract_provider_run_scoped_missing_snapshot_fails_closed() -> None:
+    """A run-scoped lookup never falls back to live Agent/ModelBackend rows."""
+    from farna.binding_snapshot import clear_run_binding_snapshot
+    from farna.core.pipeline_engine.node_runner import set_conformance_ctx
+
+    run_id = uuid.uuid4()
+    org_id = uuid.uuid4()
+    clear_run_binding_snapshot()
+    set_conformance_ctx(None, str(org_id), None, None, [], False, run_id)
+    try:
+        with patch("farna.binding_snapshot.ensure_run_binding_snapshot", new=AsyncMock(return_value=None)):
+            provider = await _resolve_provider_id_from_agent(object(), uuid.uuid4())
+        assert provider is None
+    finally:
+        set_conformance_ctx(None, None, None, None, [], False, None)
+        clear_run_binding_snapshot()
+
+
+async def test_schema_contract_provider_run_scoped_without_session_fails_closed() -> None:
+    from farna.binding_snapshot import clear_run_binding_snapshot
+    from farna.core.pipeline_engine.node_runner import set_conformance_ctx
+
+    run_id = uuid.uuid4()
+    clear_run_binding_snapshot()
+    set_conformance_ctx(None, str(uuid.uuid4()), None, None, [], False, run_id)
+    try:
+        provider = await _resolve_provider_id_from_agent(None, uuid.uuid4())
+        assert provider is None
+    finally:
+        set_conformance_ctx(None, None, None, None, [], False, None)
+        clear_run_binding_snapshot()

@@ -1,8 +1,9 @@
 """Mint-time builder for immutable run binding snapshots (SNAP-01).
 
-The base cell binds the closed contract reference adapter for every registered
-port; concrete execution-environment and model-endpoint bindings overlay their
-frozen identity and dispatch configuration for the run.
+Concrete execution-environment and model-endpoint bindings record capabilities
+derived from the real bound provider/adapter implementation; slots with no
+bound concrete adapter record an honest unbound state with no claimed
+capabilities and a named delta for every contract capability.
 """
 
 from __future__ import annotations
@@ -23,14 +24,17 @@ from farna.binding_snapshot.schema import (
     SnapshotProvenanceClass,
     validate_complete_slot_set,
 )
-from farna.port_contracts import CURRENT_CONTRACT_VERSION, Port, port_contract
-from farna.ports.execution_environment import (
-    CAPABILITY_WORKSPACE_CREATE,
-    CAPABILITY_WORKSPACE_EXEC,
-    CAPABILITY_WORKSPACE_FILE_READ,
-    CAPABILITY_WORKSPACE_FILE_WRITE,
-    CAPABILITY_WORKSPACE_TEARDOWN,
+from farna.execution_environment_capabilities import (
+    EXECUTION_ENVIRONMENT_REQUIRED_CAPABILITIES,
+    execution_environment_capabilities_for_provider_class,
+    provider_identity_for_class,
+    runtime_provider_class_for_type,
 )
+from farna.model_endpoint_capabilities import (
+    MODEL_ENDPOINT_REQUIRED_CAPABILITIES,
+    model_endpoint_capabilities_for_providers,
+)
+from farna.port_contracts import CURRENT_CONTRACT_VERSION, Port, port_contract
 
 MODEL_REQUESTED_CLASSES_PROVENANCE_METHOD = "run_snapshot.graph_json.nodes.model_class"
 MODEL_REQUESTED_IDENTITIES_PROVENANCE_METHOD = "run_snapshot.graph_json_model_backend_pins_and_rows"
@@ -41,29 +45,8 @@ MODEL_REQUESTED_IDENTITIES_UNAVAILABLE_REASON = "no model identity is pinned or 
 MODEL_IDENTITY_ORIGINS_UNAVAILABLE_REASON = "no model identity origin is recorded for this run"
 NON_MODEL_SLOT_PROVENANCE_REASON = "slot is not the model endpoint binding"
 
-_EXECUTION_ENVIRONMENT_REQUIRED_CAPABILITIES: frozenset[str] = frozenset(
-    {
-        CAPABILITY_WORKSPACE_CREATE,
-        CAPABILITY_WORKSPACE_EXEC,
-        CAPABILITY_WORKSPACE_FILE_READ,
-        CAPABILITY_WORKSPACE_FILE_WRITE,
-        CAPABILITY_WORKSPACE_TEARDOWN,
-    }
-)
-_MODEL_ENDPOINT_REQUIRED_CAPABILITIES: frozenset[str] = frozenset({"completion.invoke"})
-# ModelBackendBase guarantees invoke(), stream(), health_check() on every
-# concrete model-endpoint adapter. Capabilities beyond that interface
-# (native/structured output, embeddings, model listing, usage reporting) are
-# not universally declared by a ModelBackend row and are recorded as deltas
-# rather than claimed here.
-_MODEL_ENDPOINT_CONCRETE_CAPABILITIES: frozenset[str] = frozenset(
-    {
-        "completion.invoke",
-        "completion.stream",
-        "health.probe",
-    }
-)
 _CAPABILITY_DELTA_REASON_NOT_DECLARED = "not_declared"
+_CAPABILITY_DELTA_REASON_UNBOUND = "unbound"
 
 EXECUTION_ENVIRONMENT_ADAPTER_VERSION = "1"
 MODEL_ENDPOINT_ADAPTER_VERSION = "1"
@@ -248,6 +231,54 @@ def base_cell_slot_manifests() -> dict[str, SlotManifest]:
     return {port.value: slot_manifest_from_payload(reference_manifest_payload(port)) for port in Port}
 
 
+def unbound_manifest_payload(port: Port) -> dict[str, Any]:
+    """Closed manifest payload for a slot with no bound concrete adapter.
+
+    Records the adapter identity as unbound with no declared capabilities and no
+    conformance proof — it never claims the contract reference surface.
+    """
+    contract = port_contract(port)
+    identifier = f"unbound:{port.value}"
+    digest = _canonical_digest(f"{identifier}:{contract.contract_version}:no-adapter-bound")
+    return {
+        "port": port.value,
+        "contract_version": contract.contract_version,
+        "adapter": {
+            "identifier": identifier,
+            "version": "0",
+            "digest": digest,
+        },
+        "required_capabilities": [],
+        "optional_capabilities": [],
+        "degraded_modes": [],
+        "configuration_schema": {"type": "object", "properties": {}},
+        "credential_requirements": [],
+        "observability_events": sorted(contract.governance_events),
+        "adapter_private_events": [],
+        "licence_metadata": {"licence": _REFERENCE_LICENCE, "bundled_components": []},
+        "proof_references": [],
+    }
+
+
+def _adapter_content_digest(
+    *,
+    identifier: str,
+    version: str,
+    contract_version: str,
+    required_capabilities: list[str],
+    optional_capabilities: list[str],
+) -> str:
+    payload = {
+        "identifier": identifier,
+        "version": version,
+        "contract_version": contract_version,
+        "required_capabilities": required_capabilities,
+        "optional_capabilities": optional_capabilities,
+    }
+    canonical = json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+    return _canonical_digest(canonical)
+
+
 def _manifest_with_adapter(
     port: Port,
     *,
@@ -264,6 +295,35 @@ def _manifest_with_adapter(
     payload["optional_capabilities"] = sorted(supported - set(required_capabilities))
     payload["proof_references"] = []
     return slot_manifest_from_payload(payload)
+
+
+def _concrete_manifest(
+    port: Port,
+    *,
+    identifier: str,
+    version: str,
+    supported_capabilities: tuple[str, ...],
+    required_capabilities: frozenset[str],
+) -> SlotManifest:
+    payload = reference_manifest_payload(port)
+    supported = set(supported_capabilities)
+    required_declared = sorted(supported & set(required_capabilities))
+    optional_declared = sorted(supported - set(required_capabilities))
+    digest = _adapter_content_digest(
+        identifier=identifier,
+        version=version,
+        contract_version=str(payload["contract_version"]),
+        required_capabilities=required_declared,
+        optional_capabilities=optional_declared,
+    )
+    return _manifest_with_adapter(
+        port,
+        identifier=identifier,
+        version=version,
+        digest=digest,
+        supported_capabilities=supported_capabilities,
+        required_capabilities=required_capabilities,
+    )
 
 
 def _capability_deltas(
@@ -301,23 +361,24 @@ def _capability_deltas(
     return tuple(deltas)
 
 
-def _resolved_execution_environment_capabilities() -> tuple[str, ...]:
-    """Capabilities the concrete execution-environment adapter guarantees.
-
-    The concrete ``RuntimeProvider`` interface implements the baseline
-    workspace lifecycle/exec/file capabilities for every provider; optional
-    capabilities (log tail, isolation, egress mediation) are provider-specific
-    overrides and are NOT claimed by the concrete adapter snapshot. The bound
-    environment profile's ``capabilities_json`` is a separate environment
-    requirement vocabulary (e.g. git/docker/network), not this port-contract
-    capability set.
-    """
-    return tuple(sorted(_EXECUTION_ENVIRONMENT_REQUIRED_CAPABILITIES))
-
-
-def _resolved_model_endpoint_capabilities() -> tuple[str, ...]:
-    vocabulary = port_contract(Port.MODEL_ENDPOINT).capabilities
-    return tuple(sorted(_MODEL_ENDPOINT_CONCRETE_CAPABILITIES & vocabulary))
+def _unbound_slot_manifest_and_deltas(port: Port) -> tuple[SlotManifest, tuple[CapabilityDeltaRecord, ...]]:
+    manifest = slot_manifest_from_payload(unbound_manifest_payload(port))
+    contract = port_contract(port)
+    deltas = tuple(
+        CapabilityDeltaRecord(
+            port=port.value,
+            contract_version=contract.contract_version,
+            adapter_identifier=manifest.adapter_identifier,
+            adapter_version=manifest.adapter_version,
+            capability=capability,
+            required=False,
+            reason=_CAPABILITY_DELTA_REASON_UNBOUND,
+            effect=(f"No concrete adapter is bound for slot '{port.value}'; capability '{capability}' is unavailable for this run."),
+            reference=f"binding_snapshot.unbound:{port.value}",
+        )
+        for capability in sorted(contract.capabilities)
+    )
+    return manifest, deltas
 
 
 def _snapshot_for_manifest(
@@ -434,6 +495,8 @@ def _model_fields(
         }
         if backend_id in requested_backend_ids:
             model_ids.add(resolved_model_id.strip())
+        if isinstance(lookup.get("name"), str) and lookup["name"].strip():
+            entry["name"] = lookup["name"].strip()
         if isinstance(lookup.get("default_params"), Mapping):
             entry["default_params"] = dict(lookup["default_params"])
         frozen_by_id[backend_id] = entry
@@ -510,6 +573,7 @@ def build_slot_snapshots(
     extra_model_backend_ids: tuple[str, ...] = (),
     conformance_agents: tuple[Mapping[str, Any], ...] = (),
     conformance_connectors: tuple[Mapping[str, Any], ...] = (),
+    runner_binding_backends: tuple[Mapping[str, Any], ...] = (),
 ) -> tuple[SlotBindingSnapshot, ...]:
     """Build every closed slot snapshot for a run's mint before any node executes."""
     frozen_profile = FrozenEnvironmentProfile.from_profile(environment_profile) if environment_profile is not None else None
@@ -521,62 +585,62 @@ def build_slot_snapshots(
     )
     frozen_agents = [dict(entry) for entry in conformance_agents]
     frozen_connectors = [dict(entry) for entry in conformance_connectors]
-    base_manifests = base_cell_slot_manifests()
+    frozen_binding_backends = [dict(entry) for entry in runner_binding_backends]
     snapshots: list[SlotBindingSnapshot] = []
     for slot in BINDING_SNAPSHOT_SLOT_VALUES:
+        execution_binding_config: dict[str, Any] = {
+            "environment_profile": frozen_profile.to_binding_config() if frozen_profile is not None else None,
+            "conformance_agents": frozen_agents,
+            "conformance_connectors": frozen_connectors,
+            "runner_binding_backends": frozen_binding_backends,
+        }
         if slot == Port.EXECUTION_ENVIRONMENT.value and frozen_profile is not None:
             provider_type = frozen_profile.provider_type.strip().lower() or "unknown"
-            identifier = f"execution_environment/{provider_type}"
-            digest = adapter_digest(identifier, EXECUTION_ENVIRONMENT_ADAPTER_VERSION)
-            resolved_capabilities = _resolved_execution_environment_capabilities()
-            manifest = _manifest_with_adapter(
-                Port.EXECUTION_ENVIRONMENT,
-                identifier=identifier,
-                version=EXECUTION_ENVIRONMENT_ADAPTER_VERSION,
-                digest=digest,
-                supported_capabilities=resolved_capabilities,
-                required_capabilities=_EXECUTION_ENVIRONMENT_REQUIRED_CAPABILITIES,
-            )
-            deltas = _capability_deltas(
-                Port.EXECUTION_ENVIRONMENT,
-                adapter_identifier=identifier,
-                adapter_version=EXECUTION_ENVIRONMENT_ADAPTER_VERSION,
-                resolved_capabilities=manifest.supported_capabilities,
-                required_capabilities=_EXECUTION_ENVIRONMENT_REQUIRED_CAPABILITIES,
-                reference=f"binding_snapshot.execution_environment:{frozen_profile.id or provider_type}",
-            )
-            snapshots.append(
-                _snapshot_for_manifest(
-                    manifest,
-                    model_fields=_unavailable_model_fields(reason=NON_MODEL_SLOT_PROVENANCE_REASON),
-                    binding_config={
-                        "environment_profile": frozen_profile.to_binding_config(),
-                        "conformance_agents": frozen_agents,
-                        "conformance_connectors": frozen_connectors,
-                    },
-                    capability_deltas=deltas,
+            provider_cls = runtime_provider_class_for_type(provider_type)
+            if provider_cls is not None:
+                identifier = provider_identity_for_class(provider_cls, fallback=provider_type)
+                resolved_capabilities = execution_environment_capabilities_for_provider_class(provider_cls)
+                manifest = _concrete_manifest(
+                    Port.EXECUTION_ENVIRONMENT,
+                    identifier=identifier,
+                    version=EXECUTION_ENVIRONMENT_ADAPTER_VERSION,
+                    supported_capabilities=resolved_capabilities,
+                    required_capabilities=EXECUTION_ENVIRONMENT_REQUIRED_CAPABILITIES,
                 )
-            )
-            continue
-        if slot == Port.MODEL_ENDPOINT.value and (model_fields["requested_identities"] or frozen_backends):
-            providers = sorted({str(entry.get("provider")) for entry in frozen_backends if isinstance(entry.get("provider"), str) and entry.get("provider")})
-            identifier = "model_endpoint" + (f"/{_joined(providers)}" if providers else "")
-            digest = adapter_digest(identifier, MODEL_ENDPOINT_ADAPTER_VERSION)
-            resolved_capabilities = _resolved_model_endpoint_capabilities()
-            manifest = _manifest_with_adapter(
+                deltas = _capability_deltas(
+                    Port.EXECUTION_ENVIRONMENT,
+                    adapter_identifier=identifier,
+                    adapter_version=EXECUTION_ENVIRONMENT_ADAPTER_VERSION,
+                    resolved_capabilities=manifest.supported_capabilities,
+                    required_capabilities=EXECUTION_ENVIRONMENT_REQUIRED_CAPABILITIES,
+                    reference=f"binding_snapshot.execution_environment:{frozen_profile.id or provider_type}",
+                )
+                snapshots.append(
+                    _snapshot_for_manifest(
+                        manifest,
+                        model_fields=_unavailable_model_fields(reason=NON_MODEL_SLOT_PROVENANCE_REASON),
+                        binding_config=execution_binding_config,
+                        capability_deltas=deltas,
+                    )
+                )
+                continue
+        if slot == Port.MODEL_ENDPOINT.value and frozen_backends:
+            providers = sorted({str(entry.get("provider")).strip().lower() for entry in frozen_backends if isinstance(entry.get("provider"), str) and str(entry.get("provider")).strip()})
+            identifier = f"model_endpoint/{_joined(providers)}"
+            resolved_capabilities = model_endpoint_capabilities_for_providers(providers)
+            manifest = _concrete_manifest(
                 Port.MODEL_ENDPOINT,
                 identifier=identifier,
                 version=MODEL_ENDPOINT_ADAPTER_VERSION,
-                digest=digest,
                 supported_capabilities=resolved_capabilities,
-                required_capabilities=_MODEL_ENDPOINT_REQUIRED_CAPABILITIES,
+                required_capabilities=MODEL_ENDPOINT_REQUIRED_CAPABILITIES,
             )
             deltas = _capability_deltas(
                 Port.MODEL_ENDPOINT,
                 adapter_identifier=identifier,
                 adapter_version=MODEL_ENDPOINT_ADAPTER_VERSION,
                 resolved_capabilities=manifest.supported_capabilities,
-                required_capabilities=_MODEL_ENDPOINT_REQUIRED_CAPABILITIES,
+                required_capabilities=MODEL_ENDPOINT_REQUIRED_CAPABILITIES,
                 reference="binding_snapshot.model_endpoint",
             )
             snapshots.append(
@@ -588,22 +652,19 @@ def build_slot_snapshots(
                 )
             )
             continue
-        manifest = base_manifests[slot]
+        manifest, deltas = _unbound_slot_manifest_and_deltas(Port(slot))
         model_slot_fields = model_fields if slot == Port.MODEL_ENDPOINT.value else _unavailable_model_fields(reason=NON_MODEL_SLOT_PROVENANCE_REASON)
         binding_config: dict[str, Any] = {}
         if slot == Port.MODEL_ENDPOINT.value:
             binding_config = {"model_backends": frozen_backends, "environment_profile": None}
         elif slot == Port.EXECUTION_ENVIRONMENT.value:
-            binding_config = {
-                "environment_profile": None,
-                "conformance_agents": frozen_agents,
-                "conformance_connectors": frozen_connectors,
-            }
+            binding_config = execution_binding_config
         snapshots.append(
             _snapshot_for_manifest(
                 manifest,
                 model_fields=model_slot_fields,
                 binding_config=binding_config,
+                capability_deltas=deltas,
             )
         )
     result = tuple(snapshots)
@@ -623,6 +684,40 @@ def frozen_model_backends(snapshot: SlotBindingSnapshot | None) -> dict[str, dic
     if snapshot is None or snapshot.slot != Port.MODEL_ENDPOINT.value:
         return {}
     raw = snapshot.binding_config.get("model_backends")
+    if not isinstance(raw, list):
+        return {}
+    result: dict[str, dict[str, Any]] = {}
+    for entry in raw:
+        if not isinstance(entry, Mapping):
+            continue
+        backend_id = entry.get("model_backend_id")
+        if isinstance(backend_id, str) and backend_id.strip():
+            result[backend_id.strip()] = dict(entry)
+    return result
+
+
+def frozen_conformance_agent_entries(snapshot: SlotBindingSnapshot | None) -> dict[str, dict[str, Any]]:
+    """Return frozen conformance agent entries keyed by agent id."""
+    if snapshot is None or snapshot.slot != Port.EXECUTION_ENVIRONMENT.value:
+        return {}
+    raw = snapshot.binding_config.get("conformance_agents")
+    if not isinstance(raw, list):
+        return {}
+    result: dict[str, dict[str, Any]] = {}
+    for entry in raw:
+        if not isinstance(entry, Mapping):
+            continue
+        agent_id = entry.get("agent_id")
+        if agent_id is not None:
+            result[str(agent_id)] = dict(entry)
+    return result
+
+
+def frozen_runner_binding_backends(snapshot: SlotBindingSnapshot | None) -> dict[str, dict[str, Any]]:
+    """Return frozen runner-binding model-backend metadata keyed by backend id."""
+    if snapshot is None or snapshot.slot != Port.EXECUTION_ENVIRONMENT.value:
+        return {}
+    raw = snapshot.binding_config.get("runner_binding_backends")
     if not isinstance(raw, list):
         return {}
     result: dict[str, dict[str, Any]] = {}
@@ -689,8 +784,11 @@ __all__ = [
     "adapter_digest",
     "base_cell_slot_manifests",
     "build_slot_snapshots",
+    "frozen_conformance_agent_entries",
     "frozen_environment_profile",
     "frozen_model_backends",
+    "frozen_runner_binding_backends",
     "reference_manifest_payload",
     "slot_manifest_from_payload",
+    "unbound_manifest_payload",
 ]

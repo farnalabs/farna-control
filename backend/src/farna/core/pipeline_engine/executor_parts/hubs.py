@@ -100,6 +100,7 @@ class HubsMixin:
                                     select(ModelBackend).where(
                                         ModelBackend.organisation_id == org_id,
                                         ModelBackend.id.in_(frozen_ids),
+                                        ModelBackend.status == "active",
                                     )
                                 )
                             )
@@ -654,6 +655,7 @@ def _apply_frozen_model_backends(rows: list[Any], frozen: dict[str, dict[str, An
         default_params = entry.get("default_params")
         provider = entry.get("provider")
         model_id = entry.get("model_id")
+        frozen_name = entry.get("name")
         applied.append(
             SimpleNamespace(
                 id=row.id,
@@ -661,7 +663,7 @@ def _apply_frozen_model_backends(rows: list[Any], frozen: dict[str, dict[str, An
                 model_id=model_id if isinstance(model_id, str) else "",
                 default_params=default_params if isinstance(default_params, dict) else {},
                 credentials_ciphertext=getattr(row, "credentials_ciphertext", None),
-                name=getattr(row, "name", None),
+                name=frozen_name if isinstance(frozen_name, str) and frozen_name.strip() else getattr(row, "name", None),
                 fallback_backend_ids=fallback if isinstance(fallback, list) else [],
             )
         )

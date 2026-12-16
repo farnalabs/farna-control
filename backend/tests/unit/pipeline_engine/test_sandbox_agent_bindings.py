@@ -459,3 +459,65 @@ async def test_e2b_dispatch_rejects_provider_key_in_node_env_before_exec(caplog:
     assert "ProviderCredentialLeakError" in caplog.text
     assert "provider credential found in job container environment" in caplog.text
     sandbox.commands.run.assert_not_awaited()
+
+
+async def test_sandbox_runner_binding_resolution_receives_active_frozen_snapshot() -> None:
+    """Node dispatch forwards the run's frozen snapshot to runner-binding resolution."""
+    from farna.binding_snapshot import (
+        build_slot_snapshots,
+        clear_run_binding_snapshot,
+        set_run_binding_snapshot,
+    )
+
+    snapshots = build_slot_snapshots()
+    run_id = uuid.uuid4()
+    captured: dict[str, Any] = {}
+
+    async def _resolve(**kwargs: Any) -> dict[str, str]:
+        captured.update(kwargs)
+        return {"OPENCODE_API_KEY": "secret"}
+
+    set_run_binding_snapshot(snapshots, run_id=run_id)
+    try:
+        with patch("farna.core.runner_bindings.resolve_agent_bindings", new=_resolve):
+            resolved = await node_runner._sandbox_resolve_runner_bindings(
+                agent_id=uuid.uuid4(),
+                session_factory=None,
+                org_id=_ORG_ID,
+                run_id=str(run_id),
+                node_id="n1",
+            )
+    finally:
+        clear_run_binding_snapshot()
+    assert resolved == {"OPENCODE_API_KEY": "secret"}
+    assert captured["frozen_snapshot"] is snapshots
+
+
+async def test_sandbox_runner_binding_resolution_refuses_live_fallback_on_mismatched_snapshot() -> None:
+    """A snapshot bound to another run never degrades this run to live resolution."""
+    from farna.binding_snapshot import (
+        build_slot_snapshots,
+        clear_run_binding_snapshot,
+        set_run_binding_snapshot,
+    )
+
+    snapshots = build_slot_snapshots()
+    captured: dict[str, Any] = {}
+
+    async def _resolve(**kwargs: Any) -> dict[str, str]:
+        captured.update(kwargs)
+        return {}
+
+    set_run_binding_snapshot(snapshots, run_id=uuid.uuid4())
+    try:
+        with patch("farna.core.runner_bindings.resolve_agent_bindings", new=_resolve), pytest.raises(SandboxBindingResolutionError, match="refusing live runner-binding dispatch"):
+            await node_runner._sandbox_resolve_runner_bindings(
+                agent_id=uuid.uuid4(),
+                session_factory=None,
+                org_id=_ORG_ID,
+                run_id=str(uuid.uuid4()),
+                node_id="n1",
+            )
+    finally:
+        clear_run_binding_snapshot()
+    assert not captured

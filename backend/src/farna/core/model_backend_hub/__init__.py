@@ -26,6 +26,7 @@ from farna.core.plugin_registry import get_plugin_registry
 from farna.core.provider_endpoints import PROVIDER_BASE_URLS
 from farna.core.secrets_backend import SecretsBackend
 from farna.model_backends.base import HealthResult, ModelBackendBase
+from farna.model_endpoint_capabilities import NO_NATIVE_STRUCTURED_OUTPUT_PROVIDERS
 from farna.util import sanitise_log_value
 
 logger = logging.getLogger(__name__)
@@ -698,13 +699,9 @@ def supports_custom_base_url(provider: str) -> bool:
 
 
 # FIX 3 (FAR-898): providers routed through OpenAICompatibleBackend that do
-# NOT support OpenAI-style ``response_format`` json_schema.  These providers
-# either 400 or silently strip the ``response_format`` field, so their
-# ``supports_native_structured_output`` flag must be overridden to False at
-# build time.  The default stays True for the rest (OpenAI, DeepSeek, etc.).
-_NO_NATIVE_STRUCTURED_OUTPUT_PROVIDERS: frozenset[str] = frozenset(
-    {"ollama", "llamacpp", "localai", "tgi", "vllm"},
-)
+# NOT support OpenAI-style ``response_format`` json_schema. Shared with the
+# binding-snapshot capability derivation so both read one source of truth.
+_NO_NATIVE_STRUCTURED_OUTPUT_PROVIDERS: frozenset[str] = NO_NATIVE_STRUCTURED_OUTPUT_PROVIDERS
 
 
 def _backend_class(provider: str, class_name: str) -> Callable[..., ModelBackendBase]:

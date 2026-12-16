@@ -60,6 +60,7 @@ async def _seed_pipeline_and_profile(
     *,
     provider_type: str | None,
     profile_capabilities: list[str] | None = None,
+    profile_config: dict[str, Any] | None = None,
 ) -> tuple[uuid.UUID, uuid.UUID | None]:
     pipeline_id = uuid.uuid4()
     profile_id: uuid.UUID | None = None
@@ -81,7 +82,7 @@ async def _seed_pipeline_and_profile(
                     "INSERT INTO environment_profiles (id, organisation_id, name, provider_type, image_ref, "
                     "capabilities_json, config_json, network_policy, initialisation_strategy, secret_refs_json, "
                     "persistence_policy, status, account_id, visibility) VALUES (:id, :oid, :name, :pt, "
-                    "'python:3.12-slim', CAST(:caps AS json), '{}'::json, 'outbound', 'git_clone', '[]'::json, "
+                    "'python:3.12-slim', CAST(:caps AS json), CAST(:cfg AS json), 'outbound', 'git_clone', '[]'::json, "
                     "'ephemeral', 'active', :aid, 'org')"
                 ),
                 {
@@ -91,6 +92,7 @@ async def _seed_pipeline_and_profile(
                     "name": f"SnapProfile {profile_id.hex[:6]}",
                     "pt": provider_type,
                     "caps": json.dumps(profile_capabilities or []),
+                    "cfg": json.dumps(profile_config or {}),
                 },
             )
     return pipeline_id, profile_id
@@ -309,7 +311,12 @@ async def test_base_cell_run_snapshots_every_slot_and_rejects_update(db_engine: 
             assert row["adapter_version"]
             assert row["adapter_digest"].startswith("sha256:")
             assert row["manifest_digest"].startswith("sha256:")
-            assert row["resolved_capabilities"]
+            if row["slot"] in {"model_endpoint", "execution_environment"}:
+                assert row["resolved_capabilities"]
+            else:
+                assert not row["resolved_capabilities"]
+                assert row["adapter_identifier"] == f"unbound:{row['slot']}"
+                assert all(delta["reason"] == "unbound" for delta in row["capability_deltas"])
             assert isinstance(row["capability_deltas"], list)
             assert set(row["model_identity_provenance"]) == {
                 "model_requested_classes",
@@ -333,20 +340,18 @@ async def test_base_cell_run_snapshots_every_slot_and_rejects_update(db_engine: 
             "usage.report",
         }
         execution_row = next(row for row in rows if row["slot"] == "execution_environment")
-        assert execution_row["adapter_identifier"] == "execution_environment/e2b"
+        assert execution_row["adapter_identifier"] == "e2b"
         assert execution_row["binding_config"]["environment_profile"]["provider_type"] == "e2b"
         assert execution_row["resolved_capabilities"] == [
+            "isolation.enforce",
+            "log.tail",
             "workspace.create",
             "workspace.exec",
             "workspace.file.read",
             "workspace.file.write",
             "workspace.teardown",
         ]
-        assert {delta["capability"] for delta in execution_row["capability_deltas"]} == {
-            "egress.mediate",
-            "isolation.enforce",
-            "log.tail",
-        }
+        assert {delta["capability"] for delta in execution_row["capability_deltas"]} == {"egress.mediate"}
 
         async with db_engine.connect() as conn:
             row_id = (await conn.execute(text("SELECT id FROM run_binding_snapshots WHERE run_id = :rid LIMIT 1"), {"rid": str(run_id)})).scalar_one()
@@ -453,7 +458,7 @@ async def test_paused_run_resume_uses_frozen_model_identity_after_live_change(
         )
         async with db_engine.begin() as conn:
             await conn.execute(
-                text("UPDATE model_backends SET model_id = 'changed-live-model', status = 'disabled', default_params = '{}'::json WHERE id = :id"),
+                text("UPDATE model_backends SET model_id = 'changed-live-model', provider = 'openai', name = 'changed-live-name', default_params = '{}'::json WHERE id = :id"),
                 {"id": str(backend_id)},
             )
         outcome = await pe.resume_run(
@@ -758,3 +763,235 @@ async def test_run_snapshot_freezes_model_judge_backend_for_hub(db_engine: Async
             await conn.execute(text("DELETE FROM evals WHERE id = :id"), {"id": str(eval_id)})
             await conn.execute(text("DELETE FROM model_backends WHERE id = :id"), {"id": str(judge_id)})
         await _cleanup(db_engine, org_id, account_id, pipeline_id, snapshot_id, profile_id, primary_id)
+
+
+async def test_paused_run_resume_fails_closed_when_frozen_model_backend_is_disabled(
+    db_engine: AsyncEngine,
+    migrated_db_url: str,
+) -> None:
+    """Operator deactivation blocks a minted paused run at resume validation."""
+    org_id, account_id = await _seed_org_account(db_engine)
+    pipeline_id, profile_id = await _seed_pipeline_and_profile(db_engine, org_id, account_id, provider_type=None)
+    backend_id = await _seed_model_backend(
+        db_engine,
+        org_id,
+        account_id,
+        model_id="snapshot-model",
+        fixture_map={
+            "Hello World": json.dumps({"greeting": "hi"}),
+            "Bye World": json.dumps({"farewell": "bye"}),
+        },
+    )
+    gate_config: dict[str, Any] = {
+        "review_id": "hitl_review_a_b",
+        "human_only": False,
+        "overdue_threshold_minutes": 60,
+        "required_team_id": None,
+    }
+    graph = _hitl_graph("a", "b", str(backend_id), gate_config)
+    pins = [{"agent_id": str(uuid.uuid4()), "model_backend_id": str(backend_id), "model_id": "snapshot-model"}]
+    snapshot_id = await _seed_snapshot(db_engine, org_id, pipeline_id, graph, model_pins=pins)
+    run_id = await _create_minted_run(
+        db_engine,
+        org_id,
+        account_id,
+        pipeline_id,
+        snapshot_id,
+        input_payload={"name": "World"},
+    )
+    try:
+        claim_token = await pe.claim_run_async(db_engine, str(run_id), str(org_id))
+        assert claim_token is not None
+        conn_string = migrated_db_url.replace("+asyncpg", "").replace("+psycopg", "")
+        executor = PipelineExecutor(db_engine, checkpointer_conn_string=conn_string)
+        try:
+            final = await executor.execute(
+                run_id=run_id,
+                org_id=org_id,
+                input_payload={"name": "World"},
+                claim_token=claim_token,
+            )
+        finally:
+            from farna.core.pipeline_engine.decorator import set_model_backend_hub
+
+            set_model_backend_hub(None)
+            clear_run_binding_snapshot()
+        assert final.status == "awaiting_human"
+        async with db_engine.connect() as conn:
+            review_id = (
+                await conn.execute(
+                    text("SELECT review_id FROM hitl_claims WHERE organisation_id = :oid AND run_id = :rid LIMIT 1"),
+                    {"oid": str(org_id), "rid": str(run_id)},
+                )
+            ).scalar_one()
+            await conn.execute(
+                text("UPDATE hitl_claims SET decision = 'approved', decision_at = now(), decision_payload = CAST(:payload AS json) WHERE organisation_id = :oid AND run_id = :rid AND review_id = :gid"),
+                {
+                    "payload": json.dumps({"action": "approved", "review_id": str(review_id)}),
+                    "oid": str(org_id),
+                    "rid": str(run_id),
+                    "gid": str(review_id),
+                },
+            )
+            await conn.commit()
+        async with db_engine.begin() as conn:
+            await conn.execute(
+                text("UPDATE model_backends SET status = 'disabled' WHERE id = :id"),
+                {"id": str(backend_id)},
+            )
+        outcome = await pe.resume_run(
+            async_engine=db_engine,
+            run_id=str(run_id),
+            org_id=str(org_id),
+            resume_data={"action": "approved", "review_id": str(review_id)},
+        )
+        assert outcome.get("status") == "failed"
+        async with db_engine.connect() as conn:
+            row = (
+                (
+                    await conn.execute(
+                        text("SELECT status, error_detail FROM runs WHERE id = :rid"),
+                        {"rid": str(run_id)},
+                    )
+                )
+                .mappings()
+                .one()
+            )
+        assert row["status"] == "failed"
+        assert "MODEL_BACKEND_INACTIVE" in (row["error_detail"] or "")
+    finally:
+        from farna.core.pipeline_engine.decorator import set_model_backend_hub
+
+        set_model_backend_hub(None)
+        clear_run_binding_snapshot()
+        await _cleanup(db_engine, org_id, account_id, pipeline_id, snapshot_id, profile_id, backend_id)
+
+
+async def test_paused_run_runner_bindings_use_frozen_facts_after_live_profile_deletion_and_backend_change(
+    db_engine: AsyncEngine,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Paused run runner-binding dispatch is independent of live profile/agent/binding/backend config."""
+    import farna.core.model_backend_hub as model_backend_hub
+    from farna.binding_snapshot import ensure_run_binding_snapshot_in_session, set_run_binding_snapshot
+    from farna.db.rls import set_rls_execution_context
+
+    org_id, account_id = await _seed_org_account(db_engine)
+    pipeline_id, profile_id = await _seed_pipeline_and_profile(
+        db_engine,
+        org_id,
+        account_id,
+        provider_type="local",
+        profile_config={"allow_runner_env_bindings": True},
+    )
+    assert profile_id is not None
+    agent_id = uuid.uuid4()
+    binding_id = uuid.uuid4()
+    backend_id = await _seed_model_backend(
+        db_engine,
+        org_id,
+        account_id,
+        model_id="bound-model",
+        fixture_map={},
+    )
+    async with db_engine.begin() as conn:
+        await conn.execute(
+            text(
+                "INSERT INTO agents (id, organisation_id, name, prompt_template, account_id, is_executable, "
+                "prompt_always_visible, prompt_version_history, connector_type_refs, "
+                "required_environment_capabilities, retry_policy) "
+                "VALUES (:id, :oid, :name, 't', :aid, true, false, '[]'::json, '[]'::json, '[]'::json, '{}'::json)"
+            ),
+            {"id": str(agent_id), "oid": str(org_id), "name": "frozen-agent", "aid": str(account_id)},
+        )
+        await conn.execute(
+            text("INSERT INTO agent_runner_bindings (id, organisation_id, agent_id, model_backend_id, target_env_var, source_field, account_id) VALUES (:id, :oid, :aid, :bid, :target, :source, :uid)"),
+            {
+                "id": str(binding_id),
+                "oid": str(org_id),
+                "aid": str(agent_id),
+                "bid": str(backend_id),
+                "target": "OPENCODE_API_KEY",
+                "source": "api_key",
+                "uid": str(account_id),
+            },
+        )
+    graph = {
+        "nodes": [
+            {
+                "id": "n1",
+                "node_type": "sandbox_agent",
+                "agent_id": str(agent_id),
+                "model_backend_id": str(backend_id),
+            }
+        ],
+        "edges": [],
+    }
+    snapshot_id = await _seed_snapshot(
+        db_engine,
+        org_id,
+        pipeline_id,
+        graph,
+        environment_profile_id=profile_id,
+        model_pins=[{"node_id": "n1", "model_backend_id": str(backend_id), "model_id": "bound-model"}],
+    )
+    run_id = await _create_minted_run(
+        db_engine,
+        org_id,
+        account_id,
+        pipeline_id,
+        snapshot_id,
+        input_payload={},
+    )
+    recorded_builds: list[tuple[str, str]] = []
+    original_build = model_backend_hub._build_backend
+
+    def _spy_build(provider: str, model_id: str, creds: dict[str, Any], default_params: dict[str, Any]) -> Any:
+        recorded_builds.append((provider, model_id))
+        return original_build(provider, model_id, creds, default_params)
+
+    monkeypatch.setattr(model_backend_hub, "_build_backend", _spy_build)
+    factory = async_sessionmaker(db_engine, expire_on_commit=False)
+    try:
+        async with db_engine.begin() as conn:
+            await conn.execute(text("UPDATE runs SET status = 'awaiting_human' WHERE id = :rid"), {"rid": str(run_id)})
+        async with factory() as session, session.begin():
+            await set_rls_org(session, org_id)
+            await set_rls_execution_context(session)
+            snapshots = await ensure_run_binding_snapshot_in_session(session, org_id=org_id, run_id=run_id)
+        assert snapshots is not None
+        # Paused-run live mutations: profile deleted, binding removed (agent cascade),
+        # agent name changed, live backend identity/config changed.
+        async with db_engine.begin() as conn:
+            await conn.execute(text("DELETE FROM environment_profiles WHERE id = :id"), {"id": str(profile_id)})
+            await conn.execute(text("DELETE FROM agent_runner_bindings WHERE id = :id"), {"id": str(binding_id)})
+            await conn.execute(text("UPDATE agents SET name = 'changed-live-agent' WHERE id = :id"), {"id": str(agent_id)})
+            await conn.execute(
+                text("UPDATE model_backends SET name = 'changed-live-name', provider = 'openai', model_id = 'changed-live-model', default_params = '{}'::json WHERE id = :id"),
+                {"id": str(backend_id)},
+            )
+        set_run_binding_snapshot(snapshots, run_id=run_id)
+        node_runner.set_conformance_ctx(
+            factory,
+            org_id,
+            str(profile_id),
+            pipeline_id,
+            [],
+            False,
+            run_id,
+        )
+        resolved = await node_runner._sandbox_resolve_runner_bindings(
+            agent_id=agent_id,
+            session_factory=factory,
+            org_id=str(org_id),
+            run_id=str(run_id),
+            node_id="n1",
+        )
+        assert resolved == {"OPENCODE_API_KEY": "unused-key"}
+        assert recorded_builds == [("custom", "bound-model")]
+    finally:
+        node_runner._conformance_ctx_cv.set(None)
+        clear_run_binding_snapshot()
+        async with db_engine.begin() as conn:
+            await conn.execute(text("DELETE FROM agents WHERE id = :id"), {"id": str(agent_id)})
+        await _cleanup(db_engine, org_id, account_id, pipeline_id, snapshot_id, profile_id, backend_id)

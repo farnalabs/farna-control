@@ -5,6 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from farna.core.runtime_provider import RuntimeProvider
+from farna.execution_environment_capabilities import declared_optional_capabilities_for_provider_class
 from farna.ports import CapabilityProbeResult
 from farna.ports.execution_environment import (
     CAPABILITY_ISOLATION_ENFORCE,
@@ -40,11 +41,6 @@ _CAPABILITY_METHODS: dict[str, tuple[str, ...]] = {
     CAPABILITY_LOG_TAIL: ("read_log_tail",),
     CAPABILITY_ISOLATION_ENFORCE: ("apply_isolation",),
 }
-
-_OPTIONAL_CAPABILITY_METHODS: tuple[tuple[str, str], ...] = (
-    (CAPABILITY_LOG_TAIL, "read_log_tail"),
-    (CAPABILITY_ISOLATION_ENFORCE, "apply_isolation"),
-)
 
 
 @dataclass
@@ -112,18 +108,11 @@ class RuntimeProviderAdapter:
 
 
 def _declared_optional_capabilities(provider: object) -> frozenset[str]:
-    return frozenset(capability for capability, method_name in _OPTIONAL_CAPABILITY_METHODS if _class_overrides(provider, method_name))
+    return frozenset(declared_optional_capabilities_for_provider_class(type(provider)))
 
 
 def _capability_available(provider: object, capability: str) -> bool:
     return any(_implements(provider, method_name) for method_name in _CAPABILITY_METHODS[capability])
-
-
-def _class_overrides(provider: object, method_name: str) -> bool:
-    subclass_attr = getattr(type(provider), method_name, None)
-    if subclass_attr is None:
-        return False
-    return subclass_attr is not getattr(RuntimeProvider, method_name)
 
 
 def _implements(provider: object, method_name: str) -> bool:

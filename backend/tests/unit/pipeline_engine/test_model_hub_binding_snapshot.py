@@ -18,6 +18,7 @@ def _snapshots() -> tuple[Any, ...]:
         model_backend_pins_json=[{"agent_id": str(uuid.uuid4()), "model_backend_id": backend_id, "model_id": "frozen-model"}],
         model_backend_lookup={
             backend_id: {
+                "name": "frozen-name",
                 "provider": "custom",
                 "model_id": "frozen-model",
                 "default_params": {"fixture_map": {"hi": "hello"}},
@@ -40,7 +41,7 @@ def test_frozen_model_backend_overrides_changed_live_row() -> None:
         model_id="changed-live-model",
         default_params={"fixture_map": {"hi": "changed"}},
         credentials_ciphertext=b"cipher",
-        name="live",
+        name="changed-live-name",
         fallback_backend_ids=["live-fallback-id"],
     )
     applied = _apply_frozen_model_backends([live_row], frozen)
@@ -48,6 +49,7 @@ def test_frozen_model_backend_overrides_changed_live_row() -> None:
     assert applied[0].model_id == "frozen-model"
     assert applied[0].provider == "custom"
     assert applied[0].default_params == {"fixture_map": {"hi": "hello"}}
+    assert applied[0].name == "frozen-name"
     assert not applied[0].fallback_backend_ids
     assert applied[0].id == live_row.id
 

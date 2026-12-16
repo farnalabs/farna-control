@@ -2073,7 +2073,7 @@ async def test_egress_fields_off_sandbox_block_run_validation():
 
 
 async def test_model_backend_check_uses_frozen_snapshot_when_present() -> None:
-    """A disabled live backend row does not block a minted run's frozen pin."""
+    """A frozen pin passes while its live backend row is active and healthy."""
     from farna.binding_snapshot import build_slot_snapshots, clear_run_binding_snapshot, set_run_binding_snapshot
 
     bid = uuid.uuid4()
@@ -2092,12 +2092,104 @@ async def test_model_backend_check_uses_frozen_snapshot_when_present() -> None:
     set_run_binding_snapshot(snapshots, run_id=uuid.uuid4())
     try:
         snap = _snapshot(graph_json=_SINGLE_NODE, model_backend_pins=[{"node_id": "a", "model_backend_id": str(bid)}])
-        session = _session_returning([])
+        session = _session_returning([_model_backend(bid, status="active")])
         result = ValidationResult()
         await GraphValidator()._check_model_backends(snap.model_backend_pins_json, session, result)
     finally:
         clear_run_binding_snapshot()
     assert result.is_valid
+
+
+async def test_model_backend_check_frozen_snapshot_blocks_inactive_live_row() -> None:
+    """Operator deactivation is not dropped for a minted run (fail closed)."""
+    from farna.binding_snapshot import build_slot_snapshots, clear_run_binding_snapshot, set_run_binding_snapshot
+
+    bid = uuid.uuid4()
+    snapshots = build_slot_snapshots(
+        graph_json=_SINGLE_NODE,
+        model_backend_pins_json=[{"node_id": "a", "model_backend_id": str(bid)}],
+        model_backend_lookup={
+            str(bid): {
+                "provider": "custom",
+                "model_id": "frozen-model",
+                "default_params": {},
+                "fallback_backend_ids": None,
+            }
+        },
+    )
+    set_run_binding_snapshot(snapshots, run_id=uuid.uuid4())
+    try:
+        snap = _snapshot(graph_json=_SINGLE_NODE, model_backend_pins=[{"node_id": "a", "model_backend_id": str(bid)}])
+        result = ValidationResult()
+        await GraphValidator()._check_model_backends(
+            snap.model_backend_pins_json,
+            _session_returning([_model_backend(bid, status="disabled")]),
+            result,
+        )
+    finally:
+        clear_run_binding_snapshot()
+    assert not result.is_valid
+    assert [issue.code for issue in result.issues] == ["MODEL_BACKEND_INACTIVE"]
+
+
+async def test_model_backend_check_frozen_snapshot_blocks_unhealthy_live_row() -> None:
+    """The operator-visible health error blocks a minted run before execution."""
+    from farna.binding_snapshot import build_slot_snapshots, clear_run_binding_snapshot, set_run_binding_snapshot
+
+    bid = uuid.uuid4()
+    snapshots = build_slot_snapshots(
+        graph_json=_SINGLE_NODE,
+        model_backend_pins_json=[{"node_id": "a", "model_backend_id": str(bid)}],
+        model_backend_lookup={
+            str(bid): {
+                "provider": "custom",
+                "model_id": "frozen-model",
+                "default_params": {},
+                "fallback_backend_ids": None,
+            }
+        },
+    )
+    set_run_binding_snapshot(snapshots, run_id=uuid.uuid4())
+    try:
+        snap = _snapshot(graph_json=_SINGLE_NODE, model_backend_pins=[{"node_id": "a", "model_backend_id": str(bid)}])
+        result = ValidationResult()
+        await GraphValidator()._check_model_backends(
+            snap.model_backend_pins_json,
+            _session_returning([_model_backend(bid, status="active", last_health_check_error="boom")]),
+            result,
+        )
+    finally:
+        clear_run_binding_snapshot()
+    assert not result.is_valid
+    assert [issue.code for issue in result.issues] == ["MODEL_BACKEND_UNHEALTHY"]
+
+
+async def test_model_backend_check_frozen_snapshot_missing_live_row_is_not_found() -> None:
+    """A frozen pin whose live backend row vanished fails closed."""
+    from farna.binding_snapshot import build_slot_snapshots, clear_run_binding_snapshot, set_run_binding_snapshot
+
+    bid = uuid.uuid4()
+    snapshots = build_slot_snapshots(
+        graph_json=_SINGLE_NODE,
+        model_backend_pins_json=[{"node_id": "a", "model_backend_id": str(bid)}],
+        model_backend_lookup={
+            str(bid): {
+                "provider": "custom",
+                "model_id": "frozen-model",
+                "default_params": {},
+                "fallback_backend_ids": None,
+            }
+        },
+    )
+    set_run_binding_snapshot(snapshots, run_id=uuid.uuid4())
+    try:
+        snap = _snapshot(graph_json=_SINGLE_NODE, model_backend_pins=[{"node_id": "a", "model_backend_id": str(bid)}])
+        result = ValidationResult()
+        await GraphValidator()._check_model_backends(snap.model_backend_pins_json, _session_returning([]), result)
+    finally:
+        clear_run_binding_snapshot()
+    assert not result.is_valid
+    assert [issue.code for issue in result.issues] == ["MODEL_BACKEND_NOT_FOUND"]
 
 
 async def test_model_backend_check_frozen_snapshot_missing_pin_is_not_found() -> None:
@@ -2130,6 +2222,23 @@ async def test_model_backend_check_frozen_snapshot_missing_pin_is_not_found() ->
         clear_run_binding_snapshot()
     assert not result.is_valid
     assert any(issue.code == "MODEL_BACKEND_NOT_FOUND" for issue in result.issues)
+
+
+async def test_model_backend_check_frozen_snapshot_ignores_non_uuid_pin() -> None:
+    from farna.binding_snapshot import build_slot_snapshots, clear_run_binding_snapshot, set_run_binding_snapshot
+
+    snapshots = build_slot_snapshots()
+    set_run_binding_snapshot(snapshots, run_id=uuid.uuid4())
+    try:
+        result = ValidationResult()
+        await GraphValidator()._check_model_backends(
+            [{"node_id": "a", "model_backend_id": "not-a-uuid"}],
+            _session_returning([]),
+            result,
+        )
+    finally:
+        clear_run_binding_snapshot()
+    assert result.is_valid
 
 
 async def test_environment_capabilities_check_uses_frozen_profile_and_agents() -> None:

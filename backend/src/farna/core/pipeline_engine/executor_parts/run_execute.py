@@ -362,6 +362,7 @@ class RunExecuteMixin(_ExecutorHost):
             claim_token=claim_token,
         )
         if pin_run is not None:
+            clear_run_binding_snapshot()
             return pin_run, None, None, None  # type: ignore[return-value]
         return run, snapshot, graph_json, node_type_map
 
@@ -1107,6 +1108,7 @@ class RunExecuteMixin(_ExecutorHost):
                 publish = self._publish_terminal_verdict(org_id=org_id, run_id=run_id, final_run=pin_run)
                 if isawaitable(publish):
                     await publish
+            clear_run_binding_snapshot()
             return pin_run
 
         variant_config_snapshot = run.variant_config_snapshot
@@ -1133,6 +1135,7 @@ class RunExecuteMixin(_ExecutorHost):
             policy_gate_pins_json=snapshot.policy_gate_pins_json,
         )
         if pre_stream_run is not None:
+            clear_run_binding_snapshot()
             return pre_stream_run
 
         # Phase 5: Initialize environment
@@ -1899,6 +1902,7 @@ class RunExecuteMixin(_ExecutorHost):
                 # start — a malformed core policy silently disables retries.
                 _ref("GraphValidator").check_retry_policy(_retry_policy_value, retry_policy_check)
                 if not retry_policy_check.is_valid:
+                    clear_run_binding_snapshot()
                     raise GraphValidationError(retry_policy_check.issues, run_id)
                 # FAR-525: the OPTIONAL backoff_schedule is validated SEPARATELY
                 # and is NON-BLOCKING at run start — the runtime resolver

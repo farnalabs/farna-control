@@ -4288,6 +4288,12 @@ async def _sandbox_resolve_runner_bindings(
     and never merged into the job container environment (see
     ``_build_sandbox_envs``).
     """
+    from farna.binding_snapshot import (
+        ensure_run_binding_snapshot,
+        get_run_binding_snapshot,
+        get_run_binding_snapshot_run_id,
+        set_run_binding_snapshot,
+    )
     from farna.core.model_backend_hub import AirGapModelBackendRefusedError
     from farna.core.runner_bindings import (
         AgentBindingResolutionError,
@@ -4299,6 +4305,22 @@ async def _sandbox_resolve_runner_bindings(
     if agent_id is None:
         return _runner_bindings
     try:
+        frozen_bindings_snapshot = get_run_binding_snapshot()
+        snapshot_run_id = get_run_binding_snapshot_run_id()
+        current_run_id = _parse_uuid_opt(run_id)
+        org_uuid = _parse_uuid_opt(org_id)
+        snapshot_mismatch = False
+        if frozen_bindings_snapshot is not None and snapshot_run_id is not None and current_run_id is not None and snapshot_run_id != current_run_id:
+            frozen_bindings_snapshot = None
+            snapshot_mismatch = True
+        if frozen_bindings_snapshot is None and current_run_id is not None and org_uuid is not None and session_factory is not None:
+            frozen_bindings_snapshot = await ensure_run_binding_snapshot(cast("Any", session_factory), org_id=org_uuid, run_id=current_run_id)
+            if frozen_bindings_snapshot is not None:
+                set_run_binding_snapshot(frozen_bindings_snapshot, run_id=current_run_id)
+            else:
+                snapshot_mismatch = True
+        if frozen_bindings_snapshot is None and snapshot_mismatch:
+            raise AgentBindingResolutionError("Run binding snapshot could not be resolved for this run; refusing live runner-binding dispatch.")
         _runner_bindings = await asyncio.wait_for(
             resolve_agent_bindings(
                 session_factory=session_factory,
@@ -4307,6 +4329,7 @@ async def _sandbox_resolve_runner_bindings(
                 environment_profile_id=_runner_binding_env_profile_id(),
                 run_id=run_id,
                 node_id=node_id,
+                frozen_snapshot=frozen_bindings_snapshot,
             ),
             # FAR-766: bound the previously-unbounded pre-claim secrets
             # backend / DB read. A hard stall here also used to ride the

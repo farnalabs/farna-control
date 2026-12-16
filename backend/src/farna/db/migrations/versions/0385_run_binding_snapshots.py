@@ -6,8 +6,8 @@ digest, resolved capabilities and deltas, model identity provenance and the
 frozen dispatch binding configuration. A BEFORE UPDATE trigger rejects every
 update after mint; DELETE remains available for the run cascade.
 
-Revision ID: 0384_run_binding_snapshots
-Revises: 0383_observation_captures
+Revision ID: 0385_run_binding_snapshots
+Revises: 0384_scim_external_id
 Create Date: 2026-12-16
 """
 
@@ -17,8 +17,8 @@ import sqlalchemy as sa
 from alembic import op
 from sqlalchemy.dialects import postgresql
 
-revision: str = "0384_run_binding_snapshots"
-down_revision: str | None = "0383_observation_captures"
+revision: str = "0385_run_binding_snapshots"
+down_revision: str | None = "0384_scim_external_id"
 branch_labels = None
 depends_on = None
 

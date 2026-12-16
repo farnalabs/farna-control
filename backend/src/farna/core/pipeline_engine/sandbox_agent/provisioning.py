@@ -42,6 +42,7 @@ from farna.core.pipeline_engine.node_runner_common import (
     _log,
     _parse_uuid_opt,
     _runner_binding_env_profile_id,
+    get_conformance_ctx,
 )
 from farna.core.pipeline_engine.node_sandbox_commands import (
     _MAX_ERROR_MSG,
@@ -212,11 +213,33 @@ async def _resolve_provider_id_from_agent(
     reachable outside a minted-run snapshot context (never for run dispatch).
     Returns ``None`` on absence/failure — never raises.
     """
-    from farna.binding_snapshot import get_run_binding_snapshot
+    from farna.binding_snapshot import (
+        ensure_run_binding_snapshot,
+        get_run_binding_snapshot,
+        get_run_binding_snapshot_run_id,
+        set_run_binding_snapshot,
+    )
 
     snapshots = get_run_binding_snapshot()
+    ctx = get_conformance_ctx()
+    run_uuid = _parse_uuid_opt(ctx[6]) if ctx is not None and len(ctx) > 6 else None
     if snapshots is not None:
-        return _provider_id_from_binding_snapshot(snapshots, node_def=node_def, agent_id=agent_id)
+        snapshot_run_id = get_run_binding_snapshot_run_id()
+        if run_uuid is not None and snapshot_run_id is not None and snapshot_run_id != run_uuid:
+            snapshots = None
+        else:
+            return _provider_id_from_binding_snapshot(snapshots, node_def=node_def, agent_id=agent_id)
+    if run_uuid is not None:
+        org_uuid = _parse_uuid_opt(ctx[1]) if ctx is not None and len(ctx) > 1 else None
+        if org_uuid is not None and session_factory is not None:
+            snapshots = await ensure_run_binding_snapshot(session_factory, org_id=org_uuid, run_id=run_uuid)
+            if snapshots is None:
+                _log.warning("contract.snapshot_unresolved", extra={"run_id": str(run_uuid), "agent_id": str(agent_id)})
+                return None
+            set_run_binding_snapshot(snapshots, run_id=run_uuid)
+            return _provider_id_from_binding_snapshot(snapshots, node_def=node_def, agent_id=agent_id)
+        _log.warning("contract.snapshot_unresolved", extra={"run_id": str(run_uuid), "agent_id": str(agent_id)})
+        return None
     if session_factory is None or agent_id is None:
         return None
     try:

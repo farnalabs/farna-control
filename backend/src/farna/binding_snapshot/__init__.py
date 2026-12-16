@@ -7,8 +7,10 @@ from farna.binding_snapshot.build import (
     adapter_digest,
     base_cell_slot_manifests,
     build_slot_snapshots,
+    frozen_conformance_agent_entries,
     frozen_environment_profile,
     frozen_model_backends,
+    frozen_runner_binding_backends,
 )
 from farna.binding_snapshot.mint import (
     ensure_run_binding_snapshot,
@@ -55,8 +57,10 @@ __all__ = [
     "clear_run_binding_snapshot",
     "ensure_run_binding_snapshot",
     "ensure_run_binding_snapshot_in_session",
+    "frozen_conformance_agent_entries",
     "frozen_environment_profile",
     "frozen_model_backends",
+    "frozen_runner_binding_backends",
     "get_run_binding_snapshot",
     "get_run_binding_snapshot_run_id",
     "mint_run_binding_snapshot_in_session",

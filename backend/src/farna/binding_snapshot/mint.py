@@ -18,6 +18,7 @@ from farna.binding_snapshot.schema import (
 )
 from farna.db.background import background_session
 from farna.db.models.agent import Agent
+from farna.db.models.agent_runner_binding import AgentRunnerBinding
 from farna.db.models.collection_install import CollectionInstall
 from farna.db.models.connector_instance import ConnectorInstance
 from farna.db.models.environment_profile import EnvironmentProfile
@@ -103,6 +104,7 @@ async def _load_model_backend_lookup(
             select(ModelBackend).where(
                 ModelBackend.id.in_(batch),
                 ModelBackend.organisation_id == org_id,
+                ModelBackend.status == "active",
             )
         )
         rows = result.scalars().all()
@@ -112,6 +114,7 @@ async def _load_model_backend_lookup(
             fallback_ids = getattr(row, "fallback_backend_ids", None)
             fallback_list = [str(value) for value in fallback_ids] if isinstance(fallback_ids, list | tuple) else None
             lookup[str(row.id)] = {
+                "name": str(getattr(row, "name", "") or ""),
                 "model_id": str(row.model_id),
                 "provider": str(row.provider),
                 "default_params": dict(row.default_params or {}),
@@ -244,6 +247,29 @@ async def _load_conformance_agent_surfaces(
         .all()
     )
     by_id = {str(row.id): row for row in rows}
+    binding_rows = (
+        (
+            await session.execute(
+                select(AgentRunnerBinding).where(
+                    AgentRunnerBinding.agent_id.in_(agent_ids),
+                    AgentRunnerBinding.organisation_id == org_id,
+                )
+            )
+        )
+        .scalars()
+        .all()
+    )
+    bindings_by_agent: dict[str, list[dict[str, str]]] = {}
+    for binding in binding_rows:
+        bindings_by_agent.setdefault(str(binding.agent_id), []).append(
+            {
+                "target_env_var": str(binding.target_env_var),
+                "source_field": str(binding.source_field),
+                "model_backend_id": str(binding.model_backend_id),
+            }
+        )
+    for entries in bindings_by_agent.values():
+        entries.sort(key=lambda entry: (entry["target_env_var"], entry["source_field"], entry["model_backend_id"]))
     install_ids = {cid for agent_id in agent_ids if (row := by_id.get(str(agent_id))) is not None and (cid := getattr(row, "collection_install_id", None)) is not None}
     gated_installs: set[str] = set()
     if install_ids:
@@ -264,8 +290,9 @@ async def _load_conformance_agent_surfaces(
     surfaces: list[dict[str, Any]] = []
     for agent_id in agent_ids:
         row = by_id.get(str(agent_id))
+        agent_bindings = bindings_by_agent.get(str(agent_id), [])
         if row is None:
-            surfaces.append({"agent_id": str(agent_id), "present": False})
+            surfaces.append({"agent_id": str(agent_id), "present": False, "runner_bindings": agent_bindings})
             continue
         raw_caps = getattr(row, "required_environment_capabilities", None)
         raw_backend_id = getattr(row, "model_backend_id", None)
@@ -280,6 +307,62 @@ async def _load_conformance_agent_surfaces(
                 "model_backend_id": str(raw_backend_id) if raw_backend_id is not None else None,
                 "connector_type_refs": list(raw_refs) if isinstance(raw_refs, list | tuple) else [],
                 "registry_gated": collection_install_id is not None and str(collection_install_id) in gated_installs,
+                "runner_bindings": agent_bindings,
+            }
+        )
+    return tuple(surfaces)
+
+
+async def _load_runner_binding_backend_surfaces(
+    session: AsyncSession,
+    *,
+    org_id: uuid.UUID,
+    conformance_agents: tuple[dict[str, Any], ...],
+) -> tuple[dict[str, Any], ...]:
+    """Freeze the non-secret model-backend facts for every bound runner credential."""
+    backend_ids: list[uuid.UUID] = []
+    seen: set[str] = set()
+    for entry in conformance_agents:
+        raw_bindings = entry.get("runner_bindings")
+        if not isinstance(raw_bindings, list):
+            continue
+        for binding in raw_bindings:
+            if not isinstance(binding, Mapping):
+                continue
+            raw_id = binding.get("model_backend_id")
+            if not isinstance(raw_id, str) or raw_id in seen:
+                continue
+            try:
+                parsed = uuid.UUID(raw_id)
+            except (ValueError, AttributeError, TypeError):
+                continue
+            seen.add(raw_id)
+            backend_ids.append(parsed)
+    if not backend_ids:
+        return ()
+    rows = (
+        (
+            await session.execute(
+                select(ModelBackend).where(
+                    ModelBackend.id.in_(backend_ids),
+                    ModelBackend.organisation_id == org_id,
+                )
+            )
+        )
+        .scalars()
+        .all()
+    )
+    surfaces: list[dict[str, Any]] = []
+    for row in sorted(rows, key=lambda item: str(item.id)):
+        fallback_ids = getattr(row, "fallback_backend_ids", None)
+        surfaces.append(
+            {
+                "model_backend_id": str(row.id),
+                "name": str(getattr(row, "name", "") or ""),
+                "provider": str(row.provider),
+                "model_id": str(row.model_id),
+                "default_params": dict(row.default_params or {}),
+                "fallback_backend_ids": [str(value) for value in fallback_ids] if isinstance(fallback_ids, list | tuple) else [],
             }
         )
     return tuple(surfaces)
@@ -368,6 +451,11 @@ async def mint_run_binding_snapshot_in_session(
         org_id=org_id,
         graph_json=graph_json,
     )
+    runner_binding_backends = await _load_runner_binding_backend_surfaces(
+        session,
+        org_id=org_id,
+        conformance_agents=conformance_agents,
+    )
     snapshots = build_slot_snapshots(
         graph_json=graph_json,
         model_backend_pins_json=model_backend_pins_json,
@@ -376,6 +464,7 @@ async def mint_run_binding_snapshot_in_session(
         extra_model_backend_ids=extra_backend_ids,
         conformance_agents=conformance_agents,
         conformance_connectors=conformance_connectors,
+        runner_binding_backends=runner_binding_backends,
     )
     validate_complete_slot_set(snapshots)
     for slot_snapshot in snapshots:

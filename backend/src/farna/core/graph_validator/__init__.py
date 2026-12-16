@@ -3107,6 +3107,12 @@ class GraphValidator:
         if active_snapshots is not None:
             model_slot = snapshot_by_slot(active_snapshots).get("model_endpoint")
             frozen = frozen_model_backends(model_slot) if model_slot is not None else {}
+            raw_ids = [p.get("model_backend_id") for p in pins]
+            frozen_ids, _ = try_parse_uuids(raw_ids)
+            live_found: dict[uuid.UUID, ModelBackend] = {}
+            if frozen_ids:
+                rows = (await session.execute(select(ModelBackend).where(ModelBackend.id.in_(frozen_ids)))).scalars().all()
+                live_found = {r.id: r for r in rows}
             for pin in pins:
                 pin_node_id: str | None = str(pin.get("node_id")) if pin.get("node_id") else None
                 bid_obj = try_parse_uuid(pin.get("model_backend_id"))
@@ -3114,6 +3120,24 @@ class GraphValidator:
                     continue
                 if model_slot is None or str(bid_obj) not in frozen:
                     result.error("MODEL_BACKEND_NOT_FOUND", f"Model backend {bid_obj} not found", pin_node_id)
+                    continue
+                backend = live_found.get(bid_obj)
+                if backend is None:
+                    result.error("MODEL_BACKEND_NOT_FOUND", f"Model backend {bid_obj} not found", pin_node_id)
+                    continue
+                if backend.status != "active":
+                    result.error(
+                        "MODEL_BACKEND_INACTIVE",
+                        f"Model backend {bid_obj} ({backend.name!r}) has status {backend.status!r}",
+                        pin_node_id,
+                    )
+                    continue
+                if backend.last_health_check_error:
+                    result.error(
+                        "MODEL_BACKEND_UNHEALTHY",
+                        f"Model backend '{backend.name}' (id={bid_obj}) is unhealthy: {backend.last_health_check_error}",
+                        pin_node_id,
+                    )
             return
 
         raw_ids = [p.get("model_backend_id") for p in pins]
