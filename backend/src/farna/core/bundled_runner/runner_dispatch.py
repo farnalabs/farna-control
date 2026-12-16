@@ -740,6 +740,7 @@ def _workspace_spec_for_dispatch(
         workspace_metadata={key: value for key, value in metadata.items() if value},
         workspace_network=validated_network,
         secret_values=tuple(secret_values),
+        egress_broker_enabled=True,
     )
 
 

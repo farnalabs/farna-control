@@ -30,6 +30,7 @@ from urllib.parse import quote, urlsplit, urlunsplit
 from cryptography.fernet import Fernet, InvalidToken
 
 from farna.core.egress_metrics import record_broker_token_denied
+from farna.core.provider_endpoints import PROVIDER_BASE_URLS
 
 _log = logging.getLogger(__name__)
 
@@ -54,55 +55,38 @@ EGRESS_BROKER_PROXY_PATH_TEMPLATE = "/api/v1/egress/broker/{run_id}/proxy"
 MAX_RECORDED_DENIALS = 500
 DENIAL_RETENTION_SECONDS = 3600
 
-#: Credential selection priority for the mediated model proxy. Recognised
-#: provider credential env names are injected; anything unrecognised is ignored.
-_CREDENTIAL_PRIORITY: tuple[str, ...] = (
-    "OPENCODE_API_KEY",
-    "FARNA_CONTROL_OPENCODE_API_KEY",
-    "OPENAI_API_KEY",
-    "ANTHROPIC_API_KEY",
-    "GEMINI_API_KEY",
-    "OPENROUTER_API_KEY",
-    "DEEPSEEK_API_KEY",
-    "GROQ_API_KEY",
+#: Canonical mediated provider table, in credential selection priority order:
+#: credential env name -> (OpenCode provider ids, upstream base URL). Endpoint
+#: profile bindings (direct provider vs external gateway) are the separate
+#: EGRESS-03 deliverable; a credential that is not in this table has no mediated
+#: endpoint and is refused, never forwarded to a different provider.
+_MEDIATED_PROVIDERS: tuple[tuple[str, tuple[str, ...], str], ...] = (
+    ("OPENCODE_API_KEY", ("opencode-go", "opencode"), PROVIDER_BASE_URLS["opencode"]),
+    ("FARNA_CONTROL_OPENCODE_API_KEY", ("opencode-go", "opencode"), PROVIDER_BASE_URLS["opencode"]),
+    ("OPENAI_API_KEY", ("openai",), PROVIDER_BASE_URLS["openai"]),
+    ("ANTHROPIC_API_KEY", ("anthropic",), f"{PROVIDER_BASE_URLS['anthropic']}/v1"),
+    ("OPENROUTER_API_KEY", ("openrouter",), PROVIDER_BASE_URLS["openrouter"]),
+    ("DEEPSEEK_API_KEY", ("deepseek",), PROVIDER_BASE_URLS["deepseek"]),
+    ("GROQ_API_KEY", ("groq",), PROVIDER_BASE_URLS["groq"]),
+    ("MISTRAL_API_KEY", ("mistral",), PROVIDER_BASE_URLS["mistral"]),
+    ("TOGETHER_API_KEY", ("togetherai",), PROVIDER_BASE_URLS["togetherai"]),
+    ("FIREWORKS_API_KEY", ("fireworks",), PROVIDER_BASE_URLS["fireworks"]),
+    ("XAI_API_KEY", ("xai",), PROVIDER_BASE_URLS["xai"]),
+    ("GROK_API_KEY", ("xai",), PROVIDER_BASE_URLS["xai"]),
 )
 
+#: Credential selection priority for the mediated model proxy. Recognised
+#: mediated provider credential env names are injected; anything unrecognised
+#: is ignored.
+_CREDENTIAL_PRIORITY: tuple[str, ...] = tuple(name for name, _, _ in _MEDIATED_PROVIDERS)
+
 #: Direct provider endpoints the mediated proxy can forward to, keyed by the
-#: bound credential env name. Endpoint profile bindings (direct provider vs
-#: external gateway) are the separate EGRESS-03 deliverable; a credential that
-#: is not in this map has no mediated endpoint and is refused, never forwarded
-#: to a different provider.
-PROVIDER_UPSTREAM_URLS: dict[str, str] = {
-    "OPENCODE_API_KEY": "https://opencode.ai/zen/go/v1",
-    "FARNA_CONTROL_OPENCODE_API_KEY": "https://opencode.ai/zen/go/v1",
-    "OPENAI_API_KEY": "https://api.openai.com/v1",
-    "ANTHROPIC_API_KEY": "https://api.anthropic.com/v1",
-    "OPENROUTER_API_KEY": "https://openrouter.ai/api/v1",
-    "DEEPSEEK_API_KEY": "https://api.deepseek.com/v1",
-    "GROQ_API_KEY": "https://api.groq.com/openai/v1",
-    "MISTRAL_API_KEY": "https://api.mistral.ai/v1",
-    "TOGETHER_API_KEY": "https://api.together.xyz/v1",
-    "FIREWORKS_API_KEY": "https://api.fireworks.ai/inference/v1",
-    "XAI_API_KEY": "https://api.x.ai/v1",
-    "GROK_API_KEY": "https://api.x.ai/v1",
-}
+#: bound credential env name.
+PROVIDER_UPSTREAM_URLS: dict[str, str] = {name: url for name, _, url in _MEDIATED_PROVIDERS}
 
 #: OpenCode provider ids configured to route through the broker for each bound
 #: provider credential env name.
-PROVIDER_OPENCODE_IDS: dict[str, tuple[str, ...]] = {
-    "OPENCODE_API_KEY": ("opencode-go", "opencode"),
-    "FARNA_CONTROL_OPENCODE_API_KEY": ("opencode-go", "opencode"),
-    "OPENAI_API_KEY": ("openai",),
-    "ANTHROPIC_API_KEY": ("anthropic",),
-    "OPENROUTER_API_KEY": ("openrouter",),
-    "DEEPSEEK_API_KEY": ("deepseek",),
-    "GROQ_API_KEY": ("groq",),
-    "MISTRAL_API_KEY": ("mistral",),
-    "TOGETHER_API_KEY": ("togetherai",),
-    "FIREWORKS_API_KEY": ("fireworks",),
-    "XAI_API_KEY": ("xai",),
-    "GROK_API_KEY": ("xai",),
-}
+PROVIDER_OPENCODE_IDS: dict[str, tuple[str, ...]] = {name: ids for name, ids, _ in _MEDIATED_PROVIDERS}
 
 DEFAULT_EGRESS_TOKEN_TTL_SECONDS = 900
 EGRESS_TOKEN_TTL_GRACE_SECONDS = 300
@@ -137,6 +121,10 @@ _ALLOWED_PLATFORM_CREDENTIAL_ENV_VARS: frozenset[str] = frozenset(
     }
 )
 
+#: Provider credential env names the container guard recognises and refuses
+#: by name. This is a broad detection list, not the mediated-endpoint list:
+#: credentials without a mediated endpoint (for example GEMINI_API_KEY) are
+#: still refused in the container and as runner bindings, failing closed.
 PROVIDER_CREDENTIAL_ENV_VARS: frozenset[str] = frozenset(
     {
         "API_KEY",
@@ -390,27 +378,52 @@ class EgressTokenBroker:
         self._denial_sink = denial_sink
         self._denials: deque[EgressTokenDenial] = deque(maxlen=MAX_RECORDED_DENIALS)
         self._fernet_cache: Fernet | None = None
+        self._fernet_old_cache: Fernet | None = None
+        self._fernet_resolved = False
         self._lock = threading.Lock()
 
-    def _fernet(self) -> Fernet:
-        if self._fernet_cache is not None:
-            return self._fernet_cache
+    @staticmethod
+    def _derive_fernet(key_material: Any) -> Fernet | None:
+        if not key_material or not str(key_material).strip():
+            return None
+        derived = base64.urlsafe_b64encode(hashlib.sha256(str(key_material).encode("utf-8")).digest())
+        return Fernet(derived)
+
+    def _resolve_fernet_keys(self) -> None:
+        if self._fernet_resolved:
+            return
         key_material = self._signing_key
+        old_key_material: Any = None
         if key_material is None:
             try:
                 from farna.settings import get_settings
 
-                key_material = getattr(get_settings(), "fernet_key", None)
+                settings = get_settings()
+                key_material = getattr(settings, "fernet_key", None)
+                old_key_material = getattr(settings, "fernet_key_old", None)
             except Exception:
                 key_material = None
+                old_key_material = None
             if key_material is None:
                 key_material = os.environ.get("FERNET_KEY")
-        if not key_material or not str(key_material).strip():
+            if old_key_material is None:
+                old_key_material = os.environ.get("FERNET_KEY_OLD")
+        current = self._derive_fernet(key_material)
+        if current is None:
             raise EgressBrokerUnavailableError("egress broker signing key is not configured")
-        derived = base64.urlsafe_b64encode(hashlib.sha256(str(key_material).encode("utf-8")).digest())
-        fernet = Fernet(derived)
-        self._fernet_cache = fernet
-        return fernet
+        self._fernet_cache = current
+        self._fernet_old_cache = self._derive_fernet(old_key_material)
+        self._fernet_resolved = True
+
+    def _fernet(self) -> Fernet:
+        self._resolve_fernet_keys()
+        return cast("Fernet", self._fernet_cache)
+
+    def _fernet_candidates(self) -> tuple[Fernet, ...]:
+        current = self._fernet()
+        if self._fernet_old_cache is None:
+            return (current,)
+        return (current, self._fernet_old_cache)
 
     def mint_token(
         self,
@@ -605,9 +618,15 @@ class EgressTokenBroker:
     def _decrypt_payload(self, token: str) -> dict[str, Any] | None:
         if not isinstance(token, str) or not token.startswith(_TOKEN_PREFIX) or not _EGRESS_TOKEN_CHARSET.match(token):
             return None
-        try:
-            raw = self._fernet().decrypt(token[len(_TOKEN_PREFIX) :].encode("ascii"))
-        except (InvalidToken, ValueError):
+        ciphertext = token[len(_TOKEN_PREFIX) :].encode("ascii")
+        raw: bytes | None = None
+        for fernet in self._fernet_candidates():
+            try:
+                raw = fernet.decrypt(ciphertext)
+                break
+            except (InvalidToken, ValueError):
+                continue
+        if raw is None:
             return None
         try:
             decoded = json.loads(raw.decode("utf-8"))
@@ -785,6 +804,31 @@ def _parse_existing_opencode_config(existing_content: str | None) -> dict[str, A
     return parsed if isinstance(parsed, dict) else {}
 
 
+def _iter_opencode_provider_api_keys(configuration: Mapping[str, Any]) -> Iterable[tuple[str, Any]]:
+    """Yield ``(path, value)`` for every provider option ``apiKey`` in an OpenCode config."""
+    providers = configuration.get("provider")
+    if not isinstance(providers, Mapping):
+        return
+    for provider_id, entry in providers.items():
+        if not isinstance(entry, Mapping):
+            continue
+        options = entry.get("options")
+        if not isinstance(options, Mapping) or "apiKey" not in options:
+            continue
+        yield f"provider.{provider_id}.options.apiKey", options.get("apiKey")
+
+
+def _is_allowed_opencode_api_key(value: Any, broker_token: str | None) -> bool:
+    """Only the opaque broker token (or an empty value) may sit in an OpenCode apiKey."""
+    if value is None:
+        return True
+    if not isinstance(value, str):
+        return False
+    if not value.strip():
+        return True
+    return bool(broker_token) and value == broker_token
+
+
 def _provider_credential_env_map(credential_env_names: Iterable[str] | None) -> dict[str, str]:
     if credential_env_names is None:
         return {"opencode-go": "OPENCODE_API_KEY", "opencode": "OPENCODE_API_KEY"}
@@ -813,6 +857,17 @@ def build_opencode_egress_config(
     provider endpoint options are overlaid.
     """
     merged = _parse_existing_opencode_config(existing_content)
+    foreign_api_keys = [
+        CredentialLeakFinding(
+            surface=SURFACE_CONFIGURATION,
+            source=f"OPENCODE_CONFIG_CONTENT.{path}",
+            kind="provider_api_key",
+        )
+        for path, value in _iter_opencode_provider_api_keys(merged)
+        if not _is_allowed_opencode_api_key(value, token)
+    ]
+    if foreign_api_keys:
+        raise ProviderCredentialLeakError(foreign_api_keys)
     providers = merged.get("provider")
     if not isinstance(providers, dict):
         providers = {}
@@ -895,6 +950,8 @@ def _inspect_environment_for_credentials(
     cleaned_secrets: Sequence[str],
     findings: list[CredentialLeakFinding],
 ) -> None:
+    broker_token_raw = (environment or {}).get(EGRESS_BROKER_TOKEN_ENV)
+    broker_token = broker_token_raw if isinstance(broker_token_raw, str) and broker_token_raw else None
     for raw_name, raw_value in (environment or {}).items():
         name = str(raw_name)
         text = "" if raw_value is None else str(raw_value)
@@ -902,6 +959,11 @@ def _inspect_environment_for_credentials(
             findings.append(CredentialLeakFinding(surface=SURFACE_ENVIRONMENT, source=name, kind="env_name"))
         if _contains_secret(text, cleaned_secrets):
             findings.append(CredentialLeakFinding(surface=SURFACE_ENVIRONMENT, source=name, kind="secret_value"))
+        if name.strip().upper() == "OPENCODE_CONFIG_CONTENT":
+            parsed_config = _parse_existing_opencode_config(text)
+            for key_path, api_key_value in _iter_opencode_provider_api_keys(parsed_config):
+                if not _is_allowed_opencode_api_key(api_key_value, broker_token):
+                    findings.append(CredentialLeakFinding(surface=SURFACE_ENVIRONMENT, source=f"{name}.{key_path}", kind="provider_api_key"))
 
 
 def inspect_container_for_provider_credentials(

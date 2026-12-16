@@ -3,6 +3,7 @@ from typing import Any
 import httpx
 from langchain_google_genai import ChatGoogleGenerativeAI
 
+from farna.core.provider_endpoints import GEMINI_BASE_URL
 from farna.model_backends.base import (
     HealthResult,
     LangChainChatForwardingMixin,
@@ -10,8 +11,6 @@ from farna.model_backends.base import (
     openai_compatible_health_check,
     pinned_endpoint_transport,
 )
-
-GEMINI_BASE_URL = "https://generativelanguage.googleapis.com/v1beta"
 
 
 class GeminiBackend(LangChainChatForwardingMixin, ModelBackendBase):

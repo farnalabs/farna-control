@@ -467,7 +467,7 @@ class TestProxyHelpers:
             {
                 "provider": {
                     "opencode-go": {"options": {"baseURL": "old", "extra": "kept"}},
-                    "opencode": {"options": {"apiKey": "old"}},
+                    "opencode": {"options": {"apiKey": ""}},
                 }
             }
         )
@@ -495,6 +495,55 @@ class TestProxyHelpers:
         assert set(multi["provider"]) == {"openai", "anthropic"}
         assert multi["provider"]["openai"]["options"]["baseURL"] == "http://b/proxy/OPENAI_API_KEY/v1"
         assert multi["provider"]["anthropic"]["options"]["baseURL"] == "http://b/proxy/ANTHROPIC_API_KEY/v1"
+
+    def test_opencode_config_rejects_foreign_provider_api_keys_and_allows_broker_token(self) -> None:
+        existing = json.dumps({"provider": {"unmatched": {"options": {"apiKey": "foreign-provider-key"}}}})
+        with pytest.raises(ProviderCredentialLeakError, match="configuration") as exc_info:
+            build_opencode_egress_config(
+                broker_proxy_base_url="http://b/proxy",
+                token="broker-token",
+                existing_content=existing,
+                credential_env_names=["OPENAI_API_KEY"],
+            )
+        assert any(finding.kind == "provider_api_key" for finding in exc_info.value.findings)
+
+        for non_credential in (None, "", "broker-token"):
+            existing_ok = json.dumps({"provider": {"unmatched": {"options": {"apiKey": non_credential}}}})
+            rendered = json.loads(
+                build_opencode_egress_config(
+                    broker_proxy_base_url="http://b/proxy",
+                    token="broker-token",
+                    existing_content=existing_ok,
+                    credential_env_names=["OPENAI_API_KEY"],
+                )
+            )
+            assert rendered["provider"]["unmatched"]["options"]["apiKey"] == non_credential
+
+        shapes = json.dumps(
+            {
+                "provider": {
+                    "bad-entry": "not-a-mapping",
+                    "bad-options": {"options": "not-a-mapping"},
+                    "no-api-key": {"options": {"baseURL": "kept"}},
+                }
+            }
+        )
+        rendered_shapes = json.loads(
+            build_opencode_egress_config(
+                broker_proxy_base_url="http://b/proxy",
+                token="broker-token",
+                existing_content=shapes,
+                credential_env_names=["OPENAI_API_KEY"],
+            )
+        )
+        assert rendered_shapes["provider"]["no-api-key"]["options"] == {"baseURL": "kept"}
+
+        with pytest.raises(ProviderCredentialLeakError):
+            build_opencode_egress_config(
+                broker_proxy_base_url="http://b/proxy",
+                token="broker-token",
+                existing_content=json.dumps({"provider": {"unmatched": {"options": {"apiKey": 123}}}}),
+            )
 
 
 class TestResolveBrokerBaseUrl:
@@ -596,6 +645,23 @@ class TestBrokerUnavailable:
         ):
             broker._fernet()
 
+    def test_decrypt_falls_back_to_previous_fernet_key_during_rotation(self) -> None:
+        old_key = "old-fernet-key"
+        new_key = "new-fernet-key"
+        with patch("farna.settings.get_settings", return_value=SimpleNamespace(fernet_key=old_key, fernet_key_old="")):
+            old_broker = EgressTokenBroker(clock=lambda: _NOW)
+            issued = old_broker.mint_token(run_id=_RUN_ID, audience=EGRESS_AUDIENCE_MODEL)
+        with patch("farna.settings.get_settings", return_value=SimpleNamespace(fernet_key=new_key, fernet_key_old=old_key)):
+            rotated = EgressTokenBroker(clock=lambda: _NOW)
+            claims = rotated.verify_token(issued.token, run_id=_RUN_ID, audience=EGRESS_AUDIENCE_MODEL, now=_NOW)
+            issued_new = rotated.mint_token(run_id=_RUN_ID, audience=EGRESS_AUDIENCE_MODEL)
+        assert claims.run_id == _RUN_ID
+
+        old_denied = _deny(old_broker, issued_new.token, run_id=_RUN_ID, audience=EGRESS_AUDIENCE_MODEL)
+        assert old_denied.reason == DENIAL_INVALID_TOKEN
+        tampered = _deny(rotated, issued.token + "A", run_id=_RUN_ID, audience=EGRESS_AUDIENCE_MODEL)
+        assert tampered.reason == DENIAL_INVALID_TOKEN
+
     def test_base_error_defaults_and_override(self) -> None:
         default = EgressBrokerError("failure")
         custom = EgressBrokerError("failure", error_code="egress.custom")
@@ -661,6 +727,30 @@ class TestCredentialGuard:
         sources = {(finding.surface, finding.source, finding.kind) for finding in findings}
         assert ("environment", "OPENAI_API_KEY", "env_name") in sources
         assert ("environment", "NEUTRAL", "secret_value") in sources
+
+    def test_opencode_config_in_environment_rejects_foreign_api_key_but_allows_broker_token(self) -> None:
+        foreign_env = {
+            "OPENCODE_CONFIG_CONTENT": json.dumps(
+                {
+                    "provider": {
+                        "unmatched": {"options": {"apiKey": "foreign-provider-key"}},
+                        "bad-entry": "not-a-mapping",
+                        "bad-options": {"options": "not-a-mapping"},
+                        "empty": {"options": {"apiKey": None}},
+                    }
+                }
+            )
+        }
+        findings = inspect_container_for_provider_credentials(environment=foreign_env)
+        assert ("environment", "OPENCODE_CONFIG_CONTENT.provider.unmatched.options.apiKey", "provider_api_key") in {(finding.surface, finding.source, finding.kind) for finding in findings}
+        with pytest.raises(ProviderCredentialLeakError, match="environment"):
+            assert_no_provider_credentials_in_container(environment=foreign_env)
+
+        broker_env = {
+            EGRESS_BROKER_TOKEN_ENV: "fecb1_token",
+            "OPENCODE_CONFIG_CONTENT": json.dumps({"provider": {"opencode-go": {"options": {"apiKey": "fecb1_token"}}}}),
+        }
+        assert not inspect_container_for_provider_credentials(environment=broker_env)
 
     def test_provider_key_in_files_is_found_by_secret_value_only(self) -> None:
         findings = inspect_container_for_provider_credentials(

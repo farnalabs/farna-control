@@ -156,6 +156,7 @@ async def test_create_workspace(
     assert config["Cmd"] == ["sleep", "infinity"]
     assert config["HostConfig"]["AutoRemove"] is True
     assert config["HostConfig"]["Memory"] == 256 * 1024 * 1024
+    assert "ExtraHosts" not in config["HostConfig"]
 
     mock_container.start.assert_awaited_once()
     assert isinstance(ref, str)
@@ -168,6 +169,7 @@ async def test_create_workspace_with_env_labels(
 ) -> None:
     spec = _make_spec(
         labels={"FOO": "bar", "MY_VAR": "value"},
+        egress_broker_enabled=True,
     )
     await provider.create_workspace(spec)
 

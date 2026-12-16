@@ -354,6 +354,10 @@ class WorkspaceSpec:
     # credential guard can detect a value leak under an arbitrary env or label
     # name (by value, not only by provider env-var name).
     secret_values: tuple[str, ...] = field(default=(), repr=False)
+    # True when the dispatch mints an egress broker token and may route model
+    # calls to the control-plane broker on the host (Docker maps the host
+    # gateway name so the container can reach it).
+    egress_broker_enabled: bool = False
 
 
 @dataclass(frozen=True)

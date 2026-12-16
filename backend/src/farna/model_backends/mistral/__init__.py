@@ -5,6 +5,7 @@ from typing import Any
 import httpx
 from langchain_mistralai import ChatMistralAI
 
+from farna.core.provider_endpoints import MISTRAL_BASE_URL
 from farna.model_backends.base import (
     HealthResult,
     LangChainChatForwardingMixin,
@@ -12,8 +13,6 @@ from farna.model_backends.base import (
     openai_compatible_health_check,
     pinned_endpoint_client,
 )
-
-MISTRAL_BASE_URL = "https://api.mistral.ai/v1"
 
 
 class MistralBackend(LangChainChatForwardingMixin, ModelBackendBase):

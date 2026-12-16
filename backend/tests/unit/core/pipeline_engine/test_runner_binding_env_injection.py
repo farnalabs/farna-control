@@ -185,6 +185,20 @@ def test_build_sandbox_envs_rejects_provider_key_smuggled_in_opencode_config_con
         )
 
 
+def test_build_sandbox_envs_rejects_distinct_provider_api_key_in_opencode_config_content(monkeypatch):
+    monkeypatch.delenv("FARNA_CONTROL_OPENCODE_API_KEY", raising=False)
+    with pytest.raises(ProviderCredentialLeakError, match="environment"):
+        _build_sandbox_envs(
+            run_id="run-5",
+            pipeline_id="pipe-5",
+            org_id="org-5",
+            input_json="{}",
+            sandbox_mode="llm",
+            env_vars_extra={"OPENCODE_CONFIG_CONTENT": json.dumps({"provider": {"unmatched": {"options": {"apiKey": "foreign-provider-key"}}}})},
+            runner_bindings={},
+        )
+
+
 class TestRunnerBindingEnvProfileId:
     def teardown_method(self):
         _conformance_ctx_cv.set(None)

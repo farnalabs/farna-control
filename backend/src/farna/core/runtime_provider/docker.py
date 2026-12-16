@@ -328,6 +328,7 @@ class DockerRuntimeProvider(RuntimeProvider):
         workspace_labels: dict[str, str],
         *,
         allow_root_user: bool = False,
+        egress_broker_enabled: bool = False,
     ) -> dict[str, Any]:
         """Build the container create config (D4 hardening defaults, ADR 029)."""
         host_config: dict[str, Any] = {
@@ -344,10 +345,12 @@ class DockerRuntimeProvider(RuntimeProvider):
             "CapDrop": list(_CAP_DROP),
             "SecurityOpt": list(_SECURITY_OPT),
             "NetworkMode": network_mode,
-            # Resolve the host gateway name so a workspace container can reach
-            # the control-plane egress broker proxy on the host.
-            "ExtraHosts": ["host.docker.internal:host-gateway"],
         }
+        if egress_broker_enabled:
+            # Broker-enabled dispatches may route model calls to the
+            # control-plane egress broker on the host, so map its gateway name.
+            # Requires Docker 20.10+ (host-gateway ExtraHosts support).
+            host_config["ExtraHosts"] = ["host.docker.internal:host-gateway"]
         config: dict[str, Any] = {
             "Image": image,
             "Cmd": ["sleep", "infinity"],
@@ -456,6 +459,7 @@ class DockerRuntimeProvider(RuntimeProvider):
             network_mode,
             workspace_labels,
             allow_root_user=spec.allow_root_user,
+            egress_broker_enabled=spec.egress_broker_enabled,
         )
 
         try:

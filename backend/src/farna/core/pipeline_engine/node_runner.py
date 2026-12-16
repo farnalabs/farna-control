@@ -4981,6 +4981,7 @@ async def _sandbox_create_workspace(  # NOSONAR S3776 - one provisioning step; t
         egress_policy=spec_egress_for_canonical(_egress_resolved.policy),
         workspace_metadata=dict(_metadata),
         secret_values=tuple(secret_values),
+        egress_broker_enabled=True,
     )
     try:
         while True:
