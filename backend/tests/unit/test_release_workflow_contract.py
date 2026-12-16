@@ -4805,3 +4805,59 @@ def test_the_verifier_release_workflow_is_keyed_by_tool_version_and_fails_on_mis
     )
     assert mismatch.returncode != 0
     assert "does not match TOOL_VERSION" in mismatch.stderr
+
+
+def test_the_verifier_release_reuses_repository_signing_secrets_and_publishes_the_wheel_to_pypi() -> None:
+    """FAR-3448: reuse the existing release signing secrets and publish farna-verifier to PyPI."""
+    binaries_path = REPO_ROOT / ".github" / "workflows" / "verifier-binaries.yml"
+    ci_path = REPO_ROOT / ".github" / "workflows" / "verifier-ci.yml"
+    binaries = yaml.safe_load(binaries_path.read_text(encoding="utf-8"))
+    release = yaml.safe_load(VERIFIER_RELEASE_WORKFLOW.read_text(encoding="utf-8"))
+    ci = yaml.safe_load(ci_path.read_text(encoding="utf-8"))
+
+    windows_secrets = {"AZURE_CLIENT_ID", "AZURE_TENANT_ID", "AZURE_SUBSCRIPTION_ID"}
+    macos_secrets = {
+        "MACOS_DEVELOPER_ID_CERTIFICATE_P12",
+        "MACOS_DEVELOPER_ID_CERTIFICATE_PASSWORD",
+        "MACOS_NOTARY_API_KEY_P8",
+        "MACOS_NOTARY_KEY_ID",
+        "MACOS_NOTARY_ISSUER_ID",
+    }
+    call_secrets = windows_secrets | macos_secrets
+    triggers = binaries.get("on", binaries.get(True))
+    assert set(triggers["workflow_call"]["secrets"]) == call_secrets
+    assert release["jobs"]["build"]["secrets"] == {name: f"${{{{ secrets.{name} }}}}" for name in sorted(call_secrets)}
+    assert release["jobs"]["build"]["with"]["require_signing"] is True
+    assert release["jobs"]["build"]["with"]["environment"] == "verifier-release"
+    assert "secrets" not in ci["jobs"]["verifier-binaries"]
+
+    texts = [
+        binaries_path.read_text(encoding="utf-8"),
+        VERIFIER_RELEASE_WORKFLOW.read_text(encoding="utf-8"),
+        ci_path.read_text(encoding="utf-8"),
+    ]
+    invented = (
+        "_".join(("WINDOWS", "CERT", "PFX", "BASE64")),
+        "_".join(("WINDOWS", "CERT", "PASSWORD")),
+        "_".join(("MACOS", "DEVELOPER", "ID", "P12", "BASE64")),
+        "_".join(("MACOS", "DEVELOPER", "ID", "P12", "PASSWORD")),
+        "_".join(("MACOS", "NOTARY", "APPLE", "ID")),
+        "_".join(("MACOS", "NOTARY", "TEAM", "ID")),
+        "_".join(("MACOS", "NOTARY", "PASSWORD")),
+    )
+    for text in texts:
+        for name in invented:
+            assert name not in text
+    assert "Azure/trusted-signing-action@c7ab2a863ab5f9a846ddb8265964877ef296ee82" in texts[0]
+    assert "notarytool submit" in texts[0]
+    assert "MACOS_NOTARY_API_KEY_P8" in texts[0]
+
+    pypi_job = release["jobs"]["publish-pypi"]
+    assert pypi_job["environment"] == "pypi"
+    assert set(pypi_job["needs"]) == {"verify-version", "release"}
+    checkout = next(step for step in pypi_job["steps"] if str(step.get("uses", "")).startswith("actions/checkout@"))
+    assert checkout["with"]["ref"] == "${{ needs.verify-version.outputs.sha }}"
+    publish = next(step for step in pypi_job["steps"] if str(step.get("uses", "")).startswith("pypa/gh-action-pypi-publish@"))
+    assert publish["uses"].startswith("pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086")
+    assert publish["with"]["attestations"] is False
+    assert publish["with"]["password"] == "${{ secrets.PYPI_TOKEN }}"

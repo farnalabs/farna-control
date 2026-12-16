@@ -34,22 +34,23 @@
 #      mutable tag) and run the repository helper against it.
 # The build and release jobs receive that verified SHA as `ref`, never the tag.
 #
-# Operator requirements (the signing-secret boundary):
+# Operator requirements (approval gate + reused signing credentials):
 #   * Create the GitHub Environment `verifier-release` RESTRICTED TO THE `main`
-#     BRANCH (deployment branch rule: main only). A pull_request ref, a tag ref
-#     and any other branch are refused by the environment.
-#   * REQUIRED REVIEWERS ARE MANDATORY: a release must pause for human approval
-#     before any job in the environment starts.
-#   * Store the SEVEN platform signing credentials there as environment secrets
-#     (never at repository level): WINDOWS_CERT_PFX_BASE64,
-#     WINDOWS_CERT_PASSWORD, MACOS_DEVELOPER_ID_P12_BASE64,
-#     MACOS_DEVELOPER_ID_P12_PASSWORD, MACOS_NOTARY_APPLE_ID,
-#     MACOS_NOTARY_TEAM_ID, MACOS_NOTARY_PASSWORD.
-#   * MINISIGN_SECRET_KEY remains repository-scoped today: the product release
-#     workflows read it there and those files are deliberately untouched, so
-#     this environment protects the platform signing credentials only; moving
-#     the shared key into a protected environment for every release workflow is
-#     a separate follow-up.
+#     BRANCH (deployment branch rule: main only) with REQUIRED REVIEWERS
+#     (mandatory: a release must pause for human approval before any job in the
+#     environment starts). That environment is the release APPROVAL gate.
+#   * No new signing credentials are needed: the verifier release reuses the
+#     repository's existing release signing credentials, the same repository
+#     secrets the product release workflows read. Windows uses Azure Trusted
+#     Signing via OIDC (AZURE_CLIENT_ID, AZURE_TENANT_ID,
+#     AZURE_SUBSCRIPTION_ID); macOS uses the Developer ID certificate and notary
+#     API key (MACOS_DEVELOPER_ID_CERTIFICATE_P12,
+#     MACOS_DEVELOPER_ID_CERTIFICATE_PASSWORD, MACOS_NOTARY_API_KEY_P8,
+#     MACOS_NOTARY_KEY_ID, MACOS_NOTARY_ISSUER_ID). MINISIGN_SECRET_KEY is
+#     likewise repository-scoped today.
+#   * The signing credentials are shared repository secrets today; moving shared
+#     secrets to a protected environment for every release workflow is tracked
+#     under FAR-3432.
 #   * Recommended hardening: a repository tag ruleset (or immutable releases)
 #     blocking force-push and deletion of refs/tags/verifier-v* is the closure
 #     for a force-moved tag. The two `git ls-remote` tag-SHA rechecks in the
@@ -67,6 +68,13 @@
 # both create and edit), then downloads the published assets and proves them
 # with the shipped scripts/verify_release_checksums.sh (signature before
 # checksums).
+#
+# A verifier release also publishes the standalone `farna-verifier` wheel to
+# PyPI (FAR-3448): built from packaging/farna-verifier at the verified SHA,
+# `twine check`ed, skipped with a clear message when that version is already on
+# PyPI, published with the pinned pypa/gh-action-pypi-publish and the repository
+# secret PYPI_TOKEN (attestations off while the token is the publisher, per
+# FAR-3011), then verified against the published file set and SHA-256 digests.
 name: "Verifier release"
 
 on:
@@ -264,29 +272,33 @@ jobs:
       # ref) and proved reachable from origin/main; the reusable workflow has no
       # implicit caller-sha fallback.
       ref: ${{ needs.verify-version.outputs.sha }}
-      # The verifier release requires an operator to create the protected
-      # `verifier-release` environment restricted to the `main` branch with
-      # required reviewers (mandatory), and to store the seven Windows/macOS
-      # platform signing credentials there as environment secrets.
+      # The verifier release requires an operator to create the `verifier-release`
+      # environment restricted to the `main` branch with required reviewers
+      # (mandatory) as the approval gate. The signing credentials are the
+      # repository secrets the product release workflows already use (FAR-3448,
+      # no new credentials); moving shared secrets to a protected environment is
+      # tracked under FAR-3432.
       environment: verifier-release
       # A verifier release must be signed: an all-empty platform credential
       # group is a hard failure, not a warning.
       require_signing: true
-    # Explicit mapping of every secret the reusable workflow consumes. GitHub
-    # resolves environment-scoped secrets for an explicitly mapped secret in the
-    # called job that declares the environment (`environment: verifier-release`
-    # in verifier-binaries.yml above), so a protected environment's secrets reach
-    # the called job through this mapping.
+    # Explicit mapping of every secret the reusable workflow consumes. These are
+    # the repository's existing release signing secrets, reused here unchanged
+    # (FAR-3448).
     secrets:
-      WINDOWS_CERT_PFX_BASE64: ${{ secrets.WINDOWS_CERT_PFX_BASE64 }}
-      WINDOWS_CERT_PASSWORD: ${{ secrets.WINDOWS_CERT_PASSWORD }}
-      MACOS_DEVELOPER_ID_P12_BASE64: ${{ secrets.MACOS_DEVELOPER_ID_P12_BASE64 }}
-      MACOS_DEVELOPER_ID_P12_PASSWORD: ${{ secrets.MACOS_DEVELOPER_ID_P12_PASSWORD }}
-      MACOS_NOTARY_APPLE_ID: ${{ secrets.MACOS_NOTARY_APPLE_ID }}
-      MACOS_NOTARY_TEAM_ID: ${{ secrets.MACOS_NOTARY_TEAM_ID }}
-      MACOS_NOTARY_PASSWORD: ${{ secrets.MACOS_NOTARY_PASSWORD }}
+      AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+      AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+      AZURE_SUBSCRIPTION_ID: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+      MACOS_DEVELOPER_ID_CERTIFICATE_P12: ${{ secrets.MACOS_DEVELOPER_ID_CERTIFICATE_P12 }}
+      MACOS_DEVELOPER_ID_CERTIFICATE_PASSWORD: ${{ secrets.MACOS_DEVELOPER_ID_CERTIFICATE_PASSWORD }}
+      MACOS_NOTARY_API_KEY_P8: ${{ secrets.MACOS_NOTARY_API_KEY_P8 }}
+      MACOS_NOTARY_KEY_ID: ${{ secrets.MACOS_NOTARY_KEY_ID }}
+      MACOS_NOTARY_ISSUER_ID: ${{ secrets.MACOS_NOTARY_ISSUER_ID }}
     permissions:
       contents: read
+      # Required by the reusable workflow's Windows job for Azure Trusted
+      # Signing OIDC login (azure/login).
+      id-token: write
 
   release:
     name: Publish and prove the verifier release
@@ -301,12 +313,12 @@ jobs:
     concurrency:
       group: verifier-release-publish-${{ needs.verify-version.outputs.version }}
       cancel-in-progress: false
-    # `environment: verifier-release` is the environment the verifier release
+    # `environment: verifier-release` is the approval gate the verifier release
     # requires an operator to provision: restricted to the `main` branch, with
     # required reviewers (mandatory) so a release pauses for human approval
     # before the job starts. This job reads MINISIGN_SECRET_KEY, which remains
-    # repository-scoped today because the untouched product release workflows
-    # read it there (a separate follow-up).
+    # repository-scoped today like the product release workflows; moving shared
+    # secrets to a protected environment is tracked under FAR-3432.
     environment: verifier-release
     timeout-minutes: 30
     permissions:
@@ -592,3 +604,247 @@ jobs:
           # The shipped script verifies the minisign signature over SHA256SUMS
           # BEFORE it trusts the checksum list, then checks every listed file.
           bash scripts/verify_release_checksums.sh "$audit_dir"
+
+  # ---------------------------------------------------------------------------
+  # PyPI package publish (FAR-3448). Mirrors release-unified.yml's publish-pypi
+  # job for the standalone `farna-verifier` distribution, versioned by the
+  # verifier's own TOOL_VERSION. Built from packaging/farna-verifier at the
+  # verified commit SHA, never the mutable tag.
+  #
+  # FAR-3011: trusted publishing is NOT registered for this repository, so the
+  # org API token (repository secret PYPI_TOKEN) is the working publisher for
+  # now. With an explicit `password:` the publish action disables trusted
+  # publishing, which PEP 740 attestations require, so `attestations: false` is
+  # explicit. Once a human registers the trusted publisher for this
+  # repo/workflow and the `pypi` environment, remove `password:` and restore
+  # `attestations: true` with `id-token: write` on this job.
+  # ---------------------------------------------------------------------------
+  publish-pypi:
+    name: Publish farna-verifier to PyPI
+    needs:
+      - verify-version
+      - release
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    # Serialised per NORMALISED verifier version in a group distinct from the
+    # build and release groups. Non-cancellable: a release must never be
+    # cancelled by a later run for the same version.
+    concurrency:
+      group: verifier-release-pypi-${{ needs.verify-version.outputs.version }}
+      cancel-in-progress: false
+    # Mirrors the product PyPI publish job's `pypi` environment.
+    environment: pypi
+    permissions:
+      contents: read
+    env:
+      VERSION: ${{ needs.verify-version.outputs.version }}
+      RELEASE_SHA: ${{ needs.verify-version.outputs.sha }}
+    steps:
+      - name: Check out the verified release commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # The immutable commit SHA verify-version resolved and proved on main,
+          # never the mutable tag ref.
+          ref: ${{ needs.verify-version.outputs.sha }}
+          persist-credentials: false
+
+      - name: Assert the checkout is the verified commit and the version matches TOOL_VERSION
+        shell: bash
+        run: |
+          set -euo pipefail
+          head_sha="$(git rev-parse HEAD)"
+          if [ "$head_sha" != "${RELEASE_SHA}" ]; then
+            echo "::error::checked out ${head_sha}, not the verified release commit ${RELEASE_SHA}; refusing to publish the farna-verifier wheel."
+            exit 1
+          fi
+          matched="$(python3 scripts/build_verifier_binary.py --check-release-version "${VERSION}")"
+          echo "Publishing farna-verifier ${matched} from verified commit ${RELEASE_SHA}"
+
+      - name: Set up Python 3.12
+        uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78
+        with:
+          python-version: "3.12"
+
+      - name: Build the farna-verifier distributions
+        working-directory: packaging/farna-verifier
+        run: |
+          set -euo pipefail
+          rm -rf dist
+          uv build
+          test -n "$(find dist -maxdepth 1 -type f -print -quit)"
+          uvx --no-build --from twine==7.0.0 twine check dist/*
+
+      - name: Assert the built wheel name and version match this release
+        working-directory: packaging/farna-verifier
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import email
+          import glob
+          import os
+          import zipfile
+
+          version = os.environ["VERSION"]
+          wheels = glob.glob("dist/*.whl")
+          if len(wheels) != 1:
+              raise SystemExit(f"expected exactly one wheel, found {wheels}")
+          with zipfile.ZipFile(wheels[0]) as archive:
+              metadata_name = next(name for name in archive.namelist() if name.endswith(".dist-info/METADATA"))
+              metadata = email.message_from_bytes(archive.read(metadata_name))
+          if metadata["Name"] != "farna-verifier":
+              raise SystemExit(f"unexpected distribution name {metadata['Name']!r}")
+          if metadata["Version"] != version:
+              raise SystemExit(
+                  f"wheel version {metadata['Version']!r} does not equal the verified release version {version!r}"
+              )
+          print(f"Wheel metadata: name=farna-verifier version={metadata['Version']}")
+          PY
+
+      - name: Check whether this version is already published on PyPI
+        id: pypi-state
+        working-directory: packaging/farna-verifier
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Same idempotency pattern as release-unified.yml's publish-pypi job:
+          # the helper queries BOTH the JSON API and the simple index, treats a
+          # single 404 as inconclusive, and reports ABSENT only when both agree.
+          # Exit codes: 0 PUBLISHED, 1 ABSENT, 2 UNKNOWN.
+          STATE_FILE="$RUNNER_TEMP/pypi-publication-state.txt"
+          set +e
+          python3 ../../scripts/pypi_publication_state.py \
+            --package farna-verifier \
+            --version "$VERSION" \
+            --attempts 6 \
+            --delay-seconds 10 > "$STATE_FILE"
+          STATE_RC=$?
+          set -e
+          echo "pypi_publication_state exit=${STATE_RC}"
+          LOCAL_FILES="$(find dist -maxdepth 1 -type f \( -name '*.whl' -o -name '*.tar.gz' \) -exec basename {} \; | sort)"
+          case "$STATE_RC" in
+            0)
+              if [ -z "$LOCAL_FILES" ]; then
+                echo "::error::No local distributions in packaging/farna-verifier/dist; refusing to compare the PyPI publication state."
+                exit 1
+              fi
+              PUBLISHED_FILES="$(sort "$STATE_FILE")"
+              if [ -z "$PUBLISHED_FILES" ]; then
+                echo "::error::The helper reported farna-verifier ${VERSION} as PUBLISHED but printed no filenames; refusing to guess the file set."
+                exit 1
+              fi
+              if [ "$LOCAL_FILES" != "$PUBLISHED_FILES" ]; then
+                echo "::error::PyPI already has farna-verifier ${VERSION} with a different file set than this build; refusing to publish and never overwriting a published version."
+                echo "--- local packaging/farna-verifier/dist"
+                printf '%s\n' "$LOCAL_FILES"
+                echo "--- published on PyPI"
+                printf '%s\n' "$PUBLISHED_FILES"
+                exit 1
+              fi
+              echo "::notice::farna-verifier ${VERSION} is already published on PyPI with the same file set; skipping the upload."
+              echo "publish=false" >> "$GITHUB_OUTPUT"
+              ;;
+            1)
+              echo "farna-verifier ${VERSION} is not published on PyPI yet (both the JSON API and the simple index agree); the publish step will upload it."
+              echo "publish=true" >> "$GITHUB_OUTPUT"
+              ;;
+            *)
+              echo "::error::Could not determine the PyPI publication state for farna-verifier ${VERSION} (UNKNOWN, exit ${STATE_RC}); refusing to guess and preventing a duplicate upload."
+              exit 1
+              ;;
+          esac
+
+      - name: Publish farna-verifier to PyPI
+        if: steps.pypi-state.outputs.publish == 'true'
+        uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
+        with:
+          packages-dir: packaging/farna-verifier/dist
+          attestations: false
+          password: ${{ secrets.PYPI_TOKEN }}
+
+      - name: Verify the PyPI publication after upload
+        if: steps.pypi-state.outputs.publish == 'true'
+        working-directory: packaging/farna-verifier
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Bounded poll for the version to surface (the JSON endpoint can lag
+          # the simple index), then require the published file set AND each
+          # published file's SHA-256 digest to match this build.
+          STATE_FILE="$RUNNER_TEMP/pypi-publication-verify.txt"
+          MAX_POLLS=10
+          POLL_SECONDS=30
+          PUBLISHED_FILES=""
+          for poll in $(seq 1 "$MAX_POLLS"); do
+            set +e
+            python3 ../../scripts/pypi_publication_state.py \
+              --package farna-verifier \
+              --version "$VERSION" \
+              --attempts 1 \
+              --delay-seconds 0 > "$STATE_FILE"
+            STATE_RC=$?
+            set -e
+            if [ "$STATE_RC" -eq 0 ]; then
+              PUBLISHED_FILES="$(sort "$STATE_FILE")"
+              break
+            fi
+            echo "PyPI has not surfaced farna-verifier ${VERSION} yet (poll ${poll}/${MAX_POLLS}, helper exit ${STATE_RC})."
+            if [ "$poll" -lt "$MAX_POLLS" ]; then
+              sleep "$POLL_SECONDS"
+            fi
+          done
+          if [ -z "$PUBLISHED_FILES" ]; then
+            echo "::error::farna-verifier ${VERSION} did not appear on PyPI within $((MAX_POLLS * POLL_SECONDS)) seconds of the upload; the publication cannot be verified."
+            exit 1
+          fi
+          LOCAL_FILES="$(find dist -maxdepth 1 -type f \( -name '*.whl' -o -name '*.tar.gz' \) -exec basename {} \; | sort)"
+          if [ -z "$LOCAL_FILES" ]; then
+            echo "::error::No local distributions in packaging/farna-verifier/dist; cannot verify the PyPI publication against this build."
+            exit 1
+          fi
+          if [ "$LOCAL_FILES" != "$PUBLISHED_FILES" ]; then
+            echo "::error::PyPI reports farna-verifier ${VERSION} with a different file set than this build after upload."
+            echo "--- local packaging/farna-verifier/dist"
+            printf '%s\n' "$LOCAL_FILES"
+            echo "--- published on PyPI"
+            printf '%s\n' "$PUBLISHED_FILES"
+            exit 1
+          fi
+          python3 - "$VERSION" <<'PY'
+          import hashlib
+          import json
+          import pathlib
+          import sys
+          import time
+          import urllib.request
+
+          version = sys.argv[1]
+          local = {}
+          for path in sorted(pathlib.Path("dist").iterdir()):
+              if path.is_file() and (path.suffix == ".whl" or path.name.endswith(".tar.gz")):
+                  local[path.name] = hashlib.sha256(path.read_bytes()).hexdigest()
+          url = f"https://pypi.org/pypi/farna-verifier/{version}/json"
+          payload = None
+          for attempt in range(1, 11):
+              try:
+                  request = urllib.request.Request(url, headers={"Accept": "application/json", "User-Agent": "farna-verifier-release/1.0"})
+                  with urllib.request.urlopen(request, timeout=15) as response:
+                      payload = json.loads(response.read())
+                  break
+              except Exception as exc:
+                  if attempt == 10:
+                      raise SystemExit(f"could not read the PyPI JSON metadata for farna-verifier {version}: {exc}") from exc
+                  time.sleep(10)
+          published = {}
+          for entry in payload.get("urls", []):
+              filename = entry.get("filename")
+              digest = (entry.get("digests") or {}).get("sha256")
+              if isinstance(filename, str) and isinstance(digest, str):
+                  published[filename] = digest
+          if set(published) != set(local):
+              raise SystemExit(f"PyPI published file set {sorted(published)} does not match this build {sorted(local)}")
+          mismatched = [name for name, digest in local.items() if published.get(name) != digest]
+          if mismatched:
+              raise SystemExit(f"PyPI published digest mismatch for: {mismatched}")
+          print(f"Verified farna-verifier {version} on PyPI: file set and SHA-256 digests match this build ({sorted(local)}).")
+          PY

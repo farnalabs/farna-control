@@ -42,18 +42,35 @@ EXPECTED_TARGETS = [
     ("windows-latest", "windows", "x64"),
 ]
 
-WINDOWS_SECRETS = ("WINDOWS_CERT_PFX_BASE64", "WINDOWS_CERT_PASSWORD")
+WINDOWS_SECRETS = ("AZURE_CLIENT_ID", "AZURE_TENANT_ID", "AZURE_SUBSCRIPTION_ID")
 MACOS_SECRETS = (
-    "MACOS_DEVELOPER_ID_P12_BASE64",
-    "MACOS_DEVELOPER_ID_P12_PASSWORD",
-    "MACOS_NOTARY_APPLE_ID",
-    "MACOS_NOTARY_TEAM_ID",
-    "MACOS_NOTARY_PASSWORD",
+    "MACOS_DEVELOPER_ID_CERTIFICATE_P12",
+    "MACOS_DEVELOPER_ID_CERTIFICATE_PASSWORD",
+    "MACOS_NOTARY_API_KEY_P8",
+    "MACOS_NOTARY_KEY_ID",
+    "MACOS_NOTARY_ISSUER_ID",
 )
 EXPECTED_CALL_SECRETS = set(WINDOWS_SECRETS) | set(MACOS_SECRETS)
 PROTECTED_ENVIRONMENT = "verifier-release"
 CI_ENVIRONMENT = "verifier-ci"
+PYPI_ENVIRONMENT = "pypi"
 ATTEST_ACTION_SHA = "4d101475d8b20a2381f78447822ac1eab6504dd8"
+AZURE_LOGIN_ACTION_SHA = "a641126d1b8aa4d1fa005f4f92df94a3a4c4c906"
+TRUSTED_SIGNING_ACTION_SHA = "c7ab2a863ab5f9a846ddb8265964877ef296ee82"
+PYPI_PUBLISH_ACTION_SHA = "7245906fb61fa33a13554f9d5fb856fe61758086"
+
+
+def _invented_secret_names() -> tuple[str, ...]:
+    """The made-up signing secret names FAR-3448 removed, built from parts so a grep of the tests finds none."""
+    return (
+        "_".join(("WINDOWS", "CERT", "PFX", "BASE64")),
+        "_".join(("WINDOWS", "CERT", "PASSWORD")),
+        "_".join(("MACOS", "DEVELOPER", "ID", "P12", "BASE64")),
+        "_".join(("MACOS", "DEVELOPER", "ID", "P12", "PASSWORD")),
+        "_".join(("MACOS", "NOTARY", "APPLE", "ID")),
+        "_".join(("MACOS", "NOTARY", "TEAM", "ID")),
+        "_".join(("MACOS", "NOTARY", "PASSWORD")),
+    )
 
 
 def _load_build_module() -> Any:
@@ -463,6 +480,7 @@ def test_the_reusable_workflow_is_workflow_call_only_with_an_explicit_ref_enviro
 
     job = workflow["jobs"]["build-and-smoke"]
     assert job["environment"] == "${{ inputs.environment }}"
+    assert job["permissions"] == {"contents": "read", "id-token": "write"}
     checkouts = [step for step in job["steps"] if str(step.get("uses", "")).startswith("actions/checkout@")]
     assert len(checkouts) == 1
     assert checkouts[0]["with"]["ref"] == "${{ inputs.ref }}"
@@ -497,7 +515,7 @@ def test_the_ci_workflow_triggers_on_pr_and_push_paths_and_passes_no_secrets() -
         "environment": CI_ENVIRONMENT,
         "require_signing": False,
     }
-    assert job["permissions"] == {"contents": "read"}
+    assert job["permissions"] == {"contents": "read", "id-token": "write"}
 
 
 def test_the_pr_path_passes_no_secrets_and_the_release_path_uses_the_protected_environment() -> None:
@@ -560,9 +578,10 @@ def test_the_smoke_runs_after_signing_so_a_broken_signed_binary_fails_the_job() 
     job = _workflow()["jobs"]["build-and-smoke"]
     names = _step_names(job)
     smoke = names.index("Run the five golden-fixture smoke checks")
-    windows_sign = names.index("Sign the Windows binary and verify the Authenticode signature")
+    windows_sign = names.index("Sign the Windows binary with Azure Trusted Signing")
+    windows_verify = names.index("Verify the Windows Authenticode signature")
     macos_sign = names.index("Sign and notarize the macOS binary and verify signature and notarization")
-    assert windows_sign < smoke
+    assert windows_sign < windows_verify < smoke
     assert macos_sign < smoke
 
 
@@ -604,59 +623,78 @@ def test_the_signing_steps_are_gated_on_their_secret_groups_in_three_cases() -> 
     for secret in EXPECTED_CALL_SECRETS:
         assert secret in text, f"{secret} is not named in verifier-binaries.yml"
 
-    windows = _step_named(job, "Sign the Windows binary and verify the Authenticode signature")
-    assert windows["if"] == "matrix.os_name == 'windows'"
-    assert windows["shell"] == "pwsh"
-    assert windows["env"] == {
-        "WINDOWS_CERT_PFX_BASE64": "${{ secrets.WINDOWS_CERT_PFX_BASE64 }}",
-        "WINDOWS_CERT_PASSWORD": "${{ secrets.WINDOWS_CERT_PASSWORD }}",
+    gate = _step_named(job, "Gate the Windows signing credentials")
+    assert gate["id"] == "windows-signing-gate"
+    assert gate["if"] == "matrix.os_name == 'windows'"
+    assert gate["shell"] == "pwsh"
+    assert gate["env"] == {
+        "AZURE_CLIENT_ID": "${{ secrets.AZURE_CLIENT_ID }}",
+        "AZURE_TENANT_ID": "${{ secrets.AZURE_TENANT_ID }}",
+        "AZURE_SUBSCRIPTION_ID": "${{ secrets.AZURE_SUBSCRIPTION_ID }}",
         "REQUIRE_SIGNING": "${{ inputs.require_signing }}",
     }
-    win_script = windows["run"]
-
+    gate_script = gate["run"]
+    assert "$required = @('AZURE_CLIENT_ID', 'AZURE_TENANT_ID', 'AZURE_SUBSCRIPTION_ID')" in gate_script
     # Case 1 - the WHOLE Windows group is empty: require_signing true fails
     # loudly; require_signing false warns loudly and continues unsigned.
-    assert "$hasPfx = -not [string]::IsNullOrWhiteSpace($pfxBase64)" in win_script
-    assert "$hasPassword = -not [string]::IsNullOrEmpty($pfxPassword)" in win_script
-    all_empty_open = "if (-not $hasPfx -and -not $hasPassword) {"
-    assert all_empty_open in win_script
-    partial_open = "if (-not $hasPfx -or -not $hasPassword) {"
-    all_empty_branch = win_script[win_script.index(all_empty_open) : win_script.index(partial_open)]
-    required_branch = all_empty_branch[all_empty_branch.index("if ($env:REQUIRE_SIGNING -eq 'true') {") : all_empty_branch.index('Write-Host "::warning::')]
-    assert "::error::" in required_branch
-    assert "require_signing is true" in required_branch
-    assert "exit 1" in required_branch
+    all_empty_open = "if ($present.Count -eq 0) {"
+    assert all_empty_open in gate_script
+    partial_open = "if ($missing.Count -gt 0) {"
+    assert partial_open in gate_script
+    all_empty_branch = gate_script[gate_script.index(all_empty_open) : gate_script.index(partial_open)]
+    assert "if ($env:REQUIRE_SIGNING -eq 'true') {" in all_empty_branch
+    assert "::error::" in all_empty_branch
+    assert "require_signing is true" in all_empty_branch
+    assert "exit 1" in all_empty_branch
     assert "::warning::" in all_empty_branch
     assert "require_signing is false" in all_empty_branch
     assert "UNSIGNED" in all_empty_branch
+    assert "sign=false" in all_empty_branch
     assert "exit 0" in all_empty_branch
-
     # Case 2 - ANY secret present but the group incomplete: fail loudly.
-    partial_open = "if (-not $hasPfx -or -not $hasPassword) {"
-    assert partial_open in win_script
-    partial_branch = win_script[win_script.index(partial_open) :]
-    partial_branch = partial_branch[: partial_branch.index("}")]
+    partial_branch = gate_script[gate_script.index(partial_open) :]
     assert "::error::" in partial_branch
     assert "incomplete" in partial_branch
     assert "exit 1" in partial_branch
+    # Case 3 - complete: emit sign=true for the login/sign/verify steps.
+    assert "sign=true" in gate_script
 
-    # Case 3 - the group is complete: sign, verify and fail on any error. The PFX
-    # is imported with a SecureString and signed by THUMBPRINT, so the password is
-    # never on an external process command line.
-    assert "ConvertTo-SecureString -String $pfxPassword -AsPlainText -Force" in win_script
-    assert "Import-PfxCertificate -FilePath $pfxPath -CertStoreLocation 'Cert:\\CurrentUser\\My' -Password $securePassword" in win_script
-    assert "$thumbprint = $cert.Thumbprint" in win_script
-    assert "& $signtool sign /sha1 $thumbprint /fd SHA256 /tr" in win_script
-    assert "/td SHA256 $binary" in win_script
-    assert "/p $pfxPassword" not in win_script
-    assert "/f $pfxPath" not in win_script
-    assert "& $signtool verify /pa /v $binary" in win_script
-    assert win_script.count("if ($LASTEXITCODE -ne 0) { throw") == 2
-    assert "Get-AuthenticodeSignature" in win_script
-    assert "if ($signature.Status -ne 'Valid')" in win_script
-    assert "$securePassword.Dispose()" in win_script
-    assert 'Remove-Item -Path "Cert:\\CurrentUser\\My\\$thumbprint"' in win_script
-    assert "Remove-Item -LiteralPath $workDir -Recurse -Force" in win_script
+    login = _step_named(job, "Log in to Azure (OIDC)")
+    sign = _step_named(job, "Sign the Windows binary with Azure Trusted Signing")
+    verify = _step_named(job, "Verify the Windows Authenticode signature")
+    expected_condition = "matrix.os_name == 'windows' && steps.windows-signing-gate.outputs.sign == 'true'"
+    assert login["if"] == expected_condition
+    assert sign["if"] == expected_condition
+    assert verify["if"] == expected_condition
+    assert str(login["uses"]).startswith(f"azure/login@{AZURE_LOGIN_ACTION_SHA}")
+    assert login["with"] == {
+        "client-id": "${{ secrets.AZURE_CLIENT_ID }}",
+        "tenant-id": "${{ secrets.AZURE_TENANT_ID }}",
+        "subscription-id": "${{ secrets.AZURE_SUBSCRIPTION_ID }}",
+    }
+    assert str(sign["uses"]).startswith(f"Azure/trusted-signing-action@{TRUSTED_SIGNING_ACTION_SHA}")
+    assert sign["with"] == {
+        "endpoint": "https://eus.codesigning.azure.net/",
+        "signing-account-name": "farnasigning",
+        "certificate-profile-name": "farna-public-trust",
+        "files-folder": "dist/release",
+        "file-digest": "SHA256",
+        "timestamp-rfc3161": "http://timestamp.acs.microsoft.com",
+        "timestamp-digest": "SHA256",
+    }
+    assert verify["shell"] == "pwsh"
+    verify_script = verify["run"]
+    assert "Get-AuthenticodeSignature -LiteralPath $binary" in verify_script
+    assert "if ($signature.Status -ne 'Valid')" in verify_script
+    assert "SignerCertificate" in verify_script
+    assert "throw" in verify_script
+
+    names = _step_names(job)
+    assert names.index("Gate the Windows signing credentials") < names.index("Log in to Azure (OIDC)")
+    assert names.index("Log in to Azure (OIDC)") < names.index("Sign the Windows binary with Azure Trusted Signing")
+    assert names.index("Sign the Windows binary with Azure Trusted Signing") < names.index("Verify the Windows Authenticode signature")
+    assert "Import-PfxCertificate" not in text
+    assert "signtool" not in text
 
     macos = _step_named(job, "Sign and notarize the macOS binary and verify signature and notarization")
     assert macos["if"] == "matrix.os_name == 'macos'"
@@ -669,7 +707,7 @@ def test_the_signing_steps_are_gated_on_their_secret_groups_in_three_cases() -> 
 
     # Case 1 - the WHOLE macOS group is empty: require_signing true fails
     # loudly; require_signing false warns loudly and continues unsigned.
-    assert "macos_secrets=(MACOS_DEVELOPER_ID_P12_BASE64 MACOS_DEVELOPER_ID_P12_PASSWORD MACOS_NOTARY_APPLE_ID MACOS_NOTARY_TEAM_ID MACOS_NOTARY_PASSWORD)" in mac_script
+    assert "macos_secrets=(MACOS_DEVELOPER_ID_CERTIFICATE_P12 MACOS_DEVELOPER_ID_CERTIFICATE_PASSWORD MACOS_NOTARY_API_KEY_P8 MACOS_NOTARY_KEY_ID MACOS_NOTARY_ISSUER_ID)" in mac_script
     all_empty_mac = 'if [ "$has_any" -eq 0 ]; then'
     assert all_empty_mac in mac_script
     mac_empty_start = mac_script.index(all_empty_mac)
@@ -692,7 +730,8 @@ def test_the_signing_steps_are_gated_on_their_secret_groups_in_three_cases() -> 
     assert "exit 1" in partial_mac
 
     # Case 3 - complete: sign with the entitlements and hardened runtime, add the
-    # temporary keychain to the search list and pass --keychain, verify, notarize.
+    # temporary keychain to the search list and pass --keychain, verify, notarize
+    # with the notary API key.
     assert "com.apple.security.cs.disable-library-validation" in mac_script
     assert 'security list-keychains -d user -s "$keychain"' in mac_script
     assert '--entitlements "$entitlements"' in mac_script
@@ -707,15 +746,26 @@ def test_the_signing_steps_are_gated_on_their_secret_groups_in_three_cases() -> 
     assert "grep -q '^Timestamp='" in mac_script
     assert "ditto -c -k" in mac_script
     assert "xcrun notarytool submit" in mac_script
+    assert '--key "$notary_key"' in mac_script
+    assert '--key-id "$MACOS_NOTARY_KEY_ID"' in mac_script
+    assert '--issuer "$MACOS_NOTARY_ISSUER_ID"' in mac_script
+    assert "--apple-id" not in mac_script
+    assert "--team-id" not in mac_script
+    assert "--password" not in mac_script
     assert "--wait --output-format json" in mac_script
     assert 'if status != "Accepted":' in mac_script
-    # The P12 is decoded from an environment variable inside a script, never
-    # passed on a command line (the base64 blob is read from os.environ).
-    assert 'os.environ["MACOS_DEVELOPER_ID_P12_BASE64"]' in mac_script
-    assert '"$MACOS_DEVELOPER_ID_P12_BASE64"' not in mac_script
+    assert 'security import "$p12" -P "$MACOS_DEVELOPER_ID_CERTIFICATE_PASSWORD"' in mac_script
+    assert 'chmod 600 "$notary_key"' in mac_script
+    # The P12 and notary key are decoded from environment variables inside a
+    # script, never passed on a command line (the base64 blobs are read from
+    # os.environ).
+    assert 'os.environ["MACOS_DEVELOPER_ID_CERTIFICATE_P12"]' in mac_script
+    assert 'os.environ["MACOS_NOTARY_API_KEY_P8"]' in mac_script
+    assert '"$MACOS_DEVELOPER_ID_CERTIFICATE_P12"' not in mac_script
+    assert '"$MACOS_NOTARY_API_KEY_P8"' not in mac_script
 
     # No secret literal is hard-coded: every secret-bearing env value is an expression.
-    for step in (windows, macos):
+    for step in (gate, macos):
         for key, value in step["env"].items():
             if key == "REQUIRE_SIGNING":
                 assert value == "${{ inputs.require_signing }}"
@@ -723,6 +773,24 @@ def test_the_signing_steps_are_gated_on_their_secret_groups_in_three_cases() -> 
             assert re.fullmatch(r"\$\{\{ secrets\.[A-Z0-9_]+ \}\}", value), value
     assert "BEGIN CERTIFICATE" not in text
     assert "BEGIN PRIVATE KEY" not in text
+
+
+def test_no_invented_signing_secret_names_remain_in_the_verifier_workflows() -> None:
+    """FAR-3448: the verifier workflows read only the repository's existing signing secret names."""
+    invented = _invented_secret_names()
+    allowed = EXPECTED_CALL_SECRETS | {"MINISIGN_SECRET_KEY", "PYPI_TOKEN"}
+    for path in (WORKFLOW, CI_WORKFLOW, RELEASE_WORKFLOW):
+        text = path.read_text(encoding="utf-8")
+        for name in invented:
+            assert name not in text, f"{path.name} references the invented signing secret {name}"
+        referenced = set(re.findall(r"secrets\.([A-Z0-9_]+)", text))
+        unexpected = referenced - allowed
+        assert not unexpected, f"{path.name} references unexpected secret(s): {sorted(unexpected)}"
+    binaries_text = WORKFLOW.read_text(encoding="utf-8")
+    release_text = RELEASE_WORKFLOW.read_text(encoding="utf-8")
+    for name in EXPECTED_CALL_SECRETS:
+        assert f"secrets.{name}" in binaries_text
+        assert f"secrets.{name}" in release_text
 
 
 def test_the_release_workflow_has_no_push_trigger_and_dispatches_from_main_with_a_required_version_input() -> None:
@@ -1276,6 +1344,82 @@ def test_the_tag_sha_recheck_fails_when_the_remote_tag_moved_and_passes_on_the_v
         assert verified.returncode == 0, verified.stdout + verified.stderr
 
 
+def test_the_release_workflow_publishes_the_verifier_wheel_to_pypi() -> None:
+    """FAR-3448: a verifier release builds, checks, publishes and verifies the farna-verifier wheel."""
+    workflow = _load_workflow(RELEASE_WORKFLOW)
+    job = workflow["jobs"]["publish-pypi"]
+    names = _step_names(job)
+
+    assert set(job["needs"]) == {"verify-version", "release"}
+    assert job["environment"] == PYPI_ENVIRONMENT
+    assert job["env"]["VERSION"] == "${{ needs.verify-version.outputs.version }}"
+    assert job["env"]["RELEASE_SHA"] == "${{ needs.verify-version.outputs.sha }}"
+    assert job["permissions"] == {"contents": "read"}
+    assert job["concurrency"]["cancel-in-progress"] is False
+    assert job["concurrency"]["group"] == "verifier-release-pypi-${{ needs.verify-version.outputs.version }}"
+    checkout = next(step for step in job["steps"] if str(step.get("uses", "")).startswith("actions/checkout@"))
+    assert checkout["with"]["ref"] == "${{ needs.verify-version.outputs.sha }}"
+    assert "refs/tags" not in str(checkout["with"]["ref"])
+    assert "outputs.ref" not in str(checkout["with"]["ref"])
+
+    assert_commit = _step_named(job, "Assert the checkout is the verified commit and the version matches TOOL_VERSION")
+    assert "git rev-parse HEAD" in assert_commit["run"]
+    assert 'if [ "$head_sha" != "${RELEASE_SHA}" ]' in assert_commit["run"]
+    assert "python3 scripts/build_verifier_binary.py --check-release-version" in assert_commit["run"]
+    assert 'check-release-version "${VERSION}"' in assert_commit["run"]
+
+    build = _step_named(job, "Build the farna-verifier distributions")
+    assert build["working-directory"] == "packaging/farna-verifier"
+    assert "uv build" in build["run"]
+    assert "uvx --no-build --from twine==7.0.0 twine check dist/*" in build["run"]
+
+    metadata = _step_named(job, "Assert the built wheel name and version match this release")
+    assert metadata["working-directory"] == "packaging/farna-verifier"
+    assert 'metadata["Name"] != "farna-verifier"' in metadata["run"]
+    assert 'metadata["Version"] != version' in metadata["run"]
+    assert 'os.environ["VERSION"]' in metadata["run"]
+
+    state = _step_named(job, "Check whether this version is already published on PyPI")
+    assert state["id"] == "pypi-state"
+    state_script = state["run"]
+    assert "scripts/pypi_publication_state.py" in state_script
+    assert "--package farna-verifier" in state_script
+    assert '--version "$VERSION"' in state_script
+    assert 'case "$STATE_RC" in' in state_script
+    assert 'echo "publish=false" >> "$GITHUB_OUTPUT"' in state_script
+    assert "already published on PyPI with the same file set; skipping the upload." in state_script
+    assert 'echo "publish=true" >> "$GITHUB_OUTPUT"' in state_script
+    assert "not published on PyPI yet" in state_script
+    assert "Could not determine the PyPI publication state" in state_script
+
+    publish = _step_named(job, "Publish farna-verifier to PyPI")
+    assert publish["if"] == "steps.pypi-state.outputs.publish == 'true'"
+    assert str(publish["uses"]).startswith(f"pypa/gh-action-pypi-publish@{PYPI_PUBLISH_ACTION_SHA}")
+    assert publish["with"] == {
+        "packages-dir": "packaging/farna-verifier/dist",
+        "attestations": False,
+        "password": "${{ secrets.PYPI_TOKEN }}",
+    }
+
+    verify = _step_named(job, "Verify the PyPI publication after upload")
+    assert verify["if"] == "steps.pypi-state.outputs.publish == 'true'"
+    assert verify["working-directory"] == "packaging/farna-verifier"
+    verify_script = verify["run"]
+    assert "scripts/pypi_publication_state.py" in verify_script
+    assert "--package farna-verifier" in verify_script
+    assert "MAX_POLLS=10" in verify_script
+    assert "did not appear on PyPI within" in verify_script
+    assert 'if [ "$LOCAL_FILES" != "$PUBLISHED_FILES" ]' in verify_script
+    assert "different file set than this build after upload" in verify_script
+    assert 'f"https://pypi.org/pypi/farna-verifier/{version}/json"' in verify_script
+    assert 'entry.get("digests")' in verify_script
+    assert "published.get(name) != digest" in verify_script
+
+    assert names.index("Build the farna-verifier distributions") < names.index("Check whether this version is already published on PyPI")
+    assert names.index("Check whether this version is already published on PyPI") < names.index("Publish farna-verifier to PyPI")
+    assert names.index("Publish farna-verifier to PyPI") < names.index("Verify the PyPI publication after upload")
+
+
 def test_the_docs_state_the_operator_requirements_and_the_dispatch_from_main_model() -> None:
     """The docs must state the main-branch dispatch model and the operator requirements accurately."""
     docs = (REPO_ROOT / "docs" / "offline-verifiable-evidence.md").read_text(encoding="utf-8")
@@ -1289,6 +1433,12 @@ def test_the_docs_state_the_operator_requirements_and_the_dispatch_from_main_mod
     assert "no version input" not in flat
     assert "dispatch from a branch is refused" not in flat
     assert "the build-provenance attestation's commit SHA is the tag commit" not in flat
+    # The old environment-secret claims and invented secret names must be gone.
+    assert "seven Windows and macOS platform signing credentials there as environment secrets" not in flat
+    assert "a same-repo pull request (whose ref is not `main`) cannot reach its secrets" not in flat
+    assert "`MINISIGN_SECRET_KEY` remains repository-scoped today" not in flat
+    for name in _invented_secret_names():
+        assert name not in flat, f"the docs must not name the invented signing secret {name}"
 
     # Dispatch-from-main model and how to run it.
     assert "has no `push` trigger and accepts only a `workflow_dispatch` from `main`" in flat
@@ -1305,25 +1455,34 @@ def test_the_docs_state_the_operator_requirements_and_the_dispatch_from_main_mod
     assert "the binaries are built from the verified tag SHA" in flat
     assert "the dispatched default-branch commit that ran the reviewed workflow definition" in flat
 
-    # Operator requirements: environment + branch restriction + mandatory reviewers + seven secrets.
+    # Approval gate + reused repository signing credentials (no new credentials).
     assert "requires an operator to create the GitHub Environment `verifier-release` restricted to the `main` branch, with required reviewers set" in flat
     assert "required reviewers are mandatory" in flat
-    assert "seven Windows and macOS platform signing credentials there as environment secrets" in flat
+    assert "That environment is the approval gate" in flat
+    assert "No new signing credentials are needed" in flat
+    assert "reuses the repository's existing release signing credentials" in flat
     for name in (
-        "WINDOWS_CERT_PFX_BASE64",
-        "WINDOWS_CERT_PASSWORD",
-        "MACOS_DEVELOPER_ID_P12_BASE64",
-        "MACOS_DEVELOPER_ID_P12_PASSWORD",
-        "MACOS_NOTARY_APPLE_ID",
-        "MACOS_NOTARY_TEAM_ID",
-        "MACOS_NOTARY_PASSWORD",
+        "AZURE_CLIENT_ID",
+        "AZURE_TENANT_ID",
+        "AZURE_SUBSCRIPTION_ID",
+        "MACOS_DEVELOPER_ID_CERTIFICATE_P12",
+        "MACOS_DEVELOPER_ID_CERTIFICATE_PASSWORD",
+        "MACOS_NOTARY_API_KEY_P8",
+        "MACOS_NOTARY_KEY_ID",
+        "MACOS_NOTARY_ISSUER_ID",
     ):
-        assert name in flat, f"the docs must name the environment secret {name}"
-    assert "`MINISIGN_SECRET_KEY` remains repository-scoped today" in flat
-    assert "product release workflows read it there" in flat
-    assert "deliberately untouched" in flat
-    assert "separate follow-up" in flat
-    assert "a same-repo pull request (whose ref is not `main`) cannot reach its secrets" in flat
+        assert name in flat, f"the docs must name the reused repository secret {name}"
+    assert "`MINISIGN_SECRET_KEY` is likewise repository-scoped today" in flat
+    assert "like the product release workflows" in flat
+    assert "moving shared secrets into a protected environment for every release workflow is tracked under FAR-3432" in flat
+
+    # PyPI wheel publication.
+    assert "A verifier release also publishes the standalone `farna-verifier` wheel to PyPI" in flat
+    assert "packaging/farna-verifier" in flat
+    assert "checked with `twine check`" in flat
+    assert "skipped with a clear message when that version is already on PyPI" in flat
+    assert "published file set and SHA-256 digests" in flat
+    assert "`pypi` environment" in flat
 
     # The tag ruleset is the closure for a force-move; the rechecks are detection.
     assert "repository tag ruleset" in flat

@@ -14,39 +14,42 @@
 # This workflow is a REUSABLE workflow only (workflow_call); it declares no
 # pull_request trigger and holds the signing steps.
 #
-# Signing-secret boundary (FAR-3262): a same-repo pull_request workflow receives
-# repository secrets and runs the PR's own edited workflow file, so "the PR
-# workflow names no secrets" is NOT a control. The control is the GitHub
-# Environment named by the caller's `environment` input: the job below runs in
-# that environment. verifier-release.yml names the `verifier-release`
-# environment, and the verifier release REQUIRES an operator to create that
-# environment RESTRICTED TO THE `main` BRANCH with REQUIRED REVIEWERS
-# (mandatory: a release pauses for human approval before any environment job
-# starts) and to store the seven Windows/macOS platform signing credentials
-# there as environment secrets: WINDOWS_CERT_PFX_BASE64,
-# WINDOWS_CERT_PASSWORD, MACOS_DEVELOPER_ID_P12_BASE64,
-# MACOS_DEVELOPER_ID_P12_PASSWORD, MACOS_NOTARY_APPLE_ID,
-# MACOS_NOTARY_TEAM_ID and MACOS_NOTARY_PASSWORD.
+# Signing credentials (FAR-3448): the verifier release REUSES the repository's
+# EXISTING release signing credentials - no new credentials are needed. They are
+# repository secrets, the same names the product release workflows read:
+#   * Windows: Azure Trusted Signing via OIDC federation, using the repository
+#     secrets AZURE_CLIENT_ID, AZURE_TENANT_ID and AZURE_SUBSCRIPTION_ID. The
+#     Azure/trusted-signing-action call mirrors signing-canary.yml and
+#     windows-installer.yml (endpoint https://eus.codesigning.azure.net/,
+#     signing account farnasigning, certificate profile farna-public-trust).
+#   * macOS: Developer ID certificate secrets MACOS_DEVELOPER_ID_CERTIFICATE_P12
+#     and MACOS_DEVELOPER_ID_CERTIFICATE_PASSWORD, plus the notary API key
+#     secrets MACOS_NOTARY_API_KEY_P8, MACOS_NOTARY_KEY_ID and
+#     MACOS_NOTARY_ISSUER_ID (the same names and steps macos-installer.yml
+#     uses).
 # MINISIGN_SECRET_KEY is read directly by verifier-release.yml's release job and
-# remains repository-scoped today: the product release workflows read it there
-# and those files are deliberately untouched, so this environment protects the
-# platform signing credentials; moving the shared key into a protected
-# environment for every release workflow is a separate follow-up.
-# verifier-ci.yml passes the unprotected `verifier-ci` environment (which holds
-# no signing secrets) and require_signing: false, so a PR never reaches the
-# protected environment's secrets even if it edits its workflow file to name
-# that environment: a pull_request ref is not the `main` branch, so the
-# environment's main-branch restriction refuses the job, and verifier-release.yml
-# itself is dispatchable only from `main`.
+# remains repository-scoped today, like the product release workflows.
 #
-# Code signing (FAR-3262): the Windows binary is Authenticode signed and the
-# macOS binaries are Developer ID signed and notarized. Each signing step is
-# gated on its platform's secret group: when the WHOLE group is empty it FAILS
-# loudly if require_signing is true (the verifier-release caller), and emits a
-# loud ::warning:: and continues unsigned if require_signing is false (PR CI);
-# when part of the group is present but the group is incomplete it FAILS loudly
-# in both modes; when the group is complete it signs, VERIFIES the signature
-# and fails the job on any verification error.
+# Approval gate (FAR-3262 / FAR-3448): verifier-release.yml names the
+# `verifier-release` GitHub Environment, which the verifier release REQUIRES an
+# operator to create RESTRICTED TO THE `main` BRANCH with REQUIRED REVIEWERS
+# (mandatory: a release pauses for human approval before any environment job
+# starts). That environment is the release APPROVAL gate, not a secret boundary:
+# the signing credentials are repository secrets shared with the product release
+# workflows today, and moving shared secrets into a protected environment for
+# every release workflow is tracked under FAR-3432. verifier-ci.yml passes the
+# unprotected `verifier-ci` environment and no secrets, so PR CI never receives
+# credentials.
+#
+# Code signing: the Windows binary is Authenticode signed with Azure Trusted
+# Signing and the macOS binaries are Developer ID signed and notarized with the
+# notary API key. Each signing step is gated on its platform's secret group:
+# when the WHOLE group is empty it FAILS loudly if require_signing is true (the
+# verifier-release caller), and emits a loud ::warning:: and continues unsigned
+# if require_signing is false (PR CI); when part of the group is present but the
+# group is incomplete it FAILS loudly in both modes; when the group is complete
+# it signs, VERIFIES the signature and fails the job on any signing or
+# verification error.
 name: "Verifier binaries"
 
 on:
@@ -57,7 +60,7 @@ on:
         required: true
         type: string
       environment:
-        description: "GitHub Environment this job runs in. verifier-release.yml passes the 'verifier-release' environment the verifier release requires an operator to create (restricted to the main branch, with required reviewers mandatory for a release) to hold the Windows/macOS signing credentials as environment secrets; verifier-ci.yml passes the unprotected 'verifier-ci' environment and no signing secrets."
+        description: "GitHub Environment this job runs in. verifier-release.yml passes the 'verifier-release' environment the verifier release requires an operator to create (restricted to the main branch, with required reviewers mandatory for a release) as the release approval gate; verifier-ci.yml passes the unprotected 'verifier-ci' environment and no secrets. The signing credentials are repository secrets reused from the product release workflows (FAR-3448)."
         required: true
         type: string
       require_signing:
@@ -65,26 +68,29 @@ on:
         required: true
         type: boolean
     secrets:
-      WINDOWS_CERT_PFX_BASE64:
-        description: "Base64-encoded Authenticode code-signing PFX for the Windows verifier binary. Must be stored in the caller-named environment (the operator-provisioned verifier-release environment for a release), never at repository level."
+      AZURE_CLIENT_ID:
+        description: "Azure AD application (client) ID for Azure Trusted Signing OIDC login. Repository secret shared with the product release workflows (no new credential)."
         required: false
-      WINDOWS_CERT_PASSWORD:
-        description: "Password for WINDOWS_CERT_PFX_BASE64. Must be stored in the caller-named environment."
+      AZURE_TENANT_ID:
+        description: "Azure AD tenant ID for Azure Trusted Signing OIDC login. Repository secret shared with the product release workflows (no new credential)."
         required: false
-      MACOS_DEVELOPER_ID_P12_BASE64:
-        description: "Base64-encoded Developer ID Application P12 for the macOS verifier binaries. Must be stored in the caller-named environment (the operator-provisioned verifier-release environment for a release), never at repository level."
+      AZURE_SUBSCRIPTION_ID:
+        description: "Azure subscription ID for Azure Trusted Signing OIDC login. Repository secret shared with the product release workflows (no new credential)."
         required: false
-      MACOS_DEVELOPER_ID_P12_PASSWORD:
-        description: "Password for MACOS_DEVELOPER_ID_P12_BASE64. Must be stored in the caller-named environment."
+      MACOS_DEVELOPER_ID_CERTIFICATE_P12:
+        description: "Base64-encoded Developer ID Application P12 for the macOS verifier binaries. Repository secret shared with the product release workflows (no new credential)."
         required: false
-      MACOS_NOTARY_APPLE_ID:
-        description: "Apple ID for notarytool. Must be stored in the caller-named environment."
+      MACOS_DEVELOPER_ID_CERTIFICATE_PASSWORD:
+        description: "Password for MACOS_DEVELOPER_ID_CERTIFICATE_P12. Repository secret shared with the product release workflows (no new credential)."
         required: false
-      MACOS_NOTARY_TEAM_ID:
-        description: "Apple team ID for notarytool. Must be stored in the caller-named environment."
+      MACOS_NOTARY_API_KEY_P8:
+        description: "Base64-encoded Apple notary API key (.p8) for notarytool. Repository secret shared with the product release workflows (no new credential)."
         required: false
-      MACOS_NOTARY_PASSWORD:
-        description: "App-specific password for notarytool. Must be stored in the caller-named environment."
+      MACOS_NOTARY_KEY_ID:
+        description: "Apple notary API key id for notarytool --key-id. Repository secret shared with the product release workflows (no new credential)."
+        required: false
+      MACOS_NOTARY_ISSUER_ID:
+        description: "Apple notary API key issuer id for notarytool --issuer. Repository secret shared with the product release workflows (no new credential)."
         required: false
 
 permissions:
@@ -106,11 +112,17 @@ jobs:
     # The caller names the GitHub Environment this job runs in. verifier-release
     # passes the `verifier-release` environment the verifier release requires an
     # operator to create (restricted to the main branch, with required reviewers
-    # mandatory for a release) to hold the Windows/macOS signing credentials as
-    # environment secrets. verifier-ci passes the unprotected `verifier-ci`
-    # environment, which carries no secrets, so a PR never reaches the signing
-    # credentials.
+    # mandatory for a release) as the release approval gate; verifier-ci passes
+    # the unprotected `verifier-ci` environment and no secrets. The signing
+    # credentials are repository secrets shared with the product release
+    # workflows (FAR-3448).
     environment: ${{ inputs.environment }}
+    # OIDC federation for Azure Trusted Signing (azure/login) needs id-token:
+    # write. The Windows login/signing steps only run when the credential group
+    # is complete; verifier-ci passes no secrets, so they never run there.
+    permissions:
+      contents: read
+      id-token: write
     # macOS notarization can take many minutes; 30 minutes was too tight once
     # notarytool --wait is part of the job.
     timeout-minutes: 60
@@ -198,96 +210,107 @@ jobs:
           } >> "$GITHUB_ENV"
           echo "Binary: dist/release/${asset} (${asset})"
 
-      # FAR-3262: Windows Authenticode signing; secrets WINDOWS_CERT_PFX_BASE64
-      # and WINDOWS_CERT_PASSWORD. The group is gated as a group: both empty =>
-      # fail loudly when require_signing is true (verifier-release), or loud
-      # warning and unsigned when require_signing is false (PR CI); one present
-      # without the other => fail loudly in both modes; both present => sign,
-      # verify, and fail the job on any error. The PFX is imported into the
-      # certificate store with a SecureString and signed by THUMBPRINT, so the
-      # PFX password never appears on an external process command line.
-      - name: Sign the Windows binary and verify the Authenticode signature
+      # FAR-3448: Windows Authenticode signing reuses the repository's existing
+      # Azure Trusted Signing credentials (the same mechanism and parameter set
+      # signing-canary.yml and windows-installer.yml use). The group is gated as
+      # a group: all three empty => fail loudly when require_signing is true
+      # (verifier-release), or loud warning and unsigned when require_signing is
+      # false (PR CI); partially configured => fail loudly in both modes; all
+      # three present => log in via OIDC, sign the final one-file executable with
+      # Azure/trusted-signing-action, verify the Authenticode signature, and fail
+      # the job on any signing or verification error.
+      - name: Gate the Windows signing credentials
+        id: windows-signing-gate
         if: matrix.os_name == 'windows'
         shell: pwsh
         env:
-          WINDOWS_CERT_PFX_BASE64: ${{ secrets.WINDOWS_CERT_PFX_BASE64 }}
-          WINDOWS_CERT_PASSWORD: ${{ secrets.WINDOWS_CERT_PASSWORD }}
+          AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+          AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+          AZURE_SUBSCRIPTION_ID: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
           REQUIRE_SIGNING: ${{ inputs.require_signing }}
         run: |
           $ErrorActionPreference = 'Stop'
-          $pfxBase64 = $env:WINDOWS_CERT_PFX_BASE64
-          $pfxPassword = $env:WINDOWS_CERT_PASSWORD
-          $hasPfx = -not [string]::IsNullOrWhiteSpace($pfxBase64)
-          $hasPassword = -not [string]::IsNullOrEmpty($pfxPassword)
-          if (-not $hasPfx -and -not $hasPassword) {
+          $required = @('AZURE_CLIENT_ID', 'AZURE_TENANT_ID', 'AZURE_SUBSCRIPTION_ID')
+          $present = @()
+          $missing = @()
+          foreach ($name in $required) {
+            $value = [Environment]::GetEnvironmentVariable($name)
+            if ([string]::IsNullOrWhiteSpace($value)) { $missing += $name } else { $present += $name }
+          }
+          if ($present.Count -eq 0) {
             if ($env:REQUIRE_SIGNING -eq 'true') {
-              Write-Host "::error::the Windows signing credential group (WINDOWS_CERT_PFX_BASE64, WINDOWS_CERT_PASSWORD) is not configured but require_signing is true; refusing to publish an unsigned verifier release binary."
+              Write-Host "::error::the Windows Azure Trusted Signing credential group (AZURE_CLIENT_ID, AZURE_TENANT_ID, AZURE_SUBSCRIPTION_ID) is not configured but require_signing is true; refusing to publish an unsigned verifier release binary."
               exit 1
             }
-            Write-Host "::warning::the Windows signing credential group (WINDOWS_CERT_PFX_BASE64, WINDOWS_CERT_PASSWORD) is not configured; require_signing is false so the Windows verifier binary is published UNSIGNED."
+            Write-Host "::warning::the Windows Azure Trusted Signing credential group (AZURE_CLIENT_ID, AZURE_TENANT_ID, AZURE_SUBSCRIPTION_ID) is not configured; require_signing is false so the Windows verifier binary is published UNSIGNED."
+            Add-Content -Path $env:GITHUB_OUTPUT -Value 'sign=false'
             exit 0
           }
-          if (-not $hasPfx -or -not $hasPassword) {
-            Write-Host "::error::the Windows signing credential group is incomplete (WINDOWS_CERT_PFX_BASE64 present=$hasPfx, WINDOWS_CERT_PASSWORD present=$hasPassword); refusing a half-configured credential rather than publishing unsigned or signing with a partial credential."
+          if ($missing.Count -gt 0) {
+            Write-Host "::error::the Windows Azure Trusted Signing credential group is incomplete (missing: $($missing -join ', ')); refusing a half-configured credential rather than publishing unsigned or signing with a partial credential."
             exit 1
           }
+          Add-Content -Path $env:GITHUB_OUTPUT -Value 'sign=true'
+          Write-Host 'The Windows Azure Trusted Signing credential group is complete; the binary will be signed.'
+
+      - name: Log in to Azure (OIDC)
+        if: matrix.os_name == 'windows' && steps.windows-signing-gate.outputs.sign == 'true'
+        uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+
+      - name: Sign the Windows binary with Azure Trusted Signing
+        if: matrix.os_name == 'windows' && steps.windows-signing-gate.outputs.sign == 'true'
+        uses: Azure/trusted-signing-action@c7ab2a863ab5f9a846ddb8265964877ef296ee82 # v2.0.0
+        with:
+          endpoint: https://eus.codesigning.azure.net/
+          signing-account-name: farnasigning
+          certificate-profile-name: farna-public-trust
+          files-folder: dist/release
+          file-digest: SHA256
+          timestamp-rfc3161: http://timestamp.acs.microsoft.com
+          timestamp-digest: SHA256
+
+      - name: Verify the Windows Authenticode signature
+        if: matrix.os_name == 'windows' && steps.windows-signing-gate.outputs.sign == 'true'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
           $binary = (Resolve-Path -LiteralPath $env:BINARY_PATH).Path
           if (-not (Test-Path -LiteralPath $binary -PathType Leaf)) {
             throw "built Windows verifier binary not found at $binary"
           }
-          $signtool = Get-Command signtool.exe -ErrorAction SilentlyContinue | Select-Object -First 1 -ExpandProperty Source
-          if (-not $signtool) {
-            $kits = Join-Path ${env:ProgramFiles(x86)} 'Windows Kits\10\bin'
-            $candidates = @(Get-ChildItem -Path $kits -Recurse -Filter signtool.exe -ErrorAction SilentlyContinue | Where-Object { $_.FullName -match '\\x64\\signtool\.exe$' } | Sort-Object FullName -Descending)
-            if ($candidates.Count -eq 0) {
-              throw "signtool.exe was not found on this runner; cannot sign the Windows verifier binary"
-            }
-            $signtool = $candidates[0].FullName
+          $signature = Get-AuthenticodeSignature -LiteralPath $binary
+          if (-not $signature.SignerCertificate) {
+            throw "Get-AuthenticodeSignature reports no signer certificate (status $($signature.Status)) for $binary"
           }
-          $workDir = Join-Path $env:RUNNER_TEMP ("farna-verifier-sign-" + [guid]::NewGuid().ToString("N"))
-          New-Item -ItemType Directory -Path $workDir | Out-Null
-          $pfxPath = Join-Path $workDir 'codesign.pfx'
-          $thumbprint = $null
-          $securePassword = $null
-          try {
-            [IO.File]::WriteAllBytes($pfxPath, [Convert]::FromBase64String($pfxBase64))
-            $securePassword = ConvertTo-SecureString -String $pfxPassword -AsPlainText -Force
-            $cert = Import-PfxCertificate -FilePath $pfxPath -CertStoreLocation 'Cert:\CurrentUser\My' -Password $securePassword
-            $thumbprint = $cert.Thumbprint
-            if ([string]::IsNullOrWhiteSpace($thumbprint)) {
-              throw "Import-PfxCertificate returned no thumbprint; cannot select the signing certificate"
-            }
-            $pfxPassword = $null
-            $pfxBase64 = $null
-            & $signtool sign /sha1 $thumbprint /fd SHA256 /tr 'https://timestamp.digicert.com' /td SHA256 $binary
-            if ($LASTEXITCODE -ne 0) { throw "signtool sign failed with exit code $LASTEXITCODE" }
-            & $signtool verify /pa /v $binary
-            if ($LASTEXITCODE -ne 0) { throw "signtool verify failed with exit code $LASTEXITCODE" }
-            $signature = Get-AuthenticodeSignature -LiteralPath $binary
-            if ($signature.Status -ne 'Valid') { throw "Get-AuthenticodeSignature reports $($signature.Status) for $binary" }
-            Write-Host "Windows verifier binary signed and verified (Authenticode status $($signature.Status))."
-          } finally {
-            if ($null -ne $securePassword) { $securePassword.Dispose() }
-            if ($thumbprint) { Remove-Item -Path "Cert:\CurrentUser\My\$thumbprint" -Force -ErrorAction SilentlyContinue }
-            Remove-Item -LiteralPath $workDir -Recurse -Force -ErrorAction SilentlyContinue
+          if ($signature.Status -ne 'Valid') {
+            throw "Get-AuthenticodeSignature reports $($signature.Status) for $binary"
           }
+          Write-Host "Windows verifier binary signed with Azure Trusted Signing and verified (Authenticode status $($signature.Status), signer $($signature.SignerCertificate.Subject))."
 
-      # FAR-3262: macOS Developer ID signing and notarization; secrets
-      # MACOS_DEVELOPER_ID_P12_BASE64, MACOS_DEVELOPER_ID_P12_PASSWORD,
-      # MACOS_NOTARY_APPLE_ID, MACOS_NOTARY_TEAM_ID and MACOS_NOTARY_PASSWORD.
+      # FAR-3448: macOS Developer ID signing and notarization reuses the
+      # repository's existing credentials and mechanism (the same names and
+      # steps macos-installer.yml uses): the Developer ID certificate secrets
+      # MACOS_DEVELOPER_ID_CERTIFICATE_P12 and
+      # MACOS_DEVELOPER_ID_CERTIFICATE_PASSWORD, plus the notary API key secrets
+      # MACOS_NOTARY_API_KEY_P8, MACOS_NOTARY_KEY_ID and MACOS_NOTARY_ISSUER_ID.
       # The group is gated as a group: all five empty => fail loudly when
       # require_signing is true (verifier-release), or loud warning and
       # unsigned/un-notarized when require_signing is false (PR CI); any present
       # with the rest empty => fail loudly in both modes; all present => sign,
-      # verify and notarize (status must be Accepted) or fail the job.
+      # verify and notarize with the notary API key (status must be Accepted) or
+      # fail the job on any signing or verification error.
       #
-      # Credential handling: the P12 bytes are decoded from an environment
-      # variable inside a Python process, never placed on a command line. Two
-      # tools only accept a passphrase as an argument, so a minimised residual
-      # exposure remains on this ephemeral runner: `security import -P` takes the
-      # P12 passphrase and `xcrun notarytool submit --password` takes the
-      # app-specific password. The temporary keychain and P12 are deleted on
-      # exit (including failure).
+      # Credential handling: the P12 and notary API key bytes are decoded from
+      # environment variables inside a Python process, never placed on a command
+      # line. Two tools still accept material as an argument, so a minimised
+      # residual exposure remains on this ephemeral runner: `security import -P`
+      # takes the P12 passphrase and `xcrun notarytool submit --key` takes the
+      # notary key file path. The temporary keychain, P12 and notary key are
+      # deleted on exit (including failure).
       #
       # Entitlements: a PyInstaller one-file executable unpacks its collected
       # libraries to a temporary directory and loads them at run time; the
@@ -303,25 +326,25 @@ jobs:
         if: matrix.os_name == 'macos'
         shell: bash
         env:
-          MACOS_DEVELOPER_ID_P12_BASE64: ${{ secrets.MACOS_DEVELOPER_ID_P12_BASE64 }}
-          MACOS_DEVELOPER_ID_P12_PASSWORD: ${{ secrets.MACOS_DEVELOPER_ID_P12_PASSWORD }}
-          MACOS_NOTARY_APPLE_ID: ${{ secrets.MACOS_NOTARY_APPLE_ID }}
-          MACOS_NOTARY_TEAM_ID: ${{ secrets.MACOS_NOTARY_TEAM_ID }}
-          MACOS_NOTARY_PASSWORD: ${{ secrets.MACOS_NOTARY_PASSWORD }}
+          MACOS_DEVELOPER_ID_CERTIFICATE_P12: ${{ secrets.MACOS_DEVELOPER_ID_CERTIFICATE_P12 }}
+          MACOS_DEVELOPER_ID_CERTIFICATE_PASSWORD: ${{ secrets.MACOS_DEVELOPER_ID_CERTIFICATE_PASSWORD }}
+          MACOS_NOTARY_API_KEY_P8: ${{ secrets.MACOS_NOTARY_API_KEY_P8 }}
+          MACOS_NOTARY_KEY_ID: ${{ secrets.MACOS_NOTARY_KEY_ID }}
+          MACOS_NOTARY_ISSUER_ID: ${{ secrets.MACOS_NOTARY_ISSUER_ID }}
           REQUIRE_SIGNING: ${{ inputs.require_signing }}
         run: |
           set -euo pipefail
-          macos_secrets=(MACOS_DEVELOPER_ID_P12_BASE64 MACOS_DEVELOPER_ID_P12_PASSWORD MACOS_NOTARY_APPLE_ID MACOS_NOTARY_TEAM_ID MACOS_NOTARY_PASSWORD)
+          macos_secrets=(MACOS_DEVELOPER_ID_CERTIFICATE_P12 MACOS_DEVELOPER_ID_CERTIFICATE_PASSWORD MACOS_NOTARY_API_KEY_P8 MACOS_NOTARY_KEY_ID MACOS_NOTARY_ISSUER_ID)
           has_any=0
           for name in "${macos_secrets[@]}"; do
             if [ -n "${!name:-}" ]; then has_any=1; fi
           done
           if [ "$has_any" -eq 0 ]; then
             if [ "${REQUIRE_SIGNING}" = "true" ]; then
-              echo "::error::the macOS signing credential group (MACOS_DEVELOPER_ID_P12_BASE64, MACOS_DEVELOPER_ID_P12_PASSWORD, MACOS_NOTARY_APPLE_ID, MACOS_NOTARY_TEAM_ID, MACOS_NOTARY_PASSWORD) is not configured but require_signing is true; refusing to publish an unsigned verifier release binary."
+              echo "::error::the macOS signing credential group (MACOS_DEVELOPER_ID_CERTIFICATE_P12, MACOS_DEVELOPER_ID_CERTIFICATE_PASSWORD, MACOS_NOTARY_API_KEY_P8, MACOS_NOTARY_KEY_ID, MACOS_NOTARY_ISSUER_ID) is not configured but require_signing is true; refusing to publish an unsigned verifier release binary."
               exit 1
             fi
-            echo "::warning::the macOS signing credential group (MACOS_DEVELOPER_ID_P12_BASE64, MACOS_DEVELOPER_ID_P12_PASSWORD, MACOS_NOTARY_APPLE_ID, MACOS_NOTARY_TEAM_ID, MACOS_NOTARY_PASSWORD) is not configured; require_signing is false so the macOS verifier binary is published UNSIGNED and NOT NOTARIZED."
+            echo "::warning::the macOS signing credential group (MACOS_DEVELOPER_ID_CERTIFICATE_P12, MACOS_DEVELOPER_ID_CERTIFICATE_PASSWORD, MACOS_NOTARY_API_KEY_P8, MACOS_NOTARY_KEY_ID, MACOS_NOTARY_ISSUER_ID) is not configured; require_signing is false so the macOS verifier binary is published UNSIGNED and NOT NOTARIZED."
             exit 0
           fi
           for name in "${macos_secrets[@]}"; do
@@ -355,14 +378,17 @@ jobs:
           }
           trap cleanup EXIT
           p12="${work_dir}/developer-id.p12"
-          python3 - "$p12" <<'PY'
+          notary_key="${work_dir}/notary-api-key.p8"
+          python3 - "$p12" "$notary_key" <<'PY'
           import base64
           import os
           import pathlib
           import sys
 
-          pathlib.Path(sys.argv[1]).write_bytes(base64.b64decode(os.environ["MACOS_DEVELOPER_ID_P12_BASE64"]))
+          pathlib.Path(sys.argv[1]).write_bytes(base64.b64decode(os.environ["MACOS_DEVELOPER_ID_CERTIFICATE_P12"]))
+          pathlib.Path(sys.argv[2]).write_bytes(base64.b64decode(os.environ["MACOS_NOTARY_API_KEY_P8"]))
           PY
+          chmod 600 "$notary_key"
           security create-keychain -p "$keychain_password" "$keychain"
           security set-keychain-settings -lut 21600 "$keychain"
           security unlock-keychain -p "$keychain_password" "$keychain"
@@ -371,7 +397,7 @@ jobs:
           existing_keychains="$(security list-keychains -d user | tr -d '"')"
           # shellcheck disable=SC2086 # keychain paths are newline-listed paths without spaces
           security list-keychains -d user -s "$keychain" $existing_keychains
-          security import "$p12" -P "$MACOS_DEVELOPER_ID_P12_PASSWORD" -A -t cert -f pkcs12 -k "$keychain"
+          security import "$p12" -P "$MACOS_DEVELOPER_ID_CERTIFICATE_PASSWORD" -A -t cert -f pkcs12 -k "$keychain"
           security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$keychain_password" "$keychain" >/dev/null
           rm -f "$p12"
           identity="$(security find-identity -v -p codesigning "$keychain" | sed -n 's/^[[:space:]]*[0-9]*) [0-9A-F]* "\(Developer ID Application: .*\)"$/\1/p' | head -n 1)"
@@ -393,9 +419,9 @@ jobs:
           ditto -c -k "$binary" "$archive"
           submission="${work_dir}/notarytool.json"
           xcrun notarytool submit "$archive" \
-            --apple-id "$MACOS_NOTARY_APPLE_ID" \
-            --team-id "$MACOS_NOTARY_TEAM_ID" \
-            --password "$MACOS_NOTARY_PASSWORD" \
+            --key "$notary_key" \
+            --key-id "$MACOS_NOTARY_KEY_ID" \
+            --issuer "$MACOS_NOTARY_ISSUER_ID" \
             --wait --output-format json > "$submission"
           python3 - "$submission" <<'PY'
           import json

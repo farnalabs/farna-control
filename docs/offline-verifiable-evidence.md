@@ -591,18 +591,33 @@ you need it.
 The verifier release requires an operator to create the GitHub Environment
 `verifier-release` restricted to the `main` branch, with required reviewers set
 (required reviewers are mandatory: a release must pause for human approval
-before any job in the environment starts), and to store the seven Windows and
-macOS platform signing credentials there as environment secrets (Windows:
-`WINDOWS_CERT_PFX_BASE64` and `WINDOWS_CERT_PASSWORD`; macOS:
-`MACOS_DEVELOPER_ID_P12_BASE64`, `MACOS_DEVELOPER_ID_P12_PASSWORD`,
-`MACOS_NOTARY_APPLE_ID`, `MACOS_NOTARY_TEAM_ID` and `MACOS_NOTARY_PASSWORD`).
-`MINISIGN_SECRET_KEY` remains repository-scoped today: the product release
-workflows read it there and those files are deliberately untouched, so the
-environment protects the platform signing credentials; moving the shared key
-into a protected environment for every release workflow is a separate
-follow-up. Because the environment is restricted to the `main` branch, a
-same-repo pull request (whose ref is not `main`) cannot reach its secrets even
-if it edits its workflow file to name the environment.
+before any job in the environment starts). That environment is the approval
+gate. No new signing credentials are needed: the verifier release reuses the
+repository's existing release signing credentials, the same repository secrets
+the product release workflows read. Windows signing uses Azure Trusted Signing
+through OIDC federation with `AZURE_CLIENT_ID`, `AZURE_TENANT_ID` and
+`AZURE_SUBSCRIPTION_ID` (the `Azure/trusted-signing-action` call mirrors the
+product signing workflows: endpoint `https://eus.codesigning.azure.net/`,
+signing account `farnasigning` and certificate profile `farna-public-trust`).
+macOS signing and notarization use the Developer ID certificate secrets
+`MACOS_DEVELOPER_ID_CERTIFICATE_P12` and
+`MACOS_DEVELOPER_ID_CERTIFICATE_PASSWORD` plus the notary API key secrets
+`MACOS_NOTARY_API_KEY_P8`, `MACOS_NOTARY_KEY_ID` and `MACOS_NOTARY_ISSUER_ID`.
+`MINISIGN_SECRET_KEY` is likewise repository-scoped today, like the product
+release workflows. The signing credentials are shared repository secrets today;
+moving shared secrets into a protected environment for every release workflow is
+tracked under FAR-3432.
+
+A verifier release also publishes the standalone `farna-verifier` wheel to PyPI,
+versioned by the same `TOOL_VERSION`: the wheel is built from
+`packaging/farna-verifier` at the verified commit SHA (never the mutable tag),
+checked with `twine check`, skipped with a clear message when that version is
+already on PyPI, published with the pinned `pypa/gh-action-pypi-publish` action
+and the repository secret `PYPI_TOKEN` (with PEP 740 attestations disabled while
+that token is the publisher; trusted publishing is tracked under FAR-3011), and
+then verified against the published file set and SHA-256 digests. The publish
+job uses the `pypi` environment, the same environment the product PyPI publish
+job uses.
 
 Recommended hardening: add a repository tag ruleset (or immutable releases)
 blocking force-push and deletion of `refs/tags/verifier-v*`. That ruleset is the
