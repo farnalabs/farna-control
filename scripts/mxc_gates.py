@@ -1010,9 +1010,9 @@ def cmd_verify_artefacts(args: argparse.Namespace) -> int:
     platforms = selected_platforms(pin, args.platforms)
 
     failures: list[str] = []
+    allow_flat_root = len(platforms) == 1
     for platform in platforms:
-        candidates = [root / platform["id"], root / f"mxc-{platform['id']}"]
-        directory = next((path for path in candidates if path.is_dir()), None)
+        directory = _artefact_directory(root, platform, allow_flat_root=allow_flat_root)
         if directory is None:
             failures.append(f"no downloaded artefact directory for {platform['id']} under {root} (looked for {platform['id']} and mxc-{platform['id']})")
             continue
@@ -1023,6 +1023,28 @@ def cmd_verify_artefacts(args: argparse.Namespace) -> int:
         return EXIT_GATE_FAILED
     print(f"artefact contract ok: {len(platforms)} platforms match the pin ({pin['commit']}); re-ran provider_def, component, endpoint and licence gates on the downloaded bytes")
     return EXIT_OK
+
+
+def _artefact_directory(root: Path, platform: dict[str, Any], *, allow_flat_root: bool = False) -> Path | None:
+    """Locate one platform's artefact directory under ``root``.
+
+    A multi-artefact download (the standalone build verifies every platform)
+    extracts each artefact into ``<root>/mxc-<platform>/`` (or ``<root>/<platform>/``).
+    The artifact action flattens a download when it matches exactly one
+    artefact, so a single-platform caller is also allowed to point at a flat
+    directory whose root carries ``build-info.json`` directly; the manifest
+    identity check then proves it is that platform's artefact.
+    """
+    candidates = [root / platform["id"], root / f"mxc-{platform['id']}"]
+    if allow_flat_root:
+        candidates.append(root)
+    for path in candidates:
+        if not path.is_dir():
+            continue
+        if path == root and not (path / _BUILD_INFO_NAME).is_file():
+            continue
+        return path
+    return None
 
 
 def _artefact_subjects(platform: dict[str, Any], directory: Path) -> list[Path]:
@@ -1062,9 +1084,9 @@ def cmd_attest_subjects(args: argparse.Namespace) -> int:
     if args.platform and args.platforms:
         raise PinError("--platform and --platforms are mutually exclusive")
     platforms = [platform_by_id(pin, args.platform)] if args.platform else selected_platforms(pin, args.platforms)
+    allow_flat_root = len(platforms) == 1
     for platform in platforms:
-        candidates = [root / platform["id"], root / f"mxc-{platform['id']}"]
-        directory = next((path for path in candidates if path.is_dir()), None)
+        directory = _artefact_directory(root, platform, allow_flat_root=allow_flat_root)
         if directory is None:
             raise PinError(f"no artefact directory for {platform['id']} under {root}")
         for subject in _artefact_subjects(platform, directory):
