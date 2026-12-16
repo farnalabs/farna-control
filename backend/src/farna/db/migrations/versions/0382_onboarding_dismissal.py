@@ -44,7 +44,7 @@ Drops the table (and its policy/index). **DATA LOSS** for every dismissal
 recorded after this migration, and the legacy reset is not reversible.
 
 Revision ID: 0382_onboarding_dismissal
-Revises: 0380_pipeline_create_idempotency
+Revises: 0381_runs_admission_deferred
 Create Date: 2026-12-14
 """
 
@@ -54,7 +54,7 @@ import sqlalchemy as sa
 from alembic import op
 
 revision: str = "0382_onboarding_dismissal"
-down_revision: str | None = "0380_pipeline_create_idempotency"
+down_revision: str | None = "0381_runs_admission_deferred"
 branch_labels = None
 depends_on = None
 
