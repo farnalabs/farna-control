@@ -23,10 +23,11 @@ database is ahead of it, that the previous image boots against the new schema an
 skips the migration it does not own, and that readiness degrades but stays ready.
 The boot guard now reports the release distance (direction, how many releases,
 and the recovery guidance) and always proceeds; the Compose, supervisor and Fly
-release entrypoints skip the migration when the database is ahead; and readiness
-exposes a degraded-only `schema_alignment` sub-check reporting the same distance.
-A shape-specific gap that still remains is named where it applies, so a
-target-state note is never read as a description of today.
+release entrypoints, the Helm migration Job and the application lifespan (native
+bundle and bare uvicorn) skip the migration when the database is ahead; and
+readiness exposes a degraded-only `schema_alignment` sub-check reporting the same
+distance. A shape-specific gap that still remains is named where it applies, so
+a target-state note is never read as a description of today.
 
 ## Before you start (all shapes)
 
@@ -246,7 +247,7 @@ manual. If `FARNA_CONTROL_DEPLOY_DRAIN_TOKEN` is unset, the endpoint answers
 |---|---|---|
 | Helm | The chart's pre-install/pre-upgrade migration Job (`deploy/helm/farna-control/templates/migration-job.yaml`, enabled by default via `migration.enabled`) | Once, before any workload rolls. The Job runs `bootstrap_role` and `alembic upgrade heads`, and every workload sets `FARNA_CONTROL_SKIP_BOOT_MIGRATION=1` so backend pods do not migrate. When the database is ahead the Job asks the alignment reporter in report mode, skips the migration and exits 0 |
 | Compose | The all-in-one container's entrypoint | On container start: `bootstrap_role`, the alignment report (skips the migration when the database is ahead), the snapshot when one is needed, then `alembic upgrade heads` |
-| Native bundle | The new bundle's boot lifespan | After the verified snapshot and the stop-and-swap |
+| Native bundle | The new bundle's boot lifespan | After the verified snapshot and the stop-and-swap. The lifespan consults the alignment state in-process and skips the migration when the database is ahead of this image (ADR 072 Decision 3) |
 | Fly | The `[release]` command (`deploy/fly/release.sh`) | Once per deploy, before any machine boots. It skips the migration and exits 0 when the database is ahead of this image (ADR 072 Decision 3). The boot entrypoint skips when the database is already at head and keeps a bounded fallback for a behind database |
 
 The migrations are **expand-only in the deploy window**. A rolling upgrade runs
@@ -315,11 +316,13 @@ previous-release image boots and serves the newer schema. Readiness reports
 sustained unreadable release identity degrades and only escalates to unavailable
 after the ADR 043 grace tier. The launcher preflight stays fail-closed when the
 live state is unreadable, not on readable skew. The Fly per-machine entrypoint
-also asks the reporter in report mode and skips its fallback migration on ahead
-(closing part of FAR-3349), so Fly rollback boots too. Remaining shape-specific
-gap: the native bundle's boot lifespan migration path still runs
-`alembic upgrade heads` against an ahead database, so a native rollback still
-fails there; Compose, Helm and Fly rollback boots.
+also asks the reporter in report mode and skips its fallback migration on ahead,
+so Fly rollback boots too. The application lifespan (the native bundle and bare
+uvicorn) consults the same alignment report in-process and skips `alembic upgrade
+heads` when the database is ahead (FAR-3349), and honours
+`FARNA_CONTROL_SKIP_BOOT_MIGRATION` so a Helm pod never migrates itself; every
+shape now rolls back by booting the previous image against the newer schema and
+serving it.
 
 The supported claim is the **adjacent rollover**: the previous release serving
 the new schema. That is the only distance rehearsed. Beyond it the result is
@@ -345,10 +348,10 @@ This is the state a failed migration leaves behind, and what to do from it.
 - The previous release is either **still serving** (Helm and Fly, where the old
   instance is normally kept until the new one is ready) or **stopped** (Compose
   and native, which stop the old application before starting the new one). A
-  previous-release container that is forced to restart against the newer schema
-  now boots and skips its migration (ADR 072, FAR-3205); on the container shapes
-  it serves the newer schema. Native and Fly worker-group restarts remain a
-  documented gap (see [rollback and recovery](#rollback-and-recovery-roll-forward-never-downgrade)).
+  previous-release image that is forced to restart against the newer schema now
+  boots, skips its migration (ADR 072, FAR-3205) and serves the newer schema on
+  every shape; the native lifespan and the Fly worker-group entrypoint both skip
+  on ahead (FAR-3349).
 
 **Check these, in this order.**
 
@@ -751,8 +754,8 @@ migration work. Fly takes no pre-upgrade snapshot, and there is no switch to
 enable one: a schema-changing Fly deploy needs an out-of-band backup first. The
 boot entrypoint keeps a bounded unguarded fallback migration if its at-head probe
 reports the database behind; it asks the alignment reporter in report mode and
-skips that fallback when the database is ahead (ADR 072 Decision 3, part of
-FAR-3349), so a Fly rollback boots and serves the existing schema.
+skips that fallback when the database is ahead (ADR 072 Decision 3, FAR-3349), so
+a Fly rollback boots and serves the existing schema.
 
 1. **Run the preflight** from the target release against the live database.
    Proxy the database and point the target release's CLI at it:
