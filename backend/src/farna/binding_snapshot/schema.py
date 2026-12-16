@@ -216,6 +216,15 @@ class SlotBindingSnapshot:
     binding_config: Mapping[str, Any] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
+        self._validate_slot_and_scalars()
+        self._validate_capabilities()
+        self._validate_provenance()
+        self._validate_model_identity_exclusivity()
+        if not isinstance(self.binding_config, Mapping):
+            raise BindingSnapshotValidationError("Slot snapshot binding_config must be a mapping.")
+        object.__setattr__(self, "model_identity_provenance", dict(self.model_identity_provenance))
+
+    def _validate_slot_and_scalars(self) -> None:
         if self.slot not in BINDING_SNAPSHOT_SLOT_VALUES:
             raise BindingSnapshotValidationError(f"Unknown binding snapshot slot '{self.slot}'.")
         for name in ("contract_version", "adapter_identifier", "adapter_version"):
@@ -226,6 +235,8 @@ class SlotBindingSnapshot:
             value = getattr(self, name)
             if not isinstance(value, str) or _DIGEST_RE.fullmatch(value) is None:
                 raise BindingSnapshotValidationError(f"Slot snapshot field '{name}' must be a sha256 digest.")
+
+    def _validate_capabilities(self) -> None:
         if not isinstance(self.resolved_capabilities, tuple):
             raise BindingSnapshotValidationError("Slot snapshot resolved_capabilities must be a tuple.")
         if any(not isinstance(capability, str) or not capability.strip() for capability in self.resolved_capabilities):
@@ -234,6 +245,8 @@ class SlotBindingSnapshot:
             raise BindingSnapshotValidationError("Slot snapshot resolved_capabilities must not contain duplicates.")
         if not isinstance(self.capability_deltas, tuple):
             raise BindingSnapshotValidationError("Slot snapshot capability_deltas must be a tuple.")
+
+    def _validate_provenance(self) -> None:
         if not isinstance(self.model_identity_provenance, Mapping):
             raise BindingSnapshotValidationError("Slot snapshot model_identity_provenance must be a per-field provenance mapping.")
         provenance_keys = set(self.model_identity_provenance.keys())
@@ -245,6 +258,8 @@ class SlotBindingSnapshot:
             if not isinstance(provenance, SnapshotProvenance):
                 raise BindingSnapshotValidationError(f"Slot snapshot provenance for '{field_name}' must be a SnapshotProvenance.")
             self._validate_identity_field(field_name, values, provenance)
+
+    def _validate_model_identity_exclusivity(self) -> None:
         if self.slot != "model_endpoint" and any(
             (
                 self.model_requested_classes,
@@ -254,9 +269,6 @@ class SlotBindingSnapshot:
             )
         ):
             raise BindingSnapshotValidationError("Only the model_endpoint slot snapshots may carry model identity values.")
-        if not isinstance(self.binding_config, Mapping):
-            raise BindingSnapshotValidationError("Slot snapshot binding_config must be a mapping.")
-        object.__setattr__(self, "model_identity_provenance", dict(self.model_identity_provenance))
 
     @staticmethod
     def _validate_identity_field(field_name: str, values: Any, provenance: SnapshotProvenance) -> None:
