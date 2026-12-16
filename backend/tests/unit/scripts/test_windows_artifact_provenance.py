@@ -813,6 +813,21 @@ def test_staged_launcher_help_check_flattens_multiline_output(workflow_source: s
     assert "$help -notmatch" not in step
 
 
+def test_build_launcher_help_check_flattens_multiline_output(build_script_source: str) -> None:
+    """build-launcher.ps1's staged --help gate flattens output before matching (FAR-2346).
+
+    ``Test-WindowsStagedRuntime`` runs ``--help`` and the same array-``-notmatch``
+    bug applies: without flattening, any multi-line help output makes the gate
+    throw even when every line is fine. Mirror the workflow assertion.
+    """
+    start = build_script_source.index("function Test-WindowsStagedRuntime")
+    end = build_script_source.index("function Save-ProcessEnvVar", start)
+    function = build_script_source[start:end]
+    assert '$helpText = $help -join "`n"' in function
+    assert "($helpText -notmatch 'Usage')" in function
+    assert "$help -notmatch" not in function
+
+
 def test_manifest_round_trip(tmp_path: Path, workflow_source: str) -> None:
     manifest_step = workflow_step_run(workflow_source, "Create manifest and payload archive")
     # Every manifest field must be sourced from a pin, a verified download or the
