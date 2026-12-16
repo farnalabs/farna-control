@@ -30,10 +30,12 @@ launcher's shim routes the runs worker through here.
 Windows has no ``execv*`` image replacement: CPython's ``os.execvpe`` path
 crashes with an access violation (``0xC0000005``), so on Windows the wrapper
 runs the exact same SAQ argv as a child process via ``subprocess.call`` and
-exits with the child's return code. The wrapper process stays alive as the
-child's parent; the supervisor's Job Object tears down the process tree, and
-the SAQ worker watches the declared parent (this shim's PID) with its portable
-parent watcher, so the backstop still holds.
+exits with the child's return code. The launcher spawns Windows children
+unwrapped (no child shim; see
+:func:`farna.launcher.supervisor.child_shim_argv`), and no SAQ worker calls
+:func:`farna.launcher.parent_liveness.watch_parent`. Teardown of the process
+tree on Windows is owned by the launcher's kill-on-close Job Object; the
+wrapper stays alive as the child's parent and forwards its exit code.
 """
 
 from __future__ import annotations
@@ -85,9 +87,10 @@ def main(argv: list[str] | None = None) -> None:
     saq_command = saq_argv(args, executable=sys.executable)
     if is_windows():
         # Windows has no execv*: stay alive as the parent and forward the exit
-        # code. The supervisor's Job Object tears down the tree, and the SAQ
-        # worker watches this shim's PID (FARNA_CONTROL_SUPERVISED_PARENT).
-        # Fixed argv, never through a shell.
+        # code. Windows children are spawned unwrapped (no child shim), and no
+        # SAQ worker calls watch_parent: teardown of the process tree is owned
+        # by the launcher's kill-on-close Job Object. Fixed argv, never through
+        # a shell.
         rc = subprocess.call(saq_command, env=dict(os.environ))  # noqa: S603
         raise SystemExit(rc)
     # argv is built here and never passed through a shell.
