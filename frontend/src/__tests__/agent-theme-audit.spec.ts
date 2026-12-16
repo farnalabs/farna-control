@@ -67,7 +67,7 @@ vi.mock('../stores/planStore', () => ({
 }))
 
 import AdminAuditView from '../views/AdminAuditView.vue'
-import AdminFeatureFlagsView from '../views/AdminFeatureFlagsView.vue'
+import AdminFeaturesView from '../views/AdminFeaturesView.vue'
 import AdminSpendLimitsView from '../views/AdminSpendLimitsView.vue'
 import AdminUsersView from '../views/AdminUsersView.vue'
 import DashboardView from '../views/DashboardView.vue'
@@ -91,7 +91,7 @@ import VariantCompareView from '../views/VariantCompareView.vue'
 
 const viewModules: Record<string, Component> = {
   AdminAuditView,
-  AdminFeatureFlagsView,
+  AdminFeaturesView,
   AdminSpendLimitsView,
   AdminUsersView,
   DashboardView,
