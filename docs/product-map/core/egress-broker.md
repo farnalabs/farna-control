@@ -29,7 +29,7 @@ token for each run. The job container receives only that token; provider
 credentials are sealed inside the authenticated-encryption token payload and
 stay host-side — they never enter the container environment, mounted files or
 visible configuration. The production consumer is the control-plane proxy
-route ``POST /api/v1/egress/broker/{run_id}/proxy/{upstream_path:path}``: it
+route ``POST /api/v1/egress/broker/{run_id}/proxy/{credential_env}/{upstream_path:path}``: it
 verifies the presented token against the run, the ``model-egress`` audience
 and expiry, resolves the host-side credential and injects it on the outbound
 upstream request. Token verification denies reuse from another run, from the

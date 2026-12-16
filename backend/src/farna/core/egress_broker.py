@@ -79,8 +79,6 @@ PROVIDER_UPSTREAM_URLS: dict[str, str] = {
     "FARNA_CONTROL_OPENCODE_API_KEY": "https://opencode.ai/zen/go/v1",
     "OPENAI_API_KEY": "https://api.openai.com/v1",
     "ANTHROPIC_API_KEY": "https://api.anthropic.com/v1",
-    "GEMINI_API_KEY": "https://generativelanguage.googleapis.com/v1beta",
-    "GOOGLE_API_KEY": "https://generativelanguage.googleapis.com/v1beta",
     "OPENROUTER_API_KEY": "https://openrouter.ai/api/v1",
     "DEEPSEEK_API_KEY": "https://api.deepseek.com/v1",
     "GROQ_API_KEY": "https://api.groq.com/openai/v1",
@@ -89,7 +87,6 @@ PROVIDER_UPSTREAM_URLS: dict[str, str] = {
     "FIREWORKS_API_KEY": "https://api.fireworks.ai/inference/v1",
     "XAI_API_KEY": "https://api.x.ai/v1",
     "GROK_API_KEY": "https://api.x.ai/v1",
-    "PERPLEXITY_API_KEY": "https://api.perplexity.ai",
 }
 
 #: OpenCode provider ids configured to route through the broker for each bound
@@ -99,8 +96,6 @@ PROVIDER_OPENCODE_IDS: dict[str, tuple[str, ...]] = {
     "FARNA_CONTROL_OPENCODE_API_KEY": ("opencode-go", "opencode"),
     "OPENAI_API_KEY": ("openai",),
     "ANTHROPIC_API_KEY": ("anthropic",),
-    "GEMINI_API_KEY": ("google",),
-    "GOOGLE_API_KEY": ("google",),
     "OPENROUTER_API_KEY": ("openrouter",),
     "DEEPSEEK_API_KEY": ("deepseek",),
     "GROQ_API_KEY": ("groq",),
@@ -109,7 +104,6 @@ PROVIDER_OPENCODE_IDS: dict[str, tuple[str, ...]] = {
     "FIREWORKS_API_KEY": ("fireworks",),
     "XAI_API_KEY": ("xai",),
     "GROK_API_KEY": ("xai",),
-    "PERPLEXITY_API_KEY": ("perplexity",),
 }
 
 DEFAULT_EGRESS_TOKEN_TTL_SECONDS = 900
@@ -714,6 +708,7 @@ def resolve_egress_broker_base_url(provider_type: str | None = None) -> str:
     the host gateway) so the container reaches the control plane.
     """
     resolved = ""
+    explicit = ""
     try:
         from farna.core.runtime_config.key_bridge import get_public_url
         from farna.settings import get_settings
@@ -723,6 +718,8 @@ def resolve_egress_broker_base_url(provider_type: str | None = None) -> str:
         resolved = explicit or str(get_public_url(settings) or "")
     except Exception:
         resolved = ""
+    if explicit:
+        return resolved.rstrip("/")
     if not resolved:
         resolved = os.environ.get("FARNA_CONTROL_PUBLIC_URL", "") or "http://localhost:8000"
     resolved = resolved.rstrip("/")
@@ -791,15 +788,18 @@ def build_opencode_egress_config(
     if not isinstance(providers, dict):
         providers = {}
         merged["provider"] = providers
-    base_url = f"{broker_proxy_base_url.rstrip('/')}/v1"
+    proxy_root = broker_proxy_base_url.rstrip("/")
+    provider_to_credential: dict[str, str] = {}
     if credential_env_names is None:
-        provider_ids: tuple[str, ...] = ("opencode-go", "opencode")
+        provider_to_credential = {"opencode-go": "OPENCODE_API_KEY", "opencode": "OPENCODE_API_KEY"}
     else:
-        matched: set[str] = set()
-        for name in credential_env_names:
-            matched.update(PROVIDER_OPENCODE_IDS.get(str(name), ()))
-        provider_ids = tuple(sorted(matched))
-    for provider_id in provider_ids:
+        names = {str(name) for name in credential_env_names}
+        ordered_names = [name for name in _CREDENTIAL_PRIORITY if name in names]
+        ordered_names.extend(sorted(name for name in names if name not in _CREDENTIAL_PRIORITY))
+        for name in ordered_names:
+            for provider_id in PROVIDER_OPENCODE_IDS.get(name, ()):
+                provider_to_credential.setdefault(provider_id, name)
+    for provider_id, credential_env in provider_to_credential.items():
         entry = providers.get(provider_id)
         if not isinstance(entry, dict):
             entry = {}
@@ -808,7 +808,7 @@ def build_opencode_egress_config(
         if not isinstance(options, dict):
             options = {}
             entry["options"] = options
-        options["baseURL"] = base_url
+        options["baseURL"] = f"{proxy_root}/{credential_env}/v1"
         options["apiKey"] = token
     return json.dumps(merged, separators=(",", ":"), sort_keys=True)
 

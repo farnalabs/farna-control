@@ -1,6 +1,6 @@
 """Control-plane egress broker consumer: mediated model-egress proxy.
 
-URL: ``POST /api/v1/egress/broker/{run_id}/proxy/{upstream_path:path}``
+URL: ``POST /api/v1/egress/broker/{run_id}/proxy/{credential_env}/{upstream_path:path}``
 
 Auth: the ``Authorization: Bearer <token>`` header carries the opaque,
 short-lived, per-run broker token minted by :mod:`farna.core.egress_broker`
@@ -35,7 +35,6 @@ from farna.core.egress_broker import (
     EgressTokenClaims,
     EgressTokenDeniedError,
     default_egress_broker,
-    select_provider_credential,
 )
 from farna.core.ssrf import pinned_async_client
 
@@ -45,6 +44,7 @@ router = APIRouter(prefix="/api/v1/egress/broker", tags=["egress-broker"])
 
 _UPSTREAM_TIMEOUT_SECONDS = 120.0
 _SAFE_UPSTREAM_PATH = re.compile(r"^[A-Za-z0-9._~:/-]+$")
+_SAFE_CREDENTIAL_SELECTOR = re.compile(r"^[A-Za-z0-9_]+$")
 
 
 def _extract_bearer_token(authorization: str | None) -> str:
@@ -135,27 +135,33 @@ async def _send_upstream_request(
 
 
 @router.post(
-    "/{run_id}/proxy/{upstream_path:path}",
+    "/{run_id}/proxy/{credential_env}/{upstream_path:path}",
     include_in_schema=False,
     dependencies=[Depends(audited_system("egress_broker_model_call_proxied", "run", actor_source="unauthenticated"))],
 )
 async def proxy_model_egress(
     run_id: str,
+    credential_env: str,
     upstream_path: str,
     request: Request,
     authorization: str | None = Header(default=None),
 ) -> StreamingResponse:
-    """Mediate one model call: verify the run token and inject the host credential."""
+    """Mediate one model call: verify the run token and inject the selected host credential."""
     _token, claims, credentials = _verify_broker_token(authorization, run_id=run_id)
     bind_audit_org(request, claims.org_id)
     bind_audit_actor_source(request, "egress_broker_token")
-    selected = select_provider_credential(credentials)
-    if selected is None:
+    if not _SAFE_CREDENTIAL_SELECTOR.match(credential_env) or credential_env not in PROVIDER_UPSTREAM_URLS:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="egress.broker_unsupported_credential_selector",
+        )
+    credential_value = credentials.get(credential_env, "")
+    if not credential_value:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail="egress.broker_unavailable: no host-side provider credential bound to token",
+            detail="egress.broker_unavailable: requested provider credential is not bound to this token",
         )
-    credential_name, credential_value = selected
+    credential_name = credential_env
     upstream_url = _upstream_url_for(credential_name, upstream_path, query=request.url.query)
     headers = _inject_provider_credential(request.headers, credential_name, credential_value)
     body = await request.body()

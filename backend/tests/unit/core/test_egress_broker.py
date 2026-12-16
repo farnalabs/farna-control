@@ -455,12 +455,12 @@ class TestProxyHelpers:
         assert parsed["provider"]["other"] == {"npm": "pkg"}
         for provider_id in ("opencode-go", "opencode"):
             options = parsed["provider"][provider_id]["options"]
-            assert options["baseURL"] == "http://broker.local/api/v1/egress/broker/r1/proxy/v1"
+            assert options["baseURL"] == "http://broker.local/api/v1/egress/broker/r1/proxy/OPENCODE_API_KEY/v1"
             assert options["apiKey"] == "fecb1_opaque"
 
         default_rendered = json.loads(build_opencode_egress_config(broker_proxy_base_url="http://broker.local/proxy", token="tok", existing_content="not-json"))
         assert default_rendered["provider"]["opencode-go"]["options"]["apiKey"] == "tok"
-        assert json.loads(build_opencode_egress_config(broker_proxy_base_url="http://b/proxy", token="t"))["provider"]["opencode"]["options"]["baseURL"] == "http://b/proxy/v1"
+        assert json.loads(build_opencode_egress_config(broker_proxy_base_url="http://b/proxy", token="t"))["provider"]["opencode"]["options"]["baseURL"] == "http://b/proxy/OPENCODE_API_KEY/v1"
 
         existing_provider_config = json.dumps(
             {
@@ -471,7 +471,7 @@ class TestProxyHelpers:
             }
         )
         overlaid = json.loads(build_opencode_egress_config(broker_proxy_base_url="http://b/proxy", token="new-token", existing_content=existing_provider_config))
-        assert overlaid["provider"]["opencode-go"]["options"] == {"baseURL": "http://b/proxy/v1", "extra": "kept", "apiKey": "new-token"}
+        assert overlaid["provider"]["opencode-go"]["options"] == {"baseURL": "http://b/proxy/OPENCODE_API_KEY/v1", "extra": "kept", "apiKey": "new-token"}
         assert overlaid["provider"]["opencode"]["options"]["apiKey"] == "new-token"
 
         openai_only = json.loads(
@@ -482,7 +482,7 @@ class TestProxyHelpers:
             )
         )
         assert set(openai_only["provider"]) == {"openai"}
-        assert openai_only["provider"]["openai"]["options"]["baseURL"] == "http://b/proxy/v1"
+        assert openai_only["provider"]["openai"]["options"]["baseURL"] == "http://b/proxy/OPENAI_API_KEY/v1"
 
         multi = json.loads(
             build_opencode_egress_config(
@@ -492,6 +492,8 @@ class TestProxyHelpers:
             )
         )
         assert set(multi["provider"]) == {"openai", "anthropic"}
+        assert multi["provider"]["openai"]["options"]["baseURL"] == "http://b/proxy/OPENAI_API_KEY/v1"
+        assert multi["provider"]["anthropic"]["options"]["baseURL"] == "http://b/proxy/ANTHROPIC_API_KEY/v1"
 
     def test_select_provider_credential_prefers_known_provider_names(self) -> None:
         selected = select_provider_credential(
@@ -512,8 +514,9 @@ class TestResolveBrokerBaseUrl:
 
         from farna.core import egress_broker as module
 
-        monkeypatch.setattr("farna.settings.get_settings", lambda: SimpleNamespace(egress_broker_url="http://broker.internal:9000", public_url="http://localhost:8000"))
-        assert module.resolve_egress_broker_base_url("e2b") == "http://broker.internal:9000"
+        monkeypatch.setattr("farna.settings.get_settings", lambda: SimpleNamespace(egress_broker_url="http://localhost:9000", public_url="http://localhost:8000"))
+        assert module.resolve_egress_broker_base_url("e2b") == "http://localhost:9000"
+        assert module.resolve_egress_broker_base_url("runner_docker") == "http://localhost:9000"
 
     def test_docker_loopback_public_url_rewrites_to_host_gateway(self, monkeypatch: pytest.MonkeyPatch) -> None:
         from types import SimpleNamespace

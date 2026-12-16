@@ -76,7 +76,7 @@ class AgentBindingResolutionError(RuntimeError):
 class LocalProviderBindingsRefusedError(RuntimeError):
     """The Local (host-subprocess) provider refused a bindings-carrying agent.
 
-    Mirrors the D7 hard-refusal posture: bindings inject standing host-env
+    Mirrors the D7 hard-refusal posture: bindings carry standing provider
     credentials, and the Local tier executes on the HOST process (no container
     isolation), so a Local profile without an explicit
     ``config_json.allow_runner_env_bindings`` opt-in MUST refuse at provision

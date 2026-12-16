@@ -163,7 +163,7 @@ def test_build_sandbox_envs_non_script_injects_github_pat_but_no_opencode_provid
     opencode_config = json.loads(env["OPENCODE_CONFIG_CONTENT"])
     options = opencode_config["provider"]["opencode-go"]["options"]
     assert options["apiKey"] == broker_token
-    assert options["baseURL"].endswith("/api/v1/egress/broker/run-3/proxy/v1")
+    assert options["baseURL"].endswith("/api/v1/egress/broker/run-3/proxy/FARNA_CONTROL_OPENCODE_API_KEY/v1")
     assert set(opencode_config["provider"]) == {"opencode-go", "opencode", "openai"}
     assert "host-opencode-key" not in env["OPENCODE_CONFIG_CONTENT"]
     assert "binding-key" not in env["OPENCODE_CONFIG_CONTENT"]

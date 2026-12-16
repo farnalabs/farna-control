@@ -187,7 +187,7 @@ PRE_AUTH_API_ROUTES: Final[tuple[PreAuthRoute, ...]] = (
     # -- Shared-secret channels: the credential is a signature/token in the
     #    request, not a session. Source: EXEMPT + each route module's docstring.
     PreAuthRoute("POST", "/api/v1/deployment/drain", "deploy drain control (shared-secret Bearer token, FARNA_CONTROL_DEPLOY_DRAIN_TOKEN)"),
-    PreAuthRoute("POST", "/api/v1/egress/broker/{run_id}/proxy/{upstream_path:path}", "egress broker model proxy (per-run broker token is the credential)"),
+    PreAuthRoute("POST", "/api/v1/egress/broker/{run_id}/proxy/{credential_env}/{upstream_path:path}", "egress broker model proxy (per-run broker token is the credential)"),
     PreAuthRoute("POST", "/api/v1/errors/ingest/public", "public frontend error ingestion (no credential by design; IP rate-limited, orphan-org partition)"),
     PreAuthRoute("POST", "/api/v1/triggers/{trigger_id}/webhook", "trigger webhook (per-trigger HMAC / shared secret; HMAC-less triggers accept by design)"),
     PreAuthRoute("POST", "/api/v1/triggers/{trigger_id}/webhook/replay/{event_id}", "trigger webhook replay (runner-or-HMAC in handler)"),
