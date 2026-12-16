@@ -551,6 +551,21 @@ class Run(OrgScoped):
     # Enqueue-failure audit timestamp (migration 0074) — set when a SAQ
     # dispatch enqueue fails so dispatcher_reconcile can fail the run.
     enqueue_failed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # FAR-3135 (migration 0381): the deploy drain DEFERRED this run's admission.
+    # A fire-originated run (cron/polling/ongoing/webhook/agent_signal/
+    # slack_app_mention) whose snapshot graph dispatches a sandbox agent is
+    # PERSISTED in ``pending`` with this marker instead of being refused, so a
+    # one-shot fire with nobody present to retry it is not lost during a
+    # rollout. The run has executed no node (it was never dispatched), so
+    # re-dispatching it cannot repeat an external side effect. ``dispatch_run``
+    # holds it while the drain is active and clears this marker (dispatching it)
+    # once the drain releases; the ``dispatcher_reconcile`` capacity-deferred
+    # leg is its re-dispatch route. Deliberately a DEDICATED timestamp, never a
+    # sentinel in ``error_code``/``error_detail``: those are observation
+    # surfaces (analytics taxonomy / API), and a healthy queued run must not
+    # read as a failure. Excluded from the stale-run ``never_dispatched`` arm
+    # like the capacity markers, because a long drain is not a lost dispatch.
+    admission_deferred_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     # FAR-1728 (migration 0307): the guardrail-override resume self-heal's
     # DEDICATED discriminator — a BOOLEAN column, never a sentinel string in
     # the observation column ``error_detail`` (which is exposed on REST/MCP

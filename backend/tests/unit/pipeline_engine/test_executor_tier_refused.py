@@ -52,7 +52,7 @@ def _mocked_executor() -> PipelineExecutor:
     executor._capture_execution_scalars = MagicMock(return_value=scalars)
     executor._check_capacity = AsyncMock(return_value=capacity_run)
     executor._check_spend_ceiling_gate = AsyncMock(return_value=None)
-    executor._init_run_environment = AsyncMock(return_value=(MagicMock(), MagicMock(), broker, False))
+    executor._init_run_environment = AsyncMock(return_value=(MagicMock(), MagicMock(), broker))
     executor._load_check_defs_for_pipeline = AsyncMock(return_value=[])
     executor._build_check_defs_by_node = MagicMock(return_value={})
     # The terminalization path is mocked so we can ASSERT what flows into it
@@ -83,6 +83,8 @@ async def test_tier_refused_is_terminal_and_skips_retry_policy() -> None:
         input_payload={"input": {}},
     )
 
+    # Initialization completed and execution reached the streaming path.
+    executor._init_run_environment.assert_awaited_once()
     # The run-object returned by the (mocked) terminalization is what execute
     # yields — non-None proves we reached the terminal path.
     assert result is not None

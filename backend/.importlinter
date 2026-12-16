@@ -398,3 +398,24 @@ allowed_importers =
     farna.support
 broken_contract_guidance =
     Add a deliberate consumer package to this contract before importing farna.util from a new top-level package. Keep farna.util dependency-free so it remains a safe shared leaf.
+
+[importlinter:contract:core-imports-no-adapters]
+name = Core controller imports no adapter (ARCH-01)
+type = forbidden
+source_modules =
+    farna.core
+forbidden_modules =
+    farna.adapters
+allow_indirect_imports = False
+broken_contract_guidance =
+    Depend on the port contract in farna.ports and the capability decision in farna.core.controller. Only farna.composition_root may import farna.adapters.
+
+[importlinter:contract:adapters-imported-only-by-composition-root]
+name = Concrete adapters are imported only by the composition root (ARCH-01)
+type = protected
+protected_modules =
+    farna.adapters
+allowed_importers =
+    farna.composition_root
+broken_contract_guidance =
+    Move adapter selection and assembly into farna.composition_root and depend on a port contract elsewhere.

@@ -327,13 +327,12 @@ def test_boot_order_smoke_with_mocked_children(monkeypatch: pytest.MonkeyPatch, 
     assert serve_calls == [("127.0.0.1", 18000)]
 
 
-def test_database_ahead_refuses_before_settings_and_serve(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    """FAR-2659: the startup guard's non-None exit short-circuits the boot.
+def test_readable_skew_is_reported_before_settings_and_the_boot_proceeds(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """ADR 072: readable skew is reported and the boot proceeds, never refused.
 
-    The happy-path smoke test exercises the ``alignment_exit is None`` arc; this
-    pins the other arc: when ``_refuse_on_database_ahead`` returns the distinct
-    status, ``_run_foreground`` must return it WITHOUT building settings,
-    registering SAQ children or serving.
+    The launcher runs the shared alignment reporter before building settings,
+    registering SAQ children or serving; a readable ahead database is reported
+    by that reporter and the boot continues.
     """
     from farna.db import alignment
 
@@ -342,18 +341,21 @@ def test_database_ahead_refuses_before_settings_and_serve(monkeypatch: pytest.Mo
     monkeypatch.delenv("DATABASE_URL", raising=False)
     monkeypatch.delenv("REDIS_URL", raising=False)
     monkeypatch.setattr(alignment, "database_url_from_env", lambda: "postgresql://example/db")
+    reported: list[str] = []
 
-    def _ahead(_url: str) -> alignment.AlignmentResult:
-        raise alignment.DatabaseAheadError("REFUSED: database revision 9999_far_future_release is not known to this release")
+    def _report(url: str) -> alignment.AlignmentResult:
+        reported.append(url)
+        return alignment.check_alignment({"9999_far_future_release"}, {"0379_schema_release_identity"})
 
-    monkeypatch.setattr(alignment, "ensure_release_aligned", _ahead)
+    monkeypatch.setattr(alignment, "ensure_release_aligned", _report)
 
     code = run_start(tmp_path / "data", serve=lambda host, port, stop_event: order.append("serve"))
 
-    assert code == alignment.EXIT_DATABASE_AHEAD
-    assert "settings" not in order
-    assert "saq" not in order
-    assert "serve" not in order
+    assert code == 0
+    assert reported == ["postgresql://example/db"]
+    assert "settings" in order
+    assert "saq" in order
+    assert "serve" in order
     assert "lock-released" in order
 
 
@@ -2834,6 +2836,51 @@ def test_serve_api_without_ready_fd_or_callback_wires_nothing(monkeypatch: pytes
     entry_module._serve_api("127.0.0.1", 18000, stop_event, force_exit, ready_fd=None)
 
     assert installed == []
+
+
+@pytest.mark.parametrize(("platform_is_windows", "expected_loop"), [(True, "none"), (False, "auto")])
+def test_serve_api_uses_loop_none_on_windows_so_the_selector_policy_applies(
+    monkeypatch: pytest.MonkeyPatch,
+    platform_is_windows: bool,
+    expected_loop: str,
+) -> None:
+    """FAR-2346: uvicorn's default loop factory overrides the selector policy.
+
+    On Windows the config must pass loop="none" so Server.run's asyncio.run
+    defers to the installed WindowsSelectorEventLoopPolicy (async psycopg
+    cannot use ProactorEventLoop). POSIX keeps loop="auto" (uvloop).
+    """
+    import uvicorn
+
+    import farna.launcher.platform as platform_module
+
+    captured: list[dict[str, object]] = []
+
+    class _FakeServer:
+        def __init__(self, config: object) -> None:
+            self.should_exit = False
+            self.force_exit = False
+
+        def run(self) -> None:
+            return None
+
+    def _capture_config(*args: object, **kwargs: object) -> object:
+        captured.append(kwargs)
+        return object()
+
+    monkeypatch.setattr(platform_module, "is_windows", lambda: platform_is_windows)
+    monkeypatch.setattr(uvicorn, "Config", _capture_config)
+    monkeypatch.setattr(uvicorn, "Server", _FakeServer)
+
+    stop_event = threading.Event()
+    stop_event.set()
+    force_exit = threading.Event()
+    force_exit.set()
+
+    entry_module._serve_api("127.0.0.1", 18000, stop_event, force_exit, ready_fd=None)
+
+    assert len(captured) == 1
+    assert captured[0]["loop"] == expected_loop
 
 
 def test_boot_ensure_delegates_to_the_workspace_network_ensure(monkeypatch: pytest.MonkeyPatch) -> None:

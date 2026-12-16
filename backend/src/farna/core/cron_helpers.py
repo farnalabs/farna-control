@@ -10359,6 +10359,7 @@ async def _fetch_reconcile_org_rows(
         Run.langgraph_thread_id,
         Run.sandbox_dispatch_state,
         text("runs.enqueue_failed_at AS enqueue_failed_at"),
+        text("runs.admission_deferred_at AS admission_deferred_at"),
         Pipeline.retry_policy,
         Pipeline.id.label("pipeline_row_id"),
         PipelineSnapshot.graph_json.label("snapshot_graph_json"),
@@ -12287,8 +12288,14 @@ async def _reconcile_one_row(  # NOSONAR S3776 - ordered reconciliation state ma
 
     # Capacity check for capacity-deferred runs (pending + no
     # dispatched_at). Re-dispatch only when the pipeline has free
-    # capacity (plan F3b/F3c).
-    if row.status == "pending" and row.dispatched_at is None:
+    # capacity (plan F3b/F3c). FAR-3135: an admission-deferred run (an active
+    # deploy drain held a fire-originated run) is NOT capacity-deferred — the
+    # drain outranks capacity, and stamping a capacity marker on it would
+    # misreport a deploy hold as a capacity queue. It still runs through
+    # dispatch_run below, which holds it while the drain is active and clears
+    # the marker + dispatches it once the drain releases; capacity is then
+    # re-checked by dispatch_run itself.
+    if row.status == "pending" and row.dispatched_at is None and getattr(row, "admission_deferred_at", None) is None:
         deferred = await _capacity_defer_pending_run(session, row, summary)
         if deferred:
             return enqueue_failed_redispatched

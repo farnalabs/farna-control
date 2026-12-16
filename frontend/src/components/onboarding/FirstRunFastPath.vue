@@ -309,7 +309,6 @@
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import type { components } from '@/lib/api/client'
-import { formatDateLogTimestamp, toDate } from '@/lib/formatDate'
 import BaseCard from '../ui/BaseCard.vue'
 import DataCard from '../ui/DataCard.vue'
 import CardHeader from '../ui/CardHeader.vue'
@@ -317,6 +316,7 @@ import Button from '../ui/Button.vue'
 import SkeletonBlock from '../shared/SkeletonBlock.vue'
 import ErrorAlert from '../shared/ErrorAlert.vue'
 import Notice from '../shared/Notice.vue'
+import { formatAuditTime, useFirstRunOutcome } from '../../composables/useFirstRunOutcome'
 
 type ModelBackendCheck = 'idle' | 'loading' | 'present' | 'missing' | 'error'
 type FirstRunPhase = 'idle' | 'creating' | 'running' | 'done' | 'handed_off' | 'error'
@@ -357,54 +357,20 @@ const emit = defineEmits<{
 
 const { t } = useI18n()
 
-const costUsd = computed<number | null>(() => {
-  const record = props.runRecord
-  if (!record) return null
-  // ``total_cost_usd`` is the run's own model spend; ``aggregate_cost_usd``
-  // includes child runs. Show the first non-zero value, and if neither reports
-  // a cost, leave it to the token figure rather than claim a fake $0.
-  for (const raw of [record.total_cost_usd, record.aggregate_cost_usd]) {
-    if (raw === null || raw === undefined || raw === '') continue
-    const parsed = Number(raw)
-    if (Number.isFinite(parsed) && parsed > 0) return parsed
-  }
-  return null
-})
-
-/**
- * Drop the trailing fractional zeros from a fixed-point string, then a dot they
- * leave behind: ``"0.012300"`` -> ``"0.0123"`` and ``"15.000000"`` -> ``"15"``.
- * A single linear scan (S8786): the previous ``/0+$/`` pattern backtracked
- * quadratically on a long non-terminal run of zeros.
- */
-function trimTrailingFractionalZeros(fixed: string): string {
-  let end = fixed.length
-  while (end > 0 && fixed[end - 1] === '0') end -= 1
-  if (end > 0 && fixed[end - 1] === '.') end -= 1
-  return fixed.slice(0, end)
-}
-
-const costText = computed<string>(() => {
-  const value = costUsd.value
-  if (value === null) return ''
-  const fixed = trimTrailingFractionalZeros(value.toFixed(6))
-  return `$${fixed}`
-})
-
-const tokenCount = computed<number | null>(() => {
-  // The run detail endpoint serialises token usage as ``{ total_tokens }``
-  // (``_resolve_token_consumption`` in the runs route). Reading
-  // ``total``/``input``/``output`` would always render "Not reported".
-  const usage = props.runRecord?.token_consumption as
-    | { total_tokens?: unknown }
-    | null
-    | undefined
-  const total = usage?.total_tokens
-  return typeof total === 'number' && total > 0 ? total : null
-})
-
-const hasUsage = computed(
-  () => costUsd.value !== null || tokenCount.value !== null,
+const {
+  costUsd,
+  costText,
+  tokenCount,
+  hasUsage,
+  resultPreview,
+  guardrailEntries,
+  auditEntries,
+  checkResults,
+} = useFirstRunOutcome(
+  () => props.runRecord,
+  () => props.runIo,
+  () => props.runAudit,
+  () => props.runChecks,
 )
 
 type FirstRunOutcome = 'complete' | 'failed' | 'cancelled' | 'other'
@@ -461,52 +427,4 @@ const runningBody = computed(() =>
     : t('views.OnboardingWizard.first_run_running_body'),
 )
 
-function textFromValue(value: unknown): string {
-  if (typeof value === 'string') return value.trim()
-  if (value && typeof value === 'object') {
-    const record = value as Record<string, unknown>
-    for (const key of ['output', 'text', 'result', 'message']) {
-      const candidate = record[key]
-      if (typeof candidate === 'string' && candidate.trim()) return candidate.trim()
-    }
-    try {
-      return JSON.stringify(value)
-    } catch {
-      return ''
-    }
-  }
-  return ''
-}
-
-const resultPreview = computed<string>(() => {
-  const outputs = props.runIo?.outputs_json
-  if (!outputs) return ''
-  for (const entry of Object.values(outputs)) {
-    const text = textFromValue(entry)
-    if (text) return text.length > 1600 ? `${text.slice(0, 1600)}…` : text
-  }
-  return ''
-})
-
-const guardrailEntries = computed<Array<[string, number]>>(() => {
-  const summary = props.runRecord?.guardrail_summary
-  if (!summary) return []
-  return Object.entries(summary).filter(([, count]) => typeof count === 'number')
-})
-
-// FAR-2885: the run's real audit events (attested rows of the run's log
-// projection) and its real check results. ``null`` means "not loaded / failed",
-// so an empty list is a genuine "none recorded", never a fabricated pass.
-const auditEntries = computed<RunAuditEntry[]>(() => props.runAudit ?? [])
-const checkResults = computed<RunCheckResult[]>(() => props.runChecks ?? [])
-
-/**
- * Render an audit event timestamp. The audit line is a log timestamp, so this
- * reuses the shared ``formatDateLogTimestamp`` formatter; an invalid value falls
- * back to the raw recorded string (via ``toDate``) rather than the shared dash,
- * so an audit line never hides what the run actually recorded.
- */
-function formatAuditTime(value: string): string {
-  return toDate(value) ? formatDateLogTimestamp(value) : value
-}
 </script>

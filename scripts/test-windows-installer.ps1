@@ -358,11 +358,15 @@ try {
     Write-Output ""
     Write-Output "=== Proof 1b: bundle staged by Invoke-WindowsBundleStaging ==="
     $fxPython = [System.IO.Path]::Combine($stagedFixtureDir, 'python')
-    $fxBackend = [System.IO.Path]::Combine($stagedFixtureDir, 'backend-src')
+    # Mirror the real layout: the staging function receives the src tree as
+    # -BackendSource and the backend root is its parent, so the bundle carries
+    # backend/alembic.ini beside backend/src (FAR-2346).
+    $fxBackendRoot = [System.IO.Path]::Combine($stagedFixtureDir, 'backend')
+    $fxBackend = [System.IO.Path]::Combine($fxBackendRoot, 'src')
     $fxSite = [System.IO.Path]::Combine($stagedFixtureDir, 'site-packages')
     $fxFrontend = [System.IO.Path]::Combine($stagedFixtureDir, 'frontend-dist')
     $fxLauncher = [System.IO.Path]::Combine($stagedFixtureDir, 'launcher.exe')
-    New-Item -ItemType Directory -Path $fxPython, ([System.IO.Path]::Combine($fxBackend, 'modulo')), $fxSite, $fxFrontend -Force | Out-Null
+    New-Item -ItemType Directory -Path $fxPython, ([System.IO.Path]::Combine($fxBackend, 'farna')), $fxSite, $fxFrontend -Force | Out-Null
     [System.IO.File]::WriteAllText([System.IO.Path]::Combine($fxPython, 'python.exe'), 'python')
     [System.IO.File]::WriteAllText([System.IO.Path]::Combine($fxPython, 'python312.dll'), 'dll')
     # PBS ships these at the Python root; the staging function mirrors every
@@ -370,7 +374,10 @@ try {
     # presence, so the fixture must carry them too.
     [System.IO.File]::WriteAllText([System.IO.Path]::Combine($fxPython, 'python3.dll'), 'dll')
     [System.IO.File]::WriteAllText([System.IO.Path]::Combine($fxPython, 'vcruntime140.dll'), 'dll')
-    [System.IO.File]::WriteAllText([System.IO.Path]::Combine($fxBackend, 'modulo', '__init__.py'), '')
+    [System.IO.File]::WriteAllText([System.IO.Path]::Combine($fxBackend, 'farna', '__init__.py'), '')
+    [System.IO.File]::WriteAllText([System.IO.Path]::Combine($fxBackendRoot, 'alembic.ini'), "[alembic]`nscript_location = src/farna/db/migrations`n")
+    [System.IO.File]::WriteAllText([System.IO.Path]::Combine($fxBackendRoot, 'pyproject.toml'), '[project]')
+    [System.IO.File]::WriteAllText([System.IO.Path]::Combine($fxBackendRoot, 'uv.lock'), 'version = 1')
     [System.IO.File]::WriteAllText([System.IO.Path]::Combine($fxFrontend, 'index.html'), 'ok')
     [System.IO.File]::WriteAllText($fxLauncher, 'launcher')
     # FAR-2556 / FAR-2323: a runtime payload with the shape the staging
@@ -430,6 +437,36 @@ try {
             throw "Staging did not mirror $runtimeDll beside the interpreter; extension modules (cryptography._rust) cannot load their DLL dependencies there."
         }
     }
+    # FAR-2346: the backend root files must be staged beside backend\src. The
+    # Windows boot walks parents of farna/api/main.py for alembic.ini and falls
+    # through to the cwd when it is absent, resolving the migration tree under
+    # the bundle root and failing with FileNotFoundError. pyproject.toml and
+    # uv.lock ride along for parity with the macOS/Linux bundles.
+    foreach ($backendRootFile in @('backend\alembic.ini', 'backend\pyproject.toml', 'backend\uv.lock')) {
+        if (-not (Test-Path -LiteralPath ([System.IO.Path]::Combine($stagedContractBundle, $backendRootFile)) -PathType Leaf)) {
+            throw "Staging did not ship the backend root file $backendRootFile beside backend\src (FAR-2346)."
+        }
+    }
+    # Staging must fail loudly, not silently produce a bundle, when the backend
+    # source has no alembic.ini.
+    $fxBackendNoAlembic = [System.IO.Path]::Combine($stagedFixtureDir, 'backend-no-alembic')
+    New-Item -ItemType Directory -Path ([System.IO.Path]::Combine($fxBackendNoAlembic, 'src', 'farna')) -Force | Out-Null
+    [System.IO.File]::WriteAllText([System.IO.Path]::Combine($fxBackendNoAlembic, 'src', 'farna', '__init__.py'), '')
+    $alembicMissingRejected = $false
+    try {
+        & {
+            . $stagingScript
+            Invoke-WindowsBundleStaging -StagePath ([System.IO.Path]::Combine($stagedFixtureDir, 'stage-no-alembic')) -PythonRoot $fxPython -BackendSource ([System.IO.Path]::Combine($fxBackendNoAlembic, 'src')) -SitePackagesSource $fxSite -FrontendDistSource $fxFrontend -LauncherPath $fxLauncher -Version $Version -PostgresSource $fxPg -GarnetSource $fxGarnet | Out-Null
+        }
+    } catch {
+        $alembicMissingRejected = $true
+        if ("$_" -notmatch 'alembic\.ini') {
+            throw "Staging rejected a backend without alembic.ini but the failure did not name alembic.ini: $_"
+        }
+    }
+    if (-not $alembicMissingRejected) {
+        throw "Invoke-WindowsBundleStaging staged a backend with no alembic.ini instead of failing loudly (FAR-2346)."
+    }
     $stagedMarker = Get-Content -LiteralPath ([System.IO.Path]::Combine($stagedContractBundle, 'modulo-runtime.json')) -Raw | ConvertFrom-Json
     if ($stagedMarker.contract -ne 'native-windows-v1') {
         throw "Staged modulo-runtime.json has contract '$($stagedMarker.contract)', expected 'native-windows-v1'."
@@ -438,7 +475,7 @@ try {
         throw "Staged modulo-runtime.json has version '$($stagedMarker.version)', expected '$Version'."
     }
     $proofsRun += 'staged bundle layout'
-    Write-Output "PASS: staging wrote bin\modulo.exe and a valid modulo-runtime.json."
+    Write-Output "PASS: staging wrote bin\modulo.exe, a valid modulo-runtime.json and the backend root files (alembic.ini, pyproject.toml, uv.lock)."
     if ($isccPath) {
         $result = Invoke-Iscc -BundleDir $stagedContractBundle -OutputName 'staged-contract' -CaseName 'staged-contract'
         Write-Output "Staged bundle compile exit code: $($result.ExitCode)"

@@ -96,6 +96,7 @@ from farna.api.routes.costs import router as costs_router
 from farna.api.routes.dashboard import router as dashboard_router
 from farna.api.routes.deployment import router as deployment_router
 from farna.api.routes.determination import router as determination_router
+from farna.api.routes.egress_broker import router as egress_broker_router
 from farna.api.routes.environment_profiles import router as environment_profiles_router
 from farna.api.routes.error_forwarder_config import router as error_forwarder_config_router
 from farna.api.routes.error_notification_rules import router as error_notification_rules_router
@@ -1449,6 +1450,7 @@ app.include_router(analytics_router)
 app.include_router(activity_reports_router)
 app.include_router(dashboard_router)
 app.include_router(deployment_router)
+app.include_router(egress_broker_router)
 app.include_router(costs_router)
 app.include_router(cost_components_router)
 app.include_router(service_accounts_router)

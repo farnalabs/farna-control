@@ -1,0 +1,297 @@
+"""Seeded-run persistence and capture-boundary tests (OBS-01)."""
+
+from __future__ import annotations
+
+import uuid
+from collections.abc import AsyncGenerator, Mapping
+from typing import Any, cast
+
+import pytest
+from sqlalchemy import Table, select
+from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker, create_async_engine
+
+from farna.capture.contract import (
+    CAPTURE_SCHEMA_VERSION,
+    CaptureForbiddenFieldError,
+    CaptureValidationError,
+    capture_allowlist_schema,
+    validate_capture_payload,
+)
+from farna.db.crud.observation_capture import capture_record, configuration_snapshot_payload
+from farna.db.crud.run import create_run
+from farna.db.models.account import Account
+from farna.db.models.base import Base
+from farna.db.models.check import Check
+from farna.db.models.journey import Journey
+from farna.db.models.observation_capture import ObservationCapture
+from farna.db.models.organisation import Organisation
+from farna.db.models.pipeline import Pipeline
+from farna.db.models.pipeline_snapshot import PipelineSnapshot
+from farna.db.models.run import Run
+from farna.db.models.system_config import SystemConfig
+from farna.db.models.team import Team
+
+_ORG = uuid.UUID("00000000-0000-0000-0000-000000000001")
+_PIPELINE = uuid.UUID("00000000-0000-0000-0000-0000000000a1")
+_SNAPSHOT = uuid.UUID("00000000-0000-0000-0000-0000000000b1")
+_ACCOUNT = uuid.UUID("00000000-0000-0000-0000-0000000000d1")
+_ENV_PROFILE = uuid.UUID("00000000-0000-0000-0000-0000000000e1")
+
+_TABLES: list[Table] = cast(
+    list[Table],
+    [
+        Organisation.__table__,
+        Pipeline.__table__,
+        Account.__table__,
+        Team.__table__,
+        Run.__table__,
+        PipelineSnapshot.__table__,
+        Journey.__table__,
+        Check.__table__,
+        SystemConfig.__table__,
+        ObservationCapture.__table__,
+    ],
+)
+
+
+@pytest.fixture
+async def engine() -> AsyncGenerator[AsyncEngine, None]:
+    eng = create_async_engine("sqlite+aiosqlite://", echo=False)
+    async with eng.begin() as conn:
+        await conn.run_sync(lambda sync_conn: Base.metadata.create_all(sync_conn, tables=_TABLES))
+        await conn.exec_driver_sql("PRAGMA foreign_keys = OFF")
+    yield eng
+    await eng.dispose()
+
+
+@pytest.fixture
+async def session(engine: AsyncEngine) -> AsyncGenerator[AsyncSession, None]:
+    maker = async_sessionmaker(engine, expire_on_commit=False)
+    async with maker() as s:
+        yield s
+
+
+async def _seed(session: AsyncSession, *, graph_json: dict[str, Any]) -> None:
+    session.add(Organisation(id=_ORG, name="capture org", slug="capture-org"))
+    session.add(Account(id=_ACCOUNT, email="capture@example.com", display_name="capture"))
+    session.add(Pipeline(id=_PIPELINE, organisation_id=_ORG, name="capture-pipeline", account_id=_ACCOUNT, visibility="org"))
+    session.add(
+        PipelineSnapshot(
+            id=_SNAPSHOT,
+            organisation_id=_ORG,
+            pipeline_id=_PIPELINE,
+            snapshot_version=1,
+            graph_json=graph_json,
+            connector_bindings_json=[],
+            schema_pins_json=[],
+            prompt_pins_json=[],
+            model_backend_pins_json=[],
+            guardrail_pins_json=None,
+            run_context_defaults={},
+            environment_profile_id=_ENV_PROFILE,
+            default_autonomy_level="manual_approval",
+            max_autonomy_level="fully_autonomous",
+        )
+    )
+    await session.flush()
+
+
+def _all_keys(value: Any) -> set[str]:
+    keys: set[str] = set()
+    if isinstance(value, Mapping):
+        for key, item in value.items():
+            keys.add(str(key))
+            keys.update(_all_keys(item))
+    elif isinstance(value, list):
+        for item in value:
+            keys.update(_all_keys(item))
+    return keys
+
+
+def _schema_keys(schema: Mapping[str, Any]) -> set[str]:
+    keys: set[str] = set()
+    properties = schema.get("properties")
+    if isinstance(properties, Mapping):
+        for name, spec in properties.items():
+            keys.add(str(name))
+            if isinstance(spec, Mapping):
+                keys.update(_schema_keys(spec))
+    return keys
+
+
+def _allowed_keys(record_class: str) -> set[str]:
+    return _schema_keys(capture_allowlist_schema()["classes"][record_class])
+
+
+async def _captures(session: AsyncSession, run_id: uuid.UUID) -> list[ObservationCapture]:
+    result = await session.execute(select(ObservationCapture).where(ObservationCapture.run_id == run_id))
+    return list(result.scalars().all())
+
+
+async def test_seeded_run_persists_only_allowlisted_configuration_capture(session: AsyncSession) -> None:
+    graph_json = {"nodes": [{"id": "n1"}, {"id": "n2"}], "edges": [{"source": "n1", "target": "n2"}]}
+    await _seed(session, graph_json=graph_json)
+
+    run = await create_run(
+        session,
+        org_id=_ORG,
+        pipeline_id=_PIPELINE,
+        snapshot_id=_SNAPSHOT,
+        trigger_type="manual",
+        input_payload={"spec": "run it"},
+    )
+    await session.flush()
+
+    rows = await _captures(session, run.id)
+    assert len(rows) == 1
+    row = rows[0]
+    assert row.capture_class == "configuration_snapshot"
+    assert row.schema_version == CAPTURE_SCHEMA_VERSION
+    assert set(row.payload) == {
+        "snapshot_id",
+        "pipeline_id",
+        "contract_version",
+        "content_hash",
+        "node_count",
+        "provenance",
+        "configuration",
+    }
+    assert row.payload["snapshot_id"] == str(_SNAPSHOT)
+    assert row.payload["pipeline_id"] == str(_PIPELINE)
+    assert row.payload["node_count"] == 2
+    assert row.payload["configuration"] == {
+        "trigger_type": "manual",
+        "environment_profile_id": str(_ENV_PROFILE),
+        "default_autonomy_level": "manual_approval",
+        "max_autonomy_level": "fully_autonomous",
+    }
+    assert _all_keys(row.payload) <= _allowed_keys("configuration_snapshot")
+
+
+async def test_seeded_run_capture_rejects_forbidden_fields_without_persisting(session: AsyncSession) -> None:
+    await _seed(session, graph_json={"nodes": [], "edges": []})
+    run = await create_run(
+        session,
+        org_id=_ORG,
+        pipeline_id=_PIPELINE,
+        snapshot_id=_SNAPSHOT,
+        trigger_type="manual",
+        input_payload={},
+    )
+    await session.flush()
+    before = await _captures(session, run.id)
+    assert len(before) == 1
+
+    with pytest.raises(CaptureForbiddenFieldError):
+        capture_record(
+            session,
+            run_id=run.id,
+            record_class="approval",
+            payload={"approval_id": "a1", "decision": "approved", "reasoning": "private thoughts"},
+        )
+    with pytest.raises(CaptureValidationError):
+        capture_record(
+            session,
+            run_id=run.id,
+            record_class="approval",
+            payload={"approval_id": "a1", "decision": "approved", "unexpected": "value"},
+        )
+    await session.flush()
+    after = await _captures(session, run.id)
+    assert len(after) == 1
+
+
+async def test_capture_record_persists_allowlisted_metadata_for_every_class(session: AsyncSession) -> None:
+    await _seed(session, graph_json={"nodes": [], "edges": []})
+    run = await create_run(
+        session,
+        org_id=_ORG,
+        pipeline_id=_PIPELINE,
+        snapshot_id=_SNAPSHOT,
+        trigger_type="manual",
+        input_payload={},
+    )
+    await session.flush()
+    payloads = {
+        "governance_event": {"event_id": "evt-1", "event_type": "run.started", "sequence": 1},
+        "tool_call_metadata": {"call_id": "tc-1", "tool_name": "read_file", "argument_keys": ["path"]},
+        "model_call_metadata": {"call_id": "mc-1", "requested_model_class": "builder", "total_tokens": 5},
+        "approval": {"approval_id": "ap-1", "decision": "approved", "actor_id": "actor-1"},
+        "policy_decision": {"decision_id": "pd-1", "action": "block", "policy_version": 1},
+    }
+    for record_class, payload in payloads.items():
+        capture_record(session, run_id=run.id, record_class=record_class, payload=payload)
+    await session.flush()
+
+    rows = await _captures(session, run.id)
+    assert len(rows) == 6
+    for row in rows:
+        assert row.schema_version == CAPTURE_SCHEMA_VERSION
+        assert validate_capture_payload(row.capture_class, row.payload) == row.payload
+        assert _all_keys(row.payload) <= _allowed_keys(row.capture_class)
+
+
+def test_configuration_snapshot_payload_covers_optional_fields_and_graph_shapes() -> None:
+    payload = configuration_snapshot_payload(
+        snapshot_id=_SNAPSHOT,
+        pipeline_id=_PIPELINE,
+        trigger_type="webhook",
+        execution_origin="dispatched",
+        environment_profile_id=_ENV_PROFILE,
+        default_autonomy_level="manual_approval",
+        max_autonomy_level="notify_on_complete",
+        graph_json={"nodes": [{"id": "n1"}]},
+    )
+    assert payload["configuration"] == {
+        "trigger_type": "webhook",
+        "execution_origin": "dispatched",
+        "environment_profile_id": str(_ENV_PROFILE),
+        "default_autonomy_level": "manual_approval",
+        "max_autonomy_level": "notify_on_complete",
+    }
+    assert payload["node_count"] == 1
+    no_nodes = configuration_snapshot_payload(
+        snapshot_id=_SNAPSHOT,
+        pipeline_id=_PIPELINE,
+        trigger_type="manual",
+        graph_json={"nodes": "not-a-list"},
+    )
+    assert no_nodes["node_count"] == 0
+    non_object = configuration_snapshot_payload(
+        snapshot_id=_SNAPSHOT,
+        pipeline_id=_PIPELINE,
+        trigger_type="manual",
+        graph_json=["not", "an", "object"],
+    )
+    assert "content_hash" not in non_object
+    assert "node_count" not in non_object
+    without_graph = configuration_snapshot_payload(
+        snapshot_id=_SNAPSHOT,
+        pipeline_id=_PIPELINE,
+        trigger_type="manual",
+    )
+    assert "content_hash" not in without_graph
+    assert "node_count" not in without_graph
+
+
+async def test_create_run_without_snapshot_row_still_captures_allowlisted_identity(session: AsyncSession) -> None:
+    session.add(Organisation(id=_ORG, name="capture org", slug="capture-org-empty"))
+    session.add(Account(id=_ACCOUNT, email="capture-empty@example.com", display_name="capture"))
+    session.add(Pipeline(id=_PIPELINE, organisation_id=_ORG, name="capture-pipeline-empty", account_id=_ACCOUNT, visibility="org"))
+    await session.flush()
+    run = await create_run(
+        session,
+        org_id=_ORG,
+        pipeline_id=_PIPELINE,
+        snapshot_id=_SNAPSHOT,
+        trigger_type="manual",
+        input_payload={},
+    )
+    await session.flush()
+    rows = await _captures(session, run.id)
+    assert len(rows) == 1
+    payload = rows[0].payload
+    assert payload["snapshot_id"] == str(_SNAPSHOT)
+    assert payload["pipeline_id"] == str(_PIPELINE)
+    assert "content_hash" not in payload
+    assert "node_count" not in payload

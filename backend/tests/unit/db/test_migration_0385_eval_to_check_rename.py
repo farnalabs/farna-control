@@ -1,4 +1,4 @@
-"""Focused coverage for migration 0381 (Eval->Check rename, ADR 075).
+"""Focused coverage for migration 0385 (Eval->Check rename, ADR 075).
 
 The Postgres-only DDL cannot run in the unit tier, but the parts that caused
 review blocking findings are pure Python or observable through the recorded
@@ -22,11 +22,11 @@ from typing import Any
 
 import pytest
 
-_MIGRATION_PATH = Path(__file__).parents[3] / "src" / "farna" / "db" / "migrations" / "versions" / "0381_eval_to_check_rename.py"
+_MIGRATION_PATH = Path(__file__).parents[3] / "src" / "farna" / "db" / "migrations" / "versions" / "0385_eval_to_check_rename.py"
 
 
 def _load_migration() -> ModuleType:
-    spec = importlib.util.spec_from_file_location("migration_0381_eval_to_check_rename", _MIGRATION_PATH)
+    spec = importlib.util.spec_from_file_location("migration_0385_eval_to_check_rename", _MIGRATION_PATH)
     assert spec is not None
     assert spec.loader is not None
     module = importlib.util.module_from_spec(spec)
@@ -72,8 +72,8 @@ def _recording_migration(monkeypatch: pytest.MonkeyPatch) -> tuple[ModuleType, l
 def test_revision_and_down_revision_continue_the_single_head() -> None:
     module = _load_migration()
 
-    assert module.revision == "0381_eval_to_check_rename"
-    assert module.down_revision == "0380_pipeline_create_idempotency"
+    assert module.revision == "0385_eval_to_check_rename"
+    assert module.down_revision == "0384_scim_external_id"
     assert ("evals", "checks") in module._TABLE_RENAMES
     assert ("checks", "eval_type", "check_type") in module._COLUMN_RENAMES
 

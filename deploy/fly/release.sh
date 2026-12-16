@@ -11,60 +11,71 @@ set -e
 # URLs, role bootstrap) so the release instance prepares the DB exactly like an
 # app boot would, then applies migrations with a bounded retry loop.
 
-export PYTHONPATH="/app/src:${PYTHONPATH:-}"
+# Production defaults match the Fly image layout (/app and /tmp). The two
+# overrides exist solely so the entrypoint contract tests can execute this
+# script against a throwaway app root and release tmp directory without touching
+# the host filesystem; leave them unset in production.
+APP_ROOT="${FARNA_CONTROL_APP_ROOT:-/app}"
+RELEASE_TMP="${FARNA_CONTROL_RELEASE_TMP:-/tmp}"
+export PYTHONPATH="$APP_ROOT/src:${PYTHONPATH:-}"
 
 echo "=== Release: single-migrator bootstrap + migrations ==="
 
 # Fix DATABASE_URL and create alembic_version (same as entrypoint).
-python3 /app/deploy/fly/bootstrap_db.py
+python3 "$APP_ROOT/deploy/fly/bootstrap_db.py"
 
-if [[ -f /tmp/database_url.env ]]; then
-  export DATABASE_URL="$(cat /tmp/database_url.env)"
+if [[ -f "$RELEASE_TMP/database_url.env" ]]; then
+  DATABASE_URL="$(cat "$RELEASE_TMP/database_url.env")"
+  export DATABASE_URL
 fi
 
-if [[ -f /tmp/database_admin_url.env ]]; then
-  export DATABASE_ADMIN_URL="$(cat /tmp/database_admin_url.env)"
+if [[ -f "$RELEASE_TMP/database_admin_url.env" ]]; then
+  DATABASE_ADMIN_URL="$(cat "$RELEASE_TMP/database_admin_url.env")"
+  export DATABASE_ADMIN_URL
 fi
 
 # Create the farna_control_app role if missing (non-fatal on failure).
 python3 -m farna.db.bootstrap_role || echo "  WARNING: role bootstrap failed (non-fatal)"
 
-# FAR-2659: refuse a database from a newer release BEFORE the migration loop.
-# On Fly this [release] command is the authoritative migrator and runs before
-# any machine boots, so a newer-DB/older-image deploy must be refused here —
-# otherwise it lands in the loop below as alembic's "Can't locate revision"
-# FATAL and the entrypoint guard (which machines would hit later) is never
-# reached. The shared check exits non-zero with one legible line, and `set -e`
-# turns that into a legible refusal of the whole deploy.
-python3 -m farna.db.alignment
+# FAR-3132 / ADR 072 Decision 3: the release command is the single migration
+# owner on Fly, and it must SKIP the migration when the database is AHEAD of
+# this image rather than refusing or failing - the image still starts and
+# serves the existing schema. Ask the shared alignment reporter for the verdict
+# in REPORT mode (one token on stdout, always exit 0; ADR 072 makes the boot
+# guard a reporter and never a refusal). The default mode also proceeds now,
+# but report mode gives this script the token it branches on.
+if ! ALIGNMENT_STATE="$(python3 -m farna.db.alignment --report)"; then
+  echo "  WARNING: alignment reporter failed; treating the database as not ahead and continuing to the migration loop" >&2
+  ALIGNMENT_STATE="ok"
+fi
+SKIP_MIGRATION=0
+if [[ "$ALIGNMENT_STATE" = "ahead" ]]; then
+  echo "SKIP MIGRATION: the database is AHEAD of this image (farna-control ${FARNA_CONTROL_VERSION:-unknown}); this release does not own the migration and the machines will serve the existing schema (ADR 072 Decision 3). The distance report was logged above." >&2
+  SKIP_MIGRATION=1
+fi
 
-# Run migrations ONCE with a bounded retry loop (3 attempts, 5s apart).
-#
-# DISPOSITION (FAR-694, explicit): the migrator is bare-FATAL after its 3
-# attempts — it does NOT implement the design doc's "skip-on-unknown-revision"
-# invariant (a DB at a revision this image's chain does not know, i.e. the
-# DB is AHEAD of the image). bare-FATAL was chosen deliberately: a
-# newer-DB/older-image deploy is a broken deploy matrix that the deploy
-# workflow's build-SHA match is supposed to prevent, and by the time
-# migration 0215 (FAR-583) has dropped the runs blob columns, "skipping"
-# migrations to let an older image boot would hide a schema the image cannot
-# safely serve (the drop is never rewound). Failing loudly here is the safe
-# default; the rollback path for an image rollback is the documented
-# emergency re-add-columns snippet (migration 0215's downgrade docstring +
-# docs/operations/drop-runs-blob-columns.md), never a revision skip.
-MIGRATIONS_OK=0
-for attempt in $(seq 1 3); do
-    if alembic upgrade heads; then
-        echo "  Migrations complete (attempt $attempt)"
-        MIGRATIONS_OK=1
-        break
-    fi
-    echo "  WARNING: migrations failed (attempt $attempt/3) -- retrying in 5s"
-    sleep 5
-done
-if [[ "$MIGRATIONS_OK" -ne 1 ]]; then
-    echo "FATAL: release migrations failed after 3 attempts" >&2
-    exit 1
+# Run migrations ONCE with a bounded retry loop (3 attempts, 5s apart), only
+# when this release owns the schema. A database already ahead skips the loop
+# entirely (ADR 072 Decision 1/3: a rollback or an N-1 rollout boots and
+# serves). A genuine migration failure is still bare-FATAL after the retries,
+# because the fault is real and must be reported (ADR 072 Decision 6).
+if [[ "$SKIP_MIGRATION" -eq 0 ]]; then
+  MIGRATIONS_OK=0
+  for attempt in $(seq 1 3); do
+      if alembic upgrade heads; then
+          echo "  Migrations complete (attempt $attempt)"
+          MIGRATIONS_OK=1
+          break
+      fi
+      echo "  WARNING: migrations failed (attempt $attempt/3) -- retrying in 5s"
+      sleep 5
+  done
+  if [[ "$MIGRATIONS_OK" -ne 1 ]]; then
+      echo "FATAL: release migrations failed after 3 attempts" >&2
+      exit 1
+  fi
+else
+  echo "  Release migrations skipped (database ahead of this image) -- machines start and serve the existing schema."
 fi
 
 exit 0

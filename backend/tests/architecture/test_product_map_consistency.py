@@ -429,6 +429,9 @@ OWNED_PAGES = {
         "frontend/src/components/shared/PageHeader.vue",
         "frontend/src/components/onboarding/OnboardingBanner.vue",
         "frontend/src/components/onboarding/SpotlightOverlay.vue",
+        "frontend/src/components/onboarding/FirstRunWizardModal.vue",
+        "frontend/src/components/onboarding/FirstRunWizardActionScreen.vue",
+        "frontend/src/components/onboarding/FirstRunWizardResultScreen.vue",
         "frontend/src/components/DashboardNotificationsPanel.vue",
         "frontend/src/components/dashboard/DashboardSystemOverview.vue",
     ),
@@ -536,10 +539,7 @@ OWNED_PAGES = {
         "frontend/src/components/LockIcon.vue",
     ),
     "/admin/system/orgs": "frontend/src/views/AdminSystemOrgsView.vue",
-    "/admin/feature-flags": (
-        "frontend/src/views/AdminFeatureFlagsView.vue",
-        "frontend/src/components/shared/FilterBar.vue",
-    ),
+    "/admin/features": ("frontend/src/views/AdminFeaturesView.vue",),
     "/admin/housekeeping": (
         "frontend/src/views/AdminHousekeepingView.vue",
         "frontend/src/components/DbCapacityBanner.vue",

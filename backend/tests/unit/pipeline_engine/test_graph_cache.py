@@ -884,7 +884,7 @@ def test_connector_node_routes_its_binding_to_the_connector_fn():
         "farna.core.pipeline_engine.graph_cache.make_connector_fn",
         return_value=sentinel,
     ) as make_connector:
-        node_fn = _make_node_fn(node_def, timeout=30, session_factory=None, single_sandbox_node=False)
+        node_fn = _make_node_fn(node_def, timeout=30, session_factory=None)
 
     assert node_fn is sentinel
     routed_def = make_connector.call_args.args[0]

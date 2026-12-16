@@ -55,6 +55,7 @@ from farna.db.crud.run import (
 from farna.db.models.base import Base
 from farna.db.models.check import Check
 from farna.db.models.journey import Journey
+from farna.db.models.observation_capture import ObservationCapture
 from farna.db.models.organisation import Organisation
 from farna.db.models.pipeline import Pipeline
 from farna.db.models.pipeline_snapshot import PipelineSnapshot
@@ -597,6 +598,7 @@ class TestCiFailureInflightSuppression:
                 VariantGroup.__table__,
                 Check.__table__,
                 SystemConfig.__table__,
+                ObservationCapture.__table__,
             ]
             await conn.run_sync(lambda sync_conn: Base.metadata.create_all(sync_conn, tables=tables))
             await conn.exec_driver_sql("PRAGMA foreign_keys = OFF")

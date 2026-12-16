@@ -6,7 +6,7 @@ the ORM model declares the new value. (The ORM is pinned separately; a model
 change with no migration would keep the constraint rejecting the value.)
 
 Note: migration 0375 is a SHIPPED, immutable revision. It admits the historical
-``eval`` primitive type. The Eval->Check rename (ADR 075, migration 0380) moves
+``eval`` primitive type. The Eval->Check rename (ADR 075, migration 0385) moves
 the *current* value to ``check`` via a data update plus a CHECK swap on top of
 this one; 0375 itself is never edited. The final test therefore pins the
 CURRENT model vocabulary (``check``) rather than 0375's historical predicate.
@@ -76,7 +76,7 @@ def test_previous_check_rejected_eval_so_the_migration_is_what_widened_it() -> N
 
 
 def test_current_model_uses_check_and_not_eval() -> None:
-    """The current ORM vocabulary is ``check`` (ADR 075); 0380 carries the rename."""
+    """The current ORM vocabulary is ``check`` (ADR 075); 0385 carries the rename."""
     from farna.db.models.library_primitive import LibraryPrimitive
 
     constraints = [c for c in LibraryPrimitive.__table__.constraints if getattr(c, "name", None) == "ck_library_primitives_type"]

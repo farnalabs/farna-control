@@ -224,10 +224,11 @@ def user_deactivated(username: str, ctx):
 def _onboarding_seams():
     """Patch the onboarding route's DB seams with an in-memory progress state.
 
-    The real route bodies execute; only the two module-level DB helpers they
-    call are replaced. The fake progress object is MUTATED by the real route
-    logic (completes accumulate), and the auto-completion check mirrors the
-    real one's unconditional ``login`` auto-credit.
+    The real route bodies execute; only the module-level DB helpers they call
+    are replaced. The fake progress object is MUTATED by the real route logic
+    (completes accumulate), the per-account dismissal read is false for a fresh
+    org, and the auto-completion check mirrors the real one's unconditional
+    ``login`` auto-credit.
     """
     state = SimpleNamespace(
         completed_actions=[],
@@ -238,12 +239,17 @@ def _onboarding_seams():
     async def fake_get_or_create(session, org_id):
         return state
 
+    async def fake_read_onboarding_dismissed(session, org_id, account_id):
+        _ = session, org_id, account_id
+        return False
+
     async def fake_check_auto_completion(session, org_id):
         _ = session, org_id
         return {"login"}
 
     return (
         patch("farna.api.routes.onboarding._get_or_create_progress", new=fake_get_or_create),
+        patch("farna.api.routes.onboarding.read_onboarding_dismissed", new=fake_read_onboarding_dismissed),
         patch("farna.api.routes.onboarding._check_auto_completion", new=fake_check_auto_completion),
     )
 

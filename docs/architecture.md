@@ -310,7 +310,7 @@ The baseline (ceiling) for each integration type is defined in a static map in `
 
 Registered LLM provider wrappers. Agents bind to a model backend at pipeline-save time; `model_id` is resolved from `PipelineSnapshot.model_backend_pins_json` at run time – not the live entity – ensuring consistency across pauses/resumes.
 
-Model backends stay first-class for Runner nodes too (ADR 029): D6 (FAR-592) ships per-agent runner bindings, which decrypt the referenced Model Backend at provision time and inject its value as an env var into the workspace (`profile/host credentials < runner bindings < node env_vars_extra`; see Per-agent runner bindings below). Bindings add per-agent Model Backend credentials; the standing profile/host credentials are still injected for non-script sandbox modes, so bindings are not a replacement for them.
+Model backends stay first-class for Runner nodes too (ADR 029): D6 (FAR-592) ships per-agent runner bindings, which resolve the referenced Model Backend at provision time and keep its value host-side in the egress broker behind the per-run token (`FARNA_CONTROL_EGRESS_BROKER_TOKEN`) — never in the workspace env, mounted files or visible configuration. The container's OpenCode config points its provider at the control-plane broker proxy with the opaque token; the broker verifies the token and injects the provider credential on the outbound request (see Per-agent runner bindings below).
 
 | Provider | Status |
 |----------|--------|
@@ -806,11 +806,11 @@ Every table carries `organisation_id`. Row-Level Security is enforced via `SET L
 
 ### Per-agent runner bindings (Model Backends, FAR-592 / D6)
 
-Model Backend credentials are configure-once-reuse-everywhere: an agent declares **runner bindings** (`agent_runner_bindings`, org-scoped table behind `rls_org_isolation` + RLS grants) of the shape `{model_backend, target_env_var, source_field}`. At provision time, in the runner dispatch path, a fresh short-lived `ModelBackendHub` resolves ONLY the referenced backends, decrypts via the secrets backend, injects `target_env_var = <decrypted source_field value>` into the container/workspace env, and is explicitly disposed. Precedence is deliberate and preserved: profile secrets < runner bindings < node `env_vars_extra` – the NODE wins (the PR Reviewer's `GITHUB_TOKEN` override keeps working).
+Model Backend credentials are configure-once-reuse-everywhere: an agent declares **runner bindings** (`agent_runner_bindings`, org-scoped table behind `rls_org_isolation` + RLS grants) of the shape `{model_backend, target_env_var, source_field}`. At provision time, in the runner dispatch path, a fresh short-lived `ModelBackendHub` resolves ONLY the referenced backends, decrypts via the secrets backend, seals the credential into the per-run egress broker token, and is explicitly disposed. Node `env_vars_extra` still merges last and the node still wins for non-provider variables (the PR Reviewer's `GITHUB_TOKEN` override keeps working). The job container never receives the provider credential itself: it receives only the short-lived, audience-bound, run-scoped broker token. Bindings whose target env var has no mediated provider endpoint, and runner bindings on script-mode sandboxes, are refused with `egress.broker_binding_unsupported` rather than silently dropped.
 
-Tier applicability: bindings inject on container/workspace tiers; the Local (host-subprocess) provider refuses at provision time (typed error, `sandbox.tier_refused`) unless the profile's `config_json.allow_runner_env_bindings` is set. Resolution failure is a first-class retryable error (`sandbox.binding_resolution`) whose rate is the D6 rollback trigger. The refusal is terminal end-to-end: the runtime retry/compensation machinery treats `SandboxTierRefusedError` as never-retryable, the executor's run-level handler terminal-fails it directly (before the transient requeue machinery), and the pipeline `retry_policy` gate is skipped for it – a deterministic refusal is only ever resolved by reconfiguration, never by re-dispatch. Bindings accept **org-visible backends only** (`visibility = 'org'`): a save referencing a missing or team-visible backend is rejected with 400 ("bindings accept org-visible backends only"); team-visible backends are a share surface, not a credential source for another agent. Loading a provided-but-unresolvable environment profile also fails CLOSED (refusal) rather than defaulting to the open tier.
+Tier applicability: bindings resolve on container/workspace tiers (the credential stays host-side on the egress broker); the Local (host-subprocess) provider refuses at provision time (typed error, `sandbox.tier_refused`) unless the profile's `config_json.allow_runner_env_bindings` is set. Resolution failure is a first-class retryable error (`sandbox.binding_resolution`) whose rate is the D6 rollback trigger. The refusal is terminal end-to-end: the runtime retry/compensation machinery treats `SandboxTierRefusedError` as never-retryable, the executor's run-level handler terminal-fails it directly (before the transient requeue machinery), and the pipeline `retry_policy` gate is skipped for it – a deterministic refusal is only ever resolved by reconfiguration, never by re-dispatch. Bindings accept **org-visible backends only** (`visibility = 'org'`): a save referencing a missing or team-visible backend is rejected with 400 ("bindings accept org-visible backends only"); team-visible backends are a share surface, not a credential source for another agent. Loading a provided-but-unresolvable environment profile also fails CLOSED (refusal) rather than defaulting to the open tier.
 
-The posture for injected values (distinguish from the FAR-296 per-run minted key): the value IS a standing user-configured credential readable by the agent's own code – that is the feature's purpose. Mitigations: bindings may never target a Farna Control-reserved var (`RESERVED_ENV_VARS` + `FARNA_CONTROL_*` / `GIT_*` – a tested, named denylist; the denylist limitation documented), every injection is audit-logged without values, save-time validation covers name shape/uniqueness/source-field surface, and manage endpoints sit behind the elevated `model_backend.binding.manage` permission. Docs recommend a dedicated restricted runner key per backend. Related org-secret machinery (`env_vars`, `{{ secrets.* }}`, `env_vars_extra`) stays the org-secret alternative; D6 serves per-agent Model-Backend credentials – a different source, not a replacement.
+The posture for bound values (distinguish from the FAR-296 per-run minted key): the value is a standing user-configured provider credential retained host-side on the egress broker and injected by the control-plane proxy route after token verification — it is not readable by the job container. Mitigations: bindings may never target a Farna Control-reserved var (`RESERVED_ENV_VARS` + `FARNA_CONTROL_*` / `GIT_*` – a tested, named denylist; the denylist limitation documented), every resolution is audit-logged without values, save-time validation covers name shape/uniqueness/source-field surface, and manage endpoints sit behind the elevated `model_backend.binding.manage` permission. Docs recommend a dedicated restricted runner key per backend. Related org-secret machinery (`env_vars`, `{{ secrets.* }}`, `env_vars_extra`) stays the org-secret alternative; D6 serves per-agent Model-Backend credentials – a different source, not a replacement.
 
 ## Authentication & Authorization
 
@@ -1101,6 +1101,14 @@ OpenTelemetry-native. Default exporter: stdout JSON. Configurable OTLP/**HTTP** 
 
 ---
 
+## Design notes
+
+Detailed design notes for cross-cutting work live under `docs/design/`:
+
+- [E2B Provider-Conformance Rewire](design/e2b-provider-conformance-rewire.md) - inventory and flag-gated plan for moving the E2B managed-sandbox dispatch onto the RuntimeProvider contract (FAR-1050); slices R4 to R6 shipped and retired the flag
+- [Execution Graph Composition](design/execution-graph-composition.md) - execution-graph composition ergonomics: routing and branching, fan-out/fan-in, conditional transitions, HITL as a step, and node-level tool and context scoping (FAR-402)
+- [Feature Enablement](design/feature-enablement.md) - feature enablement and personal sidebar visibility: the enablement model, the admin and personal Features pages, disabled-state copy, and the demo treatment (FAR-3310)
+
 ## Architecture Decision Records
 
 ADRs document key trade-offs and are maintained alongside this project's private development tooling (migrated out of this repo 2026-09-02, FAR-434).
@@ -1142,11 +1150,12 @@ CI and pre-commit `lint-imports` command reads that file directly; there is no p
 module manifest or graph scanner. The contracts are an incremental ratchet over the
 current modular monolith, not a claim that the package has already been fully split.
 
-The nine current contracts are deliberately small and green against the existing tree:
+The twelve current contracts are deliberately small and green against the existing tree:
 
 | Contract name | Source | Forbidden or protected surface |
 |---|---|---|
 | API layer uses pipeline_engine, not LangGraph directly | `farna.api` | `langgraph` |
+| Run lifecycle table is a dependency-free leaf | `farna.lifecycle` | `farna` |
 | Connectors layer is independent of API | `farna.connectors` | `farna.api`, `farna.auth` |
 | Core is zero-coupled to modulo-cloud | `farna.core`, `farna.api`, `farna.connectors` | `modulo_cloud` |
 | OTel bridge does not import core business logic | `farna.otel_bridge` | selected `farna.core` packages |
@@ -1155,6 +1164,23 @@ The nine current contracts are deliberately small and green against the existing
 | Connectors don't reach into core | `farna.connectors` | `farna.core` |
 | Concrete runtime providers are only imported inside `core/runtime_provider` | `farna` | concrete runtime-provider modules |
 | Shared utility package has an explicit consumer boundary | selected top-level packages | `farna.util`, imported only by listed consumers |
+| Core controller imports no adapter (ARCH-01) | `farna.core` | `farna.adapters` (direct and indirect; zero exceptions) |
+| Concrete adapters are imported only by the composition root (ARCH-01) | protected package | `farna.adapters`, imported only by `farna.composition_root` |
+
+## Reference stack ports and adapters
+
+The Beta reference stack splits each layer above the core controller into a port
+contract (`backend/src/farna/ports/`), a concrete adapter (`backend/src/farna/adapters/`)
+and a composition root (`backend/src/farna/composition_root/`). The core controller
+(`backend/src/farna/core/controller/`) decides binding eligibility with
+`decide_binding(manifest, probe, ...)`: it reads the manifest port, contract version
+and declared capabilities plus the probe's observed capabilities, fail-closes on
+missing required capabilities or probe/manifest mismatches, and records missing
+optional capabilities as named deltas. It never reads adapter identity, and the
+architecture suite's identity scanner rejects identity tokens in the core controller
+package. `backend/src/farna/composition_root/execution_environment.py` is the only
+importer of the execution-environment adapter and evaluates the sandbox-test
+binding through that core decision before provisioning.
 
 ### Boundary exceptions
 

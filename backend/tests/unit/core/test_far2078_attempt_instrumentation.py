@@ -396,7 +396,6 @@ async def _decide_transient(executor: PipelineExecutor) -> dict[str, Any]:
             org_id=ORG,
             graph_json={"nodes": [{"id": "n1"}], "edges": []},
             graph_idempotent=True,
-            single_sandbox_node=False,
             model_backend_hub=None,
             connector_hub=None,
             broker=MagicMock(),

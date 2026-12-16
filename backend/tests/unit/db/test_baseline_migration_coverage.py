@@ -30,8 +30,8 @@ _BASELINE_PRIVILEGES = (_VERSIONS / "0352_baseline_privileges.py").read_text(enc
 #: coverage check asserting that the baseline protects the table.
 _BASELINE_TABLE_NAMES: dict[str, str] = {
     "farna_journey_facts": "modulo_journey_facts",
-    # Eval->Check rename (ADR 075, migration 0380). The frozen baseline creates
-    # and RLS-protects the pre-rename names; 0380 renames each table, and a
+    # Eval->Check rename (ADR 075, migration 0385). The frozen baseline creates
+    # and RLS-protects the pre-rename names; 0385 renames each table, and a
     # metadata-only ALTER ... RENAME carries the RLS posture, policy, grants and
     # constraints with it. Mapping back keeps this gate asserting that the
     # baseline protects each table.
@@ -61,7 +61,7 @@ _RENAME_MIGRATION = _load_version_module("0362_rename_legacy_db_objects.py")
 #: The Eval->Check table renames (ADR 075). A second post-baseline rename
 #: migration; the guard below proves each ``_BASELINE_TABLE_NAMES`` entry is a
 #: rename that actually happens in ONE of the two rename migrations.
-_EVAL_TO_CHECK_MIGRATION = _load_version_module("0381_eval_to_check_rename.py")
+_EVAL_TO_CHECK_MIGRATION = _load_version_module("0385_eval_to_check_rename.py")
 
 
 def _org_scoped_tables() -> set[str]:
@@ -70,7 +70,11 @@ def _org_scoped_tables() -> set[str]:
     # enabled it later, together with the scoped pre-auth bootstrap grant, so the
     # ``0351_baseline_rls`` text legitimately does not name it. Its policy shape
     # is pinned by ``tests/integration/test_rls_policy_gate.py`` instead.
-    return {name for name, table in Base.metadata.tables.items() if "organisation_id" in table.c and name not in {"organisations", "invitations"}}
+    # ``onboarding_dismissal`` is excluded for the same reason: it is created
+    # post-baseline by migration 0382, which enables and forces its RLS with the
+    # org+account isolation policy, so ``0351_baseline_rls`` legitimately does
+    # not name it; its policy shape is pinned by the same RLS policy gate.
+    return {name for name, table in Base.metadata.tables.items() if "organisation_id" in table.c and name not in {"organisations", "invitations", "onboarding_dismissal"}}
 
 
 def test_baseline_preserves_org_isolation_and_force_rls() -> None:

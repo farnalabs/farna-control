@@ -1,0 +1,84 @@
+"""Port contracts for the Beta reference stack.
+
+Ports are the boundaries above the core controller. Core code depends on these
+contracts and on capability decisions; concrete adapters live in
+``farna.adapters`` and are imported only by ``farna.composition_root``.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Protocol
+
+REFUSAL_PORT_MISMATCH = "port_mismatch"
+REFUSAL_CONTRACT_VERSION_MISMATCH = "contract_version_mismatch"
+REFUSAL_PROBE_FAILED = "probe_failed"
+REFUSAL_UNDECLARED_CAPABILITY = "undeclared_capability"
+REFUSAL_MISSING_REQUIRED_CAPABILITY = "missing_required_capability"
+
+DELTA_REASON_NOT_DECLARED = "not_declared"
+DELTA_REASON_NOT_OBSERVED = "not_observed"
+DELTA_REASON_PROBE_FAILED = "probe_failed"
+
+
+class CapabilityManifest(Protocol):
+    """The manifest view the core controller reads.
+
+    The adapter identity recorded by a full manifest is deliberately outside
+    this view: core decisions read only port, contract version and supported
+    capabilities.
+    """
+
+    port: str
+    contract_version: str
+    supported_capabilities: frozenset[str]
+
+
+@dataclass(frozen=True)
+class CapabilityProbeResult:
+    """What a capability probe actually observed on a bound adapter."""
+
+    port: str
+    contract_version: str
+    observed_capabilities: frozenset[str]
+    succeeded: bool = True
+    detail: str = ""
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "observed_capabilities", frozenset(self.observed_capabilities))
+
+
+@dataclass(frozen=True)
+class CapabilityDelta:
+    """A named record of an absent optional capability."""
+
+    port: str
+    capability: str
+    required: bool
+    reason: str
+    effect: str
+
+
+@dataclass(frozen=True)
+class BindingDecision:
+    """The core controller's capability-driven binding decision."""
+
+    port: str
+    eligible: bool
+    refusal_code: str | None
+    missing_required: tuple[str, ...]
+    capability_deltas: tuple[CapabilityDelta, ...]
+    available_capabilities: frozenset[str]
+
+
+class BindingRefusedError(RuntimeError):
+    """Named fail-closed refusal raised for an ineligible binding."""
+
+    def __init__(self, decision: BindingDecision, *, adapter_identity: str) -> None:
+        self.decision = decision
+        self.adapter_identity = adapter_identity
+        self.code = decision.refusal_code or REFUSAL_MISSING_REQUIRED_CAPABILITY
+        missing = ", ".join(decision.missing_required) if decision.missing_required else "none"
+        super().__init__(
+            f"Binding refused ({self.code}) for adapter '{adapter_identity}' on port '{decision.port}'; missing required capabilities: {missing}",
+        )

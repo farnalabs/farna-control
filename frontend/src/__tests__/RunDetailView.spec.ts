@@ -259,6 +259,32 @@ describe('RunDetailView', () => {
     wrapper.unmount()
   })
 
+  it('links to the output diff prefilled with this run id (FAR-3434)', async () => {
+    router.push('/runs/test-run-id')
+    await router.isReady()
+    const wrapper = createWrapper()
+    await nextTick()
+    await flushPromises()
+    const link = wrapper.find('[data-testid="run-detail-compare-output"]')
+    expect(link.exists()).toBe(true)
+    expect(link.attributes('href')).toBe('/runs/diff?run_a=test-run-id')
+    expect(link.text()).toBe('Compare output')
+    wrapper.unmount()
+  })
+
+  it('shows the compare-output link to a viewer with run read access (FAR-3434)', async () => {
+    sessionRole.role = 'viewer'
+    router.push('/runs/test-run-id')
+    await router.isReady()
+    const wrapper = createWrapper()
+    await nextTick()
+    await flushPromises()
+    const link = wrapper.find('[data-testid="run-detail-compare-output"]')
+    expect(link.exists()).toBe(true)
+    expect(link.attributes('href')).toBe('/runs/diff?run_a=test-run-id')
+    wrapper.unmount()
+  })
+
   it('surfaces the enforced-versus-advisory forge check state (FAR-2916)', async () => {
     mockOutputsJson = {
       'publish-failure': {

@@ -90,8 +90,8 @@ def _validate_identifier(name: str) -> str:
     return name
 
 
-revision: str = "0381_eval_to_check_rename"
-down_revision: str | None = "0380_pipeline_create_idempotency"
+revision: str = "0385_eval_to_check_rename"
+down_revision: str | None = "0384_scim_external_id"
 branch_labels: tuple[str, ...] | None = None
 depends_on: tuple[str, ...] | None = None
 

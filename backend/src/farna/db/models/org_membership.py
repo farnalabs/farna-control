@@ -28,6 +28,17 @@ class OrgMembership(OrgScoped):
             postgresql_where=text(_ACTIVE_WHERE),
             sqlite_where=text(_ACTIVE_WHERE),
         ),
+        # SCIM Users are membership-scoped, so the IdP-assigned externalId is
+        # stored on the membership and unique within the organisation where
+        # present. NULL marks "no externalId"; multiple NULLs are allowed.
+        Index(
+            "uq_org_memberships_org_scim_external_id",
+            "organisation_id",
+            "scim_external_id",
+            unique=True,
+            postgresql_where=text("scim_external_id IS NOT NULL"),
+            sqlite_where=text("scim_external_id IS NOT NULL"),
+        ),
     )
 
     account_id: Mapped[uuid.UUID] = mapped_column(
@@ -39,3 +50,4 @@ class OrgMembership(OrgScoped):
     role: Mapped[str] = mapped_column(String(20), nullable=False, server_default="runner")
     joined_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.current_timestamp(), nullable=False)
     deactivated_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    scim_external_id: Mapped[str | None] = mapped_column(String(255), nullable=True)

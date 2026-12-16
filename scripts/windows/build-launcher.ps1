@@ -129,6 +129,39 @@ function Copy-RuntimeDlls {
     }
 }
 
+function Copy-BackendRootFiles {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)] [string]$BackendSource,
+        [Parameter(Mandatory)] [string]$StagePath
+    )
+
+    # FAR-2346: the bundle must carry the backend's Alembic config beside
+    # backend/src. The API (_resolve_alembic_ini) and the launcher
+    # (health_checks.resolve_alembic_ini) walk parents of the module looking
+    # for alembic.ini; with none in the bundle that walk falls through to the
+    # cwd and resolve_migration_script_location() then looks for
+    # <cwd>/src/farna/db/migrations - missing in a bundle - so boot fails with
+    # FileNotFoundError. BackendSource is the src tree (the workflow passes
+    # backend/src), so the backend root holding alembic.ini, pyproject.toml and
+    # uv.lock is its parent. alembic.ini is REQUIRED: fail staging loudly rather
+    # than produce a bundle that dies on the operator's first boot.
+    $backendRoot = Split-Path -Parent ((Get-Item -LiteralPath $BackendSource -Force).FullName)
+    $backendRootFiles = @('alembic.ini', 'pyproject.toml', 'uv.lock')
+    $alembicIniSource = Join-Path $backendRoot 'alembic.ini'
+    if (-not (Test-Path -LiteralPath $alembicIniSource -PathType Leaf)) {
+        throw "Backend source is missing alembic.ini: $alembicIniSource (the Windows bundle requires backend/alembic.ini beside backend/src; without it the boot resolves the migration tree under the bundle root and fails)"
+    }
+    foreach ($backendRootFile in $backendRootFiles) {
+        $sourcePath = Join-Path $backendRoot $backendRootFile
+        # pyproject.toml and uv.lock are copied when present (macOS/Linux bundle
+        # parity); only alembic.ini is required, checked above.
+        if (Test-Path -LiteralPath $sourcePath -PathType Leaf) {
+            Copy-Item -LiteralPath $sourcePath -Destination (Join-Path $StagePath ('backend/' + $backendRootFile)) -Force
+        }
+    }
+}
+
 function Invoke-WindowsBundleStaging {
     [CmdletBinding()]
     param(
@@ -177,6 +210,7 @@ function Invoke-WindowsBundleStaging {
     }
     Copy-DirectoryContents -Source $PythonRoot -Destination (Join-Path $StagePath 'runtime/python')
     Copy-DirectoryContents -Source $BackendSource -Destination (Join-Path $StagePath 'backend/src')
+    Copy-BackendRootFiles -BackendSource $BackendSource -StagePath $StagePath
     Copy-DirectoryContents -Source $SitePackagesSource -Destination (Join-Path $StagePath 'runtime/python/Lib/site-packages')
     Copy-DirectoryContents -Source $FrontendDistSource -Destination (Join-Path $StagePath 'frontend-dist')
     # FAR-2556: stage the bundled PostgreSQL + Garnet runtime payload. The launcher
@@ -209,6 +243,7 @@ function Invoke-WindowsBundleStaging {
         (Join-Path $StagePath 'runtime/bin/python312.dll'),
         (Join-Path $StagePath 'runtime/bin/python3.dll'),
         (Join-Path $StagePath 'backend/src'),
+        (Join-Path $StagePath 'backend/alembic.ini'),
         (Join-Path $StagePath 'runtime/python/Lib/site-packages'),
         (Join-Path $StagePath 'frontend-dist'),
         (Join-Path $StagePath 'bin/modulo.exe')
@@ -298,8 +333,12 @@ function Test-WindowsStagedRuntime {
     # renders a "Usage:" banner, so that is what a successful run must contain.
     $help = & $launcher --help 2>&1
     $helpExit = [int]$LASTEXITCODE
-    if ($helpExit -ne 0 -or ($help -notmatch 'Usage')) {
-        throw "Staged launcher --help failed: exit=$helpExit output=$(($help | Out-String).Trim())"
+    # PowerShell's -notmatch over an array filters per line, so it is truthy on
+    # any multi-line output with a line lacking the pattern. Flatten the help
+    # into one string before matching, the same way the workflow gate does.
+    $helpText = $help -join "`n"
+    if ($helpExit -ne 0 -or ($helpText -notmatch 'Usage')) {
+        throw "Staged launcher --help failed: exit=$helpExit output=$(($helpText).Trim())"
     }
     return $true
 }

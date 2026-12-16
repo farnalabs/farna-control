@@ -50,6 +50,7 @@ from farna.db.models.check_result import CheckResult
 from farna.db.models.environment_profile import EnvironmentProfile
 from farna.db.models.evidence import Evidence
 from farna.db.models.journey import Journey
+from farna.db.models.observation_capture import ObservationCapture
 from farna.db.models.organisation import Organisation
 from farna.db.models.pipeline import Pipeline
 from farna.db.models.pipeline_snapshot import PipelineSnapshot
@@ -84,6 +85,7 @@ _TABLES: list[Table] = cast(
         RunNodeOutput.__table__,
         Evidence.__table__,
         SystemConfig.__table__,
+        ObservationCapture.__table__,
     ],
 )
 

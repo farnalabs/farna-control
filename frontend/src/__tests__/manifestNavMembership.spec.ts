@@ -16,7 +16,8 @@
  * - 42 rendered grouped rows (FAR-2605's 51, minus the 9 rows FAR-3300
  *   removed from the sidebar while keeping their routes: System Maps,
  *   Determination, Runs diff, Plugins, Node Categories, both Assistant rows,
- *   Feedback Inbox and the Notification delivery log),
+ *   Feedback Inbox and the Notification delivery log; FAR-3346's Features
+ *   page takes the old /admin/feature-flags row in the ADMINISTRATION group),
  * - + 3 detail routes that must keep a `sidebar_group` so the manifest
  *   validators resolve (`/runs/:id`, `/admin/errors/:id`,
  *   `/variants/compare/:batchId`) — they are skipped from rendering by
@@ -84,6 +85,7 @@ const EXPECTED_GROUPED_ROWS: Record<string, string[]> = {
   administration: [
     '/admin/users',
     '/admin/org',
+    '/admin/features',
     '/settings/license',
     '/settings/email',
     '/settings/teams',
@@ -95,7 +97,6 @@ const EXPECTED_GROUPED_ROWS: Record<string, string[]> = {
   system: [
     '/settings/runtime-config',
     '/settings/rate-limits',
-    '/admin/feature-flags',
     '/settings/observability',
     '/settings/error-forwarders',
     '/admin/run-retention',
@@ -227,7 +228,8 @@ describe('manifest nav membership (FAR-2605)', () => {
     const detailGroupRoutes = Object.values(EXPECTED_DETAIL_GROUP_ROUTES).reduce((sum, rows) => sum + rows.length, 0)
     const pinnedRows = Object.entries(routes).filter(([, route]) => route.sidebar_pinned === true).length
 
-    // FAR-2605's 51 rows, minus FAR-3300's 9 removed nav rows.
+    // FAR-2605's 51 rows, minus FAR-3300's 9 removed nav rows (FAR-3346 moved
+    // the feature-flags row from SYSTEM to ADMINISTRATION as Features).
     expect(renderedGroupedRows + pinnedRows).toBe(43)
     // 42 rendered + 3 detail references = the 45 routes carrying a group.
     expect(renderedGroupedRows + detailGroupRoutes).toBe(45)

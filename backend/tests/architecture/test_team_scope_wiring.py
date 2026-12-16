@@ -479,9 +479,12 @@ _EXPECTED_OWNER_MEMBERSHIP_CALL_SITES: frozenset[str] = frozenset(
         "connectors._validate_team_scope_update",
         # FAR-2919: environment profiles accept client-supplied owner teams on
         # both JWT-only write endpoints, so both routes must use the shared
-        # owner-membership validators before persistence.
+        # owner-membership validators before persistence. FAR-3279 extracts the
+        # update-path guard into _apply_profile_scope_guards, still called inside
+        # the update transaction before persistence, and it runs the shared
+        # validator (and thus the principal-scope gate) before the binding guard.
         "environment_profiles.create_profile",
-        "environment_profiles.update_profile",
+        "environment_profiles._apply_profile_scope_guards",
         # FAR-2880: the two any-credential model-backend write transactions
         # persisted a client-supplied ``owner_team_id`` with no shared gate.
         "model_backends._create_backend_in_transaction",

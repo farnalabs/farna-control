@@ -1,0 +1,594 @@
+# verifier-release - publish the native evidence-verifier binaries as their OWN
+# signed release, keyed by the verifier's version (FAR-3262).
+#
+# The verifier binaries are versioned by TOOL_VERSION in
+# scripts/verify_evidence_pack.py, not by the product version, so they ship on a
+# `verifier-v<TOOL_VERSION>` release rather than inside the product release.
+#
+# Trusted-workflow model: this workflow has NO push (tag) trigger and accepts
+# only a workflow_dispatch FROM THE DEFAULT BRANCH (refs/heads/main). A
+# `push: tags` trigger, or a dispatch on a tag ref, runs the workflow file AS IT
+# EXISTS AT THAT REF: an off-main tag commit carrying an edited workflow (gate
+# removed) would run its own edited copy, and an in-workflow ancestry gate
+# cannot protect against that. Driving the release from the default branch means
+# the workflow definition that runs is main's reviewed copy; any other dispatch
+# ref fails closed in verify-version. To run it: Actions -> "Verifier release"
+# -> select the `main` branch in the "Use workflow from" picker -> supply the
+# required `version` input (a bare semver such as 1.1.1, or verifier-v1.1.1;
+# it is validated and normalised). The tag `verifier-v<version>` must already
+# exist on origin.
+#
+# Ordering in verify-version (all of it before any tag code runs):
+#   1. validate the dispatch ref is refs/heads/main and normalise the version;
+#   2. check out the dispatched default-branch commit (the trusted tree) and
+#      resolve refs/tags/verifier-v<version> to a commit SHA using git ONLY
+#      (git ls-remote, peeled ^{} with a lightweight-tag fallback); a missing
+#      tag fails;
+#   3. read TOOL_VERSION from that tag commit's scripts/verify_evidence_pack.py
+#      with `git show <sha>:scripts/verify_evidence_pack.py` and parse the
+#      constant as text with the trusted main-checkout helper - nothing from
+#      the tag commit is executed - and assert it equals the requested version;
+#   4. freshly fetch origin/main and assert `git merge-base --is-ancestor <sha>
+#      refs/remotes/origin/main`;
+#   5. only then check out <sha> by its explicit commit SHA ref (never the
+#      mutable tag) and run the repository helper against it.
+# The build and release jobs receive that verified SHA as `ref`, never the tag.
+#
+# Operator requirements (the signing-secret boundary):
+#   * Create the GitHub Environment `verifier-release` RESTRICTED TO THE `main`
+#     BRANCH (deployment branch rule: main only). A pull_request ref, a tag ref
+#     and any other branch are refused by the environment.
+#   * REQUIRED REVIEWERS ARE MANDATORY: a release must pause for human approval
+#     before any job in the environment starts.
+#   * Store the SEVEN platform signing credentials there as environment secrets
+#     (never at repository level): WINDOWS_CERT_PFX_BASE64,
+#     WINDOWS_CERT_PASSWORD, MACOS_DEVELOPER_ID_P12_BASE64,
+#     MACOS_DEVELOPER_ID_P12_PASSWORD, MACOS_NOTARY_APPLE_ID,
+#     MACOS_NOTARY_TEAM_ID, MACOS_NOTARY_PASSWORD.
+#   * MINISIGN_SECRET_KEY remains repository-scoped today: the product release
+#     workflows read it there and those files are deliberately untouched, so
+#     this environment protects the platform signing credentials only; moving
+#     the shared key into a protected environment for every release workflow is
+#     a separate follow-up.
+#   * Recommended hardening: a repository tag ruleset (or immutable releases)
+#     blocking force-push and deletion of refs/tags/verifier-v* is the closure
+#     for a force-moved tag. The two `git ls-remote` tag-SHA rechecks in the
+#     release job (immediately before publishing and immediately before the
+#     post-upload proof) are DETECTION of a move, not prevention.
+#
+# The release job signs SHA256SUMS with the same committed minisign key and the
+# byte-identical marked shell blocks used by the product release publishers and
+# attests each binary with build provenance. The attestation names the run's
+# MAIN commit (github.sha - the dispatched default-branch commit the workflow
+# definition ran from), while the built source commit is the verified tag SHA:
+# actions/attest-build-provenance binds provenance to the workflow run's commit
+# and ref, not to the ref actions/checkout checked out. It creates or updates
+# the `verifier-v<version>` GitHub release (never as Latest: --latest=false on
+# both create and edit), then downloads the published assets and proves them
+# with the shipped scripts/verify_release_checksums.sh (signature before
+# checksums).
+name: "Verifier release"
+
+on:
+  # Dispatch only, FROM the default branch. Do NOT add a `push: tags` trigger or
+  # dispatch on a tag ref: those run the workflow file at that ref, so an
+  # off-main tag commit carrying an edited workflow would run its own edited
+  # copy. The trusted definition is main's reviewed file, enforced by the
+  # dispatch-ref validation in verify-version.
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Verifier release version: bare semver (e.g. 1.1.1) or verifier-v<semver> (e.g. verifier-v1.1.1). The workflow resolves refs/tags/verifier-v<version> on origin to a commit SHA, requires it to be reachable from origin/main with a matching TOOL_VERSION, and releases that commit."
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  verify-version:
+    name: Resolve and verify the verifier release tag
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    outputs:
+      version: ${{ steps.check.outputs.version }}
+      sha: ${{ steps.resolve.outputs.sha }}
+    steps:
+      - name: Validate the dispatch ref and the requested version
+        id: request
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF: ${{ github.ref }}
+          REQUESTED_VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          # The workflow definition that runs must be the default branch's
+          # reviewed copy, so only a workflow_dispatch FROM refs/heads/main is
+          # accepted. Any other ref (a tag dispatch, another branch, a
+          # pull_request ref) fails closed here; the verifier-release
+          # environment is restricted to the main branch besides.
+          if [ "${EVENT_NAME:?an event name is required}" != "workflow_dispatch" ]; then
+            echo "::error::the verifier release must be dispatched (workflow_dispatch) from the default branch refs/heads/main; refusing event '${EVENT_NAME}' on ref '${REF}'."
+            exit 1
+          fi
+          if [ "${REF:?a dispatch ref is required}" != "refs/heads/main" ]; then
+            echo "::error::the verifier release must be dispatched from the default branch refs/heads/main, not '${REF}'; select the main branch in the 'Use workflow from' picker."
+            exit 1
+          fi
+          # Accept a bare semver or a verifier-v<semver> tag name and normalise
+          # it; an empty or malformed input is refused before it can reach a git
+          # ref or a release tag.
+          requested="$(printf '%s' "${REQUESTED_VERSION:-}" | tr -d '[:space:]')"
+          version="${requested#verifier-v}"
+          if [ -z "$version" ]; then
+            echo "::error::the 'version' dispatch input is required: supply a semver such as 1.1.1 or verifier-v1.1.1."
+            exit 1
+          fi
+          if ! printf '%s' "$version" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z][0-9A-Za-z.-]*)?$'; then
+            echo "::error::the 'version' dispatch input '${REQUESTED_VERSION}' must be a bare semver (for example 1.1.1) or verifier-v<semver> (for example verifier-v1.1.1)."
+            exit 1
+          fi
+          {
+            echo "version=${version}"
+            echo "tag=verifier-v${version}"
+          } >> "$GITHUB_OUTPUT"
+          echo "Requested verifier release version ${version} (tag verifier-v${version})"
+      - name: Check out the dispatched default-branch commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # The dispatch commit on the default branch: the trusted, reviewed
+          # tree. Full history so the tag commit's tree can be read with
+          # `git show` without checking it out. The tag commit itself is never
+          # checked out until the ancestry gate below has proved it is
+          # reachable from origin/main.
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Resolve the tag commit and read its TOOL_VERSION without running tag code
+        id: resolve
+        shell: bash
+        env:
+          TAG: ${{ steps.request.outputs.tag }}
+          VERSION: ${{ steps.request.outputs.version }}
+        run: |
+          set -euo pipefail
+          # Pure git and text parsing only: nothing from the tag commit is
+          # executed. The tag's TOOL_VERSION is read from that commit's own
+          # scripts/verify_evidence_pack.py blob with `git show` and parsed as
+          # text by the trusted helper in the main checkout.
+          tag="${TAG:?the request step must supply the release tag}"
+          version="${VERSION:?the request step must supply the release version}"
+          # Resolve refs/tags/verifier-v<version> to a commit SHA using git only.
+          # An annotated tag is advertised with a peeled ^{} line; a lightweight
+          # tag is not, so its direct ref is the commit itself.
+          sha="$(git ls-remote origin "refs/tags/${tag}^{}" | awk '{print $1}')"
+          if [ -z "$sha" ]; then
+            sha="$(git ls-remote origin "refs/tags/${tag}" | awk '{print $1}')"
+          fi
+          if [ -z "$sha" ]; then
+            echo "::error::the tag refs/tags/${tag} does not exist on origin; create and push the tag before dispatching the verifier release."
+            exit 1
+          fi
+          if ! tag_script="$(git show "${sha}:scripts/verify_evidence_pack.py")"; then
+            echo "::error::the tag refs/tags/${tag} resolves to ${sha}, which carries no readable scripts/verify_evidence_pack.py; refusing to release it."
+            exit 1
+          fi
+          if ! tag_version="$(printf '%s\n' "${tag_script}" | python3 scripts/build_verifier_binary.py --print-version-from-stdin)"; then
+            echo "::error::could not read TOOL_VERSION from ${sha}:scripts/verify_evidence_pack.py; refusing to release the tag refs/tags/${tag}."
+            exit 1
+          fi
+          if [ "$tag_version" != "$version" ]; then
+            echo "::error::the tag refs/tags/${tag} resolves to ${sha}, whose scripts/verify_evidence_pack.py reads TOOL_VERSION ${tag_version}; the requested version is ${version}; refusing to publish a verifier release whose tag disagrees with the verifier it ships."
+            exit 1
+          fi
+          echo "sha=${sha}" >> "$GITHUB_OUTPUT"
+          echo "Resolved refs/tags/${tag} to ${sha} (TOOL_VERSION ${tag_version}); the tag commit has not been checked out or executed."
+      - name: Prove the tag commit is reachable from origin/main
+        id: ancestry
+        shell: bash
+        env:
+          TAG: ${{ steps.request.outputs.tag }}
+          SHA: ${{ steps.resolve.outputs.sha }}
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          sha="${SHA:?the resolve step must supply the resolved commit sha}"
+          # The token is supplied to this single fresh main fetch only, through
+          # environment-based git config (never `-c` on the argv, which would be
+          # visible in the process list).
+          token_header="AUTHORIZATION: basic $(printf 'x-access-token:%s' "${GITHUB_TOKEN}" | base64 -w0)"
+          export GIT_CONFIG_COUNT=1
+          export GIT_CONFIG_KEY_0=http.extraheader
+          export GIT_CONFIG_VALUE_0="${token_header}"
+          unset GITHUB_TOKEN token_header
+          git fetch --no-tags origin +refs/heads/main:refs/remotes/origin/main
+          unset GIT_CONFIG_COUNT GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0
+          if ! git merge-base --is-ancestor "$sha" refs/remotes/origin/main; then
+            echo "::error::the release tag refs/tags/${TAG} resolves to ${sha}, which is not reachable from origin/main; refusing to release a commit that is not on main."
+            exit 1
+          fi
+          echo "Proved ${sha} is reachable from origin/main"
+      - name: Check out the verified tag commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # Only after the ancestry gate proved the SHA is reachable from
+          # origin/main is the tag commit checked out - by its explicit commit
+          # SHA, never the mutable tag ref.
+          ref: ${{ steps.resolve.outputs.sha }}
+          persist-credentials: false
+      - name: Assert TOOL_VERSION and require the committed signing key
+        id: check
+        shell: bash
+        env:
+          TAG: ${{ steps.request.outputs.tag }}
+          VERSION: ${{ steps.request.outputs.version }}
+          SHA: ${{ steps.resolve.outputs.sha }}
+        run: |
+          set -euo pipefail
+          # Runs only after the tag commit was proven reachable from
+          # origin/main and checked out by its verified SHA. The helper reads
+          # TOOL_VERSION from the checked-out tree and fails closed on a
+          # mismatch with the requested version.
+          sha="${SHA:?the resolve step must supply the resolved commit sha}"
+          version="$(python3 scripts/build_verifier_binary.py --check-release-version "${VERSION:?the request step must supply the release version}")"
+          # A verifier release MUST be signed. Fail before the build when the tag
+          # has no committed public key, so no build is spent producing binaries
+          # that cannot be published with a verifiable signature.
+          if [ ! -s release/minisign.pub ]; then
+            echo "::error::the tag has no committed release/minisign.pub; verifier releases require it"
+            exit 1
+          fi
+          {
+            echo "version=${version}"
+          } >> "$GITHUB_OUTPUT"
+          echo "Verifier release ${TAG} ships TOOL_VERSION ${version} from ${sha}"
+          python3 scripts/build_verifier_binary.py --print-release-assets
+
+  build:
+    name: Build the verifier binaries
+    needs: verify-version
+    # Serialised per NORMALISED verifier version across runs (needs outputs are
+    # available at job level): two dispatches for the same release never overlap
+    # their build work, while two different versions do not block one another.
+    # Non-cancellable: a release must never be cancelled by a later run for the
+    # same version. verifier-ci.yml uses its own verifier-ci-* group and can
+    # never cancel a verifier release build. The group name is distinct from
+    # the release job's group so a run's publish does not queue behind its own
+    # build in the shared repository-wide concurrency namespace.
+    concurrency:
+      group: verifier-release-build-${{ needs.verify-version.outputs.version }}
+      cancel-in-progress: false
+    uses: ./.github/workflows/verifier-binaries.yml
+    with:
+      # The immutable commit SHA verify-version resolved (not the mutable tag
+      # ref) and proved reachable from origin/main; the reusable workflow has no
+      # implicit caller-sha fallback.
+      ref: ${{ needs.verify-version.outputs.sha }}
+      # The verifier release requires an operator to create the protected
+      # `verifier-release` environment restricted to the `main` branch with
+      # required reviewers (mandatory), and to store the seven Windows/macOS
+      # platform signing credentials there as environment secrets.
+      environment: verifier-release
+      # A verifier release must be signed: an all-empty platform credential
+      # group is a hard failure, not a warning.
+      require_signing: true
+    # Explicit mapping of every secret the reusable workflow consumes. GitHub
+    # resolves environment-scoped secrets for an explicitly mapped secret in the
+    # called job that declares the environment (`environment: verifier-release`
+    # in verifier-binaries.yml above), so a protected environment's secrets reach
+    # the called job through this mapping.
+    secrets:
+      WINDOWS_CERT_PFX_BASE64: ${{ secrets.WINDOWS_CERT_PFX_BASE64 }}
+      WINDOWS_CERT_PASSWORD: ${{ secrets.WINDOWS_CERT_PASSWORD }}
+      MACOS_DEVELOPER_ID_P12_BASE64: ${{ secrets.MACOS_DEVELOPER_ID_P12_BASE64 }}
+      MACOS_DEVELOPER_ID_P12_PASSWORD: ${{ secrets.MACOS_DEVELOPER_ID_P12_PASSWORD }}
+      MACOS_NOTARY_APPLE_ID: ${{ secrets.MACOS_NOTARY_APPLE_ID }}
+      MACOS_NOTARY_TEAM_ID: ${{ secrets.MACOS_NOTARY_TEAM_ID }}
+      MACOS_NOTARY_PASSWORD: ${{ secrets.MACOS_NOTARY_PASSWORD }}
+    permissions:
+      contents: read
+
+  release:
+    name: Publish and prove the verifier release
+    needs:
+      - verify-version
+      - build
+    runs-on: ubuntu-24.04
+    # Serialised per NORMALISED verifier version across runs, in a group distinct
+    # from the build job's so this job never queues behind its own run's build.
+    # Non-cancellable: a release must never be cancelled by a later run for the
+    # same version.
+    concurrency:
+      group: verifier-release-publish-${{ needs.verify-version.outputs.version }}
+      cancel-in-progress: false
+    # `environment: verifier-release` is the environment the verifier release
+    # requires an operator to provision: restricted to the `main` branch, with
+    # required reviewers (mandatory) so a release pauses for human approval
+    # before the job starts. This job reads MINISIGN_SECRET_KEY, which remains
+    # repository-scoped today because the untouched product release workflows
+    # read it there (a separate follow-up).
+    environment: verifier-release
+    timeout-minutes: 30
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    env:
+      VERSION: ${{ needs.verify-version.outputs.version }}
+      TAG: verifier-v${{ needs.verify-version.outputs.version }}
+      RELEASE_SHA: ${{ needs.verify-version.outputs.sha }}
+    steps:
+      - name: Check out the resolved release commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # The immutable commit SHA verify-version resolved and proved on main,
+          # never the mutable tag ref.
+          ref: ${{ needs.verify-version.outputs.sha }}
+          persist-credentials: false
+
+      - name: Download every built verifier binary
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: farna-verifier-${{ needs.verify-version.outputs.version }}-*
+          path: downloaded
+          merge-multiple: true
+
+      - name: Resolve and verify the expected release assets
+        id: assets
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p release-assets
+          mapfile -t expected < <(python3 scripts/build_verifier_binary.py --print-release-assets)
+          # The expected asset set is derived from the build helper alone; the
+          # only literal check is that the helper listed something.
+          if [ "${#expected[@]}" -eq 0 ]; then
+            echo "::error::build_verifier_binary.py listed no verifier release assets"
+            exit 1
+          fi
+          paths=""
+          for asset in "${expected[@]}"; do
+            if [ ! -s "downloaded/${asset}" ]; then
+              echo "::error::the verifier build did not produce ${asset}"
+              exit 1
+            fi
+            if [ ! -s "downloaded/${asset}.sha256" ]; then
+              echo "::error::the verifier build did not produce the checksum sidecar for ${asset}"
+              exit 1
+            fi
+            (cd downloaded && sha256sum --check --strict "${asset}.sha256")
+            cp -- "downloaded/${asset}" "release-assets/${asset}"
+            paths="${paths}release-assets/${asset}"$'\n'
+          done
+          {
+            echo "paths<<EOF"
+            printf '%s' "$paths"
+            echo "EOF"
+          } >> "$GITHUB_OUTPUT"
+          ls -l release-assets
+
+      - name: Write SHA256SUMS over the verifier binaries
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd release-assets
+          expected_count="$(python3 ../scripts/build_verifier_binary.py --print-release-assets | wc -l)"
+          : > SHA256SUMS
+          while IFS= read -r asset; do
+            sha256sum "$asset" >> SHA256SUMS
+          done < <(python3 ../scripts/build_verifier_binary.py --print-release-assets)
+          if [ "$(wc -l < SHA256SUMS)" -ne "$expected_count" ]; then
+            echo "::error::SHA256SUMS must list exactly one line for each of the ${expected_count} verifier binaries the build helper lists"
+            exit 1
+          fi
+          cat SHA256SUMS
+
+      - name: Install the pinned minisign the sign step needs
+        shell: bash
+        run: |
+          # >>> far-3268 minisign install
+          set -euo pipefail
+          # Linux-only: the pinned archive is the linux build and every release
+          # signing/verification call site is a Linux runner. Fail clearly on any
+          # other OS instead of attempting a download that cannot work.
+          if [ "$(uname -s)" != "Linux" ]; then
+            echo "::error::the pinned minisign install supports Linux runners only (uname -s is '$(uname -s)')"
+            exit 1
+          fi
+          # Pinned deliberately: the release signature format depends on the
+          # minisign2 key type, so an unpinned "latest" could change behaviour
+          # under a release without any change in this repository.
+          MINISIGN_VERSION=2.0.1
+          MINISIGN_SHA256=a6e6f0eb5affcd13b730fcd04acc0537c9260ef03eee0b510af2c35255c4273d
+          archive="minisign-${MINISIGN_VERSION}-linux.tar.gz"
+          url="https://github.com/jedisct1/minisign/releases/download/${MINISIGN_VERSION}/${archive}"
+          tmpdir="$(mktemp -d)"
+          trap 'rm -rf "$tmpdir"' EXIT
+          curl -fsSL --proto '=https' --tlsv1.2 -o "${tmpdir}/${archive}" "$url"
+          printf '%s  %s\n' "${MINISIGN_SHA256}" "${tmpdir}/${archive}" | sha256sum --check --strict -
+          tar -xzf "${tmpdir}/${archive}" -C "$tmpdir"
+          case "$(uname -m)" in
+            x86_64|amd64) minisign_arch="x86_64" ;;
+            aarch64|arm64) minisign_arch="aarch64" ;;
+            *) echo "::error::unsupported runner architecture '$(uname -m)' for minisign"; exit 1 ;;
+          esac
+          install_dir="$HOME/.local/bin"
+          mkdir -p "$install_dir"
+          install -m 0755 "${tmpdir}/minisign-linux/${minisign_arch}/minisign" "${install_dir}/minisign"
+          # Make it visible to every LATER step in the job, not just this one.
+          echo "$install_dir" >> "$GITHUB_PATH"
+          # Prove the binary runs and reports the pinned version, so a silently
+          # wrong archive cannot leave the release signing with something else.
+          "${install_dir}/minisign" -v
+          # <<< far-3268 minisign install
+
+      - name: Sign SHA256SUMS with minisign and verify the signature
+        shell: bash
+        env:
+          MINISIGN_SECRET_KEY: ${{ secrets.MINISIGN_SECRET_KEY }}
+          SIGN_CHECKSUMS: release-assets/SHA256SUMS
+        run: |
+          # >>> far-3268 sign and verify
+          set -euo pipefail
+          # Resolve the (relative) SIGN_CHECKSUMS against the workspace root, not
+          # whatever directory the caller happened to be in, so every copy signs
+          # the same file.
+          cd "$GITHUB_WORKSPACE"
+          # The file to sign is supplied by the step; the block body is identical
+          # at every call site so the drift test can pin it byte for byte.
+          checksums="${SIGN_CHECKSUMS:?the sign step must set SIGN_CHECKSUMS to the file to sign}"
+          # The committed public key is the only trust anchor there is. A ref that
+          # predates FAR-3268 has no release/minisign.pub, so that release is
+          # unsigned by design and there is nothing to verify a signature against:
+          # skip LOUDLY rather than fail the repair of it, and never publish a
+          # signature no committed key can check.
+          public_key="${GITHUB_WORKSPACE}/release/minisign.pub"
+          if [ ! -f "$public_key" ]; then
+            echo "::warning::${public_key} is absent from this checkout, so this release predates the committed minisign key; leaving the checksum list unsigned (no signature made)."
+            exit 0
+          fi
+          # Fail LOUDLY when the secret is absent: a release must never publish an
+          # unsigned SHA256SUMS, so this step never silently skips.
+          if [ -z "${MINISIGN_SECRET_KEY:-}" ]; then
+            echo "::error::no minisign secret key supplied; refusing to publish an unsigned SHA256SUMS."
+            exit 1
+          fi
+          keyfile="$(mktemp)"
+          # Remove the private key material on exit, which covers a failure too.
+          trap 'rm -f "$keyfile"' EXIT
+          chmod 600 "$keyfile"
+          printf '%s\n' "$MINISIGN_SECRET_KEY" > "$keyfile"
+          # -x pins the published name <checksums>.minisig (minisign 2.x would
+          # otherwise write .minisig2); < /dev/null keeps a passphrase prompt from
+          # ever blocking the run.
+          minisign -S -s "$keyfile" -m "$checksums" -x "${checksums}.minisig" < /dev/null
+          # Prove the signature immediately against the committed public key, so a
+          # wrong key or a broken signature fails the release instead of shipping.
+          minisign -V -p "$public_key" -m "$checksums" -x "${checksums}.minisig" < /dev/null
+          echo "signed ${checksums} and verified the signature under release/minisign.pub"
+          # <<< far-3268 sign and verify
+
+      - name: Require the signed checksum list and committed key before publishing
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ ! -s release-assets/SHA256SUMS.minisig ]; then
+            echo "::error::SHA256SUMS.minisig was not produced; refusing to publish a verifier release without a signed checksum list."
+            exit 1
+          fi
+          if [ ! -s release/minisign.pub ]; then
+            echo "::error::release/minisign.pub is missing from the release tag commit; refusing to publish a verifier release without the committed public key."
+            exit 1
+          fi
+
+      - name: Stage the committed public key for the release
+        shell: bash
+        run: |
+          set -euo pipefail
+          # verify-version already failed before the build if the tag has no
+          # committed release/minisign.pub, so this copy is unconditional.
+          cp -- release/minisign.pub release-assets/minisign.pub
+
+      - name: Attest each verifier binary with build provenance
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: ${{ steps.assets.outputs.paths }}
+
+      - name: Verify the release tag still peels to the verified commit before publishing
+        shell: bash
+        run: |
+          set -euo pipefail
+          # gh release create/edit/upload --verify-tag only checks that the tag
+          # exists. A tag force-moved after verify-version would bind the release
+          # to a different commit, so re-peel the remote tag and require the
+          # verified SHA immediately before publishing. This recheck is
+          # DETECTION, not prevention: the closure for a force-move is a
+          # repository tag ruleset (or immutable releases) blocking force-push
+          # and deletion of refs/tags/verifier-v*.
+          peeled="$(git ls-remote origin "refs/tags/${TAG}^{}" | awk '{print $1}')"
+          if [ -z "$peeled" ]; then
+            # A lightweight tag is not advertised with a peeled ^{} line; its
+            # direct ref is then the commit itself.
+            peeled="$(git ls-remote origin "refs/tags/${TAG}" | awk '{print $1}')"
+          fi
+          if [ -z "$peeled" ]; then
+            echo "::error::could not resolve refs/tags/${TAG}^{} on origin; refusing to publish"
+            exit 1
+          fi
+          if [ "$peeled" != "${RELEASE_SHA}" ]; then
+            echo "::error::refs/tags/${TAG}^{} resolves to ${peeled}, not the verified commit ${RELEASE_SHA}; refusing to publish"
+            exit 1
+          fi
+
+      - name: Create or update the verifier GitHub release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          assets=(release-assets/SHA256SUMS release-assets/SHA256SUMS.minisig)
+          assets+=("release-assets/minisign.pub")
+          while IFS= read -r asset; do
+            assets+=("release-assets/${asset}")
+          done < <(python3 scripts/build_verifier_binary.py --print-release-assets)
+          # Never Latest: /releases/latest must stay the bundle-v* product
+          # release (scripts/install.sh, the native smoke canary and the
+          # marketing site all resolve it and reject a non-bundle-v* tag). Pass
+          # --latest=false on BOTH paths so a re-run cannot leave an existing
+          # verifier release as Latest either.
+          if gh release view "${TAG}" >/dev/null 2>&1; then
+            gh release edit "${TAG}" --latest=false
+            gh release upload "${TAG}" "${assets[@]}" --clobber
+          else
+            gh release create "${TAG}" "${assets[@]}" \
+              --latest=false \
+              --verify-tag \
+              --title "Farna Control evidence verifier ${VERSION}" \
+              --notes "Standalone evidence verifier binaries, version ${VERSION}. Verify the checksum list with scripts/verify_release_checksums.sh (minisign 2.0.0 or later) and each binary's build provenance with gh attestation verify."
+          fi
+
+      - name: Verify the release tag still peels to the verified commit before proving the published assets
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Same mutable-tag recheck, immediately before the post-upload
+          # download: a tag moved after the publish check must fail the proof
+          # rather than verify assets bound to a different commit. Detection
+          # only; a repository tag ruleset blocking force-push and deletion of
+          # refs/tags/verifier-v* is the closure for a force-move.
+          peeled="$(git ls-remote origin "refs/tags/${TAG}^{}" | awk '{print $1}')"
+          if [ -z "$peeled" ]; then
+            peeled="$(git ls-remote origin "refs/tags/${TAG}" | awk '{print $1}')"
+          fi
+          if [ -z "$peeled" ]; then
+            echo "::error::could not resolve refs/tags/${TAG}^{} on origin; refusing to verify the published assets"
+            exit 1
+          fi
+          if [ "$peeled" != "${RELEASE_SHA}" ]; then
+            echo "::error::refs/tags/${TAG}^{} resolves to ${peeled}, not the verified commit ${RELEASE_SHA}; refusing to verify the published assets"
+            exit 1
+          fi
+
+      - name: Download the published assets and prove them with the shipped checksum script
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          audit_dir="published-assets"
+          rm -rf "$audit_dir"
+          mkdir -p "$audit_dir"
+          gh release download "${TAG}" --dir "$audit_dir"
+          if ! cmp -s release/minisign.pub "${audit_dir}/minisign.pub"; then
+            echo "::error::the published minisign.pub does not match the committed release/minisign.pub"
+            exit 1
+          fi
+          while IFS= read -r asset; do
+            if [ ! -s "${audit_dir}/${asset}" ]; then
+              echo "::error::published release ${TAG} is missing ${asset}"
+              exit 1
+            fi
+          done < <(python3 scripts/build_verifier_binary.py --print-release-assets)
+          # The shipped script verifies the minisign signature over SHA256SUMS
+          # BEFORE it trusts the checksum list, then checks every listed file.
+          bash scripts/verify_release_checksums.sh "$audit_dir"

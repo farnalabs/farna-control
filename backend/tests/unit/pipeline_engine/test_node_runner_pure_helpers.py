@@ -859,7 +859,6 @@ def test_saved_graph_round_trips_into_sandbox_node_config():
     config = nr._build_sandbox_node_config(
         node.model_dump(mode="json"),
         session_factory=None,
-        single_sandbox_node=True,
     )
     assert config.stdout_retention_mode == "full"
     assert config.stdout_max_bytes == 2048
@@ -871,7 +870,6 @@ def test_saved_graph_defaults_to_tail():
     config = nr._build_sandbox_node_config(
         node.model_dump(mode="json"),
         session_factory=None,
-        single_sandbox_node=True,
     )
     assert config.stdout_retention_mode == "tail"
     assert config.stdout_max_bytes is None
@@ -909,17 +907,15 @@ def test_single_pr_per_run_runtime_gate_fails_closed_on_non_bool():
         config = nr._build_sandbox_node_config(
             _sandbox_node_raw_with_flag(bad),
             session_factory=None,
-            single_sandbox_node=True,
         )
         assert config.single_pr_per_run is False
 
     raw = PipelineGraphNode(**_sandbox_node_kwargs()).model_dump(mode="json")
-    assert nr._build_sandbox_node_config(raw, session_factory=None, single_sandbox_node=True).single_pr_per_run is False
+    assert nr._build_sandbox_node_config(raw, session_factory=None).single_pr_per_run is False
     assert (
         nr._build_sandbox_node_config(
             _sandbox_node_raw_with_flag(True),
             session_factory=None,
-            single_sandbox_node=True,
         ).single_pr_per_run
         is True
     )

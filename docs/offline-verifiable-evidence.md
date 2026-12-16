@@ -5,6 +5,10 @@ describes the mechanism that produces and checks it.
 
 The buyer-facing explanation is at https://farna.dev/control/docs/offline-verifiable-evidence.
 
+Auditors can follow the reader-facing page at https://farna.dev/verifier/ for a
+browser-friendly walkthrough of verifying an exported pack and the distribution
+routes; this document remains the engineering reference.
+
 The design rationale for one canonical verifier with many packaging front-ends is
 ADR 073, One canonical evidence verifier, many packaging front-ends
 (`Repos/devtools/adr/073-evidence-verifier-single-implementation.md` in the private
@@ -366,6 +370,38 @@ capture below shows a tampered record rejected with
 The same check is available programmatically via `verify_evidence_pack`, which
 returns an `OfflineVerificationResult` broken out by check.
 
+### Format versions and forward compatibility
+
+Every pack's signed manifest carries a `pack_version`, and the exported pack
+envelope carries one too. A verifier accepts only a pack whose `pack_version`
+(both the manifest's and, when the envelope declares one, the envelope's) is a
+**string** in the set of formats it was built to check (today, `1`). Anything
+else on a signed pack is reported as `unchecked` with exit code `2`, never
+`verified`:
+
+- a **non-string** value (`2`, `true`, `null`, a list) is a contradiction and is
+  refused, not coerced to its string form;
+- a **newer format** (`"2"`, `"3"`, ...) is refused, not attempted. This is a
+  deliberate forward-compatibility rule: a verifier that does not carry a newer
+  format's rules would otherwise risk reporting a false `verified`. To check a
+  newer pack, use a verifier build that supports that format.
+
+This enforcement first ships in the release after `farna-control` 0.4.10 and in
+the standalone verifier 1.2.0 and later. Published `farna-control` 0.4.10 and
+earlier, and earlier verifier builds, predate it and do not compare a pack's
+version against a supported set.
+
+The classifier runs the unsigned check (`_has_signature_value`) before the
+format version. A pack whose signature block is absent or not an object, or whose
+`value` is not a non-empty string, has no signature value and reads `unsigned`
+(exit `3`) even when its version is unsupported - never `verified`, and not
+`unchecked`. A pack with a present non-empty signature value is not unsigned: an
+unsupported version on it reads `unchecked` (exit `2`), and a tampered body on it
+reads `tampered` (exit `1`). An unrecognised version on a signed pack is not a
+judgement of the pack's integrity (a `tampered` pack); it is refused as `unchecked`
+(exit `2`) because verification could not be completed under the rules this build
+knows.
+
 ## Verifying a pack with a single file (Python + cryptography only)
 
 When installing the full CLI is unnecessary, verification is also available as
@@ -406,12 +442,11 @@ complete because an unexpected error stopped it finishing. A self-check run neve
 
 A verifier cannot prove its own integrity: a replaced binary would print its own
 reassurance. So it does not claim one. `--self-check` reports **facts only** — the
-tool version, the evidence-pack format this build is written against (printed as
-`pack format:           1 (targeted, not enforced)`, because nothing enforces a
-pack's format against it yet), the path of the file it is running from, and the
-SHA-256 of that file's bytes (the script file, or `sys.executable` for a bundled
-executable) — plus the exact by-hand command to reproduce the digest, so the file
-can be checked without running this code at all:
+tool version, the evidence-pack formats this build enforces (printed as
+`pack format:           1 (enforced)`, the sorted supported set), the path of the
+file it is running from, and the SHA-256 of that file's bytes (the script file, or
+`sys.executable` for a bundled executable) — plus the exact by-hand command to
+reproduce the digest, so the file can be checked without running this code at all:
 
 ```
 python verify_evidence_pack.py --self-check
@@ -491,6 +526,89 @@ SHA-256 no longer matched the signed file list, the re-derived chain disagreed
 with the signed summary, and the verifier exited `1`.
 
 Verification of the two implementations is itself tested. `backend/tests/fixtures/evidence_packs/` holds frozen packs produced by a shipped exporter with an ephemeral keypair: a verified pack, a tampered pack, and a pack whose signed chain does not declare the evidence verified. A golden test runs both the platform verifier and this standalone script against each one and asserts the recorded verdict and exit code. This is what pins backwards compatibility. The parity guard alone cannot catch a format change that breaks an older pack, because the exporter and both verifiers move together, and these fixtures do not.
+
+## Verifying a native verifier binary (the `verifier-v<version>` release)
+
+Prebuilt one-file verifier executables are published on their own GitHub
+release, separate from the product release, keyed by the verifier's own
+`TOOL_VERSION` (in `scripts/verify_evidence_pack.py`), not by the product
+version: the tag and release are `verifier-v<version>` (for example
+`verifier-v1.1.1`; print the current version with
+`python3 scripts/build_verifier_binary.py --print-version`). The release is
+never Latest. It carries the platform binaries named
+`farna-verifier-<version>-<os>-<arch>` (`farna-verifier-<version>-windows-x64.exe`
+for Windows), plus `SHA256SUMS`, `SHA256SUMS.minisig` and the committed
+`minisign.pub` asset. The product release does not contain these binaries.
+
+Download every asset of that `verifier-v<version>` release into one directory
+and verify it with the readable-script anchor
+([1. The readable script](#1-the-readable-script-integrity-plus-our-signature-offline)):
+
+    bash scripts/verify_release_checksums.sh <release-dir>
+
+The script verifies the detached minisign signature over `SHA256SUMS` under the
+`minisign.pub` in the release directory **before** it trusts the checksum list,
+then checks every listed file against its recorded SHA-256. Because that key
+travels with the release, you must still compare the derived key id against the
+published id and the committed `release/minisign.pub` in this repository, as
+described in
+[Check the key yourself](#check-the-key-yourself-the-step-the-script-cannot-do).
+
+Each binary also carries a GitHub build-provenance attestation produced by
+`verifier-release.yml`. Verify it against that exact workflow, with the same
+caveats as
+[2. Build provenance](#2-build-provenance-which-run-and-commit-built-each-file):
+
+    gh attestation verify <binary> --repo farnalabs/farna-control \
+      --signer-workflow farnalabs/farna-control/.github/workflows/verifier-release.yml
+
+The verifier release is driven from the default branch. `verifier-release.yml`
+has no `push` trigger and accepts only a `workflow_dispatch` from `main`: a tag
+push or a dispatch on a tag ref would run the workflow file as it exists at that
+ref, so an off-main tag commit carrying an edited workflow would run its own
+edited copy. To run a release, open Actions, choose "Verifier release", select
+the `main` branch in the "Use workflow from" picker and supply the required
+`version` input (a bare semver such as `1.1.1`, or `verifier-v1.1.1`); any other
+dispatch ref fails closed. The workflow definition that runs is therefore
+main's reviewed copy. It resolves `refs/tags/verifier-v<version>` on origin to a
+commit SHA using git only (a missing tag fails), reads `TOOL_VERSION` from that
+tag commit's `scripts/verify_evidence_pack.py` with `git show` and parses the
+constant as text without executing anything from the tag, requires it to equal
+the requested version, freshly fetches `origin/main` and requires the SHA to be
+an ancestor of `origin/main` before checking the commit out by its explicit SHA
+and building it. The build and release jobs receive that verified SHA, never
+the mutable tag.
+
+The attestation names the run's main commit, not the tag commit. The
+build-provenance action binds the attestation to the workflow run's commit and
+ref (`github.sha`, the dispatched default-branch commit that ran the reviewed
+workflow definition), while the binaries are built from the verified tag SHA
+the workflow resolved and proved on main. The signer workflow identity is
+`verifier-release.yml` on `refs/heads/main`; pin the dispatching main commit
+with `--source-ref refs/heads/main` and `--source-digest <main commit sha>` if
+you need it.
+
+The verifier release requires an operator to create the GitHub Environment
+`verifier-release` restricted to the `main` branch, with required reviewers set
+(required reviewers are mandatory: a release must pause for human approval
+before any job in the environment starts), and to store the seven Windows and
+macOS platform signing credentials there as environment secrets (Windows:
+`WINDOWS_CERT_PFX_BASE64` and `WINDOWS_CERT_PASSWORD`; macOS:
+`MACOS_DEVELOPER_ID_P12_BASE64`, `MACOS_DEVELOPER_ID_P12_PASSWORD`,
+`MACOS_NOTARY_APPLE_ID`, `MACOS_NOTARY_TEAM_ID` and `MACOS_NOTARY_PASSWORD`).
+`MINISIGN_SECRET_KEY` remains repository-scoped today: the product release
+workflows read it there and those files are deliberately untouched, so the
+environment protects the platform signing credentials; moving the shared key
+into a protected environment for every release workflow is a separate
+follow-up. Because the environment is restricted to the `main` branch, a
+same-repo pull request (whose ref is not `main`) cannot reach its secrets even
+if it edits its workflow file to name the environment.
+
+Recommended hardening: add a repository tag ruleset (or immutable releases)
+blocking force-push and deletion of `refs/tags/verifier-v*`. That ruleset is the
+closure for a force-moved tag; the two `git ls-remote` tag-SHA rechecks in the
+release job (immediately before publishing and immediately before the
+post-upload proof) are detection of a move, not prevention.
 
 ## Proving it offline
 

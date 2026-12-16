@@ -310,8 +310,8 @@ Surfaces: `/evals` (the all-evals list), `/evals/editor` and
   0 hits across `frontend/src`), navigated to fictional run ids, and described a
   surface the product maps to different real testids. The executing BDD citations
   (`eval/` + `evals/` features) and the real UI-journey Playwright coverage
-  (`frontend/tests/e2e/evals.spec.ts`, `eval-pages-empty-states.spec.ts`,
-  `journeys/eval-journey.spec.ts`) are unaffected; this tracker now cites only
+  (`frontend/tests/e2e/checks.spec.ts`, `check-pages-empty-states.spec.ts`,
+  `journeys/check-journey.spec.ts`) are unaffected; this tracker now cites only
   executing BDD features (guarded by
   `test_no_bdd_citations_for_fully_deselected_features`).
 - 2026-09-26: **Improve Architecture product-map walk** – reconciled the

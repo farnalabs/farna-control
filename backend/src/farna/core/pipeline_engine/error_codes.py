@@ -140,6 +140,10 @@ _CODE_SANDBOX_DISPATCH_UNBOUND = "sandbox.dispatch_unbound"
 # ``type(exc).__name__``, so this registered code (plus the LEGACY_ALIASES
 # entry below) keeps it out of the ``harness.unknown`` slice.
 _CODE_SANDBOX_PROBE_REFUSED = "sandbox.probe_refused"
+_CODE_EGRESS_PROVIDER_CREDENTIAL = "egress.provider_credential_in_container"
+_CODE_EGRESS_BROKER_UNAVAILABLE = "egress.broker_unavailable"
+_CODE_EGRESS_TOKEN_DENIED = "egress.broker_token_denied"
+_CODE_EGRESS_BINDING_UNSUPPORTED = "egress.broker_binding_unsupported"
 _CODE_CAPACITY_ORG = "capacity.org"
 # FAR-410: a connector write was cancelled mid-send (per-attempt timeout), so
 # the upstream side-effect state is unknowable. This is a DISTINCT terminal
@@ -624,6 +628,30 @@ ERROR_CODE_REGISTRY: dict[str, ErrorCodeSpec] = {
         retryable=False,
         alert_severity="warning",
         guidance=("Air-gap mode refused an E2B sandbox probe (log tail / file read, write, stat or list) for a retained sandbox: the probe would contact the vendor-hosted E2B API, outside the perimeter. Destroy the retained sandbox, or turn air-gap mode off, to probe it."),
+    ),
+    _CODE_EGRESS_PROVIDER_CREDENTIAL: ErrorCodeSpec(
+        error_class="config",
+        retryable=False,
+        alert_severity="critical",
+        guidance=("A provider credential was found in a surface visible to the job container. Remove the credential from the node environment, files or configuration and rely on the per-run broker token."),
+    ),
+    _CODE_EGRESS_BROKER_UNAVAILABLE: ErrorCodeSpec(
+        error_class="config",
+        retryable=False,
+        alert_severity="warning",
+        guidance=("The egress broker signing key is unavailable, so a per-run broker token cannot be minted. Configure the instance signing key and re-run."),
+    ),
+    _CODE_EGRESS_TOKEN_DENIED: ErrorCodeSpec(
+        error_class="config",
+        retryable=False,
+        alert_severity="warning",
+        guidance=("An egress broker token was denied for run scope, audience or expiry. Mint a fresh token for the intended run and audience."),
+    ),
+    _CODE_EGRESS_BINDING_UNSUPPORTED: ErrorCodeSpec(
+        error_class="config",
+        retryable=False,
+        alert_severity="warning",
+        guidance=("A runner binding cannot be mediated through the egress broker (script mode or an unsupported provider endpoint). Bind a supported provider credential or remove the binding."),
     ),
     # --- node guard codes ------------------------------------------------
     _CODE_NODE_TIMEOUT: ErrorCodeSpec(
@@ -1135,6 +1163,10 @@ LEGACY_ALIASES: dict[str, str] = {
     # cause confined to ``error_detail``. Canonicalizes to its own registered
     # code so analytics buckets it apart from genuinely unclassified failures.
     "SandboxDispatchUnboundError": _CODE_SANDBOX_DISPATCH_UNBOUND,
+    "ProviderCredentialLeakError": _CODE_EGRESS_PROVIDER_CREDENTIAL,
+    "EgressBrokerUnavailableError": _CODE_EGRESS_BROKER_UNAVAILABLE,
+    "EgressTokenDeniedError": _CODE_EGRESS_TOKEN_DENIED,
+    "EgressBrokerBindingUnsupportedError": _CODE_EGRESS_BINDING_UNSUPPORTED,
     # FAR-1784: the air-gap substrate refusal is a ``SandboxDispatchUnboundError``
     # subclass raised at dispatch by ``runner_dispatch`` when a pipeline-bound
     # profile's substrate is not permitted in air-gap mode. The executor's

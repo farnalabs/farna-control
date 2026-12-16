@@ -960,12 +960,12 @@ class TestCheckMigrationsDivergence:
         assert "could not run" in result.detail.lower()
 
 
-class TestCheckMigrationsImageRevisionLag:
-    """FAR-2156: a DB migrated by a NEWER release than the running image must
-    report degraded ("image revision lag") — the image cannot serve a schema it
-    does not know. A DB exactly at the image's head stays ok, and a DB BEHIND
-    the image stays on the pre-existing "pending migrations" path (the lag
-    branch must not mistake an older DB for a newer one)."""
+class TestCheckMigrationsAtHeadOrPending:
+    """ADR 072: the ``migrations`` check keeps its own "at head or pending"
+    question only. The revision-id ordering comparison (``image revision lag``)
+    stopped being the skew signal; the distinct ``schema_alignment`` sub-check
+    reports the release distance. A DB exactly at the image's head stays ok and
+    a DB BEHIND the image reports the pending migration."""
 
     @staticmethod
     def _fake_connect(applied: tuple[str, ...]):
@@ -1010,18 +1010,21 @@ class TestCheckMigrationsImageRevisionLag:
             return await _check_migrations()
 
     @pytest.mark.asyncio
-    async def test_db_ahead_of_image_degraded(self) -> None:
-        """DB applied a revision the image's tree does not ship — the running
-        image is stale, so readiness must degrade with the lag message."""
+    async def test_db_ahead_of_image_no_longer_uses_the_revision_lag_detail(self) -> None:
+        """The revision-ordering skew signal is removed from ``migrations``.
+
+        A DB ahead of the image keeps the check's own question (its head is not
+        applied), but the removed ``image revision lag`` ordering detail is never
+        emitted - ADR 072 moved distance reporting to ``schema_alignment``.
+        """
         result = await self._run(
             applied=("0334_runs_webhook_decay_sweep_index",),
             image_heads={"0333_trigger_event_findings"},
         )
         assert result.status == "degraded"
         assert result.detail is not None
-        assert "image revision lag" in result.detail
-        assert "0334_runs_webhook_decay_sweep_index" in result.detail
-        assert "0333_trigger_event_findings" in result.detail
+        assert "image revision lag" not in result.detail
+        assert "pending migrations" in result.detail
 
     @pytest.mark.asyncio
     async def test_db_at_image_head_ok(self) -> None:
@@ -1034,9 +1037,9 @@ class TestCheckMigrationsImageRevisionLag:
         assert result.detail == "migrations up to date"
 
     @pytest.mark.asyncio
-    async def test_db_behind_image_reports_pending_not_lag(self) -> None:
+    async def test_db_behind_image_reports_pending(self) -> None:
         """DB one revision behind is the IMAGE being ahead — it must report the
-        pending migration, never the lag branch (which is for a DB ahead)."""
+        pending migration."""
         result = await self._run(
             applied=("0332_check_mute_policy",),
             image_heads={"0333_trigger_event_findings"},

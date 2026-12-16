@@ -308,8 +308,9 @@ export function useFirstRun(options: FirstRunOptions = {}) {
       if (!materialised.readiness.runnable) {
         // The gate says the pipeline cannot run yet (it should never happen on
         // the no-connector fast path, but a missing backend can still surface).
-        // Surface the unmet requirements instead of starting a doomed run.
-        phase.value = 'idle'
+        // Surface the unmet requirements as an error state instead of starting
+        // a doomed run or dead-ending on an idle result screen.
+        phase.value = 'error'
         return
       }
 

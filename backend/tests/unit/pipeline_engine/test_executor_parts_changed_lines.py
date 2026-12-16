@@ -146,7 +146,6 @@ async def test_execute_stream_phase_translates_router_no_match():
         scope=scope,
         stream_config=stream_config,
         graph_idempotent=True,
-        single_sandbox_node=False,
         model_backend_hub=None,
         connector_hub=None,
     )

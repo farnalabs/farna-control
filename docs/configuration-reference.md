@@ -325,6 +325,7 @@ Team-tier feature (requires valid `FARNA_CONTROL_LICENSE_KEY`). Configurable via
 | Variable | Required | Default | Description |
 |----------|----------|---------|-------------|
 | `FARNA_CONTROL_PUBLIC_URL` | For SSO | `http://localhost:8000` | Public-facing URL for OAuth redirects, webhook callbacks, email links |
+| `FARNA_CONTROL_EGRESS_BROKER_URL` | No | `""` (falls back to `FARNA_CONTROL_PUBLIC_URL`) | Container-reachable base URL for the control-plane egress broker proxy that sandbox model calls route through. Set it when workspaces cannot reach the public URL (for example a remote sandbox or an in-cluster Kubernetes service URL). For local Docker workspaces a loopback fallback is rewritten to `http://host.docker.internal:<port>` and broker-enabled workspace containers receive the `host.docker.internal:host-gateway` host mapping, which requires Docker 20.10 or later. |
 | `FARNA_CONTROL_FRONTEND_URL` | No | `""` | Browser-facing SPA base URL for SSO post-login redirects and MCP OAuth authorize links. Set only for a split-origin deployment (SPA and API on different origins); empty falls back to `FARNA_CONTROL_PUBLIC_URL`, then `http://localhost:5173`. CORS origins are not used for post-login routing. |
 | `FARNA_CONTROL_LAN_ORIGINS` | No | `""` | Comma-separated LAN hostnames added to the loopback Host/Origin allowlist. Only consulted when the API serves the SPA itself (`FARNA_CONTROL_SERVE_SPA=1`, the native single-port path): a Host or Origin outside loopback plus this list is rejected with 403. An empty value keeps the allowlist loopback-only. Docker and Fly deployments are unaffected because nginx terminates the public Host there. These are the only spellings read; there is no legacy alias. |
 | `CORS_ORIGINS` | No | `http://localhost:5173` | Comma-separated allowed CORS origins |
@@ -585,7 +586,7 @@ LOAD.
 |----------|----------|---------|-------------|
 | `FARNA_CONTROL_PLUGIN_DISCOVERY` | No | `true` | Enable automatic plugin discovery |
 | `FARNA_CONTROL_AGENT_FAILURE_ELEVATION_ENABLED` | No | `true` | When a sandbox node reports agent_status=failed, terminalize the run as failed |
-| `FARNA_CONTROL_IDEMPOTENCY_GATE_ENABLED` | No | `true` | Enable sandbox idempotency gate (re-run skip for single sandbox nodes) |
+| `FARNA_CONTROL_IDEMPOTENCY_GATE_ENABLED` | No | `true` | Enable sandbox idempotency gate (per-node delivery-sentinel re-run skip) |
 | `FARNA_CONTROL_CONNECTOR_WRITE_GATE_ENABLED` | No | `false` | Enable connector-write idempotency gate (skip byte-identical re-executed writes) |
 | `FARNA_CONTROL_SEED_DEMO_ORGS` | No | `false` | Seed demo organizations with signed licenses on boot (gated framework) |
 | `FARNA_CONTROL_PRODUCT_ANALYTICS_ENDPOINT_URL` | No | `""` | Endpoint URL for opt-in aggregate product analytics. Empty disables. |

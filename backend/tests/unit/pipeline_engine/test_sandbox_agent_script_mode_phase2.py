@@ -319,8 +319,8 @@ async def test_script_mode_mid_execution_termination_raises_side_effect_unknown(
     fn = make_sandbox_agent_fn(node_def)
     with (
         patch("e2b.AsyncSandbox.create", new=AsyncMock(return_value=sandbox)),
-        patch("farna.core.pipeline_engine.node_runner._SANDBOX_TAIL_INTERVAL", 0.05),
-        patch("farna.core.pipeline_engine.node_runner._SANDBOX_IDLE_TIMEOUT", 0.01),
+        patch("farna.core.pipeline_engine.sandbox_agent.execution._SANDBOX_TAIL_INTERVAL", 0.05),
+        patch("farna.core.pipeline_engine.sandbox_agent.execution._SANDBOX_IDLE_TIMEOUT", 0.01),
         pytest.raises(ScriptSideEffectUnknownError),
     ):
         await fn(_run_state())

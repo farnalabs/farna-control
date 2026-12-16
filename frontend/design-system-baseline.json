@@ -124,7 +124,6 @@
     "frontend/src/components/system-maps/SystemMapRevisionSidebar.vue": 1,
     "frontend/src/components/variants/VariantGroupBuilder.vue": 1,
     "frontend/src/views/AdminAssistantView.vue": 2,
-    "frontend/src/views/AdminFeatureFlagsView.vue": 1,
     "frontend/src/views/AdminModelBackendsView.vue": 1,
     "frontend/src/views/AdminOrgSettingsView.vue": 4,
     "frontend/src/views/AdminPluginsView.vue": 1,

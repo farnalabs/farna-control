@@ -285,7 +285,7 @@ Fresh entries for these features are added to the graph below as behavior tracke
 
 ### Admin
 - **feat-teams** - Users, teams, and role-based access - routes: `/settings/teams`, `/admin/users`
-- **feat-org** - Organization settings (Feature Flags deferred from the MVP nav – hidden via unreleased; see FAR-548) - routes: `/admin/org`
+- **feat-org** - Organization settings and the admin Features page - routes: `/admin/org`, `/admin/features`
 - **feat-air-gap** - Read-only air-gap readiness report over the curated in-perimeter registry - routes: `/admin/air-gap`
 - **feat-update-check** - Opt-in version-notification update check admin surface (running version, latest known release and security advisories, plus the enable/feed/interval/run/import controls) - routes: `/admin/update-check`
 - **feat-sso** - Single sign-on (SSO) - routes: `/settings/sso`
@@ -1006,8 +1006,8 @@ Behavior-tracker entries in this directory. Infra-only surfaces (no UI route in
 > `run-hitl-audit.spec.ts`, `run-manual-output-io.spec.ts`,
 > `runs-filter-journey.spec.ts`; the pipeline editor by
 > `frontend/tests/e2e/pipeline-editor.spec.ts`; eval journeys by
-> `frontend/tests/e2e/evals.spec.ts`, `eval-pages-empty-states.spec.ts`,
-> `journeys/eval-journey.spec.ts`; real-time run events by
+> `frontend/tests/e2e/checks.spec.ts`, `check-pages-empty-states.spec.ts`,
+> `journeys/check-journey.spec.ts`; real-time run events by
 > `frontend/tests/e2e/sse-crossworker-notification.spec.ts` plus the backend
 > `operations/websocket_reconnection.feature` and
 > `observability/active_run_observability.feature` (all executing BDD). Theme
@@ -1530,6 +1530,9 @@ Behavior-tracker entries in this directory. Infra-only surfaces (no UI route in
 - [feat-core-run-context](core/run-context.md) => PRD N/A
 - [feat-core-ssrf](core/ssrf.md) => PRD N/A
 - [feat-core-secrets-backend](core/secrets-backend.md) => PRD N/A
+- [feat-core-capability-manifest](core/capability-manifest.md) => PRD N/A
+- [feat-core-egress-broker](core/egress-broker.md) => PRD 7.7
+- [feat-core-reference-stack-boundary](core/reference-stack-boundary.md) => PRD N/A
 
 ### Environments
 - [feat-environments](environments/environments.md) => PRD N/A

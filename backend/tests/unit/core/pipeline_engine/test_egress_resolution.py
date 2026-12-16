@@ -64,11 +64,16 @@ _EGRESS_CASES: list[tuple[str | None, str | None, str, bool, str | None, bool, s
     ("unset", "none", "t3", False, "deny_all", False, "t3: profile none -> deny_all"),
     ("deny_all", "outbound", "t3", False, "deny_all", False, "t3: node deny_all -> deny_all"),
     ("selected", "unset", "t3", True, "selected", False, "t3: node selected with allowlist"),
-    # Local: default posture accepted (host process needs no enforcement),
-    # but deny_all and selected cannot be enforced (no iptables/ns).
-    ("unset", "unset", "local", False, None, False, "local: default posture accepted"),
-    ("deny_all", "outbound", "local", False, "deny_all", True, "local: deny_all -> refused"),
+    # Local (FAR-3279): OS sandbox supports capability-based deny_all and
+    # default-denies when no explicit outbound is requested; outbound is an
+    # explicit opt-in; selected (selective allowlist) is refused.
+    ("unset", "unset", "local", False, "deny_all", False, "local: default denied by default"),
+    ("unset", "outbound", "local", False, None, False, "local: explicit outbound opt-in allowed"),
+    ("unset", "none", "local", False, "deny_all", False, "local: profile none -> deny_all"),
+    ("deny_all", "outbound", "local", False, "deny_all", False, "local: node deny_all overrides outbound"),
+    ("default", "unset", "local", False, "deny_all", False, "local: node default -> deny_all"),
     ("selected", "unset", "local", True, "selected", True, "local: selected -> refused"),
+    ("unset", "selected", "local", False, "selected", True, "local: profile selected -> refused"),
     # Kubernetes (FAR-1051, FAR-2068): deny_all is enforceable as DECLARED posture
     # (Helm-rendered NetworkPolicy); selected remains refused as the manifest
     # cannot express a host:port allowlist without a higher-level controller.
@@ -225,28 +230,61 @@ def test_docker_refuses_selected() -> None:
     assert "docker" in result.refusal.lower()
 
 
-def test_local_refuses_non_default_postures() -> None:
-    """Local tier refuses deny_all and selected (no enforcement mechanism)."""
-    for policy in ("deny_all", "selected"):
-        result = resolve_egress(
-            node_egress_policy=policy,
-            node_egress_allowlist=([{"host": "x.com", "port": 443}] if policy == "selected" else None),
-            profile_network_policy=None,
-            tier="local",
-        )
-        assert result.refusal is not None, f"local should refuse {policy}"
+def test_local_refuses_only_selected() -> None:
+    """Local tier enforces deny_all (capability-based) but refuses selected."""
+    denied = resolve_egress(
+        node_egress_policy="deny_all",
+        node_egress_allowlist=None,
+        profile_network_policy=None,
+        tier="local",
+    )
+    assert denied.refusal is None
+    assert denied.policy == "deny_all"
+    refused = resolve_egress(
+        node_egress_policy="selected",
+        node_egress_allowlist=[{"host": "x.com", "port": 443}],
+        profile_network_policy=None,
+        tier="local",
+    )
+    assert refused.refusal is not None
 
 
-def test_local_accepts_default_posture() -> None:
-    """Local tier accepts provider-default posture — host process needs no enforcement."""
-    result = resolve_egress(
+def test_local_defaults_to_deny_and_outbound_is_explicit_opt_in() -> None:
+    """Local tier denies by default; profile 'outbound' is the only opt-in allow."""
+    default = resolve_egress(
         node_egress_policy=None,
         node_egress_allowlist=None,
         profile_network_policy=None,
         tier="local",
     )
-    assert result.refusal is None
-    assert result.policy is None
+    assert default.refusal is None
+    assert default.policy == "deny_all"
+    outbound = resolve_egress(
+        node_egress_policy=None,
+        node_egress_allowlist=None,
+        profile_network_policy="outbound",
+        tier="local",
+    )
+    assert outbound.refusal is None
+    assert outbound.policy is None
+
+
+def test_local_refuses_unknown_egress_strings() -> None:
+    """An unknown egress string is a refusal, never an allow."""
+    profile_result = resolve_egress(
+        node_egress_policy=None,
+        node_egress_allowlist=None,
+        profile_network_policy="allow-everything",
+        tier="local",
+    )
+    assert profile_result.refusal is not None
+    node_result = resolve_egress(
+        node_egress_policy="allow-everything",
+        node_egress_allowlist=None,
+        profile_network_policy=None,
+        tier="local",
+    )
+    assert node_result.refusal is not None
 
 
 def test_unknown_tier_returns_refusal() -> None:
@@ -732,9 +770,9 @@ def test_other_tiers_keep_their_historical_refusal_message() -> None:
     """The per-tier remediation note is additive: a tier with no note (local)
     produces the exact pre-FAR-1051 refusal text."""
     result = resolve_egress(
-        node_egress_policy=None,
-        node_egress_allowlist=None,
-        profile_network_policy="none",
+        node_egress_policy="selected",
+        node_egress_allowlist=_SAMPLE_ALLOWLIST,
+        profile_network_policy=None,
         tier="local",
     )
 
@@ -857,6 +895,44 @@ def test_kubernetes_tier_restrictive_posture_target_is_declared() -> None:
     assert egress_mod._TIER_RESTRICTIVE_POSTURE["t3"] is EgressPosture.DECLARED
     assert egress_mod._TIER_RESTRICTIVE_POSTURE["e2b"] is EgressPosture.ENFORCED_BY_SUBSTRATE
     assert egress_mod._TIER_RESTRICTIVE_POSTURE["docker"] is EgressPosture.ENFORCED_BY_SUBSTRATE
+    assert egress_mod._TIER_RESTRICTIVE_POSTURE["local"] is EgressPosture.ENFORCED_BY_SUBSTRATE
+    assert egress_mod._TIER_ENFORCEMENT["local"] == {"default": True, "deny_all": True, "selected": False}
+
+
+@pytest.mark.parametrize(
+    ("profile_network", "expected_capability"),
+    [
+        pytest.param(None, False, id="unset-deny"),
+        pytest.param("none", False, id="none-deny"),
+        pytest.param("outbound", True, id="outbound-opt-in-allow"),
+        pytest.param("selected", None, id="selected-refused-unknown"),
+    ],
+)
+def test_local_sandbox_capability_agrees_with_resolution(
+    profile_network: str | None,
+    expected_capability: bool | None,
+) -> None:
+    """sandbox_mode capability, dispatch resolution and /test spec map agree for local."""
+    from farna.core.pipeline_engine.egress import spec_egress_for_canonical
+
+    caps = derive_sandbox_capabilities(
+        {"node_type": "sandbox_agent"},
+        profile_network_policy=profile_network,
+        provider_type="local",
+    )
+    assert caps[SANDBOX_CAPABILITY_EGRESS] is expected_capability
+    resolution = resolve_egress(
+        node_egress_policy=None,
+        node_egress_allowlist=None,
+        profile_network_policy=profile_network,
+        tier="local",
+    )
+    if resolution.refusal is not None:
+        assert expected_capability is None
+        return
+    spec_egress = spec_egress_for_canonical(resolution.policy)
+    assert (spec_egress == "outbound") is (expected_capability is True)
+    assert (resolution.policy is None) is (expected_capability is True)
 
 
 def _expected_posture(tier: str, expected_policy: str | None, expect_refusal: bool) -> EgressPosture:
