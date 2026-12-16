@@ -137,11 +137,11 @@ jobs:
         run: |
           set -euo pipefail
           if [ -z "$(printf '%s' "${TESTMON_PATHS}" | tr -d '[:space:]')" ]; then
-            echo "::error::inputs.paths is blank; pass a space-separated list of pytest targets (e.g. tests/unit or 'tests/unit/api tests/unit/core')."
+            echo "::error::inputs.paths is blank; pass a space-separated list of test targets (e.g. the backend unit test directory)."
             exit 1
           fi
           read -r -a TESTMON_TARGETS <<< "${TESTMON_PATHS}"
-          echo "pytest targets (${#TESTMON_TARGETS[@]}): ${TESTMON_TARGETS[*]}"
+          echo "test targets (${#TESTMON_TARGETS[@]}): ${TESTMON_TARGETS[*]}"
 
       - uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78
         with:
