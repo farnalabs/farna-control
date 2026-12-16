@@ -27,6 +27,6 @@ function Assert-WindowsPayloadVerified {
     if ($LASTEXITCODE -ne 0) {
         throw "gh attestation verify failed for windows-native-artifacts.zip (exit $LASTEXITCODE): the payload carries no verifiable build provenance attestation. $($attestationOutput.Trim())"
     }
-    Write-Host "PASS: windows-native-artifacts.zip matches $actual and carries a verified build provenance attestation."
+    Write-Information -MessageData "PASS: windows-native-artifacts.zip matches $actual and carries a verified build provenance attestation." -InformationAction Continue
     return $actual
 }

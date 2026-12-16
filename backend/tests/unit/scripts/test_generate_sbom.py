@@ -366,7 +366,7 @@ def test_native_windows_components_reject_payload_manifest_archive_drift():
 
 def test_release_native_windows_components_are_gated_on_include_windows():
     repo_root = script_path.parent.parent.parent
-    assert mod.release_native_windows_components(repo_root, include_windows=False) == []
+    assert not mod.release_native_windows_components(repo_root, include_windows=False)
     enabled = mod.release_native_windows_components(repo_root, include_windows=True)
     assert {c["name"] for c in enabled} == {"Garnet", "CPython", "PostgreSQL"}
 

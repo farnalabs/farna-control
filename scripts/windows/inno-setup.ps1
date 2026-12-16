@@ -123,7 +123,7 @@ function Install-PinnedInnoSetup {
         throw 'ISCC.exe is not available after the pinned Inno Setup install: it is not under Program Files\Inno Setup 6 or on PATH.'
     }
     $engineVersion = Assert-InnoSetupCompilerVersion -IsccPath $isccPath -ExpectedVersion $expectedVersion
-    Write-Host "ISCC: $isccPath (pinned $expectedVersion; sha256 $actualSha256; $engineVersion)"
+    Write-Information -MessageData "ISCC: $isccPath (pinned $expectedVersion; sha256 $actualSha256; $engineVersion)" -InformationAction Continue
     Add-Content -Path $env:GITHUB_PATH -Value (Split-Path -Parent $isccPath)
     Add-Content -Path $env:GITHUB_ENV -Value "INNO_SETUP_VERSION=$expectedVersion"
     Add-Content -Path $env:GITHUB_ENV -Value "INNO_SETUP_SHA256=$actualSha256"
