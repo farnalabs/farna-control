@@ -90,12 +90,19 @@ export const useFeatureVisibilityStore = defineStore("featureVisibility", () => 
   function ensurePrincipalListener(): void {
     if (stopAuthListener) return;
     principalSub = readPrincipalSubject();
-    stopAuthListener = onAuthChange((token) => {
-      const nextSub = principalSubject(token);
-      if (nextSub === principalSub) return;
-      principalSub = nextSub;
-      resetForPrincipal();
-    });
+    try {
+      stopAuthListener = onAuthChange((token) => {
+        const nextSub = principalSubject(token);
+        if (nextSub === principalSub) return;
+        principalSub = nextSub;
+        resetForPrincipal();
+      });
+    } catch (err) {
+      // Best effort: a storage-blocked browser throws while subscribing. The
+      // read still proceeds; the store just cannot observe a later switch.
+      console.warn("[featureVisibility] Could not subscribe to auth changes", err);
+      stopAuthListener = () => {};
+    }
   }
 
   function failOpen(reason: string, detail: unknown): void {
@@ -160,6 +167,7 @@ export const useFeatureVisibilityStore = defineStore("featureVisibility", () => 
     flag: string,
     value: FeatureVisibilityValue | "inherit",
   ): Promise<boolean> {
+    const requestGeneration = generation;
     let res: ApiResult<FeatureVisibilityResponse>;
     try {
       res = (await withTimeout(
@@ -174,6 +182,9 @@ export const useFeatureVisibilityStore = defineStore("featureVisibility", () => 
       console.warn("[featureVisibility] Failed to update preference", err);
       return false;
     }
+    // A principal switch while the write was in flight owns the new state;
+    // this response must not repopulate the cleared map.
+    if (requestGeneration !== generation) return false;
     if (res.error) {
       console.warn("[featureVisibility] Failed to update preference", res.error);
       return false;

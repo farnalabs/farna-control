@@ -147,6 +147,21 @@ describe("hidden-from-sidebar banner (FAR-3450 state D)", () => {
     expect(push).not.toHaveBeenCalled();
   });
 
+  it("surfaces a failure and keeps the banner when the show write fails", async () => {
+    apiPut.mockResolvedValue({ data: undefined, error: { detail: "nope" } });
+    const { wrapper } = await mountLayout({ preferences: { webhook_notification_log: "hide" } });
+
+    await wrapper.find('[data-testid="hidden-from-sidebar-show"]').trigger("click");
+    for (let i = 0; i < 4; i += 1) await flushPromises();
+    await nextTick();
+
+    expect(wrapper.find('[data-testid="hidden-from-sidebar-banner"]').exists()).toBe(true);
+    const alert = wrapper.find('[role="alert"]');
+    expect(alert.exists()).toBe(true);
+    expect(alert.text()).toBe("Could not show this feature. Try again.");
+    expect(useFeatureVisibilityStore().preferenceFor("webhook_notification_log")).toBe("hide");
+  });
+
   it.each([
     ["no preference", {}],
     ["a show preference", { webhook_notification_log: "show" }],

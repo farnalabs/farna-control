@@ -69,9 +69,18 @@
         class="mx-6 mb-3 flex items-center justify-between gap-3 rounded-lg border border-border bg-muted/40 px-4 py-2"
         data-testid="hidden-from-sidebar-banner"
       >
-        <p class="text-sm text-muted-foreground">
-          {{ $t('components.AppLayout.hidden_from_sidebar') }}
-        </p>
+        <div>
+          <p class="text-sm text-muted-foreground">
+            {{ $t('components.AppLayout.hidden_from_sidebar') }}
+          </p>
+          <p
+            v-if="showHiddenFeatureFailed"
+            class="text-xs text-destructive"
+            role="alert"
+          >
+            {{ $t('components.AppLayout.show_it_failed') }}
+          </p>
+        </div>
         <Button
           variant="secondary"
           size="sm"
@@ -305,10 +314,14 @@ const hiddenFromSidebar = computed(() => {
   return flag !== null && featureVisibilityStore.preferenceFor(flag) === "hide";
 });
 
-function showHiddenFeature(): void {
+const showHiddenFeatureFailed = ref(false);
+
+async function showHiddenFeature(): Promise<void> {
   const flag = routeFeatureFlag.value;
   if (flag === null) return;
-  void featureVisibilityStore.show(flag);
+  showHiddenFeatureFailed.value = false;
+  const applied = await featureVisibilityStore.show(flag);
+  showHiddenFeatureFailed.value = !applied;
 }
 
 // FAR-2582: routes that present a credential FORM and must never be rendered

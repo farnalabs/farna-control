@@ -221,6 +221,41 @@ describe("useFeatureVisibilityStore", () => {
     expect(store.source).toBe("none");
   });
 
+  it("drops a write response that lands after the principal changed", async () => {
+    setAccessToken(tokenFor("user-a"));
+    apiGet.mockResolvedValue({ data: { preferences: {} }, error: undefined });
+    let resolvePut: (value: unknown) => void = () => {};
+    apiPut.mockReturnValue(
+      new Promise((resolve) => {
+        resolvePut = resolve;
+      }),
+    );
+    const store = useFeatureVisibilityStore();
+    await store.fetchPreferences();
+
+    const pending = store.show("assistant");
+    setAccessToken(tokenFor("user-b"));
+    resolvePut({ data: { preferences: { assistant: "show" } }, error: undefined });
+
+    expect(await pending).toBe(false);
+    expect(store.preferences).toEqual({});
+    expect(store.source).toBe("none");
+  });
+
+  it("still loads when subscribing to auth changes throws on blocked storage", async () => {
+    vi.spyOn(Storage.prototype, "getItem").mockImplementation(() => {
+      throw new Error("storage blocked");
+    });
+    apiGet.mockResolvedValue({ data: { preferences: { assistant: "hide" } }, error: undefined });
+    const store = useFeatureVisibilityStore();
+
+    await store.fetchPreferences();
+
+    expect(store.source).toBe("server");
+    expect(store.preferences).toEqual({ assistant: "hide" });
+    expect(console.warn).toHaveBeenCalled();
+  });
+
   it("treats an unreadable token helper as the no-principal bucket", async () => {
     getToken.mockImplementationOnce(() => {
       throw new Error("storage blocked");
