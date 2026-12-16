@@ -155,6 +155,44 @@ async def test_local_tier_refusal_raises_before_sandbox_create() -> None:
     create_mock.assert_not_called()
 
 
+async def test_unsupported_binding_target_refused_before_sandbox_create() -> None:
+    """An unmediable runner binding fails closed BEFORE the E2B sandbox is created."""
+    fn = make_sandbox_agent_fn(_script_node_def())
+    sandbox = _script_sandbox_mock()
+
+    with (
+        patch("e2b.AsyncSandbox.create", new=AsyncMock(return_value=sandbox)) as create_mock,
+        patch(
+            "farna.core.runner_bindings.resolve_agent_bindings",
+            new=AsyncMock(return_value={"CUSTOM_SECRET": "binding-secret"}),
+        ),
+    ):
+        result = await fn(_run_state())
+
+    assert result["telemetry"]["status"] == "failed"
+    assert result["telemetry"]["error_type"] == "EgressBrokerBindingUnsupportedError"
+    create_mock.assert_not_called()
+
+
+async def test_script_mode_binding_refused_before_sandbox_create() -> None:
+    """A script-mode runner binding is refused before E2B provisioning, not after create."""
+    fn = make_sandbox_agent_fn(_script_node_def())
+    sandbox = _script_sandbox_mock()
+
+    with (
+        patch("e2b.AsyncSandbox.create", new=AsyncMock(return_value=sandbox)) as create_mock,
+        patch(
+            "farna.core.runner_bindings.resolve_agent_bindings",
+            new=AsyncMock(return_value={"OPENCODE_API_KEY": "binding-secret"}),
+        ),
+    ):
+        result = await fn(_run_state())
+
+    assert result["telemetry"]["status"] == "failed"
+    assert result["telemetry"]["error_type"] == "EgressBrokerBindingUnsupportedError"
+    create_mock.assert_not_called()
+
+
 async def test_resolution_failure_raises_before_sandbox_create() -> None:
     """A resolution failure raises the retryable error; the sandbox is NEVER created."""
     fn = make_sandbox_agent_fn(_script_node_def())
@@ -337,7 +375,17 @@ async def test_air_gap_refusal_fails_before_sandbox_create() -> None:
 
 async def test_e2b_dispatch_rejects_provider_key_in_context_files_before_upload() -> None:
     """Negative seed: a provider key value in a context file never reaches the sandbox."""
-    node_def = _script_node_def(context_files={"config.env": "key=seeded-provider-key"})
+    node_def: dict[str, Any] = {
+        "id": str(uuid.uuid4()),
+        "node_type": "sandbox_agent",
+        "position": {"x": 0, "y": 0},
+        "template_id": "opencode",
+        "mode": "llm",
+        "agent_commands": ["opencode run --auto --format json < /home/user/prompt.md"],
+        "agent_prompt": "Do the thing",
+        "agent_id": _AGENT_ID,
+        "context_files": {"config.env": "key=seeded-provider-key"},
+    }
     fn = make_sandbox_agent_fn(node_def)
     sandbox = _script_sandbox_mock()
 

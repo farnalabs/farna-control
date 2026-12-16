@@ -6046,6 +6046,7 @@ async def _sandbox_prepare_dispatch(
     egress_allowlist: list[dict[str, Any]] | None,
     _profile_net_policy: str | None,
     _resolved_provider: str,
+    sandbox_mode: str,
 ) -> None:
     """Phases A-E: fenced dispatch acquire, runner bindings, managed workspace
     inputs, egress resolution and the attribution metadata.
@@ -6083,6 +6084,10 @@ async def _sandbox_prepare_dispatch(
             org_id=org_id,
             run_id=run_id,
             node_id=node_id,
+        )
+        validate_runner_binding_targets(
+            sandbox_mode=sandbox_mode,
+            runner_bindings=_runner_bindings,
         )
 
         # Phase C: managed workspace inputs, resolved host-side (see the helper).
@@ -9799,6 +9804,7 @@ async def _sandbox_agent_impl(  # NOSONAR S3776 - sandbox root dispatch; delegat
             egress_allowlist=egress_allowlist,
             _profile_net_policy=_profile_net_policy,
             _resolved_provider=_resolved_provider,
+            sandbox_mode=sandbox_mode,
         )
         _materialised = await _sandbox_provision_and_materialise(
             _state,
