@@ -1522,6 +1522,39 @@ elements:
       - testid: first-run-wizard-runner-fact
         type: element
         dynamic_testid: false
+      - testid: first-run-wizard-runner-gate
+        type: element
+        dynamic_testid: false
+      - testid: first-run-wizard-runner-gate-ask-admin
+        type: element
+        dynamic_testid: false
+      - testid: first-run-wizard-runner-gate-copy-request
+        type: button
+        dynamic_testid: false
+      - testid: first-run-wizard-runner-gate-copy-status
+        type: element
+        dynamic_testid: false
+      - testid: first-run-wizard-runner-gate-fix
+        type: element
+        dynamic_testid: false
+      - testid: first-run-wizard-runner-gate-reason
+        type: element
+        dynamic_testid: false
+      - testid: first-run-wizard-runner-gate-recheck
+        type: button
+        dynamic_testid: false
+      - testid: first-run-wizard-runner-gate-request-message
+        type: element
+        dynamic_testid: false
+      - testid: first-run-wizard-runner-gate-runners-link
+        type: link
+        dynamic_testid: false
+      - testid: first-run-wizard-runner-gate-sandbox-run
+        type: link
+        dynamic_testid: false
+      - testid: first-run-wizard-runner-gate-status
+        type: element
+        dynamic_testid: false
       - testid: first-run-wizard-skip
         type: button
         dynamic_testid: false
