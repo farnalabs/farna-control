@@ -423,6 +423,14 @@ def _coerce_multi_complex(attribute: ScimAttribute, value: Any, field: str) -> l
     return [_coerce_complex(attribute, item, field) for item in items]
 
 
+def _check_external_id_length(attribute: ScimAttribute, value: str, field: str) -> None:
+    if attribute.name == "externalId" and len(value) > EXTERNAL_ID_MAX_LENGTH:
+        raise patch_error(
+            f"Attribute '{field}' exceeds the maximum length of {EXTERNAL_ID_MAX_LENGTH} characters",
+            SCIM_TYPE_INVALID_VALUE,
+        )
+
+
 def _coerce_scalar(attribute: ScimAttribute, value: Any, field: str) -> str | bool:
     if attribute.type == TYPE_BOOLEAN:
         if isinstance(value, bool):
@@ -438,11 +446,7 @@ def _coerce_scalar(attribute: ScimAttribute, value: Any, field: str) -> str | bo
         raise patch_error(f"Attribute '{field}' requires a string value", SCIM_TYPE_INVALID_VALUE)
     if attribute.required and not value:
         raise patch_error(f"Attribute '{field}' is required", SCIM_TYPE_INVALID_VALUE)
-    if attribute.name == "externalId" and len(value) > EXTERNAL_ID_MAX_LENGTH:
-        raise patch_error(
-            f"Attribute '{field}' exceeds the maximum length of {EXTERNAL_ID_MAX_LENGTH} characters",
-            SCIM_TYPE_INVALID_VALUE,
-        )
+    _check_external_id_length(attribute, value, field)
     return value
 
 
