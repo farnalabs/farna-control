@@ -180,7 +180,8 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed } from 'vue'
+import { ref, computed, watch } from 'vue'
+import { useRoute } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { api } from '../lib/api/client'
 import { formatApiError } from '../lib/api/formatError'
@@ -201,10 +202,30 @@ import Select from '../components/shared/AppSelect.vue'
 type NodeOutputDiffResponse = components['schemas']['NodeOutputDiffResponse']
 type NodeOutputDiffLine = components['schemas']['NodeOutputDiffLine']
 
+const route = useRoute()
 const runIdA = ref('')
 const nodeId = ref('')
 const runIdB = ref('')
 const result = ref<NodeOutputDiffResponse | null>(null)
+
+// Deep link (/runs/diff?run_a=<id>&run_b=<id>) prefills the run pickers.
+// Absent, blank or malformed params (an array from a repeated key, a
+// non-string) are ignored, and a field the user has already typed is never
+// overwritten — only an empty field is filled.
+function readRunIdParam(raw: unknown): string {
+  return typeof raw === 'string' ? raw.trim() : ''
+}
+
+watch(
+  () => [route.query.run_a, route.query.run_b] as const,
+  ([rawA, rawB]) => {
+    const a = readRunIdParam(rawA)
+    if (a && !runIdA.value.trim()) runIdA.value = a
+    const b = readRunIdParam(rawB)
+    if (b && !runIdB.value.trim()) runIdB.value = b
+  },
+  { immediate: true },
+)
 
 interface RecentRun {
   id: string

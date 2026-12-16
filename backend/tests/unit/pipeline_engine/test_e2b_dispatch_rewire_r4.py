@@ -41,6 +41,7 @@ import pytest
 
 from farna.core.pipeline_engine import node_provider_seams
 from farna.core.pipeline_engine import node_runner as nr
+from farna.core.pipeline_engine import node_sandbox_commands as nsc
 from farna.core.pipeline_engine import workspace_input_orchestration as wio
 from farna.core.pipeline_engine.node_runner import (
     SandboxNodeFailedError,
@@ -55,6 +56,7 @@ from farna.core.pipeline_engine.node_runner import (
     _wait_command_with_exec_process,
     make_sandbox_agent_fn,
 )
+from farna.core.pipeline_engine.sandbox_agent import execution as sandbox_execution
 from farna.core.runtime_provider import (
     ExecProcess,
     ExecResult,
@@ -108,19 +110,19 @@ def _install_log_tail(monkeypatch: pytest.MonkeyPatch, tail: bytes = b"r4-tail")
 
 def _spy_dispatch_marker(monkeypatch: pytest.MonkeyPatch, order: list[str]) -> None:
     """Record ``marker`` on *order* (the dispatch seam's own event list)."""
-    original = nr._sandbox_acquire_dispatch_marker
+    original = nsc._sandbox_acquire_dispatch_marker
 
     async def _spy(**kwargs: Any) -> str | None:
         order.append("marker")
         return await original(**kwargs)
 
-    monkeypatch.setattr(nr, "_sandbox_acquire_dispatch_marker", _spy)
+    monkeypatch.setattr(nsc, "_sandbox_acquire_dispatch_marker", _spy)
 
 
 def _capture_marker_store(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
     """Capture what the post-create marker rewrite is told to stamp."""
     captured: list[dict[str, Any]] = []
-    original = nr._sandbox_store_dispatch_marker_sandbox
+    original = nsc._sandbox_store_dispatch_marker_sandbox
 
     async def _spy(sandbox_id_value: str | None, **kwargs: Any) -> None:
         captured.append(
@@ -132,7 +134,7 @@ def _capture_marker_store(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any
         )
         await original(sandbox_id_value, **kwargs)
 
-    monkeypatch.setattr(nr, "_sandbox_store_dispatch_marker_sandbox", _spy)
+    monkeypatch.setattr(nsc, "_sandbox_store_dispatch_marker_sandbox", _spy)
     return captured
 
 
@@ -524,7 +526,7 @@ async def test_provider_rate_limit_enters_the_existing_backoff_then_queue_timeou
     )
 
     with (
-        patch("farna.core.pipeline_engine.node_runner._SANDBOX_RATE_LIMIT_BASE_BACKOFF_S", 0),
+        patch("farna.core.pipeline_engine.sandbox_agent.provisioning._SANDBOX_RATE_LIMIT_BASE_BACKOFF_S", 0),
         pytest.raises(SandboxQueueTimeoutError) as excinfo,
     ):
         await make_sandbox_agent_fn(_base_node_def())(_run_state())
@@ -547,7 +549,7 @@ async def test_provider_wrapped_sdk_rate_limit_still_backs_off(monkeypatch: pyte
     dispatch = install_fake_dispatch(monkeypatch, ref="sbx-wrapped-429", create_exception=wrapped)
 
     with (
-        patch("farna.core.pipeline_engine.node_runner._SANDBOX_RATE_LIMIT_BASE_BACKOFF_S", 0),
+        patch("farna.core.pipeline_engine.sandbox_agent.provisioning._SANDBOX_RATE_LIMIT_BASE_BACKOFF_S", 0),
         pytest.raises(SandboxQueueTimeoutError),
     ):
         await make_sandbox_agent_fn(_base_node_def())(_run_state())
@@ -604,7 +606,7 @@ async def test_provider_restrictive_egress_reaches_the_provider_create(monkeypat
     assert dispatch.created_spec is not None
     # The restrictive policy reached the provider's own spec — the field the
     # E2B provider maps onto allow_internet_access.
-    assert dispatch.created_spec.egress_policy == "deny_all"
+    assert dispatch.created_spec.egress_policy == "none"
 
 
 async def test_provider_selected_allowlist_rides_the_spec_metadata(monkeypatch: pytest.MonkeyPatch, fake_file_io) -> None:
@@ -617,7 +619,7 @@ async def test_provider_selected_allowlist_rides_the_spec_metadata(monkeypatch: 
     dispatch = install_fake_dispatch(monkeypatch, ref="sbx-egress-selected", exit_code=0)
     # Keep the unit offline: allowlist pre-resolution is a DNS lookup on both
     # paths, and the legacy resolution helper is unchanged by this slice.
-    monkeypatch.setattr(nr, "_resolve_egress_allowlist", AsyncMock(side_effect=lambda v: v))
+    monkeypatch.setattr(sandbox_execution, "_resolve_egress_allowlist", AsyncMock(side_effect=lambda v: v))
     # The selected-mode policy step routes through apply_isolation; a
     # recording stand-in keeps the run on the fake dispatch (no network).
     isolation = MagicMock(apply_isolation=AsyncMock())
@@ -968,6 +970,99 @@ async def test_provider_commands_run_background_and_non_zero_exit_fail_loudly() 
         await commands.run("echo hi", background=True)
     with pytest.raises(RuntimeError, match="command exited with code 3"):
         await commands.run("echo hi")
+
+
+async def test_provider_commands_run_routes_through_provider_shell_seam() -> None:
+    """FAR-3279: a provider with a shell seam supplies the shell argv (no hardcoded bash)."""
+    from farna.core.pipeline_engine.node_runner import _ProviderCommands
+    from farna.core.runtime_provider import ExecResult
+
+    recorded: dict[str, object] = {}
+
+    class _SeamProvider:
+        def sandbox_shell_argv(self, provider_ref: str, command: str, *, log_path: str | None = None) -> list[str]:
+            recorded["builder"] = (provider_ref, command, log_path)
+            return ["seam-shell", "/c", command]
+
+        async def exec_command(
+            self,
+            provider_ref: str,
+            command: list[str],
+            *,
+            cmd_timeout: int | None = None,
+        ) -> ExecResult:
+            recorded["exec"] = (provider_ref, command, cmd_timeout)
+            return ExecResult(exit_code=0, stdout="seamed", stderr="")
+
+    commands = _ProviderCommands(_SeamProvider(), "sbx-seam")
+    result = await commands.run("echo hi", timeout=5)
+    assert result.stdout == "seamed"
+    assert recorded["builder"] == ("sbx-seam", "echo hi", None)
+    assert recorded["exec"] == ("sbx-seam", ["seam-shell", "/c", "echo hi"], 5)
+
+
+async def test_sandbox_exec_command_threads_cmd_timeout_for_a_timeout_aware_provider() -> None:
+    """FAR-3279: a provider declaring supports_command_timeout receives cmd_timeout."""
+    from types import SimpleNamespace
+
+    recorded: dict[str, Any] = {}
+
+    class _StreamingProvider:
+        supports_command_timeout = True
+
+        async def exec_command_stream(
+            self,
+            provider_ref: str,
+            command: list[str],
+            *,
+            environment: dict[str, str] | None = None,
+            cmd_timeout: int | None = None,
+        ) -> object:
+            recorded["call"] = (provider_ref, command, environment, cmd_timeout)
+            return object()
+
+    state = SimpleNamespace(dispatch_provider=_StreamingProvider(), sandbox_id="sbx-timeout-aware")
+    prepared = nr._SandboxPreparedCommand(
+        sandbox_envs={"FARNA_CONTROL_SCHEMA_DIR": "/mapped/schemas"},
+        wrapped_command="(echo hi) > /home/user/agent.log 2>&1",
+        raw_command="echo hi",
+    )
+    runtime = SimpleNamespace(
+        watchdog=MagicMock(),
+        stall_timeout=30,
+        stall=SimpleNamespace(last_activity=MagicMock(return_value=0.0)),
+    )
+
+    async def _wait(cmd_handle: object, **kwargs: object) -> tuple[str, None]:
+        return ("done", None)
+
+    with (
+        patch(
+            "farna.core.pipeline_engine.sandbox_agent.execution._wait_command_with_exec_process",
+            new=_wait,
+        ),
+        patch(
+            "farna.core.pipeline_engine.sandbox_agent.execution._emit_script_span_event",
+            new=lambda *a, **k: None,
+        ),
+    ):
+        outcome = await nr._sandbox_exec_command(
+            state,  # type: ignore[arg-type]
+            prepared,
+            runtime,  # type: ignore[arg-type]
+            node_id="n-timeout",
+            run_id="r-timeout",
+            sandbox_mode="script",
+            rendered_agent_command="echo hi",
+            sandbox_timeout=42,
+        )
+
+    assert outcome == ("done", None)
+    provider_ref, command, environment, cmd_timeout = recorded["call"]
+    assert provider_ref == "sbx-timeout-aware"
+    assert command == ["bash", "-c", "(echo hi) > /home/user/agent.log 2>&1"]
+    assert environment == {"FARNA_CONTROL_SCHEMA_DIR": "/mapped/schemas"}
+    assert cmd_timeout == 42
 
 
 def test_provider_mediated_handle_has_no_legacy_files_surface() -> None:

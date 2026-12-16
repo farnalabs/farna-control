@@ -99,7 +99,7 @@ def test_is_held_true_for_manual_delivery() -> None:
 
 
 def test_is_held_true_for_branch_fixer_escalation() -> None:
-    assert eligibility.is_held([{"name": "modulo-cannot-fix"}]) is True
+    assert eligibility.is_held([{"name": "cant-autofix"}]) is True
 
 
 @pytest.mark.parametrize("labels", [None, [], [{"name": "risk: high"}], [{"noname": 1}]])

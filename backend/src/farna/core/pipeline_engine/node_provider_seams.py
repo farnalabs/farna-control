@@ -103,9 +103,10 @@ async def _read_log_tail_via_provider(
     arm ignores it entirely (unchanged).
 
     Credential scrubbing: the returned tail is a LIVE WORKSPACE LOG — the
-    sandbox runs with ``GITHUB_TOKEN`` (a PAT) and ``OPENCODE_API_KEY``
-    injected, and agent ``git push``/``clone``/``gh`` output routinely embeds
-    tokenized URLs (``https://x-access-token:<PAT>@github.com/...``). Every
+    sandbox runs with ``GITHUB_TOKEN`` (a PAT) and a per-run egress broker
+    token injected (host-side provider credentials never enter the container),
+    and agent ``git push``/``clone``/``gh`` output routinely embeds tokenized
+    URLs (``https://x-access-token:<PAT>@github.com/...``). Every
     consumer persists this value (``sandbox_log_tail`` on the node telemetry /
     retention markers, and inside the no-output error message), so it is
     masked HERE at the single capture seam with the canonical value masker,
@@ -741,13 +742,20 @@ class _ProviderCommands:
             # at the T3 gate; a background request on this handle is a bug, not
             # a downgrade path.
             raise RuntimeError("background command start is dispatched through exec_command_stream (FAR-1050 R4)")
+        # Route the command string through the provider's own shell seam when
+        # it declares one (the OS-sandboxed local runner picks cmd.exe on
+        # Windows / bash-or-sh on POSIX). Only providers without that seam keep
+        # the historical container-shaped ``bash -c`` wrap (a container image
+        # always ships bash — a bare host is not guaranteed to).
+        shell_builder = getattr(self._provider, "sandbox_shell_argv", None)
+        # FAR-1470 (fallback arm): bash, not sh — ``sh`` on the sandbox image is
+        # dash (no ``pipefail``), which aborted every ``agent_commands`` script
+        # that started with ``set -euo pipefail``. bash is a superset of sh for
+        # the POSIX helper scripts routed through here.
+        argv = shell_builder(self._provider_ref, command, log_path=None) if callable(shell_builder) else ["bash", "-c", command]
         result = await self._provider.exec_command(
             self._provider_ref,
-            # FAR-1470: bash, not sh — ``sh`` on the sandbox image is dash
-            # (no ``pipefail``), which aborted every ``agent_commands`` script
-            # that started with ``set -euo pipefail``. bash is a superset of
-            # sh for the POSIX helper scripts routed through here.
-            ["bash", "-c", command],
+            argv,
             cmd_timeout=int(timeout) if timeout else None,
         )
         if result.exit_code != 0:

@@ -373,12 +373,22 @@ async def _persist_composite_update(
     template_id: uuid.UUID,
     updates: dict[str, Any],
     principal: TenantPrincipal,
-) -> Any:
+) -> CompositeTemplate | None:
     """Apply the PATCH inside the org-scoped transaction."""
     async with session.begin():
         await set_rls_org(session, principal.organisation_id)
         await _resolve_incoming_graph_masks(session, template_id, updates)
-        return await update_composite_template(session, template_id, updates)
+        template = await update_composite_template(session, template_id, updates)
+        # Refresh the ORM row inside the transaction so the DB-computed
+        # ``updated_at`` (onupdate=func.current_timestamp()) is loaded while
+        # the transaction is active. A real UPDATE's flush expires it, and
+        # reading it after commit in ``_mask_template_response`` raises a
+        # Pydantic ValidationError -> 422 "Data validation failed." with the
+        # write already committed. A no-op PATCH emitted no UPDATE, so it
+        # never expired and returned 200.
+        if template is not None:
+            await session.refresh(template)
+        return template
 
 
 @router.patch(

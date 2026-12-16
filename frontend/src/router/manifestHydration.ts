@@ -34,7 +34,7 @@ export interface ManifestHydrationMeta {
   requiredEntitlement?: string
   requiredPermissions?: string[]
   featureFlag?: string
-  visibility?: 'public' | 'public_preview' | 'private_preview' | 'in_dev'
+  visibility?: 'public' | 'public_preview' | 'unreleased'
   parent?: string
   requiresSystemAdmin?: boolean
 }
@@ -101,8 +101,7 @@ function metaCarriesGate(meta: ManifestHydrationMeta | undefined): boolean {
       meta?.requiredRoles?.length ||
       meta?.requiredEntitlement ||
       meta?.requiredPermissions?.length ||
-      meta?.visibility === 'private_preview' ||
-      meta?.visibility === 'in_dev',
+      meta?.visibility === 'unreleased',
   )
 }
 
@@ -120,8 +119,7 @@ export function entryCarriesGate(entry: ManifestEntry | undefined): boolean {
     entry.required_entitlement ||
       entry.required_roles?.length ||
       entry.required_permissions?.length ||
-      entry.visibility === 'private_preview' ||
-      entry.visibility === 'in_dev' ||
+      entry.visibility === 'unreleased' ||
       entry.system_admin_only ||
       (groupId && manifestSidebarGroups[groupId]?.system_admin_only),
   )

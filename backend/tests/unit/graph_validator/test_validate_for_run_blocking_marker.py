@@ -151,3 +151,5 @@ async def test_null_payload_blocks_without_a_pre_existing_marker():
     assert not result.is_valid
     assert "INPUT_NULL_PAYLOAD" in _codes(result)
     assert "SCHEMA_PRE_EXISTING_BLOCKED" not in _codes(result)
+    null_payload = next(i for i in result.issues if i.code == "INPUT_NULL_PAYLOAD")
+    assert null_payload.message == "Input payload cannot be None"

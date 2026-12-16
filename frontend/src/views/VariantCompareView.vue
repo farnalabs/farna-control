@@ -416,7 +416,7 @@ const { loading, error, data: groupsResp, load: loadGroups } = useDataFetch(
 
 const groups = computed(() => {
   const raw = groupsResp.value
-  return (Array.isArray(raw) ? raw : (raw as any)?.items ?? []) as VariantGroup[]
+  return Array.isArray(raw) ? raw : ((raw as { items?: VariantGroup[] }).items ?? [])
 })
 
 // FAR-2598: the groups list is a comparison-groups table now, so the pipeline

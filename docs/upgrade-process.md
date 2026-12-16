@@ -52,6 +52,12 @@ The script fails loudly (non-zero exit, nothing written) if any mirror has drift
 
 ## Upgrade Paths
 
+For the order of operations on each shape, the drain, the failed-migration
+abort state and the roll-forward rule, follow the
+[upgrade runbook](./operations/upgrade-runbook.md). This page carries the
+expand-and-contract rule, the stop record and the preflight contract that the
+runbook points at.
+
 ### Native single-install (Linux and macOS)
 
 The native single-install path supports the published Linux bundle and the
@@ -182,7 +188,10 @@ then the tarball's sha256 against it (before extraction), then the bundle's own
 `SHA256SUMS`, then any manifest entry that names a file inside the bundle. The
 published manifest also lists the release's other downloads (DMGs, compose
 archive, `.deb`); the upgrade does not fetch those and does not expect them
-inside the bundle. When the manifest names no PostgreSQL version, the
+inside the bundle. The standalone `verify_evidence_pack.py` ships both as a
+release asset and inside the bundle, so an older binary - which has no
+exemption for an unversioned name - verifies it as a bundle member. When the
+manifest names no PostgreSQL version, the
 PostgreSQL major check reads it from the new bundle's own `pg_dump`.
 
 1. **Enforced pre-upgrade dump - only when a migration is pending.** The
@@ -282,9 +291,12 @@ matrix is:
 3. intentionally failed upgrade by replacing the app with an invalid
    `SECRET_KEY`, asserting readiness is no longer HTTP 200 and retaining the
    app logs;
-4. the previous image started on the forward-migrated database, which the
-   startup guard refuses with exit 78 and one `REFUSED:` line naming the
-   database revision, the running version and the documented restore command;
+4. the previous image started on the forward-migrated database: the harness
+   probes its alignment contract and asserts the matching behaviour - a
+   pre-ADR-072 predecessor refuses with exit 78 and the `REFUSED:` line, while a
+   post-ADR-072 predecessor boots, becomes ready (HTTP 200) and serves the newer
+   schema with the database revisions untouched (it skips the migration it does
+   not own);
 5. restore the verified pre-upgrade snapshot with the shipped
    `compose-restore.sh`; and
 6. start the previous release with `compose-rollback.sh` and verify readiness,
@@ -316,9 +328,10 @@ curl http://localhost:80/healthz/ready
 
 The container entrypoint takes a verified `pg_dump` snapshot of the database
 **immediately before** `alembic upgrade heads` runs, but only when a migration
-is actually pending. Order is fixed: the release-alignment guard
-(`python -m farna.db.alignment`, FAR-2659) runs first, then the snapshot, then
-the migrations.
+is actually pending. Order is fixed: the release-alignment reporter
+(`python -m farna.db.alignment --report`, ADR 072) runs first - it logs the
+release distance and, when the database is ahead of this image, tells the
+entrypoint to skip the migration - then the snapshot, then the migrations.
 
 - **Only when a migration is pending.** The database's recorded revision(s)
   are compared with the revisions this image ships. A database already at head
@@ -406,13 +419,16 @@ written into the same snapshot volume, next to the snapshot.
 **The RC matrix now asserts this leg (FAR-2674).**
 `scripts/verify_compose_upgrade_rollback.py` runs the documented recovery end to
 end: it verifies the new release's pre-upgrade snapshot, stops the app on the
-forward-migrated database, asserts the previous image is refused by the startup
-guard (exit 78 and the one `REFUSED:` line), restores the snapshot with the
-shipped `compose-restore.sh`, and starts the previous release with
-`compose-rollback.sh` on the restored database with the row written before the
-upgrade still present. The green path through that restore is still gated on
-FAR-2763, so a green matrix is evidence the leg is asserted and exercised, not
-that the restore has yet completed successfully against a real published pair.
+forward-migrated database, probes which alignment contract the previous image
+implements (capability-aware, so older published images still work) and asserts
+either the pre-ADR-072 refusal (exit 78 and the one `REFUSED:` line) or the
+post-ADR-072 boot-and-serve behaviour (readiness HTTP 200, database revisions
+unchanged), restores the snapshot with the shipped `compose-restore.sh`, and
+starts the previous release with `compose-rollback.sh` on the restored database
+with the row written before the upgrade still present. The green path through
+that restore is still gated on FAR-2763, so a green matrix is evidence the leg
+is asserted and exercised, not that the restore has yet completed successfully
+against a real published pair.
 
 ### Fly.io
 
@@ -435,9 +451,14 @@ Closing it means moving the snapshot into the release stage, where the normal
 migration runs; it is a separate change, not something the boot entrypoint can
 fix without migrating outside the release stage.
 
-The release-alignment guard (`python3 -m farna.db.alignment`) still runs in
-both `release.sh` and the boot entrypoint, so a database from a newer release
-is refused legibly on Fly too.
+The release-alignment reporter (`python3 -m farna.db.alignment`) runs in both
+`release.sh` and the boot entrypoint. Under ADR 072 it reports the release
+direction and distance and exits 0 rather than refusing; `release.sh` asks it
+in report mode and skips `alembic upgrade heads` when the database is ahead of
+this image, so the deploy continues and the machines serve the existing schema.
+The Fly machine entrypoint asks the reporter in report mode too and skips its
+bounded fallback loop when the database is ahead (ADR 072 Decision 3; closes
+part of FAR-3349).
 
 ### Self-Hosted (Bare Metal / VM)
 
@@ -584,6 +605,91 @@ The record is generated from the git release tags by
 ```bash
 uv run --project backend python -m farna.schema_release.report --current v0.3.328 --target v0.4.0
 ```
+
+### Preflight: report what an upgrade will do (read-only)
+
+`farna-control upgrade preflight` reports, before you commit to an upgrade, what
+it will do. It is **read-only**: it never migrates, never writes to the database
+and never needs the application to be running. It reads the database's recorded
+schema revision (`alembic_version`), the release-stop record, the migration files
+this release ships, and the pre-upgrade snapshots on disk.
+
+**Database release identity.** The single migration owner - the Alembic
+environment every upgrade path runs through - writes the release that produced
+the schema into a dedicated single-row `schema_release` record as part of the
+upgrade, in the same transaction. That record is the database's release
+identity, so any process can compute the release distance between the database
+and its own image without inferring a release from a revision. A database that
+predates the carrier has no identity and is read from the generated
+revision→release map instead.
+
+**Run it from the TARGET release, against the OLD database, before the new
+release starts.** That is the only ordering in which the target's migration files
+are on disk to classify:
+
+```bash
+# from the new release, before it serves:
+farna-control upgrade preflight --db-url "$DATABASE_ADMIN_URL"
+# native single-install: also read the snapshots kept in the data dir
+farna-control upgrade preflight --data-dir "$DATA_DIR"
+```
+
+It reports:
+
+1. the database's current schema revision and the release it corresponds to
+   (where it can be determined), and this release's version;
+2. the **skew**: the direction (behind, ahead or aligned) and the **distance in
+   released versions** between the database's release and this release. ADR 072
+   makes this a reported fact, not a refusal - a release always runs against a
+   database at or behind its schema, and against one ahead at any distance,
+   because a boot refusal would turn a failed upgrade or a rollback into an
+   outage. The release is read from the database's stamped identity (ADR 072
+   Open 2, below), then from the generated revision→release map, so a revision
+   that is not an upgrade stop still resolves; only a revision that is neither
+   mapped nor this release's head is reported as unknown (with why), and
+   `--current-release` identifies it;
+3. whether the target declares an upgrade stop, and the ordered releases to step
+   through. It distinguishes two facts: a **rolling** upgrade across a
+   non-additive boundary is not safe (the previous release cannot serve the new
+   schema), while a **stop-start** upgrade may still be attempted, with expected
+   lock contention from a non-concurrent index build or an immediately-valid
+   constraint. It does not claim a direct jump fails when only the rolling
+   upgrade is unsafe;
+4. the migrations this release would run, each labelled additive or non-additive
+   with the reason, using the same classifier that produced the stop record;
+5. whether a pre-upgrade backup exists and its age, and the recovery path:
+   restore from that backup, never a schema downgrade. It reports only what it
+   can observe and does not promise restorability;
+6. the per-shape next step (a pointer to this document). On the Helm shape,
+   migrations belong to the single migration step - the migration Job per ADR 072 -
+   not each pod's boot; if this release's chart still migrates in the backend
+   container entrypoint, take an out-of-band backup first (the chart takes no
+   snapshot).
+
+**The preflight reports and warns; it does not block by default.** A database
+beyond the supported adjacent-release rollover, and a jump that crosses a
+declared stop, are reported prominently as unsupported but still exit `0`. Only
+the adjacent-release rollover is supported and rehearsed; beyond it is best
+effort, and an intervening contraction can cause a runtime query error. Pass
+`--strict` for scripted gating: those two cases then return a non-zero exit.
+
+**Exit codes** (stable; a script can gate on them):
+
+| Code | Meaning |
+|---|---|
+| `0` | answered - supported, or an unsupported case reported as a warning |
+| `2` | usage/environment error - no database URL, or the database could not be read |
+| `3` | `--strict` only: beyond the supported rollover - the database is more than one released version ahead of, or behind, the target |
+| `4` | `--strict` only: needs step-through - the jump crosses an upgrade stop and must be installed in order |
+| `5` | unknown - the revision or release is not mapped, so the distance and path cannot be given |
+
+`--json` emits the same report as a stable object for scripting. The
+migration classifier is the expand-only gate shipped in
+`farna.migration_gate` (`backend/src/farna/migration_gate/`), the same
+implementation the release gate and the stop-record generator use. The Docker
+image and the native bundle ship `backend/src`, so the installed release
+classifies migrations exactly as CI does; it does not depend on the repository
+`scripts/` directory.
 
 ### The legacy `owner` org role on an upgraded database
 
@@ -744,6 +850,7 @@ When upgrading, check for changes to:
 
 | Topic | Document |
 |-------|----------|
+| Per-shape upgrade runbook (drain, abort state, roll-forward) | [`docs/operations/upgrade-runbook.md`](./operations/upgrade-runbook.md) |
 | System requirements (platform support matrix) | [`docs/system-requirements.md`](./system-requirements.md) |
 | Deployment guide | [`docs/deployment.md`](./deployment.md) |
 | Deployment security | [`docs/deployment-security.md`](./deployment-security.md) §7 |

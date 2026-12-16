@@ -196,11 +196,11 @@ def authenticated_request(request, unauth_client, expired_token):
 def create_pipeline(name: str, request):
     c = _get_client(request)
     with (
-        patch("farna.api.routes.pipelines.create_pipeline", new_callable=AsyncMock) as m,
+        patch("farna.api.routes.pipelines.create_pipeline_idempotent", new_callable=AsyncMock) as m,
         patch("farna.api.routes.pipelines.set_rls_org"),
         patch("farna.api.routes.pipelines.set_rls_user_context"),
     ):
-        m.return_value = _pipeline_mock(name=name)
+        m.return_value = (_pipeline_mock(name=name), False)
         resp = c.post("/api/v1/pipelines", json={"name": name})
     request.node._resp = resp
 
@@ -348,9 +348,9 @@ def runner_triggers_run(name, request):
         c.app.dependency_overrides[get_db_session] = _override_session
 
         with (
-            patch("farna.api.routes.runs.get_pipeline", new_callable=AsyncMock, return_value=pipeline),
-            patch("farna.api.routes.runs.create_snapshot_from_live_graph", new_callable=AsyncMock) as snap,
-            patch("farna.api.routes.runs.create_run", new_callable=AsyncMock, return_value=run),
+            patch("farna.api.services.run_application.get_pipeline", new_callable=AsyncMock, return_value=pipeline),
+            patch("farna.api.services.run_application.create_snapshot_from_live_graph", new_callable=AsyncMock) as snap,
+            patch("farna.api.services.run_application.create_run", new_callable=AsyncMock, return_value=run),
             patch("farna.api.routes.runs.dispatch_run"),
             patch("farna.api.routes.runs.set_rls_org"),
         ):
@@ -361,9 +361,9 @@ def runner_triggers_run(name, request):
         pipeline = _pipeline_mock(name=str(name))
         run = make_mock_run(status="pending")
         with (
-            patch("farna.api.routes.runs.get_pipeline", new_callable=AsyncMock, return_value=pipeline),
-            patch("farna.api.routes.runs.create_snapshot_from_live_graph", new_callable=AsyncMock) as snap,
-            patch("farna.api.routes.runs.create_run", new_callable=AsyncMock, return_value=run),
+            patch("farna.api.services.run_application.get_pipeline", new_callable=AsyncMock, return_value=pipeline),
+            patch("farna.api.services.run_application.create_snapshot_from_live_graph", new_callable=AsyncMock) as snap,
+            patch("farna.api.services.run_application.create_run", new_callable=AsyncMock, return_value=run),
             patch("farna.api.routes.runs.dispatch_run"),
             patch("farna.api.routes.runs.set_rls_org"),
         ):

@@ -1,0 +1,529 @@
+# verifier-binaries - build the standalone evidence-verifier executables for
+# every supported platform and prove each one against the frozen golden packs
+# (FAR-3262).
+#
+# The one canonical source is scripts/verify_evidence_pack.py. PyInstaller
+# packages it as a one-file executable (scripts/farna-verifier.spec) on a
+# per-OS runner matrix because PyInstaller does not cross-compile. Every built
+# binary must pass the same five smoke checks on its own platform: --help,
+# --self-check digest, --expect-digest match/mismatch, the frozen golden
+# fixtures (valid=0, tampered=1, outcome_not_verified=4), and running from an
+# empty temporary directory away from the source tree. The smoke runs AFTER
+# signing, so a signed binary that fails to launch fails the job.
+#
+# This workflow is a REUSABLE workflow only (workflow_call); it declares no
+# pull_request trigger and holds the signing steps.
+#
+# Signing-secret boundary (FAR-3262): a same-repo pull_request workflow receives
+# repository secrets and runs the PR's own edited workflow file, so "the PR
+# workflow names no secrets" is NOT a control. The control is the GitHub
+# Environment named by the caller's `environment` input: the job below runs in
+# that environment. verifier-release.yml names the `verifier-release`
+# environment, and the verifier release REQUIRES an operator to create that
+# environment RESTRICTED TO THE `main` BRANCH with REQUIRED REVIEWERS
+# (mandatory: a release pauses for human approval before any environment job
+# starts) and to store the seven Windows/macOS platform signing credentials
+# there as environment secrets: WINDOWS_CERT_PFX_BASE64,
+# WINDOWS_CERT_PASSWORD, MACOS_DEVELOPER_ID_P12_BASE64,
+# MACOS_DEVELOPER_ID_P12_PASSWORD, MACOS_NOTARY_APPLE_ID,
+# MACOS_NOTARY_TEAM_ID and MACOS_NOTARY_PASSWORD.
+# MINISIGN_SECRET_KEY is read directly by verifier-release.yml's release job and
+# remains repository-scoped today: the product release workflows read it there
+# and those files are deliberately untouched, so this environment protects the
+# platform signing credentials; moving the shared key into a protected
+# environment for every release workflow is a separate follow-up.
+# verifier-ci.yml passes the unprotected `verifier-ci` environment (which holds
+# no signing secrets) and require_signing: false, so a PR never reaches the
+# protected environment's secrets even if it edits its workflow file to name
+# that environment: a pull_request ref is not the `main` branch, so the
+# environment's main-branch restriction refuses the job, and verifier-release.yml
+# itself is dispatchable only from `main`.
+#
+# Code signing (FAR-3262): the Windows binary is Authenticode signed and the
+# macOS binaries are Developer ID signed and notarized. Each signing step is
+# gated on its platform's secret group: when the WHOLE group is empty it FAILS
+# loudly if require_signing is true (the verifier-release caller), and emits a
+# loud ::warning:: and continues unsigned if require_signing is false (PR CI);
+# when part of the group is present but the group is incomplete it FAILS loudly
+# in both modes; when the group is complete it signs, VERIFIES the signature
+# and fails the job on any verification error.
+name: "Verifier binaries"
+
+on:
+  workflow_call:
+    inputs:
+      ref:
+        description: "Immutable commit ref to build. Required: the caller supplies it explicitly (verifier-ci.yml passes the triggering ref; verifier-release.yml passes the commit SHA that verify-version resolved from refs/tags/verifier-v<version> and proved reachable from origin/main)."
+        required: true
+        type: string
+      environment:
+        description: "GitHub Environment this job runs in. verifier-release.yml passes the 'verifier-release' environment the verifier release requires an operator to create (restricted to the main branch, with required reviewers mandatory for a release) to hold the Windows/macOS signing credentials as environment secrets; verifier-ci.yml passes the unprotected 'verifier-ci' environment and no signing secrets."
+        required: true
+        type: string
+      require_signing:
+        description: "When true (verifier-release.yml), an all-empty platform signing credential group is a hard failure instead of a warning. When false (verifier-ci.yml), an all-empty group emits a loud warning and continues unsigned so PR CI stays usable without secrets. A half-configured group always fails."
+        required: true
+        type: boolean
+    secrets:
+      WINDOWS_CERT_PFX_BASE64:
+        description: "Base64-encoded Authenticode code-signing PFX for the Windows verifier binary. Must be stored in the caller-named environment (the operator-provisioned verifier-release environment for a release), never at repository level."
+        required: false
+      WINDOWS_CERT_PASSWORD:
+        description: "Password for WINDOWS_CERT_PFX_BASE64. Must be stored in the caller-named environment."
+        required: false
+      MACOS_DEVELOPER_ID_P12_BASE64:
+        description: "Base64-encoded Developer ID Application P12 for the macOS verifier binaries. Must be stored in the caller-named environment (the operator-provisioned verifier-release environment for a release), never at repository level."
+        required: false
+      MACOS_DEVELOPER_ID_P12_PASSWORD:
+        description: "Password for MACOS_DEVELOPER_ID_P12_BASE64. Must be stored in the caller-named environment."
+        required: false
+      MACOS_NOTARY_APPLE_ID:
+        description: "Apple ID for notarytool. Must be stored in the caller-named environment."
+        required: false
+      MACOS_NOTARY_TEAM_ID:
+        description: "Apple team ID for notarytool. Must be stored in the caller-named environment."
+        required: false
+      MACOS_NOTARY_PASSWORD:
+        description: "App-specific password for notarytool. Must be stored in the caller-named environment."
+        required: false
+
+permissions:
+  contents: read
+
+env:
+  # Bump deliberately together with the pinned versions used by the build.
+  PYINSTALLER_VERSION: "6.22.3"
+  CRYPTOGRAPHY_VERSION: "51.0.1"
+  # cryptography 49+ no longer publishes a macOS x86_64 wheel; 48.0.1 is the
+  # last release with a universal2 wheel that the macos-15-intel runner can
+  # install under --only-binary :all:.
+  CRYPTOGRAPHY_VERSION_MACOS_X64: "48.0.1"
+
+jobs:
+  build-and-smoke:
+    name: Build and smoke ${{ matrix.os_name }} ${{ matrix.arch }}
+    runs-on: ${{ matrix.runner }}
+    # The caller names the GitHub Environment this job runs in. verifier-release
+    # passes the `verifier-release` environment the verifier release requires an
+    # operator to create (restricted to the main branch, with required reviewers
+    # mandatory for a release) to hold the Windows/macOS signing credentials as
+    # environment secrets. verifier-ci passes the unprotected `verifier-ci`
+    # environment, which carries no secrets, so a PR never reaches the signing
+    # credentials.
+    environment: ${{ inputs.environment }}
+    # macOS notarization can take many minutes; 30 minutes was too tight once
+    # notarytool --wait is part of the job.
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            os_name: linux
+            arch: x86_64
+          - runner: ubuntu-24.04-arm
+            os_name: linux
+            arch: arm64
+          - runner: macos-14
+            os_name: macos
+            arch: arm64
+          - runner: macos-15-intel
+            os_name: macos
+            arch: x64
+          - runner: windows-latest
+            os_name: windows
+            arch: x64
+    env:
+      ASSET_OS: ${{ matrix.os_name }}
+      ASSET_ARCH: ${{ matrix.arch }}
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # Required workflow_call input: there is no implicit fallback to the
+          # caller's sha, so a release call must pass the tag ref explicitly.
+          ref: ${{ inputs.ref }}
+          persist-credentials: false
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+
+      - name: Install pinned build dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          cryptography_version="${CRYPTOGRAPHY_VERSION}"
+          if [ "${ASSET_OS}" = "macos" ] && [ "${ASSET_ARCH}" = "x64" ]; then
+            cryptography_version="${CRYPTOGRAPHY_VERSION_MACOS_X64}"
+          fi
+          python -m pip install --disable-pip-version-check --only-binary :all: \
+            "pyinstaller==${PYINSTALLER_VERSION}" \
+            "cryptography==${cryptography_version}"
+          python -c 'import PyInstaller, cryptography; print("PyInstaller", PyInstaller.__version__, "cryptography", cryptography.__version__)'
+
+      - name: Resolve the verifier version
+        id: version
+        shell: bash
+        run: |
+          set -euo pipefail
+          version="$(python scripts/build_verifier_binary.py --print-version)"
+          echo "VERIFIER_VERSION=${version}" >> "$GITHUB_ENV"
+          echo "version=${version}" >> "$GITHUB_OUTPUT"
+          echo "Verifier version: ${version}"
+
+      - name: Build the one-file executable
+        shell: bash
+        run: |
+          set -euo pipefail
+          python scripts/build_verifier_binary.py --output-dir dist/verifier
+
+      - name: Locate and name the built executable
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Both names are derived from the build helper, never re-implemented
+          # in shell, so the release naming rule has one source of truth.
+          built_name="$(python scripts/build_verifier_binary.py --print-binary-name "${ASSET_OS}")"
+          built="dist/verifier/${built_name}"
+          test -s "$built"
+          asset="$(python scripts/build_verifier_binary.py --print-asset-name "${ASSET_OS}" "${ASSET_ARCH}")"
+          mkdir -p dist/release
+          mv -- "$built" "dist/release/${asset}"
+          test -s "dist/release/${asset}"
+          {
+            echo "BINARY_PATH=dist/release/${asset}"
+            echo "ASSET_NAME=${asset}"
+          } >> "$GITHUB_ENV"
+          echo "Binary: dist/release/${asset} (${asset})"
+
+      # FAR-3262: Windows Authenticode signing; secrets WINDOWS_CERT_PFX_BASE64
+      # and WINDOWS_CERT_PASSWORD. The group is gated as a group: both empty =>
+      # fail loudly when require_signing is true (verifier-release), or loud
+      # warning and unsigned when require_signing is false (PR CI); one present
+      # without the other => fail loudly in both modes; both present => sign,
+      # verify, and fail the job on any error. The PFX is imported into the
+      # certificate store with a SecureString and signed by THUMBPRINT, so the
+      # PFX password never appears on an external process command line.
+      - name: Sign the Windows binary and verify the Authenticode signature
+        if: matrix.os_name == 'windows'
+        shell: pwsh
+        env:
+          WINDOWS_CERT_PFX_BASE64: ${{ secrets.WINDOWS_CERT_PFX_BASE64 }}
+          WINDOWS_CERT_PASSWORD: ${{ secrets.WINDOWS_CERT_PASSWORD }}
+          REQUIRE_SIGNING: ${{ inputs.require_signing }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $pfxBase64 = $env:WINDOWS_CERT_PFX_BASE64
+          $pfxPassword = $env:WINDOWS_CERT_PASSWORD
+          $hasPfx = -not [string]::IsNullOrWhiteSpace($pfxBase64)
+          $hasPassword = -not [string]::IsNullOrEmpty($pfxPassword)
+          if (-not $hasPfx -and -not $hasPassword) {
+            if ($env:REQUIRE_SIGNING -eq 'true') {
+              Write-Host "::error::the Windows signing credential group (WINDOWS_CERT_PFX_BASE64, WINDOWS_CERT_PASSWORD) is not configured but require_signing is true; refusing to publish an unsigned verifier release binary."
+              exit 1
+            }
+            Write-Host "::warning::the Windows signing credential group (WINDOWS_CERT_PFX_BASE64, WINDOWS_CERT_PASSWORD) is not configured; require_signing is false so the Windows verifier binary is published UNSIGNED."
+            exit 0
+          }
+          if (-not $hasPfx -or -not $hasPassword) {
+            Write-Host "::error::the Windows signing credential group is incomplete (WINDOWS_CERT_PFX_BASE64 present=$hasPfx, WINDOWS_CERT_PASSWORD present=$hasPassword); refusing a half-configured credential rather than publishing unsigned or signing with a partial credential."
+            exit 1
+          }
+          $binary = (Resolve-Path -LiteralPath $env:BINARY_PATH).Path
+          if (-not (Test-Path -LiteralPath $binary -PathType Leaf)) {
+            throw "built Windows verifier binary not found at $binary"
+          }
+          $signtool = Get-Command signtool.exe -ErrorAction SilentlyContinue | Select-Object -First 1 -ExpandProperty Source
+          if (-not $signtool) {
+            $kits = Join-Path ${env:ProgramFiles(x86)} 'Windows Kits\10\bin'
+            $candidates = @(Get-ChildItem -Path $kits -Recurse -Filter signtool.exe -ErrorAction SilentlyContinue | Where-Object { $_.FullName -match '\\x64\\signtool\.exe$' } | Sort-Object FullName -Descending)
+            if ($candidates.Count -eq 0) {
+              throw "signtool.exe was not found on this runner; cannot sign the Windows verifier binary"
+            }
+            $signtool = $candidates[0].FullName
+          }
+          $workDir = Join-Path $env:RUNNER_TEMP ("farna-verifier-sign-" + [guid]::NewGuid().ToString("N"))
+          New-Item -ItemType Directory -Path $workDir | Out-Null
+          $pfxPath = Join-Path $workDir 'codesign.pfx'
+          $thumbprint = $null
+          $securePassword = $null
+          try {
+            [IO.File]::WriteAllBytes($pfxPath, [Convert]::FromBase64String($pfxBase64))
+            $securePassword = ConvertTo-SecureString -String $pfxPassword -AsPlainText -Force
+            $cert = Import-PfxCertificate -FilePath $pfxPath -CertStoreLocation 'Cert:\CurrentUser\My' -Password $securePassword
+            $thumbprint = $cert.Thumbprint
+            if ([string]::IsNullOrWhiteSpace($thumbprint)) {
+              throw "Import-PfxCertificate returned no thumbprint; cannot select the signing certificate"
+            }
+            $pfxPassword = $null
+            $pfxBase64 = $null
+            & $signtool sign /sha1 $thumbprint /fd SHA256 /tr 'https://timestamp.digicert.com' /td SHA256 $binary
+            if ($LASTEXITCODE -ne 0) { throw "signtool sign failed with exit code $LASTEXITCODE" }
+            & $signtool verify /pa /v $binary
+            if ($LASTEXITCODE -ne 0) { throw "signtool verify failed with exit code $LASTEXITCODE" }
+            $signature = Get-AuthenticodeSignature -LiteralPath $binary
+            if ($signature.Status -ne 'Valid') { throw "Get-AuthenticodeSignature reports $($signature.Status) for $binary" }
+            Write-Host "Windows verifier binary signed and verified (Authenticode status $($signature.Status))."
+          } finally {
+            if ($null -ne $securePassword) { $securePassword.Dispose() }
+            if ($thumbprint) { Remove-Item -Path "Cert:\CurrentUser\My\$thumbprint" -Force -ErrorAction SilentlyContinue }
+            Remove-Item -LiteralPath $workDir -Recurse -Force -ErrorAction SilentlyContinue
+          }
+
+      # FAR-3262: macOS Developer ID signing and notarization; secrets
+      # MACOS_DEVELOPER_ID_P12_BASE64, MACOS_DEVELOPER_ID_P12_PASSWORD,
+      # MACOS_NOTARY_APPLE_ID, MACOS_NOTARY_TEAM_ID and MACOS_NOTARY_PASSWORD.
+      # The group is gated as a group: all five empty => fail loudly when
+      # require_signing is true (verifier-release), or loud warning and
+      # unsigned/un-notarized when require_signing is false (PR CI); any present
+      # with the rest empty => fail loudly in both modes; all present => sign,
+      # verify and notarize (status must be Accepted) or fail the job.
+      #
+      # Credential handling: the P12 bytes are decoded from an environment
+      # variable inside a Python process, never placed on a command line. Two
+      # tools only accept a passphrase as an argument, so a minimised residual
+      # exposure remains on this ephemeral runner: `security import -P` takes the
+      # P12 passphrase and `xcrun notarytool submit --password` takes the
+      # app-specific password. The temporary keychain and P12 are deleted on
+      # exit (including failure).
+      #
+      # Entitlements: a PyInstaller one-file executable unpacks its collected
+      # libraries to a temporary directory and loads them at run time; the
+      # hardened runtime refuses that unless library validation is disabled, so
+      # the binary is signed with the minimal
+      # com.apple.security.cs.disable-library-validation entitlement.
+      #
+      # Stapling is deliberately not attempted on the bare Mach-O executable:
+      # Apple's stapler attaches tickets only to bundle formats (.app, .pkg,
+      # .dmg, .kext), never to a standalone executable; Gatekeeper validates the
+      # notarization ticket online on first run.
+      - name: Sign and notarize the macOS binary and verify signature and notarization
+        if: matrix.os_name == 'macos'
+        shell: bash
+        env:
+          MACOS_DEVELOPER_ID_P12_BASE64: ${{ secrets.MACOS_DEVELOPER_ID_P12_BASE64 }}
+          MACOS_DEVELOPER_ID_P12_PASSWORD: ${{ secrets.MACOS_DEVELOPER_ID_P12_PASSWORD }}
+          MACOS_NOTARY_APPLE_ID: ${{ secrets.MACOS_NOTARY_APPLE_ID }}
+          MACOS_NOTARY_TEAM_ID: ${{ secrets.MACOS_NOTARY_TEAM_ID }}
+          MACOS_NOTARY_PASSWORD: ${{ secrets.MACOS_NOTARY_PASSWORD }}
+          REQUIRE_SIGNING: ${{ inputs.require_signing }}
+        run: |
+          set -euo pipefail
+          macos_secrets=(MACOS_DEVELOPER_ID_P12_BASE64 MACOS_DEVELOPER_ID_P12_PASSWORD MACOS_NOTARY_APPLE_ID MACOS_NOTARY_TEAM_ID MACOS_NOTARY_PASSWORD)
+          has_any=0
+          for name in "${macos_secrets[@]}"; do
+            if [ -n "${!name:-}" ]; then has_any=1; fi
+          done
+          if [ "$has_any" -eq 0 ]; then
+            if [ "${REQUIRE_SIGNING}" = "true" ]; then
+              echo "::error::the macOS signing credential group (MACOS_DEVELOPER_ID_P12_BASE64, MACOS_DEVELOPER_ID_P12_PASSWORD, MACOS_NOTARY_APPLE_ID, MACOS_NOTARY_TEAM_ID, MACOS_NOTARY_PASSWORD) is not configured but require_signing is true; refusing to publish an unsigned verifier release binary."
+              exit 1
+            fi
+            echo "::warning::the macOS signing credential group (MACOS_DEVELOPER_ID_P12_BASE64, MACOS_DEVELOPER_ID_P12_PASSWORD, MACOS_NOTARY_APPLE_ID, MACOS_NOTARY_TEAM_ID, MACOS_NOTARY_PASSWORD) is not configured; require_signing is false so the macOS verifier binary is published UNSIGNED and NOT NOTARIZED."
+            exit 0
+          fi
+          for name in "${macos_secrets[@]}"; do
+            if [ -z "${!name:-}" ]; then
+              echo "::error::the macOS signing credential group is incomplete (${name} is empty); refusing a half-configured credential rather than publishing unsigned or signing with a partial credential."
+              exit 1
+            fi
+          done
+          binary="$(pwd)/${BINARY_PATH}"
+          test -s "$binary"
+          work_dir="$(mktemp -d "${RUNNER_TEMP}/farna-verifier-sign.XXXXXX")"
+          keychain="${work_dir}/signing.keychain-db"
+          keychain_password="$(python3 -c 'import secrets; print(secrets.token_urlsafe(32))')"
+          entitlements="${work_dir}/entitlements.plist"
+          # Required because a PyInstaller one-file bundle unpacks its collected
+          # libraries and loads them at run time; the hardened runtime blocks
+          # that without com.apple.security.cs.disable-library-validation.
+          cat > "$entitlements" <<'PLIST'
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0">
+          <dict>
+            <key>com.apple.security.cs.disable-library-validation</key>
+            <true/>
+          </dict>
+          </plist>
+          PLIST
+          cleanup() {
+            security delete-keychain "$keychain" >/dev/null 2>&1 || true
+            rm -rf "$work_dir"
+          }
+          trap cleanup EXIT
+          p12="${work_dir}/developer-id.p12"
+          python3 - "$p12" <<'PY'
+          import base64
+          import os
+          import pathlib
+          import sys
+
+          pathlib.Path(sys.argv[1]).write_bytes(base64.b64decode(os.environ["MACOS_DEVELOPER_ID_P12_BASE64"]))
+          PY
+          security create-keychain -p "$keychain_password" "$keychain"
+          security set-keychain-settings -lut 21600 "$keychain"
+          security unlock-keychain -p "$keychain_password" "$keychain"
+          # Add the temporary keychain to the user search list so codesign can
+          # resolve the imported identity, and also pass --keychain explicitly.
+          existing_keychains="$(security list-keychains -d user | tr -d '"')"
+          # shellcheck disable=SC2086 # keychain paths are newline-listed paths without spaces
+          security list-keychains -d user -s "$keychain" $existing_keychains
+          security import "$p12" -P "$MACOS_DEVELOPER_ID_P12_PASSWORD" -A -t cert -f pkcs12 -k "$keychain"
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$keychain_password" "$keychain" >/dev/null
+          rm -f "$p12"
+          identity="$(security find-identity -v -p codesigning "$keychain" | sed -n 's/^[[:space:]]*[0-9]*) [0-9A-F]* "\(Developer ID Application: .*\)"$/\1/p' | head -n 1)"
+          if [ -z "$identity" ]; then
+            echo "::error::the imported macOS signing keychain carries no Developer ID Application identity; refusing to publish an unsigned binary."
+            exit 1
+          fi
+          codesign --force --timestamp --options runtime --entitlements "$entitlements" --keychain "$keychain" --sign "$identity" "$binary"
+          codesign --verify --strict --verbose=2 "$binary"
+          codesign_details="${work_dir}/codesign-details.txt"
+          codesign -dvv "$binary" > "$codesign_details" 2>&1
+          cat "$codesign_details"
+          grep -q '^Authority=Developer ID Application: ' "$codesign_details" || { echo "::error::codesign did not report a Developer ID Application authority"; exit 1; }
+          grep -q 'flags=.*runtime' "$codesign_details" || { echo "::error::codesign did not enable the hardened runtime"; exit 1; }
+          grep -q '^Timestamp=' "$codesign_details" || { echo "::error::codesign signature carries no secure timestamp"; exit 1; }
+          signed_entitlements="$(codesign -d --entitlements :- "$binary" 2>/dev/null || true)"
+          printf '%s' "$signed_entitlements" | grep -q 'disable-library-validation' || { echo "::error::the signed binary does not carry the disable-library-validation entitlement"; exit 1; }
+          archive="${work_dir}/$(basename "$binary").zip"
+          ditto -c -k "$binary" "$archive"
+          submission="${work_dir}/notarytool.json"
+          xcrun notarytool submit "$archive" \
+            --apple-id "$MACOS_NOTARY_APPLE_ID" \
+            --team-id "$MACOS_NOTARY_TEAM_ID" \
+            --password "$MACOS_NOTARY_PASSWORD" \
+            --wait --output-format json > "$submission"
+          python3 - "$submission" <<'PY'
+          import json
+          import sys
+
+          payload = json.loads(open(sys.argv[1], encoding="utf-8").read())
+          status = payload.get("status")
+          submission_id = payload.get("id")
+          if status != "Accepted":
+              raise SystemExit(
+                  f"notarytool did not accept the macOS verifier binary: status={status!r} id={submission_id!r}"
+              )
+          print(f"notarytool submission {submission_id} accepted")
+          PY
+          echo "macOS verifier binary signed (Developer ID Application, hardened runtime, secure timestamp) and notarized (notarytool Accepted)."
+
+      - name: Run the five golden-fixture smoke checks
+        shell: bash
+        run: |
+          set -euo pipefail
+          python - <<'PY'
+          import hashlib
+          import os
+          import re
+          import shutil
+          import subprocess
+          import tempfile
+          from pathlib import Path
+
+          binary = Path(os.environ["BINARY_PATH"]).resolve()
+          fixtures = Path("backend/tests/fixtures/evidence_packs").resolve()
+          if not binary.is_file():
+              raise SystemExit(f"missing binary: {binary}")
+
+
+          def run(args, executable=binary, cwd=None):
+              return subprocess.run(
+                  [str(executable), *args],
+                  capture_output=True,
+                  text=True,
+                  cwd=cwd,
+                  timeout=120,
+                  check=False,
+              )
+
+
+          # 1. --help exits 0.
+          help_result = run(["--help"])
+          if help_result.returncode != 0:
+              raise SystemExit(f"--help exited {help_result.returncode}: {help_result.stderr}")
+          print("PASS: --help exits 0")
+
+          # 2. --self-check exits 6 and reports the executable's own SHA-256.
+          exe_digest = hashlib.sha256(binary.read_bytes()).hexdigest()
+          self_check = run(["--self-check"])
+          if self_check.returncode != 6:
+              raise SystemExit(f"--self-check exited {self_check.returncode}: {self_check.stderr}")
+          match = re.search(r"sha256:\s+([0-9a-f]{64})", self_check.stdout)
+          if match is None or match.group(1) != exe_digest:
+              raise SystemExit(
+                  f"--self-check digest mismatch: expected {exe_digest}, stdout={self_check.stdout!r}"
+              )
+          print(f"PASS: --self-check exits 6 and reports {exe_digest}")
+
+          # 3. --expect-digest exits 0 on a match and 5 on a mismatch.
+          matched = run(["--self-check", "--expect-digest", exe_digest])
+          if matched.returncode != 0:
+              raise SystemExit(f"--expect-digest match exited {matched.returncode}: {matched.stdout}")
+          wrong = run(["--self-check", "--expect-digest", "0" * 64])
+          if wrong.returncode != 5:
+              raise SystemExit(f"--expect-digest mismatch exited {wrong.returncode}: {wrong.stdout}")
+          print("PASS: --expect-digest match=0 mismatch=5")
+
+          # 4. Golden fixtures produce the recorded verdict exit codes.
+          key_path = fixtures / "public_key.pem"
+          expected = {"valid": 0, "tampered": 1, "outcome_not_verified": 4}
+          for name, expected_code in expected.items():
+              pack = fixtures / name / "evidence-pack.json"
+              result = run([str(pack), "--public-key", str(key_path)])
+              if result.returncode != expected_code:
+                  raise SystemExit(
+                      f"golden fixture {name} exited {result.returncode}, expected {expected_code}: "
+                      f"{result.stdout}{result.stderr}"
+                  )
+          print("PASS: golden fixtures valid=0 tampered=1 outcome_not_verified=4")
+
+          # 5. Copy the executable to an empty temp directory and run it there.
+          with tempfile.TemporaryDirectory(prefix="farna-verifier-isolated-") as temp_dir:
+              isolated = Path(temp_dir) / binary.name
+              shutil.copy2(binary, isolated)
+              isolated_digest = hashlib.sha256(isolated.read_bytes()).hexdigest()
+              help_isolated = run(["--help"], executable=isolated, cwd=temp_dir)
+              if help_isolated.returncode != 0:
+                  raise SystemExit(f"isolated --help exited {help_isolated.returncode}: {help_isolated.stderr}")
+              check_isolated = run(
+                  ["--self-check", "--expect-digest", isolated_digest],
+                  executable=isolated,
+                  cwd=temp_dir,
+              )
+              if check_isolated.returncode != 0:
+                  raise SystemExit(
+                      f"isolated --self-check exited {check_isolated.returncode}: {check_isolated.stdout}"
+                  )
+          print("PASS: isolated executable runs from an empty temp directory")
+          PY
+
+      - name: Write the artefact SHA-256 checksum file
+        shell: bash
+        run: |
+          set -euo pipefail
+          python - <<'PY'
+          import hashlib
+          import os
+          from pathlib import Path
+
+          binary = Path(os.environ["BINARY_PATH"])
+          asset = os.environ["ASSET_NAME"]
+          digest = hashlib.sha256(binary.read_bytes()).hexdigest()
+          checksum_file = binary.parent / f"{asset}.sha256"
+          checksum_file.write_text(f"{digest}  {asset}\n", encoding="utf-8")
+          print(f"{asset}: {binary.stat().st_size} bytes sha256={digest}")
+          PY
+          ls -l dist/release
+
+      - name: Upload the verifier binary and checksum
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: farna-verifier-${{ steps.version.outputs.version }}-${{ matrix.os_name }}-${{ matrix.arch }}
+          path: dist/release/*
+          if-no-files-found: error
+          retention-days: 14

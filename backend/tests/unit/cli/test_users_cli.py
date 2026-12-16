@@ -12,7 +12,7 @@ tests/unit/db/test_seed.py — through the real command resolution path
   cli_admin_escalation``) without duplicating the seeder's ``user_seeded``
   record, and an audit failure never blocks the grant (FAR-1574),
 * the REPORTED role is the membership role actually stored (the seeder
-  special-cases admin/admin@modulo.run to admin even without ``--admin``),
+  special-cases admin/admin@farna.dev to admin even without ``--admin``),
 * duplicate-user refusal and unknown-user reset failure (exit code 1),
 * passwords starting ``$2`` are refused before seeding (the seeder stores
   that prefix verbatim as a pre-computed bcrypt hash — an account that
@@ -347,12 +347,12 @@ class TestUsersAdd:
         assert _account_exists(seeded_db, "hashy@example.com") is False
 
     def test_add_reports_the_actually_stored_role_for_seeder_admin_special_case(self, seeded_db: str) -> None:
-        # The seeder special-cases admin/admin@modulo.run to admin WITHOUT
+        # The seeder special-cases admin/admin@farna.dev to admin WITHOUT
         # --admin — the printed role must come from the stored membership.
-        result = _invoke("add", "admin@modulo.run", "--password", PASSWORD)
+        result = _invoke("add", "admin@farna.dev", "--password", PASSWORD)
         assert result.exit_code == 0, result.output
-        assert "Created user admin@modulo.run (admin in organisation 'Primary')" in result.output
-        assert _account_role(seeded_db, "admin@modulo.run") == "admin"
+        assert "Created user admin@farna.dev (admin in organisation 'Primary')" in result.output
+        assert _account_role(seeded_db, "admin@farna.dev") == "admin"
 
 
 class TestUsersAddFirstHuman:
@@ -437,14 +437,14 @@ class TestUsersAddAdminEscalationAudit:
         assert self._event_types(audit_append_spy) == ["user_seeded"]
 
     def test_add_admin_never_double_records_the_seeder_admin_special_case(self, seeded_db: str, audit_append_spy: Any) -> None:
-        # The seeder already grants admin for admin@modulo.run, so --admin
+        # The seeder already grants admin for admin@farna.dev, so --admin
         # escalates nothing: one event, the one that already records it.
-        result = _invoke("add", "admin@modulo.run", "--admin", "--password", PASSWORD)
+        result = _invoke("add", "admin@farna.dev", "--admin", "--password", PASSWORD)
         assert result.exit_code == 0, result.output
 
         assert self._event_types(audit_append_spy) == ["user_seeded"]
         assert audit_append_spy.await_args_list[0].kwargs["payload_json"]["role"] == "admin"
-        assert _account_role(seeded_db, "admin@modulo.run") == "admin"
+        assert _account_role(seeded_db, "admin@farna.dev") == "admin"
 
     def test_escalation_audit_failure_never_blocks_the_grant(self, seeded_db: str, audit_append_spy: Any, caplog: pytest.LogCaptureFixture) -> None:
         # Fail-open with a loud log (the same contract the seeder's append

@@ -11,11 +11,11 @@ from __future__ import annotations
 import json
 import logging
 import uuid
-from typing import Any, cast
+from typing import Any, Literal, cast
 
 from fastapi import APIRouter, Depends, HTTPException, status
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel
+from pydantic import BaseModel, model_validator
 from redis.asyncio import Redis
 from sqlalchemy.exc import ProgrammingError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -38,20 +38,30 @@ from farna.auth.jwt import AuthenticatedPrincipal, TenantPrincipal
 from farna.core.audit_coverage import audited
 from farna.core.audit_logger import append_audit_event_isolated
 from farna.core.feature_flags import (
+    HARD_DISABLED_FLAGS,
     INTERNAL_FLAGS,
+    NON_ORG_OVERRIDABLE_FLAGS,
     RETIRED_INTERNAL_FLAGS,
     FeatureFlagRegistry,
     feature_overrides_from_settings,
+    flag_value_for_position,
+    position_from_stored,
+    resolve_flag_for_flag,
     resolve_plan_context,
+    stored_position_for_bool,
 )
 from farna.core.license import get_license, verify_license_key
 from farna.db.crud.organisation import get_organisation, update_org_settings_patch
+from farna.db.crud.tier_catalog import set_feature_flag_is_active
+from farna.db.models.organisation import SYSTEM_ORG_ID
 from farna.db.rls import set_rls_org
 from farna.settings import Settings, get_settings
 
 _AUDIT_EVENT_FLAG_OVERRIDE_SET = "feature_flag_override_set"
 _AUDIT_EVENT_FLAG_OVERRIDE_CLEARED = "feature_flag_override_cleared"
+_AUDIT_EVENT_INSTANCE_AVAILABILITY_SET = "feature_flag_instance_availability_set"
 _AUDIT_LOG_KEY = "feature_flags.audit_append_failed"
+_AUDIT_LOG_KEY_INSTANCE = "feature_flags.instance_audit_append_failed"
 
 _CODE_FEATURE_FLAGS_LIST_FAILED = "feature_flags.list_failed"
 _MSG_FEATURE_FLAGS_NOT_AVAILABLE = "Feature flags are not available. Run database migrations to enable this feature."
@@ -60,6 +70,8 @@ _CODE_FEATURE_FLAGS_TOGGLE_FAILED = "feature_flags.toggle_failed"
 _CODE_FEATURE_FLAGS_GET_ORG = "feature_flags.get_org_override_failed"
 _CODE_FEATURE_FLAGS_SET_ORG = "feature_flags.set_org_override_failed"
 _CODE_FEATURE_FLAGS_CLEAR_ORG = "feature_flags.clear_org_override_failed"
+_CODE_FLAG_NOT_ORG_OVERRIDABLE = "flag_not_org_overridable"
+_CODE_FLAG_HARD_DISABLED = "flag_hard_disabled"
 _MSG_ORG_ID_REQUIRED = "Organisation ID required for org-scoped feature flag operations"
 
 
@@ -137,14 +149,18 @@ async def _license_is_valid(settings: Settings, session: AsyncSession, org_id: u
     return bool(org_key) and verify_license_key(str(org_key)) is not None
 
 
-async def _invalidate_cache(settings: Settings, org_id: str | uuid.UUID) -> None:
+_FEATURE_FLAG_CACHE_PREFIX = "feature-flags:"
+
+
+async def _invalidate_cache(settings: Settings, org_id: str | uuid.UUID | None) -> None:
     """Best-effort delete of the ``list_feature_flags`` Redis cache for an org.
 
     The cache stores a 60s-TTL payload that overlays the org's
     ``feature_overrides``. An admin toggling an org override must see it take
     effect app-wide immediately; a stale cached payload would mask the change
-    for up to 60s. Failures are swallowed and logged — the cache expires on its
-    own, so invalidation is best-effort.
+    for up to 60s. ``None`` is the orgless system-admin key (``feature-flags:None``),
+    matching what the list endpoint read for that caller. Failures are swallowed
+    and logged — the cache expires on its own, so invalidation is best-effort.
     """
     redis: Redis | None = None
     try:
@@ -152,6 +168,30 @@ async def _invalidate_cache(settings: Settings, org_id: str | uuid.UUID) -> None
         await redis.delete(_feature_flag_cache_key(org_id))
     except Exception:
         logger.warning("feature-flags.cache_invalidate_failed", exc_info=True)
+    finally:
+        if redis is not None:
+            await redis.aclose()
+
+
+async def _invalidate_all_flag_caches(settings: Settings) -> None:
+    """Best-effort delete of EVERY org's cached feature-flag list payload.
+
+    The instance-availability layer is install-wide: killing or restoring a
+    flag changes what every organisation's list payload reports, and the cache
+    is keyed per organisation. Deleting only the caller's key would leave every
+    other organisation stale for up to the 60s TTL. ``feature-flags:*`` matches
+    every per-org key (and the orgless ``feature-flags:None`` key) written by
+    :func:`_feature_flag_cache_key`. Failures are swallowed and logged — the
+    cache expires on its own, so invalidation is best-effort.
+    """
+    redis: Redis | None = None
+    try:
+        redis = Redis.from_url(settings.redis_url, decode_responses=True, socket_connect_timeout=2.0, socket_timeout=2.0)
+        keys = [key async for key in redis.scan_iter(match=f"{_FEATURE_FLAG_CACHE_PREFIX}*")]
+        if keys:
+            await redis.delete(*keys)
+    except Exception:
+        logger.warning("feature-flags.cache_invalidate_all_failed", exc_info=True)
     finally:
         if redis is not None:
             await redis.aclose()
@@ -165,7 +205,7 @@ def _feature_flag_cache_key(org_id: str | uuid.UUID | None) -> str:
     community flag, and retired flags are filtered for every caller — so one
     key per org is sufficient.
     """
-    return f"feature-flags:{org_id}"
+    return f"{_FEATURE_FLAG_CACHE_PREFIX}{org_id}"
 
 
 async def _read_org_overrides(session: AsyncSession, org_id: uuid.UUID) -> dict[str, bool]:
@@ -186,12 +226,45 @@ async def _read_org_overrides(session: AsyncSession, org_id: uuid.UUID) -> dict[
     return feature_overrides_from_settings(getattr(org, "settings_json", None))
 
 
-async def _write_org_override(session: AsyncSession, org_id: uuid.UUID, flag_name: str, enabled: bool) -> None:
-    """Persist ``feature_overrides[flag_name] = enabled`` in the org's settings.
+FlagPosition = Literal["off", "available", "on"]
+
+
+def resolve_requested_position(*, enabled: bool | None, position: str | None) -> FlagPosition:
+    """Resolve a request's ``position`` / legacy ``enabled`` into a canonical position.
+
+    FAR-3345: writes emit only the three-value position enum (``off`` /
+    ``available`` / ``on``). A request may name ``position`` directly, or use
+    the legacy boolean ``enabled`` (``true`` -> ``on``, ``false`` -> ``off``).
+    At least one must be present, both together must agree, and an unknown
+    position string is refused — an invalid value raises ``ValueError``, which a
+    Pydantic validator surfaces as a 422.
+    """
+    requested: FlagPosition | None = None
+    if position is not None:
+        candidate = position_from_stored(position)
+        if candidate is None:
+            raise ValueError(f"position must be one of off, available, on (got {position!r})")
+        requested = cast(FlagPosition, candidate)
+    from_enabled: FlagPosition | None = None
+    if enabled is not None:
+        from_enabled = cast(FlagPosition, stored_position_for_bool(enabled))
+    if requested is not None:
+        if from_enabled is not None and requested != from_enabled:
+            raise ValueError(f"position {requested!r} conflicts with enabled={enabled!r}")
+        return requested
+    if from_enabled is None:
+        raise ValueError("either position or enabled is required")
+    return from_enabled
+
+
+async def _write_org_override(session: AsyncSession, org_id: uuid.UUID, flag_name: str, position: str) -> None:
+    """Persist ``feature_overrides[flag_name] = position`` in the org's settings.
 
     The single durable write path shared by the toggle (``PUT /{flag_name}``)
     and org-override (``PUT /{flag_name}/org-override``) endpoints, so both
-    endpoints write the same truth. Raises 404 when the org does not exist.
+    endpoints write the same truth. FAR-3345: ``position`` is the canonical
+    enum (``off`` / ``available`` / ``on``) — writes emit only the new form.
+    Raises 404 when the org does not exist.
 
     FAR-1830: emits ONLY the ``feature_overrides`` top-level key via the atomic
     patch — a whole-column write from the read below would drop every OTHER
@@ -203,7 +276,7 @@ async def _write_org_override(session: AsyncSession, org_id: uuid.UUID, flag_nam
         if not org:
             raise HTTPException(status.HTTP_404_NOT_FOUND, "Org not found")
         overrides = dict((org.settings_json or {}).get("feature_overrides", {}))
-        overrides[flag_name] = enabled
+        overrides[flag_name] = position
         await update_org_settings_patch(session, org_id, {"feature_overrides": overrides})
 
 
@@ -269,19 +342,55 @@ def _enforce_team_tier_gate(
         )
 
 
+def _reject_non_org_overridable(flag_name: str) -> None:
+    """Refuse an org-layer write for a flag no organisation position can change.
+
+    FAR-3433: ``HARD_DISABLED_FLAGS`` / ``NON_ORG_OVERRIDABLE_FLAGS`` members
+    ignore every organisation override (the resolver short-circuits them off),
+    so persisting an org override would be a durable write no reader ever
+    honours — a silent no-op reported as 200. Refuse it with a typed 409 instead.
+    """
+    if flag_name in HARD_DISABLED_FLAGS or flag_name in NON_ORG_OVERRIDABLE_FLAGS:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail={
+                "error": _CODE_FLAG_NOT_ORG_OVERRIDABLE,
+                "detail": f"Feature flag '{flag_name}' cannot be overridden for an organisation.",
+            },
+        )
+
+
+def _reject_hard_disabled_instance_write(flag_name: str) -> None:
+    """Refuse an instance-availability write for a build hard-disabled flag.
+
+    FAR-3433: ``HARD_DISABLED_FLAGS`` is a code-level gate that beats the
+    instance layer too, so an availability write could never change any
+    resolution. Refuse it rather than reporting 200 for an inert write.
+    """
+    if flag_name in HARD_DISABLED_FLAGS:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail={
+                "error": _CODE_FLAG_HARD_DISABLED,
+                "detail": f"Feature flag '{flag_name}' is hard-disabled by the build and its instance availability cannot be set.",
+            },
+        )
+
+
 async def _apply_org_flag_override(
     settings: Settings,
     session: AsyncSession,
     current_user: AuthenticatedPrincipal,
     flag_name: str,
-    enabled: bool,
+    position: str,
 ) -> Any:
     """Validate and persist an org-level flag override, returning the flag.
 
     Shared by the toggle (``PUT /{flag_name}``) and org-override
     (``PUT /{flag_name}/org-override``) endpoints so both apply the same
-    org-id check, flag-existence check, team-tier gate, durable write and
-    cache invalidation.
+    org-id check, flag-existence check, non-overridable refusal, team-tier
+    gate, durable write and cache invalidation. ``position`` is the canonical
+    FAR-3345 position.
     """
     if current_user.organisation_id is None:
         raise HTTPException(
@@ -301,8 +410,9 @@ async def _apply_org_flag_override(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"Unknown feature flag: {flag_name}",
         )
-    _enforce_team_tier_gate(flag, flag_name, registry, enabled)
-    await _write_org_override(session, current_user.organisation_id, flag_name, enabled)
+    _reject_non_org_overridable(flag_name)
+    _enforce_team_tier_gate(flag, flag_name, registry, bool(flag_value_for_position(position)))
+    await _write_org_override(session, current_user.organisation_id, flag_name, position)
     await _invalidate_cache(settings, current_user.organisation_id)
     return flag
 
@@ -313,6 +423,7 @@ async def _emit_org_flag_override_audit(
     *,
     flag_name: str,
     enabled: bool | None,
+    position: str | None = None,
 ) -> None:
     """Record an org feature-flag override change on the tamper-evident audit chain.
 
@@ -346,6 +457,8 @@ async def _emit_org_flag_override_audit(
     payload: dict[str, Any] = {"flag_name": flag_name}
     if enabled is not None:
         payload["enabled"] = bool(enabled)
+        if position is not None:
+            payload["position"] = position
         event_type = _AUDIT_EVENT_FLAG_OVERRIDE_SET
     else:
         event_type = _AUDIT_EVENT_FLAG_OVERRIDE_CLEARED
@@ -357,6 +470,54 @@ async def _emit_org_flag_override_audit(
         event_type=event_type,
         payload=payload,
         log_key=_AUDIT_LOG_KEY,
+    )
+
+
+async def _write_instance_availability(session: AsyncSession, flag_name: str, available: bool) -> bool:
+    """Persist one flag's INSTANCE availability to ``feature_flag_catalog.is_active``.
+
+    This writes the INSTANCE layer (the per-install kill switch), never the
+    organisation ``settings_json.feature_overrides`` map. Returns whether a
+    catalogue row was updated. The caller owns validation and cache/audit work.
+    """
+    async with session.begin():
+        return await set_feature_flag_is_active(session, flag_name, available)
+
+
+async def _emit_instance_availability_audit(
+    session: AsyncSession,
+    current_user: AuthenticatedPrincipal,
+    *,
+    flag_name: str,
+    available: bool,
+) -> None:
+    """Record an INSTANCE-layer feature-flag availability change on the audit chain.
+
+    Instance availability decides whether a flag is usable by ANY organisation
+    on this install, so the change must be attributable on the tamper-evident
+    audit chain. Fail-open like ``_emit_org_flag_override_audit``: the catalog
+    row has already committed and must never roll back because the audit write
+    failed. An org-less system administrator (a system-wide action is not
+    tenant-scoped) is attributed to the instance partition ``SYSTEM_ORG_ID``,
+    matching ``resolve_audit_principal``.
+    """
+    principal = TenantPrincipal(
+        username=current_user.username,
+        organisation_id=current_user.organisation_id or SYSTEM_ORG_ID,
+        account_id=current_user.account_id,
+        org_role=current_user.org_role or "",
+        is_system_admin=current_user.is_system_admin,
+        via_api_key=current_user.via_api_key,
+        client_kind=current_user.client_kind,
+    )
+    await append_audit_event_isolated(
+        session,
+        principal,
+        resource_type="feature_flag_catalog",
+        resource_id=None,
+        event_type=_AUDIT_EVENT_INSTANCE_AVAILABILITY_SET,
+        payload={"flag_name": flag_name, "available": bool(available)},
+        log_key=_AUDIT_LOG_KEY_INSTANCE,
     )
 
 
@@ -411,7 +572,7 @@ async def list_feature_flags(
                     "name": f.name,
                     "description": f.description,
                     "tier": f.tier,
-                    "currently_active": org_overrides.get(f.name, f.currently_active),
+                    "currently_active": resolve_flag_for_flag(f, org_overrides.get(f.name)).active,
                     "depends_on": f.depends_on,
                 }
                 for f in registry.list_flags()
@@ -502,18 +663,20 @@ async def get_feature_flag(
                 status_code=status.HTTP_404_NOT_FOUND,
                 detail=f"Unknown feature flag: {flag_name}",
             )
-        # Overlay the caller's org ``feature_overrides`` on the registry default
-        # so this endpoint reports the SAME effective ``currently_active`` as
-        # the list endpoint (which the frontend consumes). Best-effort: a
-        # failed org read falls back to the registry default.
-        currently_active = flag.currently_active
+        # Compose the caller's org ``feature_overrides`` with the instance layer
+        # through the ONE resolver so this endpoint reports the SAME effective
+        # ``currently_active`` as the list endpoint and ``GET /api/v1/plan`` — a
+        # system kill switch wins over an org position. Best-effort: a failed
+        # org read falls back to the registry default.
+        org_override: bool | None = None
         if current_user.organisation_id is not None:
             try:
                 org_overrides = await _read_org_overrides(session, current_user.organisation_id)
             except Exception:
                 logger.warning("feature-flags.org_override_read_failed", exc_info=True)
             else:
-                currently_active = org_overrides.get(flag.name, flag.currently_active)
+                org_override = org_overrides.get(flag.name)
+        currently_active = resolve_flag_for_flag(flag, org_override).active
         return {
             "name": flag.name,
             "description": flag.description,
@@ -560,7 +723,42 @@ async def get_feature_flag(
 
 
 class ToggleFlagRequest(BaseModel):
-    enabled: bool
+    """Org override write body: ``position`` FAR-3345 or legacy ``enabled``.
+
+    ``enabled`` is kept for the admin page that still sends it; it maps
+    ``true`` -> ``on`` and ``false`` -> ``off``. ``position`` accepts the
+    three-value enum directly (``off`` / ``available`` / ``on``). Writes emit
+    only the new enum form regardless of which field the caller used.
+    """
+
+    enabled: bool | None = None
+    position: FlagPosition | None = None
+
+    @model_validator(mode="after")
+    def _normalise_position(self) -> ToggleFlagRequest:
+        self.position = resolve_requested_position(
+            enabled=self.enabled,
+            position=self.position,
+        )
+        return self
+
+    def resolved_position(self) -> FlagPosition:
+        """The canonical position after validation (always set)."""
+        assert self.position is not None
+        return self.position
+
+
+class InstanceAvailabilityRequest(BaseModel):
+    """Request body for the INSTANCE-layer availability write."""
+
+    available: bool
+
+
+class InstanceAvailabilityResponse(BaseModel):
+    """The persisted INSTANCE-layer availability of one feature flag."""
+
+    name: str
+    available: bool
 
 
 @router.put(
@@ -578,27 +776,32 @@ async def toggle_feature_flag(
 ) -> Response | dict[str, Any]:
     """Toggle a feature flag for the caller's organisation — persists durably.
 
-    Writes ``feature_overrides[flag_name]`` into the org's settings (the same
+    Writes ``feature_overrides[flag_name]`` into the ORG's settings (the same
     persistence path as ``PUT /{flag_name}/org-override``) and invalidates the
     list cache, so the toggle survives a fresh request/process and both
-    endpoints write the same truth. ``overridden: true`` is only returned
-    after the durable write has committed.
+    endpoints write the same truth. It never writes the INSTANCE layer (that is
+    ``PUT /{flag_name}/instance-availability``). ``overridden: true`` is only
+    returned after the durable write has committed.
     """
     try:
-        flag = await _apply_org_flag_override(settings, session, current_user, flag_name, req.enabled)
+        position = req.resolved_position()
+        enabled_bool = bool(flag_value_for_position(position))
+        flag = await _apply_org_flag_override(settings, session, current_user, flag_name, position)
         await _emit_org_flag_override_audit(
             session,
             current_user,
             flag_name=flag_name,
-            enabled=req.enabled,
+            enabled=enabled_bool,
+            position=position,
         )
         return {
             "name": flag.name,
             "description": flag.description,
             "tier": flag.tier,
-            "currently_active": req.enabled,
+            "currently_active": resolve_flag_for_flag(flag, enabled_bool).active,
             "depends_on": flag.depends_on,
             "overridden": True,
+            "position": position,
         }
     except HTTPException:
         raise
@@ -645,6 +848,57 @@ async def toggle_feature_flag(
         )
 
 
+@router.put(
+    "/{flag_name}/instance-availability",
+    dependencies=[Depends(audited("api_access_put", "feature_flag_catalog", principal_dep=resolve_audit_principal))],
+)
+@handle_db_errors("admin.feature_flags.set_instance_availability")
+async def set_feature_flag_instance_availability(
+    flag_name: str,
+    req: InstanceAvailabilityRequest,
+    settings: Settings = Depends(get_settings),
+    session: AsyncSession = Depends(get_db_session),
+    current_user: AuthenticatedPrincipal = require_system_permission(PERM_SYSTEM_CONFIG_MANAGE),  # type: ignore[assignment]
+) -> InstanceAvailabilityResponse:
+    """Set one flag's INSTANCE availability — the per-install kill switch.
+
+    Writes ``feature_flag_catalog.is_active`` (the instance layer), separate
+    from the organisation ``settings_json.feature_overrides`` map written by
+    ``PUT /{flag_name}`` and ``PUT /{flag_name}/org-override``.
+    ``available=false`` disables the flag for every organisation on this
+    install (an instance kill beats an organisation enable);
+    ``available=true`` restores its availability, clearing an instance kill.
+    """
+    _require_internal_flag_access_if_needed(flag_name, current_user, settings=settings)
+    registry = await _build_registry(settings, session, current_user)
+    if flag_name in RETIRED_INTERNAL_FLAGS:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Unknown feature flag: {flag_name}",
+        )
+    flag = registry.get_flag(flag_name)
+    if flag is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Unknown feature flag: {flag_name}",
+        )
+    _reject_hard_disabled_instance_write(flag_name)
+    updated = await _write_instance_availability(session, flag_name, req.available)
+    if not updated:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Feature flag '{flag_name}' is not in the feature-flag catalogue.",
+        )
+    await _invalidate_all_flag_caches(settings)
+    await _emit_instance_availability_audit(
+        session,
+        current_user,
+        flag_name=flag_name,
+        available=req.available,
+    )
+    return InstanceAvailabilityResponse(name=flag_name, available=req.available)
+
+
 @router.get("/{flag_name}/org-override", response_model=None)
 @handle_db_errors("admin.feature_flags.get_org_flag_override")
 async def get_org_flag_override(
@@ -663,9 +917,13 @@ async def get_org_flag_override(
         async with session.begin():
             org = await get_organisation(session, current_user.organisation_id)
         if not org or not org.settings_json:
-            return {"override": None}
+            return {"override": None, "position": None}
         overrides = org.settings_json.get("feature_overrides", {})
-        return {"override": overrides.get(flag_name)}
+        # FAR-3345: reads accept both shapes — a legacy boolean stored entry
+        # maps true -> on, false -> off; junk is absent. ``override`` stays the
+        # server-flag boolean (legacy consumers) and ``position`` is canonical.
+        position = position_from_stored(overrides.get(flag_name))
+        return {"override": flag_value_for_position(position), "position": position}
     except HTTPException:
         raise
     except ProgrammingError:
@@ -718,14 +976,17 @@ async def set_org_flag_override(
     session: AsyncSession = Depends(get_db_session),
 ) -> Response | dict[str, Any]:
     try:
-        await _apply_org_flag_override(settings, session, current_user, flag_name, req.enabled)
+        position = req.resolved_position()
+        enabled_bool = bool(flag_value_for_position(position))
+        await _apply_org_flag_override(settings, session, current_user, flag_name, position)
         await _emit_org_flag_override_audit(
             session,
             current_user,
             flag_name=flag_name,
-            enabled=req.enabled,
+            enabled=enabled_bool,
+            position=position,
         )
-        return {"override": req.enabled}
+        return {"override": enabled_bool, "position": position}
     except HTTPException:
         raise
     except ProgrammingError:

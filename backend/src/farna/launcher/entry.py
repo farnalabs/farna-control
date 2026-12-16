@@ -88,9 +88,23 @@ _log = logging.getLogger(__name__)
 # ``<sys.prefix>/bundled/bin`` default that no bundle produces.
 BUNDLED_BIN_DIR_ENV = "FARNA_CONTROL_BUNDLED_BIN_DIR"
 # Every bundled binary the launcher resolves out of *bin_dir* at boot. The boot
-# gate, the macOS bundle build and the doctor probe share this tuple so the
+# gate, the macOS bundle build and the doctor probe share these tuples so the
 # layout, the verification and the diagnostics cannot drift apart.
-REQUIRED_BUNDLED_BINARIES: tuple[str, ...] = ("initdb", "postgres", "pg_isready", "redis-server", "redis-cli")
+# The Windows bundle stages them into ``<bundle>\\bin`` - the single bin
+# directory its compiled launcher exports - and the PostgreSQL support trees they
+# need into ``<bundle>\\share`` and ``<bundle>\\lib``, because PostgreSQL derives
+# share/lib by trimming its OWN executable's bin directory. A bin-only payload
+# therefore resolves here and still fails at initdb. The build-time gate that
+# asserts the staged Windows tree against this tuple is
+# scripts/windows/check_windows_bundle_payload.py.
+# FAR-2323: Windows ships Garnet (Microsoft, MIT, native .NET) as the bundled
+# Redis-compatible server instead of the MSYS2-built Valkey, whose POSIX port
+# failed on Windows first on config-path translation and then on socket bind
+# with EACCES. POSIX keeps its existing Redis/Valkey tuple unchanged.
+POSTGRES_REQUIRED_BUNDLED_BINARIES: tuple[str, ...] = ("initdb", "postgres", "pg_isready")
+POSIX_REQUIRED_BUNDLED_BINARIES: tuple[str, ...] = (*POSTGRES_REQUIRED_BUNDLED_BINARIES, "redis-server", "redis-cli")
+WINDOWS_REQUIRED_BUNDLED_BINARIES: tuple[str, ...] = (*POSTGRES_REQUIRED_BUNDLED_BINARIES, "GarnetServer")
+REQUIRED_BUNDLED_BINARIES: tuple[str, ...] = WINDOWS_REQUIRED_BUNDLED_BINARIES if sys.platform == "win32" else POSIX_REQUIRED_BUNDLED_BINARIES
 POSTGRES_HOST = "127.0.0.1"
 # THE single definition of the app database name (FAR-2561). This module CREATES
 # the database (``_ensure_app_database``), so it owns the name; every composer of
@@ -165,7 +179,10 @@ _DETACH_HANDSHAKE_TIMEOUT_SECONDS = 300.0
 __all__ = [
     "APP_DB_NAME",
     "BUNDLED_BIN_DIR_ENV",
+    "POSIX_REQUIRED_BUNDLED_BINARIES",
+    "POSTGRES_REQUIRED_BUNDLED_BINARIES",
     "REQUIRED_BUNDLED_BINARIES",
+    "WINDOWS_REQUIRED_BUNDLED_BINARIES",
     "BootError",
     "default_data_dir",
     "resolve_bin_dir",
@@ -218,10 +235,6 @@ class _RunState:
     monitor_stopper: Callable[[], None] | None = None
 
     def install_signal_handlers(self) -> None:
-        if sys.platform == "win32":
-            # Deferred P3: CTRL_BREAK_EVENT handling for the Windows seam.
-            return
-
         def _handle(_signum: int, _frame: object) -> None:
             self.signal_count += 1
             self.shutdown_requested.set()
@@ -233,6 +246,18 @@ class _RunState:
             self.stop_monitor()
 
         signal.signal(signal.SIGINT, _handle)
+        if sys.platform == "win32":
+            # The C launcher forwards Ctrl-C / Ctrl-Break to this process's
+            # group as a CTRL_BREAK_EVENT, which Python delivers as SIGBREAK.
+            # Without a handler the event falls through to the default
+            # terminator, which kills the process instead of letting the serve
+            # loop drain; wiring SIGBREAK (and SIGINT for a direct console
+            # Ctrl-C) to the same ordered-teardown handler is what makes a
+            # Windows stop exit 0 with every child reaped.
+            sigbreak = getattr(signal, "SIGBREAK", None)
+            if sigbreak is not None:
+                signal.signal(sigbreak, _handle)
+            return
         signal.signal(signal.SIGTERM, _handle)
 
     def stop_monitor(self) -> None:
@@ -458,6 +483,12 @@ def _run_foreground(
 ) -> int:
     import time as time_module
 
+    from farna.core.event_loop_policy import install_windows_selector_event_loop_policy
+
+    # FAR-2346: install the Windows selector loop policy before any loop is
+    # created (the uvicorn loop is created later in the serve function).
+    install_windows_selector_event_loop_policy()
+
     from farna.launcher import initdb as initdb_module
     from farna.launcher import policy, secrets_file
     from farna.launcher import state as state_module
@@ -521,9 +552,7 @@ def _run_foreground(
             )
             _ensure_app_database(launcher_state, secrets)
             _prepare_database_env(composed)
-            alignment_exit = _refuse_on_database_ahead(supervisor, ready_fd)
-            if alignment_exit is not None:
-                return alignment_exit
+            _report_database_alignment()
             settings = _build_settings()
             _add_saq_children(supervisor, settings, composed)
             # FAR-3050: a native install owns its Docker engine, so it must own
@@ -571,14 +600,15 @@ def _boot_failure_message(exc: Exception, bin_dir: Path) -> str:
 def _verify_bundled_binaries(bin_dir: Path) -> None:
     """Fail the boot fast — with a --bin-dir hint — when binaries are missing.
 
-    Every bundled runtime the launcher will need (initdb, postgres,
-    pg_isready, redis-server, redis-cli) must exist in *bin_dir*. Verifying
-    up front turns a mid-boot FileNotFoundError into one actionable
-    message naming the directory to fix.
+    Every bundled runtime the launcher will need (PostgreSQL, plus
+    redis-server/redis-cli on POSIX or GarnetServer on Windows) must exist in
+    *bin_dir*. Verifying up front turns a mid-boot FileNotFoundError into one
+    actionable message naming the directory to fix.
     """
     from farna.launcher.initdb import _binary
+    from farna.launcher.platform import is_windows
 
-    required = REQUIRED_BUNDLED_BINARIES
+    required = WINDOWS_REQUIRED_BUNDLED_BINARIES if is_windows() else POSIX_REQUIRED_BUNDLED_BINARIES
     missing = [name for name in required if not Path(_binary(bin_dir, name)).exists()]
     if missing:
         raise BootError(f"bundled binaries not found at {bin_dir} (missing: {', '.join(missing)}) - install the bundled runtime or pass --bin-dir")
@@ -816,43 +846,26 @@ def _build_settings() -> Any:
     return get_settings()
 
 
-def _refuse_on_database_ahead(supervisor: Any, ready_fd: int | None) -> int | None:
-    """FAR-2659 startup guard: refuse a database from a newer release.
+def _report_database_alignment() -> None:
+    """ADR 072 startup alignment report: report release skew, never refuse.
 
     Runs BEFORE the API's lifespan migrations and before the SAQ children are
-    registered, so a database ahead of this release is never touched.  The
-    check itself is the shared ``farna.db.alignment`` function (the container
-    entrypoints call the same one); this wrapper only turns its verdict into
-    the launcher's exit path.
-
-    Returns ``alignment.EXIT_DATABASE_AHEAD`` when the caller must return that
-    status, or ``None`` to proceed.  A check that cannot run at all fails OPEN
-    (logged): a transient database blip must not block a normal forward
-    upgrade, and the lifespan migration runner reports the real fault.
+    registered, so the operator sees the database-vs-image release distance
+    through the shared ``farna.db.alignment`` reporter. Readable skew (ahead or
+    behind) is reported and the boot proceeds; a check that cannot run at all
+    fails OPEN (logged): a transient database blip must not block a normal
+    forward upgrade, and the lifespan migration runner reports the real fault.
     """
     from farna.db import alignment
 
     database_url = alignment.database_url_from_env()
     if database_url is None:
         _log.warning("entry.database_alignment_skipped reason=no_database_url")
-        return None
+        return
     try:
         alignment.ensure_release_aligned(database_url)
-    except alignment.DatabaseAheadError as exc:
-        message = str(exc)
-        # The refusal is the operator-facing one line; the detached-boot
-        # handshake gets it too so a `--detach` caller reports the real cause
-        # instead of "died before signalling readiness".
-        sys.stderr.write(f"{message}\n")
-        sys.stderr.flush()
-        if ready_fd is not None:
-            with contextlib.suppress(OSError):
-                os.write(ready_fd, f"failed: {message}\n".encode())
-        _shutdown_supervisor_after_boot_error(supervisor)
-        return alignment.EXIT_DATABASE_AHEAD
     except alignment.AlignmentCheckError as exc:
         _log.warning("entry.database_alignment_skipped error=%s", exc)
-    return None
 
 
 # The composed keys every SAQ child receives. SAQ_AUTH_USERNAME/PASSWORD are
@@ -970,12 +983,57 @@ def _add_saq_children(supervisor: Any, settings: Any, composed: dict[str, str]) 
 # redis get PATH/HOME/locale/tmp plus nothing else — the operator's full
 # environment (proxy vars, tool config, secrets) must not leak into the
 # bundled daemons. Everything the services need is passed via argv/config.
+#
+# Windows needs more than the POSIX set: the bundled EDB PostgreSQL and the
+# native .NET GarnetServer children require the Windows OS/.NET system
+# variables. Without SystemRoot/USERPROFILE/APPDATA/LOCALAPPDATA/TEMP/TMP the
+# .NET 10 crypto/profile initialisation fails ("The requested service provider
+# could not be loaded or initialized"), and postgres.exe crash-loops without
+# SystemRoot/SystemDrive/WINDIR. These are OS/system variables only — the
+# operator's proxy vars, tool config and secrets stay excluded.
+# Windows environment names are case-insensitive (Python's os.environ
+# normalises them to uppercase, while direct callers may pass mixed case), so
+# the Windows lookup matches names case-insensitively.
 _BUNDLED_ENV_ALLOWLIST: tuple[str, ...] = ("PATH", "HOME", "LANG", "LC_ALL", "TMPDIR")
+
+_WINDOWS_BUNDLED_ENV_ALLOWLIST: tuple[str, ...] = (
+    *_BUNDLED_ENV_ALLOWLIST,
+    "SYSTEMROOT",
+    "SYSTEMDRIVE",
+    "WINDIR",
+    "TEMP",
+    "TMP",
+    "USERPROFILE",
+    "APPDATA",
+    "LOCALAPPDATA",
+    "HOMEDRIVE",
+    "HOMEPATH",
+    "PATHEXT",
+    "COMSPEC",
+    "PROGRAMDATA",
+    "ALLUSERSPROFILE",
+    "PROGRAMFILES",
+    "PROGRAMFILES(X86)",
+    "COMMONPROGRAMFILES",
+    "COMMONPROGRAMFILES(X86)",
+    "NUMBER_OF_PROCESSORS",
+    "PROCESSOR_ARCHITECTURE",
+    "PROCESSOR_IDENTIFIER",
+    "OS",
+    "COMPUTERNAME",
+    "USERNAME",
+    "USERDOMAIN",
+)
 
 
 def _bundled_service_env(base: dict[str, str]) -> dict[str, str]:
     """Allowlisted environment for the bundled postgres/redis children."""
-    return {name: base[name] for name in _BUNDLED_ENV_ALLOWLIST if name in base}
+    from farna.launcher.platform import is_windows
+
+    if not is_windows():
+        return {name: base[name] for name in _BUNDLED_ENV_ALLOWLIST if name in base}
+    upper_base = {name.upper(): value for name, value in base.items()}
+    return {name: upper_base[name] for name in _WINDOWS_BUNDLED_ENV_ALLOWLIST if name in upper_base}
 
 
 def _postgres_child(launcher_state: Any, pgdata: Path, bin_dir: Path, knobs: Any) -> Any:
@@ -994,8 +1052,14 @@ def _postgres_child(launcher_state: Any, pgdata: Path, bin_dir: Path, knobs: Any
 
 
 def _redis_child(launcher_state: Any, secrets: Any, bin_dir: Path, data_dir: Path) -> Any:
+    from farna.launcher.platform import is_windows
     from farna.launcher.supervisor import ChildSpec
 
+    # POSIX launches the bundled redis-server with an absolute config path and
+    # the launcher's cwd. Windows now launches the native GarnetServer (see
+    # _garnet_server_argv), which takes an absolute path and needs no MSYS
+    # workaround; the data-dir cwd override stays as a harmless safety net so
+    # any file the process writes stays inside the data dir.
     return ChildSpec(
         name="redis",
         # The password lives in a per-boot 0600 config file, NEVER on the
@@ -1003,14 +1067,27 @@ def _redis_child(launcher_state: Any, secrets: Any, bin_dir: Path, data_dir: Pat
         argv_builder=lambda: _redis_server_argv(bin_dir, launcher_state.redis_port, secrets.redis_password, data_dir),
         probe=_redis_ping_probe(bin_dir, launcher_state.redis_port, secrets.redis_password),
         env_builder=_bundled_service_env,
+        cwd_builder=(lambda: data_dir) if is_windows() else None,
         shutdown_priority=2,
     )
 
 
 def _redis_server_argv(bin_dir: Path, port: int, password: str, data_dir: Path) -> list[str]:
-    """Build the redis-server invocation: config file carries the password."""
-    from farna.launcher.initdb import _binary
+    """Build the bundled Redis-compatible server invocation.
 
+    Windows launches the native ``GarnetServer`` with a Garnet config; POSIX
+    launches ``redis-server`` with a Redis config file. Windows hands Garnet an
+    absolute config path (no MSYS workaround needed); the Redis child on POSIX
+    also keeps its absolute config path. The password lives in the per-boot
+    0600 config file, NEVER on argv (argv is world-readable via
+    ``/proc/<pid>/cmdline``). ``argv[0]`` is a native executable path
+    everywhere - the OS loader needs it as one.
+    """
+    from farna.launcher.initdb import _binary
+    from farna.launcher.platform import is_windows
+
+    if is_windows():
+        return _garnet_server_argv(bin_dir, port, password, data_dir)
     conf_path = _write_redis_conf(data_dir, port, password)
     return [
         _binary(bin_dir, "redis-server"),
@@ -1020,6 +1097,14 @@ def _redis_server_argv(bin_dir: Path, port: int, password: str, data_dir: Path) 
 
 # Redis's working directory inside the data dir (``dir`` in the per-boot conf).
 REDIS_DIR_NAME = "redis"
+# Garnet's checkpoint directory inside the data dir. Garnet is pure in-memory
+# with no persistence here (EnableAOF=false, no checkpoints requested), matching
+# the Redis config's durability (``save ""`` / ``appendonly no``). The pinned
+# Garnet rejects LogDir unless tiered storage is enabled (EnableStorageTier),
+# which this bundle does not use, so only CheckpointDir is pinned under the data
+# dir - that keeps any checkpoint/AOF path out of the process working directory.
+GARNET_CHECKPOINT_DIR_NAME = "checkpoint"
+GARNET_CONF_FILENAME = "garnet.conf"
 
 
 def _redis_quote(value: str) -> str:
@@ -1039,20 +1124,27 @@ def _write_redis_conf(data_dir: Path, port: int, password: str) -> Path:
     import secrets as secrets_module
 
     from farna.db.bootstrap import _write_env_file
-    from farna.launcher.supervisor import REDIS_CONF_PREFIX
 
     # FAR-2581: pin Redis's working directory inside the data dir. Without a
     # ``dir`` directive Redis uses the launching process's cwd for any file it
     # writes, so `farna-control start` run from an unwritable/unreadable cwd
     # (another user's home, /) failed to boot the bundled Redis.
+    # FAR-2323: on Windows the MSYS2 Valkey cannot open an absolute Windows
+    # path (or '/c/...' rewrite) in ``dir`` either; its spawned cwd is the data
+    # dir, so the relative REDIS_DIR_NAME resolves there. POSIX keeps the
+    # absolute path unchanged.
+    from farna.launcher.platform import is_windows
+    from farna.launcher.supervisor import REDIS_CONF_PREFIX
+
     redis_dir = data_dir / REDIS_DIR_NAME
     redis_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+    dir_value = REDIS_DIR_NAME if is_windows() else str(redis_dir)
     content = "\n".join(
         [
             f"port {port}",
             f"bind {POSTGRES_HOST}",
             f"requirepass {password}",
-            f"dir {_redis_quote(str(redis_dir))}",
+            f"dir {_redis_quote(dir_value)}",
             'save ""',
             "appendonly no",
             "",
@@ -1062,9 +1154,7 @@ def _write_redis_conf(data_dir: Path, port: int, password: str) -> Path:
     _write_env_file(str(conf_path), content)
     # 0600 is a no-op on Windows; the Redis config carries requirepass, so give
     # it the same owner-only, non-inherited DACL the other credential files get
-    # (FAR-3123). Lazy import: entry imports only env_safety at module level.
-    from farna.launcher.platform import is_windows
-
+    # See FAR-3123. Lazy import: entry imports only env_safety at module level.
     if is_windows():
         from farna.launcher import win_acl
 
@@ -1076,6 +1166,73 @@ def _write_redis_conf(data_dir: Path, port: int, password: str) -> Path:
             with contextlib.suppress(OSError):
                 conf_path.unlink(missing_ok=True)
             raise
+    return conf_path
+
+
+def _garnet_server_argv(bin_dir: Path, port: int, password: str, data_dir: Path) -> list[str]:
+    """Build the Windows GarnetServer invocation.
+
+    Garnet is a native Windows .NET server, so the config path is a plain
+    absolute Windows path - no MSYS relative-path workaround is needed. The
+    password stays in the config file, never on argv.
+    """
+    from farna.launcher.initdb import _binary
+
+    conf_path = _write_garnet_conf(data_dir, port, password)
+    return [
+        _binary(bin_dir, "GarnetServer"),
+        "--config-import-path",
+        str(conf_path.resolve()),
+        "--config-import-format",
+        "GarnetConf",
+    ]
+
+
+def _write_garnet_conf(data_dir: Path, port: int, password: str) -> Path:
+    """Write the per-boot 0600 Garnet JSON config (Password INSIDE the file).
+
+    Garnet reads the JSON (GarnetConf) imported via ``--config-import-path``;
+    the password is never passed on argv. Loopback binding, password auth,
+    Lua scripting, a data-dir-confined checkpoint directory and the same
+    no-persistence durability as the Redis config are pinned here. The file is
+    written atomically via the exclusive-create writer and overwritten on every
+    boot (it lives in the launcher data dir beside the other credential files).
+    """
+    import json
+
+    from farna.db.bootstrap import _write_env_file
+
+    checkpoint_dir = (data_dir / GARNET_CHECKPOINT_DIR_NAME).resolve()
+    checkpoint_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+    content = (
+        json.dumps(
+            {
+                "Port": port,
+                "Address": POSTGRES_HOST,
+                "AuthenticationMode": "Password",
+                "Password": password,
+                "EnableLua": True,
+                "EnableAOF": False,
+                "CheckpointDir": str(checkpoint_dir),
+            },
+            indent=2,
+        )
+        + "\n"
+    )
+    conf_path = data_dir / GARNET_CONF_FILENAME
+    _write_env_file(str(conf_path), content)
+    # 0600 is a no-op on Windows; the Garnet config carries Password, so give
+    # it the same owner-only, non-inherited DACL as the other credential files
+    # (see FAR-3123). Fail closed: never leave the freshly written config on
+    # disk with its inherited Windows ACL.
+    from farna.launcher import win_acl
+
+    try:
+        win_acl.harden_owner_only(conf_path)
+    except win_acl.WindowsAclError:
+        with contextlib.suppress(OSError):
+            conf_path.unlink(missing_ok=True)
+        raise
     return conf_path
 
 
@@ -1124,6 +1281,15 @@ def _pg_isready_probe(bin_dir: Path, port: int) -> Callable[[], bool | ProbeOutc
 
 
 def _redis_ping_probe(bin_dir: Path, port: int, password: str) -> Callable[[], bool | ProbeOutcome]:
+    """Readiness probe for the bundled Redis-compatible server.
+
+    POSIX uses the bundled ``redis-cli``; Windows has no redis-cli and probes
+    Garnet with a raw RESP AUTH + PING over a loopback socket.
+    """
+    from farna.launcher.platform import is_windows
+
+    if is_windows():
+        return _garnet_ping_probe(port, password)
     from farna.launcher.initdb import _binary
 
     argv = [_binary(bin_dir, "redis-cli"), "-h", POSTGRES_HOST, "-p", str(port), "PING"]
@@ -1133,6 +1299,47 @@ def _redis_ping_probe(bin_dir: Path, port: int, password: str) -> Callable[[], b
         return _run_probe_command(argv, env=env, expect="PONG")
 
     return _probe
+
+
+def _garnet_ping_probe(port: int, password: str) -> Callable[[], bool | ProbeOutcome]:
+    def _probe() -> bool | ProbeOutcome:
+        return _resp_ping(POSTGRES_HOST, port, password)
+
+    return _probe
+
+
+def _encode_resp_command(*parts: str) -> bytes:
+    """Encode one RESP array command (byte-length prefixed, binary safe)."""
+    encoded = [f"*{len(parts)}\r\n".encode()]
+    for part in parts:
+        data = part.encode()
+        encoded.append(f"${len(data)}\r\n".encode())
+        encoded.append(data + b"\r\n")
+    return b"".join(encoded)
+
+
+def _resp_ping(host: str, port: int, password: str, *, timeout: float = 5.0) -> bool:
+    """AUTH + PING Garnet over a raw RESP socket.
+
+    True only when AUTH answers ``+OK`` and PING answers ``+PONG``; any
+    connection failure or unexpected reply returns False, matching the
+    exit-code semantics of the POSIX redis-cli probe.
+    """
+    import socket
+
+    try:
+        with socket.create_connection((host, port), timeout=timeout) as sock:
+            sock.settimeout(timeout)
+            with sock.makefile("rwb") as stream:
+                stream.write(_encode_resp_command("AUTH", password))
+                stream.flush()
+                if stream.readline().strip() != b"+OK":
+                    return False
+                stream.write(_encode_resp_command("PING"))
+                stream.flush()
+                return stream.readline().strip() == b"+PONG"
+    except OSError:
+        return False
 
 
 def _poll_pending_probes(pending: dict[str, Callable[[], bool | ProbeOutcome]]) -> None:
@@ -1308,13 +1515,19 @@ def _serve_api(
     import uvicorn
 
     from farna.api.main import app, set_startup_ready_callback
+    from farna.launcher.platform import is_windows
 
     signalled = threading.Event()
     announce_ready = ready_fd is not None or ready_callback is not None
 
     if announce_ready:
         set_startup_ready_callback(_make_ready_callback(signalled, ready_fd, ready_callback))
-    config = uvicorn.Config(app, host=host, port=port, server_header=False)
+    # FAR-2346: uvicorn 0.36's default loop="auto" explicitly supplies a loop
+    # factory (ProactorEventLoop on win32), overriding the process's
+    # WindowsSelectorEventLoopPolicy that async psycopg requires. loop="none"
+    # returns no factory so Server.run's asyncio.run defers to the installed
+    # policy; POSIX keeps loop="auto" (uvloop).
+    config = uvicorn.Config(app, host=host, port=port, server_header=False, loop="none" if is_windows() else "auto")
     server = uvicorn.Server(config)
     # The entry owns signal handling (SIGINT/SIGTERM must drive the ordered
     # teardown, not uvicorn's own handler).

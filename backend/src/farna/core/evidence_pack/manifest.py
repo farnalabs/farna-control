@@ -18,6 +18,7 @@ __all__ = [
     "AUDIT_EVENTS_FILE",
     "EVIDENCE_PACK_VERSION",
     "RUN_RECORD_FILE",
+    "SUPPORTED_PACK_VERSIONS",
     "EvidenceFile",
     "build_manifest",
     "sha256_hex",
@@ -25,6 +26,17 @@ __all__ = [
 
 #: Schema version of both the pack envelope and the signed manifest.
 EVIDENCE_PACK_VERSION = "1"
+
+#: The pack format versions this build can verify. A pack whose signed
+#: ``manifest.pack_version`` - or whose top-level envelope's ``pack_version``,
+#: when the envelope declares one - is not a string in this set is refused as
+#: ``unchecked`` by both the platform verifier and the standalone script, never
+#: attempted against a different format's checks. The set is a single membership
+#: check today but exists so a future format is a data change, not a second code
+#: path. A pack from a NEWER format is therefore refused, not attempted: forward
+#: compatibility is a deliberate refusal (unchecked), because a verifier that
+#: lacks a format's rules would otherwise signal a false ``verified``.
+SUPPORTED_PACK_VERSIONS = frozenset({EVIDENCE_PACK_VERSION})
 
 #: The bundle file that carries the exported audit events (one canonical-JSON
 #: event per line). Its digest is in the manifest's file list like any other
@@ -63,6 +75,7 @@ def build_manifest(
     files: list[EvidenceFile],
     audit_chain: dict[str, Any],
     truncation: Mapping[str, Any] | None = None,
+    redaction: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Assemble the manifest payload that gets signed.
 
@@ -77,6 +90,11 @@ def build_manifest(
     anchor the retained segment is verified from (FAR-3161). It is added only
     when events were actually dropped, so an under-cap pack keeps its historical
     manifest shape byte-for-byte.
+
+    ``redaction`` is the descriptor stating that the pack was redacted before
+    signing and that its chain was recomputed over the redacted events. It is
+    added only when supplied, so an unredacted pack keeps its
+    historical manifest shape byte-for-byte.
     """
     manifest: dict[str, Any] = {
         "pack_version": EVIDENCE_PACK_VERSION,
@@ -92,4 +110,6 @@ def build_manifest(
         manifest["run_record_file"] = RUN_RECORD_FILE
     if truncation is not None:
         manifest["truncation"] = dict(truncation)
+    if redaction is not None:
+        manifest["redaction"] = dict(redaction)
     return manifest

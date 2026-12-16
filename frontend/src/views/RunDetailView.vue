@@ -46,11 +46,11 @@
               {{ copied ? $t('views.RunDetailView.copied') : $t('views.RunDetailView.copy') }}
             </Button>
           </p>
-        <template #right>
-        <div class="text-right text-xs text-muted-foreground">
+        <template #right><div class="text-right text-xs text-muted-foreground">
           <div v-if="run.total_cost_usd != null" class="text-base font-semibold tabular-nums text-foreground">
             {{ $t('views.RunDetailView.total_label') }} {{ formatMoney(Number(formattedCost), currencyCode, 6) }}
           </div>
+          <router-link :to="`/runs/diff?run_a=${encodeURIComponent(run.run_id)}`" data-testid="run-detail-compare-output" class="mt-2 inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-medium text-primary-text hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">{{ $t('views.RunDetailView.compare_output') }}</router-link>
           <Button
             variant="ghost"
             size="sm"
@@ -97,6 +97,8 @@
           </li>
         </ul>
       </Notice>
+
+      <ForgeEnforcementNotice :display="forgeEnforcement" />
 
       <!-- Queue position banner (pending + waiting on sandbox capacity) -->
       <Notice
@@ -319,10 +321,9 @@
         <span v-if="rerunConfirming" role="alert" class="ml-3 text-xs text-warning-text">{{ $t('views.RunDetailView.rerun_confirm_warning') }}</span>
         <span v-if="rerunError" role="alert" class="ml-3 text-xs text-destructive">{{ rerunError }}</span>
       </div>
-
+      <RunEvidencePackExport />
       <!-- Analyze with the Assistant: root-cause analysis handoff for failed runs (FAR-1235) -->
       <AnalyzeRunButton v-if="analyzeRunInfo && isAnalyzableFailure(analyzeRunInfo.status)" :run="analyzeRunInfo" />
-
       <!-- Trace ID -->
       <div v-if="run.trace_id" class="flex items-center gap-2">
         <span class="text-xs text-muted-foreground">{{ $t('views.RunDetailView.otel_trace_id') }}</span>
@@ -993,7 +994,7 @@
       </BaseCard>
 
       <!-- Prompt Reveal Dialog -->
-      <Dialog v-if="selectedPrompt" :visible="!!selectedPrompt" :modal="true" :dismissable-mask="true" :style="{ width: '48rem' }" @update:visible="closePromptDialog">
+      <Dialog v-if="selectedPrompt" :visible="!!selectedPrompt" :modal="true" :draggable="false" :dismissable-mask="true" :style="{ width: '48rem' }" @update:visible="closePromptDialog">
         <template #header>
           <div>
             <div class="text-lg font-semibold">
@@ -1057,16 +1058,15 @@
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, onUnmounted, ref, watch } from 'vue'
-import type { Ref } from 'vue'
+import { computed, nextTick, onUnmounted, ref, watch, type Ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
-import { api } from '../lib/api/client'
-import type { components } from '../lib/api/client'
+import { api, type components } from '../lib/api/client'
 import { useCurrentUser } from '../composables/useCurrentUser'
 import { useRunSurfacePermissions } from '../composables/useRunSurfacePermissions'
 import { useGithubWorkItems, type RunPrContext, type WorkItemRef } from '../composables/useGithubWorkItems'
 import { useRunNodeEntries, type NodeEntry, type NodeTokenUsage } from '../composables/useRunNodeEntries'
+import { useForgeEnforcement } from '../composables/useForgeEnforcement'
 import { useRunEventStream } from '../composables/useRunEventStream'
 import BaseCard from '../components/ui/BaseCard.vue'
 import CardHeader from '../components/ui/CardHeader.vue'
@@ -1082,9 +1082,11 @@ import FormDialog from '../components/shared/FormDialog.vue'
 import HitlReviewCard from '../components/hitl/HitlReviewCard.vue'
 import KnownFixesPanel from '../components/shared/KnownFixesPanel.vue'
 import AnalyzeRunButton from '../components/runs/AnalyzeRunButton.vue'
+import RunEvidencePackExport from '../components/runs/RunEvidencePackExport.vue'
 import RunPipelineVersionLink from '../components/runs/RunPipelineVersionLink.vue'
 import RunTraceLink from '../components/runs/RunTraceLink.vue'
 import RunAttemptHistory from '../components/runs/RunAttemptHistory.vue'
+import ForgeEnforcementNotice from '../components/runs/ForgeEnforcementNotice.vue'
 import { isAnalyzableFailure, type AnalyzeRunInfo } from '../components/runs/analyzeRun'
 import Dialog from 'primevue/dialog'
 import Button from '../components/ui/Button.vue'
@@ -1097,14 +1099,7 @@ import { shortId, formatRun } from '../utils/format'
 import { prettyPrintLog, stripAnsi, hasAnsiSequences } from '../utils/logTransforms'
 import { formatMoney } from '../lib/money'
 import { buildRunSupportReference } from '../lib/supportReference'
-import {
-  attemptElapsedRows,
-  formatCompactDuration,
-  parseAttemptNumber,
-  worstCaseForEvent,
-  type AttemptElapsed,
-  type WorstCase,
-} from '../lib/worstCase'
+import { attemptElapsedRows, formatCompactDuration, parseAttemptNumber, worstCaseForEvent, type AttemptElapsed, type WorstCase } from '../lib/worstCase'
 import { useOrgCurrency } from '../composables/useOrgCurrency'
 import { Check, X, AlertTriangle, RotateCcw, Download, ChevronRight, CircleStop, Copy, LoaderCircle } from '@lucide/vue'
 
@@ -1302,7 +1297,7 @@ function openOverrideDialog() {
 async function submitOverride() {
   const runId = route.params.id as string
   if (!runId || overrideSubmitting.value) return
-  let inputData: unknown
+  let inputData: Record<string, unknown> = {}
   try {
     inputData = JSON.parse(overrideInput.value || '{}')
   } catch {
@@ -1317,7 +1312,7 @@ async function submitOverride() {
   try {
     const { data, error: err } = await api.POST('/api/v1/runs/{run_id}/guardrail-override', {
       params: { path: { run_id: runId } },
-      body: { input_data: inputData } as any,
+      body: { input_data: inputData },
     })
     if (err) {
       const status = (err as Record<string, unknown>)?.status
@@ -1901,6 +1896,9 @@ const lastNodeOutput = computed(() => {
   return null
 })
 
+// FAR-2916: enforced-versus-advisory read from whichever node output carries the block.
+const forgeEnforcement = useForgeEnforcement(() => runIO.value?.outputs_json)
+
 const formattedOutput = computed(() => {
   const output = lastNodeOutput.value
   if (output == null) return ''
@@ -2423,7 +2421,7 @@ async function fetchHitlReviews(runId: string) {
       params: { path: { run_id: runId } },
     })
     if (data) {
-      pendingReviews.value = ((data as any).reviews || []) as components['schemas']['ReviewResponse'][]
+      pendingReviews.value = data.reviews ?? []
     }
   } catch (e: unknown) {
     console.warn('Failed to load pending HITL gates', e)

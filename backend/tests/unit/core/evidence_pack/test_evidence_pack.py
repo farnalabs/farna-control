@@ -333,6 +333,15 @@ class TestCanonicalSerialisation:
         with pytest.raises(ValueError, match="non-JSON line"):
             decode_ndjson(b"not json\n")
 
+    def test_ndjson_rejects_a_deeply_nested_line_as_valueerror(self) -> None:
+        # A ~50000-level nested value exhausts the JSON decoder's recursion limit;
+        # decode_ndjson must wrap that as ValueError so the chain check reads
+        # "unavailable" (unchecked), not a crashing RecursionError.
+        deeply_nested = ("[" * 50_000 + "]" * 50_000).encode()
+
+        with pytest.raises(ValueError, match="non-JSON line"):
+            decode_ndjson(deeply_nested)
+
 
 class TestSigningFailsClosed:
     def test_build_without_a_configured_key_raises(self, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -421,6 +430,37 @@ class TestEvidenceCli:
         assert result.exit_code == 1
         assert '"valid": false' in result.output
 
+    def test_verify_command_exits_two_for_an_unsupported_pack_version(self, tmp_path: Path) -> None:
+        """FAR-3277: the CLI path refuses an unknown format version as unchecked.
+
+        The pack is correctly signed after the version mutation, so the CLI exit
+        code 2 can only come from the enforced ``pack_version`` check flowing
+        through the shared ``run_verify_command`` path - the same path every caller
+        (CLI, any MCP verifier) uses.
+        """
+        private_pem, public_pem = _keypair()
+        pack = _build(private_pem)
+        pack["manifest"]["pack_version"] = "2"
+        pack["signature"] = sign_manifest(pack["manifest"], private_pem)
+        pack_path = tmp_path / "pack.json"
+        key_path = tmp_path / "key.pem"
+        pack_path.write_text(json.dumps(pack), encoding="utf-8")
+        key_path.write_text(public_pem, encoding="utf-8")
+
+        result = CliRunner().invoke(evidence_cli, ["verify", str(pack_path), "--public-key", str(key_path), "--json"])
+
+        assert result.exit_code == 2
+        assert '"outcome": "unchecked"' in result.output
+
+    def test_verify_help_documents_the_enforced_pack_version(self) -> None:
+        """FAR-3277: the CLI help names the enforced version check and its outcome."""
+        result = CliRunner().invoke(evidence_cli, ["verify", "--help"])
+
+        assert result.exit_code == 0
+        assert "pack_version" in result.output
+        assert "unchecked" in result.output
+        assert "unsupported" in result.output
+
 
 def _rsa_private_pem() -> str:
     from cryptography.hazmat.primitives import serialization
@@ -457,7 +497,7 @@ class TestManifestShapeValidation:
 
         assert result.manifest_ok is False
         assert result.chain_ok is False
-        assert any("audit_chain' must be an object" in message for message in result.errors)
+        assert "manifest 'audit_chain' must be an object" in result.errors
 
     def test_non_mapping_file_entry_is_reported(self) -> None:
         pack, public_pem = self._pack_and_key()
@@ -486,6 +526,28 @@ class TestManifestShapeValidation:
 
         assert result.manifest_ok is False
         assert any("integer 'size'" in message for message in result.errors)
+
+    def test_a_non_mapping_redaction_descriptor_is_reported(self) -> None:
+        private_pem, public_pem = _keypair()
+        pack = _build(private_pem)
+        pack["manifest"]["redaction"] = "not-an-object"
+        pack["signature"] = sign_manifest(pack["manifest"], private_pem)
+
+        result = verify_evidence_pack(pack, public_key_pem=public_pem)
+
+        assert result.manifest_ok is False
+        assert "manifest 'redaction' must be an object" in result.errors
+
+    def test_an_audit_chain_missing_a_required_field_is_reported(self) -> None:
+        private_pem, public_pem = _keypair()
+        pack = _build(private_pem)
+        del pack["manifest"]["audit_chain"]["head_hash"]
+        pack["signature"] = sign_manifest(pack["manifest"], private_pem)
+
+        result = verify_evidence_pack(pack, public_key_pem=public_pem)
+
+        assert result.manifest_ok is False
+        assert "manifest audit_chain is missing 'head_hash'" in result.errors
 
 
 class TestAuthorshipBlockValidation:
@@ -809,6 +871,189 @@ class TestVerifyOutcomeVocabulary:
         assert result.outcome == OUTCOME_VERIFIED
         assert result.valid is True
 
+    @pytest.mark.parametrize(
+        ("version", "expected_got"),
+        [
+            pytest.param("2", "'2'", id="unsupported-string"),
+            pytest.param("x" * 64, repr("x" * 64), id="exactly-64-not-truncated"),
+            pytest.param("x" * 65, repr("x" * 64 + "..."), id="65-truncated"),
+            pytest.param("x" * 100, repr("x" * 64 + "..."), id="overlong-string-bounded"),
+            pytest.param(2, "int", id="int"),
+            pytest.param(1, "int", id="int-one-no-coercion"),
+            pytest.param(1.0, "float", id="float-one-no-coercion"),
+            pytest.param(True, "bool", id="bool"),
+            pytest.param(None, "NoneType", id="none"),
+            pytest.param(["1"], "list", id="list"),
+        ],
+    )
+    def test_an_unrecognised_pack_version_reads_unchecked(self, version: Any, expected_got: str) -> None:
+        """FAR-3277: only a string in the supported set may verify.
+
+        The manifest is mutated and re-signed, so authorship still holds: the pack
+        is refused solely because its declared format version is not a supported
+        string. An integer, bool, null or list is a contradiction, not a coercion
+        candidate, and a pack from a newer format is refused, not attempted. The
+        integer ``1`` and float ``1.0`` specifically pin the no-coercion rule: a
+        regression that compared ``str(version)`` against the supported set would
+        otherwise accept integer ``1``. The message names the offending value for
+        a string (``got '2'``) and its type for a non-string (``got int``).
+        """
+        private_pem, public_pem = _keypair()
+        pack = _build(private_pem)
+        pack["manifest"]["pack_version"] = version
+        pack["signature"] = sign_manifest(pack["manifest"], private_pem)
+
+        result = verify_evidence_pack(pack, public_key_pem=public_pem)
+
+        assert result.outcome == OUTCOME_UNCHECKED
+        assert result.valid is False
+        assert result.manifest_ok is False
+        expected_message = f"manifest 'pack_version' must be a supported version string (supported: 1); got {expected_got}"
+        assert expected_message in result.errors
+
+    @pytest.mark.parametrize(
+        "version",
+        [
+            pytest.param("2", id="unsupported-string"),
+            pytest.param(2, id="int"),
+            pytest.param(True, id="bool"),
+            pytest.param(None, id="none"),
+            pytest.param(["1"], id="list"),
+            pytest.param("", id="empty-string"),
+            pytest.param({}, id="dict"),
+            pytest.param(1, id="int-one-no-coercion"),
+            pytest.param(1.0, id="float-one-no-coercion"),
+        ],
+    )
+    def test_an_unsupported_envelope_pack_version_reads_unchecked(self, version: Any) -> None:
+        """FAR-3277: the top-level envelope's ``pack_version`` is enforced as well.
+
+        The manifest stays at the supported ``"1"`` and the signature covers only
+        the manifest, so every signed check passes; a pack whose envelope declares
+        an unsupported or non-string version is still refused as ``unchecked``
+        rather than verified.
+        """
+        private_pem, public_pem = _keypair()
+        pack = _build(private_pem)
+        assert pack["manifest"]["pack_version"] == "1"
+        pack["pack_version"] = version
+
+        result = verify_evidence_pack(pack, public_key_pem=public_pem)
+
+        assert result.outcome == OUTCOME_UNCHECKED
+        assert result.valid is False
+        assert result.manifest_ok is True
+        assert any("envelope 'pack_version'" in message for message in result.errors)
+
+    def test_the_same_bad_version_in_both_places_is_reported_once(self) -> None:
+        # FAR-3277: when the manifest and the envelope carry the same unsupported
+        # version, the manifest error already refuses the pack; the envelope error
+        # is suppressed so the refusal is reported once, not twice.
+        private_pem, public_pem = _keypair()
+        pack = _build(private_pem)
+        pack["manifest"]["pack_version"] = "2"
+        pack["pack_version"] = "2"
+        pack["signature"] = sign_manifest(pack["manifest"], private_pem)
+
+        result = verify_evidence_pack(pack, public_key_pem=public_pem)
+
+        assert result.outcome == OUTCOME_UNCHECKED
+        assert result.valid is False
+        assert result.manifest_ok is False
+        version_errors = [message for message in result.errors if "pack_version" in message]
+        assert version_errors == ["manifest 'pack_version' must be a supported version string (supported: 1); got '2'"]
+
+    def test_an_absent_envelope_pack_version_relies_on_the_manifest(self) -> None:
+        # FAR-3277: when the top-level envelope declares no pack_version, the
+        # signed manifest's declaration is the one enforced (and "1" verifies).
+        private_pem, public_pem = _keypair()
+        pack = _build(private_pem)
+        pack.pop("pack_version")
+
+        result = verify_evidence_pack(pack, public_key_pem=public_pem)
+
+        assert result.outcome == OUTCOME_VERIFIED
+        assert result.valid is True
+
+    def test_an_unsigned_pack_with_an_unsupported_version_reads_unsigned(self) -> None:
+        # Precedence pinned: the classifier checks for an absent signature value
+        # first, so an unsigned pack with an unsupported version reads ``unsigned``
+        # (exit 3), never ``verified`` and not ``unchecked``. The signature mapping
+        # is present so the manifest validation (and its version error) runs.
+        private_pem, public_pem = _keypair()
+        pack = _build(private_pem)
+        pack["signature"] = {"algorithm": "ed25519", "key_id": pack["signature"]["key_id"]}
+        pack["manifest"]["pack_version"] = "2"
+
+        result = verify_evidence_pack(pack, public_key_pem=public_pem)
+
+        assert result.outcome == OUTCOME_UNSIGNED
+        assert result.valid is False
+        assert any("pack_version" in message for message in result.errors)
+
+    def test_a_supported_string_pack_version_still_verifies(self) -> None:
+        # Control for the refusal above: the genuine supported version ("1") that
+        # the exporter emits still reads verified, so the refusal is keyed on the
+        # value, not on the presence of the field or a re-sign.
+        private_pem, public_pem = _keypair()
+        pack = _build(private_pem)
+        assert pack["manifest"]["pack_version"] == "1"
+        pack["signature"] = sign_manifest(pack["manifest"], private_pem)
+
+        result = verify_evidence_pack(pack, public_key_pem=public_pem)
+
+        assert result.outcome == OUTCOME_VERIFIED
+        assert result.valid is True
+
+    def test_the_supported_version_list_renders_every_supported_entry(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr(verify_module, "SUPPORTED_PACK_VERSIONS", frozenset({"1", "2"}))
+        private_pem, public_pem = _keypair()
+        pack = _build(private_pem)
+        pack["manifest"]["pack_version"] = "3"
+        pack["signature"] = sign_manifest(pack["manifest"], private_pem)
+
+        result = verify_evidence_pack(pack, public_key_pem=public_pem)
+
+        assert result.outcome == OUTCOME_UNCHECKED
+        assert "manifest 'pack_version' must be a supported version string (supported: 1, 2); got '3'" in result.errors
+
+    def test_a_redaction_descriptor_is_returned_for_a_verified_pack(self) -> None:
+        private_pem, public_pem = _keypair()
+        pack = _build(private_pem)
+        pack["manifest"]["redaction"] = {"applied": True}
+        pack["signature"] = sign_manifest(pack["manifest"], private_pem)
+
+        result = verify_evidence_pack(pack, public_key_pem=public_pem)
+
+        assert result.outcome == OUTCOME_VERIFIED
+        assert result.valid is True
+        assert result.redaction == {"applied": True}
+        assert result.to_dict()["redaction"] == {"applied": True}
+
+    def test_a_redaction_descriptor_is_withheld_when_authorship_fails(self) -> None:
+        private_pem, public_pem = _keypair()
+        pack = _build(private_pem)
+        pack["manifest"]["redaction"] = {"applied": True}
+        pack["signature"] = sign_manifest(pack["manifest"], private_pem)
+        pack["signature"]["value"] = base64.b64encode(b"\x00" * 64).decode("ascii")
+
+        result = verify_evidence_pack(pack, public_key_pem=public_pem)
+
+        assert result.authorship_ok is False
+        assert result.valid is False
+        assert result.redaction is None
+
+    def test_oversize_blob_outranks_a_failed_signature_as_unchecked(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr(verify_module, "_MAX_BASE64_CHARS", 4)
+        private_pem, public_pem = _keypair()
+        pack = _build(private_pem)
+        pack["signature"]["value"] = base64.b64encode(b"\x00" * 64).decode("ascii")
+
+        result = verify_evidence_pack(pack, public_key_pem=public_pem)
+
+        assert result.outcome == OUTCOME_UNCHECKED
+        assert result.valid is False
+
     def test_valid_is_true_only_for_the_verified_outcome(self) -> None:
         pack, public_pem = self._pack_and_key()
         verified = verify_evidence_pack(pack, public_key_pem=public_pem)
@@ -884,6 +1129,11 @@ class TestVerifyOutcomeVocabulary:
 
         assert result.outcome == OUTCOME_UNCHECKED
         assert result.valid is False
+        assert result.manifest_ok is False
+        assert result.authorship_ok is False
+        assert result.files_ok is False
+        assert result.chain_ok is False
+        assert result.errors == ("the evidence pack must be a mapping, not list",)
 
     def test_a_present_signature_with_a_missing_section_reads_unchecked(self) -> None:
         pack, public_pem = self._pack_and_key()
@@ -895,6 +1145,11 @@ class TestVerifyOutcomeVocabulary:
 
         assert result.outcome == OUTCOME_UNCHECKED
         assert result.valid is False
+        assert result.manifest_ok is False
+        assert result.authorship_ok is False
+        assert result.files_ok is False
+        assert result.chain_ok is False
+        assert result.errors == ("pack is missing a manifest, signature or files section",)
 
     def test_an_empty_signature_value_reads_unsigned(self) -> None:
         pack, public_pem = self._pack_and_key()
@@ -1039,6 +1294,7 @@ class TestVerifyOutcomeVocabulary:
         assert result.outcome == OUTCOME_UNCHECKED
         assert result.valid is False
         assert result.manifest_ok is False
+        assert "manifest 'files' must be a list" in result.errors
 
     def test_a_non_mapping_embedded_key_is_ignored(self) -> None:
         pack, public_pem = self._pack_and_key()

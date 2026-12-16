@@ -15,7 +15,7 @@ import os
 import signal
 import sys
 import threading
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from pathlib import Path
 from types import SimpleNamespace
 from typing import ClassVar
@@ -24,6 +24,7 @@ from unittest.mock import MagicMock
 import pytest
 
 import farna.launcher.entry as entry_module
+import farna.launcher.platform as platform_module
 import farna.launcher.secrets_file as secrets_file_module
 import farna.settings as settings_module
 from farna.launcher.entry import BootError, default_data_dir, resolve_bin_dir, run_start
@@ -326,13 +327,12 @@ def test_boot_order_smoke_with_mocked_children(monkeypatch: pytest.MonkeyPatch, 
     assert serve_calls == [("127.0.0.1", 18000)]
 
 
-def test_database_ahead_refuses_before_settings_and_serve(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    """FAR-2659: the startup guard's non-None exit short-circuits the boot.
+def test_readable_skew_is_reported_before_settings_and_the_boot_proceeds(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """ADR 072: readable skew is reported and the boot proceeds, never refused.
 
-    The happy-path smoke test exercises the ``alignment_exit is None`` arc; this
-    pins the other arc: when ``_refuse_on_database_ahead`` returns the distinct
-    status, ``_run_foreground`` must return it WITHOUT building settings,
-    registering SAQ children or serving.
+    The launcher runs the shared alignment reporter before building settings,
+    registering SAQ children or serving; a readable ahead database is reported
+    by that reporter and the boot continues.
     """
     from farna.db import alignment
 
@@ -341,18 +341,21 @@ def test_database_ahead_refuses_before_settings_and_serve(monkeypatch: pytest.Mo
     monkeypatch.delenv("DATABASE_URL", raising=False)
     monkeypatch.delenv("REDIS_URL", raising=False)
     monkeypatch.setattr(alignment, "database_url_from_env", lambda: "postgresql://example/db")
+    reported: list[str] = []
 
-    def _ahead(_url: str) -> alignment.AlignmentResult:
-        raise alignment.DatabaseAheadError("REFUSED: database revision 9999_far_future_release is not known to this release")
+    def _report(url: str) -> alignment.AlignmentResult:
+        reported.append(url)
+        return alignment.check_alignment({"9999_far_future_release"}, {"0379_schema_release_identity"})
 
-    monkeypatch.setattr(alignment, "ensure_release_aligned", _ahead)
+    monkeypatch.setattr(alignment, "ensure_release_aligned", _report)
 
     code = run_start(tmp_path / "data", serve=lambda host, port, stop_event: order.append("serve"))
 
-    assert code == alignment.EXIT_DATABASE_AHEAD
-    assert "settings" not in order
-    assert "saq" not in order
-    assert "serve" not in order
+    assert code == 0
+    assert reported == ["postgresql://example/db"]
+    assert "settings" in order
+    assert "saq" in order
+    assert "serve" in order
     assert "lock-released" in order
 
 
@@ -1062,8 +1065,9 @@ def test_resolve_bin_dir_param_env_and_default(monkeypatch: pytest.MonkeyPatch, 
     assert resolve_bin_dir() == Path(sys.prefix) / "bundled" / "bin"
 
 
-def test_redis_server_argv_never_carries_the_password(tmp_path: Path) -> None:
+def test_redis_server_argv_never_carries_the_password(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     """The password lives in the 0600 conf file — NEVER on the argv (cmdline)."""
+    monkeypatch.setattr(platform_module, "is_windows", lambda: False)
     password = "sekrit-redis-pw"
     argv = entry_module._redis_server_argv(tmp_path, 16379, password, tmp_path)
     assert Path(argv[0]).name.startswith("redis-server")
@@ -1078,6 +1082,68 @@ def test_redis_server_argv_never_carries_the_password(tmp_path: Path) -> None:
     if os.name == "posix":
         mode = conf_path.stat().st_mode & 0o777
         assert mode == 0o600
+
+
+def test_redis_server_argv_keeps_the_absolute_config_path_on_posix(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """POSIX behaviour is unchanged: argv[1] is the absolute config path."""
+    posix_conf = tmp_path / ".redis-conf-abc123"
+    monkeypatch.setattr(entry_module, "_write_redis_conf", lambda *_args, **_kwargs: posix_conf)
+    monkeypatch.setattr(platform_module, "is_windows", lambda: False)
+
+    argv = entry_module._redis_server_argv(tmp_path, 16379, "pw", tmp_path)
+
+    assert argv[1] == str(posix_conf)
+    assert Path(argv[1]).is_absolute()
+
+
+def test_redis_child_spawns_in_the_data_dir_on_windows(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """FAR-2323: Windows gives the Redis child the data dir as its cwd.
+
+    The relative config name is only openable because the child is spawned
+    there; the pair (cwd, relative argv[1]) is what the MSYS2 runtime resolves.
+    """
+    monkeypatch.setattr(platform_module, "is_windows", lambda: True)
+    from tests.unit.launcher.test_win_acl import install_fake_win_acl
+
+    install_fake_win_acl(monkeypatch)
+
+    child = entry_module._redis_child(LauncherStateLike(), SecretsLike(), tmp_path, tmp_path)
+
+    assert child.cwd_builder is not None
+    assert Path(child.cwd_builder()) == tmp_path
+    argv = child.argv_builder()
+    assert Path(argv[1]).name == argv[1]
+    assert SecretsLike.redis_password not in " ".join(argv)
+
+
+def test_redis_child_keeps_the_launcher_cwd_on_posix(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """POSIX spawning is unchanged: no cwd override, absolute config path."""
+    monkeypatch.setattr(platform_module, "is_windows", lambda: False)
+
+    child = entry_module._redis_child(LauncherStateLike(), SecretsLike(), tmp_path, tmp_path)
+
+    assert child.cwd_builder is None
+    argv = child.argv_builder()
+    assert Path(argv[1]).parent == tmp_path
+
+
+def test_redis_conf_uses_a_relative_dir_on_windows(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """FAR-2323: the same MSYS2 runtime cannot open an absolute `dir` either.
+
+    With the child spawned in the data dir, the relative ``redis`` directory
+    resolves there under the native cwd.
+    """
+    from tests.unit.launcher.test_win_acl import install_fake_win_acl
+
+    monkeypatch.setattr(platform_module, "is_windows", lambda: True)
+    install_fake_win_acl(monkeypatch)
+
+    conf_path = entry_module._write_redis_conf(tmp_path, 16379, "pw")
+
+    lines = conf_path.read_text(encoding="utf-8").splitlines()
+    dir_lines = [line for line in lines if line.startswith("dir ")]
+    assert dir_lines == [f'dir "{entry_module.REDIS_DIR_NAME}"']
+    assert (tmp_path / entry_module.REDIS_DIR_NAME).is_dir()
 
 
 def test_redis_conf_is_swept_with_sigkill_debris(tmp_path: Path) -> None:
@@ -1813,10 +1879,56 @@ def test_post_upgrade_guidance_with_snapshot() -> None:
 
 def test_run_state_install_signal_handlers_on_windows(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(sys, "platform", "win32")
+    # Linux has no SIGBREAK; inject a stand-in so the Windows branch is exercised
+    # on every host, and capture registrations instead of touching real signals.
+    monkeypatch.setattr(signal, "SIGBREAK", 21, raising=False)
+    registered: dict[int, Callable[[int, object], None]] = {}
+
+    def _fake_signal(signum: int, handler: Callable[[int, object], None]) -> None:
+        registered[signum] = handler
+
+    monkeypatch.setattr(entry_module.signal, "signal", _fake_signal)
+
     state = entry_module._RunState()
     state.install_signal_handlers()
-    # On Windows, it should return without installing handlers
-    assert state.signal_count == 0
+
+    # BOTH a direct console Ctrl-C (SIGINT) and the C launcher's forwarded
+    # Ctrl-Break (SIGBREAK) must be wired to the same ordered-teardown handler.
+    # Without the SIGBREAK arm the forwarded event reaches only the default
+    # terminator, which kills the process instead of draining the serve loop.
+    assert signal.SIGINT in registered
+    assert signal.SIGBREAK in registered
+    assert registered[signal.SIGINT] is registered[signal.SIGBREAK]
+
+    handler = registered[signal.SIGBREAK]
+    handler(signal.SIGBREAK, None)
+    assert state.signal_count == 1
+    assert state.serve_stop.is_set()
+    assert state.shutdown_requested.is_set()
+    assert not state.force_exit.is_set()
+
+    # A second Ctrl-Break force-exits, exactly like the POSIX arm.
+    handler(signal.SIGBREAK, None)
+    assert state.force_exit.is_set()
+
+
+def test_run_state_install_signal_handlers_on_windows_without_sigbreak(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(sys, "platform", "win32")
+    # A host with no SIGBREAK: getattr returns None, the SIGBREAK arm is skipped
+    # and the handler returns before wiring SIGTERM.
+    monkeypatch.delattr(signal, "SIGBREAK", raising=False)
+    registered: dict[int, Callable[[int, object], None]] = {}
+
+    def _fake_signal(signum: int, handler: Callable[[int, object], None]) -> None:
+        registered[signum] = handler
+
+    monkeypatch.setattr(entry_module.signal, "signal", _fake_signal)
+
+    state = entry_module._RunState()
+    state.install_signal_handlers()
+
+    assert signal.SIGINT in registered
+    assert len(registered) == 1
 
 
 # ---------------------------------------------------------------------------
@@ -2442,6 +2554,7 @@ def test_head_check_engine_is_pool_less() -> None:
 
 def test_redis_conf_pins_its_working_dir_inside_the_data_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """FAR-2581: without `dir`, Redis used the launching cwd (unwritable cwd = no boot)."""
+    monkeypatch.setattr(platform_module, "is_windows", lambda: False)
     data_dir = tmp_path / "Application Support" / "data"
     data_dir.mkdir(parents=True)
     monkeypatch.chdir(tmp_path)
@@ -2723,6 +2836,51 @@ def test_serve_api_without_ready_fd_or_callback_wires_nothing(monkeypatch: pytes
     entry_module._serve_api("127.0.0.1", 18000, stop_event, force_exit, ready_fd=None)
 
     assert installed == []
+
+
+@pytest.mark.parametrize(("platform_is_windows", "expected_loop"), [(True, "none"), (False, "auto")])
+def test_serve_api_uses_loop_none_on_windows_so_the_selector_policy_applies(
+    monkeypatch: pytest.MonkeyPatch,
+    platform_is_windows: bool,
+    expected_loop: str,
+) -> None:
+    """FAR-2346: uvicorn's default loop factory overrides the selector policy.
+
+    On Windows the config must pass loop="none" so Server.run's asyncio.run
+    defers to the installed WindowsSelectorEventLoopPolicy (async psycopg
+    cannot use ProactorEventLoop). POSIX keeps loop="auto" (uvloop).
+    """
+    import uvicorn
+
+    import farna.launcher.platform as platform_module
+
+    captured: list[dict[str, object]] = []
+
+    class _FakeServer:
+        def __init__(self, config: object) -> None:
+            self.should_exit = False
+            self.force_exit = False
+
+        def run(self) -> None:
+            return None
+
+    def _capture_config(*args: object, **kwargs: object) -> object:
+        captured.append(kwargs)
+        return object()
+
+    monkeypatch.setattr(platform_module, "is_windows", lambda: platform_is_windows)
+    monkeypatch.setattr(uvicorn, "Config", _capture_config)
+    monkeypatch.setattr(uvicorn, "Server", _FakeServer)
+
+    stop_event = threading.Event()
+    stop_event.set()
+    force_exit = threading.Event()
+    force_exit.set()
+
+    entry_module._serve_api("127.0.0.1", 18000, stop_event, force_exit, ready_fd=None)
+
+    assert len(captured) == 1
+    assert captured[0]["loop"] == expected_loop
 
 
 def test_boot_ensure_delegates_to_the_workspace_network_ensure(monkeypatch: pytest.MonkeyPatch) -> None:

@@ -325,6 +325,7 @@ Team-tier feature (requires valid `FARNA_CONTROL_LICENSE_KEY`). Configurable via
 | Variable | Required | Default | Description |
 |----------|----------|---------|-------------|
 | `FARNA_CONTROL_PUBLIC_URL` | For SSO | `http://localhost:8000` | Public-facing URL for OAuth redirects, webhook callbacks, email links |
+| `FARNA_CONTROL_EGRESS_BROKER_URL` | No | `""` (falls back to `FARNA_CONTROL_PUBLIC_URL`) | Container-reachable base URL for the control-plane egress broker proxy that sandbox model calls route through. Set it when workspaces cannot reach the public URL (for example a remote sandbox or an in-cluster Kubernetes service URL). For local Docker workspaces a loopback fallback is rewritten to `http://host.docker.internal:<port>` and broker-enabled workspace containers receive the `host.docker.internal:host-gateway` host mapping, which requires Docker 20.10 or later. |
 | `FARNA_CONTROL_FRONTEND_URL` | No | `""` | Browser-facing SPA base URL for SSO post-login redirects and MCP OAuth authorize links. Set only for a split-origin deployment (SPA and API on different origins); empty falls back to `FARNA_CONTROL_PUBLIC_URL`, then `http://localhost:5173`. CORS origins are not used for post-login routing. |
 | `FARNA_CONTROL_LAN_ORIGINS` | No | `""` | Comma-separated LAN hostnames added to the loopback Host/Origin allowlist. Only consulted when the API serves the SPA itself (`FARNA_CONTROL_SERVE_SPA=1`, the native single-port path): a Host or Origin outside loopback plus this list is rejected with 403. An empty value keeps the allowlist loopback-only. Docker and Fly deployments are unaffected because nginx terminates the public Host there. These are the only spellings read; there is no legacy alias. |
 | `CORS_ORIGINS` | No | `http://localhost:5173` | Comma-separated allowed CORS origins |
@@ -379,7 +380,7 @@ paths and their repair guarantee:
 | Enqueue path | Queued TTL | What happens if the hash is shed |
 |---|---|---|
 | Run dispatch (`dispatch._enqueue_saq`) | yes | `dispatcher_reconcile` sees `q.job()` absent on its `pending` + `dispatcher='saq'` leg and re-enqueues the run after `SAQ_REENQUEUE_WINDOW` (600s default). |
-| Cron fire and cron catch-up fire jobs (`cron_helpers._enqueue_fire_job_async`) | yes, **only** for a cadence in `30 min ≤ cadence ≤ 47 h` | `_fire_missed_cron_epochs` re-fires the consumed epoch once the epoch's 960s marker (written when the fire was enqueued) expires. Outside that range the fire is **exempt** (no TTL) because the catch-up could not repair a shed hash: a shed hash disappears `cadence + 3600s` after the previous fire, while the catch-up abandons a miss older than `min(48h, cadence × 3)`. **Below 30 min** the hash outlives the window before the scan can act (for `*/5`: gone at age 3900s, window closed at age 900s), and **above 47 h** the miss falls outside the 48-hour bound. The 960s marker must also expire while the window is still open (`cadence + 960 ≤ min(48h, cadence × 3)`, i.e. `cadence ≥ 8 min`), which the 30-minute floor already satisfies. An exempt fire keeps its hash unbounded while queued rather than being shed silently. A trigger that has **never** fired is the remaining exception: the scan measures staleness from `last_fired_at`, which is NULL, so a shed first-fire hash is not re-fired and the trigger resumes at its next cadence. |
+| Cron fire and cron catch-up fire jobs (`cron_helpers._enqueue_fire_job_async`) | yes, **only** for a cadence in `37.5 min ≤ cadence ≤ 46.75 h` | `_fire_missed_cron_epochs` re-fires the consumed epoch once the epoch's 4500s marker (written when the fire was enqueued) expires. Outside that range the fire is **exempt** (no TTL) because the catch-up could not repair a shed hash: a shed hash disappears `cadence + 3600s` after the previous fire, while the catch-up abandons a miss older than `min(48h, cadence × 3)`. The 4500s marker is now the longer of the two lifetimes, so it must expire while that window is still open (`cadence + 4500 ≤ min(48h, cadence × 3)`), which bounds **both** edges: `2250s ≤ cadence ≤ 168300s` (`_CATCHUP_MARKER_TTL // 2` .. `48h − 4500s`). **Below 37.5 min** the marker outlives the window before the scan can act (the shed fire could never be repaired, so the hash is kept unbounded rather than lost), and **above 46.75 h** the marker outlives the 48-hour bound before a catch-up can fire. An exempt fire keeps its hash unbounded while queued rather than being shed silently. A trigger that has **never** fired is the remaining exception: the scan measures staleness from `last_fired_at`, which is NULL, so a shed first-fire hash is not re-fired and the trigger resumes at its next cadence. |
 | Polling and ongoing fire jobs, and their `suite_run` variants | yes | Continuous scans: the next interval enqueues an equivalent job, so a shed hash delays one scan rather than losing a slot. |
 | Scheduled-report fires (`fire_report_trigger`) | **no** | `next_send_at` is advanced *before* the enqueue and there is no rollback and no missed-report scan, so a TTL here would silently drop the report slot. The hash stays unbounded while queued; the deployment `maxmemory` bound and the capacity alert below are the backstop. |
 | Suite-run execution jobs (`_enqueue_suite_run_execution`) | **no** | Nothing reconciles a stranded `pending` `SuiteRun`, so an expired hash would strand the run forever. The hash stays unbounded while queued; the `maxmemory` bound and the capacity alert are the backstop. |
@@ -387,7 +388,7 @@ paths and their repair guarantee:
 So for run dispatch the guarantee is: a queued run job whose hash is evicted or
 expired is not lost; `dispatcher_reconcile` re-enqueues it. For a polling or
 ongoing fire it is the next scan interval, and for a cron fire inside the
-`30 min .. 47 h` cadence range it is the catch-up scan. The un-TTL'd paths
+`37.5 min .. 46.75 h` cadence range it is the catch-up scan. The un-TTL'd paths
 remain bounded once SAQ finishes them (SAQ's finish-origin `ttl`), and are
 protected while queued by the deployment bound rather than by silent expiry.
 
@@ -585,7 +586,7 @@ LOAD.
 |----------|----------|---------|-------------|
 | `FARNA_CONTROL_PLUGIN_DISCOVERY` | No | `true` | Enable automatic plugin discovery |
 | `FARNA_CONTROL_AGENT_FAILURE_ELEVATION_ENABLED` | No | `true` | When a sandbox node reports agent_status=failed, terminalize the run as failed |
-| `FARNA_CONTROL_IDEMPOTENCY_GATE_ENABLED` | No | `true` | Enable sandbox idempotency gate (re-run skip for single sandbox nodes) |
+| `FARNA_CONTROL_IDEMPOTENCY_GATE_ENABLED` | No | `true` | Enable sandbox idempotency gate (per-node delivery-sentinel re-run skip) |
 | `FARNA_CONTROL_CONNECTOR_WRITE_GATE_ENABLED` | No | `false` | Enable connector-write idempotency gate (skip byte-identical re-executed writes) |
 | `FARNA_CONTROL_SEED_DEMO_ORGS` | No | `false` | Seed demo organizations with signed licenses on boot (gated framework) |
 | `FARNA_CONTROL_PRODUCT_ANALYTICS_ENDPOINT_URL` | No | `""` | Endpoint URL for opt-in aggregate product analytics. Empty disables. |
@@ -763,16 +764,80 @@ An in-process asyncio task running in the web-process FastAPI lifespan that read
 
 The SCIM 2.0 provisioning surface is built into the codebase but switched OFF by
 default. While off, its router is not mounted: the `/scim/v2/...` routes do not
-exist and the paths are absent from `/openapi.json`. The shipped front door does
-not proxy `/scim` either, so the feature is not reachable in a normal
-deployment. It is planned for Beta; turning it on before then is an explicit
-opt-in for development and validation only.
+exist and the paths are absent from `/openapi.json`. Every shipped front door
+(this bundle's nginx, the Fly and Helm front doors, and the Caddy configuration)
+now routes both the bare `/scim` path and the `/scim/` subtree to the backend,
+but the router stays unmounted until
+`FARNA_CONTROL_SCIM_ENABLED=true`, so the feature is still not offered in a
+normal deployment. It is planned for Beta; turning it on before then is an
+explicit opt-in for development and validation only.
 
 | Variable | Required | Default | Description |
 |----------|----------|---------|-------------|
 | `FARNA_CONTROL_SCIM_ENABLED` | No | `false` | Mount the SCIM 2.0 router. Explicit opt-in; when false the `/scim/v2/...` routes and OpenAPI paths do not exist. |
-| `FARNA_CONTROL_SCIM_TOKEN` | No | – | SCIM bearer token for identity provider provisioning. Read only when the surface is enabled. |
+| `FARNA_CONTROL_SCIM_TOKEN` | No | – | SCIM bearer token for identity provider provisioning. **Boot-only:** an admin runtime-config override is rejected, and rotating it is an environment change plus a restart. At least 32 characters, with a basic entropy bar (no all-identical, repeated-block or long sequential value). An enabled surface behind a weak token fails at startup. |
 | `FARNA_CONTROL_SCIM_DEFAULT_ORG_ID` | When SCIM is enabled | – | The organisation SCIM provisions into. **Required when `FARNA_CONTROL_SCIM_ENABLED=true`:** there is no first-org fallback, and an enabled request with this unset fails closed with `SCIM is enabled but no target organisation is configured — set FARNA_CONTROL_SCIM_DEFAULT_ORG_ID to the organisation SCIM should provision into`. |
+| `FARNA_CONTROL_SCIM_RATE_LIMIT_ENABLED` | No | `true` | Enable the dedicated `/scim` rate limit and failed-auth lockout. |
+| `FARNA_CONTROL_SCIM_RATE_LIMIT_REQUESTS` | No | `60` | Request ceiling per bucket per window. Each request consumes a bucket keyed by the presented bearer token (a hash, never the raw credential); a request with no bearer credential is keyed by its source IP instead. Exceeding the bucket returns 429. |
+| `FARNA_CONTROL_SCIM_RATE_LIMIT_WINDOW_SECONDS` | No | `60` | Sliding window, in seconds, for the request ceiling. |
+| `FARNA_CONTROL_SCIM_AUTH_MAX_FAILURES` | No | `10` | Failed authentications per identity within the failure window before a lockout starts. The identity is the presented token and the source IP, tracked separately. A global ceiling (see below) also applies across every identity. |
+| `FARNA_CONTROL_SCIM_AUTH_FAILURE_WINDOW_SECONDS` | No | `60` | Window over which failures are counted for the lockout. |
+
+### Rotating the SCIM token
+
+The SCIM bearer is boot-only secret material, not a hot-reloadable setting. It
+is read from the process environment at start and never from the runtime-config
+store, so an override set through the admin UI has no effect and is rejected
+with a `boot-only` reason. To rotate it — for example after a leak — set the new
+`FARNA_CONTROL_SCIM_TOKEN` in the environment and restart every process. A
+restart deliberately cannot resurrect the previous value: there is no in-memory
+override to lose and no fallback to the boot-time value.
+
+The value must be at least 32 characters and pass a basic entropy check (not a
+single repeated character, a short repeated block, or a long sequential run).
+Generate one with `openssl rand -base64 32`. An enabled SCIM surface that is
+configured with a weak token fails at startup with a clear message naming the
+variable; the token itself is never logged.
+
+### SCIM rate limiting and lockout
+
+`RateLimitMiddleware` covers `/api/v1` and `/mcp`, and the auth limiter covers
+`/api/v1/auth`; neither previously matched `/scim`, which left the shared bearer
+as an unthrottled online guessing oracle. The SCIM surface now has its own
+bucket:
+
+- a request ceiling keyed by the presented token (a hash of the credential, so
+  the raw token never appears in a cache key or log). A request with no bearer
+  credential is keyed by its source IP instead. The ceiling is **not** also
+  keyed by source IP when a token is presented: behind the shipped nginx / Helm
+  frontend every client collapses to the proxy IP, and a shared IP bucket would
+  let one caller exhaust the valid identity provider's budget;
+- a failed-authentication lockout per identity (the presented token and the
+  source IP, tracked separately) with escalating backoff: 60 seconds the first
+  time an identity is locked, then 120, 240 and so on, doubling per strike and
+  capped at one hour. The strike count survives the failure window, so re-arming
+  the lockout escalates instead of resetting; a successful authenticated
+  request clears that identity's ladder;
+- a global failed-attempt ceiling of 100 failed authentications per minute
+  across **all** identities. The per-identity lockout alone can be evaded by
+  presenting a fresh token from a fresh source IP on every guess; the global
+  ceiling bounds the whole surface however the attempts are distributed. It is
+  high enough that an ordinary mistyped credential cannot make ten requests deny
+  the surface.
+
+A request presenting the configured SCIM token bypasses the failed-auth lockout
+(including the global ceiling), so another token's guesses cannot lock the valid
+identity provider out; it still consumes the request ceiling. The bypass grants
+nothing new: an attacker who knows the valid token already has the credential.
+
+An exhausted bucket or an active lockout returns HTTP `429` with a `Retry-After`
+header and a JSON problem body. The request ceiling uses the shared Redis
+registry, like the auth limiter. When Redis is **not configured**, the ceiling
+is disabled and a warning is logged as the middleware is constructed; when Redis
+is configured but unreachable at request time, each check fails open with its
+own per-request warning rather than returning a 500. The failed-auth lockout
+stays active per process and does not need Redis (a multi-machine deployment
+keeps one counter per process).
 
 ---
 

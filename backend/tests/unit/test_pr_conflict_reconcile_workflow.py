@@ -105,12 +105,12 @@ def test_mentions_manual_delivery_label() -> None:
     assert "manual-delivery" in raw, "Does not reference manual-delivery label"
 
 
-# --- modulo-cannot-fix label honour ---
+# --- cant-autofix label honour ---
 
 
-def test_mentions_modulo_cannot_fix_label() -> None:
+def test_mentions_cant_autofix_label() -> None:
     raw = _raw()
-    assert "modulo-cannot-fix" in raw, "Does not reference modulo-cannot-fix label"
+    assert "cant-autofix" in raw, "Does not reference cant-autofix label"
 
 
 # --- fail-open ::warning:: path ---

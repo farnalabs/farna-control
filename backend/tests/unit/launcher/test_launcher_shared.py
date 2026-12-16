@@ -396,3 +396,101 @@ def install_fake_win_kernel32(monkeypatch: pytest.MonkeyPatch) -> FakeKernel32:
     monkeypatch.setattr(win_lock, "_kernel32", lambda: fake)
     monkeypatch.setattr(win_lock, "_OWNED", {})
     return fake
+
+
+class FakeWindowsSupervision:
+    """Deterministic stand-in for ``supervisor``'s Windows OS-call seam.
+
+    Replaces ONLY the Win32 calls (Job Object, process table, image name,
+    terminate, console-handler install), so the real supervision STATE MACHINE
+    (job lifecycle, descendant walk, identity dispatch) runs on Linux, exactly
+    as :class:`FakeKernel32` does for ``win_lock``.
+    """
+
+    def __init__(self) -> None:
+        self.created_jobs: list[int] = []
+        self.bound_jobs: list[int] = []
+        self.assigned: list[tuple[int, int]] = []
+        self.terminated_jobs: list[int] = []
+        self.closed_handles: list[int] = []
+        self.terminated_pids: list[int] = []
+        #: The ``(pid, parent_pid)`` table ``process_table`` returns.
+        self.table: list[tuple[int, int]] = []
+        #: pid -> the executable path ``image_name`` returns.
+        self.images: dict[int, str | None] = {}
+        #: Registered console handlers.
+        self.ctrl_handlers: list[Callable[[int], bool]] = []
+        self.fail_create = False
+        self.fail_assign = False
+        self.fail_table = False
+        self.fail_image = False
+        self.fail_console = False
+        self._next_handle = 0x200
+
+    def _new_handle(self) -> int:
+        handle = self._next_handle
+        self._next_handle += 1
+        return handle
+
+    def create_job(self) -> int:
+        from farna.launcher.supervisor import WindowsSupervisionError
+
+        if self.fail_create:
+            raise WindowsSupervisionError("create_job failed")
+        handle = self._new_handle()
+        self.created_jobs.append(handle)
+        return handle
+
+    def bind_kill_on_close(self, job: int) -> None:
+        self.bound_jobs.append(job)
+
+    def assign_process(self, job: int, pid: int) -> None:
+        from farna.launcher.supervisor import WindowsSupervisionError
+
+        if self.fail_assign:
+            raise WindowsSupervisionError("assign failed")
+        self.assigned.append((job, pid))
+
+    def terminate_job(self, job: int) -> None:
+        self.terminated_jobs.append(job)
+
+    def close_handle(self, handle: int) -> None:
+        self.closed_handles.append(handle)
+
+    def terminate_process(self, pid: int) -> None:
+        self.terminated_pids.append(pid)
+
+    def process_table(self) -> list[tuple[int, int]]:
+        from farna.launcher.supervisor import WindowsSupervisionError
+
+        if self.fail_table:
+            raise WindowsSupervisionError("table failed")
+        return list(self.table)
+
+    def image_name(self, pid: int) -> str | None:
+        from farna.launcher.supervisor import WindowsSupervisionError
+
+        if self.fail_image:
+            raise WindowsSupervisionError("image failed")
+        return self.images.get(pid)
+
+    def install_console_ctrl_handler(self, handler: Callable[[int], bool]) -> None:
+        from farna.launcher.supervisor import WindowsSupervisionError
+
+        if self.fail_console:
+            raise WindowsSupervisionError("console failed")
+        self.ctrl_handlers.append(handler)
+
+
+def install_fake_windows_supervision(monkeypatch: pytest.MonkeyPatch) -> FakeWindowsSupervision:
+    """Point ``supervisor``'s Windows-supervision seam at a fresh fake.
+
+    Also resets the process-global Job-Object handle so one test's job cannot
+    leak into the next.
+    """
+    from farna.launcher import supervisor
+
+    fake = FakeWindowsSupervision()
+    monkeypatch.setattr(supervisor, "_windows_supervision", lambda: fake)
+    monkeypatch.setattr(supervisor, "_LAUNCHER_JOB", None)
+    return fake

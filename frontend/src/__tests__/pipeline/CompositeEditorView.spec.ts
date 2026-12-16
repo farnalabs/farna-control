@@ -1,4 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
+import type { Node as FlowNode } from '@vue-flow/core'
 import { mount, flushPromises } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 import { nextTick } from 'vue'
@@ -134,6 +135,17 @@ async function flush() {
   await nextTick()
 }
 
+// The `<script setup>` binding this assertion drives — named here because a
+// setup binding is not part of the component's public instance type.
+interface CompositeEditorSetup {
+  flowNodes: FlowNode[]
+}
+
+function isCompositeEditorSetup(value: unknown): value is CompositeEditorSetup {
+  if (typeof value !== 'object' || value === null) return false
+  return 'flowNodes' in value && Array.isArray(value.flowNodes)
+}
+
 describe('CompositeEditorView', () => {
   beforeEach(() => {
     setActivePinia(createPinia())
@@ -258,7 +270,10 @@ describe('CompositeEditorView', () => {
 
     expect(wrapper.text()).toContain('DISPATCH')
     expect(wrapper.text()).toContain('Fire job')
-    const vm = wrapper.vm as unknown as Record<string, any>
+    const vm: unknown = wrapper.vm
+    if (!isCompositeEditorSetup(vm)) {
+      throw new Error('CompositeEditorView setup bindings are not exposed on the instance')
+    }
     expect(vm.flowNodes).toEqual([
       { id: 'd1', type: 'dispatch', position: { x: 0, y: 0 }, data: { label: 'Fire job' } },
     ])
@@ -645,6 +660,32 @@ describe('CompositeEditorView', () => {
     vm.onPublished()
     await nextTick()
     expect(routerPush).toHaveBeenCalledWith({ name: 'library' })
+    wrapper.unmount()
+  })
+})
+
+describe('CompositeEditorView — defensive payload edges', () => {
+  it('starts with empty ports and no name when the template payload is absent', async () => {
+    // The template GET resolves with no data (an empty/failed envelope still
+    // resolves rather than rejecting). The editor must not crash: it falls back
+    // to an empty port list and blank name, and still renders the canvas from
+    // the editor payload.
+    getMock.mockImplementation((url: string) => {
+      if (url === '/api/v1/composite-templates/{template_id}') {
+        return Promise.resolve({ data: null, error: undefined })
+      }
+      if (url === '/api/v1/composite-templates/{template_id}/editor') {
+        return Promise.resolve({ data: editorPayload(), error: undefined })
+      }
+      return Promise.resolve({ data: null, error: undefined })
+    })
+    const wrapper = mountView()
+    await flush()
+    const vm = wrapper.vm as unknown as { ports: unknown[]; compositeName: string; flowNodes: unknown[] }
+    expect(vm.ports).toEqual([])
+    expect(vm.compositeName).toBe('')
+    expect(wrapper.find('.vue-flow-stub').exists()).toBe(true)
+    expect(vm.flowNodes).toHaveLength(2)
     wrapper.unmount()
   })
 })

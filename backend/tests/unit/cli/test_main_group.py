@@ -135,6 +135,38 @@ def test_console_script_scrubs_before_any_project_import() -> None:
     assert env_safety_loaded == "True"
 
 
+def test_module_invocation_runs_the_cli() -> None:
+    """The Windows launcher runs ``python -m farna.cli.main`` (FAR-2346).
+
+    Without an ``if __name__ == '__main__'`` guard the module only imports and
+    exits 0 silently, so ``modulo.exe start --data-dir ...`` produced no output
+    and no state.json. Click derives the program name from the ``-m`` module
+    path, so the guard must also pin the product name: the launcher's
+    ``modulo.exe --help`` verification checks the usage line contains
+    ``farna-control``. Pin both the invocation and the help usage line in a
+    subprocess.
+    """
+    version_result = subprocess.run(
+        [sys.executable, "-m", "farna.cli.main", "--version"],
+        capture_output=True,
+        text=True,
+        timeout=300,
+        check=False,
+    )
+    assert version_result.returncode == 0, version_result.stderr
+    assert version_result.stdout.startswith("farna-control ")
+
+    help_result = subprocess.run(
+        [sys.executable, "-m", "farna.cli.main", "--help"],
+        capture_output=True,
+        text=True,
+        timeout=300,
+        check=False,
+    )
+    assert help_result.returncode == 0, help_result.stderr
+    assert "Usage: farna-control" in help_result.stdout
+
+
 # ---------------------------------------------------------------------------
 # version / env
 # ---------------------------------------------------------------------------
@@ -194,7 +226,7 @@ def _set_credential_env(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("FERNET_KEY", FERNET_KEY)
     monkeypatch.setenv("DATABASE_URL", "postgresql://user:pass@host:5432/farna_control")
     monkeypatch.setenv("REDIS_URL", "redis://:redis-secret@cache-host:16379/0")
-    monkeypatch.setenv("FARNA_CONTROL_USERS", f"admin@modulo.run:{_USER_PASSWORD}")
+    monkeypatch.setenv("FARNA_CONTROL_USERS", f"admin@farna.dev:{_USER_PASSWORD}")
     monkeypatch.setenv(
         "FARNA_CONTROL_OIDC_PROVIDERS",
         f'[{{"provider_id": "okta", "client_id": "abc", "client_secret": "{_OIDC_CLIENT_SECRET}"}}]',
@@ -221,7 +253,7 @@ def test_env_redacts_every_real_credential_carrier(monkeypatch: pytest.MonkeyPat
     )
     for secret in secrets:
         assert secret not in result.output, f"{secret!r} leaked through farna-control env"
-    assert "admin@modulo.run:plaintext-password-1" not in result.output
+    assert "admin@farna.dev:plaintext-password-1" not in result.output
     if as_json:
         payload = json.loads(result.output)
         assert payload["users"] == "<redacted>"

@@ -7,12 +7,14 @@ from __future__ import annotations
 import uuid
 from unittest.mock import AsyncMock, MagicMock, patch
 
+from farna.core.pipeline_engine import node_markers
 from farna.core.pipeline_engine import node_runner as nr
+from farna.core.pipeline_engine.sandbox_agent import execution as sandbox_execution
 
 
 async def test_read_run_raw_output_markers_failure() -> None:
     org_id = uuid.uuid4()
-    with patch.object(nr, "_log") as log:
+    with patch.object(node_markers, "_log") as log:
         result = await nr._read_run_raw_output_markers_for_gate(
             MagicMock(side_effect=RuntimeError("boom")),
             run_id="r",
@@ -101,7 +103,7 @@ async def test_enforce_resource_limits_metrics_unavailable() -> None:
         wall_clock=nr._WatchdogWallClock(None, 0.0),
     )
     wd._sandbox.get_metrics = AsyncMock(side_effect=RuntimeError("boom"))
-    with patch.object(nr, "_log") as log:
+    with patch.object(sandbox_execution, "_log") as log:
         result = await wd.enforce_resource_limits()
     assert result is False
     log.warning.assert_called_once_with(

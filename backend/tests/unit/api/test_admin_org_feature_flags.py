@@ -32,7 +32,7 @@ from farna.api.routes import admin_org_feature_flags as route_module
 from farna.auth.dependencies import get_current_tenant_user, get_current_user
 from farna.auth.jwt import AuthenticatedPrincipal, TenantPrincipal
 from farna.auth.permissions import PERMISSIONS, is_delegable
-from farna.core.feature_flags import FeatureFlag
+from farna.core.feature_flags import FeatureFlag, FeatureFlagRegistry
 from farna.settings import Settings, get_settings
 from tests.unit.api.mock_session import configure_mock_session
 
@@ -146,7 +146,7 @@ def operator_client() -> Generator[TestClient, None, None]:
     yield from _client(role="operator")
 
 
-def _org(overrides: dict[str, bool] | None = None) -> SimpleNamespace:
+def _org(overrides: dict[str, Any] | None = None) -> SimpleNamespace:
     settings_json = None if overrides is None else {"feature_overrides": overrides}
     return SimpleNamespace(settings_json=settings_json)
 
@@ -197,14 +197,124 @@ class TestListFlags:
             "enabled": True,
             "overridden": False,
             "default": True,
+            "position": None,
         }
         assert rows[_SETTABLE_DEFAULT_OFF]["default"] is False
         assert rows[_SETTABLE_DEFAULT_OFF]["enabled"] is True
         assert rows[_SETTABLE_DEFAULT_OFF]["overridden"] is True
+        # FAR-3345: a legacy boolean true reads as the canonical ``on`` position.
+        assert rows[_SETTABLE_DEFAULT_OFF]["position"] == "on"
 
     def test_operator_is_denied(self, operator_client: TestClient) -> None:
         resp = operator_client.get(_PATH)
         assert resp.status_code == 403
+
+    def test_system_kill_beats_an_org_override(self, admin_client: TestClient) -> None:
+        """FAR-3312: a system kill switch wins over an org override in the list.
+
+        The row reports one effective state (``enabled`` False) even though the
+        org set True — the instance gate decided it. ``default`` reflects the
+        folded system state (False).
+        """
+        killed = FeatureFlag(
+            name=_SETTABLE,
+            description="Webhook notification delivery log",
+            currently_active=False,
+            org_admin_settable=True,
+        )
+        registry = MagicMock()
+        registry.list_flags.return_value = [killed]
+
+        FeatureFlagRegistry._overrides[_SETTABLE] = False
+        try:
+            with (
+                patch.object(route_module, "_build_registry", AsyncMock(return_value=registry)),
+                patch.object(route_module, "get_organisation", AsyncMock(return_value=_org({_SETTABLE: True}))),
+            ):
+                resp = admin_client.get(_PATH)
+        finally:
+            FeatureFlagRegistry._overrides.pop(_SETTABLE, None)
+
+        assert resp.status_code == 200
+        row = {item["name"]: item for item in resp.json()["flags"]}[_SETTABLE]
+        assert row["enabled"] is False
+        assert row["default"] is False
+        assert row["overridden"] is True
+
+    def test_instance_kill_beats_an_org_override(self, admin_client: TestClient) -> None:
+        """FAR-3323: a catalog instance kill wins over an org override in the list."""
+        killed = FeatureFlag(
+            name=_SETTABLE,
+            description="Webhook notification delivery log",
+            currently_active=False,
+            instance_available=False,
+            org_admin_settable=True,
+        )
+        registry = MagicMock()
+        registry.list_flags.return_value = [killed]
+
+        with (
+            patch.object(route_module, "_build_registry", AsyncMock(return_value=registry)),
+            patch.object(route_module, "get_organisation", AsyncMock(return_value=_org({_SETTABLE: True}))),
+        ):
+            resp = admin_client.get(_PATH)
+
+        assert resp.status_code == 200
+        row = {item["name"]: item for item in resp.json()["flags"]}[_SETTABLE]
+        assert row["enabled"] is False
+        assert row["default"] is False
+        assert row["overridden"] is True
+
+    def test_org_off_beats_a_system_force_on(self, admin_client: TestClient) -> None:
+        """FAR-3312: a system force-on no longer erases an org OFF in the list."""
+        forced = FeatureFlag(
+            name=_SETTABLE,
+            description="Webhook notification delivery log",
+            currently_active=True,
+            org_admin_settable=True,
+        )
+        registry = MagicMock()
+        registry.list_flags.return_value = [forced]
+
+        FeatureFlagRegistry._overrides[_SETTABLE] = True
+        try:
+            with (
+                patch.object(route_module, "_build_registry", AsyncMock(return_value=registry)),
+                patch.object(route_module, "get_organisation", AsyncMock(return_value=_org({_SETTABLE: False}))),
+            ):
+                resp = admin_client.get(_PATH)
+        finally:
+            FeatureFlagRegistry._overrides.pop(_SETTABLE, None)
+
+        assert resp.status_code == 200
+        row = {item["name"]: item for item in resp.json()["flags"]}[_SETTABLE]
+        assert row["enabled"] is False
+        assert row["default"] is True
+        assert row["overridden"] is True
+
+    def test_catalog_instance_kill_beats_an_org_override(self, admin_client: TestClient) -> None:
+        """FAR-3323 review: the org-admin list reads the instance layer, so a
+        catalog-killed flag reports enabled=False even with an org override true."""
+        killed = FeatureFlag(
+            name=_SETTABLE,
+            description="Webhook notification delivery log",
+            currently_active=False,
+            org_admin_settable=True,
+            instance_available=False,
+        )
+        registry = MagicMock()
+        registry.list_flags.return_value = [killed]
+        with (
+            patch.object(route_module, "_build_registry", AsyncMock(return_value=registry)),
+            patch.object(route_module, "get_organisation", AsyncMock(return_value=_org({_SETTABLE: True}))),
+        ):
+            resp = admin_client.get(_PATH)
+
+        assert resp.status_code == 200
+        row = {item["name"]: item for item in resp.json()["flags"]}[_SETTABLE]
+        assert row["enabled"] is False
+        assert row["default"] is False
+        assert row["overridden"] is True
 
     def test_missing_org_is_a_404(self, admin_client: TestClient) -> None:
         with (
@@ -242,13 +352,41 @@ class TestSetFlag:
             "enabled": False,
             "overridden": True,
             "default": True,
+            "position": "off",
         }
-        assert apply_mock.await_args.kwargs["nested_patch"] == {"feature_overrides": {_SETTABLE: False}}
+        assert apply_mock.await_args.kwargs["nested_patch"] == {"feature_overrides": {_SETTABLE: "off"}}
         cache_mock.assert_awaited_once()
         audit.assert_awaited_once()
         kwargs = audit.await_args.kwargs
         assert kwargs["event_type"] == "feature_flag_override_set"
-        assert kwargs["payload"] == {"flag_name": _SETTABLE, "enabled": False}
+        assert kwargs["payload"] == {"flag_name": _SETTABLE, "enabled": False, "position": "off"}
+
+    def test_catalog_instance_kill_stays_disabled_when_org_override_enabled(self, admin_client: TestClient) -> None:
+        """FAR-3323 review: the set response reports the composed state, so a
+        catalog-killed flag stays enabled=False even after writing override true."""
+        killed = FeatureFlag(
+            name=_SETTABLE,
+            description="Webhook notification delivery log",
+            currently_active=False,
+            org_admin_settable=True,
+            instance_available=False,
+        )
+        registry = MagicMock()
+        registry.get_flag.return_value = killed
+        with (
+            patch.object(route_module, "_build_registry", AsyncMock(return_value=registry)),
+            patch.object(route_module, "get_organisation", AsyncMock(return_value=_org())),
+            patch.object(route_module, "apply_org_settings_patch_or_404", AsyncMock(return_value={})),
+            patch.object(route_module, "_invalidate_cache", AsyncMock()),
+            patch("farna.api.routes.admin_feature_flags.append_audit_event_isolated", new=AsyncMock()),
+        ):
+            resp = admin_client.put(f"{_PATH}/{_SETTABLE}", json={"enabled": True})
+
+        assert resp.status_code == 200
+        body = resp.json()
+        assert body["enabled"] is False
+        assert body["default"] is False
+        assert body["overridden"] is True
 
     def test_operator_cannot_write(self, operator_client: TestClient) -> None:
         resp = operator_client.put(f"{_PATH}/{_SETTABLE}", json={"enabled": True})
@@ -448,3 +586,114 @@ class TestCoarseAuditOutcome:
         assert ok.status_code == 200
         assert refused.status_code == 403
         assert [payload["outcome"] for payload in recorded] == ["success", "error"]
+
+
+class TestThreePositionOrgOverride:
+    """FAR-3345: the org control is a three-position enum, not a boolean.
+
+    Reads accept both the legacy boolean and the canonical position; writes
+    emit only the position enum. ``Available`` and ``On`` both resolve the
+    server flag true (``Off`` is the only refusing position).
+    """
+
+    def test_list_reads_legacy_boolean_as_position(self, admin_client: TestClient) -> None:
+        registry = _mock_registry()
+        with (
+            patch.object(route_module, "_build_registry", AsyncMock(return_value=registry)),
+            patch.object(
+                route_module,
+                "get_organisation",
+                AsyncMock(return_value=_org({_SETTABLE: True, _SETTABLE_DEFAULT_OFF: False})),
+            ),
+        ):
+            resp = admin_client.get(_PATH)
+
+        assert resp.status_code == 200
+        rows = {item["name"]: item for item in resp.json()["flags"]}
+        assert rows[_SETTABLE]["position"] == "on"
+        assert rows[_SETTABLE]["overridden"] is True
+        assert rows[_SETTABLE_DEFAULT_OFF]["position"] == "off"
+        assert rows[_SETTABLE_DEFAULT_OFF]["overridden"] is True
+        assert rows[_SETTABLE_DEFAULT_OFF]["enabled"] is False
+
+    def test_list_reads_available_position_and_allows_the_flag(self, admin_client: TestClient) -> None:
+        """An Available position sets the server flag true, so it is allowed."""
+        registry = _mock_registry()
+        with (
+            patch.object(route_module, "_build_registry", AsyncMock(return_value=registry)),
+            patch.object(
+                route_module,
+                "get_organisation",
+                AsyncMock(return_value=_org({_SETTABLE_DEFAULT_OFF: "available"})),
+            ),
+        ):
+            resp = admin_client.get(_PATH)
+
+        assert resp.status_code == 200
+        row = {item["name"]: item for item in resp.json()["flags"]}[_SETTABLE_DEFAULT_OFF]
+        assert row["position"] == "available"
+        assert row["enabled"] is True
+        assert row["overridden"] is True
+        assert row["default"] is False
+
+    def test_set_available_writes_only_the_position_enum(self, admin_client: TestClient) -> None:
+        audit = AsyncMock()
+        with (
+            patch.object(route_module, "_build_registry", AsyncMock(return_value=_mock_registry())),
+            patch.object(route_module, "get_organisation", AsyncMock(return_value=_org())),
+            patch.object(route_module, "apply_org_settings_patch_or_404", AsyncMock(return_value={})) as apply_mock,
+            patch.object(route_module, "_invalidate_cache", AsyncMock()),
+            patch("farna.api.routes.admin_feature_flags.append_audit_event_isolated", new=audit),
+        ):
+            resp = admin_client.put(f"{_PATH}/{_SETTABLE_DEFAULT_OFF}", json={"position": "available"})
+
+        assert resp.status_code == 200
+        assert resp.json() == {
+            "name": _SETTABLE_DEFAULT_OFF,
+            "description": "Dashboard trend charts",
+            "enabled": True,
+            "overridden": True,
+            "default": False,
+            "position": "available",
+        }
+        assert apply_mock.await_args.kwargs["nested_patch"] == {
+            "feature_overrides": {_SETTABLE_DEFAULT_OFF: "available"},
+        }
+        kwargs = audit.await_args.kwargs
+        assert kwargs["event_type"] == "feature_flag_override_set"
+        assert kwargs["payload"] == {
+            "flag_name": _SETTABLE_DEFAULT_OFF,
+            "enabled": True,
+            "position": "available",
+        }
+
+    def test_set_legacy_enabled_true_maps_to_on(self, admin_client: TestClient) -> None:
+        with (
+            patch.object(route_module, "_build_registry", AsyncMock(return_value=_mock_registry())),
+            patch.object(route_module, "get_organisation", AsyncMock(return_value=_org())),
+            patch.object(route_module, "apply_org_settings_patch_or_404", AsyncMock(return_value={})) as apply_mock,
+            patch.object(route_module, "_invalidate_cache", AsyncMock()),
+            patch("farna.api.routes.admin_feature_flags.append_audit_event_isolated", new=AsyncMock()),
+        ):
+            resp = admin_client.put(f"{_PATH}/{_SETTABLE_DEFAULT_OFF}", json={"enabled": True})
+
+        assert resp.status_code == 200
+        assert resp.json()["position"] == "on"
+        assert apply_mock.await_args.kwargs["nested_patch"] == {
+            "feature_overrides": {_SETTABLE_DEFAULT_OFF: "on"},
+        }
+
+    def test_invalid_position_is_refused(self, admin_client: TestClient) -> None:
+        with patch.object(route_module, "_build_registry", AsyncMock(return_value=_mock_registry())):
+            resp = admin_client.put(f"{_PATH}/{_SETTABLE_DEFAULT_OFF}", json={"position": "sometimes"})
+
+        assert resp.status_code == 422
+
+    def test_conflicting_position_and_enabled_is_refused(self, admin_client: TestClient) -> None:
+        with patch.object(route_module, "_build_registry", AsyncMock(return_value=_mock_registry())):
+            resp = admin_client.put(
+                f"{_PATH}/{_SETTABLE_DEFAULT_OFF}",
+                json={"position": "on", "enabled": False},
+            )
+
+        assert resp.status_code == 422

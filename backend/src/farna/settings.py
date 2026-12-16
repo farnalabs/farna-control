@@ -1,3 +1,4 @@
+import itertools
 import logging
 import os
 import socket
@@ -69,6 +70,56 @@ def _validate_boot_dsn(*, url: str, setting: str, db: str, allow_sqlite: bool) -
 # Minimum length for each operator secret (FARNA_CONTROL_BREAK_GLASS_SECRET /
 # _STANDBY_SECRET). Validated unconditionally when set (break-glass plan §3).
 _MIN_BREAK_GLASS_SECRET_LEN = 24
+
+# FAR-3233: the SCIM shared bearer is an online authentication secret, so a
+# configured value must clear a minimum strength bar instead of being accepted
+# as-is. The checks are deliberately crude and explainable (length, character
+# diversity, a repeated block, a long sequential run) — enough to reject the
+# all-identical and obviously trivial values an operator reaches for in a
+# hurry. The token itself is never echoed in a message.
+SCIM_TOKEN_MIN_LENGTH = 32
+_SCIM_TOKEN_MIN_DISTINCT_CHARS = 8
+_SCIM_TOKEN_MIN_SEQUENTIAL_RUN = 16
+
+
+def _is_repeated_block(value: str) -> bool:
+    """Whether *value* is a short block repeated enough times to fill its length."""
+    length = len(value)
+    return any(length % period == 0 and value == value[:period] * (length // period) for period in range(1, min(9, length)))
+
+
+def _has_long_sequential_run(value: str) -> bool:
+    """Whether *value* contains a 16+ character run stepping by ±1 code point.
+
+    Catches an alphabet or digit ladder pasted to reach the length bar
+    (``abcdefghijklmnopqrstuvwxyz012345``) without rejecting the occasional
+    two-character coincidence inside an otherwise random token.
+    """
+    run = 1
+    for previous, current in itertools.pairwise(value):
+        run = run + 1 if abs(ord(current) - ord(previous)) == 1 else 1
+        if run >= _SCIM_TOKEN_MIN_SEQUENTIAL_RUN:
+            return True
+    return False
+
+
+def scim_token_weakness(token: str) -> str | None:
+    """Return why a configured SCIM bearer token is too weak, else ``None``.
+
+    The returned text names the failing property only — it must never include
+    the token, because it reaches logs and HTTP error bodies.
+    """
+    if len(token) < SCIM_TOKEN_MIN_LENGTH:
+        return f"it is only {len(token)} characters long (at least {SCIM_TOKEN_MIN_LENGTH} are required)"
+    if len(set(token)) < _SCIM_TOKEN_MIN_DISTINCT_CHARS:
+        return "it uses too few distinct characters"
+    if _is_repeated_block(token):
+        return "it is a short block repeated to fill the length"
+    if _has_long_sequential_run(token):
+        return "it contains a long sequential run"
+    return None
+
+
 # GraphValidator's save-time cap on a node's ``timeout_seconds`` (graph_validator
 # rejects anything above it: E2B's 1-hour sandbox cap leaves provisioning
 # headroom — the same 3300s parity bound runner_dispatch mirrors). The largest
@@ -285,6 +336,10 @@ class Settings(BaseSettings):
     work_item_refs_cap: int = Field(100, validation_alias="FARNA_CONTROL_WORK_ITEM_REFS_CAP")
 
     public_url: str = Field("http://localhost:8000", validation_alias="FARNA_CONTROL_PUBLIC_URL")
+    # Container-reachable base URL for the control-plane egress broker proxy.
+    # Empty falls back to ``public_url`` (with a loopback rewrite to
+    # host.docker.internal for local Docker workspaces).
+    egress_broker_url: str = Field("", validation_alias="FARNA_CONTROL_EGRESS_BROKER_URL")
     # Browser-facing frontend base URL for post-login redirects (SSO) and
     # MCP OAuth authorize links.  In the standard self-host topology nginx
     # serves the SPA and the API on one origin, so ``public_url`` is
@@ -325,6 +380,19 @@ class Settings(BaseSettings):
     # Human-readable identity stamped into the signed manifest as the exporter.
     # Empty (default) falls back to "modulo". Never a credential.
     evidence_exporter_identity: str = Field("", validation_alias="FARNA_CONTROL_EVIDENCE_EXPORTER_IDENTITY")
+
+    # Version-notification update check. DEFAULT OFF: when disabled
+    # the instance makes zero outbound requests. When enabled it is a plain GET
+    # of ``update_check_feed_url`` with no instance identifier, version or
+    # payload. A private/internal (RFC1918) mirror is reachable only when the
+    # shared SSRF policy allows it (``SSRF_ALLOW_PRIVATE_RANGES`` or an explicit
+    # ``allow_networks`` list). The admin surface can override these
+    # (system_config ``update_check.config``).
+    update_check_enabled: bool = Field(False, validation_alias="FARNA_CONTROL_UPDATE_CHECK_ENABLED")
+    update_check_feed_url: str = Field("", validation_alias="FARNA_CONTROL_UPDATE_CHECK_FEED_URL")
+    # Minimum spacing a periodic runner would honour; at most one check per
+    # interval. There is deliberately NO boot-time or scheduled check wired yet.
+    update_check_interval_seconds: int = Field(default=86400, ge=3600, validation_alias="FARNA_CONTROL_UPDATE_CHECK_INTERVAL_SECONDS")
 
     # Stripe billing — purchase fulfilment webhook (FAR-178). Empty defaults
     # keep the app bootable without Stripe configured; when both keys are set,
@@ -513,8 +581,9 @@ class Settings(BaseSettings):
     agent_failure_elevation_enabled: bool = Field(True, validation_alias="FARNA_CONTROL_AGENT_FAILURE_ELEVATION_ENABLED")
     # FAR-228 kill-switch for the sandbox idempotency gate (opt-in per node via
     # PipelineGraphNode.delivery_sentinel). Consumed at BOTH sandbox guards: guard
-    # A (node_runner early skip for single sandbox node) and guard B (executor
-    # retry suppression). When disabled the gate never fires and transient node
+    # A (node_runner early skip for a node whose own marker already delivered)
+    # and guard B (executor retry suppression). When disabled the gate never
+    # fires and transient node
     # failures retry exactly as before. The FAR-458 connector-write gate is a
     # separate concern with its OWN opt-in kill-switch below — this flag never
     # gates it.
@@ -1167,7 +1236,22 @@ class Settings(BaseSettings):
     # back on deliberately rather than being advertised by accident.
     scim_enabled: bool = Field(False, validation_alias="FARNA_CONTROL_SCIM_ENABLED")
 
+    # FAR-3233: a boot-only shared secret. It is NOT hot-reloadable, so
+    # rotating it is an environment change plus a restart — the admin runtime
+    # config surface rejects an override for it. A configured value must meet
+    # the minimum strength bar when the surface is enabled
+    # (see ``scim_token_weakness``).
     scim_token: str = Field("", validation_alias="FARNA_CONTROL_SCIM_TOKEN")
+
+    # FAR-3234: the SCIM surface had no rate limiting at all, so the shared
+    # bearer was an unthrottled online guessing oracle. These tune the
+    # dedicated /scim bucket: a per-token and per-IP request ceiling plus a
+    # failed-auth lockout with exponential backoff.
+    scim_rate_limit_enabled: bool = Field(True, validation_alias="FARNA_CONTROL_SCIM_RATE_LIMIT_ENABLED")
+    scim_rate_limit_requests: int = Field(60, ge=1, validation_alias="FARNA_CONTROL_SCIM_RATE_LIMIT_REQUESTS")
+    scim_rate_limit_window_seconds: int = Field(60, ge=1, validation_alias="FARNA_CONTROL_SCIM_RATE_LIMIT_WINDOW_SECONDS")
+    scim_auth_max_failures: int = Field(10, ge=1, validation_alias="FARNA_CONTROL_SCIM_AUTH_MAX_FAILURES")
+    scim_auth_failure_window_seconds: int = Field(60, ge=1, validation_alias="FARNA_CONTROL_SCIM_AUTH_FAILURE_WINDOW_SECONDS")
 
     # Target organisation for SCIM provisioning. REQUIRED whenever SCIM is
     # enabled: there is deliberately no "first org in the DB" fallback, because
@@ -1887,3 +1971,21 @@ def validate_break_glass_boot(settings: Settings) -> None:
             raise RuntimeError("Break-glass boot config assertion FAILED:\n  " + "\n".join(blocking))
     for _is_blocking, message in findings:
         _log.warning("break_glass.boot_config %s", message)
+
+
+def validate_scim_boot_config(settings: Settings) -> None:
+    """Boot-time refusal of an enabled SCIM surface behind a weak bearer.
+
+    Called from the ``farna.api.main`` lifespan, before the application serves
+    requests, so every process that serves SCIM has validated the token this
+    dependency reads. Raises ``RuntimeError`` (boot fails
+    loudly) rather than serving a guessable shared secret. While SCIM is
+    disabled the router is not mounted and the token is dormant, so it is
+    deliberately not checked — a legacy weak value must not block an unrelated
+    boot.
+    """
+    if not settings.scim_enabled or not settings.scim_token:
+        return
+    weakness = scim_token_weakness(settings.scim_token)
+    if weakness is not None:
+        raise RuntimeError(f"SCIM boot config assertion FAILED: FARNA_CONTROL_SCIM_TOKEN is too weak: {weakness}. Generate at least {SCIM_TOKEN_MIN_LENGTH} random characters (for example: openssl rand -base64 32) and restart.")

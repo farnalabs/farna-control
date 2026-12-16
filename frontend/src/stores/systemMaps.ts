@@ -73,10 +73,10 @@ function thrownMessage(error: unknown, fallback: string): string {
 
 /**
  * Whether a manifest route's `visibility` value is release-gated out of the
- * alpha. `private_preview` and `in_dev` need developer mode; a missing route
- * entry fails closed (with no manifest route there is no nav row either, so
- * there is no surface the card could legitimately open), while a present entry
- * with no `visibility` is public — exactly how the sidebar treats it.
+ * alpha. `unreleased` needs developer mode; a missing route entry fails closed
+ * (with no manifest route there is no nav row either, so there is no surface
+ * the card could legitimately open), while a present entry with no `visibility`
+ * is public — exactly how the sidebar treats it.
  *
  * Exported so its branches can be exercised directly: the production value is
  * read once from static manifest data, so the alternative arms are otherwise
@@ -85,15 +85,11 @@ function thrownMessage(error: unknown, fallback: string): string {
 export function isReleaseGatedVisibility(
   route: { visibility?: string | null } | null | undefined,
 ): boolean {
-  return (
-    route == null ||
-    route.visibility === 'private_preview' ||
-    route.visibility === 'in_dev'
-  )
+  return route == null || route.visibility === 'unreleased'
 }
 
 /**
- * System Maps ships at Beta, so its routes carry `visibility: private_preview`
+ * System Maps ships at Beta, so its routes carry `visibility: unreleased`
  * until they are promoted. Read once: `visibility` is static manifest data,
  * not runtime state.
  *
@@ -101,9 +97,8 @@ export function isReleaseGatedVisibility(
  * through `toNavItem` → `isNavItemVisible`, the router through
  * `hydrateManifestMeta`). The store is not a component and cannot build the
  * sidebar's visibility context, so it reads the SAME manifest route entry and
- * applies its own narrower gate: `private_preview` and `in_dev` both need
- * developer mode, and the store also refuses a demo session for either (the
- * sidebar refuses a demo session only for `private_preview`).
+ * applies the same gate: `unreleased` needs developer mode, and a demo session
+ * never sees it.
  */
 const systemMapsReleaseGated = isReleaseGatedVisibility(
   (manifest as {
@@ -167,14 +162,10 @@ export const useSystemMapsStore = defineStore('systemMaps', () => {
   )
   /**
    * FAR-2638: whether the manifest release gate permits System Maps surfaces
-   * for this caller. System Maps is `private_preview`, so today this matches
-   * what `isNavItemVisible` decides for it: developer mode on, and never a
-   * demo session. It is deliberately not the shared predicate: for an `in_dev`
-   * route the sidebar needs only developer mode and would show it to a demo
-   * session, whereas this store also hides it there. That difference cannot
-   * affect System Maps while its routes stay `private_preview`, and the
-   * stricter demo guard means a dashboard entry point never surfaces a preview
-   * in a demo session.
+   * for this caller. System Maps is `unreleased`, so this matches exactly what
+   * `isNavItemVisible` decides for it: developer mode on, and never a demo
+   * session. The single route-visibility value is what lets a dashboard entry
+   * point and the sidebar state the same rule.
    */
   const systemMapsReleased = computed(
     () => !systemMapsReleaseGated || (planStore.devMode && !isDemoSession()),

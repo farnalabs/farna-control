@@ -5,6 +5,33 @@ import Sparkline from '../../components/shared/Sparkline.vue'
 
 type Wrapper = ReturnType<typeof mount>
 
+// The `<script setup>` bindings these two assertions drive — named here because
+// a setup binding is not part of the component's public instance type. The axis
+// formatter's first parameter is widened to `number | string` because the test
+// feeds a non-number to exercise its own runtime `typeof` guard.
+interface SparklineSetup {
+  lastPoint: { index: number; value: number } | null
+  formatAxisValue: (v: number | string, seriesMax: number, unit: string, decimals?: number) => string
+}
+
+function isSparklineSetup(value: unknown): value is SparklineSetup {
+  if (typeof value !== 'object' || value === null) return false
+  return (
+    'lastPoint' in value &&
+    'formatAxisValue' in value &&
+    typeof value.formatAxisValue === 'function'
+  )
+}
+
+/** Narrow the mounted instance to the setup bindings these tests read. */
+function sparklineSetup(wrapper: Wrapper): SparklineSetup {
+  const vm: unknown = wrapper.vm
+  if (!isSparklineSetup(vm)) {
+    throw new Error('Sparkline setup bindings are not exposed on the instance')
+  }
+  return vm
+}
+
 // jsdom exposes clientX/clientY as getter-only on MouseEvent, so @vue/test-utils
 // trigger() cannot set them. Dispatch a real event with the coords defined and
 // await the reactive DOM update.
@@ -408,12 +435,12 @@ describe('Sparkline', () => {
 
   it('has a null last point when there are no observations', () => {
     const wrapper = mount(Sparkline, { props: { data: [] } })
-    expect((wrapper.vm as any).lastPoint).toBeNull()
+    expect(sparklineSetup(wrapper).lastPoint).toBeNull()
   })
 
   it('defensively renders n/a for a non-numeric axis value', () => {
     const wrapper = mount(Sparkline, { props: { data: [1, 2] } })
-    expect((wrapper.vm as any).formatAxisValue('not-a-number', 10, '')).toBe('n/a')
+    expect(sparklineSetup(wrapper).formatAxisValue('not-a-number', 10, '')).toBe('n/a')
   })
 
   it('does not prefix a dollar sign to a missing value in the accessible label', () => {

@@ -110,10 +110,6 @@ const OWNED_SUBPAGES: Array<{ owner: string; subpages: RouteFixture[] }> = [
     subpages: [{ path: '/admin/errors/error-1', name: 'admin-error-detail' }],
   },
   {
-    owner: '/system-maps',
-    subpages: [{ path: '/system-maps/map-1', name: 'system-map-detail' }],
-  },
-  {
     owner: '/variants/compare',
     subpages: [{ path: '/variants/compare/batch-1', name: 'variant-compare-detail' }],
   },
@@ -142,11 +138,9 @@ const SINGLE_PAGE_CASES = [
   '/pipelines',
   '/library',
   '/runs',
-  '/determination',
   '/schemas',
   '/admin/costs',
   '/admin/runners/profiles',
-  '/system-maps',
   '/variants/compare',
   '/settings/mcp',
   '/admin/users',
@@ -220,18 +214,30 @@ describe('FAR-2583 sidebar active state — manifest ancestry', () => {
     expect(activeItemPaths('/')).toEqual(['/'])
   })
 
-  it('keeps a nested sidebar item from double-activating its broad sibling', () => {
-    // /runs/diff is its own nav item; the /runs item must not also light up.
+  it('falls back to the broad sibling when a nested route has no sidebar row of its own (FAR-3300)', () => {
+    // /runs/diff lost its own sidebar row in FAR-3300, so the manifest ancestry
+    // resolves no owner and the prefix fallback activates the broad /runs item.
     const fixture = { path: '/runs/diff', name: 'runs-diff' }
-    expect(activeItemPaths(fixture)).toEqual(['/runs/diff'])
+    expect(activeItemPaths(fixture)).toEqual(['/runs'])
 
     mountAt(fixture)
     const runs = mountLink('/runs')
-    expect(runs.find('a').classes()).not.toContain('active')
+    expect(runs.find('a').classes()).toContain('active')
     runs.unmount()
-    const diff = mountLink('/runs/diff')
-    expect(diff.find('a').classes()).toContain('active')
-    diff.unmount()
+    expect(navItems.some((item) => item.to === '/runs/diff')).toBe(false)
+  })
+
+  it('resolves no active sidebar item for routes whose rows were removed (FAR-3300)', () => {
+    for (const fixture of [
+      { path: '/system-maps', name: 'system-maps' },
+      { path: '/system-maps/map-1', name: 'system-map-detail' },
+      { path: '/determination', name: 'determination' },
+      { path: '/admin/plugins', name: 'admin-plugins' },
+      { path: '/feedback/inbox', name: 'feedback-inbox' },
+      { path: '/admin/notification-delivery', name: 'admin-notification-delivery' },
+    ]) {
+      expect(activeItemPaths(fixture), fixture.path).toEqual([])
+    }
   })
 
   it('resolves a nested child route from matched records when the name is absent', () => {

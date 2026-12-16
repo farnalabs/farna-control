@@ -98,6 +98,7 @@ from farna.db.models.lifecycle_map import LifecycleMap
 from farna.db.models.lifecycle_map_stage import LifecycleMapStage
 from farna.db.models.model_backend import ModelBackend
 from farna.db.models.notification import Notification
+from farna.db.models.onboarding_dismissal import OnboardingDismissal
 from farna.db.models.org_membership import OrgMembership
 from farna.db.models.organisation import Organisation
 from farna.db.models.pipeline import Pipeline
@@ -118,7 +119,7 @@ from farna.db.models.team_membership import TeamMembership
 from farna.db.models.trigger import Trigger
 from farna.db.models.trigger_event import TriggerEvent
 from farna.db.models.variant_group import VariantGroup
-from farna.db.rls import bootstrap_read, set_rls_execution_context, set_rls_org
+from farna.db.rls import bootstrap_read, set_rls_execution_context, set_rls_org, set_rls_user_context
 from farna.db.seed import seed_bundled_runner_profile_guarded
 from farna.db.soft_delete import include_soft_deleted
 from farna.settings import get_settings
@@ -3032,6 +3033,40 @@ async def _seed_demo_membership(session: AsyncSession, account: Account, org: Or
         )
 
 
+async def _seed_demo_onboarding_dismissed(session: AsyncSession, org: Organisation, account: Account) -> None:
+    """Seed the demo account's per-user first-run dismissal (idempotent).
+
+    The /demo auto-login is a read-only ``viewer`` that cannot complete any
+    mutating onboarding action, so its own dismissal is seeded per (org,
+    account). The row is the caller's alone; a real organisation is untouched.
+    """
+    await set_rls_user_context(session, account.id, DEMO_ORG_ROLE)
+    existing = await session.execute(
+        select(OnboardingDismissal.id).where(
+            OnboardingDismissal.organisation_id == org.id,
+            OnboardingDismissal.account_id == account.id,
+        )
+    )
+    if existing.first() is not None:
+        return
+    dismissal = OnboardingDismissal(organisation_id=org.id, account_id=account.id)
+    try:
+        async with session.begin_nested():
+            session.add(dismissal)
+            await session.flush()
+    except IntegrityError:
+        recovered = await session.execute(
+            select(OnboardingDismissal.id).where(
+                OnboardingDismissal.organisation_id == org.id,
+                OnboardingDismissal.account_id == account.id,
+            )
+        )
+        if recovered.first() is None:
+            raise
+    else:
+        _log.info("demo_seed.onboarding_dismissed_created", extra={"slug": DEMO_ORG_SLUG})
+
+
 _DEMO_TEAM_SPECS = (
     ("Demo Engineering", "Builds and reviews the demo delivery pipelines."),
     ("Demo Platform", "Owns the release and documentation automation."),
@@ -3340,6 +3375,7 @@ async def seed_demo(session: AsyncSession) -> str | None:
     # Postgres RLS admits them (mirrors seed_cost_components_for_org).
     await set_rls_org(session, org.id)
     await set_rls_execution_context(session)
+    await _seed_demo_onboarding_dismissed(session, org, account)
     # Every other org-creation path seeds the Bundled Runner profile owned by
     # the org's first account (FAR-590 D4). The demo org is built here directly,
     # so seed it through the same guarded helper: without it a demo pipeline has

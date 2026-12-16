@@ -44,7 +44,12 @@ from farna.api.middleware.csrf import CsrfMiddleware
 from farna.api.middleware.deprecation_headers import DeprecationHeaderMiddleware
 from farna.api.middleware.query_guard import RejectNullByteQueryMiddleware
 from farna.api.middleware.query_param_strictness import StrictQueryParameterMiddleware
-from farna.api.middleware.rate_limiter import AuthRateLimitMiddleware, RateLimitMiddleware, shutdown_rate_limiters
+from farna.api.middleware.rate_limiter import (
+    AuthRateLimitMiddleware,
+    RateLimitMiddleware,
+    ScimRateLimitMiddleware,
+    shutdown_rate_limiters,
+)
 from farna.api.middleware.request_timeout import RequestTimeoutMiddleware
 from farna.api.middleware.security_headers import SecurityHeadersMiddleware
 from farna.api.middleware.sensitive_mask import router as sensitive_router
@@ -73,6 +78,7 @@ from farna.api.routes.admin_system_audit import router as admin_system_audit_rou
 from farna.api.routes.admin_system_config import router as admin_system_config_router
 from farna.api.routes.admin_tiers import router as admin_tiers_router
 from farna.api.routes.admin_triggers import router as admin_triggers_router
+from farna.api.routes.admin_update_check import router as admin_update_check_router
 from farna.api.routes.agents import router as agents_router
 from farna.api.routes.air_gap import router as air_gap_router
 from farna.api.routes.analytics import router as analytics_router
@@ -89,6 +95,7 @@ from farna.api.routes.costs import router as costs_router
 from farna.api.routes.dashboard import router as dashboard_router
 from farna.api.routes.deployment import router as deployment_router
 from farna.api.routes.determination import router as determination_router
+from farna.api.routes.egress_broker import router as egress_broker_router
 from farna.api.routes.environment_profiles import router as environment_profiles_router
 from farna.api.routes.error_forwarder_config import router as error_forwarder_config_router
 from farna.api.routes.error_notification_rules import router as error_notification_rules_router
@@ -149,6 +156,7 @@ from farna.api.routes.variants import router as variants_router
 from farna.api.routes.viewmodel import router as viewmodel_router
 from farna.api.routes.webhooks import router as webhooks_router
 from farna.api.schemas.system_maps import PublishValidationErrorHTTP
+from farna.api.scim.errors import install_scim_error_rendering
 from farna.auth.sso import SsoCallbackError
 from farna.core.events.event_bus import configure_event_bus
 from farna.core.events.listeners import register_listeners
@@ -163,7 +171,7 @@ from farna.db.seed import rehash_existing_user, seed_modulo_user, seed_modulo_us
 from farna.db.session import engine as db_engine
 from farna.launcher.env_contract import FRONTEND_DIST_ENV, SERVE_SPA_ENV, read_env
 from farna.otel_bridge import setup_otel, shutdown_otel
-from farna.settings import Settings, get_settings
+from farna.settings import Settings, get_settings, validate_scim_boot_config
 
 # Uptime tracking -- set at module import time, read by health endpoints.
 logger = logging.getLogger(__name__)
@@ -903,6 +911,13 @@ async def _lifespan(_app: FastAPI) -> AsyncIterator[None]:
     # the validator raises and the process exits before accepting requests.
     settings = get_settings()
 
+    # FAR-3233: an enabled SCIM surface refuses a weak shared bearer at startup —
+    # a loud failure before the app serves requests, not a silently guessable
+    # credential. Validated in the lifespan (not at module level) so importing
+    # the module can never raise; no-op while SCIM is disabled (the token is
+    # then dormant).
+    validate_scim_boot_config(settings)
+
     # FAR-1771: event-loop stall attribution on THIS process's loop (the
     # readiness probe that logs "event-loop stall detected" runs here).
     # Opt-in via FARNA_CONTROL_SLOW_CALLBACK_WARN_MS; unset/0 is a pure no-op.
@@ -1347,6 +1362,7 @@ app.add_middleware(
         "Origin",
         "X-Request-ID",
         "X-CSRF-Token",
+        "Idempotency-Key",
     ],
     max_age=_settings.cors_max_age,
 )
@@ -1377,6 +1393,10 @@ app.add_middleware(CorrelationIdMiddleware)
 app.add_middleware(CsrfMiddleware)
 app.add_middleware(RateLimitMiddleware)  # type: ignore[arg-type]
 app.add_middleware(AuthRateLimitMiddleware)  # type: ignore[arg-type]
+# FAR-3234: neither limiter above covers /scim, so the shared bearer was an
+# unthrottled online guessing oracle. Registered innermost-to-outermost like
+# its siblings; it is a no-op unless the SCIM surface is enabled.
+app.add_middleware(ScimRateLimitMiddleware)  # type: ignore[arg-type]
 app.add_middleware(DeprecationHeaderMiddleware)  # type: ignore[arg-type]
 DeprecationHeaderMiddleware.deprecate(
     "/api/v1/system-admin/config",
@@ -1430,6 +1450,7 @@ app.include_router(analytics_router)
 app.include_router(activity_reports_router)
 app.include_router(dashboard_router)
 app.include_router(deployment_router)
+app.include_router(egress_broker_router)
 app.include_router(costs_router)
 app.include_router(cost_components_router)
 app.include_router(service_accounts_router)
@@ -1498,6 +1519,7 @@ app.include_router(admin_monitor_config_router)
 app.include_router(admin_rotation_router)
 app.include_router(admin_evidence_retention_router)
 app.include_router(admin_run_retention_router)
+app.include_router(admin_update_check_router)
 app.include_router(in_app_notifications_router)
 app.include_router(notifications_router)
 app.include_router(sensitive_router)
@@ -1507,12 +1529,19 @@ app.include_router(variant_batches_router)
 app.include_router(feedback_router)
 app.include_router(guardrail_config_router)
 app.include_router(plugins_router)
-# FAR-2956: SCIM 2.0 is built and tested but not ready to advertise. No shipped
-# front door routes ``/scim`` and the feature is planned for Beta, so the router
-# is mounted only on an explicit opt-in (``FARNA_CONTROL_SCIM_ENABLED``, default
-# off). While off the routes do not exist and the paths stay out of
-# ``/openapi.json``.
+# FAR-2956: SCIM 2.0 is built and tested but not ready to advertise. Every
+# shipped front door routes ``/scim/`` to the backend, but the router stays
+# unmounted until an explicit opt-in (``FARNA_CONTROL_SCIM_ENABLED``, default
+# off) turns it on, and the feature is planned for Beta. While off the routes do
+# not exist and the paths stay out of ``/openapi.json``.
 if _settings.scim_enabled:
+    # Installed on the ordinary ``APIRoute`` objects rather than a route
+    # subclass: the route-introspection guard keys on the exact route class
+    # name, so a subclass would hide every SCIM route from it. The wrapper
+    # runs above the route's handler, so function-scoped ``audited()``
+    # teardown sees a refused mutation's exception before it is rendered as
+    # the SCIM error document.
+    install_scim_error_rendering(scim_router.routes)
     app.include_router(scim_router)
 app.include_router(templates_router)
 app.include_router(onboarding_router)

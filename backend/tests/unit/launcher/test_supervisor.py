@@ -326,6 +326,62 @@ def test_deferred_child_spawns_only_after_start_condition() -> None:
     assert len(harness.spawned_argv) == 1
 
 
+def test_child_spec_cwd_reaches_the_spawner(tmp_path: Path) -> None:
+    """FAR-2323: a spec's cwd_builder sets the spawned child's working directory."""
+    spawned: list[tuple[list[str], Path]] = []
+
+    def spawn(argv: list[str], env: dict[str, str] | None, cwd: str | Path) -> FakeProc:
+        spawned.append((argv, Path(cwd)))
+        return FakeProc(alive=True)
+
+    supervisor = Supervisor(SupervisorKnobs(), spawner=spawn, clock=FakeClock(), sleep=lambda _seconds: None)
+    supervisor.add(
+        ChildSpec(
+            name="redis",
+            argv_builder=lambda: ["redis-server", ".redis-conf-x"],
+            cwd_builder=lambda: tmp_path,
+        )
+    )
+    supervisor.tick()
+
+    assert spawned == [(["redis-server", ".redis-conf-x"], tmp_path)]
+
+
+def test_spec_without_a_cwd_keeps_the_two_argument_spawner() -> None:
+    """A cwd-less spec never calls the spawner with a third argument."""
+    spawned: list[list[str]] = []
+
+    def spawn(argv: list[str], env: dict[str, str] | None) -> FakeProc:
+        spawned.append(argv)
+        return FakeProc(alive=True)
+
+    supervisor = Supervisor(SupervisorKnobs(), spawner=spawn, clock=FakeClock(), sleep=lambda _seconds: None)
+    supervisor.add(ChildSpec(name="postgres", argv_builder=lambda: ["postgres-child"]))
+    supervisor.tick()
+
+    assert spawned == [["postgres-child"]]
+
+
+def test_default_spawner_passes_the_cwd_to_popen(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """FAR-2323: the default spawner forwards the cwd to Popen (and omits it when unset)."""
+    captured: list[dict[str, object]] = []
+
+    class CapturingPopen:
+        def __init__(self, argv: list[str], **kwargs: object) -> None:
+            captured.append(dict(kwargs))
+            self.pid = 4321
+            self.stderr = None
+
+    monkeypatch.setattr(supervisor_module.subprocess, "Popen", CapturingPopen)
+    monkeypatch.setattr(supervisor_module, "_process_backend", lambda: None)
+
+    supervisor_module._default_spawner(["redis-server", ".redis-conf-x"], None, tmp_path)
+    supervisor_module._default_spawner(["postgres", "--version"], None)
+
+    assert captured[0]["cwd"] == str(tmp_path)
+    assert "cwd" not in captured[1]
+
+
 def test_probe_failure_after_health_restarts_through_crash_path() -> None:
     probe_results = [True, False]
 
@@ -1655,6 +1711,78 @@ def test_child_shim_main_abandons_on_recorded_starttime_change(
     argv = [*_child_argv_pair(100500), "import time; time.sleep(60)"]
     monkeypatch.setattr(supervisor_module, "read_proc_starttime", lambda _pid: 200000)
     assert child_shim_main(argv) == 2
+
+
+def test_child_shim_env_sets_pythonhome_from_interpreter_base_prefix() -> None:
+    """FAR-2346: the bundled shim interpreter needs its stdlib root declared."""
+    from farna.launcher.supervisor import _child_shim_env
+
+    env = _child_shim_env({})
+
+    assert env["PYTHONHOME"] == sys.base_prefix
+
+
+def test_child_shim_env_overrides_a_foreign_pythonhome() -> None:
+    """A caller-supplied PYTHONHOME is never forwarded to the shim."""
+    from farna.launcher.supervisor import _child_shim_env
+
+    env = _child_shim_env({"PYTHONHOME": "/foreign/python"})
+
+    assert env["PYTHONHOME"] == sys.base_prefix
+    assert env["PYTHONHOME"] != "/foreign/python"
+
+
+def test_scrub_environment_still_strips_caller_pythonhome() -> None:
+    """The startup scrub is unchanged: the caller's PYTHONHOME is removed."""
+    from farna.launcher.env_safety import scrub_environment
+
+    scrubbed = scrub_environment({"PYTHONHOME": "/foreign/python", "PATH": "/usr/bin"})
+
+    assert "PYTHONHOME" not in scrubbed
+    assert scrubbed["PATH"] == "/usr/bin"
+
+
+def test_child_shim_main_passes_pythonhome_to_the_service_child(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The SAQ/service child spawned by the shim inherits the computed PYTHONHOME."""
+    captured: dict[str, object] = {}
+
+    class _CompletedChild:
+        def poll(self) -> int:
+            return 0
+
+        def wait(self, timeout: float | None = None) -> int:
+            return 0
+
+    def fake_popen(argv: list[str], **kwargs: object) -> _CompletedChild:
+        captured["argv"] = argv
+        captured["env"] = kwargs["env"]
+        return _CompletedChild()
+
+    monkeypatch.setattr(supervisor_module.subprocess, "Popen", fake_popen)
+    monkeypatch.setattr(supervisor_module, "read_proc_starttime", lambda _pid: 1)
+    shim_env = supervisor_module._child_shim_env({"PATH": os.environ.get("PATH", ""), "PYTHONHOME": "/foreign/python"})
+    monkeypatch.setattr(supervisor_module.os, "environ", shim_env)
+
+    result = supervisor_module.child_shim_main(
+        [
+            "farna-child-shim",
+            "--parent-pid",
+            str(os.getpid()),
+            "--parent-starttime",
+            "1",
+            "--",
+            sys.executable,
+            "-c",
+            "pass",
+        ]
+    )
+
+    assert result == 0
+    child_env = captured["env"]
+    assert isinstance(child_env, dict)
+    assert child_env["PYTHONHOME"] == sys.base_prefix
 
 
 # ---------------------------------------------------------------------------

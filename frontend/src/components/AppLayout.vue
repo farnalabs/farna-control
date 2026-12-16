@@ -50,6 +50,7 @@
         </div>
         <DemoBanner />
         <OnboardingBanner />
+        <FirstRunWizardModal />
         <div class="px-6">
           <ProductAnalyticsConsentPrompt />
         </div>
@@ -112,6 +113,7 @@ import AssistantPanel from "./assistant/AssistantPanel.vue";
 import AppSidebar from "./AppSidebar.vue";
 import { applyPrimeVueTokenBridge } from "../lib/primevue-theme";
 import OnboardingBanner from "./onboarding/OnboardingBanner.vue";
+import FirstRunWizardModal from "./onboarding/FirstRunWizardModal.vue";
 import DbCapacityBanner from "./DbCapacityBanner.vue";
 import DemoBanner from "./DemoBanner.vue";
 import CommandPalette from "./CommandPalette.vue";
@@ -217,7 +219,7 @@ const LICENCE_STATUS_INJECTION_KEY = "modulo:licence-status";
 const { canManageOrgLicence } = useLicenceAccess();
 
 const licenceStatus = useDataFetch<components["schemas"]["LicenseStatusResponse"]>(
-  () => (api as any).GET("/api/v1/admin/license"),
+  () => api.GET("/api/v1/admin/license"),
   {
     initialValue: {
       has_license: false,

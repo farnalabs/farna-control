@@ -489,6 +489,87 @@ def test_evaluate_unmeasured_file_fails(tmp_path):
     assert result.unmeasured_lines == 30
 
 
+def test_violations_sink_reports_unmeasured_file_lines_for_train_attribution(tmp_path):
+    """A file the report never measured contributes ``kind="unmeasured"`` entries.
+
+    Regression for merge-train run 49158647016: the gate charged 120 lines at 0%
+    while the violations artifact reported ``{"uncovered": []}``, because a file
+    absent from the coverage report entirely produces no ``src_stats`` entry and
+    therefore no ``line``/``branch`` entry. The train's coverage-culprit
+    attribution intersects that list against each admitted PR's added lines, so
+    an empty list left it unable to name the culprit and it held (and penalised)
+    the whole batch. One entry per added line makes the file attributable.
+    """
+    fake_report = tmp_path / "coverage.xml"
+    fake_report.write_text('<coverage><packages><package><classes><class filename="src/measured.py"><lines><line number="2" hits="1"/></lines></class></classes></package></packages></coverage>')
+    # 21 changed lines keeps the diff above TINY_DIFF_THRESHOLD so the gate
+    # reaches the scoring path (the tiny-diff exemption returns first).
+    changed = {"src/measured.py": 1, "src/never_run.py": 20}
+    json_data = {
+        "src_stats": {"src/measured.py": {"covered_lines": [2], "violation_lines": []}},
+        "total_num_lines": 1,
+        "num_changed_lines": 21,
+        "total_percent_covered": 100.0,
+    }
+    sink: dict[str, list[dict[str, object]]] = {}
+
+    with (
+        patch.object(mod, "_get_changed_production_files", return_value=changed),
+        patch.object(mod, "_run_diff_cover", return_value=(0, REAL_DIFF_COVER_PASS_STDOUT)),
+        patch.object(mod, "_get_diff_cover_json", return_value=json_data),
+        patch.object(mod, "_collect_added_line_numbers", return_value={"src/never_run.py": {7, 8, 9}}),
+    ):
+        result = mod.evaluate(
+            language="Python",
+            report_path=fake_report,
+            compare_branch="origin/main",
+            fail_under=90,
+            violations_sink=sink,
+        )
+
+    assert result.passed is False
+    assert sink["Python"] == [
+        {"file": "src/never_run.py", "line": 7, "kind": "unmeasured"},
+        {"file": "src/never_run.py", "line": 8, "kind": "unmeasured"},
+        {"file": "src/never_run.py", "line": 9, "kind": "unmeasured"},
+    ]
+
+
+def test_violations_sink_omits_unmeasured_entries_for_measured_files(tmp_path):
+    """A file the coverage report measures must not be reported as unmeasured.
+
+    The sink reports only the files the report never saw at all; a measured file
+    whose changed lines happen to be absent from ``src_stats`` (all template or
+    import lines) is not an attribution target and must stay out of the artifact.
+    """
+    fake_report = tmp_path / "coverage.xml"
+    fake_report.write_text('<coverage><packages><package><classes><class filename="src/measured.py"><lines><line number="2" hits="1"/></lines></class></classes></package></packages></coverage>')
+    changed = {"src/measured.py": 21}
+    json_data = {
+        "src_stats": {"src/measured.py": {"covered_lines": [2], "violation_lines": []}},
+        "total_num_lines": 1,
+        "num_changed_lines": 21,
+        "total_percent_covered": 100.0,
+    }
+    sink: dict[str, list[dict[str, object]]] = {}
+
+    with (
+        patch.object(mod, "_get_changed_production_files", return_value=changed),
+        patch.object(mod, "_run_diff_cover", return_value=(0, REAL_DIFF_COVER_PASS_STDOUT)),
+        patch.object(mod, "_get_diff_cover_json", return_value=json_data),
+        patch.object(mod, "_collect_added_line_numbers", return_value={"src/measured.py": {2}}),
+    ):
+        mod.evaluate(
+            language="Python",
+            report_path=fake_report,
+            compare_branch="origin/main",
+            fail_under=90,
+            violations_sink=sink,
+        )
+
+    assert not sink["Python"]
+
+
 # ---------------------------------------------------------------------------
 # Non-executable lines in a MEASURED file must not count as unmeasured
 # ---------------------------------------------------------------------------
@@ -855,6 +936,48 @@ def test_frontend_build_config_files_are_excluded_from_the_gate():
     # Client source must still be gated.
     assert mod._is_excluded("frontend/src/main.ts") is False
     assert mod._is_excluded("frontend/src/composables/useEnv.ts") is False
+
+
+def test_documentation_trees_are_excluded_from_the_gate():
+    """Everything under ``docs/`` is illustrative documentation, never executed.
+
+    Regression for merge-train run 49158647016: the run failed its changed-lines
+    gate at 64.6% solely because
+    ``docs/examples/evidence-pack/generate_sample.py`` (120 executable lines) was
+    counted as production source. Only ``docs/api/examples/**`` was excluded, so
+    any docs PR that adds a runnable example was charged at 0%. The general
+    ``docs/**`` entry subsumes both narrower historical instances —
+    ``docs/api/examples/**`` and ``docs/examples/**`` — and all three coexist,
+    because the narrower entries are kept so the matching set does not churn.
+    Production source outside ``docs/`` stays gated.
+    """
+    assert mod._is_excluded("docs/examples/evidence-pack/generate_sample.py") is True
+    assert mod._is_excluded("docs/api/examples/python.py") is True
+    assert mod._is_excluded("docs/security/sample_probe.py") is True
+    # All three entries coexist: neither narrower instance was removed when the
+    # general one landed, and they must keep matching as one class.
+    assert "docs/**" in mod._EXCLUDE_PATTERNS
+    assert "docs/examples/**" in mod._EXCLUDE_PATTERNS
+    assert "docs/api/examples/**" in mod._EXCLUDE_PATTERNS
+    # Real production source must still be gated.
+    assert mod._is_excluded("backend/src/farna/settings.py") is False
+
+
+def test_packaging_tree_is_excluded_from_the_gate():
+    """``packaging/`` is a separate distribution outside the backend
+    ``--cov=src/farna`` scan, so nothing under it is ever measured.
+
+    Regression for merge-train run 49535733142: the run failed its changed-lines
+    gate at 49.1% because
+    ``packaging/farna-verifier/src/farna_verifier/_verify.py`` (27 unmeasured
+    lines, added by PR #4363) is a generated byte-for-byte mirror of
+    ``scripts/verify_evidence_pack.py`` that never reaches ``coverage.xml``. The
+    verifier package therefore has no changed-lines coverage gate.
+    """
+    assert mod._is_excluded("packaging/farna-verifier/src/farna_verifier/_verify.py") is True
+    assert "packaging/**" in mod._EXCLUDE_PATTERNS
+    # Real production source must still be gated.
+    assert mod._is_excluded("backend/src/farna/settings.py") is False
 
 
 def test_changed_production_files_uses_merge_base_range():
@@ -1230,6 +1353,21 @@ def test_excludes_repo_test_and_generated_paths():
         assert mod._is_excluded(path) is True, path
 
     assert mod._is_excluded("frontend/src/components/variants/Foo.vue") is False
+
+
+def test_docs_example_scripts_are_excluded_from_the_gate():
+    """Docs example scripts are illustrations, never instrumented by the scan.
+
+    Regression for PR #4282: ``docs/examples/evidence-pack/generate_sample.py``
+    added 120 executable lines the coverage scan (``pytest --cov=src/farna``)
+    never instruments, so the merge train charged them all as "0% unmeasured"
+    and failed the batch.  Docs examples are the same class as the already
+    excluded ``docs/api/examples/**``; runtime source elsewhere stays gated.
+    """
+    assert mod._is_excluded("docs/examples/evidence-pack/generate_sample.py") is True
+    assert mod._is_excluded("docs/api/examples/full-workflow.py") is True
+    # A production source file is still gated.
+    assert mod._is_excluded("backend/src/farna/api/main.py") is False
 
 
 # ---------------------------------------------------------------------------

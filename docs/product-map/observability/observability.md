@@ -60,11 +60,11 @@ observability exports (OTLP metrics/traces). Surfaces: `/admin/errors`,
 `/admin/errors/:id`, `/settings/observability` (`feat-observability`).
 
 _All three settings pages are hidden from the MVP nav via `visibility:
-private_preview` (the router redirects them to the dashboard unless dev mode is
+unreleased` (the router redirects them to the dashboard unless dev mode is
 on). `/settings/observability` ships with its behavior detail below; Error
 Forwarders (`/settings/error-forwarders`) and Browser Monitoring config
 (`/settings/monitoring`) are deferred from the MVP cut - their routes, views and
-API surfaces ship but stay hidden behind `private_preview`, and their behavior
+API surfaces ship but stay hidden behind `unreleased`, and their behavior
 detail is removed from this tracker, so restore it from git history when
 re-enabling. See FAR-547 (error forwarders) and FAR-543 (browser monitoring)._
 
@@ -239,7 +239,7 @@ re-enabling. See FAR-547 (error forwarders) and FAR-543 (browser monitoring)._
   absent from both this tracker and the manifest registry. Added the OTLP export
   preview endpoint to the observability bullet. Also corrected "deferred
   entirely" for the forwarders / browser-monitoring pages: their routes, views
-  and API surfaces ship, hidden only by `visibility: private_preview`. Mirrored
+  and API surfaces ship, hidden only by `visibility: unreleased`. Mirrored
   the starvation and preview behaviors into the manifest `feat-observability`
   registry. Product-map architecture suite re-run green.
 - 2026-10-08: **Improve Architecture product-map walk** – closed the untracked

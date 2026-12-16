@@ -869,9 +869,8 @@ describe('isReleaseGatedVisibility (FAR-2638)', () => {
     expect(isReleaseGatedVisibility(null)).toBe(true)
   })
 
-  it('gates private_preview and in_dev routes', () => {
-    expect(isReleaseGatedVisibility({ visibility: 'private_preview' })).toBe(true)
-    expect(isReleaseGatedVisibility({ visibility: 'in_dev' })).toBe(true)
+  it('gates an unreleased route', () => {
+    expect(isReleaseGatedVisibility({ visibility: 'unreleased' })).toBe(true)
   })
 
   it('does not gate a public route or one with no visibility', () => {

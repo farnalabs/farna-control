@@ -37,11 +37,19 @@ class TriggersPausedError(RuntimeError):
 
 
 class DeploymentDrainError(TriggersPausedError):
-    """Raised by ``create_run`` when a deployment drain blocks a sandbox run.
+    """Raised by ``create_run`` when a deployment drain refuses an INTERACTIVE sandbox run.
+
+    FAR-3135: only a caller-present origin (``manual``, ``rerun``,
+    ``correction``) is refused this way — the caller can retry after the
+    rollout. A fire-originated run (cron, polling, ongoing, webhook,
+    agent_signal, slack_app_mention) is instead PERSISTED with
+    ``runs.admission_deferred_at`` and dispatched after the drain releases, so
+    a one-shot event is never lost (see
+    ``farna.db.crud.run.DRAIN_DEFERRABLE_TRIGGER_TYPES``).
 
     Subclasses :class:`TriggersPausedError` so every origin that already maps
-    the pause refusal keeps treating a drain as a typed refusal (never an
-    unexpected crash). REST and MCP origins that can distinguish it answer a
+    the pause refusal keeps treating a drain refusal as a typed refusal (never
+    an unexpected crash). REST and MCP origins that can distinguish it answer a
     drain-specific 409 / branchable error envelope, because the drain is an
     operator deploy control and not the org-wide pause kill-switch.
     """
@@ -94,7 +102,7 @@ class RateLimitConflictError(RuntimeError):
 
 
 # Skip ``reason`` every BACKGROUND fire origin returns when the pipeline-state
-# gate refuses a run (FAR-1528 follow-up): the SAQ cron/polling/ongoing fire
+# gate refuses a run: the SAQ cron/polling/ongoing fire
 # jobs and the agent_signal child-run path translate the refusal into a quiet
 # typed skip instead of letting it escape as a job error. Deliberately a
 # DIFFERENT value from ``PAUSE_SKIP_REASON`` (``"triggers_paused"``, in
@@ -106,7 +114,7 @@ PIPELINE_NOT_RUNNABLE_SKIP_REASON = "pipeline_not_runnable"
 
 
 class PipelineNotRunnableError(RuntimeError):
-    """Raised by ``create_run`` when the pipeline's lifecycle state refuses a run (FAR-1528).
+    """Raised by ``create_run`` when the pipeline's lifecycle state refuses a run.
 
     The pipeline-state gate sits in ``create_run`` — the SINGLE choke point
     every run origin converges on (REST manual trigger + rerun, MCP
@@ -116,7 +124,7 @@ class PipelineNotRunnableError(RuntimeError):
 
     * ``"archived"`` — ``pipelines.archived_at IS NOT NULL``
     * ``"deleted"``  — ``pipelines.deleted_at IS NOT NULL`` (soft delete)
-    * ``"paused"``   — ``pipelines.run_enabled = FALSE`` (FAR-1530: present
+    * ``"paused"``   — ``pipelines.run_enabled = FALSE`` (present
       and visible but non-executing; the cause rides in ``run_disabled_reason``
       / ``run_disabled_at``, but the gate refuses on the STATE alone)
 

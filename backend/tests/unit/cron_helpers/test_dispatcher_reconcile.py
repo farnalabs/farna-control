@@ -212,6 +212,7 @@ def _run_row(
     retry_policy: Any = None,
     trigger_id: uuid.UUID | None = None,
     execution_attempt_count: int | None = None,
+    admission_deferred_at: Any = None,
 ) -> SimpleNamespace:
     heartbeat = datetime.now(UTC) - timedelta(minutes=30) if stale else datetime.now(UTC)
     if dispatched_minutes_ago is not None:
@@ -235,6 +236,9 @@ def _run_row(
         node_token_usage=None if nodeless else {},
         outputs_absent=nodeless,
         checkpoints_absent=nodeless,
+        # FAR-3135: the reconcile SELECT carries ``admission_deferred_at`` so
+        # the drain hold can outrank the capacity deferral below.
+        admission_deferred_at=admission_deferred_at,
         # FAR-1649: the real reconcile SELECT carries ``dispatch_phase``; the
         # row recheck fails closed on a row source that omits the column, so
         # this fixture simulates the product's actual row shape.
@@ -352,6 +356,9 @@ async def _run_reconcile(
         # asyncpg engine; patch it so a unit test never needs Postgres.
         stack.enter_context(patch.object(ch, "_emit_terminal_run_telemetry", new_callable=AsyncMock))
         attribute_age_gate = stack.enter_context(patch.object(ch, "_attribute_age_gate_derived_cost", new_callable=AsyncMock))
+        # FAR-3190: the tail re-drive is patched so a body test never dials a
+        # real engine through it; a wiring test asserts on the returned mock.
+        redrive = stack.enter_context(patch.object(ch, "_redrive_pending_expiry_evidence", new_callable=AsyncMock))
         if capacity_free is False:
             stack.enter_context(patch("farna.db.crud.run.count_active_runs_for_pipeline", new_callable=AsyncMock, return_value=5))
         else:
@@ -360,6 +367,8 @@ async def _run_reconcile(
 
     session.record_facts = record_facts
     session.attribute_age_gate = attribute_age_gate
+    session.redrive = redrive
+    session.factory = factory
     if terminalizer is not None:
         session.terminalizer = terminalizer
     if terminalizer_missing is not None:
@@ -409,6 +418,31 @@ class TestReconcilePredicateMatrix:
         reenqueue.assert_awaited_once()
         assert reenqueue.await_args.args[3] == "execute_run"
         ingest.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_admission_deferred_row_is_not_capacity_marked(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """FAR-3135: a deploy-drain hold outranks capacity.
+
+        The row is handed to ``dispatch_run`` (the single decision point: it
+        holds it while the drain is active, clears the marker and enqueues once
+        it releases) — the reconcile never stamps a ``pipeline_capacity``
+        marker on it, so a deploy hold is never misreported as a capacity queue.
+        """
+        row = _run_row(
+            RUN_PENDING_UNDISPATCHED,
+            "pending",
+            dispatched=False,
+            admission_deferred_at=datetime.now(UTC),
+        )
+        summary, reenqueue, _ingest, _, _, session = await _run_reconcile(monkeypatch, [row], capacity_free=False)
+
+        assert summary["capacity_deferred"] == 0
+        # No capacity-marking UPDATE was issued (its signature is
+        # ``SET error_code = :code``; the dispatched terminalizers write
+        # ``status=...``). Scanned directly so the assertion does not depend on
+        # classifying every unrelated statement the tick also issued.
+        assert [str(stmt) for stmt, _params in session.executed if "SET error_code = :code" in str(stmt)] == []
+        reenqueue.assert_awaited_once()
 
     @pytest.mark.asyncio
     async def test_pending_undispatched_capacity_full_skipped(self, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -3002,6 +3036,43 @@ class TestHitlReviewExpiryTerminalizerWiring:
                 terminalizer=AsyncMock(return_value=[uuid.uuid4()]),
                 review_expiry=review_expiry,
             )
+
+
+class TestPendingExpiryRedriveWiring:
+    """FAR-3190: the reconcile tick drives the bounded expiry-evidence re-drive.
+
+    These pin the WIRING (the tick calls the hook with the org list and a live
+    budget); the hook's own behaviour is covered in
+    ``test_redrive_pending_expiry_evidence.py``. The harness patches the hook so
+    a body test never dials a real engine through it.
+    """
+
+    @pytest.mark.asyncio
+    async def test_redrive_called_once_per_org_with_a_live_budget(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        _summary, _reenqueue, _ingest, _redis, _awaiting, session = await _run_reconcile(monkeypatch, [])
+
+        session.redrive.assert_awaited_once()
+        args = session.redrive.await_args
+        # The body's OWN factory (not a fresh real engine), the org list, and a
+        # live budget. The factory identity is pinned so the original
+        # wrong-factory defect (calling the re-drive with a different factory)
+        # cannot regress.
+        assert args.args[0] is session.factory
+        assert args.args[1] == [ORG]
+        assert args.kwargs["budget_seconds"] > 0
+
+    @pytest.mark.asyncio
+    async def test_redrive_runs_even_when_nothing_terminalized(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """The re-drive is independent of this tick's terminalizations."""
+        summary, _reenqueue, _ingest, _redis, _awaiting, session = await _run_reconcile(
+            monkeypatch,
+            [],
+            terminalizer_ids={},
+        )
+
+        assert summary["hitl_review_expired_terminalized"] == 0
+        session.redrive.assert_awaited_once()
+        assert session.redrive.await_args.args[1] == [ORG]
 
 
 class TestTerminalizeHitlReviewMissing:

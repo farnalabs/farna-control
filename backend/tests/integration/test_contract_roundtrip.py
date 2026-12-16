@@ -62,6 +62,7 @@ import time
 import uuid
 from collections.abc import Generator
 from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 from unittest.mock import AsyncMock, patch
@@ -156,7 +157,37 @@ _MINIMAL_GRAPH_NODES = [
 SAMPLED_ROUTES: tuple[dict[str, Any], ...] = (
     {"path": "/api/v1/me", "method": "get", "operation_id": "me_api_v1_me_get"},
     {"path": "/api/v1/auth/me", "method": "get", "operation_id": "me_api_v1_auth_me_get"},
+    {
+        # FAR-3135 added the deferred-admission population to ``deployment_info``.
+        # The endpoint is public and answers 200 on a fresh deployment.
+        "path": "/api/v1/deployment",
+        "method": "get",
+        "operation_id": "deployment_info_api_v1_deployment_get",
+    },
     {"path": "/api/v1/me/settings", "method": "get", "operation_id": "get_user_settings_api_v1_me_settings_get"},
+    {
+        # FAR-3283 added ``get_first_run_readiness``. A fresh org answers 200
+        # with an honest not-ready readiness body, so the live case needs no
+        # seeding beyond the shared admin principal.
+        "path": "/api/v1/onboarding/first-run",
+        "method": "get",
+        "operation_id": "get_first_run_readiness_api_v1_onboarding_first_run_get",
+    },
+    {
+        # FAR-3284 made the status read resolve the caller's own dismissal.
+        # A fresh org answers 200 with the six-action checklist.
+        "path": "/api/v1/onboarding/status",
+        "method": "get",
+        "operation_id": "get_onboarding_status_api_v1_onboarding_status_get",
+    },
+    {
+        # FAR-3284 made dismissal a per-account record. The write sample's
+        # fresh org takes the dismissal and returns ``dismissed: true``.
+        "path": "/api/v1/onboarding/dismiss",
+        "method": "post",
+        "operation_id": "dismiss_onboarding_api_v1_onboarding_dismiss_post",
+        "no_request_body": True,
+    },
     {
         "path": "/api/v1/admin/audit/evidence-pack",
         "method": "get",
@@ -344,6 +375,43 @@ SAMPLED_ROUTES: tuple[dict[str, Any], ...] = (
         "operation_id": "refresh_api_v1_auth_refresh_post",
         "seed": "refresh_session",
         "no_request_body": True,
+        "expected_status": 200,
+    },
+    {
+        # FAR-3323: the admin feature-flag writers. The toggle writes only the
+        # fresh write_org's feature_overrides; the instance-availability write
+        # updates the shared catalog row (available=true is the seeded state, so
+        # the live sample leaves no install-wide kill behind). Both require a
+        # system-admin token, which the sample opts into with ``system_admin``.
+        "path": "/api/v1/admin/feature-flags/{flag_name}",
+        "request_path": "/api/v1/admin/feature-flags/webhook_trigger",
+        "method": "put",
+        "operation_id": "toggle_feature_flag_api_v1_admin_feature_flags__flag_name__put",
+        "request_json": {"enabled": True},
+        "expected_status": 200,
+        "system_admin": True,
+    },
+    {
+        "path": "/api/v1/admin/feature-flags/{flag_name}/instance-availability",
+        "request_path": "/api/v1/admin/feature-flags/eval_system/instance-availability",
+        "method": "put",
+        "operation_id": "set_feature_flag_instance_availability_api_v1_admin_feature_flags__flag_name__instance_availability_put",
+        "request_json": {"available": True},
+        "expected_status": 200,
+        "system_admin": True,
+        "seed_catalog": True,
+    },
+    {
+        # FAR-3325 added the read-only invite-token probe. An unusable token makes
+        # the live call deterministic with no seeding: the terminal ``not_found``
+        # verdict the accept page renders IS the live body, checked against both
+        # the OpenAPI schema and the generated frontend type. The ``valid`` wire
+        # shape (which carries identity) is asserted live, against a real seeded
+        # invitation, by ``test_live_valid_invite_token_reports_the_invited_identity``.
+        "path": "/api/v1/auth/accept-invite/validate",
+        "method": "post",
+        "operation_id": "accept_invite_validate_api_v1_auth_accept_invite_validate_post",
+        "request_json": {"token": "contract-roundtrip-unusable-invite-token"},
         "expected_status": 200,
     },
 )
@@ -737,6 +805,191 @@ CONTRACT_SAMPLED_ROUTES: tuple[dict[str, str], ...] = (
         "method": "post",
         "operation_id": "submit_manual_output_api_v1_runs__run_id__manual__review_id__submit_post",
     },
+    # FAR-3177 retired the inline admin/operator checks onto the central
+    # ``assert_org_role`` comparator. That changed every admin.py route
+    # handler, so the ratchet requires a deterministic round-trip case for
+    # each (wire shapes are unchanged; these pin the existing contract).
+    {
+        "path": "/api/v1/admin/billing/overview",
+        "method": "get",
+        "operation_id": "admin_billing_overview_api_v1_admin_billing_overview_get",
+    },
+    {
+        "path": "/api/v1/admin/dashboard/summary",
+        "method": "get",
+        "operation_id": "admin_dashboard_summary_api_v1_admin_dashboard_summary_get",
+    },
+    {
+        "path": "/api/v1/admin/evals/dashboard",
+        "method": "get",
+        "operation_id": "eval_dashboard_api_v1_admin_evals_dashboard_get",
+    },
+    {
+        "path": "/api/v1/admin/evals/okr-progress/{suite_id}",
+        "method": "get",
+        "operation_id": "okr_progress_api_v1_admin_evals_okr_progress__suite_id__get",
+    },
+    {
+        "path": "/api/v1/admin/evals/regressions",
+        "method": "get",
+        "operation_id": "eval_regressions_api_v1_admin_evals_regressions_get",
+    },
+    {
+        "path": "/api/v1/admin/hitl/overdue",
+        "method": "get",
+        "operation_id": "admin_overdue_hitl_claims_api_v1_admin_hitl_overdue_get",
+    },
+    {
+        "path": "/api/v1/admin/org",
+        "method": "get",
+        "operation_id": "admin_get_org_api_v1_admin_org_get",
+    },
+    {
+        "path": "/api/v1/admin/publishers",
+        "method": "get",
+        "operation_id": "admin_list_publishers_api_v1_admin_publishers_get",
+    },
+    {
+        "path": "/api/v1/admin/runs/retention",
+        "method": "get",
+        "operation_id": "admin_get_retention_api_v1_admin_runs_retention_get",
+    },
+    {
+        "path": "/api/v1/admin/runs/storage",
+        "method": "get",
+        "operation_id": "admin_get_storage_api_v1_admin_runs_storage_get",
+    },
+    {
+        "path": "/api/v1/admin/teams",
+        "method": "get",
+        "operation_id": "admin_list_teams_api_v1_admin_teams_get",
+    },
+    {
+        "path": "/api/v1/admin/users",
+        "method": "get",
+        "operation_id": "admin_list_users_api_v1_admin_users_get",
+    },
+    {
+        "path": "/api/v1/admin/users/invitations",
+        "method": "get",
+        "operation_id": "admin_list_invitations_api_v1_admin_users_invitations_get",
+    },
+    {
+        "path": "/api/v1/admin/org/regenerate-api-key",
+        "method": "post",
+        "operation_id": "admin_regenerate_api_key_api_v1_admin_org_regenerate_api_key_post",
+    },
+    {
+        "path": "/api/v1/admin/publishers",
+        "method": "post",
+        "operation_id": "admin_create_publisher_api_v1_admin_publishers_post",
+    },
+    {
+        "path": "/api/v1/admin/purge",
+        "method": "post",
+        "operation_id": "admin_manual_purge_api_v1_admin_purge_post",
+    },
+    {
+        "path": "/api/v1/admin/purge/runs",
+        "method": "post",
+        "operation_id": "admin_retention_purge_runs_api_v1_admin_purge_runs_post",
+    },
+    {
+        "path": "/api/v1/admin/runs/purge",
+        "method": "post",
+        "operation_id": "admin_purge_stale_runs_api_v1_admin_runs_purge_post",
+    },
+    {
+        "path": "/api/v1/admin/teams",
+        "method": "post",
+        "operation_id": "admin_create_team_api_v1_admin_teams_post",
+    },
+    {
+        "path": "/api/v1/admin/teams/{team_id}/reassign-all",
+        "method": "post",
+        "operation_id": "admin_reassign_all_team_resources_api_v1_admin_teams__team_id__reassign_all_post",
+    },
+    {
+        "path": "/api/v1/admin/users",
+        "method": "post",
+        "operation_id": "admin_create_user_api_v1_admin_users_post",
+    },
+    {
+        "path": "/api/v1/admin/users/invite",
+        "method": "post",
+        "operation_id": "admin_invite_user_api_v1_admin_users_invite_post",
+    },
+    {
+        "path": "/api/v1/admin/users/{user_id}/deactivate",
+        "method": "post",
+        "operation_id": "admin_deactivate_user_api_v1_admin_users__user_id__deactivate_post",
+    },
+    {
+        "path": "/api/v1/admin/users/{user_id}/reactivate",
+        "method": "post",
+        "operation_id": "admin_reactivate_user_api_v1_admin_users__user_id__reactivate_post",
+    },
+    {
+        "path": "/api/v1/admin/users/{user_id}/reset-password",
+        "method": "post",
+        "operation_id": "admin_reset_password_api_v1_admin_users__user_id__reset_password_post",
+    },
+    {
+        "path": "/api/v1/admin/org",
+        "method": "put",
+        "operation_id": "admin_update_org_api_v1_admin_org_put",
+    },
+    {
+        "path": "/api/v1/admin/publishers/{publisher_id}",
+        "method": "put",
+        "operation_id": "admin_update_publisher_api_v1_admin_publishers__publisher_id__put",
+    },
+    {
+        "path": "/api/v1/admin/runs/retention",
+        "method": "put",
+        "operation_id": "admin_update_retention_api_v1_admin_runs_retention_put",
+    },
+    {
+        "path": "/api/v1/admin/teams/{team_id}",
+        "method": "put",
+        "operation_id": "admin_update_team_api_v1_admin_teams__team_id__put",
+    },
+    {
+        "path": "/api/v1/admin/users/{user_id}",
+        "method": "put",
+        "operation_id": "admin_update_user_api_v1_admin_users__user_id__put",
+    },
+    {
+        # FAR-3137 added the opt-in version-notification admin surface. Every
+        # route is system-admin gated and reads/writes persisted ``system_config``
+        # plus optionally fetches/verifies a signed manifest over the network, so
+        # a live call needs seeded config and a running service. The wire shape
+        # of the shared ``UpdateCheckStatusPayload`` is pinned deterministically
+        # against ``SAMPLE_PAYLOADS`` instead.
+        "path": "/api/v1/admin/update-check",
+        "method": "get",
+        "operation_id": "get_update_check_status_api_v1_admin_update_check_get",
+    },
+    {
+        # Same FAR-3137 surface; PUT config writes then reads the status payload.
+        "path": "/api/v1/admin/update-check/config",
+        "method": "put",
+        "operation_id": "set_update_check_config_api_v1_admin_update_check_config_put",
+    },
+    {
+        # Same FAR-3137 surface; POST run fetches+verifies a feed (network) and
+        # returns the status payload.
+        "path": "/api/v1/admin/update-check/run",
+        "method": "post",
+        "operation_id": "run_update_check_api_v1_admin_update_check_run_post",
+    },
+    {
+        # Same FAR-3137 surface; POST import verifies a multipart manifest+signature
+        # upload and returns the status payload.
+        "path": "/api/v1/admin/update-check/import",
+        "method": "post",
+        "operation_id": "import_update_check_manifest_api_v1_admin_update_check_import_post",
+    },
     {
         # FAR-3149 changed ``set_deployment_drain`` (a drain RELEASE now nudges
         # the dispatcher reconcile after the write commits). A live call needs
@@ -746,6 +999,111 @@ CONTRACT_SAMPLED_ROUTES: tuple[dict[str, str], ...] = (
         "path": "/api/v1/deployment/drain",
         "method": "post",
         "operation_id": "set_deployment_drain_api_v1_deployment_drain_post",
+    },
+    # FAR-3177 retired the last grandfathered inline admin gate
+    # (service_accounts.py) onto the central ``assert_org_role`` comparator. That
+    # changed every service-account lifecycle handler, so the ratchet requires a
+    # round-trip case for each. These routes are admin-only and need a seeded
+    # service principal (and its revoked keys for decommission), which a
+    # fixed-sample harness cannot seed without a per-route fixture, so each
+    # success wire shape is pinned deterministically against its named model.
+    {
+        "path": "/api/v1/service-accounts",
+        "method": "get",
+        "operation_id": "list_service_accounts_endpoint_api_v1_service_accounts_get",
+    },
+    {
+        "path": "/api/v1/service-accounts/{service_account_id}",
+        "method": "get",
+        "operation_id": "get_service_account_endpoint_api_v1_service_accounts__service_account_id__get",
+    },
+    {
+        "path": "/api/v1/service-accounts/{service_account_id}",
+        "method": "patch",
+        "operation_id": "update_service_account_endpoint_api_v1_service_accounts__service_account_id__patch",
+    },
+    {
+        "path": "/api/v1/service-accounts",
+        "method": "post",
+        "operation_id": "create_service_account_endpoint_api_v1_service_accounts_post",
+    },
+    {
+        "path": "/api/v1/service-accounts/{service_account_id}/decommission",
+        "method": "post",
+        "operation_id": "decommission_service_account_endpoint_api_v1_service_accounts__service_account_id__decommission_post",
+    },
+    {
+        "path": "/api/v1/service-accounts/{service_account_id}/keys",
+        "method": "post",
+        "operation_id": "create_service_account_key_endpoint_api_v1_service_accounts__service_account_id__keys_post",
+    },
+    # FAR-3311/FAR-3312 routed the org feature-flag governance surface, the
+    # system-admin feature-flag readers and the ``/api/v1/plan`` bootstrap
+    # through the ONE shared flag resolver, so the effective state (and its
+    # ``source``) is composed once instead of per caller. A live call needs a
+    # seeded admin principal plus a persisted org ``feature_overrides`` map (and
+    # an instance system override to prove the composition, plus the caller's
+    # resolved plan context for ``/plan``), which a fixed-sample harness cannot
+    # seed without a per-route fixture, so each success wire shape is pinned
+    # deterministically here against its named model.
+    {
+        "path": "/api/v1/admin/org/feature-flags",
+        "method": "get",
+        "operation_id": "list_org_feature_flags_api_v1_admin_org_feature_flags_get",
+    },
+    {
+        "path": "/api/v1/admin/org/feature-flags/{flag_name}",
+        "method": "put",
+        "operation_id": "set_org_feature_flag_api_v1_admin_org_feature_flags__flag_name__put",
+    },
+    {
+        "path": "/api/v1/admin/org/feature-flags/{flag_name}",
+        "method": "delete",
+        "operation_id": "clear_org_feature_flag_api_v1_admin_org_feature_flags__flag_name__delete",
+    },
+    {
+        "path": "/api/v1/admin/feature-flags",
+        "method": "get",
+        "operation_id": "list_feature_flags_api_v1_admin_feature_flags_get",
+    },
+    {
+        "path": "/api/v1/admin/feature-flags/{flag_name}",
+        "method": "get",
+        "operation_id": "get_feature_flag_api_v1_admin_feature_flags__flag_name__get",
+    },
+    {
+        # FAR-3345 changed both org-override handlers (three-position write and
+        # the canonical position read). They serve an inline ``dict[str, Any]``
+        # body, so pin the wire shape purely deterministically here.
+        "path": "/api/v1/admin/feature-flags/{flag_name}/org-override",
+        "method": "get",
+        "operation_id": "get_org_flag_override_api_v1_admin_feature_flags__flag_name__org_override_get",
+    },
+    {
+        "path": "/api/v1/admin/feature-flags/{flag_name}/org-override",
+        "method": "put",
+        "operation_id": "set_org_flag_override_api_v1_admin_feature_flags__flag_name__org_override_put",
+    },
+    {
+        # FAR-3341 changed ``get_org_mcp_authority`` to compose the flag through
+        # the single resolver. Its response shape is deterministic
+        # (``McpAuthorityResponse``), so pin it here against the named model.
+        "path": "/api/v1/admin/org/mcp-human-linked-hitl-authority",
+        "method": "get",
+        "operation_id": "get_org_mcp_authority_api_v1_admin_org_mcp_human_linked_hitl_authority_get",
+    },
+    {
+        # FAR-3341 changed ``set_org_mcp_authority`` to resolve the PUT response
+        # through the single resolver. Its response shape is deterministic
+        # (``McpAuthorityResponse``), so pin it here against the named model.
+        "path": "/api/v1/admin/org/mcp-human-linked-hitl-authority",
+        "method": "put",
+        "operation_id": "set_org_mcp_authority_api_v1_admin_org_mcp_human_linked_hitl_authority_put",
+    },
+    {
+        "path": "/api/v1/plan",
+        "method": "get",
+        "operation_id": "plan_bootstrap_api_v1_plan_get",
     },
 )
 
@@ -787,7 +1145,31 @@ ALL_SAMPLED_ROUTES: tuple[dict[str, str], ...] = SAMPLED_ROUTES + CONTRACT_SAMPL
 #: A representative, well-formed payload per sampled route. Shared by the
 #: OpenAPI check and the generated-frontend-type check so both contracts are
 #: exercised with the same deterministic shape (no database needed).
+#:
+#: The four FAR-3137 update-check routes all answer with the same
+#: ``UpdateCheckStatusPayload``; the disabled-and-never-run shape carries every
+#: required key (null latest/update_available, empty advisories) so both the
+#: OpenAPI and generated-frontend-type checks validate the full wire shape.
+_UPDATE_CHECK_STATUS_SAMPLE: dict[str, Any] = {
+    "running_version": "1.0.0",
+    "enabled": False,
+    "feed_url": "",
+    "interval_seconds": 86400,
+    "last_check_at": None,
+    "last_check_result": "never",
+    "last_check_error": None,
+    "latest_version": None,
+    "update_available": None,
+    "state": "disabled",
+    "message": "Update check disabled, latest unknown",
+    "advisories": [],
+}
+
 SAMPLE_PAYLOADS: dict[str, Any] = {
+    "/api/v1/admin/update-check": _UPDATE_CHECK_STATUS_SAMPLE,
+    "/api/v1/admin/update-check/config": _UPDATE_CHECK_STATUS_SAMPLE,
+    "/api/v1/admin/update-check/run": _UPDATE_CHECK_STATUS_SAMPLE,
+    "/api/v1/admin/update-check/import": _UPDATE_CHECK_STATUS_SAMPLE,
     # FAR-3072 ``issue_license`` returns the signed key plus its derived claims;
     # a contract-only sample carries every required ``LicenseIssueResponse`` key.
     "/api/v1/admin/license/issue": {
@@ -801,6 +1183,22 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
     # FAR-3149 ``set_deployment_drain`` returns an inline ``{active}`` object;
     # the contract-only sample pins that shape.
     "/api/v1/deployment/drain": {"active": False},
+    # FAR-3135 ``deployment_info`` returns an inline free-form object carrying
+    # the deferred-admission population alongside the build metadata.
+    "/api/v1/deployment": {
+        "version": "1.0.0",
+        "uptime_seconds": 0,
+        "started_at": "2026-01-02T03:04:05+00:00",
+        "python_version": "3.12.0",
+        "environment": "development",
+        "git_sha": "",
+        "git_commit_timestamp": "",
+        "build_timestamp": "",
+        "active_sandbox_runs": 0,
+        "deferred_admission_runs": 0,
+        "deferred_admission_oldest_at": None,
+        "deployment_drain": False,
+    },
     # FAR-3038 first-run setup: the status read's two booleans, and the 201
     # body first-admin creation returns (both deterministic-only samples).
     "/api/v1/setup/status": {"requires_setup": True, "setup_allowed": True},
@@ -860,6 +1258,48 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
         "max_autonomy_level": None,
         "run_context_defaults": None,
     },
+    # FAR-3283 ``get_first_run_readiness`` returns every required
+    # ``FirstRunReadiness`` key: a fresh org with no Docker engine reads an
+    # honest ``not_ready`` runner answer and no completed step.
+    "/api/v1/onboarding/first-run": {
+        "model_backend_configured": False,
+        "pipeline_exists": False,
+        "successful_terminal_run_exists": False,
+        "runner_readiness": {
+            "state": "not_ready",
+            "runner": None,
+            "reason": "No Docker engine endpoint is configured on this deployment, so the bundled runner cannot dispatch.",
+            "fix": "Point FARNA_CONTROL_DOCKER_HOST (or DOCKER_HOST) at a reachable Docker engine, then re-check the Runners page.",
+            "required_for_first_run": False,
+        },
+        "actionable_steps": ["model_backend", "pipeline", "first_run"],
+        "dismissed": False,
+        "should_show": True,
+    },
+    # FAR-3284 ``get_onboarding_status`` returns the six-action checklist and
+    # the caller's own dismissal state.
+    "/api/v1/onboarding/status": {
+        "is_first_run": True,
+        "progress_pct": 16.7,
+        "completed_actions": ["login"],
+        "skipped_actions": [],
+        "dismissed": False,
+        "actions": [
+            {
+                "id": "login",
+                "title": "Log in",
+                "description": "Authenticate to access the platform.",
+                "order": 1,
+                "icon": "log-in",
+                "route": "/login",
+                "completed": True,
+                "skipped": False,
+                "auto_check": True,
+            },
+        ],
+    },
+    # FAR-3284 ``dismiss_onboarding`` returns the caller's dismissal flag.
+    "/api/v1/onboarding/dismiss": {"dismissed": True},
     "/api/v1/me": {
         "user": {"username": "someone"},
         "org": {"org_id": "00000000-0000-0000-0000-000000000001", "org_name": "Org", "settings": {}},
@@ -885,6 +1325,15 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
     "/api/v1/auth/refresh": {
         "access_token": "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJ1c2VyIn0.c2lnbmF0dXJl",
         "token_type": "bearer",
+    },
+    # FAR-3325: the invite-token probe's VALID verdict is the only state that
+    # carries identity, so it is the representative payload the deterministic
+    # checks pin against ``AcceptInviteValidateResponse`` and the generated
+    # frontend type (the unusable states carry ``state`` alone).
+    "post /api/v1/auth/accept-invite/validate": {
+        "state": "valid",
+        "email": "invited@example.com",
+        "organisation_name": "Acme Corp",
     },
     # FAR-3152 ``submit_manual_output`` declares an inline ``{ [key: string]:
     # string }`` 200 body; the success payload is the status and run id.
@@ -1735,6 +2184,188 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
         "created_at": "2026-01-02T03:04:05Z",
         "updated_at": "2026-01-02T03:04:05Z",
     },
+    # FAR-3177 admin route round-trip payloads (required keys + types,
+    # validated against both the OpenAPI schema and the generated frontend
+    # type). Multi-method paths also get a qualified "<method> <path>" key.
+    "/api/v1/admin/billing/overview": {"plan_tier": "", "total_users": 0, "total_teams": 0, "total_pipelines": 0, "total_runs_this_month": 0},  # FAR-3177 admin round-trip
+    "/api/v1/admin/dashboard/summary": {},  # FAR-3177 admin round-trip
+    "/api/v1/admin/evals/dashboard": {"summary": {"total_results": 0, "passed": 0, "failed": 0, "pass_rate": 0, "total_definitions": 0}, "trend": [], "by_type": [], "coverage_gaps": [], "recent_results": []},  # FAR-3177 admin round-trip
+    "/api/v1/admin/evals/okr-progress/{suite_id}": {"suite_id": "", "suite_name": "", "current_score": 0, "pass_threshold": 0, "trend": [], "trend_direction": "", "days_to_target": 0, "breach": False},  # FAR-3177 admin round-trip
+    "/api/v1/admin/evals/regressions": {"alerts": [], "total_regressions": 0, "threshold": 0, "recent_window_ratio": 0, "lookback_days": 0},  # FAR-3177 admin round-trip
+    "/api/v1/admin/hitl/overdue": {"claims": []},  # FAR-3177 admin round-trip
+    "/api/v1/admin/org": {"id": "", "name": "", "slug": "", "created_at": ""},  # FAR-3177 admin round-trip
+    "get /api/v1/admin/org": {"id": "", "name": "", "slug": "", "created_at": ""},
+    "put /api/v1/admin/org": {"id": "", "name": "", "slug": "", "created_at": ""},
+    "/api/v1/admin/publishers": {"items": [], "total": 0, "page": 0, "page_size": 0},  # FAR-3177 admin round-trip
+    "get /api/v1/admin/publishers": {"items": [], "total": 0, "page": 0, "page_size": 0},
+    "post /api/v1/admin/publishers": {"id": "", "name": "", "contact_email": "", "public_key_hex": "", "trust_tier": "", "verified_since": "", "website_url": "", "created_at": "", "updated_at": ""},
+    "/api/v1/admin/runs/retention": {"retention_days": 0},  # FAR-3177 admin round-trip
+    "get /api/v1/admin/runs/retention": {"retention_days": 0},
+    "put /api/v1/admin/runs/retention": {"retention_days": 0},
+    "/api/v1/admin/runs/storage": {"total_runs": 0, "status_breakdown": {}, "estimated_saved_bytes": 0},  # FAR-3177 admin round-trip
+    "/api/v1/admin/teams": {"items": [], "total": 0, "page": 0, "page_size": 0},  # FAR-3177 admin round-trip
+    "get /api/v1/admin/teams": {"items": [], "total": 0, "page": 0, "page_size": 0},
+    "post /api/v1/admin/teams": {"id": "", "name": "", "description": "", "account_id": "", "created_at": ""},
+    "/api/v1/admin/users": {"items": [], "total": 0, "page": 0, "page_size": 0},  # FAR-3177 admin round-trip
+    "get /api/v1/admin/users": {"items": [], "total": 0, "page": 0, "page_size": 0},
+    "post /api/v1/admin/users": {"id": "", "email": "", "display_name": "", "org_role": ""},
+    "/api/v1/admin/users/invitations": {"items": [], "total": 0, "page": 0, "page_size": 0},  # FAR-3177 admin round-trip
+    "/api/v1/admin/org/regenerate-api-key": {},  # FAR-3177 admin round-trip
+    "/api/v1/admin/purge": {},  # FAR-3177 admin round-trip
+    "/api/v1/admin/purge/runs": {},  # FAR-3177 admin round-trip
+    "/api/v1/admin/runs/purge": {"purged_count": 0},  # FAR-3177 admin round-trip
+    "/api/v1/admin/teams/{team_id}/reassign-all": {"reassigned": 0},  # FAR-3177 admin round-trip
+    "/api/v1/admin/users/invite": {"id": "", "invite_url": "", "expires_at": ""},  # FAR-3177 admin round-trip
+    "/api/v1/admin/users/{user_id}/deactivate": {"id": "", "email": "", "display_name": "", "org_role": "", "is_active": False, "auth_provider": "", "created_at": ""},  # FAR-3177 admin round-trip
+    "/api/v1/admin/users/{user_id}/reactivate": {"id": "", "email": "", "display_name": "", "org_role": "", "is_active": False, "auth_provider": "", "created_at": ""},  # FAR-3177 admin round-trip
+    "/api/v1/admin/users/{user_id}/reset-password": {"temporary_password": ""},  # FAR-3177 admin round-trip
+    "/api/v1/admin/publishers/{publisher_id}": {"id": "", "name": "", "contact_email": "", "public_key_hex": "", "trust_tier": "", "verified_since": "", "website_url": "", "created_at": "", "updated_at": ""},  # FAR-3177 admin round-trip
+    "/api/v1/admin/teams/{team_id}": {"id": "", "name": "", "account_id": "", "created_at": "", "member_count": 0, "owned_resource_count": 0, "updated_at": ""},  # FAR-3177 admin round-trip
+    "/api/v1/admin/users/{user_id}": {"id": "", "email": "", "display_name": "", "org_role": "", "is_active": False, "auth_provider": "", "created_at": ""},  # FAR-3177 admin round-trip
+    # FAR-3177 service-account lifecycle round-trip payloads (required keys +
+    # types, validated against both the OpenAPI schema and the generated
+    # frontend type). The list read shares its path with the create POST, so
+    # each also gets a qualified "<method> <path>" key.
+    "/api/v1/service-accounts": {"items": [], "total": 0, "page": 1, "page_size": 20},
+    "get /api/v1/service-accounts": {"items": [], "total": 0, "page": 1, "page_size": 20},
+    "post /api/v1/service-accounts": {
+        "id": "00000000-0000-0000-0000-0000000000c1",
+        "name": "contract-roundtrip-service-account",
+        "kind": "service",
+        "role": "operator",
+        "active": True,
+        "decommissioned_at": None,
+        "created_at": "2026-01-02T03:04:05Z",
+    },
+    "/api/v1/service-accounts/{service_account_id}": {
+        "id": "00000000-0000-0000-0000-0000000000c1",
+        "name": "contract-roundtrip-service-account",
+        "kind": "service",
+        "role": "operator",
+        "active": True,
+        "decommissioned_at": None,
+        "created_at": "2026-01-02T03:04:05Z",
+    },
+    "/api/v1/service-accounts/{service_account_id}/decommission": {
+        "id": "00000000-0000-0000-0000-0000000000c1",
+        "decommissioned_at": "2026-01-02T03:04:05Z",
+        "revoked_keys": 0,
+        "team_memberships_removed": 0,
+    },
+    "/api/v1/service-accounts/{service_account_id}/keys": {
+        "id": "00000000-0000-0000-0000-0000000000c2",
+        "name": "contract-roundtrip-service-key",
+        "role": "operator",
+        "key_value": "mk_contract_roundtrip_key_value",
+        "lookup_prefix": "mk_abc123",
+        "created_at": "2026-01-02T03:04:05Z",
+        "owner_account_id": "00000000-0000-0000-0000-0000000000c1",
+        "scope": "org",
+        "grants": None,
+    },
+    # FAR-3311/FAR-3312 org feature-flag governance + plan bootstrap. The list
+    # read wraps one ``OrgFeatureFlagItem``; the PUT and DELETE share the bare
+    # path key because both serve the same single-item body.
+    "/api/v1/admin/org/feature-flags": {
+        "flags": [
+            {
+                "name": "assistant",
+                "description": "The assistant surface",
+                "enabled": True,
+                "overridden": False,
+                "default": True,
+            }
+        ]
+    },
+    "/api/v1/admin/org/feature-flags/{flag_name}": {
+        "name": "assistant",
+        "description": "The assistant surface",
+        "enabled": True,
+        "overridden": True,
+        "default": True,
+    },
+    # FAR-3341 changed the human-linked MCP HITL authority read and write to
+    # resolve the flag through the single resolver; the wire shape is
+    # ``McpAuthorityResponse``.
+    "/api/v1/admin/org/mcp-human-linked-hitl-authority": {
+        "enabled": False,
+        "overridden": False,
+    },
+    "put /api/v1/admin/org/mcp-human-linked-hitl-authority": {
+        "enabled": True,
+        "overridden": True,
+    },
+    # The system-admin flag readers. Both serve an inline ``dict[str, Any]``
+    # body (no named schema), so the contract-only sample pins the shape the
+    # handler builds. Only the GET is sampled on the ``{flag_name}`` path, so
+    # the bare path key carries the single-flag body the GET serves.
+    "/api/v1/admin/feature-flags": {
+        "license": {"tier": "community", "has_license_key": False, "is_valid": False},
+        "dev_mode": False,
+        "flags": [
+            {
+                "name": "sso",
+                "description": "Single sign-on",
+                "tier": "team",
+                "currently_active": False,
+                "depends_on": None,
+            }
+        ],
+        "would_activate": [
+            {"name": "sso", "description": "Single sign-on", "tier": "team", "depends_on": None},
+        ],
+    },
+    "/api/v1/admin/feature-flags/{flag_name}": {
+        "name": "sso",
+        "description": "Single sign-on",
+        "tier": "team",
+        "currently_active": False,
+        "depends_on": None,
+    },
+    # FAR-3323: the org-toggle PUT shares the ``{flag_name}`` path with the GET
+    # but additionally reports ``overridden``; the instance-availability PUT
+    # returns the named ``InstanceAvailabilityResponse``.
+    "put /api/v1/admin/feature-flags/{flag_name}": {
+        "name": "sso",
+        "description": "Single sign-on",
+        "tier": "team",
+        "currently_active": True,
+        "depends_on": None,
+        "overridden": True,
+    },
+    "/api/v1/admin/feature-flags/{flag_name}/instance-availability": {
+        "name": "sso",
+        "available": True,
+    },
+    # FAR-3345: both org-override handlers serve the same inline two-key body
+    # (legacy boolean + canonical position), so one representative payload pins
+    # the deterministic contract for GET and PUT.
+    "/api/v1/admin/feature-flags/{flag_name}/org-override": {
+        "override": True,
+        "position": "available",
+    },
+    "/api/v1/plan": {
+        "license": {"tier": "community"},
+        "dev_mode": False,
+        "flags": [
+            {
+                "name": "assistant",
+                "description": "The assistant surface",
+                "tier": "community",
+                "currently_active": True,
+                "source": "default",
+            }
+        ],
+        "entitlements": [
+            {
+                "key": "identity",
+                "name": "Identity",
+                "description": "Single sign-on and user lifecycle",
+                "granted": True,
+                "flags": ["assistant"],
+            }
+        ],
+    },
 }
 
 
@@ -2289,9 +2920,38 @@ def api_inventory() -> list[ApiRoute]:
     return sorted(routes)
 
 
+#: Routes that are machine-only and gated OUT of the generated frontend client.
+#: SCIM 2.0 is mounted only when ``FARNA_CONTROL_SCIM_ENABLED`` is set, so it is
+#: absent from ``schema.ts`` (the generator leaves the feature off). It has no
+#: frontend type, so it cannot have a SAMPLED / CONTRACT / SHAPED round-trip
+#: case - every one of those requires a generated frontend response type. These
+#: routes are therefore a documented, structurally-guarded exemption rather than
+#: a silent gap: ``test_machine_only_routes_are_absent_from_the_frontend_schema``
+#: fails if any of them ever appears in ``schema.ts`` (forcing a real case) or
+#: if a non-SCIM route is added here.
+MACHINE_ONLY_ROUTES: frozenset[str] = frozenset(
+    {
+        "delete /scim/v2/Groups/{group_id}",
+        "delete /scim/v2/Users/{user_id}",
+        "get /scim/v2/Groups",
+        "get /scim/v2/Groups/{group_id}",
+        "get /scim/v2/ServiceProviderConfig",
+        "get /scim/v2/Users",
+        "get /scim/v2/Users/{user_id}",
+        "patch /scim/v2/Groups/{group_id}",
+        "patch /scim/v2/Users/{user_id}",
+        "post /scim/v2/Groups",
+        "post /scim/v2/Users",
+        "put /scim/v2/Groups/{group_id}",
+        "put /scim/v2/Users/{user_id}",
+    }
+)
+
+
 def _covered_route_ids() -> set[str]:
-    """Route ids the ratchet treats as covered (live, contract-only, refusal, shaped)."""
-    return {f"{sample['method'].lower()} {sample['path']}" for sample in (*ALL_SAMPLED_ROUTES, *REFUSAL_SAMPLED_ROUTES, *SHAPED_SAMPLED_ROUTES)}
+    """Route ids the ratchet treats as covered (live, contract-only, refusal, shaped, machine-only)."""
+    declared = {f"{sample['method'].lower()} {sample['path']}" for sample in (*ALL_SAMPLED_ROUTES, *REFUSAL_SAMPLED_ROUTES, *SHAPED_SAMPLED_ROUTES)}
+    return declared | set(MACHINE_ONLY_ROUTES)
 
 
 def _load_roundtrip_baseline() -> set[str]:
@@ -3048,19 +3708,77 @@ def test_changed_api_routes_are_covered_or_baselined() -> None:
     assert not findings, message
 
 
+def test_machine_only_routes_are_absent_from_the_frontend_schema() -> None:
+    """The machine-only exemption must stay honest and narrow.
+
+    Every exempted route must be a real SCIM route (so the exemption cannot
+    silently absorb an unrelated route) and must be ABSENT from the generated
+    frontend schema ``schema.ts`` (the generator leaves SCIM off). If SCIM is
+    ever advertised to the frontend client, its operation appears in
+    ``schema.ts`` and this test fails - forcing a real round-trip case instead
+    of leaving a stale exemption.
+    """
+    from farna.api.main import app
+
+    app_schema = app.openapi()
+    ts_text = _frontend_schema_text()
+    inventory = {route.route_id for route in api_inventory()}
+    problems: list[str] = []
+    for route_id in sorted(MACHINE_ONLY_ROUTES):
+        if " /scim/v2/" not in route_id:
+            problems.append(f"{route_id}: machine-only exemption is only for SCIM routes")
+            continue
+        if route_id not in inventory:
+            problems.append(f"{route_id}: machine-only route is not in the live inventory")
+            continue
+        method, path = route_id.split(" ", 1)
+        operation_id = app_schema["paths"][path][method]["operationId"]
+        if _ts_operation_response_type(ts_text, operation_id) is not None:
+            problems.append(f"{route_id}: now has a generated frontend type; give it a real round-trip case and drop the exemption")
+    assert not problems, "\n".join(problems)
+
+
 # ---------------------------------------------------------------------------
 # Live round-trip
 # ---------------------------------------------------------------------------
-def _token(org_id: uuid.UUID, user_id: uuid.UUID) -> str:
+def _token(org_id: uuid.UUID, user_id: uuid.UUID, *, is_system_admin: bool = False) -> str:
     return create_access_token(
         subject=f"user-{user_id.hex[:8]}",
         secret_key=_VALID_32,
         organisation_id=str(org_id),
         account_id=str(user_id),
         org_role="admin",
-        is_system_admin=False,
+        is_system_admin=is_system_admin,
         client_kind="browser",
     )
+
+
+async def _seed_feature_flag_catalog(engine: Any) -> None:
+    """Materialise the boot-seed feature-flag catalog in the integration DB.
+
+    ``integration_client`` builds the ASGI app without its startup lifespan, so
+    ``_seed_tier_catalog`` never runs; the instance-availability route writes a
+    catalog row and a live round-trip therefore needs the rows present. Mirrors
+    the boot seed: tiers are insert-only and flags reconcile the code columns
+    WITHOUT overwriting the per-install ``is_active`` kill switch.
+    """
+    from farna.core.seed_data.catalog import FLAGS, TIERS
+
+    async with engine.begin() as conn:
+        for tier in TIERS:
+            await conn.execute(
+                text("INSERT INTO tier_catalog (tier_id, label, rank, requires_license, description) VALUES (:tier_id, :label, :rank, :requires_license, :description) ON CONFLICT (tier_id) DO NOTHING"),
+                tier,
+            )
+        for flag in FLAGS:
+            params = {
+                **flag,
+                "depends_on": json.dumps(flag["depends_on"]) if flag["depends_on"] is not None else None,
+            }
+            await conn.execute(
+                text("INSERT INTO feature_flag_catalog (name, description, tier_id, depends_on, is_active) VALUES (:name, :description, :tier_id, :depends_on, true) ON CONFLICT (name) DO UPDATE SET description = EXCLUDED.description, tier_id = EXCLUDED.tier_id, depends_on = EXCLUDED.depends_on"),
+                params,
+            )
 
 
 async def _seed_template_primitive(engine: Any, org_id: uuid.UUID, account_id: uuid.UUID) -> uuid.UUID:
@@ -3316,11 +4034,13 @@ async def test_live_response_matches_openapi_and_generated_type(
     else:
         org_id, account_id = write_org
 
+    if sample.get("seed_catalog"):
+        await _seed_feature_flag_catalog(db_engine)
     if sample.get("seed_template"):
         template_id = await _seed_template_primitive(db_engine, org_id, account_id)
         url = sample["path"].replace("{primitive_id}", str(template_id)).replace("{template_id}", str(template_id))
 
-    headers = {"Authorization": f"Bearer {_token(org_id, account_id)}"}
+    headers = {"Authorization": f"Bearer {_token(org_id, account_id, is_system_admin=bool(sample.get('system_admin')))}"}
     if "{profile_id}" in url:
         # A write route whose path names an existing row needs one. Create it
         # through the same real API in the same fresh org, so the seeding path
@@ -3432,6 +4152,58 @@ async def test_live_response_matches_openapi_and_generated_type(
         assert principal.is_system_admin is False, "the sample account is not a system admin"
 
 
+async def test_live_valid_invite_token_reports_the_invited_identity(
+    integration_client: AsyncClient,
+    db_engine: Any,
+    test_org: uuid.UUID,
+    test_user: uuid.UUID,
+) -> None:
+    """The probe's ``valid`` wire shape, from a REAL seeded invitation.
+
+    The unit tests mock the session, so they cannot prove the live body: that the
+    verdict, the invited email and the inviting organisation's name all survive
+    the bootstrap-scoped reads and the ``exclude_none`` serialisation, and that
+    probing left the invitation redeemable (it is READ-ONLY). The terminal
+    states' wire shape is the live ``SAMPLED_ROUTES`` case for the same path; the
+    unusable one is pinned exactly here too, because "no identity leak" is a
+    claim about ABSENT keys that a schema check cannot make.
+    """
+    from farna.db.crud.invitations import hash_invitation_token
+
+    token = f"contract-roundtrip-live-invite-{uuid.uuid4().hex}"
+    invitation_id = uuid.uuid4()
+    async with db_engine.connect() as conn, conn.begin():
+        org_name = (await conn.execute(text("SELECT name FROM organisations WHERE id = :id"), {"id": str(test_org)})).scalar_one()
+        await conn.execute(
+            text(
+                "INSERT INTO invitations (id, organisation_id, email, display_name, org_role, token_hash, invited_by, expires_at) VALUES (:id, :oid, :email, :name, 'runner', :hash, :by, :exp)",
+            ),
+            {
+                "id": str(invitation_id),
+                "oid": str(test_org),
+                "email": "live-invite@example.com",
+                "name": "Live Invite",
+                "hash": hash_invitation_token(token),
+                "by": str(test_user),
+                "exp": datetime.now(UTC) + timedelta(hours=1),
+            },
+        )
+
+    response = await integration_client.post("/api/v1/auth/accept-invite/validate", json={"token": token})
+
+    assert response.status_code == 200, response.text
+    assert response.json() == {"state": "valid", "email": "live-invite@example.com", "organisation_name": org_name}
+
+    # The probe must not have consumed what it only inspected.
+    async with db_engine.connect() as conn:
+        consumed_at = (await conn.execute(text("SELECT consumed_at FROM invitations WHERE id = :id"), {"id": str(invitation_id)})).scalar_one()
+    assert consumed_at is None, "the read-only probe consumed the invitation it inspected"
+
+    unusable = await integration_client.post("/api/v1/auth/accept-invite/validate", json={"token": f"unusable-{uuid.uuid4().hex}"})
+    assert unusable.status_code == 200, unusable.text
+    assert unusable.json() == {"state": "not_found"}, "an unusable token must not disclose the invited identity"
+
+
 async def test_verification_key_not_configured_is_a_rendered_problem_detail(
     integration_client: AsyncClient,
     test_org: uuid.UUID,
@@ -3498,6 +4270,39 @@ SHAPED_SAMPLED_ROUTES: tuple[dict[str, Any], ...] = (
         "operation_id": "delete_user_skill_api_v1_me_assistant_skills__skill_id__delete",
         "response_shape": "empty",
         "seed": "user_skill",
+    },
+    {
+        # FAR-3177 changed this admin DELETE handler; it answers 204 with no
+        # body, so it is a shaped ``empty`` case. The live case seeds the row
+        # through the same real API first (``seed``).
+        "path": "/api/v1/admin/publishers/{publisher_id}",
+        "request_path": "/api/v1/admin/publishers/{publisher_id}",
+        "method": "delete",
+        "operation_id": "admin_delete_publisher_api_v1_admin_publishers__publisher_id__delete",
+        "response_shape": "empty",
+        "seed": "admin_publisher",
+    },
+    {
+        # FAR-3177 changed this admin DELETE handler; it answers 204 with no
+        # body, so it is a shaped ``empty`` case. The live case seeds the row
+        # through the same real API first (``seed``).
+        "path": "/api/v1/admin/teams/{team_id}",
+        "request_path": "/api/v1/admin/teams/{team_id}",
+        "method": "delete",
+        "operation_id": "admin_delete_team_api_v1_admin_teams__team_id__delete",
+        "response_shape": "empty",
+        "seed": "admin_team",
+    },
+    {
+        # FAR-3177 changed this admin DELETE handler; it answers 204 with no
+        # body, so it is a shaped ``empty`` case. The live case seeds the row
+        # through the same real API first (``seed``).
+        "path": "/api/v1/admin/users/invitations/{invitation_id}",
+        "request_path": "/api/v1/admin/users/invitations/{invitation_id}",
+        "method": "delete",
+        "operation_id": "admin_revoke_invitation_api_v1_admin_users_invitations__invitation_id__delete",
+        "response_shape": "empty",
+        "seed": "admin_invitation",
     },
 )
 
@@ -3957,6 +4762,30 @@ async def test_live_shaped_response_matches_its_contract(
         )
         assert seeded.status_code == 201, f"seed POST /api/v1/me/assistant/skills -> {seeded.status_code}: {seeded.text}"
         url = url.replace("{skill_id}", seeded.json()["id"])
+    elif sample.get("seed") == "admin_publisher":
+        seeded = await integration_client.post(
+            "/api/v1/admin/publishers",
+            json={"name": f"contract-publisher-{uuid.uuid4().hex[:8]}", "public_key_hex": uuid.uuid4().hex + uuid.uuid4().hex},
+            headers=headers,
+        )
+        assert seeded.status_code == 201, f"seed POST /api/v1/admin/publishers -> {seeded.status_code}: {seeded.text}"
+        url = url.replace("{publisher_id}", seeded.json()["id"])
+    elif sample.get("seed") == "admin_team":
+        seeded = await integration_client.post(
+            "/api/v1/admin/teams",
+            json={"name": f"contract-team-{uuid.uuid4().hex[:8]}"},
+            headers=headers,
+        )
+        assert seeded.status_code == 201, f"seed POST /api/v1/admin/teams -> {seeded.status_code}: {seeded.text}"
+        url = url.replace("{team_id}", seeded.json()["id"])
+    elif sample.get("seed") == "admin_invitation":
+        seeded = await integration_client.post(
+            "/api/v1/admin/users/invite",
+            json={"email": f"contract-invite-{uuid.uuid4().hex[:8]}@example.com", "display_name": "Contract Invite", "org_role": "runner"},
+            headers=headers,
+        )
+        assert seeded.status_code == 201, f"seed POST /api/v1/admin/users/invite -> {seeded.status_code}: {seeded.text}"
+        url = url.replace("{invitation_id}", seeded.json()["id"])
     body = {"json": sample["request_json"]} if "request_json" in sample else {}
     response = await integration_client.request(sample["method"].upper(), url, headers=headers, **body)
 

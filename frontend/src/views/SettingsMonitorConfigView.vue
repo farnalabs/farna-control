@@ -118,6 +118,10 @@ import { formatApiError } from '../lib/api/formatError'
 import { getErrorTracker } from '../lib/error-tracking'
 import { loadBackends } from '../monitor'
 import type { MonitorConfig } from '../monitor/types'
+import type { components } from '../lib/api/schema'
+
+type MonitorConfigResponse = components['schemas']['MonitorConfigResponse']
+type MonitorConfigUpdate = components['schemas']['MonitorConfigUpdate']
 import PageHeader from '../components/shared/PageHeader.vue'
 import Notice from '../components/shared/Notice.vue'
 import DataCard from '../components/ui/DataCard.vue'
@@ -214,7 +218,7 @@ const { loading, load, error } = useDataFetch(
       console.warn("[SettingsMonitorConfigView] Failed to load monitor config:", res.error)
     }
     if (res.data) {
-      fromApiPayload(res.data as Record<string, any>)
+      fromApiPayload(res.data)
     }
     return res
   },
@@ -278,20 +282,30 @@ function toMonitorConfig(): MonitorConfig {
   }
 }
 
-function toApiPayload() {
+function toApiPayload(): MonitorConfigUpdate {
   const { activeKeys, perBackend } = collectEnabledBackends()
-  return { backends: activeKeys, ...perBackend }
+  return {
+    backends: activeKeys,
+    sentry: perBackend.sentry,
+    datadog_rum: perBackend.datadog_rum,
+    grafana_faro: perBackend.grafana_faro,
+  }
 }
 
-function fromApiPayload(data: Record<string, any>) {
+function fromApiPayload(data: MonitorConfigResponse) {
   const activeBackends: string[] = data.backends ?? ['builtin']
+  const backendConfigs: Record<string, { [key: string]: unknown } | null | undefined> = {
+    sentry: data.sentry,
+    datadog_rum: data.datadog_rum,
+    grafana_faro: data.grafana_faro,
+  }
 
   for (const b of backendForms) {
     const apiKey = b.key === 'datadog_rum' ? 'datadog_rum' : b.key
     b.enabled = activeBackends.includes(apiKey) || (b.key === 'builtin' && activeBackends.length === 0)
 
     if (b.key !== 'builtin') {
-      const cfg = data[apiKey] as Record<string, string> | undefined
+      const cfg = backendConfigs[apiKey] as Record<string, string> | undefined
       for (const f of b.fields) {
         f.value = cfg?.[f.key] ?? ''
         f.revealed = false
@@ -306,7 +320,7 @@ async function save() {
   saving.value = true
   try {
     const apiPayload = toApiPayload()
-    const res = await api.PUT('/api/v1/admin/monitor-config', { body: apiPayload as any })
+    const res = await api.PUT('/api/v1/admin/monitor-config', { body: apiPayload })
     if (res.error) {
       showFlash(`${t('common.failed_to_save')}: ${formatApiError(res.error)}`, 'error')
       return
@@ -319,7 +333,7 @@ async function save() {
       tracker.reloadBackends(activeBackends)
     }
 
-    fromApiPayload(res.data as Record<string, any>)
+    fromApiPayload(res.data as MonitorConfigResponse)
     showFlash(t('common.configuration_saved'), 'success')
   } catch (e) {
     showFlash(`${t('common.failed_to_save')}: ${formatApiError(e)}`, 'error')

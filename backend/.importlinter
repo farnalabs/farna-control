@@ -12,7 +12,10 @@ forbidden_modules =
 ignore_imports =
     farna.api.main -> farna.core.pipeline_engine.modulo_saver
     farna.api.routes.runs -> farna.core.dispatch
-    farna.api.routes.runs -> farna.core.trigger_engine
+    # The run-admission use case (trigger rate limiting included) moved out of
+    # the route module into the run-start application service, so the
+    # trigger_engine seam is now reached from the facade rather than the route.
+    farna.api.services.run_application -> farna.core.trigger_engine
     farna.api.routes.hitl -> farna.core.pipeline_engine.executor
     farna.api.routes.webhooks -> farna.core.dispatch
     farna.api.routes.webhooks -> farna.core.trigger_engine
@@ -395,3 +398,24 @@ allowed_importers =
     farna.support
 broken_contract_guidance =
     Add a deliberate consumer package to this contract before importing farna.util from a new top-level package. Keep farna.util dependency-free so it remains a safe shared leaf.
+
+[importlinter:contract:core-imports-no-adapters]
+name = Core controller imports no adapter (ARCH-01)
+type = forbidden
+source_modules =
+    farna.core
+forbidden_modules =
+    farna.adapters
+allow_indirect_imports = False
+broken_contract_guidance =
+    Depend on the port contract in farna.ports and the capability decision in farna.core.controller. Only farna.composition_root may import farna.adapters.
+
+[importlinter:contract:adapters-imported-only-by-composition-root]
+name = Concrete adapters are imported only by the composition root (ARCH-01)
+type = protected
+protected_modules =
+    farna.adapters
+allowed_importers =
+    farna.composition_root
+broken_contract_guidance =
+    Move adapter selection and assembly into farna.composition_root and depend on a port contract elsewhere.

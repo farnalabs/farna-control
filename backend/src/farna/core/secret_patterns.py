@@ -38,6 +38,92 @@ from typing import Any
 # The DOM-safe mask returned for any redacted value.
 SENSITIVE_VALUE_MASK = "\u2022\u2022\u2022\u2022\u2022\u2022"
 
+# ---------------------------------------------------------------------------
+# Corrupted credential-mask detection
+# ---------------------------------------------------------------------------
+# The mask is exactly six U+2022 BULLET codepoints. Mask detection elsewhere
+# (``_is_masked_echo`` / ``find_mask_sentinel_values``) is the EXACT canonical
+# substring test, so a mask whose codepoints changed in transit no longer
+# matches and — under a full-replace write — would be accepted as a genuine
+# caller value and overwrite the stored secret with garbage. These constants and
+# :func:`is_corrupted_mask_echo` recognise that corrupted class so the write
+# path can fail closed instead.
+
+#: The single codepoint the credential mask is built from.
+MASK_BULLET = "\u2022"
+#: What a lossy decode substitutes for a bullet (Unicode replacement character).
+MASK_REPLACEMENT_CHAR = "\ufffd"
+#: Recognised mojibake renderings of U+2022's UTF-8 bytes (``E2 80 A2``) read back
+#: through a legacy code page: cp1252 -> ``'â€¢'`` (U+00E2 U+20AC U+00A2),
+#: latin-1 -> ``'â\\x80¢'`` (U+00E2 U+0080 U+00A2). A genuine credential never
+#: contains either sequence, so their presence is unambiguous corruption.
+MASK_MOJIBAKE_SEQUENCES: tuple[str, ...] = ("\u00e2\u20ac\u00a2", "\u00e2\u0080\u00a2")
+#: A RUN of this many consecutive mask glyphs (U+2022 / U+FFFD) is the smallest
+#: recognisable (truncated) mask. The real mask is SIX contiguous bullets, so a
+#: corrupted six-glyph mask still carries a long run; ordinary prose (a markdown
+#: list ``"• item"``) has runs of one or two.
+CORRUPTED_MASK_RUN_FLOOR = 3
+#: How many non-glyph characters a corrupted mask may carry and still count as
+#: "the mask, not prose". A corrupted mask is the WHOLE value with at most a
+#: codepoint or two altered (``"•••••·"`` — five bullets and a MIDDLE DOT); a
+#: bullet run embedded in real text sits among many other characters and is far
+#: above this bound, so it is preserved (see :func:`is_corrupted_mask_echo`).
+CORRUPTED_MASK_MAX_STRAY_CHARS = 2
+_MASK_GLYPH_RUN = re.compile(rf"[{re.escape(MASK_BULLET)}{re.escape(MASK_REPLACEMENT_CHAR)}]{{{CORRUPTED_MASK_RUN_FLOOR},}}")
+
+
+def _normalise_bullet_mojibake(value: str) -> str:
+    """Replace each recognised U+2022 mojibake sequence with the bullet glyph."""
+    for sequence in MASK_MOJIBAKE_SEQUENCES:
+        value = value.replace(sequence, MASK_BULLET)
+    return value
+
+
+def is_corrupted_mask_echo(value: object) -> bool:
+    """True when *value* IS a corrupted credential mask, NOT a genuine new value.
+
+    Fail-closed guard. The canonical sentinel is exactly
+    :data:`SENSITIVE_VALUE_MASK` (six U+2022 bullets). A mask corrupted in transit
+    — truncated, an altered codepoint, a U+FFFD substitution, or the classic
+    UTF-8 -> legacy code-page mojibake of U+2022 — no longer contains the exact
+    sentinel, so the exact-substring detector treats it as a genuine caller value
+    and, under full-replace semantics, would persist garbage over the stored
+    secret. This predicate recognises that corrupted class, but ONLY when the
+    mask is essentially the WHOLE value:
+
+    - a value that DOES contain the exact canonical sentinel is a legitimate
+      masked echo (the masker embeds it inside wider strings such as
+      ``"Bearer ••••••"``), so it is NOT corrupted and is left for the resolve
+      path;
+    - a value whose whole content is a mask-glyph run (U+2022 / U+FFFD, or a
+      recognised U+2022 mojibake decode) with at most
+      :data:`CORRUPTED_MASK_MAX_STRAY_CHARS` other characters is a corrupted mask
+      (a six-glyph mask that lost or altered a codepoint or two);
+    - a value where the run is embedded in surrounding text (``"Intro\n•••\nOutro"``)
+      is a legitimate text value, NOT a whole-value mask, and is left alone — the
+      guard must never break a read -> write round-trip of an ordinary field such
+      as a ``context_files`` entry;
+    - an empty string, a single bullet, or any bullet-free value is a genuine
+      (possibly empty) caller value and is NOT flagged.
+
+    Requiring the run to be essentially the whole value is what keeps a bullet
+    run inside prose from being mistaken for a corrupted credential mask while
+    still catching every truncated / altered / U+FFFD / mojibake WHOLE mask. The
+    false-positive cost stays near zero: a real credential is neither a mask run
+    nor a value made almost entirely of bullets.
+    """
+    if not isinstance(value, str):
+        return False
+    if not value or SENSITIVE_VALUE_MASK in value:
+        return False
+    normalised = _normalise_bullet_mojibake(value)
+    if _MASK_GLYPH_RUN.search(normalised) is None:
+        return False
+    core = normalised.strip()
+    glyph_count = sum(1 for character in core if character in (MASK_BULLET, MASK_REPLACEMENT_CHAR))
+    return len(core) - glyph_count <= CORRUPTED_MASK_MAX_STRAY_CHARS
+
+
 # Hard cap BEFORE any value-pattern regex runs — bounds the ReDoS surface on the
 # connection-string / private-key patterns (which use nested quantifiers). Mirrors
 # the 5000-char cap in error_codes.py (``runs.error_detail`` is ``Text``), so
@@ -155,14 +241,50 @@ _SENSITIVE_KEY_PATTERNS: frozenset[str] = frozenset(
     }
 )
 
+# Connector credential-FIELD names that carry an OPAQUE credential blob but that
+# no substring pattern above recognises — their spelling ends in ``_data`` /
+# ``_config`` / ``_json`` rather than a credential word. They are declared
+# credential fields by the connector-type registry
+# (``core.library.integrations.definitions``), and their value is an opaque
+# secret the VALUE-pattern tier cannot catch: a base64 kubeconfig (client
+# cert/key/tokens), a base64 Docker config with ``auths``, a service-account
+# JSON with a private key, or a base64 client certificate. Classifying the NAME
+# is what lets the key tier mask them on every read surface (graph read, run
+# snapshot, node-output read, connector config read, workflow export, CLI plan).
+#
+# Deliberately EXACT (normalised full-name) matches, not substrings: the
+# registry also declares identifier fields — ``username``, ``email``,
+# ``auth_mode``, ``in``, ``header_name``, ``query_param_name``,
+# ``registry_username``, ``basic_auth_user`` — which are NOT secrets, and a
+# substring rule (e.g. a bare ``in`` pattern) would mask them and break
+# usability. ``tests/unit/api/test_credential_field_classification.py`` pins
+# both directions: every registry credential field is either classified here
+# (or by a substring pattern) or proven an identifier, and the identifiers stay
+# unmasked.
+SENSITIVE_CREDENTIAL_FIELD_NAMES: frozenset[str] = frozenset(
+    {
+        "kubeconfig_data",
+        "docker_config",
+        "gcp_service_account_json",
+        "client_certificate_data",
+    }
+)
+
 
 def is_sensitive_key(key: str) -> bool:
     """True when a config / parameter KEY name looks credential-shaped.
 
-    Case-insensitive substring match after normalising dashes and spaces to
-    underscores, so ``api-key``, ``api key`` and ``API_KEY`` all match.
+    Two tiers, both case-insensitive after normalising dashes and spaces to
+    underscores (so ``api-key``, ``api key`` and ``API_KEY`` all match):
+
+    - exact credential-FIELD names the connector registry declares
+      (:data:`SENSITIVE_CREDENTIAL_FIELD_NAMES`), whose opaque blob no substring
+      pattern would catch;
+    - a substring match against :data:`_SENSITIVE_KEY_PATTERNS`.
     """
     key_lower = key.lower().replace("-", "_").replace(" ", "_")
+    if key_lower in SENSITIVE_CREDENTIAL_FIELD_NAMES:
+        return True
     return any(pattern in key_lower for pattern in _SENSITIVE_KEY_PATTERNS)
 
 

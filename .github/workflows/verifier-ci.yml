@@ -1,0 +1,67 @@
+# verifier-ci - the unsigned verifier-binary gate for pull requests and pushes
+# to main (FAR-3262).
+#
+# It calls the reusable verifier-binaries.yml workflow with NO signing
+# credentials and require_signing: false, so PR CI stays usable without any
+# secrets and an all-empty platform credential group only warns. Naming no
+# secrets here is NOT the security boundary (a same-repo pull_request workflow
+# can edit its own workflow file); the boundary is the GitHub Environment
+# `verifier-release`, which the verifier release requires an operator to create
+# restricted to the `main` branch with required reviewers (mandatory for a
+# release) and to store the seven Windows/macOS signing credentials in as
+# environment secrets. This workflow names the unprotected `verifier-ci`
+# environment, which holds no secrets, so a PR run can never reach the signing
+# credentials even if it edits this file to name the protected environment: a
+# pull_request ref is not the `main` branch, so the environment's main-branch
+# restriction refuses it.
+name: "Verifier CI"
+
+on:
+  pull_request:
+    paths:
+      - "scripts/verify_evidence_pack.py"
+      - "scripts/build_verifier_binary.py"
+      - "scripts/farna-verifier.spec"
+      - "backend/tests/fixtures/evidence_packs/**"
+      - "backend/tests/unit/scripts/test_build_verifier_binary.py"
+      - ".github/workflows/verifier-binaries.yml"
+      - ".github/workflows/verifier-ci.yml"
+      - ".github/workflows/verifier-release.yml"
+  push:
+    branches:
+      - main
+    paths:
+      - "scripts/verify_evidence_pack.py"
+      - "scripts/build_verifier_binary.py"
+      - "scripts/farna-verifier.spec"
+      - "backend/tests/fixtures/evidence_packs/**"
+      - "backend/tests/unit/scripts/test_build_verifier_binary.py"
+      - ".github/workflows/verifier-binaries.yml"
+      - ".github/workflows/verifier-ci.yml"
+      - ".github/workflows/verifier-release.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  # PR/push runs form their own cancellable group. It is deliberately NOT shared
+  # with verifier-release.yml, whose non-cancellable group a push to main must
+  # never be able to cancel.
+  group: verifier-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  verifier-binaries:
+    name: Build and smoke the verifier binaries (unsigned)
+    uses: ./.github/workflows/verifier-binaries.yml
+    with:
+      ref: ${{ github.ref }}
+      # Unprotected environment that holds no signing secrets; the
+      # `verifier-release` environment the verifier release requires an operator
+      # to create (restricted to the main branch, with required reviewers
+      # mandatory for a release) is the only one carrying credentials and is
+      # named solely by verifier-release.yml.
+      environment: verifier-ci
+      require_signing: false
+    permissions:
+      contents: read
