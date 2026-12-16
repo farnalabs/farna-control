@@ -97,6 +97,40 @@ describe('RunEvidencePackExport', () => {
     wrapper.unmount()
   })
 
+  it('does not show the verifier link before a pack is exported', () => {
+    const wrapper = mount(RunEvidencePackExport)
+
+    expect(wrapper.find('a[href="https://farna.dev/verifier/"]').exists()).toBe(false)
+    wrapper.unmount()
+  })
+
+  it('shows the verifier link in the success state after exporting a pack', async () => {
+    getMock.mockResolvedValue({ data: PACK, error: undefined })
+    const wrapper = mount(RunEvidencePackExport)
+
+    await exportButton(wrapper).trigger('click')
+    await flushPromises()
+
+    const link = wrapper.find('a[href="https://farna.dev/verifier/"]')
+    expect(link.exists()).toBe(true)
+    expect(link.attributes('href')).toBe('https://farna.dev/verifier/')
+    expect(link.attributes('target')).toBe('_blank')
+    expect(link.attributes('rel')).toBe('noopener noreferrer')
+    expect(link.text()).toContain('Verify the exported pack')
+    wrapper.unmount()
+  })
+
+  it('does not show the verifier link when the export fails', async () => {
+    getMock.mockResolvedValue({ data: null, error: { detail: 'boom' }, response: { status: 500 } })
+    const wrapper = mount(RunEvidencePackExport)
+
+    await exportButton(wrapper).trigger('click')
+    await flushPromises()
+
+    expect(wrapper.find('a[href="https://farna.dev/verifier/"]').exists()).toBe(false)
+    wrapper.unmount()
+  })
+
   it('downloads the verification key on success', async () => {
     getMock.mockResolvedValue({ data: KEY, error: undefined })
     const wrapper = mount(RunEvidencePackExport)
