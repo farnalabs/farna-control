@@ -3,7 +3,6 @@
     v-model:visible="visible"
     :id="dialogId"
     :modal="true"
-    :draggable="false"
     :closable="false"
     :dismissable-mask="!closeBlocked"
     :close-on-escape="!closeBlocked"

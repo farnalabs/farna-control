@@ -2,7 +2,7 @@
   <Dialog
     v-model:visible="visible"
     :modal="modal"
-    :draggable="draggable"
+    :draggable="false"
     v-bind="$attrs"
   >
     <template v-if="$slots.header" #header>
@@ -22,10 +22,8 @@ defineOptions({ inheritAttrs: false })
 
 withDefaults(defineProps<{
   modal?: boolean
-  draggable?: boolean
 }>(), {
   modal: true,
-  draggable: false,
 })
 
 const visible = defineModel<boolean>('visible', { default: false })
