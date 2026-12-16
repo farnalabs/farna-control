@@ -26,11 +26,12 @@ SCOPE (connector-write dedupe): the read-before-write dedupe
 (:func:`read_before_write_suppression`) is wired at TWO distinct decision
 points:
 
-1. **Sandbox single-node transient recovery** — the executor's
+1. **Sandbox per-node transient recovery** — the executor's
    ``_idempotency_gate_ok`` reads the run's ALREADY-LOADED reassembled
    raw-output markers (``run_node_outputs`` marker rows — the store leg) and
-   applies suppression for a ``single_sandbox_node`` graph on the sandbox
-   transient retry.
+   applies suppression for the failing node on the sandbox transient retry;
+   the marker is keyed per node (run_id + node_id), so a sibling node's marker
+   never suppresses a different node.
 2. **Connector-write UNKNOWN recovery** — the connector node's write
    boundary (``make_connector_fn`` → ``_connector_node``) is the
    connector-specific decision point: it consults
@@ -72,7 +73,7 @@ _RUN_REF_RE = re.compile(r"^[A-Za-z0-9_-]+:\d+$")
 # Design record: :func:`read_before_write_suppression` is
 # wired into the connector-write UNKNOWN-recovery path at the connector
 # node's write boundary (see the SCOPE note in the module docstring). The
-# sandbox single-node transient-recovery surface remains wired via the
+# sandbox transient-recovery surface remains wired via the
 # executor's ``_idempotency_gate_ok``. Remaining per-item fan-out key threading
 # is documented in the SCOPE note as an honest gap. New wiring must keep the
 # ``delivery_done is True`` + same-``idempotency_key`` contract — never suppress

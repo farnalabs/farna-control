@@ -207,12 +207,14 @@ route and no in-product UI, so it is tracked here rather than in the manifest
 - [x] The release acceptance matrix proves the operator-visible Compose
       lifecycle: clean install of the old tag, upgrade to the new tag with a
       verified pre-upgrade snapshot, an intentionally broken upgrade (invalid
-      `SECRET_KEY`), the previous image refused by the startup guard on the
-      forward-migrated database (exit 78 and the one `REFUSED:` line), the
-      documented snapshot restore through `compose-restore.sh`, and the previous
-      release started with `compose-rollback.sh` with the data written before
-      the upgrade still present. It runs in an isolated Compose project,
-      records host/image/command/outcome/container-log evidence, redacts secret
+      `SECRET_KEY`), the predecessor's alignment contract on the
+      forward-migrated database (an ADR-072 predecessor boots, skips the
+      migration it does not own and serves the newer schema; a pre-ADR-072
+      image is refused with exit 78 and the one `REFUSED:` line), the documented
+      snapshot restore through `compose-restore.sh`, and the previous release
+      started with `compose-rollback.sh` with the data written before the
+      upgrade still present. It runs in an isolated Compose project, records
+      host/image/command/outcome/container-log evidence, redacts secret
       literals, and tears the project down in a `finally` block.
       (`scripts/verify_compose_upgrade_rollback.py`;
       `test_verify_compose_upgrade_rollback.py::test_build_compose_command_is_project_isolated`,

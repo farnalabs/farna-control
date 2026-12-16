@@ -22,7 +22,7 @@ import logging
 import uuid
 from datetime import UTC, datetime
 
-from sqlalchemy import func, or_, select, text
+from sqlalchemy import ColumnElement, func, select, text
 from sqlalchemy import update as sa_update
 from sqlalchemy.exc import ProgrammingError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -346,14 +346,21 @@ async def scim_list_users(
     session: AsyncSession,
     org_id: uuid.UUID,
     *,
-    filter_str: str | None = None,
+    filter_expression: ColumnElement[bool] | None = None,
     start_index: int = 1,
     count: int = 20,
 ) -> tuple[list[Account], int]:
+    """List the org's SCIM users, optionally narrowed by a parsed filter.
+
+    ``filter_expression`` is a SQLAlchemy predicate produced by the RFC 7644
+    filter parser (``farna.api.scim.filter``) against the fixed attribute
+    allowlist — never a raw string or interpolated SQL. It is applied to BOTH
+    the count and the page so ``totalResults`` and the page agree. ``None``
+    means no filter.
+    """
     conditions = [OrgMembership.organisation_id == org_id]
-    if filter_str:
-        like = f"%{filter_str}%"
-        conditions.append(or_(Account.email.ilike(like), Account.display_name.ilike(like)))
+    if filter_expression is not None:
+        conditions.append(filter_expression)
 
     try:
         count_q = select(func.count()).select_from(OrgMembership).join(Account, Account.id == OrgMembership.account_id).where(*conditions)
@@ -422,14 +429,19 @@ async def scim_list_groups(
     session: AsyncSession,
     org_id: uuid.UUID,
     *,
-    filter_str: str | None = None,
+    filter_expression: ColumnElement[bool] | None = None,
     start_index: int = 1,
     count: int = 20,
 ) -> tuple[list[Team], int]:
+    """List the org's SCIM groups, optionally narrowed by a parsed filter.
+
+    ``filter_expression`` is the RFC 7644 predicate from
+    ``farna.api.scim.filter`` (``displayName`` / ``id``), applied to both the
+    count and the page; ``None`` means no filter.
+    """
     conditions = [Team.organisation_id == org_id, Team.deleted_at.is_(None)]
-    if filter_str:
-        like = f"%{filter_str}%"
-        conditions.append(Team.name.ilike(like))
+    if filter_expression is not None:
+        conditions.append(filter_expression)
 
     try:
         count_q = select(func.count()).select_from(Team).where(*conditions)

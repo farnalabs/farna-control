@@ -177,6 +177,7 @@ class TestTheInstallerCannotBypassThePendingCheck:
         # conditionally, never baked into the single invocation.
         assert 'dump_args=(--data-dir "${DATA_DIR}")' in text
         assert 'dump_args+=(--target-bundle "${bundle_dir}")' in text
+        assert 'dump_args+=(--release "${VERSION_NUM}")' in text
 
     def test_an_old_helper_rejects_the_flag_and_a_new_one_accepts_it(self, tmp_path: Path) -> None:
         """Drive the real argparse contract the probe relies on.

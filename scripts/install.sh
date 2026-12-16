@@ -736,6 +736,13 @@ run_pre_upgrade_dump() {
   if PYTHONPATH="${helper_pythonpath}" \
       "${py}" -m "${module}" --help 2>/dev/null | grep -q -- "--target-bundle"; then
     dump_args+=(--target-bundle "${bundle_dir}")
+    # --target-bundle and --release shipped together (FAR-2667), so a helper
+    # that understands the target bundle also accepts the release token; pass
+    # the release the bundle IS so the skew report names it without inferring
+    # one from a multi-release migration tree.
+    if [[ -n "${VERSION_NUM:-}" ]]; then
+      dump_args+=(--release "${VERSION_NUM}")
+    fi
   else
     info "WARNING: the installed upgrade helper predates --target-bundle; taking a plain --data-dir dump (it cannot detect whether the new bundle migrates, so a snapshot is always taken)."
   fi
