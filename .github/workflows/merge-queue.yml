@@ -1974,8 +1974,39 @@ jobs:
                 echo "::warning::PR #${NUM}: mergeStateStatus is '${MERGE_STATE:-unknown}' after waiting up to ~25s for GitHub to recompute mergeability - attempting the merge anyway (the merge itself is the authority)." ;;
             esac
 
-            if GH_TOKEN="$MERGE_TOKEN" gh pr merge --squash "$NUM" 2>&1; then
-              echo "    PR #$NUM merged --"
+            # Even after the mergeStateStatus poll returns CLEAN, GitHub's
+            # asynchronous mergeability recompute can still reject the very next
+            # `gh pr merge` with "the base branch policy prohibits the merge"
+            # (observed 2026-12-15 on PR #4368 immediately after the status post),
+            # leaving a validated PR open. Retry ONLY that transient refusal,
+            # bounded, with the SAME squash method and SAME MERGE_TOKEN - never
+            # `--admin` and never a bypass. A non-transient refusal fails closed
+            # on its first attempt rather than being retried. A merge is recorded
+            # once, only after the attempt succeeds.
+            MERGE_OUT_FILE=$(mktemp)
+            MERGE_ATTEMPTS=5
+            MERGE_ATTEMPT=0
+            MERGE_OK=false
+            while [ "$MERGE_ATTEMPT" -lt "$MERGE_ATTEMPTS" ]; do
+              MERGE_ATTEMPT=$((MERGE_ATTEMPT + 1))
+              if GH_TOKEN="$MERGE_TOKEN" gh pr merge --squash "$NUM" > "$MERGE_OUT_FILE" 2>&1; then
+                MERGE_OK=true
+                echo "    PR #$NUM merged on attempt ${MERGE_ATTEMPT}/${MERGE_ATTEMPTS} --"
+                break
+              fi
+              echo "    PR #$NUM merge attempt ${MERGE_ATTEMPT}/${MERGE_ATTEMPTS} failed:"
+              sed 's/^/      /' "$MERGE_OUT_FILE"
+              if grep -Eqi 'base branch policy prohibits the merge|not mergeable' "$MERGE_OUT_FILE"; then
+                if [ "$MERGE_ATTEMPT" -lt "$MERGE_ATTEMPTS" ]; then
+                  echo "    PR #$NUM transient not-mergeable refusal immediately after status post - retrying in 5s"
+                  sleep 5
+                fi
+              else
+                echo "    PR #$NUM non-transient merge refusal - not retrying"
+                break
+              fi
+            done
+            if [ "$MERGE_OK" = "true" ]; then
               GH_MERGED="$GH_MERGED $NUM"
               # Delete the source branch after a successful merge (best-effort;
               # never main; never a fork branch; never a branch that is the base
@@ -1992,9 +2023,11 @@ jobs:
                 esac
               fi
             else
-              echo "    PR #$NUM failed to merge via gh -- leaving OPEN for the next train"
+              echo "    PR #$NUM failed to merge via gh after ${MERGE_ATTEMPT} attempt(s) -- leaving OPEN for the next train"
+              echo "::warning::PR #$NUM: squash-merge failed after ${MERGE_ATTEMPT} attempt(s): $(tr '\n' ' ' < "$MERGE_OUT_FILE" | cut -c1-500)"
               FAILED="$FAILED $NUM"
             fi
+            rm -f "$MERGE_OUT_FILE"
           done
           for NUM in $FAILED; do
             RUN_URL="${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"

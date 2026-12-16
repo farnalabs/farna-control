@@ -3565,10 +3565,11 @@ jobs:
       # -----------------------------------------------------------------------
       # FAR-2829: the release flow never deploys the RC. control.farna.dev
       # tracks main, so an RC tag - an ancestor of main - would be a downgrade
-      # there, and the FAR-2659 startup guard correctly refuses it because main
-      # has already migrated the database past the RC's head. Validation does
-      # not need a deployment at all (FAR-2800): rc-validate boots the RC's own
-      # disposable stack and fuzzes that. deploy.yml still accepts
+      # there. Under ADR 072 the alignment guard no longer refuses an older
+      # image on a newer database: it reports the release skew (image behind
+      # the database) and the RC boots and serves without migrating. Validation
+      # does not need a deployment at all (FAR-2800): rc-validate boots the RC's
+      # own disposable stack and fuzzes that. deploy.yml still accepts
       # release_ref/release_sha so a human can deploy a release ref
       # deliberately, but nothing in this workflow invokes it.
       - name: Dispatch rc-validate

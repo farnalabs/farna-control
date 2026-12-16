@@ -7,7 +7,7 @@ code:
   - backend/src/farna/core/policy_decision/
   - backend/src/farna/core/policy_enforcement/
   - backend/src/farna/db/models/policy_decision.py
-  - backend/src/farna/db/migrations/versions/0381_policy_decisions.py
+  - backend/src/farna/db/migrations/versions/0382_policy_decisions.py
 unit-tests:
   - backend/tests/architecture/test_policy_decision_boundary.py
   - backend/tests/integration/test_policy_decision_control_plane.py

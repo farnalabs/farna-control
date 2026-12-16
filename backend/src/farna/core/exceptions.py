@@ -37,11 +37,19 @@ class TriggersPausedError(RuntimeError):
 
 
 class DeploymentDrainError(TriggersPausedError):
-    """Raised by ``create_run`` when a deployment drain blocks a sandbox run.
+    """Raised by ``create_run`` when a deployment drain refuses an INTERACTIVE sandbox run.
+
+    FAR-3135: only a caller-present origin (``manual``, ``rerun``,
+    ``correction``) is refused this way — the caller can retry after the
+    rollout. A fire-originated run (cron, polling, ongoing, webhook,
+    agent_signal, slack_app_mention) is instead PERSISTED with
+    ``runs.admission_deferred_at`` and dispatched after the drain releases, so
+    a one-shot event is never lost (see
+    ``farna.db.crud.run.DRAIN_DEFERRABLE_TRIGGER_TYPES``).
 
     Subclasses :class:`TriggersPausedError` so every origin that already maps
-    the pause refusal keeps treating a drain as a typed refusal (never an
-    unexpected crash). REST and MCP origins that can distinguish it answer a
+    the pause refusal keeps treating a drain refusal as a typed refusal (never
+    an unexpected crash). REST and MCP origins that can distinguish it answer a
     drain-specific 409 / branchable error envelope, because the drain is an
     operator deploy control and not the org-wide pause kill-switch.
     """

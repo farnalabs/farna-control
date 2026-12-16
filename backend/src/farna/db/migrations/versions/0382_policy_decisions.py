@@ -24,7 +24,7 @@ Downgrade
 Drops ``policy_decisions``. **DATA LOSS** for every policy decision recorded
 after this migration.
 
-Revision ID: 0381_policy_decisions
+Revision ID: 0382_policy_decisions
 Revises: 0380_pipeline_create_idempotency
 Create Date: 2026-12-15
 """
@@ -35,8 +35,8 @@ import sqlalchemy as sa
 from alembic import op
 from sqlalchemy.dialects import postgresql
 
-revision: str = "0381_policy_decisions"
-down_revision: str | None = "0380_pipeline_create_idempotency"
+revision: str = "0382_policy_decisions"
+down_revision: str | None = "0381_runs_admission_deferred"
 branch_labels = None
 depends_on = None
 

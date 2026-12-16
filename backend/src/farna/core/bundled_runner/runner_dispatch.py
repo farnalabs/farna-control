@@ -991,14 +991,17 @@ async def _check_idempotency_gate(
     org_id: str,
     node_id: str,
     delivery_sentinel: str | None,
-    single_sandbox_node: bool,
 ) -> dict[str, Any] | None:
     """Guard A: delivery-sentinel idempotency gate (shared with E2B path).
+
+    The marker lookup is per-node (run_id + node_id in the attempt_key), so a
+    node with its own delivery_sentinel consults its OWN marker on any graph
+    shape; a sibling node's marker never matches.
 
     Returns the skip envelope when the node was already delivered, or ``None``
     to continue normal dispatch.
     """
-    if not (delivery_sentinel and single_sandbox_node):
+    if not delivery_sentinel:
         return None
     try:
         from farna.settings import get_settings
@@ -1865,7 +1868,6 @@ async def run_bundled_runner_node(
     context_files: dict[str, str] = config.context_files
     delivery_sentinel: str | None = config.delivery_sentinel
     session_factory = config.session_factory
-    single_sandbox_node = config.single_sandbox_node
     loop_intercept = config.loop_intercept_config
     workspace_inputs: list[dict[str, Any]] = getattr(config, "workspace_inputs", None) or []
     # FAR-899: schema validator mode resolved by the async caller
@@ -1919,7 +1921,6 @@ async def run_bundled_runner_node(
             org_id=org_id,
             node_id=node_id,
             delivery_sentinel=delivery_sentinel,
-            single_sandbox_node=single_sandbox_node,
         )
         if gate_result is not None:
             return gate_result

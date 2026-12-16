@@ -473,7 +473,7 @@ async def test_live_sandbox_agent_llm_mode_runs_under_deny_all(runner_image: str
         },
         "timeout_seconds": 180,
     }
-    config = _build_sandbox_node_config(node_def, session_factory=None, single_sandbox_node=False)
+    config = _build_sandbox_node_config(node_def, session_factory=None)
     state = {
         "run_context": {"input": {"nonce": nonce, "prompt_marker": prompt_marker}},
         "_run_id": str(run_id),

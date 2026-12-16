@@ -423,13 +423,23 @@ class TestScimListUsers:
         assert items == accounts
         assert total == 2
 
-    async def test_filter_applies_search(self, mock_session: AsyncMock) -> None:
-        mock_session.execute = AsyncMock(side_effect=[_count_result(0), _listing_result([])])
+    async def test_filter_expression_applied_to_count_and_page(self, mock_session: AsyncMock) -> None:
+        """FAR-3219: a parsed filter predicate narrows BOTH the count and the page."""
+        accounts = [_make_account(email="alice@example.com")]
+        mock_session.execute = AsyncMock(side_effect=[_count_result(1), _listing_result(accounts)])
         from farna.db.crud.scim import scim_list_users
+        from farna.db.models.account import Account
 
-        items, total = await scim_list_users(mock_session, _ORG_ID, filter_str="ali")
-        assert items == []
-        assert total == 0
+        items, total = await scim_list_users(
+            mock_session,
+            _ORG_ID,
+            filter_expression=Account.email == "alice@example.com",
+        )
+        assert items == accounts
+        assert total == 1
+        count_stmt, page_stmt = (call.args[0] for call in mock_session.execute.call_args_list)
+        assert "accounts.email" in str(count_stmt)
+        assert "accounts.email" in str(page_stmt)
 
     async def test_programming_error_propagates(self, mock_session: AsyncMock, caplog: pytest.LogCaptureFixture) -> None:
         """FAR-3244: a missing migration must NOT look like an empty collection."""
@@ -513,10 +523,19 @@ class TestScimGroupOperations:
         teams = [_make_team(), _make_team(name="B Team")]
         mock_session.execute = AsyncMock(side_effect=[_count_result(2), _listing_result(teams)])
         from farna.db.crud.scim import scim_list_groups
+        from farna.db.models.team import Team
 
-        items, total = await scim_list_groups(mock_session, _ORG_ID, filter_str="team", count=5)
+        items, total = await scim_list_groups(
+            mock_session,
+            _ORG_ID,
+            filter_expression=Team.name == "B Team",
+            count=5,
+        )
         assert items == teams
         assert total == 2
+        count_stmt, page_stmt = (call.args[0] for call in mock_session.execute.call_args_list)
+        assert "teams.name" in str(count_stmt)
+        assert "teams.name" in str(page_stmt)
 
     async def test_list_groups_programming_error(self, mock_session: AsyncMock, caplog: pytest.LogCaptureFixture) -> None:
         """FAR-3244: a missing migration propagates (routes map it to 501)."""
