@@ -1181,7 +1181,14 @@ against an adapter under test, real or fault-injecting fake: capability probe,
 canonical governance-envelope diff, per-field provenance table, fault battery,
 edge battery, captured-wire fixtures and negative controls. Each result records
 the kit contract version, port contract version, adapter digest and manifest
-digest. `ConformanceKitRegistry` stores kit results and gates adapter registration
+digest. The execution-environment conformance projection derives its manifest,
+probe observations, governance envelope, provenance records, fail-closed binding
+fault outcomes, deterministic probe/binding edge outcomes and live manifest/probe
+wire replays from the real `RuntimeProviderAdapter` and its provider; the
+fault-injecting fake starts from a conforming fake provider and injects one
+concrete defect per component, so the kit rejects those components. An adapter
+probe that raises fails closed with an empty observed capability set and a probe
+refusal. `ConformanceKitRegistry` stores kit results and gates adapter registration
 on a stored passing result for the current contract version, adapter digest and
 kit contract version; a changed adapter digest without a fresh passing result is
 refused with `AdapterRegistrationBlockedError`. The composition root builds the

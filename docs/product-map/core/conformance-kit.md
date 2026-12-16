@@ -9,7 +9,7 @@ code:
 unit-tests:
   - backend/tests/unit/core/conformance_kit/test_kit_runner.py
   - backend/tests/unit/core/conformance_kit/test_registration.py
-  - backend/tests/conformance/conformance_kit/test_kit_conformance.py
+  - backend/tests/unit/core/conformance_kit/test_kit_conformance.py
 bdd: []
 depends-on:
   - feat-core-capability-manifest
@@ -22,24 +22,29 @@ status: covered
 The versioned conformance kit runs one component list against every adapter under
 test, real or fault-injecting fake: capability probe, canonical governance-envelope
 diff, per-field provenance table, fault battery, edge battery, captured-wire
-fixtures and negative controls. Each result records the kit contract version, port
-contract version, adapter digest and manifest digest. Adapter registration is gated
-on a stored passing kit result for the current contract version, adapter digest and
-kit contract version; a changed adapter digest without a fresh passing result blocks
-registration with a named error. Infra-only surface with no UI route.
+fixtures and negative controls. The execution-environment projection derives its
+manifest, observed capabilities, governance envelope, provenance records, real
+binding-refusal fault outcomes, probe/binding edge outcomes and live wire replays
+from the real `RuntimeProviderAdapter` and its provider; the fault-injecting fake
+starts from a conforming fake provider and injects one concrete defect per component,
+and the kit rejects those components. Each result records the kit contract version,
+port contract version, adapter digest and manifest digest. Adapter registration is
+gated on a stored passing kit result for the current contract version, adapter digest
+and kit contract version; a changed adapter digest without a fresh passing result
+blocks registration with a named error. Infra-only surface with no UI route.
 
 ## Behaviors
 
 - [x] The kit runner executes the full component list against an adapter under test
       <!-- behaviour: conformance-kit-01 | tests: backend/tests/unit/core/conformance_kit/test_kit_runner.py::test_runner_executes_full_component_list, backend/tests/unit/core/conformance_kit/test_kit_runner.py::test_runner_records_failing_components_and_diagnostics, backend/tests/unit/core/conformance_kit/test_kit_runner.py::test_negative_controls_component_passes_for_reference_adapter -->
 - [x] A real adapter and its fault-injecting fake run the same conformance suite
-      <!-- behaviour: conformance-kit-02 | tests: backend/tests/conformance/conformance_kit/test_kit_conformance.py::test_real_adapter_and_fake_run_the_same_suite -->
+      <!-- behaviour: conformance-kit-02 | tests: backend/tests/unit/core/conformance_kit/test_kit_conformance.py::test_real_adapter_and_fake_run_the_same_suite -->
 - [x] The conformance kit is versioned and its result records the adapter digest and contract version
       <!-- behaviour: conformance-kit-03 | tests: backend/tests/unit/core/conformance_kit/test_kit_runner.py::test_runner_result_digest_changes_with_recorded_result, backend/tests/unit/core/conformance_kit/test_registration.py::test_registration_stores_kit_contract_version_result_and_digest -->
 - [x] Adapter registration requires a stored passing kit result for the current contract version
       <!-- behaviour: conformance-kit-04 | tests: backend/tests/unit/core/conformance_kit/test_registration.py::test_registration_requires_stored_passing_kit_result, backend/tests/unit/core/conformance_kit/test_registration.py::test_registration_requires_complete_and_manifest_matching_kit_result -->
 - [x] Adapter registration stores kit contract version, kit result and adapter digest, and changing the adapter digest without a fresh passing kit result blocks registration
-      <!-- behaviour: conformance-kit-05 | tests: backend/tests/unit/core/conformance_kit/test_registration.py::test_registration_stores_kit_contract_version_result_and_digest, backend/tests/unit/core/conformance_kit/test_registration.py::test_changing_adapter_digest_without_fresh_passing_kit_result_blocks_registration, backend/tests/conformance/conformance_kit/test_kit_conformance.py::test_real_adapter_passing_kit_result_registers_adapter_manifest -->
+      <!-- behaviour: conformance-kit-05 | tests: backend/tests/unit/core/conformance_kit/test_registration.py::test_registration_stores_kit_contract_version_result_and_digest, backend/tests/unit/core/conformance_kit/test_registration.py::test_changing_adapter_digest_without_fresh_passing_kit_result_blocks_registration, backend/tests/unit/core/conformance_kit/test_kit_conformance.py::test_real_adapter_passing_kit_result_registers_adapter_manifest -->
 
 ## Known Gaps
 
@@ -48,4 +53,4 @@ registration with a named error. Infra-only surface with no UI route.
 
 ## QA History
 
-- 2026-12-16: Added the versioned conformance kit runner, component checks, negative-control self-check and adapter registration gate with unit and real-adapter conformance proofs.
+- 2026-12-16: Added the versioned conformance kit runner, component checks, negative-control self-check and adapter registration gate with unit and real-adapter conformance proofs. Real-adapter proofs execute in the CI unit suite and derive their component outputs from the real adapter; the fault-injecting fake injects a concrete defect per component so every faulted component fails the kit.

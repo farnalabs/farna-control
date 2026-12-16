@@ -14,6 +14,7 @@ from farna.core.capability_manifest import (
     contract_reference_manifest,
     port_contract,
 )
+from farna.ports import REFUSAL_MISSING_REQUIRED_CAPABILITY
 
 KIT_CONTRACT_VERSION = CURRENT_KIT_CONTRACT_VERSION
 GOVERNANCE_ENVELOPE_SCHEMA = "farna.governance-envelope/1.0"
@@ -21,7 +22,7 @@ GOVERNANCE_POLICY_DECISIONS = ("allow", "deny")
 GOVERNANCE_AUDIT_EVENTS = ("audit.event.recorded", "audit.policy_decision.recorded")
 GOVERNANCE_PROVENANCE_LABELS = ("observed", "derived", "reported", "unavailable")
 GOVERNANCE_REDACTION_MARKERS = ("redacted", "tombstone")
-MISSING_REQUIRED_CAPABILITY_ERROR_CODE = "capability_manifest.required_capability_missing"
+MISSING_REQUIRED_CAPABILITY_ERROR_CODE = REFUSAL_MISSING_REQUIRED_CAPABILITY
 
 
 class KitComponent(StrEnum):
