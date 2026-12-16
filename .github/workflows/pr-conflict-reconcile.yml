@@ -100,22 +100,22 @@ jobs:
             exit 0
           fi
 
-          # Split into: conflicting+not-draft+not-cannot-fix, then split by manual-delivery
+          # Split into: conflicting+not-draft+not-cant-autofix, then split by manual-delivery
           # PRs WITHOUT manual-delivery → dispatch (cap 5, newest first)
           # PRs WITH manual-delivery → notify (post comment + warning)
-          # PRs with modulo-cannot-fix → skip entirely
+          # PRs with cant-autofix → skip entirely
 
           DISPATCH=$(jq '[.[] |
             select(.mergeable == "CONFLICTING") |
             select(.isDraft == false) |
-            select([.labels // [] | .[].name] | index("modulo-cannot-fix") | not) |
+            select([.labels // [] | .[].name] | index("cant-autofix") | not) |
             select([.labels // [] | .[].name] | index("manual-delivery") | not)
           ] | sort_by(-.number) | .[:5]' /tmp/open_prs.json)
 
           NOTIFY=$(jq '[.[] |
             select(.mergeable == "CONFLICTING") |
             select(.isDraft == false) |
-            select([.labels // [] | .[].name] | index("modulo-cannot-fix") | not) |
+            select([.labels // [] | .[].name] | index("cant-autofix") | not) |
             select([.labels // [] | .[].name] | index("manual-delivery"))
           ] | sort_by(-.number)' /tmp/open_prs.json)
 
@@ -196,7 +196,7 @@ jobs:
             # This mirrors the committer-name signal used in ci.yml's
             # notify-pr-failure FIX_COUNT calculation.
             # Backstop: the Branch Fixer labels unresolvable PRs
-            # "modulo-cannot-fix", which this workflow excludes at the detect
+            # "cant-autofix", which this workflow excludes at the detect
             # step, so re-dispatch is bounded even if the recency check misses.
             FIXER_DATE=$(gh api "/repos/farnalabs/farna-control/pulls/${PR_NUM}/commits?per_page=100" \
               --jq '[.[] | select(.commit.committer.name == "modulo-branch-fixer")] | last | .commit.committer.date // empty' \
