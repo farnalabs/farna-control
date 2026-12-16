@@ -3122,7 +3122,7 @@ async def test_rate_limit_retry_loop_leaves_no_sandbox_behind():
 
     with (
         patch("e2b.AsyncSandbox.create", new=create),
-        patch("farna.core.pipeline_engine.node_runner._SANDBOX_RATE_LIMIT_BASE_BACKOFF_S", 0.001),
+        patch("farna.core.pipeline_engine.sandbox_agent.provisioning._SANDBOX_RATE_LIMIT_BASE_BACKOFF_S", 0.001),
     ):
         result = await fn(_run_state())
 
