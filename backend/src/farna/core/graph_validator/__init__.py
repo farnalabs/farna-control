@@ -2084,23 +2084,49 @@ class GraphValidator:
                 GRAPH_UNKNOWN_TOP_LEVEL_FIELD,
                 f"graph_json contains unknown fields: {sorted(unknown_top)}",
             )
-        for kind, entries, allowed, code in (
-            ("node", graph_json.get("nodes", []), _GRAPH_NODE_FIELDS, GRAPH_UNKNOWN_NODE_FIELD),
-            ("edge", graph_json.get("edges", []), _GRAPH_EDGE_FIELDS, GRAPH_UNKNOWN_EDGE_FIELD),
-        ):
-            if not isinstance(entries, list):
+        GraphValidator._check_unknown_entries(
+            graph_json,
+            result,
+            kind="node",
+            key="nodes",
+            allowed=_GRAPH_NODE_FIELDS,
+            code=GRAPH_UNKNOWN_NODE_FIELD,
+        )
+        GraphValidator._check_unknown_entries(
+            graph_json,
+            result,
+            kind="edge",
+            key="edges",
+            allowed=_GRAPH_EDGE_FIELDS,
+            code=GRAPH_UNKNOWN_EDGE_FIELD,
+        )
+
+    @staticmethod
+    def _check_unknown_entries(
+        graph_json: dict[str, Any],
+        result: ValidationResult,
+        *,
+        kind: str,
+        key: str,
+        allowed: frozenset[str],
+        code: str,
+    ) -> None:
+        """Report unknown fields on every node/edge dict in one graph level."""
+        entries = graph_json.get(key)
+        if not isinstance(entries, list):
+            return
+        for index, entry in enumerate(entries):
+            if not isinstance(entry, dict):
                 continue
-            for index, entry in enumerate(entries):
-                if not isinstance(entry, dict):
-                    continue
-                unknown = {key for key in entry if not key.startswith("_")} - allowed
-                if unknown:
-                    identifier = entry.get("id", index)
-                    result.error(
-                        code,
-                        f"graph_json {kind} {identifier!r} contains unknown fields: {sorted(unknown)}",
-                        node_id=str(identifier) if kind == "node" else None,
-                    )
+            unknown = {name for name in entry if not name.startswith("_")} - allowed
+            if not unknown:
+                continue
+            identifier = entry.get("id", index)
+            result.error(
+                code,
+                f"graph_json {kind} {identifier!r} contains unknown fields: {sorted(unknown)}",
+                node_id=str(identifier) if kind == "node" else None,
+            )
 
     # ------------------------------------------------------------------
     # Topology

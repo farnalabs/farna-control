@@ -85,7 +85,7 @@ async def test_repro_message_names_the_offending_edge_field():
     message = next(i.message for i in result.issues if i.code == "GRAPH_UNKNOWN_EDGE_FIELD")
 
     assert "typo_field" in message
-    assert "edge" in message
+    assert message.startswith("graph_json edge 0 contains unknown fields: ")
 
 
 async def test_unknown_node_field_is_rejected_and_named():
@@ -107,9 +107,12 @@ async def test_unknown_top_level_field_is_rejected():
     graph["typo_field"] = True
 
     result = await _validate(graph)
+    message = next(i.message for i in result.issues if i.code == "GRAPH_UNKNOWN_TOP_LEVEL_FIELD")
 
     assert not result.is_valid
     assert "GRAPH_UNKNOWN_TOP_LEVEL_FIELD" in codes_of(result)
+    assert message.startswith("graph_json contains unknown fields: ")
+    assert "typo_field" in message
 
 
 # ---------------------------------------------------------------------------
@@ -166,6 +169,27 @@ def test_non_dict_edge_entry_is_skipped_without_error():
     result = _check({"nodes": [], "edges": ["not-an-edge"]})
 
     assert not result.issues
+
+
+def test_non_dict_entry_does_not_hide_a_later_unknown_field():
+    result = _check({"nodes": ["not-a-node", {"id": "B", "typo_field": 1}], "edges": []})
+
+    codes = codes_of(result)
+    assert "GRAPH_UNKNOWN_NODE_FIELD" in codes
+
+
+def test_clean_entry_does_not_hide_a_later_unknown_field():
+    result = _check({"nodes": [{"id": "A"}, {"id": "B", "typo_field": 1}], "edges": []})
+
+    codes = codes_of(result)
+    assert "GRAPH_UNKNOWN_NODE_FIELD" in codes
+
+
+def test_non_list_nodes_entry_does_not_hide_an_unknown_edge_field():
+    result = _check({"nodes": ("not-a-list",), "edges": [{"source": "A", "target": "B", "typo": 1}]})
+
+    codes = codes_of(result)
+    assert "GRAPH_UNKNOWN_EDGE_FIELD" in codes
 
 
 def test_edge_without_id_names_the_index():
