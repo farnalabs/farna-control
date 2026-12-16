@@ -111,20 +111,18 @@ def _make_principal(account_id: uuid.UUID, organisation_id: uuid.UUID) -> Tenant
     )
 
 
-def _make_request(exclude_navigation_tools: bool = False, mcp_api_key: str | None = None) -> StreamRequest:
+def _make_request(mcp_api_key: str | None = None) -> StreamRequest:
     return StreamRequest(
         content="Help me",
         provider="stub",
         model="stub-model",
         api_key="provider-key",
         mcp_api_key=mcp_api_key,
-        exclude_navigation_tools=exclude_navigation_tools,
     )
 
 
 async def _run_stream(
     *,
-    exclude_navigation_tools: bool = False,
     backend: _Backend,
     captured_tool_defs: dict[str, Any] | None = None,
 ) -> tuple[list[tuple[str, dict[str, Any]]], AsyncMock]:
@@ -142,7 +140,7 @@ async def _run_stream(
     loader.build_system_prompt = AsyncMock(return_value="")
 
     principal = _make_principal(account_id, organisation_id)
-    request = _make_request(exclude_navigation_tools=exclude_navigation_tools)
+    request = _make_request()
     settings = SimpleNamespace(public_url="http://test", fernet_key="unused")
 
     tool_defs_mock = MagicMock(side_effect=None)
@@ -190,7 +188,6 @@ async def test_stream_tool_definitions_are_built_without_navigation() -> None:
     captured: dict[str, Any] = {}
     backend = _Backend([])
     events, _ = await _run_stream(
-        exclude_navigation_tools=True,
         backend=backend,
         captured_tool_defs=captured,
     )
@@ -200,18 +197,8 @@ async def test_stream_tool_definitions_are_built_without_navigation() -> None:
     assert all(event != "error" for event, _data in events)
 
 
-@pytest.mark.asyncio
-async def test_stream_tool_definitions_ignore_legacy_exclude_flag() -> None:
-    captured: dict[str, Any] = {}
-    backend = _Backend([])
-    events, _ = await _run_stream(
-        exclude_navigation_tools=False,
-        backend=backend,
-        captured_tool_defs=captured,
-    )
-    assert captured == {}
-    assert backend.turns == 1
-    assert events[-1][0] == "done"
+def test_stream_request_has_no_exclude_navigation_tools_flag() -> None:
+    assert "exclude_navigation_tools" not in StreamRequest.model_fields
 
 
 def test_get_all_tool_definitions_returns_only_mcp_tools() -> None:

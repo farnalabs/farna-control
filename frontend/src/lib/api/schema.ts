@@ -23905,12 +23905,6 @@ export interface components {
              * @description System prompt override.
              */
             system_prompt?: string | null;
-            /**
-             * Exclude Navigation Tools
-             * @description Exclude navigation tools (assistant-only mode).
-             * @default false
-             */
-            exclude_navigation_tools: boolean;
         };
         /** StripeWebhookResponse */
         StripeWebhookResponse: {

@@ -25,12 +25,14 @@ status: partial
 
 Assistant is the in-app AI assistant (PRD §8.23). The user-facing surface
 (`/api/v1/assistant/sessions*`, `/assistant`) provides persistent multi-turn sessions with SSE
-streaming, message CRUD, and navigation tool resolution (ADR 007 / ADR 011).
-Browser UI driving (click/fill/select/press/extract) was removed in FAR-2232, and the
-browser-action navigation tools (`navigate`, `go_back`, `get_url`) are gone too: the
-assistant no longer claims to move the user's browser. Only the read-only `get_manifest`
-tool remains, resolved server-side against the app manifest and echoed with its own
-tool name. The admin surface (`/api/v1/admin/assistant`,
+streaming and message CRUD. The assistant has no UI navigation or interaction capability:
+browser UI driving (click/fill/select/press/extract) and the navigation tools
+(`navigate`, `go_back`, `get_url`, `get_manifest`) are removed. The stream advertises and
+dispatches only MCP tool definitions, and a model call for any removed navigation or
+browser-driving tool fails fast with a 400 error instead of executing. The `/assistant`
+page is a single-conversation chat surface with a New conversation action and no session
+tabs, history drawer, skills or context-source management UI. The admin surface
+(`/api/v1/admin/assistant`,
 `/admin/assistant`, `/settings/assistant`) manages org-level assistant config (provider,
 model, system prompt, access list), reusable org/user skills, and context sources.
 Using the assistant needs the `runner` org role or higher. The admin page also records an
@@ -49,10 +51,11 @@ assistant route, so it does not grant or restrict access.
 - [x] Streaming: `POST /api/v1/assistant/sessions/{id}/stream` returns an SSE stream of the
       LLM response for the session history
       <!-- behaviour: assistant-03 | tests: none -->
-- [x] Assistant resolves read-only `get_manifest` tool calls locally against the app
-      manifest and reports them as `tool_call` SSE events under the called tool's name
-      (no browser-action tools are advertised)
-      <!-- behaviour: assistant-04 | tests: none -->
+- [x] The assistant exposes no navigation or interaction tools: the stream advertises
+      only MCP tool definitions and a model call for a removed navigation or
+      browser-driving tool (such as `get_manifest` or `click`) fails fast with an SSE 400
+      error instead of executing
+      <!-- behaviour: assistant-04 | tests: backend/tests/unit/api/test_assistant_routes.py::test_stream_tool_events_rejects_get_manifest_tool_call, backend/tests/unit/api/test_assistant_routes.py::test_stream_tool_events_rejects_ui_driving_tool_call, backend/tests/unit/api/test_assistant_routes.py::test_get_all_tool_definitions_returns_only_mcp_tools -->
 - [x] Admin config: `GET/PUT /api/v1/admin/assistant/config` reads and updates the
       assistant's provider/model/prompt/access settings with feature-flag + org
       scoping; `GET /available-providers` lists selectable providers
@@ -107,12 +110,13 @@ assistant route, so it does not grant or restrict access.
   MCP API-key/JWT binding is tracked under `feat-mcp` (ADR 014), not here.
 - **Test breadth**: the user-session streaming/SSE surface is BDD-covered at the
   feature-file level; the API-level unit coverage is split across
-  `test_assistant_routes.py` (session/message CRUD, the SSE stream loop, and
-  navigation tool resolution – `_run_manifest_calls`, `_stream_tool_events`,
-  `_get_all_tool_definitions`), `test_assistant_exclude_navigation_tools.py`
-  (assistant-only mode), and `test_admin_assistant_routes.py` (the admin
-  config/skills surface); `test_me_assistant_skills.py` covers the user-facing
-  skills list/create path.
+  `test_assistant_routes.py` (session/message CRUD, the SSE stream loop, and the
+  tool surface – `_stream_tool_events` rejecting removed navigation and UI-driving
+  calls, `_get_all_tool_definitions` returning only MCP tools),
+  `test_assistant_exclude_navigation_tools.py` (removed navigation and UI-driving
+  tools are never advertised and fail fast), and `test_admin_assistant_routes.py`
+  (the admin config/skills surface); `test_me_assistant_skills.py` covers the
+  user-facing skills list/create path.
 
 ## QA History
 - 2026-09-28: **Improve Architecture product-map walk**: reconciled the stale

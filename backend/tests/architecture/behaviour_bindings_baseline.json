@@ -17,10 +17,6 @@
       "entry": "docs/product-map/configure/assistant.md",
       "reason": "behaviour text names no test; only code paths (or nothing) are cited"
     },
-    "assistant-04": {
-      "entry": "docs/product-map/configure/assistant.md",
-      "reason": "behaviour text names no test; only code paths (or nothing) are cited"
-    },
     "assistant-05": {
       "entry": "docs/product-map/configure/assistant.md",
       "reason": "behaviour text names no test; only code paths (or nothing) are cited"
@@ -1171,7 +1167,7 @@
     "assistant-01": "8f36389cae8b916f",
     "assistant-02": "fb99d77c31df91cf",
     "assistant-03": "97a7a7516827d74d",
-    "assistant-04": "c23413226abfc541",
+    "assistant-04": "e29e50e6f852aaf8",
     "assistant-05": "5d0ae3d5855f46ec",
     "assistant-06": "36887c4fa7cd5b94",
     "assistant-07": "3024087f35c19fbb",

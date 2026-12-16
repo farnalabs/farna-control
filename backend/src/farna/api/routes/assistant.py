@@ -168,12 +168,6 @@ class StreamRequest(BaseModel):
     mcp_api_key: str | None = Field(None, description="MCP API key for tool execution.")
     page_context: str | None = Field(None, description="Current page context for Assistant's context-awareness.")
     system_prompt: str | None = Field(None, description="System prompt override.")
-    # Ignored: navigation tools were removed, so there is nothing to exclude.
-    # Retained on the wire so the committed OpenAPI schema stays unchanged.
-    exclude_navigation_tools: bool = Field(
-        False,
-        description="Exclude navigation tools (assistant-only mode).",
-    )
 
 
 class AssistantSessionResponse(BaseModel):
