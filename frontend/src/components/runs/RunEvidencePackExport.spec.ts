@@ -61,6 +61,9 @@ function statusText(wrapper: ReturnType<typeof mount>) {
 function errorText(wrapper: ReturnType<typeof mount>) {
   return wrapper.find('[data-testid="run-detail-evidence-export-error"]').text()
 }
+function verifyLink(wrapper: ReturnType<typeof mount>) {
+  return wrapper.find('[data-testid="run-detail-evidence-verify-link"]')
+}
 
 beforeEach(() => {
   getMock.mockReset()
@@ -100,7 +103,7 @@ describe('RunEvidencePackExport', () => {
   it('does not show the verifier link before a pack is exported', () => {
     const wrapper = mount(RunEvidencePackExport)
 
-    expect(wrapper.find('a[href="https://farna.dev/verifier/"]').exists()).toBe(false)
+    expect(verifyLink(wrapper).exists()).toBe(false)
     wrapper.unmount()
   })
 
@@ -111,7 +114,7 @@ describe('RunEvidencePackExport', () => {
     await exportButton(wrapper).trigger('click')
     await flushPromises()
 
-    const link = wrapper.find('a[href="https://farna.dev/verifier/"]')
+    const link = verifyLink(wrapper)
     expect(link.exists()).toBe(true)
     expect(link.attributes('href')).toBe('https://farna.dev/verifier/')
     expect(link.attributes('target')).toBe('_blank')
@@ -127,7 +130,7 @@ describe('RunEvidencePackExport', () => {
     await exportButton(wrapper).trigger('click')
     await flushPromises()
 
-    expect(wrapper.find('a[href="https://farna.dev/verifier/"]').exists()).toBe(false)
+    expect(verifyLink(wrapper).exists()).toBe(false)
     wrapper.unmount()
   })
 

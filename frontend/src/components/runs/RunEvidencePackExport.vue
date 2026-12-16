@@ -57,6 +57,7 @@
     <p v-if="evidencePackExported" class="mt-2 text-sm">
       <a
         href="https://farna.dev/verifier/"
+        data-testid="run-detail-evidence-verify-link"
         target="_blank"
         rel="noopener noreferrer"
         class="text-primary underline hover:text-primary/80 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
