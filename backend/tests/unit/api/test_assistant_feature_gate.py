@@ -392,16 +392,17 @@ def test_capabilities_endpoint_reports_the_reported_tier(db: AsyncMock) -> None:
     assert body["edits"] is False
 
 
-def test_capabilities_endpoint_falls_back_to_full_for_all_features_plan(db: AsyncMock) -> None:
+def test_capabilities_endpoint_falls_back_to_chat_only_for_all_features_plan(db: AsyncMock) -> None:
     _use_plan(AllFeaturesPlanContext())
     response = _request("runner", "GET", "/api/v1/me/assistant/capabilities")
 
     assert response.status_code == 200, response.text
     body = response.json()
-    assert body["tier"] == "full"
-    assert body["capabilities"] == ["chat", "ui_read", "edit"]
-    assert body["ui_read"] is True
-    assert body["edits"] is True
+    assert body["tier"] == "chat_only"
+    assert body["enabled"] is True
+    assert body["capabilities"] == ["chat"]
+    assert body["ui_read"] is False
+    assert body["edits"] is False
 
 
 def test_capability_chat_gate_denies_with_feature_required_when_tier_disabled(db: AsyncMock) -> None:
@@ -560,11 +561,38 @@ def test_stream_tool_events_denies_navigation_and_mcp_below_tiers() -> None:
     call_mcp.assert_not_awaited()
 
 
-def test_stream_context_capabilities_default_to_full_and_accept_explicit() -> None:
+def test_stream_context_capabilities_default_to_empty_and_accept_explicit() -> None:
     default_ctx = _capability_ctx(None)
-    assert default_ctx.capabilities == frozenset({"chat", "ui_read", "edit"})
+    assert not default_ctx.capabilities
     limited_ctx = _capability_ctx(frozenset({"chat"}))
     assert limited_ctx.capabilities == frozenset({"chat"})
+
+
+def test_build_stream_tools_param_empty_capabilities_omits_all_tools() -> None:
+    backend = MagicMock()
+    backend.supports_tools = True
+    ctx = _capability_ctx(None)
+    mcp_tools = [{"type": "function", "function": {"name": "mcp_tool", "parameters": {}}}]
+    with (
+        patch("farna.api.routes.assistant.build_tool_registry", new_callable=AsyncMock),
+        patch("farna.api.routes.assistant.get_mcp_tool_definitions", return_value=mcp_tools),
+    ):
+        result = asyncio.run(assistant_routes._build_stream_tools_param(backend, ctx))
+    assert not result
+
+
+def test_stream_tool_events_denies_all_calls_when_capabilities_empty() -> None:
+    ctx = _capability_ctx(None)
+    tool_calls = [
+        {"id": "n1", "name": "get_manifest", "args": {"path": "/a"}},
+        {"id": "m1", "name": "search", "args": {}},
+    ]
+    results: list[dict[str, Any]] = []
+    with patch("farna.api.routes.assistant._call_mcp_tool", new_callable=AsyncMock) as call_mcp:
+        events = _collect(assistant_routes._stream_tool_events(tool_calls, ctx, results))
+    assert len(events) == 2
+    assert all(result["success"] is False for result in results)
+    call_mcp.assert_not_awaited()
 
 
 def test_resolve_stream_capabilities_handles_direct_caller_and_plan() -> None:
@@ -575,9 +603,25 @@ def test_resolve_stream_capabilities_handles_direct_caller_and_plan() -> None:
         def assistant_capability_tier(self) -> str:
             return "chat_only"
 
-    assert assistant_routes._resolve_stream_capabilities(None) == frozenset({"chat", "ui_read", "edit"})
-    assert assistant_routes._resolve_stream_capabilities(object()) == frozenset({"chat", "ui_read", "edit"})
+    class _FeatureRaisesPlan:
+        def feature_enabled(self, name: str) -> bool:
+            raise RuntimeError("feature lookup failed")
+
+    class _TierRaisesPlan:
+        def feature_enabled(self, name: str) -> bool:
+            return True
+
+        def assistant_capability_tier(self) -> str:
+            raise RuntimeError("tier lookup failed")
+
+    assert not assistant_routes._resolve_stream_capabilities(None)
+    assert not assistant_routes._resolve_stream_capabilities(object())
     assert assistant_routes._resolve_stream_capabilities(_TierPlan()) == frozenset({"chat"})
+    assert not assistant_routes._resolve_stream_capabilities(_FeatureRaisesPlan())
+    assert not assistant_routes._resolve_stream_capabilities(_TierRaisesPlan())
+
+    with patch("farna.api.routes.assistant.assistant_capabilities_for_plan", side_effect=RuntimeError("boom")):
+        assert not assistant_routes._resolve_stream_capabilities(_TierPlan())
 
 
 def test_resolve_provider_model_prefers_configured_model_backend() -> None:

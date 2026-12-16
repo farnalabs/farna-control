@@ -61,7 +61,6 @@ from farna.core.assistant.config_service import AssistantConfigService
 from farna.core.assistant.skill_loader import SkillLoader
 from farna.core.audit_coverage import audited
 from farna.core.feature_flags import (
-    ASSISTANT_CAPABILITIES,
     ASSISTANT_CAPABILITY_CHAT,
     ASSISTANT_CAPABILITY_EDIT,
     ASSISTANT_CAPABILITY_UI_READ,
@@ -88,17 +87,24 @@ _SSE_ERROR_PREFIX = "event: error\ndata: "
 
 logger = logging.getLogger(__name__)
 
-# FAR-3443: full capability set. Used as the default for direct/unit callers
-# that omit the injected plan context (they preserve the pre-tier behaviour);
-# real requests always resolve their capabilities from the plan context.
-_FULL_ASSISTANT_CAPABILITIES: frozenset[str] = frozenset(ASSISTANT_CAPABILITIES)
+# FAR-3443: fail-closed default for a stream request without a valid plan
+# context: no capabilities are granted (no UI reading, no edits).
+_EMPTY_ASSISTANT_CAPABILITIES: frozenset[str] = frozenset()
 
 
 def _resolve_stream_capabilities(plan_ctx: Any) -> frozenset[str]:
-    """Resolve the assistant capabilities for one stream request."""
-    if plan_ctx is None or not hasattr(plan_ctx, "feature_enabled"):
-        return _FULL_ASSISTANT_CAPABILITIES
-    return assistant_capabilities_for_plan(plan_ctx)
+    """Resolve the assistant capabilities for one stream request, failing closed.
+
+    A missing or invalid plan context (no callable ``feature_enabled``) grants
+    no capabilities rather than full access.
+    """
+    if plan_ctx is None or not callable(getattr(plan_ctx, "feature_enabled", None)):
+        return _EMPTY_ASSISTANT_CAPABILITIES
+    try:
+        return assistant_capabilities_for_plan(plan_ctx)
+    except Exception:
+        logger.warning("assistant.stream_capability_resolution_failed", exc_info=True)
+        return _EMPTY_ASSISTANT_CAPABILITIES
 
 
 def require_assistant_capability(capability: str) -> Any:
@@ -531,7 +537,8 @@ class _StreamContext:
         self.req = req
         self.settings = settings
         self.chat_session = chat_session
-        self.capabilities = capabilities if capabilities is not None else _FULL_ASSISTANT_CAPABILITIES
+        # Fail closed: omitted capabilities grant nothing (no UI reading, no edits).
+        self.capabilities = frozenset(capabilities) if capabilities is not None else _EMPTY_ASSISTANT_CAPABILITIES
         self.session_id_str = str(session_id)
         self.mcp_base_url = get_public_url(settings).rstrip("/")
 
@@ -1549,8 +1556,9 @@ async def stream_chat(
     settings: Annotated[Settings, Depends(get_settings)],
     plan_ctx: Annotated[PlanContext | None, Depends(get_plan_context)] = None,
 ) -> StreamingResponse:
-    # FAR-3443: resolve the capability tier for this stream. Direct callers
-    # (unit tests) omit the injected plan context and keep full capabilities.
+    # FAR-3443: resolve the capability tier for this stream. A missing or invalid
+    # plan context (including a direct caller that omits it) fails closed to no
+    # capabilities.
     capabilities = _resolve_stream_capabilities(plan_ctx)
     # Validate the session exists and belongs to user
     try:

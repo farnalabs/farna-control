@@ -521,6 +521,7 @@ def _stream_ctx(
     req: assistant_routes.StreamRequest | None = None,
     db_session: AsyncMock | None = None,
     chat_session: MagicMock | None = None,
+    capabilities: frozenset[str] | None = None,
 ) -> assistant_routes._StreamContext:
     if req is None:
         req = assistant_routes.StreamRequest(content="hello", provider="openai", model="gpt-4o", api_key="sk")
@@ -533,6 +534,7 @@ def _stream_ctx(
         req,
         _make_settings(),
         chat_session or MagicMock(),
+        capabilities=capabilities,
     )
 
 
@@ -748,7 +750,7 @@ def test_get_all_tool_definitions_excludes_navigation_when_disabled() -> None:
 
 
 def test_stream_tool_events_splits_navigation_from_mcp() -> None:
-    ctx = _stream_ctx()
+    ctx = _stream_ctx(capabilities=frozenset({"chat", "ui_read", "edit"}))
     manifest = {"routes": {"/a": {"name": "A"}}, "elements": {}, "sidebar_groups": {}}
     tool_calls = [
         {"id": "n1", "name": "get_manifest", "args": {"path": "/a"}},
@@ -759,6 +761,7 @@ def test_stream_tool_events_splits_navigation_from_mcp() -> None:
         events = _collect(assistant_routes._stream_tool_events(tool_calls, ctx, results))
     assert len(events) == 2
     assert len(results) == 2
+    assert results[0]["success"] is True
     assert all(event.startswith("event: tool_call") for event in events)
 
 
@@ -1387,11 +1390,17 @@ def test_build_stream_tools_param_returns_none_when_no_tools() -> None:
     assert result is None
 
 
+def test_stream_context_defaults_to_no_capabilities() -> None:
+    """A stream context built without explicit capabilities fails closed."""
+    ctx = _stream_ctx()
+    assert not ctx.capabilities
+
+
 def test_build_stream_tools_param_returns_tools_when_supported() -> None:
-    """_build_stream_tools_param returns tool definitions when backend supports tools."""
+    """_build_stream_tools_param returns tool definitions at the full tier."""
     backend = MagicMock()
     backend.supports_tools = True
-    ctx = _stream_ctx()
+    ctx = _stream_ctx(capabilities=frozenset({"chat", "ui_read", "edit"}))
     mcp_tools = [{"type": "function", "function": {"name": "mcp_tool", "parameters": {}}}]
     with (
         patch("farna.api.routes.assistant.build_tool_registry", new_callable=AsyncMock),

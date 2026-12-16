@@ -1169,8 +1169,10 @@ class TestAssistantCapabilityTiers:
     def test_plan_tier_falls_back_to_feature_enabled_for_test_doubles(self) -> None:
         mock_plan = MagicMock()
         mock_plan.feature_enabled.return_value = True
-        assert assistant_capability_tier_for_plan(mock_plan) == "full"
-        assert assistant_capability_enabled(mock_plan, ASSISTANT_CAPABILITY_EDIT) is True
+        assert assistant_capability_tier_for_plan(mock_plan) == "chat_only"
+        assert assistant_capability_enabled(mock_plan, ASSISTANT_CAPABILITY_CHAT) is True
+        assert assistant_capability_enabled(mock_plan, ASSISTANT_CAPABILITY_UI_READ) is False
+        assert assistant_capability_enabled(mock_plan, ASSISTANT_CAPABILITY_EDIT) is False
 
         disabled_plan = MagicMock()
         disabled_plan.feature_enabled.return_value = False
@@ -1185,6 +1187,13 @@ class TestAssistantCapabilityTiers:
             def feature_enabled(self, name: str) -> bool:
                 return True
 
+        class _InvalidStringPlan:
+            def assistant_capability_tier(self) -> str:
+                return "bogus"
+
+            def feature_enabled(self, name: str) -> bool:
+                return True
+
         class _BadTierPlan:
             def assistant_capability_tier(self) -> object:
                 return object()
@@ -1192,11 +1201,17 @@ class TestAssistantCapabilityTiers:
             def feature_enabled(self, name: str) -> bool:
                 return False
 
+        class _FeatureRaisesPlan:
+            def feature_enabled(self, name: str) -> bool:
+                raise RuntimeError("feature lookup failed")
+
         class _NoFeaturePlan:
             pass
 
-        assert assistant_capability_tier_for_plan(_RaisingPlan()) == "full"
+        assert assistant_capability_tier_for_plan(_RaisingPlan()) == "disabled"
+        assert assistant_capability_tier_for_plan(_InvalidStringPlan()) == "disabled"
         assert assistant_capability_tier_for_plan(_BadTierPlan()) == "disabled"
+        assert assistant_capability_tier_for_plan(_FeatureRaisesPlan()) == "disabled"
         assert assistant_capability_tier_for_plan(_NoFeaturePlan()) == "disabled"
 
     def test_synchronous_plan_contexts_default_assistant_tier_to_disabled(self) -> None:

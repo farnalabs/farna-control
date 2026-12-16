@@ -513,13 +513,13 @@ def assistant_capability_list(tier: str) -> list[str]:
 def assistant_capability_tier_for_plan(plan_ctx: Any) -> str:
     """Resolve the assistant capability tier reported by a plan context.
 
-    A real plan context reports its effective tier through
-    :meth:`PlanContext.assistant_capability_tier`. A test double (a bare
-    ``MagicMock`` plan or ``AllFeaturesPlanContext``) reports no valid tier
-    string; for those the pre-tier behaviour is preserved: the assistant flag
-    being enabled maps to the ``full`` tier, otherwise ``disabled``. This is
-    deliberate so existing test doubles that bypass the hard-disable keep
-    passing; real plan contexts always report a tier.
+    A real plan context reports a validated tier string. Fails closed:
+    - a raising tier getter or an unrecognised tier string is ``disabled``;
+    - a context without a usable tier getter (including a bare test double
+      whose auto-created getter returns a non-string, or ``AllFeaturesPlanContext``)
+      may fall back to the legacy ``feature_enabled("assistant")`` check, but
+      at most ``chat_only`` — never ``ui_read`` or ``edit``;
+    - a missing/false assistant feature or raising feature check is ``disabled``.
     """
     getter = getattr(plan_ctx, "assistant_capability_tier", None)
     if callable(getter):
@@ -527,12 +527,20 @@ def assistant_capability_tier_for_plan(plan_ctx: Any) -> str:
             reported = getter()
         except Exception:
             logger.warning("feature_flags.assistant_capability_tier_read_failed", exc_info=True)
-            reported = None
-        if isinstance(reported, str) and reported in ASSISTANT_CAPABILITY_TIER_CAPABILITIES:
-            return reported
+            return ASSISTANT_CAPABILITY_TIER_DISABLED
+        if isinstance(reported, str):
+            candidate = reported.strip().lower()
+            if candidate in ASSISTANT_CAPABILITY_TIER_CAPABILITIES:
+                return candidate
+            return ASSISTANT_CAPABILITY_TIER_DISABLED
     feature_enabled = getattr(plan_ctx, "feature_enabled", None)
-    if callable(feature_enabled) and bool(feature_enabled(ASSISTANT_FLAG_NAME)):
-        return ASSISTANT_CAPABILITY_TIER_FULL
+    if callable(feature_enabled):
+        try:
+            if bool(feature_enabled(ASSISTANT_FLAG_NAME)):
+                return ASSISTANT_CAPABILITY_TIER_CHAT_ONLY
+        except Exception:
+            logger.warning("feature_flags.assistant_feature_read_failed", exc_info=True)
+            return ASSISTANT_CAPABILITY_TIER_DISABLED
     return ASSISTANT_CAPABILITY_TIER_DISABLED
 
 
