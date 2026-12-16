@@ -322,6 +322,17 @@ def build_environment(extra_env: Sequence[tuple[str, str]] = (), *, platform: st
     return [f"{key}={value}" for key, value in env.items()]
 
 
+def _resolve_command_line(command: Sequence[str] | str, target: str) -> str:
+    if isinstance(command, str):
+        if not command.strip():
+            raise ValueError("build_request requires a non-empty command")
+        return command
+    tokens = list(command)
+    if not tokens:
+        raise ValueError("build_request requires a non-empty command")
+    return join_command(tokens, platform=target)
+
+
 def build_request(
     *,
     containment: str,
@@ -355,15 +366,7 @@ def build_request(
     if containment not in SUPPORTED_CONTAINMENTS:
         raise ValueError(f"unsupported containment {containment!r}; expected one of {', '.join(SUPPORTED_CONTAINMENTS)}")
     target = SYS_PLATFORM_BY_CONTAINMENT[containment] if platform is None else platform
-    if isinstance(command, str):
-        if not command.strip():
-            raise ValueError("build_request requires a non-empty command")
-        command_line = command
-    else:
-        tokens = list(command)
-        if not tokens:
-            raise ValueError("build_request requires a non-empty command")
-        command_line = join_command(tokens, platform=target)
+    command_line = _resolve_command_line(command, target)
 
     timeout_ms = max(0, int(timeout_seconds * 1000))
     workspace_abs = str(Path(workspace_dir).resolve())

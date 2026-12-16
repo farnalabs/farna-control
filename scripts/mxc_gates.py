@@ -68,6 +68,8 @@ EXIT_CANNOT_RUN = 2
 
 DEFAULT_PIN = Path("deploy/mxc/PIN.json")
 
+_BUILD_INFO_NAME = "build-info.json"
+
 COMMIT_RE = re.compile(r"^[0-9a-f]{40}$")
 
 #: The containment values the product adapter (FAR-3279) authors.
@@ -165,19 +167,24 @@ def _require_str(mapping: dict[str, Any], key: str, where: str) -> str:
     return value
 
 
-def load_pin(path: Path) -> dict[str, Any]:
-    """Parse and sanity-check the pin file. Raises :class:`PinError`."""
+def _read_pin_text(path: Path) -> str:
     try:
-        raw = path.read_text(encoding="utf-8")
+        return path.read_text(encoding="utf-8")
     except OSError as error:
         raise PinError(f"cannot read pin file {path}: {error}") from error
+
+
+def _parse_pin_json(path: Path, raw: str) -> dict[str, Any]:
     try:
         pin = json.loads(raw)
     except json.JSONDecodeError as error:
         raise PinError(f"pin file {path} is not valid JSON: {error}") from error
     if not isinstance(pin, dict):
         raise PinError(f"pin file {path} must hold a JSON object")
+    return pin
 
+
+def _validate_top_level(path: Path, pin: dict[str, Any]) -> None:
     for key in _REQUIRED_TOP_LEVEL:
         if key not in pin:
             raise PinError(f"{path}: missing required key '{key}'")
@@ -185,55 +192,69 @@ def load_pin(path: Path) -> dict[str, Any]:
     commit = _require_str(pin, "commit", str(path))
     if not COMMIT_RE.match(commit):
         raise PinError(f"{path}: 'commit' must be a 40-character lowercase hex SHA, got {commit!r}")
-    _require_str(pin, "tag", str(path))
-    _require_str(pin, "source_url", str(path))
-    _require_str(pin, "licence", str(path))
-    _require_str(pin, "licence_file", str(path))
-    _require_str(pin, "rust_channel", str(path))
-    _require_str(pin, "toolchain_file", str(path))
+    for key in ("tag", "source_url", "licence", "licence_file", "rust_channel", "toolchain_file"):
+        _require_str(pin, key, str(path))
     _require_list_of_strings(pin, "notice_files", str(path), allow_empty=True)
     _require_list_of_strings(pin, "licence_text_must_contain", str(path))
 
+
+def _validate_telemetry_posture(path: Path, pin: dict[str, Any]) -> None:
     posture = pin["telemetry_posture"]
     if not isinstance(posture, dict):
         raise PinError(f"{path}: 'telemetry_posture' must be an object")
     for key in _REQUIRED_POSTURE_KEYS:
         if key not in posture:
             raise PinError(f"{path}: 'telemetry_posture' is missing '{key}'")
-    _require_str(posture, "switch", f"{path}: telemetry_posture")
-    _require_str(posture, "switch_must_be", f"{path}: telemetry_posture")
-    _require_list_of_strings(posture, "provider_def_must_contain", f"{path}: telemetry_posture")
-    _require_list_of_strings(posture, "provider_def_must_not_contain", f"{path}: telemetry_posture")
-    _require_list_of_strings(posture, "forbidden_endpoint_strings", f"{path}: telemetry_posture")
-    _require_list_of_strings(posture, "forbidden_component_substrings", f"{path}: telemetry_posture")
+    where = f"{path}: telemetry_posture"
+    _require_str(posture, "switch", where)
+    _require_str(posture, "switch_must_be", where)
+    for key in (
+        "provider_def_must_contain",
+        "provider_def_must_not_contain",
+        "forbidden_endpoint_strings",
+        "forbidden_component_substrings",
+    ):
+        _require_list_of_strings(posture, key, where)
 
+
+def _validate_platform(path: Path, index: int, platform: Any, seen_ids: set[str]) -> None:
+    where = f"{path}: platforms[{index}]"
+    if not isinstance(platform, dict):
+        raise PinError(f"{where} must be an object")
+    for key in _REQUIRED_PLATFORM_KEYS:
+        if key not in platform:
+            raise PinError(f"{where} is missing '{key}'")
+    platform_id = _require_str(platform, "id", where)
+    if platform_id in seen_ids:
+        raise PinError(f"{where}: duplicate platform id {platform_id!r}")
+    seen_ids.add(platform_id)
+    for key in ("runner", "target", "executor", "containment"):
+        _require_str(platform, key, where)
+    if platform["containment"] not in SUPPORTED_CONTAINMENTS:
+        raise PinError(f"{where}: containment {platform['containment']!r} is not one of {', '.join(SUPPORTED_CONTAINMENTS)}")
+    _require_list_of_strings(platform, "cargo_packages", where)
+    assets = _require_list_of_strings(platform, "assets", where)
+    if platform["executor"] not in assets:
+        raise PinError(f"{where}: the executor {platform['executor']!r} must appear in 'assets'")
+
+
+def _validate_platforms(path: Path, pin: dict[str, Any]) -> None:
     platforms = pin["platforms"]
     if not isinstance(platforms, list):
         raise PinError(f"{path}: 'platforms' must be a list")
     if not platforms:
         raise PinError(f"{path}: 'platforms' must not be empty")
-
     seen_ids: set[str] = set()
     for index, platform in enumerate(platforms):
-        where = f"{path}: platforms[{index}]"
-        if not isinstance(platform, dict):
-            raise PinError(f"{where} must be an object")
-        for key in _REQUIRED_PLATFORM_KEYS:
-            if key not in platform:
-                raise PinError(f"{where} is missing '{key}'")
-        platform_id = _require_str(platform, "id", where)
-        if platform_id in seen_ids:
-            raise PinError(f"{where}: duplicate platform id {platform_id!r}")
-        seen_ids.add(platform_id)
-        for key in ("runner", "target", "executor", "containment"):
-            _require_str(platform, key, where)
-        if platform["containment"] not in SUPPORTED_CONTAINMENTS:
-            raise PinError(f"{where}: containment {platform['containment']!r} is not one of {', '.join(SUPPORTED_CONTAINMENTS)}")
-        _require_list_of_strings(platform, "cargo_packages", where)
-        assets = _require_list_of_strings(platform, "assets", where)
-        if platform["executor"] not in assets:
-            raise PinError(f"{where}: the executor {platform['executor']!r} must appear in 'assets'")
+        _validate_platform(path, index, platform, seen_ids)
 
+
+def load_pin(path: Path) -> dict[str, Any]:
+    """Parse and sanity-check the pin file. Raises :class:`PinError`."""
+    pin = _parse_pin_json(path, _read_pin_text(path))
+    _validate_top_level(path, pin)
+    _validate_telemetry_posture(path, pin)
+    _validate_platforms(path, pin)
     return pin
 
 
@@ -543,6 +564,50 @@ def _copy_file(source: Path, target: Path) -> dict[str, Any]:
     return {"size": target.stat().st_size, "sha256": _sha256(target)}
 
 
+def _collect_asset_paths(platform: dict[str, Any], from_dir: Path) -> tuple[list[Path], list[str]]:
+    asset_paths: list[Path] = []
+    failures: list[str] = []
+    for asset in platform["assets"]:
+        path = from_dir / asset
+        if not path.is_file():
+            failures.append(f"expected asset {asset!r} is missing from {from_dir} (platform {platform['id']})")
+            continue
+        if path.stat().st_size == 0:
+            failures.append(f"expected asset {asset!r} is empty (0 bytes) in {from_dir} (platform {platform['id']})")
+            continue
+        asset_paths.append(path)
+    return asset_paths, failures
+
+
+def _check_licence_source(pin: dict[str, Any], source_root: Path) -> tuple[Path, list[str]]:
+    failures: list[str] = []
+    licence_source = source_root / pin["licence_file"]
+    if not licence_source.is_file():
+        failures.append(f"licence file {pin['licence_file']!r} is missing from the pinned source at {source_root}")
+        return licence_source, failures
+    if licence_source.stat().st_size == 0:
+        failures.append(f"licence file {pin['licence_file']!r} at {licence_source} is empty")
+        return licence_source, failures
+    licence_text = read_bytes(licence_source).decode("utf-8", errors="replace")
+    failures.extend(check_licence_text(pin, licence_text))
+    return licence_source, failures
+
+
+def _collect_notice_sources(pin: dict[str, Any], source_root: Path) -> tuple[list[tuple[str, str, Path]], list[str]]:
+    notice_sources: list[tuple[str, str, Path]] = []
+    failures: list[str] = []
+    for notice in pin["notice_files"]:
+        source = source_root / notice
+        if not source.is_file():
+            failures.append(f"notice file {notice!r} is missing from the pinned source at {source_root}")
+            continue
+        if source.stat().st_size == 0:
+            failures.append(f"notice file {notice!r} at {source} is empty")
+            continue
+        notice_sources.append((Path(notice).name, notice, source))
+    return notice_sources, failures
+
+
 def stage_platform(
     pin: dict[str, Any],
     platform: dict[str, Any],
@@ -565,40 +630,17 @@ def stage_platform(
     entries = output_component_entries(from_dir)
     failures.extend(check_component_names(entries, posture["forbidden_component_substrings"]))
 
-    asset_paths: list[Path] = []
-    for asset in platform["assets"]:
-        path = from_dir / asset
-        if not path.is_file():
-            failures.append(f"expected asset {asset!r} is missing from {from_dir} (platform {platform['id']})")
-            continue
-        if path.stat().st_size == 0:
-            failures.append(f"expected asset {asset!r} is empty (0 bytes) in {from_dir} (platform {platform['id']})")
-            continue
-        asset_paths.append(path)
+    asset_paths, asset_failures = _collect_asset_paths(platform, from_dir)
+    failures.extend(asset_failures)
     failures.extend(check_endpoint_strings(asset_paths, posture["forbidden_endpoint_strings"]))
 
     provider_defs = find_provider_defs(provider_def_root)
     failures.extend(check_provider_def_files(provider_defs, posture))
 
-    licence_source = source_root / pin["licence_file"]
-    if not licence_source.is_file():
-        failures.append(f"licence file {pin['licence_file']!r} is missing from the pinned source at {source_root}")
-    elif licence_source.stat().st_size == 0:
-        failures.append(f"licence file {pin['licence_file']!r} at {licence_source} is empty")
-    else:
-        licence_text = read_bytes(licence_source).decode("utf-8", errors="replace")
-        failures.extend(check_licence_text(pin, licence_text))
-
-    notice_sources: list[tuple[str, str, Path]] = []
-    for notice in pin["notice_files"]:
-        source = source_root / notice
-        if not source.is_file():
-            failures.append(f"notice file {notice!r} is missing from the pinned source at {source_root}")
-            continue
-        if source.stat().st_size == 0:
-            failures.append(f"notice file {notice!r} at {source} is empty")
-            continue
-        notice_sources.append((Path(notice).name, notice, source))
+    licence_source, licence_failures = _check_licence_source(pin, source_root)
+    failures.extend(licence_failures)
+    notice_sources, notice_failures = _collect_notice_sources(pin, source_root)
+    failures.extend(notice_failures)
 
     if failures:
         raise GateFailedError(failures)
@@ -685,7 +727,7 @@ def stage_platform(
             "findings": 0,
         },
     }
-    (out_dir / "build-info.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8", newline="\n")
+    (out_dir / _BUILD_INFO_NAME).write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8", newline="\n")
     return manifest
 
 
@@ -742,6 +784,27 @@ def _verify_licence(pin: dict[str, Any], manifest: dict[str, Any], manifest_path
     return failures
 
 
+def _verify_notice(notice: str, recorded: dict[Any, Any], manifest_path: Path, directory: Path) -> list[str]:
+    failures: list[str] = []
+    name = Path(notice).name
+    path = directory / name
+    entry = recorded.get(name)
+    if entry is None:
+        failures.append(f"{manifest_path}: no notice record for {name!r}")
+    if not path.is_file():
+        failures.append(f"{directory}: notice file {name!r} is missing")
+        return failures
+    if path.stat().st_size == 0:
+        failures.append(f"{path}: notice file is empty")
+    if isinstance(entry, dict):
+        actual = _sha256(path)
+        if entry.get("sha256") != actual:
+            failures.append(f"{path}: sha256 {actual} does not match build-info {entry.get('sha256')!r}")
+        if entry.get("size") != path.stat().st_size:
+            failures.append(f"{path}: size {path.stat().st_size} does not match build-info {entry.get('size')!r}")
+    return failures
+
+
 def _verify_manifest_files(manifest: dict[str, Any], manifest_path: Path, pin: dict[str, Any], directory: Path) -> list[str]:
     """Verify the optional NOTICE files the pin declares are present and recorded."""
     failures: list[str] = []
@@ -751,22 +814,7 @@ def _verify_manifest_files(manifest: dict[str, Any], manifest_path: Path, pin: d
         entries = []
     recorded = {entry.get("file"): entry for entry in entries if isinstance(entry, dict)}
     for notice in pin["notice_files"]:
-        name = Path(notice).name
-        path = directory / name
-        entry = recorded.get(name)
-        if entry is None:
-            failures.append(f"{manifest_path}: no notice record for {name!r}")
-        if not path.is_file():
-            failures.append(f"{directory}: notice file {name!r} is missing")
-            continue
-        if path.stat().st_size == 0:
-            failures.append(f"{path}: notice file is empty")
-        if isinstance(entry, dict):
-            actual = _sha256(path)
-            if entry.get("sha256") != actual:
-                failures.append(f"{path}: sha256 {actual} does not match build-info {entry.get('sha256')!r}")
-            if entry.get("size") != path.stat().st_size:
-                failures.append(f"{path}: size {path.stat().st_size} does not match build-info {entry.get('size')!r}")
+        failures.extend(_verify_notice(notice, recorded, manifest_path, directory))
     extra = sorted(set(recorded) - {Path(notice).name for notice in pin["notice_files"]})
     failures.extend(f"{manifest_path}: notice record {name!r} is not declared by the pin" for name in extra)
     return failures
@@ -807,16 +855,19 @@ def _verify_provider_defs(pin: dict[str, Any], manifest: dict[str, Any], manifes
     return failures
 
 
-def _verify_one_dir(pin: dict[str, Any], platform: dict[str, Any], directory: Path) -> list[str]:
-    failures: list[str] = []
-    manifest_path = directory / "build-info.json"
+def _load_manifest(directory: Path) -> tuple[dict[str, Any] | None, list[str]]:
+    manifest_path = directory / _BUILD_INFO_NAME
     if not manifest_path.is_file():
-        return [f"{directory}: build-info.json is missing"]
+        return None, [f"{directory}: {_BUILD_INFO_NAME} is missing"]
     try:
         manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError) as error:
-        return [f"{manifest_path}: unreadable manifest ({error})"]
+        return None, [f"{manifest_path}: unreadable manifest ({error})"]
+    return manifest, []
 
+
+def _verify_manifest_identity(pin: dict[str, Any], platform: dict[str, Any], manifest: dict[str, Any], manifest_path: Path) -> list[str]:
+    failures: list[str] = []
     if manifest.get("platform") != platform["id"]:
         failures.append(f"{manifest_path}: platform is {manifest.get('platform')!r}, expected {platform['id']!r}")
     mxc = manifest.get("mxc") or {}
@@ -824,7 +875,11 @@ def _verify_one_dir(pin: dict[str, Any], platform: dict[str, Any], directory: Pa
         failures.append(f"{manifest_path}: MXC commit is {mxc.get('commit')!r}, the pin says {pin['commit']!r}")
     if mxc.get("licence") != pin["licence"]:
         failures.append(f"{manifest_path}: MXC licence is {mxc.get('licence')!r}, the pin says {pin['licence']!r}")
+    return failures
 
+
+def _verify_downloaded_assets(manifest: dict[str, Any], platform: dict[str, Any], directory: Path) -> tuple[list[str], list[Path]]:
+    failures: list[str] = []
     recorded = {record.get("name"): record for record in manifest.get("assets") or [] if isinstance(record, dict)}
     downloaded_assets: list[Path] = []
     for asset in platform["assets"]:
@@ -842,7 +897,57 @@ def _verify_one_dir(pin: dict[str, Any], platform: dict[str, Any], directory: Pa
         if record.get("size") != size:
             failures.append(f"{path}: size {size} does not match the manifest {record.get('size')!r}")
         downloaded_assets.append(path)
+    return failures, downloaded_assets
 
+
+def _verify_sums_line(sums_path: Path, directory: Path, line: str, sums_names: set[str]) -> list[str]:
+    if not line.strip():
+        return []
+    parts = line.split("  ", 1)
+    if len(parts) != 2:
+        return [f"{sums_path}: unparsable line {line!r}"]
+    digest, name = parts
+    sums_names.add(name)
+    path = directory / name
+    if not path.is_file():
+        return [f"{sums_path}: names a missing file {name!r}"]
+    if _sha256(path) != digest:
+        return [f"{sums_path}: digest for {name!r} does not match the file"]
+    return []
+
+
+def _expected_copied_names(pin: dict[str, Any], platform: dict[str, Any], manifest: dict[str, Any]) -> set[str]:
+    expected_copied = set(platform["assets"]) | {"LICENSE"}
+    expected_copied.update(Path(notice).name for notice in pin["notice_files"])
+    for entry in manifest.get("provider_defs") or []:
+        if isinstance(entry, dict) and isinstance(entry.get("file"), str):
+            expected_copied.add(entry["file"])
+    return expected_copied
+
+
+def _verify_sha256sums(pin: dict[str, Any], platform: dict[str, Any], manifest: dict[str, Any], directory: Path) -> list[str]:
+    failures: list[str] = []
+    sums_path = directory / "SHA256SUMS"
+    sums_names: set[str] = set()
+    if not sums_path.is_file():
+        failures.append(f"{directory}: SHA256SUMS is missing")
+    else:
+        for line in sums_path.read_text(encoding="utf-8").splitlines():
+            failures.extend(_verify_sums_line(sums_path, directory, line, sums_names))
+    expected_copied = _expected_copied_names(pin, platform, manifest)
+    failures.extend(f"{sums_path}: does not cover {name!r}" for name in sorted(expected_copied - sums_names))
+    return failures
+
+
+def _verify_one_dir(pin: dict[str, Any], platform: dict[str, Any], directory: Path) -> list[str]:
+    manifest, load_failures = _load_manifest(directory)
+    if manifest is None:
+        return load_failures
+    manifest_path = directory / _BUILD_INFO_NAME
+    failures: list[str] = []
+    failures.extend(_verify_manifest_identity(pin, platform, manifest, manifest_path))
+    asset_failures, downloaded_assets = _verify_downloaded_assets(manifest, platform, directory)
+    failures.extend(asset_failures)
     failures.extend(_verify_provider_defs(pin, manifest, manifest_path, directory))
     failures.extend(_verify_licence(pin, manifest, manifest_path, directory))
     failures.extend(_verify_manifest_files(manifest, manifest_path, pin, directory))
@@ -853,34 +958,7 @@ def _verify_one_dir(pin: dict[str, Any], platform: dict[str, Any], directory: Pa
 
     # Re-run the endpoint gate on the downloaded binary bytes.
     failures.extend(check_endpoint_strings(downloaded_assets, pin["telemetry_posture"]["forbidden_endpoint_strings"]))
-
-    sums_path = directory / "SHA256SUMS"
-    sums_names: set[str] = set()
-    if not sums_path.is_file():
-        failures.append(f"{directory}: SHA256SUMS is missing")
-    else:
-        for line in sums_path.read_text(encoding="utf-8").splitlines():
-            if not line.strip():
-                continue
-            parts = line.split("  ", 1)
-            if len(parts) != 2:
-                failures.append(f"{sums_path}: unparsable line {line!r}")
-                continue
-            digest, name = parts
-            sums_names.add(name)
-            path = directory / name
-            if not path.is_file():
-                failures.append(f"{sums_path}: names a missing file {name!r}")
-                continue
-            if _sha256(path) != digest:
-                failures.append(f"{sums_path}: digest for {name!r} does not match the file")
-
-    expected_copied = set(platform["assets"]) | {"LICENSE"}
-    expected_copied.update(Path(notice).name for notice in pin["notice_files"])
-    for entry in manifest.get("provider_defs") or []:
-        if isinstance(entry, dict) and isinstance(entry.get("file"), str):
-            expected_copied.add(entry["file"])
-    failures.extend(f"{sums_path}: does not cover {name!r}" for name in sorted(expected_copied - sums_names))
+    failures.extend(_verify_sha256sums(pin, platform, manifest, directory))
     return failures
 
 
@@ -907,16 +985,16 @@ def cmd_verify_artefacts(args: argparse.Namespace) -> int:
 
 
 def _artefact_subjects(platform: dict[str, Any], directory: Path) -> list[Path]:
-    manifest_path = directory / "build-info.json"
+    manifest_path = directory / _BUILD_INFO_NAME
     if not manifest_path.is_file():
-        raise PinError(f"{directory}: build-info.json is missing; cannot determine the files to attest")
+        raise PinError(f"{directory}: {_BUILD_INFO_NAME} is missing; cannot determine the files to attest")
     try:
         manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError) as error:
         raise PinError(f"{manifest_path}: unreadable manifest ({error})") from error
 
     names: list[str] = list(platform["assets"])
-    names.extend(["LICENSE", "SHA256SUMS", "build-info.json"])
+    names.extend(["LICENSE", "SHA256SUMS", _BUILD_INFO_NAME])
     for key in ("notices", "provider_defs"):
         entries = manifest.get(key)
         if isinstance(entries, list):
