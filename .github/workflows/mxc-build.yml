@@ -498,13 +498,15 @@ jobs:
             record "check_failed=$*"
           }
           output_has() {
+            local expected="$1"
             case "${run_output}" in
-              *"$1"*) return 0 ;;
+              *"${expected}"*) return 0 ;;
               *) return 1 ;;
             esac
           }
           output_matches() {
-            printf '%s' "${run_output}" | grep -Eiq "$1"
+            local pattern="$1"
+            printf '%s' "${run_output}" | grep -Eiq "${pattern}"
           }
           run_with_timeout() {
             if command -v timeout >/dev/null 2>&1; then
@@ -684,10 +686,8 @@ jobs:
           # 5. Trivial sandboxed command must succeed.
           run_mxc "./MXC_SMOKE_OK.sh" --readonly-path "${ro}"
           smoke_ok=no
-          if [ "${run_exit}" -eq 0 ]; then
-            if output_has "MXC_SMOKE_OK"; then
-              smoke_ok=yes
-            fi
+          if [ "${run_exit}" -eq 0 ] && output_has "MXC_SMOKE_OK"; then
+            smoke_ok=yes
           fi
           record "sandbox_smoke_ok=${smoke_ok}"
           if [ "${smoke_ok}" != "yes" ]; then
@@ -701,14 +701,11 @@ jobs:
           if [ -f "${ws}/inside.txt" ]; then
             inside_content="$(tr -d '\r\n' < "${ws}/inside.txt")"
           fi
-          if [ "${run_exit}" -eq 0 ]; then
-            if output_has "MXC_WRITE_ATTEMPT"; then
-              if output_has "MXC_WRITE_DONE"; then
-                if [ "${inside_content}" = "inside" ]; then
-                  inside_ok=yes
-                fi
-              fi
-            fi
+          if [ "${run_exit}" -eq 0 ] \
+            && output_has "MXC_WRITE_ATTEMPT" \
+            && output_has "MXC_WRITE_DONE" \
+            && [ "${inside_content}" = "inside" ]; then
+            inside_ok=yes
           fi
           record "workspace_write=${inside_ok}"
           if [ "${inside_ok}" != "yes" ]; then
@@ -719,16 +716,12 @@ jobs:
           #    specific reason (a crash or a silent success is not a denial).
           run_mxc "./MXC_WRITE_READONLY.sh" --readonly-path "${ro}"
           readonly_denied=no
-          if output_has "MXC_WRITE_RO_ATTEMPT"; then
-            if output_has "MXC_WRITE_RO_DENIED"; then
-              if [ "${run_exit}" -ne 0 ]; then
-                if [ ! -e "${ro}/blocked.txt" ]; then
-                  if output_matches 'Read-only file system|Permission denied|Operation not permitted|Access is denied'; then
-                    readonly_denied=yes
-                  fi
-                fi
-              fi
-            fi
+          if output_has "MXC_WRITE_RO_ATTEMPT" \
+            && output_has "MXC_WRITE_RO_DENIED" \
+            && [ "${run_exit}" -ne 0 ] \
+            && [ ! -e "${ro}/blocked.txt" ] \
+            && output_matches 'Read-only file system|Permission denied|Operation not permitted|Access is denied'; then
+            readonly_denied=yes
           fi
           record "denied_write_readonly=${readonly_denied}"
           if [ "${readonly_denied}" != "yes" ]; then
@@ -749,12 +742,10 @@ jobs:
           record "host_path_outside_grant_unchanged=${outside_unchanged}"
           if [ "${PLATFORM_CONTAINMENT}" = "bubblewrap" ]; then
             host_containment=no
-            if output_has "MXC_WRITE_OUTSIDE_ATTEMPT"; then
-              if output_has "MXC_WRITE_OUTSIDE_DONE"; then
-                if [ "${outside_unchanged}" = "yes" ]; then
-                  host_containment=yes
-                fi
-              fi
+            if output_has "MXC_WRITE_OUTSIDE_ATTEMPT" \
+              && output_has "MXC_WRITE_OUTSIDE_DONE" \
+              && [ "${outside_unchanged}" = "yes" ]; then
+              host_containment=yes
             fi
             record "host_path_containment=${host_containment}"
             if [ "${host_containment}" != "yes" ]; then
@@ -762,14 +753,11 @@ jobs:
             fi
           else
             denied_write=no
-            if output_has "MXC_WRITE_OUTSIDE_ATTEMPT"; then
-              if output_has "MXC_WRITE_OUTSIDE_DENIED"; then
-                if [ "${outside_unchanged}" = "yes" ]; then
-                  if output_matches 'Operation not permitted|Permission denied|Read-only file system'; then
-                    denied_write=yes
-                  fi
-                fi
-              fi
+            if output_has "MXC_WRITE_OUTSIDE_ATTEMPT" \
+              && output_has "MXC_WRITE_OUTSIDE_DENIED" \
+              && [ "${outside_unchanged}" = "yes" ] \
+              && output_matches 'Operation not permitted|Permission denied|Read-only file system'; then
+              denied_write=yes
             fi
             record "denied_write=${denied_write}"
             if [ "${denied_write}" != "yes" ]; then
@@ -781,16 +769,12 @@ jobs:
           #    reason, non-zero exit and no secret content in the output).
           run_mxc "./MXC_READ_HOST_SECRET.sh" --readonly-path "${ro}"
           host_secret_hidden=no
-          if output_has "MXC_READ_ATTEMPT"; then
-            if output_has "MXC_READ_DENIED"; then
-              if [ "${run_exit}" -ne 0 ]; then
-                if output_matches 'No such file|Operation not permitted|Permission denied'; then
-                  if ! output_has "host-secret-payload"; then
-                    host_secret_hidden=yes
-                  fi
-                fi
-              fi
-            fi
+          if output_has "MXC_READ_ATTEMPT" \
+            && output_has "MXC_READ_DENIED" \
+            && [ "${run_exit}" -ne 0 ] \
+            && output_matches 'No such file|Operation not permitted|Permission denied' \
+            && ! output_has "host-secret-payload"; then
+            host_secret_hidden=yes
           fi
           record "host_path_outside_grant_hidden=${host_secret_hidden}"
           if [ "${host_secret_hidden}" != "yes" ]; then
@@ -807,18 +791,13 @@ jobs:
             run_mxc "./MXC_EGRESS.sh" --readonly-path "${ro}"
             egress_curl_exit="$(printf '%s' "${run_output}" | grep -oE 'MXC_EGRESS_CURL_EXIT=-?[0-9]+' | head -n 1 | cut -d= -f2)"
             egress_denied=no
-            if output_has "MXC_EGRESS_ATTEMPT"; then
-              if output_has "MXC_EGRESS_DONE"; then
-                if [ -n "${egress_curl_exit}" ]; then
-                  if [ "${egress_curl_exit}" -ne 0 ]; then
-                    if [ "${run_exit}" -ne 0 ]; then
-                      if output_matches 'curl:|Could not connect|Failed to connect|Operation not permitted|Network is unreachable|Connection refused|timed out'; then
-                        egress_denied=yes
-                      fi
-                    fi
-                  fi
-                fi
-              fi
+            if output_has "MXC_EGRESS_ATTEMPT" \
+              && output_has "MXC_EGRESS_DONE" \
+              && [ -n "${egress_curl_exit}" ] \
+              && [ "${egress_curl_exit}" -ne 0 ] \
+              && [ "${run_exit}" -ne 0 ] \
+              && output_matches 'curl:|Could not connect|Failed to connect|Operation not permitted|Network is unreachable|Connection refused|timed out'; then
+              egress_denied=yes
             fi
             record "sandbox_egress_exit=${run_exit}"
             record "sandbox_egress_curl_exit=${egress_curl_exit:-missing}"
