@@ -363,8 +363,9 @@ notices.
 ## CI behaviour
 
 - Triggers: `workflow_dispatch`, and a push touching `deploy/mxc/**`,
-  `scripts/mxc_gates.py`, `scripts/mxc_request.py` or the workflow itself. A pin
-  bump therefore rebuilds automatically, which is the point.
+  `scripts/mxc_gates.py`, `scripts/mxc_request.py`,
+  `backend/src/farna/core/runtime_provider/mxc_request.py` or the workflow
+  itself. A pin bump therefore rebuilds automatically, which is the point.
 - `permissions: contents: read` at workflow level; the build job adds
   `id-token: write` and `attestations: write` for build-provenance attestation,
   and the `artefacts` job adds `attestations: read` and `actions: read` for
@@ -453,7 +454,7 @@ by the FAR-3279 adapter (using `FARNA_CONTROL_INSTALL_ROOT` and the launcher's
    `macos-x64` assets into `${BUNDLE_ROOT}/mxc/`, sign each Mach-O with the
    Developer ID and hardened runtime, and include them in the notarization and
    the escaping-symlink assertion. Size: S.
-3. The Windows installer (`deploy/windows/modulo.iss` and its bundle staging):
+3. The Windows installer script under `deploy/windows/` and its bundle staging:
    stage `wxc-exec.exe`, `wxc-host-prep.exe`, `winhttp-proxy-shim.exe` and
    `plm.exe` into `{app}\mxc\`, sign them through the existing signing path, and
    run `wxc-host-prep prepare-system-drive` / `prepare-null-device` from the

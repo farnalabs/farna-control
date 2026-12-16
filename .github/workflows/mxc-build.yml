@@ -43,12 +43,14 @@ name: "MXC: pinned executor build"
 on:
   workflow_dispatch:
   push:
-    # A change to the pin, the workflow, its gate script or the shared request
-    # builder is exactly the change that must rebuild and re-prove the posture.
+    # A change to the pin, the workflow, the gate script, the shared request
+    # module or the CLI that loads it is exactly the change that must rebuild
+    # and re-prove the posture.
     paths:
       - "deploy/mxc/**"
       - "scripts/mxc_gates.py"
       - "scripts/mxc_request.py"
+      - "backend/src/farna/core/runtime_provider/mxc_request.py"
       - ".github/workflows/mxc-build.yml"
 
 concurrency:
