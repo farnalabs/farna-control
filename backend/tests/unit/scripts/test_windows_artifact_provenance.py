@@ -801,6 +801,18 @@ def test_workflow_contract(workflow_source: str, build_script_source: str) -> No
     assert "--help" in workflow_source
 
 
+def test_staged_launcher_help_check_flattens_multiline_output(workflow_source: str) -> None:
+    """The launcher --help gate flattens PowerShell's line array before matching (FAR-2346).
+
+    ``-notmatch`` over an array filters per line and is truthy whenever any line
+    lacks the product name, so the multi-line help output must be joined first.
+    """
+    step = workflow_step_run(workflow_source, STAGED_RUNTIME_STEP_NAME)
+    assert "$helpText = $help -join" in step
+    assert "($helpText -notmatch 'farna-control')" in step
+    assert "$help -notmatch" not in step
+
+
 def test_manifest_round_trip(tmp_path: Path, workflow_source: str) -> None:
     manifest_step = workflow_step_run(workflow_source, "Create manifest and payload archive")
     # Every manifest field must be sourced from a pin, a verified download or the

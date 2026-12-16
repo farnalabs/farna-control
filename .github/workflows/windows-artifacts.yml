@@ -552,7 +552,11 @@ jobs:
           & (Join-Path $stage 'bin/postgres.exe') --version
           if ($LASTEXITCODE -ne 0) { throw 'PostgreSQL verification failed' }
           $help = & (Join-Path $stage 'bin/modulo.exe') --help 2>&1
-          if ($LASTEXITCODE -ne 0 -or ($help -notmatch 'farna-control')) { throw "Launcher verification failed: exit=$LASTEXITCODE output=$help" }
+          # PowerShell -notmatch over the captured native output array filters
+          # line by line and is truthy whenever any line lacks the product
+          # name, so flatten the multi-line help into one string first (FAR-2346).
+          $helpText = $help -join "`n"
+          if ($LASTEXITCODE -ne 0 -or ($helpText -notmatch 'farna-control')) { throw "Launcher verification failed: exit=$LASTEXITCODE output=$helpText" }
           # FAR-3167: a staged bundle can pass the file-existence checks above
           # while its extension modules cannot load. cryptography's abi3
           # _rust.pyd imports python3.dll and VCRUNTIME140.dll, which CPython
