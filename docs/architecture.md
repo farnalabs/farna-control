@@ -1142,11 +1142,12 @@ CI and pre-commit `lint-imports` command reads that file directly; there is no p
 module manifest or graph scanner. The contracts are an incremental ratchet over the
 current modular monolith, not a claim that the package has already been fully split.
 
-The nine current contracts are deliberately small and green against the existing tree:
+The twelve current contracts are deliberately small and green against the existing tree:
 
 | Contract name | Source | Forbidden or protected surface |
 |---|---|---|
 | API layer uses pipeline_engine, not LangGraph directly | `farna.api` | `langgraph` |
+| Run lifecycle table is a dependency-free leaf | `farna.lifecycle` | `farna` |
 | Connectors layer is independent of API | `farna.connectors` | `farna.api`, `farna.auth` |
 | Core is zero-coupled to modulo-cloud | `farna.core`, `farna.api`, `farna.connectors` | `modulo_cloud` |
 | OTel bridge does not import core business logic | `farna.otel_bridge` | selected `farna.core` packages |
@@ -1155,6 +1156,23 @@ The nine current contracts are deliberately small and green against the existing
 | Connectors don't reach into core | `farna.connectors` | `farna.core` |
 | Concrete runtime providers are only imported inside `core/runtime_provider` | `farna` | concrete runtime-provider modules |
 | Shared utility package has an explicit consumer boundary | selected top-level packages | `farna.util`, imported only by listed consumers |
+| Core controller imports no adapter (ARCH-01) | `farna.core` | `farna.adapters` (direct and indirect; zero exceptions) |
+| Concrete adapters are imported only by the composition root (ARCH-01) | protected package | `farna.adapters`, imported only by `farna.composition_root` |
+
+## Reference stack ports and adapters
+
+The Beta reference stack splits each layer above the core controller into a port
+contract (`backend/src/farna/ports/`), a concrete adapter (`backend/src/farna/adapters/`)
+and a composition root (`backend/src/farna/composition_root/`). The core controller
+(`backend/src/farna/core/controller/`) decides binding eligibility with
+`decide_binding(manifest, probe, ...)`: it reads the manifest port, contract version
+and declared capabilities plus the probe's observed capabilities, fail-closes on
+missing required capabilities or probe/manifest mismatches, and records missing
+optional capabilities as named deltas. It never reads adapter identity, and the
+architecture suite's identity scanner rejects identity tokens in the core controller
+package. `backend/src/farna/composition_root/execution_environment.py` is the only
+importer of the execution-environment adapter and evaluates the sandbox-test
+binding through that core decision before provisioning.
 
 ### Boundary exceptions
 

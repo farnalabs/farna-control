@@ -1011,7 +1011,7 @@ async def test_llm_mode_injects_run_api_key():
 # 7. FAR-296 Phase 3b-3: egress "selected" allowlist + platform-side resource killer
 # ---------------------------------------------------------------------------
 
-_BUDGET_PATCH = "farna.core.pipeline_engine.node_runner._SANDBOX_BUDGET_POLL_INTERVAL_TICKS"
+_BUDGET_PATCH = "farna.core.pipeline_engine.sandbox_agent.execution._SANDBOX_BUDGET_POLL_INTERVAL_TICKS"
 
 
 def _killer_kill_timeouts(sandbox) -> set:
@@ -1229,7 +1229,7 @@ def test_script_mode_local_provider_refused_for_selected(monkeypatch: pytest.Mon
 # 8. FAR-296 Phase 4a: wall-clock spend budget + E2B rate-limit queueing
 # ---------------------------------------------------------------------------
 
-_WALLCLOCK_MONOTONIC_PATCH = "farna.core.pipeline_engine.node_runner.time.monotonic"
+_WALLCLOCK_MONOTONIC_PATCH = "farna.core.pipeline_engine.sandbox_agent.execution.time.monotonic"
 
 
 async def test_wallclock_budget_kills_script():

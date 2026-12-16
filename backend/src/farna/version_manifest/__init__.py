@@ -1,0 +1,298 @@
+"""Pinned version manifest for the reference stack and its generated tables.
+
+The manifest (``manifest.yaml`` in this package) is the single source of truth
+for the supported-stack tuples, the component inventory and digests, the
+bundled Farna Router digest and the capability declarations. The committed
+tables in ``docs/version-manifest.md`` are generated from it by
+``scripts/generate_version_manifest_tables.py`` and drift-checked.
+
+Validation is honest by construction: a tuple is only rendered in the
+supported-stack table when it records exact versions for every tuple tool, a
+support window, the repository probe and declined outcomes, and a passing proof
+cell. A tuple that lacks any of those stays out of the supported table and must
+state why it is not supported. A capability delta must carry every field that
+gives it meaning, and a component digest must be a well-formed sha256 digest.
+"""
+
+from __future__ import annotations
+
+import re
+from pathlib import Path
+from typing import Any, Final, Literal
+
+import yaml
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
+
+SCHEMA_VERSION: Final[int] = 1
+MANIFEST_FILE: Final[str] = "manifest.yaml"
+
+TUPLE_VERSION_KEYS: Final[tuple[str, ...]] = ("language", "toolchain", "package_manager", "test", "lint")
+REQUIRED_COMPONENT_IDS: Final[frozenset[str]] = frozenset(
+    {
+        "control_plane",
+        "worker",
+        "postgres",
+        "queue",
+        "runner_service",
+        "per_run_job_container",
+        "enforcement_sidecar",
+        "farna_router",
+    }
+)
+REQUIRED_DELTA_FIELDS: Final[tuple[str, ...]] = ("port", "adapter", "capability", "requirement", "reason", "effect")
+
+_EXACT_VERSION_RE: Final[re.Pattern[str]] = re.compile(r"^\d+(?:\.\d+)+(?:[-+][0-9A-Za-z][0-9A-Za-z.-]*)?$")
+_DIGEST_RE: Final[re.Pattern[str]] = re.compile(r"^sha256:[0-9a-f]{64}$")
+
+
+class VersionManifestError(ValueError):
+    """The version manifest is invalid, or the generated tables cannot be verified."""
+
+
+class StackTuple(BaseModel):
+    """One declared stack tuple, supported or explicitly not yet supported."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    id: str
+    name: str
+    milestone: Literal["Beta", "v1", "Later"]
+    status: Literal["supported", "not_yet_supported", "planned"]
+    versions: dict[str, str | None] = Field(default_factory=dict)
+    support_window: str | None = None
+    repository_probe: str | None = None
+    declined_outcome: str | None = None
+    proof_cell: str | None = None
+    pending_reason: str | None = None
+
+
+class Component(BaseModel):
+    """One installed component boundary in the reference stack."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    id: str
+    name: str
+    status: Literal["present", "pending"]
+    version: str | None = None
+    version_source: str | None = None
+    digest: str | None = None
+    licence: str
+    pin_source: str | None = None
+    note: str | None = None
+    pending_reason: str | None = None
+
+
+class FarnaRouterComponent(BaseModel):
+    """The bundled Farna Router gateway component and its digest pin."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    id: str = "farna_router"
+    name: str
+    status: Literal["present", "pending"]
+    version: str | None = None
+    digest: str | None = None
+    wrapped_gateway_licence: str
+    wrapper_licence: str
+    pin_source: str | None = None
+    note: str | None = None
+    pending_reason: str | None = None
+
+
+class CapabilityManifest(BaseModel):
+    """One adapter capability declaration."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    port: str
+    adapter: str
+    contract_version: str
+    required: tuple[str, ...] = ()
+    optional: tuple[str, ...] = ()
+    status: Literal["pending", "supported"] = "pending"
+    proof: str | None = None
+    pending_reason: str | None = None
+
+
+class CapabilityDelta(BaseModel):
+    """One recorded capability delta; every meaningful field is required."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    port: str | None = None
+    adapter: str | None = None
+    capability: str | None = None
+    requirement: str | None = None
+    reason: str | None = None
+    effect: str | None = None
+
+
+class VersionManifest(BaseModel):
+    """The validated content of the pinned version manifest."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    schema_version: int
+    supported_stacks: tuple[StackTuple, ...]
+    components: tuple[Component, ...]
+    farna_router: FarnaRouterComponent
+    capabilities: tuple[CapabilityManifest, ...] = ()
+    capability_deltas: tuple[CapabilityDelta, ...] = ()
+
+
+def _require_text(value: str | None, message: str) -> None:
+    if value is None or not value.strip():
+        raise VersionManifestError(message)
+
+
+def _validate_version_value(label: str, key: str, value: str) -> None:
+    if not _EXACT_VERSION_RE.fullmatch(value.strip()):
+        raise VersionManifestError(f"{label} {key} version {value!r} is not an exact numeric version")
+
+
+def _validate_stack_tuple(stack: StackTuple) -> None:
+    unknown = sorted(set(stack.versions) - set(TUPLE_VERSION_KEYS))
+    if unknown:
+        raise VersionManifestError(f"stack {stack.id!r} declares unknown version key(s): {', '.join(unknown)}")
+    for key, raw in stack.versions.items():
+        if raw is not None:
+            _validate_version_value(f"stack {stack.id!r}", key, raw)
+    if stack.status == "supported":
+        for key in TUPLE_VERSION_KEYS:
+            if stack.versions.get(key) is None:
+                raise VersionManifestError(f"supported stack {stack.id!r} must record an exact {key} version")
+        _require_text(stack.support_window, f"supported stack {stack.id!r} must record a support window")
+        _require_text(stack.repository_probe, f"supported stack {stack.id!r} must record the repository probe outcome")
+        _require_text(stack.declined_outcome, f"supported stack {stack.id!r} must record the declined outcome")
+        _require_text(stack.proof_cell, f"supported stack {stack.id!r} must record a passing proof cell")
+        return
+    _require_text(stack.pending_reason, f"stack {stack.id!r} with status {stack.status!r} must state why it is not supported")
+
+
+def _validate_digest(label: str, digest: str | None) -> None:
+    if digest is not None and not _DIGEST_RE.fullmatch(digest):
+        raise VersionManifestError(f"{label} digest {digest!r} must be a sha256 digest of 64 lowercase hex characters")
+
+
+def _validate_presence(label: str, status: str, version: str | None, digest: str | None, pending_reason: str | None, version_source: str | None = None) -> None:
+    if status == "pending":
+        _require_text(pending_reason, f"pending {label} must state why it is pending")
+        return
+    has_version = version is not None and bool(version.strip())
+    has_source = version_source is not None and bool(version_source.strip())
+    if not has_version and digest is None and not has_source:
+        raise VersionManifestError(f"{label} must record a version, a version source or a digest")
+
+
+def _validate_component(component: Component) -> None:
+    _require_text(component.id, "component id must not be blank")
+    _require_text(component.name, f"component {component.id!r} must record a name")
+    _require_text(component.licence, f"component {component.id!r} must record a licence")
+    if component.version_source is not None:
+        _require_text(component.version_source, f"component {component.id!r} version_source must not be blank")
+    _validate_digest(f"component {component.id!r}", component.digest)
+    _validate_presence(f"component {component.id!r}", component.status, component.version, component.digest, component.pending_reason, component.version_source)
+
+
+def _validate_router(router: FarnaRouterComponent) -> None:
+    if router.id != "farna_router":
+        raise VersionManifestError(f"the bundled router component id must be 'farna_router', got {router.id!r}")
+    _require_text(router.name, "the bundled router must record a name")
+    _require_text(router.wrapped_gateway_licence, "the bundled router must record the wrapped gateway licence")
+    _require_text(router.wrapper_licence, "the bundled router must record the wrapper licence")
+    _validate_digest("Farna Router", router.digest)
+    _validate_presence("Farna Router", router.status, router.version, router.digest, router.pending_reason)
+
+
+def _validate_capability_manifest(entry: CapabilityManifest, index: int) -> None:
+    label = f"capability manifest #{index + 1}"
+    _require_text(entry.port, f"{label} must record a port")
+    _require_text(entry.adapter, f"{label} must record an adapter")
+    _require_text(entry.contract_version, f"{label} must record a contract version")
+    if entry.status == "supported":
+        _require_text(entry.proof, f"supported {label} must record a proof reference")
+        if entry.pending_reason is not None:
+            raise VersionManifestError(f"supported {label} must not record a pending reason")
+        return
+    _require_text(entry.pending_reason, f"pending {label} must state why it is pending")
+    if entry.proof is not None:
+        raise VersionManifestError(f"pending {label} must not record a proof reference")
+
+
+def _validate_capability_delta(delta: CapabilityDelta, index: int) -> None:
+    missing = [field for field in REQUIRED_DELTA_FIELDS if not (getattr(delta, field) or "").strip()]
+    if missing:
+        raise VersionManifestError(f"capability delta #{index + 1} is missing required field(s): {', '.join(missing)}")
+    if delta.requirement not in {"required", "optional"}:
+        raise VersionManifestError(f"capability delta #{index + 1} requirement {delta.requirement!r} must be 'required' or 'optional'")
+
+
+def _validate_manifest(manifest: VersionManifest) -> None:
+    if manifest.schema_version != SCHEMA_VERSION:
+        raise VersionManifestError(f"unsupported manifest schema_version {manifest.schema_version}; expected {SCHEMA_VERSION}")
+
+    stack_ids = [stack.id for stack in manifest.supported_stacks]
+    if len(stack_ids) != len(set(stack_ids)):
+        raise VersionManifestError("stack tuple ids must be unique")
+    for stack in manifest.supported_stacks:
+        _require_text(stack.id, "stack id must not be blank")
+        _require_text(stack.name, f"stack {stack.id!r} must record a name")
+        _validate_stack_tuple(stack)
+
+    component_ids = [component.id for component in manifest.components]
+    if len(component_ids) != len(set(component_ids)):
+        raise VersionManifestError("component ids must be unique")
+    if "farna_router" in component_ids:
+        raise VersionManifestError("component id 'farna_router' is reserved for the bundled router block")
+    for component in manifest.components:
+        _validate_component(component)
+    _validate_router(manifest.farna_router)
+    declared_ids = set(component_ids) | {manifest.farna_router.id}
+    missing_ids = sorted(REQUIRED_COMPONENT_IDS - declared_ids)
+    if missing_ids:
+        raise VersionManifestError(f"manifest is missing required component boundary id(s): {', '.join(missing_ids)}")
+    unexpected_ids = sorted(declared_ids - REQUIRED_COMPONENT_IDS)
+    if unexpected_ids:
+        raise VersionManifestError(f"manifest declares unexpected component boundary id(s): {', '.join(unexpected_ids)}")
+
+    for index, entry in enumerate(manifest.capabilities):
+        _validate_capability_manifest(entry, index)
+    for index, delta in enumerate(manifest.capability_deltas):
+        _validate_capability_delta(delta, index)
+
+
+def validate_manifest_data(data: Any) -> VersionManifest:
+    """Validate parsed manifest data and return the typed manifest."""
+    try:
+        manifest = VersionManifest.model_validate(data)
+    except ValidationError as exc:
+        raise VersionManifestError(f"version manifest does not match the schema: {exc}") from exc
+    _validate_manifest(manifest)
+    return manifest
+
+
+def _parse_manifest_text(text: str, source: str) -> VersionManifest:
+    try:
+        data = yaml.safe_load(text)
+    except yaml.YAMLError as exc:
+        raise VersionManifestError(f"{source} is not valid YAML: {exc}") from exc
+    return validate_manifest_data(data)
+
+
+def load_manifest_file(path: Path) -> VersionManifest:
+    """Load and validate a manifest from *path*."""
+    # ``path`` is either the packaged manifest or an operator-supplied CLI path
+    # (--manifest on scripts/generate_version_manifest_tables.py), never user-
+    # or model-supplied, so this S8707 taint flow is a false positive: a caller
+    # that can name the path can already read it.
+    try:
+        text = path.read_text(encoding="utf-8")  # NOSONAR pythonsecurity:S8707
+    except OSError as exc:
+        raise VersionManifestError(f"cannot read version manifest {path}: {exc}") from exc
+    return _parse_manifest_text(text, str(path))
+
+
+def load_manifest() -> VersionManifest:
+    """Load and validate the packaged manifest."""
+    return load_manifest_file(Path(__file__).with_name(MANIFEST_FILE))
