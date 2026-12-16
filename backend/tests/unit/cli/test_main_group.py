@@ -135,6 +135,30 @@ def test_console_script_scrubs_before_any_project_import() -> None:
     assert env_safety_loaded == "True"
 
 
+def test_module_invocation_runs_the_cli() -> None:
+    """The Windows launcher runs ``python -m farna.cli.main`` (FAR-2346).
+
+    Without an ``if __name__ == '__main__'`` guard the module only imports and
+    exits 0 silently, so ``modulo.exe start --data-dir ...`` produced no output
+    and no state.json. Pin the real module-invocation path in a subprocess.
+    """
+    result = subprocess.run(
+        [sys.executable, "-m", "farna.cli.main", "--version"],
+        capture_output=True,
+        text=True,
+        timeout=300,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.startswith("farna-control ")
+
+
+def test_module_has_main_guard() -> None:
+    """Source-level guard so the module invocation can never revert to a no-op."""
+    source = Path(cli_main.__file__).read_text(encoding="utf-8")
+    assert 'if __name__ == "__main__":\n    cli()\n' in source
+
+
 # ---------------------------------------------------------------------------
 # version / env
 # ---------------------------------------------------------------------------

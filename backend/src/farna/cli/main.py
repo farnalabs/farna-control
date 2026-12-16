@@ -1042,3 +1042,7 @@ def _init_once_register_upgrade_preflight() -> None:
 
 
 _init_once_register_upgrade_preflight()
+
+
+if __name__ == "__main__":
+    cli()
