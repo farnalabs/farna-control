@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from typing import Any
 
+import pytest
+
 from farna.credential_redaction import (
     REDACTED_VALUE,
     SENSITIVE_VALUE_MASK,
@@ -206,3 +208,77 @@ def test_sensitive_key_classifiers_cover_credential_fields_and_wholesale_names()
     assert is_sensitive_key("kubeconfig_data") is True
     assert is_sensitive_field_name("oidc_providers") is True
     assert is_sensitive_field_name("status") is False
+
+
+@pytest.mark.parametrize(
+    "secret",
+    [
+        "sk-proj-" + ("A" * 24),
+        "sk-or-v1-" + ("b" * 24),
+        "glpat-" + ("c" * 20),
+        "lin_api_" + ("d" * 24),
+        "npm_" + ("e" * 24),
+        "secret_" + ("f" * 20),
+        "xapp-" + ("g" * 14),
+        "DD-API-KEY: " + ("a1" * 16),
+        "n8n_api_key: " + ("H" * 24),
+        "u+" + ("1" * 24),
+        "sentry_auth_token: " + ("J" * 34),
+        "-----BEGIN PRIVATE KEY-----",
+    ],
+    ids=[
+        "sk-proj",
+        "sk-or-v1",
+        "glpat",
+        "lin-api",
+        "npm",
+        "secret",
+        "xapp",
+        "datadog",
+        "n8n",
+        "u-plus",
+        "sentry",
+        "private-key-header",
+    ],
+)
+def test_masks_extended_secret_value_formats(secret: str) -> None:
+    scrubbed, changed = scrub_credentials(f"value {secret} trailing")
+
+    assert changed is True
+    assert secret not in scrubbed
+    assert SENSITIVE_VALUE_MASK in scrubbed
+
+
+def test_scrubs_camelcase_and_compound_credential_keys() -> None:
+    payload: dict[str, Any] = {
+        "accessToken": "opaque-access",
+        "clientSecret": "opaque-client",
+        "refreshToken": "opaque-refresh",
+        "privateKey": "opaque-private",
+        "secret_value": "opaque-secret-value",
+        "token_value": "opaque-token-value",
+    }
+
+    scrubbed, changed = scrub_credentials(payload)
+
+    assert changed is True
+    assert scrubbed["accessToken"] == REDACTED_VALUE
+    assert scrubbed["clientSecret"] == REDACTED_VALUE
+    assert scrubbed["refreshToken"] == REDACTED_VALUE
+    assert scrubbed["privateKey"] == REDACTED_VALUE
+    assert scrubbed["secret_value"] == REDACTED_VALUE
+    assert scrubbed["token_value"] == REDACTED_VALUE
+
+
+def test_credential_metadata_camelcase_keys_are_not_scrubbed() -> None:
+    payload: dict[str, Any] = {
+        "accessTokenId": "token-1",
+        "tokenCount": 3,
+        "credentialClass": "browser",
+        "secretName": "primary",
+    }
+
+    scrubbed, changed = scrub_credentials(payload)
+
+    assert changed is False
+    assert scrubbed is payload

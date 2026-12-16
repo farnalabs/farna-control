@@ -44,7 +44,7 @@ from farna.core.eval_engine.policy_gate import (
     build_decision_row,
     resolve_policy_gate,
 )
-from farna.credential_redaction import scrub_text_credentials
+from farna.credential_redaction import REDACTED_VALUE, scrub_credentials, scrub_text_credentials
 from farna.db.models.eval_result import EvalResult as EvalResultModel
 from farna.db.rls import set_rls_execution_context, set_rls_org
 
@@ -368,6 +368,10 @@ async def _persist_eval_outcome(
             await set_rls_execution_context(session)
             node_uuid: uuid.UUID | None = uuid.UUID(eval_def.node_id) if eval_def.node_id else None
             verdict = eval_result.judge_verdict
+            judge_result_json: dict[str, Any] | None = None
+            if verdict is not None:
+                scrubbed_judge, _changed = scrub_credentials(verdict.to_json(), sentinel=REDACTED_VALUE, scrub_keys=True)
+                judge_result_json = scrubbed_judge
             eval_result_row = EvalResultModel(
                 organisation_id=org_id,
                 run_id=run_id,
@@ -379,7 +383,7 @@ async def _persist_eval_outcome(
                 outcome=eval_result.outcome.value,
                 passed=eval_result.passed,
                 score=eval_result.score,
-                judge_result_json=verdict.to_json() if verdict is not None else None,
+                judge_result_json=judge_result_json,
                 judge_confidence_kind=(verdict.confidence_kind.value if verdict is not None else None),
                 error_code=(verdict.error_code.value if verdict is not None and verdict.error_code is not None else None),
                 detail=scrub_text_credentials(eval_result.detail),

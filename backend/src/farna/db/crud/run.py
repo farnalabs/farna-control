@@ -2169,7 +2169,7 @@ async def _persist_guardrail_eval_results(
                 outcome="pass" if gr.passed else "fail",
                 passed=gr.passed,
                 score=gr.score,
-                detail=scrub_text_credentials((gr.detail or "")[:2000]),
+                detail=scrub_text_credentials(gr.detail or "")[:2000],
                 observed=guardrail_observed_by_eval.get(gr.eval_id, False),
             )
         )

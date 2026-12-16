@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Mapping, Sequence
-from typing import Any
+from typing import Any, overload
 
 SENSITIVE_VALUE_MASK = "\u2022\u2022\u2022\u2022\u2022\u2022"
 REDACTED_VALUE = "[REDACTED]"
@@ -35,12 +35,24 @@ _BOUNDED_WINDOW_HINTS: dict[re.Pattern[str], tuple[str, str, int]] = {
 SECRET_VALUE_PATTERNS: list[tuple[re.Pattern[str], Any]] = [
     (AWS_ACCESS_KEY_PATTERN, SENSITIVE_VALUE_MASK),
     (re.compile(r"AIza[0-9A-Za-z_\-]{35}"), SENSITIVE_VALUE_MASK),
-    (re.compile(r"gh[pousr]_[0-9A-Za-z]{36,}"), SENSITIVE_VALUE_MASK),
+    (re.compile(r"gh[pousr]_[0-9A-Za-z]{20,}"), SENSITIVE_VALUE_MASK),
     (GITHUB_PAT_PATTERN, SENSITIVE_VALUE_MASK),
+    (re.compile(r"glpat-[A-Za-z0-9_-]{8,}"), SENSITIVE_VALUE_MASK),
+    (re.compile(r"lin_api_[A-Za-z0-9]{20,}"), SENSITIVE_VALUE_MASK),
+    (re.compile(r"npm_[A-Za-z0-9]{20,}"), SENSITIVE_VALUE_MASK),
+    (re.compile(r"secret_[A-Za-z0-9]{16,}"), SENSITIVE_VALUE_MASK),
+    (re.compile(r"xapp-[A-Za-z0-9-]{10,}"), SENSITIVE_VALUE_MASK),
     (re.compile(r"xox[baprs]-[0-9A-Za-z-]{8,}"), SENSITIVE_VALUE_MASK),
     (re.compile(r"(?:sk|rk)_live_[0-9A-Za-z]{16,}"), SENSITIVE_VALUE_MASK),
-    (re.compile(r"sk-[A-Za-z0-9]{20,}"), SENSITIVE_VALUE_MASK),
+    # The body class includes ``-`` so hyphenated vendor prefixes (sk-proj-…,
+    # sk-or-v1-…, sk-svcacct-…) are matched; the 20-char minimum still leaves
+    # short non-secret strings untouched.
+    (re.compile(r"sk-[A-Za-z0-9-]{20,}"), SENSITIVE_VALUE_MASK),
     (re.compile(r"sk-ant-[A-Za-z0-9_\-]{20,}"), SENSITIVE_VALUE_MASK),
+    (re.compile(r"(?:DD-API-KEY|DD-APPLICATION-KEY)[\s:=]+[0-9A-Fa-f]{32}"), SENSITIVE_VALUE_MASK),
+    (re.compile(r"(?i)n8n[\s_-]*(?:api[\s_-]*)?(?:key|token)[\s:=]+[A-Z0-9]{20,}"), SENSITIVE_VALUE_MASK),
+    (re.compile(r"u\+[0-9A-Fa-f]{20,}"), SENSITIVE_VALUE_MASK),
+    (re.compile(r"(?i)sentry[_-]?(?:auth[_-]?token|token|dsn)[\s:=]+[A-Z0-9]{32,}"), SENSITIVE_VALUE_MASK),
     (
         re.compile(r"eyJ[A-Za-z0-9_\-]+\.eyJ[A-Za-z0-9_\-]+\.[A-Za-z0-9_\-]+"),
         SENSITIVE_VALUE_MASK,
@@ -95,11 +107,34 @@ WHOLESALE_REDACT_FIELDS: frozenset[str] = frozenset(
 _NON_CREDENTIAL_METADATA_KEYS: frozenset[str] = frozenset(
     {
         "argument_keys",
+        "api_key_id",
+        "api_key_name",
+        "credential_class",
+        "credential_id",
+        "credential_name",
+        "credential_type",
         "key",
+        "key_id",
+        "key_name",
+        "key_path",
+        "key_scope",
+        "key_type",
+        "key_version",
         "input_tokens",
         "output_tokens",
-        "total_tokens",
+        "secret_id",
+        "secret_name",
+        "secret_type",
+        "token_count",
+        "token_limit",
+        "token_name",
+        "token_ttl",
+        "token_type",
+        "token_expires_at",
         "token_usage",
+        "tokens_limit",
+        "tokens_used",
+        "total_tokens",
     }
 )
 
@@ -220,6 +255,9 @@ def _mask_bounded_pattern(text: str, pattern: re.Pattern[str], replacement: Any)
     return _resolve_overlaps(text, matches)
 
 
+_PRIVATE_KEY_HEADER_PATTERN = re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----")
+
+
 def mask_secret_values_in_text(text: str) -> str:
     """Mask gitleaks-style secret VALUES embedded in free text.
 
@@ -237,7 +275,18 @@ def mask_secret_values_in_text(text: str) -> str:
         if pattern not in _BOUNDED_REDACT_PATTERNS:
             continue
         masked = _mask_bounded_pattern(masked, pattern, replacement)
-    return masked
+    # A bare BEGIN header (a truncated/one-line key fragment) is still a secret
+    # marker and must not persist -- run AFTER the full-block pattern so a
+    # complete private key block is masked in full, not only its header.
+    return _PRIVATE_KEY_HEADER_PATTERN.sub(SENSITIVE_VALUE_MASK, masked)
+
+
+@overload
+def scrub_text_credentials(text: str) -> str: ...
+
+
+@overload
+def scrub_text_credentials(text: None) -> None: ...
 
 
 def scrub_text_credentials(text: str | None) -> str | None:
@@ -273,8 +322,21 @@ def is_sensitive_field_name(name: str) -> bool:
     return is_sensitive_env_key(name.upper())
 
 
+_CAMEL_CASE_BOUNDARY = re.compile(r"(?<=[a-z0-9])(?=[A-Z])")
+_ACRONYM_BOUNDARY = re.compile(r"(?<=[A-Z])(?=[A-Z][a-z])")
+_CREDENTIAL_KEY_SEGMENTS: frozenset[str] = frozenset({"token", "secret", "password", "passwd", "credential", "apikey"})
+_METADATA_KEY_LAST_SEGMENTS: frozenset[str] = frozenset({"id", "name", "type", "class", "scope", "count", "usage", "ttl", "version", "path", "at", "expires"})
+
+
+def _normalise_key_name(key: str) -> str:
+    """Normalise a JSON key for credential classification (camelCase aware)."""
+    separated = _ACRONYM_BOUNDARY.sub("_", key)
+    separated = _CAMEL_CASE_BOUNDARY.sub("_", separated)
+    return separated.lower().replace("-", "_").replace(" ", "_")
+
+
 def _is_scrubbable_key(key: str) -> bool:
-    normalised = key.lower().replace("-", "_").replace(" ", "_")
+    normalised = _normalise_key_name(key)
     if normalised in _RESERVED_SYSTEM_KEYS:
         return False
     if normalised in _NON_CREDENTIAL_METADATA_KEYS:
@@ -283,7 +345,12 @@ def _is_scrubbable_key(key: str) -> bool:
         return True
     if normalised in _DURABLE_CREDENTIAL_KEYS:
         return True
-    return normalised.endswith(_DURABLE_CREDENTIAL_KEY_SUFFIXES)
+    if normalised.endswith(_DURABLE_CREDENTIAL_KEY_SUFFIXES):
+        return True
+    segments = [segment for segment in normalised.split("_") if segment]
+    if segments and segments[-1] in _METADATA_KEY_LAST_SEGMENTS:
+        return False
+    return bool(set(segments) & _CREDENTIAL_KEY_SEGMENTS)
 
 
 def _redact_string(value: str, sentinel: str) -> tuple[str, bool]:
@@ -298,13 +365,15 @@ def scrub_credentials(
     sentinel: str = REDACTED_VALUE,
     scrub_keys: bool = True,
     force_scrub: bool = False,
+    mask_values: bool = True,
 ) -> tuple[Any, bool]:
     """Return ``(copied_value, changed)`` with credentials replaced by *sentinel*.
 
     Credential-named keys have their string values replaced wholesale and
     containers under them scrubbed at every string leaf; string values at any
-    depth are masked for secret-shaped content. A value with no credentials is
-    returned unchanged without copying.
+    depth are masked for secret-shaped content (unless *mask_values* is False,
+    for callers that apply their own value-pattern masker afterwards). A value
+    with no credentials is returned unchanged without copying.
     """
     if isinstance(value, Mapping):
         changed = False
@@ -314,9 +383,9 @@ def scrub_credentials(
             if key_scrub and isinstance(item, str):
                 scrubbed, item_changed = _redact_string(item, sentinel)
             elif key_scrub and isinstance(item, (Mapping, list)):
-                scrubbed, item_changed = scrub_credentials(item, sentinel=sentinel, scrub_keys=scrub_keys, force_scrub=True)
+                scrubbed, item_changed = scrub_credentials(item, sentinel=sentinel, scrub_keys=scrub_keys, force_scrub=True, mask_values=mask_values)
             else:
-                scrubbed, item_changed = scrub_credentials(item, sentinel=sentinel, scrub_keys=scrub_keys, force_scrub=force_scrub)
+                scrubbed, item_changed = scrub_credentials(item, sentinel=sentinel, scrub_keys=scrub_keys, force_scrub=force_scrub, mask_values=mask_values)
             if item_changed:
                 changed = True
                 result[key] = scrubbed
@@ -330,7 +399,7 @@ def scrub_credentials(
             if force_scrub and isinstance(item, str):
                 scrubbed, item_changed = _redact_string(item, sentinel)
             else:
-                scrubbed, item_changed = scrub_credentials(item, sentinel=sentinel, scrub_keys=scrub_keys, force_scrub=force_scrub)
+                scrubbed, item_changed = scrub_credentials(item, sentinel=sentinel, scrub_keys=scrub_keys, force_scrub=force_scrub, mask_values=mask_values)
             if item_changed:
                 changed = True
                 items.append(scrubbed)
@@ -340,6 +409,8 @@ def scrub_credentials(
     if isinstance(value, str):
         if force_scrub:
             return _redact_string(value, sentinel)
+        if not mask_values:
+            return value, False
         masked = mask_secret_values_in_text(value)
         return (masked, True) if masked != value else (value, False)
     return value, False

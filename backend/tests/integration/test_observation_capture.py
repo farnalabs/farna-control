@@ -31,8 +31,10 @@ from farna.core.evidence_pack.manifest import RUN_RECORD_FILE
 from farna.core.evidence_pack.run_record import build_run_record, encode_run_record
 from farna.core.model_backend_hub import ModelBackendHub
 from farna.core.pipeline_engine.decorator import set_model_backend_hub
+from farna.core.pipeline_engine.event_store import RunEvent, RunEventStore
 from farna.core.pipeline_engine.executor import PipelineExecutor
 from farna.core.pipeline_engine.recovery import recover_node
+from farna.db.crud.error_tracking import create_error_event
 from farna.db.crud.observation_capture import capture_record
 from farna.db.crud.run import create_run, update_run_status
 from farna.db.crud.variant_group import upsert_batch_state
@@ -350,16 +352,17 @@ class _StubAdapter(ModelBackendBase):
         return "stub"
 
 
-async def _assert_secret_absent_from_org_rows(
+async def _assert_secrets_absent_from_all_rows(
     db_engine: AsyncEngine,
     *,
     org_id: uuid.UUID,
     account_id: uuid.UUID,
     run_ids: list[uuid.UUID],
-    secret: str,
+    forbidden: list[str],
 ) -> None:
-    """Serialise every durable row reachable from this org/account/run set and
-    assert the seeded credential appears nowhere."""
+    """Serialise every durable row and assert none of the forbidden credentials
+    appears anywhere. Tables reachable by org/account/run are filtered; any
+    remaining table is scanned unfiltered (the seeded values are unique)."""
     async with db_engine.connect() as conn:
         for table in Base.metadata.sorted_tables:
             columns = table.c
@@ -386,12 +389,13 @@ async def _assert_secret_absent_from_org_rows(
                 where = '"id" = :org'
                 params = {"org": org_id}
             else:
-                continue
+                where = "true"
             # Table/column names come from Base metadata; values stay bound.
             result = await conn.execute(text(f"SELECT * FROM {quoted_table} WHERE {where}"), params)  # noqa: S608
             rows = [dict(row) for row in result.mappings().all()]
             serialised = json.dumps(rows, default=str)
-            assert secret not in serialised, f"seeded credential persisted in durable table {table.name}"
+            for secret in forbidden:
+                assert secret not in serialised, f"seeded credential persisted in durable table {table.name}"
 
 
 async def test_real_postgres_seeded_credential_absent_from_every_durable_record_after_real_run(
@@ -521,23 +525,71 @@ async def test_real_postgres_seeded_credential_absent_from_every_durable_record_
             org_id=org_id,
             run_id=second_run_id,
             node_id=node_id,
-            input_data={"review": "approved", "api_key": _SEEDED_CREDENTIAL, "notes": f"use {_SEEDED_CREDENTIAL}"},
+            input_data={
+                "review": "approved",
+                "api_key": "opaque-api-secret",
+                "notes": f"use {_SEEDED_CREDENTIAL}",
+            },
             actor_id=account_id,
         )
         await upsert_batch_state(
             session,
             batch_id=uuid.uuid4(),
             org_id=org_id,
-            input_payload={"api_key": _SEEDED_CREDENTIAL, "notes": f"use {_SEEDED_CREDENTIAL}"},
+            input_payload={"api_key": "opaque-api-secret", "notes": f"use {_SEEDED_CREDENTIAL}"},
         )
+        await create_error_event(
+            session,
+            org_id=org_id,
+            fingerprint=uuid.uuid4().hex,
+            level="error",
+            message=f"failed using {_SEEDED_CREDENTIAL}",
+            source="saq",
+            context_json={"api_key": "opaque-api-secret", "note": f"use {_SEEDED_CREDENTIAL}"},
+        )
+    event_store = RunEventStore(async_sessionmaker(db_engine, expire_on_commit=False))
+    await event_store.append_batch(
+        [
+            RunEvent(
+                seq=await event_store.max_seq(second_run_id) + 1,
+                event_type="node_failed",
+                run_id=second_run_id,
+                payload={"node_id": node_id, "error": f"failed {_SEEDED_CREDENTIAL}", "api_key": "opaque-api-secret"},
+            )
+        ]
+    )
 
+    forbidden = [_SEEDED_CREDENTIAL, "opaque-api-secret"]
     run_ids = [run_id, second_run_id]
-    await _assert_secret_absent_from_org_rows(
+    async with db_engine.connect() as conn:
+        first_run_rows = (
+            await conn.execute(
+                text("SELECT COUNT(*) FROM run_node_outputs WHERE run_id = :rid"),
+                {"rid": run_id},
+            )
+        ).scalar_one()
+        recovery_rows = (
+            await conn.execute(
+                text("SELECT COUNT(*) FROM run_node_outputs WHERE run_id = :rid"),
+                {"rid": second_run_id},
+            )
+        ).scalar_one()
+        batch_rows = (
+            await conn.execute(
+                text("SELECT COUNT(*) FROM variant_batch_state WHERE organisation_id = :oid"),
+                {"oid": org_id},
+            )
+        ).scalar_one()
+    assert int(first_run_rows) > 0, "the real run must have written node outputs for the scan to be meaningful"
+    assert int(recovery_rows) > 0, "node recovery must have written outputs/telemetry for the scan to be meaningful"
+    assert int(batch_rows) > 0, "variant batch state must exist for the scan to be meaningful"
+
+    await _assert_secrets_absent_from_all_rows(
         db_engine,
         org_id=org_id,
         account_id=account_id,
         run_ids=run_ids,
-        secret=_SEEDED_CREDENTIAL,
+        forbidden=forbidden,
     )
 
     async with factory() as session:
@@ -550,8 +602,8 @@ async def test_real_postgres_seeded_credential_absent_from_every_durable_record_
         run_record_bytes = encode_run_record(run).decode("utf-8")
         audits_text = json.dumps([event.payload_json for event in events], default=str)
         for surface in (persisted_input, operator_view, receipt, run_record_bytes, audits_text):
-            assert _SEEDED_CREDENTIAL not in surface
-            assert "opaque-api-secret" not in surface
+            for secret in forbidden:
+                assert secret not in surface
 
         private_pem, public_pem = generate_keypair()
         event_dicts = [
@@ -577,9 +629,12 @@ async def test_real_postgres_seeded_credential_absent_from_every_durable_record_
             scope="run",
         )
         pack_text = json.dumps(pack)
-        assert _SEEDED_CREDENTIAL not in pack_text
         event_bytes = base64.b64decode(pack["files"][AUDIT_EVENTS_FILE]["content_b64"])
         record_bytes = base64.b64decode(pack["files"][RUN_RECORD_FILE]["content_b64"])
-        assert _SEEDED_CREDENTIAL not in json.dumps(decode_ndjson(event_bytes))
-        assert _SEEDED_CREDENTIAL not in record_bytes.decode("utf-8")
+        decoded_events = json.dumps(decode_ndjson(event_bytes))
+        record_text = record_bytes.decode("utf-8")
+        for secret in forbidden:
+            assert secret not in pack_text
+            assert secret not in decoded_events
+            assert secret not in record_text
         assert verify_evidence_pack(pack, public_key_pem=public_pem).valid is True

@@ -13,6 +13,7 @@ from sqlalchemy import func, select, update
 from sqlalchemy.exc import ProgrammingError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from farna.credential_redaction import REDACTED_VALUE, scrub_credentials, scrub_text_credentials
 from farna.db.crud.run import CAPACITY_MARKERS
 from farna.db.models.error_event import ErrorEvent
 from farna.db.models.error_group import ErrorGroup
@@ -34,14 +35,17 @@ async def create_error_event(
     environment: str | None = None,
     version: str | None = None,
 ) -> ErrorEvent:
+    scrubbed_context: dict[str, Any] | None = None
+    if context_json is not None:
+        scrubbed_context, _changed = scrub_credentials(context_json, sentinel=REDACTED_VALUE, scrub_keys=True)
     event = ErrorEvent(
         organisation_id=org_id,
         fingerprint=fingerprint,
         level=level,
-        message=message,
+        message=scrub_text_credentials(message) or "",
         source=source,
-        stacktrace=stacktrace,
-        context_json=context_json,
+        stacktrace=scrub_text_credentials(stacktrace),
+        context_json=scrubbed_context,
         environment=environment,
         version=version,
     )

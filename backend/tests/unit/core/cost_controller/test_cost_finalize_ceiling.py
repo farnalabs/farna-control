@@ -1078,3 +1078,34 @@ class _SqlstateError(Exception):
     def __init__(self, sqlstate: str) -> None:
         super().__init__(f"sqlstate={sqlstate}")
         self.sqlstate = sqlstate
+
+
+async def test_spend_ceiling_decision_message_is_scrubbed_before_persist() -> None:
+    """OBS-02: a credential in the ceiling decision message is scrubbed
+    before it is written to runs.error_detail."""
+    from types import SimpleNamespace
+
+    from farna.core.cost_controller.finalize import _apply_spend_ceiling_gate
+
+    seeded = "ghp_" + ("a" * 40)
+    org = _make_org()
+    run = _make_run()
+    session = _session_for(run, org)
+    decision = SimpleNamespace(allowed=False, reason="spend_ceiling_exceeded", message=f"ceiling crossed by {seeded}")
+    with (
+        patch("farna.core.cost_controller.finalize.lock_org_cost_state", new=AsyncMock()),
+        patch("farna.core.cost_controller.finalize.get_org_cost_state", new=AsyncMock(return_value=_make_state(spend_ceiling_cents=100, org_cumulative_spend_cents=50))),
+        patch("farna.core.cost_controller.finalize.evaluate_spend_ceilings", return_value=decision),
+        _accrual(),
+        patch("farna.core.cost_controller.finalize._ceiling_auto_pause_if_org_crossing", new=AsyncMock()),
+    ):
+        skipped, _accrual_cents = await _apply_spend_ceiling_gate(
+            session,
+            run,
+            org_id=org.id,
+            total=Decimal("2.00"),
+            run_id=run.id,
+        )
+    assert skipped is True
+    assert run.error_detail is not None
+    assert seeded not in run.error_detail

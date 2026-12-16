@@ -15,6 +15,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from farna.api.middleware.rate_limiter import RateLimitMiddleware
 from farna.api.models.error import ErrorIngestRequest
 from farna.core.error_tracking import ErrorIngestionService, SessionKeyStore
+from farna.credential_redaction import REDACTED_VALUE
 
 _ORG_ID = uuid.UUID("00000000-0000-0000-0000-000000000001")
 
@@ -216,6 +217,45 @@ class TestIngest:
         assert created[0]["fingerprint"] == created[1]["fingerprint"]
         assert created[0]["message"] == "call failed with <redacted>"
         assert created[1]["message"] == "call failed with <redacted>"
+
+    async def test_ingest_scrubs_structured_context_credentials(self) -> None:
+        """OBS-02: key-named and camelCase credentials in context_json/breadcrumbs
+        are scrubbed before the ErrorEvent durable write."""
+        svc = ErrorIngestionService()
+        session = _make_session()
+        created: list[dict] = []
+
+        async def fake_create_event(session: Any, org_id: Any, **kwargs: Any) -> MagicMock:
+            created.append(kwargs)
+            return MagicMock(id=uuid.uuid4())
+
+        seeded = "ghp_" + ("a" * 40)
+        with (
+            patch("farna.core.error_tracking.create_error_event", side_effect=fake_create_event),
+            patch("farna.core.error_tracking.get_error_group_by_fingerprint", AsyncMock(return_value=None)),
+            patch("farna.core.error_tracking.upsert_error_group") as upsert_mock,
+        ):
+            upsert_mock.return_value = MagicMock(id=uuid.uuid4())
+            await svc.ingest(
+                session,
+                _ORG_ID,
+                {
+                    "level": "error",
+                    "message": f"failed with {seeded}",
+                    "source": "frontend",
+                    "context_json": {
+                        "api_key": "opaque-api-secret",
+                        "nested": {"accessToken": "opaque-access-token"},
+                        "breadcrumbs": [{"message": f"bearer {seeded}"}],
+                    },
+                },
+            )
+
+        assert seeded not in str(created[0]["message"])
+        assert seeded not in str(created[0]["context_json"])
+        assert "opaque-api-secret" not in str(created[0]["context_json"])
+        assert "opaque-access-token" not in str(created[0]["context_json"])
+        assert created[0]["context_json"]["api_key"] == REDACTED_VALUE
 
     @pytest.mark.parametrize(
         ("event_data", "missing"),

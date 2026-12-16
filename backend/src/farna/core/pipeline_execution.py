@@ -1692,7 +1692,7 @@ async def fail_run_terminal(
             {
                 "rid": run_id,
                 "code": error_code,
-                "detail": scrub_text_credentials(error_detail[:5000]),
+                "detail": scrub_text_credentials(error_detail)[:5000],
                 "tok": claim_token,
             },
         )

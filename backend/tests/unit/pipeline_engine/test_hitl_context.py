@@ -571,6 +571,32 @@ class TestTruncationBounds:
         assert len(context["pipeline_name"]) <= _NAME_FIELD_MAX_CHARS
 
 
+class TestStructuredCredentialRedaction:
+    async def test_artifact_summary_scrubs_credential_named_keys(self):
+        config = {"description": "Approve the deploy.", "condition": f"node_id=='{_UUID_OTHER}'"}
+        output = {"api_key": "opaque-api-secret", "accessToken": "opaque-access-token", "safe": "keep"}
+        context = await _build(_edge_graph(config), completed_node_outputs={_UUID_OTHER: output})
+        assert context is not None
+        summary = context["artifacts"][0]["summary"]
+        assert "opaque-api-secret" not in summary
+        assert "opaque-access-token" not in summary
+        assert "keep" in summary
+
+    async def test_subject_parent_scrubs_credential_named_keys(self):
+        graph = _hitl_node_graph({"description": "Approve the deploy."})
+        context = await _build(
+            graph,
+            subject="ship it",
+            subject_parent={"api_key": "opaque-api-secret", "body": "ship it"},
+            subject_leaf_key="body",
+        )
+        assert context is not None
+        parent = context["subject_parent"]
+        assert parent is not None
+        assert parent["api_key"] == "<redacted>"
+        assert parent["body"] == "ship it"
+
+
 class TestRedactionAndTextBounds:
     """FAR-188 redaction + capture-side text bounds (review findings)."""
 

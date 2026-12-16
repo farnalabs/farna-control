@@ -716,6 +716,13 @@ class TestStampGuardrailBlockedRun:
         assert run.error_detail == "blocked by guardrail X"
         assert run.completed_at is not None
 
+    def test_scrubs_credential_from_error_detail(self):
+        seeded = "ghp_" + ("a" * 40)
+        run = SimpleNamespace(status="pending", error_code=None, error_detail=None, completed_at=None)
+        _stamp_guardrail_blocked_run(run, f"blocked payload carrying {seeded}")
+        assert seeded not in run.error_detail
+        assert run.error_detail is not None
+
 
 # ---------------------------------------------------------------------------
 # run_idempotency_ref / run_idempotency_key

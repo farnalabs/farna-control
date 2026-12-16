@@ -354,3 +354,31 @@ class TestFar1729GuardrailVersionStampSourcePin:
         eval_results = [r for r in added if isinstance(r, EvalResult)]
         assert len(eval_results) == 1
         assert eval_results[0].eval_definition_version == 5
+
+
+async def test_persist_guardrail_eval_results_scrubs_credential_detail() -> None:
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock, MagicMock
+
+    from farna.db.crud.run import _persist_guardrail_eval_results
+
+    org_id = uuid.uuid4()
+    eval_id = uuid.uuid4()
+    seeded = "ghp_" + ("a" * 40)
+    session = MagicMock()
+    result = MagicMock()
+    result.all = MagicMock(return_value=[SimpleNamespace(id=eval_id, version=1)])
+    session.execute = AsyncMock(return_value=result)
+    gr = SimpleNamespace(eval_id=eval_id, passed=False, score=0.0, detail=f"leaked {seeded}")
+    await _persist_guardrail_eval_results(
+        session,
+        org_id=org_id,
+        run_id=uuid.uuid4(),
+        guardrail_results=[gr],
+        guardrail_observed_by_eval={eval_id: False},
+    )
+    added = [c.args[0] for c in session.add.call_args_list]
+    eval_results = [r for r in added if isinstance(r, EvalResult)]
+    assert len(eval_results) == 1
+    assert eval_results[0].detail is not None
+    assert seeded not in eval_results[0].detail
