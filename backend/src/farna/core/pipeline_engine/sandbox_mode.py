@@ -22,6 +22,7 @@ from typing import Any
 
 from jinja2.sandbox import SandboxedEnvironment as SandboxedEnvironment  # noqa: PLC0414 - explicit re-export
 
+from farna.core.runtime_provider.process_sandbox import SANDBOX_HOME
 from farna.util.sandbox_render import (
     TemplateRenderError,
     compile_template,
@@ -30,9 +31,6 @@ from farna.util.sandbox_render import (
 
 _SANDBOX_MODES = frozenset({"llm", "script"})
 _SANDBOX_DEFAULT_MODE = "llm"
-#: Home directory inside the sandbox workspace — relative ``dest`` values
-#: resolve against it and traversal checks reject paths outside it.
-_SANDBOX_HOME = "/home/user"
 _SANDBOX_EGRESS_POLICIES = frozenset({"default", "deny_all", "selected"})
 _SANDBOX_EGRESS_ALLOWLIST_KEYS = frozenset({"host", "port"})
 # FAR-212 PR B: git-credential scope surface. ``scoped`` = the provisioned git
@@ -725,16 +723,16 @@ def _validate_managed_input_dest(dest: Any, index: int, node_id: str) -> None:
     # Canonicalise to absolute POSIX path.
     if not posixpath.isabs(dest):
         # Relative paths are resolved relative to /home/user/.
-        dest = posixpath.join(_SANDBOX_HOME, dest)
+        dest = posixpath.join(SANDBOX_HOME, dest)
     dest = posixpath.normpath(dest)
 
     # Reject "." or "/" or bare "/home/user".
-    if dest in (".", "/", _SANDBOX_HOME):
+    if dest in (".", "/", SANDBOX_HOME):
         raise ValueError(f"sandbox_agent node '{node_id}' workspace_inputs[{index}] 'dest' {dest!r} is not a valid target — must be a specific subdirectory under /home/user/")
 
     # Must be under /home/user/.
     home_prefix = "/home/user/"
-    if not dest.startswith(home_prefix) and dest != _SANDBOX_HOME:
+    if not dest.startswith(home_prefix) and dest != SANDBOX_HOME:
         raise ValueError(f"sandbox_agent node '{node_id}' workspace_inputs[{index}] 'dest' {dest!r} resolves outside /home/user/ — workspace inputs must not traverse to other filesystem locations")
 
     # Depth check (too deep is suspicious).
