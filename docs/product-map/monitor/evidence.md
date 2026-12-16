@@ -13,7 +13,7 @@ code:
   - backend/src/farna/db/models/evidence_redaction_rule.py
   - backend/src/farna/db/models/observation_capture.py
   - backend/src/farna/db/migrations/versions/0350_baseline_schema.py
-  - backend/src/farna/db/migrations/versions/0382_observation_captures.py
+  - backend/src/farna/db/migrations/versions/0383_observation_captures.py
   - frontend/src/views/EvidenceView.vue
   - frontend/src/views/ComplianceEvidenceIndexView.vue
   - frontend/src/views/AdminEvidenceRedactionView.vue
@@ -131,7 +131,7 @@ compatibility alias to the same view.
       governance events, tool-call and model-call metadata, approvals and
       policy decisions, and rejects raw-reasoning, memory and private-state
       field names with a named scope error before any durable write.
-      `observation_captures` (migration 0382) persists validated records keyed
+      `observation_captures` (migration 0383) persists validated records keyed
       to the run, and run creation records the allowlisted configuration
       snapshot through the same capture boundary
       <!-- behaviour: evidence-09 | tests: backend/tests/unit/core/test_capture_allowlist.py::test_capture_allowlist_rejects_raw_reasoning_memory_and_private_state_fields, backend/tests/unit/db/test_observation_capture.py::test_seeded_run_persists_only_allowlisted_configuration_capture -->
