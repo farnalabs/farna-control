@@ -249,7 +249,7 @@ class CapabilityProbeMismatchError(PortContractError):
 class ProvenanceRecordError(CapabilityManifestError):
     """Raised when a per-field provenance record is invalid."""
 
-    error_code = "provenance.invalid_record"
+    error_code = "capability_manifest.provenance_invalid_record"
 
     def __init__(self, message: str, *, field: str | None = None) -> None:
         self.field = field
@@ -259,7 +259,7 @@ class ProvenanceRecordError(CapabilityManifestError):
 class CollapsedProvenanceError(ProvenanceRecordError):
     """Raised when a provenance record collapses a class or lacks its required discriminator."""
 
-    error_code = "provenance.collapsed"
+    error_code = "capability_manifest.provenance_collapsed"
 
     def __init__(self, *, field: str, provenance: str, reason: str) -> None:
         self.provenance = provenance
@@ -273,7 +273,7 @@ class CollapsedProvenanceError(ProvenanceRecordError):
 class AdapterFactSpecError(CapabilityManifestError):
     """Raised when adapter fact specifications are invalid."""
 
-    error_code = "provenance.invalid_fact_spec"
+    error_code = "capability_manifest.provenance_invalid_fact_spec"
 
     def __init__(self, *, field: str, reason: str) -> None:
         self.field = field
@@ -284,7 +284,7 @@ class AdapterFactSpecError(CapabilityManifestError):
 class RequiredFactMissingError(PortContractError):
     """Raised at mint when an adapter-owned required fact is missing or unavailable."""
 
-    error_code = "provenance.required_fact_missing"
+    error_code = "capability_manifest.provenance_required_fact_missing"
 
     def __init__(self, *, port: str, contract_version: str, adapter: str, fact: str) -> None:
         self.fact = fact
@@ -299,7 +299,7 @@ class RequiredFactMissingError(PortContractError):
 class UnknownAdapterFactError(PortContractError):
     """Raised at mint when an adapter returns a fact outside the declared fact specifications."""
 
-    error_code = "provenance.unknown_fact"
+    error_code = "capability_manifest.provenance_unknown_fact"
 
     def __init__(self, *, port: str, contract_version: str, adapter: str, fact: str) -> None:
         self.fact = fact

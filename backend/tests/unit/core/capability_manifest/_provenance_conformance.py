@@ -42,8 +42,8 @@ class MissingFactNegativeControlAdapter:
 
 
 def observed_fact(field: str, value: Any = "observed-value") -> dict[str, Any]:
-    return {"field": field, "provenance": "observed", "value": value}
+    return {"field": field, "provenance_class": "observed", "value": value}
 
 
 def reported_fact(field: str, author: str, value: Any = "reported-value") -> dict[str, Any]:
-    return {"field": field, "provenance": "reported", "value": value, "author": author}
+    return {"field": field, "provenance_class": "reported", "value": value, "author": author}

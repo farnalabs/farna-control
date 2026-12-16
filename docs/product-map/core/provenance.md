@@ -8,7 +8,7 @@ code:
   - backend/src/farna/core/capability_manifest/__init__.py
 unit-tests:
   - backend/tests/unit/core/capability_manifest/test_provenance.py
-  - backend/tests/conformance/provenance/test_provenance_conformance.py
+  - backend/tests/unit/core/capability_manifest/test_provenance_conformance.py
 bdd: []
 depends-on: [feat-core-capability-manifest]
 status: covered
@@ -33,11 +33,11 @@ with no UI route.
 - [x] Schema validation rejects a collapsed provenance record: derived without a method, reported without an author, unavailable without a reason, or a class carrying another class's discriminator
       <!-- behaviour: provenance-02 | tests: backend/tests/unit/core/capability_manifest/test_provenance.py::test_collapsed_provenance_record_is_rejected -->
 - [x] A negative conformance case proves a collapsed adapter field is rejected with a named error
-      <!-- behaviour: provenance-03 | tests: backend/tests/conformance/provenance/test_provenance_conformance.py::test_negative_control_adapter_collapsed_field_is_rejected -->
+      <!-- behaviour: provenance-03 | tests: backend/tests/unit/core/capability_manifest/test_provenance_conformance.py::test_negative_control_adapter_collapsed_field_is_rejected -->
 - [x] A missing required adapter-owned fact fails closed at mint with a named error naming port, contract version, adapter and fact
-      <!-- behaviour: provenance-04 | tests: backend/tests/unit/core/capability_manifest/test_provenance.py::test_missing_required_adapter_fact_fails_closed_at_mint, backend/tests/conformance/provenance/test_provenance_conformance.py::test_negative_control_adapter_missing_required_fact_fails_closed_at_mint -->
+      <!-- behaviour: provenance-04 | tests: backend/tests/unit/core/capability_manifest/test_provenance.py::test_missing_required_adapter_fact_fails_closed_at_mint, backend/tests/unit/core/capability_manifest/test_provenance_conformance.py::test_negative_control_adapter_missing_required_fact_fails_closed_at_mint -->
 - [x] A missing optional adapter-owned fact records unavailable provenance with a reason and is never a zero value labelled observed
-      <!-- behaviour: provenance-05 | tests: backend/tests/unit/core/capability_manifest/test_provenance.py::test_missing_optional_adapter_fact_records_unavailable_with_reason, backend/tests/conformance/provenance/test_provenance_conformance.py::test_negative_control_adapter_missing_optional_fact_records_unavailable -->
+      <!-- behaviour: provenance-05 | tests: backend/tests/unit/core/capability_manifest/test_provenance.py::test_missing_optional_adapter_fact_records_unavailable_with_reason, backend/tests/unit/core/capability_manifest/test_provenance_conformance.py::test_negative_control_adapter_missing_optional_fact_records_unavailable -->
 
 ## Known Gaps
 

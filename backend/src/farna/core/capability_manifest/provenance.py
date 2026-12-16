@@ -1,4 +1,9 @@
-"""Per-field provenance records and adapter-owned fact minting for the reference stack."""
+"""Per-field provenance records and adapter-owned fact minting for the Beta reference stack.
+
+Per-field records carry the reference-stack vocabulary (observed, derived,
+reported, unavailable); this module is distinct from the governed-run taxonomy
+in ``farna.core.provenance``.
+"""
 
 from __future__ import annotations
 
@@ -33,7 +38,7 @@ class ProvenanceRecord(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
     field: str = Field(min_length=1)
-    provenance: ProvenanceClass
+    provenance_class: ProvenanceClass
     value: Any = None
     method: str | None = None
     author: str | None = None
@@ -41,19 +46,19 @@ class ProvenanceRecord(BaseModel):
 
     @model_validator(mode="after")
     def _validate_class_shape(self) -> ProvenanceRecord:
-        if self.provenance is ProvenanceClass.OBSERVED:
+        if self.provenance_class is ProvenanceClass.OBSERVED:
             self._reject_text(self.method, name="a method")
             self._reject_text(self.author, name="an author")
             self._reject_text(self.reason, name="a reason")
             self._require_value()
             return self
-        if self.provenance is ProvenanceClass.DERIVED:
+        if self.provenance_class is ProvenanceClass.DERIVED:
             self._require_text(self.method, name="a method")
             self._reject_text(self.author, name="an author")
             self._reject_text(self.reason, name="a reason")
             self._require_value()
             return self
-        if self.provenance is ProvenanceClass.REPORTED:
+        if self.provenance_class is ProvenanceClass.REPORTED:
             self._require_text(self.author, name="an author")
             self._reject_text(self.method, name="a method")
             self._reject_text(self.reason, name="a reason")
@@ -67,22 +72,22 @@ class ProvenanceRecord(BaseModel):
 
     def _require_text(self, value: str | None, *, name: str) -> None:
         if value is None or not value.strip():
-            self._raise_collapsed(f"{self.provenance.value} provenance requires {name}")
+            self._raise_collapsed(f"{self.provenance_class.value} provenance requires {name}")
 
     def _reject_text(self, value: str | None, *, name: str) -> None:
         if value is not None:
-            self._raise_collapsed(f"{self.provenance.value} provenance must not carry {name}")
+            self._raise_collapsed(f"{self.provenance_class.value} provenance must not carry {name}")
 
     def _require_value(self) -> None:
         if self.value is None:
-            self._raise_collapsed(f"{self.provenance.value} provenance requires a value")
+            self._raise_collapsed(f"{self.provenance_class.value} provenance requires a value")
 
     def _reject_value(self) -> None:
         if self.value is not None:
             self._raise_collapsed("unavailable provenance must not carry a value")
 
     def _raise_collapsed(self, reason: str) -> None:
-        raise CollapsedProvenanceError(field=self.field, provenance=self.provenance.value, reason=reason)
+        raise CollapsedProvenanceError(field=self.field, provenance=self.provenance_class.value, reason=reason)
 
 
 class AdapterFactSpec(BaseModel):
@@ -131,12 +136,12 @@ def mint_adapter_facts(
                 )
             records[spec.name] = ProvenanceRecord(
                 field=spec.name,
-                provenance=ProvenanceClass.UNAVAILABLE,
+                provenance_class=ProvenanceClass.UNAVAILABLE,
                 reason=f"Adapter {manifest.adapter.identifier!r} did not report optional fact {spec.name!r}.",
             )
             continue
         record = _coerce_record(raw, expected_field=spec.name)
-        if spec.required and record.provenance is ProvenanceClass.UNAVAILABLE:
+        if spec.required and record.provenance_class is ProvenanceClass.UNAVAILABLE:
             raise RequiredFactMissingError(
                 port=manifest.port.value,
                 contract_version=manifest.contract_version,

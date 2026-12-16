@@ -13,7 +13,7 @@ from farna.core.capability_manifest import (
     RequiredFactMissingError,
     mint_adapter_facts,
 )
-from tests.conformance.provenance._conformance import (
+from tests.unit.core.capability_manifest._provenance_conformance import (
     MissingFactNegativeControlAdapter,
     conformance_manifest,
     observed_fact,
@@ -24,9 +24,9 @@ from tests.conformance.provenance._conformance import (
 @pytest.mark.parametrize(
     "collapsed",
     [
-        {"field": "adapter.runtime", "provenance": "derived", "value": "local"},
-        {"field": "adapter.runtime", "provenance": "reported", "value": "local"},
-        {"field": "adapter.runtime", "provenance": "unavailable"},
+        {"field": "adapter.runtime", "provenance_class": "derived", "value": "local"},
+        {"field": "adapter.runtime", "provenance_class": "reported", "value": "local"},
+        {"field": "adapter.runtime", "provenance_class": "unavailable"},
     ],
     ids=["derived-without-method", "reported-without-author", "unavailable-without-reason"],
 )
@@ -36,7 +36,7 @@ def test_negative_control_adapter_collapsed_field_is_rejected(collapsed: dict[st
     specs = (AdapterFactSpec(name="adapter.runtime"),)
     with pytest.raises(CollapsedProvenanceError) as exc_info:
         mint_adapter_facts(adapter.manifest, specs, adapter.adapter_facts())
-    assert exc_info.value.error_code == "provenance.collapsed"
+    assert exc_info.value.error_code == "capability_manifest.provenance_collapsed"
     assert exc_info.value.field == "adapter.runtime"
 
 
@@ -52,7 +52,7 @@ def test_negative_control_adapter_missing_required_fact_fails_closed_at_mint(rep
     with pytest.raises(RequiredFactMissingError) as exc_info:
         mint_adapter_facts(adapter.manifest, specs, adapter.adapter_facts())
     error = exc_info.value
-    assert error.error_code == "provenance.required_fact_missing"
+    assert error.error_code == "capability_manifest.provenance_required_fact_missing"
     assert error.fact == "adapter.runtime"
     assert error.adapter == "missing-required-control"
     assert error.port == "tracker"
@@ -75,7 +75,7 @@ def test_negative_control_adapter_missing_optional_fact_records_unavailable(repo
     )
     minted = mint_adapter_facts(adapter.manifest, specs, adapter.adapter_facts())
     record = minted["adapter.log_retention"]
-    assert record.provenance is ProvenanceClass.UNAVAILABLE
+    assert record.provenance_class is ProvenanceClass.UNAVAILABLE
     assert record.value is None
     assert "missing-optional-control" in record.reason
     assert "adapter.log_retention" in record.reason
@@ -96,7 +96,7 @@ def test_conformance_adapter_with_complete_provenance_table_passes() -> None:
         AdapterFactSpec(name="adapter.log_retention", required=False),
     )
     minted = mint_adapter_facts(adapter.manifest, specs, adapter.adapter_facts())
-    assert minted["adapter.runtime"].provenance is ProvenanceClass.REPORTED
+    assert minted["adapter.runtime"].provenance_class is ProvenanceClass.REPORTED
     assert minted["adapter.runtime"].author == "complete-provenance-control"
-    assert minted["adapter.log_retention"].provenance is ProvenanceClass.OBSERVED
+    assert minted["adapter.log_retention"].provenance_class is ProvenanceClass.OBSERVED
     assert minted["adapter.log_retention"].value == 7
