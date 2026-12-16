@@ -46,11 +46,11 @@
               {{ copied ? $t('views.RunDetailView.copied') : $t('views.RunDetailView.copy') }}
             </Button>
           </p>
-        <template #right>
-        <div class="text-right text-xs text-muted-foreground">
+        <template #right><div class="text-right text-xs text-muted-foreground">
           <div v-if="run.total_cost_usd != null" class="text-base font-semibold tabular-nums text-foreground">
             {{ $t('views.RunDetailView.total_label') }} {{ formatMoney(Number(formattedCost), currencyCode, 6) }}
           </div>
+          <router-link :to="`/runs/diff?run_a=${encodeURIComponent(run.run_id)}`" data-testid="run-detail-compare-output" class="mt-2 inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-medium text-primary-text hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">{{ $t('views.RunDetailView.compare_output') }}</router-link>
           <Button
             variant="ghost"
             size="sm"
