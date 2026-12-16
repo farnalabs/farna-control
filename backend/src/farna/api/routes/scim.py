@@ -18,10 +18,13 @@ FAR-3226: externalId and idempotent create
 team (Group), echoed when present and omitted when NULL, writable through POST,
 PUT and PATCH, and filterable with the text operators. It is the create
 idempotency key, consistently for Users and Groups: a POST carrying an
-``externalId`` that already exists in the caller's organisation resolves to the
-existing resource — HTTP 200 with that resource unchanged, no duplicate row and
-no success audit event (no state changed). A POST with a new ``externalId``
-creates a distinct resource (201); a POST without one behaves as before.
+``externalId`` that matches a live resource resolves to that resource — HTTP
+200 unchanged, no duplicate row and no success audit event (no state changed).
+A POST whose ``externalId`` matches a tombstoned membership revives THAT
+membership in place (clearing the tombstone and updating identity fields while
+preserving its role) and answers 201, so the deactivated row is never replaced
+by a duplicate insert. A POST with a new ``externalId`` creates a distinct
+resource (201); a POST without one behaves as before.
 """
 
 import logging
@@ -62,13 +65,13 @@ from farna.core.audit_coverage import (
 )
 from farna.core.principals import KIND_MACHINE, is_service_account
 from farna.core.runtime_config.key_bridge import get_public_url
-from farna.db.crud.account import get_account_by_email
+from farna.db.crud.account import get_account_by_email, get_account_by_id
 from farna.db.crud.last_admin_guard import (
     LastAdminLockoutError,
     LastAdminLockoutUnavailableError,
     assert_not_last_admin,
 )
-from farna.db.crud.org_membership import get_membership_by_account_and_org
+from farna.db.crud.org_membership import get_membership_by_account_and_org, list_memberships_for_org
 from farna.db.crud.scim import (
     scim_add_group_member,
     scim_create_group,
@@ -84,16 +87,19 @@ from farna.db.crud.scim import (
     scim_list_groups,
     scim_list_users,
     scim_remove_group_member,
+    scim_revive_user,
     scim_set_user_external_id,
     scim_update_group,
     scim_update_user,
     scim_user_active,
     scim_user_active_map,
 )
+from farna.db.crud.team import get_team_by_name
 from farna.db.models.account import Account
 from farna.db.models.team import Team
 from farna.db.rls import set_rls_org
 from farna.scim.schema import (
+    EXTERNAL_ID_MAX_LENGTH,
     GROUP_SCHEMA,
     LIST_RESPONSE_SCHEMA_URN,
     SERVICE_PROVIDER_CONFIG_SCHEMA_URN,
@@ -555,14 +561,14 @@ class ScimUserRequest(BaseModel):
     name: ScimName | None = None
     emails: list[ScimEmail] = Field(default_factory=list)
     active: bool = True
-    externalId: str | None = None
+    externalId: str | None = Field(default=None, max_length=EXTERNAL_ID_MAX_LENGTH)
 
 
 class ScimGroupRequest(BaseModel):
     schemas: list[str]
     displayName: str
     members: list[ScimMemberRef] = Field(default_factory=list)
-    externalId: str | None = None
+    externalId: str | None = Field(default=None, max_length=EXTERNAL_ID_MAX_LENGTH)
 
 
 class ScimPatchOperation(BaseModel):
@@ -704,6 +710,134 @@ async def list_users(
     )
 
 
+@dataclass(frozen=True, slots=True)
+class _UserCreateOutcome:
+    """Result of resolving or creating a SCIM User inside its transaction."""
+
+    account: Account
+    active: bool
+    idempotent: bool
+
+
+def _user_display_name(req: ScimUserRequest) -> str:
+    """Derive the account display name from the SCIM ``name`` (or userName)."""
+    if req.name and req.name.formatted:
+        return req.name.formatted
+    if req.name and (req.name.givenName or req.name.familyName):
+        return " ".join(part for part in (req.name.givenName, req.name.familyName) if part)
+    return req.userName
+
+
+async def _resolve_external_id_user(
+    session: AsyncSession,
+    request: Request,
+    org_id: uuid.UUID,
+    external_id: str | None,
+    user_name: str,
+) -> Account | None:
+    """Resolve a User by externalId, refusing an undisclosable owner as a generic 409."""
+    if external_id is None:
+        return None
+    account = await scim_get_user_by_external_id(session, org_id, external_id)
+    if account is None:
+        return None
+    if is_service_account(account) or _is_break_glass(account):
+        bind_audit_resource(request, account.id)
+        if _is_break_glass(account):
+            bind_audit_reason(request, _REASON_BREAK_GLASS_PROTECTED)
+        raise _user_create_collision_error(user_name)
+    return account
+
+
+async def _revive_tombstoned_external_id_user(
+    session: AsyncSession,
+    request: Request,
+    org_id: uuid.UUID,
+    req: ScimUserRequest,
+    existing: Account,
+) -> Account:
+    """Revive the deactivated membership that already owns ``req.externalId``.
+
+    The member keeps its role and identity row; its userName/display name are
+    updated from the re-push. A collision with a different protected or live
+    account still returns the generic 409.
+    """
+    await _assert_user_create_allowed(session, request, org_id, req.userName)
+    return await scim_revive_user(
+        session,
+        existing,
+        org_id=org_id,
+        email=req.userName,
+        display_name=_user_display_name(req),
+        active=req.active,
+        external_id=req.externalId,
+    )
+
+
+async def _resolve_existing_user_for_create(
+    session: AsyncSession,
+    request: Request,
+    org_id: uuid.UUID,
+    req: ScimUserRequest,
+    existing: Account,
+) -> _UserCreateOutcome:
+    """Return the existing live User (idempotent) or revive its tombstone."""
+    if await scim_user_active(session, org_id, existing.id):
+        return _UserCreateOutcome(account=existing, active=True, idempotent=True)
+    account = await _revive_tombstoned_external_id_user(session, request, org_id, req, existing)
+    active = await scim_user_active(session, org_id, account.id)
+    return _UserCreateOutcome(account=account, active=active, idempotent=False)
+
+
+async def _create_new_scim_user(
+    session: AsyncSession,
+    request: Request,
+    org_id: uuid.UUID,
+    req: ScimUserRequest,
+) -> _UserCreateOutcome:
+    """Create a new User after the collision guard, echoing its membership state."""
+    await _assert_user_create_allowed(session, request, org_id, req.userName)
+    account = await scim_create_user(
+        session,
+        org_id=org_id,
+        email=req.userName,
+        display_name=_user_display_name(req),
+        active=req.active,
+        external_id=req.externalId,
+    )
+    active = await scim_user_active(session, org_id, account.id)
+    return _UserCreateOutcome(account=account, active=active, idempotent=False)
+
+
+async def _create_or_resolve_user(
+    session: AsyncSession,
+    request: Request,
+    org_id: uuid.UUID,
+    req: ScimUserRequest,
+) -> _UserCreateOutcome:
+    """Create or idempotently resolve a SCIM User, auditing a real create.
+
+    The success event is written INSIDE this transaction so a forced append
+    failure rolls the provisioning change back.
+    """
+    existing = await _resolve_external_id_user(session, request, org_id, req.externalId, req.userName)
+    if existing is not None:
+        outcome = await _resolve_existing_user_for_create(session, request, org_id, req, existing)
+    else:
+        outcome = await _create_new_scim_user(session, request, org_id, req)
+    if not outcome.idempotent:
+        await append_machine_audit_event(
+            session,
+            request=request,
+            organisation_id=org_id,
+            event_type="scim_user_created",
+            resource_type="scim_user",
+            resource_id=outcome.account.id,
+            channel=_SCIM_AUDIT_CHANNEL,
+        )
+    return outcome
+
+
 # FAR-1472: SCIM user/group writes are the highest-tenancy-risk surface in the
 # product — a provisioning change that lands with no audit event is an
 # unattributable membership change — so every mutation below is audited
@@ -733,58 +867,10 @@ async def create_user(
     principal: ScimPrincipal = Depends(get_scim_principal),
     session: AsyncSession = Depends(get_db_session),
 ) -> dict[str, object]:
-    active: bool | None = None
-    idempotent = False
     try:
         async with session.begin():
             await set_rls_org(session, principal.organisation_id)
-            existing_by_external = await scim_get_user_by_external_id(session, principal.organisation_id, req.externalId) if req.externalId is not None else None
-            if existing_by_external is not None and (is_service_account(existing_by_external) or _is_break_glass(existing_by_external)):
-                bind_audit_resource(request, existing_by_external.id)
-                if _is_break_glass(existing_by_external):
-                    bind_audit_reason(request, _REASON_BREAK_GLASS_PROTECTED)
-                raise _user_create_collision_error(req.userName)
-            existing_active = await scim_user_active(session, principal.organisation_id, existing_by_external.id) if existing_by_external is not None else False
-            if existing_by_external is not None and existing_active:
-                # FAR-3226: externalId is the create idempotency key - resolve to
-                # the existing live resource instead of creating a duplicate.
-                account = existing_by_external
-                active = True
-                idempotent = True
-            else:
-                # A tombstoned membership found by externalId falls through the
-                # normal create/re-create path so it is revived, not echoed dead.
-                await _assert_user_create_allowed(session, request, principal.organisation_id, req.userName)
-
-                display_name = req.userName
-                if req.name and req.name.formatted:
-                    display_name = req.name.formatted
-                elif req.name and (req.name.givenName or req.name.familyName):
-                    parts = [p for p in (req.name.givenName, req.name.familyName) if p]
-                    display_name = " ".join(parts)
-
-                account = await scim_create_user(
-                    session,
-                    org_id=principal.organisation_id,
-                    email=req.userName,
-                    display_name=display_name,
-                    active=req.active,
-                    external_id=req.externalId,
-                )
-                # FAR-3229: echo the membership-scoped active state, not the global
-                # account flag (an inactive create tombstones the membership).
-                active = await scim_user_active(session, principal.organisation_id, account.id)
-                # FAR-3232: the success event is written INSIDE this transaction so a
-                # forced append failure rolls the provisioning change back.
-                await append_machine_audit_event(
-                    session,
-                    request=request,
-                    organisation_id=principal.organisation_id,
-                    event_type="scim_user_created",
-                    resource_type="scim_user",
-                    resource_id=account.id,
-                    channel=_SCIM_AUDIT_CHANNEL,
-                )
+            outcome = await _create_or_resolve_user(session, request, principal.organisation_id, req)
     except HTTPException:
         _log.warning("SCIM create_user: re-raising HTTPException")
         raise
@@ -813,12 +899,12 @@ async def create_user(
             detail="SCIM create_user failed due to an unexpected error",
         ) from None
 
-    if idempotent:
+    if outcome.idempotent:
         response.status_code = status.HTTP_200_OK
     return _user_to_scim(
-        account,
+        outcome.account,
         _get_base_url(settings),
-        active=active,
+        active=outcome.active,
         external_id=req.externalId,
     )
 
@@ -1293,6 +1379,117 @@ async def list_groups(
     )
 
 
+@dataclass(frozen=True, slots=True)
+class _GroupCreateOutcome:
+    """Result of resolving or creating a SCIM Group inside its transaction."""
+
+    team: Team
+    idempotent: bool
+    member_ids: list[uuid.UUID]
+
+
+async def _resolve_external_id_group(
+    session: AsyncSession,
+    org_id: uuid.UUID,
+    external_id: str | None,
+) -> Team | None:
+    """Resolve a Group by externalId, or ``None`` when absent or deleted."""
+    if external_id is None:
+        return None
+    return await scim_get_group_by_external_id(session, org_id, external_id)
+
+
+async def _resolve_group_creator_id(session: AsyncSession, org_id: uuid.UUID) -> uuid.UUID | None:
+    """Pick the first org member's account as the group's ``created_by``.
+
+    SCIM does not carry a "creator" concept, so the first org member (or no
+    creator when none resolves) is used, matching the historic behaviour.
+    """
+    org_memberships = await list_memberships_for_org(session, org_id)
+    if not org_memberships:
+        return None
+    first_account = await get_account_by_id(session, org_memberships[0].account_id)
+    if first_account is None:
+        return None
+    return first_account.id
+
+
+async def _add_scim_group_members(
+    session: AsyncSession,
+    org_id: uuid.UUID,
+    team_id: uuid.UUID,
+    member_refs: list[ScimMemberRef],
+) -> None:
+    """Apply a create-group member list, skipping malformed/undisclosable refs."""
+    for member_ref in member_refs:
+        try:
+            uid = uuid.UUID(member_ref.value)
+        except ValueError:
+            continue
+        user = await scim_get_user(session, org_id, uid)
+        if _skip_undisclosable_member(user):
+            continue
+        await scim_add_group_member(
+            session,
+            org_id=org_id,
+            team_id=team_id,
+            user_id=uid,
+        )
+
+
+async def _create_new_scim_group(
+    session: AsyncSession,
+    request: Request,
+    org_id: uuid.UUID,
+    req: ScimGroupRequest,
+) -> Team:
+    """Create a new Group after the displayName guard and audit it."""
+    existing = await get_team_by_name(session, org_id, req.displayName)
+    if existing is not None:
+        raise _scim_error(
+            status.HTTP_409_CONFLICT,
+            f"Group with displayName {req.displayName} already exists",
+        )
+    creator_id = await _resolve_group_creator_id(session, org_id)
+    team = await scim_create_group(
+        session,
+        org_id=org_id,
+        display_name=req.displayName,
+        account_id=creator_id,
+        external_id=req.externalId,
+    )
+    await _add_scim_group_members(session, org_id, team.id, req.members)
+    await append_machine_audit_event(
+        session,
+        request=request,
+        organisation_id=org_id,
+        event_type="scim_group_created",
+        resource_type="scim_group",
+        resource_id=team.id,
+        channel=_SCIM_AUDIT_CHANNEL,
+    )
+    return team
+
+
+async def _create_or_resolve_group(
+    session: AsyncSession,
+    request: Request,
+    org_id: uuid.UUID,
+    req: ScimGroupRequest,
+) -> _GroupCreateOutcome:
+    """Resolve a Group by externalId (idempotent) or create a new one."""
+    existing = await _resolve_external_id_group(session, org_id, req.externalId)
+    if existing is not None:
+        memberships = await scim_list_group_members(session, existing.id)
+        return _GroupCreateOutcome(
+            team=existing,
+            idempotent=True,
+            member_ids=[membership.account_id for membership in memberships],
+        )
+    team = await _create_new_scim_group(session, request, org_id, req)
+    return _GroupCreateOutcome(team=team, idempotent=False, member_ids=[])
+
+
 # Group membership drives org role assignment via the provider's group
 # mappings — same fail-closed rationale as the user mutations above.
 @router.post(
@@ -1320,73 +1517,10 @@ async def create_group(
     principal: ScimPrincipal = Depends(get_scim_principal),
     session: AsyncSession = Depends(get_db_session),
 ) -> dict[str, object]:
-    idempotent = False
-    idempotent_member_ids: list[uuid.UUID] = []
     try:
         async with session.begin():
             await set_rls_org(session, principal.organisation_id)
-
-            existing_by_external = await scim_get_group_by_external_id(session, principal.organisation_id, req.externalId) if req.externalId is not None else None
-            if existing_by_external is not None:
-                # FAR-3226: externalId is the create idempotency key - resolve to
-                # the existing group instead of creating a duplicate.
-                team = existing_by_external
-                memberships = await scim_list_group_members(session, team.id)
-                idempotent_member_ids = [membership.account_id for membership in memberships]
-                idempotent = True
-            else:
-                from farna.db.crud.team import get_team_by_name
-
-                existing = await get_team_by_name(session, principal.organisation_id, req.displayName)
-                if existing is not None:
-                    raise _scim_error(
-                        status.HTTP_409_CONFLICT,
-                        f"Group with displayName {req.displayName} already exists",
-                    )
-
-                # Use the first member's ID as created_by, or a fallback.
-                # SCIM does not carry a "creator" concept, so we use the first
-                # admin-like account or a placeholder.
-                from farna.db.crud.account import get_account_by_id
-                from farna.db.crud.org_membership import list_memberships_for_org
-
-                org_memberships = await list_memberships_for_org(session, principal.organisation_id)
-                creator_id = None
-                if org_memberships:
-                    first_account = await get_account_by_id(session, org_memberships[0].account_id)
-                    if first_account is not None:
-                        creator_id = first_account.id
-
-                team = await scim_create_group(
-                    session,
-                    org_id=principal.organisation_id,
-                    display_name=req.displayName,
-                    account_id=creator_id,
-                    external_id=req.externalId,
-                )
-
-                for member_ref in req.members:
-                    try:
-                        uid = uuid.UUID(member_ref.value)
-                    except ValueError:
-                        continue
-                    user = await scim_get_user(session, principal.organisation_id, uid)
-                    if not _skip_undisclosable_member(user):
-                        await scim_add_group_member(
-                            session,
-                            org_id=principal.organisation_id,
-                            team_id=team.id,
-                            user_id=uid,
-                        )
-                await append_machine_audit_event(
-                    session,
-                    request=request,
-                    organisation_id=principal.organisation_id,
-                    event_type="scim_group_created",
-                    resource_type="scim_group",
-                    resource_id=team.id,
-                    channel=_SCIM_AUDIT_CHANNEL,
-                )
+            outcome = await _create_or_resolve_group(session, request, principal.organisation_id, req)
     except HTTPException:
         _log.warning("SCIM create_group: re-raising HTTPException")
         raise
@@ -1419,12 +1553,12 @@ async def create_group(
         ) from None
 
     base_url = _get_base_url(settings)
-    if idempotent:
+    if outcome.idempotent:
         response.status_code = status.HTTP_200_OK
-        members = [group_member_ref(str(member_id), base_url) for member_id in idempotent_member_ids]
+        members = [group_member_ref(str(member_id), base_url) for member_id in outcome.member_ids]
     else:
         members = [group_member_ref(str(m.value), base_url) for m in req.members]
-    return _group_to_scim(team, members, base_url, external_id=req.externalId)
+    return _group_to_scim(outcome.team, members, base_url, external_id=req.externalId)
 
 
 @router.get("/Groups/{group_id}", dependencies=[Depends(require_scim_feature)])

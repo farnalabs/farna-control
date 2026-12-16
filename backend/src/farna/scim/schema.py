@@ -49,6 +49,9 @@ SERVICE_PROVIDER_CONFIG_SCHEMA_URN = "urn:ietf:params:scim:schemas:core:2.0:Serv
 
 # ── RFC 7643 value vocabularies ──────────────────────────────────────
 
+#: Maximum accepted length of a SCIM ``externalId`` (the persisted column width).
+EXTERNAL_ID_MAX_LENGTH = 255
+
 #: Attribute types (RFC 7643 section 2.2).
 TYPE_STRING = "string"
 TYPE_BOOLEAN = "boolean"

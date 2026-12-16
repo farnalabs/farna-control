@@ -40,6 +40,7 @@ from farna.api.scim.errors import (
     scim_error_body,
 )
 from farna.scim.schema import (
+    EXTERNAL_ID_MAX_LENGTH,
     READ_WRITE,
     TYPE_BOOLEAN,
     TYPE_COMPLEX,
@@ -437,6 +438,11 @@ def _coerce_scalar(attribute: ScimAttribute, value: Any, field: str) -> str | bo
         raise patch_error(f"Attribute '{field}' requires a string value", SCIM_TYPE_INVALID_VALUE)
     if attribute.required and not value:
         raise patch_error(f"Attribute '{field}' is required", SCIM_TYPE_INVALID_VALUE)
+    if attribute.name == "externalId" and len(value) > EXTERNAL_ID_MAX_LENGTH:
+        raise patch_error(
+            f"Attribute '{field}' exceeds the maximum length of {EXTERNAL_ID_MAX_LENGTH} characters",
+            SCIM_TYPE_INVALID_VALUE,
+        )
     return value
 
 
