@@ -1348,6 +1348,195 @@ elements:
       - testid: page-header-right
         type: element
         dynamic_testid: false
+      - testid: first-run-wizard-action-screen
+        type: element
+        dynamic_testid: false
+      - testid: first-run-wizard-audit
+        type: element
+        dynamic_testid: false
+      - testid: first-run-wizard-audit-retry
+        type: button
+        dynamic_testid: false
+      - testid: first-run-wizard-checks
+        type: element
+        dynamic_testid: false
+      - testid: first-run-wizard-close
+        type: button
+        dynamic_testid: false
+      - testid: first-run-wizard-concept-model
+        type: element
+        dynamic_testid: false
+      - testid: first-run-wizard-concept-notes
+        type: element
+        dynamic_testid: false
+      - testid: first-run-wizard-concept-pipeline
+        type: element
+        dynamic_testid: false
+      - testid: first-run-wizard-concept-runner
+        type: element
+        dynamic_testid: false
+      - testid: first-run-wizard-concept-strip
+        type: element
+        dynamic_testid: false
+      - testid: first-run-wizard-dialog
+        type: element
+        dynamic_testid: false
+      - testid: first-run-wizard-dismiss-error
+        type: element
+        dynamic_testid: false
+      - testid: first-run-wizard-error-announcer
+        type: element
+        dynamic_testid: false
+      - testid: first-run-wizard-eval
+        type: element
+        dynamic_testid: false
+      - testid: first-run-wizard-eval-retry
+        type: button
+        dynamic_testid: false
+      - testid: first-run-wizard-evidence-export
+        type: element
+        dynamic_testid: false
+      - testid: first-run-wizard-failure
+        type: element
+        dynamic_testid: false
+      - testid: first-run-wizard-failure-open-run
+        type: link
+        dynamic_testid: false
+      - testid: first-run-wizard-failure-reason
+        type: element
+        dynamic_testid: false
+      - testid: first-run-wizard-handoff
+        type: element
+        dynamic_testid: false
+      - testid: first-run-wizard-handoff-open-run
+        type: link
+        dynamic_testid: false
+      - testid: first-run-wizard-heading
+        type: element
+        dynamic_testid: false
+      - testid: first-run-wizard-live-open-run
+        type: link
+        dynamic_testid: false
+      - testid: first-run-wizard-live-status
+        type: element
+        dynamic_testid: false
+      - testid: first-run-wizard-model-allow-insecure-http
+        type: element
+        dynamic_testid: false
+      - testid: first-run-wizard-model-api-key
+        type: input
+        dynamic_testid: false
+      - testid: first-run-wizard-model-api-key-reveal
+        type: button
+        dynamic_testid: false
+      - testid: first-run-wizard-model-base-url
+        type: input
+        dynamic_testid: false
+      - testid: first-run-wizard-model-change
+        type: button
+        dynamic_testid: false
+      - testid: first-run-wizard-model-display-name
+        type: input
+        dynamic_testid: false
+      - testid: first-run-wizard-model-error
+        type: element
+        dynamic_testid: false
+      - testid: first-run-wizard-model-model-id
+        type: input
+        dynamic_testid: false
+      - testid: first-run-wizard-model-name
+        type: input
+        dynamic_testid: false
+      - testid: first-run-wizard-model-params
+        type: textarea
+        dynamic_testid: false
+      - testid: first-run-wizard-model-provider
+        type: element
+        dynamic_testid: false
+      - testid: first-run-wizard-model-state
+        type: element
+        dynamic_testid: false
+      - testid: first-run-wizard-model-visibility
+        type: element
+        dynamic_testid: false
+      - testid: first-run-wizard-next-connector
+        type: link
+        dynamic_testid: false
+      - testid: first-run-wizard-next-open-run
+        type: link
+        dynamic_testid: false
+      - testid: first-run-wizard-next-pipeline
+        type: link
+        dynamic_testid: false
+      - testid: first-run-wizard-next-steps
+        type: element
+        dynamic_testid: false
+      - testid: first-run-wizard-next-teammate
+        type: link
+        dynamic_testid: false
+      - testid: first-run-wizard-next-trigger
+        type: link
+        dynamic_testid: false
+      - testid: first-run-wizard-note-model
+        type: element
+        dynamic_testid: false
+      - testid: first-run-wizard-note-pipeline
+        type: element
+        dynamic_testid: false
+      - testid: first-run-wizard-note-runner
+        type: element
+        dynamic_testid: false
+      - testid: first-run-wizard-output
+        type: element
+        dynamic_testid: false
+      - testid: first-run-wizard-pipeline-summary
+        type: element
+        dynamic_testid: false
+      - testid: first-run-wizard-presets-error
+        type: element
+        dynamic_testid: false
+      - testid: first-run-wizard-presets-retry
+        type: button
+        dynamic_testid: false
+      - testid: first-run-wizard-receipt
+        type: element
+        dynamic_testid: false
+      - testid: first-run-wizard-receipt-pipeline-id
+        type: element
+        dynamic_testid: false
+      - testid: first-run-wizard-receipt-run-id
+        type: element
+        dynamic_testid: false
+      - testid: first-run-wizard-result-screen
+        type: element
+        dynamic_testid: false
+      - testid: first-run-wizard-result-summary
+        type: element
+        dynamic_testid: false
+      - testid: first-run-wizard-retry
+        type: button
+        dynamic_testid: false
+      - testid: first-run-wizard-run
+        type: button
+        dynamic_testid: false
+      - testid: first-run-wizard-runner-fact
+        type: element
+        dynamic_testid: false
+      - testid: first-run-wizard-skip
+        type: button
+        dynamic_testid: false
+      - testid: first-run-wizard-spec-input
+        type: textarea
+        dynamic_testid: false
+      - testid: first-run-wizard-status
+        type: element
+        dynamic_testid: false
+      - testid: first-run-wizard-status-announcer
+        type: element
+        dynamic_testid: false
+      - testid: first-run-wizard-usage
+        type: element
+        dynamic_testid: false
 
     /system-maps:
       - testid: system-maps-beta-preview
