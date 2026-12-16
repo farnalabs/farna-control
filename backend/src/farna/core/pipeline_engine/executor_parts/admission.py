@@ -153,8 +153,12 @@ class AdmissionMixin(_ExecutorHost):
         leaves it ``running`` under our claim token for the nodeless/age
         backstop; a reset that RAISED leaves its outcome ``unknown``, worded as
         both possibilities. Either way the next admission counts the attempt.
-        Any OTHER failure (a non-lock OperationalError, a programming error, a
-        cancellation) propagates unchanged — never swallowed or retried.
+        A lock abort raised from the failure-isolated pre-node steps (the
+        run_started audit append or the run_attempts row) is re-raised by
+        those steps, so it reaches this same retry/defer path rather than
+        surviving as an aborted transaction. Any OTHER failure (a non-lock
+        OperationalError, a programming error, a cancellation) propagates
+        unchanged — never swallowed or retried.
         """
         org_sandbox_cap, org_sandbox_host_only, org_sandbox_population = await self._read_org_sandbox_cap_full(org_id, graph_json, snapshot_id)
         org_run_limit: int | None = await self._read_org_run_concurrency_limit(org_id)
@@ -304,7 +308,7 @@ class AdmissionMixin(_ExecutorHost):
                 reset_state = "fence_lost"
         abort_label = _lock_abort_label(lock_abort)
         _log.warning(
-            "pipeline.capacity_check_lock_timeout run=%s — second admission attempt aborted by %s; the admission and its execution-budget bump rolled back, so the attempt is NOT executed uncounted. Deferring (fenced pending-reset=%s) instead of terminal-failing a run that consumed zero executions",
+            "pipeline.capacity_check_lock_timeout run=%s — second admission attempt aborted by %s; admission+bump rolled back, so the attempt is NOT executed uncounted. Deferring (fenced pending-reset=%s) instead of terminal-failing a zero-execution run",
             run_id,
             abort_label,
             reset_state,
@@ -429,12 +433,14 @@ class AdmissionMixin(_ExecutorHost):
         admission decision, so the spend and the attempt row describe one
         event and can never disagree.
 
-        The per-attempt row is FAIL-OPEN, inside a SAVEPOINT: diagnostics must
-        never fail the admission. A bare try/except would be wrong on Postgres
-        — a failed statement aborts the WHOLE transaction, so the caller's
-        admission commit would fail instead of the attempt write alone. The
-        savepoint rolls back just this statement. ``model_used`` is unknown at
-        admission (nodes have not run).
+        The per-attempt row is FAIL-OPEN, inside a SAVEPOINT: a non-lock
+        diagnostics failure must never fail the admission. The savepoint rolls
+        back that statement's partial work so the caller's admission can still
+        commit. A lock abort (SQLSTATE 40P01 deadlock / 55P03 lock timeout) is
+        NOT swallowed: it invalidates the whole Postgres transaction, so it is
+        re-raised to the admission retry/defer path instead of leaving an
+        aborted transaction behind. ``model_used`` is unknown at admission
+        (nodes have not run).
         """
         from farna.core.pipeline_execution import bump_execution_attempt_count
 
@@ -468,7 +474,9 @@ class AdmissionMixin(_ExecutorHost):
                 await start_attempt(session, run_id)
         except asyncio.CancelledError:
             raise
-        except Exception:
+        except Exception as exc:
+            if _ref("is_lock_abort")(exc):
+                raise
             _log.warning(
                 "pipeline.execution_attempt_row_failed run=%s org=%s — the per-attempt history row could not be written; the execution proceeds (attempt history is diagnostics, never a gate)",
                 run_id,
@@ -856,8 +864,11 @@ class AdmissionMixin(_ExecutorHost):
         "starts" exactly once — the pending→running claim transition in the
         execute() path. The resume() path sets ``running`` directly (no
         _check_capacity call) so the event fires once per run, not once per
-        resume. Failure-isolated: a broken audit append must never block run
-        admission (the savepoint rollback undoes only the audit write).
+        resume. Failure-isolated for non-lock diagnostics: a broken audit
+        append must never block run admission (its savepoint rolls back the
+        audit write). A lock abort (SQLSTATE 40P01 deadlock / 55P03 lock
+        timeout) is re-raised instead of swallowed, because it aborts the whole
+        admission transaction and must reach the retry/defer path.
 
         When the executor holds a claim token the status write goes through the
         claim-token-FENCED single-statement UPDATE instead of the ORM
@@ -930,7 +941,9 @@ class AdmissionMixin(_ExecutorHost):
             )
         except asyncio.CancelledError:
             raise
-        except Exception:
+        except Exception as exc:
+            if _ref("is_lock_abort")(exc):
+                raise
             _log.warning(
                 "pipeline.run_started_audit_failed",
                 extra={"run_id": str(run_id), "org_id": str(org_id)},
