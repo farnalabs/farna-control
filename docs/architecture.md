@@ -1184,7 +1184,9 @@ the kit contract version, port contract version, adapter digest and manifest
 digest. `ConformanceKitRegistry` stores kit results and gates adapter registration
 on a stored passing result for the current contract version, adapter digest and
 kit contract version; a changed adapter digest without a fresh passing result is
-refused with `AdapterRegistrationBlockedError`.
+refused with `AdapterRegistrationBlockedError`. The composition root builds the
+closed execution-environment manifest and routes registration through that gate
+with `register_execution_environment_adapter`.
 
 ### Boundary exceptions
 

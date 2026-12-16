@@ -46,7 +46,12 @@ from farna.core.conformance_kit.errors import (
 from farna.core.conformance_kit.registration import (
     AdapterRegistration,
     ConformanceKitRegistry,
+    get_registration,
+    has_current_passing_result,
+    proof_reference_for_registration,
     proof_reference_from_kit_result,
+    record_kit_result,
+    register_adapter,
 )
 from farna.core.conformance_kit.runner import (
     ComponentResult,
@@ -95,7 +100,12 @@ __all__ = [
     "contract_reference_adapter",
     "contract_reference_envelope",
     "evaluate_component",
+    "get_registration",
+    "has_current_passing_result",
+    "proof_reference_for_registration",
     "proof_reference_from_kit_result",
+    "record_kit_result",
+    "register_adapter",
     "run_conformance_kit",
     "validate_provenance_record",
 ]

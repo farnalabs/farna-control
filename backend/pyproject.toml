@@ -203,7 +203,6 @@ src = ["src"]
 exclude = ["*.feature", "tests/connectors/__init__.py", ".semgrep/tests/"]
 
 [tool.ruff.lint]
-external = ["V105", "V106"]
 select = [
     "E", "W",   # pycodestyle
     "F",        # pyflakes (dead code, unused imports — F841 catches uncovered vars, F811 catches redefs)

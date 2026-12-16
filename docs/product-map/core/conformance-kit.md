@@ -5,6 +5,7 @@ adr: []
 code:
   - backend/src/farna/core/conformance_kit/
   - backend/src/farna/core/capability_manifest/
+  - backend/src/farna/composition_root/execution_environment.py
 unit-tests:
   - backend/tests/unit/core/conformance_kit/test_kit_runner.py
   - backend/tests/unit/core/conformance_kit/test_registration.py

@@ -39,7 +39,7 @@ class ConformanceKitResult:
     components: tuple[ComponentResult, ...]
     passed: bool
 
-    @property  # noqa: V106
+    @property
     def failed_components(self) -> tuple[KitComponent, ...]:
         """Components whose checks reported diagnostics."""
         return tuple(result.component for result in self.components if not result.passed)
