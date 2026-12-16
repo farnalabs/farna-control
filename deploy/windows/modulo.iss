@@ -18,6 +18,10 @@
 ; Bundle contract:
 ;   BUNDLE_DIR\bin\modulo.exe
 ;   BUNDLE_DIR\modulo-runtime.json
+;   BUNDLE_DIR\mxc\wxc-exec.exe, wxc-host-prep.exe, winhttp-proxy-shim.exe,
+;   plm.exe, LICENSE, SHA256SUMS, build-info.json  (pinned MXC executor tree,
+;   FAR-3318; copied to {app}\mxc where the launcher's FARNA_CONTROL_INSTALL_ROOT
+;   points so the OS-sandbox resolver reads <install_root>\mxc\wxc-exec.exe)
 ; The launcher lives in bin\ because it resolves the bundle root as the parent of
 ; its own directory (runtime\, backend\, pg\, redis\ are siblings of bin\), so it
 ; installs to {app}\bin\modulo.exe. The marker is part of the native launcher contract. It must be shipped by
@@ -85,6 +89,38 @@
 #ifexist BUNDLE_DIR + "\modulo-runtime.json"
 #else
   #error Required native runtime marker is missing from the bundle (BUNDLE_DIR\modulo-runtime.json)
+#endif
+; FAR-3318: the pinned MXC executor tree is required at compile time. A bundle
+; missing an executor, a companion or the MIT licence must fail to compile
+; rather than install an app whose OS-sandboxed local runner cannot resolve an
+; executor and fails closed at dispatch.
+#ifexist BUNDLE_DIR + "\mxc\wxc-exec.exe"
+#else
+  #error Required MXC executor is missing from the bundle (BUNDLE_DIR\mxc\wxc-exec.exe)
+#endif
+#ifexist BUNDLE_DIR + "\mxc\wxc-host-prep.exe"
+#else
+  #error Required MXC host-prep helper is missing from the bundle (BUNDLE_DIR\mxc\wxc-host-prep.exe)
+#endif
+#ifexist BUNDLE_DIR + "\mxc\winhttp-proxy-shim.exe"
+#else
+  #error Required MXC proxy shim is missing from the bundle (BUNDLE_DIR\mxc\winhttp-proxy-shim.exe)
+#endif
+#ifexist BUNDLE_DIR + "\mxc\plm.exe"
+#else
+  #error Required MXC process-lifetime helper is missing from the bundle (BUNDLE_DIR\mxc\plm.exe)
+#endif
+#ifexist BUNDLE_DIR + "\mxc\LICENSE"
+#else
+  #error Required MXC MIT licence is missing from the bundle (BUNDLE_DIR\mxc\LICENSE)
+#endif
+#ifexist BUNDLE_DIR + "\mxc\SHA256SUMS"
+#else
+  #error Required MXC integrity manifest is missing from the bundle (BUNDLE_DIR\mxc\SHA256SUMS)
+#endif
+#ifexist BUNDLE_DIR + "\mxc\build-info.json"
+#else
+  #error Required MXC provenance manifest is missing from the bundle (BUNDLE_DIR\mxc\build-info.json)
 #endif
 
 [Setup]

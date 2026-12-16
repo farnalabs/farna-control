@@ -26,7 +26,14 @@ param(
     [string]$OutputPath,
 
     [Parameter(Mandatory = $false)]
-    [switch]$RequireBinary
+    [switch]$RequireBinary,
+
+    # Optional staged bundle root. When supplied, validate the bundled MXC
+    # executor tree (FAR-3318) at <BundleRoot>\mxc using the artefact's
+    # build-info.json: the executor and every pinned asset the manifest lists
+    # must be present, along with LICENSE, SHA256SUMS and build-info.json.
+    [Parameter(Mandatory = $false)]
+    [string]$BundleRoot
 )
 
 $ErrorActionPreference = 'Stop'
@@ -85,6 +92,37 @@ if ($doctorHelpText -notmatch '--report') {
 $supportHelp = & $OutputPath support --help 2>&1
 if ($LASTEXITCODE -ne 0) {
     throw "Windows launcher support --help failed with exit code ${LASTEXITCODE}: $supportHelp"
+}
+
+if ($BundleRoot) {
+    $mxcDir = Join-Path $BundleRoot 'mxc'
+    $buildInfoPath = Join-Path $mxcDir 'build-info.json'
+    if (-not (Test-Path -LiteralPath $buildInfoPath -PathType Leaf)) {
+        throw "Staged bundle is missing the MXC provenance manifest: $buildInfoPath"
+    }
+    $buildInfo = Get-Content -LiteralPath $buildInfoPath -Raw | ConvertFrom-Json
+    if ($buildInfo.platform -ne 'windows-x64') {
+        throw "Staged bundle MXC payload is for platform '$($buildInfo.platform)', expected 'windows-x64'"
+    }
+    $expectedExecutor = 'wxc-exec.exe'
+    if ($buildInfo.executor -ne $expectedExecutor) {
+        throw "Staged bundle MXC executor is '$($buildInfo.executor)', expected '$expectedExecutor'"
+    }
+    $requiredMxc = @($expectedExecutor)
+    foreach ($asset in @($buildInfo.assets)) {
+        if ($asset -and $asset.name) { $requiredMxc += [string]$asset.name }
+    }
+    $requiredMxc += @('LICENSE', 'SHA256SUMS', 'build-info.json')
+    foreach ($name in ($requiredMxc | Select-Object -Unique)) {
+        $path = Join-Path $mxcDir $name
+        if (-not (Test-Path -LiteralPath $path -PathType Leaf)) {
+            throw "Staged bundle MXC tree is missing $name`: $path"
+        }
+        if ((Get-Item -LiteralPath $path).Length -eq 0) {
+            throw "Staged bundle MXC file is empty: $path"
+        }
+    }
+    Write-Output "Bundled MXC executor contract validated: $mxcDir\$expectedExecutor"
 }
 
 Write-Output "Windows native runtime contract validated for version $Version."

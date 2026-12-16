@@ -41,6 +41,28 @@
 name: "MXC: pinned executor build"
 
 on:
+  workflow_call:
+    inputs:
+      platforms:
+        description: "Whitespace/comma separated pin platform ids to build (empty = every platform in the pin)."
+        type: string
+        required: false
+        default: ""
+      ref:
+        description: "Git ref to check the pin and scripts out from (empty = the triggering ref)."
+        type: string
+        required: false
+        default: ""
+    outputs:
+      matrix:
+        description: "Resolved build matrix JSON (filtered to the requested platforms)."
+        value: ${{ jobs.pin.outputs.matrix }}
+      platforms:
+        description: "Comma-separated pin platform ids this run builds."
+        value: ${{ jobs.pin.outputs.platforms }}
+      artefacts:
+        description: "JSON object mapping each selected pin platform id to its uploaded artefact name (mxc-<platform>)."
+        value: ${{ jobs.pin.outputs.artefacts }}
   workflow_dispatch:
   push:
     # A change to the pin, the workflow, the gate script, the shared request
@@ -54,8 +76,13 @@ on:
       - ".github/workflows/mxc-build.yml"
 
 concurrency:
-  group: mxc-build-${{ github.ref }}
-  cancel-in-progress: true
+  # Keyed on the requested platform set as well as the ref: several bundle
+  # workflows (bundle-release, macos-installer, windows-artifacts) call this
+  # reusable workflow in the SAME run for different platforms, and a shared
+  # group with cancel-in-progress would cancel one caller's build. A caller
+  # (workflow_call) run never cancels another; push/dispatch keep cancel.
+  group: mxc-build-${{ github.ref }}-${{ inputs.platforms || 'all' }}
+  cancel-in-progress: ${{ github.event_name != 'workflow_call' }}
 
 permissions:
   contents: read
@@ -74,6 +101,8 @@ jobs:
       contents: read
     outputs:
       matrix: ${{ steps.pin.outputs.matrix }}
+      platforms: ${{ steps.pin.outputs.platforms }}
+      artefacts: ${{ steps.pin.outputs.artefacts }}
       commit: ${{ steps.pin.outputs.commit }}
       tag: ${{ steps.pin.outputs.tag }}
       source: ${{ steps.pin.outputs.source }}
@@ -85,13 +114,16 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ inputs.ref || github.ref }}
           persist-credentials: false
       - name: Validate the pin and emit the build matrix
         id: pin
+        env:
+          PLATFORMS_INPUT: ${{ inputs.platforms }}
         run: |
           set -euo pipefail
           python3 scripts/mxc_gates.py validate-pin --pin "${MXC_PIN}"
-          python3 scripts/mxc_gates.py matrix --pin "${MXC_PIN}" >> "${GITHUB_OUTPUT}"
+          python3 scripts/mxc_gates.py matrix --pin "${MXC_PIN}" --platforms "${PLATFORMS_INPUT}" >> "${GITHUB_OUTPUT}"
           cat "${GITHUB_OUTPUT}"
       - name: Prove the pinned tag still resolves to the pinned commit
         env:
@@ -138,6 +170,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ inputs.ref || github.ref }}
           persist-credentials: false
 
       - name: Fetch the pinned MXC source and record the runner
@@ -832,6 +865,10 @@ jobs:
           } >> "${GITHUB_OUTPUT}"
 
       - name: Attest build provenance for the built files
+        # A pull_request validation run (called from windows-artifacts.yml) has
+        # no OIDC attestation identity and must not mint provenance for an
+        # unmerged commit; the telemetry/licence/smoke gates above still run.
+        if: github.event_name != 'pull_request'
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-path: ${{ steps.subjects.outputs.paths }}
@@ -880,6 +917,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ inputs.ref || github.ref }}
           persist-credentials: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
@@ -887,17 +925,21 @@ jobs:
           path: downloaded
           merge-multiple: false
       - name: Verify every downloaded artefact against the pin and re-run the gates on its bytes
+        env:
+          PLATFORMS_INPUT: ${{ inputs.platforms }}
         run: |
           set -euo pipefail
           ls -R downloaded
-          python3 scripts/mxc_gates.py verify-artefacts --pin "${MXC_PIN}" --root downloaded
+          python3 scripts/mxc_gates.py verify-artefacts --pin "${MXC_PIN}" --root downloaded --platforms "${PLATFORMS_INPUT}"
       - name: Verify build-provenance attestations for every artefact file
+        if: github.event_name != 'pull_request'
         env:
           GH_TOKEN: ${{ github.token }}
+          PLATFORMS_INPUT: ${{ inputs.platforms }}
         shell: bash
         run: |
           set -euo pipefail
-          python3 scripts/mxc_gates.py attest-subjects --pin "${MXC_PIN}" --root downloaded > mxc-subjects.txt
+          python3 scripts/mxc_gates.py attest-subjects --pin "${MXC_PIN}" --root downloaded --platforms "${PLATFORMS_INPUT}" > mxc-subjects.txt
           count=0
           while IFS= read -r subject; do
             echo "attestation verify: ${subject}"
