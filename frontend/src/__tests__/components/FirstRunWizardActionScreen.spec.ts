@@ -120,6 +120,14 @@ describe('FirstRunWizardActionScreen', () => {
     expect(missing.find('[data-testid="first-run-wizard-runner-fact"]').text()).not.toMatch(/ready/i)
   })
 
+  it('renders the translated concept strip aria-label', async () => {
+    const wrapper = mountScreen()
+    await settle()
+    const strip = wrapper.find('[data-testid="first-run-wizard-concept-strip"]')
+    expect(strip.attributes('aria-label')).toBe('What this first run uses')
+    expect(strip.attributes('aria-label')).not.toContain('$t(')
+  })
+
   it('shows the ready runner fact and the pipeline summary', async () => {
     const wrapper = mountScreen()
     await settle()

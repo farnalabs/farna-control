@@ -1,6 +1,6 @@
 <template>
   <div class="space-y-4" data-testid="first-run-wizard-action-screen">
-    <ul class="grid gap-2 sm:grid-cols-3" aria-label="$t('components.onboarding.FirstRunWizard.concept_strip_label')" data-testid="first-run-wizard-concept-strip">
+    <ul class="grid gap-2 sm:grid-cols-3" :aria-label="$t('components.onboarding.FirstRunWizard.concept_strip_label')" data-testid="first-run-wizard-concept-strip">
       <li class="rounded-lg border bg-card p-3" data-testid="first-run-wizard-concept-model">
         <p class="text-xs font-medium uppercase tracking-wide text-muted-foreground">{{ $t('components.onboarding.FirstRunWizard.concept_model') }}</p>
         <p class="mt-1 text-sm font-medium" data-testid="first-run-wizard-model-state">{{ modelStateText }}</p>
