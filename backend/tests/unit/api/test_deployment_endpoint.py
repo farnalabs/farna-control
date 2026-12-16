@@ -13,7 +13,7 @@ generalise) and no deploy workflow reads them.
 """
 
 from collections.abc import AsyncGenerator, Generator
-from datetime import datetime
+from datetime import UTC, datetime
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -40,6 +40,10 @@ def client() -> Generator[TestClient, None, None]:
     session = MagicMock()
     result = MagicMock()
     result.scalar_one.return_value = 0
+    # FAR-3135: ``deployment_info`` also aggregates the deferred-admission
+    # population, which reads ``.one()`` -> (count, oldest marker).
+    result.one.return_value = (0, None)
+    result.one_or_none.return_value = (0, None)
     session.execute = AsyncMock(return_value=result)
     app.dependency_overrides[get_settings] = _make_settings
     app.dependency_overrides[deployment.get_system_db_session] = lambda: session
@@ -78,8 +82,15 @@ class TestDeploymentDrain:
                 headers={"Authorization": "Bearer right"},
             )
         assert response.status_code == 200
-        assert response.json() == {"active": active}
-        set_drain.assert_awaited_once_with(session, active)
+        body = response.json()
+        assert body["active"] is active
+        if active:
+            # Entering the drain releases nothing.
+            assert body["admission_deferred_runs_released"] is None
+            set_drain.assert_awaited_once_with(session, active, admission_deferred_runs=None)
+        else:
+            assert body["admission_deferred_runs_released"] == 0
+            set_drain.assert_awaited_once_with(session, active, admission_deferred_runs=0)
 
     @pytest.mark.asyncio
     async def test_set_drain_writes_config_and_audit(self) -> None:
@@ -99,6 +110,23 @@ class TestDeploymentDrain:
             event_type="deployment_drain_changed",
             resource_type="deployment",
             payload_json={"active": True, "source": "deploy-workflow"},
+        )
+
+    @pytest.mark.asyncio
+    async def test_set_drain_records_the_released_deferred_count(self) -> None:
+        """Releasing the drain records how many deferred fires it unblocked."""
+        session = MagicMock()
+        with (
+            patch.object(deployment, "acquire_deployment_drain_lock", new_callable=AsyncMock),
+            patch.object(deployment, "update_config", new_callable=AsyncMock),
+            patch.object(deployment, "append_system_audit_event", new_callable=AsyncMock) as audit,
+        ):
+            await deployment._set_drain(session, False, admission_deferred_runs=3)
+        audit.assert_awaited_once_with(
+            session,
+            event_type="deployment_drain_changed",
+            resource_type="deployment",
+            payload_json={"active": False, "source": "deploy-workflow", "admission_deferred_runs": 3},
         )
 
 
@@ -181,6 +209,8 @@ class TestDeploymentInfo:
         session = app.dependency_overrides[deployment.get_system_db_session]()
         result = MagicMock()
         result.scalar_one.return_value = 3
+        result.one.return_value = (0, None)
+        result.one_or_none.return_value = (0, None)
         session.execute = AsyncMock(return_value=result)
         body = client.get("/api/v1/deployment").json()
         assert body["active_sandbox_runs"] == 3
@@ -189,6 +219,8 @@ class TestDeploymentInfo:
         session = app.dependency_overrides[deployment.get_system_db_session]()
         result = MagicMock()
         result.scalar_one.return_value = 0
+        result.one.return_value = (0, None)
+        result.one_or_none.return_value = (0, None)
         session.execute = AsyncMock(return_value=result)
         client.get("/api/v1/deployment")
         statements = [str(call.args[0]) for call in session.execute.call_args_list]
@@ -199,6 +231,54 @@ class TestDeploymentInfo:
         resp = client.get("/api/v1/deployment")
         body = resp.json()
         assert not body["git_sha"]
+
+    def test_deferred_admission_population_is_reported(self, client: TestClient) -> None:
+        """FAR-3135: the operator sees fires the drain is holding, and how long."""
+        session = app.dependency_overrides[deployment.get_system_db_session]()
+        result = MagicMock()
+        result.scalar_one.return_value = 0
+        oldest = datetime(2026, 1, 1, 12, 0, tzinfo=UTC)
+        result.one.return_value = (4, oldest)
+        result.one_or_none.return_value = (4, oldest)
+        session.execute = AsyncMock(return_value=result)
+
+        body = client.get("/api/v1/deployment").json()
+
+        assert body["deferred_admission_runs"] == 4
+        assert body["deferred_admission_oldest_at"] == oldest.isoformat()
+
+    def test_deferred_admission_is_null_when_empty(self, client: TestClient) -> None:
+        body = client.get("/api/v1/deployment").json()
+        assert body["deferred_admission_runs"] == 0
+        assert body["deferred_admission_oldest_at"] is None
+
+    def test_release_nudges_the_reconcile_and_reports_the_released_count(self, client: TestClient) -> None:
+        """FAR-3135: releasing is the prompt dispatch, not the next cron tick.
+
+        The release nudge runs ``dispatcher_reconcile`` immediately; its
+        pending-not-dispatched leg reaches ``dispatch_run`` for every deferred
+        run, which clears the marker and enqueues.
+        """
+        session = app.dependency_overrides[deployment.get_system_db_session]()
+        result = MagicMock()
+        result.scalar_one.return_value = 0
+        result.one.return_value = (2, datetime(2026, 1, 1, tzinfo=UTC))
+        result.one_or_none.return_value = (2, datetime(2026, 1, 1, tzinfo=UTC))
+        session.execute = AsyncMock(return_value=result)
+        with (
+            patch.dict("os.environ", {"FARNA_CONTROL_DEPLOY_DRAIN_TOKEN": "right"}, clear=False),
+            patch.object(deployment, "_set_drain", new_callable=AsyncMock) as set_drain,
+            patch.object(deployment, "nudge_dispatcher_reconcile", new_callable=AsyncMock) as nudge,
+        ):
+            response = client.post(
+                "/api/v1/deployment/drain?active=false",
+                headers={"Authorization": "Bearer right"},
+            )
+
+        assert response.status_code == 200
+        assert response.json()["admission_deferred_runs_released"] == 2
+        set_drain.assert_awaited_once_with(session, False, admission_deferred_runs=2)
+        nudge.assert_awaited_once_with(source="deploy-drain-released")
 
 
 class TestDeploymentInfoAutobeginDisabledSession:

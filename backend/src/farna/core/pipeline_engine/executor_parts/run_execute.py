@@ -738,8 +738,8 @@ class RunExecuteMixin(_ExecutorHost):
         pipeline_id: uuid.UUID,
         graph_json: dict[str, Any],
         pipeline_name: str | None = None,
-    ) -> tuple[ModelBackendHub | None, Any, RunEventBroker, bool]:
-        """Initialize run environment: model hub, connector hub, broker, sandbox flag."""
+    ) -> tuple[ModelBackendHub | None, Any, RunEventBroker]:
+        """Initialize run environment: model hub, connector hub, broker."""
         return await self._init_run_environment(
             org_id=org_id,
             run_id=run_id,
@@ -1126,7 +1126,7 @@ class RunExecuteMixin(_ExecutorHost):
             return pre_stream_run
 
         # Phase 5: Initialize environment
-        model_backend_hub, connector_hub, broker, single_sandbox_node = await self._execute_init_environment(
+        model_backend_hub, connector_hub, broker = await self._execute_init_environment(
             org_id=org_id,
             run_id=run_id,
             pipeline_id=pipeline_id,
@@ -1162,7 +1162,6 @@ class RunExecuteMixin(_ExecutorHost):
             scope=scope,
             stream_config=stream_config,
             graph_idempotent=graph_idempotent,
-            single_sandbox_node=single_sandbox_node,
             model_backend_hub=model_backend_hub,
             connector_hub=connector_hub,
         )
@@ -1266,7 +1265,6 @@ class RunExecuteMixin(_ExecutorHost):
         scope: _RunScope,
         stream_config: _StreamConfig,
         graph_idempotent: bool,
-        single_sandbox_node: bool,
         model_backend_hub: ModelBackendHub | None,
         connector_hub: Any | None,
     ) -> tuple[str, str | None, str | None, dict[str, Any] | None, bool]:
@@ -1322,7 +1320,6 @@ class RunExecuteMixin(_ExecutorHost):
                     org_id=scope.org_id,
                     graph_json=graph_json,
                     graph_idempotent=graph_idempotent,
-                    single_sandbox_node=single_sandbox_node,
                     model_backend_hub=model_backend_hub,
                     connector_hub=connector_hub,
                     broker=broker,
@@ -1425,7 +1422,6 @@ class RunExecuteMixin(_ExecutorHost):
         org_id: uuid.UUID,
         graph_json: dict[str, Any],
         graph_idempotent: bool,
-        single_sandbox_node: bool,
         model_backend_hub: ModelBackendHub | None,
         connector_hub: Any | None,
         broker: RunEventBroker,
@@ -1474,7 +1470,6 @@ class RunExecuteMixin(_ExecutorHost):
             superseded=superseded,
             stalled=stalled,
             cancellation_requested=cancellation_requested,
-            single_sandbox_node=single_sandbox_node,
         )
         if gate_ok and gated_node_id is not None:
             return self._transient_gate_decision(run_id=run_id, gated_node_id=gated_node_id)
@@ -1595,7 +1590,6 @@ class RunExecuteMixin(_ExecutorHost):
         superseded: bool,
         stalled: bool,
         cancellation_requested: bool,
-        single_sandbox_node: bool,
     ) -> tuple[bool, str | None, bool]:
         """Compute the transient path's read-only signals.
 
@@ -1632,7 +1626,6 @@ class RunExecuteMixin(_ExecutorHost):
             superseded=superseded,
             stalled=stalled,
             cancellation_requested=cancellation_requested,
-            single_sandbox_node=single_sandbox_node,
             # FAR-438: the transient path has no separate fan-out / content-edit
             # context (exc.node_id already encodes parent+index for fan-out
             # children; there is no connector payload to fold), so index/payload
@@ -1952,10 +1945,10 @@ class RunExecuteMixin(_ExecutorHost):
         pipeline_id: uuid.UUID,
         graph_json: dict[str, Any],
         pipeline_name: str | None = None,
-    ) -> tuple[ModelBackendHub | None, Any | None, RunEventBroker, bool]:
+    ) -> tuple[ModelBackendHub | None, Any | None, RunEventBroker]:
         """Set up the run-scoped execution environment (broker + hubs + otel).
 
-        Returns ``(model_backend_hub, connector_hub, broker, single_sandbox_node)``.
+        Returns ``(model_backend_hub, connector_hub, broker)``.
         ``pipeline_name`` comes from the ``Pipeline`` row the execute path
         already loaded, so the bridge's metric labels carry the real name
         instead of ``"unknown"``.
@@ -2002,11 +1995,7 @@ class RunExecuteMixin(_ExecutorHost):
             _ref("set_audit_hook")(None)
             await _flush_and_close_broker(run_id)
             raise
-        # FAR-228: the idempotency gate is inert on multi-node graphs — it only
-        # fires for a SINGLE sandbox_agent node (guard A in the node body and
-        # guard B below both require this).
-        single_sandbox_node: bool = sum(1 for n in graph_json.get("nodes", []) if str(n.get("node_type", "")).strip() == "sandbox_agent") == 1
-        return model_backend_hub, connector_hub, broker, single_sandbox_node
+        return model_backend_hub, connector_hub, broker
 
     async def _prepare_and_stream(
         self,
@@ -2278,7 +2267,6 @@ class RunExecuteMixin(_ExecutorHost):
         superseded: bool,
         stalled: bool,
         cancellation_requested: bool,
-        single_sandbox_node: bool,
         index: int | str | None = None,
         payload: str | bytes | None = None,
     ) -> bool:
@@ -2291,9 +2279,13 @@ class RunExecuteMixin(_ExecutorHost):
         second branch is the UNKNOWN-recovery path: an operator re-run with the
         SAME persisted key must NOT double-submit the write.
 
+        The marker lookup is PER NODE (run_id + node_id in the attempt_key), so
+        a sandbox node on a multi-node graph consults its OWN marker; a sibling
+        node's marker never suppresses this node's retry.
+
         SCOPE (FAR-458 reconciliation): this executor gate stays confined to the
-        SANDBOX single-node transient-recovery surface — ``single_sandbox_node``
-        below. The CONNECTOR-write UNKNOWN-recovery surface has its OWN decision
+        SANDBOX transient-recovery surface. The CONNECTOR-write UNKNOWN-recovery
+        surface has its OWN decision
         point: the connector node's write boundary (``make_connector_fn`` →
         ``_connector_write_gate``), which consults the SAME
         ``read_before_write_suppression`` before re-sending a previously-delivered
@@ -2342,7 +2334,7 @@ class RunExecuteMixin(_ExecutorHost):
                     index=index,
                     payload=payload,
                 )
-            gate_ok = (delivered or replay_suppressed) and not superseded and not stalled and not cancellation_requested and getattr(get_settings(), "idempotency_gate_enabled", True) and single_sandbox_node
+            gate_ok = (delivered or replay_suppressed) and not superseded and not stalled and not cancellation_requested and getattr(get_settings(), "idempotency_gate_enabled", True)
         except Exception:
             _log.warning("pipeline.idempotency_gate.check_failed", extra={"run_id": str(run_id)}, exc_info=True)
             gate_ok = False

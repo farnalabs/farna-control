@@ -143,7 +143,6 @@ def test_idempotency_gate_check_failure() -> None:
             superseded=False,
             stalled=False,
             cancellation_requested=False,
-            single_sandbox_node=True,
         )
     assert result is False
     log.warning.assert_called_once_with("pipeline.idempotency_gate.check_failed", extra={"run_id": str(run_id)}, exc_info=True)
