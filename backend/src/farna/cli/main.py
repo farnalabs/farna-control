@@ -1045,4 +1045,4 @@ _init_once_register_upgrade_preflight()
 
 
 if __name__ == "__main__":
-    cli()
+    cli(prog_name="farna-control")

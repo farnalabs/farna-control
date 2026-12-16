@@ -153,10 +153,28 @@ def test_module_invocation_runs_the_cli() -> None:
     assert result.stdout.startswith("farna-control ")
 
 
+def test_module_invocation_help_uses_product_program_name() -> None:
+    """The Windows launcher verification checks ``modulo.exe --help`` (FAR-2346).
+
+    Click derives the program name from the ``-m`` module path, so without an
+    explicit ``prog_name`` the help prints ``python -m farna.cli.main`` and the
+    launcher's product-name check fails. Pin the help usage line in a subprocess.
+    """
+    result = subprocess.run(
+        [sys.executable, "-m", "farna.cli.main", "--help"],
+        capture_output=True,
+        text=True,
+        timeout=300,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
+    assert "Usage: farna-control" in result.stdout
+
+
 def test_module_has_main_guard() -> None:
     """Source-level guard so the module invocation can never revert to a no-op."""
     source = Path(cli_main.__file__).read_text(encoding="utf-8")
-    assert 'if __name__ == "__main__":\n    cli()\n' in source
+    assert 'if __name__ == "__main__":\n    cli(prog_name="farna-control")\n' in source
 
 
 # ---------------------------------------------------------------------------

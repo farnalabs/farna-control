@@ -552,7 +552,7 @@ jobs:
           & (Join-Path $stage 'bin/postgres.exe') --version
           if ($LASTEXITCODE -ne 0) { throw 'PostgreSQL verification failed' }
           $help = & (Join-Path $stage 'bin/modulo.exe') --help 2>&1
-          if ($LASTEXITCODE -ne 0 -or ($help -notmatch 'modulo')) { throw "Launcher verification failed: exit=$LASTEXITCODE output=$help" }
+          if ($LASTEXITCODE -ne 0 -or ($help -notmatch 'farna-control')) { throw "Launcher verification failed: exit=$LASTEXITCODE output=$help" }
           # FAR-3167: a staged bundle can pass the file-existence checks above
           # while its extension modules cannot load. cryptography's abi3
           # _rust.pyd imports python3.dll and VCRUNTIME140.dll, which CPython
