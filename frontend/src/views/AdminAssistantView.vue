@@ -232,17 +232,17 @@
           </Field>
           <div>
             <label for="adminassistantview-field-model-backend" class="mb-1 block text-sm font-medium">{{ $t('views.AdminAssistantView.system_model_backend') }}</label>
-            <select
-              id="adminassistantview-field-model-backend"
+            <Select
+              :aria-label="$t('views.AdminAssistantView.system_model_backend')"
+              input-id="adminassistantview-field-model-backend"
               v-model="modelConfig.modelBackendId"
-              class="w-full rounded-lg border border-input bg-background px-3 py-2 text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-ring"
+              class="w-full"
               data-testid="assistant-model-backend"
-            >
-              <option value="">{{ $t('views.AdminAssistantView.system_model_backend_default') }}</option>
-              <option v-for="backend in modelBackends" :key="backend.id" :value="backend.id">
-                {{ backend.label }}
-              </option>
-            </select>
+              :options="modelBackendOptions"
+              option-label="label"
+              option-value="value"
+              :placeholder="$t('views.AdminAssistantView.system_model_backend_default')"
+            />
           </div>
           <div>
             <span class="mb-1 block text-sm font-medium">{{ $t('views.AdminAssistantView.allowed_providers') }}</span>
@@ -656,6 +656,11 @@ const providerStatus = ref<ProviderStatus[]>([])
 const customProviderStatus = ref<ProviderStatus[]>([])
 const providersLoading = ref(true)
 const modelBackends = ref<Array<{ id: string; label: string }>>([])
+
+const modelBackendOptions = computed(() => [
+  { value: '', label: t('views.AdminAssistantView.system_model_backend_default') },
+  ...modelBackends.value.map((backend) => ({ value: backend.id, label: backend.label })),
+])
 
 // Using the assistant needs the runner role, so viewer is not offered.
 const orgRoles = ['admin', 'operator', 'runner']

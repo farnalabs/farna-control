@@ -742,6 +742,47 @@ CONTRACT_SAMPLED_ROUTES: tuple[dict[str, str], ...] = (
         "operation_id": "set_user_context_source_api_v1_me_assistant_context_sources__source_key__put",
     },
     {
+        # FAR-3443 added the system model backend binding to the assistant
+        # configuration. A live call needs a system-admin principal and seeded
+        # org config, so the success wire shape is pinned deterministically
+        # against ``AssistantConfigResponse``.
+        "path": "/api/v1/admin/assistant/config",
+        "method": "get",
+        "operation_id": "get_assistant_config_api_v1_admin_assistant_config_get",
+    },
+    {
+        # Same FAR-3443 binding on the admin config write route.
+        "path": "/api/v1/admin/assistant/config",
+        "method": "put",
+        "operation_id": "update_assistant_config_api_v1_admin_assistant_config_put",
+    },
+    {
+        # FAR-3443 added the system-wide assistant capability tier policy.
+        "path": "/api/v1/admin/feature-flags/assistant-capability",
+        "method": "get",
+        "operation_id": "get_assistant_capability_api_v1_admin_feature_flags_assistant_capability_get",
+    },
+    {
+        # Same FAR-3443 policy on the write route.
+        "path": "/api/v1/admin/feature-flags/assistant-capability",
+        "method": "put",
+        "operation_id": "set_assistant_capability_api_v1_admin_feature_flags_assistant_capability_put",
+    },
+    {
+        # FAR-3443 added the client-facing effective capability read.
+        "path": "/api/v1/me/assistant/capabilities",
+        "method": "get",
+        "operation_id": "get_assistant_capabilities_api_v1_me_assistant_capabilities_get",
+    },
+    {
+        # FAR-3443 resolved the capability tier inside ``stream_chat``. A live
+        # call needs a seeded owned session and the fake stream model, so the
+        # response is pinned deterministically here.
+        "path": "/api/v1/assistant/sessions/{session_id}/stream",
+        "method": "post",
+        "operation_id": "stream_chat_api_v1_assistant_sessions__session_id__stream_post",
+    },
+    {
         # FAR-3038 added the first-run setup status read. It is DB-backed (the
         # answer depends on whether a human account exists), so a live call is
         # not deterministic in a shared integration database. Its success wire
@@ -2135,6 +2176,64 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
             "is_overridden": True,
         }
     ],
+    # FAR-3443 assistant capability and model backend configuration samples.
+    "/api/v1/admin/assistant/config": {
+        "system_prompt": "You are Assistant.",
+        "additional_guidance": None,
+        "access_list": {"user_ids": [], "team_ids": [], "org_roles": ["admin"]},
+        "default_provider": "anthropic",
+        "default_model": "claude-sonnet-4-20250514",
+        "default_context_window": 200000,
+        "allowed_providers": ["anthropic"],
+        "allowed_models": ["claude-sonnet-4-20250514"],
+        "model_backend_id": None,
+    },
+    "put /api/v1/admin/assistant/config": {
+        "system_prompt": "You are Assistant.",
+        "additional_guidance": None,
+        "access_list": {"user_ids": [], "team_ids": [], "org_roles": ["admin"]},
+        "default_provider": "anthropic",
+        "default_model": "claude-sonnet-4-20250514",
+        "default_context_window": 200000,
+        "allowed_providers": ["anthropic"],
+        "allowed_models": ["claude-sonnet-4-20250514"],
+        "model_backend_id": None,
+    },
+    "/api/v1/admin/feature-flags/assistant-capability": {
+        "stored_tier": "disabled",
+        "effective_tier": "disabled",
+        "hard_disabled": True,
+        "capabilities": [],
+        "tiers": [
+            {"value": "disabled", "capabilities": []},
+            {"value": "chat_only", "capabilities": ["chat"]},
+            {"value": "ui_read", "capabilities": ["chat", "ui_read"]},
+            {"value": "full", "capabilities": ["chat", "ui_read", "edit"]},
+        ],
+    },
+    "put /api/v1/admin/feature-flags/assistant-capability": {
+        "stored_tier": "disabled",
+        "effective_tier": "disabled",
+        "hard_disabled": True,
+        "capabilities": [],
+        "tiers": [
+            {"value": "disabled", "capabilities": []},
+            {"value": "chat_only", "capabilities": ["chat"]},
+            {"value": "ui_read", "capabilities": ["chat", "ui_read"]},
+            {"value": "full", "capabilities": ["chat", "ui_read", "edit"]},
+        ],
+    },
+    "/api/v1/me/assistant/capabilities": {
+        "tier": "disabled",
+        "enabled": False,
+        "capabilities": [],
+        "ui_read": False,
+        "edits": False,
+    },
+    "/api/v1/assistant/sessions/{session_id}/stream": {
+        "event": "done",
+        "data": {"message_id": "00000000-0000-0000-0000-0000000000f1"},
+    },
     # The FERNET_KEY canonicalisation fix changed ``rotate_key``; its 202 body
     # is ``RotateKeyResponse``. A live call would start a real cross-org
     # re-encryption, so the wire shape is pinned deterministically here.

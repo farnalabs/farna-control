@@ -169,12 +169,17 @@ describe('AdminAssistantView — save flows', () => {
       configOverrides: { model_backend_id: backendId },
     })
 
-    const select = wrapper.find('[data-testid="assistant-model-backend"]')
-    expect((select.element as HTMLSelectElement).value).toBe(backendId)
-    expect(select.text()).toContain('Main Backend')
-    expect(select.text()).toContain('Use the first configured model backend')
+    const select = wrapper.findAllComponents({ name: 'Select' }).find((c) => c.attributes('data-testid') === 'assistant-model-backend')
+    expect(select).toBeTruthy()
+    expect(select!.props('modelValue')).toBe(backendId)
+    expect(select!.text()).toContain('Main Backend')
+    expect(select!.props('options')).toContainEqual({
+      value: '',
+      label: 'Use the first configured model backend',
+    })
 
-    await select.setValue('')
+    await (select!.vm as unknown as { $emit: (e: string, v: unknown) => void }).$emit('update:modelValue', '')
+    await flushPromises()
     const model = section(wrapper, 'Default Model Configuration')!
     const save = model.findAll('button').find((b) => b.text().includes('Save Model Config'))
     await save!.trigger('click')

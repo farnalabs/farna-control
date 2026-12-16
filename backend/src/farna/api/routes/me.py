@@ -394,7 +394,7 @@ class AssistantCapabilitiesResponse(BaseModel):
     edits: bool
 
 
-@router.get("/me/assistant/capabilities", response_model=AssistantCapabilitiesResponse)
+@router.get("/me/assistant/capabilities")
 @handle_db_errors("me.get_assistant_capabilities")
 async def get_assistant_capabilities(
     plan_ctx: PlanContext = Depends(get_plan_context),

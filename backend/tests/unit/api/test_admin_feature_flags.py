@@ -2857,7 +2857,8 @@ class TestThreePositionOrgOverride:
 
 def _capability_session() -> AsyncMock:
     session = AsyncMock()
-    begin_cm = AsyncMock()
+    configure_rls_preamble(session)
+    begin_cm = MagicMock()
     begin_cm.__aenter__ = AsyncMock(return_value=None)
     begin_cm.__aexit__ = AsyncMock(return_value=False)
     session.begin = MagicMock(return_value=begin_cm)
