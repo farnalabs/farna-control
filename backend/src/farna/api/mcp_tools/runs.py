@@ -90,6 +90,7 @@ from farna.db.crud.run import WorkItemRefsRequiredError
 from farna.db.crud.run_node_outputs import RunBlobs
 from farna.db.models.run import CANCEL_REASON_AGENT_REQUESTED, HITL_ACTIONABLE_RUN_STATUSES, TERMINAL_STATUSES, Run
 from farna.db.sqlstates import LOCK_NOT_AVAILABLE_SQLSTATE, sqlstate_of
+from farna.ports import BindingRefusedError, UnboundSlotError
 
 
 def _mcp_run_item(r: Any, child_rollup: dict[Any, tuple[Any, int]]) -> dict[str, Any]:
@@ -206,10 +207,8 @@ async def _create_manual_run(
     payload: dict[str, Any],
     work_item_refs: list[dict[str, Any]] | None = None,
 ) -> tuple[uuid.UUID | None, str | None, dict[str, Any] | None]:
-    from farna.composition_root.execution_environment import execution_environment_refusal_message
     from farna.db.crud.pipeline_snapshot import create_snapshot_from_live_graph
     from farna.db.crud.run import create_run
-    from farna.ports import BindingRefusedError, UnboundSlotError
 
     uid = _ctx_user_id_val()
     pipeline = await get_pipeline(s, pid, organisation_id=org_id)
@@ -231,30 +230,32 @@ async def _create_manual_run(
                 "detail": "Pipeline graph has no nodes — cannot trigger run",
             },
         )
-    try:
-        run = await create_run(
-            s,
-            org_id=org_id,
-            pipeline_id=pid,
-            snapshot_id=snapshot.id,
-            trigger_type="manual",
-            input_payload=payload,
-            # FAR-794 slice 2a: MCP caller-supplied refs; provenance is
-            # engine-assigned (caller) inside create_run — the wire source is
-            # never trusted.
-            work_item_refs=work_item_refs,
-            # FAR-620 run attribution: manual MCP-triggered runs are stamped with
-            # the CALLER's account (the account of the authenticating credential).
-            # This enables the reject→correction guardrail dispatch
-            # (feedback_manager) which requires a non-null run.account_id, and
-            # keeps manual runs attributable no matter which surface triggered
-            # them. Webhook/cron/agent_signal child runs stay legitimately NULL.
-            account_id=uid,
-        )
-    except UnboundSlotError as exc:
-        return None, None, {"error": "binding_unbound", "detail": str(exc)}
-    except BindingRefusedError as exc:
-        return None, None, {"error": "binding_refused", "detail": execution_environment_refusal_message(exc.decision)}
+    # FAR-3381: a mint refusal (UnboundSlotError / BindingRefusedError) is
+    # deliberately NOT caught here — it propagates to the tool-level arms in
+    # ``trigger_pipeline`` exactly like PipelineNotRunnableError, so the
+    # enclosing ``_session`` transaction unwinds and the snapshot (plus its
+    # schema-pin rows) created above rolls back with the refusal. Returning an
+    # error dict here would commit an orphan snapshot and advance the
+    # snapshot version for a refused trigger.
+    run = await create_run(
+        s,
+        org_id=org_id,
+        pipeline_id=pid,
+        snapshot_id=snapshot.id,
+        trigger_type="manual",
+        input_payload=payload,
+        # FAR-794 slice 2a: MCP caller-supplied refs; provenance is
+        # engine-assigned (caller) inside create_run — the wire source is
+        # never trusted.
+        work_item_refs=work_item_refs,
+        # FAR-620 run attribution: manual MCP-triggered runs are stamped with
+        # the CALLER's account (the account of the authenticating credential).
+        # This enables the reject→correction guardrail dispatch
+        # (feedback_manager) which requires a non-null run.account_id, and
+        # keeps manual runs attributable no matter which surface triggered
+        # them. Webhook/cron/agent_signal child runs stay legitimately NULL.
+        account_id=uid,
+    )
     return run.id, run.langgraph_thread_id, None
 
 
@@ -368,6 +369,17 @@ async def trigger_pipeline(
     except StorageExhaustedError as exc:
         _log.warning("trigger_pipeline refused — storage exhausted (FAR-426)")
         return {"error": "storage_exhausted", "detail": str(exc)}
+    except UnboundSlotError as exc:
+        # FAR-3381: caught at the tool level (like PipelineNotRunnableError) so
+        # the transaction unwinds and the snapshot created above rolls back
+        # with the refusal — a refused trigger never leaves a dangling snapshot.
+        _log.warning("trigger_pipeline refused — binding unbound slot=%s", getattr(exc, "slot", "unknown"))
+        return {"error": "binding_unbound", "detail": str(exc)}
+    except BindingRefusedError as exc:
+        from farna.composition_root.execution_environment import execution_environment_refusal_message
+
+        _log.warning("trigger_pipeline refused — binding refused code=%s", getattr(exc, "code", "unknown"))
+        return {"error": "binding_refused", "detail": execution_environment_refusal_message(exc.decision)}
     except ProgrammingError:
         _log.exception("trigger_pipeline failed")
         return {"error": "migration_required", "detail": _MSG_DB_MIGRATION_REQUIRED}

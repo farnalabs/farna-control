@@ -2362,7 +2362,9 @@ class TestTriggerPipelinePaths(_AuthContext):
         assert err is not None
         assert err["error"] == "validation_failed"
 
-    async def test_create_manual_run_unbound_slot_returns_binding_error(self) -> None:
+    async def test_create_manual_run_unbound_slot_propagates_refusal(self) -> None:
+        """FAR-3381: the refusal escapes _create_manual_run so the enclosing
+        _session transaction unwinds and the snapshot rolls back with it."""
         from farna.composition_root.selection import EXECUTION_ENVIRONMENT_SLOT_REQUIREMENT
         from farna.ports import UnboundSlotError
 
@@ -2382,13 +2384,14 @@ class TestTriggerPipelinePaths(_AuthContext):
                 "farna.db.crud.run.create_run",
                 new=AsyncMock(side_effect=error),
             ),
+            pytest.raises(UnboundSlotError) as exc_info,
         ):
-            _run_id, _thread_id, err = await _create_manual_run(_mock_session(), _ORG_ID, uuid.uuid4(), str(uuid.uuid4()), {})
-        assert err is not None
-        assert err["error"] == "binding_unbound"
-        assert EXECUTION_ENVIRONMENT_SLOT_REQUIREMENT.requirement in err["detail"]
+            await _create_manual_run(_mock_session(), _ORG_ID, uuid.uuid4(), str(uuid.uuid4()), {})
+        assert EXECUTION_ENVIRONMENT_SLOT_REQUIREMENT.requirement in str(exc_info.value)
 
-    async def test_create_manual_run_binding_refusal_returns_binding_error(self) -> None:
+    async def test_create_manual_run_binding_refusal_propagates_refusal(self) -> None:
+        """FAR-3381: same for BindingRefusedError — no error-dict return inside
+        the transaction (which would commit the snapshot)."""
         from farna.ports import BindingDecision, BindingRefusedError
 
         pipeline = MagicMock()
@@ -2415,11 +2418,10 @@ class TestTriggerPipelinePaths(_AuthContext):
                 "farna.db.crud.run.create_run",
                 new=AsyncMock(side_effect=error),
             ),
+            pytest.raises(BindingRefusedError) as exc_info,
         ):
-            _run_id, _thread_id, err = await _create_manual_run(_mock_session(), _ORG_ID, uuid.uuid4(), str(uuid.uuid4()), {})
-        assert err is not None
-        assert err["error"] == "binding_refused"
-        assert "workspace.exec" in err["detail"]
+            await _create_manual_run(_mock_session(), _ORG_ID, uuid.uuid4(), str(uuid.uuid4()), {})
+        assert "workspace.exec" in str(exc_info.value)
 
     async def test_impl_invalid_pipeline_id(self) -> None:
         with patch.object(ms, "validate_current_auth", new=AsyncMock(return_value=True)):
@@ -2494,6 +2496,35 @@ class TestTriggerPipelinePaths(_AuthContext):
         with patch.object(ms, "_trigger_pipeline_impl", side_effect=StorageExhaustedError("full")):
             result = await ms.trigger_pipeline(pipeline_id=str(uuid.uuid4()))
         assert result["error"] == "storage_exhausted"
+
+    async def test_unbound_slot_error_mapping(self) -> None:
+        """FAR-3381: binding refusals are caught at the tool level (like
+        PipelineNotRunnableError) so the _session transaction unwinds."""
+        from farna.composition_root.selection import EXECUTION_ENVIRONMENT_SLOT_REQUIREMENT
+        from farna.ports import UnboundSlotError
+
+        error = UnboundSlotError(EXECUTION_ENVIRONMENT_SLOT_REQUIREMENT, cause="no provider")
+        with patch.object(ms, "_trigger_pipeline_impl", side_effect=error):
+            result = await ms.trigger_pipeline(pipeline_id=str(uuid.uuid4()))
+        assert result["error"] == "binding_unbound"
+        assert EXECUTION_ENVIRONMENT_SLOT_REQUIREMENT.requirement in result["detail"]
+
+    async def test_binding_refused_error_mapping(self) -> None:
+        from farna.ports import BindingDecision, BindingRefusedError
+
+        decision = BindingDecision(
+            port="execution_environment",
+            eligible=False,
+            refusal_code="missing_required_capability",
+            missing_required=("workspace.exec",),
+            capability_deltas=(),
+            available_capabilities=frozenset(),
+        )
+        error = BindingRefusedError(decision, adapter_identity="adapter")
+        with patch.object(ms, "_trigger_pipeline_impl", side_effect=error):
+            result = await ms.trigger_pipeline(pipeline_id=str(uuid.uuid4()))
+        assert result["error"] == "binding_refused"
+        assert "workspace.exec" in result["detail"]
 
     async def test_migration_required_mapping(self) -> None:
         with patch.object(ms, "_trigger_pipeline_impl", side_effect=ProgrammingError("s", {}, Exception())):
