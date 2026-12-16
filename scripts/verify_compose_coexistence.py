@@ -28,15 +28,14 @@ What it does (default: previous published release -> current HEAD build):
    B. A run FROM enqueued and left parked is handed over and completed by TO,
       with exactly one human-gate review (no duplicate side effect).
    C. A client that read run events from FROM, disconnected, then reconnected to
-      TO still receives the run's events across the gap. EXPECTED TO FAIL today:
-      the run event broker and its 100-event replay ring are process-local and
-      the Redis run-relay hook is never wired.
+      TO still receives the run's events across the gap from the durable
+      ``run_events`` log.
    D. The state seeded before the migration is still readable and correct after
       it, through both releases, including the API key.
 
-Exit status is 0 when every assertion matches its expectation (C is expected to
-fail), and 1 otherwise - including when C unexpectedly passes, so a stale
-expectation is never silently green. The evidence directory holds
+Exit status is 0 when every assertion matches its expectation (all expect
+PASS), and 1 otherwise - an HTTP error or an empty replay fails assertion C.
+The evidence directory holds
 ``matrix.json`` (machine-readable), ``report.txt`` (human-readable), a
 ``commands.jsonl`` transcript, and a pre-migration ``pg_dump``.
 """
@@ -889,15 +888,19 @@ class Rehearsal:
         started = time.monotonic()
         run_id = self._seeded["inflight_run_id"]
         from_last_seq = max((int(event.get("seq") or 0) for event in from_events), default=0)
-        # The reconnecting client's cursor is relative to the instance it
-        # reconnects to. FROM's sequence numbers come from a different
-        # (process-local) registry, so reusing FROM's last seq as TO's
-        # ``since_seq`` is meaningless: it can skip TO's earlier events (false
-        # pass) or filter every TO event (false fail). Reconnect from a cursor
-        # of zero on TO so the assertion reflects only what TO can replay.
+        # The reconnecting client reads TO from cursor 0, so the assertion
+        # reflects only what TO can replay from the durable shared log.
         to_client_cursor = 0
-        to_events = self.read_run_events("to-reconnect-events", self.to_port, to_token, run_id, to_client_cursor)
-        after_reconnect = [event for event in to_events if int(event.get("seq") or 0) > to_client_cursor]
+        after_reconnect: list[dict[str, Any]] = []
+        read_error: str | None = None
+        try:
+            to_events = self.read_run_events("to-reconnect-events", self.to_port, to_token, run_id, to_client_cursor)
+        except RehearsalError as exc:
+            # An HTTP error (including a 500) is a failed assertion, not a
+            # swallowed step error: record it in the matrix with detail.
+            read_error = str(exc)
+        else:
+            after_reconnect = [event for event in to_events if int(event.get("seq") or 0) > to_client_cursor]
         evidence = {
             "run_id": run_id,
             "from_events_count": len(from_events),
@@ -907,21 +910,22 @@ class Rehearsal:
             "to_events_count": len(after_reconnect),
             "to_event_types": [event.get("event_type") for event in after_reconnect],
         }
+        if read_error is not None:
+            evidence["read_error"] = read_error
         # The reconnecting client must receive the events emitted between the
-        # disconnect and the reconnect. Today it receives none: the run event
-        # broker and its 100-event replay ring are process-local, so a client on
-        # the TO instance cannot see events produced by the FROM instance.
-        ok = len(after_reconnect) >= 1
-        detail = (
-            f"FROM events={len(from_events)} (last seq {from_last_seq}), TO events after reconnect={len(after_reconnect)}. "
-            "Expected to fail: the run event broker/registry is process-local (backend/src/farna/core/pipeline_engine/event_broker.py) "
-            "and run_ws.py/runs.py read only the local process's registry, so events never cross the FROM->TO gap."
-        )
+        # disconnect and the reconnect from the durable log (FAR-3134).
+        ok = read_error is None and len(after_reconnect) >= 1
+        if ok:
+            detail = f"FROM events={len(from_events)} (last seq {from_last_seq}), TO replayed {len(after_reconnect)} event(s) after reconnect from cursor {to_client_cursor}."
+        elif read_error is not None:
+            detail = f"FROM events={len(from_events)} (last seq {from_last_seq}), TO events after reconnect=0. Reading the events endpoint failed: {read_error}"
+        else:
+            detail = f"FROM events={len(from_events)} (last seq {from_last_seq}), TO events after reconnect=0. The durable log returned no events for the run."
         self._assert(
             AssertionResult(
                 assertion_id="C-events-across-reconnect",
                 title="A client reconnected to the next release receives the run's events across the gap",
-                expected="fail",
+                expected="pass",
                 status="PASS" if ok else "FAIL",
                 detail=detail,
                 evidence=evidence,
@@ -1070,15 +1074,6 @@ def render_report(matrix: dict[str, Any]) -> str:
         [
             "",
             f"All expectations matched: {matrix['passed_expectations']}",
-            "",
-            "Known blockers (C is expected red today)",
-            "----------------------------------------",
-            "- C events across a reconnect: the run event broker and its 100-event replay ring are",
-            "  process-local (backend/src/farna/core/pipeline_engine/event_broker.py). The web routes",
-            "  that serve events (backend/src/farna/api/routes/run_ws.py, backend/src/farna/api/routes/runs.py)",
-            "  read only that process's registry, and the Redis run-relay hook (configure_registry) is",
-            "  never wired, so events produced by the SAQ worker that ran the job never reach a client",
-            "  on a different process or release.",
         ]
     )
     return "\n".join(lines) + "\n"
