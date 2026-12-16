@@ -1039,6 +1039,8 @@ export default {
       "provider_type": "Provider Type",
       "select_provider_type": "Select provider type",
       "local_docker": "Bundled Runner (Docker)",
+      "local_os_sandbox": "Local Runner (OS sandbox)",
+      "local_sandbox_warning": "Local Runner (OS sandbox) runs each command inside a Microsoft Execution Containers (MXC) OS sandbox: it grants only the workspace (read-write), a temp directory, and any explicitly configured read-only tool paths, and denies network egress by default (capability-based; allow it with an outbound network policy). It is a process sandbox, not a virtual machine: the agent shares the host kernel. Prerequisites: Windows 11 24H2 (plus the one-time elevated MXC host-prep), Linux with unprivileged user namespaces (Ubuntu 24.04 needs an AppArmor exception), or macOS Seatbelt. The MXC executor must be installed. Docker and E2B remain the recommended defaults for untrusted code.",
       "e2b_sandboxed_cloud": "External Runner (E2B)",
       "kubernetes_external": "External Runner (Kubernetes)",
       "provider_type_is_required": "Provider type is required",
@@ -5519,7 +5521,7 @@ export default {
       "bundled_docker": "Bundled Runner (Docker)",
       "external_e2b": "External Runner (E2B)",
       "external_kubernetes": "External Runner (Kubernetes)",
-      "local": "Local"
+      "local": "Local Runner (OS sandbox)"
     },
     "HitlBriefing": {
       "title": "Why this gate needs a decision",

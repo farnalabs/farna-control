@@ -1530,6 +1530,7 @@ Behavior-tracker entries in this directory. Infra-only surfaces (no UI route in
 - [feat-core-run-context](core/run-context.md) => PRD N/A
 - [feat-core-ssrf](core/ssrf.md) => PRD N/A
 - [feat-core-secrets-backend](core/secrets-backend.md) => PRD N/A
+- [feat-core-capability-manifest](core/capability-manifest.md) => PRD N/A
 - [feat-core-egress-broker](core/egress-broker.md) => PRD 7.7
 - [feat-core-reference-stack-boundary](core/reference-stack-boundary.md) => PRD N/A
 

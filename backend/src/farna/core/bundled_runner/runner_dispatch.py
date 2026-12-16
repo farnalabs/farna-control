@@ -10,11 +10,13 @@ path. Both ``sandbox_mode`` values are supported (script + llm); the E2B
 path in ``node_runner._sandbox_agent_impl`` is untouched.
 
 Upgrade rule (committed by this delivery): pipeline-level profile refs to
-providers that were NEVER dispatch-relevant — ``local`` always, and
-``local_docker`` under its old inert semantics — are treated as
-**dispatch-unbound**: a typed :class:`SandboxDispatchUnboundError` is
-raised only at dispatch (never silently activated as dispatch reality);
-the operator re-binds the profile deliberately.
+providers that were NEVER dispatch-relevant — the legacy-inert ``local_docker``
+— are treated as **dispatch-unbound**: a typed
+:class:`SandboxDispatchUnboundError` is raised only at dispatch (never silently
+activated as dispatch reality); the operator re-binds the profile deliberately.
+``local`` is now dispatch-relevant when OS-sandboxed: it requires an
+explicit ``config_json.sandbox.engine`` setting and a discovered, usable MXC
+executor, and fails closed with a typed error when either is absent.
 
 FAR-1598 team-scope backstop: the three REST writers FAR-1558 closed
 (bind time, pipeline scope change, profile scope change) can all be
@@ -395,6 +397,72 @@ def _build_dispatch_hub_provider(profile: Any) -> tuple[Any, Any]:
     return hub, provider
 
 
+async def _resolve_local_dispatch_route(profile: Any) -> RunnerDispatchRoute:
+    """Resolve a ``local`` (OS-sandboxed) dispatch route, failing closed.
+
+    The local tier is dispatch-relevant ONLY when an OS sandbox is available and
+    enforced. This guard:
+
+    1. requires an explicit ``config_json.sandbox.engine = "mxc"`` (a ``local``
+       profile cannot exist without one — mirrors the create/save guard);
+    2. refuses an unsupported isolation control (selective egress allowlist,
+       read-only seal) rather than silently dropping it;
+    3. discovers the host executor (its real platform probe) BEFORE the first
+       run, so a missing/unusable executor is a typed :class:`SandboxDispatchUnboundError`
+       naming the binary and the remediation — never an opaque failure deep in
+       execution.
+
+    On success it returns the hub-resolved ``LocalRuntimeProvider`` (which routes
+    every exec through the MXC sandbox) so node_runner reuses that one instance
+    and disposes the hub in its ``finally``.
+    """
+    from farna.core.runtime_provider.process_sandbox import (
+        LocalSandboxConfigError,
+        SandboxExecutorUnavailableError,
+        discover_executor,
+        local_unsupported_controls,
+        require_local_sandbox_setting,
+    )
+
+    profile_name = getattr(profile, "name", profile)
+    try:
+        require_local_sandbox_setting(getattr(profile, "config_json", None))
+    except LocalSandboxConfigError as exc:
+        raise SandboxDispatchUnboundError(str(exc)) from exc
+
+    unsupported = local_unsupported_controls(
+        getattr(profile, "config_json", None),
+        getattr(profile, "network_policy", None),
+    )
+    if unsupported is not None:
+        raise SandboxDispatchUnboundError(
+            f"Environment profile '{profile_name}' requests {unsupported}, which the OS-sandboxed local runner cannot enforce on this host. Nothing is silently dropped: choose a network policy of 'none' or 'outbound', drop the read-only seal, or bind a Docker or E2B profile."
+        )
+
+    try:
+        info = await discover_executor()
+    except SandboxExecutorUnavailableError as exc:
+        # Fail closed with the typed dispatch error, preserving the remediation.
+        raise SandboxDispatchUnboundError(str(exc)) from exc
+
+    _log.info(
+        "runner_dispatch.local_sandbox_ready",
+        extra={
+            "profile_id": str(getattr(profile, "id", "")),
+            "executor": info.path,
+            "tier": info.tier,
+            "needs_dacl_augmentation": info.needs_dacl_augmentation,
+        },
+    )
+    hub, provider = _build_dispatch_hub_provider(profile)
+    return RunnerDispatchRoute(
+        provider_type="local",
+        profile=profile,
+        provider=provider,
+        hub=hub,
+    )
+
+
 async def resolve_sandbox_dispatch_route(
     session_factory: Callable[..., Any] | None,
     org_id_raw: Any,
@@ -417,15 +485,18 @@ async def resolve_sandbox_dispatch_route(
       (carrying its remediation) instead of deep inside provisioning. The
       route carries provider + hub so node_runner reuses that ONE instance
       as the dispatch provider and disposes the hub in its finally.
-    - ``local`` / ``local_docker`` -> dispatch-unbound: typed config error
-      (the D4 upgrade rule — never silently activated).
+    - ``local`` -> an OS-sandboxed local route: guarded by an
+      explicit ``config_json.sandbox.engine`` setting, a discovered usable MXC
+      executor, and a refusal for any isolation control the OS sandbox cannot
+      enforce. Fails closed with the typed config error naming the executor.
+    - ``local_docker`` -> dispatch-unbound: typed config error (the D4 upgrade
+      rule for the legacy inert semantics — never silently activated).
     - Any non-capable substrate while air-gap mode is ON (``e2b``, or an
       unrecognised ``provider_type``) -> :class:`AirGapSubstrateRefusedError`
       (a :class:`SandboxDispatchUnboundError` subclass) naming the provider and
       the remediation, raised before a provider or sandbox is created. The
       toggle is read at dispatch time. A capable substrate (``runner_docker``,
-      ``kubernetes``, and the never-dispatch-relevant ``local``/``local_docker``
-      which still raise above) is unaffected.
+      ``kubernetes`` and the on-host ``local``) is unaffected.
 
     FAR-1598 team-scope backstop: right after the profile loads — and BEFORE
     any provider branch — a team-private profile is validated against
@@ -452,13 +523,19 @@ async def resolve_sandbox_dispatch_route(
     # exactly as before.
     await _assert_team_scope_backstop(session_factory, org_uuid, pipeline_id, profile)
     provider_type = (getattr(profile, "provider_type", "") or "").strip().lower()
-    if provider_type in ("local", "local_docker"):
-        raise SandboxDispatchUnboundError(f"Pipeline-level environment profile '{getattr(profile, 'name', profile)}' is bound to provider '{provider_type}' which is not dispatch-relevant — re-bind the pipeline to a Runner provider (runner_docker or e2b), or unbind it.")
+    if provider_type == "local_docker":
+        raise SandboxDispatchUnboundError(f"Pipeline-level environment profile '{getattr(profile, 'name', profile)}' is bound to provider 'local_docker' which is not dispatch-relevant — re-bind the pipeline to a Runner provider (runner_docker or e2b), or unbind it.")
     if is_air_gap_mode_enabled() and not provider_type_is_air_gap_capable(provider_type):
         raise AirGapSubstrateRefusedError(provider_type)
     validate_persistence_for_provider(profile)
     if provider_type == "e2b":
         return RunnerDispatchRoute(provider_type="e2b", profile=profile)
+    if provider_type == "local":
+        # A Docker-less native install dispatches on an OS-sandboxed
+        # local runner. Guarded: requires an explicit sandbox setting and a
+        # discovered, usable executor; refuses unsupported controls. No
+        # unsandboxed fallback exists.
+        return await _resolve_local_dispatch_route(profile)
     if provider_type == "runner_docker":
         # Fail-loud (and documented) when the profile still carries the release-
         # advanced placeholder digest: such a profile cannot provision a
