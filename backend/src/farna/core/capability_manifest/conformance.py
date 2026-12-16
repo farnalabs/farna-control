@@ -9,6 +9,7 @@ from typing import Any
 
 from farna.core.capability_manifest.contracts import (
     CURRENT_CONTRACT_VERSION,
+    CURRENT_KIT_CONTRACT_VERSION,
     Port,
     port_contract,
     registered_ports,
@@ -64,7 +65,7 @@ def contract_reference_manifest(port: Port) -> CapabilityManifest:
                 "passed": True,
                 "contract_version": CURRENT_CONTRACT_VERSION,
                 "adapter_digest": digest,
-                "kit_contract_version": CURRENT_CONTRACT_VERSION,
+                "kit_contract_version": CURRENT_KIT_CONTRACT_VERSION,
             }
         ],
     }
