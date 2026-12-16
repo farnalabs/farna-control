@@ -149,9 +149,24 @@ requests returning `200` with the correct resource:
 | Filter (exact string form) | Emitted by | Expected result |
 |---|---|---|
 | `userName eq "<email>"` | Okta, Entra | exactly the matching user |
-| `externalId eq "<idp-object-id>"` | Okta, Entra | exactly the matching user/group |
 | `displayName eq "<group name>"` | Okta, Entra | exactly the matching group |
 | `id eq "<uuid>"` | Okta (group membership), Entra | exactly the matching resource |
+| `userName co "<fragment>"` | implementation extension (FAR-3219) | users whose `userName` contains the fragment |
+| `emails.value eq "<email>"` | implementation extension (FAR-3219) | exactly the matching user |
+| `userName eq "<email>" and active eq true` | implementation extension (FAR-3219) | active users matching `userName` |
+
+The comparison grammar is wider than the minimum rows above: the parser accepts
+`eq`, `ne`, `co`, `sw`, `ew` and `pr`, combines them with `and`, `or` and `not`,
+supports parentheses, and exposes `userName`, `displayName`, `emails.value`,
+`active` and `id` on Users (`displayName` and `id` on Groups). Every supported
+filter must return `200` with the correctly filtered resources, not `400`.
+
+> **FAR-3226 gap — `externalId`.** SCIM writes accept `externalId` but do not
+> persist it yet, so `externalId eq "<idp-object-id>"` is rejected with `400
+> invalidFilter` until FAR-3226 persists it and adds it to the filter
+> allowlist. The IdP-required `externalId eq` lookup stays a recorded FAR-3226
+> gap (and is blocked in [baseline.md](baseline.md)); it is not a conformance
+> pass today.
 
 For each supported filter the response's `totalResults` and `Resources[].id`
 are asserted in the fixture, not merely the status code.
@@ -161,11 +176,10 @@ For each **unsupported** filter below the response is `400` with
 `urn:ietf:params:scim:api:messages:2.0:Error` envelope, `scimType` of
 `invalidFilter`, and no resource data:
 
-- `userName co "example"`
-- `emails.value eq "user@example.com"`
+- `externalId eq "<idp-object-id>"` (pending FAR-3226 — see the gap note above)
 - `name.givenName sw "A"`
 - `meta.lastModified gt "2026-01-01T00:00:00Z"`
-- `userName eq "a" and active eq true`
+- `userName gt "x"` (unsupported operator)
 
 A filter that is accepted but silently ignored (returning unrelated rows or the
 whole page) fails this criterion. A substring `LIKE` over the raw filter string
