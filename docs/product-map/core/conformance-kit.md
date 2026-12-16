@@ -26,8 +26,9 @@ fixtures and negative controls. The execution-environment projection derives its
 manifest, observed capabilities, governance envelope, provenance records, real
 binding-refusal fault outcomes, probe/binding edge outcomes and live wire replays
 from the real `RuntimeProviderAdapter` and its provider; the fault-injecting fake
-starts from a conforming fake provider and injects one concrete defect per component,
-and the kit rejects those components. Each result records the kit contract version,
+starts from a conforming fake provider and injects one concrete defect into each of
+the six adapter-output components, and the kit rejects those components. Each result
+records the kit contract version,
 port contract version, adapter digest and manifest digest. Adapter registration is
 gated on a stored passing kit result for the current contract version, adapter digest
 and kit contract version; a changed adapter digest without a fresh passing result

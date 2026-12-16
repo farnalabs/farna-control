@@ -25,7 +25,6 @@ from farna.composition_root import (
 from farna.core.capability_manifest import (
     CapabilityManifest,
     CapabilityManifestError,
-    CapabilityProbeResult,
     dump_capability_manifest,
     port_contract,
     run_capability_probe,
@@ -47,7 +46,7 @@ from farna.core.conformance_kit import (
 from farna.core.conformance_kit.errors import ConformanceKitError
 from farna.core.runtime_provider import ProviderCapabilityUnsupportedError, RuntimeProvider
 from farna.core.runtime_provider.local import LocalRuntimeProvider
-from farna.ports import BindingRefusedError
+from farna.ports import BindingRefusedError, CapabilityProbeResult
 from farna.ports.execution_environment import (
     CAPABILITY_ISOLATION_ENFORCE,
     CAPABILITY_LOG_TAIL,
