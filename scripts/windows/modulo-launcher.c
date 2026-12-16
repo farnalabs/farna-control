@@ -7,10 +7,62 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <stdint.h>
+#include <string.h>
 #include <wchar.h>
 
 #define MAX_PATH_LEN 32767
 #define ENVIRONMENT_BLOCK_LEN 131072
+
+/* The Python child's process id (its process-GROUP id, because it is created
+ * CREATE_NEW_PROCESS_GROUP). The console handler reads it to forward Ctrl-C /
+ * Ctrl-Break to exactly that group. 0 means "not launched yet". */
+static volatile DWORD g_child_process_group_id = 0;
+
+/* Forward a console Ctrl-C / Ctrl-Break to the Python child's group as a
+ * CTRL_BREAK_EVENT, so the child's ordinary shutdown path drives its ordered
+ * teardown and the launcher stays alive to reap it. Close, logoff and shutdown
+ * are left to default handling, which ends this process and so triggers the Job
+ * Object's kill-on-close for the whole child tree.
+ *
+ * The signal MUST be forwarded as CTRL_BREAK_EVENT, never CTRL_C_EVENT:
+ * GenerateConsoleCtrlEvent cannot generate a CTRL_C_EVENT for a process group.
+ * With a nonzero group id the call reports success while the signal is never
+ * generated, and the child is created CREATE_NEW_PROCESS_GROUP (Ctrl+C disabled
+ * for the group anyway) - so a forwarded Ctrl+C would be a silent no-op AND
+ * returning TRUE would suppress this process's own default termination. A
+ * CTRL_BREAK_EVENT IS deliverable to the group; the child maps it to its
+ * ordered shutdown path. Return TRUE only when the event was actually
+ * delivered; a failed call returns FALSE so default handling still terminates
+ * the launcher and, via the Job Object, the child tree. */
+static BOOL WINAPI console_ctrl_handler(DWORD ctrl_type) {
+    DWORD group = g_child_process_group_id;
+    if ((ctrl_type == CTRL_C_EVENT || ctrl_type == CTRL_BREAK_EVENT) && group != 0) {
+        if (GenerateConsoleCtrlEvent(CTRL_BREAK_EVENT, group)) {
+            return TRUE; /* delivered to the child's group: keep waiting to reap it */
+        }
+        return FALSE; /* could not forward: fall back to default termination */
+    }
+    return FALSE;
+}
+
+/* Create an unnamed Job Object whose members die when its last handle closes.
+ * Binding the launched child (and, by inheritance, its whole subtree) makes a
+ * launcher crash or a close-button click an orphan-free teardown: the kernel
+ * kills the tree even when no code of ours gets to run. Returns NULL on
+ * failure; the caller then falls back to the process-group teardown. */
+static HANDLE create_kill_on_close_job(void) {
+    JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits;
+    HANDLE job;
+    memset(&limits, 0, sizeof(limits));
+    job = CreateJobObjectW(NULL, NULL);
+    if (job == NULL) return NULL;
+    limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+    if (!SetInformationJobObject(job, JobObjectExtendedLimitInformation, &limits, sizeof(limits))) {
+        CloseHandle(job);
+        return NULL;
+    }
+    return job;
+}
 
 static BOOL get_executable_dir(wchar_t *buf, DWORD buf_len) {
     DWORD len = GetModuleFileNameW(NULL, buf, buf_len);
@@ -293,8 +345,6 @@ int wmain(int argc, wchar_t *argv[]) {
     static wchar_t bundle_bin_dir[MAX_PATH_LEN];
     static wchar_t frontend_dist[MAX_PATH_LEN];
     static wchar_t runtime_bin[MAX_PATH_LEN];
-    static wchar_t pg_bin[MAX_PATH_LEN];
-    static wchar_t redis_dir[MAX_PATH_LEN];
     static wchar_t path_value[MAX_PATH_LEN * 4];
     static wchar_t pythonpath[MAX_PATH_LEN * 4];
     static wchar_t python_exe[MAX_PATH_LEN];
@@ -303,6 +353,7 @@ int wmain(int argc, wchar_t *argv[]) {
     wchar_t *environment = NULL;
     STARTUPINFOW startup = {0};
     PROCESS_INFORMATION process = {0};
+    HANDLE job = NULL;
     DWORD exit_code;
 
     if (!get_executable_dir(exe_dir, MAX_PATH_LEN)) {
@@ -319,16 +370,12 @@ int wmain(int argc, wchar_t *argv[]) {
     if (!build_path(bundle_bin_dir, MAX_PATH_LEN, bundle_root, L"bin", NULL) ||
         !build_path(frontend_dist, MAX_PATH_LEN, bundle_root, L"frontend-dist", NULL) ||
         !build_path(runtime_bin, MAX_PATH_LEN, bundle_root, L"runtime", L"bin") ||
-        !build_path(pg_bin, MAX_PATH_LEN, bundle_root, L"pg", L"bin") ||
-        !build_path(redis_dir, MAX_PATH_LEN, bundle_root, L"redis", NULL) ||
-        wcslen(redis_dir) + 1 + wcslen(pg_bin) + 1 + wcslen(runtime_bin) + 1 > sizeof(path_value) / sizeof(path_value[0]) ||
+        wcslen(bundle_bin_dir) + 1 + wcslen(runtime_bin) + 1 > sizeof(path_value) / sizeof(path_value[0]) ||
         !build_pythonpath(bundle_root, pythonpath, sizeof(pythonpath) / sizeof(pythonpath[0]))) {
         fwprintf(stderr, L"Failed to construct bundle paths\n");
         return 1;
     }
-    wcscpy(path_value, redis_dir);
-    wcscat(path_value, L";");
-    wcscat(path_value, pg_bin);
+    wcscpy(path_value, bundle_bin_dir);
     wcscat(path_value, L";");
     wcscat(path_value, runtime_bin);
     if (!build_path(python_exe, MAX_PATH_LEN, bundle_root, L"runtime", L"bin") || !path_append(python_exe, MAX_PATH_LEN, L"python3.exe") || GetFileAttributesW(python_exe) == INVALID_FILE_ATTRIBUTES) {
@@ -346,17 +393,36 @@ int wmain(int argc, wchar_t *argv[]) {
         return 1;
     }
     startup.cb = sizeof(startup);
-    if (!CreateProcessW(python_exe, command_line, NULL, NULL, TRUE, CREATE_UNICODE_ENVIRONMENT, environment, bundle_root, &startup, &process)) {
+    job = create_kill_on_close_job();
+    if (!SetConsoleCtrlHandler(console_ctrl_handler, TRUE)) {
+        fwprintf(stderr, L"Warning: could not install the console control handler (error %lu)\n", GetLastError());
+    }
+    if (!CreateProcessW(python_exe, command_line, NULL, NULL, TRUE, CREATE_UNICODE_ENVIRONMENT | CREATE_NEW_PROCESS_GROUP, environment, bundle_root, &startup, &process)) {
         fwprintf(stderr, L"Failed to launch Python (error %lu)\n", GetLastError());
+        if (job != NULL) CloseHandle(job);
         free(command_line);
         free(environment);
         return 1;
     }
     free(command_line);
     free(environment);
+    g_child_process_group_id = process.dwProcessId;
+    if (job != NULL && !AssignProcessToJobObject(job, process.hProcess)) {
+        /* A locked-down host may refuse the assignment (e.g. an inherited job
+         * that cannot nest). The process-group teardown still runs; only the
+         * crash-proof kill-on-close backstop is lost, so warn and continue. */
+        fwprintf(stderr, L"Warning: could not bind the child to the Job Object (error %lu); teardown falls back to the process group\n", GetLastError());
+    }
     WaitForSingleObject(process.hProcess, INFINITE);
     if (!GetExitCodeProcess(process.hProcess, &exit_code)) exit_code = 1;
+    g_child_process_group_id = 0;
     CloseHandle(process.hProcess);
     CloseHandle(process.hThread);
+    if (job != NULL) {
+        /* Closing the last job handle triggers kill-on-close: any descendant
+         * that outlived the child (a crashed child leaving a service behind)
+         * is reaped here rather than orphaning the stack. */
+        CloseHandle(job);
+    }
     return (int)exit_code;
 }

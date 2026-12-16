@@ -35,6 +35,7 @@ from __future__ import annotations
 import fnmatch
 import logging
 import uuid
+from collections.abc import Collection
 from typing import Any
 
 from sqlalchemy import select
@@ -144,6 +145,24 @@ def apply_redaction(value: Any, classes: frozenset[str]) -> Any:
         # Nothing to redact: return the value as-is (still never mutated).
         return value
     return _redact_node(value, _redacted_keys(classes))
+
+
+def apply_redaction_with_extra_keys(value: Any, classes: frozenset[str], extra_keys: Collection[str]) -> Any:
+    """Apply :func:`apply_redaction` plus an explicit set of extra key names.
+
+    The evidence pack's pre-signing redaction needs the SAME walk (same sentinel,
+    same any-depth recursion, same no-mutation guarantee) as role-based evidence
+    redaction, plus a few key names that are not in any class — the run record's
+    ``error_detail``/``delivered_pr_urls`` and event ``actor_display_name``. This
+    unions those names into the resolved class key set and delegates to the one
+    existing :func:`_redact_node`, so there is no second recursion to drift.
+
+    Returns *value* unchanged (never mutated) when the combined key set is empty.
+    """
+    redacted_keys = _redacted_keys(classes) | frozenset(extra_keys)
+    if not redacted_keys:
+        return value
+    return _redact_node(value, redacted_keys)
 
 
 def _redact_node(node: Any, redacted_keys: frozenset[str]) -> Any:

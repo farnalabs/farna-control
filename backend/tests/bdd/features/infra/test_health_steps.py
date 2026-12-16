@@ -40,6 +40,7 @@ _CHECK_PROBES = (
     "redis",
     "checkpointer",
     "migrations",
+    "schema_alignment",
     "db_hygiene",
     "saq_workers",
     "system_crons",

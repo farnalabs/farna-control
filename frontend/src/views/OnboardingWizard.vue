@@ -603,6 +603,8 @@ import Notice from '../components/shared/Notice.vue'
 import TierBackendMappingFields from '../components/library/TierBackendMappingFields.vue'
 import { declaresTierBackendMapping } from '../lib/reviewTiers'
 import { formatApiError } from '../lib/api/formatError'
+import { createBlankPipeline } from '../lib/api/pipelines'
+import { randomUuid } from '../lib/randomId'
 import { useProductAnalytics } from '../composables/useProductAnalytics'
 import { useTierBackendMapping } from '../composables/useTierBackendMapping'
 import { ANALYTICS_EVENTS } from '../composables/productAnalyticsEvents'
@@ -729,6 +731,10 @@ const libraryTypeFilter = ref('')
 
 const creatingPipeline = ref(false)
 const pipelineCreateError = ref<string | null>(null)
+// FAR-3291: one Idempotency-Key per blank-pipeline create action, reused by
+// the inline retry and cleared on success so a later blank create starts
+// fresh. The materialised onboarding endpoint takes no key.
+const pendingCreateKey = ref<string | null>(null)
 
 const runningPipeline = ref(false)
 const pipelineRunError = ref<string | null>(null)
@@ -991,22 +997,16 @@ async function createPipeline() {
         track(ANALYTICS_EVENTS.PIPELINE_CREATED, { pipeline_id: data.pipeline_id })
       }
     } else {
-      const { data, error: err } = await api.POST('/api/v1/pipelines', {
-        body: {
-          name: wizardState.pipelineName.trim(),
-          description: wizardState.pipelineDescription.trim() || null,
-          visibility: 'org',
-          max_concurrent_runs: 10,
-          lock_wait_timeout_seconds: 30,
-          node_timeout_seconds: 300,
-          default_autonomy_level: 'manual_approval',
-          max_duration_seconds: 3600,
-          stale_run_timeout_minutes: 30,
-        },
-      })
+      if (pendingCreateKey.value === null) pendingCreateKey.value = randomUuid()
+      const idempotencyKey = pendingCreateKey.value
+      const { data, error: err } = await createBlankPipeline(
+        wizardState.pipelineName.trim(),
+        { description: wizardState.pipelineDescription.trim() || null, idempotencyKey },
+      )
       if (err) {
         pipelineCreateError.value = `${t('views.OnboardingWizard.failed_to_create_pipeline')} ${formatApiError(err)}`
       } else if (data) {
+        pendingCreateKey.value = null
         wizardState.createdPipelineId = data.id
         wizardState.createdPipelineName = data.name
         // The empty-pipeline path must not inherit a previous materialised

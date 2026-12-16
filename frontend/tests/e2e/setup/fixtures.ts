@@ -558,7 +558,7 @@ export async function setupLocalMockApi(page: Page) {
       // collapsed the old instance-admin /api/v1/admin/feature-flags reads into
       // it). FAR-2665: the payload also carries the entitlement grant — see
       // MOCK_PLAN.
-      // dev_mode: true so private_preview routes (evals, runs-diff, feedback
+      // dev_mode: true so unreleased routes (evals, runs-diff, feedback
       // inbox, saved views, node categories, feature flags, monitoring,
       // error forwarders, runtime config, rate limits, ...) resolve on the
       // local mock-API target instead of redirecting to the dashboard. Local

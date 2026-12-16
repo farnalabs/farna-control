@@ -16,6 +16,7 @@ code:
 unit-tests:
   - backend/tests/unit/db/test_pipeline_snapshot.py
   - backend/tests/unit/pipelines/test_snapshot_versioning.py
+  - backend/tests/unit/pipelines/test_snapshot_crud.py
   - backend/tests/unit/pipelines/test_snapshot_backward_compat.py
   - backend/tests/unit/api/test_error_handling.py
   - backend/tests/unit/db/crud/test_snapshot_versioning_far402.py
@@ -49,20 +50,20 @@ centralized authorization cleanup.
 - [x] Snapshot created automatically when a run is triggered and on every
       explicit graph save (the save→edit contract is detailed under
       `feat-pipelines-pipeline-versioning`)
-      <!-- behaviour: pipeline-diff-rollback-01 | tests: none -->
+      <!-- behaviour: pipeline-diff-rollback-01 | tests: backend/tests/bdd/features/pipelines/snapshot_versioning.feature, backend/tests/unit/db/crud/test_pipeline_graph_edit_snapshot.py::test_changed_graph_save_creates_edit_snapshot, backend/tests/unit/db/crud/test_pipeline_graph_edit_snapshot.py::test_put_graph_endpoint_records_edit_snapshot -->
 - [x] List snapshots for a pipeline, ordered by version descending, with total count
-      <!-- behaviour: pipeline-diff-rollback-02 | tests: none -->
+      <!-- behaviour: pipeline-diff-rollback-02 | tests: backend/tests/unit/pipelines/test_snapshot_versioning.py::test_returns_snapshots_ordered_by_version -->
 - [x] Get snapshot detail by id (full snapshot graph and metadata)
-      <!-- behaviour: pipeline-diff-rollback-03 | tests: none -->
+      <!-- behaviour: pipeline-diff-rollback-03 | tests: backend/tests/unit/pipelines/test_snapshot_crud.py::test_get_snapshot_detail_returns_snapshot -->
 - [x] Tag and annotate a snapshot via PATCH (custom tag + notes)
-      <!-- behaviour: pipeline-diff-rollback-04 | tests: none -->
+      <!-- behaviour: pipeline-diff-rollback-04 | tests: backend/tests/unit/pipelines/test_snapshot_crud.py::test_tag_snapshot_sets_tag_and_notes, backend/tests/unit/pipelines/test_snapshot_crud.py::test_tag_snapshot_only_sets_tag_preserving_notes -->
 - [x] Rollback to a previous snapshot creates a NEW live-edit snapshot tagged
       `rollback-v{version}` that restores the graph: `rollback_to_snapshot`
       writes `version_kind='edit'` / `created_kind='rollback'` with the next
       allocated `snapshot_version`, so a restore is a new version rather than a
       rewrite and history is never deleted, so the same target can be restored
       again (`backend/src/farna/db/crud/pipeline_snapshot_versioning.py::rollback_to_snapshot`)
-      <!-- behaviour: pipeline-diff-rollback-05 | tests: none -->
+      <!-- behaviour: pipeline-diff-rollback-05 | tests: backend/tests/unit/pipelines/test_snapshot_crud.py::test_rollback_to_snapshot_creates_new_snapshot -->
 - [x] The editor's restore flow is ONE shared FormDialog opened from the
       read-only historic view (the persistent banner's Restore this version and
       the version timeline's per-version action): it embeds the old-vs-latest
@@ -118,7 +119,7 @@ centralized authorization cleanup.
       have moved since the snapshot was taken (shared rule tracked under
       `feat-connectors`)
       (`backend/src/farna/api/routes/pipelines.py::rollback_snapshot_endpoint`)
-      <!-- behaviour: pipeline-diff-rollback-11 | tests: none -->
+      <!-- behaviour: pipeline-diff-rollback-11 | tests: backend/tests/unit/api/test_pipeline_graph_snapshot_team_gate.py::test_rollback_to_a_snapshot_pinning_another_teams_connector_is_409, backend/tests/unit/api/test_pipeline_graph_snapshot_team_gate.py::test_rollback_to_a_snapshot_pinning_an_org_visibility_connector_is_not_409 -->
 - [x] Rollback emits the same `pipeline.graph_updated` audit event a graph write
       does (FAR-1471), attributed to the rollback caller, in the same transaction
       as the restore
@@ -177,9 +178,9 @@ centralized authorization cleanup.
 - [x] Non-existent snapshot or pipeline id → 404; invalid UUID → 422
       <!-- behaviour: pipeline-diff-rollback-19 | tests: none -->
 - [x] Delete snapshot (versioned) is supported
-      <!-- behaviour: pipeline-diff-rollback-20 | tests: none -->
+      <!-- behaviour: pipeline-diff-rollback-20 | tests: backend/tests/unit/pipelines/test_snapshot_crud.py::test_delete_snapshot_returns_true -->
 - [x] Backward compatibility for pre-versioning snapshot records
-      <!-- behaviour: pipeline-diff-rollback-21 | tests: none -->
+      <!-- behaviour: pipeline-diff-rollback-21 | tests: backend/tests/unit/pipelines/test_snapshot_backward_compat.py::test_old_snapshot_without_node_type_compiles, backend/tests/unit/pipelines/test_snapshot_backward_compat.py::test_mixed_old_and_new_node_format_compiles -->
 - [x] Snapshot authorization re-reads the live role under the pipeline row lock
       (`rollback_to_snapshot`, graph-replace, pipeline update)
       <!-- behaviour: pipeline-diff-rollback-22 | tests: none -->
@@ -204,6 +205,18 @@ centralized authorization cleanup.
 
 ## QA History
 
+- 2026-12-13: **Improve Architecture product-map walk** - bound eight shipped
+  behaviours to the tests that already prove them, clearing their frozen
+  baseline entries: 01 (snapshot at run start) to
+  `snapshot_versioning.feature`; 02 (list order + total) to
+  `test_snapshot_versioning.py::test_returns_snapshots_ordered_by_version`; 03
+  (get detail), 04 (tag/annotate) and 05 (`rollback_to_snapshot` writes a new
+  `rollback-v{n}` edit snapshot) plus 20 (delete) to
+  `test_snapshot_crud.py`; 11 (connector-team `post_lock_gate` 409 on rollback)
+  to `test_pipeline_graph_snapshot_team_gate.py`; and 21 (pre-versioning
+  backward compatibility) to `test_snapshot_backward_compat.py`. No product
+  behaviour changed; the shrink-only baseline and generated unbound report were
+  regenerated. 07, 19 and 22 stay open.
 - 2026-10-25: **Improve Architecture product-map walk (cross-cutting lenses:
   behavior completeness, error handling, tenancy, resilience, edge cases)** –
   three findings fixed under an explicit allowlist.

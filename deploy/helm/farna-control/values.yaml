@@ -170,7 +170,14 @@ redis:
 
 # -- Backend ----------------------------------------------------------------
 backend:
-  replicaCount: 1
+  # FAR-3133: two replicas is the default HA shape. The Ed25519 evidence signing
+  # key is delivered as a shared Kubernetes Secret (see evidenceSigningKey below),
+  # so both pods read one identity even when they land on different nodes - the
+  # ReadWriteOnce PVC this replaced could not be mounted twice across nodes and
+  # deadlocked the rollout. A PodDisruptionBudget (pdb.minAvailable) renders at
+  # two or more replicas, so a node drain can evacuate one pod and still keep one
+  # serving.
+  replicaCount: 2
 
   image:
     repository: ghcr.io/farnalabs/farna-control/backend
@@ -293,6 +300,36 @@ backend:
   #   FARNA_CONTROL_LOG_LEVEL: debug
   #   FARNA_CONTROL_DEV_MODE: "true"
 
+  # -- Rollout / drain (FAR-3132) -----------------------------------------
+  # terminationGracePeriodSeconds is uvicorn's own graceful shutdown
+  # (--timeout-graceful-shutdown 30) plus a preStop hold and teardown. preStop
+  # is a short sleep so the kubelet Endpoints removal propagates before uvicorn
+  # stops accepting: without it a fast SIGTERM can drop in-flight requests.
+  # minReadySeconds keeps a freshly-Ready pod in Service endpoints for this long
+  # before it counts as available, so a rollout never shifts traffic to a pod
+  # that dies immediately.
+  terminationGracePeriodSeconds: 60
+  minReadySeconds: 10
+  preStop:
+    exec:
+      command: ["sleep", "10"]
+  # FAR-3133: maxSurge 1 / maxUnavailable 0 keeps every backend replica serving
+  # through a roll: the new pod must be Ready (and stay Ready for minReadySeconds)
+  # before an old one is removed, so the Service always has a ready endpoint. The
+  # shared evidence Secret is what lets the surge pod be scheduled on another
+  # node. With replicaCount 1 the strategy still brings the new pod up before
+  # removing the old one (a brief two-pod surge); the PDB is omitted at one
+  # replica so a node drain is never blocked.
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxSurge: 1
+      maxUnavailable: 0
+  # Optional command/args override (empty keeps the image entrypoint). A test
+  # overlay uses it to swap in a stub server; production leaves it empty.
+  command: []
+  args: []
+
   nodeSelector: {}
   tolerations: []
   affinity: {}
@@ -301,6 +338,15 @@ backend:
 # -- SAQ Runner (runs pipeline jobs) ----------------------------------------
 saqRunner:
   replicaCount: 1
+
+  # FAR-3132: the SAQ worker's own bounded shutdown is a 30s job-drain grace
+  # plus up to a 60s cancellation hard deadline (90s ceiling) and then the
+  # FAR-1627 handback. The grace must outlast that ceiling with headroom, or
+  # the kubelet SIGKILLs the worker mid-handback and orphans in-flight runs.
+  # This mirrors the Fly shape (WORKER_DRAIN_DEADLINE_S=140 s against
+  # kill_timeout 180 s): 180 s here, above the 90 s ceiling + 30 s handback.
+  terminationGracePeriodSeconds: 180
+  minReadySeconds: 0
 
   image:
     repository: ghcr.io/farnalabs/farna-control/backend
@@ -334,6 +380,21 @@ saqRunner:
 # -- SAQ System (scheduler + reconcile + system crons) ----------------------
 saqSystem:
   replicaCount: 1
+
+  # FAR-3132: the system worker owns the scheduler (fire_due_triggers), the
+  # reconciler and every system cron. Two of them running at once means two
+  # schedulers and double crons, so a rollout must never overlap old and new
+  # pods. `Recreate` terminates the old pod before starting the new one - an
+  # explicit single-writer guarantee. Never raise replicaCount above 1 without
+  # a leader-election guarantee; this strategy protects the replacement
+  # ordering, not concurrency.
+  strategy:
+    type: Recreate
+
+  # FAR-3132: same SAQ shutdown ceiling as the runner (90 s) plus handback, so
+  # the scheduler is never SIGKILLed mid-handback on a rollout.
+  terminationGracePeriodSeconds: 180
+  minReadySeconds: 0
 
   image:
     repository: ghcr.io/farnalabs/farna-control/backend
@@ -406,40 +467,122 @@ frontend:
     initialDelaySeconds: 5
     periodSeconds: 10
 
+  # FAR-3132: the frontend is a static nginx SPA - its drain is just the
+  # in-flight request window, so a shorter grace than the backend is enough.
+  terminationGracePeriodSeconds: 30
+  minReadySeconds: 5
+  preStop:
+    exec:
+      command: ["sleep", "5"]
+  # Optional command/args override (empty keeps the image's nginx command).
+  command: []
+  args: []
+
   env: {}
   nodeSelector: {}
   tolerations: []
   affinity: {}
   podAnnotations: {}
 
-# -- Evidence signing key (FAR-2911) -----------------------------------------
-# The backend mints an Ed25519 key on first boot (through the shared launcher
-# mint) and signs one run's offline-verifiable evidence pack with it, exactly as
-# a native or Compose install does. The key MUST survive a pod restart and be
-# shared by every backend replica, so it lives on a PersistentVolumeClaim mounted
-# at /var/lib/farna/evidence - the container root filesystem is read-only and an
-# emptyDir would give each pod its own key.
+# -- Migration Job (FAR-3132 / ADR 072 Decision 3) ---------------------------
+# The chart runs migrations ONCE, from a Helm pre-install/pre-upgrade hook Job,
+# before any workload rolls. When enabled, every workload sets
+# FARNA_CONTROL_SKIP_BOOT_MIGRATION=1 so the Job is the only Alembic migrator
+# (ADR 072 Decision 3: migration has a single owner). Set enabled=false only if
+# you migrate externally; the backend then migrates on boot as before.
+migration:
+  enabled: true
+  # Hook delete policy for the pre-install/pre-upgrade Job. A fresh-install Job
+  # spec carries the DB URL in plaintext (the release Secret does not exist yet
+  # at pre-install time), so it must not linger for a reader who can `get jobs`
+  # but not `get secrets`. The default deletes the Job on BOTH outcomes -
+  # `hook-succeeded` when the migration completes and `hook-failed` when it
+  # fails - so neither a successful nor a failed fresh-install Job is left behind
+  # with the plaintext DB owner password in its pod spec. before-hook-creation
+  # still removes the previous run before a new one starts. The chart's kind
+  # lifecycle test overrides this to before-hook-creation alone so it can read
+  # the completed Job's completionTime and prove the hook ran before the
+  # workloads.
+  hookDeletePolicy: "before-hook-creation,hook-succeeded,hook-failed"
+  # Image for the Job. An empty tag resolves to the chart appVersion (the same
+  # backend image the pods run - it ships alembic and the migration tree).
+  image:
+    repository: ghcr.io/farnalabs/farna-control/backend
+    digest: ""
+    tag: ""
+    pullPolicy: IfNotPresent
+  # Postgres SET options applied to the migration's libpq connections via
+  # PGOPTIONS (-c lock_timeout / -c statement_timeout). lock_timeout bounds a
+  # statement's wait for a competing lock (so a wedged lock holder surfaces as a
+  # fast, legible failure instead of a Job that hangs the rollout);
+  # statement_timeout bounds a runaway statement. statement_timeout MUST stay
+  # below activeDeadlineSeconds (below), otherwise Kubernetes kills the Job
+  # before Postgres can fail the statement with a legible timeout error - the
+  # guarantee would never fire. Both are generous enough for a real migration;
+  # tighten them if your migrations are small and fast.
+  lockTimeoutSeconds: 60
+  statementTimeoutSeconds: 1500
+  # Retries a transient connection failure at Job start without looping into a
+  # half-applied schema (each migration revision is transactional).
+  backoffLimit: 2
+  activeDeadlineSeconds: 1800
+  # Optional command override (mainly for the chart's own kind lifecycle test,
+  # which stubs the run for speed/hermeticity). Empty keeps the real runner.
+  command: []
+  resources:
+    requests:
+      cpu: 100m
+      memory: 256Mi
+    limits:
+      cpu: "1"
+      memory: 1Gi
+
+# -- PodDisruptionBudget (FAR-3132) -----------------------------------------
+# One PDB per workload is rendered ONLY when that workload's replicaCount is at
+# least 2. A single-replica PDB protects nothing real and blocks every node
+# drain (minAvailable 1 == the only replica, so an eviction can never proceed),
+# so it is deliberately ABSENT at one replica.
+pdb:
+  enabled: true
+  # Used verbatim for each workload's PDB when it renders.
+  minAvailable: 1
+
+# -- Evidence signing key (FAR-3133, replacing the FAR-2911 PVC) --------------
+# The backend signs one run's offline-verifiable evidence pack with an Ed25519
+# key. The key is an IDENTITY: evidence signed before an upgrade must keep
+# verifying after it, so the chart never regenerates an existing key. It is
+# delivered as a Kubernetes Secret shared by every backend pod (a Secret is
+# readable through the API server, so a maxSurge 1 rollout can run two pods on
+# two nodes off one identity - the old ReadWriteOnce PVC could not).
 #
-# Helm therefore NEEDS a PVC. The chart creates one for you (mint: true).
-#   * Single-replica backends (the default) work with the default
-#     ReadWriteOnce claim against the cluster's default StorageClass.
-#   * A backend scaled beyond one replica needs a ReadWriteMany StorageClass
-#     (most managed clusters offer one, e.g. EFS/Azure Files/Filestore) OR an
-#     operator-supplied key. Set existingClaim to a claim your team provisioned.
-#   * To use an operator key instead (e.g. FARNA_CONTROL_EVIDENCE_SIGNING_KEY via
-#     backend.env or an existing Secret), set mint: false; the entrypoint then
-#     mints nothing and uses the key it is given.
+# How the key is produced:
+#   * mint: true (default) and existingSecret empty -> the chart GENERATES the
+#     Secret once, with `genPrivateKey "ed25519"`, and marks it
+#     `helm.sh/resource-policy: keep`. On a later `helm upgrade` the template
+#     reads the live Secret with `lookup` and reuses its data verbatim, so the
+#     identity is stable across install, upgrade and rollback. If the Secret is
+#     missing on an upgrade the render FAILS instead of minting a replacement.
+#   * existingSecret set -> the chart generates nothing and mounts the Secret you
+#     manage (External Secrets / Vault / SOPS / sealed-secrets). Preferred for
+#     GitOps, because a `helm template` render cannot see the cluster and must
+#     not be allowed to mint over an existing key.
+#   * mint: false -> the chart mounts nothing; supply the key another way (e.g.
+#     the inline FARNA_CONTROL_EVIDENCE_SIGNING_KEY in backend.env).
+#
+# Upgrading an existing install that still has the old evidence PVC: do NOT let
+# the chart mint a new key. Read the key out of the running (old) backend pod and
+# create the Secret yourself first, then upgrade - the full procedure is in the
+# chart README, "Evidence signing key". The upgrade fails closed (does not
+# regenerate) until the Secret exists.
 evidenceSigningKey:
   mint: true
-  # Name of a pre-existing ReadWriteMany PVC to mount instead of creating one.
-  # Empty means the chart creates <fullname>-evidence-key.
-  existingClaim: ""
-  accessMode: ReadWriteOnce
-  # The key is one PEM file a few KB at most, but several StorageClasses (CSI
-  # drivers in particular) reject a PVC below their minimum volume size, which
-  # fails the chart install rather than the boot. Request 1Gi, a size those
-  # minimums accept; the volume holds nothing else.
-  size: 1Gi
+  # Name of an operator-managed Secret holding the PEM key. When set the chart
+  # generates nothing and mounts this Secret read-only. Empty uses the chart's
+  # generated <fullname>-evidence-signing-key Secret.
+  existingSecret: ""
+  # Key inside existingSecret whose value is the PEM private key. The chart
+  # mounts it as the file evidence-signing-key.pem the app expects.
+  existingSecretKey: evidence-signing-key.pem
 
 # -- Ingress ----------------------------------------------------------------
 ingress:

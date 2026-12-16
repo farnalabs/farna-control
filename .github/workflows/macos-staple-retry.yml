@@ -673,6 +673,12 @@ jobs:
           ref: ${{ needs.resolve-target.outputs.rc_tag || needs.resolve-target.outputs.release_tag }}
           persist-credentials: false
 
+      # FAR-3268: the checkout above is a HISTORICAL tag (an RC or a released
+      # bundle) that predates the release-signing support, so a LOCAL action cannot
+      # be resolved from it - every existing release's staple repair would fail at
+      # the action step. The install, sign and verify steps are inlined below; the
+      # copies are byte-identical to every other publisher and are pinned equal by
+      # backend/tests/unit/test_release_workflow_contract.py.
       - name: Set up Python 3.12
         uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78
         with:
@@ -747,6 +753,19 @@ jobs:
             test -s "release-assets/${name}"
           done
 
+          # FAR-3268: this job is the only publisher for a HELD release, so the
+          # asset set it writes must be the same one release-unified.yml writes -
+          # including the minisign public key that the checksum signature
+          # verifies under. It is public and non-secret. A tag cut before
+          # FAR-3268 has no key in its tree and is not signed either, so the key
+          # is copied only when the checkout carries it.
+          if [[ -f release/minisign.pub ]]; then
+            cp -f release/minisign.pub release-assets/minisign.pub
+            echo "Staged release-assets/minisign.pub from the checked-out tag."
+          else
+            echo "::notice::release/minisign.pub is absent at this tag (a pre-FAR-3268 release); the release stays unsigned."
+          fi
+
       - name: Sync backend dependencies
         working-directory: backend
         # NOSONAR githubactions:S8541: pytest-bdd is a pinned source-archive dep
@@ -783,6 +802,52 @@ jobs:
           EOF
           uv run --no-build --no-sync python /tmp/gen_openapi.py
 
+      # FAR-3268: the consistency check below verifies the release's checksum
+      # signature, so this job needs the same pinned minisign the release signer
+      # used. This install must run BEFORE the consistency gate, which decides
+      # whether there is anything to sign at all. Without it that gate would find no
+      # minisign, report the release as inconsistent, and republish (and re-sign) on
+      # every three-hourly tick. Installing once here also means the sign and verify
+      # steps below reuse the binary from PATH.
+      - name: Install the pinned minisign the consistency gate needs
+        shell: bash
+        run: |
+          # >>> far-3268 minisign install
+          set -euo pipefail
+          # Linux-only: the pinned archive is the linux build and every release
+          # signing/verification call site is a Linux runner. Fail clearly on any
+          # other OS instead of attempting a download that cannot work.
+          if [ "$(uname -s)" != "Linux" ]; then
+            echo "::error::the pinned minisign install supports Linux runners only (uname -s is '$(uname -s)')"
+            exit 1
+          fi
+          # Pinned deliberately: the release signature format depends on the
+          # minisign2 key type, so an unpinned "latest" could change behaviour
+          # under a release without any change in this repository.
+          MINISIGN_VERSION=2.0.1
+          MINISIGN_SHA256=a6e6f0eb5affcd13b730fcd04acc0537c9260ef03eee0b510af2c35255c4273d
+          archive="minisign-${MINISIGN_VERSION}-linux.tar.gz"
+          url="https://github.com/jedisct1/minisign/releases/download/${MINISIGN_VERSION}/${archive}"
+          tmpdir="$(mktemp -d)"
+          trap 'rm -rf "$tmpdir"' EXIT
+          curl -fsSL --proto '=https' --tlsv1.2 -o "${tmpdir}/${archive}" "$url"
+          printf '%s  %s\n' "${MINISIGN_SHA256}" "${tmpdir}/${archive}" | sha256sum --check --strict -
+          tar -xzf "${tmpdir}/${archive}" -C "$tmpdir"
+          case "$(uname -m)" in
+            x86_64|amd64) minisign_arch="x86_64" ;;
+            aarch64|arm64) minisign_arch="aarch64" ;;
+            *) echo "::error::unsupported runner architecture '$(uname -m)' for minisign"; exit 1 ;;
+          esac
+          install_dir="$HOME/.local/bin"
+          mkdir -p "$install_dir"
+          install -m 0755 "${tmpdir}/minisign-linux/${minisign_arch}/minisign" "${install_dir}/minisign"
+          # Make it visible to every LATER step in the job, not just this one.
+          echo "$install_dir" >> "$GITHUB_PATH"
+          # Prove the binary runs and reports the pinned version, so a silently
+          # wrong archive cannot leave the release signing with something else.
+          "${install_dir}/minisign" -v
+          # <<< far-3268 minisign install
+
       - name: Detect whether the release metadata matches its artefacts
         id: consistency
         env:
@@ -794,6 +859,8 @@ jobs:
           import hashlib
           import json
           import os
+          import shutil
+          import subprocess
           import sys
           from pathlib import Path
 
@@ -814,6 +881,10 @@ jobs:
           # and the signed manifest; older releases have none.
           if (root / f"farna-control_{version}_amd64.deb").is_file():
               required.append(f"farna-control_{version}_amd64.deb")
+          # FAR-3216: releases cut since the standalone verifier landed carry it
+          # in SHA256SUMS and the signed manifest; older releases have none.
+          if (root / "verify_evidence_pack.py").is_file():
+              required.append("verify_evidence_pack.py")
 
           problems: list[str] = []
           actual: dict[str, str] = {}
@@ -842,8 +913,35 @@ jobs:
                   if name in actual and actual[name] != digest:
                       problems.append(f"SHA256SUMS hash for {name} does not match the asset bytes")
 
+          # FAR-3268: a signed release must carry a signature that verifies under
+          # the key published in this tree. A missing or stale signature is an
+          # inconsistency to REPAIR, not a warning: this 3-hourly backstop is the
+          # only thing that will ever fix a release published without one, and a
+          # signature over pre-staple bytes reads as tampering to an auditor.
+          sums_sig = root / "SHA256SUMS.minisig"
+          key_path = Path("release/minisign.pub")
+          if not key_path.is_file():
+              # A release cut before FAR-3268 has no published key in its tree and
+              # is not signed; there is nothing to sign with and nothing to repair.
+              print("::notice::release/minisign.pub is absent at this tag; this release is unsigned by design.")
+          elif sums_path.is_file():
+              if not sums_sig.is_file():
+                  problems.append("SHA256SUMS.minisig is missing from the release")
+              elif shutil.which("minisign") is None:
+                  problems.append("minisign is not installed; cannot verify SHA256SUMS.minisig")
+              else:
+                  verify = subprocess.run(
+                      ["minisign", "-V", "-p", str(key_path), "-m", str(sums_path), "-x", str(sums_sig)],
+                      capture_output=True,
+                      text=True,
+                  )
+                  if verify.returncode != 0:
+                      detail = (verify.stderr or verify.stdout).strip()
+                      problems.append(f"SHA256SUMS.minisig does not verify under release/minisign.pub: {detail}")
+
           manifest_path = root / "RELEASE_MANIFEST.json"
           sig_path = root / "RELEASE_MANIFEST.json.sig"
+          artefacts: dict[str, str] = {}
           if not manifest_path.is_file():
               problems.append("RELEASE_MANIFEST.json is missing from the release")
           elif not sig_path.is_file():
@@ -865,6 +963,15 @@ jobs:
                   for name, digest in artefacts.items():
                       if name in actual and actual[name] != digest:
                           problems.append(f"manifest hash for {name} does not match the asset bytes")
+
+          # FAR-3216: the metadata is a published signed promise, so the repair
+          # path must never erase it. If either source declares the standalone
+          # verifier but the asset is gone, fail closed instead of regenerating
+          # metadata that silently drops it.
+          if ("verify_evidence_pack.py" in declared or "verify_evidence_pack.py" in artefacts) and not (root / "verify_evidence_pack.py").is_file():
+              raise SystemExit(
+                  "the release metadata declares verify_evidence_pack.py but the asset is missing; refusing to regenerate metadata that would drop it"
+              )
 
           republish = "true" if problems else "false"
           reason = "; ".join(problems)
@@ -898,10 +1005,16 @@ jobs:
           if [ -f "farna-control_${VERSION}_amd64.deb" ]; then
             deb_asset=("farna-control_${VERSION}_amd64.deb")
           fi
+          # FAR-3216: the standalone verifier is covered whenever the release
+          # carries it (older releases predate the asset).
+          verifier_asset=()
+          if [ -f "verify_evidence_pack.py" ]; then
+            verifier_asset=("verify_evidence_pack.py")
+          fi
           if [ -f "farna-control-${VERSION}-windows-amd64.exe" ]; then
-            sha256sum "farna-control-${VERSION}-linux-amd64.tar.gz" "FarnaControl-${VERSION}-macos-arm64.dmg" "FarnaControl-${VERSION}-macos-x86_64.dmg" "farna-control-${VERSION}-windows-amd64.exe" "farna-control-${VERSION}-compose.tar.gz" "${deb_asset[@]}" > SHA256SUMS
+            sha256sum "farna-control-${VERSION}-linux-amd64.tar.gz" "FarnaControl-${VERSION}-macos-arm64.dmg" "FarnaControl-${VERSION}-macos-x86_64.dmg" "farna-control-${VERSION}-windows-amd64.exe" "farna-control-${VERSION}-compose.tar.gz" "${deb_asset[@]}" "${verifier_asset[@]}" > SHA256SUMS
           else
-            sha256sum "farna-control-${VERSION}-linux-amd64.tar.gz" "FarnaControl-${VERSION}-macos-arm64.dmg" "FarnaControl-${VERSION}-macos-x86_64.dmg" "farna-control-${VERSION}-compose.tar.gz" "${deb_asset[@]}" > SHA256SUMS
+            sha256sum "farna-control-${VERSION}-linux-amd64.tar.gz" "FarnaControl-${VERSION}-macos-arm64.dmg" "FarnaControl-${VERSION}-macos-x86_64.dmg" "farna-control-${VERSION}-compose.tar.gz" "${deb_asset[@]}" "${verifier_asset[@]}" > SHA256SUMS
           fi
           cd ..
 
@@ -930,6 +1043,10 @@ jobs:
           names.append(f"farna-control-{version}-compose.tar.gz")
           if (root / f"farna-control_{version}_amd64.deb").is_file():
               names.append(f"farna-control_{version}_amd64.deb")
+          # FAR-3216: cover the standalone verifier whenever the release carries
+          # it, so a regenerated manifest never silently drops the asset.
+          if (root / "verify_evidence_pack.py").is_file():
+              names.append("verify_evidence_pack.py")
           body = m.build_release_manifest(
               release=f"bundle-v{version}",
               platform="multi-platform",
@@ -964,11 +1081,75 @@ jobs:
 
           (cd release-assets && sha256sum --check SHA256SUMS)
 
-      - name: Re-attest the stapled DMGs
-        if: success() && needs.staple.outputs.changed == 'true'
+      # FAR-3268: SHA256SUMS was just regenerated from the stapled DMGs, so the
+      # signature release-unified.yml made over the PRE-staple bytes no longer
+      # matches it - and a signature over different bytes reads as tampering to an
+      # auditor. Re-sign the new list before anything is published. The inlined
+      # block signs with the pinned minisign and proves the new signature, and skips
+      # LOUDLY for a pre-FAR-3268 tag with no committed key, which is unsigned by
+      # design.
+      - name: Sign the regenerated SHA256SUMS with minisign and verify the signature
+        if: success() && steps.consistency.outputs.needs_republish == 'true'
+        shell: bash
+        env:
+          MINISIGN_SECRET_KEY: ${{ secrets.MINISIGN_SECRET_KEY }}
+          SIGN_CHECKSUMS: release-assets/SHA256SUMS
+        run: |
+          # >>> far-3268 sign and verify
+          set -euo pipefail
+          # Resolve the (relative) SIGN_CHECKSUMS against the workspace root, not
+          # whatever directory the caller happened to be in, so every copy signs
+          # the same file.
+          cd "$GITHUB_WORKSPACE"
+          # The file to sign is supplied by the step; the block body is identical
+          # at every call site so the drift test can pin it byte for byte.
+          checksums="${SIGN_CHECKSUMS:?the sign step must set SIGN_CHECKSUMS to the file to sign}"
+          # The committed public key is the only trust anchor there is. A ref that
+          # predates FAR-3268 has no release/minisign.pub, so that release is
+          # unsigned by design and there is nothing to verify a signature against:
+          # skip LOUDLY rather than fail the repair of it, and never publish a
+          # signature no committed key can check.
+          public_key="${GITHUB_WORKSPACE}/release/minisign.pub"
+          if [ ! -f "$public_key" ]; then
+            echo "::warning::${public_key} is absent from this checkout, so this release predates the committed minisign key; leaving the checksum list unsigned (no signature made)."
+            exit 0
+          fi
+          # Fail LOUDLY when the secret is absent: a release must never publish an
+          # unsigned SHA256SUMS, so this step never silently skips.
+          if [ -z "${MINISIGN_SECRET_KEY:-}" ]; then
+            echo "::error::no minisign secret key supplied; refusing to publish an unsigned SHA256SUMS."
+            exit 1
+          fi
+          keyfile="$(mktemp)"
+          # Remove the private key material on exit, which covers a failure too.
+          trap 'rm -f "$keyfile"' EXIT
+          chmod 600 "$keyfile"
+          printf '%s\n' "$MINISIGN_SECRET_KEY" > "$keyfile"
+          # -x pins the published name <checksums>.minisig (minisign 2.x would
+          # otherwise write .minisig2); < /dev/null keeps a passphrase prompt from
+          # ever blocking the run.
+          minisign -S -s "$keyfile" -m "$checksums" -x "${checksums}.minisig" < /dev/null
+          # Prove the signature immediately against the committed public key, so a
+          # wrong key or a broken signature fails the release instead of shipping.
+          minisign -V -p "$public_key" -m "$checksums" -x "${checksums}.minisig" < /dev/null
+          echo "signed ${checksums} and verified the signature under release/minisign.pub"
+          # <<< far-3268 sign and verify
+
+      - name: Re-attest the regenerated release metadata and stapled DMGs
+        if: success() && steps.consistency.outputs.needs_republish == 'true'
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
-          subject-path: release-assets/FarnaControl-*-macos-*.dmg
+          # Every file this repair publishes after regeneration: both metadata files
+          # and their signature, and the (re)stapled DMGs. The unchanged assets
+          # (tarball, compose, .deb, .exe, openapi.json) keep the attestation the
+          # original release run made over the same bytes. The public key is not a
+          # built artefact and is not attested.
+          subject-path: |
+            release-assets/SHA256SUMS
+            release-assets/SHA256SUMS.minisig
+            release-assets/RELEASE_MANIFEST.json
+            release-assets/RELEASE_MANIFEST.json.sig
+            release-assets/FarnaControl-*-macos-*.dmg
 
       - name: Publish the stapled DMG(s) and refreshed manifest
         id: publish
@@ -1060,6 +1241,22 @@ jobs:
             if [[ -f "release-assets/farna-control_${VERSION}_amd64.deb" ]]; then
               ASSETS+=("release-assets/farna-control_${VERSION}_amd64.deb")
             fi
+            # FAR-3268: the checksum list's signature and the public key it verifies
+            # under. This job is the ONLY publisher for a held release, so a
+            # post-FAR-3268 release must publish them or no auditor could verify it.
+            # They are appended CONDITIONALLY: a pre-FAR-3268 held run carries no key
+            # at its tag and is unsigned by design, so requiring them there would
+            # hard-fail a legitimate old run.
+            if [[ -f "release-assets/SHA256SUMS.minisig" ]]; then
+              ASSETS+=("release-assets/SHA256SUMS.minisig")
+            fi
+            if [[ -f "release-assets/minisign.pub" ]]; then
+              ASSETS+=("release-assets/minisign.pub")
+            fi
+            # FAR-3216: the standalone verifier rides with a post-change release.
+            if [[ -f "release-assets/verify_evidence_pack.py" ]]; then
+              ASSETS+=("release-assets/verify_evidence_pack.py")
+            fi
             for asset in "${ASSETS[@]}"; do
               if [[ ! -s "$asset" ]]; then
                 echo "::error::held publication is missing ${asset} - refusing to create an incomplete release."
@@ -1068,10 +1265,27 @@ jobs:
             done
 
             NOTES_FILE="$(mktemp)"
-            # Mirror release-unified.yml exactly: --match 'v*' keeps a leaked
-            # ci-verify-* helper tag from becoming the changelog base.
-            PREV="$(git describe --tags --match 'v*' --abbrev=0 "${RC_TAG}^" 2>/dev/null || true)"
-            if [[ -z "$PREV" ]]; then
+            PREV=""
+            # Mirror release-unified.yml exactly: resolve the changelog base by
+            # version order, not ancestry. Prior GA tags sit on the
+            # release-metadata line and are not always ancestors of the RC, so
+            # `git describe` can skip them and re-list shipped entries. Pick the
+            # highest published GA tag (vX.Y.Z) strictly below the version being
+            # released; -rc, bundle-v* and ci-verify-* helper tags never match.
+            while IFS= read -r cand; do
+              if [[ "$cand" == v*-rc* ]]; then
+                continue
+              fi
+              candver="${cand#v}"
+              if [ "$candver" = "$VERSION" ]; then
+                continue
+              fi
+              if [ "$(printf '%s\n%s\n' "$candver" "$VERSION" | sort -V | tail -n1)" = "$VERSION" ]; then
+                PREV="$cand"
+                break
+              fi
+            done < <(git tag --list 'v[0-9]*' --sort=-v:refname)
+            if [ -z "$PREV" ]; then
               PREV="$(git rev-list --max-parents=0 "$RC_TAG" | tail -n1)"
             fi
             python3 scripts/generate_changelog.py \
@@ -1127,11 +1341,25 @@ jobs:
           # --clobber is deliberate here: the stapled bytes replace the unstapled
           # asset, and SHA256SUMS + the signed manifest were regenerated above to
           # match them. Publication in release-unified.yml never clobbers.
+          #
+          # FAR-3268: the checksum signature and the key it verifies under travel
+          # with the regenerated list in the SAME call, so a repair can never leave
+          # a release advertising a signature that does not match its bytes. A
+          # pre-FAR-3268 tag carries neither, and such a release is repaired
+          # (stapled) without becoming signed.
+          signature_assets=()
+          if [[ -f release-assets/SHA256SUMS.minisig ]]; then
+            signature_assets+=(release-assets/SHA256SUMS.minisig)
+          fi
+          if [[ -f release-assets/minisign.pub ]]; then
+            signature_assets+=(release-assets/minisign.pub)
+          fi
           gh release upload "$RELEASE_TAG" \
             "${dmgs[@]}" \
             release-assets/SHA256SUMS \
             release-assets/RELEASE_MANIFEST.json \
             release-assets/RELEASE_MANIFEST.json.sig \
+            ${signature_assets[@]+"${signature_assets[@]}"} \
             --repo "$REPO" \
             --clobber
           echo "Republished stapled DMG(s) and refreshed SHA256SUMS + signed manifest for ${RELEASE_TAG}"
@@ -1230,6 +1458,124 @@ jobs:
               raise SystemExit("published release metadata does not match its artefacts: " + "; ".join(errors))
           print(f"Verified SHA256SUMS and the signed RELEASE_MANIFEST for {tag} against the published asset digests.")
           PY
+
+      # FAR-3268: the PUBLISHED checksum list must carry a valid signature under
+      # the committed key, and the published files must match it. That is proved by
+      # the same trust order every other publisher runs, over the published bytes -
+      # the detached signature over SHA256SUMS first, then each listed file.
+      # The digest cross-check above is deliberately KEPT as well: it reads the
+      # release's own live asset records (including assets whose digest GitHub
+      # reports), while this reads only the downloaded bytes, so the two catch
+      # different faults.
+      #
+      # The verification step itself skips LOUDLY for a pre-FAR-3268 tag: such a
+      # release has no committed key and no published signature, so there is nothing
+      # to verify and nothing to fail on.
+      - name: Download the published release assets for the trust-ordered verification
+        if: >-
+          success() &&
+          (steps.consistency.outputs.needs_republish == 'true' || needs.resolve-target.outputs.publish_release == 'true') &&
+          steps.publish.outputs.published == 'true'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ needs.resolve-target.outputs.release_tag }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          # Every asset, so the directory is exactly what an offline auditor
+          # downloads from the release page. This step is gated on an ACTUAL
+          # publication above, so the extra download is not a per-tick cost.
+          dest="$RUNNER_TEMP/published-verified"
+          rm -rf "$dest"
+          mkdir -p "$dest"
+          gh release download "$RELEASE_TAG" --repo "$REPO" --dir "$dest" --clobber
+          ls -l "$dest"
+
+      - name: Verify the published bytes in the auditor's trust order
+        if: >-
+          success() &&
+          (steps.consistency.outputs.needs_republish == 'true' || needs.resolve-target.outputs.publish_release == 'true') &&
+          steps.publish.outputs.published == 'true'
+        shell: bash
+        env:
+          VERIFY_DIR: ${{ runner.temp }}/published-verified
+          RELEASE_TAG: ${{ needs.resolve-target.outputs.release_tag }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          # FAR-3268: expected signedness is the TRUSTED committed key in this
+          # checkout - exactly the predicate the sign block uses. The release's
+          # asset list is the untrusted object under verification, so a deleted
+          # signature/key pair is absent from it too and must not demote a signed
+          # release to "unsigned". The inventory is kept as a CROSS-CHECK.
+          if [ -f "${GITHUB_WORKSPACE}/release/minisign.pub" ]; then release_signed=true; else release_signed=false; fi
+          RELEASE_SIGNED="$release_signed"
+          RELEASE_INVENTORY_SIGNED="$(gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --json assets \
+            --jq '[.assets[].name] | (index("SHA256SUMS.minisig") != null) and (index("minisign.pub") != null)')"
+          case "$RELEASE_INVENTORY_SIGNED" in
+            true|false) ;;
+            *) echo "::error::could not determine whether ${RELEASE_TAG} is signed (gh said '${RELEASE_INVENTORY_SIGNED}')"; exit 1 ;;
+          esac
+          export RELEASE_SIGNED RELEASE_INVENTORY_SIGNED
+          # >>> far-3268 verify published bytes
+          set -euo pipefail
+          # The directory of published bytes is supplied by the step; the block
+          # body is identical at every call site so the drift test can pin it byte
+          # for byte.
+          verify_dir="${VERIFY_DIR:?the verify step must set VERIFY_DIR to the published release directory}"
+          # Expected signedness is the TRUSTED committed key in THIS checkout (the
+          # sign block's own predicate), never the release's asset list - the list
+          # is the untrusted object under verification. Re-derive it here, refuse a
+          # caller value that disagrees, and treat the asset inventory as a
+          # CROSS-CHECK that must agree or the release is broken.
+          if [ -f "${GITHUB_WORKSPACE}/release/minisign.pub" ]; then release_signed=true; else release_signed=false; fi
+          if [ "${RELEASE_SIGNED:-}" != "$release_signed" ]; then
+            echo "::error::RELEASE_SIGNED ('${RELEASE_SIGNED:-}') disagrees with the committed release/minisign.pub in this checkout (expected '${release_signed}'); refusing to certify it."
+            exit 1
+          fi
+          inventory_signed="${RELEASE_INVENTORY_SIGNED:?the verify step must set RELEASE_INVENTORY_SIGNED from gh release view --json assets}"
+          if [ "$inventory_signed" != "$release_signed" ]; then
+            echo "::error::the ${RELEASE_TAG:-release} asset inventory (signed=${inventory_signed}) disagrees with the committed-key expectation (signed=${release_signed}); refusing to certify it."
+            exit 1
+          fi
+          cd "$verify_dir"
+          has_sig=0
+          has_key=0
+          if [ -f SHA256SUMS.minisig ]; then has_sig=1; fi
+          if [ -f minisign.pub ]; then has_key=1; fi
+          if [ "$release_signed" = true ]; then
+            # A key-bearing ref must publish a signed release carrying BOTH the
+            # signature and the key it verifies under; either one missing is a
+            # broken, half-signed set, never a pre-FAR-3268 release.
+            if [ "$has_sig" -ne 1 ] || [ "$has_key" -ne 1 ]; then
+              echo "::error::${verify_dir} must be a signed release (this ref commits release/minisign.pub) but SHA256SUMS.minisig/minisign.pub did not both land here (minisig=${has_sig}, key=${has_key}); refusing to accept it."
+              exit 1
+            fi
+            # Verify ONLY under the key we committed. A swapped key verifies under
+            # itself, so compare the bytes and never fall back to the release's own.
+            if ! cmp -s "${GITHUB_WORKSPACE}/release/minisign.pub" minisign.pub; then
+              echo "::error::the published minisign.pub does not match the committed release/minisign.pub"
+              exit 1
+            fi
+          else
+            # A keyless ref must NOT publish a signed release; a stray signature or
+            # key is an unexplained artefact, never something to skip past silently.
+            if [ "$has_sig" -ne 0 ] || [ "$has_key" -ne 0 ]; then
+              echo "::error::${verify_dir} must be unsigned (this ref commits no release/minisign.pub) but carries SHA256SUMS.minisig/minisign.pub (minisig=${has_sig}, key=${has_key}); refusing to accept an unexplained signature."
+              exit 1
+            fi
+            echo "::warning::${verify_dir} is an unsigned pre-FAR-3268 release (no committed release/minisign.pub); skipping the published-bytes verification."
+            exit 0
+          fi
+          # TRUST ORDER IS LOAD-BEARING: the detached signature over SHA256SUMS is
+          # proven FIRST and only then is the (now authentic) list used to check
+          # every file. This matches scripts/verify_release_checksums.sh exactly, so
+          # a CI verdict and an offline auditor's verdict cannot disagree.
+          minisign -V -p "${GITHUB_WORKSPACE}/release/minisign.pub" -m SHA256SUMS -x SHA256SUMS.minisig < /dev/null
+          sha256sum --check --strict SHA256SUMS
+          echo "verified the published signature over SHA256SUMS under the committed release/minisign.pub, then every checksum it lists"
+          # <<< far-3268 verify published bytes
 
       # Records which DMGs are staple-verified, per artefact, so the 3-hourly
       # backstop short-circuits only when there is genuinely nothing left to do.

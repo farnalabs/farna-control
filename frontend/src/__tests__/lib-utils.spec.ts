@@ -14,6 +14,8 @@ import { shortId, formatRun } from '../utils/format'
 import { runStatusBadgeClass, formatRunDate, queuedCapacityReason } from '../utils/runUtils'
 import i18n from '../i18n'
 
+const CONFLICT_PROBLEM_TYPE = 'urn:problem:modulo:conflict'
+
 afterEach(() => {
   vi.useRealTimers()
 })
@@ -163,7 +165,7 @@ describe('getProblemTypeLabel', () => {
   })
 
   it('strips the urn prefix before resolving', () => {
-    expect(getProblemTypeLabel('urn:problem:modulo:conflict')).toBe('Conflict')
+    expect(getProblemTypeLabel(CONFLICT_PROBLEM_TYPE)).toBe('Conflict')
   })
 
   it('returns a generic label for unknown types', () => {
@@ -198,6 +200,19 @@ describe('toProblemDetail', () => {
   it('returns problem details unchanged', () => {
     const pd: ProblemDetail = { type: 't', title: 'T', status: 400, detail: 'd' }
     expect(toProblemDetail(pd)).toBe(pd)
+  })
+
+  it('preserves the pipeline_name_conflict code on a real 409 problem', () => {
+    const pd: ProblemDetail = {
+      type: CONFLICT_PROBLEM_TYPE,
+      title: 'Conflict',
+      status: 409,
+      detail: 'A pipeline with this name already exists. Choose another name.',
+      code: 'pipeline_name_conflict',
+    }
+    const result = toProblemDetail(pd)
+    expect(result).toBe(pd)
+    expect(result.code).toBe('pipeline_name_conflict')
   })
 
   it('wraps an Error into a problem detail whose detail is the message', () => {

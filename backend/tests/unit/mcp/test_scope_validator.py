@@ -671,6 +671,10 @@ class TestConstants:
             "preflight_bundle",
             "get_bundle_install",
             "grant_bundle_agents",
+            # FAR-3213: single-run evidence-pack export and its verification key
+            # (both Community tier, gated by audit.manage).
+            "export_evidence_pack",
+            "get_verification_key",
         }
         assert set(TOOL_SCOPE_REQUIREMENTS) == expected_tools
 

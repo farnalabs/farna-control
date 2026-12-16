@@ -26,6 +26,9 @@ import pytest
 from pydantic import ValidationError
 
 import farna.core.pipeline_engine.llm_judge as llm_judge
+import farna.core.pipeline_engine.node_connector_seam as ncs
+import farna.core.pipeline_engine.node_hitl as node_hitl
+import farna.core.pipeline_engine.node_markers as node_markers
 import farna.core.pipeline_engine.node_runner as nr
 from farna.connectors.base import CIRun, CIRunLog, CIRunStatus
 from farna.core.pipeline_engine import node_provider_seams
@@ -40,6 +43,7 @@ from farna.core.pipeline_engine.node_runner import (
     make_connector_fn,
     make_sandbox_agent_fn,
 )
+from farna.core.pipeline_engine.sandbox_agent import execution as sandbox_execution
 from farna.core.pipeline_engine.schema_repair import SchemaValidationOutcome
 
 _ORG_ID = str(uuid.UUID("11111111-2222-3333-4444-555555555555"))
@@ -199,7 +203,7 @@ async def test_egress_allowlist_unresolvable_host_stays_denied(monkeypatch: pyte
     def _boom(*args: Any, **kwargs: Any) -> Any:
         raise OSError("no dns")
 
-    monkeypatch.setattr(nr.socket, "getaddrinfo", _boom)
+    monkeypatch.setattr(sandbox_execution.socket, "getaddrinfo", _boom)
     entries = [{"host": "does-not-exist.invalid"}]
     resolved = await nr._resolve_egress_allowlist(entries)
     assert resolved[0]["host"] == "does-not-exist.invalid"
@@ -207,7 +211,7 @@ async def test_egress_allowlist_unresolvable_host_stays_denied(monkeypatch: pyte
 
 
 async def test_egress_allowlist_empty_result_keeps_hostname(monkeypatch: pytest.MonkeyPatch):
-    monkeypatch.setattr(nr.socket, "getaddrinfo", lambda *a, **k: [])
+    monkeypatch.setattr(sandbox_execution.socket, "getaddrinfo", lambda *a, **k: [])
     entries = [{"host": "empty-records.example"}]
     resolved = await nr._resolve_egress_allowlist(entries)
     assert "_resolved_ip" not in resolved[0]
@@ -302,7 +306,7 @@ async def test_read_log_tail_via_provider_resolves_e2b_override(monkeypatch: pyt
 
 async def test_persist_raw_output_marker_reraises_cancellation():
     with (
-        patch.object(nr, "_write_raw_output_marker", new=AsyncMock(side_effect=asyncio.CancelledError())),
+        patch.object(node_markers, "_write_raw_output_marker", new=AsyncMock(side_effect=asyncio.CancelledError())),
         pytest.raises(asyncio.CancelledError),
     ):
         await nr._persist_raw_output_marker(
@@ -943,6 +947,13 @@ def test_gate_eval_envelope_falls_back_to_state_output():
     assert envelope["artifacts"] == [{"node_id": "n1", "status": "completed"}]
 
 
+def test_gate_eval_envelope_matching_artifact_without_output_and_no_state_output():
+    state = {"artifacts": [{"node_id": "n1", "status": "completed"}]}
+    envelope = nr._resolve_gate_eval_envelope(state, "n1")
+    assert "output" not in envelope
+    assert envelope["artifacts"] == [{"node_id": "n1", "status": "completed"}]
+
+
 def test_gate_eval_envelope_no_matching_artifact_uses_state():
     state = {"output": {"k": 1}, "artifacts": [{"node_id": "other", "output": {"z": 2}}]}
     envelope = nr._resolve_gate_eval_envelope(state, "n1")
@@ -1017,7 +1028,7 @@ async def test_reject_correction_inner_swallows_db_error(caplog):
 
 async def test_reject_correction_best_effort_dispatches_on_reject():
     inner = AsyncMock()
-    with patch.object(nr, "_dispatch_reject_correction_inner", inner):
+    with patch.object(node_hitl, "_dispatch_reject_correction_inner", inner):
         await nr._dispatch_reject_correction_best_effort(
             {"_run_id": "run-1", "output": {"k": 1}},
             {"action": "rejected"},
@@ -1031,7 +1042,7 @@ async def test_reject_correction_best_effort_dispatches_on_reject():
 
 async def test_reject_correction_best_effort_ignores_non_reject_or_missing_context():
     inner = AsyncMock()
-    with patch.object(nr, "_dispatch_reject_correction_inner", inner):
+    with patch.object(node_hitl, "_dispatch_reject_correction_inner", inner):
         await nr._dispatch_reject_correction_best_effort(
             {"_run_id": "run-1", "output": {"k": 1}},
             {"action": "approved"},
@@ -1625,7 +1636,7 @@ async def test_dispatch_await_completion_polls_until_terminal_then_completes(
     """``await_completion`` true: poll non-terminal statuses, then complete.
 
     The job is fired EXACTLY ONCE — polling must never re-fire it."""
-    monkeypatch.setattr(nr, "_DISPATCH_WAIT_POLL_INTERVAL_SECONDS", 0.001)
+    monkeypatch.setattr(ncs, "_DISPATCH_WAIT_POLL_INTERVAL_SECONDS", 0.001)
     connector = _WaitStubConnector([CIRunStatus.IN_PROGRESS, CIRunStatus.SUCCESS])
     node_def = _dispatch_trigger_node_def(await_completion=True, wait_timeout=5)
     result = await _run_dispatch_node(node_def, connector)
@@ -1652,7 +1663,7 @@ async def test_dispatch_await_terminal_failure_returns_failed_envelope_verbatim(
     never raised — so the graph's own error routing applies, exactly like every
     other connector-node failure. ``error`` and ``substrate_status`` carry the
     substrate's terminal code VERBATIM."""
-    monkeypatch.setattr(nr, "_DISPATCH_WAIT_POLL_INTERVAL_SECONDS", 0.001)
+    monkeypatch.setattr(ncs, "_DISPATCH_WAIT_POLL_INTERVAL_SECONDS", 0.001)
     connector = _WaitStubConnector([failure_status])
     node_def = _dispatch_trigger_node_def(await_completion=True, wait_timeout=5)
     result = await _run_dispatch_node(node_def, connector)
@@ -1674,7 +1685,7 @@ async def test_dispatch_wait_timeout_raises_typed_error_and_fires_trigger_run_ex
     interval is patched to a sub-millisecond value — so the test asserts the
     typed terminal error AND that ``trigger_run`` was called EXACTLY once
     (every status poll is a read, never a re-trigger)."""
-    monkeypatch.setattr(nr, "_DISPATCH_WAIT_POLL_INTERVAL_SECONDS", 0.001)
+    monkeypatch.setattr(ncs, "_DISPATCH_WAIT_POLL_INTERVAL_SECONDS", 0.001)
     connector = _WaitStubConnector([CIRunStatus.IN_PROGRESS])
     node_def = _dispatch_trigger_node_def(await_completion=True, wait_timeout=0.05)
 
@@ -2911,6 +2922,15 @@ def test_format_sandbox_provider_error_no_probe_returns_message_text():
     assert msg == "400: bad timeout"
 
 
+def test_format_sandbox_provider_error_matching_type_without_response_returns_message_text():
+    class _ProviderError(Exception):
+        response = None
+
+    exc = _ProviderError("400: bad timeout")
+    msg = nr._format_sandbox_provider_error(exc, provider_exc_type=_ProviderError)
+    assert msg == "400: bad timeout"
+
+
 def test_format_sandbox_provider_error_truncates_to_max_error_msg():
     exc = RuntimeError("x" * (nr._MAX_ERROR_MSG + 500))
     msg = nr._format_sandbox_provider_error(exc)
@@ -3079,7 +3099,7 @@ async def test_sandbox_success_delivery_marker_persist_failure_is_isolated(caplo
     sandbox.files.get_info = AsyncMock(return_value=MagicMock(size=0))
     with (
         patch("e2b.AsyncSandbox.create", new=AsyncMock(return_value=sandbox)),
-        patch.object(nr, "_persist_raw_output_marker", new=AsyncMock(side_effect=RuntimeError("marker db down"))),
+        patch.object(node_markers, "_persist_raw_output_marker", new=AsyncMock(side_effect=RuntimeError("marker db down"))),
         caplog.at_level(logging.ERROR, logger="farna.core.pipeline_engine.node_runner"),
     ):
         result = await fn(_run_state())
@@ -3168,7 +3188,7 @@ async def test_sandbox_command_timeout_kill_failure_still_raises_retryable(caplo
 async def test_sandbox_gate_killswitch_read_failure_fails_open(monkeypatch: pytest.MonkeyPatch, caplog):
     """A settings read failure inside the single-node idempotency gate degrades
     to the safe default (gate enabled) with a warning — dispatch proceeds."""
-    fn = make_sandbox_agent_fn(_sandbox_node_def(delivery_sentinel="ALL DONE"), single_sandbox_node=True)
+    fn = make_sandbox_agent_fn(_sandbox_node_def(delivery_sentinel="ALL DONE"))
 
     def _boom() -> Any:
         raise RuntimeError("settings down")
@@ -3655,7 +3675,7 @@ async def test_sandbox_success_delivery_marker_persist_reraises_cancellation():
     sandbox.files.get_info = AsyncMock(return_value=MagicMock(size=0))
     with (
         patch("e2b.AsyncSandbox.create", new=AsyncMock(return_value=sandbox)),
-        patch.object(nr, "_persist_raw_output_marker", new=AsyncMock(side_effect=asyncio.CancelledError())),
+        patch.object(node_markers, "_persist_raw_output_marker", new=AsyncMock(side_effect=asyncio.CancelledError())),
         pytest.raises(asyncio.CancelledError),
     ):
         await fn(_run_state())
@@ -3881,7 +3901,7 @@ async def test_sandbox_budget_killed_on_timeout_raises_script_budget_killed():
 
     with (
         patch("e2b.AsyncSandbox.create", new=AsyncMock(return_value=sandbox)),
-        patch.object(nr, "_SandboxWatchdog", _PreKilledWatchdog),
+        patch.object(sandbox_execution, "_SandboxWatchdog", _PreKilledWatchdog),
         pytest.raises(ScriptBudgetKilledError, match="exceeded its budget"),
     ):
         await fn(_run_state())
@@ -3972,7 +3992,7 @@ async def test_exec_phase_policy_step_failure_is_never_unbound_local():
     ``watchdog is None`` read.
     """
     state = _exec_phase_state()
-    with patch.object(nr, "_sandbox_apply_runtime_policy", new=AsyncMock(side_effect=ValueError("policy boom"))), pytest.raises(ValueError, match="policy boom"):
+    with patch.object(sandbox_execution, "_sandbox_apply_runtime_policy", new=AsyncMock(side_effect=ValueError("policy boom"))), pytest.raises(ValueError, match="policy boom"):
         await _run_exec_phase(state)
     # The guard was never reached, so nothing was published for the command.
     assert state.script_lease_claimed is False
@@ -3993,8 +4013,8 @@ async def test_exec_phase_runtime_build_failure_surfaces_its_own_cause():
     with (
         # Let the policy step succeed so the failure lands on the runtime build
         # (the other pre-watchdog step) rather than on the policy phase.
-        patch.object(nr, "_sandbox_apply_runtime_policy", new=AsyncMock(return_value=None)),
-        patch.object(nr, "_sandbox_build_exec_runtime", new=MagicMock(side_effect=ValueError("stall detector boom"))),
+        patch.object(sandbox_execution, "_sandbox_apply_runtime_policy", new=AsyncMock(return_value=None)),
+        patch.object(sandbox_execution, "_sandbox_build_exec_runtime", new=MagicMock(side_effect=ValueError("stall detector boom"))),
         pytest.raises(ValueError, match="stall detector boom") as exc_info,
     ):
         await _run_exec_phase(state)

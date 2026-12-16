@@ -6,12 +6,12 @@
     "lines": 1842
   },
   "frontend/src/views/ParameterSchemasView.vue": {
-    "lines": 1226
+    "lines": 1224
   },
   "frontend/src/views/PipelineEditorView.vue": {
-    "lines": 6715
+    "lines": 6681
   },
   "frontend/src/views/RunDetailView.vue": {
-    "lines": 2574
+    "lines": 2572
   }
 }

@@ -310,7 +310,7 @@ The baseline (ceiling) for each integration type is defined in a static map in `
 
 Registered LLM provider wrappers. Agents bind to a model backend at pipeline-save time; `model_id` is resolved from `PipelineSnapshot.model_backend_pins_json` at run time – not the live entity – ensuring consistency across pauses/resumes.
 
-Model backends stay first-class for Runner nodes too (ADR 029): D6 (FAR-592) ships per-agent runner bindings, which decrypt the referenced Model Backend at provision time and inject its value as an env var into the workspace (`profile/host credentials < runner bindings < node env_vars_extra`; see Per-agent runner bindings below). Bindings add per-agent Model Backend credentials; the standing profile/host credentials are still injected for non-script sandbox modes, so bindings are not a replacement for them.
+Model backends stay first-class for Runner nodes too (ADR 029): D6 (FAR-592) ships per-agent runner bindings, which resolve the referenced Model Backend at provision time and keep its value host-side in the egress broker behind the per-run token (`FARNA_CONTROL_EGRESS_BROKER_TOKEN`) — never in the workspace env, mounted files or visible configuration. The container's OpenCode config points its provider at the control-plane broker proxy with the opaque token; the broker verifies the token and injects the provider credential on the outbound request (see Per-agent runner bindings below).
 
 | Provider | Status |
 |----------|--------|
@@ -377,7 +377,7 @@ The Bundled Runner is the self-hosted default Runner packaging: a first-party `g
 - **Native launcher and the workspace bridge (FAR-3050)** – a compose install gets `modulo-runner-workspace` from the overlay, but the desktop/native launcher owns its Docker engine directly, so nothing created it there and the first `sandbox_agent` run on a fresh install failed at container create with `network modulo-runner-workspace not found` (recorded as an opaque `harness.unknown` run failure). `farna/core/bundled_runner/workspace_network.py` closes that gap: the launcher boot inspects the engine and creates the bridge only when it is genuinely absent (typed `networks` API, idempotent, `present` is a no-op, a 409 create race re-inspects and counts as present), and a create the engine rejects is reported. It never fails the boot – a missing/stopped engine is `not_applicable`/`unreachable`, which is logged and reported by `farna-control doctor` (`runner-network`), where a REACHABLE engine with a missing bridge FAILS the check. An endpoint that refuses `/networks/*` (the filtered socket proxy) is reported as `unreachable`, never treated as "absent", so the ensure can never try to manage networks through a proxy that denies them.
 - **Orphan reconciler (`runner_reconciler.py`, system cron every 5 min)** – leak repair without WorkspaceLease: lists labelled workspace containers (machine-scoped by the deployment-identity label), cross-references active runs (fail-safe: ANY cross-reference error aborts the sweep destroying nothing and emits `runner.reconciler.sweep_aborted`), destroys orphans older than the 5-min grace period with a destroy-path false-positive re-check (`runner.reconciler.suspected_false_positive` is the D4 rollback signal), applies the 24h max-lifetime backstop regardless of run state (`runner.workspace.reclaimed_max_lifetime`), and runs in a LOG-ONLY soak mode until `RUNNER_RECONCILER_DESTROY_ENABLED=true`. Liveness rides the shared sweep-stats contract (`saq:cron:stats:runner_workspace_reconcile`), surfaced as the advisory `runner_workspace_reconcile` check on `/healthz/ready`.
 - **Seeded Environment Profile "Bundled Runner (Docker)"** – provider `runner_docker`, a release-baked digest constant (`farna/db/bundled_runner_template.py`; the committed default is the all-zero placeholder, and `release-unified.yml` rewrites it in the CI checkout to the published `runner-opencode` manifest digest before the all-in-one/backend images are built, gated by `scripts/check_released_runner_image_ref.py`), hardening + network preset, and `persistence_policy` LOCKED to `ephemeral` (CRUD validator rejects `retained`/`cache` for `runner_docker`, dispatch re-checks). Seeded per org at org-creation (the first tenant org is also re-seeded idempotently at API boot); re-seeding never rewrites an existing row, so a template change surfaces as drift. Template drift is computed live against the shipped constants (`template_drift_status`) – divergent rows surface "shipped template updated - apply" (D5 UI) instead of being silently re-applied. The apply refreshes the reference only while the template still owns it (empty, the placeholder, or a first-party runner reference at any digest, and only when the shipped constant is a real release pin); an operator-set reference in another repository survives and is not reported as drift.
-- **Docker-marked acceptance suite** – `backend/tests/docker/` (marker `docker`, run explicitly with `pytest -m docker`; `FARNA_CONTROL_RUNNER_DIND_TESTS=1` opts into the dind engine-kill strip) verifies hardening, streaming live output, container/engine kill classifying retryable (never `ExecResult(0)`), destroy, reconciler orphan destroy + active-run spare, and the proxy allowlist matrix with the runtime completeness assertion (the exercise must trigger no proxy rejection). CI/compose wiring of this suite plus the GHCR publish job's remaining image scans (structure test, trivy/grype gates, cosign/SBOM) is the D4 GA/CI follow-up item; the runner digest is baked at release time and gated by `scripts/check_released_runner_image_ref.py`.
+- **Docker-marked acceptance suite** – `backend/tests/docker/` (marker `docker`, run explicitly with `pytest -m docker`; `FARNA_CONTROL_RUNNER_DIND_TESTS=1` opts into the dind engine-kill strip) verifies hardening, streaming live output, container/engine kill classifying retryable (never `ExecResult(0)`), destroy, reconciler orphan destroy + active-run spare, and the proxy allowlist matrix with the runtime completeness assertion (the exercise must trigger no proxy rejection). CI/compose wiring of this suite plus the GHCR publish job's remaining image scans (structure test, trivy/grype gates, cosign/SBOM) is the D4 v1/CI follow-up item; the runner digest is baked at release time and gated by `scripts/check_released_runner_image_ref.py`.
 
 ### Auth System (`farna/auth/`)
 
@@ -691,7 +691,7 @@ hiccup must never become a dispatch outage.
   pre-D8 count population above (no advisory lock, no lock_timeout,
   `enforced_cap` semantics; absent key = no gate), the legacy
   `_uuid_to_lock_keys` keyspace on the resume path, and NO HITL tombstone.
-  The flag is short-lived (removed at GA).
+  The flag is short-lived (removed at v1).
 - **HITL boundary (flag ON):** at interrupt handling, before the run enters
   `awaiting_human`, any remaining NON-FENCE dispatch marker becomes the
   `{"state": "cleared_at_hitl"}` tombstone: capacity-neutral (the count is
@@ -806,11 +806,11 @@ Every table carries `organisation_id`. Row-Level Security is enforced via `SET L
 
 ### Per-agent runner bindings (Model Backends, FAR-592 / D6)
 
-Model Backend credentials are configure-once-reuse-everywhere: an agent declares **runner bindings** (`agent_runner_bindings`, org-scoped table behind `rls_org_isolation` + RLS grants) of the shape `{model_backend, target_env_var, source_field}`. At provision time, in the runner dispatch path, a fresh short-lived `ModelBackendHub` resolves ONLY the referenced backends, decrypts via the secrets backend, injects `target_env_var = <decrypted source_field value>` into the container/workspace env, and is explicitly disposed. Precedence is deliberate and preserved: profile secrets < runner bindings < node `env_vars_extra` – the NODE wins (the PR Reviewer's `GITHUB_TOKEN` override keeps working).
+Model Backend credentials are configure-once-reuse-everywhere: an agent declares **runner bindings** (`agent_runner_bindings`, org-scoped table behind `rls_org_isolation` + RLS grants) of the shape `{model_backend, target_env_var, source_field}`. At provision time, in the runner dispatch path, a fresh short-lived `ModelBackendHub` resolves ONLY the referenced backends, decrypts via the secrets backend, seals the credential into the per-run egress broker token, and is explicitly disposed. Node `env_vars_extra` still merges last and the node still wins for non-provider variables (the PR Reviewer's `GITHUB_TOKEN` override keeps working). The job container never receives the provider credential itself: it receives only the short-lived, audience-bound, run-scoped broker token. Bindings whose target env var has no mediated provider endpoint, and runner bindings on script-mode sandboxes, are refused with `egress.broker_binding_unsupported` rather than silently dropped.
 
-Tier applicability: bindings inject on container/workspace tiers; the Local (host-subprocess) provider refuses at provision time (typed error, `sandbox.tier_refused`) unless the profile's `config_json.allow_runner_env_bindings` is set. Resolution failure is a first-class retryable error (`sandbox.binding_resolution`) whose rate is the D6 rollback trigger. The refusal is terminal end-to-end: the runtime retry/compensation machinery treats `SandboxTierRefusedError` as never-retryable, the executor's run-level handler terminal-fails it directly (before the transient requeue machinery), and the pipeline `retry_policy` gate is skipped for it – a deterministic refusal is only ever resolved by reconfiguration, never by re-dispatch. Bindings accept **org-visible backends only** (`visibility = 'org'`): a save referencing a missing or team-visible backend is rejected with 400 ("bindings accept org-visible backends only"); team-visible backends are a share surface, not a credential source for another agent. Loading a provided-but-unresolvable environment profile also fails CLOSED (refusal) rather than defaulting to the open tier.
+Tier applicability: bindings resolve on container/workspace tiers (the credential stays host-side on the egress broker); the Local (host-subprocess) provider refuses at provision time (typed error, `sandbox.tier_refused`) unless the profile's `config_json.allow_runner_env_bindings` is set. Resolution failure is a first-class retryable error (`sandbox.binding_resolution`) whose rate is the D6 rollback trigger. The refusal is terminal end-to-end: the runtime retry/compensation machinery treats `SandboxTierRefusedError` as never-retryable, the executor's run-level handler terminal-fails it directly (before the transient requeue machinery), and the pipeline `retry_policy` gate is skipped for it – a deterministic refusal is only ever resolved by reconfiguration, never by re-dispatch. Bindings accept **org-visible backends only** (`visibility = 'org'`): a save referencing a missing or team-visible backend is rejected with 400 ("bindings accept org-visible backends only"); team-visible backends are a share surface, not a credential source for another agent. Loading a provided-but-unresolvable environment profile also fails CLOSED (refusal) rather than defaulting to the open tier.
 
-The posture for injected values (distinguish from the FAR-296 per-run minted key): the value IS a standing user-configured credential readable by the agent's own code – that is the feature's purpose. Mitigations: bindings may never target a Farna Control-reserved var (`RESERVED_ENV_VARS` + `FARNA_CONTROL_*` / `GIT_*` – a tested, named denylist; the denylist limitation documented), every injection is audit-logged without values, save-time validation covers name shape/uniqueness/source-field surface, and manage endpoints sit behind the elevated `model_backend.binding.manage` permission. Docs recommend a dedicated restricted runner key per backend. Related org-secret machinery (`env_vars`, `{{ secrets.* }}`, `env_vars_extra`) stays the org-secret alternative; D6 serves per-agent Model-Backend credentials – a different source, not a replacement.
+The posture for bound values (distinguish from the FAR-296 per-run minted key): the value is a standing user-configured provider credential retained host-side on the egress broker and injected by the control-plane proxy route after token verification — it is not readable by the job container. Mitigations: bindings may never target a Farna Control-reserved var (`RESERVED_ENV_VARS` + `FARNA_CONTROL_*` / `GIT_*` – a tested, named denylist; the denylist limitation documented), every resolution is audit-logged without values, save-time validation covers name shape/uniqueness/source-field surface, and manage endpoints sit behind the elevated `model_backend.binding.manage` permission. Docs recommend a dedicated restricted runner key per backend. Related org-secret machinery (`env_vars`, `{{ secrets.* }}`, `env_vars_extra`) stays the org-secret alternative; D6 serves per-agent Model-Backend credentials – a different source, not a replacement.
 
 ## Authentication & Authorization
 
@@ -1082,7 +1082,7 @@ non-production use.
 
 Hosted Ubicloud runners (ubicloud-standard-2). Workflows:
 - Lint, type-check, unit test, frontend build, audit, and WCAG contrast test on every push
-- Containers are built once and published to ghcr.io from `main` (a short-SHA tag plus `:latest`) or, on a release `cut` / `recut`, with versioned tags (`release-unified.yml`). Every GHCR push is gated by image smoke checks (for example `import farna` and `nginx -t`); the release path also checks `opencode --version` on the runner image. The publish path does not yet scan the built image - the trivy/grype image gates and cosign/SBOM attest are the D4 GA/CI follow-up item noted above (the Bundled Runner digest is baked at release time and gated by `scripts/check_released_runner_image_ref.py`). CI's Trivy check is a filesystem scan of the repository (dependency CVEs + misconfigurations), not a scan of the built images
+- Containers are built once and published to ghcr.io from `main` (a short-SHA tag plus `:latest`) or, on a release `cut` / `recut`, with versioned tags (`release-unified.yml`). Every GHCR push is gated by image smoke checks (for example `import farna` and `nginx -t`); the release path also checks `opencode --version` on the runner image. The publish path does not yet scan the built image - the trivy/grype image gates and cosign/SBOM attest are the D4 v1/CI follow-up item noted above (the Bundled Runner digest is baked at release time and gated by `scripts/check_released_runner_image_ref.py`). CI's Trivy check is a filesystem scan of the repository (dependency CVEs + misconfigurations), not a scan of the built images
 - Staging smoke, WCAG, and regression suites share one dependency/browser setup while retaining separate result artifacts
 - Release: Unified Pipeline (`.github/workflows/release-unified.yml`) owns `cut` / `recut` / `promote` / `dry-run`; it is `workflow_dispatch`-only and semver-driven. The promote path owns stable image and Helm publication; see `docs/release-process.md`
 
@@ -1100,6 +1100,14 @@ OpenTelemetry-native. Default exporter: stdout JSON. Configurable OTLP/**HTTP** 
 - [Public Launch Checklist](./public-launch-checklist.md) – production readiness verification
 
 ---
+
+## Design notes
+
+Detailed design notes for cross-cutting work live under `docs/design/`:
+
+- [E2B Provider-Conformance Rewire](design/e2b-provider-conformance-rewire.md) - inventory and flag-gated plan for moving the E2B managed-sandbox dispatch onto the RuntimeProvider contract (FAR-1050); slices R4 to R6 shipped and retired the flag
+- [Execution Graph Composition](design/execution-graph-composition.md) - execution-graph composition ergonomics: routing and branching, fan-out/fan-in, conditional transitions, HITL as a step, and node-level tool and context scoping (FAR-402)
+- [Feature Enablement](design/feature-enablement.md) - feature enablement and personal sidebar visibility: the enablement model, the admin and personal Features pages, disabled-state copy, and the demo treatment (FAR-3310)
 
 ## Architecture Decision Records
 
@@ -1142,11 +1150,12 @@ CI and pre-commit `lint-imports` command reads that file directly; there is no p
 module manifest or graph scanner. The contracts are an incremental ratchet over the
 current modular monolith, not a claim that the package has already been fully split.
 
-The nine current contracts are deliberately small and green against the existing tree:
+The twelve current contracts are deliberately small and green against the existing tree:
 
 | Contract name | Source | Forbidden or protected surface |
 |---|---|---|
 | API layer uses pipeline_engine, not LangGraph directly | `farna.api` | `langgraph` |
+| Run lifecycle table is a dependency-free leaf | `farna.lifecycle` | `farna` |
 | Connectors layer is independent of API | `farna.connectors` | `farna.api`, `farna.auth` |
 | Core is zero-coupled to modulo-cloud | `farna.core`, `farna.api`, `farna.connectors` | `modulo_cloud` |
 | OTel bridge does not import core business logic | `farna.otel_bridge` | selected `farna.core` packages |
@@ -1155,6 +1164,23 @@ The nine current contracts are deliberately small and green against the existing
 | Connectors don't reach into core | `farna.connectors` | `farna.core` |
 | Concrete runtime providers are only imported inside `core/runtime_provider` | `farna` | concrete runtime-provider modules |
 | Shared utility package has an explicit consumer boundary | selected top-level packages | `farna.util`, imported only by listed consumers |
+| Core controller imports no adapter (ARCH-01) | `farna.core` | `farna.adapters` (direct and indirect; zero exceptions) |
+| Concrete adapters are imported only by the composition root (ARCH-01) | protected package | `farna.adapters`, imported only by `farna.composition_root` |
+
+## Reference stack ports and adapters
+
+The Beta reference stack splits each layer above the core controller into a port
+contract (`backend/src/farna/ports/`), a concrete adapter (`backend/src/farna/adapters/`)
+and a composition root (`backend/src/farna/composition_root/`). The core controller
+(`backend/src/farna/core/controller/`) decides binding eligibility with
+`decide_binding(manifest, probe, ...)`: it reads the manifest port, contract version
+and declared capabilities plus the probe's observed capabilities, fail-closes on
+missing required capabilities or probe/manifest mismatches, and records missing
+optional capabilities as named deltas. It never reads adapter identity, and the
+architecture suite's identity scanner rejects identity tokens in the core controller
+package. `backend/src/farna/composition_root/execution_environment.py` is the only
+importer of the execution-environment adapter and evaluates the sandbox-test
+binding through that core decision before provisioning.
 
 ### Boundary exceptions
 

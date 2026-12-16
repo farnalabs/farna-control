@@ -291,7 +291,7 @@ async def _add_user(url: str, email: str, password: str, as_admin: bool) -> str:
     """Create the user via the promoted boot-seeder path; --admin fixes the role.
 
     The role REPORTED is the membership role actually stored after seeding —
-    the seeder special-cases admin/admin@modulo.run to admin even without
+    the seeder special-cases admin/admin@farna.dev to admin even without
     ``--admin`` (and makes the FIRST human on an empty install admin +
     system admin regardless of email, FAR-348), so the flag alone must never
     decide the printed role.

@@ -72,6 +72,8 @@ from farna.db.models.notification_delivery import NotificationDeliveryLog
 from farna.db.models.notification_endpoint import NotificationEndpoint
 from farna.db.models.oauth_client import OAuthClient
 from farna.db.models.oauth_token import OAuthAuthorizationCode, OAuthTokenFamily
+from farna.db.models.observation_capture import ObservationCapture
+from farna.db.models.onboarding_dismissal import OnboardingDismissal
 from farna.db.models.onboarding_progress import OnboardingProgress
 from farna.db.models.org_membership import OrgMembership
 from farna.db.models.organisation import Organisation
@@ -96,6 +98,7 @@ from farna.db.models.run_node_outputs import RunNodeOutput
 from farna.db.models.runner_probe_cache import RunnerProbeCache
 from farna.db.models.scheduled_report import ScheduledReport
 from farna.db.models.schema import Schema, SchemaFolder, SchemaVersion
+from farna.db.models.schema_release import SCHEMA_RELEASE_ROW_ID, SchemaRelease
 from farna.db.models.secret import Secret
 from farna.db.models.snapshot_schema_pin import SnapshotSchemaPin
 from farna.db.models.spend_anomaly import SpendAnomaly
@@ -125,6 +128,7 @@ from farna.db.models.web_vital_event import WebVitalEvent
 from farna.db.models.webhook import WebhookDedupHash, WebhookPayload
 
 __all__ = [
+    "SCHEMA_RELEASE_ROW_ID",
     "Account",
     "Agent",
     "AgentRunnerBinding",
@@ -186,6 +190,8 @@ __all__ = [
     "OAuthAuthorizationCode",
     "OAuthClient",
     "OAuthTokenFamily",
+    "ObservationCapture",
+    "OnboardingDismissal",
     "OnboardingProgress",
     "OptimisticLockError",
     "OrgApiKey",
@@ -215,6 +221,7 @@ __all__ = [
     "ScheduledReport",
     "Schema",
     "SchemaFolder",
+    "SchemaRelease",
     "SchemaVersion",
     "Secret",
     "SnapshotSchemaPin",

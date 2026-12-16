@@ -2928,7 +2928,7 @@ async def _interrupt_payload(gate_config: dict[str, Any]) -> dict[str, Any]:
 
     node_fn = make_hitl_review_fn(gate_config)
     with (
-        patch("farna.core.pipeline_engine.node_runner.interrupt", side_effect=_raise_interrupt),
+        patch("farna.core.pipeline_engine.node_hitl.interrupt", side_effect=_raise_interrupt),
         pytest.raises(GraphInterrupt) as exc_info,
     ):
         await node_fn({"artifacts": [], "_hitl_reviews": []})

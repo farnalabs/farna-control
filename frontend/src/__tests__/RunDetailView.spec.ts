@@ -8,6 +8,7 @@ import { resetHitlReviewState } from '../composables/useHitlReviewState'
 
 let mockRunStatus = 'complete'
 let mockErrorCode: string | null = null
+let mockOutputsJson: Record<string, unknown> | null = null
 let mockModelBackends: { items: Array<{ has_credentials: boolean }> } | null = null
 let mockInputPayload: Record<string, unknown> | null = null
 let mockTriggerActor: string | null = null
@@ -32,6 +33,13 @@ let mockEnrichment: { items?: Array<Record<string, unknown>> } | null = null
 let mockEnrichmentError: unknown = undefined
 let mockEnrichmentThrow = false
 let mockEnrichmentDeferred: Promise<{ data: unknown; error: unknown }> | null = null
+// FAR-3213: the run-detail evidence-pack export endpoints. A test sets one to
+// seed a success body, an error body or a specific HTTP status.
+let mockEvidencePackResponse: { data: unknown; error?: unknown; response?: unknown } = { data: null, error: undefined }
+let mockEvidenceKeyResponse: { data: unknown; error?: unknown; response?: unknown } = { data: null, error: undefined }
+// FAR-3213: the org role the mocked access token carries. The evidence-pack
+// export controls are admin-only, so a test flips this to 'admin'.
+const sessionRole = vi.hoisted(() => ({ role: 'operator' }))
 
 vi.mock('../lib/api/client', () => {
   const mockPost = vi.fn().mockImplementation((url: string) => {
@@ -94,7 +102,7 @@ vi.mock('../lib/api/client', () => {
         if (url === '/api/v1/runs/{run_id}/io') {
           return Promise.resolve({
             data: {
-              outputs_json: { 'node-a': { input: { q: 'hello' }, output: 'response' } },
+              outputs_json: mockOutputsJson ?? { 'node-a': { input: { q: 'hello' }, output: 'response' } },
               input_payload: mockInputPayload,
               node_labels: mockNodeLabels,
               node_telemetry: {
@@ -126,11 +134,17 @@ vi.mock('../lib/api/client', () => {
           if (mockEnrichment) return Promise.resolve({ data: mockEnrichment, error: undefined })
           return Promise.resolve({ data: null, error: undefined })
         }
+        if (url === '/api/v1/admin/audit/evidence-pack') {
+          return Promise.resolve(mockEvidencePackResponse)
+        }
+        if (url === '/api/v1/admin/audit/verification-key') {
+          return Promise.resolve(mockEvidenceKeyResponse)
+        }
         return Promise.resolve({ data: null, error: undefined })
       }),
       POST: mockPost
     },
-    getAccessToken: vi.fn().mockReturnValue(`h.${btoa(JSON.stringify({ org_role: 'operator' }))}.s`)
+    getAccessToken: vi.fn().mockImplementation(() => `h.${btoa(JSON.stringify({ org_role: sessionRole.role }))}.s`)
   }
 })
 
@@ -188,6 +202,7 @@ describe('RunDetailView', () => {
     vi.clearAllMocks()
     mockRunStatus = 'complete'
     mockErrorCode = null
+    mockOutputsJson = null
     mockModelBackends = null
     mockInputPayload = null
     mockTriggerActor = null
@@ -210,6 +225,9 @@ describe('RunDetailView', () => {
     mockEnrichmentError = undefined
     mockEnrichmentThrow = false
     mockEnrichmentDeferred = null
+    mockEvidencePackResponse = { data: null, error: undefined }
+    mockEvidenceKeyResponse = { data: null, error: undefined }
+    sessionRole.role = 'operator'
   })
 
   afterEach(() => {
@@ -238,6 +256,60 @@ describe('RunDetailView', () => {
     await flushPromises()
     expect(wrapper.exists()).toBe(true)
     expect(wrapper.text()).toContain('Run Detail')
+    wrapper.unmount()
+  })
+
+  it('links to the output diff prefilled with this run id (FAR-3434)', async () => {
+    router.push('/runs/test-run-id')
+    await router.isReady()
+    const wrapper = createWrapper()
+    await nextTick()
+    await flushPromises()
+    const link = wrapper.find('[data-testid="run-detail-compare-output"]')
+    expect(link.exists()).toBe(true)
+    expect(link.attributes('href')).toBe('/runs/diff?run_a=test-run-id')
+    expect(link.text()).toBe('Compare output')
+    wrapper.unmount()
+  })
+
+  it('shows the compare-output link to a viewer with run read access (FAR-3434)', async () => {
+    sessionRole.role = 'viewer'
+    router.push('/runs/test-run-id')
+    await router.isReady()
+    const wrapper = createWrapper()
+    await nextTick()
+    await flushPromises()
+    const link = wrapper.find('[data-testid="run-detail-compare-output"]')
+    expect(link.exists()).toBe(true)
+    expect(link.attributes('href')).toBe('/runs/diff?run_a=test-run-id')
+    wrapper.unmount()
+  })
+
+  it('surfaces the enforced-versus-advisory forge check state (FAR-2916)', async () => {
+    mockOutputsJson = {
+      'publish-failure': {
+        check: { context: 'farna-control/verdict', state: 'failure' },
+        enforcement: {
+          context: 'farna-control/verdict',
+          branch: 'main',
+          protected: true,
+          status_checks_required: true,
+          enforced: false,
+          state: 'advisory',
+          reason: 'required_by_app_only',
+        },
+      },
+    }
+    router.push('/runs/test-run-id')
+    await router.isReady()
+    const wrapper = createWrapper()
+    await nextTick()
+    await flushPromises()
+
+    const notice = wrapper.find('[data-testid="run-detail-forge-enforcement"]')
+    expect(notice.exists()).toBe(true)
+    expect(notice.attributes('data-forge-enforcement-state')).toBe('app_pinned')
+    expect(wrapper.get('[data-testid="run-detail-forge-enforcement-remediation"]').text()).toContain('farna-control/verdict')
     wrapper.unmount()
   })
 
@@ -4230,3 +4302,222 @@ describe('RunDetailView — live run-event stream wiring (FAR-3134)', () => {
     wrapper.unmount()
   })
 })
+
+describe('evidence-pack export (FAR-3213)', () => {
+    const PACK = {
+      pack_version: '1',
+      manifest: { run_ids: ['test-run-id'] },
+      signature: { algorithm: 'ed25519', value: 'sig' },
+      verification_key: { public_key_pem: 'PEM' },
+      files: {},
+    }
+    const KEY = {
+      algorithm: 'ed25519',
+      public_key_pem: '-----BEGIN PUBLIC KEY-----\nKEY\n-----END PUBLIC KEY-----\n',
+      key_id: 'abc123',
+    }
+
+    let clickedDownloads: string[]
+    let clickSpy: ReturnType<typeof vi.spyOn>
+    let createObjectURLSpy: ReturnType<typeof vi.fn>
+    let revokeObjectURLSpy: ReturnType<typeof vi.fn>
+    const originalCreate = URL.createObjectURL
+    const originalRevoke = URL.revokeObjectURL
+    // A later describe (FAR-3134) replaces the module-level api.GET; restore
+    // the full mock for this block so the evidence endpoints are served.
+    const baseGet = (api.GET as unknown as { getMockImplementation: () => unknown }).getMockImplementation()
+
+    beforeEach(() => {
+      ;(api.GET as unknown as { mockImplementation: (fn: unknown) => void }).mockImplementation(baseGet)
+      clickedDownloads = []
+      createObjectURLSpy = vi.fn(() => 'blob:mock-url')
+      revokeObjectURLSpy = vi.fn()
+      URL.createObjectURL = createObjectURLSpy as unknown as typeof URL.createObjectURL
+      URL.revokeObjectURL = revokeObjectURLSpy as unknown as typeof URL.revokeObjectURL
+      // Record the generated anchor's download name without replacing
+      // document.createElement (which Vue itself relies on for real <a> nodes).
+      clickSpy = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(function (this: HTMLAnchorElement) {
+        clickedDownloads.push(this.download)
+      })
+    })
+
+    afterEach(() => {
+      clickSpy.mockRestore()
+      URL.createObjectURL = originalCreate
+      URL.revokeObjectURL = originalRevoke
+    })
+
+    async function mountForRole(role: string) {
+      sessionRole.role = role
+      router.push('/runs/test-run-id')
+      await router.isReady()
+      const wrapper = createWrapper()
+      await nextTick()
+      await flushPromises()
+      return wrapper
+    }
+
+    it('offers no export controls to a non-admin role', async () => {
+      const wrapper = await mountForRole('operator')
+      expect(wrapper.find('[data-testid="run-detail-export-evidence-pack"]').exists()).toBe(false)
+      expect(wrapper.find('[data-testid="run-detail-download-verification-key"]').exists()).toBe(false)
+      wrapper.unmount()
+    })
+
+    it('offers an admin both controls', async () => {
+      const wrapper = await mountForRole('admin')
+      expect(wrapper.find('[data-testid="run-detail-export-evidence-pack"]').exists()).toBe(true)
+      expect(wrapper.find('[data-testid="run-detail-download-verification-key"]').exists()).toBe(true)
+      wrapper.unmount()
+    })
+
+    it('mounts both live regions empty on first render (WCAG 4.1.3)', async () => {
+      // Both regions must already be in the DOM before any action, otherwise a
+      // text change would never be announced. The polite region is a native
+      // <output> (implicit status role, SonarCloud Web:S6819); the error
+      // region is an assertive alert.
+      const wrapper = await mountForRole('admin')
+
+      const status = wrapper.find('[data-testid="run-detail-evidence-export-message"]')
+      const error = wrapper.find('[data-testid="run-detail-evidence-export-error"]')
+      expect(status.exists()).toBe(true)
+      expect(error.exists()).toBe(true)
+      expect(status.text()).toBe('')
+      expect(error.text()).toBe('')
+
+      // <output> carries the status role implicitly, so no explicit role attr.
+      expect(status.element.tagName).toBe('OUTPUT')
+      expect(status.attributes('role')).toBeUndefined()
+      expect(status.attributes('aria-live')).toBe('polite')
+      expect(error.attributes('role')).toBe('alert')
+      expect(error.attributes('aria-live')).toBe('assertive')
+      wrapper.unmount()
+    })
+
+    it('disables both controls while either operation is in flight', async () => {
+      const wrapper = await mountForRole('admin')
+      let resolvePack: (value: unknown) => void = () => {}
+      const deferred = new Promise((resolve) => {
+        resolvePack = resolve
+      })
+      const getMock = api.GET as unknown as { mockImplementation: (fn: unknown) => void }
+      getMock.mockImplementation((url: string) => {
+        if (url === '/api/v1/admin/audit/evidence-pack') return deferred
+        return Promise.resolve({ data: null, error: undefined })
+      })
+
+      await wrapper.find('[data-testid="run-detail-export-evidence-pack"]').trigger('click')
+      await nextTick()
+
+      const exportBtn = () => wrapper.find('[data-testid="run-detail-export-evidence-pack"]')
+      const keyBtn = () => wrapper.find('[data-testid="run-detail-download-verification-key"]')
+      expect(exportBtn().attributes('disabled')).toBeDefined()
+      expect(keyBtn().attributes('disabled')).toBeDefined()
+
+      resolvePack({ data: PACK, error: undefined })
+      await flushPromises()
+      expect(exportBtn().attributes('disabled')).toBeUndefined()
+      expect(keyBtn().attributes('disabled')).toBeUndefined()
+      wrapper.unmount()
+    })
+
+    it('exports the run pack as pack.json with the run id', async () => {
+      mockEvidencePackResponse = { data: PACK, error: undefined }
+      const wrapper = await mountForRole('admin')
+
+      await wrapper.find('[data-testid="run-detail-export-evidence-pack"]').trigger('click')
+      await flushPromises()
+
+      const getMock = vi.mocked(api.GET as unknown as (url: string, init?: unknown) => unknown)
+      const packCall = getMock.mock.calls.find((call) => call[0] === '/api/v1/admin/audit/evidence-pack')
+      expect(packCall).toBeTruthy()
+      const init = packCall![1] as { params: { query: { run_id: string } } }
+      expect(init.params.query.run_id).toBe('test-run-id')
+
+      expect(clickedDownloads).toStrictEqual(['pack.json'])
+      expect(clickSpy).toHaveBeenCalledTimes(1)
+      expect(revokeObjectURLSpy).toHaveBeenCalledWith('blob:mock-url')
+      const blob = createObjectURLSpy.mock.calls[0][0] as Blob
+      const parsed = JSON.parse(await blob.text())
+      expect(parsed.pack_version).toBe('1')
+      expect(parsed.manifest.run_ids).toStrictEqual(['test-run-id'])
+      expect(wrapper.find('[data-testid="run-detail-evidence-export-message"]').text()).toContain('Evidence pack downloaded')
+      expect(wrapper.find('[data-testid="run-detail-evidence-export-error"]').text()).toBe('')
+      wrapper.unmount()
+    })
+
+    it('downloads the verification key as verification-key.pem', async () => {
+      mockEvidenceKeyResponse = { data: KEY, error: undefined }
+      const wrapper = await mountForRole('admin')
+
+      await wrapper.find('[data-testid="run-detail-download-verification-key"]').trigger('click')
+      await flushPromises()
+
+      expect(clickedDownloads).toStrictEqual(['verification-key.pem'])
+      expect(clickSpy).toHaveBeenCalledTimes(1)
+      const blob = createObjectURLSpy.mock.calls[0][0] as Blob
+      expect(await blob.text()).toBe(KEY.public_key_pem)
+      expect(wrapper.find('[data-testid="run-detail-evidence-export-message"]').text()).toContain('Verification key downloaded')
+      expect(wrapper.find('[data-testid="run-detail-evidence-export-error"]').text()).toBe('')
+      wrapper.unmount()
+    })
+
+    it('shows the no-signing-key message when the export answers a signing 503', async () => {
+      mockEvidencePackResponse = {
+        data: null,
+        error: { detail: 'No evidence signing key configured — set FARNA_CONTROL_EVIDENCE_SIGNING_KEY.' },
+        response: { status: 503 },
+      }
+      const wrapper = await mountForRole('admin')
+
+      await wrapper.find('[data-testid="run-detail-export-evidence-pack"]').trigger('click')
+      await flushPromises()
+
+      const message = wrapper.find('[data-testid="run-detail-evidence-export-error"]')
+      expect(message.text()).toContain('no evidence signing key configured')
+      expect(wrapper.find('[data-testid="run-detail-evidence-export-message"]').text()).toBe('')
+      expect(createObjectURLSpy).not.toHaveBeenCalled()
+      wrapper.unmount()
+    })
+
+    it('shows the unavailable message when the export answers a database 503', async () => {
+      mockEvidencePackResponse = {
+        data: null,
+        error: { detail: 'Database connection failed. Please try again.' },
+        response: { status: 503 },
+      }
+      const wrapper = await mountForRole('admin')
+
+      await wrapper.find('[data-testid="run-detail-export-evidence-pack"]').trigger('click')
+      await flushPromises()
+
+      const message = wrapper.find('[data-testid="run-detail-evidence-export-error"]')
+      expect(message.text()).toContain('temporarily unavailable')
+      expect(message.text()).not.toContain('signing key')
+      wrapper.unmount()
+    })
+
+    it('shows the run-not-found message when the export answers 404', async () => {
+      mockEvidencePackResponse = { data: null, error: { detail: 'missing' }, response: { status: 404 } }
+      const wrapper = await mountForRole('admin')
+
+      await wrapper.find('[data-testid="run-detail-export-evidence-pack"]').trigger('click')
+      await flushPromises()
+
+      expect(wrapper.find('[data-testid="run-detail-evidence-export-error"]').text()).toContain('was not found in your organisation')
+      wrapper.unmount()
+    })
+
+    it('shows the no-signing-key message when the key download answers 404', async () => {
+      mockEvidenceKeyResponse = { data: null, error: { detail: 'no key' }, response: { status: 404 } }
+      const wrapper = await mountForRole('admin')
+
+      await wrapper.find('[data-testid="run-detail-download-verification-key"]').trigger('click')
+      await flushPromises()
+
+      const message = wrapper.find('[data-testid="run-detail-evidence-export-error"]')
+      expect(message.text()).toContain('no evidence signing key configured')
+      expect(createObjectURLSpy).not.toHaveBeenCalled()
+      wrapper.unmount()
+    })
+  })

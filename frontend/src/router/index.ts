@@ -2,7 +2,7 @@ import { formatApiError } from '../lib/api/formatError'
 import { decodeJwtPayload } from '../lib/jwt'
 import { createRouter, createWebHistory } from 'vue-router'
 import { getActivePinia } from 'pinia'
-import { getAccessToken } from '../lib/api/client'
+import { getAccessToken, isDemoSession } from '../lib/api/client'
 import { usePlanStore } from '../stores/planStore'
 import i18n from '../i18n'
 import LoginView from '../views/LoginView.vue'
@@ -12,11 +12,14 @@ import { resolveDemoEntry } from '../lib/api/demo'
 import { fetchSetupStatus } from '../lib/api/setup'
 import {
   decideRoleTierVisibility,
+  featureLockReason,
   hiddenSurfaceWarning,
   roleTierFacts,
+  type LockedRouteReason,
   type RoleTierOutcome,
   type RoleTierPlanFacts,
 } from './roleTierVisibility'
+export type { LockedRouteReason } from './roleTierVisibility'
 
 declare module 'vue-router' {
   interface RouteMeta {
@@ -28,7 +31,7 @@ declare module 'vue-router' {
     requiredEntitlement?: string
     requiredPermissions?: string[]
     featureFlag?: string
-    visibility?: 'public' | 'public_preview' | 'private_preview' | 'in_dev'
+    visibility?: 'public' | 'public_preview' | 'unreleased'
     public?: boolean
     bare?: boolean
     title?: string
@@ -63,7 +66,7 @@ const AgentOutputDiffView = () => import('../views/AgentOutputDiffView.vue')
 const EvidenceView = () => import('../views/EvidenceView.vue')
 const RiskAssessmentView = () => import('../views/RiskAssessmentView.vue')
 const AdminAuditView = () => import('../views/AdminAuditView.vue')
-const AdminFeatureFlagsView = () => import('../views/AdminFeatureFlagsView.vue')
+const AdminFeaturesView = () => import('../views/AdminFeaturesView.vue')
 const AdminPluginsView = () => import('../views/AdminPluginsView.vue')
 const PipelineEditorView = () => import('../views/PipelineEditorView.vue')
 const AgentEditorView = () => import('../views/AgentEditorView.vue')
@@ -82,6 +85,7 @@ const ComplianceEvidenceIndexView = () => import('../views/ComplianceEvidenceInd
 const AdminModelBackendsView = () => import('../views/AdminModelBackendsView.vue')
 const AdminOrgSettingsView = () => import('../views/AdminOrgSettingsView.vue')
 const AdminAirGapView = () => import('../views/AdminAirGapView.vue')
+const AdminUpdateCheckView = () => import('../views/AdminUpdateCheckView.vue')
 const AdminRunRetentionView = () => import('../views/AdminRunRetentionView.vue')
 const NotificationsPage = () => import('../views/NotificationsPage.vue')
 const MyProfileView = () => import('../views/MyProfileView.vue')
@@ -474,9 +478,15 @@ const router = createRouter({
       component: AdminModelBackendsView,
     },
     {
-      path: '/admin/feature-flags',
+      path: '/admin/features',
       name: 'admin-feature-flags',
-      component: AdminFeatureFlagsView,
+      component: AdminFeaturesView,
+    },
+    {
+      // FAR-3346: the old feature-flags page became the Features page; keep
+      // existing deep links working.
+      path: '/admin/feature-flags',
+      redirect: '/admin/features',
     },
     {
       path: '/admin/org',
@@ -489,6 +499,13 @@ const router = createRouter({
       path: '/admin/air-gap',
       name: 'admin-air-gap',
       component: AdminAirGapView,
+    },
+    {
+      // FAR-3137: opt-in version-notification update check. Meta (breadcrumb,
+      // roles) hydrates from the manifest entry like the sibling admin routes.
+      path: '/admin/update-check',
+      name: 'admin-update-check',
+      component: AdminUpdateCheckView,
     },
     {
       path: '/admin/run-retention',
@@ -616,38 +633,38 @@ const router = createRouter({
        path: '/system-maps',
        name: 'system-maps',
        component: SystemMapsView,
-        meta: { visibility: 'private_preview' },
+        meta: { visibility: 'unreleased' },
      },
      {
        path: '/system-maps/:id',
        name: 'system-map-detail',
        component: SystemMapDetailView,
        props: true,
-        meta: { visibility: 'private_preview' },
+        meta: { visibility: 'unreleased' },
      },
      {
        path: '/lifecycle-maps',
        name: 'lifecycle-maps',
        component: () => import('../views/lifecycle-map/LifecycleMapList.vue'),
-       meta: { visibility: 'in_dev' },
+       meta: { visibility: 'unreleased' },
      },
     {
       path: '/lifecycle-maps/:id',
       name: 'lifecycle-map-detail',
       component: () => import('../views/lifecycle-map/LifecycleMapView.vue'),
-      meta: { visibility: 'in_dev' },
+      meta: { visibility: 'unreleased' },
     },
     {
       path: '/lifecycle-maps/:id/editor',
       name: 'lifecycle-map-editor',
       component: () => import('../views/lifecycle-map/LifecycleMapEditorView.vue'),
-      meta: { breadcrumb: 'Lifecycle Map Editor', parent: 'lifecycle-maps', visibility: 'in_dev' },
+      meta: { breadcrumb: 'Lifecycle Map Editor', parent: 'lifecycle-maps', visibility: 'unreleased' },
     },
     {
       path: '/lifecycle-maps/new',
       name: 'lifecycle-map-new',
       redirect: '/lifecycle-maps',
-      meta: { visibility: 'in_dev' },
+      meta: { visibility: 'unreleased' },
     },
     {
       path: '/dev/metrics',
@@ -830,20 +847,30 @@ export type GuardDenial = { name: string } | LockedRouteTarget
  * the locked page shows; the `role` query is only meaningful for `'role'`, so a
  * below-tier lock keeps exactly the URL it had before.
  *
+ * FAR-3298: a flag lock carries the FLAG instead of an entitlement, because a
+ * route whose flag is covered by an ungranted entitlement was already refused
+ * by the entitlement gate — by then the licence is not the reason.
+ *
  * The capability label comes from the manifest breadcrumb (the same string the
  * breadcrumb bar and document title use); the view upgrades it to the
  * translated sidebar label when it can resolve one.
  */
 export function lockedRouteFor(
   to: Parameters<Parameters<typeof router.beforeEach>[0]>[0],
-  reason: 'entitlement' | 'role' | 'system_admin' = 'entitlement',
+  reason: LockedRouteReason = 'entitlement',
 ): LockedRouteTarget {
   const entry = resolveManifestEntry(to)
   const query: Record<string, string> = { from: to.fullPath || to.path || '/' }
   const capability = entry?.breadcrumb
   if (capability) query.capability = capability
-  const entitlement = to.meta?.requiredEntitlement ?? entry?.required_entitlement
-  if (entitlement) query.entitlement = entitlement
+  const isFeatureLock = reason.startsWith('feature_')
+  if (isFeatureLock) {
+    const flag = to.meta?.featureFlag
+    if (flag) query.flag = flag
+  } else {
+    const entitlement = to.meta?.requiredEntitlement ?? entry?.required_entitlement
+    if (entitlement) query.entitlement = entitlement
+  }
   if (reason === 'role') {
     // The roles that would grant access (the manifest list is any-of). Carried
     // as a comma-separated key list so the view can translate each one; omit it
@@ -881,12 +908,17 @@ function planFactsFor(planStore: ReturnType<typeof usePlanStore>): RoleTierPlanF
   return {
     loaded: planStore.loaded,
     devMode: planStore.devMode,
+    isDemoSession: isDemoSession(),
     hasEntitlement: (entitlement) => planStore.hasEntitlement(entitlement),
   }
 }
 
 /** Turn a gate decision into what the navigation guard hands back. */
-function guardResultFor(decision: RoleTierOutcome, to: RouteLocationTarget): GuardDenial | true {
+function guardResultFor(
+  decision: RoleTierOutcome,
+  to: RouteLocationTarget,
+  demoSession = false,
+): GuardDenial | true {
   switch (decision.outcome) {
     case 'allow':
       return true
@@ -897,7 +929,7 @@ function guardResultFor(decision: RoleTierOutcome, to: RouteLocationTarget): Gua
       // (FAR-542 MVP cut), but a silent bounce is indistinguishable from a bug,
       // so the cause is named in the console.
       if (decision.reason === 'hidden_surface') {
-        console.warn(hiddenSurfaceWarning(to.name, to.meta?.visibility))
+        console.warn(hiddenSurfaceWarning(to.name, to.meta?.visibility, demoSession))
       }
       return { name: 'dashboard' }
   }
@@ -941,7 +973,7 @@ export async function enforceRoleTierVisibility(
     decision = decideRoleTierVisibility(facts)
   }
 
-  return guardResultFor(decision, to)
+  return guardResultFor(decision, to, facts.plan?.isDemoSession === true)
 }
 
 // Note: the phantom `variant_batch_compare` feature flag was removed in FAR-926.
@@ -961,8 +993,7 @@ async function enforceManifestGate(
     to.meta?.requiredRoles?.length ||
     to.meta?.requiredPermissions?.length ||
     to.meta?.requiredEntitlement ||
-    to.meta?.visibility === 'private_preview' ||
-    to.meta?.visibility === 'in_dev'
+    to.meta?.visibility === 'unreleased'
   ) {
     return enforceRoleTierVisibility(to, token)
   }
@@ -982,9 +1013,17 @@ async function enforceManifestGate(
 
 /**
  * Enforce a manifest-declared feature flag (FAR-656): a route whose manifest
- * entry carries feature_flag is reachable only while that flag resolves true —
- * a disabled flag redirects to the dashboard. navigation.ts filters the sidebar
- * item on the same flag so nav and route stay consistent.
+ * entry carries feature_flag is reachable only while that flag resolves true.
+ * navigation.ts filters the sidebar item on the same flag so nav and route stay
+ * consistent.
+ *
+ * FAR-3298: a refused navigation lands on the LOCKED page carrying the reason
+ * the flag is off, instead of the silent Dashboard bounce this guard used to
+ * perform. The bounce was not a choice of copy — `featureEnabled` answered
+ * `false` both for a genuinely disabled flag and for a plan request that never
+ * resolved, so any explanation could have been false. `resolveFeatureFlag`
+ * separates the two, so an unresolved plan now lands on its own `unknown` state
+ * (which offers a retry) and a disabled flag names who can lift it.
  */
 async function enforceRouteFeatureFlag(
   to: RouteLocationTarget,
@@ -994,22 +1033,11 @@ async function enforceRouteFeatureFlag(
   if (!planStore.loaded) {
     await planStore.fetchPlan()
   }
-  if (!planStore.featureEnabled(to.meta.featureFlag)) {
-    // FAR-2688 (deliberate): a disabled feature flag keeps the Dashboard
-    // bounce, and says so here rather than inventing copy. `featureEnabled` is
-    // false BOTH when the flag is genuinely off and when the plan payload
-    // never resolved (it reads `orgOverrides[flag] ?? features[flag] ??
-    // false`), so the two states are indistinguishable at this point and any
-    // user-facing explanation could be false during a transient plan failure.
-    // The only flag-gated route (`/admin/notification-delivery`) is filtered
-    // out of the nav while its flag is off, so this is reachable only by a
-    // stale deep link; and no role, purchase or request can grant a flag, so
-    // none of the locked page's three reasons (tier / role / system_admin)
-    // would be true. Explaining it needs an "unknown plan" state separated
-    // from "flag off" first — a separate change, not a generic mechanism here.
-    return { name: 'dashboard' }
-  }
-  return true
+  const resolved = planStore.resolveFeatureFlag(to.meta.featureFlag)
+  if (resolved.enabled) return true
+  // `entitled` cannot reach here; the guard above returns true for it.
+  const reason = resolved.reason === 'entitled' ? 'unknown' : resolved.reason
+  return lockedRouteFor(to, featureLockReason(reason))
 }
 
 /**

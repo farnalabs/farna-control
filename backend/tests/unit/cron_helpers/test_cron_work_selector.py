@@ -220,7 +220,7 @@ class TestTerminalSkipsStampLastFiredAt:
 
     ``fire_due_triggers`` advances ``next_fire_at`` BEFORE the per-item fire job
     runs, so a skip that leaves ``last_fired_at`` stale stays catch-up-eligible:
-    ``_fire_missed_cron_epochs`` re-fires the consumed epoch after the ~960s
+    ``_fire_missed_cron_epochs`` re-fires the consumed epoch after the ~4500s
     marker TTL, producing repeated events (and an extra off-schedule batch once
     capacity frees). Each terminal skip in the selector path must therefore
     stamp ``last_fired_at`` (reusing ``_advance_cron_next_fire_at``).

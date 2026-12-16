@@ -6,11 +6,14 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from fastapi.testclient import TestClient
+from sqlalchemy.exc import IntegrityError
 
 from farna.api.dependencies import _get_engine, get_db_session, get_plan_context
 from farna.api.main import app
+from farna.api.routes.onboarding import _record_dismissal
 from farna.auth.dependencies import get_current_user
 from farna.auth.jwt import AuthenticatedPrincipal
+from farna.db.models.onboarding_dismissal import OnboardingDismissal
 from farna.db.models.onboarding_progress import OnboardingProgress
 from farna.settings import Settings, get_settings
 from tests.unit.api.mock_session import configure_mock_session
@@ -106,6 +109,7 @@ def test_get_status_first_run(client: TestClient, mock_session: AsyncMock) -> No
     with (
         patch("farna.api.routes.onboarding._get_or_create_progress") as mock_get_progress,
         patch("farna.api.routes.onboarding._check_auto_completion") as mock_auto,
+        patch("farna.api.routes.onboarding.read_onboarding_dismissed", new=AsyncMock(return_value=False)),
     ):
         mock_get_progress.return_value = _make_progress()
         mock_auto.return_value = set()
@@ -128,6 +132,7 @@ def test_get_status_with_completed_actions(client: TestClient, mock_session: Asy
     with (
         patch("farna.api.routes.onboarding._get_or_create_progress") as mock_get_progress,
         patch("farna.api.routes.onboarding._check_auto_completion") as mock_auto,
+        patch("farna.api.routes.onboarding.read_onboarding_dismissed", new=AsyncMock(return_value=False)),
     ):
         mock_get_progress.return_value = _make_progress(completed=["login", "add_ai_model"])
         mock_auto.return_value = set()
@@ -146,6 +151,7 @@ def test_get_status_with_auto_detection(client: TestClient, mock_session: AsyncM
     with (
         patch("farna.api.routes.onboarding._get_or_create_progress") as mock_get_progress,
         patch("farna.api.routes.onboarding._check_auto_completion") as mock_auto,
+        patch("farna.api.routes.onboarding.read_onboarding_dismissed", new=AsyncMock(return_value=False)),
     ):
         mock_get_progress.return_value = _make_progress()
         mock_auto.return_value = {"login", "has_pipelines"}
@@ -162,8 +168,9 @@ def test_get_status_dismissed(client: TestClient, mock_session: AsyncMock) -> No
     with (
         patch("farna.api.routes.onboarding._get_or_create_progress") as mock_get_progress,
         patch("farna.api.routes.onboarding._check_auto_completion") as mock_auto,
+        patch("farna.api.routes.onboarding.read_onboarding_dismissed", new=AsyncMock(return_value=True)),
     ):
-        mock_get_progress.return_value = _make_progress(completed=["login"], dismissed=True)
+        mock_get_progress.return_value = _make_progress(completed=["login"])
         mock_auto.return_value = set()
 
         resp = client.get("/api/v1/onboarding/status")
@@ -178,6 +185,7 @@ def test_get_status_skipped_actions(client: TestClient, mock_session: AsyncMock)
     with (
         patch("farna.api.routes.onboarding._get_or_create_progress") as mock_get_progress,
         patch("farna.api.routes.onboarding._check_auto_completion") as mock_auto,
+        patch("farna.api.routes.onboarding.read_onboarding_dismissed", new=AsyncMock(return_value=False)),
     ):
         mock_get_progress.return_value = _make_progress(skipped=["add_ai_model", "create_first_agent"])
         mock_auto.return_value = set()
@@ -263,16 +271,43 @@ def test_mark_action_skip_invalid(client: TestClient) -> None:
 
 
 def test_dismiss_onboarding(client: TestClient, mock_session: AsyncMock) -> None:
-    with patch("farna.api.routes.onboarding._get_or_create_progress") as mock_get_progress:
-        progress = _make_progress()
-        mock_get_progress.return_value = progress
-
+    with patch("farna.api.routes.onboarding._record_dismissal", new=AsyncMock()) as mock_record:
         resp = client.post("/api/v1/onboarding/dismiss")
 
     assert resp.status_code == 200
     data = resp.json()
     assert data["dismissed"] is True
-    assert progress.dismissed is True
+    mock_record.assert_awaited_once_with(mock_session, _ORG_ID, _USER_ID)
+
+
+async def test_record_dismissal_inserts_the_caller_row(mock_session: AsyncMock) -> None:
+    await _record_dismissal(mock_session, _ORG_ID, _USER_ID)
+
+    mock_session.add.assert_called_once()
+    inserted = mock_session.add.call_args.args[0]
+    assert isinstance(inserted, OnboardingDismissal)
+    assert inserted.organisation_id == _ORG_ID
+    assert inserted.account_id == _USER_ID
+    mock_session.flush.assert_awaited_once()
+
+
+async def test_record_dismissal_recovers_from_a_concurrent_unique_violation(mock_session: AsyncMock) -> None:
+    mock_session.flush = AsyncMock(side_effect=IntegrityError("INSERT", {}, Exception("duplicate key")))
+
+    with patch("farna.api.routes.onboarding.read_onboarding_dismissed", new=AsyncMock(return_value=True)):
+        await _record_dismissal(mock_session, _ORG_ID, _USER_ID)
+
+    mock_session.add.assert_called_once()
+
+
+async def test_record_dismissal_reraises_a_non_duplicate_integrity_error(mock_session: AsyncMock) -> None:
+    mock_session.flush = AsyncMock(side_effect=IntegrityError("INSERT", {}, Exception("foreign key")))
+
+    with (
+        patch("farna.api.routes.onboarding.read_onboarding_dismissed", new=AsyncMock(return_value=False)),
+        pytest.raises(IntegrityError),
+    ):
+        await _record_dismissal(mock_session, _ORG_ID, _USER_ID)
 
 
 # ---------------------------------------------------------------------------

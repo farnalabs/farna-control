@@ -62,7 +62,7 @@ status: partial
 # Determination (`/determination`)
 
 The read-only SDLC determination surface (`/determination`). It is
-release-gated out of the alpha: the route is `private_preview` in the product
+release-gated out of the alpha: the route is `unreleased` in the product
 manifest until GA, so it appears under the PIPELINES sidebar group only when
 developer mode is enabled and is never shown in a demo session. It sits behind
 the `determination.scan` permission (operator floor). It samples

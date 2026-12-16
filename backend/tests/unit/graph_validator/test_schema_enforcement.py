@@ -448,10 +448,11 @@ async def test_pre_existing_pipeline_logs_degraded_mode(caplog: pytest.LogCaptur
     assert any(i.code == "SCHEMA_FIELD_INCOMPATIBLE" for i in result.issues)
     blocked = [i for i in result.issues if i.code == "SCHEMA_PRE_EXISTING_BLOCKED"]
     assert blocked
-    assert "Run is blocked" in blocked[0].message
+    assert blocked[0].message == "Schema incompatibility found on a pre-Phase-1 snapshot. Run is blocked."
     assert not any(i.code == "SCHEMA_DEGRADED" for i in result.issues)
     blocked_logs = [r.getMessage() for r in caplog.records if "Run is blocked" in r.getMessage()]
-    assert any("Schema incompatibility in pipeline" in msg for msg in blocked_logs)
+    expected_warning = f"Schema incompatibility in pipeline {snap.pipeline_id} (snapshot {snap.id}). Run is blocked."
+    assert expected_warning in blocked_logs
     surfaced = " ".join(r.getMessage() for r in caplog.records)
     surfaced += " " + " ".join(f"{i.code} {i.message}" for i in result.issues)
     assert "proceeds in degraded mode" not in surfaced
@@ -491,10 +492,11 @@ async def test_pre_existing_pipeline_input_mismatch_blocked_with_truthful_messag
     assert any(i.code == "INPUT_SCHEMA_MISMATCH" for i in result.issues)
     blocked = [i for i in result.issues if i.code == "SCHEMA_PRE_EXISTING_BLOCKED"]
     assert blocked
-    assert "Run is blocked" in blocked[0].message
+    assert blocked[0].message == "Input schema incompatibility found on a pre-Phase-1 snapshot. Run is blocked."
     assert not any(i.code == "SCHEMA_DEGRADED" for i in result.issues)
     blocked_logs = [r.getMessage() for r in caplog.records if "Run is blocked" in r.getMessage()]
-    assert any("Input schema incompatibility in pipeline" in msg for msg in blocked_logs)
+    expected_warning = f"Input schema incompatibility in pipeline {snap.pipeline_id} (snapshot {snap.id}). Run is blocked."
+    assert expected_warning in blocked_logs
     surfaced = " ".join(r.getMessage() for r in caplog.records)
     surfaced += " " + " ".join(f"{i.code} {i.message}" for i in result.issues)
     assert "proceeds in degraded mode" not in surfaced

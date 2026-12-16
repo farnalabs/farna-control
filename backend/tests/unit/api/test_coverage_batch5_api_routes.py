@@ -18,6 +18,7 @@ from farna.auth.jwt import AuthenticatedPrincipal, TenantPrincipal
 from farna.auth.scim_auth import ScimPrincipal, get_scim_plan_context, get_scim_principal
 from farna.core.audit_coverage import audit_session
 from farna.core.feature_flags import DbPlanContext, FeatureFlagRegistry
+from farna.db.models.onboarding_dismissal import OnboardingDismissal
 from farna.settings import Settings, get_settings
 from tests.unit.api.mock_session import configure_mock_session
 
@@ -184,12 +185,15 @@ class TestOnboardingRouteDispatch:
     def test_status_runs_real_auto_completion_queries(self) -> None:
         progress_result = MagicMock()
         progress_result.scalar_one_or_none.return_value = None
+        dismissal_result = MagicMock()
+        dismissal_result.first.return_value = None
         primitive_result = MagicMock()
         primitive_result.scalar_one_or_none.return_value = MagicMock()
         session = _session()
         session.execute = AsyncMock(
             side_effect=[
                 progress_result,
+                dismissal_result,
                 primitive_result,
                 primitive_result,
                 primitive_result,
@@ -203,14 +207,27 @@ class TestOnboardingRouteDispatch:
         body = response.json()
         assert body["completed_actions"]
         assert body["progress_pct"] == 100.0
+        assert body["dismissed"] is False
 
     def test_status_creates_progress_when_missing(self) -> None:
         progress_result = MagicMock()
         progress_result.scalar_one_or_none.return_value = None
+        dismissal_result = MagicMock()
+        dismissal_result.first.return_value = None
         empty_result = MagicMock()
         empty_result.scalar_one_or_none.return_value = None
         session = _session()
-        session.execute = AsyncMock(side_effect=[progress_result, empty_result, empty_result, empty_result, empty_result, empty_result])
+        session.execute = AsyncMock(
+            side_effect=[
+                progress_result,
+                dismissal_result,
+                empty_result,
+                empty_result,
+                empty_result,
+                empty_result,
+                empty_result,
+            ]
+        )
         _install_common_overrides(session)
         response = TestClient(app).get("/api/v1/onboarding/status")
         assert response.status_code == 200
@@ -240,15 +257,16 @@ class TestOnboardingRouteDispatch:
         assert not progress.skipped_actions
 
     def test_dismiss_dispatches_and_marks_progress(self) -> None:
-        progress = MagicMock(completed_actions=[], skipped_actions=[], dismissed=False)
-        progress_result = MagicMock()
-        progress_result.scalar_one_or_none.return_value = progress
         session = _session()
-        session.execute = AsyncMock(return_value=progress_result)
         _install_common_overrides(session)
         response = TestClient(app).post("/api/v1/onboarding/dismiss")
         assert response.status_code == 200
-        assert progress.dismissed is True
+        assert response.json()["dismissed"] is True
+        session.add.assert_called_once()
+        inserted = session.add.call_args.args[0]
+        assert isinstance(inserted, OnboardingDismissal)
+        assert inserted.organisation_id == _ORG_ID
+        assert inserted.account_id == _ACCOUNT_ID
 
 
 class TestScimRouteDispatch:
@@ -264,14 +282,25 @@ class TestScimRouteDispatch:
         )
         session = _session()
         _install_scim_overrides(session)
-        with patch("farna.api.routes.scim.scim_list_users", new_callable=AsyncMock, return_value=([account], 3)) as listing:
+        # FAR-3228: the list route resolves the membership-scoped ``active`` for
+        # the whole page via ``scim_user_active_map`` after fetching the page.
+        # Stub it so the strict mock session does not reject the extra SELECT.
+        with (
+            patch("farna.api.routes.scim.scim_list_users", new_callable=AsyncMock, return_value=([account], 3)) as listing,
+            patch(
+                "farna.api.routes.scim.scim_user_active_map",
+                new_callable=AsyncMock,
+                return_value={_USER_ID: True},
+            ),
+        ):
             response = TestClient(app).get(
-                "/scim/v2/Users?filter=userName%20eq%20%5C%22user@example.com%5C%22&startIndex=2&count=1",
+                "/scim/v2/Users?filter=userName%20eq%20%22user@example.com%22&startIndex=2&count=1",
                 headers={"Authorization": f"Bearer {_SCIM_TOKEN}"},
             )
         assert response.status_code == 200
         assert response.json()["startIndex"] == 2
         assert response.json()["totalResults"] == 3
+        assert response.json()["Resources"][0]["active"] is True
         assert listing.await_args.kwargs["start_index"] == 2
         assert listing.await_args.kwargs["count"] == 1
 
@@ -293,7 +322,13 @@ class TestScimRouteDispatch:
         service = MagicMock(id=_USER_ID, kind="service")
         session = _session()
         _install_scim_overrides(session)
-        with patch("farna.api.routes.scim.scim_get_user", new_callable=AsyncMock, return_value=service):
+        # FAR-3228: get_user resolves the membership-scoped ``active`` before
+        # rejecting a non-human row, so the strict mock session needs the
+        # membership lookup stubbed even though this path 404s.
+        with (
+            patch("farna.api.routes.scim.scim_get_user", new_callable=AsyncMock, return_value=service),
+            patch("farna.api.routes.scim.scim_user_active", new_callable=AsyncMock, return_value=True),
+        ):
             response = TestClient(app).get(f"/scim/v2/Users/{_USER_ID}", headers={"Authorization": f"Bearer {_SCIM_TOKEN}"})
         assert response.status_code == 404
 
@@ -340,7 +375,13 @@ class TestScimRouteDispatch:
         with (
             patch("farna.api.routes.scim.scim_get_group", new_callable=AsyncMock, return_value=group),
             patch("farna.api.routes.scim.scim_remove_group_member", new_callable=AsyncMock) as remove_member,
-            patch("farna.api.routes.scim.scim_list_group_members", new_callable=AsyncMock, return_value=[]),
+            # The member must be present so the remove-by-value-filter path has a
+            # matching membership to dispatch scim_remove_group_member for.
+            patch(
+                "farna.api.routes.scim.scim_list_group_members",
+                new_callable=AsyncMock,
+                return_value=[MagicMock(account_id=_USER_ID)],
+            ),
         ):
             response = TestClient(app).patch(
                 f"/scim/v2/Groups/{_GROUP_ID}",

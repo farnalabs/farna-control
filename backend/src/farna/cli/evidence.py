@@ -5,9 +5,14 @@ Two commands:
 * ``farna-control evidence verify <pack.json> --public-key <key.pem>`` — verify a pack
   using ONLY the artefact and a pre-published Ed25519 public key: re-verifies
   the signature (authorship), re-derives every file digest, and re-verifies the
-  embedded audit chain. The exit code follows the outcome: 0 verified, 1
-  tampered, 2 unchecked, 3 unsigned, 4 outcome not verified (see the command
-  help).
+  embedded audit chain. The manifest's `pack_version` (and the pack envelope's,
+  when present) is enforced: it must be a string in the supported set (currently
+  `"1"`). For a signed pack, an unsupported or non-string version is refused as
+  `2` unchecked; an unsigned pack (no non-empty signature value) reads `3`
+  unsigned first, even when its version is unsupported. The exit code follows
+  the outcome: 0 verified, 1 tampered, 2 unchecked (including an unsupported or
+  non-string pack format version on a signed pack), 3 unsigned, 4 outcome not
+  verified (see the command help).
 * ``farna-control evidence public-key`` — print the instance's verification key (the
   same key published by the admin verification-key endpoint and embedded in
   every exported pack). On a native install the launcher mints this key on first
@@ -111,6 +116,15 @@ def _format_result(result: OfflineVerificationResult) -> str:
         f"  audit chain: {status[result.chain_ok]}",
         f"  manifest:    {status[result.manifest_ok]}",
     ]
+    if result.redaction:
+        # A hostile or tampered descriptor can carry any value here; a formatter
+        # must never traceback on it. Join the rule set only when it is a
+        # list/tuple, and show the count only when it is a real int (not a bool).
+        rule_set = result.redaction.get("rule_set")
+        rule_set_text = ", ".join(map(str, rule_set)) if isinstance(rule_set, (list, tuple)) else ""
+        event_count = result.redaction.get("redacted_event_count")
+        count = event_count if isinstance(event_count, int) and not isinstance(event_count, bool) else 0
+        lines.append(f"  redaction:   applied (rule set: {rule_set_text}; {count} event(s); chain re-derived over redacted events - proves integrity of the redacted set, not linkage to the unredacted source)")
     lines.extend(f"  error: {message}" for message in result.errors)
     return "\n".join(lines)
 
@@ -199,9 +213,17 @@ def evidence() -> None:
 def verify(ctx: click.Context, pack: Path, public_key_path: Path, as_json: bool) -> None:
     """Verify PACK against the pre-published public key (artefact + key only).
 
+    The signed manifest's `pack_version` (and the pack envelope's, when present)
+    is enforced: it must be a string in the supported set (currently `"1"`). An
+    unsupported or non-string version on a signed pack is refused as `2`
+    unchecked (verification could not be completed under the rules this build
+    knows), never `verified`. An unsigned pack is classified first and reads
+    `3` unsigned even when its version is unsupported.
+
     The exit code follows the verification outcome: 0 verified, 1 tampered (a
     value contradicts the signed pack), 2 unchecked (verification could not be
-    completed on this input), 3 unsigned (the pack carries no signature), 4
+    completed on this input, including an unsupported or non-string pack format
+    version on a signed pack), 3 unsigned (the pack carries no signature), 4
     outcome not verified (integrity intact, but its signed audit chain does not
     declare the evidence verified). Click also exits 2 for a usage error, which
     is raised before verification runs; read stderr to tell the two apart.

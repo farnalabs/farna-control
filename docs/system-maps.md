@@ -7,7 +7,7 @@
 
 > **Alpha availability (FAR-2638).** System Maps ships at Beta and is
 > release-gated behind developer mode until then: both `/system-maps` and
-> `/system-maps/:id` are `private_preview` routes in the product manifest, so
+> `/system-maps/:id` are `unreleased` routes in the product manifest, so
 > the surface is visible only when developer mode is enabled and is never
 > exposed to ordinary Alpha users. Within that dev-mode gate the existing
 > authority still applies - authoring, discovery and publish require the
@@ -16,7 +16,7 @@
 > (`system_maps_read` + `system_maps.read`). The Beta milestone below describes
 > the remaining scope (for example improvement-loop sidecars and recommendation
 > surfaces) that must land before the routes are promoted out of
-> `private_preview`.
+> `unreleased`.
 
 ---
 
@@ -1016,7 +1016,7 @@ Several underlying technical components remain sound and will be retained.
 1. A new migration creates `system_maps`, `system_map_revisions`, `system_map_nodes`, `system_map_relationships`, and `system_map_loop_configs`.
 2. Existing `lifecycle_maps` tables remain untouched during the first release of System Maps. The existing feature remains available according to its current product configuration.
 3. In Beta, an opt-in migration script transforms legacy `lifecycle_maps` content into initial `system_maps` draft revisions, converting legacy stages into `pipeline` or `manual_capability` nodes.
-4. The deprecated `lifecycle_maps` tables are formally dropped at GA.
+4. The deprecated `lifecycle_maps` tables are formally dropped at v1.
 
 ---
 

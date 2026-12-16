@@ -125,6 +125,10 @@ EXEMPT: dict[tuple[str, str], str] = {
     # FAR-461: pre-enrollment token consumption happens before any principal
     # exists (the token IS the credential), so it cannot carry a permission tag.
     ("POST", "/api/v1/auth/accept-invite"): "auth (no principal - pre-enrollment token consumption)",
+    # FAR-3325: the accept page's READ-ONLY liveness probe. Same credential as
+    # the accept route above (the invite token in the body), no principal can
+    # exist before enrollment, and it only classifies a token.
+    ("POST", "/api/v1/auth/accept-invite/validate"): "auth (no principal - pre-enrollment token check)",
     # FAR-535: demo auto-login MINTS the principal — the kill switch + demo-org
     # viewer scoping are the gates; a permission tag would require the session
     # the endpoint exists to create.
@@ -165,6 +169,7 @@ EXEMPT: dict[tuple[str, str], str] = {
     # deploy workflow calls it), so a permission tag cannot gate it — the same
     # shared-secret channel as SCIM/webhooks.
     ("POST", "/api/v1/deployment/drain"): "deploy drain shared-secret Bearer channel",
+    ("POST", "/api/v1/egress/broker/{run_id}/proxy/{credential_env}/{upstream_path:path}"): "egress broker token (per-run bearer token verified by the broker)",
     # admin.py user/team/publisher/purge/retention routes: inline org_role==admin
     # checks in the handler (gated but not tagged). Tracked for conversion to
     # require_permission dependencies in a follow-up sweep.
@@ -173,13 +178,14 @@ EXEMPT: dict[tuple[str, str], str] = {
     ("POST", "/api/v1/admin/users/{user_id}/reactivate"): "admin.py inline _require_admin",
     ("POST", "/api/v1/admin/users/{user_id}/reset-password"): "admin.py inline _require_admin",
     ("PUT", "/api/v1/admin/users/{user_id}"): "admin.py inline _require_admin",
-    # FAR-1478: service-account lifecycle carries an inline _require_admin
-    # check in the handler (admin-only), same pattern as the admin user
+    # FAR-1478: service-account lifecycle gate is the FAR-3177 admin floor
+    # (_require_org_admin, routed through the central assert_org_role
+    # comparator) in the handler (admin-only), same pattern as the admin user
     # routes above. The key-mint route is NOT exempt — it is tagged via
     # require_permission_any_credential("api_key.create").
-    ("POST", "/api/v1/service-accounts"): "service_accounts.py inline _require_admin",
-    ("PATCH", "/api/v1/service-accounts/{service_account_id}"): "service_accounts.py inline _require_admin",
-    ("POST", "/api/v1/service-accounts/{service_account_id}/decommission"): "service_accounts.py inline _require_admin",
+    ("POST", "/api/v1/service-accounts"): "service_accounts.py inline _require_org_admin",
+    ("PATCH", "/api/v1/service-accounts/{service_account_id}"): "service_accounts.py inline _require_org_admin",
+    ("POST", "/api/v1/service-accounts/{service_account_id}/decommission"): "service_accounts.py inline _require_org_admin",
     ("POST", "/api/v1/admin/teams"): "admin.py inline _require_admin",
     ("PUT", "/api/v1/admin/teams/{team_id}"): "admin.py inline _require_admin",
     ("DELETE", "/api/v1/admin/teams/{team_id}"): "admin.py inline _require_admin",

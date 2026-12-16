@@ -19,8 +19,10 @@ API, upgrades to bundle **B**, and asserts that:
 - `/healthz/ready` is a healthy **body** (every check `ok`, including
   `dispatcher_reconcile` and `runner_health_probe` after their 60s-cron warm-up),
 - the seeded organisation, pipeline and run are still readable by id,
-- a rollback attempt is refused for the right reason if a migration ran, and the
-  documented recovery (restore the pre-upgrade snapshot) works.
+- the predecessor's alignment contract is observed on the forward-migrated
+  database (a pre-ADR-072 image refuses with exit `78`; an ADR-072 image serves
+  the newer schema), and the documented recovery (restore the pre-upgrade
+  snapshot) works.
 
 The machinery is the existing acceptance harness,
 `scripts/verify_compose_upgrade_rollback.py`, run with `--seed-api-state`.
@@ -52,17 +54,24 @@ Observed evidence from that run:
   (status moved `pending` -> `awaiting_human`, its real state).
 - The upgrade log shows the two migrations applying with no error, then the
   pre-upgrade snapshot line and the restore command.
-- Rollback: the previous image refused the newer database with exit `78` and the
-  message `REFUSED: database revision 0373_licence_gate is not known to this
-  release (farna-control 0.3.334) ...`. The harness then restored the snapshot,
-  started `0.3.334`, and proved it served the pre-upgrade data.
+- Rollback contract on this pair (both images predate ADR 072): the previous
+  image refused the newer database with exit `78` and the message `REFUSED:
+  database revision 0373_licence_gate is not known to this release
+  (farna-control 0.3.334) ...`. Current pairs probe the predecessor's contract:
+  an ADR-072 image instead boots, skips the migration it does not own and serves
+  the newer schema (`previous release served the newer schema (ADR 072)`). The
+  harness then restored the snapshot, started `0.3.334`, and proved it served
+  the pre-upgrade data.
 
-## Why rollback is refused (and what to do instead)
+## What happens on rollback (and what to do instead)
 
-Migrations are **forward-only** (`backend/src/farna/db/alignment.py`, FAR-2659).
-An older release must never serve a database a newer release migrated. Across a
-pair that applies migrations, a plain "put the old image back" rollback is an
-invalid state: the startup guard refuses with exit `78` before it can migrate.
+Migrations are **forward-only** (`backend/src/farna/db/alignment.py`, ADR 072).
+Across a pair that applies migrations, a plain "put the old image back" rollback
+is not the supported recovery. Under ADR 072 the startup alignment reporter does
+not refuse on skew: an ADR-072 predecessor boots, skips the migration it does
+not own and serves the newer database (`previous release served the newer
+schema (ADR 072)`). A pre-ADR-072 image is still refused with exit `78`. Either
+way the documented recovery is to restore the verified pre-upgrade snapshot.
 
 For this pair the blockers are:
 - `0372_collection_install_owner_team` (adds `collection_install.owner_team_id`)
@@ -92,9 +101,9 @@ schema.
 - The host should not be a shared production box: this binds a non-default port
   and creates a disposable compose project. Never point it at `control.farna.dev`.
 - An env file (the bundle's `.env`) that additionally contains:
-  - `FARNA_CONTROL_USERS=admin@modulo.run:<password>` - the rehearsal logs in as
+  - `FARNA_CONTROL_USERS=admin@farna.dev:<password>` - the rehearsal logs in as
     this principal. The boot seeder grants the `admin` org role only to `admin`
-    or `admin@modulo.run` (`backend/src/farna/db/seed.py`), and the rehearsal's
+    or `admin@farna.dev` (`backend/src/farna/db/seed.py`), and the rehearsal's
     writes need it.
   - `FARNA_CONTROL_BREAK_GLASS_SECRET`, `FARNA_CONTROL_BREAK_GLASS_STANDBY_SECRET`
     and `FARNA_CONTROL_BREAK_GLASS_DATABASE_URL` - so the `break_glass`
@@ -166,7 +175,7 @@ python3 "$REPO_ROOT/scripts/render_validation_compose.py" \
 # 4. Add the rehearsal login and break-glass config (append to the bundle .env).
 DBPW=$(grep '^FARNA_CONTROL_DB_PASSWORD=' "$WORK/to/.env" | cut -d= -f2-)
 cat >> "$WORK/to/.env" <<EOF
-FARNA_CONTROL_USERS=admin@modulo.run:Rehearsal-$(openssl rand -hex 8)
+FARNA_CONTROL_USERS=admin@farna.dev:Rehearsal-$(openssl rand -hex 8)
 FARNA_CONTROL_BREAK_GLASS_SECRET=$(openssl rand -hex 20)
 FARNA_CONTROL_BREAK_GLASS_STANDBY_SECRET=$(openssl rand -hex 20)
 FARNA_CONTROL_BREAK_GLASS_DATABASE_URL=postgresql+asyncpg://farna_control_breakglass:${DBPW}@postgres:5432/farna_control
@@ -193,14 +202,18 @@ one-liners with `uv run --no-project --with pyyaml==6.0.3 python`.
 Expected terminal line:
 
 ```
-PASS clean-install -> upgrade (verified pre-upgrade snapshot) -> intentionally failed upgrade -> bad-release stop -> guard refusal (exit 78) -> restore pre-upgrade snapshot -> previous release ready with pre-upgrade data -> API-seeded state readable across the upgrade
+PASS clean-install -> upgrade (verified pre-upgrade snapshot) -> intentionally failed upgrade -> bad-release stop -> previous release served the newer schema (ADR 072) -> restore pre-upgrade snapshot -> previous release ready with pre-upgrade data -> API-seeded state readable across the upgrade
 ```
+
+With a pre-ADR-072 predecessor the harness reports `guard refusal (exit 78)` in
+place of `previous release served the newer schema (ADR 072)`.
 
 The evidence directory holds `commands.jsonl` plus per-command stdout/stderr and
 the synthetic assertion rows named above. Inspect
 `readiness-all-ok-assertion`, `new-head-assertion`,
 `api-state-seeded-assertion`, `api-state-readable-assertion` and
-`guard-refusal-assertion`.
+`alignment-serves-assertion` (or `guard-refusal-assertion` for a pre-ADR-072
+predecessor).
 
 ## Repeat at the 0.4 boundary
 

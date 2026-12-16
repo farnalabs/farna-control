@@ -73,6 +73,13 @@ describe('SettingsSsoView — provider list', () => {
     expect(wrapper.text()).toContain('cid-1')
   })
 
+  it('treats a non-array providers payload as an empty list', async () => {
+    ;(api.GET as Mock).mockResolvedValue({ data: { items: [provider()] }, error: undefined })
+    const wrapper = mountView()
+    await nextTick()
+    expect(wrapper.text()).not.toContain('Acme SSO')
+  })
+
   it('opens the edit form from the provider row keyboard handlers', async () => {
     const wrapper = mountView()
     await nextTick()
@@ -511,7 +518,7 @@ describe('SettingsSsoView — delete provider', () => {
     await nextTick()
   }
 
-  it('asks for confirmation, then DELETEs and removes the card', async () => {
+  it('asks for confirmation then DELETEs and removes the card', async () => {
     const wrapper = mountView()
     await nextTick()
     await openDeleteConfirm(wrapper)

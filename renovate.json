@@ -154,14 +154,15 @@
       "allowedVersions": "<3.15"
     },
     {
-      "description": "Hold actions/setup-python's python-version below 3.15 by manager. The datasource-scoped Hold Python rule above did not catch Renovate's github-actions extraction of the actions/setup-python 'with: python-version' input (PR #3548 bumped the Copy consistency job to 3.15), so cap it explicitly by manager. Remove together with the Hold Python rule once the native dependencies publish cp315 wheels.",
+      "description": "Hold actions/setup-python's python-version on the 3.12 line by manager. The datasource-scoped Hold Python rule above did not catch Renovate's github-actions extraction of the actions/setup-python 'with: python-version' input (PR #3548 bumped the Copy consistency job to 3.15), so cap it explicitly by manager. It must stay below 3.13 because backend/tests/architecture/test_workflow_python_version.py requires every literal workflow python-version pin to equal backend/pyproject.toml's requires-python minimum (3.12); a 3.13/3.14 bump here breaks that invariant (PR #4397). Renovate resolves that input against the actions/python-versions packageName as well as 'python', so match both names.",
       "matchManagers": [
         "github-actions"
       ],
       "matchPackageNames": [
-        "python"
+        "python",
+        "actions/python-versions"
       ],
-      "allowedVersions": "<3.15"
+      "allowedVersions": "<3.13"
     },
     {
       "description": "Hold PrimeVue at v4. PrimeVue 5 cannot be packaged for self-hosters because of its licensing, so the stack was deliberately kept on PrimeVue 4 and these caps must not be raised without a licensing decision that supports self-hosted redistribution.",

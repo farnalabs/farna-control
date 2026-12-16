@@ -6,7 +6,6 @@ import logging
 import re
 import uuid
 from collections.abc import Awaitable, Callable
-from copy import deepcopy
 from dataclasses import dataclass, field
 from datetime import datetime
 from decimal import Decimal
@@ -52,7 +51,8 @@ from farna.api.middleware.sensitive_mask import (
 from farna.api.pagination_params import invalid_cursor_http_exception, validate_page
 from farna.api.routes.pipelines import _masked_snapshot_graph
 from farna.api.run_scope import load_run_in_scope, run_visible_to_principal
-from farna.api.team_scope import enforce_principal_team_scope, enforce_run_start_team_gate, resolve_trigger_run_team_scope
+from farna.api.services.run_application import ManualRunCommand, create_manual_run, create_rerun_run
+from farna.api.team_scope import enforce_run_start_team_gate, resolve_trigger_run_team_scope
 from farna.auth.dependencies import get_current_tenant_user, get_current_tenant_user_or_api_key
 from farna.auth.jwt import TenantPrincipal
 from farna.core.audit_coverage import audited
@@ -96,18 +96,14 @@ from farna.core.rate_limiter import TokenBucketRegistry
 from farna.core.run_log_correlation import RunLogEntry, correlate_run_logs
 from farna.core.run_provenance import run_provenance_fields
 from farna.core.secret_patterns import mask_secret_values_in_text
-from farna.core.trigger_engine import TriggerEngine
 from farna.core.work_item_enrichment import derive_pr_targets, enrich_pr_targets
 from farna.db.capacity import StorageExhaustedError
 from farna.db.crud.node_observation import observe_node
 from farna.db.crud.observability import get_otel_config
-from farna.db.crud.pipeline import get_pipeline
-from farna.db.crud.pipeline_snapshot import create_snapshot_from_live_graph
 from farna.db.crud.row_lock import set_mutation_row_lock_timeout
 from farna.db.crud.run import (
     WorkItemRefsRequiredError,
     count_active_runs_for_org,
-    create_run,
     get_child_run_rollup,
     get_org_run_concurrency_limit,
     get_run,
@@ -1617,97 +1613,6 @@ def _build_run_response(
     )
 
 
-def _find_entry_candidates(graph_json: dict[str, Any]) -> list[dict[str, Any]]:
-    """Return the graph's entry nodes (those with no incoming edge).
-
-    Raises 422 when the graph is empty or has no entry node (a cycle
-    references every node as a target).
-    """
-    nodes = graph_json.get("nodes", [])
-    if not nodes:
-        raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-            detail="Pipeline graph has no nodes",
-        )
-
-    target_ids: set[str] = set()
-    for edge in graph_json.get("edges", []):
-        target_id = edge.get("target_node_id")
-        if target_id is None:
-            target_id = edge.get("target")
-        if target_id is not None:
-            target_ids.add(str(target_id))
-    entry_candidates = [n for n in nodes if str(n.get("id")) not in target_ids]
-    if not entry_candidates:
-        raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-            detail="Pipeline graph has no entry node (cycle detected)",
-        )
-    return entry_candidates
-
-
-async def _require_valid_entry_agent(session: AsyncSession, entry_node: dict[str, Any]) -> None:
-    """Raise 422 when the entry node's agent id is invalid or the agent is missing."""
-    agent_id_str = entry_node.get("agent_id")
-    if agent_id_str is None:
-        return
-    agent_result = await session.execute(select(Agent).where(Agent.id == uuid.UUID(str(agent_id_str))))
-    agent = agent_result.scalar_one_or_none()
-    if agent is None:
-        raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-            detail=f"Entry agent {agent_id_str} not found",
-        )
-
-
-async def _validate_run_input_basics(
-    session: AsyncSession,
-    graph_json: dict[str, Any],
-    _snapshot: PipelineSnapshot,
-    input_payload: dict[str, Any],
-) -> None:
-    """Basic pre-run input health checks (not full schema validation).
-
-    Verifies the entry node exists, its agent is valid, and input is a dict.
-    Full schema-definition validation is delegated to graph_validator at
-    run time after snapshot creation.
-    """
-    entry_candidates = _find_entry_candidates(graph_json)
-    entry_node = entry_candidates[0]
-    if entry_node.get("agent_id") is None:
-        return
-    await _require_valid_entry_agent(session, entry_node)
-
-    if not isinstance(input_payload, dict):
-        raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-            detail="Input payload must be a JSON object",
-        )
-
-
-async def _enforce_trigger_rate_limit(
-    session: AsyncSession,
-    pipeline: Pipeline,
-    input_payload: dict[str, Any],
-) -> str | None:
-    """Enforce the pipeline's max-triggers rate limit; returns the limit key.
-
-    Returns None when no rate limit is configured. Raises 429 when the window
-    is exhausted — the caller must not create the run.
-    """
-    rl = pipeline.rate_limit_config
-    if not rl or not rl.get("max_triggers"):
-        return None
-    key = TriggerEngine._compute_rate_limit_key(input_payload, rl)
-    recent_count = await TriggerEngine._count_recent_rate_limited(session, pipeline.id, key, int(rl.get("window_seconds", 3600)))
-    if recent_count >= int(rl["max_triggers"]):
-        raise HTTPException(
-            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
-            detail=f"Rate limit exceeded: {rl['max_triggers']} triggers per {rl.get('window_seconds', 3600)}s",
-        )
-    return key
-
-
 def pipeline_not_runnable_http(exc: PipelineNotRunnableError) -> HTTPException:
     """Map the ``create_run`` pipeline-state gate refusal to its HTTP response (FAR-1528).
 
@@ -1722,68 +1627,6 @@ def pipeline_not_runnable_http(exc: PipelineNotRunnableError) -> HTTPException:
         status_code=status.HTTP_409_CONFLICT,
         detail=f"Cannot create run: pipeline {exc.pipeline_id} is {exc.state}",
     )
-
-
-async def _create_manual_run(
-    session: AsyncSession,
-    principal: TenantPrincipal,
-    req: TriggerRunRequest,
-) -> Run:
-    """Create a manually-triggered run: snapshot, validate, rate-limit, insert.
-
-    Runs inside the caller's transaction (RLS already set). Order matters —
-    snapshot creation and input validation happen before the rate-limit check
-    so a rejected trigger never leaves a dangling snapshot.
-    """
-    pipeline = await get_pipeline(session, req.pipeline_id, organisation_id=principal.organisation_id)
-    if pipeline is None:
-        raise HTTPException(status_code=404, detail=f"Pipeline {req.pipeline_id} not found")
-    # FAR-2880: a team-scoped credential is confined to its own team on the
-    # RESOLVED pipeline owner, before any run row exists. The request-time body
-    # resolver (``resolve_trigger_run_team_scope``) only bounds a TEAM-PRIVATE
-    # pipeline, so without this a team-A key could trigger runs on a
-    # team-B-owned ORG-VISIBLE pipeline.
-    enforce_principal_team_scope(principal, pipeline.owner_team_id)
-    snapshot = await create_snapshot_from_live_graph(
-        session,
-        pipeline_id=pipeline.id,
-        account_id=principal.account_id,
-    )
-    if snapshot is None:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail=f"Pipeline {req.pipeline_id} not found",
-        )
-    await _validate_run_input_basics(session, snapshot.graph_json, snapshot, req.input_payload)
-    rate_limit_key = await _enforce_trigger_rate_limit(session, pipeline, req.input_payload)
-    run = await create_run(
-        session,
-        org_id=principal.organisation_id,
-        pipeline_id=pipeline.id,
-        snapshot_id=snapshot.id,
-        trigger_type="manual",
-        input_payload=req.input_payload,
-        rate_limit_key=rate_limit_key,
-        # FAR-794 slice 2a: caller-supplied refs; provenance is engine-assigned
-        # (caller) inside create_run — the wire source is never trusted.
-        work_item_refs=req.work_item_refs,
-        # FAR-620 run attribution: the CALLER's account (the account of the
-        # authenticating credential, NOT the human operator behind it). This
-        # enables the reject→correction guardrail dispatch for manually
-        # triggered runs and closes the MCP/REST stamping asymmetry.
-        account_id=principal.account_id,
-    )
-    # Attach the already-loaded pipeline so _build_run_response can read
-    # run.pipeline.name without a lazy load. Otherwise the relationship is
-    # lazy-loaded after the transaction has committed, which raises
-    # "Autobegin is disabled" on sessions configured with autobegin=False
-    # (e.g. the integration-test session) and turns POST /api/v1/runs into a
-    # 500 even though the run was created successfully.
-    run.pipeline = pipeline
-    # FAR-1838: same attach pattern for the snapshot just created, so
-    # _build_run_response can surface snapshot_version without a second fetch.
-    run.snapshot = snapshot
-    return run
 
 
 def deployment_drain_http(exc: DeploymentDrainError) -> HTTPException:
@@ -1887,7 +1730,15 @@ async def trigger_run(
         async with session.begin():
             await set_rls_org(session, org_id)
             await set_rls_user_context(session, principal.account_id, principal.org_role)
-            run = await _create_manual_run(session, principal, req)
+            run = await create_manual_run(
+                session,
+                principal,
+                ManualRunCommand(
+                    pipeline_id=req.pipeline_id,
+                    input_payload=req.input_payload,
+                    work_item_refs=req.work_item_refs,
+                ),
+            )
             run_id = run.id
             # Build the response while the transaction is still open: the
             # run.pipeline relationship is lazy-loaded, and the session has
@@ -1975,115 +1826,6 @@ async def trigger_run(
 # ---------------------------------------------------------------------------
 
 
-async def _require_rerun_team_gate(session: AsyncSession, principal: TenantPrincipal, pipeline: Pipeline) -> None:
-    """Apply the new-run team gate to the pipeline a rerun would execute (FAR-2908).
-
-    The same ``evaluate_team_gate`` matrix that ``trigger_run`` reaches through
-    its team dependency, evaluated on the pipeline's CURRENT owner and
-    visibility: the rerun is a new run of that pipeline, so the source run's
-    stamped owner does not decide who may start it.
-
-    ``evaluate_team_gate`` bounds a team-scoped credential only on a
-    team-private row, so the credential's own team boundary is applied here on
-    the resolved owner as well (FAR-2910) — exactly what ``POST /runs`` does in
-    ``_create_manual_run``. Without it a team-A key could re-run a run it can
-    see on an ORG-VISIBLE pipeline that has since been handed to team B, while
-    the same key is refused a fresh run on that pipeline.
-    """
-    from farna.api.team_scope import evaluate_team_gate
-
-    denial = await evaluate_team_gate(
-        session,
-        owner_team_id=pipeline.owner_team_id,
-        visibility=pipeline.visibility,
-        account_id=principal.account_id,
-        org_role=principal.org_role,
-        team_key_id=principal.team_id,
-    )
-    if denial is not None:
-        raise HTTPException(status_code=denial.status_code, detail=denial.detail)
-    enforce_principal_team_scope(principal, pipeline.owner_team_id)
-
-
-async def _create_rerun_run(session: AsyncSession, principal: TenantPrincipal, source_run: Run) -> Run:
-    """Create a rerun of a terminal run: same snapshot, copied input payload.
-
-    Runs inside the caller's transaction (RLS already set). The rerun is
-    pinned to the SOURCE run's ``snapshot_id`` — no fresh snapshot is created —
-    so it executes exactly what the source run executed, not whatever the live
-    graph says today. The input payload is copied server-side from the source
-    row (the request body carries no payload, so callers cannot smuggle a
-    different one in). Lineage: ``trigger_type='rerun'`` and
-    ``parent_run_id=<source run id>``.
-
-    Rate-limit bypass (deliberate): the source run already consumed a trigger
-    slot when it was originally created; a rerun is operator-initiated
-    recovery/re-execution, not a new trigger, so the pipeline's
-    ``max_triggers`` rate limit must not block it.
-    """
-    if source_run.status not in TERMINAL_STATUSES:
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail=(f"Run is not in a terminal status: {source_run.status} - only completed or failed runs can be re-run"),
-        )
-
-    # Defence-in-depth: the column is NOT NULL, but a defensive 409 beats a
-    # 500 for legacy/pre-migration rows that somehow lack the pin.
-    if source_run.snapshot_id is None:
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail="Source run has no snapshot to re-execute",
-        )
-
-    pipeline = await get_pipeline(session, source_run.pipeline_id, organisation_id=principal.organisation_id)
-    if pipeline is None:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail=f"Pipeline {source_run.pipeline_id} not found",
-        )
-    await _require_rerun_team_gate(session, principal, pipeline)
-
-    snapshot_result = await session.execute(select(PipelineSnapshot).where(PipelineSnapshot.id == source_run.snapshot_id))
-    snapshot = snapshot_result.scalar_one_or_none()
-    if snapshot is None:
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail="Source run's snapshot is missing",
-        )
-
-    # Server-side payload copy: a rerun always re-sends exactly what the
-    # source run received. deepcopy so the new run's payload never aliases the
-    # ORM instance's loaded dict.
-    copied_payload = deepcopy(source_run.input_payload) if isinstance(source_run.input_payload, dict) else {}
-
-    await _validate_run_input_basics(session, snapshot.graph_json, snapshot, copied_payload)
-
-    run = await create_run(
-        session,
-        org_id=principal.organisation_id,
-        pipeline_id=pipeline.id,
-        snapshot_id=source_run.snapshot_id,
-        trigger_type="rerun",
-        input_payload=copied_payload,
-        # FAR-620 attribution: the rerun belongs to the CALLER's account.
-        account_id=principal.account_id,
-        parent_run_id=source_run.id,
-        # No rate_limit_key — the rerun bypasses the pipeline trigger rate
-        # limit (see docstring). No trigger_id — operator-initiated, not
-        # trigger-initiated, so the org pause gate treats it as exempt.
-    )
-    # Attach the already-loaded pipeline so _build_run_response can read
-    # run.pipeline.name without a lazy load (same autobegin rationale as the
-    # manual trigger path).
-    run.pipeline = pipeline
-    # FAR-1838: the source snapshot is already in hand from the validation
-    # read above — attach it so the response carries snapshot_version without
-    # re-querying the same row (a run whose snapshot is loaded must never be
-    # fetched twice).
-    run.snapshot = snapshot
-    return run
-
-
 @router.post(
     "/{run_id}/rerun",
     status_code=status.HTTP_202_ACCEPTED,
@@ -2125,7 +1867,7 @@ async def trigger_rerun(
                 raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=MSG_RUN_NOT_FOUND)
             if await _run_owned_by_another_team(session, principal, source_run):
                 raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=MSG_RUN_NOT_FOUND)
-            run = await _create_rerun_run(session, principal, source_run)
+            run = await create_rerun_run(session, principal, source_run)
             run_id_new = run.id
             # Build the response while the transaction is still open (same
             # autobegin rationale as the manual trigger path); gate_fired
@@ -3115,9 +2857,10 @@ async def get_run_logs(
     tail); no raw payload is added.
 
     Credential scrubbing: a retained workspace tail is agent-authored text from
-    a sandbox that runs with ``GITHUB_TOKEN`` / ``OPENCODE_API_KEY`` injected, so
-    it can embed a credential (a tokenized ``git push`` URL is the canonical
-    case). The tail is masked at capture
+    a sandbox that runs with ``GITHUB_TOKEN`` and a per-run egress broker token
+    injected (provider credentials stay host-side on the broker), so it can
+    embed a credential (a tokenized ``git push`` URL is the canonical case).
+    The tail is masked at capture
     (``node_runner._read_log_tail_via_provider``), and the excerpt is ALSO
     scrubbed here with the canonical value masker so a tail stored by an older
     release — or by any writer that bypassed the seam — can never be served

@@ -292,13 +292,13 @@ def _persona_post_run_with(client, request, ctx, pipeline):
     run = make_mock_run(status="pending", pipeline_id=pipeline.id)
     with (
         patch("farna.api.routes.runs.set_rls_org", new_callable=AsyncMock),
-        patch("farna.api.routes.runs.get_pipeline", new_callable=AsyncMock, return_value=pipeline),
+        patch("farna.api.services.run_application.get_pipeline", new_callable=AsyncMock, return_value=pipeline),
         patch(
-            "farna.api.routes.runs.create_snapshot_from_live_graph",
+            "farna.api.services.run_application.create_snapshot_from_live_graph",
             new_callable=AsyncMock,
             return_value=make_mock_snapshot(pipeline_id=pipeline.id),
         ),
-        patch("farna.api.routes.runs.create_run", new_callable=AsyncMock, return_value=run),
+        patch("farna.api.services.run_application.create_run", new_callable=AsyncMock, return_value=run),
         patch("farna.api.routes.runs.dispatch_run", new_callable=AsyncMock),
     ):
         resp = client.post("/api/v1/runs", json={"pipeline_id": str(pipeline.id), "input_payload": {}})
@@ -407,13 +407,13 @@ def ci_job_posts_run(ctx, request, client):
     try:
         with (
             patch("farna.api.routes.runs.set_rls_org", new_callable=AsyncMock),
-            patch("farna.api.routes.runs.get_pipeline", new_callable=AsyncMock, return_value=pipeline),
+            patch("farna.api.services.run_application.get_pipeline", new_callable=AsyncMock, return_value=pipeline),
             patch(
-                "farna.api.routes.runs.create_snapshot_from_live_graph",
+                "farna.api.services.run_application.create_snapshot_from_live_graph",
                 new_callable=AsyncMock,
                 return_value=make_mock_snapshot(),
             ),
-            patch("farna.api.routes.runs.create_run", new_callable=AsyncMock, return_value=run) as create_run,
+            patch("farna.api.services.run_application.create_run", new_callable=AsyncMock, return_value=run) as create_run,
             patch("farna.api.routes.runs.dispatch_run", new_callable=AsyncMock),
         ):
             resp = client.post("/api/v1/runs", json={"pipeline_id": str(pipeline_id), "input_payload": {}})

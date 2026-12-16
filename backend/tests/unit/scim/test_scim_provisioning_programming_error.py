@@ -56,13 +56,13 @@ def client(scim_client: Callable[..., TestClient]) -> TestClient:
 
 _SCIM_ROUTES: list[tuple[str, str, str, str | None, object]] = [
     ("list_users", "GET", "/scim/v2/Users", "farna.api.routes.scim.scim_list_users", None),
-    ("create_user", "POST", "/scim/v2/Users", "farna.db.crud.account.get_account_by_email", USER_CREATE_BODY),
+    ("create_user", "POST", "/scim/v2/Users", "farna.api.routes.scim.get_account_by_email", USER_CREATE_BODY),
     ("get_user", "GET", "/scim/v2/Users/{id}", "farna.api.routes.scim.scim_get_user", None),
     ("replace_user", "PUT", "/scim/v2/Users/{id}", "farna.api.routes.scim.scim_get_user", USER_CREATE_BODY),
     ("patch_user", "PATCH", "/scim/v2/Users/{id}", "farna.api.routes.scim.scim_get_user", PATCH_USER_BODY),
     ("delete_user", "DELETE", "/scim/v2/Users/{id}", "farna.api.routes.scim.scim_delete_user_by_id", None),
     ("list_groups", "GET", "/scim/v2/Groups", "farna.api.routes.scim.scim_list_groups", None),
-    ("create_group", "POST", "/scim/v2/Groups", "farna.db.crud.team.get_team_by_name", GROUP_CREATE_BODY),
+    ("create_group", "POST", "/scim/v2/Groups", "farna.api.routes.scim.get_team_by_name", GROUP_CREATE_BODY),
     ("get_group", "GET", "/scim/v2/Groups/{id}", "farna.api.routes.scim.scim_get_group", None),
     ("replace_group", "PUT", "/scim/v2/Groups/{id}", "farna.api.routes.scim.scim_get_group", GROUP_CREATE_BODY),
     ("patch_group", "PATCH", "/scim/v2/Groups/{id}", "farna.api.routes.scim.scim_get_group", PATCH_USER_BODY),
@@ -116,7 +116,7 @@ class TestScimDatabaseErrors:
         url = url_template.format(id=entity_id) if entity_id else url_template
 
         with (
-            patch(mock_target, side_effect=side_effect),
+            patch(mock_target, side_effect=side_effect, new_callable=AsyncMock),
             patch("farna.api.routes.scim.set_rls_org"),
             patch("farna.api.routes.scim.assert_not_last_admin", new_callable=AsyncMock),
             patch(

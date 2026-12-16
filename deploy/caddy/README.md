@@ -31,6 +31,7 @@ caddy start --config Caddyfile
 | `/healthz*`              | Backend:8000  | Liveness + readiness probes    |
 | `/metrics`               | Backend:8000  | Prometheus metrics             |
 | `/api/*`                 | Backend:8000  | REST API                       |
+| `/scim`, `/scim/*`       | Backend:8000  | SCIM 2.0 provisioning (own `scim` rate-limit zone, 2MB body cap; bare `/scim` and the subtree both match; see Rate Limiting) |
 | `/mcp*`                  | Backend:8000  | MCP SSE endpoint (no buffering)|
 | `/ws*`                   | Backend:8000  | WebSocket (legacy prefix)      |
 | `/api/v1/runs/*/ws`      | Backend:8000  | Run event streaming (WebSocket)|
@@ -74,7 +75,7 @@ Add to your `docker-compose.yml`:
 
 ```yaml
 caddy:
-  image: caddy:2-alpine
+  image: caddy:2.10-alpine
   ports:
     - "80:80"
     - "443:443"
@@ -107,8 +108,20 @@ volumes:
 
 ## Rate Limiting
 
-Default: 100 requests per IP per minute across the API zone. Caddy v2.7+
-required. Disable by removing the `rate_limit` block for older versions.
+Default: 100 requests per IP per minute across the API zone, and 3000 requests
+per IP per minute (50/s average) across the dedicated `scim` zone. The Caddyfile
+uses a sliding window (`events` / `window`), not a burst allowance. The
+`rate_limit` directive requires Caddy v2.7+. Disable by removing the
+`rate_limit` blocks for older versions.
+
+**This Caddyfile requires Caddy v2.10+ overall.** The `/scim` handler caps
+request bodies with `request_body { max_size 2MB }`, a subdirective that was
+added in **Caddy 2.10.0** and is still marked **experimental** upstream (its
+syntax may change in a future release). On a Caddy below 2.10 the whole
+Caddyfile fails to load, so pin `caddy:2.10-alpine` (or newer) rather than a
+floating `caddy:2-alpine` if your registry cache might serve an older 2.x. The
+experimental `request_body` cap is the only v2.10 dependency; every other
+directive here works on v2.7+.
 
 ## TLS
 

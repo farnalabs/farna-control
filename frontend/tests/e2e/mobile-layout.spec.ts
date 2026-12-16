@@ -61,19 +61,19 @@ process.stdout.write(`[mobile-layout] enumerated ${ROUTES.length} routes from ma
 // differ in three plan/auth facts:
 //   staging: real admin login → org_role=admin (roles pass), plan >= team
 //     (tier passes), real flags. Dev mode is ON for the staging org as of
-//     2026-10-16 (observed: every private_preview route renders for the e2e
+//     2026-10-16 (observed: every unreleased route renders for the e2e
 //     admin; server-side org flag change, not a code deploy — the deploy of
-//     FAR-1809 that day failed), so private_preview deactivates nothing.
+//     FAR-1809 that day failed), so unreleased deactivates nothing.
 //   local:   the mock login issues the shared fixture's JWT (FAR-1922), whose
 //     payload carries org_role: 'admin' and is_system_admin: false — so
 //     required_roles routes RENDER and only system_admin_only routes
 //     redirect; the mock feature-flag response returns flags: [], so every
 //     feature_flag-gated route redirects; dev_mode: true renders
-//     private_preview routes.
+//     unreleased routes.
 // A listed route that actually renders still runs every check — the map only
 // licenses the skip when the route is genuinely redirected. Maintaining this
 // list: a new route may ONLY be added together with the app gate that
-// redirects it (private_preview / system_admin_only / tier / role / flag),
+// redirects it (unreleased / system_admin_only / tier / role / flag),
 // never as a blanket "skip it". Re-validate entries against BOTH environments
 // before trusting them — this map has already drifted twice: the preview
 // entries were removed the day staging's dev-mode flag flipped on, and the
@@ -89,7 +89,6 @@ const DEACTIVATED_ROUTES: Record<string, string> = {
   '/admin/housekeeping': 'system_admin_only — SYSTEM sidebar group; e2e identities have no is_system_admin claim',
   '/admin/run-retention': 'system_admin_only — SYSTEM sidebar group; e2e identities have no is_system_admin claim',
   '/settings/observability': 'system_admin_only — SYSTEM sidebar group',
-  '/admin/feature-flags': 'system_admin_only — SYSTEM sidebar group',
   '/settings/error-forwarders': 'system_admin_only — SYSTEM sidebar group',
   '/settings/rate-limits': 'system_admin_only — SYSTEM sidebar group',
   '/settings/runtime-config': 'system_admin_only — SYSTEM sidebar group',
@@ -102,7 +101,7 @@ const DEACTIVATED_ROUTES: Record<string, string> = {
   // sidebar group and the backend gates it on
   // require_system_permission("system.config.manage"), so an ordinary org
   // admin is redirected to /. It was previously reachable only while the
-  // staging dev-mode preview flag rendered private_preview routes; the
+  // staging dev-mode preview flag rendered unreleased routes; the
   // sidebar reshape now derives requiresSystemAdmin from the SYSTEM group, so
   // the redirect is the intended gate for the e2e org-admin identity.
   '/settings/monitoring': 'system_admin_only — SYSTEM sidebar group; backend gate require_system_permission("system.config.manage")',
@@ -116,7 +115,7 @@ const DEACTIVATED_ROUTES: Record<string, string> = {
   '/admin/assistant': 'feature_flag: assistant — FAR-2993 hard-disabled for Alpha; enforceRouteFeatureFlag redirects to dashboard',
   '/settings/assistant': 'feature_flag: assistant — FAR-2993 hard-disabled for Alpha; enforceRouteFeatureFlag redirects to dashboard',
   '/assistant': 'feature_flag: assistant — FAR-2993 hard-disabled for Alpha; enforceRouteFeatureFlag redirects to dashboard',
-  // --- private_preview: documented mechanism, currently deactivates nothing.
+  // --- unreleased: documented mechanism, currently deactivates nothing.
   // Both e2e identities run with dev mode on (local mock dev_mode: true;
   // staging org flag observed on 2026-10-16), so preview routes render in
   // both environments. The remaining preview-only routes (/runs/diff,
@@ -575,7 +574,7 @@ async function preparePage(page: Page, route: string, env: TestEnv): Promise<Pag
   // genuinely unauthenticated session.
   expect(
     differsFromPath,
-    `${route} redirected to ${finalUrl} instead of rendering. Silent sweep skips are forbidden (FAR-1850): either fix the redirect (session expired? broken login retry?) or add this route to DEACTIVATED_ROUTES with the app gate that excludes it (private_preview / system_admin_only / requiredTier / requiredRoles) as a per-route reason.`,
+    `${route} redirected to ${finalUrl} instead of rendering. Silent sweep skips are forbidden (FAR-1850): either fix the redirect (session expired? broken login retry?) or add this route to DEACTIVATED_ROUTES with the app gate that excludes it (unreleased / system_admin_only / requiredTier / requiredRoles) as a per-route reason.`,
   ).toBe(false)
   return 'deactivated' // unreachable — expect throws first
 }

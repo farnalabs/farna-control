@@ -34,6 +34,7 @@ from farna.connectors.base import node_routes_binding_to_connector
 from farna.core.node_output_split import DEFAULT_NODE_TYPE
 from farna.core.pipeline_engine.errors import RouterNoMatchError
 from farna.core.pipeline_engine.eval_persist_order import EvalDefDTO
+from farna.core.pipeline_engine.graph_node_fields import _GRAPH_NODE_FIELDS
 from farna.core.pipeline_engine.hitl_context import REJECT_DISPOSITION_TERMINATE, resolve_reject_disposition
 from farna.core.pipeline_engine.jmespath_eval import compile_jmespath, evaluate_jmespath_condition
 from farna.core.pipeline_engine.node_runner import (
@@ -109,99 +110,6 @@ _GRAPH_EDGE_FIELDS = frozenset(
         # graph_validator and consumed by the retry/compensation wrapper.
         "retry",
         "on_failure_target",
-    }
-)
-_GRAPH_NODE_FIELDS = frozenset(
-    {
-        "id",
-        "node_type",
-        "agent_id",
-        "position",
-        "connector_binding",
-        "output_schema_id",
-        "input_schema_pin",
-        "output_schema_pin",
-        "capability_scope",
-        "label",
-        "role",
-        "autonomy_recommendation",
-        "idempotent",
-        "composite_ref",
-        "composite_parameter_values",
-        "composite_input_mapping",
-        "composite_output_mapping",
-        "parameter_schema_id",
-        "parameter_set_id",
-        "parameter_overrides",
-        "template_id",
-        "mode",
-        "agent_commands",
-        "commands_concatenation_string",
-        "agent_prompt",
-        "script_command",
-        "model_class",
-        "egress_policy",
-        "egress_allowlist",
-        "resource_limits",
-        "read_only",
-        "git_credentials",
-        "wallclock_budget_seconds",
-        "delivery_sentinel",
-        "single_pr_per_run",
-        "env_vars",
-        "context_files",
-        "timeout_seconds",
-        "output_schema_json",
-        "schema_profile",
-        "description",
-        "stall_timeout_seconds",
-        "enable_heartbeat",
-        "watch_log_path",
-        "stdout_percentage_delta",
-        "watch_globs",
-        "router_config",
-        "hitl_config",
-        # FAR-2935: licence-gate node config (run-input key names).
-        "manifest_input_key",
-        "licence_inventory_input_key",
-        "policy_gate",
-        "fan_out",
-        "collect",
-        "aggregate",
-        "join_partial_policy",
-        "inputs",
-        "outputs",
-        "stdout_retention_mode",
-        "stdout_max_bytes",
-        "workspace_inputs",
-        "await_completion",
-        "wait_timeout",
-        "max_input_length",
-        "token_budget",
-        # Router metadata is read by the compiler but may be present only in
-        # imported or historical snapshots rather than the current API model.
-        "routing_mode",
-        "default_target",
-        # Runtime provenance retained on graph nodes by snapshot/export paths.
-        "execution_metadata",
-        # Legacy execution fields the compiler/runner still reads from a node
-        # (``node_def.get(...)``) in imported or historical snapshots even
-        # though the current API write model no longer carries them. Rejecting
-        # them would break replay/compile of valid older graphs.
-        "model_backend_id",
-        "prompt_template",
-        "routing_prompt",
-        "manual_prompt",
-        "allowed_hosts",
-        "input_schema_json",
-        "output_schema_version",
-        "loop_intercept",
-        # Per-node retry policy is validated by graph_validator and read by the
-        # retry/compensation wrapper at compile time.
-        "retry",
-        # Composite sub-nodes and older snapshots may carry the bare ``prompt``
-        # alias; the composite expander injects parameters into it.
-        "prompt",
     }
 )
 
@@ -881,11 +789,6 @@ def _pipeline_state_reducer(current: dict[str, Any], update: dict[str, Any]) -> 
     return result
 
 
-def _count_sandbox_nodes(nodes: list[dict[str, Any]]) -> bool:
-    """Return True when the graph has exactly one sandbox_agent node."""
-    return sum(1 for n in nodes if str(n.get("node_type", "")).strip() == "sandbox_agent") == 1
-
-
 def _compute_dag_ancestor_ids(
     node_ids: list[str],
     edges: list[dict[str, Any]],
@@ -933,7 +836,6 @@ def _make_node_fn(
     *,
     timeout: int,
     session_factory: Callable[..., Any] | None,
-    single_sandbox_node: bool,
     pipeline_stdout_retention_config: dict[str, Any] | None = None,
     dag_ancestor_ids: frozenset[str] | None = None,
     has_edge_gate: bool = False,
@@ -977,7 +879,6 @@ def _make_node_fn(
             node_def,
             timeout=timeout,
             session_factory=session_factory,
-            single_sandbox_node=single_sandbox_node,
             pipeline_stdout_retention_config=pipeline_stdout_retention_config,
         )
     if node_type == "licence_gate":
@@ -1073,7 +974,6 @@ def make_scatter_node_fn(
     *,
     timeout: int,
     session_factory: Callable[..., Any] | None = None,
-    single_sandbox_node: bool = False,
     pipeline_stdout_retention_config: dict[str, Any] | None = None,
 ) -> Any:
     """Build the runtime node function for a scatter (fan-out) node.
@@ -1098,7 +998,6 @@ def make_scatter_node_fn(
                 child_def,
                 timeout=timeout,
                 session_factory=session_factory,
-                single_sandbox_node=single_sandbox_node,
                 pipeline_stdout_retention_config=pipeline_stdout_retention_config,
             )
             child_id = str(child_def["id"])
@@ -1176,7 +1075,6 @@ def _build_raw_node_fn(
     *,
     timeout: int,
     session_factory: Callable[..., Any] | None,
-    single_sandbox_node: bool,
     pipeline_stdout_retention_config: dict[str, Any] | None = None,
     dag_ancestor_ids: frozenset[str] | None = None,
     has_edge_gate: bool = False,
@@ -1203,7 +1101,6 @@ def _build_raw_node_fn(
             node_def,
             timeout=timeout,
             session_factory=session_factory,
-            single_sandbox_node=single_sandbox_node,
             pipeline_stdout_retention_config=pipeline_stdout_retention_config,
         )
 
@@ -1211,7 +1108,6 @@ def _build_raw_node_fn(
         node_def,
         timeout=timeout,
         session_factory=session_factory,
-        single_sandbox_node=single_sandbox_node,
         pipeline_stdout_retention_config=pipeline_stdout_retention_config,
         dag_ancestor_ids=dag_ancestor_ids,
         has_edge_gate=has_edge_gate,
@@ -1538,10 +1434,6 @@ def _assemble_nodes(
 ) -> None:
     """Build and add every pipeline node's wrapped callable to *graph*.
 
-    The idempotency gate is inert on multi-node graphs — computed once
-    here and threaded into the sandbox node builder so guard A (early skip) can
-    require it without re-deriving from the node's own def.
-
     Per-node DAG-ancestor id sets (over forwarding edges), frozen at
     compile time and threaded into the agent node fns so the node-start
     work_item_refs injection (node_runner ``make_node_fn``) can union the
@@ -1555,7 +1447,6 @@ def _assemble_nodes(
     compensation edge invokes the on_failure_target), which is impossible in a
     single pass (the source/target fn may not exist yet).
     """
-    single_sandbox_node = _count_sandbox_nodes(nodes)
     dag_ancestors_by_node = _compute_dag_ancestor_ids([str(n["id"]) for n in nodes], edges)
     forwarding_by_source = _group_forwarding_edges(edges)
 
@@ -1574,7 +1465,6 @@ def _assemble_nodes(
             node_def,
             timeout=timeout,
             session_factory=session_factory,
-            single_sandbox_node=single_sandbox_node,
             pipeline_stdout_retention_config=pipeline_stdout_retention_config,
             dag_ancestor_ids=dag_ancestors_by_node.get(node_id),
             has_edge_gate=has_edge_gate,

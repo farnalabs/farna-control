@@ -8,6 +8,9 @@ metadata:
     app.kubernetes.io/component: frontend
 spec:
   replicas: {{ .Values.frontend.replicaCount }}
+  {{- with .Values.frontend.minReadySeconds }}
+  minReadySeconds: {{ . }}
+  {{- end }}
   selector:
     matchLabels:
       {{- include "farna-control.selectorLabels" . | nindent 6 }}
@@ -40,6 +43,10 @@ spec:
         fsGroup: 101
         seccompProfile:
           type: RuntimeDefault
+      {{- with .Values.frontend.terminationGracePeriodSeconds }}
+      # FAR-3132: pod-level drain window (outlasts this workload's shutdown).
+      terminationGracePeriodSeconds: {{ . }}
+      {{- end }}
       containers:
         - name: frontend
           image: {{ include "farna-control.image" (dict "image" .Values.frontend.image "appVersion" .Chart.AppVersion) | quote }}
@@ -47,7 +54,21 @@ spec:
           # Skip the nginx docker-entrypoint.sh which writes into /etc/nginx/conf.d/
           # (incompatible with readOnlyRootFilesystem). Our ConfigMap provides the
           # full nginx config, so the entrypoint's template processing is unnecessary.
+          {{- if .Values.frontend.command }}
+          command:
+            {{- toYaml .Values.frontend.command | nindent 12 }}
+          {{- else }}
           command: ["nginx", "-g", "daemon off;"]
+          {{- end }}
+          {{- with .Values.frontend.args }}
+          args:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          {{- with .Values.frontend.preStop }}
+          lifecycle:
+            preStop:
+              {{- toYaml . | nindent 14 }}
+          {{- end }}
           ports:
             - name: http-frontend
               containerPort: 8080

@@ -289,12 +289,14 @@ import { isTerminalStatus } from '../constants/runStatuses'
 import { RUN_STATUS } from '../constants/filters'
 import { formatDateShort } from '../lib/formatDate'
 import { formatBytes } from '../lib/formatBytes'
-import type { components } from '../lib/api/schema'
+import type { components, paths } from '../lib/api/schema'
 
 const { t } = useI18n()
 
 type CandidatesResponse = components['schemas']['CandidatesResponse']
 type RetentionCandidate = components['schemas']['RetentionCandidate']
+type CandidatesQuery = paths['/api/v1/admin/run-retention/candidates']['get']['parameters']['query']
+type PurgeRequest = components['schemas']['PurgeRequest']
 type PurgeResponse = components['schemas']['farna__api__routes__admin_run_retention__PurgeResponse']
 type PipelineResponse = components['schemas']['PipelineResponse']
 
@@ -391,14 +393,14 @@ function toIso(value: string): string | null {
   return Number.isNaN(d.getTime()) ? null : d.toISOString()
 }
 
-function buildQuery(): Record<string, unknown> {
+function buildQuery(): CandidatesQuery {
   const f = {
     dateFrom: dateFrom.value,
     dateTo: dateTo.value,
     pipelineId: selectedPipelineId.value,
     status: selectedStatus.value,
   }
-  const q: Record<string, unknown> = { limit: 500 }
+  const q: CandidatesQuery = { limit: 500 }
   const df = toIso(f.dateFrom)
   const dt = toIso(f.dateTo)
   if (df) q.date_from = df
@@ -408,7 +410,7 @@ function buildQuery(): Record<string, unknown> {
   return q
 }
 
-function buildBody(): Record<string, unknown> {
+function buildBody(): Omit<PurgeRequest, 'confirm'> {
   // The purge/export body must reflect the *applied* snapshot, never an
   // unapplied edit — a pending filter change that the user has not applied
   // must not silently change which runs get purged/exported.
@@ -448,7 +450,7 @@ async function loadCandidates() {
   purgeError.value = null
   try {
     const res = await api.GET('/api/v1/admin/run-retention/candidates', {
-      params: { query: buildQuery() as any },
+      params: { query: buildQuery() },
     })
     if (res.error) throw new Error(formatApiError(res.error))
     const data: CandidatesResponse | undefined = res.data as CandidatesResponse | undefined
@@ -480,7 +482,7 @@ async function executePurge() {
   purgeResult.value = null
   try {
     const res = await api.POST('/api/v1/admin/run-retention/purge', {
-      body: { ...buildBody(), confirm: true } as any,
+      body: { ...buildBody(), confirm: true },
     })
     if (res.error) throw new Error(formatApiError(res.error))
     showPurgeConfirm.value = false

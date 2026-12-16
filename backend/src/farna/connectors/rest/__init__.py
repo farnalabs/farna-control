@@ -155,10 +155,12 @@ supplied credential dict onto the decrypted stored one (see
 
 The connector reads auth identity from this DECRYPTED dict at run time via
 ``_normalise_auth`` (validated by ``validate_credentials`` — the single source
-of truth for the required-secret contract). Templating uses the existing
-``node_runner`` ``jinja2.sandbox.SandboxedEnvironment``;
-the only runtime dependencies added here are ``httpx``, ``jinja2`` and
-``jmespath``.
+of truth for the required-secret contract). Templating uses the shared sandbox
+Jinja helper (``farna.util.sandbox_render``) — the same sandbox environment and
+typed, bounded render guard the pipeline render paths use, so a template failure
+here surfaces as the one ``TemplateRenderError`` (a ``ValueError``) rather than a
+bare Jinja or CPython error. The only runtime dependencies added here are
+``httpx`` and ``jmespath``.
 
 TRANSPORT
 ---------
@@ -194,7 +196,6 @@ from urllib.parse import urlparse, urlsplit, urlunsplit
 
 import httpx
 import jmespath
-from jinja2.sandbox import SandboxedEnvironment
 
 from farna.connectors._rate_bucket import PerDestinationRateLimiter, TokenBucket
 from farna.connectors._retry_headers import parse_retry_after
@@ -211,6 +212,7 @@ from farna.connectors.base import (
 )
 from farna.connectors.rest import rest_metrics
 from farna.core.ssrf import pinned_async_transport_sync
+from farna.util.sandbox_render import render_template, sandbox_environment
 
 _log = logging.getLogger(__name__)
 
@@ -670,7 +672,7 @@ class RestConnector(ConnectorBase):
         self._base_url = str(self._config.get("base_url", "")).rstrip("/")
         if not self._base_url:
             raise ValueError("REST connector requires 'base_url' in config_json")
-        self._env = SandboxedEnvironment()
+        self._env = sandbox_environment()
         self._auth = self._normalise_auth(self._creds)
         raw_size = self._config.get("max_response_size", _DEFAULT_MAX_RESPONSE_SIZE)
         self._max_response_size = int(raw_size)
@@ -1454,12 +1456,14 @@ class RestConnector(ConnectorBase):
         round-trip; only the string templates are rendered. Undefined variables
         render to empty under the sandbox's default ``Undefined`` (the same
         lenient behaviour ``node_runner`` relies on).
+
+        Every failure - a sandbox refusal, a syntax error, a pathological
+        template or a render that exceeds the shared output cap - raises the one
+        typed ``TemplateRenderError`` (a ``ValueError``, the connector's
+        documented render-error contract), never a bare Jinja or CPython error.
         """
         if isinstance(value, str):
-            try:
-                return self._env.from_string(value).render(**context)
-            except Exception as exc:  # sandbox raises on unsafe access
-                raise ValueError(f"REST template error: {exc}") from exc
+            return render_template(self._env, value, context=context, label="REST template")
         if isinstance(value, dict):
             return {k: self._render(v, context) for k, v in value.items()}
         if isinstance(value, list):

@@ -10,8 +10,8 @@ the stale-entry check until the entry is removed from the baseline.
 A behaviour whose intended test genuinely does not exist is a real coverage gap, not a
 paperwork gap. Write the test and bind it; do not delete the behaviour.
 
-Bound today: 681 of 948 ticked behaviours (295 node, 149 feature, 237 module strength).
-Weak bindings (module-only): 237. This count is ratcheted shrink-only in the baseline.
+Bound today: 751 of 969 ticked behaviours (361 node, 155 feature, 235 module strength).
+Weak bindings (module-only): 235. This count is ratcheted shrink-only in the baseline.
 
 ## docs/product-map/admin/product-analytics.md
 
@@ -28,69 +28,14 @@ Derived status: `partial`
 
 Derived status: `partial`
 
-- `saml-integration-01` - `AuthnRequest` generation from the IdP metadata (optional SP signing)
-  - why: behaviour text names no test; only code paths (or nothing) are cited
-- `saml-integration-02` - `SAMLResponse` parsing with XML digital signature verification against the
-  - why: behaviour text names no test; only code paths (or nothing) are cited
-- `saml-integration-03` - IdP metadata parsing via `OneLogin_Saml2_IdPMetadataParser`
-  - why: behaviour text names no test; only code paths (or nothing) are cited
-- `saml-integration-04` - SAML ACS flow validates the assertion, resolves the provider, and issues a
-  - why: behaviour text names no test; only code paths (or nothing) are cited
 - `saml-integration-05` - Signed vs unsigned responses fail closed (no silent unsigned response accept)
-  - why: behaviour text names no test; only code paths (or nothing) are cited
-- `saml-integration-06` - An assertion that parses but fails validation (bad signature, expired
-  - why: behaviour text names no test; only code paths (or nothing) are cited
-- `saml-integration-07` - Cross-org assertion reuse fails closed (FAR-1010): an assertion minted
-  - why: behaviour text cites a test artefact that does not resolve to a proving test
-- `saml-integration-08` - Per-organization provider isolation: metadata XML and the ACS surface
-  - why: behaviour text cites a test artefact that does not resolve to a proving test
-
-## docs/product-map/auth/scim-provisioning.md
-
-Derived status: `partial`
-
-- `scim-provisioning-02` - `GET /scim/v2/ServiceProviderConfig` advertises the supported
-  - why: behaviour text names no test; only code paths (or nothing) are cited
-- `scim-provisioning-03` - `GET /scim/v2/Users` returns a SCIM `ListResponse`
-  - why: behaviour text names no test; only code paths (or nothing) are cited
-- `scim-provisioning-06` - Deprovisioning fails closed around the last-admin invariant: SCIM
-  - why: behaviour text names no test; only code paths (or nothing) are cited
-- `scim-provisioning-08` - Every user/group mutation is audited fail-closed
   - why: behaviour text names no test; only code paths (or nothing) are cited
 
 ## docs/product-map/auth/sso-provider-ui.md
 
 Derived status: `partial`
 
-- `sso-provider-ui-01` - Admin can view the list of all configured SSO providers with type badges (O / S)
-  - why: behaviour text names no test; only code paths (or nothing) are cited
-- `sso-provider-ui-02` - Admin can add an OIDC provider (client ID, client secret, discovery URL, scopes)
-  - why: behaviour text names no test; only code paths (or nothing) are cited
-- `sso-provider-ui-03` - Admin can add a SAML 2.0 provider (metadata URL, metadata XML, entity ID)
-  - why: behaviour text names no test; only code paths (or nothing) are cited
-- `sso-provider-ui-04` - Provider form shows conditional fields based on selected type (OIDC vs SAML)
-  - why: behaviour text names no test; only code paths (or nothing) are cited
-- `sso-provider-ui-05` - Common fields per provider: name, auto-provision toggle, default role
-  - why: behaviour text names no test; only code paths (or nothing) are cited
-- `sso-provider-ui-06` - Admin can edit, enable/disable, and delete an SSO provider (confirmation dialog)
-  - why: behaviour text names no test; only code paths (or nothing) are cited
-- `sso-provider-ui-07` - Admin can test an SSO provider connection – OIDC resolves the discovery URL,
-  - why: behaviour text names no test; only code paths (or nothing) are cited
 - `sso-provider-ui-08` - Adds/edits/deletes/toggles raise audit events
-  - why: behaviour text names no test; only code paths (or nothing) are cited
-- `sso-provider-ui-09` - SSO provider management is admin-only (403 for non-admin)
-  - why: behaviour text names no test; only code paths (or nothing) are cited
-- `sso-provider-ui-10` - Duplicate provider name → 409 (with FOR UPDATE lock); empty update body → 400;
-  - why: behaviour text names no test; only code paths (or nothing) are cited
-- `sso-provider-ui-11` - ProgrammingError → 501 and SQLAlchemyError → 503 on the admin CRUD routes
-  - why: behaviour text names no test; only code paths (or nothing) are cited
-- `sso-provider-ui-12` - OIDC callback exchanges the code, verifies HMAC-signed state (CSRF), and issues a
-  - why: behaviour text names no test; only code paths (or nothing) are cited
-- `sso-provider-ui-13` - JIT provisioning creates the user with the provider's default role; group
-  - why: behaviour text names no test; only code paths (or nothing) are cited
-- `sso-provider-ui-14` - Configured SSO providers surface on the login page as buttons – `LoginView.vue`
-  - why: behaviour text names no test; only code paths (or nothing) are cited
-- `sso-provider-ui-15` - Deleting a provider warns that already-signed-in users are NOT signed out – their
   - why: behaviour text names no test; only code paths (or nothing) are cited
 
 ## docs/product-map/build/determination.md
@@ -289,43 +234,6 @@ Derived status: `partial`
 - `runtime-provider-core-12` - `read_log_tail` (FAR-1050 R1): bounded tail read (`max_bytes` newest-end
   - why: behaviour text names no test; only code paths (or nothing) are cited
 - `runtime-provider-core-13` - `apply_isolation` + the frozen `IsolationPolicy` carrier (FAR-1050 R3): the
-  - why: behaviour text names no test; only code paths (or nothing) are cited
-
-## docs/product-map/core/ssrf.md
-
-Derived status: `partial`
-
-- `ssrf-01` - Strict URL pre-parsing before any resolution: rejects non-http(s)
-  - why: behaviour text names no test; only code paths (or nothing) are cited
-- `ssrf-02` - Canonical IP literals are validated directly (no DNS); private /
-  - why: behaviour text names no test; only code paths (or nothing) are cited
-- `ssrf-03` - Non-canonical IP-literal encodings the resolver may reinterpret
-  - why: behaviour text names no test; only code paths (or nothing) are cited
-- `ssrf-04` - A hostname that resolves to **any** blocked address is refused
-  - why: behaviour text names no test; only code paths (or nothing) are cited
-- `ssrf-05` - An empty resolution fails closed with a clear error - never a
-  - why: behaviour text names no test; only code paths (or nothing) are cited
-- `ssrf-06` - DNS resolution is bounded (``SSRF_DNS_TIMEOUT``, default 10s); a
-  - why: behaviour text names no test; only code paths (or nothing) are cited
-- `ssrf-07` - Hard NON-NEGOTIABLE blocked floor: link-local, multicast, IPv6
-  - why: behaviour text names no test; only code paths (or nothing) are cited
-- `ssrf-08` - A configurable private-range allowlist (global
-  - why: behaviour text names no test; only code paths (or nothing) are cited
-- `ssrf-09` - Model-backend save validation uses the operator-managed global policy for
-  - why: behaviour text names no test; only code paths (or nothing) are cited
-- `ssrf-10` - Tenant-scoped ``allow_networks`` layers on top of the global base,
-  - why: behaviour text names no test; only code paths (or nothing) are cited
-- `ssrf-11` - Sync validation (``validate_outbound_url``, Pydantic validators /
-  - why: behaviour text names no test; only code paths (or nothing) are cited
-- `ssrf-12` - Pinned transport - ``resolve_pinned_ip`` /
-  - why: behaviour text names no test; only code paths (or nothing) are cited
-- `ssrf-13` - Redirects default to not-followed; a redirect hop to an unpinned
-  - why: behaviour text names no test; only code paths (or nothing) are cited
-- `ssrf-14` - Host keys are normalized (lowercased, trailing dot stripped) so a
-  - why: behaviour text names no test; only code paths (or nothing) are cited
-- `ssrf-15` - ``trust_env=False`` is the safe default for the pinned transport (a
-  - why: behaviour text names no test; only code paths (or nothing) are cited
-- `ssrf-16` - Pinned hosts are re-resolved after ``SSRF_RESOLVE_TTL`` (default
   - why: behaviour text names no test; only code paths (or nothing) are cited
 
 ## docs/product-map/environments/environments.md
@@ -562,27 +470,11 @@ Derived status: `partial`
 
 Derived status: `partial`
 
-- `pipeline-diff-rollback-01` - Snapshot created automatically when a run is triggered and on every
-  - why: behaviour text names no test; only code paths (or nothing) are cited
-- `pipeline-diff-rollback-02` - List snapshots for a pipeline, ordered by version descending, with total count
-  - why: behaviour text names no test; only code paths (or nothing) are cited
-- `pipeline-diff-rollback-03` - Get snapshot detail by id (full snapshot graph and metadata)
-  - why: behaviour text names no test; only code paths (or nothing) are cited
-- `pipeline-diff-rollback-04` - Tag and annotate a snapshot via PATCH (custom tag + notes)
-  - why: behaviour text names no test; only code paths (or nothing) are cited
-- `pipeline-diff-rollback-05` - Rollback to a previous snapshot creates a NEW live-edit snapshot tagged
-  - why: behaviour text cites a test artefact that does not resolve to a proving test
 - `pipeline-diff-rollback-06` - The editor's restore flow is ONE shared FormDialog opened from the
   - why: behaviour text cites a test artefact that does not resolve to a proving test
 - `pipeline-diff-rollback-07` - The historic version view and the restore flow are reachable from the
   - why: behaviour text names no test; only code paths (or nothing) are cited
-- `pipeline-diff-rollback-11` - Rollback runs the connector-team gate under the same row lock via the
-  - why: behaviour text cites a test artefact that does not resolve to a proving test
 - `pipeline-diff-rollback-19` - Non-existent snapshot or pipeline id → 404; invalid UUID → 422
-  - why: behaviour text names no test; only code paths (or nothing) are cited
-- `pipeline-diff-rollback-20` - Delete snapshot (versioned) is supported
-  - why: behaviour text names no test; only code paths (or nothing) are cited
-- `pipeline-diff-rollback-21` - Backward compatibility for pre-versioning snapshot records
   - why: behaviour text names no test; only code paths (or nothing) are cited
 - `pipeline-diff-rollback-22` - Snapshot authorization re-reads the live role under the pipeline row lock
   - why: behaviour text names no test; only code paths (or nothing) are cited
@@ -740,7 +632,7 @@ Every clean binding is one of three strengths:
 - `feature` - a registered BDD feature file whose scenarios execute; scenario-level proof.
 - `module` - the test module as a whole; the weak form, tolerated while backfilling.
 
-Node: 295  Feature: 149  Module (weak): 237
+Node: 361  Feature: 155  Module (weak): 235
 
 ### Weak (module-only) bindings
 
@@ -861,8 +753,6 @@ test. The list is ratcheted shrink-only in the baseline: it may not grow.
   - refs: backend/tests/unit/core/cost_controller/test_cost_components_crud.py
 - `db-abstraction-core-07` - Multi-backend conformance is exercised by the `multi_backend` BDD feature and
   - refs: backend/tests/unit/db/test_multi_backend_bdd.py
-- `deployment-drain-07` - Run admission enforces the flag. `create_run` calls
-  - refs: backend/tests/unit/db/test_journey_create_run.py
 - `environments-01` - A profile is createable with a name, description, provider_type, image_ref,
   - refs: backend/tests/integration/crud/test_environment_profiles.py
 - `environments-06` - The GraphValidator resolves a snapshot's `environment_profile_id` into the
@@ -1029,8 +919,6 @@ test. The list is ratcheted shrink-only in the baseline: it may not grow.
   - refs: backend/tests/unit/api/test_admin_feature_flags.py
 - `org-06` - Retired internal flags stay off the customer-facing catalog:
   - refs: backend/tests/unit/api/test_admin_feature_flags.py, backend/tests/unit/core/test_feature_flag_registry.py
-- `org-07` - Org admins govern their own organization's low-sensitivity community
-  - refs: backend/tests/unit/api/test_admin_org_feature_flags.py
 - `org-09` - Self-service org profile (`GET`/`PUT /api/v1/admin/org` in
   - refs: backend/tests/unit/api/test_admin.py
 - `org-entity-06` - Org-lifecycle evidence survives a hard delete (FAR-1517): because the

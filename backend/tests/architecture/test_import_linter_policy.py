@@ -24,6 +24,8 @@ _EXPECTED_CONTRACTS = {
     "connectors-do-not-import-core",
     "no-concrete-runtime-provider-imports",
     "shared-utility-is-protected",
+    "core-imports-no-adapters",
+    "adapters-imported-only-by-composition-root",
 }
 
 

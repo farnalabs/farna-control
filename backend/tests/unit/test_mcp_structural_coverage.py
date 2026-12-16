@@ -120,6 +120,9 @@ _EXPECTED_TOOLS = frozenset(
         "list_users",
         "list_feature_flags",
         "get_audit_log",
+        # FAR-3213: single-run evidence-pack export + published verification key.
+        "export_evidence_pack",
+        "get_verification_key",
         "list_notification_deliveries",
         "list_lifecycle_maps",
         "get_lifecycle_map",

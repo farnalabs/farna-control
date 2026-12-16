@@ -1,4 +1,5 @@
 import manifest from '@/manifest.yaml'
+import { hydrateManifestMeta, type ManifestHydrationMeta } from '../router/manifestHydration'
 
 export interface NavItem {
   to: string
@@ -6,7 +7,7 @@ export interface NavItem {
   label: string
   labelKey: string
   exact?: boolean
-  visibility?: 'public' | 'public_preview' | 'private_preview' | 'in_dev'
+  visibility?: 'public' | 'public_preview' | 'unreleased'
   requiredRoles?: string[] | null
   // FAR-2665: the commercial capability the item needs (an entry in the
   // backend entitlement registry), read from the plan payload — never a tier.
@@ -71,6 +72,7 @@ const routeConfigMap: Record<string, { icon: string; labelKey: string }> = {
   'admin-users': { icon: 'UserCircle', labelKey: 'components.SidebarNav.item_users' },
   'admin-org': { icon: 'Building', labelKey: 'components.SidebarNav.item_org_settings' },
   'admin-air-gap': { icon: 'Shield', labelKey: 'components.SidebarNav.item_air_gap' },
+  'admin-update-check': { icon: 'History', labelKey: 'components.SidebarNav.item_update_check' },
   'admin-audit': { icon: 'FileText', labelKey: 'components.SidebarNav.item_audit_log' },
   'admin-trigger-events': { icon: 'History', labelKey: 'components.SidebarNav.item_trigger_event_log' },
   'admin-costs': { icon: 'DollarSign', labelKey: 'components.SidebarNav.item_costs' },
@@ -114,7 +116,7 @@ interface ManifestRoute {
   sidebar_order?: number | null
   type?: string
   exact?: boolean
-  visibility?: 'public' | 'public_preview' | 'private_preview' | 'in_dev'
+  visibility?: 'public' | 'public_preview' | 'unreleased'
   required_entitlement?: string | null
   required_roles?: string[] | null
   required_permissions?: string[] | null
@@ -360,7 +362,7 @@ function toNavItem(
     label: route.breadcrumb ?? route.name,
     labelKey: routeConfigMap[route.name]?.labelKey ?? `nav.${route.name}`,
     exact: route.exact ?? undefined,
-    visibility: (route.visibility as 'public_preview' | 'private_preview' | 'in_dev') ?? undefined,
+    visibility: (route.visibility as 'public_preview' | 'unreleased') ?? undefined,
     requiredRoles: route.required_roles ?? null,
     requiredEntitlement: route.required_entitlement ?? null,
     requiredPermissions: route.required_permissions ?? null,
@@ -502,7 +504,7 @@ export interface NavVisibilityContext {
   planLoaded: boolean
   isEntitlementGranted: (key: string) => boolean
   // FAR-535: computed ONCE per context construction by the caller (never read
-  // from localStorage inside the per-item function) — private_preview surfaces
+  // from localStorage inside the per-item function) — unreleased surfaces
   // are hidden for demo sessions even when dev mode is enabled.
   isDemoSession: boolean
   // FAR-656: resolves manifest-declared route flags (planStore.featureEnabled)
@@ -515,13 +517,13 @@ export function isNavItemVisible(item: NavItem, ctx: NavVisibilityContext): bool
   // admins even inside a visible group. Checked FIRST so the early-true return
   // below (no role/tier/permission/flag restrictions) cannot bypass it.
   if (item.systemAdminOnly && !ctx.isSystemAdmin) return false
-  if ((item.visibility === 'private_preview' || item.visibility === 'in_dev') && !ctx.devMode) return false
-  // FAR-535: demo sessions never see private_preview surfaces — even when the
+  if (item.visibility === 'unreleased' && !ctx.devMode) return false
+  // FAR-535: demo sessions never see unreleased surfaces — even when the
   // instance runs with dev mode enabled. Server-side mutation denial still
   // holds; this keeps the nav consistent with the demo spec (read-only, no
   // preview tools). The demo state is sourced from the context, not from
   // localStorage, so every consumer gates identically without per-item reads.
-  if (item.visibility === 'private_preview' && ctx.isDemoSession) return false
+  if (item.visibility === 'unreleased' && ctx.isDemoSession) return false
   if (
     !item.requiredRoles
     && !item.requiredEntitlement
@@ -557,6 +559,98 @@ let _cachedGroups: NavGroup[] | null = null
 export function getNavGroups(): NavGroup[] {
   _cachedGroups ??= buildSidebarGroups()
   return _cachedGroups.map((g) => ({ ...g, items: [...g.items] }))
+}
+
+/** One manifest route a search surface can offer, independent of the sidebar. */
+export interface ManifestRouteCandidate {
+  path: string
+  name: string
+  /** The manifest breadcrumb (or route name), used when no labelKey resolves. */
+  label: string
+  labelKey?: string
+  icon: string
+  /** The owning sidebar group's label, when the route (or an ancestor) is grouped. */
+  section?: string
+  sectionLabelKey?: string
+  /** Route gate metadata, hydrated through the router's own hydration helper. */
+  meta: ManifestHydrationMeta
+}
+
+function manifestSidebarGroupForRoute(path: string): ManifestSidebarGroup | undefined {
+  const groups = (manifest as unknown as Manifest).sidebar_groups
+  let current: string | undefined = path
+  const visited = new Set<string>()
+  while (current !== undefined && !visited.has(current)) {
+    visited.add(current)
+    const entry: ManifestRoute | null | undefined = manifestRouteTable[current]
+    if (!isManifestEntry(entry)) return undefined
+    const groupId = entry.sidebar_group
+    if (typeof groupId === 'string') {
+      const group = groups[groupId]
+      if (group) return group
+    }
+    current = entry.parent ?? undefined
+  }
+  return undefined
+}
+
+/**
+ * Every concrete manifest route a search palette may offer, independent of
+ * sidebar visibility: a route with `sidebar_group: null`, or one a
+ * nav preference hides, is still a route the router serves, so the candidate
+ * set is the manifest itself rather than `getVisibleNavGroups`.
+ *
+ * Parameterised route templates (`:id`) are skipped — they are not navigable
+ * without parameters, and per-entity destinations are curated separately.
+ * Gate metadata is hydrated with `hydrateManifestMeta`, the same helper the
+ * router guard uses, so a candidate's gates match what the router enforces.
+ * Ordering keeps the sidebar's familiar group/order sequence for grouped
+ * routes, then appends ungrouped routes.
+ *
+ * Callers apply the guard predicates. `labelKey`/`icon` are absent when the
+ * route has no routeConfigMap entry; the caller falls back to `label` (the
+ * breadcrumb) and the fallback icon so a row is never blank.
+ */
+export function getManifestRouteCandidates(): ManifestRouteCandidate[] {
+  if (!isManifest(manifest)) return []
+  const entries = Object.entries(manifestRouteTable)
+  const indexed = entries
+    .map(([path, route], index) => ({ path, route, index }))
+    .filter(({ path, route }) => isManifestEntry(route) && !path.includes(':'))
+    .map(({ path, route, index }) => {
+      const group = manifestSidebarGroupForRoute(path)
+      const sidebarOrder = typeof route.sidebar_order === 'number' ? route.sidebar_order : Infinity
+      return {
+        path,
+        route,
+        index,
+        groupOrder: group?.order ?? Infinity,
+        sidebarOrder,
+        group,
+      }
+    })
+    .sort((a, b) =>
+      a.groupOrder - b.groupOrder
+      || a.sidebarOrder - b.sidebarOrder
+      || a.index - b.index)
+
+  return indexed.map(({ path, route, group }) => {
+    const meta: ManifestHydrationMeta = {}
+    // Resolve by path through the manifest index so duplicate route names in a
+    // fixture cannot bind a candidate to a sibling's gate.
+    hydrateManifestMeta({ path, matched: [{ path }], meta })
+    const config = routeConfigMap[route.name]
+    return {
+      path,
+      name: route.name,
+      label: route.breadcrumb || route.name || path,
+      labelKey: config?.labelKey,
+      icon: config?.icon ?? 'File',
+      section: group?.label,
+      sectionLabelKey: group?.labelKey,
+      meta,
+    }
+  })
 }
 
 let _cachedPinnedItem: NavItem | null | undefined

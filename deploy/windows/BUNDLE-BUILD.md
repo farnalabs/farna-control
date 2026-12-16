@@ -13,18 +13,121 @@ publish it.
 weekly schedule, or `workflow_dispatch`) builds and stages the payload on a
 Windows runner:
 
-1. Downloads and sha256-verifies the third-party archives pinned in
-   `scripts/bundle-versions-windows.env` (Valkey, python-build-standalone
-   CPython, PostgreSQL).
+1. Builds Garnet from a pinned upstream commit with the pinned .NET 10 SDK
+   (`10.0.405`, installed into an isolated SDK root so the runner's newer
+   preinstalled SDK cannot be selected; published self-contained for win-x64),
+   and downloads and sha256-verifies the remaining third-party archives pinned
+   in `scripts/bundle-versions-windows.env` (python-build-standalone CPython,
+   PostgreSQL). See
+   [Garnet: built from pinned upstream source](#garnet-built-from-pinned-upstream-source-far-2323).
 2. Builds the frontend (`frontend/dist`) and compiles the native launcher from
    `scripts/windows/modulo-launcher.c` with `scripts/windows/build-launcher.ps1`
    (MSVC by default, `-Compiler clang-cl` also supported).
 3. Stages the layout with `Invoke-WindowsBundleStaging` (defined in
    `scripts/windows/build-launcher.ps1`): `runtime/python`, `runtime/bin`,
-   `backend/src`, `frontend-dist` and `bin/modulo.exe`, writes the root
-   `modulo-runtime.json` marker, then adds `redis/` and `pg/bin/`.
-4. Verifies the staged binaries, writes `manifest.json`, and uploads the
-   payload archive as the `windows-native-artifacts` artifact.
+   `backend/src` plus the backend root files staged beside it -
+   `backend/alembic.ini` (required; staging fails loudly if the source has none)
+   and `backend/pyproject.toml` / `backend/uv.lock` when present in the backend
+   root - then `frontend-dist` and `bin/modulo.exe`, writes the root
+   `modulo-runtime.json` marker, then stages the runtime payload from
+   `-PostgresSource` (a PostgreSQL install prefix: `bin`, `share`, `lib`) and
+   `-GarnetSource` (the Garnet self-contained publish directory: `GarnetServer.exe`
+   plus the bundled .NET runtime and assemblies). The PostgreSQL executables and
+   the whole Garnet publish output join `bin/`, and `share/` and `lib/` sit
+   beside it, because PostgreSQL finds them by trimming its own executable's
+   `bin/` directory - see the payload contract below.
+4. Runs `scripts/windows/check_windows_bundle_payload.py` against the produced
+   tree, boots the staged GarnetServer and proves it answers AUTH/PING and
+   SET/GET over RESP, verifies the staged binaries (including the Docker client
+   and launcher imports), writes `manifest.json`, and uploads the payload
+   archive as the `windows-native-artifacts` artifact. The release's pinned
+   runner image reference is injected into the staged `backend/src` first, so
+   the archive carries the real pin - see the Bundled Runner section below.
+
+## Garnet: built from pinned upstream source (FAR-2323)
+
+The Windows bundle ships **Garnet** (`microsoft/garnet`, MIT, native Windows/
+.NET, RESP-compatible) as its Redis-compatible server. It replaced the
+MSYS2-built Valkey (which in turn replaced a third-party prebuilt ZIP): the
+MSYS Valkey build failed on Windows first on config-path translation and then
+on socket bind with EACCES on a free port. Memurai was rejected as commercial.
+Garnet covers the commands SAQ and the rate bucket use (`EVAL`/`EVALSHA`,
+pub/sub, `BRPOPLPUSH`, sorted sets, hashes, `SETEX`, `TIME`); Streams and
+Functions are unused.
+
+The pins live in `scripts/bundle-versions-windows.env`:
+
+| Pin | Value |
+|---|---|
+| `GARNET_VERSION` | `v2.2.15` (declared by `Version.props` at the commit) |
+| `GARNET_SOURCE_REPO` | `https://github.com/microsoft/garnet.git` |
+| `GARNET_SOURCE_COMMIT` | `3cb3b51c8743f9d900cf9afb2870a5eee088a40f` (Garnet main commit, not the `v2.2.15` tag commit) |
+| `GARNET_PROVENANCE_POLICY` | `source-built` |
+
+`GARNET_SOURCE_COMMIT` is the Garnet main commit that carries the patched .NET
+packages, **not** the `v2.2.15` tag commit
+(`5d2fe0b28d59d6ba448aefa9a36fb1bb3879e8d9`). The tag's package pins carry two
+high-severity advisories that fail `dotnet publish` restore (NU1903 raised as an
+error):
+
+- `GHSA-jhxf-6qff-p2jg` / `CVE-2026-128145`: `Microsoft.Bcl.Cryptography`
+  `10.0.2` (fixed in `11.0.1`).
+- `GHSA-mr7c-36pq-2g89` / `CVE-2026-136570`: `System.Text.Json` `11.0.0`
+  (fixed in `11.0.1`).
+
+The pinned main commit updates both to `11.0.1` and its `Version.props` still
+declares `VersionPrefix` `2.2.15`. The NuGet audit is left enabled; the patched
+packages pass restore on their own.
+
+The `windows-artifacts.yml` build step does the work and fails closed:
+
+1. Fetches the release tag by name to see whether it resolves to the pinned
+   commit. If it does, that commit is the pinned source; if it resolves
+   elsewhere (or the tag is not fetchable), it fetches the pinned commit
+   directly instead of failing on the mismatch. Either way it checks out the
+   pinned commit and asserts `HEAD` equals it, so a moved tag cannot change
+   what is built.
+2. Asserts the checked-out `Version.props` declares the pinned version.
+3. Probes the SDK and publishes `main/GarnetServer/GarnetServer.csproj` from
+   the Garnet source root (so Garnet's `global.json` is found), failing closed
+   if `dotnet --version` is not the pinned 10.0.x SDK. The project multi-targets,
+   so publish names one target framework: `dotnet publish -c Release -f net10.0
+   -r win-x64 --self-contained true`. Garnet's `global.json` uses `rollForward:
+   latestMajor`, so the job installs the pinned SDK into an isolated
+   `DOTNET_INSTALL_DIR`. The bundle carries the .NET runtime beside
+   `GarnetServer.exe`, so the operator host needs no installed .NET runtime.
+4. Verifies `GarnetServer.exe` exists in the publish output.
+5. Starts the published server with a loopback test config (`Address`
+   `127.0.0.1`, `AuthenticationMode: Password`, `EnableLua: true`) and proves
+   `AUTH`, `PING` and `SET`/`GET` over a raw RESP socket. A server that does not
+   answer fails the build.
+
+The workflow stages that publish directory through `-GarnetSource` (the whole
+directory lands in `bin/`, preserving `GarnetServer.exe`, its .NET runtime and
+dependent assemblies), runs a second AUTH/PING/SET/GET gate against the
+**staged** `bin/GarnetServer.exe`, and only then packages the bundle. A binary
+or runtime file that cannot run fails the build, not the operator's first boot.
+
+**Why not Valkey or Memurai.** Upstream Valkey is POSIX-only and its MSYS2
+port's binaries depend on `msys-2.0.dll` and hit the Windows config-path and
+socket-bind failures above. Memurai is commercial. Garnet is MIT-licensed and
+native Windows/.NET.
+
+**Licence.** Garnet is MIT (`LICENSE` in the source tree). No third-party
+redistribution terms beyond that apply, because we build the binaries ourselves
+from upstream source.
+
+**Provenance record.** `manifest.json` records the Garnet version, the
+`provenance: source-built` marker, the source repo and commit, `win-x64`
+`self_contained: true`, the SHA-256 of `GarnetServer.exe`, a deterministic
+SHA-256 over the hash listing of every published file (`publish_sha256`), and
+the .NET SDK version. This is the audit trail that replaces "trust a stranger's
+ZIP".
+
+**CI only.** The .NET build, the self-contained publish and both RESP smokes
+run on `windows-latest`; they are not exercised on a Linux host. A local run
+cannot prove them - a green Linux check proves only that the workflow and script
+parse.
 
 `scripts/create-windows-launcher.ps1` never fabricates a launcher. It only
 validates an existing native `modulo.exe` (`-RequireBinary` makes an absent
@@ -34,10 +137,90 @@ depends on).
 The staged directory satisfies the installer contract below directly: the
 launcher is at `bin/modulo.exe` and `modulo-runtime.json` is at the root. The
 launcher resolves the bundle root as the parent of its own directory
-(`runtime/`, `backend/`, `pg/` and `redis/` are siblings of `bin/`), which is why
+(`runtime/`, `backend/`, `bin/`, `share/` and `lib/` are siblings), which is why
 the installer places it at `{app}\bin\modulo.exe` and not at the install root.
 The marker holds `contract` (`native-windows-v1`), `arch` and, when the caller
 passes `-Version`, `version`.
+
+## Runtime payload contract
+
+The launcher resolves every bundled executable from ONE directory: `bin/`, the
+value it exports as `FARNA_CONTROL_BUNDLED_BIN_DIR`. On Windows the required
+tuple is `farna.launcher.entry.WINDOWS_REQUIRED_BUNDLED_BINARIES` = `initdb`,
+`postgres`, `pg_isready`, `GarnetServer` (POSIX keeps `redis-server` /
+`redis-cli` via `POSIX_REQUIRED_BUNDLED_BINARIES`). PostgreSQL then locates its support
+trees relative to its own executable: `initdb` trims the executable name and the
+`bin` component from its path and appends `share` / `lib`, so with the
+executables in `<bundle>\bin` the bundle must also carry `<bundle>\share`
+(`postgres.bki`, `postgresql.conf.sample`, `extension\plpgsql.control`,
+`timezone\`) and `<bundle>\lib` (the server-side modules, e.g. `plpgsql.dll`).
+
+`windows-artifacts.yml` enforces this with
+`scripts/windows/check_windows_bundle_payload.py`, run through the bundle's own
+interpreter and source tree, so the tuple it checks is the one that ships. It
+fails the build on any missing executable, on a missing `share` item and on a
+`lib` directory with no modules. A bin-only payload stages cleanly and then
+fails at `initdb` on the operator's host, which is the defect this gate exists to
+prevent.
+
+The bundle also carries the backend root files at `backend/alembic.ini` (and
+`backend/pyproject.toml` / `backend/uv.lock` when present in the source), beside
+`backend/src`. Both the API (`_resolve_alembic_ini`) and the launcher
+(`health_checks.resolve_alembic_ini`) locate `alembic.ini` by walking parents of
+the bundled module; with no `alembic.ini` in the bundle that walk falls through
+to the working directory and `resolve_migration_script_location` resolves
+`<cwd>/src/farna/db/migrations`, which does not exist in the bundle, so boot
+fails with `FileNotFoundError: Alembic migration tree does not exist`
+(FAR-2346). `Invoke-WindowsBundleStaging` copies these files from the backend
+root (the parent of the `-BackendSource` src tree), fails loudly when
+`alembic.ini` is missing, and `scripts/test-windows-installer.ps1` asserts them
+in the staged-bundle contract.
+
+## Bundled Runner: Docker client and pinned image
+
+A Windows install with Docker Desktop running must be able to dispatch the
+Bundled Runner, and neither half of that is automatic at build time. Both are
+gated in `windows-artifacts.yml` the same way FAR-3045 gated the macOS app and
+the Linux bundle:
+
+- **The optional `docker` extra.** The locked backend sync installs it
+  (`uv sync ... --extra docker`) and fails if `aiodocker` did not land in
+  `backend/.venv/Lib/site-packages`. `Test-WindowsStagedRuntime` (run by
+  `scripts/test-windows-installer.ps1 -StagedBundle <staged>`, before the payload
+  is archived) then imports `aiodocker` from the bundle's own
+  `runtime\bin\python3.exe` and its own `runtime\python\Lib\site-packages`, so
+  the proof is about the shipped runtime and not about the lockfile. Without it
+  the installed app reports `runner_workspace_reconcile` degraded with
+  "No module named 'aiodocker'", which reads to the operator as a Docker engine
+  that cannot be reached.
+- **The release's pinned runner image.** The bundle is built from a tag/ref, so
+  it does not carry `release-unified.yml`'s in-checkout rewrite of
+  `BUNDLED_RUNNER_IMAGE_REF`; the committed all-zero placeholder would ship. The
+  build injects the caller's `runner_image_ref` into the **staged** copy
+  (`<staged>/backend/src/farna/db/bundled_runner_template.py`, the tree that is
+  zipped and installed - never the build checkout) using the shared
+  `scripts/inject_bundled_runner_image_ref.py`, then re-reads it with
+  `--check`. The gate fails closed on the placeholder, on a mutable tag and on a
+  reference outside `ghcr.io/farnalabs/farna-control/runner-opencode`.
+
+`workflow_call` inputs:
+
+| Input | Default | Meaning |
+|---|---|---|
+| `runner_image_ref` | `""` | The `ghcr.io/...@sha256:<64 hex>` reference to bake in |
+| `require_runner_image_pin` | `true` | Fail the build when the staged reference is still the placeholder |
+
+A release caller supplies the digest and keeps the pin gate (the default). A
+validation build - push, pull request, schedule, `workflow_dispatch` - publishes
+nothing, carries neither input, and prints an explicit `NOTICE` that the pin gate
+did not apply rather than passing silently.
+
+**Caller wiring is part of the contract.** The `windows-native-artifacts` job in
+`release-unified.yml` must pass
+`runner_image_ref: ${{ needs.release.outputs.runner_image_ref }}` (exactly as
+`macos-installer` and `bundle` do). Until it does, an `include_windows=true`
+release build fails closed with "received no runner_image_ref" instead of
+shipping the placeholder.
 
 ## Release packaging path
 
@@ -55,9 +238,11 @@ Inside `windows-installer.yml`:
 
 1. Job `build` downloads the `windows-native-artifacts` payload from the same
    run, extracts it, and re-stages it with
-   `Invoke-WindowsBundleStaging -Version <release version>` so
-   `modulo-runtime.json` records the release version. `pg/` and `redis/` are
-   copied over from the payload. It then compiles `modulo.iss` with
+   `Invoke-WindowsBundleStaging -Version <release version> -PostgresSource <payload>`
+   so `modulo-runtime.json` records the release version and the runtime payload
+   (`bin/`, `share/`, `lib/`) is carried over unchanged - the payload is itself
+   shaped like the PostgreSQL install prefix the parameter consumes. It then
+   compiles `modulo.iss` with
    `ISCC /DVERSION_NUM=<version> /DBUNDLE_ARCH=amd64 /DBUNDLE_DIR=<staged>`
    and uploads `windows-installer-unsigned-<version>`.
 2. Job `sign` downloads that artefact and signs it with the existing Azure

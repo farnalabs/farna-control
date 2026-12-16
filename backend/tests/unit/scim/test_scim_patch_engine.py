@@ -1,0 +1,903 @@
+"""Unit tests for the SCIM 2.0 PATCH engine (FAR-3225).
+
+The engine is tested at two levels: the pure parser/applier functions against
+the registry, and the real HTTP routes for recorded Okta/Entra bodies and the
+error envelope.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import uuid
+from collections.abc import Callable, Generator
+from dataclasses import dataclass
+from unittest.mock import AsyncMock, patch
+
+import pytest
+from fastapi import HTTPException
+from fastapi.testclient import TestClient
+
+from farna.api.main import app
+from farna.api.routes.scim import ScimPatchOperation
+from farna.api.scim.errors import SCIM_TYPE_INVALID_PATH, SCIM_TYPE_INVALID_SYNTAX, SCIM_TYPE_INVALID_VALUE, SCIM_TYPE_MUTABILITY
+from farna.api.scim.patch import (
+    GroupPatchTarget,
+    apply_group_patch_operations,
+    apply_user_patch_operations,
+    parse_patch_operations,
+)
+from farna.auth.scim_auth import get_scim_plan_context
+from farna.core.feature_flags import DbPlanContext, FeatureFlagRegistry
+from farna.scim.schema import (
+    GROUP_SCHEMA,
+    READ_ONLY,
+    TYPE_COMPLEX,
+    TYPE_STRING,
+    USER_SCHEMA,
+    ScimAttribute,
+    ScimSchema,
+)
+from tests.unit.scim.helpers import (
+    AUTH_HEADERS,
+    TEAM_ID,
+    USER_ID,
+    assert_scim_error,
+    make_membership,
+    make_team,
+    make_user,
+)
+
+PATCH_SCHEMA = "urn:ietf:params:scim:api:messages:2.0:PatchOp"
+
+
+def _parse_error(schema: ScimSchema, operations: list[ScimPatchOperation]) -> dict[str, object]:
+    with pytest.raises(HTTPException) as exc_info:
+        parse_patch_operations(schema, operations)
+    exc = exc_info.value
+    assert exc.status_code == 400
+    detail = exc.detail
+    assert isinstance(detail, dict)
+    return detail
+
+
+def _apply_user_error(
+    schema: ScimSchema,
+    account: _Account,
+    operations: list[ScimPatchOperation],
+) -> dict[str, object]:
+    with pytest.raises(HTTPException) as exc_info:
+        apply_user_patch_operations(account, schema, operations)
+    exc = exc_info.value
+    assert exc.status_code == 400
+    detail = exc.detail
+    assert isinstance(detail, dict)
+    return detail
+
+
+@dataclass
+class _Account:
+    email: str
+    display_name: str
+
+
+class _FakeGroup:
+    """A Group patch target that records rename/member mutations in order."""
+
+    def __init__(self, member_ids: list[uuid.UUID]) -> None:
+        self.member_ids = list(member_ids)
+        self.calls: list[tuple[str, object]] = []
+
+    async def rename(self, name: str) -> None:
+        self.calls.append(("rename", name))
+
+    async def list_member_ids(self) -> list[uuid.UUID]:
+        return list(self.member_ids)
+
+    async def add_member(self, member_id: uuid.UUID) -> None:
+        self.calls.append(("add", member_id))
+        if member_id not in self.member_ids:
+            self.member_ids.append(member_id)
+
+    async def remove_member(self, member_id: uuid.UUID) -> None:
+        self.calls.append(("remove", member_id))
+        if member_id in self.member_ids:
+            self.member_ids.remove(member_id)
+
+    async def set_external_id(self, external_id: str | None) -> None:
+        self.calls.append(("externalId", external_id))
+
+
+def _group_target(group: _FakeGroup) -> GroupPatchTarget:
+    return GroupPatchTarget(
+        rename=group.rename,
+        list_member_ids=group.list_member_ids,
+        add_member=group.add_member,
+        remove_member=group.remove_member,
+        set_external_id=group.set_external_id,
+    )
+
+
+def _apply_group(group: _FakeGroup, schema: ScimSchema, operations: list[ScimPatchOperation]) -> None:
+    asyncio.run(apply_group_patch_operations(_group_target(group), schema, operations))
+
+
+def _apply_group_error(group: _FakeGroup, schema: ScimSchema, operations: list[ScimPatchOperation]) -> dict[str, object]:
+    with pytest.raises(HTTPException) as exc_info:
+        asyncio.run(apply_group_patch_operations(_group_target(group), schema, operations))
+    exc = exc_info.value
+    assert exc.status_code == 400
+    detail = exc.detail
+    assert isinstance(detail, dict)
+    return detail
+
+
+_CUSTOM_USER_SCHEMA = ScimSchema(
+    urn="urn:test:custom-user",
+    name="CustomUser",
+    description="Custom test user",
+    attributes=(
+        ScimAttribute(
+            name="fields",
+            type=TYPE_COMPLEX,
+            description="A complex attribute with a read-only sub-attribute.",
+            sub_attributes=(ScimAttribute(name="locked", type=TYPE_STRING, description="Read-only field.", mutability=READ_ONLY),),
+        ),
+        ScimAttribute(name="nick", type=TYPE_STRING, description="An unhandled writable attribute."),
+    ),
+)
+
+
+# ── Path grammar and operation parsing ───────────────────────────────
+
+
+def test_path_grammar_resolves_top_level_and_sub_attribute() -> None:
+    parsed = parse_patch_operations(
+        USER_SCHEMA,
+        [ScimPatchOperation(op="Replace", path=" Name.GivenName ", value="Janet")],
+    )
+    assert len(parsed) == 1
+    operation = parsed[0]
+    assert operation.op == "replace"
+    assert operation.path.attribute.name == "name"
+    assert operation.path.sub_attribute is not None
+    assert operation.path.sub_attribute.name == "givenName"
+    assert operation.path.value_filter is None
+    assert operation.value == "Janet"
+
+
+def test_path_grammar_resolves_value_filter() -> None:
+    parsed = parse_patch_operations(
+        GROUP_SCHEMA,
+        [ScimPatchOperation(op="remove", path=f'members[VALUE EQ "{USER_ID}"]')],
+    )
+    operation = parsed[0]
+    assert operation.path.attribute.name == "members"
+    assert operation.path.sub_attribute is None
+    assert operation.path.value_filter is not None
+    assert operation.path.value_filter.attribute.name == "value"
+    assert operation.path.value_filter.value == str(USER_ID)
+
+
+def test_path_grammar_accepts_the_resource_schema_urn_prefix() -> None:
+    parsed = parse_patch_operations(
+        USER_SCHEMA,
+        [ScimPatchOperation(op="replace", path=f"{USER_SCHEMA.urn}:name.givenName", value="Janet")],
+    )
+    assert parsed[0].path.attribute.name == "name"
+    assert parsed[0].path.sub_attribute is not None
+    assert parsed[0].path.sub_attribute.name == "givenName"
+
+
+@pytest.mark.parametrize(
+    ("schema", "path", "scim_type"),
+    [
+        pytest.param(USER_SCHEMA, "org_role", SCIM_TYPE_INVALID_PATH, id="unknown-user-attribute"),
+        pytest.param(USER_SCHEMA, "nickName", SCIM_TYPE_INVALID_PATH, id="unimplemented-nickName"),
+        pytest.param(USER_SCHEMA, "emails", SCIM_TYPE_INVALID_PATH, id="unimplemented-emails"),
+        pytest.param(USER_SCHEMA, "name.nickName", SCIM_TYPE_INVALID_PATH, id="unknown-sub-attribute"),
+        pytest.param(USER_SCHEMA, "name.middleName", SCIM_TYPE_INVALID_PATH, id="unimplemented-sub-attribute"),
+        pytest.param(USER_SCHEMA, "userName.givenName", SCIM_TYPE_INVALID_PATH, id="sub-on-scalar"),
+        pytest.param(USER_SCHEMA, "name..givenName", SCIM_TYPE_INVALID_PATH, id="malformed-double-dot"),
+        pytest.param(USER_SCHEMA, "", SCIM_TYPE_INVALID_PATH, id="empty-path"),
+        pytest.param(USER_SCHEMA, "id", SCIM_TYPE_MUTABILITY, id="read-only-top-level"),
+        pytest.param(USER_SCHEMA, "meta.created", SCIM_TYPE_MUTABILITY, id="read-only-complex"),
+        pytest.param(USER_SCHEMA, "groups", SCIM_TYPE_INVALID_PATH, id="unimplemented-read-only"),
+        pytest.param(USER_SCHEMA, 'active[value eq "x"]', SCIM_TYPE_INVALID_PATH, id="filter-on-scalar"),
+        pytest.param(GROUP_SCHEMA, 'members[display eq "x"]', SCIM_TYPE_INVALID_PATH, id="filter-unimplemented-sub"),
+        pytest.param(GROUP_SCHEMA, "members[bad filter]", SCIM_TYPE_INVALID_PATH, id="malformed-filter"),
+        pytest.param(GROUP_SCHEMA, 'members[other eq "x"]', SCIM_TYPE_INVALID_PATH, id="filter-unknown-sub"),
+        pytest.param(GROUP_SCHEMA, "members.value", SCIM_TYPE_INVALID_PATH, id="sub-on-multi-valued"),
+        pytest.param(GROUP_SCHEMA, 'members[value eq "x"].type', SCIM_TYPE_INVALID_PATH, id="filtered-sub-on-multi"),
+        pytest.param(GROUP_SCHEMA, "unknown", SCIM_TYPE_INVALID_PATH, id="unknown-group-attribute"),
+        pytest.param(GROUP_SCHEMA, 'members[value eq "x"', SCIM_TYPE_INVALID_PATH, id="unclosed-bracket"),
+    ],
+)
+def test_parse_rejects_unknown_unwritable_or_malformed_paths(schema: ScimSchema, path: str, scim_type: str) -> None:
+    detail = _parse_error(schema, [ScimPatchOperation(op="replace", path=path, value="value")])
+    assert detail["scimType"] == scim_type
+
+
+def test_parse_uses_registry_sub_attribute_mutability() -> None:
+    detail = _parse_error(_CUSTOM_USER_SCHEMA, [ScimPatchOperation(op="replace", path="fields.locked", value="x")])
+    assert detail["scimType"] == SCIM_TYPE_MUTABILITY
+
+
+def test_parse_uses_registry_sub_attribute_mutability_in_value_object() -> None:
+    detail = _parse_error(
+        _CUSTOM_USER_SCHEMA,
+        [ScimPatchOperation(op="replace", path="fields", value={"locked": "x"})],
+    )
+    assert detail["scimType"] == SCIM_TYPE_MUTABILITY
+
+
+@pytest.mark.parametrize(
+    ("raw_op", "expected_op"),
+    [
+        pytest.param("add", "add", id="add-lower"),
+        pytest.param("Add", "add", id="add-capitalised"),
+        pytest.param("ADD", "add", id="add-upper"),
+        pytest.param("replace", "replace", id="replace-lower"),
+        pytest.param("Replace", "replace", id="replace-capitalised"),
+        pytest.param("REPLACE", "replace", id="replace-upper"),
+        pytest.param("remove", "remove", id="remove-lower"),
+        pytest.param("Remove", "remove", id="remove-capitalised"),
+        pytest.param("REMOVE", "remove", id="remove-upper"),
+        pytest.param(" Add ", "add", id="add-padded"),
+    ],
+)
+def test_operation_names_are_case_insensitive(raw_op: str, expected_op: str) -> None:
+    operation = ScimPatchOperation(op=raw_op, path="active", value=None if expected_op == "remove" else False)
+    parsed = parse_patch_operations(USER_SCHEMA, [operation])
+    assert parsed[0].op == expected_op
+
+
+@pytest.mark.parametrize("raw_op", ["merge", ""])
+def test_unsupported_operation_name_is_invalid_syntax(raw_op: str) -> None:
+    detail = _parse_error(USER_SCHEMA, [ScimPatchOperation(op=raw_op, path="active", value=False)])
+    assert detail["scimType"] == SCIM_TYPE_INVALID_SYNTAX
+
+
+def test_empty_operations_list_is_rejected() -> None:
+    detail = _parse_error(USER_SCHEMA, [])
+    assert detail["scimType"] == SCIM_TYPE_INVALID_VALUE
+
+
+def test_no_path_replace_expands_value_object() -> None:
+    parsed = parse_patch_operations(
+        USER_SCHEMA,
+        [ScimPatchOperation(op="replace", value={"userName": "n@example.com", "name": {"givenName": "N"}})],
+    )
+    assert [operation.path.attribute.name for operation in parsed] == ["userName", "name"]
+    assert parsed[0].value == "n@example.com"
+    assert parsed[1].value == {"givenName": "N"}
+
+
+def test_member_ref_accepts_all_implemented_sub_attributes() -> None:
+    member = {"value": str(USER_ID), "type": "User", "$ref": f"/scim/v2/Users/{USER_ID}"}
+    parsed = parse_patch_operations(GROUP_SCHEMA, [ScimPatchOperation(op="add", path="members", value=member)])
+    assert parsed[0].value == [member]
+
+
+def test_remove_members_allows_absent_or_listed_value() -> None:
+    parsed = parse_patch_operations(
+        GROUP_SCHEMA,
+        [
+            ScimPatchOperation(op="remove", path="members"),
+            ScimPatchOperation(op="remove", path="members", value={"value": str(USER_ID)}),
+        ],
+    )
+    assert parsed[0].value is None
+    assert parsed[1].value == [{"value": str(USER_ID)}]
+
+
+@pytest.mark.parametrize(
+    ("raw_value", "expected"),
+    [
+        pytest.param(True, True, id="json-true"),
+        pytest.param(False, False, id="json-false"),
+        pytest.param("True", True, id="string-true"),
+        pytest.param("false", False, id="string-false"),
+    ],
+)
+def test_boolean_accepts_json_and_rfc_string_forms(raw_value: object, expected: bool) -> None:
+    parsed = parse_patch_operations(
+        USER_SCHEMA,
+        [ScimPatchOperation(op="replace", path="active", value=raw_value)],
+    )
+    assert parsed[0].value is expected
+
+
+@pytest.mark.parametrize(
+    ("schema", "operation", "scim_type"),
+    [
+        pytest.param(USER_SCHEMA, ScimPatchOperation(op="replace", value="not-an-object"), SCIM_TYPE_INVALID_VALUE, id="no-path-scalar"),
+        pytest.param(USER_SCHEMA, ScimPatchOperation(op="replace", value={}), SCIM_TYPE_INVALID_VALUE, id="no-path-empty-object"),
+        pytest.param(USER_SCHEMA, ScimPatchOperation(op="replace", value={1: "x"}), SCIM_TYPE_INVALID_VALUE, id="no-path-non-string-key"),
+        pytest.param(USER_SCHEMA, ScimPatchOperation(op="replace", path="active"), SCIM_TYPE_INVALID_VALUE, id="missing-value"),
+        pytest.param(GROUP_SCHEMA, ScimPatchOperation(op="replace", path=f'members[value eq "{USER_ID}"]', value=[]), SCIM_TYPE_INVALID_PATH, id="write-filtered-path"),
+        pytest.param(GROUP_SCHEMA, ScimPatchOperation(op="remove", path=f'members[value eq "{USER_ID}"]', value=[]), SCIM_TYPE_INVALID_VALUE, id="remove-filtered-with-value"),
+        pytest.param(USER_SCHEMA, ScimPatchOperation(op="remove", path="active", value=True), SCIM_TYPE_INVALID_VALUE, id="remove-scalar-with-value"),
+        pytest.param(USER_SCHEMA, ScimPatchOperation(op="remove", path="userName"), SCIM_TYPE_INVALID_VALUE, id="remove-required-userName"),
+        pytest.param(GROUP_SCHEMA, ScimPatchOperation(op="remove", path="displayName"), SCIM_TYPE_INVALID_VALUE, id="remove-required-displayName"),
+        pytest.param(USER_SCHEMA, ScimPatchOperation(op="replace", path="active", value="maybe"), SCIM_TYPE_INVALID_VALUE, id="active-not-boolean"),
+        pytest.param(USER_SCHEMA, ScimPatchOperation(op="replace", path="active", value=123), SCIM_TYPE_INVALID_VALUE, id="active-number"),
+        pytest.param(USER_SCHEMA, ScimPatchOperation(op="replace", path="userName", value=123), SCIM_TYPE_INVALID_VALUE, id="userName-number"),
+        pytest.param(USER_SCHEMA, ScimPatchOperation(op="replace", path="userName", value=""), SCIM_TYPE_INVALID_VALUE, id="userName-empty"),
+        pytest.param(USER_SCHEMA, ScimPatchOperation(op="replace", path="name", value="not-object"), SCIM_TYPE_INVALID_VALUE, id="name-not-object"),
+        pytest.param(USER_SCHEMA, ScimPatchOperation(op="replace", path="name", value={"givenName": 1}), SCIM_TYPE_INVALID_VALUE, id="name-sub-invalid-type"),
+        pytest.param(USER_SCHEMA, ScimPatchOperation(op="replace", path="name", value={"unknown": "x"}), SCIM_TYPE_INVALID_PATH, id="name-unknown-sub"),
+        pytest.param(USER_SCHEMA, ScimPatchOperation(op="replace", path="name", value={"middleName": "x"}), SCIM_TYPE_INVALID_PATH, id="name-unimplemented-sub"),
+        pytest.param(USER_SCHEMA, ScimPatchOperation(op="replace", path="name.givenName", value=1), SCIM_TYPE_INVALID_VALUE, id="sub-path-invalid-type"),
+        pytest.param(GROUP_SCHEMA, ScimPatchOperation(op="replace", path="members", value="not-a-list"), SCIM_TYPE_INVALID_VALUE, id="members-not-list"),
+        pytest.param(GROUP_SCHEMA, ScimPatchOperation(op="replace", path="members", value=[123]), SCIM_TYPE_INVALID_VALUE, id="member-not-object"),
+        pytest.param(GROUP_SCHEMA, ScimPatchOperation(op="replace", path="members", value=[{"type": "User"}]), SCIM_TYPE_INVALID_VALUE, id="member-missing-value"),
+        pytest.param(GROUP_SCHEMA, ScimPatchOperation(op="replace", path="members", value=[{"value": ""}]), SCIM_TYPE_INVALID_VALUE, id="member-empty-value"),
+        pytest.param(GROUP_SCHEMA, ScimPatchOperation(op="replace", path="members", value=[{"value": str(USER_ID), "display": "x"}]), SCIM_TYPE_INVALID_PATH, id="member-unimplemented-sub"),
+        pytest.param(GROUP_SCHEMA, ScimPatchOperation(op="replace", path="members", value=[{"value": str(USER_ID), "unknown": "x"}]), SCIM_TYPE_INVALID_PATH, id="member-unknown-sub"),
+        pytest.param(GROUP_SCHEMA, ScimPatchOperation(op="replace", path="members", value=[{1: "x"}]), SCIM_TYPE_INVALID_VALUE, id="member-non-string-key"),
+        pytest.param(USER_SCHEMA, ScimPatchOperation(op="add", value={"name": {"givenName": 1}}), SCIM_TYPE_INVALID_VALUE, id="no-path-nested-invalid"),
+    ],
+)
+def test_invalid_values_are_rejected(schema: ScimSchema, operation: ScimPatchOperation, scim_type: str) -> None:
+    detail = _parse_error(schema, [operation])
+    assert detail["scimType"] == scim_type
+
+
+# ── User application ────────────────────────────────────────────────
+
+
+@pytest.mark.parametrize(
+    ("operations", "before", "after"),
+    [
+        pytest.param([ScimPatchOperation(op="replace", path="name.givenName", value="Janet")], "Jane Doe", "Janet Doe", id="replace-given"),
+        pytest.param([ScimPatchOperation(op="replace", path="name.familyName", value="Smith")], "Jane Doe", "Jane Smith", id="replace-family"),
+        pytest.param([ScimPatchOperation(op="replace", path="name.formatted", value="Custom Full")], "Jane Doe", "Custom Full", id="replace-formatted"),
+        pytest.param([ScimPatchOperation(op="remove", path="name.givenName")], "Jane Doe", "Doe", id="remove-given"),
+        pytest.param([ScimPatchOperation(op="remove", path="name.familyName")], "Jane Doe", "Jane", id="remove-family"),
+        pytest.param([ScimPatchOperation(op="remove", path="name.formatted")], "Jane Doe", "Jane Doe", id="remove-formatted"),
+        pytest.param([ScimPatchOperation(op="replace", path="name", value={"givenName": "Only"})], "Jane Doe", "Only", id="replace-object-given"),
+        pytest.param([ScimPatchOperation(op="replace", path="name", value={"givenName": "A", "familyName": "B"})], "Jane Doe", "A B", id="replace-object-both"),
+        pytest.param([ScimPatchOperation(op="replace", path="name", value={"formatted": "F", "givenName": "A"})], "Jane Doe", "F", id="replace-object-formatted"),
+        pytest.param([ScimPatchOperation(op="replace", path="name", value={})], "Jane Doe", "", id="replace-object-empty"),
+        pytest.param([ScimPatchOperation(op="add", path="name", value={"familyName": "New"})], "Jane Doe", "Jane New", id="add-object-merge"),
+        pytest.param([ScimPatchOperation(op="add", path="name", value={"givenName": "X", "familyName": "Y"})], "", "X Y", id="add-object-empty-start"),
+        pytest.param([ScimPatchOperation(op="add", path="name", value={"formatted": "Added"})], "Jane Doe", "Added", id="add-object-formatted"),
+        pytest.param([ScimPatchOperation(op="remove", path="name")], "Jane Doe", "", id="remove-name"),
+    ],
+)
+def test_user_name_paths_rebuild_display_name(
+    operations: list[ScimPatchOperation],
+    before: str,
+    after: str,
+) -> None:
+    account = _Account(email="jane@example.com", display_name=before)
+    apply_user_patch_operations(account, USER_SCHEMA, operations)
+    assert account.display_name == after
+
+
+def test_recorded_okta_name_patch_applies_exactly() -> None:
+    account = _Account(email="scim@example.com", display_name="Scim Okta")
+    apply_user_patch_operations(
+        account,
+        USER_SCHEMA,
+        [ScimPatchOperation(op="replace", path="name.familyName", value="Okta-Updated")],
+    )
+    assert account.display_name == "Scim Okta-Updated"
+
+
+@pytest.mark.parametrize(
+    ("op_name", "value", "raw_expected_active"),
+    [
+        pytest.param("replace", False, False, id="okta-lower-false"),
+        pytest.param("Replace", False, False, id="entra-capitalised-false"),
+        pytest.param("REPLACE", True, True, id="upper-true"),
+        pytest.param("Replace", "False", False, id="entra-string-false"),
+    ],
+)
+def test_recorded_active_patch_bodies_set_membership_flags(
+    op_name: str,
+    value: object,
+    raw_expected_active: bool,
+) -> None:
+    account = _Account(email="user@example.com", display_name="User Name")
+    outcome = apply_user_patch_operations(
+        account,
+        USER_SCHEMA,
+        [ScimPatchOperation(op=op_name, path="active", value=value)],
+    )
+    assert outcome.activate_requested is raw_expected_active
+    assert outcome.deactivate_requested is not raw_expected_active
+
+
+def test_user_no_path_replace_applies_whole_value_object() -> None:
+    account = _Account(email="old@example.com", display_name="Old Name")
+    outcome = apply_user_patch_operations(
+        account,
+        USER_SCHEMA,
+        [
+            ScimPatchOperation(
+                op="Replace",
+                value={
+                    "userName": "no.path@example.com",
+                    "name": {"givenName": "No", "familyName": "Path"},
+                    "active": False,
+                },
+            )
+        ],
+    )
+    assert account.email == "no.path@example.com"
+    assert account.display_name == "No Path"
+    assert outcome.deactivate_requested is True
+    assert outcome.activate_requested is False
+
+
+def test_user_active_true_then_remove_sets_both_flags() -> None:
+    account = _Account(email="user@example.com", display_name="User Name")
+    outcome = apply_user_patch_operations(
+        account,
+        USER_SCHEMA,
+        [
+            ScimPatchOperation(op="replace", path="active", value=True),
+            ScimPatchOperation(op="remove", path="active"),
+        ],
+    )
+    assert outcome.activate_requested is True
+    assert outcome.deactivate_requested is True
+
+
+def test_user_add_username_applies() -> None:
+    account = _Account(email="old@example.com", display_name="Old Name")
+    apply_user_patch_operations(
+        account,
+        USER_SCHEMA,
+        [ScimPatchOperation(op="Add", value={"userName": "added@example.com"})],
+    )
+    assert account.email == "added@example.com"
+
+
+@pytest.mark.parametrize(
+    ("operation", "expected_changed", "expected_external_id"),
+    [
+        pytest.param({"op": "replace", "path": "externalId", "value": "idp-1"}, True, "idp-1", id="replace"),
+        pytest.param({"op": "add", "path": "externalId", "value": "idp-2"}, True, "idp-2", id="add"),
+        pytest.param({"op": "remove", "path": "externalId"}, True, None, id="remove"),
+    ],
+)
+def test_user_external_id_patch_sets_outcome(
+    operation: dict[str, object],
+    expected_changed: bool,
+    expected_external_id: str | None,
+) -> None:
+    account = _Account(email="user@example.com", display_name="User Name")
+    outcome = apply_user_patch_operations(account, USER_SCHEMA, [ScimPatchOperation(**operation)])
+    assert outcome.external_id_changed is expected_changed
+    assert outcome.external_id == expected_external_id
+
+
+def test_user_external_id_too_long_is_invalid_value() -> None:
+    account = _Account(email="user@example.com", display_name="User Name")
+    detail = _apply_user_error(
+        USER_SCHEMA,
+        account,
+        [ScimPatchOperation(op="replace", path="externalId", value="x" * 256)],
+    )
+    assert detail["scimType"] == SCIM_TYPE_INVALID_VALUE
+
+
+def test_user_external_id_at_the_length_bound_is_accepted() -> None:
+    account = _Account(email="user@example.com", display_name="User Name")
+    value = "x" * 255
+    outcome = apply_user_patch_operations(
+        account,
+        USER_SCHEMA,
+        [ScimPatchOperation(op="replace", path="externalId", value=value)],
+    )
+    assert outcome.external_id == value
+
+
+def test_user_external_id_absent_leaves_outcome_unset() -> None:
+    account = _Account(email="user@example.com", display_name="User Name")
+    outcome = apply_user_patch_operations(account, USER_SCHEMA, [ScimPatchOperation(op="replace", path="active", value=True)])
+    assert outcome.external_id_changed is False
+    assert outcome.external_id is None
+
+
+def test_user_engine_rejects_unhandled_registry_attribute() -> None:
+    account = _Account(email="user@example.com", display_name="User Name")
+    detail = _apply_user_error(
+        _CUSTOM_USER_SCHEMA,
+        account,
+        [ScimPatchOperation(op="replace", path="nick", value="x")],
+    )
+    assert detail["scimType"] == SCIM_TYPE_INVALID_PATH
+
+
+# ── Group application ───────────────────────────────────────────────
+
+
+@pytest.mark.parametrize("op_name", ["add", "Add", "ADD"])
+def test_group_add_member_case_insensitive(op_name: str) -> None:
+    group = _FakeGroup([])
+    _apply_group(
+        group,
+        GROUP_SCHEMA,
+        [ScimPatchOperation(op=op_name, path="members", value=[{"value": str(USER_ID)}])],
+    )
+    assert group.calls == [("add", USER_ID)]
+    assert group.member_ids == [USER_ID]
+
+
+def test_group_add_member_accepts_single_object() -> None:
+    other_id = uuid.uuid4()
+    group = _FakeGroup([])
+    _apply_group(
+        group,
+        GROUP_SCHEMA,
+        [ScimPatchOperation(op="add", path="members", value={"value": str(other_id)})],
+    )
+    assert group.calls == [("add", other_id)]
+
+
+def test_group_add_member_deduplicates_payload_values() -> None:
+    group = _FakeGroup([])
+    _apply_group(
+        group,
+        GROUP_SCHEMA,
+        [
+            ScimPatchOperation(
+                op="add",
+                path="members",
+                value=[{"value": str(USER_ID)}, {"value": str(USER_ID)}],
+            )
+        ],
+    )
+    assert group.calls == [("add", USER_ID)]
+
+
+def test_group_remove_value_filter_removes_one_of_multiple_members() -> None:
+    other_id = uuid.uuid4()
+    group = _FakeGroup([USER_ID, other_id])
+    _apply_group(
+        group,
+        GROUP_SCHEMA,
+        [ScimPatchOperation(op="remove", path=f'members[value eq "{USER_ID}"]')],
+    )
+    assert group.calls == [("remove", USER_ID)]
+    assert group.member_ids == [other_id]
+
+
+def test_group_remove_value_filter_no_match_removes_nothing() -> None:
+    other_id = uuid.uuid4()
+    group = _FakeGroup([USER_ID])
+    _apply_group(
+        group,
+        GROUP_SCHEMA,
+        [ScimPatchOperation(op="remove", path=f'members[value eq "{other_id}"]')],
+    )
+    assert not group.calls
+    assert group.member_ids == [USER_ID]
+
+
+def test_group_remove_value_filter_matches_type_case_insensitively() -> None:
+    other_id = uuid.uuid4()
+    group = _FakeGroup([USER_ID, other_id])
+    _apply_group(
+        group,
+        GROUP_SCHEMA,
+        [ScimPatchOperation(op="remove", path='members[TYPE EQ "user"]')],
+    )
+    assert group.calls == [("remove", USER_ID), ("remove", other_id)]
+    assert not group.member_ids
+
+
+def test_group_remove_value_filter_on_missing_entry_key_removes_nothing() -> None:
+    group = _FakeGroup([USER_ID])
+    _apply_group(
+        group,
+        GROUP_SCHEMA,
+        [ScimPatchOperation(op="remove", path='members[$ref eq "urn:x"]')],
+    )
+    assert not group.calls
+    assert group.member_ids == [USER_ID]
+
+
+def test_group_remove_value_filter_invalid_uuid_is_invalid_value() -> None:
+    group = _FakeGroup([USER_ID])
+    detail = _apply_group_error(
+        group,
+        GROUP_SCHEMA,
+        [ScimPatchOperation(op="remove", path='members[value eq "not-a-uuid"]')],
+    )
+    assert detail["scimType"] == SCIM_TYPE_INVALID_VALUE
+    assert not group.calls
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        pytest.param({"value": str(USER_ID)}, id="single-object"),
+        pytest.param([{"value": str(USER_ID)}], id="list"),
+    ],
+)
+def test_group_remove_members_by_value_shapes(value: object) -> None:
+    other_id = uuid.uuid4()
+    group = _FakeGroup([USER_ID, other_id])
+    _apply_group(
+        group,
+        GROUP_SCHEMA,
+        [ScimPatchOperation(op="remove", path="members", value=value)],
+    )
+    assert group.calls == [("remove", USER_ID)]
+    assert group.member_ids == [other_id]
+
+
+def test_group_remove_members_without_value_removes_all() -> None:
+    other_id = uuid.uuid4()
+    group = _FakeGroup([USER_ID, other_id])
+    _apply_group(group, GROUP_SCHEMA, [ScimPatchOperation(op="remove", path="members")])
+    assert group.calls == [("remove", USER_ID), ("remove", other_id)]
+    assert not group.member_ids
+
+
+def test_group_replace_members_matches_payload_exactly() -> None:
+    other_id = uuid.uuid4()
+    added_id = uuid.uuid4()
+    group = _FakeGroup([USER_ID, other_id])
+    _apply_group(
+        group,
+        GROUP_SCHEMA,
+        [
+            ScimPatchOperation(
+                op="Replace",
+                path="members",
+                value=[{"value": str(other_id)}, {"value": str(added_id)}],
+            )
+        ],
+    )
+    assert group.calls == [("remove", USER_ID), ("add", added_id)]
+    assert set(group.member_ids) == {other_id, added_id}
+
+
+def test_group_no_path_replace_applies_display_name_and_members() -> None:
+    other_id = uuid.uuid4()
+    group = _FakeGroup([USER_ID, other_id])
+    _apply_group(
+        group,
+        GROUP_SCHEMA,
+        [
+            ScimPatchOperation(
+                op="replace",
+                value={"displayName": "Renamed", "members": [{"value": str(USER_ID)}]},
+            )
+        ],
+    )
+    assert group.calls == [("rename", "Renamed"), ("remove", other_id)]
+    assert group.member_ids == [USER_ID]
+
+
+def test_group_no_path_remove_expands_members_value() -> None:
+    other_id = uuid.uuid4()
+    group = _FakeGroup([USER_ID, other_id])
+    _apply_group(
+        group,
+        GROUP_SCHEMA,
+        [ScimPatchOperation(op="remove", value={"members": [{"value": str(USER_ID)}]})],
+    )
+    assert group.calls == [("remove", USER_ID)]
+    assert group.member_ids == [other_id]
+
+
+def test_group_add_invalid_member_uuid_is_invalid_value() -> None:
+    group = _FakeGroup([])
+    detail = _apply_group_error(
+        group,
+        GROUP_SCHEMA,
+        [ScimPatchOperation(op="add", path="members", value=[{"value": "not-a-uuid"}])],
+    )
+    assert detail["scimType"] == SCIM_TYPE_INVALID_VALUE
+    assert not group.calls
+
+
+@pytest.mark.parametrize(
+    ("operation", "expected_external_id"),
+    [
+        pytest.param({"op": "replace", "path": "externalId", "value": "grp-1"}, "grp-1", id="replace"),
+        pytest.param({"op": "remove", "path": "externalId"}, None, id="remove"),
+    ],
+)
+def test_group_external_id_patch_calls_target(
+    operation: dict[str, object],
+    expected_external_id: str | None,
+) -> None:
+    group = _FakeGroup([])
+    _apply_group(group, GROUP_SCHEMA, [ScimPatchOperation(**operation)])
+    assert group.calls == [("externalId", expected_external_id)]
+
+
+def test_group_external_id_too_long_is_invalid_value() -> None:
+    group = _FakeGroup([])
+    detail = _apply_group_error(
+        group,
+        GROUP_SCHEMA,
+        [ScimPatchOperation(op="replace", path="externalId", value="x" * 256)],
+    )
+    assert detail["scimType"] == SCIM_TYPE_INVALID_VALUE
+    assert not group.calls
+
+
+def test_group_external_id_patch_without_target_callback_is_invalid_path() -> None:
+    group = _FakeGroup([])
+    target = GroupPatchTarget(
+        rename=group.rename,
+        list_member_ids=group.list_member_ids,
+        add_member=group.add_member,
+        remove_member=group.remove_member,
+    )
+    with pytest.raises(HTTPException) as exc_info:
+        asyncio.run(
+            apply_group_patch_operations(
+                target,
+                GROUP_SCHEMA,
+                [ScimPatchOperation(op="replace", path="externalId", value="grp-1")],
+            )
+        )
+    assert exc_info.value.status_code == 400
+
+
+def test_group_engine_rejects_unhandled_registry_attribute() -> None:
+    group = _FakeGroup([])
+    detail = _apply_group_error(
+        group,
+        _CUSTOM_USER_SCHEMA,
+        [ScimPatchOperation(op="replace", path="nick", value="x")],
+    )
+    assert detail["scimType"] == SCIM_TYPE_INVALID_PATH
+
+
+# ── HTTP route integration ──────────────────────────────────────────
+
+
+@pytest.fixture(autouse=True)
+def scim_feature_enabled() -> Generator[None, None, None]:
+    app.dependency_overrides[get_scim_plan_context] = lambda: DbPlanContext(FeatureFlagRegistry(current_tier="team"))
+    yield
+    app.dependency_overrides.pop(get_scim_plan_context, None)
+
+
+@pytest.fixture
+def client(scim_client: Callable[..., TestClient]) -> TestClient:
+    return scim_client()
+
+
+def test_http_recorded_okta_name_patch_applies_and_renders(client: TestClient) -> None:
+    account = make_user(display_name="Scim Okta")
+    body = {
+        "schemas": [PATCH_SCHEMA],
+        "Operations": [{"op": "replace", "path": "name.familyName", "value": "Okta-Updated"}],
+    }
+    with (
+        patch("farna.api.routes.scim.scim_get_user", return_value=account),
+        patch("farna.api.routes.scim.scim_user_active", new=AsyncMock(return_value=True)),
+        patch("farna.api.routes.scim.set_rls_org"),
+    ):
+        resp = client.patch(f"/scim/v2/Users/{USER_ID}", json=body, headers=AUTH_HEADERS)
+    assert resp.status_code == 200
+    assert account.display_name == "Scim Okta-Updated"
+    payload = resp.json()
+    assert payload["name"]["givenName"] == "Scim"
+    assert payload["name"]["familyName"] == "Okta-Updated"
+
+
+def test_http_recorded_entra_capitalised_replace_deactivates(client: TestClient) -> None:
+    account = make_user()
+    body = {
+        "schemas": [PATCH_SCHEMA],
+        "Operations": [{"op": "Replace", "path": "active", "value": False}],
+    }
+    with (
+        patch("farna.api.routes.scim.scim_get_user", return_value=account),
+        patch("farna.api.routes.scim.scim_deactivate_user", new=AsyncMock(return_value=account)) as deactivate,
+        patch("farna.api.routes.scim.assert_not_last_admin", new=AsyncMock()),
+        patch("farna.api.routes.scim._resolve_scim_admin_caller", new=AsyncMock(return_value=USER_ID)),
+        patch("farna.api.routes.scim.scim_user_active", new=AsyncMock(return_value=False)),
+        patch("farna.api.routes.scim.set_rls_org"),
+    ):
+        resp = client.patch(f"/scim/v2/Users/{USER_ID}", json=body, headers=AUTH_HEADERS)
+    assert resp.status_code == 200
+    assert resp.json()["active"] is False
+    deactivate.assert_awaited_once()
+
+
+def test_http_no_path_replace_applies_and_renders(client: TestClient) -> None:
+    account = make_user(display_name="Old Name")
+    body = {
+        "schemas": [PATCH_SCHEMA],
+        "Operations": [
+            {
+                "op": "replace",
+                "value": {
+                    "userName": "no.path@example.com",
+                    "name": {"givenName": "No", "familyName": "Path"},
+                },
+            }
+        ],
+    }
+    with (
+        patch("farna.api.routes.scim.scim_get_user", return_value=account),
+        patch("farna.api.routes.scim.scim_user_active", new=AsyncMock(return_value=True)),
+        patch("farna.api.routes.scim.set_rls_org"),
+    ):
+        resp = client.patch(f"/scim/v2/Users/{USER_ID}", json=body, headers=AUTH_HEADERS)
+    assert resp.status_code == 200
+    assert account.email == "no.path@example.com"
+    assert account.display_name == "No Path"
+
+
+def test_http_unknown_path_is_400_invalid_path(client: TestClient) -> None:
+    account = make_user(display_name="Jane Doe")
+    body = {
+        "schemas": [PATCH_SCHEMA],
+        "Operations": [{"op": "replace", "path": "nickName", "value": "x"}],
+    }
+    with (
+        patch("farna.api.routes.scim.scim_get_user", return_value=account),
+        patch("farna.api.routes.scim.set_rls_org"),
+    ):
+        resp = client.patch(f"/scim/v2/Users/{USER_ID}", json=body, headers=AUTH_HEADERS)
+    assert_scim_error(resp, 400, scim_type="invalidPath")
+    assert account.display_name == "Jane Doe"
+
+
+def test_http_invalid_value_is_400_invalid_value(client: TestClient) -> None:
+    account = make_user()
+    body = {
+        "schemas": [PATCH_SCHEMA],
+        "Operations": [{"op": "replace", "path": "active", "value": "maybe"}],
+    }
+    with (
+        patch("farna.api.routes.scim.scim_get_user", return_value=account),
+        patch("farna.api.routes.scim.set_rls_org"),
+    ):
+        resp = client.patch(f"/scim/v2/Users/{USER_ID}", json=body, headers=AUTH_HEADERS)
+    assert_scim_error(resp, 400, scim_type="invalidValue")
+
+
+def test_http_value_filter_removes_one_member_from_multi_member_group(client: TestClient) -> None:
+    other_id = uuid.uuid4()
+    team = make_team()
+    memberships = [make_membership(account_id=USER_ID), make_membership(account_id=other_id)]
+    body = {
+        "schemas": [PATCH_SCHEMA],
+        "Operations": [{"op": "remove", "path": f'members[value eq "{USER_ID}"]'}],
+    }
+    with (
+        patch("farna.api.routes.scim.scim_get_group", return_value=team),
+        patch("farna.api.routes.scim.scim_list_group_members", return_value=memberships),
+        patch("farna.api.routes.scim.scim_remove_group_member", new=AsyncMock(return_value=True)) as remove_member,
+        patch("farna.api.routes.scim.set_rls_org"),
+    ):
+        resp = client.patch(f"/scim/v2/Groups/{TEAM_ID}", json=body, headers=AUTH_HEADERS)
+    assert resp.status_code == 200
+    remove_member.assert_awaited_once()
+    assert remove_member.await_args.args[2] == USER_ID
+
+
+def test_http_add_member_persists_viewer_role_through_crud(client: TestClient) -> None:
+    team = make_team()
+    body = {
+        "schemas": [PATCH_SCHEMA],
+        "Operations": [{"op": "Add", "path": "members", "value": [{"value": str(USER_ID)}]}],
+    }
+    membership = make_membership(account_id=USER_ID, role="viewer")
+    with (
+        patch("farna.api.routes.scim.scim_get_group", return_value=team),
+        patch("farna.api.routes.scim.scim_get_user", return_value=make_user()),
+        patch("farna.api.routes.scim.scim_list_group_members", return_value=[]),
+        patch("farna.db.crud.scim.get_membership_by_team_and_account", new=AsyncMock(return_value=None)),
+        patch("farna.db.crud.scim.add_team_member", new=AsyncMock(return_value=membership)) as add_team_member,
+        patch("farna.api.routes.scim.set_rls_org"),
+    ):
+        resp = client.patch(f"/scim/v2/Groups/{TEAM_ID}", json=body, headers=AUTH_HEADERS)
+    assert resp.status_code == 200
+    add_team_member.assert_awaited_once()
+    assert add_team_member.await_args.kwargs["role"] == "viewer"

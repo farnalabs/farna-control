@@ -11,6 +11,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import textwrap
 from contextlib import redirect_stdout
 from pathlib import Path
 from types import SimpleNamespace
@@ -733,8 +734,12 @@ def test_rc_validation_evidence_upload_tolerates_a_missing_directory() -> None:
 # ---------------------------------------------------------------------------
 
 
+def _staple_retry_workflow_text() -> str:
+    return STAPLE_RETRY_WORKFLOW.read_text(encoding="utf-8")
+
+
 def _staple_retry_workflow() -> dict[str, Any]:
-    return yaml.safe_load(STAPLE_RETRY_WORKFLOW.read_text(encoding="utf-8"))
+    return yaml.safe_load(_staple_retry_workflow_text())
 
 
 def _workflow_triggers(workflow: dict[str, Any]) -> dict[Any, Any]:
@@ -1747,7 +1752,13 @@ def test_held_publication_checkout_fetches_full_history_for_the_changelog() -> N
     assert checkout["with"]["ref"] == "${{ needs.resolve-target.outputs.rc_tag || needs.resolve-target.outputs.release_tag }}"
 
     publish = _step(workflow, "publish-stapled", "Publish the stapled DMG(s) and refreshed manifest")["run"]
-    assert "git describe --tags --match 'v*'" in publish
+    # The held publication must mirror release-unified.yml: resolve the changelog
+    # base by version order, not ancestry. `git describe` skipped the side-line
+    # v0.4.8 / v0.4.9 GA tags and re-listed shipped entries; the version-ordered
+    # selector is the only accepted derivation.
+    assert "git describe --tags" not in publish
+    assert "git tag --list 'v[0-9]*'" in publish
+    assert 'PREV=""' in publish
     assert "git rev-list --max-parents=0" in publish
     assert "scripts/generate_changelog.py" in publish
 
@@ -2551,12 +2562,245 @@ def test_release_schema_gate_cleanup_reclaims_this_runs_tags(tmp_path: Path, mon
     assert sorted(deleted) == ["ci-verify-aaaaaaaaaaaa-4242", "ci-verify-bbbbbbbbbbbb-4242"]
 
 
-def test_changelog_base_resolution_ignores_helper_tags() -> None:
-    # A leaked ci-verify-* helper tag must never become the changelog base.
-    describes = [line for line in _release_workflow_text().splitlines() if "git describe --tags" in line and not line.lstrip().startswith("#")]
-    assert len(describes) >= 3
-    for line in describes:
-        assert "--match 'v*'" in line, line
+def test_changelog_base_resolution_uses_previous_ga_release() -> None:
+    # The changelog base must be the highest published GA release below the
+    # version being released, resolved by version order. Ancestry-based
+    # `git describe` skipped the side-line v0.4.8 / v0.4.9 GA tags and returned
+    # an older tag, re-listing already-shipped entries in the generated section
+    # and the published Release notes. Every changelog base site (promote
+    # reuse/create, GA publish, RC publish) must use the version-ordered
+    # selection, and it must only accept bare vX.Y.Z tags - so a leaked
+    # ci-verify-* helper tag or a v*-rc* tag can never become the base.
+    text = _release_workflow_text()
+    selectors = [line for line in text.splitlines() if "git tag --list 'v[0-9]*'" in line and not line.lstrip().startswith("#")]
+    assert len(selectors) >= 3, selectors
+    # No changelog-base site may still derive the base from ancestry.
+    describes = [line for line in text.splitlines() if "git describe --tags" in line and not line.lstrip().startswith("#")]
+    assert describes == [], describes
+
+
+def _changelog_base_selector_sites(text: str | None = None) -> list[str]:
+    """Extract every inline PREV-resolution site from a release workflow.
+
+    Each changelog-base selector is a ``while ... done`` loop over
+    ``git tag --list 'v[0-9]*'``. The statement immediately preceding the loop
+    (ignoring blank lines and comments) must initialise ``PREV``: under
+    ``set -euo pipefail`` a selector that sets nothing leaves ``PREV`` unset,
+    so the ``[ -z "$PREV" ]`` fallback aborts with "PREV: unbound variable".
+    The extracted block starts at that preceding statement so each test
+    exercises the real initialiser at *every* site rather than injecting one.
+    Defaults to release-unified.yml; pass another workflow's text (e.g. the
+    held staple-retry publication path) to exercise its mirrored site.
+    """
+    lines = (_release_workflow_text() if text is None else text).splitlines()
+    sites: list[str] = []
+    for loop_idx, line in enumerate(lines):
+        if line.strip() != "while IFS= read -r cand; do":
+            continue
+        init_idx = loop_idx - 1
+        while init_idx >= 0 and (not lines[init_idx].strip() or lines[init_idx].lstrip().startswith("#")):
+            init_idx -= 1
+        assert init_idx >= 0, "selector loop has no preceding statement"
+        end_idx = next(i for i in range(loop_idx, len(lines)) if "done < <(git tag --list 'v[0-9]*'" in lines[i])
+        block = lines[init_idx : end_idx + 1]
+        indent = len(block[0]) - len(block[0].lstrip())
+        sites.append("\n".join(line[indent:] if line.strip() else "" for line in block))
+    return sites
+
+
+def test_every_changelog_base_site_initialises_prev() -> None:
+    # Regression: the "Create GitHub Release with assets" selector (RC publish)
+    # once omitted the ``PREV=""`` initialiser the other two sites carry, so its
+    # fallback path aborted with "PREV: unbound variable" whenever no published
+    # GA tag sat strictly below VERSION. Every site must initialise PREV before
+    # its loop.
+    sites = _changelog_base_selector_sites()
+    assert len(sites) >= 3, sites
+    for site in sites:
+        first_statement = site.splitlines()[0].strip()
+        assert first_statement == 'PREV=""', first_statement
+
+
+def _git_executable() -> str:
+    found = shutil.which("git")
+    if found is None:
+        pytest.skip("git is required to exercise the changelog base selector")
+    return found
+
+
+def _git(repo: Path, *args: str) -> str:
+    return subprocess.run(  # noqa: S603 - fixed interpreter running repository-owned workflow text
+        [_git_executable(), *args],
+        cwd=repo,
+        check=True,
+        capture_output=True,
+        text=True,
+        timeout=60,
+        env={
+            **os.environ,
+            "GIT_AUTHOR_NAME": "t",
+            "GIT_AUTHOR_EMAIL": "t@example.com",
+            "GIT_COMMITTER_NAME": "t",
+            "GIT_COMMITTER_EMAIL": "t@example.com",
+        },
+    ).stdout.strip()
+
+
+def _tag(repo: Path, tag: str) -> None:
+    _git(repo, "tag", tag)
+
+
+def test_changelog_base_selects_previous_ga_tag_across_side_line_tags(tmp_path: Path) -> None:
+    # Reproduce the observed topology: v0.4.7 is an ancestor of the release
+    # lineage, but v0.4.8 / v0.4.9 sit on a side branch and are NOT ancestors,
+    # so `git describe` returned v0.4.7. The selector must instead return
+    # v0.4.9 for a 0.4.10 release.
+    repo = tmp_path
+    _git(repo, "init", "-q", "-b", "main")
+    _git(repo, "commit", "-q", "--allow-empty", "-m", "root")
+    _tag(repo, "v0.4.7")
+    _git(repo, "commit", "-q", "--allow-empty", "-m", "main work")
+    # A side release-metadata line carrying v0.4.8 / v0.4.9, never merged back.
+    _git(repo, "checkout", "-q", "-b", "release-meta")
+    _git(repo, "commit", "-q", "--allow-empty", "-m", "metadata 0.4.8")
+    _tag(repo, "v0.4.8")
+    _git(repo, "commit", "-q", "--allow-empty", "-m", "metadata 0.4.9")
+    _tag(repo, "v0.4.9")
+    _git(repo, "checkout", "-q", "main")
+    # Sanity: describe cannot see the side-line tags.
+    described = subprocess.run(  # noqa: S603 - fixed interpreter running repository-owned workflow text
+        [_git_executable(), "describe", "--tags", "--match", "v*", "--exclude", "v*-rc*", "--abbrev=0"],
+        cwd=repo,
+        capture_output=True,
+        text=True,
+        check=True,
+        timeout=60,
+    ).stdout.strip()
+    assert described == "v0.4.7"
+
+    sites = _changelog_base_selector_sites()
+    assert len(sites) >= 3, sites
+    for site in sites:
+        # Exercise the site's own initialiser, not an injected one.
+        script = "set -u\nVERSION='0.4.10'\n" + site + "\nprintf '%s' \"$PREV\"\n"
+        result = subprocess.run(  # noqa: S603 - fixed interpreter running repository-owned workflow text
+            [_bash_executable(), "-c", script],
+            cwd=repo,
+            capture_output=True,
+            text=True,
+            check=True,
+            timeout=60,
+        )
+        assert result.stdout.strip() == "v0.4.9", site
+
+
+def test_changelog_base_selector_without_qualifying_tag_keeps_prev_defined(tmp_path: Path) -> None:
+    # When no published GA tag sits strictly below VERSION the loop sets
+    # nothing, so under `set -u` an uninitialised PREV would abort with
+    # "PREV: unbound variable" before the fallback could run. Every site's
+    # initialiser must leave PREV defined (empty) in that case.
+    repo = tmp_path
+    _git(repo, "init", "-q", "-b", "main")
+    _git(repo, "commit", "-q", "--allow-empty", "-m", "root")
+    _tag(repo, "v0.4.10")
+    for site in _changelog_base_selector_sites():
+        script = "set -u\nVERSION='0.4.10'\n" + site + "\nprintf '%s' \"x${PREV}\"\n"
+        result = subprocess.run(  # noqa: S603 - fixed interpreter running repository-owned workflow text
+            [_bash_executable(), "-c", script],
+            cwd=repo,
+            check=False,
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+        # A missing initialiser makes `${PREV}` abort with "PREV: unbound
+        # variable"; a present one leaves PREV empty, so the output is exactly "x".
+        assert result.returncode == 0, result.stderr
+        assert result.stdout == "x", site
+
+
+def test_held_publication_changelog_base_selects_previous_ga_tag(tmp_path: Path) -> None:
+    # The held staple-retry publication mirrors release-unified.yml's changelog
+    # base resolution. It once still used ancestry-based `git describe`, which
+    # skipped the side-line v0.4.8 / v0.4.9 GA tags (not ancestors of the RC)
+    # and re-listed shipped entries in the bundle release notes. Exercise the
+    # mirrored site against that exact topology.
+    repo = tmp_path
+    _git(repo, "init", "-q", "-b", "main")
+    _git(repo, "commit", "-q", "--allow-empty", "-m", "root")
+    _tag(repo, "v0.4.7")
+    _git(repo, "commit", "-q", "--allow-empty", "-m", "main work")
+    _git(repo, "checkout", "-q", "-b", "release-meta")
+    _git(repo, "commit", "-q", "--allow-empty", "-m", "metadata 0.4.8")
+    _tag(repo, "v0.4.8")
+    _git(repo, "commit", "-q", "--allow-empty", "-m", "metadata 0.4.9")
+    _tag(repo, "v0.4.9")
+    _git(repo, "checkout", "-q", "main")
+
+    sites = _changelog_base_selector_sites(_staple_retry_workflow_text())
+    assert len(sites) >= 1, sites
+    for site in sites:
+        script = "set -u\nVERSION='0.4.10'\n" + site + "\nprintf '%s' \"$PREV\"\n"
+        result = subprocess.run(  # noqa: S603 - fixed interpreter running repository-owned workflow text
+            [_bash_executable(), "-c", script],
+            cwd=repo,
+            check=True,
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+        assert result.stdout.strip() == "v0.4.9", site
+
+
+def _changelog_generation_invocations(text: str | None = None) -> list[str]:
+    """Return every ``generate_changelog.py`` invocation as one joined command.
+
+    Each invocation starts on the line containing the script path and continues
+    across backslash line-continuations until the terminating (non-continued)
+    line. Comment lines are skipped.
+    """
+    lines = (_release_workflow_text() if text is None else text).splitlines()
+    invocations: list[str] = []
+    idx = 0
+    while idx < len(lines):
+        if "scripts/generate_changelog.py" in lines[idx] and not lines[idx].lstrip().startswith("#"):
+            parts = [lines[idx].strip()]
+            while parts[-1].endswith("\\") and idx + 1 < len(lines):
+                idx += 1
+                parts.append(lines[idx].strip())
+            invocations.append(" ".join(part.rstrip("\\").strip() for part in parts))
+        idx += 1
+    return invocations
+
+
+def test_every_changelog_generation_guards_against_duplicate_prs() -> None:
+    # FAR-3276: a generated section that re-lists a PR already published in an
+    # earlier CHANGELOG section (the observable symptom of a wrong changelog
+    # base) must be refused at every generation site. The --body-only
+    # expected-section calls carry --guard-against explicitly; the write calls
+    # pass --output, which the generator self-guards. A site with neither would
+    # publish a duplicate silently.
+    invocations = _changelog_generation_invocations()
+    assert len(invocations) >= 5, invocations
+    for command in invocations:
+        guarded = "--guard-against" in command or "--output" in command
+        assert guarded, command
+    body_only = [command for command in invocations if "--body-only" in command]
+    assert len(body_only) >= 2, body_only
+    for command in body_only:
+        assert "--guard-against" in command, command
+
+
+def test_changelog_guard_compares_against_the_validated_rc_changelog() -> None:
+    # The --guard-against input must be the validated RC's published CHANGELOG,
+    # read from the RC commit (not the mutating working tree). That excludes the
+    # same-version section added at promote, so a regeneration is idempotent
+    # while an earlier section's PR still fails the guard.
+    text = _release_workflow_text()
+    guard_assignments = [line for line in text.splitlines() if "RC_CHANGELOG=" in line]
+    assert len(guard_assignments) >= 2, guard_assignments
+    show_lines = [line for line in text.splitlines() if 'git show "${RC_SHA}:CHANGELOG.md"' in line]
+    assert len(show_lines) >= 2, show_lines
 
 
 # ---------------------------------------------------------------------------
@@ -2565,7 +2809,6 @@ def test_changelog_base_resolution_ignores_helper_tags() -> None:
 # loudly and stop the held-publication re-dispatch, not be retried as a
 # "missing ticket" until the 24h deadline.
 # ---------------------------------------------------------------------------
-
 _VERDICT_STEP = "Check Apple's verdict on the recorded notarization submissions"
 _HELD_RETRY_STEP = "Re-dispatch the held publication while its notarization ticket propagates"
 
@@ -4010,6 +4253,25 @@ def test_bundle_release_is_dispatchable_and_verifies_an_existing_release() -> No
     assert publish["permissions"]["attestations"] == "write"
 
 
+def test_bundle_publish_script_verifies_the_signed_asset_set() -> None:
+    """The recovery CLI verifies the SAME signed set the publishers ship (FAR-3268).
+
+    The publishers now ship ``SHA256SUMS.minisig`` beside ``SHA256SUMS`` (and the
+    ``minisign.pub`` it verifies under) and prove the published bytes with the
+    shipped auditor script. The idempotent recovery must download and prove the
+    same bytes, or it would certify a release it did not actually verify.
+    """
+    source = BUNDLE_PUBLISH_SCRIPT.read_text(encoding="utf-8")
+
+    # The detached checksum signature is part of the downloaded manifest set.
+    manifest_line = next(line for line in source.splitlines() if line.startswith("_MANIFEST_ASSETS"))
+    assert "SHA256SUMS.minisig" in manifest_line
+    # The public key travels with the signature it verifies under.
+    assert '"minisign.pub"' in source
+    # The shipped auditor script is what proves the published bytes.
+    assert "verify_release_checksums.sh" in source
+
+
 # ---------------------------------------------------------------------------
 # FAR-3128: the apt repository refresh dispatch fails closed.
 #
@@ -4074,3 +4336,472 @@ def test_every_release_triggered_workflow_also_declares_workflow_dispatch() -> N
         release_triggered.append(path.name)
         assert "workflow_dispatch" in triggers, f"{path.name} runs on release but declares no workflow_dispatch"
     assert release_triggered, f"no release-triggered workflow was found under {WORKFLOWS_DIR}"
+
+
+# ---------------------------------------------------------------------------
+# FAR-3268: the release-signing steps are INLINED in every workflow that checks
+# out a historical ref, because such a job cannot resolve a LOCAL action from
+# that tree - a tag cut before this support existed carries no
+# .github/actions/sign-release-checksums at all, and resolving a second checkout
+# of the job's own workflow commit dragged in repo-walking tests, tag heuristics,
+# checkout ordering and Docker build-context questions. The action is kept ONLY
+# for jobs whose checkout is the current commit (ci.yml, merge-validate.yml).
+#
+# The cost of inlining is duplication, so the duplication is pinned here: every
+# copy of a marked block must be BYTE-IDENTICAL, the pinned minisign version and
+# digest must appear exactly once in each install block with the expected values,
+# the attest action must be pinned to one commit SHA repo-wide, the
+# published-bytes verification must prove the signature BEFORE it trusts the
+# checksum list, and only the two current-commit jobs may use the action.
+# ---------------------------------------------------------------------------
+_BLOCK_MARKERS = (
+    "far-3268 minisign install",
+    "far-3268 sign and verify",
+    "far-3268 verify published bytes",
+)
+_PINNED_MINISIGN_VERSION = "2.0.1"
+_PINNED_MINISIGN_SHA256 = "a6e6f0eb5affcd13b730fcd04acc0537c9260ef03eee0b510af2c35255c4273d"
+_SIGNING_ACTION = "sign-release-checksums"
+#: The only jobs allowed to use the local action: their checkout is the commit
+#: under test, so the action is the version they are running.
+_CURRENT_COMMIT_ACTION_CALLERS = frozenset({"ci.yml", "merge-validate.yml"})
+_ACTION_FILE = REPO_ROOT / ".github" / "actions" / _SIGNING_ACTION / "action.yml"
+_ATTEST_ACTION = "actions/attest-build-provenance"
+
+
+def _job_steps(job: dict[str, Any]) -> list[dict[str, Any]]:
+    steps = job.get("steps")
+    return steps if isinstance(steps, list) else []
+
+
+def _uses_of(step: dict[str, Any]) -> str:
+    return str(step.get("uses", ""))
+
+
+def _workflow_files() -> list[Path]:
+    """Every workflow, by glob - a workflow added later is covered automatically."""
+    return sorted(WORKFLOWS_DIR.glob("*.yml"))
+
+
+def _run_scripts(path: Path) -> list[tuple[str, str]]:
+    """Every ``run:`` script of a workflow (or composite action), with a location."""
+    document = yaml.safe_load(path.read_text(encoding="utf-8"))
+    if not isinstance(document, dict):
+        raise AssertionError(f"{path} did not parse as a mapping")
+    scripts: list[tuple[str, str]] = []
+    jobs = document.get("jobs")
+    if isinstance(jobs, dict):
+        for job_id, job in jobs.items():
+            for index, step in enumerate(_job_steps(job or {})):
+                if isinstance(step.get("run"), str):
+                    scripts.append((f"{job_id}:step{index}", step["run"]))
+    runs = document.get("runs")
+    if isinstance(runs, dict):
+        for index, step in enumerate(runs.get("steps") or []):
+            if isinstance(step, dict) and isinstance(step.get("run"), str):
+                scripts.append((f"action:step{index}", step["run"]))
+    return scripts
+
+
+def _marked_blocks(marker: str) -> list[tuple[str, str, str]]:
+    """Every copy of one marked block as ``(file, location, dedented text)``."""
+    opener = f"# >>> {marker}"
+    closer = f"# <<< {marker}"
+    copies: list[tuple[str, str, str]] = []
+    for path in [*_workflow_files(), _ACTION_FILE]:
+        if not path.is_file():
+            continue
+        for location, script in _run_scripts(path):
+            if opener not in script:
+                continue
+            body = script[script.index(opener) :]
+            assert closer in body, f"{path.name} {location}: the {marker!r} block has no closing marker"
+            body = body[: body.index(closer) + len(closer)]
+            copies.append((path.relative_to(REPO_ROOT).as_posix(), location, textwrap.dedent(body)))
+    return copies
+
+
+def test_every_inlined_signing_block_is_byte_identical_wherever_it_is_copied() -> None:
+    """The single anti-drift pin: one text per marker, in every copy.
+
+    A duplicated shell block is only safe while the copies cannot diverge, so a
+    whitespace change, a reordered command or a dropped guard in ANY one copy
+    must fail here rather than reach a release.
+    """
+    for marker in _BLOCK_MARKERS:
+        copies = _marked_blocks(marker)
+        assert copies, f"no copy of the {marker!r} block exists; the workflows lost it"
+        texts = {text for _file, _where, text in copies}
+        assert len(texts) == 1, f"the {marker!r} block drifted between {len(copies)} copies: " + ", ".join(f"{file} ({where})" for file, where, _text in copies)
+
+
+def test_the_install_block_is_inlined_in_every_job_that_needs_minisign() -> None:
+    """Non-vacuous placement: exactly the historical-checkout jobs, plus the action.
+
+    The three release-unified publishing jobs, the staple retry, the manual bundle
+    recovery and deploy's pre-deploy unit gate all check out something other than
+    the running commit, so all four files must carry the block. A new site that
+    forgets it, or a removed one, fails here.
+    """
+    expected = {
+        (".github/workflows/release-unified.yml", "final-release-manifest"),
+        (".github/workflows/release-unified.yml", "publish-release"),
+        (".github/workflows/release-unified.yml", "promote-compose"),
+        (".github/workflows/macos-staple-retry.yml", "publish-stapled"),
+        (".github/workflows/bundle-release.yml", "publish-release"),
+        (".github/workflows/verifier-release.yml", "release"),
+        (".github/workflows/deploy.yml", "backend-unit"),
+        (".github/actions/sign-release-checksums/action.yml", "action"),
+    }
+    found = {(file, where.split(":")[0]) for file, where, _text in _marked_blocks(_BLOCK_MARKERS[0])}
+    assert found == expected, f"the minisign install block is not in the right jobs: missing={sorted(expected - found)}, unexpected={sorted(found - expected)}"
+
+
+_SIGN_SITES = {
+    (".github/workflows/release-unified.yml", "final-release-manifest"),
+    (".github/workflows/release-unified.yml", "promote-compose"),
+    (".github/workflows/bundle-release.yml", "publish-release"),
+    (".github/workflows/macos-staple-retry.yml", "publish-stapled"),
+    (".github/workflows/verifier-release.yml", "release"),
+}
+_VERIFY_SITES = {
+    (".github/workflows/release-unified.yml", "publish-release"),
+    (".github/workflows/release-unified.yml", "promote-compose"),
+    (".github/workflows/bundle-release.yml", "publish-release"),
+    (".github/workflows/macos-staple-retry.yml", "publish-stapled"),
+}
+
+
+def _block_sites(marker: str) -> set[tuple[str, str]]:
+    return {(file, where.split(":")[0]) for file, where, _text in _marked_blocks(marker)}
+
+
+def test_the_sign_and_verify_blocks_are_in_the_expected_jobs() -> None:
+    """Placement, not just presence: each block appears in exactly its jobs.
+
+    A new sign or verify site that is not wired - or a removed one - fails here,
+    so the expected ``(file, job)`` set is the contract, not a file-level check.
+    """
+    sign = _block_sites(_BLOCK_MARKERS[1])
+    verify = _block_sites(_BLOCK_MARKERS[2])
+    assert sign == _SIGN_SITES, f"the sign block is not in the expected jobs: missing={sorted(_SIGN_SITES - sign)}, unexpected={sorted(sign - _SIGN_SITES)}"
+    assert verify == _VERIFY_SITES, f"the verify block is not in the expected jobs: missing={sorted(_VERIFY_SITES - verify)}, unexpected={sorted(verify - _VERIFY_SITES)}"
+
+
+def test_every_job_that_signs_or_verifies_also_installs_minisign() -> None:
+    """A sign/verify block is unusable without the pinned binary in the same job."""
+    install = _block_sites(_BLOCK_MARKERS[0])
+    for file, job in _SIGN_SITES | _VERIFY_SITES:
+        assert (file, job) in install, f"{file} ({job}) signs or verifies but has no inlined minisign install block"
+
+
+def test_a_historical_ref_job_never_requires_the_signature_or_key_unconditionally() -> None:
+    """A pre-FAR-3268 ref has no committed key and the sign block skips LOUDLY.
+
+    When it skips, ``SHA256SUMS.minisig`` is never produced and ``release/minisign.pub``
+    is absent from the checkout. So in every historical-ref publishing job:
+
+    * the checksum signature and the key are never elements of a base
+      ``ASSETS=``/``MANIFEST_ASSETS=`` literal (only appended with ``+=`` inside a
+      guard), or the publish step would hard-fail on their absence; and
+    * a copy of ``release/minisign.pub`` is guarded - by a shell ``if`` that names
+      the file, or by a step-level ``hashFiles``/``if`` guard.
+
+    Without this, resuming or promoting an RC cut before this branch merged failed
+    AFTER the sign block skipped, instead of publishing unsigned as intended.
+
+    ``verifier-release.yml`` is NOT a historical-ref publishing job: it fails
+    before the build when the tag has no committed ``release/minisign.pub`` (see
+    ``test_build_verifier_binary.py``), so its release job legitimately requires
+    the signature and key unconditionally and is excluded here.
+    """
+    verifier_release_job = (".github/workflows/verifier-release.yml", "release")
+    historical_sites = sorted(_SIGN_SITES - {verifier_release_job})
+    assert historical_sites, "the historical-ref sign-site inventory must not be empty"
+    for file, job in historical_sites:
+        document = yaml.safe_load((REPO_ROOT / file).read_text(encoding="utf-8"))
+        for index, step in enumerate(_job_steps(document["jobs"][job])):
+            run = step.get("run")
+            if not isinstance(run, str):
+                continue
+            location = f"{file} ({job} step{index})"
+            # Case-insensitive array names: a lowercase `assets=(...)` literal
+            # is just as unconditional as the uppercase ASSETS form.
+            for array_name in ("ASSETS", "MANIFEST_ASSETS", "assets", "manifest_assets"):
+                for match in re.finditer(rf"(?<![A-Za-z0-9_]){array_name}=\(", run):
+                    start = match.end() - 1
+                    end = run.index(")", start)
+                    body = run[start:end]
+                    assert "SHA256SUMS.minisig" not in body, f"{location}: {array_name} base literal must not carry the conditional checksum signature"
+                    assert "minisign.pub" not in body, f"{location}: {array_name} base literal must not carry the conditional public key"
+            step_if = str(step.get("if") or "")
+            lines = run.splitlines()
+            for copy in re.finditer(r"cp (?:--|-f) release/minisign\.pub", run):
+                line_index = run[: copy.start()].count("\n")
+                guarded = "minisign.pub" in step_if or _guarded_by_if(lines, line_index, ("SHA256SUMS.minisig", "release/minisign.pub"))
+                assert guarded, f"{location}: copying release/minisign.pub must be gated on the file existing"
+
+
+def _guarded_by_if(lines: list[str], index: int, needles: tuple[str, ...]) -> bool:
+    """True when ``lines[index]`` sits inside an ``if``/``elif`` naming a needle."""
+    depth = 0
+    for line in reversed(lines[:index]):
+        stripped = line.strip()
+        if stripped == "fi" or stripped.startswith("fi ") or stripped.endswith(" fi"):
+            depth += 1
+        elif re.match(r"^(if|elif)\b", stripped):
+            if depth == 0:
+                return any(needle in stripped for needle in needles)
+            depth -= 1
+    return False
+
+
+def test_the_install_block_pins_one_minisign_version_and_digest() -> None:
+    """Both pins, exactly once per copy, with the hash actually verified."""
+    for file, where, text in _marked_blocks(_BLOCK_MARKERS[0]):
+        location = f"{file} ({where})"
+        assert text.count("MINISIGN_VERSION=") == 1, f"{location}: MINISIGN_VERSION must be set exactly once"
+        assert f"MINISIGN_VERSION={_PINNED_MINISIGN_VERSION}\n" in text, f"{location}: the minisign version must be pinned to {_PINNED_MINISIGN_VERSION}"
+        assert text.count("MINISIGN_SHA256=") == 1, f"{location}: MINISIGN_SHA256 must be set exactly once"
+        assert f"MINISIGN_SHA256={_PINNED_MINISIGN_SHA256}\n" in text, f"{location}: the minisign digest must be pinned to the verified release archive"
+        # The digest is only a pin if it is checked against the downloaded bytes,
+        # and the archive is only usable if it is the right OS and architecture.
+        assert "sha256sum --check --strict -" in text, f"{location}: the pinned digest must be verified with sha256sum --check --strict"
+        assert 'if [ "$(uname -s)" != "Linux" ]' in text, f"{location}: the install must fail loudly off Linux"
+        assert 'case "$(uname -m)" in' in text, f"{location}: the install must select the architecture binary"
+
+
+def test_the_sign_block_fails_closed_and_proves_the_signature_it_makes() -> None:
+    """An empty secret is an error, the key file is private and short-lived, and
+    the new signature is checked against the COMMITTED key before it can ship."""
+    for file, where, text in _marked_blocks(_BLOCK_MARKERS[1]):
+        location = f"{file} ({where})"
+        # Fail closed: never publish an unsigned checksum list.
+        assert 'if [ -z "${MINISIGN_SECRET_KEY:-}" ]' in text, f"{location}: the sign step must fail closed on an empty secret"
+        assert "refusing to publish an unsigned SHA256SUMS" in text
+        # The secret is written to a private temp file and removed on exit.
+        assert 'keyfile="$(mktemp)"' in text, f"{location}: the secret must be written to a mktemp file"
+        assert "chmod 600" in text, f"{location}: the secret file must be mode 600"
+        assert "trap 'rm -f \"$keyfile\"' EXIT" in text, f"{location}: the secret file must be removed on exit, failure included"
+        # Sign, then verify the signature that was just made.
+        sign = text.index("minisign -S ")
+        verify = text.index("minisign -V ")
+        assert sign < verify, f"{location}: the sign step must verify the signature it just made"
+        # ...under the key committed in the repo, not the secret's own key.
+        assert 'public_key="${GITHUB_WORKSPACE}/release/minisign.pub"' in text, f"{location}: verify against the committed public key"
+        # A ref with no committed key is skipped LOUDLY, never silently passed.
+        assert "::warning::" in text, f"{location}: the skipped-unsigned case must be a loud warning"
+        # A relative SIGN_CHECKSUMS must resolve against the workspace root, not
+        # whatever directory the caller happened to be in - so the block cd's first.
+        assert 'cd "$GITHUB_WORKSPACE"' in text, f"{location}: the sign step must cd to the workspace root so a relative SIGN_CHECKSUMS is caller-independent"
+        assert text.index('cd "$GITHUB_WORKSPACE"') < text.index("minisign -S "), f"{location}: the cd must precede signing"
+
+
+def test_the_published_bytes_block_proves_the_signature_before_it_trusts_the_checksums() -> None:
+    """Trust order: ``minisign -V`` FIRST, only then ``sha256sum --check``.
+
+    The checksum list is attacker-writable until the detached signature proves it,
+    so checking the files against an unproven list consumes exactly the bytes an
+    attacker would rewrite. This is the order the shipped auditor script uses, so
+    a CI verdict and an offline auditor's verdict cannot disagree.
+    """
+    for file, where, text in _marked_blocks(_BLOCK_MARKERS[2]):
+        location = f"{file} ({where})"
+        verify = text.index("minisign -V ")
+        checksums = text.index("sha256sum --check")
+        assert verify < checksums, f"{location}: the signature over SHA256SUMS must be verified BEFORE sha256sum trusts the list"
+        # The published key must also match the committed one when the checkout
+        # carries it, or a swapped key would verify under itself.
+        assert 'cmp -s "${GITHUB_WORKSPACE}/release/minisign.pub" minisign.pub' in text, f"{location}: the published key must be compared with the committed key"
+        # An unsigned (pre-FAR-3268) release is skipped LOUDLY, never passed.
+        assert "::warning::" in text, f"{location}: the unsigned-release case must be a loud warning"
+        assert "exit 0" in text, f"{location}: the unsigned-release case must exit cleanly, with the warning above"
+
+
+_VERIFY_MARKER = f"# >>> {_BLOCK_MARKERS[2]}"
+
+
+def _verify_caller_regions() -> list[tuple[str, str]]:
+    """Every verify site's caller text: the script BEFORE the block opener."""
+    regions: list[tuple[str, str]] = []
+    for file, job in sorted(_VERIFY_SITES):
+        document = yaml.safe_load((REPO_ROOT / file).read_text(encoding="utf-8"))
+        for index, step in enumerate(_job_steps(document["jobs"][job])):
+            run = step.get("run")
+            if not isinstance(run, str) or _VERIFY_MARKER not in run:
+                continue
+            regions.append((f"{file} ({job} step{index})", run[: run.index(_VERIFY_MARKER)]))
+    return regions
+
+
+def test_every_verify_site_derives_signedness_from_the_committed_key_not_the_inventory() -> None:
+    """The release asset list is the UNTRUSTED object being verified, never the definition.
+
+    A signed release whose signature and key were deleted from the release has the
+    pair absent from the inventory too, so deriving expected signedness from the
+    inventory misclassifies it as "pre-FAR-3268 unsigned" and SKIPS - failing open.
+    The caller must derive it from the checked-out ref's committed key (the sign
+    block's own predicate) immediately before the marker, keep the inventory only
+    as a cross-check, and never pass a literal.
+    """
+    regions = _verify_caller_regions()
+    assert {location.split(" (")[0] for location, _ in regions} == {file for file, _ in _VERIFY_SITES}, "every verify site must carry a caller derivation"
+    for location, caller in regions:
+        assert '[ -f "${GITHUB_WORKSPACE}/release/minisign.pub" ]' in caller, f"{location}: expected signedness must come from the committed release/minisign.pub, not the release inventory"
+        assert "gh release view" in caller, f"{location}: the release asset inventory must still be read as a cross-check"
+        assert "--json assets" in caller, f"{location}: the inventory must be read from the release asset list (--json assets)"
+        assert not re.search(r"RELEASE_SIGNED=(?:true|false)\b", caller), f"{location}: RELEASE_SIGNED must be derived, never a literal"
+        assert not re.search(r"RELEASE_INVENTORY_SIGNED=(?:true|false)\b", caller), f"{location}: RELEASE_INVENTORY_SIGNED must be derived, never a literal"
+
+
+def test_the_published_bytes_block_cross_checks_the_release_inventory() -> None:
+    """The inventory is a cross-check, never the definition: disagreement FAILS.
+
+    Signedness is defined by the committed key, but a release whose inventory
+    disagrees with it - a signature pair deleted from, or added to, the release -
+    is itself broken and must fail, not be followed or silently skipped.
+    """
+    for file, where, text in _marked_blocks(_BLOCK_MARKERS[2]):
+        location = f"{file} ({where})"
+        assert "${RELEASE_INVENTORY_SIGNED:?" in text, f"{location}: the block must require the inventory cross-check value"
+        assert 'if [ -f "${GITHUB_WORKSPACE}/release/minisign.pub" ]; then release_signed=true; else release_signed=false; fi' in text, f"{location}: the block must derive expected signedness from the committed key"
+        guard = text.index('if [ "$inventory_signed" != "$release_signed" ]')
+        tail = text[guard : text.index('cd "$verify_dir"')]
+        assert "exit 1" in tail, f"{location}: an inventory that disagrees with the committed-key expectation must FAIL (not skip)"
+
+
+def test_every_attestation_use_is_pinned_to_one_commit_sha() -> None:
+    """The attestation steps stay inline (their subject-path differs per site), so
+    the ACTION VERSION is pinned here instead: one full commit SHA repo-wide."""
+    refs: dict[str, set[str]] = {}
+    for path in [*_workflow_files(), _ACTION_FILE]:
+        if not path.is_file():
+            continue
+        for ref in re.findall(rf"{re.escape(_ATTEST_ACTION)}@(\S+)", path.read_text(encoding="utf-8")):
+            refs.setdefault(ref, set()).add(path.name)
+    assert refs, f"no {_ATTEST_ACTION} use was found; this pin would be vacuous"
+    assert len(refs) == 1, f"{_ATTEST_ACTION} is pinned to more than one ref: " + json.dumps({ref: sorted(files) for ref, files in refs.items()}, sort_keys=True)
+    (ref,) = refs
+    assert re.fullmatch(r"[0-9a-f]{40}", ref), f"{_ATTEST_ACTION} must be pinned to a full commit SHA, not {ref!r}"
+
+
+def test_only_current_commit_jobs_use_the_local_signing_action() -> None:
+    """A historical-ref job must not resolve the signing action from its own tree.
+
+    The action is a LOCAL action, so it resolves from the checked-out tree - which
+    for a resumed RC, a re-promoted GA, a repaired tag or a manual RC deploy may
+    predate it, or lack it entirely. Only ci.yml and merge-validate.yml (whose
+    checkout IS the commit under test) may use it; every other job inlines the
+    marked blocks, and no workflow may resurrect the `.actions-src` checkout the
+    inlining replaced.
+    """
+    local_uses: list[tuple[str, str, str]] = []
+    for path in _workflow_files():
+        document = yaml.safe_load(path.read_text(encoding="utf-8"))
+        for job_id, job in (document.get("jobs") or {}).items():
+            for step in _job_steps(job or {}):
+                target = _uses_of(step)
+                if target.startswith("./"):
+                    local_uses.append((path.name, job_id, target))
+
+    signing_callers = {name for name, _job, target in local_uses if target == f"./.github/actions/{_SIGNING_ACTION}"}
+    assert signing_callers == _CURRENT_COMMIT_ACTION_CALLERS, f"the local signing action must be used only by {sorted(_CURRENT_COMMIT_ACTION_CALLERS)}, found {sorted(signing_callers)}"
+
+    signing_sites = {(name, job) for name, job, target in local_uses if target == f"./.github/actions/{_SIGNING_ACTION}"}
+    expected_sites = {
+        ("ci.yml", "backend-affected-tests"),
+        ("ci.yml", "transport-policy"),
+        ("merge-validate.yml", "backend-unit"),
+    }
+    assert signing_sites == expected_sites, f"the minisign install is missing from a job that runs test_verify_release_checksums.py: expected={sorted(expected_sites)}, found={sorted(signing_sites)}"
+
+    for path in [*_workflow_files(), _ACTION_FILE, REPO_ROOT / ".gitignore", REPO_ROOT / ".dockerignore"]:
+        if not path.is_file():
+            continue
+        text = path.read_text(encoding="utf-8")
+        assert ".actions-src" not in text, f"{path.name} still references the .actions-src checkout, which no longer exists"
+        assert "${{ job.workflow_sha }}" not in text, f"{path.name} still checks out its own workflow commit; the inlined blocks replaced that"
+
+
+# ---------------------------------------------------------------------------
+# FAR-3262: the verifier binaries are published as their OWN verifier release,
+# keyed by the verifier's TOOL_VERSION, with byte-identical inlined signing
+# blocks. The product release workflows are deliberately untouched.
+# ---------------------------------------------------------------------------
+
+VERIFIER_RELEASE_WORKFLOW = REPO_ROOT / ".github" / "workflows" / "verifier-release.yml"
+VERIFIER_BUILD_SCRIPT = REPO_ROOT / "scripts" / "build_verifier_binary.py"
+
+
+def test_the_verifier_release_inlines_its_own_copies_of_the_signing_blocks() -> None:
+    """FAR-3262: verifier-release.yml carries the marked blocks, byte-identical."""
+    install = _block_sites(_BLOCK_MARKERS[0])
+    sign = _block_sites(_BLOCK_MARKERS[1])
+    assert (".github/workflows/verifier-release.yml", "release") in install
+    assert (".github/workflows/verifier-release.yml", "release") in sign
+    for marker in (_BLOCK_MARKERS[0], _BLOCK_MARKERS[1]):
+        copies = _marked_blocks(marker)
+        own = [text for file, _where, text in copies if file == ".github/workflows/verifier-release.yml"]
+        assert len(own) == 1, f"expected one {marker!r} copy in verifier-release.yml, found {len(own)}"
+        for file, where, text in copies:
+            assert text == own[0], f"the {marker!r} copy in {file} ({where}) drifted from the verifier-release copy"
+
+
+def test_the_verifier_release_workflow_is_keyed_by_tool_version_and_fails_on_mismatch() -> None:
+    """FAR-3262: the tag verifier-v<TOOL_VERSION> cannot disagree with the verifier it ships."""
+    workflow_text = VERIFIER_RELEASE_WORKFLOW.read_text(encoding="utf-8")
+    workflow = yaml.safe_load(workflow_text)
+    triggers = workflow.get("on", workflow.get(True))
+    # Dispatch-only from the default branch with a required version input: no
+    # push (tag) trigger, so the workflow definition that runs is main's
+    # reviewed copy rather than whatever file sits at a tag commit.
+    assert "push" not in triggers
+    assert "workflow_dispatch" in triggers
+    assert triggers["workflow_dispatch"]["inputs"]["version"]["required"] is True
+    assert "REQUESTED_VERSION: ${{ inputs.version }}" in workflow_text
+    assert "refs/heads/main" in workflow_text
+
+    version_job = workflow["jobs"]["verify-version"]
+    check = next(step for step in version_job["steps"] if step.get("id") == "check")
+    assert "python3 scripts/build_verifier_binary.py --check-release-version" in check["run"]
+    assert "scripts/build_verifier_binary.py --print-release-assets" in check["run"]
+
+    build = workflow["jobs"]["build"]
+    assert build["uses"] == "./.github/workflows/verifier-binaries.yml"
+    assert build["with"]["ref"] == "${{ needs.verify-version.outputs.sha }}"
+    assert build["with"]["environment"] == "verifier-release"
+    assert build["with"]["require_signing"] is True
+    assert workflow["jobs"]["release"]["environment"] == "verifier-release"
+    assert workflow["jobs"]["release"]["env"]["TAG"] == "verifier-v${{ needs.verify-version.outputs.version }}"
+
+    # The build helper enforces the equality and FAILS on a mismatch.
+    printed = subprocess.run(  # noqa: S603 - fixed repository script under test
+        [sys.executable, str(VERIFIER_BUILD_SCRIPT), "--print-version"],
+        cwd=REPO_ROOT,
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=60,
+    )
+    assert printed.returncode == 0, printed.stderr
+    version = printed.stdout.strip()
+    matched = subprocess.run(  # noqa: S603 - fixed repository script under test
+        [sys.executable, str(VERIFIER_BUILD_SCRIPT), "--check-release-version", f"verifier-v{version}"],
+        cwd=REPO_ROOT,
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=60,
+    )
+    assert matched.returncode == 0, matched.stderr
+    wrong = "0.0.0" if version != "0.0.0" else "9.9.9"
+    mismatch = subprocess.run(  # noqa: S603 - fixed repository script under test
+        [sys.executable, str(VERIFIER_BUILD_SCRIPT), "--check-release-version", f"verifier-v{wrong}"],
+        cwd=REPO_ROOT,
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=60,
+    )
+    assert mismatch.returncode != 0
+    assert "does not match TOOL_VERSION" in mismatch.stderr

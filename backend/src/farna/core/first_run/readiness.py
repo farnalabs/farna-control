@@ -1,0 +1,242 @@
+"""First-run readiness contract for the setup wizard.
+
+The wizard is driven by four per-step readiness facts, an honest tri-state
+runner answer, and a per-caller ``should_show``:
+
+* the first run is the in-process workflow and needs only a model backend, so
+  runner readiness is REPORTED but never gates ``should_show`` — a runner is a
+  prerequisite only for later ``sandbox_agent`` pipelines;
+* ``should_show`` is derived from the live permission registry
+  (``model_backend.create`` / ``pipeline.create`` / ``run.trigger``), never a
+  hardcoded role string, so a caller who cannot complete any step is not told
+  to open the wizard;
+* runner readiness is never invented: no Docker endpoint reads ``not_ready``, a
+  configured engine with no fresh probe row reads ``unknown`` (the health probe
+  writes a 60s cache; a fresh install has no row yet);
+* detection is independent of the retired six-action ``_ONBOARDING_ACTIONS``
+  vocabulary and deliberately does not reuse ``_check_auto_completion`` (which
+  counted ANY run, including a failed first run).
+"""
+
+from __future__ import annotations
+
+import uuid
+from collections.abc import Sequence
+from datetime import UTC, datetime
+from typing import Literal
+
+from pydantic import BaseModel, Field
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from farna.auth.permissions import PermissionDenied, assert_org_role, grants_permit, resolve_required
+from farna.core.bundled_runner.health_probe import aggregate_strip_state, strip_state_for_row
+from farna.db.bundled_runner_template import BUNDLED_RUNNER_PROVIDER_TYPE
+from farna.db.crud.runner_probe import list_runner_probe_cache
+from farna.db.models.environment_profile import EnvironmentProfile
+from farna.db.models.model_backend import ModelBackend
+from farna.db.models.onboarding_dismissal import OnboardingDismissal
+from farna.db.models.pipeline import Pipeline
+from farna.db.models.run import Run
+from farna.db.models.runner_probe_cache import RunnerProbeCache
+from farna.lifecycle import SUCCESS_STATUSES
+
+RunnerReadinessState = Literal["ready", "not_ready", "unknown"]
+
+MODEL_BACKEND_STEP = "model_backend"
+PIPELINE_STEP = "pipeline"
+FIRST_RUN_STEP = "first_run"
+
+MODEL_BACKEND_STEP_PERMISSION = "model_backend.create"
+PIPELINE_STEP_PERMISSION = "pipeline.create"
+FIRST_RUN_STEP_PERMISSION = "run.trigger"
+
+_ACTIVE_MODEL_BACKEND_STATUS = "active"
+
+_REASON_NO_ENGINE = "No Docker engine endpoint is configured on this deployment, so the bundled runner cannot dispatch."
+_FIX_NO_ENGINE = "Point FARNA_CONTROL_DOCKER_HOST (or DOCKER_HOST) at a reachable Docker engine, then re-check the Runners page."
+_REASON_NO_PROFILE = "No bundled runner profile exists in this organisation."
+_FIX_NO_PROFILE = "Seed or create the Bundled Runner (Docker) environment profile on the Runners page, then re-check."
+_REASON_IMAGE_MISSING = "The Docker engine is reachable but the pinned runner image is not present on it."
+_FIX_IMAGE_MISSING = "Pull the runner image from the Runners page (re-apply the bundled template), then re-check."
+_REASON_ENGINE_UNREACHABLE = "The Docker engine is configured but unreachable."
+_FIX_ENGINE_UNREACHABLE = "Start the Docker engine (or fix its endpoint), then re-check the Runners page."
+_REASON_UNKNOWN = "Runner health has not been probed yet or the last probe is stale; the health probe refreshes a cache every 60 seconds."
+_FIX_UNKNOWN = "Open the Runners page to trigger a fresh probe, then re-check."
+
+
+class RunnerReadiness(BaseModel):
+    """Honest runner answer: ``ready``, ``not_ready`` (with a reason and fix) or ``unknown``."""
+
+    state: RunnerReadinessState
+    runner: str | None = None
+    reason: str | None = None
+    fix: str | None = None
+    required_for_first_run: bool = False
+
+
+class FirstRunReadiness(BaseModel):
+    """Per-step readiness for the first-run wizard."""
+
+    model_backend_configured: bool
+    pipeline_exists: bool
+    successful_terminal_run_exists: bool
+    runner_readiness: RunnerReadiness
+    actionable_steps: list[str] = Field(default_factory=list)
+    dismissed: bool
+    should_show: bool
+
+
+def caller_can(
+    org_role: str | None,
+    key_grants: frozenset[str] | None,
+    permission: str,
+) -> bool:
+    """Whether the caller's live org role AND API-key grant-set permit ``permission``.
+
+    ``assert_org_role`` is the single place that consults the org-role
+    hierarchy; the grant-set leg narrows an ``mk_`` key exactly as the route
+    gate does. The answer can be conservative while the org authz kill switch
+    is off (the ContextVar is unset outside a dependency), which only ever
+    hides the wizard — it never grants an action the route would refuse.
+    """
+    required = resolve_required(permission)
+    try:
+        assert_org_role(org_role, required, permission)
+    except PermissionDenied:
+        return False
+    return grants_permit(key_grants, permission)
+
+
+def resolve_runner_readiness(
+    *,
+    engine_configured: bool,
+    runner_profiles: Sequence[EnvironmentProfile],
+    probe_rows: Sequence[RunnerProbeCache],
+    now: datetime,
+) -> RunnerReadiness:
+    """Map deployment engine state + the probe cache to an honest runner answer."""
+    if not engine_configured:
+        return RunnerReadiness(state="not_ready", reason=_REASON_NO_ENGINE, fix=_FIX_NO_ENGINE)
+    if not runner_profiles:
+        return RunnerReadiness(state="not_ready", reason=_REASON_NO_PROFILE, fix=_FIX_NO_PROFILE)
+    runner_names = ", ".join(sorted(profile.name for profile in runner_profiles))
+    aggregate = aggregate_strip_state(
+        [
+            strip_state_for_row(
+                engine_reachable=row.engine_reachable,
+                images_present=row.images_present,
+                probed_at=row.probed_at,
+                now=now,
+            )
+            for row in probe_rows
+        ]
+    )
+    if aggregate == "healthy":
+        return RunnerReadiness(state="ready", runner=runner_names)
+    if aggregate == "image_not_pulled":
+        return RunnerReadiness(state="not_ready", runner=runner_names, reason=_REASON_IMAGE_MISSING, fix=_FIX_IMAGE_MISSING)
+    if aggregate == "engine_unreachable":
+        return RunnerReadiness(state="not_ready", runner=runner_names, reason=_REASON_ENGINE_UNREACHABLE, fix=_FIX_ENGINE_UNREACHABLE)
+    return RunnerReadiness(state="unknown", runner=runner_names, reason=_REASON_UNKNOWN, fix=_FIX_UNKNOWN)
+
+
+async def read_onboarding_dismissed(session: AsyncSession, org_id: uuid.UUID, account_id: uuid.UUID) -> bool:
+    """The caller's own per-account wizard dismissal."""
+    result = await session.execute(
+        select(OnboardingDismissal.id).where(
+            OnboardingDismissal.organisation_id == org_id,
+            OnboardingDismissal.account_id == account_id,
+        )
+    )
+    return result.first() is not None
+
+
+async def _model_backend_configured(session: AsyncSession, org_id: uuid.UUID) -> bool:
+    result = await session.execute(
+        select(ModelBackend.id)
+        .where(
+            ModelBackend.organisation_id == org_id,
+            ModelBackend.status == _ACTIVE_MODEL_BACKEND_STATUS,
+        )
+        .limit(1)
+    )
+    return result.first() is not None
+
+
+async def _pipeline_exists(session: AsyncSession, org_id: uuid.UUID) -> bool:
+    result = await session.execute(
+        select(Pipeline.id)
+        .where(
+            Pipeline.organisation_id == org_id,
+            Pipeline.archived_at.is_(None),
+            Pipeline.deleted_at.is_(None),
+        )
+        .limit(1)
+    )
+    return result.first() is not None
+
+
+async def _successful_terminal_run_exists(session: AsyncSession, org_id: uuid.UUID) -> bool:
+    result = await session.execute(
+        select(Run.id)
+        .where(
+            Run.organisation_id == org_id,
+            Run.status.in_(sorted(SUCCESS_STATUSES)),
+        )
+        .limit(1)
+    )
+    return result.first() is not None
+
+
+async def _runner_profiles(session: AsyncSession, org_id: uuid.UUID) -> list[EnvironmentProfile]:
+    result = await session.execute(
+        select(EnvironmentProfile).where(
+            EnvironmentProfile.organisation_id == org_id,
+            EnvironmentProfile.provider_type == BUNDLED_RUNNER_PROVIDER_TYPE,
+            EnvironmentProfile.deleted_at.is_(None),
+        )
+    )
+    return list(result.scalars().all())
+
+
+async def build_first_run_readiness(
+    session: AsyncSession,
+    *,
+    org_id: uuid.UUID,
+    account_id: uuid.UUID,
+    org_role: str | None,
+    key_grants: frozenset[str] | None,
+    engine_configured: bool,
+    now: datetime | None = None,
+) -> FirstRunReadiness:
+    """Build the first-run readiness read model for one caller in one organisation."""
+    observed_at = now or datetime.now(UTC)
+    model_backend_configured = await _model_backend_configured(session, org_id)
+    pipeline_exists = await _pipeline_exists(session, org_id)
+    successful_run = await _successful_terminal_run_exists(session, org_id)
+    dismissed = await read_onboarding_dismissed(session, org_id, account_id)
+    runner_readiness = resolve_runner_readiness(
+        engine_configured=engine_configured,
+        runner_profiles=await _runner_profiles(session, org_id),
+        probe_rows=await list_runner_probe_cache(session, org_id=org_id),
+        now=observed_at,
+    )
+
+    actionable_steps: list[str] = []
+    if not model_backend_configured and caller_can(org_role, key_grants, MODEL_BACKEND_STEP_PERMISSION):
+        actionable_steps.append(MODEL_BACKEND_STEP)
+    if not pipeline_exists and caller_can(org_role, key_grants, PIPELINE_STEP_PERMISSION):
+        actionable_steps.append(PIPELINE_STEP)
+    if model_backend_configured and pipeline_exists and not successful_run and caller_can(org_role, key_grants, FIRST_RUN_STEP_PERMISSION):
+        actionable_steps.append(FIRST_RUN_STEP)
+
+    return FirstRunReadiness(
+        model_backend_configured=model_backend_configured,
+        pipeline_exists=pipeline_exists,
+        successful_terminal_run_exists=successful_run,
+        runner_readiness=runner_readiness,
+        actionable_steps=actionable_steps,
+        dismissed=dismissed,
+        should_show=(not dismissed) and bool(actionable_steps),
+    )

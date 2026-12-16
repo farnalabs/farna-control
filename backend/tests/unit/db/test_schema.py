@@ -42,12 +42,22 @@ _ORG_SCOPED_EXEMPT_TABLES: frozenset[str] = frozenset(
         # row: every read resolves the parent run under the caller's
         # organisation context first, then filters by ``run_id``.
         "run_events",
+        # observation_captures is an aggregate child of the org-scoped ``runs``
+        # row: every read resolves the parent run under the caller's
+        # organisation context first, then filters by ``run_id``.
+        "observation_captures",
         # organisation_cost_state (FAR-1833) is a one-row-per-org child keyed by
         # ``org_id`` (its primary key), not ``organisation_id``, so it is outside
         # the generic organisation_id sweep. It STILL enables its own ``org_id``
         # RLS policy (migration 0321) — the exemption here is about the column
         # name, not the tenancy posture.
         "organisation_cost_state",
+        # schema_release (FAR-3204) is instance-wide schema provenance: a
+        # single row recording the release whose image produced the schema. It
+        # is stamped by the migration owner and read by the upgrade preflight
+        # before any org context exists, so it carries no organisation_id and
+        # deliberately has no RLS.
+        "schema_release",
     }
 )
 
@@ -68,9 +78,11 @@ def test_org_scoped_exempt_tables_is_pinned() -> None:
         "licence_gate_baselines",
         "licence_gate_verdicts",
         "licence_gate_waivers",
+        "observation_captures",
         "organisation_cost_state",
         "organisations",
         "run_events",
+        "schema_release",
         "system_audit_events",
         "system_config",
         "tier_catalog",
@@ -128,10 +140,12 @@ def test_initial_schema_contains_required_tables() -> None:
         "node_categories",
         "node_observations",
         "nodes",
+        "observation_captures",
         "notification_delivery_log",
         "notification_endpoints",
         "notification_preferences",
         "notifications",
+        "onboarding_dismissal",
         "onboarding_progress",
         "oauth_authorization_codes",
         "oauth_clients",
@@ -165,6 +179,7 @@ def test_initial_schema_contains_required_tables() -> None:
         "scheduled_reports",
         "snapshot_schema_pins",
         "schema_folders",
+        "schema_release",
         "schema_versions",
         "schemas",
         "secrets",

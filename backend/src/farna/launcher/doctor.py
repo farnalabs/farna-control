@@ -249,7 +249,7 @@ class DoctorProbes:
     # lowest permission bits of the secrets file (None = unknown platform /
     # absent file; Windows ACL support is deferred P3 work and returns None).
     secrets_mode: Callable[[Path], int | None] = field(default=lambda _data_dir: None)
-    # Windows owner-only DACL verdict for one credential file (FAR-3123):
+    # Windows owner-only DACL verdict for one credential file; see FAR-3123:
     # True = owner-only protected DACL, False = widened/inherited, None = not
     # applicable on this platform (POSIX enforces 0600 bits) or absent file.
     acl_owner_only: Callable[[Path], bool | None] = field(default=lambda _path: None)
@@ -309,6 +309,8 @@ class DoctorProbes:
     # an honest skip — test doubles and a not-yet-bootstrapped launcher have
     # no Docker engine to ask).
     runner_workspace_network: Callable[[], "WorkspaceNetworkReport"] | None = field(default=None)
+    # The OS-sandboxed local runner status, or None when not wired.
+    local_runner_status: Callable[[], Any] | None = field(default=None)
 
 
 # ---------------------------------------------------------------------------
@@ -1299,6 +1301,44 @@ async def _close_backend(backend: "ModelBackendBase") -> None:
         _log.warning("provider_reachability: backend close failed (%s)", type(exc).__name__)
 
 
+def check_local_runner(_data_dir: Path, _state: Any, probes: DoctorProbes) -> CheckResult:
+    """Check 24 (local runner) - the OS-sandboxed local runner's state.
+
+    Consumes the SAME shared ``LocalRunnerStatus.state`` vocabulary the Runners
+    route uses (:func:`farna.core.runtime_provider.process_sandbox.local_runner_status`),
+    so doctor and route never classify one host state two ways:
+
+    - **available** (and proven): the current executor resolved AND its host
+      probe succeeded - the Docker-less local runner can dispatch a
+      ``sandbox_agent`` node;
+    - **executor_missing**: no MXC executor on this host - an informational pass
+      (Docker/E2B remain the execution path), never a silent claim of support;
+    - **executor_unusable**: an executor resolved but its probe failed - a
+      FAILURE, because a broken executor is a real fault, not an absence.
+    """
+    probe = probes.local_runner_status
+    if probe is None:
+        return CheckResult("local-runner", True, "local OS-sandbox probe not wired — check skipped")
+    try:
+        status = probe()
+    except asyncio.CancelledError:
+        raise
+    except Exception as exc:
+        _log.warning("local_runner_status probe failed", exc_info=True)
+        return CheckResult("local-runner", False, f"local OS-sandbox probe failed: {type(exc).__name__}")
+    state = getattr(status, "state", "executor_missing")
+    detail = getattr(status, "detail", "")
+    if state == "available":
+        return CheckResult("local-runner", True, f"OS-sandboxed local runner available ({detail})")
+    if state == "executor_unusable":
+        return CheckResult("local-runner", False, f"OS-sandbox executor is unusable: {detail}")
+    return CheckResult(
+        "local-runner",
+        True,
+        "no OS-sandbox executor on this host — sandbox nodes run on Docker or E2B only (install the MXC executor to enable the OS-sandboxed local runner)",
+    )
+
+
 _CHECKS: tuple[Callable[[Path, Any, DoctorProbes], CheckResult], ...] = (
     check_data_dir,
     check_ports,
@@ -1323,6 +1363,7 @@ _CHECKS: tuple[Callable[[Path, Any, DoctorProbes], CheckResult], ...] = (
     check_stale_backup,
     check_provider_reachability,
     check_runner_workspace_network,
+    check_local_runner,
 )
 
 # crash-time check names must match the names the checks themselves emit.
@@ -1350,6 +1391,7 @@ _CRASH_NAMES: dict[str, str] = {
     "check_stale_backup": "stale-backup",
     "check_provider_reachability": "provider-reachability",
     "check_runner_workspace_network": "runner-network",
+    "check_local_runner": "local-runner",
 }
 
 _KIND_CHECK_NAME = "state-integrity"
@@ -1908,6 +1950,18 @@ def _probe_legacy_service_unit() -> bool:
     return default_legacy_unit_path().is_file()
 
 
+def _local_runner_status_probe() -> Any:
+    """Run the ONE shared OS-sandbox status function (live probe) for doctor.
+
+    ``use_cache=False`` forces a fresh platform probe of the current executor;
+    the vocabulary (available / executor_missing / executor_unusable) is the
+    same one the Runners route consumes from ``local_runner_status``.
+    """
+    from farna.core.runtime_provider.process_sandbox import local_runner_status
+
+    return asyncio.run(local_runner_status(use_cache=False))
+
+
 def default_probes(data_dir: Path, state: Any) -> DoctorProbes:
     """Build the probe set used by ``run_doctor`` outside unit tests.
 
@@ -1982,6 +2036,7 @@ def default_probes(data_dir: Path, state: Any) -> DoctorProbes:
         env_file_pinned=_probe_env_file_pinned,
         launcher_running=partial(_probe_launcher_running, data_dir),
         runner_workspace_network=_runner_workspace_network_probe,
+        local_runner_status=_local_runner_status_probe,
     )
 
 

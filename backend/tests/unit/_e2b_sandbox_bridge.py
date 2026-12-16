@@ -121,10 +121,18 @@ class MockSandboxBridge:
         lifetime (FAR-487/489: node timeout + grace, an int) to the SDK's
         ``NewSandbox.timeout``. See the module docstring for why the bridge
         forwards it explicitly.
+
+        ``allow_internet_access`` is derived through the REAL provider's
+        mapper (:func:`farna.core.runtime_provider.e2b._egress_allows_internet`),
+        not re-derived here. The dispatch now always sends an explicit
+        ``WorkspaceSpec`` dialect value (``"outbound"`` for a permissive
+        policy, ``"none"`` for deny), so a local ``is None`` test would invert
+        the permissive case and diverge from production.
         """
         from e2b import AsyncSandbox
 
         from farna.core.runtime_config.key_bridge import get_e2b_api_key
+        from farna.core.runtime_provider.e2b import _egress_allows_internet
 
         self.spec = spec
         self.events.append("create")
@@ -132,7 +140,7 @@ class MockSandboxBridge:
             template=spec.image_ref or "base",
             api_key=get_e2b_api_key() or os.environ.get("E2B_API_KEY"),
             timeout=int(spec.timeout_seconds),
-            allow_internet_access=spec.egress_policy is None,
+            allow_internet_access=_egress_allows_internet(spec.egress_policy),
             metadata=dict(spec.workspace_metadata) or None,
         )
         self.sandbox = sandbox

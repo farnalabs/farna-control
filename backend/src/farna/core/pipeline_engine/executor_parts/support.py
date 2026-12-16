@@ -257,13 +257,13 @@ AdmissionResetState = Literal[
 
 
 class AdmissionLockTimeoutError(Exception):
-    """The claim-time admission transaction kept hitting a row lock.
+    """The claim-time admission transaction kept getting aborted by a lock.
 
     Raised after the bounded retry in :meth:`PipelineExecutor._check_capacity`
-    is exhausted (two consecutive SQLSTATE 55P03 waits). The admission+bump
-    transaction rolled back BOTH times, so the run consumed **zero** executions
-    and nothing was uncounted. A transient lock wait must never terminal-fail a
-    run that never executed.
+    is exhausted (two consecutive lock aborts: SQLSTATE 55P03 lock timeout or
+    SQLSTATE 40P01 deadlock). The admission+bump transaction rolled back BOTH
+    times, so the run consumed **zero** executions and nothing was uncounted. A
+    transient lock abort must never terminal-fail a run that never executed.
 
     The run's resting state depends on the fenced pending-reset that follows
     (``_fenced_pending_reset`` returns ``int | None``), carried as
@@ -290,17 +290,26 @@ class AdmissionLockTimeoutError(Exception):
     Any OTHER executor exception still terminal-fails as before.
     """
 
-    def __init__(self, run_id: uuid.UUID, attempts: int, *, reset_state: AdmissionResetState) -> None:
+    def __init__(
+        self,
+        run_id: uuid.UUID,
+        attempts: int,
+        *,
+        reset_state: AdmissionResetState,
+        lock_abort: Literal["timeout", "deadlock"] = "timeout",
+    ) -> None:
         self.run_id = run_id
         self.attempts = attempts
         self.reset_state = reset_state
+        self.lock_abort = lock_abort
         resting_state = {
             "confirmed": "the fenced pending-reset was CONFIRMED, so the run was left pending for dispatcher_reconcile",
             "fence_lost": ("the fenced pending-reset matched no row (fence lost), so the run is owned by a successor or has already left running and was left untouched"),
             "timeout": ("the fenced pending-reset ALSO timed out, so the run was NOT reset and is left for the nodeless/age backstop"),
             "unknown": ("the fenced pending-reset raised, so whether it landed could not be determined: if it did, the row is pending and dispatcher_reconcile will re-dispatch it; if it did not, the row is still running and falls to the nodeless/age backstop"),
         }[reset_state]
-        super().__init__(f"Admission for run {run_id} still hit a row-lock timeout after {attempts} attempts; {resting_state}")
+        reason = "a deadlock (SQLSTATE 40P01)" if lock_abort == "deadlock" else "a row-lock timeout"
+        super().__init__(f"Admission for run {run_id} still hit {reason} after {attempts} attempts; {resting_state}")
 
 
 class RetryBudgetGateRefusedError(Exception):

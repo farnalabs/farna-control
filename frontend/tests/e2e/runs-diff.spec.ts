@@ -2,7 +2,7 @@
 
 test.describe('Output Diff', { tag: "@regression" }, () => {
   test('page controls fit a narrow viewport', { tag: "@regression" }, async ({ page, env }) => {
-    test.skip(!isDevModeTarget(env), 'Route is dev-mode-gated (private_preview); only runs on a dev-mode target')
+    test.skip(!isDevModeTarget(env), 'Route is dev-mode-gated (unreleased); only runs on a dev-mode target')
     await page.setViewportSize({ width: 390, height: 844 })
     await loginAsAdmin(page, env)
     // Register after loginAsAdmin so this specific route wins over its generic API catch-all.
