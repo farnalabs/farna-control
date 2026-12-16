@@ -494,6 +494,18 @@ describe('FirstRunWizardResultScreen - runner gate', () => {
     expect(wrapper.emitted('recheck-runner')).toHaveLength(1)
   })
 
+  it('forwards the in-flight re-check state to the runner gate', () => {
+    const wrapper = mountScreen({ runnerReadiness: notReadyRunner, runnerRechecking: true })
+
+    expect(wrapper.find('[data-testid="first-run-wizard-runner-gate-recheck"]').text()).toContain('Checking...')
+  })
+
+  it('treats a null re-check flag as not in flight', () => {
+    const wrapper = mountScreen({ runnerReadiness: notReadyRunner, runnerRechecking: null })
+
+    expect(wrapper.find('[data-testid="first-run-wizard-runner-gate-recheck"]').text()).not.toContain('Checking...')
+  })
+
   it('treats missing runner readiness as unknown and never offers the sandbox step', () => {
     const wrapper = mountScreen({
       phase: 'done',
