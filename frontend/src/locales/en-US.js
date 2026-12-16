@@ -3118,6 +3118,7 @@ export default {
       "export_evidence_exporting": "Exporting...",
       "export_evidence_hint": "Downloads this run's signed evidence pack (pack.json) and the verification key (verification-key.pem) an auditor needs to verify it offline. The pack carries the run's recorded events as-is; it is not evidence-redacted.",
       "export_evidence_downloaded": "Evidence pack downloaded as pack.json.",
+      "export_evidence_verify_link": "Verify the exported pack",
       "export_evidence_no_signing_key": "This instance has no evidence signing key configured, so it cannot produce a signed evidence pack.",
       "export_evidence_run_not_found": "This run was not found in your organisation, so its evidence pack could not be exported.",
       "export_evidence_failed": "Failed to export the evidence pack. Please try again.",
