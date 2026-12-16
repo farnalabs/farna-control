@@ -6,7 +6,7 @@ from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Mutable
 from contextlib import asynccontextmanager, suppress
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, Protocol, cast
+from typing import TYPE_CHECKING, Any, Protocol, cast
 
 import anyio
 from fastapi import FastAPI
@@ -172,6 +172,9 @@ from farna.launcher.env_contract import FRONTEND_DIST_ENV, SERVE_SPA_ENV, read_e
 from farna.otel_bridge import setup_otel, shutdown_otel
 from farna.settings import Settings, get_settings, validate_scim_boot_config
 
+if TYPE_CHECKING:
+    from farna.db.alignment import AlignmentReport
+
 # Uptime tracking -- set at module import time, read by health endpoints.
 logger = logging.getLogger(__name__)
 
@@ -256,6 +259,12 @@ class _MigrationLockTimeoutError(Exception):
 # using this constant keeps the guard explicit while keeping the literal out of
 # comparison expressions.
 _OWNER_ROLE_LEGACY = "owner"
+
+# FAR-3349 / FAR-3132: the Helm chart sets this on every workload because its
+# migration Job is the single migration owner (ADR 072 Decision 3). Matches the
+# entrypoint's shell case (``1 | true | TRUE | yes``) so the two boot paths agree.
+_SKIP_BOOT_MIGRATION_ENV = "FARNA_CONTROL_SKIP_BOOT_MIGRATION"
+_SKIP_BOOT_MIGRATION_TRUTHY = frozenset({"1", "true", "TRUE", "yes"})
 
 
 def _resolve_alembic_ini() -> Path:
@@ -374,6 +383,39 @@ async def _db_is_at_migration_head(settings: Settings) -> bool:
     return await db_is_at_migration_head(get_or_create_engine(settings))
 
 
+def _boot_migration_owned_by_a_separate_step() -> bool:
+    """True when a separate deployment step owns the schema (Helm migration Job).
+
+    Mirrors the entrypoints' ``FARNA_CONTROL_SKIP_BOOT_MIGRATION`` guard. The
+    Helm chart sets it on every workload, and the pod entrypoint already skips
+    its migration; the in-process lifespan must honour the same skip or a Helm
+    pod would migrate here after its entrypoint skipped (ADR 072 Decision 3,
+    single migration owner).
+    """
+    return os.environ.get(_SKIP_BOOT_MIGRATION_ENV, "") in _SKIP_BOOT_MIGRATION_TRUTHY
+
+
+async def _alignment_report(settings: Settings) -> "AlignmentReport | None":
+    """Evaluate database/app release alignment in-process (ADR 072).
+
+    Uses the shared ``farna.db.alignment`` module API directly (never a
+    subprocess) with the same URL precedence as the boot paths:
+    ``DATABASE_ADMIN_URL`` then the configured database URL.
+    ``evaluate_alignment`` already fails open on unreadable state (``STATE_OK``
+    with a warning message); any unexpected error here is also treated as
+    "not ahead" so the migration runner reports the real fault (ADR 072
+    Decision 6).
+    """
+    from farna.db.alignment import evaluate_alignment
+
+    database_url = os.environ.get("DATABASE_ADMIN_URL") or settings.database_url
+    try:
+        return await asyncio.to_thread(evaluate_alignment, database_url)
+    except Exception:
+        logger.warning("startup.alignment_check_failed -- proceeding with the migration", exc_info=True)
+        return None
+
+
 async def _run_migrations(settings: Settings) -> None:
     """Run Alembic migrations to head, with a bounded retry loop and FATAL exhaustion.
 
@@ -383,6 +425,14 @@ async def _run_migrations(settings: Settings) -> None:
     DB errors are retried; on exhaustion this raises — it is called bare from
     the lifespan, so a persistent failure fails uvicorn boot and logs the
     ``infra_blocked=migration_failed`` key for the deploy-pipeline consumer.
+
+    Skips the migration and serves (ADR 072 Decision 3): when a separate step
+    owns the schema (``FARNA_CONTROL_SKIP_BOOT_MIGRATION``), or when the shared
+    alignment report says the database is AHEAD of this image (a rollback or an
+    N-1 image during a rolling upgrade).  Reaching ``alembic upgrade heads``
+    against a database ahead of the image fails with "Can't locate revision
+    identified by <N>" and crash-loops the pod; the alignment report logs the
+    direction, release distance and recovery guidance before skipping.
 
     Fast-path: when the DB is already at the head revision the migration run is
     skipped entirely (no advisory lock, no alembic run) so boot is instant and
@@ -402,6 +452,7 @@ async def _run_migrations(settings: Settings) -> None:
     from alembic import command
     from alembic.config import Config
 
+    from farna.db.alignment import STATE_AHEAD
     from farna.db.migrations.env import _to_sync_url
 
     alembic_ini = _resolve_alembic_ini()
@@ -410,6 +461,33 @@ async def _run_migrations(settings: Settings) -> None:
     # Bootstrap BEFORE migrations so the roles 0036 re-owns to / grants on
     # exist — and before the head fast-path so warm boots reconcile too.
     await _run_bootstrap(settings)
+
+    # FAR-3349 / ADR 072 Decision 3: single migration owner. The Helm chart's
+    # migration Job owns the schema and sets FARNA_CONTROL_SKIP_BOOT_MIGRATION
+    # on every workload; the entrypoint already skipped, so the lifespan must
+    # never migrate on the pod's behalf. Checked first so the external owner's
+    # skip always wins over the head and alignment checks below.
+    if _boot_migration_owned_by_a_separate_step():
+        logger.info(
+            "startup.migrations_skipped_external_owner -- %s is set; a separate migration step owns this schema (ADR 072 Decision 3)",
+            _SKIP_BOOT_MIGRATION_ENV,
+        )
+        return
+
+    # FAR-3349 / ADR 072 Decision 3: a database AHEAD of this image (a rollback,
+    # or an N-1 image during a rolling upgrade) must skip the migration it does
+    # not own and serve the existing schema. Migrate as before when at head or
+    # behind; unreadable state fails open in evaluate_alignment (STATE_OK), so
+    # the migration runner reports the real fault (ADR 072 Decision 6).
+    alignment_report = await _alignment_report(settings)
+    if alignment_report is not None and alignment_report.state == STATE_AHEAD:
+        logger.warning(
+            "startup.migrations_skipped_database_ahead -- direction=%s releases_apart=%s: %s",
+            alignment_report.skew.direction,
+            alignment_report.skew.releases_apart,
+            alignment_report.message,
+        )
+        return
 
     if await _db_is_at_migration_head(settings):
         logger.info("startup.migrations_already_at_head -- skipping migration run")
