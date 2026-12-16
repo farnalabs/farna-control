@@ -179,10 +179,11 @@ backend/src/farna/core/pipeline_engine/git_content.py	3
 backend/src/farna/core/pipeline_engine/idempotency.py	1
 backend/src/farna/core/pipeline_engine/modulo_saver.py	12
 backend/src/farna/core/pipeline_engine/node_markers.py	1
-backend/src/farna/core/pipeline_engine/node_runner.py	50
+backend/src/farna/core/pipeline_engine/node_runner.py	19
 backend/src/farna/core/pipeline_engine/node_sandbox_commands.py	3
 backend/src/farna/core/pipeline_engine/recovery.py	3
 backend/src/farna/core/pipeline_engine/retry_policy.py	2
+backend/src/farna/core/pipeline_engine/sandbox_agent/execution.py	8
 backend/src/farna/core/pipeline_engine/sandbox_policy.py	35
 backend/src/farna/core/pipeline_engine/workspace_input_credentials.py	24
 backend/src/farna/core/pipeline_execution.py	1
