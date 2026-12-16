@@ -588,36 +588,38 @@ the workflow resolved and proved on main. The signer workflow identity is
 with `--source-ref refs/heads/main` and `--source-digest <main commit sha>` if
 you need it.
 
-The verifier release requires an operator to create the GitHub Environment
-`verifier-release` restricted to the `main` branch, with required reviewers set
-(required reviewers are mandatory: a release must pause for human approval
-before any job in the environment starts). That environment is the approval
-gate. No new signing credentials are needed: the verifier release reuses the
-repository's existing release signing credentials, the same repository secrets
-the product release workflows read. Windows signing uses Azure Trusted Signing
-through OIDC federation with `AZURE_CLIENT_ID`, `AZURE_TENANT_ID` and
-`AZURE_SUBSCRIPTION_ID` (the `Azure/trusted-signing-action` call mirrors the
-product signing workflows: endpoint `https://eus.codesigning.azure.net/`,
-signing account `farnasigning` and certificate profile `farna-public-trust`).
-macOS signing and notarization use the Developer ID certificate secrets
-`MACOS_DEVELOPER_ID_CERTIFICATE_P12` and
-`MACOS_DEVELOPER_ID_CERTIFICATE_PASSWORD` plus the notary API key secrets
-`MACOS_NOTARY_API_KEY_P8`, `MACOS_NOTARY_KEY_ID` and `MACOS_NOTARY_ISSUER_ID`.
-`MINISIGN_SECRET_KEY` is likewise repository-scoped today, like the product
-release workflows. The signing credentials are shared repository secrets today;
-moving shared secrets into a protected environment for every release workflow is
-tracked under FAR-3432.
+The verifier release is gated by a lightweight `approve` job bound to the GitHub
+Environment `verifier-release`: an operator creates that environment restricted
+to the `main` branch with required reviewers set (required reviewers are
+mandatory), and the `approve` job pauses for human approval before the build and
+release jobs start. That environment is an approval gate, not a secret boundary.
+No new signing credentials are needed: the build and sign job reuses the
+repository's existing release signing credentials (the same repository secrets
+the product release workflows use, documented in
+[release-process.md](release-process.md)), and `PYPI_TOKEN` publishes the wheel.
+The build job itself declares no environment, so its Azure OIDC subject stays the
+product signing jobs' existing main-branch binding
+(`repo:farnalabs/farna-control:ref:refs/heads/main`) that the federated
+credential matches. Because the signing credentials are repository secrets
+today, a same-repo pull request workflow that edits a workflow file can read
+repository secrets (fork pull requests receive none); moving shared secrets into
+a protected environment for every release workflow is tracked under FAR-3432.
+Verify the released binaries with the
+[release artefact verification ladder](#release-artefact-verification-ladder).
 
 A verifier release also publishes the standalone `farna-verifier` wheel to PyPI,
 versioned by the same `TOOL_VERSION`: the wheel is built from
 `packaging/farna-verifier` at the verified commit SHA (never the mutable tag),
-checked with `twine check`, skipped with a clear message when that version is
-already on PyPI, published with the pinned `pypa/gh-action-pypi-publish` action
-and the repository secret `PYPI_TOKEN` (with PEP 740 attestations disabled while
-that token is the publisher; trusted publishing is tracked under FAR-3011), and
-then verified against the published file set and SHA-256 digests. The publish
-job uses the `pypi` environment, the same environment the product PyPI publish
-job uses.
+checked with `twine check`, and compared against any already-published version
+by file set and SHA-256 digest. An exact published match skips the upload; a
+strict subset from a partial upload resumes with `skip-existing`; a foreign file
+or digest mismatch is refused. The upload uses the pinned
+`pypa/gh-action-pypi-publish` action and the repository secret `PYPI_TOKEN` (with
+PEP 740 attestations disabled while that token is the publisher; trusted
+publishing is tracked under FAR-3011), and every path that completes the state
+check, including the skip path, verifies the published file set and SHA-256
+digests from the PyPI JSON API. The publish job uses the `pypi` environment, the
+same environment the product PyPI publish job uses.
 
 Recommended hardening: add a repository tag ruleset (or immutable releases)
 blocking force-push and deletion of `refs/tags/verifier-v*`. That ruleset is the

@@ -4,8 +4,9 @@ These checks are deliberately fast and offline: the real proof is the local
 build and the per-platform workflow run. They pin the build entry, that the
 PyInstaller spec packages the ONE canonical verifier script, that the reusable
 workflow matrix covers all five supported targets and runs the golden-fixture
-smoke on each, that the release/signing jobs carry the protected GitHub
-Environment, that the verifier release is keyed by the verifier's TOOL_VERSION
+smoke on each, that the release approval gate is a separate job bound to the
+`verifier-release` environment while the build/sign job keeps the main-branch
+OIDC subject, that the verifier release is keyed by the verifier's TOOL_VERSION
 and built from an immutable SHA resolved once, and that code signing is
 secret-gated with all-empty/warn-or-fail, partial/fail and complete/sign-and-
 verify behaviour.
@@ -13,12 +14,17 @@ verify behaviour.
 
 from __future__ import annotations
 
+import hashlib
 import importlib.util
+import json
 import os
 import re
 import shutil
 import subprocess
 import sys
+import threading
+from contextlib import contextmanager
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 
@@ -26,11 +32,15 @@ import pytest
 import yaml
 
 REPO_ROOT = Path(__file__).resolve().parents[4]
+WORKFLOWS_DIR = REPO_ROOT / ".github" / "workflows"
 BUILD_SCRIPT = REPO_ROOT / "scripts" / "build_verifier_binary.py"
 SPEC = REPO_ROOT / "scripts" / "farna-verifier.spec"
-WORKFLOW = REPO_ROOT / ".github" / "workflows" / "verifier-binaries.yml"
-CI_WORKFLOW = REPO_ROOT / ".github" / "workflows" / "verifier-ci.yml"
-RELEASE_WORKFLOW = REPO_ROOT / ".github" / "workflows" / "verifier-release.yml"
+WORKFLOW = WORKFLOWS_DIR / "verifier-binaries.yml"
+CI_WORKFLOW = WORKFLOWS_DIR / "verifier-ci.yml"
+RELEASE_WORKFLOW = WORKFLOWS_DIR / "verifier-release.yml"
+PRODUCT_RELEASE_WORKFLOW = WORKFLOWS_DIR / "release-unified.yml"
+SIGNING_CANARY_WORKFLOW = WORKFLOWS_DIR / "signing-canary.yml"
+WINDOWS_INSTALLER_WORKFLOW = WORKFLOWS_DIR / "windows-installer.yml"
 VERIFIER = REPO_ROOT / "scripts" / "verify_evidence_pack.py"
 CHECKSUM_SCRIPT = REPO_ROOT / "scripts" / "verify_release_checksums.sh"
 
@@ -52,12 +62,12 @@ MACOS_SECRETS = (
 )
 EXPECTED_CALL_SECRETS = set(WINDOWS_SECRETS) | set(MACOS_SECRETS)
 PROTECTED_ENVIRONMENT = "verifier-release"
-CI_ENVIRONMENT = "verifier-ci"
 PYPI_ENVIRONMENT = "pypi"
 ATTEST_ACTION_SHA = "4d101475d8b20a2381f78447822ac1eab6504dd8"
 AZURE_LOGIN_ACTION_SHA = "a641126d1b8aa4d1fa005f4f92df94a3a4c4c906"
 TRUSTED_SIGNING_ACTION_SHA = "c7ab2a863ab5f9a846ddb8265964877ef296ee82"
 PYPI_PUBLISH_ACTION_SHA = "7245906fb61fa33a13554f9d5fb856fe61758086"
+SECRET_EXPRESSION = re.compile(r"\$\{\{\s*secrets\.([A-Z0-9_]+)\s*\}\}")
 
 
 def _invented_secret_names() -> tuple[str, ...]:
@@ -112,6 +122,34 @@ def _step_named(job: dict[str, Any], name: str) -> dict[str, Any]:
 
 def _step_names(job: dict[str, Any]) -> list[str]:
     return [str(step.get("name") or "") for step in job.get("steps") or []]
+
+
+def _iter_strings(value: Any) -> Any:
+    """Yield every scalar string in a parsed YAML document (comments excluded)."""
+    if isinstance(value, str):
+        yield value
+    elif isinstance(value, dict):
+        for key, item in value.items():
+            yield str(key)
+            yield from _iter_strings(item)
+    elif isinstance(value, list):
+        for item in value:
+            yield from _iter_strings(item)
+
+
+def _parsed_strings(workflow: dict[str, Any]) -> list[str]:
+    return list(_iter_strings(workflow))
+
+
+def _secret_names(workflow: dict[str, Any]) -> set[str]:
+    names: set[str] = set()
+    for text in _parsed_strings(workflow):
+        names.update(SECRET_EXPRESSION.findall(text))
+    return names
+
+
+def _product_workflow(name: str) -> dict[str, Any]:
+    return _load_workflow(WORKFLOWS_DIR / name)
 
 
 def _run_build_script(*args: str) -> subprocess.CompletedProcess[str]:
@@ -452,8 +490,8 @@ def test_the_release_tag_is_the_verifier_version_and_a_mismatch_fails() -> None:
     assert module.RELEASE_TAG_PREFIX == "verifier-v"
 
 
-def test_the_reusable_workflow_is_workflow_call_only_with_an_explicit_ref_environment_and_signing_secrets() -> None:
-    """No pull_request trigger; the ref, environment and require_signing are required, no caller-sha fallback."""
+def test_the_reusable_workflow_is_workflow_call_only_with_an_explicit_ref_and_signing_secrets() -> None:
+    """No pull_request trigger; ref and require_signing are required, no environment, no caller-sha fallback."""
     workflow = _workflow()
     triggers = _triggers(workflow)
     assert set(triggers) == {"workflow_call"}
@@ -462,11 +500,12 @@ def test_the_reusable_workflow_is_workflow_call_only_with_an_explicit_ref_enviro
 
     call = triggers["workflow_call"]
     inputs = call["inputs"]
-    assert set(inputs) == {"ref", "environment", "require_signing"}
+    # The approval gate is a separate job in verifier-release.yml; the reusable
+    # workflow takes no environment so its Azure OIDC subject stays the
+    # main-branch binding the existing federated credential matches.
+    assert set(inputs) == {"ref", "require_signing"}
     assert inputs["ref"]["required"] is True
     assert inputs["ref"]["type"] == "string"
-    assert inputs["environment"]["required"] is True
-    assert inputs["environment"]["type"] == "string"
     assert inputs["require_signing"]["required"] is True
     assert inputs["require_signing"]["type"] == "boolean"
 
@@ -479,24 +518,28 @@ def test_the_reusable_workflow_is_workflow_call_only_with_an_explicit_ref_enviro
         assert secrets[name]["required"] is False, f"{name} must stay optional so an absent credential warns rather than failing the call"
 
     job = workflow["jobs"]["build-and-smoke"]
-    assert job["environment"] == "${{ inputs.environment }}"
-    assert job["permissions"] == {"contents": "read", "id-token": "write"}
+    assert "environment" not in job
+    # No permissions declared anywhere in the reusable workflow: it inherits the
+    # caller's granted permissions (release grants id-token: write; CI grants
+    # contents: read only, so its Azure login/signing steps never run).
+    assert "permissions" not in job
+    assert "permissions" not in workflow
     checkouts = [step for step in job["steps"] if str(step.get("uses", "")).startswith("actions/checkout@")]
     assert len(checkouts) == 1
     assert checkouts[0]["with"]["ref"] == "${{ inputs.ref }}"
     assert checkouts[0]["with"]["persist-credentials"] is False
-    # No implicit fallback to the caller's sha anywhere in the reusable workflow.
-    assert "github.sha" not in WORKFLOW.read_text(encoding="utf-8")
-    assert "inputs.ref ||" not in WORKFLOW.read_text(encoding="utf-8")
+    # No implicit fallback to the caller's sha anywhere in the reusable workflow
+    # (parsed values only, so a comment cannot satisfy or break this).
+    for text in _parsed_strings(workflow):
+        assert "github.sha" not in text
+        assert "inputs.ref ||" not in text
 
 
 def test_the_ci_workflow_triggers_on_pr_and_push_paths_and_passes_no_secrets() -> None:
-    """The PR/push gate calls the reusable workflow with no credentials and the unprotected environment."""
-    ci_text = CI_WORKFLOW.read_text(encoding="utf-8")
-    assert re.search(r"\$\{\{[^}]*\bsecrets\.", ci_text) is None
-    assert "secrets:" not in ci_text
-
+    """The PR/push gate calls the reusable workflow with no credentials and no environment or OIDC grant."""
     workflow = _load_workflow(CI_WORKFLOW)
+    assert not _secret_names(workflow)
+
     triggers = _triggers(workflow)
     assert "pull_request" in triggers
     assert "push" in triggers
@@ -510,42 +553,70 @@ def test_the_ci_workflow_triggers_on_pr_and_push_paths_and_passes_no_secrets() -
     job = workflow["jobs"]["verifier-binaries"]
     assert job["uses"] == "./.github/workflows/verifier-binaries.yml"
     assert "secrets" not in job
+    assert "environment" not in job
     assert job["with"] == {
         "ref": "${{ github.ref }}",
-        "environment": CI_ENVIRONMENT,
         "require_signing": False,
     }
-    assert job["permissions"] == {"contents": "read", "id-token": "write"}
+    # PR CI never signs, so it does not grant id-token: write. The reusable
+    # workflow's job permission is downgraded by a caller that does not grant it.
+    assert job["permissions"] == {"contents": "read"}
 
 
-def test_the_pr_path_passes_no_secrets_and_the_release_path_uses_the_protected_environment() -> None:
-    """The PR path supplies NO secrets; the release/signing jobs name the environment the release requires."""
+def test_the_pr_path_passes_no_secrets_and_the_approval_gate_is_a_separate_job() -> None:
+    """The PR path supplies NO secrets; the release's approval gate is the environment-bound `approve` job, not the build job."""
     ci_workflow = _load_workflow(CI_WORKFLOW)
     for job in ci_workflow["jobs"].values():
         assert isinstance(job, dict)
         assert "secrets" not in job
+    assert not _secret_names(ci_workflow)
 
     release_workflow = _load_workflow(RELEASE_WORKFLOW)
-    build_job = release_workflow["jobs"]["build"]
-    # Explicit mapping, never `inherit`: GitHub resolves environment-scoped
-    # secrets for an explicitly mapped secret in the called job that declares
-    # the environment.
+    jobs = release_workflow["jobs"]
+
+    # The approval gate: a lightweight job bound to verifier-release, with no
+    # secrets and no Azure/OIDC login.
+    approve_job = jobs["approve"]
+    assert approve_job["environment"] == PROTECTED_ENVIRONMENT
+    assert approve_job["needs"] == "verify-version"
+    assert approve_job["permissions"] == {"contents": "read"}
+    assert "secrets" not in approve_job
+    assert not _secret_names(approve_job)
+    approve_uses = [str(step.get("uses", "")) for step in approve_job["steps"]]
+    assert all("azure/login" not in uses for uses in approve_uses)
+    assert all("id-token" not in str(key) for key in approve_job["permissions"])
+
+    # The build call receives the resolved SHA and require_signing, never an
+    # environment (which would change the Azure OIDC subject). Explicit secret
+    # mapping, never `inherit`.
+    build_job = jobs["build"]
+    assert set(build_job["needs"]) == {"verify-version", "approve"}
     assert build_job["secrets"] == {name: f"${{{{ secrets.{name} }}}}" for name in sorted(EXPECTED_CALL_SECRETS)}
     assert build_job["secrets"] != "inherit"
-    assert build_job["with"]["environment"] == PROTECTED_ENVIRONMENT
-    assert build_job["with"]["require_signing"] is True
+    assert build_job["with"] == {
+        "ref": "${{ needs.verify-version.outputs.sha }}",
+        "require_signing": True,
+    }
+    assert "environment" not in build_job["with"]
+    assert "environment" not in build_job
 
-    release_job = release_workflow["jobs"]["release"]
-    assert release_job["environment"] == PROTECTED_ENVIRONMENT
+    # The release job needs the approval gate too and declares no environment.
+    release_job = jobs["release"]
+    assert set(release_job["needs"]) == {"verify-version", "approve", "build"}
+    assert "environment" not in release_job
 
-    # The reusable workflow job is the job that receives the environment, so a
-    # caller choosing verifier-release reaches the environment-scoped secrets.
+    # Exactly one job declares verifier-release (the approval gate); the PyPI
+    # job declares its own product `pypi` environment.
+    environments = {job_id: job["environment"] for job_id, job in jobs.items() if "environment" in job}
+    assert environments == {"approve": PROTECTED_ENVIRONMENT, "publish-pypi": PYPI_ENVIRONMENT}
+
+    # The reusable workflow's build job carries no environment either.
     build_and_smoke = _workflow()["jobs"]["build-and-smoke"]
-    assert build_and_smoke["environment"] == "${{ inputs.environment }}"
+    assert "environment" not in build_and_smoke
 
-    # verifier-ci names an unprotected environment, never the protected one.
+    # verifier-ci passes no environment and never the protected one.
     ci_job = ci_workflow["jobs"]["verifier-binaries"]
-    assert ci_job["with"]["environment"] != PROTECTED_ENVIRONMENT
+    assert "environment" not in ci_job["with"]
     assert ci_job["with"]["require_signing"] is False
 
 
@@ -586,9 +657,18 @@ def test_the_smoke_runs_after_signing_so_a_broken_signed_binary_fails_the_job() 
 
 
 def test_the_job_timeout_leaves_room_for_notarization_latency() -> None:
-    """The 30-minute timeout was too tight once notarytool --wait is in the job."""
+    """The macOS legs get 180 minutes: 90m notarytool --wait + 45m info poll + build/sign/smoke margin."""
     job = _workflow()["jobs"]["build-and-smoke"]
-    assert job["timeout-minutes"] >= 60
+    assert job["timeout-minutes"] == "${{ matrix.timeout_minutes }}"
+    entries = job["strategy"]["matrix"]["include"]
+    for entry in entries:
+        assert isinstance(entry["timeout_minutes"], int)
+        if entry["os_name"] == "macos":
+            # 90m --wait + 45m poll budget (2700s) plus margin for build/sign/smoke.
+            assert entry["timeout_minutes"] == 180
+        else:
+            assert entry["timeout_minutes"] <= 60
+    assert len([entry for entry in entries if entry["os_name"] == "macos"]) == 2
 
 
 def test_the_workflow_names_each_release_asset_and_checksum_deterministically() -> None:
@@ -618,10 +698,7 @@ def test_the_signing_steps_are_gated_on_their_secret_groups_in_three_cases() -> 
     """Windows and macOS signing: all-empty warns, partial fails, complete signs and verifies."""
     workflow = _workflow()
     job = workflow["jobs"]["build-and-smoke"]
-    text = WORKFLOW.read_text(encoding="utf-8")
-
-    for secret in EXPECTED_CALL_SECRETS:
-        assert secret in text, f"{secret} is not named in verifier-binaries.yml"
+    assert _secret_names(workflow) == EXPECTED_CALL_SECRETS
 
     gate = _step_named(job, "Gate the Windows signing credentials")
     assert gate["id"] == "windows-signing-gate"
@@ -636,26 +713,41 @@ def test_the_signing_steps_are_gated_on_their_secret_groups_in_three_cases() -> 
     gate_script = gate["run"]
     assert "$required = @('AZURE_CLIENT_ID', 'AZURE_TENANT_ID', 'AZURE_SUBSCRIPTION_ID')" in gate_script
     # Case 1 - the WHOLE Windows group is empty: require_signing true fails
-    # loudly; require_signing false warns loudly and continues unsigned.
+    # loudly; require_signing false warns loudly and continues unsigned. Slice
+    # the two arms separately so swapping error/warning fails the test.
     all_empty_open = "if ($present.Count -eq 0) {"
     assert all_empty_open in gate_script
     partial_open = "if ($missing.Count -gt 0) {"
     assert partial_open in gate_script
-    all_empty_branch = gate_script[gate_script.index(all_empty_open) : gate_script.index(partial_open)]
-    assert "if ($env:REQUIRE_SIGNING -eq 'true') {" in all_empty_branch
-    assert "::error::" in all_empty_branch
-    assert "require_signing is true" in all_empty_branch
-    assert "exit 1" in all_empty_branch
-    assert "::warning::" in all_empty_branch
-    assert "require_signing is false" in all_empty_branch
-    assert "UNSIGNED" in all_empty_branch
-    assert "sign=false" in all_empty_branch
-    assert "exit 0" in all_empty_branch
+    all_empty_branch = gate_script[gate_script.index(all_empty_open) + len(all_empty_open) : gate_script.index(partial_open)]
+    true_arm_open = "if ($env:REQUIRE_SIGNING -eq 'true') {"
+    assert true_arm_open in all_empty_branch
+    true_start = all_empty_branch.index(true_arm_open)
+    true_arm_end = all_empty_branch.index("exit 1", true_start) + len("exit 1")
+    true_arm = all_empty_branch[true_start:true_arm_end]
+    warning_arm = all_empty_branch[true_arm_end:]
+    assert "::error::" in true_arm
+    assert "require_signing is true" in true_arm
+    assert "exit 1" in true_arm
+    assert "::warning::" not in true_arm
+    assert "sign=false" not in true_arm
+    assert "exit 0" not in true_arm
+    assert "::warning::" in warning_arm
+    assert "require_signing is false" in warning_arm
+    assert "UNSIGNED" in warning_arm
+    assert "sign=false" in warning_arm
+    assert "exit 0" in warning_arm
+    assert "::error::" not in warning_arm
+    assert "exit 1" not in warning_arm
     # Case 2 - ANY secret present but the group incomplete: fail loudly.
-    partial_branch = gate_script[gate_script.index(partial_open) :]
+    partial_start = gate_script.index(partial_open)
+    partial_end = gate_script.index("Add-Content -Path $env:GITHUB_OUTPUT -Value 'sign=true'", partial_start)
+    partial_branch = gate_script[partial_start:partial_end]
     assert "::error::" in partial_branch
     assert "incomplete" in partial_branch
     assert "exit 1" in partial_branch
+    assert "::warning::" not in partial_branch
+    assert "sign=true" not in partial_branch
     # Case 3 - complete: emit sign=true for the login/sign/verify steps.
     assert "sign=true" in gate_script
 
@@ -693,8 +785,10 @@ def test_the_signing_steps_are_gated_on_their_secret_groups_in_three_cases() -> 
     assert names.index("Gate the Windows signing credentials") < names.index("Log in to Azure (OIDC)")
     assert names.index("Log in to Azure (OIDC)") < names.index("Sign the Windows binary with Azure Trusted Signing")
     assert names.index("Sign the Windows binary with Azure Trusted Signing") < names.index("Verify the Windows Authenticode signature")
-    assert "Import-PfxCertificate" not in text
-    assert "signtool" not in text
+    # Parsed-step negatives: comments must not be able to satisfy or break them.
+    parsed_texts = _parsed_strings(workflow)
+    for token in ("Import-PfxCertificate", "signtool", "BEGIN CERTIFICATE", "BEGIN PRIVATE KEY"):
+        assert all(token not in text for text in parsed_texts)
 
     macos = _step_named(job, "Sign and notarize the macOS binary and verify signature and notarization")
     assert macos["if"] == "matrix.os_name == 'macos'"
@@ -712,14 +806,23 @@ def test_the_signing_steps_are_gated_on_their_secret_groups_in_three_cases() -> 
     assert all_empty_mac in mac_script
     mac_empty_start = mac_script.index(all_empty_mac)
     mac_empty_branch = mac_script[mac_empty_start : mac_script.index('for name in "${macos_secrets[@]}"; do', mac_empty_start)]
-    required_mac = mac_empty_branch[mac_empty_branch.index('if [ "${REQUIRE_SIGNING}" = "true" ]; then') : mac_empty_branch.index('echo "::warning::')]
+    required_open = 'if [ "${REQUIRE_SIGNING}" = "true" ]; then'
+    assert required_open in mac_empty_branch
+    required_start = mac_empty_branch.index(required_open)
+    required_end = mac_empty_branch.index("exit 1", required_start) + len("exit 1")
+    required_mac = mac_empty_branch[required_start:required_end]
+    warning_mac = mac_empty_branch[required_end:]
     assert "::error::" in required_mac
     assert "require_signing is true" in required_mac
     assert "exit 1" in required_mac
-    assert "::warning::" in mac_empty_branch
-    assert "require_signing is false" in mac_empty_branch
-    assert "UNSIGNED and NOT NOTARIZED" in mac_empty_branch
-    assert "exit 0" in mac_empty_branch
+    assert "::warning::" not in required_mac
+    assert "exit 0" not in required_mac
+    assert "::warning::" in warning_mac
+    assert "require_signing is false" in warning_mac
+    assert "UNSIGNED and NOT NOTARIZED" in warning_mac
+    assert "exit 0" in warning_mac
+    assert "::error::" not in warning_mac
+    assert "exit 1" not in warning_mac
 
     # Case 2 - ANY secret present but the group incomplete: fail loudly.
     assert 'for name in "${macos_secrets[@]}"; do' in mac_script
@@ -728,6 +831,8 @@ def test_the_signing_steps_are_gated_on_their_secret_groups_in_three_cases() -> 
     assert "::error::" in partial_mac
     assert "incomplete" in partial_mac
     assert "exit 1" in partial_mac
+    assert "::warning::" not in partial_mac
+    assert "exit 0" not in partial_mac
 
     # Case 3 - complete: sign with the entitlements and hardened runtime, add the
     # temporary keychain to the search list and pass --keychain, verify, notarize
@@ -752,8 +857,13 @@ def test_the_signing_steps_are_gated_on_their_secret_groups_in_three_cases() -> 
     assert "--apple-id" not in mac_script
     assert "--team-id" not in mac_script
     assert "--password" not in mac_script
-    assert "--wait --output-format json" in mac_script
-    assert 'if status != "Accepted":' in mac_script
+    # Notarization budget mirrors macos-installer.yml: --wait --timeout 90m, and
+    # a --wait timeout is PENDING polled via notarytool info for 2700s (45m).
+    assert "--wait --timeout 90m --output-format json" in mac_script
+    assert "NOTARY_POLL_BUDGET=2700" in mac_script
+    assert "wait_timed_out" in mac_script
+    assert 'xcrun notarytool info "$submission_id"' in mac_script
+    assert 'if [ "$status" != "Accepted" ]' in mac_script
     assert 'security import "$p12" -P "$MACOS_DEVELOPER_ID_CERTIFICATE_PASSWORD"' in mac_script
     assert 'chmod 600 "$notary_key"' in mac_script
     # The P12 and notary key are decoded from environment variables inside a
@@ -771,8 +881,6 @@ def test_the_signing_steps_are_gated_on_their_secret_groups_in_three_cases() -> 
                 assert value == "${{ inputs.require_signing }}"
                 continue
             assert re.fullmatch(r"\$\{\{ secrets\.[A-Z0-9_]+ \}\}", value), value
-    assert "BEGIN CERTIFICATE" not in text
-    assert "BEGIN PRIVATE KEY" not in text
 
 
 def test_no_invented_signing_secret_names_remain_in_the_verifier_workflows() -> None:
@@ -783,14 +891,15 @@ def test_no_invented_signing_secret_names_remain_in_the_verifier_workflows() -> 
         text = path.read_text(encoding="utf-8")
         for name in invented:
             assert name not in text, f"{path.name} references the invented signing secret {name}"
-        referenced = set(re.findall(r"secrets\.([A-Z0-9_]+)", text))
+        document = _load_workflow(path)
+        referenced = _secret_names(document)
         unexpected = referenced - allowed
         assert not unexpected, f"{path.name} references unexpected secret(s): {sorted(unexpected)}"
-    binaries_text = WORKFLOW.read_text(encoding="utf-8")
-    release_text = RELEASE_WORKFLOW.read_text(encoding="utf-8")
+    binaries_secrets = _secret_names(_workflow())
+    release_secrets = _secret_names(_load_workflow(RELEASE_WORKFLOW))
     for name in EXPECTED_CALL_SECRETS:
-        assert f"secrets.{name}" in binaries_text
-        assert f"secrets.{name}" in release_text
+        assert name in binaries_secrets
+        assert name in release_secrets
 
 
 def test_the_release_workflow_has_no_push_trigger_and_dispatches_from_main_with_a_required_version_input() -> None:
@@ -1034,16 +1143,20 @@ def test_the_release_workflow_resolves_and_proves_the_tag_before_checking_it_out
 
     build = workflow["jobs"]["build"]
     assert build["uses"] == "./.github/workflows/verifier-binaries.yml"
-    # The build job receives the resolved SHA, never the mutable tag ref.
+    # The build job receives the resolved SHA, never the mutable tag ref, and
+    # needs the approval gate (approve is bound to verifier-release).
+    assert set(build["needs"]) == {"verify-version", "approve"}
     assert build["with"]["ref"] == "${{ needs.verify-version.outputs.sha }}"
     assert "refs/tags" not in build["with"]["ref"]
     assert "needs.verify-version.outputs.ref" not in str(build["with"]["ref"])
+    assert "environment" not in build["with"]
 
     release = workflow["jobs"]["release"]
     assert release["env"]["TAG"] == "verifier-v${{ needs.verify-version.outputs.version }}"
     assert release["env"]["VERSION"] == "${{ needs.verify-version.outputs.version }}"
     assert release["env"]["RELEASE_SHA"] == "${{ needs.verify-version.outputs.sha }}"
-    assert release["needs"] == ["verify-version", "build"]
+    assert set(release["needs"]) == {"verify-version", "approve", "build"}
+    assert "environment" not in release
     release_checkout = next(step for step in release["steps"] if str(step.get("uses", "")).startswith("actions/checkout@"))
     assert release_checkout["with"]["ref"] == "${{ needs.verify-version.outputs.sha }}"
     assert "needs.verify-version.outputs.ref" not in str(release_checkout["with"]["ref"])
@@ -1170,9 +1283,10 @@ def test_the_release_fails_before_the_build_when_the_tag_has_no_committed_signin
     assert "if [ ! -s release/minisign.pub ]; then" in script
     assert "the tag has no committed release/minisign.pub; verifier releases require it" in script
     assert "exit 1" in script.split("if [ ! -s release/minisign.pub ]; then", 1)[1]
-    # The build job depends on verify-version, so this check runs before anything is built.
-    assert workflow["jobs"]["build"]["needs"] == "verify-version"
-    assert workflow["jobs"]["release"]["needs"] == ["verify-version", "build"]
+    # The build job depends on verify-version (and the approval gate), so this
+    # check runs before anything is built.
+    assert set(workflow["jobs"]["build"]["needs"]) == {"verify-version", "approve"}
+    assert set(workflow["jobs"]["release"]["needs"]) == {"verify-version", "approve", "build"}
 
 
 def test_the_release_workflow_derives_asset_names_from_the_script_and_attests_each_binary() -> None:
@@ -1344,6 +1458,117 @@ def test_the_tag_sha_recheck_fails_when_the_remote_tag_moved_and_passes_on_the_v
         assert verified.returncode == 0, verified.stdout + verified.stderr
 
 
+PYPI_TEST_VERSION = "1.2.3"
+PYPI_WHEEL = f"farna_verifier-{PYPI_TEST_VERSION}-py3-none-any.whl"
+PYPI_SDIST = f"farna_verifier-{PYPI_TEST_VERSION}.tar.gz"
+PYPI_FOREIGN = f"farna_verifier-{PYPI_TEST_VERSION}-py3-none-macosx_11_0_arm64.whl"
+PYPI_WHEEL_BYTES = b"verifier-wheel-bytes"
+PYPI_SDIST_BYTES = b"verifier-sdist-bytes"
+
+
+def _sha256_hex(payload: bytes) -> str:
+    return hashlib.sha256(payload).hexdigest()
+
+
+def _write_state_stub(scripts_dir: Path, *, stdout: str, exit_code: int) -> None:
+    """Write a stub pypi_publication_state.py that prints *stdout* and exits *exit_code*."""
+    scripts_dir.mkdir(parents=True, exist_ok=True)
+    body = (
+        "#!/usr/bin/env python3\n"
+        "import sys\n"
+        # Write UTF-8 bytes so Windows does not translate \n to \r\n.
+        f"sys.stdout.buffer.write({stdout.encode()!r})\n"
+        f"raise SystemExit({exit_code})\n"
+    )
+    (scripts_dir / "pypi_publication_state.py").write_text(body, encoding="utf-8", newline="\n")
+
+
+def _setup_pypi_workspace(
+    tmp_path: Path,
+    *,
+    local_files: dict[str, bytes],
+    helper_stdout: str,
+    helper_exit: int,
+) -> tuple[Path, Path]:
+    """A temp packaging/farna-verifier dist plus ../../scripts/pypi_publication_state.py stub."""
+    verifier_dir = tmp_path / "packaging" / "farna-verifier"
+    dist = verifier_dir / "dist"
+    dist.mkdir(parents=True, exist_ok=True)
+    for name, payload in local_files.items():
+        (dist / name).write_bytes(payload)
+    _write_state_stub(tmp_path / "scripts", stdout=helper_stdout, exit_code=helper_exit)
+    return verifier_dir, tmp_path / "github-output.txt"
+
+
+@contextmanager
+def _pypi_json_server(entries: list[dict[str, Any]]) -> Any:
+    """Serve /pypi/farna-verifier/<version>/json locally so the workflow code hits a real HTTP URL."""
+    payload = json.dumps({"info": {"version": PYPI_TEST_VERSION}, "urls": entries}).encode()
+    expected_path = f"/pypi/farna-verifier/{PYPI_TEST_VERSION}/json"
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self) -> None:
+            if self.path == expected_path:
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(payload)))
+                self.end_headers()
+                self.wfile.write(payload)
+                return
+            self.send_response(404)
+            self.end_headers()
+
+        def log_message(self, fmt: str, *args: Any) -> None:
+            return
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        host, port = server.server_address[:2]
+        yield f"http://{host}:{port}"
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)
+
+
+def _json_entry(name: str, digest: str) -> dict[str, Any]:
+    return {"filename": name, "digests": {"sha256": digest}}
+
+
+def _run_single_line_workflow_step(
+    tmp_path: Path,
+    step_script: str,
+    *,
+    cwd: Path,
+    output_path: Path,
+    base_url: str,
+) -> subprocess.CompletedProcess[str]:
+    script = step_script.replace("https://pypi.org", base_url)
+    output_path.write_text("", encoding="utf-8")
+    return _run_workflow_bash_step(
+        tmp_path,
+        script,
+        cwd=cwd,
+        extra_env={
+            "VERSION": PYPI_TEST_VERSION,
+            "GITHUB_OUTPUT": output_path.as_posix(),
+            "RUNNER_TEMP": tmp_path.as_posix(),
+            "NO_PROXY": "127.0.0.1,localhost",
+            "no_proxy": "127.0.0.1,localhost",
+        },
+    )
+
+
+def _pypi_state_step() -> dict[str, Any]:
+    return _step_named(_load_workflow(RELEASE_WORKFLOW)["jobs"]["publish-pypi"], "Check whether this version is already published on PyPI")
+
+
+def _pypi_verify_step() -> dict[str, Any]:
+    return _step_named(_load_workflow(RELEASE_WORKFLOW)["jobs"]["publish-pypi"], "Verify the PyPI publication against this build")
+
+
 def test_the_release_workflow_publishes_the_verifier_wheel_to_pypi() -> None:
     """FAR-3448: a verifier release builds, checks, publishes and verifies the farna-verifier wheel."""
     workflow = _load_workflow(RELEASE_WORKFLOW)
@@ -1352,6 +1577,8 @@ def test_the_release_workflow_publishes_the_verifier_wheel_to_pypi() -> None:
 
     assert set(job["needs"]) == {"verify-version", "release"}
     assert job["environment"] == PYPI_ENVIRONMENT
+    # FAR-2744: the publish job timeout is raised to 90 minutes (product parity).
+    assert job["timeout-minutes"] == 90
     assert job["env"]["VERSION"] == "${{ needs.verify-version.outputs.version }}"
     assert job["env"]["RELEASE_SHA"] == "${{ needs.verify-version.outputs.sha }}"
     assert job["permissions"] == {"contents": "read"}
@@ -1379,18 +1606,18 @@ def test_the_release_workflow_publishes_the_verifier_wheel_to_pypi() -> None:
     assert 'metadata["Version"] != version' in metadata["run"]
     assert 'os.environ["VERSION"]' in metadata["run"]
 
-    state = _step_named(job, "Check whether this version is already published on PyPI")
+    state = _pypi_state_step()
     assert state["id"] == "pypi-state"
     state_script = state["run"]
     assert "scripts/pypi_publication_state.py" in state_script
     assert "--package farna-verifier" in state_script
     assert '--version "$VERSION"' in state_script
     assert 'case "$STATE_RC" in' in state_script
+    assert "grep -qx 'ABSENT'" in state_script
     assert 'echo "publish=false" >> "$GITHUB_OUTPUT"' in state_script
-    assert "already published on PyPI with the same file set; skipping the upload." in state_script
     assert 'echo "publish=true" >> "$GITHUB_OUTPUT"' in state_script
-    assert "not published on PyPI yet" in state_script
-    assert "Could not determine the PyPI publication state" in state_script
+    assert 'entry.get("digests")' in state_script
+    assert "published digest mismatch" in state_script
 
     publish = _step_named(job, "Publish farna-verifier to PyPI")
     assert publish["if"] == "steps.pypi-state.outputs.publish == 'true'"
@@ -1398,26 +1625,235 @@ def test_the_release_workflow_publishes_the_verifier_wheel_to_pypi() -> None:
     assert publish["with"] == {
         "packages-dir": "packaging/farna-verifier/dist",
         "attestations": False,
+        "skip-existing": True,
         "password": "${{ secrets.PYPI_TOKEN }}",
     }
 
-    verify = _step_named(job, "Verify the PyPI publication after upload")
-    assert verify["if"] == "steps.pypi-state.outputs.publish == 'true'"
+    verify = _pypi_verify_step()
+    # The verification runs on EVERY state-check success path, including the
+    # already-published skip path (publish=false).
+    assert "if" not in verify
     assert verify["working-directory"] == "packaging/farna-verifier"
     verify_script = verify["run"]
     assert "scripts/pypi_publication_state.py" in verify_script
     assert "--package farna-verifier" in verify_script
     assert "MAX_POLLS=10" in verify_script
-    assert "did not appear on PyPI within" in verify_script
-    assert 'if [ "$LOCAL_FILES" != "$PUBLISHED_FILES" ]' in verify_script
-    assert "different file set than this build after upload" in verify_script
-    assert 'f"https://pypi.org/pypi/farna-verifier/{version}/json"' in verify_script
+    assert "did not surface on PyPI with a matching file set and SHA-256 digests" in verify_script
+    assert 'if [ "$LOCAL_FILES" = "$PUBLISHED_FILES" ]' in verify_script
+    assert "https://pypi.org/pypi/farna-verifier/${VERSION}/json" in verify_script
     assert 'entry.get("digests")' in verify_script
     assert "published.get(name) != digest" in verify_script
 
     assert names.index("Build the farna-verifier distributions") < names.index("Check whether this version is already published on PyPI")
     assert names.index("Check whether this version is already published on PyPI") < names.index("Publish farna-verifier to PyPI")
-    assert names.index("Publish farna-verifier to PyPI") < names.index("Verify the PyPI publication after upload")
+    assert names.index("Publish farna-verifier to PyPI") < names.index("Verify the PyPI publication against this build")
+
+
+# The helper exits 0 for every PUBLISHED shape (same set, strict subset, or a
+# different set containing a foreign file), 1 for ABSENT (with its marker) and
+# 2 for UNKNOWN. The workflow decision outputs are publish=false (same set,
+# digests match), publish=true (strict subset, or absent) and a non-zero exit
+# (foreign file, digest mismatch, absent without marker, unknown).
+@pytest.mark.parametrize(
+    ("scenario", "helper_exit", "helper_files", "json_entries", "expected_exit", "expected_publish"),
+    [
+        (
+            "same_set",
+            0,
+            (PYPI_WHEEL, PYPI_SDIST),
+            (_json_entry(PYPI_WHEEL, _sha256_hex(PYPI_WHEEL_BYTES)), _json_entry(PYPI_SDIST, _sha256_hex(PYPI_SDIST_BYTES))),
+            0,
+            False,
+        ),
+        (
+            "strict_subset",
+            0,
+            (PYPI_WHEEL,),
+            (_json_entry(PYPI_WHEEL, _sha256_hex(PYPI_WHEEL_BYTES)),),
+            0,
+            True,
+        ),
+        (
+            "different_set_foreign_file",
+            0,
+            (PYPI_WHEEL, PYPI_FOREIGN),
+            (_json_entry(PYPI_WHEEL, _sha256_hex(PYPI_WHEEL_BYTES)), _json_entry(PYPI_FOREIGN, _sha256_hex(b"foreign"))),
+            1,
+            None,
+        ),
+        (
+            "different_set_digest_mismatch",
+            0,
+            (PYPI_WHEEL, PYPI_SDIST),
+            (_json_entry(PYPI_WHEEL, _sha256_hex(PYPI_WHEEL_BYTES)), _json_entry(PYPI_SDIST, _sha256_hex(b"other-sdist"))),
+            1,
+            None,
+        ),
+        ("absent", 1, None, None, 0, True),
+        ("unknown", 2, None, None, 1, None),
+        ("absent_without_marker", 1, None, None, 1, None),
+    ],
+)
+def test_the_pypi_state_decision_outputs_and_exit_codes_per_state(
+    tmp_path: Path,
+    scenario: str,
+    helper_exit: int,
+    helper_files: tuple[str, ...] | None,
+    json_entries: tuple[dict[str, Any], ...] | None,
+    expected_exit: int,
+    expected_publish: bool | None,
+) -> None:
+    """Execute the workflow state-decision step for every state instead of grepping its message strings."""
+    if scenario == "absent_without_marker":
+        helper_stdout = ""
+    elif helper_exit == 1:
+        helper_stdout = "ABSENT\n"
+    elif helper_exit == 2:
+        helper_stdout = ""
+    else:
+        assert helper_files is not None
+        helper_stdout = "".join(f"{name}\n" for name in sorted(helper_files))
+    cwd, output_path = _setup_pypi_workspace(
+        tmp_path,
+        local_files={PYPI_WHEEL: PYPI_WHEEL_BYTES, PYPI_SDIST: PYPI_SDIST_BYTES},
+        helper_stdout=helper_stdout,
+        helper_exit=helper_exit,
+    )
+    entries = list(json_entries or [])
+    with _pypi_json_server(entries) as base_url:
+        result = _run_single_line_workflow_step(
+            tmp_path,
+            _pypi_state_step()["run"],
+            cwd=cwd,
+            output_path=output_path,
+            base_url=base_url,
+        )
+    assert result.returncode == expected_exit, f"{scenario}: stdout={result.stdout}\nstderr={result.stderr}"
+    written = output_path.read_text(encoding="utf-8")
+    if expected_publish is None:
+        assert "publish=" not in written, f"{scenario}: refusal must not write a publish decision"
+    else:
+        assert f"publish={'true' if expected_publish else 'false'}\n" in written
+
+
+def test_the_pypi_verify_step_runs_on_the_skip_path_and_checks_digests(tmp_path: Path) -> None:
+    """The verification step executes without an upload and fails on digest or foreign-file mismatch."""
+    verify = _pypi_verify_step()
+    assert "if" not in verify
+
+    local_files = {PYPI_WHEEL: PYPI_WHEEL_BYTES, PYPI_SDIST: PYPI_SDIST_BYTES}
+    helper_stdout = "".join(f"{name}\n" for name in sorted(local_files))
+    cwd, output_path = _setup_pypi_workspace(
+        tmp_path,
+        local_files=local_files,
+        helper_stdout=helper_stdout,
+        helper_exit=0,
+    )
+    matching_entries = [
+        _json_entry(PYPI_WHEEL, _sha256_hex(PYPI_WHEEL_BYTES)),
+        _json_entry(PYPI_SDIST, _sha256_hex(PYPI_SDIST_BYTES)),
+    ]
+    with _pypi_json_server(matching_entries) as base_url:
+        success = _run_single_line_workflow_step(
+            tmp_path,
+            verify["run"],
+            cwd=cwd,
+            output_path=output_path,
+            base_url=base_url,
+        )
+    assert success.returncode == 0, success.stdout + success.stderr
+
+    mismatched_entries = [
+        _json_entry(PYPI_WHEEL, _sha256_hex(PYPI_WHEEL_BYTES)),
+        _json_entry(PYPI_SDIST, _sha256_hex(b"different-sdist")),
+    ]
+    with _pypi_json_server(mismatched_entries) as base_url:
+        mismatch = _run_single_line_workflow_step(
+            tmp_path,
+            verify["run"],
+            cwd=cwd,
+            output_path=output_path,
+            base_url=base_url,
+        )
+    assert mismatch.returncode != 0, "a published digest mismatch must fail the verification"
+    assert "digest mismatch" in mismatch.stdout + mismatch.stderr
+
+    foreign_entries = [
+        *matching_entries,
+        _json_entry(PYPI_FOREIGN, _sha256_hex(b"foreign")),
+    ]
+    with _pypi_json_server(foreign_entries) as base_url:
+        foreign = _run_single_line_workflow_step(
+            tmp_path,
+            verify["run"],
+            cwd=cwd,
+            output_path=output_path,
+            base_url=base_url,
+        )
+    assert foreign.returncode != 0, "a foreign published file must fail the verification"
+
+
+def test_the_verifier_signing_parameters_match_the_product_signing_workflows() -> None:
+    """The azure/login and Azure/trusted-signing-action calls duplicate the product workflows exactly."""
+    verifier_job = _workflow()["jobs"]["build-and-smoke"]
+    verifier_login = _step_named(verifier_job, "Log in to Azure (OIDC)")
+    verifier_sign = _step_named(verifier_job, "Sign the Windows binary with Azure Trusted Signing")
+    for product_path in (SIGNING_CANARY_WORKFLOW, WINDOWS_INSTALLER_WORKFLOW):
+        document = _load_workflow(product_path)
+        steps = [step for job in document["jobs"].values() for step in (job.get("steps") or [])]
+        logins = [step for step in steps if str(step.get("uses", "")).startswith("azure/login@")]
+        signers = [step for step in steps if str(step.get("uses", "")).startswith("Azure/trusted-signing-action@")]
+        assert len(logins) == 1, f"{product_path.name} must carry exactly one azure/login step"
+        assert len(signers) == 1, f"{product_path.name} must carry exactly one trusted-signing step"
+        assert verifier_login["uses"] == logins[0]["uses"]
+        assert verifier_login["with"] == logins[0]["with"]
+        assert verifier_sign["uses"] == signers[0]["uses"]
+        # The only per-workflow difference is the folder of files to sign.
+        verifier_params = {key: value for key, value in verifier_sign["with"].items() if key != "files-folder"}
+        product_params = {key: value for key, value in signers[0]["with"].items() if key != "files-folder"}
+        assert verifier_params == product_params
+    assert verifier_sign["with"]["files-folder"] == "dist/release"
+
+
+def test_the_verifier_pypi_job_matches_the_product_pypi_publish_job() -> None:
+    """The duplicated verifier PyPI job stays tied to release-unified.yml's action pin, twine version and helper."""
+    verifier_job = _load_workflow(RELEASE_WORKFLOW)["jobs"]["publish-pypi"]
+    product_job = _product_workflow("release-unified.yml")["jobs"]["publish-pypi"]
+
+    verifier_publish = _step_named(verifier_job, "Publish farna-verifier to PyPI")
+    product_publish = next(step for step in product_job["steps"] if str(step.get("uses", "")).startswith("pypa/gh-action-pypi-publish@"))
+    assert verifier_publish["uses"] == product_publish["uses"]
+    assert verifier_publish["uses"].startswith(f"pypa/gh-action-pypi-publish@{PYPI_PUBLISH_ACTION_SHA}")
+    assert verifier_publish["with"]["attestations"] == product_publish["with"]["attestations"]
+    assert verifier_publish["with"]["password"] == product_publish["with"]["password"]
+    assert verifier_publish["with"]["skip-existing"] is True
+    assert "skip-existing" not in product_publish["with"]
+
+    verifier_build = _step_named(verifier_job, "Build the farna-verifier distributions")
+    product_build = next(step for step in product_job["steps"] if step.get("name") == "Build the Python distributions")
+
+    def twine_pin(script: str) -> str:
+        match = re.search(r"twine==([0-9A-Za-z.]+)", script)
+        assert match is not None, f"no pinned twine version in: {script}"
+        return match.group(1)
+
+    assert twine_pin(verifier_build["run"]) == "7.0.0"
+    assert twine_pin(product_build["run"]) == "7.0.0"
+
+    verifier_state = _pypi_state_step()
+    product_state = next(step for step in product_job["steps"] if step.get("name") == "Check whether this version is already published on PyPI")
+    assert "../../scripts/pypi_publication_state.py" in verifier_state["run"]
+    assert "../scripts/pypi_publication_state.py" in product_state["run"]
+    for script in (verifier_state["run"], product_state["run"]):
+        assert "--attempts 6" in script
+        assert "--delay-seconds 10" in script
+
+    verifier_verify = _pypi_verify_step()
+    product_verify = next(step for step in product_job["steps"] if step.get("name") == "Verify the PyPI publication after upload")
+    for script in (verifier_verify["run"], product_verify["run"]):
+        assert "scripts/pypi_publication_state.py" in script
+        assert "--attempts 1" in script
+        assert "--delay-seconds 0" in script
 
 
 def test_the_docs_state_the_operator_requirements_and_the_dispatch_from_main_model() -> None:
@@ -1456,31 +1892,29 @@ def test_the_docs_state_the_operator_requirements_and_the_dispatch_from_main_mod
     assert "the dispatched default-branch commit that ran the reviewed workflow definition" in flat
 
     # Approval gate + reused repository signing credentials (no new credentials).
-    assert "requires an operator to create the GitHub Environment `verifier-release` restricted to the `main` branch, with required reviewers set" in flat
+    # The docs stay concise and do NOT enumerate the signing secret names; those
+    # live in the workflow.
+    assert "The verifier release is gated by a lightweight `approve` job bound to the GitHub Environment `verifier-release`" in flat
     assert "required reviewers are mandatory" in flat
-    assert "That environment is the approval gate" in flat
+    assert "That environment is an approval gate, not a secret boundary" in flat
     assert "No new signing credentials are needed" in flat
     assert "reuses the repository's existing release signing credentials" in flat
-    for name in (
-        "AZURE_CLIENT_ID",
-        "AZURE_TENANT_ID",
-        "AZURE_SUBSCRIPTION_ID",
-        "MACOS_DEVELOPER_ID_CERTIFICATE_P12",
-        "MACOS_DEVELOPER_ID_CERTIFICATE_PASSWORD",
-        "MACOS_NOTARY_API_KEY_P8",
-        "MACOS_NOTARY_KEY_ID",
-        "MACOS_NOTARY_ISSUER_ID",
-    ):
-        assert name in flat, f"the docs must name the reused repository secret {name}"
-    assert "`MINISIGN_SECRET_KEY` is likewise repository-scoped today" in flat
-    assert "like the product release workflows" in flat
+    assert "`PYPI_TOKEN` publishes the wheel" in flat
+    assert "The build job itself declares no environment" in flat
+    assert "`repo:farnalabs/farna-control:ref:refs/heads/main`" in flat
+    assert "a same-repo pull request workflow that edits a workflow file can read repository secrets (fork pull requests receive none)" in flat
     assert "moving shared secrets into a protected environment for every release workflow is tracked under FAR-3432" in flat
+    assert "[release-process.md](release-process.md)" in docs
+    assert "[release artefact verification ladder](#release-artefact-verification-ladder)" in docs
+    for name in EXPECTED_CALL_SECRETS:
+        assert name not in flat, f"the docs must not enumerate the signing secret {name}"
 
     # PyPI wheel publication.
     assert "A verifier release also publishes the standalone `farna-verifier` wheel to PyPI" in flat
     assert "packaging/farna-verifier" in flat
     assert "checked with `twine check`" in flat
-    assert "skipped with a clear message when that version is already on PyPI" in flat
+    assert "strict subset from a partial upload resumes with `skip-existing`" in flat
+    assert "foreign file or digest mismatch is refused" in flat
     assert "published file set and SHA-256 digests" in flat
     assert "`pypi` environment" in flat
 

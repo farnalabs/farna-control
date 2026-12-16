@@ -30,16 +30,22 @@
 # MINISIGN_SECRET_KEY is read directly by verifier-release.yml's release job and
 # remains repository-scoped today, like the product release workflows.
 #
-# Approval gate (FAR-3262 / FAR-3448): verifier-release.yml names the
-# `verifier-release` GitHub Environment, which the verifier release REQUIRES an
-# operator to create RESTRICTED TO THE `main` BRANCH with REQUIRED REVIEWERS
-# (mandatory: a release pauses for human approval before any environment job
-# starts). That environment is the release APPROVAL gate, not a secret boundary:
-# the signing credentials are repository secrets shared with the product release
-# workflows today, and moving shared secrets into a protected environment for
-# every release workflow is tracked under FAR-3432. verifier-ci.yml passes the
-# unprotected `verifier-ci` environment and no secrets, so PR CI never receives
-# credentials.
+# Approval gate and OIDC subject (FAR-3262 / FAR-3448): verifier-release.yml runs
+# a lightweight `approve` job bound to the `verifier-release` GitHub Environment,
+# which the verifier release REQUIRES an operator to create RESTRICTED TO THE
+# `main` BRANCH with REQUIRED REVIEWERS (mandatory: a release pauses for human
+# approval before the build and release jobs start). That environment is the
+# release APPROVAL GATE, not a secret boundary: the signing credentials are
+# repository secrets shared with the product release workflows today, and moving
+# shared secrets into a protected environment for every release workflow is
+# tracked under FAR-3432. Because those credentials are repository-scoped, a
+# same-repo pull_request workflow that edits a workflow file can read repository
+# secrets; fork pull requests receive none. This reusable workflow is deliberately
+# NOT bound to a GitHub Environment: its signing job runs with the caller's
+# main-branch OIDC subject (repo:farnalabs/farna-control:ref:refs/heads/main),
+# which is the subject the existing Azure federated credential matches - putting
+# the job in an environment would change the OIDC subject to
+# repo:farnalabs/farna-control:environment:<name> and break the Azure login.
 #
 # Code signing: the Windows binary is Authenticode signed with Azure Trusted
 # Signing and the macOS binaries are Developer ID signed and notarized with the
@@ -59,12 +65,8 @@ on:
         description: "Immutable commit ref to build. Required: the caller supplies it explicitly (verifier-ci.yml passes the triggering ref; verifier-release.yml passes the commit SHA that verify-version resolved from refs/tags/verifier-v<version> and proved reachable from origin/main)."
         required: true
         type: string
-      environment:
-        description: "GitHub Environment this job runs in. verifier-release.yml passes the 'verifier-release' environment the verifier release requires an operator to create (restricted to the main branch, with required reviewers mandatory for a release) as the release approval gate; verifier-ci.yml passes the unprotected 'verifier-ci' environment and no secrets. The signing credentials are repository secrets reused from the product release workflows (FAR-3448)."
-        required: true
-        type: string
       require_signing:
-        description: "When true (verifier-release.yml), an all-empty platform signing credential group is a hard failure instead of a warning. When false (verifier-ci.yml), an all-empty group emits a loud warning and continues unsigned so PR CI stays usable without secrets. A half-configured group always fails."
+        description: "When true (verifier-release.yml), an all-empty platform signing credential group is a hard failure instead of a warning. When false (verifier-ci.yml), an all-empty group emits a loud warning and continues unsigned so the build gate stays usable without secrets. A half-configured group always fails. The caller supplies the signing credentials as repository secrets (FAR-3448); the release's approval gate is a separate job in verifier-release.yml, never an environment on this reusable workflow."
         required: true
         type: boolean
     secrets:
@@ -93,8 +95,14 @@ on:
         description: "Apple notary API key issuer id for notarytool --issuer. Repository secret shared with the product release workflows (no new credential)."
         required: false
 
-permissions:
-  contents: read
+# No `permissions:` block here or on the job: a called workflow that declares
+# none runs with the permissions the caller grants. verifier-release.yml grants
+# contents: read + id-token: write on the call (needed by Azure Trusted Signing
+# OIDC login); verifier-ci.yml grants contents: read only, so PR CI has no OIDC
+# token and its Azure login/signing steps (already gated on the signing secret
+# group, which is empty there) never run. Declaring the permission here would
+# make actionlint require every caller to grant it and would make the
+# no-id-token caller invalid.
 
 env:
   # Bump deliberately together with the pinned versions used by the build.
@@ -109,23 +117,23 @@ jobs:
   build-and-smoke:
     name: Build and smoke ${{ matrix.os_name }} ${{ matrix.arch }}
     runs-on: ${{ matrix.runner }}
-    # The caller names the GitHub Environment this job runs in. verifier-release
-    # passes the `verifier-release` environment the verifier release requires an
-    # operator to create (restricted to the main branch, with required reviewers
-    # mandatory for a release) as the release approval gate; verifier-ci passes
-    # the unprotected `verifier-ci` environment and no secrets. The signing
-    # credentials are repository secrets shared with the product release
-    # workflows (FAR-3448).
-    environment: ${{ inputs.environment }}
-    # OIDC federation for Azure Trusted Signing (azure/login) needs id-token:
-    # write. The Windows login/signing steps only run when the credential group
-    # is complete; verifier-ci passes no secrets, so they never run there.
-    permissions:
-      contents: read
-      id-token: write
-    # macOS notarization can take many minutes; 30 minutes was too tight once
-    # notarytool --wait is part of the job.
-    timeout-minutes: 60
+    # NO `environment:` on purpose. The release approval gate is the lightweight
+    # `approve` job in verifier-release.yml (bound to the `verifier-release`
+    # GitHub Environment), not this reusable workflow: a job bound to an
+    # environment mints an OIDC subject of
+    # repo:farnalabs/farna-control:environment:<name>, while the existing Azure
+    # federated credential is bound to the product signing jobs' main-branch
+    # subject repo:farnalabs/farna-control:ref:refs/heads/main. Keeping this job
+    # environment-free preserves that subject. The signing credentials are
+    # repository secrets shared with the product release workflows (FAR-3448).
+    # No job-level permissions either: the job inherits what the caller grants.
+    # The release caller grants id-token: write for Azure OIDC federation; the
+    # CI caller grants only contents: read, and the Windows login/signing steps
+    # (gated on the signing secret group, which CI leaves empty) never run.
+    # Per-matrix timeout: macOS carries notarytool --wait (90m) plus a 45m
+    # notarytool info poll budget (FAR-2577-style) and needs 180m with margin;
+    # the other platforms finish well within 60m.
+    timeout-minutes: ${{ matrix.timeout_minutes }}
     strategy:
       fail-fast: false
       matrix:
@@ -133,18 +141,23 @@ jobs:
           - runner: ubuntu-24.04
             os_name: linux
             arch: x86_64
+            timeout_minutes: 60
           - runner: ubuntu-24.04-arm
             os_name: linux
             arch: arm64
+            timeout_minutes: 60
           - runner: macos-14
             os_name: macos
             arch: arm64
+            timeout_minutes: 180
           - runner: macos-15-intel
             os_name: macos
             arch: x64
+            timeout_minutes: 180
           - runner: windows-latest
             os_name: windows
             arch: x64
+            timeout_minutes: 60
     env:
       ASSET_OS: ${{ matrix.os_name }}
       ASSET_ARCH: ${{ matrix.arch }}
@@ -304,6 +317,12 @@ jobs:
       # verify and notarize with the notary API key (status must be Accepted) or
       # fail the job on any signing or verification error.
       #
+      # Notarization budget (FAR-3448, mirroring macos-installer.yml): submit
+      # with `--wait --timeout 90m`; a --wait timeout is PENDING, so poll
+      # `notarytool info` for up to 45 minutes (2700s) and require Accepted.
+      # The macOS matrix legs carry timeout_minutes: 180 to fit that budget
+      # (90m wait + 45m poll + build/sign/smoke headroom).
+      #
       # Credential handling: the P12 and notary API key bytes are decoded from
       # environment variables inside a Python process, never placed on a command
       # line. Two tools still accept material as an argument, so a minimised
@@ -418,24 +437,149 @@ jobs:
           archive="${work_dir}/$(basename "$binary").zip"
           ditto -c -k "$binary" "$archive"
           submission="${work_dir}/notarytool.json"
+          submission_stderr="${work_dir}/notarytool.stderr"
+          info_json="${work_dir}/notarytool-info.json"
+          info_stderr="${work_dir}/notarytool-info.stderr"
+          # Mirror macos-installer.yml's notarization budget: --wait with a 90m
+          # timeout, and a --wait timeout is PENDING (not a verdict and not an
+          # unknown failure) - read the submission id and poll notarytool info
+          # for up to 45 minutes (2700s). Anything other than Accepted after
+          # the budget fails this job: unlike the DMG there is no separate
+          # staple-retry publisher for the bare verifier executable.
+          NOTARY_POLL_BUDGET=2700
+          NOTARY_POLL_INTERVAL=60
+          normalise_notary_json() {
+            python3 - "$1" "$2" <<'PY'
+          import json
+          import sys
+          from pathlib import Path
+
+          source, destination = sys.argv[1], sys.argv[2]
+          raw = Path(source).read_text(encoding="utf-8", errors="replace")
+          payload = None
+          try:
+              payload = json.loads(raw)
+          except ValueError:
+              decoder = json.JSONDecoder()
+              position = 0
+              while True:
+                  position = raw.find("{", position)
+                  if position < 0:
+                      break
+                  try:
+                      candidate, end = decoder.raw_decode(raw, position)
+                  except ValueError:
+                      position += 1
+                      continue
+                  payload = candidate
+                  position = end
+          if not isinstance(payload, dict):
+              raise SystemExit(1)
+          lines = [
+              "id=" + " ".join(str(payload.get("id") or "").split()),
+              "status=" + " ".join(str(payload.get("status") or "").split()),
+              "message=" + " ".join(str(payload.get("message") or "").split()),
+          ]
+          Path(destination).write_text("\n".join(lines) + "\n", encoding="utf-8")
+          PY
+          }
+          read_notary_field() {
+            sed -n "s/^${2}=//p" "$1" | head -n 1
+          }
+          submit_env="${work_dir}/notarytool-submit.env"
+          set +e
           xcrun notarytool submit "$archive" \
             --key "$notary_key" \
             --key-id "$MACOS_NOTARY_KEY_ID" \
             --issuer "$MACOS_NOTARY_ISSUER_ID" \
-            --wait --output-format json > "$submission"
-          python3 - "$submission" <<'PY'
-          import json
-          import sys
-
-          payload = json.loads(open(sys.argv[1], encoding="utf-8").read())
-          status = payload.get("status")
-          submission_id = payload.get("id")
-          if status != "Accepted":
-              raise SystemExit(
-                  f"notarytool did not accept the macOS verifier binary: status={status!r} id={submission_id!r}"
-              )
-          print(f"notarytool submission {submission_id} accepted")
-          PY
+            --wait --timeout 90m --output-format json \
+            > "$submission" 2> "$submission_stderr"
+          submit_exit=$?
+          set -e
+          printf 'notary: submit command_exit=%d\n' "$submit_exit"
+          if [ -s "$submission_stderr" ]; then
+            echo "notary submit stderr:"
+            head -n 40 "$submission_stderr" || true
+          fi
+          # notarytool can report a --wait timeout as JSON on stderr with an
+          # empty stdout, so stderr is the second place a result can be.
+          if normalise_notary_json "$submission" "$submit_env" 2>/dev/null; then
+            :
+          elif [ -s "$submission_stderr" ] && normalise_notary_json "$submission_stderr" "$submit_env" 2>/dev/null; then
+            echo "notary: the structured submit result was read from stderr"
+          else
+            echo "::error::notarytool submit produced no parseable JSON result (command_exit=${submit_exit}); refusing to publish an un-notarized verifier binary."
+            exit 1
+          fi
+          submission_id="$(read_notary_field "$submit_env" id)"
+          status="$(read_notary_field "$submit_env" status)"
+          message="$(read_notary_field "$submit_env" message)"
+          printf 'notary: submission_id=%s status=%s\n' "${submission_id:-<none>}" "${status:-<none>}"
+          if [ -n "$message" ]; then
+            printf 'notary: message=%s\n' "$message"
+          fi
+          wait_timed_out() {
+            [ "$submit_exit" -eq 124 ] && return 0
+            case "$message" in
+              *"Timeout of"*"reached before processing completed"*) return 0 ;;
+              *) return 1 ;;
+            esac
+          }
+          info_env="${work_dir}/notarytool-info.env"
+          poll_submission() {
+            local deadline remaining nap polled
+            deadline=$(( $(date -u +%s) + NOTARY_POLL_BUDGET ))
+            while [ -z "$status" ] || [ "$status" = "In Progress" ]; do
+              remaining=$(( deadline - $(date -u +%s) ))
+              if [ "$remaining" -le 0 ]; then
+                return 0
+              fi
+              nap="$NOTARY_POLL_INTERVAL"
+              if [ "$nap" -gt "$remaining" ]; then
+                nap="$remaining"
+              fi
+              sleep "$nap"
+              set +e
+              xcrun notarytool info "$submission_id" \
+                --key "$notary_key" \
+                --key-id "$MACOS_NOTARY_KEY_ID" \
+                --issuer "$MACOS_NOTARY_ISSUER_ID" \
+                --output-format json > "$info_json" 2> "$info_stderr"
+              info_exit=$?
+              set -e
+              polled=""
+              if normalise_notary_json "$info_json" "$info_env" >/dev/null 2>&1 ||
+                normalise_notary_json "$info_stderr" "$info_env" >/dev/null 2>&1; then
+                polled="$(read_notary_field "$info_env" status)"
+              fi
+              printf 'notary: info poll command_exit=%d status=%s\n' "$info_exit" "${polled:-<none>}"
+              if [ "$info_exit" -eq 0 ] && [ -n "$polled" ]; then
+                status="$polled"
+                message="$(read_notary_field "$info_env" message)"
+              fi
+            done
+          }
+          if [ "$submit_exit" -ne 0 ]; then
+            if wait_timed_out && [ -n "$submission_id" ]; then
+              if [ -z "$status" ] || [ "$status" = "In Progress" ]; then
+                status="In Progress"
+              fi
+              echo "notary: notarytool --wait timed out with submission ${submission_id} still processing; polling notarytool info for up to ${NOTARY_POLL_BUDGET}s"
+              poll_submission
+            else
+              echo "::error::notarytool submit exited ${submit_exit} (status=${status:-unknown}); refusing to publish an un-notarized verifier binary."
+              exit 1
+            fi
+          fi
+          if [ -z "$status" ] || [ "$status" = "In Progress" ]; then
+            echo "::error::notarytool did not accept the macOS verifier binary within the 90m wait and ${NOTARY_POLL_BUDGET}s poll budget: status=${status:-unknown} id=${submission_id:-<none>}"
+            exit 1
+          fi
+          if [ "$status" != "Accepted" ]; then
+            echo "::error::notarytool did not accept the macOS verifier binary: status=${status} id=${submission_id:-<none>}"
+            exit 1
+          fi
+          echo "notarytool submission ${submission_id} accepted"
           echo "macOS verifier binary signed (Developer ID Application, hardened runtime, secure timestamp) and notarized (notarytool Accepted)."
 
       - name: Run the five golden-fixture smoke checks
