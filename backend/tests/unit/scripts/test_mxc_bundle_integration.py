@@ -295,6 +295,36 @@ def _load_smoke_module() -> Any:
     return module
 
 
+def test_verify_artefacts_accepts_a_single_flattened_download(tmp_path: Path) -> None:
+    """download-artifact flattens one matched artefact directly into the download path."""
+    artefact = _stage_artefact(tmp_path, "windows-x64")
+    result = _run_script(
+        GATES_SCRIPT,
+        "verify-artefacts",
+        "--pin",
+        str(SHIPPED_PIN_PATH),
+        "--root",
+        str(artefact),
+        "--platforms",
+        "windows-x64",
+    )
+    assert result.returncode == 0, result.stderr
+    assert "1 platforms match the pin" in result.stdout
+
+    subjects = _run_script(
+        GATES_SCRIPT,
+        "attest-subjects",
+        "--pin",
+        str(SHIPPED_PIN_PATH),
+        "--root",
+        str(artefact),
+        "--platforms",
+        "windows-x64",
+    )
+    assert subjects.returncode == 0, subjects.stderr
+    assert "wxc-exec.exe" in subjects.stdout
+
+
 def test_smoke_rejects_a_resolver_fallback_to_path(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """A binary on PATH must not satisfy the bundled-layout smoke."""
     module = _load_smoke_module()
