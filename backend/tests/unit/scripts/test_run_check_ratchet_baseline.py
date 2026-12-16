@@ -60,6 +60,8 @@ _READ_CREDENTIAL_LOOSENED = "# Frozen (test):\n#   read routes total: 4\n#   jwt
 _READ_CREDENTIAL_TIGHTENED = "# Frozen (test):\n#   read routes total: 2\n#   jwt_only: 0   shared_secret: 1   any_credential: 1   public/exempt: 0\nshared_secret\tGET\t/scim/v2/b\tSCIM shared secret\n"
 _READ_CREDENTIAL_KIND_CHANGED = "# Frozen (test):\n#   read routes total: 3\n#   jwt_only: 0   shared_secret: 2   any_credential: 1   public/exempt: 0\nshared_secret\tGET\t/api/v1/a\treason a\nshared_secret\tGET\t/scim/v2/b\tSCIM shared secret\n"
 _READ_CREDENTIAL_REWORDED = _READ_CREDENTIAL_BASE_HEADER + ("jwt_only\tGET\t/api/v1/a\ta better reason\nshared_secret\tGET\t/scim/v2/b\tanother reason\n")
+_READ_CREDENTIAL_RENAMED = _READ_CREDENTIAL_BASE_HEADER + ("jwt_only\tGET\t/api/v1/renamed\treason a\nshared_secret\tGET\t/scim/v2/b\tSCIM shared secret\n")
+_READ_CREDENTIAL_RENAMED_KIND = "# Frozen (test):\n#   read routes total: 3\n#   jwt_only: 0   shared_secret: 2   any_credential: 1   public/exempt: 0\nshared_secret\tGET\t/api/v1/renamed\treason a\nshared_secret\tGET\t/scim/v2/b\tSCIM shared secret\n"
 _READ_CREDENTIAL_STALE_HEADER = _READ_CREDENTIAL_BASE_HEADER + ("jwt_only\tGET\t/api/v1/a\treason a\njwt_only\tGET\t/api/v1/extra\treason extra\nshared_secret\tGET\t/scim/v2/b\tSCIM shared secret\n")
 _READ_CREDENTIAL_BAD_ARITHMETIC = "# Frozen (test):\n#   read routes total: 9\n#   jwt_only: 1   shared_secret: 1   any_credential: 1   public/exempt: 0\njwt_only\tGET\t/api/v1/a\treason a\nshared_secret\tGET\t/scim/v2/b\tSCIM shared secret\n"
 
@@ -573,6 +575,191 @@ def test_read_credential_allowlist_kind_change_is_a_loosening():
     findings = ratchet.loosenings(base, kind_changed)
 
     assert any("CHANGED" in finding for finding in findings)
+
+
+# ---------------------------------------------------------------------------
+# Reviewed rename map: validation, proofs, and application
+# ---------------------------------------------------------------------------
+def _rename_mapping_entry(
+    ratchet: str = "audit-coverage",
+    old: object = "old.py:f",
+    new: object = "new.py:g",
+) -> dict[str, object]:
+    return {
+        "ratchet": ratchet,
+        "old": old,
+        "new": new,
+        "ticket": "FAR-4315",
+        "reason": "renamed in test",
+        "evidence": "git diff test",
+    }
+
+
+def _rename_payload(*entries: object) -> str:
+    return json.dumps({"version": 1, "mappings": list(entries)}) + "\n"
+
+
+def _rename_mappings(ratchet: str, old: object, new: object):
+    parsed = mod.parse_rename_mappings(_rename_payload(_rename_mapping_entry(ratchet, old, new)), source="t")
+    return parsed[ratchet]
+
+
+def _write_renames(repo: Path, entries: list[dict[str, object]]) -> None:
+    _write_file(repo, mod.RENAMES_PATH, _rename_payload(*entries))
+
+
+def test_parse_rename_mappings_accepts_a_valid_mapping():
+    parsed = mod.parse_rename_mappings(_rename_payload(_rename_mapping_entry()), source="t")
+
+    assert parsed["audit-coverage"][0].old == "old.py:f"
+    assert parsed["audit-coverage"][0].new == "new.py:g"
+    assert parsed["audit-coverage"][0].ticket == "FAR-4315"
+
+
+def test_parse_rename_mappings_rejects_a_missing_required_field():
+    entry = _rename_mapping_entry()
+    del entry["reason"]
+
+    with pytest.raises(mod.RatchetError, match="missing required field"):
+        mod.parse_rename_mappings(_rename_payload(entry), source="t")
+
+
+def test_parse_rename_mappings_rejects_a_missing_mappings_field():
+    with pytest.raises(mod.RatchetError, match="missing required field 'mappings'"):
+        mod.parse_rename_mappings('{"version": 1}\n', source="t")
+
+
+@pytest.mark.parametrize(
+    ("text", "match"),
+    [
+        ("not json\n", "not valid JSON"),
+        ("[]\n", "expected a JSON object"),
+        ('{"version": 2, "mappings": []}\n', "version"),
+        ('{"version": 1, "mappings": [{"ratchet": "audit-coverage", "old": "a", "new": "b", "ticket": "X", "reason": "r", "evidence": "e"}]}\n', "ticket"),
+        ('{"version": 1, "mappings": [{"ratchet": "nope", "old": "a", "new": "b", "ticket": "FAR-1", "reason": "r", "evidence": "e"}]}\n', "unknown ratchet"),
+        ('{"version": 1, "mappings": [{"ratchet": "audit-coverage", "old": "a", "new": "a", "ticket": "FAR-1", "reason": "r", "evidence": "e"}]}\n', "must differ"),
+    ],
+)
+def test_parse_rename_mappings_rejects_invalid_documents(text, match):
+    with pytest.raises(mod.RatchetError, match=match):
+        mod.parse_rename_mappings(text, source="t")
+
+
+def test_parse_rename_mappings_rejects_a_duplicate_mapping():
+    entry = _rename_mapping_entry()
+
+    with pytest.raises(mod.RatchetError, match="duplicate rename mapping"):
+        mod.parse_rename_mappings(_rename_payload(entry, dict(entry)), source="t")
+
+
+def test_parse_rename_mappings_rejects_an_ambiguous_old_key():
+    first = _rename_mapping_entry(old="a.py:f", new="b.py:g")
+    second = _rename_mapping_entry(old="a.py:f", new="c.py:h")
+
+    with pytest.raises(mod.RatchetError, match="ambiguous rename mapping"):
+        mod.parse_rename_mappings(_rename_payload(first, second), source="t")
+
+
+def test_parse_rename_mappings_rejects_an_ambiguous_new_key():
+    first = _rename_mapping_entry(old="a.py:f", new="c.py:h")
+    second = _rename_mapping_entry(old="b.py:g", new="c.py:h")
+
+    with pytest.raises(mod.RatchetError, match="ambiguous rename mapping"):
+        mod.parse_rename_mappings(_rename_payload(first, second), source="t")
+
+
+def test_parse_rename_mappings_rejects_a_chained_mapping():
+    first = _rename_mapping_entry(old="a.py:f", new="b.py:g")
+    second = _rename_mapping_entry(old="b.py:g", new="c.py:h")
+
+    with pytest.raises(mod.RatchetError, match="chained rename mapping"):
+        mod.parse_rename_mappings(_rename_payload(first, second), source="t")
+
+
+@pytest.mark.parametrize(
+    ("old", "new"),
+    [
+        ("/api/v1/a", "GET /api/v1/renamed"),
+        ("GET /api/v1/a", "/api/v1/renamed"),
+        ("GET /api/v1/a", "get /api/v1/renamed"),
+    ],
+)
+def test_parse_rename_mappings_requires_full_route_method_path_pairs(old, new):
+    entry = _rename_mapping_entry("read-credential-allowlist", old, new)
+
+    with pytest.raises(mod.RatchetError, match=r"METHOD /path|uppercase HTTP method"):
+        mod.parse_rename_mappings(_rename_payload(entry), source="t")
+
+
+def test_parse_rename_mappings_rejects_a_malformed_predicate_key():
+    entry = _rename_mapping_entry("duplicate-validation-predicate", ["constant", "a.py"], ["constant", "b.py"])
+
+    with pytest.raises(mod.RatchetError, match="3-element list"):
+        mod.parse_rename_mappings(_rename_payload(entry), source="t")
+
+
+@pytest.mark.parametrize(
+    ("base", "current", "match"),
+    [
+        ({"x.py:y"}, {"new.py:g"}, "missing from the base baseline"),
+        ({"old.py:f"}, {"old.py:f", "new.py:g"}, "still present in the working tree"),
+        ({"old.py:f", "new.py:g"}, {"new.py:g"}, "already present in the base baseline"),
+        ({"old.py:f"}, set(), "missing from the working tree"),
+    ],
+)
+def test_rename_mapping_proofs_reject_non_renames(base, current, match):
+    mappings = _rename_mappings("audit-coverage", "old.py:f", "new.py:g")
+
+    with pytest.raises(mod.RatchetError, match=match):
+        mod._apply_rename_mappings("audit-coverage", frozenset(base), frozenset(current), mappings)
+
+
+def test_apply_rename_mappings_rewrites_base_key_and_preserves_value():
+    mappings = _rename_mappings("brand-consistency", "a.md", "b.md")
+
+    result = mod._apply_rename_mappings("brand-consistency", {"a.md": 2}, {"b.md": 2}, mappings)
+
+    assert result == {"b.md": 2}
+
+
+def test_apply_rename_mappings_rewrites_route_pair_key_and_preserves_kind():
+    mappings = _rename_mappings("read-credential-allowlist", "GET /api/v1/a", "GET /api/v1/renamed")
+    base = mod._parse_read_credential_allowlist(_READ_CREDENTIAL_BASE, source="base")
+    current = mod._parse_read_credential_allowlist(_READ_CREDENTIAL_RENAMED, source="current")
+
+    result = mod._apply_rename_mappings("read-credential-allowlist", base, current, mappings)
+
+    assert result.entries[("GET", "/api/v1/renamed")] == "jwt_only"
+
+
+def test_drop_inherited_retired_mappings_ignores_only_landed_base_history():
+    mappings = _rename_mappings("audit-coverage", "old.py:f", "new.py:g")
+    inherited = frozenset({("audit-coverage", "old.py:f", "new.py:g")})
+
+    kept = mod._drop_inherited_retired_mappings(
+        "audit-coverage",
+        frozenset({"new.py:g"}),
+        frozenset({"new.py:g"}),
+        mappings,
+        inherited,
+    )
+
+    assert not kept
+
+
+def test_drop_inherited_retired_mappings_keeps_a_mapping_still_needed():
+    mappings = _rename_mappings("audit-coverage", "old.py:f", "new.py:g")
+    inherited = frozenset({("audit-coverage", "old.py:f", "new.py:g")})
+
+    kept = mod._drop_inherited_retired_mappings(
+        "audit-coverage",
+        frozenset({"old.py:f"}),
+        frozenset({"new.py:g"}),
+        mappings,
+        inherited,
+    )
+
+    assert kept == mappings
 
 
 # ---------------------------------------------------------------------------
@@ -1150,6 +1337,87 @@ def test_end_to_end_read_credential_header_drift_fails_closed(tmp_path):
     assert "[read-credential-allowlist]" in proc.stderr
 
 
+# --- reviewed rename map (end-to-end) --------------------------------------
+def test_end_to_end_valid_rename_passes(tmp_path):
+    repo = _make_all_ratchets_repo(tmp_path)
+    _write_file(repo, BASELINE, "b.md\t1\n")
+    _write_renames(repo, [_rename_mapping_entry("brand-consistency", "a.md", "b.md")])
+    _commit_all(repo, "rename brand baseline entry a.md to b.md")
+
+    proc = _run_script(repo, "--base", "HEAD^")
+
+    assert proc.returncode == 0, proc.stderr
+    assert "none of the checked ratchets is loosened" in proc.stderr
+
+
+def test_end_to_end_rename_with_increased_count_fails(tmp_path):
+    repo = _make_all_ratchets_repo(tmp_path)
+    _write_file(repo, BASELINE, "b.md\t2\n")
+    _write_renames(repo, [_rename_mapping_entry("brand-consistency", "a.md", "b.md")])
+    _commit_all(repo, "rename a.md to b.md while raising the count")
+
+    proc = _run_script(repo, "--base", "HEAD^")
+
+    assert proc.returncode == 1, proc.stderr
+    assert "[brand-consistency]" in proc.stderr
+    assert "RAISED" in proc.stderr
+    assert "b.md" in proc.stderr
+    assert "2 > 1" in proc.stderr
+
+
+def test_end_to_end_route_rename_with_same_kind_passes(tmp_path):
+    repo = _make_all_ratchets_repo(tmp_path)
+    _write_file(repo, READ_CREDENTIAL_ALLOWLIST, _READ_CREDENTIAL_RENAMED)
+    _write_renames(repo, [_rename_mapping_entry("read-credential-allowlist", "GET /api/v1/a", "GET /api/v1/renamed")])
+    _commit_all(repo, "rename an allowlisted read route")
+
+    proc = _run_script(repo, "--base", "HEAD^")
+
+    assert proc.returncode == 0, proc.stderr
+    assert "none of the checked ratchets is loosened" in proc.stderr
+
+
+def test_end_to_end_route_rename_with_changed_kind_still_fails(tmp_path):
+    repo = _make_all_ratchets_repo(tmp_path)
+    _write_file(repo, READ_CREDENTIAL_ALLOWLIST, _READ_CREDENTIAL_RENAMED_KIND)
+    _write_renames(repo, [_rename_mapping_entry("read-credential-allowlist", "GET /api/v1/a", "GET /api/v1/renamed")])
+    _commit_all(repo, "rename an allowlisted read route and change its kind")
+
+    proc = _run_script(repo, "--base", "HEAD^")
+
+    assert proc.returncode == 1, proc.stderr
+    assert "[read-credential-allowlist]" in proc.stderr
+    assert "CHANGED" in proc.stderr
+    assert "jwt_only -> shared_secret" in proc.stderr
+
+
+def test_end_to_end_inherited_retired_rename_mapping_is_ignored(tmp_path):
+    repo = _make_all_ratchets_repo(tmp_path)
+    _write_file(repo, f"{ARCH}/audit_coverage_baseline.txt", "new.py:g\n")
+    _write_renames(repo, [_rename_mapping_entry("audit-coverage", "old.py:f", "new.py:g")])
+    _commit_all(repo, "base already carries the landed rename map")
+    _write_file(repo, "later.txt", "later\n")
+    _commit_all(repo, "unrelated later commit")
+
+    proc = _run_script(repo, "--base", "HEAD^")
+
+    assert proc.returncode == 0, proc.stderr
+    assert "none of the checked ratchets is loosened" in proc.stderr
+
+
+def test_end_to_end_new_mapping_whose_old_key_is_missing_base_fails(tmp_path):
+    repo = _make_all_ratchets_repo(tmp_path)
+    _write_file(repo, f"{ARCH}/audit_coverage_baseline.txt", "new.py:g\n")
+    _write_renames(repo, [_rename_mapping_entry("audit-coverage", "old.py:f", "new.py:g")])
+    _commit_all(repo, "add a new baseline key with a claimed rename")
+
+    proc = _run_script(repo, "--base", "HEAD^")
+
+    assert proc.returncode == 1, proc.stderr
+    assert "FAILED CLOSED" in proc.stderr
+    assert "missing from the base baseline" in proc.stderr
+
+
 def test_end_to_end_malformed_base_file_is_skipped_with_a_loud_warning(tmp_path):
     """An unreadable BASE is not this change's defect: warn, skip, pass.
 
@@ -1189,6 +1457,38 @@ def test_end_to_end_malformed_working_tree_fails_closed_even_when_the_base_is_al
     assert proc.returncode == 1, proc.stderr
     assert "FAILED CLOSED" in proc.stderr
     assert "[read-credential-allowlist]" in proc.stderr
+
+
+@pytest.mark.skipif(
+    not (REPO_ROOT / "scripts" / "ratchet-renames.json").is_file(),
+    reason="checked-in rename map is not present in this checkout",
+)
+def test_real_branch_guard_passes_against_origin_main():
+    """The real branch's Eval->Check renames pass the guard against origin/main."""
+    probe = subprocess.run(
+        ["git", "rev-parse", "--verify", "--quiet", "origin/main^{commit}"],  # noqa: S607
+        cwd=REPO_ROOT,
+        capture_output=True,
+        text=True,
+        errors="replace",
+        check=False,
+        timeout=30,
+    )
+    if probe.returncode != 0:
+        pytest.skip("origin/main is not available in this checkout")
+    proc = subprocess.run(  # noqa: S603 - test helper, fixed argv (real script under test)
+        [sys.executable, str(script_path), "--base", "origin/main"],
+        cwd=REPO_ROOT,
+        capture_output=True,
+        text=True,
+        errors="replace",
+        check=False,
+        timeout=120,
+        env=_clean_env(),
+    )
+
+    assert proc.returncode == 0, proc.stderr
+    assert "none of the checked ratchets is loosened" in proc.stderr
 
 
 # ---------------------------------------------------------------------------
