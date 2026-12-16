@@ -644,11 +644,11 @@ class TestAuditWriteUsesFinalAttemptKey:
         Without it Postgres raises 42501, which the best-effort ``except`` swallows, so
         the audit row + drift flag silently never persist and the sweep/backfill no-op.
         Regression guard for the PR Reviewer's blocking RLS finding (head 6bddaa420)."""
-        from farna.core.pipeline_engine import node_runner as _nr
         from farna.core.pipeline_engine.node_runner import make_sandbox_agent_fn
+        from farna.core.pipeline_engine.sandbox_agent import dispatch as _sandbox_dispatch
 
         spy_set_rls = AsyncMock()
-        monkeypatch.setattr(_nr, "set_rls_org", spy_set_rls)
+        monkeypatch.setattr(_sandbox_dispatch, "set_rls_org", spy_set_rls)
         monkeypatch.setattr("farna.core.pipeline_engine.workspace_input_audit.record_resolved_inputs", AsyncMock())
         monkeypatch.setattr("farna.core.pipeline_engine.workspace_input_audit.record_drift", AsyncMock())
 

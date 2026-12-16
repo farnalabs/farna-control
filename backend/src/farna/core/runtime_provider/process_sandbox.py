@@ -52,7 +52,6 @@ import contextlib
 import json
 import logging
 import os
-import re
 import shutil
 import signal
 import sys
@@ -64,37 +63,35 @@ from pathlib import Path
 from typing import Any, Literal
 
 from farna.core.runtime_provider import ExecResult, RuntimeProviderError
+from farna.core.runtime_provider import mxc_request as _mxc_contract
 from farna.launcher.env_contract import INSTALL_ROOT_ENV, default_install_root
 
 _log = logging.getLogger(__name__)
 
 #: Env var naming an explicit executor path (highest-priority resolution step).
 MXC_EXECUTOR_ENV = "FARNA_CONTROL_MXC_EXECUTOR"
-#: Marker emitted by a trivial sandboxed execution probe.
-_MXC_PROBE_MARKER = "MXC_PROBE_OK"
+
+#: The ONE shared stdlib-only contract module: the pure
+#: request builder, per-platform quoting, environment allowlists and probe
+#: argv/parse helpers live there and are re-exported here under the adapter's
+#: existing names, so the product adapter and the CI smoke cannot drift.
+MXC_SCHEMA_VERSION = _mxc_contract.MXC_SCHEMA_VERSION
+_MXC_PROBE_MARKER = _mxc_contract.EXECUTION_PROBE_MARKER
+_CHILD_ENV_ALLOWLIST = _mxc_contract.CHILD_ENV_ALLOWLIST
+_EXECUTOR_ENV_ALLOWLIST = _mxc_contract.EXECUTOR_ENV_ALLOWLIST
+_CONTAINMENT_BY_PLATFORM = _mxc_contract.CONTAINMENT_BY_PLATFORM
+_EXECUTOR_NAME_BY_PLATFORM = _mxc_contract.EXECUTOR_NAME_BY_PLATFORM
+_is_windows_cmd_shell_script = _mxc_contract.is_windows_cmd_shell_script
+_join_command_windows = _mxc_contract.join_command_windows
+_join_command_posix = _mxc_contract.join_command_posix
+_join_command = _mxc_contract.join_command
+_quote_windows_arg = _mxc_contract.quote_windows_arg
+_quote_posix_arg = _mxc_contract.quote_posix_arg
 
 #: The container-shaped home directory inside a sandbox workspace. Defined once
 #: here and imported by the local runtime provider (logical -> host path
 #: mapping) and the sandbox-mode validator (managed-input destination checks).
 SANDBOX_HOME = "/home/user"
-
-#: The exact MXC request schema this adapter authors. ``1.0.0`` is the first
-#: stable contract; a spelling mismatch is rejected by the executor.
-MXC_SCHEMA_VERSION = "1.0.0"
-
-#: The ``containment`` value per platform (the concrete process backend).
-_CONTAINMENT_BY_PLATFORM: dict[str, str] = {
-    "win32": "processcontainer",
-    "linux": "bubblewrap",
-    "darwin": "seatbelt",
-}
-
-#: The executor binary name per platform (packaging contract).
-_EXECUTOR_NAME_BY_PLATFORM: dict[str, str] = {
-    "win32": "wxc-exec.exe",
-    "linux": "lxc-exec",
-    "darwin": "mxc-exec-mac",
-}
 
 _DEFAULT_COMMAND_TIMEOUT_SECONDS = 300
 _GRACE_KILL_TIMEOUT = 5
@@ -107,45 +104,6 @@ _DISCOVERY_CACHE_TTL_SECONDS = 30.0
 #: Extra wall-clock headroom over ``policy.command_timeout_seconds`` so the
 #: executor's own timeout can fire first, with a hard outer kill as the bound.
 _COMMAND_TIMEOUT_GRACE_SECONDS = 15.0
-
-#: Environment variables passed through to the *executor* process itself (its
-#: own launcher environment — never the sandboxed child's). Kept minimal so the
-#: executor cannot observe backend secrets either.
-_EXECUTOR_ENV_ALLOWLIST: tuple[str, ...] = (
-    "PATH",
-    "SYSTEMROOT",
-    "SystemRoot",
-    "WINDIR",
-    "LOCALAPPDATA",
-    "TEMP",
-    "TMP",
-    "HOME",
-    "USERPROFILE",
-    "LANG",
-    "LC_ALL",
-)
-
-#: Environment variables the sandboxed *child* receives, when present in the
-#: backend process. This is the whole scrub allowlist: anything not named here
-#: is dropped, so ``FERNET_KEY`` / ``SECRET_KEY`` / ``DATABASE_URL`` and every
-#: connector/model secret never cross into the agent.
-_CHILD_ENV_ALLOWLIST: tuple[str, ...] = (
-    "PATH",
-    "HOME",
-    "USERPROFILE",
-    "TMPDIR",
-    "TEMP",
-    "TMP",
-    "LANG",
-    "LC_ALL",
-    # Windows process-container presence-only requirements.
-    "SYSTEMROOT",
-    "SystemRoot",
-    "LOCALAPPDATA",
-    "WINDIR",
-    "PATHEXT",
-    "COMSPEC",
-)
 
 
 class SandboxExecutorUnavailableError(RuntimeProviderError):
@@ -408,62 +366,45 @@ async def _probe_trivial_execution(executor: str, *, platform_label: str, platfo
     Used on platforms whose executor has no standalone capability flag (macOS,
     and Linux after ``--available-backends``): a request document is written to
     a temporary workspace and executed through ``--config``. A non-zero exit or
-    missing marker is a typed failure — support is never claimed from a flag the
-    binary rejects or from a config it cannot run.
+    missing marker is a typed failure - support is never claimed from a flag the
+    binary rejects or from a config it cannot run. The command and parse rule
+    come from the shared stdlib-only MXC contract module.
     """
     with tempfile.TemporaryDirectory(prefix="farna-control-mxc-probe-") as probe_dir:
         request = build_sandbox_request(
             SandboxPolicy(workspace_dir=probe_dir, command_timeout_seconds=_PROBE_TIMEOUT_SECONDS),
-            ["/bin/sh", "-c", f"printf %s {_MXC_PROBE_MARKER}"],
+            _mxc_contract.execution_probe_command(),
             container_id=f"farna-control-mxc-probe-{uuid.uuid4().hex[:8]}",
             platform=platform,
         )
         config_path = str(Path(probe_dir) / "probe-request.json")
         await asyncio.to_thread(Path(config_path).write_text, json.dumps(request), encoding="utf-8")
         returncode, stdout, stderr = await _capture_executor_command(executor, ["--config", config_path], context=f"'{platform_label}' execution probe", platform=platform)
-        stdout_text = (stdout or b"").decode("utf-8", errors="replace")
-        stderr_detail = (stderr or b"").decode("utf-8", errors="replace").strip()[:300]
-        if returncode != 0 or _MXC_PROBE_MARKER not in stdout_text:
-            marker_state = "present" if _MXC_PROBE_MARKER in stdout_text else "absent"
-            raise SandboxExecutorUnavailableError(
-                f"The OS-sandbox executor '{executor}' {platform_label} execution probe failed (exit {returncode}, marker {marker_state})" + (f": {stderr_detail}" if stderr_detail else "") + ". The executor is unusable on this host; sandbox enforcement cannot be confirmed.",
-                reason="unusable",
-            )
+        try:
+            _mxc_contract.validate_execution_probe(executor, platform_label, returncode, stdout, stderr)
+        except _mxc_contract.ProbeError as exc:
+            raise SandboxExecutorUnavailableError(str(exc), reason="unusable") from exc
 
 
 async def _probe_windows(executor: str, *, platform: str | None = None) -> dict[str, Any]:
     """Windows ``wxc-exec --probe`` emits the AppContainer capability object."""
-    returncode, stdout, stderr = await _capture_executor_command(executor, ["--probe"], context="'--probe'", platform=platform)
-    if returncode != 0:
-        detail = (stderr or b"").decode("utf-8", errors="replace").strip()[:300]
-        raise SandboxExecutorUnavailableError(f"The OS-sandbox executor '{executor} --probe' exited {returncode}" + (f": {detail}" if detail else "") + ". The executor is unusable on this host; the OS sandbox controls cannot be confirmed.", reason="unusable")
+    args = _mxc_contract.capability_probe_argv("win32")
+    returncode, stdout, stderr = await _capture_executor_command(executor, args, context="'--probe'", platform=platform)
     try:
-        parsed: Any = json.loads(stdout.decode("utf-8", errors="replace"))
-    except json.JSONDecodeError as exc:
-        raise SandboxExecutorUnavailableError(f"The OS-sandbox executor '{executor} --probe' did not emit valid JSON; the host cannot be inspected: {exc}", reason="unusable") from exc
-    if not isinstance(parsed, dict):
-        raise SandboxExecutorUnavailableError(f"The OS-sandbox executor '{executor} --probe' emitted an unexpected probe shape (not a JSON object).", reason="unusable")
-    return parsed
+        return _mxc_contract.parse_windows_probe(executor, returncode, stdout, stderr)
+    except _mxc_contract.ProbeError as exc:
+        raise SandboxExecutorUnavailableError(str(exc), reason="unusable") from exc
 
 
 async def _probe_linux(executor: str, *, platform: str | None = None) -> dict[str, Any]:
     """Linux ``lxc-exec --available-backends`` plus a trivial execution probe."""
-    returncode, stdout, stderr = await _capture_executor_command(executor, ["--available-backends"], context="'--available-backends'", platform=platform)
-    if returncode != 0:
-        detail = (stderr or b"").decode("utf-8", errors="replace").strip()[:300]
-        raise SandboxExecutorUnavailableError(f"The OS-sandbox executor '{executor} --available-backends' exited {returncode}" + (f": {detail}" if detail else "") + ". The executor is unusable on this host; the OS sandbox controls cannot be confirmed.", reason="unusable")
+    args = _mxc_contract.capability_probe_argv("linux")
+    returncode, stdout, stderr = await _capture_executor_command(executor, args, context="'--available-backends'", platform=platform)
     try:
-        parsed: Any = json.loads(stdout.decode("utf-8", errors="replace"))
-    except json.JSONDecodeError as exc:
-        raise SandboxExecutorUnavailableError(f"The OS-sandbox executor '{executor} --available-backends' did not emit valid JSON; the host cannot be inspected: {exc}", reason="unusable") from exc
-    if not isinstance(parsed, list):
-        raise SandboxExecutorUnavailableError(f"The OS-sandbox executor '{executor} --available-backends' emitted an unexpected probe shape (not a JSON array).", reason="unusable")
-    entries = [entry for entry in parsed if isinstance(entry, dict)]
-    bubblewrap = next((entry for entry in entries if str(entry.get("backend", "")).strip().lower() == "bubblewrap"), None)
-    if bubblewrap is None:
-        reported = [str(entry.get("backend")) for entry in entries]
-        raise SandboxExecutorUnavailableError(f"The OS-sandbox executor '{executor}' reported no usable bubblewrap containment backend (available: {reported or 'none'}). The executor is unusable on this host.", reason="unusable")
-    await _probe_trivial_execution(executor, platform_label="linux", platform=platform)
+        parsed, bubblewrap = _mxc_contract.parse_linux_backends(executor, returncode, stdout, stderr)
+    except _mxc_contract.ProbeError as exc:
+        raise SandboxExecutorUnavailableError(str(exc), reason="unusable") from exc
+    await _probe_trivial_execution(executor, platform_label=_mxc_contract.execution_probe_label("linux"), platform=platform)
     warnings = bubblewrap.get("warnings") or []
     tier = bubblewrap.get("tier") or bubblewrap.get("backend") or "bubblewrap"
     return {
@@ -476,7 +417,7 @@ async def _probe_linux(executor: str, *, platform: str | None = None) -> dict[st
 
 async def _probe_macos(executor: str, *, platform: str | None = None) -> dict[str, Any]:
     """macOS ``mxc-exec-mac`` has no probe flag; prove via a trivial execution."""
-    await _probe_trivial_execution(executor, platform_label="macos", platform=platform)
+    await _probe_trivial_execution(executor, platform_label=_mxc_contract.execution_probe_label("darwin"), platform=platform)
     return {
         "tier": "seatbelt",
         "needsDaclAugmentation": False,
@@ -671,25 +612,16 @@ def _stat_executor(executor: str) -> tuple[str, float, int]:
 def _build_environment(policy: SandboxPolicy, *, platform: str | None = None) -> list[str]:
     """Build the child ``process.env`` as ``KEY=VALUE`` strings (the scrub allowlist).
 
-    Only names in :data:`_CHILD_ENV_ALLOWLIST` (present in this process) plus
-    the policy's explicit ``extra_env`` are included. On Windows the
-    process-container backend requires ``SYSTEMROOT`` and ``LOCALAPPDATA``
-    present — they are added (presence-only) when the host omits them.
+    Delegates to the ONE shared stdlib-only MXC contract module
+    (:mod:`farna.core.runtime_provider.mxc_request`), which the CI build smoke
+    also uses. Only names in :data:`_CHILD_ENV_ALLOWLIST` (present in this
+    process) plus the policy's explicit ``extra_env`` are included. On Windows
+    the process-container backend requires ``SYSTEMROOT`` and ``LOCALAPPDATA``
+    present - they are added (presence-only) when the host omits them.
 
     ``platform`` (an OS name, default ``sys.platform``) is the injectable seam.
     """
-    target = sys.platform if platform is None else platform
-    env: dict[str, str] = {}
-    for name in _CHILD_ENV_ALLOWLIST:
-        value = os.environ.get(name)
-        if value is not None:
-            env[name] = value
-    if target == "win32":
-        # Presence-only requirement: any value satisfies the OS launch check.
-        env.setdefault("SYSTEMROOT", os.environ.get("SYSTEMROOT") or "C:\\Windows")
-        env.setdefault("LOCALAPPDATA", os.environ.get("LOCALAPPDATA") or tempfile.gettempdir())
-    env.update(dict(policy.extra_env))
-    return [f"{key}={value}" for key, value in env.items()]
+    return _mxc_contract.build_environment(policy.extra_env, platform=platform)
 
 
 def _executor_environment() -> dict[str, str]:
@@ -697,89 +629,18 @@ def _executor_environment() -> dict[str, str]:
     return {name: os.environ[name] for name in _EXECUTOR_ENV_ALLOWLIST if name in os.environ}
 
 
-def _quote_windows_arg(token: str) -> str:
-    """Quote one token per ``CommandLineToArgvW`` (Windows CreateProcess) rules.
-
-    Backslashes are doubled only before an embedded quote and at the end of a
-    quoted token; an embedded quote is escaped with ``\\"``. Mirrors the MXC
-    SDK's own ``WindowsCreateProcess`` serializer.
-    """
-    needs_quoting = not token or any(ch in token for ch in ' \t\n\x0b"')
-    if not needs_quoting:
-        return token
-    parts: list[str] = ['"']
-    backslashes = 0
-    for ch in token:
-        if ch == "\\":
-            backslashes += 1
-        elif ch == '"':
-            parts.append("\\" * (backslashes * 2 + 1) + '"')
-            backslashes = 0
-        else:
-            parts.append("\\" * backslashes + ch)
-            backslashes = 0
-    parts.append("\\" * (backslashes * 2) + '"')
-    return "".join(parts)
-
-
-#: Characters safe unquoted in a POSIX shell word (same set the MXC SDK's
-#: ``PosixShell`` serializer treats as safe).
-_POSIX_SAFE_WORD_RE = re.compile(r"^[A-Za-z0-9_@%+=:,./-]+$")
-
-
-def _quote_posix_arg(token: str) -> str:
-    """Quote one token for ``/bin/sh -c``: safe word verbatim, else single-quoted."""
-    if token and _POSIX_SAFE_WORD_RE.fullmatch(token):
-        return token
-    return "'" + token.replace("'", "'\\''") + "'"
-
-
-def _is_windows_cmd_shell_script(command: list[str]) -> bool:
-    """True for ``[cmd.exe, /d, /s, /c, <script>]`` — a shell script token."""
-    return len(command) == 5 and command[0].strip('"').lower() in {"cmd", "cmd.exe"} and [token.lower() for token in command[1:4]] == ["/d", "/s", "/c"]
-
-
-def _join_command_windows(command: list[str]) -> str:
-    """Join an argv list for the Windows ProcessContainer backend (CreateProcess).
-
-    A ``cmd.exe /d /s /c <script>`` invocation is emitted in cmd's own raw
-    syntax (the script token wrapped in one outer quote pair, inner quotes
-    preserved verbatim) instead of CommandLineToArgvW escaping: cmd parses its
-    raw command line itself, and escaping inner quotes with backslashes breaks
-    it (observed: "The filename, directory name, or volume label syntax is
-    incorrect"). Every other command keeps CommandLineToArgvW quoting.
-    """
-    if _is_windows_cmd_shell_script(command):
-        return " ".join(command[:4]) + ' "' + command[4] + '"'
-    return " ".join(_quote_windows_arg(token) for token in command)
-
-
-def _join_command_posix(command: list[str]) -> str:
-    """Join an argv list for the POSIX shell-backed backends (``/bin/sh -c``)."""
-    return " ".join(_quote_posix_arg(token) for token in command)
-
-
-def _join_command(command: list[str], *, platform: str | None = None) -> str:
-    """Join an argv list into a single ``process.commandLine`` for this platform.
-
-    The MXC request schema accepts only a command-line string; the correct
-    quoting depends on the process-creation context the backend feeds it into
-    (Windows CreateProcess vs POSIX ``/bin/sh -c``). Delegates to the two
-    platform serializers above so every token survives spaces, quotes, trailing
-    backslashes and shell metacharacters.
-    """
-    target = sys.platform if platform is None else platform
-    if target == "win32":
-        return _join_command_windows(command)
-    return _join_command_posix(command)
-
-
 def build_sandbox_request(policy: SandboxPolicy, command: list[str], *, container_id: str, platform: str | None = None) -> dict[str, Any]:
     """Build the MXC ``1.0.0`` request JSON for one command (pure, testable).
 
-    Network is **denied by default** via an empty capability set. ``allow_network``
-    adds the ``internetClient`` capability — the only enforceable egress control
-    on the AppContainer fallback (schema 0.8 explicit rules need PSEC/25H2+).
+    The request body is built by the ONE shared stdlib-only MXC contract module
+    (:mod:`farna.core.runtime_provider.mxc_request`), which the CI build smoke
+    also uses - there is no second implementation of the schema, command
+    quoting or environment scrub.
+
+    Network is **denied by default** via an empty capability set.
+    ``allow_network`` adds the ``internetClient`` capability - the only
+    enforceable egress control on the AppContainer fallback (schema 0.8
+    explicit rules need PSEC/25H2+).
 
     ``platform`` (an OS name, default ``sys.platform``) selects the containment
     backend, command-line serializer and child-environment defaults, so a test
@@ -789,46 +650,19 @@ def build_sandbox_request(policy: SandboxPolicy, command: list[str], *, containe
         raise ValueError("build_sandbox_request requires a non-empty command")
     target = sys.platform if platform is None else platform
     containment = _platform_containment(target)
-    timeout_ms = max(0, int(policy.command_timeout_seconds * 1000))
-    workspace_abs = str(Path(policy.workspace_dir).resolve())
-    readwrite = [workspace_abs]
-    temp_dir = policy.temp_dir or policy.workspace_dir
-    abs_temp = str(Path(temp_dir).resolve())
-    if abs_temp not in readwrite:
-        readwrite.append(abs_temp)
-    readonly = [str(Path(p).resolve()) for p in policy.readonly_paths]
-
-    request: dict[str, Any] = {
-        "version": MXC_SCHEMA_VERSION,
-        "containerId": container_id,
-        "containment": containment,
-        "process": {
-            "commandLine": _join_command(command, platform=target),
-            "cwd": workspace_abs,
-            "timeout": timeout_ms,
-            "env": _build_environment(policy, platform=target),
-            # Explicit allowlist only: never layer the backend's default env.
-            "inheritDefaultEnv": False,
-        },
-        "filesystem": {
-            "readwritePaths": readwrite,
-            "readonlyPaths": readonly,
-        },
-        "fallback": {"allowDaclMutation": True},
-    }
-    if containment == "processcontainer":
-        # Capability-based network control (works on every Windows release).
-        request["processContainer"] = {
-            "capabilities": ["internetClient"] if policy.allow_network else [],
-        }
-    else:
-        # Linux/macOS: express the same posture directionally. Deny is the
-        # default; an explicit opt-in allows egress.
-        request["network"] = {
-            "egress": {"default": "allow" if policy.allow_network else "deny"},
-            "ingress": {"default": "deny", "hostLoopback": "deny"},
-        }
-    return request
+    return _mxc_contract.build_request(
+        containment=containment,
+        platform=target,
+        workspace_dir=policy.workspace_dir,
+        temp_dir=policy.temp_dir,
+        command=command,
+        container_id=container_id,
+        timeout_seconds=policy.command_timeout_seconds,
+        allow_network=policy.allow_network,
+        readonly_paths=policy.readonly_paths,
+        extra_env=policy.extra_env,
+        child_env=_build_environment(policy, platform=target),
+    )
 
 
 async def _spawn_executor(executor_argv: list[str], config_path: str, log_path: str, *, platform: str | None = None) -> asyncio.subprocess.Process:
