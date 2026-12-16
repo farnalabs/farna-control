@@ -994,7 +994,7 @@
       </BaseCard>
 
       <!-- Prompt Reveal Dialog -->
-      <Dialog v-if="selectedPrompt" :visible="!!selectedPrompt" :modal="true" :dismissable-mask="true" :style="{ width: '48rem' }" @update:visible="closePromptDialog">
+      <Dialog v-if="selectedPrompt" :visible="!!selectedPrompt" :modal="true" :draggable="false" :dismissable-mask="true" :style="{ width: '48rem' }" @update:visible="closePromptDialog">
         <template #header>
           <div>
             <div class="text-lg font-semibold">

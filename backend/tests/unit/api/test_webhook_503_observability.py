@@ -404,6 +404,7 @@ async def test_readiness_unavailable_logs_structured_reason(
         patch.object(health_routes, "_check_system_crons", new_callable=AsyncMock, return_value=ok),
         patch.object(health_routes, "_check_dispatcher_reconcile", new_callable=AsyncMock, return_value=ok),
         patch.object(health_routes, "_check_stale_run_recovery", new_callable=AsyncMock, return_value=ok),
+        patch.object(health_routes, "_check_schema_alignment", new_callable=AsyncMock, return_value=ok),
         caplog.at_level(logging.WARNING),
     ):
         response = Response()

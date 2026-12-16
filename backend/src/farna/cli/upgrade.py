@@ -91,10 +91,10 @@ def preflight(
         click.echo("upgrade preflight: no database URL; pass --db-url or set DATABASE_ADMIN_URL/DATABASE_URL", err=True)
         ctx.exit(EXIT_USAGE)
 
-    revisions, stored_release = _read_database(ctx, url)
+    revisions, stored_release, stored_source = _read_database(ctx, url)
     revision, revision_note = _single_revision(revisions)
     head = _read_release_head()
-    resolved_current, current_source = _resolve_current_release(current_release, revision, target, head, stored_release)
+    resolved_current, current_source = _resolve_current_release(current_release, revision, target, head, stored_release, stored_source)
     migrations, unclassified, classifier_note, migrations_note = _collect_migrations(revision, head)
 
     backup = discover_pre_upgrade_backup(
@@ -119,17 +119,19 @@ def preflight(
     ctx.exit(report.exit_code)
 
 
-def _read_database(ctx: click.Context, url: str) -> tuple[frozenset[str] | None, str | None]:
-    """Open the database read-only and read its revisions and stored release.
+def _read_database(ctx: click.Context, url: str) -> tuple[frozenset[str] | None, str | None, str]:
+    """Open the database read-only and read its revisions and release identity.
 
     A schema-read fault or a connection/engine fault is an environment error, so
     it exits with the usage code after disposing of any engine that was opened.
+    Returns ``(revisions, stored_release, stored_source)``.
     """
     from farna.schema_release.db_reader import (
+        SOURCE_UNRECORDED,
         SchemaReadError,
         open_read_only_engine,
         read_alembic_revisions,
-        read_stored_release,
+        read_release_identity,
     )
     from farna.schema_release.preflight import EXIT_USAGE
 
@@ -145,7 +147,7 @@ def _read_database(ctx: click.Context, url: str) -> tuple[frozenset[str] | None,
     try:
         with engine.connect() as connection:
             revisions = read_alembic_revisions(connection)
-            stored_release = read_stored_release(connection)
+            stored_release, stored_source = read_release_identity(connection)
     except SchemaReadError as exc:
         click.echo(f"upgrade preflight: {exc}", err=True)
         ctx.exit(EXIT_USAGE)
@@ -154,7 +156,7 @@ def _read_database(ctx: click.Context, url: str) -> tuple[frozenset[str] | None,
         ctx.exit(EXIT_USAGE)
     finally:
         engine.dispose()
-    return revisions, stored_release
+    return revisions, stored_release, stored_source if stored_release is not None else SOURCE_UNRECORDED
 
 
 def _single_revision(revisions: frozenset[str] | None) -> tuple[str | None, str]:
@@ -182,18 +184,24 @@ def _resolve_current_release(
     target: str,
     head: str | None,
     stored_release: str | None,
+    stored_source: str = "unrecorded",
 ) -> tuple[str | None, str]:
-    """The database's current release and where that answer came from."""
+    """The database's current release and where that answer came from.
+
+    ADR 072 Open 2 / Decision 2: the stamped database release identity is
+    authoritative (it names the release that produced the schema even when the
+    last migration was an earlier release's); the revision->release map and
+    this release's head are the fallback for a database that predates the
+    carrier. ``--current-release`` overrides every source.
+    """
     from farna.schema_release.preflight import SOURCE_OVERRIDE, derive_current_release
     from farna.schema_release.query import normalise_version
-    from farna.schema_release.record import RELEASE_VERSIONS
 
     if current_release is not None:
         return normalise_version(current_release), SOURCE_OVERRIDE
-    resolved_current, current_source = derive_current_release(revision, target, head)
-    if resolved_current is None and stored_release is not None and normalise_version(stored_release) in RELEASE_VERSIONS:
-        return normalise_version(stored_release), "system_config"
-    return resolved_current, current_source
+    if stored_release is not None:
+        return normalise_version(stored_release), stored_source
+    return derive_current_release(revision, target, head)
 
 
 def _collect_migrations(
