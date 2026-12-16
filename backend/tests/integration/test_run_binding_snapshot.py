@@ -694,3 +694,67 @@ async def test_schema_contract_provider_reads_frozen_backend_after_live_change(
         assert provider == "custom"
     finally:
         await _cleanup(db_engine, org_id, account_id, pipeline_id, snapshot_id, profile_id, backend_id)
+
+
+async def test_run_snapshot_freezes_model_judge_backend_for_hub(db_engine: AsyncEngine) -> None:
+    """A distinct model-judge backend used by an eval is frozen and registered in the hub."""
+    org_id, account_id = await _seed_org_account(db_engine)
+    pipeline_id, profile_id = await _seed_pipeline_and_profile(db_engine, org_id, account_id, provider_type=None)
+    primary_id = await _seed_model_backend(
+        db_engine,
+        org_id,
+        account_id,
+        model_id="agent-model",
+        fixture_map={"Hi": json.dumps({"ok": True})},
+    )
+    judge_id = await _seed_model_backend(
+        db_engine,
+        org_id,
+        account_id,
+        model_id="judge-model",
+        fixture_map={"Judge": json.dumps({"pass": True})},
+    )
+    eval_id = uuid.uuid4()
+    async with db_engine.begin() as conn:
+        await conn.execute(
+            text("INSERT INTO evals (id, organisation_id, pipeline_id, account_id, eval_type, name, config_json, version) VALUES (:id, :oid, :pid, :aid, 'model_judge', 'judge', CAST(:config AS json), 1)"),
+            {
+                "id": str(eval_id),
+                "oid": str(org_id),
+                "pid": str(pipeline_id),
+                "aid": str(account_id),
+                "config": json.dumps({"backing": {"kind": "model_backend", "model_backend_id": str(judge_id)}}),
+            },
+        )
+    graph = {"nodes": [{"id": "n1", "node_type": "agent", "model_backend_id": str(primary_id)}], "edges": []}
+    snapshot_id = await _seed_snapshot(
+        db_engine,
+        org_id,
+        pipeline_id,
+        graph,
+        model_pins=[{"node_id": "n1", "model_backend_id": str(primary_id)}],
+    )
+    run_id = await _create_minted_run(
+        db_engine,
+        org_id,
+        account_id,
+        pipeline_id,
+        snapshot_id,
+        input_payload={},
+    )
+    hub = None
+    try:
+        executor = PipelineExecutor(db_engine)
+        hub = await executor._init_model_backend_hub(org_id, run_id=run_id)
+        assert hub is not None
+        assert await hub.get(primary_id) is not None
+        assert await hub.get(judge_id) is not None
+    finally:
+        set_model_backend_hub(None)
+        clear_run_binding_snapshot()
+        if hub is not None:
+            await hub.__aexit__(None, None, None)
+        async with db_engine.begin() as conn:
+            await conn.execute(text("DELETE FROM evals WHERE id = :id"), {"id": str(eval_id)})
+            await conn.execute(text("DELETE FROM model_backends WHERE id = :id"), {"id": str(judge_id)})
+        await _cleanup(db_engine, org_id, account_id, pipeline_id, snapshot_id, profile_id, primary_id)

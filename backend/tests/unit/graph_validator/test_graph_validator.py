@@ -2117,12 +2117,13 @@ async def test_model_backend_check_frozen_snapshot_missing_pin_is_not_found() ->
             }
         },
     )
+    live_backend = _model_backend(missing, status="active")
     set_run_binding_snapshot(snapshots, run_id=uuid.uuid4())
     try:
         result = ValidationResult()
         await GraphValidator()._check_model_backends(
             [{"node_id": "a", "model_backend_id": str(missing)}],
-            _session_returning([]),
+            _session_returning([live_backend]),
             result,
         )
     finally:

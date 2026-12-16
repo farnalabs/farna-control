@@ -408,3 +408,15 @@ def test_complete_slot_set_rejects_missing_and_duplicate_slots() -> None:
         validate_complete_slot_set(snapshots[:-1])
     with pytest.raises(BindingSnapshotIncompleteError):
         validate_complete_slot_set((*snapshots, snapshots[0]))
+
+
+def test_unresolved_model_backend_pin_is_not_frozen_as_resolved() -> None:
+    missing_backend = str(uuid.uuid4())
+    snapshots = build_slot_snapshots(
+        graph_json={"nodes": [{"id": "n1", "model_backend_id": missing_backend}], "edges": []},
+        model_backend_pins_json=[{"node_id": "n1", "model_backend_id": missing_backend, "model_id": "ghost-model"}],
+        model_backend_lookup={},
+    )
+    model_slot = next(snapshot for snapshot in snapshots if snapshot.slot == "model_endpoint")
+    assert not frozen_model_backends(model_slot)
+    assert model_slot.model_requested_identities == ("ghost-model",)

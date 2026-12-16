@@ -177,3 +177,35 @@ async def test_run_scoped_dispatch_fails_closed_when_snapshot_cannot_be_resolved
     finally:
         clear_run_binding_snapshot()
         node_runner._conformance_ctx_cv.set(None)
+
+
+@pytest.mark.asyncio
+async def test_connector_scope_grants_use_frozen_snapshot_agents() -> None:
+    from farna.core.pipeline_engine.executor_parts.hubs import HubsMixin
+
+    github_agent = uuid.uuid4()
+    gated_agent = uuid.uuid4()
+    snapshots = build_slot_snapshots(
+        graph_json={"nodes": [], "edges": []},
+        conformance_agents=(
+            {
+                "agent_id": str(github_agent),
+                "present": True,
+                "connector_type_refs": [{"connector_type": "github", "capabilities": []}],
+                "registry_gated": False,
+            },
+            {
+                "agent_id": str(gated_agent),
+                "present": True,
+                "connector_type_refs": ["linear"],
+                "registry_gated": True,
+            },
+        ),
+    )
+    set_run_binding_snapshot(snapshots, run_id=uuid.uuid4())
+    try:
+        grants, gated = await HubsMixin()._load_connector_scope_grants(None, _ORG, [github_agent, gated_agent])
+    finally:
+        clear_run_binding_snapshot()
+    assert grants == {str(github_agent): {"github"}}
+    assert gated == {str(gated_agent)}

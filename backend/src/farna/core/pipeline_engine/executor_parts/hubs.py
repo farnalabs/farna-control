@@ -85,9 +85,10 @@ class HubsMixin:
                 snapshot_loaded = False
                 if run_id is not None:
                     snapshots = await ensure_run_binding_snapshot_in_session(session, org_id=org_id, run_id=run_id)
-                    if snapshots is not None:
-                        set_run_binding_snapshot(snapshots, run_id=run_id)
-                        snapshot_loaded = True
+                    if snapshots is None:
+                        raise BindingSnapshotError(f"Binding snapshot could not be loaded for run {run_id}; refusing live model backend resolution.")
+                    set_run_binding_snapshot(snapshots, run_id=run_id)
+                    snapshot_loaded = True
                 backend_rows: list[Any] = []
                 if snapshot_loaded:
                     frozen_backends = frozen_model_backends(slot_snapshot("model_endpoint"))
@@ -168,6 +169,29 @@ class HubsMixin:
         gated: set[str] = set()
         if not agent_ids:
             return grants, gated
+
+        from farna.binding_snapshot import get_run_binding_snapshot, snapshot_by_slot
+
+        active_snapshots = get_run_binding_snapshot()
+        if active_snapshots is not None:
+            environment_slot = snapshot_by_slot(active_snapshots).get("execution_environment")
+            raw_entries = environment_slot.binding_config.get("conformance_agents") if environment_slot is not None and isinstance(environment_slot.binding_config, dict) else None
+            entries: dict[str, dict[str, Any]] = {}
+            if isinstance(raw_entries, list):
+                for entry in raw_entries:
+                    if isinstance(entry, dict) and entry.get("agent_id") is not None:
+                        entries[str(entry.get("agent_id"))] = entry
+            for agent_id in agent_ids:
+                entry = entries.get(str(agent_id))
+                if entry is None or not entry.get("present", False):
+                    continue
+                agent_key = str(agent_id)
+                if entry.get("registry_gated", False):
+                    gated.add(agent_key)
+                    continue
+                grants[agent_key] = agent_granted_connector_types(entry.get("connector_type_refs") or [])
+            return grants, gated
+
         agent_rows = (await session.execute(select(Agent).where(Agent.id.in_(agent_ids), Agent.organisation_id == org_id))).scalars().all()
         install_ids = {cid for agent in agent_rows if (cid := getattr(agent, "collection_install_id", None)) is not None}
         install_rows = []

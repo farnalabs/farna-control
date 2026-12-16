@@ -1183,14 +1183,16 @@ adapter interface baseline with named capability deltas for contract capabilitie
 concrete binding does not declare, the model requested classes and identities (separate
 values, never joined) with per-field provenance while served identity is recorded
 unavailable at mint until observed, and the frozen dispatch binding configuration
-(model backend membership/config/identity including fallbacks and run-level variant
-overrides, plus frozen agent/connector conformance surfaces). A BEFORE UPDATE trigger and
-ORM listener reject any update after mint. The model backend hub, schema-contract
-provider, sandbox dispatch route and mid-run conformance capability manifest resolve from
-the frozen snapshot (loaded or minted once for a legacy run before execution), including
-after pause and resume, so later live model backend membership/config, agent or
-environment-profile configuration changes cannot alter a minted run (credentials are
-still decrypted from the live row because the snapshot never stores secrets).
+(model backend membership/config/identity including fallback chains, eval/model-judge and
+correction backends and run-level variant overrides, plus frozen agent connector-grant /
+capability / connector conformance surfaces). A BEFORE UPDATE trigger and ORM listener
+reject any update after mint. The model backend hub, schema-contract provider, sandbox
+dispatch route, mid-run conformance capability manifest and graph-validator model /
+environment checks resolve from the frozen snapshot (loaded or minted once for a legacy
+run before execution), including after pause and resume, so later live model backend
+membership/config, agent capability/connector-grant or environment-profile changes cannot
+alter a minted run (credentials are still decrypted from the live row because the
+snapshot never stores secrets).
 
 ### Boundary exceptions
 

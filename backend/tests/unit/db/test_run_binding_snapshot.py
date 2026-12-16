@@ -271,3 +271,96 @@ async def test_mint_refuses_a_missing_bound_environment_profile(session: AsyncSe
             trigger_type="manual",
             input_payload={},
         )
+
+
+async def _seed_extra_backend(session: AsyncSession, *, model_id: str, provider: str) -> uuid.UUID:
+    backend_id = uuid.uuid4()
+    session.add(
+        ModelBackend(
+            id=backend_id,
+            organisation_id=_ORG,
+            name=f"backend-{model_id}",
+            display_name=f"Backend {model_id}",
+            provider=provider,
+            model_id=model_id,
+            credentials_ciphertext=b"cipher",
+            default_params={},
+            account_id=_ACCOUNT,
+        )
+    )
+    await session.flush()
+    return backend_id
+
+
+async def test_mint_freezes_fallback_backend_chain(session: AsyncSession) -> None:
+    await _seed(session)
+    fallback_id = await _seed_extra_backend(session, model_id="fallback-model", provider="openai")
+    primary = (await session.execute(select(ModelBackend).where(ModelBackend.id == _BACKEND))).scalar_one()
+    primary.fallback_backend_ids = [str(fallback_id)]
+    await session.flush()
+    run = await create_run(
+        session,
+        org_id=_ORG,
+        pipeline_id=_PIPELINE,
+        snapshot_id=_SNAPSHOT,
+        trigger_type="manual",
+        input_payload={},
+    )
+    await session.flush()
+    model_row = next(row for row in await _snapshot_rows(session, run.id) if row.slot == "model_endpoint")
+    frozen = {entry["model_backend_id"]: entry for entry in model_row.binding_config["model_backends"]}
+    assert set(frozen) == {str(_BACKEND), str(fallback_id)}
+    assert frozen[str(fallback_id)]["provider"] == "openai"
+    assert frozen[str(fallback_id)]["model_id"] == "fallback-model"
+    assert model_row.model_requested_identities == ["planner-model"]
+
+
+async def test_mint_freezes_run_variant_model_backend_override(session: AsyncSession) -> None:
+    await _seed(session)
+    override_id = await _seed_extra_backend(session, model_id="override-model", provider="openai")
+    run = await create_run(
+        session,
+        org_id=_ORG,
+        pipeline_id=_PIPELINE,
+        snapshot_id=_SNAPSHOT,
+        trigger_type="manual",
+        input_payload={},
+        variant_config_snapshot={"_run_overrides": {"model_backend_id": str(override_id)}},
+    )
+    await session.flush()
+    model_row = next(row for row in await _snapshot_rows(session, run.id) if row.slot == "model_endpoint")
+    frozen = {entry["model_backend_id"]: entry for entry in model_row.binding_config["model_backends"]}
+    assert set(frozen) == {str(_BACKEND), str(override_id)}
+    assert frozen[str(override_id)]["provider"] == "openai"
+    assert set(model_row.model_requested_identities) == {"planner-model", "override-model"}
+
+
+async def test_mint_freezes_model_judge_eval_backend(session: AsyncSession) -> None:
+    await _seed(session)
+    judge_id = await _seed_extra_backend(session, model_id="judge-model", provider="openai")
+    session.add(
+        Eval(
+            id=uuid.uuid4(),
+            organisation_id=_ORG,
+            pipeline_id=_PIPELINE,
+            account_id=_ACCOUNT,
+            eval_type="model_judge",
+            name="judge",
+            config_json={"backing": {"kind": "model_backend", "model_backend_id": str(judge_id)}},
+        )
+    )
+    await session.flush()
+    run = await create_run(
+        session,
+        org_id=_ORG,
+        pipeline_id=_PIPELINE,
+        snapshot_id=_SNAPSHOT,
+        trigger_type="manual",
+        input_payload={},
+    )
+    await session.flush()
+    model_row = next(row for row in await _snapshot_rows(session, run.id) if row.slot == "model_endpoint")
+    frozen = {entry["model_backend_id"]: entry for entry in model_row.binding_config["model_backends"]}
+    assert set(frozen) == {str(_BACKEND), str(judge_id)}
+    assert frozen[str(judge_id)]["provider"] == "openai"
+    assert set(model_row.model_requested_identities) == {"planner-model", "judge-model"}

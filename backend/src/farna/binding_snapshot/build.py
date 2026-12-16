@@ -418,18 +418,22 @@ def _model_fields(
             continue
         lookup = dict(model_backend_lookup.get(backend_id) or {})
         pin = pins_by_backend.get(backend_id, {})
+        resolved_model_id = lookup.get("model_id")
+        resolved_provider = lookup.get("provider")
+        if not (isinstance(resolved_model_id, str) and resolved_model_id.strip() and isinstance(resolved_provider, str) and resolved_provider.strip()):
+            pin_model_id = pin.get("model_id")
+            if backend_id in requested_backend_ids and isinstance(pin_model_id, str) and pin_model_id.strip():
+                model_ids.add(pin_model_id.strip())
+            continue
         fallback_ids = [str(value) for value in (lookup.get("fallback_backend_ids") or []) if str(value).strip()]
         entry: dict[str, Any] = {
             "model_backend_id": backend_id,
             "fallback_backend_ids": fallback_ids,
+            "model_id": resolved_model_id.strip(),
+            "provider": resolved_provider.strip(),
         }
-        model_id = lookup.get("model_id") or pin.get("model_id")
-        if isinstance(model_id, str) and model_id.strip():
-            entry["model_id"] = model_id.strip()
-            if backend_id in requested_backend_ids:
-                model_ids.add(model_id.strip())
-        if isinstance(lookup.get("provider"), str) and lookup["provider"].strip():
-            entry["provider"] = lookup["provider"].strip()
+        if backend_id in requested_backend_ids:
+            model_ids.add(resolved_model_id.strip())
         if isinstance(lookup.get("default_params"), Mapping):
             entry["default_params"] = dict(lookup["default_params"])
         frozen_by_id[backend_id] = entry

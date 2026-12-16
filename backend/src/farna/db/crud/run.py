@@ -2563,6 +2563,7 @@ async def create_run(
         session,
         run_id=run_id,
         org_id=org_id,
+        pipeline_id=pipeline_id,
         graph_json=graph_json,
         model_backend_pins_json=model_backend_pins_json,
         environment_profile_id=environment_profile_id,

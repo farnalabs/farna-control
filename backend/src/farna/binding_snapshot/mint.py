@@ -18,8 +18,10 @@ from farna.binding_snapshot.schema import (
 )
 from farna.db.background import background_session
 from farna.db.models.agent import Agent
+from farna.db.models.collection_install import CollectionInstall
 from farna.db.models.connector_instance import ConnectorInstance
 from farna.db.models.environment_profile import EnvironmentProfile
+from farna.db.models.eval import Eval
 from farna.db.models.model_backend import ModelBackend
 from farna.db.models.pipeline_snapshot import PipelineSnapshot
 from farna.db.models.run import Run
@@ -125,6 +127,45 @@ async def _load_model_backend_lookup(
     return lookup
 
 
+def _collect_model_backend_ids(value: Any, found: set[str]) -> None:
+    if isinstance(value, Mapping):
+        for key, item in value.items():
+            if isinstance(key, str) and key.endswith("model_backend_id") and isinstance(item, str) and item.strip():
+                found.add(item.strip())
+            else:
+                _collect_model_backend_ids(item, found)
+    elif isinstance(value, list | tuple):
+        for item in value:
+            _collect_model_backend_ids(item, found)
+
+
+async def _load_eval_model_backend_ids(
+    session: AsyncSession,
+    *,
+    org_id: uuid.UUID,
+    pipeline_id: Any,
+) -> tuple[str, ...]:
+    if not isinstance(pipeline_id, uuid.UUID):
+        return ()
+    rows = (
+        (
+            await session.execute(
+                select(Eval.config_json).where(
+                    Eval.pipeline_id == pipeline_id,
+                    Eval.organisation_id == org_id,
+                    Eval.deleted_at.is_(None),
+                )
+            )
+        )
+        .scalars()
+        .all()
+    )
+    found: set[str] = set()
+    for config in rows:
+        _collect_model_backend_ids(config, found)
+    return tuple(sorted(found))
+
+
 async def _load_environment_profile(
     session: AsyncSession,
     *,
@@ -203,6 +244,23 @@ async def _load_conformance_agent_surfaces(
         .all()
     )
     by_id = {str(row.id): row for row in rows}
+    install_ids = {cid for agent_id in agent_ids if (row := by_id.get(str(agent_id))) is not None and (cid := getattr(row, "collection_install_id", None)) is not None}
+    gated_installs: set[str] = set()
+    if install_ids:
+        install_rows = (
+            (
+                await session.execute(
+                    select(CollectionInstall).where(
+                        CollectionInstall.install_id.in_(install_ids),
+                        CollectionInstall.organisation_id == org_id,
+                        CollectionInstall.deleted_at.is_(None),
+                    )
+                )
+            )
+            .scalars()
+            .all()
+        )
+        gated_installs = {str(row.install_id) for row in install_rows if row.registry_sourced and not row.agents_granted}
     surfaces: list[dict[str, Any]] = []
     for agent_id in agent_ids:
         row = by_id.get(str(agent_id))
@@ -211,6 +269,8 @@ async def _load_conformance_agent_surfaces(
             continue
         raw_caps = getattr(row, "required_environment_capabilities", None)
         raw_backend_id = getattr(row, "model_backend_id", None)
+        raw_refs = getattr(row, "connector_type_refs", None)
+        collection_install_id = getattr(row, "collection_install_id", None)
         surfaces.append(
             {
                 "agent_id": str(agent_id),
@@ -218,6 +278,8 @@ async def _load_conformance_agent_surfaces(
                 "name": str(getattr(row, "name", "") or ""),
                 "required_environment_capabilities": [str(value) for value in raw_caps] if isinstance(raw_caps, list | tuple) else [],
                 "model_backend_id": str(raw_backend_id) if raw_backend_id is not None else None,
+                "connector_type_refs": list(raw_refs) if isinstance(raw_refs, list | tuple) else [],
+                "registry_gated": collection_install_id is not None and str(collection_install_id) in gated_installs,
             }
         )
     return tuple(surfaces)
@@ -271,6 +333,7 @@ async def mint_run_binding_snapshot_in_session(
     *,
     run_id: uuid.UUID,
     org_id: uuid.UUID,
+    pipeline_id: Any = None,
     graph_json: Any,
     model_backend_pins_json: Any,
     environment_profile_id: Any,
@@ -280,7 +343,14 @@ async def mint_run_binding_snapshot_in_session(
     profile = await _load_environment_profile(session, org_id=org_id, environment_profile_id=environment_profile_id)
     if isinstance(environment_profile_id, uuid.UUID) and profile is None:
         raise BindingSnapshotMintRefusedError(f"Binding snapshot mint refused: bound environment profile {environment_profile_id} was not found.")
-    extra_backend_ids = _variant_model_backend_ids(variant_config_snapshot)
+    extra_backend_ids = tuple(
+        sorted(
+            {
+                *_variant_model_backend_ids(variant_config_snapshot),
+                *await _load_eval_model_backend_ids(session, org_id=org_id, pipeline_id=pipeline_id),
+            }
+        )
+    )
     lookup = await _load_model_backend_lookup(
         session,
         org_id=org_id,
@@ -346,6 +416,7 @@ async def ensure_run_binding_snapshot_in_session(
                 session,
                 run_id=run_id,
                 org_id=org_id,
+                pipeline_id=getattr(run, "pipeline_id", None),
                 graph_json=getattr(snapshot, "graph_json", None),
                 model_backend_pins_json=getattr(snapshot, "model_backend_pins_json", None),
                 environment_profile_id=getattr(snapshot, "environment_profile_id", None),

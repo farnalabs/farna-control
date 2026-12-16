@@ -195,12 +195,6 @@ def _provider_id_from_binding_snapshot(
         provider = entry.get("provider")
         if isinstance(provider, str) and provider.strip():
             return provider.strip().lower()
-        return None
-    if not candidate_ids and len(frozen_backends) == 1:
-        entry = next(iter(frozen_backends.values()))
-        provider = entry.get("provider")
-        if isinstance(provider, str) and provider.strip():
-            return provider.strip().lower()
     return None
 
 
