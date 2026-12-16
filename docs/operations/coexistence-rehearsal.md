@@ -70,6 +70,11 @@ two already-published releases instead — faster, and it is how the baseline be
 was recorded. That baseline predates FAR-3134; the durable replay shipped since,
 so assertion C is now expected to pass.
 
+`scripts/resolve_coexistence_release_tags.py` resolves the pair: with
+`--to-tag <RC>` it picks the greatest stable `vX.Y.Z` tag strictly below the
+candidate base version, and with `to_tag` blank/`head` it picks the newest
+stable tag for the weekly drift run.
+
 The harness always tears its Compose project down (`docker compose down
 --volumes --remove-orphans`) in a `finally` block, and it generates its secrets
 and Compose environment into a temp directory outside the uploaded evidence.
@@ -261,14 +266,28 @@ cluster/install/port-forward plumbing is the new work.
 
 ## CI
 
-`.github/workflows/coexistence-rehearsal.yml` runs the Compose leg weekly
-(`cron: 17 5 * * 1`) and on `workflow_dispatch`, resolving the previous release
-from the newest stable `v*` tag (or an input), building the current checkout as
-TO, and uploading `matrix.json`/`report.txt`/the transcript/the `pg_dump` as an
-artifact. It is deliberately **not** a required per-PR check: it needs Docker,
-builds the all-in-one image, and takes several minutes. A green run means every
-assertion met its expectation, including C replaying events across the release
-gap; read the matrix for the per-assertion detail.
+`.github/workflows/coexistence-rehearsal.yml` is the one definition of the
+rehearsal and runs in two places:
+
+- **Release boundary gate (FAR-3151).** `rc-validate.yml` calls it as the
+  `compose-coexistence` job with `to_tag` set to the immutable RC tag. The
+  resolver chooses the previous published stable release, the harness rehearses
+  that pair once per release (not per PR), and `clean-host-compose` depends on
+  the job so a regression skips every downstream leg. The
+  `validated/<rc_tag>` marker is only pushed when the whole validation
+  (including coexistence) succeeds, so promotion cannot carry an RC whose
+  migration pair breaks coexistence. The job summary records the previous and
+  candidate tags, the job outcome and the full matrix.
+- **Weekly drift detection.** The same workflow runs on the weekly schedule
+  (`cron: 17 5 * * 1`) and on `workflow_dispatch`, with `to_tag` blank so the
+  current checkout is built as TO. This remains the schedule that catches drift
+  between releases; it is deliberately **not** a required per-PR check (it needs
+  Docker, builds the all-in-one image and takes several minutes).
+
+Both paths upload `matrix.json`/`report.txt`/the transcript/the `pg_dump` as the
+`coexistence-evidence` artifact. A green run means every assertion met its
+expectation, including C replaying events across the release gap; read the
+matrix for the per-assertion detail.
 
 ## Caveats
 
