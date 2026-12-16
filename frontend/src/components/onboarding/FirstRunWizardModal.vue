@@ -70,10 +70,13 @@
         :pipeline-id="pipelineId"
         :pipeline-name="pipelineName"
         :model-backend-name="modelBackendName"
+        :runner-readiness="runnerReadiness"
+        :runner-rechecking="store.loading"
         @retry="handleRetry"
         @retry-audit="handleRetryAudit"
         @retry-evals="handleRetryEvals"
         @navigate="handleNavigate"
+        @recheck-runner="handleRecheckRunner"
       />
     </div>
   </ModalDialog>
@@ -190,6 +193,10 @@ function handleDismiss(): void {
 
 function handleNavigate(): void {
   store.close()
+}
+
+function handleRecheckRunner(): void {
+  void store.recheckRunner()
 }
 
 function computePoliteStatus(): string {

@@ -454,6 +454,59 @@ describe('FirstRunWizardResultScreen - receipt errors and retries', () => {
   })
 })
 
+describe('FirstRunWizardResultScreen - runner gate', () => {
+  const readyRunner = {
+    state: 'ready' as const,
+    runner: 'bundled-runner',
+    reason: null,
+    fix: null,
+    required_for_first_run: false,
+  }
+  const notReadyRunner = {
+    state: 'not_ready' as const,
+    runner: null,
+    reason: 'Docker engine unreachable',
+    fix: 'Start the Docker engine',
+    required_for_first_run: true,
+  }
+
+  it('offers the sandbox next step inside next steps when the runner is ready', async () => {
+    const wrapper = mountScreen({ runnerReadiness: readyRunner })
+
+    const gate = wrapper.find('[data-testid="first-run-wizard-runner-gate"]')
+    expect(gate.exists()).toBe(true)
+    expect(gate.attributes('data-runner-state')).toBe('ready')
+    expect(wrapper.find('[data-testid="first-run-wizard-next-steps"]').find('[data-testid="first-run-wizard-runner-gate"]').exists()).toBe(true)
+
+    const link = wrapper.find('[data-testid="first-run-wizard-runner-gate-sandbox-run"]')
+    expect(link.attributes('data-route')).toBe('pipeline-list')
+    await link.trigger('click')
+    expect(wrapper.emitted('navigate')).toHaveLength(1)
+  })
+
+  it('hard-blocks the sandbox step when not ready and forwards the re-check event', async () => {
+    const wrapper = mountScreen({ runnerReadiness: notReadyRunner })
+
+    expect(wrapper.find('[data-testid="first-run-wizard-runner-gate"]').attributes('data-runner-state')).toBe('not_ready')
+    expect(wrapper.find('[data-testid="first-run-wizard-runner-gate-sandbox-run"]').exists()).toBe(false)
+
+    await wrapper.find('[data-testid="first-run-wizard-runner-gate-recheck"]').trigger('click')
+    expect(wrapper.emitted('recheck-runner')).toHaveLength(1)
+  })
+
+  it('treats missing runner readiness as unknown and never offers the sandbox step', () => {
+    const wrapper = mountScreen({
+      phase: 'done',
+      runId: 'run-1',
+      runRecord: completedRun,
+    })
+
+    expect(wrapper.find('[data-testid="first-run-wizard-runner-gate"]').attributes('data-runner-state')).toBe('unknown')
+    expect(wrapper.find('[data-testid="first-run-wizard-runner-gate-status"]').text()).toContain('not verified yet')
+    expect(wrapper.find('[data-testid="first-run-wizard-runner-gate-sandbox-run"]').exists()).toBe(false)
+  })
+})
+
 describe('FirstRunWizardResultScreen - concept notes', () => {
   it('uses generic model and pipeline notes when names are absent', () => {
     const wrapper = mountScreen({
