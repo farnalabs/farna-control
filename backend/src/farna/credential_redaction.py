@@ -103,6 +103,74 @@ _NON_CREDENTIAL_METADATA_KEYS: frozenset[str] = frozenset(
     }
 )
 
+_RESERVED_SYSTEM_KEYS: frozenset[str] = frozenset(
+    {
+        "_ci_failure_coalesce_key",
+        "_coalesce_key",
+        "_feedback_correction",
+        "_modulo.work_item",
+        "_run_overrides",
+        "_work_item_id",
+        "_work_item_refs",
+    }
+)
+
+_DURABLE_CREDENTIAL_KEYS: frozenset[str] = frozenset(
+    {
+        "access_key",
+        "access_token",
+        "api_key",
+        "api_keys",
+        "api_secret",
+        "apikey",
+        "auth_token",
+        "authorization",
+        "bearer_token",
+        "client_secret",
+        "credential",
+        "credentials",
+        "encryption_key",
+        "id_token",
+        "oauth_token",
+        "password",
+        "passwd",
+        "private_key",
+        "refresh_token",
+        "secret",
+        "secret_key",
+        "session_token",
+        "signing_key",
+        "token",
+        "webhook_secret",
+    }
+)
+
+_DURABLE_CREDENTIAL_KEY_SUFFIXES: tuple[str, ...] = (
+    "_access_key",
+    "_access_token",
+    "_api_key",
+    "_api_keys",
+    "_apikey",
+    "_auth_token",
+    "_bearer_token",
+    "_client_secret",
+    "_credential",
+    "_credentials",
+    "_encryption_key",
+    "_id_token",
+    "_oauth_token",
+    "_password",
+    "_passwd",
+    "_private_key",
+    "_refresh_token",
+    "_secret",
+    "_secret_key",
+    "_session_token",
+    "_signing_key",
+    "_token",
+    "_webhook_secret",
+)
+
 
 def _close_marker_end(text: str, pattern: re.Pattern[str], close_off: int, close: str) -> int:
     if pattern is CONNECTION_STRING_PATTERN:
@@ -193,12 +261,22 @@ def is_sensitive_field_name(name: str) -> bool:
 
 
 def _is_scrubbable_key(key: str) -> bool:
-    if key.startswith("_"):
-        return False
     normalised = key.lower().replace("-", "_").replace(" ", "_")
+    if normalised in _RESERVED_SYSTEM_KEYS:
+        return False
     if normalised in _NON_CREDENTIAL_METADATA_KEYS:
         return False
-    return is_sensitive_env_key(key.upper())
+    if normalised in SENSITIVE_CREDENTIAL_FIELD_NAMES:
+        return True
+    if normalised in _DURABLE_CREDENTIAL_KEYS:
+        return True
+    return normalised.endswith(_DURABLE_CREDENTIAL_KEY_SUFFIXES)
+
+
+def _redact_string(value: str, sentinel: str) -> tuple[str, bool]:
+    if value in (sentinel, SENSITIVE_VALUE_MASK):
+        return value, False
+    return sentinel, True
 
 
 def scrub_credentials(
@@ -206,26 +284,26 @@ def scrub_credentials(
     *,
     sentinel: str = REDACTED_VALUE,
     scrub_keys: bool = True,
+    force_scrub: bool = False,
 ) -> tuple[Any, bool]:
     """Return ``(copied_value, changed)`` with credentials replaced by *sentinel*.
 
-    Sensitive mapping keys have their values replaced wholly, and string values
-    at any depth are masked for secret-shaped content. A value with no
-    credentials is returned unchanged without copying.
+    Credential-named keys have their string values replaced wholesale and
+    containers under them scrubbed at every string leaf; string values at any
+    depth are masked for secret-shaped content. A value with no credentials is
+    returned unchanged without copying.
     """
     if isinstance(value, Mapping):
         changed = False
         result: dict[Any, Any] = {}
         for key, item in value.items():
-            if scrub_keys and isinstance(key, str) and _is_scrubbable_key(key) and not isinstance(item, (Mapping, list)):
-                already_masked = isinstance(item, str) and item in (sentinel, SENSITIVE_VALUE_MASK)
-                if already_masked:
-                    result[key] = item
-                    continue
-                changed = True
-                result[key] = sentinel
-                continue
-            scrubbed, item_changed = scrub_credentials(item, sentinel=sentinel, scrub_keys=scrub_keys)
+            key_scrub = force_scrub or (scrub_keys and isinstance(key, str) and _is_scrubbable_key(key))
+            if key_scrub and isinstance(item, str):
+                scrubbed, item_changed = _redact_string(item, sentinel)
+            elif key_scrub and isinstance(item, (Mapping, list)):
+                scrubbed, item_changed = scrub_credentials(item, sentinel=sentinel, scrub_keys=scrub_keys, force_scrub=True)
+            else:
+                scrubbed, item_changed = scrub_credentials(item, sentinel=sentinel, scrub_keys=scrub_keys, force_scrub=force_scrub)
             if item_changed:
                 changed = True
                 result[key] = scrubbed
@@ -236,7 +314,10 @@ def scrub_credentials(
         changed = False
         items: list[Any] = []
         for item in value:
-            scrubbed, item_changed = scrub_credentials(item, sentinel=sentinel, scrub_keys=scrub_keys)
+            if force_scrub and isinstance(item, str):
+                scrubbed, item_changed = _redact_string(item, sentinel)
+            else:
+                scrubbed, item_changed = scrub_credentials(item, sentinel=sentinel, scrub_keys=scrub_keys, force_scrub=force_scrub)
             if item_changed:
                 changed = True
                 items.append(scrubbed)
@@ -244,6 +325,8 @@ def scrub_credentials(
                 items.append(item)
         return (items, True) if changed else (value, False)
     if isinstance(value, str):
+        if force_scrub:
+            return _redact_string(value, sentinel)
         masked = mask_secret_values_in_text(value)
         return (masked, True) if masked != value else (value, False)
     return value, False

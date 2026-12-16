@@ -59,13 +59,13 @@ def test_scrubs_sensitive_key_value_in_list() -> None:
 
 
 def test_credentials_container_preserves_shape_and_scrubs_leaves() -> None:
-    payload = {"credentials": {"api_key": "opaque-api-secret", "note": "clean"}}
+    payload = {"credentials": {"api_key": "opaque-api-secret", "note": "opaque-note"}}
 
     scrubbed, changed = scrub_credentials(payload)
 
     assert changed is True
     assert scrubbed["credentials"]["api_key"] == REDACTED_VALUE
-    assert scrubbed["credentials"]["note"] == "clean"
+    assert scrubbed["credentials"]["note"] == REDACTED_VALUE
 
 
 def test_underscore_system_keys_are_preserved() -> None:
@@ -75,6 +75,65 @@ def test_underscore_system_keys_are_preserved() -> None:
 
     assert changed is False
     assert scrubbed is payload
+
+
+def test_sensitive_list_values_are_scrubbed() -> None:
+    payload = {"api_keys": ["opaque-secret", "another-opaque-secret"]}
+
+    scrubbed, changed = scrub_credentials(payload)
+
+    assert changed is True
+    assert scrubbed["api_keys"] == [REDACTED_VALUE, REDACTED_VALUE]
+
+
+def test_credential_named_underscore_key_is_scrubbed() -> None:
+    payload = {"_api_key": "opaque-secret"}
+
+    scrubbed, changed = scrub_credentials(payload)
+
+    assert changed is True
+    assert scrubbed["_api_key"] == REDACTED_VALUE
+
+
+def test_credential_metadata_keys_are_not_scrubbed() -> None:
+    payload = {
+        "credential_class": "browser",
+        "key_scope": "org",
+        "key_id": "key-1",
+        "api_key_id": "key-2",
+        "key_name": "primary",
+        "private": False,
+    }
+
+    scrubbed, changed = scrub_credentials(payload)
+
+    assert changed is False
+    assert scrubbed is payload
+
+
+def test_credential_registry_key_is_scrubbed() -> None:
+    payload = {"kubeconfig_data": {"cluster": "opaque"}}
+
+    scrubbed, changed = scrub_credentials(payload)
+
+    assert changed is True
+    assert scrubbed["kubeconfig_data"] == {"cluster": REDACTED_VALUE}
+
+
+def test_non_string_scalar_under_sensitive_key_is_preserved() -> None:
+    payload = {"api_key": 12345}
+
+    scrubbed, changed = scrub_credentials(payload)
+
+    assert changed is False
+    assert scrubbed is payload
+
+
+def test_forced_scrub_replaces_top_level_string() -> None:
+    scrubbed, changed = scrub_credentials("opaque-secret", force_scrub=True)
+
+    assert changed is True
+    assert scrubbed == REDACTED_VALUE
 
 
 def test_already_masked_bullet_value_is_preserved() -> None:

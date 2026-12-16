@@ -47,7 +47,6 @@ __all__ = [
     "build_redaction_descriptor",
     "redact_event_payloads",
     "redact_run_record",
-    "scrub_event_credentials",
     "scrub_run_record_credentials",
 ]
 
@@ -145,21 +144,6 @@ def redact_run_record(record: dict[str, Any], classes: frozenset[str]) -> tuple[
     resolved = _resolved_keys(classes)
     redacted = apply_redaction_with_extra_keys(record, classes, PACK_STRUCTURAL_REDACTED_KEYS)
     return redacted, _collect_replaced_keys(record, resolved)
-
-
-def scrub_event_credentials(events: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], int]:
-    """Scrub credential values from every event's ``payload_json`` before signing."""
-    scrubbed_events: list[dict[str, Any]] = []
-    changed = 0
-    for event in events:
-        cloned = dict(event)
-        payload = cloned.get("payload_json")
-        scrubbed, payload_changed = scrub_credentials(payload, sentinel=REDACTED_SENTINEL, scrub_keys=True)
-        if payload_changed:
-            changed += 1
-            cloned["payload_json"] = scrubbed
-        scrubbed_events.append(cloned)
-    return scrubbed_events, changed
 
 
 def scrub_run_record_credentials(record: dict[str, Any]) -> tuple[dict[str, Any], bool]:
