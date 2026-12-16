@@ -21,6 +21,7 @@ from farna.db.crud.observation_capture import capture_record, configuration_snap
 from farna.db.crud.run import create_run
 from farna.db.models.account import Account
 from farna.db.models.base import Base
+from farna.db.models.environment_profile import EnvironmentProfile
 from farna.db.models.eval import Eval
 from farna.db.models.journey import Journey
 from farna.db.models.observation_capture import ObservationCapture
@@ -28,6 +29,7 @@ from farna.db.models.organisation import Organisation
 from farna.db.models.pipeline import Pipeline
 from farna.db.models.pipeline_snapshot import PipelineSnapshot
 from farna.db.models.run import Run
+from farna.db.models.run_binding_snapshot import RunBindingSnapshot
 from farna.db.models.system_config import SystemConfig
 from farna.db.models.team import Team
 
@@ -50,6 +52,8 @@ _TABLES: list[Table] = cast(
         Eval.__table__,
         SystemConfig.__table__,
         ObservationCapture.__table__,
+        RunBindingSnapshot.__table__,
+        EnvironmentProfile.__table__,
     ],
 )
 
@@ -75,6 +79,16 @@ async def _seed(session: AsyncSession, *, graph_json: dict[str, Any]) -> None:
     session.add(Organisation(id=_ORG, name="capture org", slug="capture-org"))
     session.add(Account(id=_ACCOUNT, email="capture@example.com", display_name="capture"))
     session.add(Pipeline(id=_PIPELINE, organisation_id=_ORG, name="capture-pipeline", account_id=_ACCOUNT, visibility="org"))
+    session.add(
+        EnvironmentProfile(
+            id=_ENV_PROFILE,
+            organisation_id=_ORG,
+            name="capture-profile",
+            provider_type="e2b",
+            account_id=_ACCOUNT,
+            visibility="org",
+        )
+    )
     session.add(
         PipelineSnapshot(
             id=_SNAPSHOT,

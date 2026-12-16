@@ -46,6 +46,7 @@ from typing import TYPE_CHECKING, Any
 from langgraph.errors import NodeCancelledError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from farna.binding_snapshot import clear_run_binding_snapshot
 from farna.core.graph_validator._types import ValidationResult
 from farna.core.model_backend_hub import ModelBackendHub
 from farna.core.pipeline_engine.errors import RouterNoMatchError
@@ -210,7 +211,7 @@ if TYPE_CHECKING:
             fired_gate_configs: Sequence[dict[str, Any] | None] | None,
         ) -> int: ...
 
-        async def _init_model_backend_hub(self, org_id: uuid.UUID) -> ModelBackendHub | None: ...
+        async def _init_model_backend_hub(self, org_id: uuid.UUID, *, run_id: uuid.UUID | None = None) -> ModelBackendHub | None: ...
 
         async def _init_connector_hub(
             self,
@@ -484,7 +485,7 @@ class RunExecuteMixin(_ExecutorHost):
         _ref("set_cancellation_check")(self._check_db_cancellation(org_id, run_id))
         _ref("set_audit_hook")(self._dispatch_context_write_audit(org_id, run_id))
         self._otel_bridge.set_run_context(str(org_id), str(pipeline_id), pipeline_name)
-        model_backend_hub = await self._init_model_backend_hub(org_id)
+        model_backend_hub = await self._init_model_backend_hub(org_id, run_id=run_id)
         return broker, model_backend_hub
 
     async def _open_event_store(self, run_id: uuid.UUID) -> tuple[RunEventStore, int]:
@@ -1037,6 +1038,7 @@ class RunExecuteMixin(_ExecutorHost):
         _ref("set_cancellation_check")(None)
         _ref("set_audit_hook")(None)
         _ref("set_model_backend_hub")(None)
+        clear_run_binding_snapshot()
         if model_backend_hub is not None:
             await _ref("_teardown_hub")(model_backend_hub)
         if final_status not in ("awaiting_human", "complete"):
@@ -1961,7 +1963,7 @@ class RunExecuteMixin(_ExecutorHost):
         self._otel_bridge.set_run_context(str(org_id), str(pipeline_id), pipeline_name)
 
         # Load model backends for this run's org — provides LLM access to agent nodes.
-        model_backend_hub = await self._init_model_backend_hub(org_id)
+        model_backend_hub = await self._init_model_backend_hub(org_id, run_id=run_id)
         # Load connector hub for this run's org — provides connector access to connector nodes.
         # FAR-418/FAR-435: wire fetch-time capability scoping — the run-level
         # allowed_connectors (node capability_scope union Agent
@@ -2497,6 +2499,7 @@ class RunExecuteMixin(_ExecutorHost):
         _ref("set_audit_hook")(None)
         _ref("set_model_backend_hub")(None)
         _ref("set_connector_hub")(None)
+        clear_run_binding_snapshot()
         if model_backend_hub is not None:
             await _ref("_teardown_hub")(model_backend_hub)
         if connector_hub is not None:

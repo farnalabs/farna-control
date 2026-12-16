@@ -4296,6 +4296,17 @@ def _run_identity_strs(state: dict[str, Any]) -> tuple[str, str, str]:
     )
 
 
+def _coerce_optional_uuid(value: Any) -> uuid.UUID | None:
+    if isinstance(value, uuid.UUID):
+        return value
+    if isinstance(value, str) and value.strip():
+        try:
+            return uuid.UUID(value.strip())
+        except ValueError:
+            return None
+    return None
+
+
 async def _resolve_sandbox_dispatch_route_for_run(state: dict[str, Any], session_factory: Any) -> Any:
     """FAR-1598: the production seam from the run's conformance ctx to dispatch.
 
@@ -4312,11 +4323,41 @@ async def _resolve_sandbox_dispatch_route_for_run(state: dict[str, Any], session
     profile with no pipeline id fails CLOSED at the backstop (owner team
     unknown) rather than dispatching unjudged.
     """
-    from farna.core.bundled_runner.runner_dispatch import resolve_sandbox_dispatch_route
+    from farna.binding_snapshot import (
+        ensure_run_binding_snapshot,
+        frozen_environment_profile,
+        get_run_binding_snapshot,
+        set_run_binding_snapshot,
+        snapshot_by_slot,
+    )
+    from farna.core.bundled_runner.runner_dispatch import (
+        SandboxDispatchUnboundError,
+        resolve_sandbox_dispatch_route,
+    )
 
     ctx = get_conformance_ctx()
     environment_profile_id = ctx[2] if ctx is not None and len(ctx) > 2 else None
     pipeline_id = ctx[3] if ctx is not None and len(ctx) > 3 else None
+    run_id_raw = ctx[6] if ctx is not None and len(ctx) > 6 else None
+    snapshots = get_run_binding_snapshot()
+    if snapshots is None and run_id_raw is not None and session_factory is not None:
+        run_uuid = _coerce_optional_uuid(run_id_raw)
+        org_uuid = _coerce_optional_uuid(state.get("_org_id"))
+        if run_uuid is not None and org_uuid is not None:
+            snapshots = await ensure_run_binding_snapshot(session_factory, org_id=org_uuid, run_id=run_uuid)
+            if snapshots is not None:
+                set_run_binding_snapshot(snapshots, run_id=run_uuid)
+    if snapshots is not None:
+        slot = snapshot_by_slot(snapshots).get("execution_environment")
+        if slot is None:
+            raise SandboxDispatchUnboundError("Run binding snapshot is missing the execution_environment slot; refusing to dispatch without the frozen binding.")
+        return await resolve_sandbox_dispatch_route(
+            session_factory,
+            state.get("_org_id"),
+            environment_profile_id,
+            pipeline_id=pipeline_id,
+            frozen_profile=frozen_environment_profile(slot),
+        )
     return await resolve_sandbox_dispatch_route(
         session_factory,
         state.get("_org_id"),

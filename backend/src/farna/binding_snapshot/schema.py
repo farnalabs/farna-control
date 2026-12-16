@@ -1,0 +1,322 @@
+"""Immutable run binding snapshot schema (SNAP-01).
+
+One snapshot record per closed port slot: contract version, adapter identity
+(identifier, version, digest), manifest digest, resolved capabilities,
+capability deltas and the model identity record with per-field provenance.
+"""
+
+from __future__ import annotations
+
+import re
+from collections.abc import Mapping
+from dataclasses import dataclass, field
+from enum import StrEnum
+from typing import Any
+
+from farna.binding_slots import (
+    BINDING_SNAPSHOT_PROVENANCE_CLASS_VALUES,
+    BINDING_SNAPSHOT_SCHEMA_VERSION,
+    BINDING_SNAPSHOT_SLOT_VALUES,
+)
+
+DIGEST_PATTERN = r"^sha256:[0-9a-f]{64}$"
+_DIGEST_RE = re.compile(DIGEST_PATTERN)
+
+SNAPSHOT_SLOT_FIELDS: tuple[str, ...] = (
+    "slot",
+    "contract_version",
+    "adapter_identifier",
+    "adapter_version",
+    "adapter_digest",
+    "manifest_digest",
+    "resolved_capabilities",
+    "capability_deltas",
+    "model_requested_class",
+    "model_requested_identity",
+    "model_served_identity",
+    "model_identity_origin",
+    "model_identity_provenance",
+    "binding_config",
+)
+
+
+class BindingSnapshotError(RuntimeError):
+    """Fail-closed error for the run binding snapshot contract."""
+
+    code = "binding.snapshot_error"
+
+
+class BindingSnapshotValidationError(BindingSnapshotError):
+    """Raised when a slot snapshot record violates the closed schema."""
+
+    code = "binding.snapshot_invalid"
+
+
+class BindingSnapshotIncompleteError(BindingSnapshotError):
+    """Raised when a run's snapshot does not cover every closed slot."""
+
+    code = "binding.snapshot_incomplete"
+
+
+class BindingSnapshotMintRefusedError(BindingSnapshotError):
+    """Raised when a required mint-time binding fact cannot be established."""
+
+    code = "binding.snapshot_mint_refused"
+
+
+class SnapshotProvenanceClass(StrEnum):
+    """Closed per-field provenance classes for the snapshot contract."""
+
+    OBSERVED = "observed"
+    DERIVED = "derived"
+    REPORTED = "reported"
+    UNAVAILABLE = "unavailable"
+
+
+@dataclass(frozen=True, slots=True)
+class SnapshotProvenance:
+    """Per-field provenance record for a snapshot model identity field."""
+
+    provenance_class: str
+    method: str | None = None
+    author: str | None = None
+    reason: str | None = None
+
+    def __post_init__(self) -> None:
+        if self.provenance_class not in BINDING_SNAPSHOT_PROVENANCE_CLASS_VALUES:
+            raise BindingSnapshotValidationError(f"Unknown snapshot provenance class '{self.provenance_class}'.")
+        if self.provenance_class == SnapshotProvenanceClass.OBSERVED.value:
+            self._require_absent("method", self.method)
+            self._require_absent("author", self.author)
+            self._require_absent("reason", self.reason)
+        elif self.provenance_class == SnapshotProvenanceClass.DERIVED.value:
+            self._require_text("method", self.method)
+            self._require_absent("author", self.author)
+            self._require_absent("reason", self.reason)
+        elif self.provenance_class == SnapshotProvenanceClass.REPORTED.value:
+            self._require_text("author", self.author)
+            self._require_absent("method", self.method)
+            self._require_absent("reason", self.reason)
+        else:
+            self._require_text("reason", self.reason)
+            self._require_absent("method", self.method)
+            self._require_absent("author", self.author)
+
+    def _require_text(self, name: str, value: str | None) -> None:
+        if value is None or not value.strip():
+            raise BindingSnapshotValidationError(f"{self.provenance_class} provenance requires {name}.")
+
+    def _require_absent(self, name: str, value: str | None) -> None:
+        if value is not None:
+            raise BindingSnapshotValidationError(f"{self.provenance_class} provenance must not carry {name}.")
+
+    def to_dict(self) -> dict[str, str]:
+        payload: dict[str, str] = {"provenance_class": self.provenance_class}
+        for key in ("method", "author", "reason"):
+            value = getattr(self, key)
+            if value is not None:
+                payload[key] = value
+        return payload
+
+    @classmethod
+    def from_dict(cls, payload: Mapping[str, Any]) -> SnapshotProvenance:
+        if not isinstance(payload, Mapping):
+            raise BindingSnapshotValidationError("Snapshot provenance payload must be a mapping.")
+        return cls(
+            provenance_class=str(payload.get("provenance_class", "")),
+            method=_optional_text(payload.get("method")),
+            author=_optional_text(payload.get("author")),
+            reason=_optional_text(payload.get("reason")),
+        )
+
+
+@dataclass(frozen=True, slots=True)
+class CapabilityDeltaRecord:
+    """Named capability delta recorded in a slot snapshot."""
+
+    port: str
+    contract_version: str
+    adapter_identifier: str
+    adapter_version: str
+    capability: str
+    required: bool
+    reason: str
+    effect: str
+    reference: str
+
+    def __post_init__(self) -> None:
+        for name in (
+            "port",
+            "contract_version",
+            "adapter_identifier",
+            "adapter_version",
+            "capability",
+            "reason",
+            "effect",
+            "reference",
+        ):
+            value = getattr(self, name)
+            if not isinstance(value, str) or not value.strip():
+                raise BindingSnapshotValidationError(f"Capability delta field '{name}' must be a non-empty string.")
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "port": self.port,
+            "contract_version": self.contract_version,
+            "adapter_identifier": self.adapter_identifier,
+            "adapter_version": self.adapter_version,
+            "capability": self.capability,
+            "required": self.required,
+            "reason": self.reason,
+            "effect": self.effect,
+            "reference": self.reference,
+        }
+
+    @classmethod
+    def from_dict(cls, payload: Mapping[str, Any]) -> CapabilityDeltaRecord:
+        if not isinstance(payload, Mapping):
+            raise BindingSnapshotValidationError("Capability delta payload must be a mapping.")
+        return cls(
+            port=str(payload.get("port", "")),
+            contract_version=str(payload.get("contract_version", "")),
+            adapter_identifier=str(payload.get("adapter_identifier", "")),
+            adapter_version=str(payload.get("adapter_version", "")),
+            capability=str(payload.get("capability", "")),
+            required=bool(payload.get("required", False)),
+            reason=str(payload.get("reason", "")),
+            effect=str(payload.get("effect", "")),
+            reference=str(payload.get("reference", "")),
+        )
+
+
+@dataclass(frozen=True, slots=True)
+class SlotBindingSnapshot:
+    """One immutable per-slot binding snapshot record."""
+
+    slot: str
+    contract_version: str
+    adapter_identifier: str
+    adapter_version: str
+    adapter_digest: str
+    manifest_digest: str
+    resolved_capabilities: tuple[str, ...]
+    capability_deltas: tuple[CapabilityDeltaRecord, ...]
+    model_requested_class: str | None
+    model_requested_identity: str | None
+    model_served_identity: str | None
+    model_identity_origin: str | None
+    model_identity_provenance: SnapshotProvenance
+    binding_config: Mapping[str, Any] = field(default_factory=dict)
+
+    def __post_init__(self) -> None:
+        if self.slot not in BINDING_SNAPSHOT_SLOT_VALUES:
+            raise BindingSnapshotValidationError(f"Unknown binding snapshot slot '{self.slot}'.")
+        for name in ("contract_version", "adapter_identifier", "adapter_version"):
+            value = getattr(self, name)
+            if not isinstance(value, str) or not value.strip():
+                raise BindingSnapshotValidationError(f"Slot snapshot field '{name}' must be a non-empty string.")
+        for name in ("adapter_digest", "manifest_digest"):
+            value = getattr(self, name)
+            if not isinstance(value, str) or _DIGEST_RE.fullmatch(value) is None:
+                raise BindingSnapshotValidationError(f"Slot snapshot field '{name}' must be a sha256 digest.")
+        if not isinstance(self.resolved_capabilities, tuple) or not self.resolved_capabilities:
+            raise BindingSnapshotValidationError("Slot snapshot resolved_capabilities must be a non-empty tuple.")
+        if any(not isinstance(capability, str) or not capability.strip() for capability in self.resolved_capabilities):
+            raise BindingSnapshotValidationError("Slot snapshot capabilities must be non-empty strings.")
+        if not isinstance(self.capability_deltas, tuple):
+            raise BindingSnapshotValidationError("Slot snapshot capability_deltas must be a tuple.")
+        if not isinstance(self.model_identity_provenance, SnapshotProvenance):
+            raise BindingSnapshotValidationError("Slot snapshot model_identity_provenance must be a SnapshotProvenance.")
+        if self.model_identity_provenance.provenance_class == SnapshotProvenanceClass.UNAVAILABLE.value:
+            if self.model_served_identity is not None:
+                raise BindingSnapshotValidationError("Unavailable model identity provenance must not carry a served identity.")
+        elif self.model_served_identity is None or not self.model_served_identity.strip():
+            raise BindingSnapshotValidationError("A known model identity provenance requires a served identity.")
+        if not isinstance(self.binding_config, Mapping):
+            raise BindingSnapshotValidationError("Slot snapshot binding_config must be a mapping.")
+
+    @property
+    def schema_version(self) -> str:
+        return BINDING_SNAPSHOT_SCHEMA_VERSION
+
+    def to_record(self) -> dict[str, Any]:
+        return {
+            "slot": self.slot,
+            "contract_version": self.contract_version,
+            "adapter_identifier": self.adapter_identifier,
+            "adapter_version": self.adapter_version,
+            "adapter_digest": self.adapter_digest,
+            "manifest_digest": self.manifest_digest,
+            "resolved_capabilities": list(self.resolved_capabilities),
+            "capability_deltas": [delta.to_dict() for delta in self.capability_deltas],
+            "model_requested_class": self.model_requested_class,
+            "model_requested_identity": self.model_requested_identity,
+            "model_served_identity": self.model_served_identity,
+            "model_identity_origin": self.model_identity_origin,
+            "model_identity_provenance_class": self.model_identity_provenance.provenance_class,
+            "model_identity_provenance_method": self.model_identity_provenance.method,
+            "model_identity_provenance_author": self.model_identity_provenance.author,
+            "model_identity_provenance_reason": self.model_identity_provenance.reason,
+            "binding_config": dict(self.binding_config),
+        }
+
+    @classmethod
+    def from_record(cls, row: Any) -> SlotBindingSnapshot:
+        deltas_payload = row.capability_deltas if isinstance(row.capability_deltas, list) else []
+        config = row.binding_config if isinstance(row.binding_config, Mapping) else {}
+        return cls(
+            slot=str(row.slot),
+            contract_version=str(row.contract_version),
+            adapter_identifier=str(row.adapter_identifier),
+            adapter_version=str(row.adapter_version),
+            adapter_digest=str(row.adapter_digest),
+            manifest_digest=str(row.manifest_digest),
+            resolved_capabilities=tuple(str(value) for value in (row.resolved_capabilities or [])),
+            capability_deltas=tuple(CapabilityDeltaRecord.from_dict(entry) for entry in deltas_payload),
+            model_requested_class=row.model_requested_class,
+            model_requested_identity=row.model_requested_identity,
+            model_served_identity=row.model_served_identity,
+            model_identity_origin=row.model_identity_origin,
+            model_identity_provenance=SnapshotProvenance(
+                provenance_class=str(row.model_identity_provenance_class),
+                method=row.model_identity_provenance_method,
+                author=row.model_identity_provenance_author,
+                reason=row.model_identity_provenance_reason,
+            ),
+            binding_config=dict(config),
+        )
+
+
+def validate_complete_slot_set(snapshots: tuple[SlotBindingSnapshot, ...]) -> None:
+    """Fail closed unless every closed slot is present exactly once."""
+    present = [snapshot.slot for snapshot in snapshots]
+    duplicates = sorted({slot for slot in present if present.count(slot) > 1})
+    if duplicates:
+        raise BindingSnapshotIncompleteError(f"Run binding snapshot has duplicate slots: {', '.join(duplicates)}.")
+    missing = [slot for slot in BINDING_SNAPSHOT_SLOT_VALUES if slot not in present]
+    if missing:
+        raise BindingSnapshotIncompleteError(f"Run binding snapshot is missing required slots: {', '.join(missing)}.")
+    extra = sorted(set(present) - set(BINDING_SNAPSHOT_SLOT_VALUES))
+    if extra:
+        raise BindingSnapshotIncompleteError(f"Run binding snapshot has unknown slots: {', '.join(extra)}.")
+
+
+def _optional_text(value: Any) -> str | None:
+    if value is None:
+        return None
+    return str(value)
+
+
+__all__ = [
+    "DIGEST_PATTERN",
+    "SNAPSHOT_SLOT_FIELDS",
+    "BindingSnapshotError",
+    "BindingSnapshotIncompleteError",
+    "BindingSnapshotMintRefusedError",
+    "BindingSnapshotValidationError",
+    "CapabilityDeltaRecord",
+    "SlotBindingSnapshot",
+    "SnapshotProvenance",
+    "SnapshotProvenanceClass",
+    "validate_complete_slot_set",
+]

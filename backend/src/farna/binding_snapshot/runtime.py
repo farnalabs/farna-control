@@ -1,0 +1,63 @@
+"""Run-scoped immutable binding snapshot context for dispatch."""
+
+from __future__ import annotations
+
+import uuid
+from collections.abc import Mapping
+
+from farna.binding_snapshot.schema import SlotBindingSnapshot
+
+_RUN_BINDING_SNAPSHOT: tuple[SlotBindingSnapshot, ...] | None = None
+_ACTIVE_RUN_ID: uuid.UUID | None = None
+
+
+def set_run_binding_snapshot(snapshots: tuple[SlotBindingSnapshot, ...] | None, *, run_id: uuid.UUID | None = None) -> None:
+    """Bind the immutable snapshot for the current execution context."""
+    global _RUN_BINDING_SNAPSHOT, _ACTIVE_RUN_ID
+    _RUN_BINDING_SNAPSHOT = snapshots
+    _ACTIVE_RUN_ID = run_id if snapshots is not None else None
+
+
+def get_run_binding_snapshot() -> tuple[SlotBindingSnapshot, ...] | None:
+    """Return the active run's immutable binding snapshot, if loaded."""
+    return _RUN_BINDING_SNAPSHOT
+
+
+def get_run_binding_snapshot_run_id() -> uuid.UUID | None:
+    """Return the run id the active binding snapshot belongs to."""
+    return _ACTIVE_RUN_ID
+
+
+def clear_run_binding_snapshot() -> None:
+    """Clear the run-scoped binding snapshot context."""
+    global _RUN_BINDING_SNAPSHOT, _ACTIVE_RUN_ID
+    _RUN_BINDING_SNAPSHOT = None
+    _ACTIVE_RUN_ID = None
+
+
+def slot_snapshot(slot: str) -> SlotBindingSnapshot | None:
+    """Return one active slot snapshot by slot name."""
+    snapshot = _RUN_BINDING_SNAPSHOT
+    if snapshot is None:
+        return None
+    for entry in snapshot:
+        if entry.slot == slot:
+            return entry
+    return None
+
+
+def snapshot_by_slot(snapshots: tuple[SlotBindingSnapshot, ...] | None) -> Mapping[str, SlotBindingSnapshot]:
+    """Index a slot snapshot tuple by slot name."""
+    if snapshots is None:
+        return {}
+    return {entry.slot: entry for entry in snapshots}
+
+
+__all__ = [
+    "clear_run_binding_snapshot",
+    "get_run_binding_snapshot",
+    "get_run_binding_snapshot_run_id",
+    "set_run_binding_snapshot",
+    "slot_snapshot",
+    "snapshot_by_slot",
+]

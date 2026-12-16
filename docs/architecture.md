@@ -1174,6 +1174,17 @@ package. `backend/src/farna/composition_root/execution_environment.py` is the on
 importer of the execution-environment adapter and evaluates the sandbox-test
 binding through that core decision before provisioning.
 
+
+Each run also records an immutable run binding snapshot (`backend/src/farna/binding_snapshot/`,
+table `run_binding_snapshots`, migration 0384) minted inside `create_run` before the
+first node executes: one row per closed port slot with the contract version, adapter
+identifier/version/digest, manifest digest, resolved capabilities and deltas, the model
+requested class and identity versus served identity with per-field provenance, and the
+frozen dispatch binding configuration. A BEFORE UPDATE trigger and ORM listener reject
+any update after mint. The model backend hub and the sandbox dispatch route resolve from
+the frozen snapshot (loaded or minted once for a legacy run before execution), including
+after pause and resume, so later live configuration changes cannot alter a minted run.
+
 ### Boundary exceptions
 
 An `ignore_imports` entry is a deliberate transitional seam, not a general escape hatch.
