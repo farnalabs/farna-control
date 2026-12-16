@@ -6083,20 +6083,11 @@ elements:
       - testid: assistant-only-unavailable
         type: element
         dynamic_testid: false
-      - testid: assistant-only-tab-bar
-        type: element
-        dynamic_testid: false
-      - testid: assistant-only-new-tab
-        type: button
-        dynamic_testid: false
-      - testid: assistant-only-subtab-bar
-        type: element
-        dynamic_testid: false
       - testid: assistant-only-empty
         type: element
         dynamic_testid: false
-      - testid: assistant-only-no-active
-        type: element
+      - testid: assistant-only-new-conversation
+        type: button
         dynamic_testid: false
       - testid: assistant-only-chat
         type: element
@@ -8580,13 +8571,13 @@ features:
         deferrals:
             - "In-product analytics export and scheduling administration is tracked under feat-product-analytics; a self-hosted analytics warehouse is feat-analytics scope"
     feat-assistant:
-        description: Modulo assistant configuration and skills
+        description: Modulo assistant chat, configuration and skills
         status: covered
         behaviours:
             - "[x] The assistant settings page configures providers, models, and system prompts"
             - "[x] Skills can be added, edited, and deleted with triggers"
-            - "[x] The /assistant page provides an AI assistant interface with analytics"
-            - "[x] Browser UI driving was removed in FAR-2232, and its configuration surface removed with it: the assistant advertises only the read-only get_manifest tool, and the admin assistant config carries no tool_permissions/permission_mode/allowed_page_patterns/allowed_selectors/nogo_*/auto_execute_threshold/rate-limit fields (AssistantConfig in core/assistant/config_service.py); the /admin/assistant page renders provider/model/prompt/guidance/access/context-source/skills sections only, with no Tool Permissions or Safety & Limits panel; migration 0340 deletes the leftover assistant_ui_driving feature-flag catalog row, and the obsolete en-US i18n keys are swept"
+            - "[x] The /assistant page provides a single-conversation chat interface with a New conversation action and analytics tool cards; no session tabs, conversation history drawer, skills or context-source management are rendered in the assistant chat UI"
+            - "[x] The assistant has no UI navigation or interaction tools: the stream advertises and dispatches MCP tool definitions only, and a model call for a removed navigation or browser-driving tool (get_manifest, navigate, go_back, get_url, click, fill, select, press, extract, wait) fails fast with an SSE error instead of executing. The admin assistant config carries no tool_permissions/permission_mode/allowed_page_patterns/allowed_selectors/nogo_*/auto_execute_threshold/rate-limit fields (AssistantConfig in core/assistant/config_service.py); the /admin/assistant page renders provider/model/prompt/guidance/access/context-source/skills sections only, with no Tool Permissions or Safety & Limits panel; migration 0340 deletes the leftover assistant_ui_driving feature-flag catalog row and the obsolete en-US i18n keys are swept"
             - "[x] Guidance tuning ships end to end: additional_guidance is a first-class field on the admin assistant config (AssistantConfig in core/assistant/config_service.py, GET/PUT /api/v1/admin/assistant/config in api/routes/admin_assistant.py) edited through the Additional Guidance textarea in the admin settings view and asserted on the PUT body in AdminAssistantView.spec.ts"
             - "[x] Using the assistant needs the runner org role or higher (assistant.use): chat session create/rename/delete, message append, chat streaming and personal skill and context-source changes are refused with 403 for a viewer (including the read-only demo user) while reads stay open; the UI offers a viewer no assistant panel, launcher or Analyze button, shows /assistant as needing the runner role and /settings/assistant read-only, and the admin access list no longer offers viewer. The saved access list is not enforced by any route"
     feat-runs:

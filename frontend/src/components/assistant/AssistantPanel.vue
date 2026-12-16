@@ -49,6 +49,23 @@
       </div>
       <div class="flex items-center gap-1">
         <Button
+          type="button"
+          variant="secondary-text"
+          size="xs"
+          @click="startNewConversation"
+          :title="$t('components.assistant.new_conversation')"
+          :aria-label="$t('components.assistant.new_conversation')"
+          data-testid="assistant-new-conversation"
+        >
+          <template #icon>
+            <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true" focusable="false">
+              <line x1="12" y1="5" x2="12" y2="19" />
+              <line x1="5" y1="12" x2="19" y2="12" />
+            </svg>
+          </template>
+        </Button>
+
+        <Button
           v-if="store.activeSessionId && store.messages.length > 0"
           type="button"
           variant="secondary-text"
@@ -171,54 +188,8 @@
       </button>
     </div>
     <div class="assistant-body">
-      <div class="assistant-sidebar" :class="{ open: showSidebar }">
-        <AssistantSessionDrawer
-          @close="showSidebar = false"
-          @select-session="showSidebar = false"
-        />
-      </div>
       <div class="assistant-main">
-          <StateTabs
-            v-model="activeTab"
-            class="assistant-chat-tabs"
-            :tabs="assistantTabs"
-            :ariaLabel="$t('components.assistant.AssistantPanel.assistant')"
-            id-prefix="assistant-tab"
-            testid-prefix="assistant-tab"
-            panel-id-prefix="assistant-tab-panel"
-            list-class="flex items-center border-b px-2"
-            tab-class="px-3 py-2 text-xs font-medium transition-colors motion-reduce:transition-none border-b-2"
-            active-class="text-primary-text border-primary"
-            inactive-class="border-transparent text-muted-foreground hover:text-foreground"
-          />
-          <AssistantChat
-            v-show="activeTab === 'chat'"
-            id="assistant-tab-panel-chat"
-            ref="chatRef"
-            role="tabpanel"
-            aria-labelledby="assistant-tab-chat"
-          />
-          <AssistantSkillManager
-            v-if="activeTab === 'skills'"
-            id="assistant-tab-panel-skills"
-            role="tabpanel"
-            aria-labelledby="assistant-tab-skills"
-          />
-          <div
-            v-show="activeTab === 'sessions'"
-            id="assistant-tab-panel-sessions"
-            class="flex-1 overflow-auto p-2"
-            role="tabpanel"
-            aria-labelledby="assistant-tab-sessions"
-          >
-            <AssistantSessionDrawer @select-session="activeTab = 'chat'" />
-          </div>
-          <AssistantContextSources
-            v-show="activeTab === 'sources'"
-            id="assistant-tab-panel-sources"
-            role="tabpanel"
-            aria-labelledby="assistant-tab-sources"
-          />
+        <AssistantChat ref="chatRef" />
       </div>
     </div>
 
@@ -260,12 +231,7 @@ import { useAssistantStore } from "@/composables/useAssistantStore";
 import { useAssistantContext } from "@/composables/useAssistantContext";
 import Input from "../ui/Input.vue";
 import Button from "../ui/Button.vue";
-import StateTabs from "../shared/StateTabs.vue";
-import type { StateTab } from "../shared/StateTabs.vue";
 import AssistantChat from "./AssistantChat.vue";
-import AssistantSessionDrawer from "./AssistantSessionDrawer.vue";
-import AssistantSkillManager from "./AssistantSkillManager.vue";
-import AssistantContextSources from "./AssistantContextSources.vue";
 
 const store = useAssistantStore();
 const { pageContext } = useAssistantContext();
@@ -276,18 +242,7 @@ watch(
   },
   { immediate: true },
 );
-const showSidebar = ref(false);
-// The strip is a StateTabs instance: it owns the tablist semantics, the roving
-// tabindex and the arrow-key pattern, while `list-class`/`tab-class`/
-// `active-class` keep this panel's own flush, border-bottom treatment (the
-// scoped `.assistant-tab` rules cannot reach StateTabs' inner buttons).
-const assistantTabs: StateTab[] = [
-  { id: "chat", label: "Chat" },
-  { id: "skills", label: "Skills" },
-  { id: "sessions", label: "Sessions" },
-  { id: "sources", label: "Sources" },
-];
-const activeTab = ref<string>("chat");
+const chatRef = ref<InstanceType<typeof AssistantChat> | null>(null);
 
 const editingName = ref(false)
 const editNameValue = ref('')
@@ -486,12 +441,18 @@ function stopResize() {
 async function handleNewSession() {
   try {
     const session = await store.createSession();
-    if (session) {
-      if (store.panelState !== 'closed') {
-        store.setPanelState("floating");
-      }
-      activeTab.value = "chat";
+    if (session && store.panelState !== 'closed') {
+      store.setPanelState("floating");
     }
+  } catch (e) {
+    console.error("Failed to create session:", e);
+  }
+}
+
+async function startNewConversation() {
+  try {
+    chatRef.value?.disconnect?.();
+    await store.createSession();
   } catch (e) {
     console.error("Failed to create session:", e);
   }
@@ -609,19 +570,8 @@ onUnmounted(() => {
 .assistant-body {
   @apply flex flex-1 overflow-hidden;
 }
-.assistant-sidebar {
-  @apply w-64 border-r overflow-auto shrink-0 transition-transform motion-reduce:transition-none;
-  background-color: hsl(var(--card));
-  border-color: hsl(var(--border));
-}
-.assistant-sidebar:not(.open) {
-  display: none;
-}
 .assistant-main {
   @apply flex flex-col flex-1 overflow-hidden;
-}
-.assistant-chat-tabs {
-  background-color: hsl(var(--card));
 }
 .assistant-floating-btn {
   @apply fixed bottom-6 right-6 z-50 flex items-center justify-center rounded-full shadow-lg transition-all motion-reduce:transition-none;

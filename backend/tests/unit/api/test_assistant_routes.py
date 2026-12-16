@@ -705,61 +705,53 @@ def test_run_mcp_tool_calls_reraises_http_exception() -> None:
         _collect(assistant_routes._run_mcp_tool_calls(calls, req, "http://base"))
 
 
-def test_run_manifest_calls_without_path_returns_full_manifest() -> None:
-    manifest = {
-        "routes": {"/a": {"name": "A", "testid": "a", "type": "page", "sidebar_group": "g"}},
-        "elements": {"/a": [{"testid": "create"}]},
-        "sidebar_groups": {"g": {}},
-    }
-    with patch("farna.core.manifest.get_manifest", return_value=manifest):
-        events = _collect(assistant_routes._run_manifest_calls([{"id": "t1", "name": "get_manifest", "args": {}}]))
-    assert events[0]["tool_call_id"] == "t1"
-    assert events[0]["tool_name"] == "get_manifest"
-    assert events[0]["success"] is True
-    assert events[0]["result"]["routes"]["/a"]["name"] == "A"
-    assert events[0]["result"]["sidebar_groups"] == {"g": {}}
+def test_stream_tool_events_rejects_get_manifest_tool_call() -> None:
+    ctx = _stream_ctx()
+    results: list[dict[str, Any]] = []
+    tool_calls = [{"id": "n1", "name": "get_manifest", "args": {"path": "/a"}}]
+    with pytest.raises(HTTPException) as exc_info:
+        _collect(assistant_routes._stream_tool_events(tool_calls, ctx, results))
+    assert exc_info.value.status_code == 400
+    assert "get_manifest" in str(exc_info.value.detail)
+    assert results == []
 
 
-def test_run_manifest_calls_with_path_returns_single_route() -> None:
-    manifest = {"routes": {"/a": {"name": "A"}}, "elements": {"/a": [{"testid": "create"}]}, "sidebar_groups": {}}
-    with patch("farna.core.manifest.get_manifest", return_value=manifest):
-        events = _collect(assistant_routes._run_manifest_calls([{"id": "t1", "name": "get_manifest", "args": {"path": "/a"}}]))
-    assert events[0]["tool_name"] == "get_manifest"
-    assert events[0]["result"] == {"route": {"name": "A"}, "elements": [{"testid": "create"}]}
+def test_stream_tool_events_rejects_ui_driving_tool_call() -> None:
+    ctx = _stream_ctx()
+    results: list[dict[str, Any]] = []
+    tool_calls = [{"id": "u1", "name": "click", "args": {"selector": "#save"}}]
+    with pytest.raises(HTTPException) as exc_info:
+        _collect(assistant_routes._stream_tool_events(tool_calls, ctx, results))
+    assert exc_info.value.status_code == 400
+    assert "click" in str(exc_info.value.detail)
+    assert results == []
 
 
-def test_get_all_tool_definitions_includes_navigation_by_default() -> None:
+def test_get_all_tool_definitions_returns_only_mcp_tools() -> None:
     mcp_tools = [{"type": "function", "function": {"name": "mcp_tool", "parameters": {}}}]
     with patch("farna.api.routes.assistant.get_mcp_tool_definitions", return_value=mcp_tools):
         tools = assistant_routes._get_all_tool_definitions()
 
     names = [tool["function"]["name"] for tool in tools]
-    assert names == ["get_manifest", "mcp_tool"]
-    get_manifest = next(tool for tool in tools if tool["function"]["name"] == "get_manifest")
-    assert get_manifest["function"]["parameters"]["properties"]["path"]["type"] == "string"
+    assert names == ["mcp_tool"]
+    assert not set(names) & assistant_routes.REMOVED_TOOL_NAMES
 
 
-def test_get_all_tool_definitions_excludes_navigation_when_disabled() -> None:
-    mcp_tools = [{"type": "function", "function": {"name": "mcp_tool", "parameters": {}}}]
-    with patch("farna.api.routes.assistant.get_mcp_tool_definitions", return_value=mcp_tools):
-        tools = assistant_routes._get_all_tool_definitions(include_navigation=False)
-
-    assert [tool["function"]["name"] for tool in tools] == ["mcp_tool"]
+def test_removed_tool_names_cover_navigation_and_ui_driving() -> None:
+    assert {"get_manifest", "navigate", "go_back", "get_url"} <= assistant_routes.REMOVED_TOOL_NAMES
+    assert {"click", "fill", "select", "press", "extract", "wait"} <= assistant_routes.REMOVED_TOOL_NAMES
 
 
-def test_stream_tool_events_splits_navigation_from_mcp() -> None:
+def test_stream_tool_events_dispatches_mcp_tool_calls() -> None:
     ctx = _stream_ctx()
-    manifest = {"routes": {"/a": {"name": "A"}}, "elements": {}, "sidebar_groups": {}}
-    tool_calls = [
-        {"id": "n1", "name": "get_manifest", "args": {"path": "/a"}},
-        {"id": "m1", "name": "search", "args": {}},
-    ]
+    tool_calls = [{"id": "m1", "name": "search", "args": {}}]
     results: list[dict[str, Any]] = []
-    with patch("farna.core.manifest.get_manifest", return_value=manifest):
-        events = _collect(assistant_routes._stream_tool_events(tool_calls, ctx, results))
-    assert len(events) == 2
-    assert len(results) == 2
-    assert all(event.startswith("event: tool_call") for event in events)
+    events = _collect(assistant_routes._stream_tool_events(tool_calls, ctx, results))
+    assert len(events) == 1
+    assert len(results) == 1
+    assert events[0].startswith("event: tool_call")
+    assert results[0]["tool_name"] == "search"
+    assert results[0]["success"] is False
 
 
 def test_save_and_add_assistant_messages() -> None:
@@ -1382,26 +1374,24 @@ def test_build_stream_tools_param_returns_none_when_no_tools() -> None:
     """_build_stream_tools_param returns None when backend doesn't support tools."""
     backend = MagicMock()
     backend.supports_tools = False
-    ctx = _stream_ctx()
-    result = asyncio.run(assistant_routes._build_stream_tools_param(backend, ctx))
+    result = asyncio.run(assistant_routes._build_stream_tools_param(backend))
     assert result is None
 
 
 def test_build_stream_tools_param_returns_tools_when_supported() -> None:
-    """_build_stream_tools_param returns tool definitions when backend supports tools."""
+    """_build_stream_tools_param returns MCP tool definitions when backend supports tools."""
     backend = MagicMock()
     backend.supports_tools = True
-    ctx = _stream_ctx()
     mcp_tools = [{"type": "function", "function": {"name": "mcp_tool", "parameters": {}}}]
     with (
         patch("farna.api.routes.assistant.build_tool_registry", new_callable=AsyncMock),
         patch("farna.api.routes.assistant.get_mcp_tool_definitions", return_value=mcp_tools),
     ):
-        result = asyncio.run(assistant_routes._build_stream_tools_param(backend, ctx))
+        result = asyncio.run(assistant_routes._build_stream_tools_param(backend))
     assert result is not None
     names = [tool["function"]["name"] for tool in result]
-    assert "get_manifest" in names
-    assert "mcp_tool" in names
+    assert names == ["mcp_tool"]
+    assert "get_manifest" not in names
 
 
 def test_accumulate_one_tool_call_new_index_sets_id_and_name() -> None:
