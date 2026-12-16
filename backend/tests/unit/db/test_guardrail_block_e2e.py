@@ -29,6 +29,7 @@ from farna.db.crud.run import create_run
 from farna.db.models.account import Account
 from farna.db.models.audit_event import AuditChainHead, AuditEvent
 from farna.db.models.base import Base
+from farna.db.models.connector_instance import ConnectorInstance
 from farna.db.models.environment_profile import EnvironmentProfile
 from farna.db.models.eval import Eval
 from farna.db.models.eval_result import EvalResult
@@ -65,6 +66,7 @@ _TABLES: list[Table] = cast(
         AuditEvent.__table__,
         AuditChainHead.__table__,
         EnvironmentProfile.__table__,
+        ConnectorInstance.__table__,
         RunNodeOutput.__table__,
         SystemConfig.__table__,
         ObservationCapture.__table__,

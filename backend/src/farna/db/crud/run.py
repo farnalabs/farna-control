@@ -2566,6 +2566,7 @@ async def create_run(
         graph_json=graph_json,
         model_backend_pins_json=model_backend_pins_json,
         environment_profile_id=environment_profile_id,
+        variant_config_snapshot=opts.variant_config_snapshot,
     )
     await _finalise_created_run(
         session,

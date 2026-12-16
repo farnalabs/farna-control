@@ -25,6 +25,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
 
 from farna.db.crud.run import create_run, graph_contains_dispatch
 from farna.db.models.base import Base
+from farna.db.models.connector_instance import ConnectorInstance
 from farna.db.models.eval import Eval
 from farna.db.models.journey import Journey
 from farna.db.models.observation_capture import ObservationCapture
@@ -61,6 +62,7 @@ _TABLES: list[Table] = cast(
         Team.__table__,
         Run.__table__,
         PipelineSnapshot.__table__,
+        ConnectorInstance.__table__,
         Journey.__table__,
         VariantGroup.__table__,
         Eval.__table__,

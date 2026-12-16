@@ -16,6 +16,7 @@ from typing import Any
 
 from farna.binding_slots import BINDING_SNAPSHOT_SLOT_VALUES
 from farna.binding_snapshot.schema import (
+    MODEL_IDENTITY_PROVENANCE_FIELDS,
     CapabilityDeltaRecord,
     SlotBindingSnapshot,
     SnapshotProvenance,
@@ -23,10 +24,46 @@ from farna.binding_snapshot.schema import (
     validate_complete_slot_set,
 )
 from farna.port_contracts import CURRENT_CONTRACT_VERSION, Port, port_contract
+from farna.ports.execution_environment import (
+    CAPABILITY_WORKSPACE_CREATE,
+    CAPABILITY_WORKSPACE_EXEC,
+    CAPABILITY_WORKSPACE_FILE_READ,
+    CAPABILITY_WORKSPACE_FILE_WRITE,
+    CAPABILITY_WORKSPACE_TEARDOWN,
+)
 
-MODEL_IDENTITY_PROVENANCE_METHOD = "binding_snapshot.mint_model_endpoint"
-MODEL_IDENTITY_UNAVAILABLE_REASON = "no model endpoint identity is pinned for this run"
+MODEL_REQUESTED_CLASSES_PROVENANCE_METHOD = "run_snapshot.graph_json.nodes.model_class"
+MODEL_REQUESTED_IDENTITIES_PROVENANCE_METHOD = "run_snapshot.graph_json_model_backend_pins_and_rows"
+MODEL_IDENTITY_ORIGINS_PROVENANCE_METHOD = "run_snapshot.node_model_origin_or_pin_source"
+MODEL_SERVED_IDENTITY_UNAVAILABLE_REASON = "served model identity is observed only from a model call; none has occurred at mint"
+MODEL_REQUESTED_CLASSES_UNAVAILABLE_REASON = "no graph node declares a model_class for this run"
+MODEL_REQUESTED_IDENTITIES_UNAVAILABLE_REASON = "no model identity is pinned or resolved for this run"
+MODEL_IDENTITY_ORIGINS_UNAVAILABLE_REASON = "no model identity origin is recorded for this run"
 NON_MODEL_SLOT_PROVENANCE_REASON = "slot is not the model endpoint binding"
+
+_EXECUTION_ENVIRONMENT_REQUIRED_CAPABILITIES: frozenset[str] = frozenset(
+    {
+        CAPABILITY_WORKSPACE_CREATE,
+        CAPABILITY_WORKSPACE_EXEC,
+        CAPABILITY_WORKSPACE_FILE_READ,
+        CAPABILITY_WORKSPACE_FILE_WRITE,
+        CAPABILITY_WORKSPACE_TEARDOWN,
+    }
+)
+_MODEL_ENDPOINT_REQUIRED_CAPABILITIES: frozenset[str] = frozenset({"completion.invoke"})
+# ModelBackendBase guarantees invoke(), stream(), health_check() on every
+# concrete model-endpoint adapter. Capabilities beyond that interface
+# (native/structured output, embeddings, model listing, usage reporting) are
+# not universally declared by a ModelBackend row and are recorded as deltas
+# rather than claimed here.
+_MODEL_ENDPOINT_CONCRETE_CAPABILITIES: frozenset[str] = frozenset(
+    {
+        "completion.invoke",
+        "completion.stream",
+        "health.probe",
+    }
+)
+_CAPABILITY_DELTA_REASON_NOT_DECLARED = "not_declared"
 
 EXECUTION_ENVIRONMENT_ADAPTER_VERSION = "1"
 MODEL_ENDPOINT_ADAPTER_VERSION = "1"
@@ -217,11 +254,70 @@ def _manifest_with_adapter(
     identifier: str,
     version: str,
     digest: str,
+    supported_capabilities: tuple[str, ...],
+    required_capabilities: frozenset[str],
 ) -> SlotManifest:
     payload = reference_manifest_payload(port)
     payload["adapter"] = {"identifier": identifier, "version": version, "digest": digest}
+    supported = set(supported_capabilities)
+    payload["required_capabilities"] = sorted(supported & set(required_capabilities))
+    payload["optional_capabilities"] = sorted(supported - set(required_capabilities))
     payload["proof_references"] = []
     return slot_manifest_from_payload(payload)
+
+
+def _capability_deltas(
+    port: Port,
+    *,
+    adapter_identifier: str,
+    adapter_version: str,
+    resolved_capabilities: tuple[str, ...],
+    required_capabilities: frozenset[str],
+    reference: str,
+) -> tuple[CapabilityDeltaRecord, ...]:
+    contract = port_contract(port)
+    resolved = set(resolved_capabilities)
+    deltas: list[CapabilityDeltaRecord] = []
+    for capability in sorted(contract.capabilities - resolved):
+        required = capability in required_capabilities
+        effect = (
+            f"Required capability '{capability}' is not provided by bound adapter '{adapter_identifier}'; the binding is degraded and fails closed where it is required."
+            if required
+            else f"Optional capability '{capability}' is not provided by bound adapter '{adapter_identifier}'; the run degrades without it."
+        )
+        deltas.append(
+            CapabilityDeltaRecord(
+                port=port.value,
+                contract_version=contract.contract_version,
+                adapter_identifier=adapter_identifier,
+                adapter_version=adapter_version,
+                capability=capability,
+                required=required,
+                reason=_CAPABILITY_DELTA_REASON_NOT_DECLARED,
+                effect=effect,
+                reference=reference,
+            )
+        )
+    return tuple(deltas)
+
+
+def _resolved_execution_environment_capabilities() -> tuple[str, ...]:
+    """Capabilities the concrete execution-environment adapter guarantees.
+
+    The concrete ``RuntimeProvider`` interface implements the baseline
+    workspace lifecycle/exec/file capabilities for every provider; optional
+    capabilities (log tail, isolation, egress mediation) are provider-specific
+    overrides and are NOT claimed by the concrete adapter snapshot. The bound
+    environment profile's ``capabilities_json`` is a separate environment
+    requirement vocabulary (e.g. git/docker/network), not this port-contract
+    capability set.
+    """
+    return tuple(sorted(_EXECUTION_ENVIRONMENT_REQUIRED_CAPABILITIES))
+
+
+def _resolved_model_endpoint_capabilities() -> tuple[str, ...]:
+    vocabulary = port_contract(Port.MODEL_ENDPOINT).capabilities
+    return tuple(sorted(_MODEL_ENDPOINT_CONCRETE_CAPABILITIES & vocabulary))
 
 
 def _snapshot_for_manifest(
@@ -240,10 +336,10 @@ def _snapshot_for_manifest(
         manifest_digest=manifest.manifest_digest,
         resolved_capabilities=manifest.supported_capabilities,
         capability_deltas=capability_deltas,
-        model_requested_class=model_fields["requested_class"],
-        model_requested_identity=model_fields["requested_identity"],
-        model_served_identity=model_fields["served_identity"],
-        model_identity_origin=model_fields["origin"],
+        model_requested_classes=model_fields["requested_classes"],
+        model_requested_identities=model_fields["requested_identities"],
+        model_served_identities=model_fields["served_identities"],
+        model_identity_origins=model_fields["origins"],
         model_identity_provenance=model_fields["provenance"],
         binding_config=dict(binding_config),
     )
@@ -251,14 +347,17 @@ def _snapshot_for_manifest(
 
 def _unavailable_model_fields(*, reason: str) -> dict[str, Any]:
     return {
-        "requested_class": None,
-        "requested_identity": None,
-        "served_identity": None,
-        "origin": None,
-        "provenance": SnapshotProvenance(
-            provenance_class=SnapshotProvenanceClass.UNAVAILABLE.value,
-            reason=reason,
-        ),
+        "requested_classes": (),
+        "requested_identities": (),
+        "served_identities": (),
+        "origins": (),
+        "provenance": {
+            field_name: SnapshotProvenance(
+                provenance_class=SnapshotProvenanceClass.UNAVAILABLE.value,
+                reason=reason,
+            )
+            for field_name in MODEL_IDENTITY_PROVENANCE_FIELDS
+        },
     }
 
 
@@ -267,6 +366,7 @@ def _model_fields(
     graph_json: Any,
     model_backend_pins_json: Any,
     model_backend_lookup: Mapping[str, Mapping[str, Any]],
+    extra_model_backend_ids: tuple[str, ...] = (),
 ) -> tuple[dict[str, Any], list[dict[str, Any]], set[str]]:
     requested_classes: set[str] = set()
     origins: set[str] = set()
@@ -290,6 +390,10 @@ def _model_fields(
                 raw_backend = node.get("model_backend_id")
                 if isinstance(raw_backend, str) and raw_backend.strip():
                     backend_ids.add(raw_backend.strip())
+    for raw_backend in extra_model_backend_ids:
+        if isinstance(raw_backend, str) and raw_backend.strip():
+            backend_ids.add(raw_backend.strip())
+    requested_backend_ids = set(backend_ids)
     model_ids: set[str] = set()
     pins_by_backend: dict[str, dict[str, Any]] = {}
     if isinstance(model_backend_pins_json, list):
@@ -306,42 +410,89 @@ def _model_fields(
                 pin_entry = pins_by_backend.setdefault(backend_id.strip(), {})
                 if isinstance(model_id, str) and model_id.strip():
                     pin_entry["model_id"] = model_id.strip()
-    frozen_backends: list[dict[str, Any]] = []
-    for backend_id in sorted(backend_ids):
+    frozen_by_id: dict[str, dict[str, Any]] = {}
+    pending_backend_ids = sorted(backend_ids)
+    while pending_backend_ids:
+        backend_id = pending_backend_ids.pop(0)
+        if backend_id in frozen_by_id:
+            continue
         lookup = dict(model_backend_lookup.get(backend_id) or {})
         pin = pins_by_backend.get(backend_id, {})
+        fallback_ids = [str(value) for value in (lookup.get("fallback_backend_ids") or []) if str(value).strip()]
         entry: dict[str, Any] = {
             "model_backend_id": backend_id,
-            "fallback_backend_ids": list(lookup.get("fallback_backend_ids") or []),
+            "fallback_backend_ids": fallback_ids,
         }
         model_id = lookup.get("model_id") or pin.get("model_id")
         if isinstance(model_id, str) and model_id.strip():
             entry["model_id"] = model_id.strip()
-            model_ids.add(model_id.strip())
+            if backend_id in requested_backend_ids:
+                model_ids.add(model_id.strip())
         if isinstance(lookup.get("provider"), str) and lookup["provider"].strip():
             entry["provider"] = lookup["provider"].strip()
         if isinstance(lookup.get("default_params"), Mapping):
             entry["default_params"] = dict(lookup["default_params"])
-        frozen_backends.append(entry)
+        frozen_by_id[backend_id] = entry
+        for fallback_id in fallback_ids:
+            if fallback_id not in frozen_by_id and fallback_id not in pending_backend_ids:
+                pending_backend_ids.append(fallback_id)
+    frozen_backends = [frozen_by_id[backend_id] for backend_id in sorted(frozen_by_id)]
     model_ids.update(resolved_models)
-    requested_class = _joined(sorted(requested_classes)) if requested_classes else None
-    requested_identity = _joined(sorted(model_ids)) if model_ids else None
-    if requested_identity is None:
-        return (
-            _unavailable_model_fields(reason=MODEL_IDENTITY_UNAVAILABLE_REASON),
-            frozen_backends,
-            backend_ids,
-        )
-    origin = _joined(sorted(origins)) if origins else ("model_backend_pin" if pins_by_backend else "graph_resolved_model")
-    fields = {
-        "requested_class": requested_class,
-        "requested_identity": requested_identity,
-        "served_identity": requested_identity,
-        "origin": origin,
-        "provenance": SnapshotProvenance(
-            provenance_class=SnapshotProvenanceClass.DERIVED.value,
-            method=MODEL_IDENTITY_PROVENANCE_METHOD,
+    requested_classes_tuple = tuple(sorted(requested_classes))
+    requested_identities_tuple = tuple(sorted(model_ids))
+    if origins:
+        origins_tuple = tuple(sorted(origins))
+    elif pins_by_backend:
+        origins_tuple = ("model_backend_pin",)
+    elif requested_identities_tuple:
+        origins_tuple = ("graph_resolved_model",)
+    else:
+        origins_tuple = ()
+    provenance: dict[str, SnapshotProvenance] = {
+        "model_requested_classes": (
+            SnapshotProvenance(
+                provenance_class=SnapshotProvenanceClass.DERIVED.value,
+                method=MODEL_REQUESTED_CLASSES_PROVENANCE_METHOD,
+            )
+            if requested_classes_tuple
+            else SnapshotProvenance(
+                provenance_class=SnapshotProvenanceClass.UNAVAILABLE.value,
+                reason=MODEL_REQUESTED_CLASSES_UNAVAILABLE_REASON,
+            )
         ),
+        "model_requested_identities": (
+            SnapshotProvenance(
+                provenance_class=SnapshotProvenanceClass.DERIVED.value,
+                method=MODEL_REQUESTED_IDENTITIES_PROVENANCE_METHOD,
+            )
+            if requested_identities_tuple
+            else SnapshotProvenance(
+                provenance_class=SnapshotProvenanceClass.UNAVAILABLE.value,
+                reason=MODEL_REQUESTED_IDENTITIES_UNAVAILABLE_REASON,
+            )
+        ),
+        "model_served_identities": SnapshotProvenance(
+            provenance_class=SnapshotProvenanceClass.UNAVAILABLE.value,
+            reason=MODEL_SERVED_IDENTITY_UNAVAILABLE_REASON,
+        ),
+        "model_identity_origins": (
+            SnapshotProvenance(
+                provenance_class=SnapshotProvenanceClass.DERIVED.value,
+                method=MODEL_IDENTITY_ORIGINS_PROVENANCE_METHOD,
+            )
+            if origins_tuple
+            else SnapshotProvenance(
+                provenance_class=SnapshotProvenanceClass.UNAVAILABLE.value,
+                reason=MODEL_IDENTITY_ORIGINS_UNAVAILABLE_REASON,
+            )
+        ),
+    }
+    fields = {
+        "requested_classes": requested_classes_tuple,
+        "requested_identities": requested_identities_tuple,
+        "served_identities": (),
+        "origins": origins_tuple,
+        "provenance": provenance,
     }
     return fields, frozen_backends, backend_ids
 
@@ -352,6 +503,9 @@ def build_slot_snapshots(
     model_backend_pins_json: Any = None,
     environment_profile: Any | None = None,
     model_backend_lookup: Mapping[str, Mapping[str, Any]] | None = None,
+    extra_model_backend_ids: tuple[str, ...] = (),
+    conformance_agents: tuple[Mapping[str, Any], ...] = (),
+    conformance_connectors: tuple[Mapping[str, Any], ...] = (),
 ) -> tuple[SlotBindingSnapshot, ...]:
     """Build every closed slot snapshot for a run's mint before any node executes."""
     frozen_profile = FrozenEnvironmentProfile.from_profile(environment_profile) if environment_profile is not None else None
@@ -359,7 +513,10 @@ def build_slot_snapshots(
         graph_json=graph_json,
         model_backend_pins_json=model_backend_pins_json,
         model_backend_lookup=model_backend_lookup or {},
+        extra_model_backend_ids=extra_model_backend_ids,
     )
+    frozen_agents = [dict(entry) for entry in conformance_agents]
+    frozen_connectors = [dict(entry) for entry in conformance_connectors]
     base_manifests = base_cell_slot_manifests()
     snapshots: list[SlotBindingSnapshot] = []
     for slot in BINDING_SNAPSHOT_SLOT_VALUES:
@@ -367,43 +524,77 @@ def build_slot_snapshots(
             provider_type = frozen_profile.provider_type.strip().lower() or "unknown"
             identifier = f"execution_environment/{provider_type}"
             digest = adapter_digest(identifier, EXECUTION_ENVIRONMENT_ADAPTER_VERSION)
+            resolved_capabilities = _resolved_execution_environment_capabilities()
             manifest = _manifest_with_adapter(
                 Port.EXECUTION_ENVIRONMENT,
                 identifier=identifier,
                 version=EXECUTION_ENVIRONMENT_ADAPTER_VERSION,
                 digest=digest,
+                supported_capabilities=resolved_capabilities,
+                required_capabilities=_EXECUTION_ENVIRONMENT_REQUIRED_CAPABILITIES,
+            )
+            deltas = _capability_deltas(
+                Port.EXECUTION_ENVIRONMENT,
+                adapter_identifier=identifier,
+                adapter_version=EXECUTION_ENVIRONMENT_ADAPTER_VERSION,
+                resolved_capabilities=manifest.supported_capabilities,
+                required_capabilities=_EXECUTION_ENVIRONMENT_REQUIRED_CAPABILITIES,
+                reference=f"binding_snapshot.execution_environment:{frozen_profile.id or provider_type}",
             )
             snapshots.append(
                 _snapshot_for_manifest(
                     manifest,
                     model_fields=_unavailable_model_fields(reason=NON_MODEL_SLOT_PROVENANCE_REASON),
-                    binding_config={"environment_profile": frozen_profile.to_binding_config()},
+                    binding_config={
+                        "environment_profile": frozen_profile.to_binding_config(),
+                        "conformance_agents": frozen_agents,
+                        "conformance_connectors": frozen_connectors,
+                    },
+                    capability_deltas=deltas,
                 )
             )
             continue
-        if slot == Port.MODEL_ENDPOINT.value and (model_fields["served_identity"] is not None or frozen_backends):
+        if slot == Port.MODEL_ENDPOINT.value and (model_fields["requested_identities"] or frozen_backends):
             providers = sorted({str(entry.get("provider")) for entry in frozen_backends if isinstance(entry.get("provider"), str) and entry.get("provider")})
             identifier = "model_endpoint" + (f"/{_joined(providers)}" if providers else "")
             digest = adapter_digest(identifier, MODEL_ENDPOINT_ADAPTER_VERSION)
+            resolved_capabilities = _resolved_model_endpoint_capabilities()
             manifest = _manifest_with_adapter(
                 Port.MODEL_ENDPOINT,
                 identifier=identifier,
                 version=MODEL_ENDPOINT_ADAPTER_VERSION,
                 digest=digest,
+                supported_capabilities=resolved_capabilities,
+                required_capabilities=_MODEL_ENDPOINT_REQUIRED_CAPABILITIES,
+            )
+            deltas = _capability_deltas(
+                Port.MODEL_ENDPOINT,
+                adapter_identifier=identifier,
+                adapter_version=MODEL_ENDPOINT_ADAPTER_VERSION,
+                resolved_capabilities=manifest.supported_capabilities,
+                required_capabilities=_MODEL_ENDPOINT_REQUIRED_CAPABILITIES,
+                reference="binding_snapshot.model_endpoint",
             )
             snapshots.append(
                 _snapshot_for_manifest(
                     manifest,
                     model_fields=model_fields,
                     binding_config={"model_backends": frozen_backends},
+                    capability_deltas=deltas,
                 )
             )
             continue
         manifest = base_manifests[slot]
         model_slot_fields = model_fields if slot == Port.MODEL_ENDPOINT.value else _unavailable_model_fields(reason=NON_MODEL_SLOT_PROVENANCE_REASON)
-        binding_config = {"model_backends": frozen_backends, "environment_profile": None} if slot in {Port.MODEL_ENDPOINT.value, Port.EXECUTION_ENVIRONMENT.value} else {}
-        if slot == Port.EXECUTION_ENVIRONMENT.value:
-            binding_config = {"environment_profile": None}
+        binding_config: dict[str, Any] = {}
+        if slot == Port.MODEL_ENDPOINT.value:
+            binding_config = {"model_backends": frozen_backends, "environment_profile": None}
+        elif slot == Port.EXECUTION_ENVIRONMENT.value:
+            binding_config = {
+                "environment_profile": None,
+                "conformance_agents": frozen_agents,
+                "conformance_connectors": frozen_connectors,
+            }
         snapshots.append(
             _snapshot_for_manifest(
                 manifest,
@@ -485,7 +676,9 @@ def _joined(values: list[str]) -> str:
 __all__ = [
     "EXECUTION_ENVIRONMENT_ADAPTER_VERSION",
     "MODEL_ENDPOINT_ADAPTER_VERSION",
-    "MODEL_IDENTITY_PROVENANCE_METHOD",
+    "MODEL_IDENTITY_ORIGINS_PROVENANCE_METHOD",
+    "MODEL_REQUESTED_CLASSES_PROVENANCE_METHOD",
+    "MODEL_REQUESTED_IDENTITIES_PROVENANCE_METHOD",
     "FrozenEnvironmentProfile",
     "Port",
     "SlotManifest",

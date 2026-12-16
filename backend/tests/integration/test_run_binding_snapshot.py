@@ -59,6 +59,7 @@ async def _seed_pipeline_and_profile(
     account_id: uuid.UUID,
     *,
     provider_type: str | None,
+    profile_capabilities: list[str] | None = None,
 ) -> tuple[uuid.UUID, uuid.UUID | None]:
     pipeline_id = uuid.uuid4()
     profile_id: uuid.UUID | None = None
@@ -80,7 +81,7 @@ async def _seed_pipeline_and_profile(
                     "INSERT INTO environment_profiles (id, organisation_id, name, provider_type, image_ref, "
                     "capabilities_json, config_json, network_policy, initialisation_strategy, secret_refs_json, "
                     "persistence_policy, status, account_id, visibility) VALUES (:id, :oid, :name, :pt, "
-                    "'python:3.12-slim', '[]'::json, '{}'::json, 'outbound', 'git_clone', '[]'::json, "
+                    "'python:3.12-slim', CAST(:caps AS json), '{}'::json, 'outbound', 'git_clone', '[]'::json, "
                     "'ephemeral', 'active', :aid, 'org')"
                 ),
                 {
@@ -89,6 +90,7 @@ async def _seed_pipeline_and_profile(
                     "aid": str(account_id),
                     "name": f"SnapProfile {profile_id.hex[:6]}",
                     "pt": provider_type,
+                    "caps": json.dumps(profile_capabilities or []),
                 },
             )
     return pipeline_id, profile_id
@@ -282,9 +284,9 @@ async def test_base_cell_run_snapshots_every_slot_and_rejects_update(db_engine: 
                     await session.execute(
                         text(
                             "SELECT slot, contract_version, adapter_identifier, adapter_version, adapter_digest, "
-                            "manifest_digest, resolved_capabilities, capability_deltas, model_requested_class, "
-                            "model_requested_identity, model_served_identity, model_identity_provenance_class, "
-                            "binding_config FROM run_binding_snapshots WHERE run_id = :rid"
+                            "manifest_digest, resolved_capabilities, capability_deltas, model_requested_classes, "
+                            "model_requested_identities, model_served_identities, model_identity_origins, "
+                            "model_identity_provenance, binding_config FROM run_binding_snapshots WHERE run_id = :rid"
                         ),
                         {"rid": str(run_id)},
                     )
@@ -309,16 +311,42 @@ async def test_base_cell_run_snapshots_every_slot_and_rejects_update(db_engine: 
             assert row["manifest_digest"].startswith("sha256:")
             assert row["resolved_capabilities"]
             assert isinstance(row["capability_deltas"], list)
-            assert row["model_identity_provenance_class"]
+            assert set(row["model_identity_provenance"]) == {
+                "model_requested_classes",
+                "model_requested_identities",
+                "model_served_identities",
+                "model_identity_origins",
+            }
             assert isinstance(row["binding_config"], dict)
         model_row = next(row for row in rows if row["slot"] == "model_endpoint")
-        assert model_row["model_requested_class"] == "builder"
-        assert model_row["model_requested_identity"] == "planner-model"
-        assert model_row["model_served_identity"] == "planner-model"
-        assert model_row["model_identity_provenance_class"] == "derived"
+        assert model_row["model_requested_classes"] == ["builder"]
+        assert model_row["model_requested_identities"] == ["planner-model"]
+        assert not model_row["model_served_identities"]
+        assert model_row["model_identity_origins"] == ["node_model_class"]
+        assert model_row["model_identity_provenance"]["model_requested_classes"]["provenance_class"] == "derived"
+        assert model_row["model_identity_provenance"]["model_served_identities"]["provenance_class"] == "unavailable"
+        assert model_row["resolved_capabilities"] == ["completion.invoke", "completion.stream", "health.probe"]
+        assert {delta["capability"] for delta in model_row["capability_deltas"]} == {
+            "completion.structured",
+            "embeddings.create",
+            "model.list",
+            "usage.report",
+        }
         execution_row = next(row for row in rows if row["slot"] == "execution_environment")
         assert execution_row["adapter_identifier"] == "execution_environment/e2b"
         assert execution_row["binding_config"]["environment_profile"]["provider_type"] == "e2b"
+        assert execution_row["resolved_capabilities"] == [
+            "workspace.create",
+            "workspace.exec",
+            "workspace.file.read",
+            "workspace.file.write",
+            "workspace.teardown",
+        ]
+        assert {delta["capability"] for delta in execution_row["capability_deltas"]} == {
+            "egress.mediate",
+            "isolation.enforce",
+            "log.tail",
+        }
 
         async with db_engine.connect() as conn:
             row_id = (await conn.execute(text("SELECT id FROM run_binding_snapshots WHERE run_id = :rid LIMIT 1"), {"rid": str(run_id)})).scalar_one()
@@ -382,6 +410,7 @@ async def test_paused_run_resume_uses_frozen_model_identity_after_live_change(
         snapshot_id,
         input_payload={"name": "World"},
     )
+    added_backend_id: uuid.UUID | None = None
     try:
         claim_token = await pe.claim_run_async(db_engine, str(run_id), str(org_id))
         assert claim_token is not None
@@ -415,9 +444,16 @@ async def test_paused_run_resume_uses_frozen_model_identity_after_live_change(
                 },
             )
             await conn.commit()
+        added_backend_id = await _seed_model_backend(
+            db_engine,
+            org_id,
+            account_id,
+            model_id="added-live-model",
+            fixture_map={"Hello World": json.dumps({"greeting": "injected"})},
+        )
         async with db_engine.begin() as conn:
             await conn.execute(
-                text("UPDATE model_backends SET model_id = 'changed-live-model', default_params = '{}'::json WHERE id = :id"),
+                text("UPDATE model_backends SET model_id = 'changed-live-model', status = 'disabled', default_params = '{}'::json WHERE id = :id"),
                 {"id": str(backend_id)},
             )
         outcome = await pe.resume_run(
@@ -429,9 +465,13 @@ async def test_paused_run_resume_uses_frozen_model_identity_after_live_change(
         assert outcome.get("status") == "complete"
         assert "snapshot-model" in recorded_model_ids
         assert "changed-live-model" not in recorded_model_ids
+        assert "added-live-model" not in recorded_model_ids
     finally:
         set_model_backend_hub(None)
         clear_run_binding_snapshot()
+        if added_backend_id is not None:
+            async with db_engine.begin() as conn:
+                await conn.execute(text("DELETE FROM model_backends WHERE id = :id"), {"id": str(added_backend_id)})
         await _cleanup(db_engine, org_id, account_id, pipeline_id, snapshot_id, profile_id, backend_id)
 
 
@@ -490,3 +530,167 @@ async def test_paused_run_resume_sandbox_dispatch_uses_frozen_profile_after_live
         node_runner._conformance_ctx_cv.set(None)
         clear_run_binding_snapshot()
         await _cleanup(db_engine, org_id, account_id, pipeline_id, snapshot_id, profile_id, None)
+
+
+async def test_paused_run_conformance_uses_frozen_snapshot_after_live_profile_changes(
+    db_engine: AsyncEngine,
+) -> None:
+    """Live environment-profile changes after mint do not alter conformance decisions."""
+    from farna.core.eval_engine import EvalDefinition, EvalType
+    from farna.core.guardrails.conformance import check_node_start
+
+    org_id, account_id = await _seed_org_account(db_engine)
+    pipeline_id, profile_id = await _seed_pipeline_and_profile(
+        db_engine,
+        org_id,
+        account_id,
+        provider_type="e2b",
+        profile_capabilities=["docker"],
+    )
+    assert profile_id is not None
+    snapshot_id = await _seed_snapshot(
+        db_engine,
+        org_id,
+        pipeline_id,
+        {"nodes": [], "edges": []},
+        environment_profile_id=profile_id,
+    )
+    run_id = await _create_minted_run(
+        db_engine,
+        org_id,
+        account_id,
+        pipeline_id,
+        snapshot_id,
+        input_payload={},
+    )
+
+    def _guardrail(name: str, capabilities: list[str]) -> EvalDefinition:
+        return EvalDefinition(
+            id=uuid.uuid4(),
+            org_id=org_id,
+            pipeline_id=pipeline_id,
+            name=name,
+            eval_type=EvalType.GUARDRAIL,
+            config={"action": "block", "interception_point": "input", "required_capabilities": capabilities},
+            failure_behaviour="block",
+        )
+
+    factory = async_sessionmaker(db_engine, expire_on_commit=False)
+    try:
+        before = await check_node_start(
+            factory,
+            org_id=org_id,
+            pipeline_id=pipeline_id,
+            node_id="n1",
+            connector_instance_ids=[],
+            environment_profile_id=profile_id,
+            agent_id=None,
+            claimed_guardrails=[_guardrail("g-docker", ["docker"])],
+            run_id=run_id,
+        )
+        assert before.blocked is False
+        assert before.state == "present"
+
+        async with db_engine.begin() as conn:
+            await conn.execute(
+                text("UPDATE environment_profiles SET capabilities_json = '[]'::json, status = 'inactive' WHERE id = :id"),
+                {"id": str(profile_id)},
+            )
+        after_live_removal = await check_node_start(
+            factory,
+            org_id=org_id,
+            pipeline_id=pipeline_id,
+            node_id="n1",
+            connector_instance_ids=[],
+            environment_profile_id=profile_id,
+            agent_id=None,
+            claimed_guardrails=[_guardrail("g-docker", ["docker"])],
+            run_id=run_id,
+        )
+        assert after_live_removal.blocked is False
+        assert after_live_removal.state == "present"
+
+        async with db_engine.begin() as conn:
+            await conn.execute(
+                text("UPDATE environment_profiles SET capabilities_json = '[\"git\"]'::json, status = 'active' WHERE id = :id"),
+                {"id": str(profile_id)},
+            )
+        after_live_addition = await check_node_start(
+            factory,
+            org_id=org_id,
+            pipeline_id=pipeline_id,
+            node_id="n1",
+            connector_instance_ids=[],
+            environment_profile_id=profile_id,
+            agent_id=None,
+            claimed_guardrails=[_guardrail("g-git", ["git"])],
+            run_id=run_id,
+        )
+        assert after_live_addition.blocked is True
+        assert after_live_addition.state == "unknown"
+    finally:
+        await _cleanup(db_engine, org_id, account_id, pipeline_id, snapshot_id, profile_id, None)
+
+
+async def test_schema_contract_provider_reads_frozen_backend_after_live_change(
+    db_engine: AsyncEngine,
+) -> None:
+    """The schema-contract provider comes from the minted snapshot after a live backend change."""
+    from farna.binding_snapshot import ensure_run_binding_snapshot_in_session, set_run_binding_snapshot
+    from farna.core.pipeline_engine.sandbox_agent.provisioning import _resolve_provider_id_from_agent
+
+    org_id, account_id = await _seed_org_account(db_engine)
+    pipeline_id, profile_id = await _seed_pipeline_and_profile(db_engine, org_id, account_id, provider_type=None)
+    backend_id = await _seed_model_backend(
+        db_engine,
+        org_id,
+        account_id,
+        model_id="frozen-model",
+        fixture_map={"hi": "hello"},
+    )
+    graph = {
+        "nodes": [
+            {
+                "id": "n1",
+                "node_type": "agent",
+                "model_backend_id": str(backend_id),
+                "_resolved_model": "frozen-model",
+            }
+        ],
+        "edges": [],
+    }
+    snapshot_id = await _seed_snapshot(db_engine, org_id, pipeline_id, graph)
+    run_id = await _create_minted_run(
+        db_engine,
+        org_id,
+        account_id,
+        pipeline_id,
+        snapshot_id,
+        input_payload={},
+    )
+    factory = async_sessionmaker(db_engine, expire_on_commit=False)
+    try:
+        async with factory() as session, session.begin():
+            await set_rls_org(session, org_id)
+            from farna.db.rls import set_rls_execution_context
+
+            await set_rls_execution_context(session)
+            snapshots = await ensure_run_binding_snapshot_in_session(session, org_id=org_id, run_id=run_id)
+        assert snapshots is not None
+        async with db_engine.begin() as conn:
+            await conn.execute(
+                text("UPDATE model_backends SET provider = 'openai' WHERE id = :id"),
+                {"id": str(backend_id)},
+            )
+        set_run_binding_snapshot(snapshots, run_id=run_id)
+        try:
+            provider = await _resolve_provider_id_from_agent(
+                factory,
+                None,
+                node_def={"model_backend_id": str(backend_id)},
+            )
+        finally:
+            clear_run_binding_snapshot()
+        assert provider == "custom"
+    finally:
+        await _cleanup(db_engine, org_id, account_id, pipeline_id, snapshot_id, profile_id, backend_id)

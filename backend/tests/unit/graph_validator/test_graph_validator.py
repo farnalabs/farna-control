@@ -2065,3 +2065,159 @@ async def test_egress_fields_off_sandbox_block_run_validation():
     flagged = [i for i in result.issues if i.code == "SANDBOX_POLICY_FIELD_ON_NON_SANDBOX"]
     assert flagged
     assert flagged[0].node_id == _UUID_A
+
+
+# ---------------------------------------------------------------------------
+# Frozen binding snapshot: model/environment checks use frozen facts
+# ---------------------------------------------------------------------------
+
+
+async def test_model_backend_check_uses_frozen_snapshot_when_present() -> None:
+    """A disabled live backend row does not block a minted run's frozen pin."""
+    from farna.binding_snapshot import build_slot_snapshots, clear_run_binding_snapshot, set_run_binding_snapshot
+
+    bid = uuid.uuid4()
+    snapshots = build_slot_snapshots(
+        graph_json=_SINGLE_NODE,
+        model_backend_pins_json=[{"node_id": "a", "model_backend_id": str(bid)}],
+        model_backend_lookup={
+            str(bid): {
+                "provider": "custom",
+                "model_id": "frozen-model",
+                "default_params": {},
+                "fallback_backend_ids": None,
+            }
+        },
+    )
+    set_run_binding_snapshot(snapshots, run_id=uuid.uuid4())
+    try:
+        snap = _snapshot(graph_json=_SINGLE_NODE, model_backend_pins=[{"node_id": "a", "model_backend_id": str(bid)}])
+        session = _session_returning([])
+        result = ValidationResult()
+        await GraphValidator()._check_model_backends(snap.model_backend_pins_json, session, result)
+    finally:
+        clear_run_binding_snapshot()
+    assert result.is_valid
+
+
+async def test_model_backend_check_frozen_snapshot_missing_pin_is_not_found() -> None:
+    from farna.binding_snapshot import build_slot_snapshots, clear_run_binding_snapshot, set_run_binding_snapshot
+
+    known = uuid.uuid4()
+    missing = uuid.uuid4()
+    snapshots = build_slot_snapshots(
+        graph_json=_SINGLE_NODE,
+        model_backend_pins_json=[{"node_id": "a", "model_backend_id": str(known)}],
+        model_backend_lookup={
+            str(known): {
+                "provider": "custom",
+                "model_id": "frozen-model",
+                "default_params": {},
+                "fallback_backend_ids": None,
+            }
+        },
+    )
+    set_run_binding_snapshot(snapshots, run_id=uuid.uuid4())
+    try:
+        result = ValidationResult()
+        await GraphValidator()._check_model_backends(
+            [{"node_id": "a", "model_backend_id": str(missing)}],
+            _session_returning([]),
+            result,
+        )
+    finally:
+        clear_run_binding_snapshot()
+    assert not result.is_valid
+    assert any(issue.code == "MODEL_BACKEND_NOT_FOUND" for issue in result.issues)
+
+
+async def test_environment_capabilities_check_uses_frozen_profile_and_agents() -> None:
+    from types import SimpleNamespace
+
+    from farna.binding_snapshot import build_slot_snapshots, clear_run_binding_snapshot, set_run_binding_snapshot
+
+    profile_id = uuid.uuid4()
+    agent_id = uuid.uuid4()
+    graph = {"nodes": [{"id": "a", "node_type": "agent", "agent_id": str(agent_id)}], "edges": []}
+    profile = SimpleNamespace(
+        id=profile_id,
+        organisation_id=uuid.uuid4(),
+        name="Frozen Profile",
+        provider_type="e2b",
+        image_ref="python:3.12-slim",
+        capabilities_json=["docker"],
+        config_json={},
+        network_policy="outbound",
+        persistence_policy="ephemeral",
+        max_node_seconds=1800,
+        visibility="org",
+        owner_team_id=None,
+        status="active",
+    )
+    snapshots = build_slot_snapshots(
+        graph_json=graph,
+        environment_profile=profile,
+        conformance_agents=(
+            {
+                "agent_id": str(agent_id),
+                "present": True,
+                "name": "Frozen Agent",
+                "required_environment_capabilities": ["docker"],
+                "model_backend_id": None,
+            },
+        ),
+    )
+    set_run_binding_snapshot(snapshots, run_id=uuid.uuid4())
+    try:
+        result = ValidationResult()
+        await GraphValidator()._check_environment_capabilities(profile_id, graph, _session_returning([]), result)
+    finally:
+        clear_run_binding_snapshot()
+    assert result.is_valid
+
+
+async def test_environment_capabilities_check_frozen_agent_missing_capability_errors() -> None:
+    from types import SimpleNamespace
+
+    from farna.binding_snapshot import build_slot_snapshots, clear_run_binding_snapshot, set_run_binding_snapshot
+
+    profile_id = uuid.uuid4()
+    agent_id = uuid.uuid4()
+    graph = {"nodes": [{"id": "a", "node_type": "agent", "agent_id": str(agent_id)}], "edges": []}
+    profile = SimpleNamespace(
+        id=profile_id,
+        organisation_id=uuid.uuid4(),
+        name="Frozen Profile",
+        provider_type="e2b",
+        image_ref="python:3.12-slim",
+        capabilities_json=["docker"],
+        config_json={},
+        network_policy="outbound",
+        persistence_policy="ephemeral",
+        max_node_seconds=1800,
+        visibility="org",
+        owner_team_id=None,
+        status="active",
+    )
+    snapshots = build_slot_snapshots(
+        graph_json=graph,
+        environment_profile=profile,
+        conformance_agents=(
+            {
+                "agent_id": str(agent_id),
+                "present": True,
+                "name": "Frozen Agent",
+                "required_environment_capabilities": ["gpu"],
+                "model_backend_id": None,
+            },
+        ),
+    )
+    set_run_binding_snapshot(snapshots, run_id=uuid.uuid4())
+    try:
+        result = ValidationResult()
+        await GraphValidator()._check_environment_capabilities(profile_id, graph, _session_returning([]), result)
+    finally:
+        clear_run_binding_snapshot()
+    assert not result.is_valid
+    assert result.issues[0].code == "ENV_MISSING_CAPABILITIES"
+    assert "Frozen Agent" in result.issues[0].message

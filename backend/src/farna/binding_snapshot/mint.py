@@ -17,6 +17,8 @@ from farna.binding_snapshot.schema import (
     validate_complete_slot_set,
 )
 from farna.db.background import background_session
+from farna.db.models.agent import Agent
+from farna.db.models.connector_instance import ConnectorInstance
 from farna.db.models.environment_profile import EnvironmentProfile
 from farna.db.models.model_backend import ModelBackend
 from farna.db.models.pipeline_snapshot import PipelineSnapshot
@@ -32,7 +34,23 @@ async def _select_run_slot_rows(session: AsyncSession, *, org_id: uuid.UUID, run
     return rows
 
 
-def _backend_id_candidates(graph_json: Any, model_backend_pins_json: Any) -> list[str]:
+def _variant_model_backend_ids(variant_config_snapshot: Any) -> tuple[str, ...]:
+    if not isinstance(variant_config_snapshot, Mapping):
+        return ()
+    overrides = variant_config_snapshot.get("_run_overrides")
+    if not isinstance(overrides, Mapping):
+        return ()
+    raw = overrides.get("model_backend_id")
+    if isinstance(raw, str) and raw.strip():
+        return (raw.strip(),)
+    return ()
+
+
+def _backend_id_candidates(
+    graph_json: Any,
+    model_backend_pins_json: Any,
+    extra_model_backend_ids: tuple[str, ...] = (),
+) -> list[str]:
     ids: set[str] = set()
     if isinstance(graph_json, Mapping):
         nodes = graph_json.get("nodes")
@@ -48,6 +66,9 @@ def _backend_id_candidates(graph_json: Any, model_backend_pins_json: Any) -> lis
                 value = pin.get("model_backend_id")
                 if isinstance(value, str) and value.strip():
                     ids.add(value.strip())
+    for value in extra_model_backend_ids:
+        if isinstance(value, str) and value.strip():
+            ids.add(value.strip())
     return sorted(ids)
 
 
@@ -57,34 +78,50 @@ async def _load_model_backend_lookup(
     org_id: uuid.UUID,
     graph_json: Any,
     model_backend_pins_json: Any,
+    extra_model_backend_ids: tuple[str, ...] = (),
 ) -> dict[str, dict[str, Any]]:
-    candidates = _backend_id_candidates(graph_json, model_backend_pins_json)
-    backend_uuids: list[uuid.UUID] = []
+    candidates = _backend_id_candidates(graph_json, model_backend_pins_json, extra_model_backend_ids)
+    pending: list[uuid.UUID] = []
     for raw in candidates:
         try:
-            backend_uuids.append(uuid.UUID(raw))
+            pending.append(uuid.UUID(raw))
         except (ValueError, AttributeError, TypeError):
             continue
-    if not backend_uuids:
-        return {}
-    result = await session.execute(
-        select(ModelBackend).where(
-            ModelBackend.id.in_(backend_uuids),
-            ModelBackend.organisation_id == org_id,
-        )
-    )
-    rows = result.scalars().all()
-    if not isinstance(rows, list):
+    if not pending:
         return {}
     lookup: dict[str, dict[str, Any]] = {}
-    for row in rows:
-        fallback_ids = getattr(row, "fallback_backend_ids", None)
-        lookup[str(row.id)] = {
-            "model_id": str(row.model_id),
-            "provider": str(row.provider),
-            "default_params": dict(row.default_params or {}),
-            "fallback_backend_ids": [str(value) for value in fallback_ids] if isinstance(fallback_ids, list | tuple) else None,
-        }
+    visited: set[uuid.UUID] = set()
+    while pending:
+        batch = [backend_id for backend_id in pending if backend_id not in visited]
+        pending = []
+        if not batch:
+            break
+        visited.update(batch)
+        result = await session.execute(
+            select(ModelBackend).where(
+                ModelBackend.id.in_(batch),
+                ModelBackend.organisation_id == org_id,
+            )
+        )
+        rows = result.scalars().all()
+        if not isinstance(rows, list):
+            return lookup
+        for row in rows:
+            fallback_ids = getattr(row, "fallback_backend_ids", None)
+            fallback_list = [str(value) for value in fallback_ids] if isinstance(fallback_ids, list | tuple) else None
+            lookup[str(row.id)] = {
+                "model_id": str(row.model_id),
+                "provider": str(row.provider),
+                "default_params": dict(row.default_params or {}),
+                "fallback_backend_ids": fallback_list,
+            }
+            for fallback_id in fallback_list or []:
+                try:
+                    parsed = uuid.UUID(fallback_id)
+                except (ValueError, AttributeError, TypeError):
+                    continue
+                if parsed not in visited:
+                    pending.append(parsed)
     return lookup
 
 
@@ -106,6 +143,129 @@ async def _load_environment_profile(
     return result.scalar_one_or_none()
 
 
+def _graph_node_uuids(graph_json: Any, field: str) -> list[uuid.UUID]:
+    ids: set[uuid.UUID] = set()
+    if not isinstance(graph_json, Mapping):
+        return []
+    nodes = graph_json.get("nodes")
+    if not isinstance(nodes, list):
+        return []
+    for node in nodes:
+        if not isinstance(node, Mapping):
+            continue
+        raw = node.get(field)
+        try:
+            ids.add(uuid.UUID(str(raw)))
+        except (ValueError, AttributeError, TypeError):
+            continue
+    return sorted(ids, key=str)
+
+
+def _graph_connector_instance_uuids(graph_json: Any) -> list[uuid.UUID]:
+    ids: set[uuid.UUID] = set()
+    if not isinstance(graph_json, Mapping):
+        return []
+    nodes = graph_json.get("nodes")
+    if not isinstance(nodes, list):
+        return []
+    for node in nodes:
+        if not isinstance(node, Mapping):
+            continue
+        binding = node.get("connector_binding")
+        if not isinstance(binding, Mapping):
+            continue
+        try:
+            ids.add(uuid.UUID(str(binding.get("instance_id"))))
+        except (ValueError, AttributeError, TypeError):
+            continue
+    return sorted(ids, key=str)
+
+
+async def _load_conformance_agent_surfaces(
+    session: AsyncSession,
+    *,
+    org_id: uuid.UUID,
+    graph_json: Any,
+) -> tuple[dict[str, Any], ...]:
+    agent_ids = _graph_node_uuids(graph_json, "agent_id")
+    if not agent_ids:
+        return ()
+    rows = (
+        (
+            await session.execute(
+                select(Agent).where(
+                    Agent.id.in_(agent_ids),
+                    Agent.organisation_id == org_id,
+                )
+            )
+        )
+        .scalars()
+        .all()
+    )
+    by_id = {str(row.id): row for row in rows}
+    surfaces: list[dict[str, Any]] = []
+    for agent_id in agent_ids:
+        row = by_id.get(str(agent_id))
+        if row is None:
+            surfaces.append({"agent_id": str(agent_id), "present": False})
+            continue
+        raw_caps = getattr(row, "required_environment_capabilities", None)
+        raw_backend_id = getattr(row, "model_backend_id", None)
+        surfaces.append(
+            {
+                "agent_id": str(agent_id),
+                "present": True,
+                "name": str(getattr(row, "name", "") or ""),
+                "required_environment_capabilities": [str(value) for value in raw_caps] if isinstance(raw_caps, list | tuple) else [],
+                "model_backend_id": str(raw_backend_id) if raw_backend_id is not None else None,
+            }
+        )
+    return tuple(surfaces)
+
+
+async def _load_conformance_connector_surfaces(
+    session: AsyncSession,
+    *,
+    org_id: uuid.UUID,
+    graph_json: Any,
+) -> tuple[dict[str, Any], ...]:
+    connector_ids = _graph_connector_instance_uuids(graph_json)
+    if not connector_ids:
+        return ()
+    rows = (
+        (
+            await session.execute(
+                select(ConnectorInstance).where(
+                    ConnectorInstance.id.in_(connector_ids),
+                    ConnectorInstance.organisation_id == org_id,
+                    ConnectorInstance.deleted_at.is_(None),
+                )
+            )
+        )
+        .scalars()
+        .all()
+    )
+    by_id = {str(row.id): row for row in rows}
+    surfaces: list[dict[str, Any]] = []
+    for connector_id in connector_ids:
+        row = by_id.get(str(connector_id))
+        if row is None:
+            surfaces.append({"connector_instance_id": str(connector_id), "present": False})
+            continue
+        raw_ops = getattr(row, "allowed_operations", None)
+        allowed_operations = list(raw_ops) if isinstance(raw_ops, list) else raw_ops if raw_ops is None else str(raw_ops)
+        surfaces.append(
+            {
+                "connector_instance_id": str(connector_id),
+                "present": True,
+                "status": str(getattr(row, "status", "active") or "active"),
+                "connector_type_id": getattr(row, "connector_type_id", None),
+                "allowed_operations": allowed_operations,
+            }
+        )
+    return tuple(surfaces)
+
+
 async def mint_run_binding_snapshot_in_session(
     session: AsyncSession,
     *,
@@ -114,22 +274,38 @@ async def mint_run_binding_snapshot_in_session(
     graph_json: Any,
     model_backend_pins_json: Any,
     environment_profile_id: Any,
+    variant_config_snapshot: Any = None,
 ) -> tuple[SlotBindingSnapshot, ...]:
     """Build and stage every slot snapshot row for one run (mint-time, same transaction)."""
     profile = await _load_environment_profile(session, org_id=org_id, environment_profile_id=environment_profile_id)
     if isinstance(environment_profile_id, uuid.UUID) and profile is None:
         raise BindingSnapshotMintRefusedError(f"Binding snapshot mint refused: bound environment profile {environment_profile_id} was not found.")
+    extra_backend_ids = _variant_model_backend_ids(variant_config_snapshot)
     lookup = await _load_model_backend_lookup(
         session,
         org_id=org_id,
         graph_json=graph_json,
         model_backend_pins_json=model_backend_pins_json,
+        extra_model_backend_ids=extra_backend_ids,
+    )
+    conformance_agents = await _load_conformance_agent_surfaces(
+        session,
+        org_id=org_id,
+        graph_json=graph_json,
+    )
+    conformance_connectors = await _load_conformance_connector_surfaces(
+        session,
+        org_id=org_id,
+        graph_json=graph_json,
     )
     snapshots = build_slot_snapshots(
         graph_json=graph_json,
         model_backend_pins_json=model_backend_pins_json,
         environment_profile=profile,
         model_backend_lookup=lookup,
+        extra_model_backend_ids=extra_backend_ids,
+        conformance_agents=conformance_agents,
+        conformance_connectors=conformance_connectors,
     )
     validate_complete_slot_set(snapshots)
     for slot_snapshot in snapshots:
@@ -173,6 +349,7 @@ async def ensure_run_binding_snapshot_in_session(
                 graph_json=getattr(snapshot, "graph_json", None),
                 model_backend_pins_json=getattr(snapshot, "model_backend_pins_json", None),
                 environment_profile_id=getattr(snapshot, "environment_profile_id", None),
+                variant_config_snapshot=getattr(run, "variant_config_snapshot", None),
             )
     except IntegrityError:
         rows_after = await _select_run_slot_rows(session, org_id=org_id, run_id=run_id)

@@ -399,3 +399,116 @@ async def test_org_stdout_ceiling_clamps_retention_cap() -> None:
         result = await fn(_run_state())
 
     assert result["telemetry"]["status"] == "completed"
+
+
+async def test_schema_contract_provider_uses_frozen_snapshot_without_live_read() -> None:
+    """A minted run's schema-contract provider comes from the frozen snapshot."""
+    from farna.binding_snapshot import build_slot_snapshots, clear_run_binding_snapshot, set_run_binding_snapshot
+
+    backend_id = str(uuid.uuid4())
+    agent_id = uuid.uuid4()
+    snapshots = build_slot_snapshots(
+        graph_json={
+            "nodes": [{"id": "n1", "agent_id": str(agent_id), "model_backend_id": backend_id}],
+            "edges": [],
+        },
+        model_backend_pins_json=[{"agent_id": str(agent_id), "model_backend_id": backend_id, "model_id": "frozen-model"}],
+        model_backend_lookup={
+            backend_id: {
+                "provider": "FrozenProvider",
+                "model_id": "frozen-model",
+                "default_params": {},
+                "fallback_backend_ids": None,
+            }
+        },
+    )
+    run_id = uuid.uuid4()
+
+    def _live_read_forbidden() -> None:
+        raise AssertionError("schema contract must not read live Agent/ModelBackend rows inside a minted run")
+
+    set_run_binding_snapshot(snapshots, run_id=run_id)
+    try:
+        provider = await _resolve_provider_id_from_agent(
+            _live_read_forbidden,
+            agent_id,
+            node_def={"agent_id": str(agent_id), "model_backend_id": backend_id},
+        )
+    finally:
+        clear_run_binding_snapshot()
+    assert provider == "frozenprovider"
+
+
+async def test_schema_contract_provider_resolves_frozen_agent_backend_without_node_field() -> None:
+    """The frozen agent->model_backend binding resolves the provider without a node field."""
+    from farna.binding_snapshot import build_slot_snapshots, clear_run_binding_snapshot, set_run_binding_snapshot
+
+    backend_id = str(uuid.uuid4())
+    agent_id = uuid.uuid4()
+    snapshots = build_slot_snapshots(
+        graph_json={"nodes": [{"id": "n1", "agent_id": str(agent_id)}], "edges": []},
+        model_backend_pins_json=[{"agent_id": str(agent_id), "model_backend_id": backend_id, "model_id": "frozen-model"}],
+        model_backend_lookup={
+            backend_id: {
+                "provider": "SnapshotProvider",
+                "model_id": "frozen-model",
+                "default_params": {},
+                "fallback_backend_ids": None,
+            }
+        },
+        conformance_agents=(
+            {
+                "agent_id": str(agent_id),
+                "present": True,
+                "required_environment_capabilities": [],
+                "model_backend_id": backend_id,
+            },
+        ),
+    )
+    run_id = uuid.uuid4()
+
+    def _live_read_forbidden() -> None:
+        raise AssertionError("schema contract must not read live rows inside a minted run")
+
+    set_run_binding_snapshot(snapshots, run_id=run_id)
+    try:
+        provider = await _resolve_provider_id_from_agent(
+            _live_read_forbidden,
+            agent_id,
+            node_def={"agent_id": str(agent_id)},
+        )
+    finally:
+        clear_run_binding_snapshot()
+    assert provider == "snapshotprovider"
+
+
+async def test_schema_contract_provider_snapshot_does_not_fall_back_to_live_when_backend_missing() -> None:
+    """A frozen snapshot miss returns None, never a live lookup."""
+    from farna.binding_snapshot import build_slot_snapshots, clear_run_binding_snapshot, set_run_binding_snapshot
+
+    backend_id = str(uuid.uuid4())
+    snapshots = build_slot_snapshots(
+        graph_json={"nodes": [{"id": "n1", "model_backend_id": backend_id}], "edges": []},
+        model_backend_pins_json=[{"model_backend_id": backend_id, "model_id": "frozen-model"}],
+        model_backend_lookup={
+            backend_id: {
+                "provider": "FrozenProvider",
+                "model_id": "frozen-model",
+                "default_params": {},
+                "fallback_backend_ids": None,
+            }
+        },
+    )
+    run_id = uuid.uuid4()
+    live_factory = _factory([_FakeResult(_Agent("mb-live")), _FakeResult(_Backend("live-provider"))])
+
+    set_run_binding_snapshot(snapshots, run_id=run_id)
+    try:
+        provider = await _resolve_provider_id_from_agent(
+            live_factory,
+            uuid.uuid4(),
+            node_def={"model_backend_id": str(uuid.uuid4())},
+        )
+    finally:
+        clear_run_binding_snapshot()
+    assert provider is None

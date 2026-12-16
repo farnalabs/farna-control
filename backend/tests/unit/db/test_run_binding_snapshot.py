@@ -164,15 +164,43 @@ async def test_base_cell_run_records_populated_snapshot_for_every_slot(session: 
         assert row.manifest_digest.startswith("sha256:")
         assert row.resolved_capabilities
         assert isinstance(row.capability_deltas, list)
+        assert set(row.model_identity_provenance) == {
+            "model_requested_classes",
+            "model_requested_identities",
+            "model_served_identities",
+            "model_identity_origins",
+        }
         assert row.binding_config is not None
     model_row = next(row for row in rows if row.slot == "model_endpoint")
-    assert model_row.model_requested_class == "builder"
-    assert model_row.model_requested_identity == "planner-model"
-    assert model_row.model_served_identity == "planner-model"
-    assert model_row.model_identity_provenance_class == "derived"
+    assert model_row.model_requested_classes == ["builder"]
+    assert model_row.model_requested_identities == ["planner-model"]
+    assert not model_row.model_served_identities
+    assert model_row.model_identity_origins == ["node_model_class"]
+    assert model_row.model_identity_provenance["model_requested_classes"]["provenance_class"] == "derived"
+    assert model_row.model_identity_provenance["model_served_identities"]["provenance_class"] == "unavailable"
+    assert model_row.model_identity_provenance["model_served_identities"]["reason"]
+    assert model_row.resolved_capabilities == ["completion.invoke", "completion.stream", "health.probe"]
+    assert {delta["capability"] for delta in model_row.capability_deltas} == {
+        "completion.structured",
+        "embeddings.create",
+        "model.list",
+        "usage.report",
+    }
     execution_row = next(row for row in rows if row.slot == "execution_environment")
     assert execution_row.adapter_identifier == "execution_environment/e2b"
     assert execution_row.binding_config["environment_profile"]["provider_type"] == "e2b"
+    assert execution_row.resolved_capabilities == [
+        "workspace.create",
+        "workspace.exec",
+        "workspace.file.read",
+        "workspace.file.write",
+        "workspace.teardown",
+    ]
+    assert {delta["capability"] for delta in execution_row.capability_deltas} == {
+        "egress.mediate",
+        "isolation.enforce",
+        "log.tail",
+    }
 
 
 async def test_snapshot_row_cannot_be_updated_after_mint(session: AsyncSession) -> None:

@@ -54,6 +54,7 @@ import logging
 import uuid
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
+from types import SimpleNamespace
 from typing import Any
 
 from sqlalchemy import select
@@ -525,6 +526,107 @@ async def _register_sandbox_surface(
     )
 
 
+def _frozen_surface_entry(entries: Any, key: str, value: Any) -> dict[str, Any] | None:
+    if not isinstance(entries, list):
+        return None
+    for entry in entries:
+        if isinstance(entry, dict) and str(entry.get(key)) == str(value):
+            return entry
+    return None
+
+
+def build_frozen_manifest(
+    snapshots: tuple[Any, ...],
+    *,
+    connector_instance_ids: list[uuid.UUID],
+    environment_profile_id: uuid.UUID | None,
+    agent_id: uuid.UUID | None,
+    node_def: dict[str, Any] | None = None,
+) -> dict[str, bool | None]:
+    """Read the node's bound capability surfaces from the FROZEN binding snapshot.
+
+    This is the run-scoped twin of :func:`build_live_manifest`: every fact
+    (environment profile capabilities/status/network policy/provider, agent
+    required capabilities, connector allowlists/type/status) is read from the
+    run's immutable snapshot minted before the first node. No live row is read,
+    so configuration changed while a run is paused cannot alter the resumed
+    conformance decision.
+    """
+    from farna.binding_snapshot import frozen_environment_profile, snapshot_by_slot
+
+    by_slot = snapshot_by_slot(snapshots)
+    env_slot = by_slot.get("execution_environment")
+    if env_slot is None:
+        raise ValueError("binding snapshot is missing the execution_environment slot")
+    config = env_slot.binding_config if isinstance(env_slot.binding_config, dict) else {}
+    frozen_profile = frozen_environment_profile(env_slot)
+    registered: dict[str, bool | None] = {}
+
+    if connector_instance_ids:
+        connector_entries = config.get("conformance_connectors")
+        for cid in connector_instance_ids:
+            entry = _frozen_surface_entry(connector_entries, "connector_instance_id", cid)
+            if entry is None or not entry.get("present", False):
+                _log.warning(
+                    "guardrail.conformance.frozen_connector_missing",
+                    extra={"connector_instance_id": str(cid)},
+                )
+                continue
+            raw_status = entry.get("status")
+            status = raw_status if isinstance(raw_status, str) and raw_status else "active"
+            if status != "active":
+                _log.warning(
+                    "guardrail.conformance.frozen_connector_inactive",
+                    extra={"connector_instance_id": str(cid)},
+                )
+                continue
+            row = SimpleNamespace(
+                allowed_operations=entry.get("allowed_operations"),
+                connector_type_id=entry.get("connector_type_id"),
+            )
+            _register_connector_surface(registered, row, _capabilities_for_connector(row))
+
+    if environment_profile_id is not None:
+        if frozen_profile is None or frozen_profile.id != environment_profile_id:
+            _log.warning(
+                "guardrail.conformance.frozen_profile_missing",
+                extra={"environment_profile_id": str(environment_profile_id)},
+            )
+        elif frozen_profile.status != "active":
+            _log.warning(
+                "guardrail.conformance.frozen_profile_inactive",
+                extra={"environment_profile_id": str(environment_profile_id)},
+            )
+        else:
+            _add_true(registered, _capabilities_for_profile(frozen_profile))
+
+    if agent_id is not None:
+        entry = _frozen_surface_entry(config.get("conformance_agents"), "agent_id", agent_id)
+        if entry is None or not entry.get("present", False):
+            _log.warning(
+                "guardrail.conformance.frozen_agent_missing",
+                extra={"agent_id": str(agent_id)},
+            )
+        else:
+            agent_row = SimpleNamespace(required_environment_capabilities=entry.get("required_environment_capabilities") or [])
+            _add_true(registered, _capabilities_for_agent(agent_row))
+
+    if node_def is not None:
+        from farna.core.pipeline_engine.sandbox_mode import derive_sandbox_capabilities
+
+        profile_network_policy = frozen_profile.network_policy if frozen_profile is not None else None
+        provider_type = frozen_profile.provider_type if frozen_profile is not None else None
+        _add_sandbox_surface(
+            registered,
+            derive_sandbox_capabilities(
+                node_def,
+                profile_network_policy=profile_network_policy,
+                provider_type=provider_type,
+            ),
+        )
+    return registered
+
+
 async def build_live_manifest(
     session: AsyncSession,
     *,
@@ -943,6 +1045,7 @@ async def check_node_start(
     node_def: dict[str, Any] | None = None,
     claimed_guardrails: list[Any] | None = None,
     claims_load_failed: bool = False,
+    run_id: uuid.UUID | None = None,
 ) -> ConformanceRecheckResult:
     """Full node-start re-check: load guardrails, build live manifest, decide.
 
@@ -1013,6 +1116,63 @@ async def check_node_start(
         # Zero-claim fast path — no manifest round-trip needed.
         return ConformanceRecheckResult(blocked=False, review_id=None, detail="", state="present", warned=False)
 
+    from farna.binding_snapshot import (
+        ensure_run_binding_snapshot,
+        get_run_binding_snapshot,
+        get_run_binding_snapshot_run_id,
+    )
+
+    snapshots = get_run_binding_snapshot()
+    active_run_id = get_run_binding_snapshot_run_id()
+    frozen_snapshots: tuple[Any, ...] | None
+    if snapshots is not None and (run_id is None or active_run_id is None or active_run_id == run_id):
+        frozen_snapshots = snapshots
+    elif run_id is not None:
+        if session_factory is None:
+            return ConformanceRecheckResult(
+                blocked=True,
+                review_id="guardrail_conformance_snapshot_failed",
+                detail="mid-run capability re-check requires the run binding snapshot; failing closed",
+                state="unknown",
+                warned=False,
+                claimed=True,
+            )
+        try:
+            frozen_snapshots = await ensure_run_binding_snapshot(session_factory, org_id=org_id, run_id=run_id)
+        except Exception:
+            _log.exception("guardrail.conformance.snapshot_load_failed", extra={"org_id": str(org_id), "run_id": str(run_id)})
+            frozen_snapshots = None
+        if frozen_snapshots is None:
+            return ConformanceRecheckResult(
+                blocked=True,
+                review_id="guardrail_conformance_snapshot_failed",
+                detail="mid-run capability re-check could not load the run binding snapshot; failing closed",
+                state="unknown",
+                warned=False,
+                claimed=True,
+            )
+    else:
+        frozen_snapshots = None
+    if frozen_snapshots is not None:
+        try:
+            registered = build_frozen_manifest(
+                frozen_snapshots,
+                connector_instance_ids=connector_instance_ids,
+                environment_profile_id=environment_profile_id,
+                agent_id=agent_id,
+                node_def=node_def,
+            )
+        except Exception:
+            _log.exception("guardrail.conformance.frozen_manifest_failed", extra={"org_id": str(org_id), "run_id": str(run_id) if run_id else None})
+            return ConformanceRecheckResult(
+                blocked=True,
+                review_id="guardrail_conformance_snapshot_failed",
+                detail="mid-run capability re-check could not resolve the frozen capability manifest; failing closed",
+                state="unknown",
+                warned=False,
+                claimed=True,
+            )
+        return evaluate_conformance(claimed, registered)
     async with background_session(org_id, session_factory=session_factory) as session:
         registered = await build_live_manifest(
             session,
@@ -1027,6 +1187,7 @@ async def check_node_start(
 
 __all__ = [
     "ConformanceRecheckResult",
+    "build_frozen_manifest",
     "build_live_manifest",
     "check_node_start",
     "decide_conformance",

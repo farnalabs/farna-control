@@ -1178,12 +1178,19 @@ binding through that core decision before provisioning.
 Each run also records an immutable run binding snapshot (`backend/src/farna/binding_snapshot/`,
 table `run_binding_snapshots`, migration 0384) minted inside `create_run` before the
 first node executes: one row per closed port slot with the contract version, adapter
-identifier/version/digest, manifest digest, resolved capabilities and deltas, the model
-requested class and identity versus served identity with per-field provenance, and the
-frozen dispatch binding configuration. A BEFORE UPDATE trigger and ORM listener reject
-any update after mint. The model backend hub and the sandbox dispatch route resolve from
+identifier/version/digest, manifest digest, resolved capabilities derived from the concrete
+adapter interface baseline with named capability deltas for contract capabilities the
+concrete binding does not declare, the model requested classes and identities (separate
+values, never joined) with per-field provenance while served identity is recorded
+unavailable at mint until observed, and the frozen dispatch binding configuration
+(model backend membership/config/identity including fallbacks and run-level variant
+overrides, plus frozen agent/connector conformance surfaces). A BEFORE UPDATE trigger and
+ORM listener reject any update after mint. The model backend hub, schema-contract
+provider, sandbox dispatch route and mid-run conformance capability manifest resolve from
 the frozen snapshot (loaded or minted once for a legacy run before execution), including
-after pause and resume, so later live configuration changes cannot alter a minted run.
+after pause and resume, so later live model backend membership/config, agent or
+environment-profile configuration changes cannot alter a minted run (credentials are
+still decrypted from the live row because the snapshot never stores secrets).
 
 ### Boundary exceptions
 

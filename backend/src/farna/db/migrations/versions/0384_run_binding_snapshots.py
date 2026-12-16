@@ -32,9 +32,7 @@ _SLOTS = (
     "tracker",
     "source_host",
 )
-_PROVENANCE_CLASSES = ("observed", "derived", "reported", "unavailable")
 _SLOT_CHECK = "slot IN (" + ", ".join(f"'{value}'" for value in _SLOTS) + ")"
-_PROVENANCE_CHECK = "model_identity_provenance_class IN (" + ", ".join(f"'{value}'" for value in _PROVENANCE_CLASSES) + ")"
 
 _GRANT_READ_WRITE = """
 DO $$
@@ -48,7 +46,7 @@ END $$;
 _APP_ROLES: tuple[str, ...] = ("farna_control_app", "farna_control_system")
 
 _IMMUTABILITY_FUNCTION = """
-CREATE OR REPLACE FUNCTION public.run_binding_snapshots_immutable() RETURNS trigger
+CREATE FUNCTION public.run_binding_snapshots_immutable() RETURNS trigger
 LANGUAGE plpgsql AS $$
 BEGIN
     RAISE EXCEPTION 'run_binding_snapshots are immutable after mint: UPDATE is not permitted';
@@ -76,14 +74,11 @@ def upgrade() -> None:
         sa.Column("manifest_digest", sa.String(length=128), nullable=False),
         sa.Column("resolved_capabilities", postgresql.JSONB(astext_type=sa.Text()), nullable=False),
         sa.Column("capability_deltas", postgresql.JSONB(astext_type=sa.Text()), nullable=False),
-        sa.Column("model_requested_class", sa.Text(), nullable=True),
-        sa.Column("model_requested_identity", sa.Text(), nullable=True),
-        sa.Column("model_served_identity", sa.Text(), nullable=True),
-        sa.Column("model_identity_origin", sa.Text(), nullable=True),
-        sa.Column("model_identity_provenance_class", sa.String(length=32), nullable=False),
-        sa.Column("model_identity_provenance_method", sa.String(length=255), nullable=True),
-        sa.Column("model_identity_provenance_author", sa.String(length=255), nullable=True),
-        sa.Column("model_identity_provenance_reason", sa.Text(), nullable=True),
+        sa.Column("model_requested_classes", postgresql.JSONB(astext_type=sa.Text()), nullable=False, server_default=sa.text("'[]'::jsonb")),
+        sa.Column("model_requested_identities", postgresql.JSONB(astext_type=sa.Text()), nullable=False, server_default=sa.text("'[]'::jsonb")),
+        sa.Column("model_served_identities", postgresql.JSONB(astext_type=sa.Text()), nullable=False, server_default=sa.text("'[]'::jsonb")),
+        sa.Column("model_identity_origins", postgresql.JSONB(astext_type=sa.Text()), nullable=False, server_default=sa.text("'[]'::jsonb")),
+        sa.Column("model_identity_provenance", postgresql.JSONB(astext_type=sa.Text()), nullable=False, server_default=sa.text("'{}'::jsonb")),
         sa.Column("binding_config", postgresql.JSONB(astext_type=sa.Text()), nullable=False),
         sa.Column("created_at", sa.DateTime(timezone=True), server_default=sa.text("CURRENT_TIMESTAMP"), nullable=False),
         sa.PrimaryKeyConstraint("id", name="pk_run_binding_snapshots"),
@@ -95,7 +90,6 @@ def upgrade() -> None:
         ),
         sa.UniqueConstraint("run_id", "slot", name="uq_run_binding_snapshots_run_slot"),
         sa.CheckConstraint(_SLOT_CHECK, name="ck_run_binding_snapshots_slot"),
-        sa.CheckConstraint(_PROVENANCE_CHECK, name="ck_run_binding_snapshots_model_identity_provenance_class"),
     )
     op.create_index("ix_run_binding_snapshots_run_id", "run_binding_snapshots", ["run_id"])
     # migration-gate: additive-sql

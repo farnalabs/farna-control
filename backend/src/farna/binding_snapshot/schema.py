@@ -22,6 +22,13 @@ from farna.binding_slots import (
 DIGEST_PATTERN = r"^sha256:[0-9a-f]{64}$"
 _DIGEST_RE = re.compile(DIGEST_PATTERN)
 
+MODEL_IDENTITY_PROVENANCE_FIELDS: tuple[str, ...] = (
+    "model_requested_classes",
+    "model_requested_identities",
+    "model_served_identities",
+    "model_identity_origins",
+)
+
 SNAPSHOT_SLOT_FIELDS: tuple[str, ...] = (
     "slot",
     "contract_version",
@@ -31,10 +38,10 @@ SNAPSHOT_SLOT_FIELDS: tuple[str, ...] = (
     "manifest_digest",
     "resolved_capabilities",
     "capability_deltas",
-    "model_requested_class",
-    "model_requested_identity",
-    "model_served_identity",
-    "model_identity_origin",
+    "model_requested_classes",
+    "model_requested_identities",
+    "model_served_identities",
+    "model_identity_origins",
     "model_identity_provenance",
     "binding_config",
 )
@@ -201,11 +208,11 @@ class SlotBindingSnapshot:
     manifest_digest: str
     resolved_capabilities: tuple[str, ...]
     capability_deltas: tuple[CapabilityDeltaRecord, ...]
-    model_requested_class: str | None
-    model_requested_identity: str | None
-    model_served_identity: str | None
-    model_identity_origin: str | None
-    model_identity_provenance: SnapshotProvenance
+    model_requested_classes: tuple[str, ...]
+    model_requested_identities: tuple[str, ...]
+    model_served_identities: tuple[str, ...]
+    model_identity_origins: tuple[str, ...]
+    model_identity_provenance: Mapping[str, SnapshotProvenance]
     binding_config: Mapping[str, Any] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
@@ -219,21 +226,52 @@ class SlotBindingSnapshot:
             value = getattr(self, name)
             if not isinstance(value, str) or _DIGEST_RE.fullmatch(value) is None:
                 raise BindingSnapshotValidationError(f"Slot snapshot field '{name}' must be a sha256 digest.")
-        if not isinstance(self.resolved_capabilities, tuple) or not self.resolved_capabilities:
-            raise BindingSnapshotValidationError("Slot snapshot resolved_capabilities must be a non-empty tuple.")
+        if not isinstance(self.resolved_capabilities, tuple):
+            raise BindingSnapshotValidationError("Slot snapshot resolved_capabilities must be a tuple.")
         if any(not isinstance(capability, str) or not capability.strip() for capability in self.resolved_capabilities):
             raise BindingSnapshotValidationError("Slot snapshot capabilities must be non-empty strings.")
+        if len(set(self.resolved_capabilities)) != len(self.resolved_capabilities):
+            raise BindingSnapshotValidationError("Slot snapshot resolved_capabilities must not contain duplicates.")
         if not isinstance(self.capability_deltas, tuple):
             raise BindingSnapshotValidationError("Slot snapshot capability_deltas must be a tuple.")
-        if not isinstance(self.model_identity_provenance, SnapshotProvenance):
-            raise BindingSnapshotValidationError("Slot snapshot model_identity_provenance must be a SnapshotProvenance.")
-        if self.model_identity_provenance.provenance_class == SnapshotProvenanceClass.UNAVAILABLE.value:
-            if self.model_served_identity is not None:
-                raise BindingSnapshotValidationError("Unavailable model identity provenance must not carry a served identity.")
-        elif self.model_served_identity is None or not self.model_served_identity.strip():
-            raise BindingSnapshotValidationError("A known model identity provenance requires a served identity.")
+        if not isinstance(self.model_identity_provenance, Mapping):
+            raise BindingSnapshotValidationError("Slot snapshot model_identity_provenance must be a per-field provenance mapping.")
+        provenance_keys = set(self.model_identity_provenance.keys())
+        if provenance_keys != set(MODEL_IDENTITY_PROVENANCE_FIELDS):
+            raise BindingSnapshotValidationError("Slot snapshot model_identity_provenance must carry one provenance record per model identity field.")
+        for field_name in MODEL_IDENTITY_PROVENANCE_FIELDS:
+            values = getattr(self, field_name)
+            provenance = self.model_identity_provenance[field_name]
+            if not isinstance(provenance, SnapshotProvenance):
+                raise BindingSnapshotValidationError(f"Slot snapshot provenance for '{field_name}' must be a SnapshotProvenance.")
+            self._validate_identity_field(field_name, values, provenance)
+        if self.slot != "model_endpoint" and any(
+            (
+                self.model_requested_classes,
+                self.model_requested_identities,
+                self.model_served_identities,
+                self.model_identity_origins,
+            )
+        ):
+            raise BindingSnapshotValidationError("Only the model_endpoint slot snapshots may carry model identity values.")
         if not isinstance(self.binding_config, Mapping):
             raise BindingSnapshotValidationError("Slot snapshot binding_config must be a mapping.")
+        object.__setattr__(self, "model_identity_provenance", dict(self.model_identity_provenance))
+
+    @staticmethod
+    def _validate_identity_field(field_name: str, values: Any, provenance: SnapshotProvenance) -> None:
+        if not isinstance(values, tuple):
+            raise BindingSnapshotValidationError(f"Slot snapshot {field_name} must be a tuple.")
+        for value in values:
+            if not isinstance(value, str) or not value.strip():
+                raise BindingSnapshotValidationError(f"Slot snapshot {field_name} values must be non-empty strings.")
+        if len(set(values)) != len(values):
+            raise BindingSnapshotValidationError(f"Slot snapshot {field_name} must not contain duplicate values.")
+        if provenance.provenance_class == SnapshotProvenanceClass.UNAVAILABLE.value:
+            if values:
+                raise BindingSnapshotValidationError(f"Unavailable provenance for {field_name} must not carry values.")
+        elif not values:
+            raise BindingSnapshotValidationError(f"Known provenance for {field_name} requires at least one value.")
 
     @property
     def schema_version(self) -> str:
@@ -249,14 +287,11 @@ class SlotBindingSnapshot:
             "manifest_digest": self.manifest_digest,
             "resolved_capabilities": list(self.resolved_capabilities),
             "capability_deltas": [delta.to_dict() for delta in self.capability_deltas],
-            "model_requested_class": self.model_requested_class,
-            "model_requested_identity": self.model_requested_identity,
-            "model_served_identity": self.model_served_identity,
-            "model_identity_origin": self.model_identity_origin,
-            "model_identity_provenance_class": self.model_identity_provenance.provenance_class,
-            "model_identity_provenance_method": self.model_identity_provenance.method,
-            "model_identity_provenance_author": self.model_identity_provenance.author,
-            "model_identity_provenance_reason": self.model_identity_provenance.reason,
+            "model_requested_classes": list(self.model_requested_classes),
+            "model_requested_identities": list(self.model_requested_identities),
+            "model_served_identities": list(self.model_served_identities),
+            "model_identity_origins": list(self.model_identity_origins),
+            "model_identity_provenance": {field_name: provenance.to_dict() for field_name, provenance in self.model_identity_provenance.items()},
             "binding_config": dict(self.binding_config),
         }
 
@@ -264,6 +299,7 @@ class SlotBindingSnapshot:
     def from_record(cls, row: Any) -> SlotBindingSnapshot:
         deltas_payload = row.capability_deltas if isinstance(row.capability_deltas, list) else []
         config = row.binding_config if isinstance(row.binding_config, Mapping) else {}
+        provenance_payload = row.model_identity_provenance if isinstance(row.model_identity_provenance, Mapping) else {}
         return cls(
             slot=str(row.slot),
             contract_version=str(row.contract_version),
@@ -273,16 +309,11 @@ class SlotBindingSnapshot:
             manifest_digest=str(row.manifest_digest),
             resolved_capabilities=tuple(str(value) for value in (row.resolved_capabilities or [])),
             capability_deltas=tuple(CapabilityDeltaRecord.from_dict(entry) for entry in deltas_payload),
-            model_requested_class=row.model_requested_class,
-            model_requested_identity=row.model_requested_identity,
-            model_served_identity=row.model_served_identity,
-            model_identity_origin=row.model_identity_origin,
-            model_identity_provenance=SnapshotProvenance(
-                provenance_class=str(row.model_identity_provenance_class),
-                method=row.model_identity_provenance_method,
-                author=row.model_identity_provenance_author,
-                reason=row.model_identity_provenance_reason,
-            ),
+            model_requested_classes=_string_tuple(row.model_requested_classes),
+            model_requested_identities=_string_tuple(row.model_requested_identities),
+            model_served_identities=_string_tuple(row.model_served_identities),
+            model_identity_origins=_string_tuple(row.model_identity_origins),
+            model_identity_provenance={str(key): SnapshotProvenance.from_dict(value) for key, value in provenance_payload.items() if isinstance(value, Mapping)},
             binding_config=dict(config),
         )
 
@@ -307,8 +338,15 @@ def _optional_text(value: Any) -> str | None:
     return str(value)
 
 
+def _string_tuple(value: Any) -> tuple[str, ...]:
+    if isinstance(value, list | tuple):
+        return tuple(str(entry) for entry in value)
+    return ()
+
+
 __all__ = [
     "DIGEST_PATTERN",
+    "MODEL_IDENTITY_PROVENANCE_FIELDS",
     "SNAPSHOT_SLOT_FIELDS",
     "BindingSnapshotError",
     "BindingSnapshotIncompleteError",

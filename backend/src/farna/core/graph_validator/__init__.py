@@ -3101,6 +3101,22 @@ class GraphValidator:
         if not pins:
             return
 
+        from farna.binding_snapshot import frozen_model_backends, get_run_binding_snapshot, snapshot_by_slot
+
+        active_snapshots = get_run_binding_snapshot()
+        if active_snapshots is not None:
+            model_slot = snapshot_by_slot(active_snapshots).get("model_endpoint")
+            if model_slot is not None:
+                frozen = frozen_model_backends(model_slot)
+                for pin in pins:
+                    pin_node_id: str | None = str(pin.get("node_id")) if pin.get("node_id") else None
+                    bid_obj = try_parse_uuid(pin.get("model_backend_id"))
+                    if bid_obj is None:
+                        continue
+                    if str(bid_obj) not in frozen:
+                        result.error("MODEL_BACKEND_NOT_FOUND", f"Model backend {bid_obj} not found", pin_node_id)
+                return
+
         raw_ids = [p.get("model_backend_id") for p in pins]
         backend_ids, _ = try_parse_uuids(raw_ids)
         if not backend_ids:
@@ -3155,6 +3171,52 @@ class GraphValidator:
         if environment_profile_id is None:
             return
 
+        from farna.binding_snapshot import frozen_environment_profile, get_run_binding_snapshot, snapshot_by_slot
+
+        active_snapshots = get_run_binding_snapshot()
+        if active_snapshots is not None:
+            environment_slot = snapshot_by_slot(active_snapshots).get("execution_environment")
+            if environment_slot is not None:
+                frozen_profile = frozen_environment_profile(environment_slot)
+                if frozen_profile is None:
+                    result.error(
+                        "ENV_PROFILE_NOT_FOUND",
+                        f"EnvironmentProfile {environment_profile_id} not found",
+                    )
+                    return
+                frozen_profile_caps = set(frozen_profile.capabilities_json or [])
+                transport_cap = settings.get_settings().saq_run_timeout
+                if frozen_profile.max_node_seconds is not None:
+                    max_node_seconds = int(frozen_profile.max_node_seconds)
+                    if max_node_seconds > transport_cap:
+                        result.error(
+                            "ENV_PROFILE_WALL_CLOCK_EXCEEDS_RUN_CEILING",
+                            f"Environment profile {environment_profile_id} max_node_seconds={max_node_seconds} exceeds the run transport ceiling of {transport_cap}s",
+                        )
+                    self._check_profile_wall_clock_capability(frozen_profile, graph_json, result, transport_cap=transport_cap)
+                agent_entries: dict[str, dict[str, Any]] = {}
+                raw_entries = environment_slot.binding_config.get("conformance_agents") if isinstance(environment_slot.binding_config, dict) else None
+                if isinstance(raw_entries, list):
+                    for entry in raw_entries:
+                        if isinstance(entry, dict) and entry.get("agent_id") is not None:
+                            agent_entries[str(entry.get("agent_id"))] = entry
+                for node in graph_json.get("nodes", []):
+                    parsed = try_parse_uuid(node.get("agent_id"))
+                    if parsed is None:
+                        continue
+                    entry = agent_entries.get(str(parsed))
+                    if entry is None or not entry.get("present", False):
+                        continue
+                    required = [str(c) for c in (entry.get("required_environment_capabilities") or []) if isinstance(c, str)]
+                    missing = [c for c in required if c not in frozen_profile_caps]
+                    if missing:
+                        agent_name = str(entry.get("name") or parsed)
+                        result.error(
+                            "ENV_MISSING_CAPABILITIES",
+                            f"Agent '{agent_name}' requires capabilities {missing} not declared by EnvironmentProfile '{frozen_profile.name}'",
+                        )
+                return
+
         profile = await session.get(EnvironmentProfile, environment_profile_id)
         if profile is None:
             result.error(
@@ -3189,7 +3251,7 @@ class GraphValidator:
 
     @staticmethod
     def _check_profile_wall_clock_capability(
-        profile: EnvironmentProfile,
+        profile: Any,
         graph_json: dict[str, Any],
         result: ValidationResult,
         *,

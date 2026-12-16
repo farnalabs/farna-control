@@ -18,7 +18,6 @@ from sqlalchemy import (
     ForeignKey,
     Index,
     String,
-    Text,
     UniqueConstraint,
     Uuid,
     event,
@@ -27,14 +26,10 @@ from sqlalchemy import (
 )
 from sqlalchemy.orm import Mapped, mapped_column
 
-from farna.binding_slots import (
-    BINDING_SNAPSHOT_PROVENANCE_CLASS_VALUES,
-    BINDING_SNAPSHOT_SLOT_VALUES,
-)
+from farna.binding_slots import BINDING_SNAPSHOT_SLOT_VALUES
 from farna.db.models.base import JSONB_COL, UUID_DEFAULT_SQL, Base
 
 _SLOT_CHECK_SQL = "slot IN (" + ", ".join(f"'{value}'" for value in BINDING_SNAPSHOT_SLOT_VALUES) + ")"
-_PROVENANCE_CHECK_SQL = "model_identity_provenance_class IN (" + ", ".join(f"'{value}'" for value in BINDING_SNAPSHOT_PROVENANCE_CLASS_VALUES) + ")"
 
 
 class RunBindingSnapshotImmutableError(RuntimeError):
@@ -48,7 +43,6 @@ class RunBindingSnapshot(Base):
     __table_args__ = (
         UniqueConstraint("run_id", "slot", name="uq_run_binding_snapshots_run_slot"),
         CheckConstraint(_SLOT_CHECK_SQL, name="ck_run_binding_snapshots_slot"),
-        CheckConstraint(_PROVENANCE_CHECK_SQL, name="ck_run_binding_snapshots_model_identity_provenance_class"),
         Index("ix_run_binding_snapshots_run_id", "run_id"),
     )
 
@@ -71,14 +65,11 @@ class RunBindingSnapshot(Base):
     manifest_digest: Mapped[str] = mapped_column(String(128), nullable=False)
     resolved_capabilities: Mapped[list[str]] = mapped_column(JSONB_COL, nullable=False, default=list)
     capability_deltas: Mapped[list[dict[str, Any]]] = mapped_column(JSONB_COL, nullable=False, default=list)
-    model_requested_class: Mapped[str | None] = mapped_column(Text, nullable=True)
-    model_requested_identity: Mapped[str | None] = mapped_column(Text, nullable=True)
-    model_served_identity: Mapped[str | None] = mapped_column(Text, nullable=True)
-    model_identity_origin: Mapped[str | None] = mapped_column(Text, nullable=True)
-    model_identity_provenance_class: Mapped[str] = mapped_column(String(32), nullable=False)
-    model_identity_provenance_method: Mapped[str | None] = mapped_column(String(255), nullable=True)
-    model_identity_provenance_author: Mapped[str | None] = mapped_column(String(255), nullable=True)
-    model_identity_provenance_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
+    model_requested_classes: Mapped[list[str]] = mapped_column(JSONB_COL, nullable=False, default=list)
+    model_requested_identities: Mapped[list[str]] = mapped_column(JSONB_COL, nullable=False, default=list)
+    model_served_identities: Mapped[list[str]] = mapped_column(JSONB_COL, nullable=False, default=list)
+    model_identity_origins: Mapped[list[str]] = mapped_column(JSONB_COL, nullable=False, default=list)
+    model_identity_provenance: Mapped[dict[str, Any]] = mapped_column(JSONB_COL, nullable=False, default=dict)
     binding_config: Mapped[dict[str, Any]] = mapped_column(JSONB_COL, nullable=False, default=dict)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),

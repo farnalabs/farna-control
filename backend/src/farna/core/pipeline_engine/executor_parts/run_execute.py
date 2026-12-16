@@ -46,7 +46,11 @@ from typing import TYPE_CHECKING, Any
 from langgraph.errors import NodeCancelledError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from farna.binding_snapshot import clear_run_binding_snapshot
+from farna.binding_snapshot import (
+    clear_run_binding_snapshot,
+    ensure_run_binding_snapshot_in_session,
+    set_run_binding_snapshot,
+)
 from farna.core.graph_validator._types import ValidationResult
 from farna.core.model_backend_hub import ModelBackendHub
 from farna.core.pipeline_engine.errors import RouterNoMatchError
@@ -343,8 +347,12 @@ class RunExecuteMixin(_ExecutorHost):
         snapshot = snapshot_result.scalar_one()
         graph_json: dict[str, Any] = snapshot.graph_json
         node_type_map = _ref("derive_node_type_map")(graph_json)
+        binding_snapshots = await ensure_run_binding_snapshot_in_session(session, org_id=org_id, run_id=run_id)
+        if binding_snapshots is not None:
+            set_run_binding_snapshot(binding_snapshots, run_id=run_id)
         validation = await _ref("GraphValidator")().validate_for_run(snapshot, {}, session)
         if not validation.is_valid:
+            clear_run_binding_snapshot()
             raise GraphValidationError(validation.issues, run_id)
         pin_run = await self._check_policy_gate_pin(
             session,
@@ -1868,9 +1876,15 @@ class RunExecuteMixin(_ExecutorHost):
             # and passed into finalize_cost at every pause and resume.
             node_type_map = _ref("derive_node_type_map")(graph_json)
 
-            # Pre-run validation — blocks execution on errors.
+            # Pre-run validation — blocks execution on errors. Load the run's
+            # immutable binding snapshot first so model/agent/environment checks
+            # resolve frozen facts, not live configuration.
+            binding_snapshots = await ensure_run_binding_snapshot_in_session(session, org_id=org_id, run_id=run_id)
+            if binding_snapshots is not None:
+                set_run_binding_snapshot(binding_snapshots, run_id=run_id)
             validation = await _ref("GraphValidator")().validate_for_run(snapshot, input_payload, session)
             if not validation.is_valid:
+                clear_run_binding_snapshot()
                 raise GraphValidationError(validation.issues, run_id)
 
             # A malformed pipeline retry_policy must not silently disable retries

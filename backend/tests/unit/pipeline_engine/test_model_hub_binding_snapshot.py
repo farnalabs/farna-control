@@ -8,7 +8,7 @@ from typing import Any
 
 from farna.binding_snapshot import build_slot_snapshots, clear_run_binding_snapshot, set_run_binding_snapshot, slot_snapshot
 from farna.binding_snapshot.build import frozen_model_backends
-from farna.core.pipeline_engine.executor_parts.hubs import _apply_frozen_model_backends
+from farna.core.pipeline_engine.executor_parts.hubs import _apply_frozen_model_backends, _frozen_model_backend_ids
 
 
 def _snapshots() -> tuple[Any, ...]:
@@ -52,7 +52,7 @@ def test_frozen_model_backend_overrides_changed_live_row() -> None:
     assert applied[0].id == live_row.id
 
 
-def test_apply_frozen_model_backends_leaves_unlisted_rows_untouched() -> None:
+def test_apply_frozen_model_backends_excludes_unlisted_live_rows() -> None:
     snapshots, _backend_id = _snapshots()
     frozen = frozen_model_backends(next(entry for entry in snapshots if entry.slot == "model_endpoint"))
     live_row = SimpleNamespace(
@@ -65,4 +65,23 @@ def test_apply_frozen_model_backends_leaves_unlisted_rows_untouched() -> None:
         fallback_backend_ids=None,
     )
     applied = _apply_frozen_model_backends([live_row], frozen)
-    assert applied == [live_row]
+    assert not applied
+
+
+def test_apply_frozen_model_backends_empty_snapshot_binds_no_live_rows() -> None:
+    live_row = SimpleNamespace(
+        id=uuid.uuid4(),
+        provider="openai",
+        model_id="live-model",
+        default_params={},
+        credentials_ciphertext=b"cipher",
+        name="other",
+        fallback_backend_ids=None,
+    )
+    assert not _apply_frozen_model_backends([live_row], {})
+
+
+def test_frozen_model_backend_ids_parses_only_valid_ids() -> None:
+    backend_id = uuid.uuid4()
+    ids = _frozen_model_backend_ids({str(backend_id): {}, "not-a-uuid": {}})
+    assert ids == [backend_id]

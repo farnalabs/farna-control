@@ -24,6 +24,7 @@ from farna.binding_snapshot.runtime import (
     snapshot_by_slot,
 )
 from farna.binding_snapshot.schema import (
+    MODEL_IDENTITY_PROVENANCE_FIELDS,
     SNAPSHOT_SLOT_FIELDS,
     BindingSnapshotError,
     BindingSnapshotIncompleteError,
@@ -37,6 +38,7 @@ from farna.binding_snapshot.schema import (
 )
 
 __all__ = [
+    "MODEL_IDENTITY_PROVENANCE_FIELDS",
     "SNAPSHOT_SLOT_FIELDS",
     "BindingSnapshotError",
     "BindingSnapshotIncompleteError",

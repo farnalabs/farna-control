@@ -82,28 +82,47 @@ class HubsMixin:
             async with self._session_factory() as session, session.begin():
                 await _ref("set_rls_org")(session, org_id)
                 await _ref("set_rls_execution_context")(session)
+                snapshot_loaded = False
                 if run_id is not None:
                     snapshots = await ensure_run_binding_snapshot_in_session(session, org_id=org_id, run_id=run_id)
                     if snapshots is not None:
                         set_run_binding_snapshot(snapshots, run_id=run_id)
-                backend_rows = (
-                    (
-                        await session.execute(
-                            select(ModelBackend).where(
-                                ModelBackend.organisation_id == org_id,
-                                ModelBackend.status == "active",
+                        snapshot_loaded = True
+                backend_rows: list[Any] = []
+                if snapshot_loaded:
+                    frozen_backends = frozen_model_backends(slot_snapshot("model_endpoint"))
+                    frozen_ids = _frozen_model_backend_ids(frozen_backends)
+                    if frozen_ids:
+                        loaded = (
+                            (
+                                await session.execute(
+                                    select(ModelBackend).where(
+                                        ModelBackend.organisation_id == org_id,
+                                        ModelBackend.id.in_(frozen_ids),
+                                    )
+                                )
+                            )
+                            .scalars()
+                            .all()
+                        )
+                        if isinstance(loaded, list):
+                            backend_rows = _apply_frozen_model_backends(loaded, frozen_backends)
+                else:
+                    loaded = (
+                        (
+                            await session.execute(
+                                select(ModelBackend).where(
+                                    ModelBackend.organisation_id == org_id,
+                                    ModelBackend.status == "active",
+                                )
                             )
                         )
+                        .scalars()
+                        .all()
                     )
-                    .scalars()
-                    .all()
-                )
-                if isinstance(backend_rows, list) and backend_rows:
-                    if run_id is not None:
-                        backend_rows = _apply_frozen_model_backends(
-                            backend_rows,
-                            frozen_model_backends(slot_snapshot("model_endpoint")),
-                        )
+                    if isinstance(loaded, list):
+                        backend_rows = loaded
+                if backend_rows:
                     from farna.settings import get_settings
 
                     _settings = get_settings()
@@ -589,14 +608,23 @@ class HubsMixin:
         await self._publish_terminal_verdict(org_id=org_id, run_id=run_id, final_run=final_run)
 
 
+def _frozen_model_backend_ids(frozen: dict[str, dict[str, Any]]) -> list[uuid.UUID]:
+    ids: list[uuid.UUID] = []
+    for backend_id in frozen:
+        try:
+            ids.append(uuid.UUID(str(backend_id)))
+        except (ValueError, AttributeError, TypeError):
+            continue
+    return ids
+
+
 def _apply_frozen_model_backends(rows: list[Any], frozen: dict[str, dict[str, Any]]) -> list[Any]:
     if not frozen:
-        return rows
+        return []
     applied: list[Any] = []
     for row in rows:
         entry = frozen.get(str(getattr(row, "id", "")))
         if entry is None:
-            applied.append(row)
             continue
         fallback = entry.get("fallback_backend_ids")
         default_params = entry.get("default_params")
