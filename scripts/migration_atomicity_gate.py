@@ -89,28 +89,35 @@ def _is_side_call_receiver(attribute: ast.Attribute, parents: dict[ast.AST, ast.
     return isinstance(parent, ast.Attribute) and parent.attr in _SIDE_CONNECTION_METHODS and parent.value is attribute and isinstance(parents.get(parent), ast.Call) and parents[parent].func is parent
 
 
+def _is_execution_options_escape(node: ast.Call, chain: tuple[str, ...]) -> bool:
+    if chain[-1] != "execution_options":
+        return False
+    source = ast.unparse(node).upper()
+    return "AUTOCOMMIT" in source or "ISOLATION_LEVEL" in source
+
+
+def _node_hits(node: ast.AST, parents: dict[ast.AST, ast.AST]) -> list[tuple[int, str]]:
+    if isinstance(node, ast.Attribute):
+        if node.attr == "engine" and not _is_side_call_receiver(node, parents):
+            return [(node.lineno, ".".join(_attribute_chain(node)))]
+        return []
+    if not isinstance(node, ast.Call):
+        return []
+    chain = _attribute_chain(node.func)
+    if not chain:
+        return []
+    if chain[-1] in _SIDE_CONNECTION_METHODS or chain[-1] in _ENGINE_CONSTRUCTORS:
+        return [(node.lineno, ".".join(chain))]
+    if _is_execution_options_escape(node, chain):
+        return [(node.lineno, ".".join(chain))]
+    return []
+
+
 def _version_hits(tree: ast.Module) -> list[tuple[int, str]]:
     hits: list[tuple[int, str]] = []
     parents = _parents(tree)
     for node in ast.walk(tree):
-        if isinstance(node, ast.Attribute) and node.attr == "engine" and not _is_side_call_receiver(node, parents):
-            hits.append((node.lineno, ".".join(_attribute_chain(node))))
-            continue
-        if not isinstance(node, ast.Call):
-            continue
-        chain = _attribute_chain(node.func)
-        if not chain:
-            continue
-        if chain[-1] in _SIDE_CONNECTION_METHODS:
-            hits.append((node.lineno, ".".join(chain)))
-            continue
-        if chain[-1] in _ENGINE_CONSTRUCTORS:
-            hits.append((node.lineno, ".".join(chain)))
-            continue
-        if chain[-1] == "execution_options":
-            source = ast.unparse(node).upper()
-            if "AUTOCOMMIT" in source or "ISOLATION_LEVEL" in source:
-                hits.append((node.lineno, ".".join(chain)))
+        hits.extend(_node_hits(node, parents))
     return sorted(set(hits))
 
 
