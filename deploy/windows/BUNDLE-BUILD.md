@@ -14,7 +14,7 @@ weekly schedule, or `workflow_dispatch`) builds and stages the payload on a
 Windows runner:
 
 1. Builds Garnet from a pinned upstream commit with the pinned .NET 10 SDK
-   (`10.0.404`, installed into an isolated SDK root so the runner's newer
+   (`10.0.405`, installed into an isolated SDK root so the runner's newer
    preinstalled SDK cannot be selected; published self-contained for win-x64),
    and downloads and sha256-verifies the remaining third-party archives pinned
    in `scripts/bundle-versions-windows.env` (python-build-standalone CPython,

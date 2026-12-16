@@ -323,11 +323,11 @@ def test_garnet_is_built_from_pinned_source(repo_root: Path, windows_pins: dict[
     assert "msystem: MSYS" not in workflow_source
     assert "build-valkey.sh" not in workflow_source
     # The workflow sets up the .NET 10 SDK into an isolated install root so the
-    # runner's newer preinstalled SDK cannot outrank the pinned 10.0.404 via
+    # runner's newer preinstalled SDK cannot outrank the pinned 10.0.405 via
     # Garnet's global.json (rollForward: latestMajor).
     assert "actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9" in workflow_source
     assert "name: Set up .NET 10 SDK" in workflow_source
-    assert "dotnet-version: '10.0.404'" in workflow_source
+    assert "dotnet-version: '10.0.405'" in workflow_source
     setup_step = workflow_step(workflow_source, "Set up .NET 10 SDK")
     setup_env = setup_step.get("env")
     assert isinstance(setup_env, dict)
@@ -823,7 +823,7 @@ def test_manifest_round_trip(tmp_path: Path, workflow_source: str) -> None:
             "self_contained": True,
             "server_sha256": "a" * 64,
             "publish_sha256": "b" * 64,
-            "dotnet_sdk": "10.0.404",
+            "dotnet_sdk": "10.0.405",
         },
         "python": {"version": "3.12.14", "release": "20260901", "archive_sha256": "c" * 64},
         "postgres": {"version": "16.15", "archive_sha256": "d" * 64},
