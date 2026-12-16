@@ -231,6 +231,20 @@
             />
           </Field>
           <div>
+            <label for="adminassistantview-field-model-backend" class="mb-1 block text-sm font-medium">{{ $t('views.AdminAssistantView.system_model_backend') }}</label>
+            <select
+              id="adminassistantview-field-model-backend"
+              v-model="modelConfig.modelBackendId"
+              class="w-full rounded-lg border border-input bg-background px-3 py-2 text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-ring"
+              data-testid="assistant-model-backend"
+            >
+              <option value="">{{ $t('views.AdminAssistantView.system_model_backend_default') }}</option>
+              <option v-for="backend in modelBackends" :key="backend.id" :value="backend.id">
+                {{ backend.label }}
+              </option>
+            </select>
+          </div>
+          <div>
             <span class="mb-1 block text-sm font-medium">{{ $t('views.AdminAssistantView.allowed_providers') }}</span>
             <div class="flex flex-wrap gap-2" data-testid="assistant-allowed-providers">
               <button
@@ -596,6 +610,8 @@ watch(() => configData.value, (cfg) => {
   modelConfig.contextWindow = c.default_context_window ?? 200000
   modelConfig.allowedProviders = [...(c.allowed_providers ?? ['anthropic'])]
   modelConfig.allowedModels = (c.allowed_models ?? []).join(', ')
+  const modelBackendId = (c as unknown as { model_backend_id?: string | null }).model_backend_id
+  modelConfig.modelBackendId = typeof modelBackendId === 'string' ? modelBackendId : ''
   systemPrompt.value = c.system_prompt || ''
   guidance.value = c.additional_guidance || ''
 })
@@ -639,6 +655,7 @@ const skillModeSaving = ref<Record<string, boolean>>({})
 const providerStatus = ref<ProviderStatus[]>([])
 const customProviderStatus = ref<ProviderStatus[]>([])
 const providersLoading = ref(true)
+const modelBackends = ref<Array<{ id: string; label: string }>>([])
 
 // Using the assistant needs the runner role, so viewer is not offered.
 const orgRoles = ['admin', 'operator', 'runner']
@@ -697,6 +714,7 @@ const modelConfig = reactive({
   contextWindow: 200000,
   allowedProviders: ['anthropic'] as string[],
   allowedModels: '',
+  modelBackendId: '',
 })
 const modelSaving = ref(false)
 const modelError = ref<string | null>(null)
@@ -717,6 +735,7 @@ async function saveModelConfig() {
     default_context_window: modelConfig.contextWindow,
     allowed_providers: modelConfig.allowedProviders,
     allowed_models: allowedModels,
+    model_backend_id: modelConfig.modelBackendId,
   })
   if (err) modelError.value = `${t('views.AdminAssistantView.failed_to_save_model_config')} ${formatApiError(err)}`
   modelSaving.value = false
@@ -895,9 +914,19 @@ async function loadProviders() {
       console.warn('Failed to load providers', err)
       providerStatus.value = []
       customProviderStatus.value = []
+      modelBackends.value = []
       return
     }
-    const backends = (data?.items ?? []) as { provider: string; has_credentials: boolean }[]
+    const backends = (data?.items ?? []) as {
+      id?: string
+      name?: string
+      display_name?: string
+      provider: string
+      has_credentials: boolean
+    }[]
+    modelBackends.value = backends
+      .filter((b) => typeof b.id === 'string' && b.id.length > 0)
+      .map((b) => ({ id: b.id as string, label: b.display_name || b.name || (b.id as string) }))
     const configuredProviders = new Set(backends.map(b => b.provider))
     providerStatus.value = (availableProviders.value.native ?? []).map(p => ({
       ...p,
@@ -911,6 +940,7 @@ async function loadProviders() {
     console.warn('Failed to load providers', e)
     providerStatus.value = []
     customProviderStatus.value = []
+    modelBackends.value = []
   } finally {
     providersLoading.value = false
   }

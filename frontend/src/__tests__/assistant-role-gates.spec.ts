@@ -222,3 +222,95 @@ describe('personal assistant skills page', () => {
     expect(toggle.attributes('disabled')).toBeUndefined()
   })
 })
+
+
+describe('assistant capability composable', () => {
+  it('exposes canReadUi and canEdit from the capabilities endpoint', async () => {
+    const { useAssistantCapabilities } = await import('../composables/useAssistantPermissions')
+    apiMocks.GET.mockImplementation((url: string) =>
+      Promise.resolve(
+        url === '/api/v1/me/assistant/capabilities'
+          ? {
+              data: {
+                tier: 'ui_read',
+                enabled: true,
+                capabilities: ['chat', 'ui_read'],
+                ui_read: true,
+                edits: false,
+              },
+              error: undefined,
+            }
+          : { data: { items: [] }, error: undefined },
+      ),
+    )
+
+    const capabilities = useAssistantCapabilities()
+    await flushPromises()
+
+    expect(capabilities.tier.value).toBe('ui_read')
+    expect(capabilities.canReadUi.value).toBe(true)
+    expect(capabilities.canEdit.value).toBe(false)
+    expect(capabilities.capabilities.value).toEqual(['chat', 'ui_read'])
+    expect(capabilities.error.value).toBeNull()
+  })
+
+  it('fails closed to disabled when the capabilities endpoint errors', async () => {
+    const { useAssistantCapabilities } = await import('../composables/useAssistantPermissions')
+    apiMocks.GET.mockImplementation(() => Promise.resolve({ data: null, error: { detail: 'nope' } }))
+
+    const capabilities = useAssistantCapabilities()
+    await flushPromises()
+
+    expect(capabilities.canReadUi.value).toBe(false)
+    expect(capabilities.canEdit.value).toBe(false)
+    expect(capabilities.tier.value).toBe('disabled')
+    expect(capabilities.error.value).toContain('nope')
+  })
+
+  it('fails closed and reports a thrown request failure', async () => {
+    const { useAssistantCapabilities } = await import('../composables/useAssistantPermissions')
+    apiMocks.GET.mockImplementation(() => Promise.reject(new Error('offline')))
+
+    const capabilities = useAssistantCapabilities()
+    await flushPromises()
+
+    expect(capabilities.canReadUi.value).toBe(false)
+    expect(capabilities.canEdit.value).toBe(false)
+    expect(capabilities.error.value).toContain('offline')
+  })
+})
+
+
+describe('assistant capability composable reload failure', () => {
+  it('fails closed when a reload errors after a previous success', async () => {
+    const { useAssistantCapabilities } = await import('../composables/useAssistantPermissions')
+    apiMocks.GET.mockImplementationOnce((url: string) =>
+      Promise.resolve(
+        url === '/api/v1/me/assistant/capabilities'
+          ? {
+              data: {
+                tier: 'full',
+                enabled: true,
+                capabilities: ['chat', 'ui_read', 'edit'],
+                ui_read: true,
+                edits: true,
+              },
+              error: undefined,
+            }
+          : { data: { items: [] }, error: undefined },
+      ),
+    )
+    const capabilities = useAssistantCapabilities()
+    await flushPromises()
+    expect(capabilities.canReadUi.value).toBe(true)
+    expect(capabilities.canEdit.value).toBe(true)
+
+    apiMocks.GET.mockImplementationOnce(() => Promise.resolve({ data: null, error: { detail: 'reload_failed' } }))
+    await capabilities.load()
+    expect(capabilities.canReadUi.value).toBe(false)
+    expect(capabilities.canEdit.value).toBe(false)
+    expect(capabilities.tier.value).toBe('disabled')
+    expect(capabilities.capabilities.value).toEqual([])
+    expect(capabilities.error.value).toContain('reload_failed')
+  })
+})

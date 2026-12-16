@@ -108,11 +108,27 @@ interface ApiResult {
   error?: unknown
 }
 
+const assistantCapabilityPayload = {
+  stored_tier: 'disabled',
+  effective_tier: 'disabled',
+  hard_disabled: true,
+  capabilities: [],
+  tiers: [
+    { value: 'disabled', capabilities: [] },
+    { value: 'chat_only', capabilities: ['chat'] },
+    { value: 'ui_read', capabilities: ['chat', 'ui_read'] },
+    { value: 'full', capabilities: ['chat', 'ui_read', 'edit'] },
+  ],
+}
+
 interface MockApiOptions {
   plan?: ApiResult
   org?: ApiResult
   planReject?: unknown
   orgReject?: unknown
+  assistantCapability?: ApiResult
+  assistantCapabilityReject?: unknown
+  assistantCapabilityHang?: boolean
   put?: ApiResult | ((path: string, request: unknown) => ApiResult | Promise<ApiResult>)
 }
 
@@ -123,6 +139,9 @@ function cloneResult(result: ApiResult): ApiResult {
 function mockApi(overrides: MockApiOptions = {}) {
   const plan = overrides.plan ? cloneResult(overrides.plan) : { data: structuredClone(planPayload), error: undefined }
   const org = overrides.org ? cloneResult(overrides.org) : { data: structuredClone(orgFlagsPayload), error: undefined }
+  const assistantCapability = overrides.assistantCapability
+    ? cloneResult(overrides.assistantCapability)
+    : { data: structuredClone(assistantCapabilityPayload), error: undefined }
   api.GET = vi.fn((path: string) => {
     if (path === '/api/v1/plan') {
       if (overrides.planReject) return Promise.reject(overrides.planReject)
@@ -134,6 +153,11 @@ function mockApi(overrides: MockApiOptions = {}) {
     if (path === '/api/v1/admin/org/feature-flags') {
       if (overrides.orgReject) return Promise.reject(overrides.orgReject)
       return Promise.resolve(cloneResult(org))
+    }
+    if (path === '/api/v1/admin/feature-flags/assistant-capability') {
+      if (overrides.assistantCapabilityHang) return new Promise<ApiResult>(() => {})
+      if (overrides.assistantCapabilityReject) return Promise.reject(overrides.assistantCapabilityReject)
+      return Promise.resolve(cloneResult(assistantCapability))
     }
     return Promise.resolve({ data: null, error: 'Unknown route' })
   }) as unknown as typeof api.GET
@@ -804,5 +828,202 @@ describe('AdminFeaturesView', () => {
     await toggle().trigger('click')
     await flushPromises()
     expect(rowByName(wrapper, 'webhook_notification_log')?.find('[data-testid="feature-state-chip"]').text()).toBe('Not on this instance')
+  })
+})
+
+
+describe('AdminFeaturesView assistant capability', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    authState.isSystemAdmin = true
+    mockApi()
+  })
+
+  it('shows the assistant access card with tiers and a hard-disabled note for system admins', async () => {
+    const wrapper = await mountView()
+
+    const card = wrapper.find('[data-testid="assistant-capability-card"]')
+    expect(card.exists()).toBe(true)
+    expect(card.text()).toContain('Assistant access')
+    const select = wrapper.find('[data-testid="assistant-capability-select"]')
+    expect((select.element as HTMLSelectElement).value).toBe('disabled')
+    expect(select.attributes('disabled')).toBeDefined()
+    const options = select.findAll('option').map((option) => [option.attributes('value'), option.text()])
+    expect(options).toEqual([
+      ['disabled', 'Disabled: The assistant is off system-wide'],
+      ['chat_only', 'Chat only: No UI reading, no edits'],
+      ['ui_read', 'Read UI: Reads the UI, no edits'],
+      ['full', 'Full: Reads the UI and can make edits'],
+    ])
+    const note = wrapper.find('[data-testid="assistant-capability-hard-disabled-note"]')
+    expect(note.text()).toContain('Unavailable in this release')
+    wrapper.unmount()
+  })
+
+  it('hides the assistant access card from non-system-admins', async () => {
+    authState.isSystemAdmin = false
+    const wrapper = await mountView()
+
+    expect(wrapper.find('[data-testid="assistant-capability-card"]').exists()).toBe(false)
+    expect(vi.mocked(api.GET)).not.toHaveBeenCalledWith('/api/v1/admin/feature-flags/assistant-capability')
+    wrapper.unmount()
+  })
+
+  it('shows a loading state while the assistant capability request is pending', async () => {
+    mockApi({ assistantCapabilityHang: true })
+    const pinia = createPinia()
+    setActivePinia(pinia)
+    const wrapper = mount(AdminFeaturesView, { global: { plugins: [pinia] } })
+    for (let i = 0; i < 10; i++) await flushPromises()
+
+    expect(wrapper.find('[data-testid="assistant-capability-loading"]').text()).toContain('Loading assistant access...')
+    wrapper.unmount()
+  })
+
+  it('saves the chosen capability tier and applies the response', async () => {
+    const wrapper = await mountView({
+      assistantCapability: {
+        data: {
+          ...assistantCapabilityPayload,
+          stored_tier: 'ui_read',
+          effective_tier: 'ui_read',
+          hard_disabled: false,
+          capabilities: ['chat', 'ui_read'],
+        },
+        error: undefined,
+      },
+      put: (path) =>
+        path === '/api/v1/admin/feature-flags/assistant-capability'
+          ? {
+              data: {
+                ...assistantCapabilityPayload,
+                stored_tier: 'ui_read',
+                effective_tier: 'ui_read',
+                hard_disabled: false,
+                capabilities: ['chat', 'ui_read'],
+              },
+              error: undefined,
+            }
+          : { data: undefined, error: undefined },
+    })
+
+    const select = wrapper.find('[data-testid="assistant-capability-select"]')
+    expect((select.element as HTMLSelectElement).value).toBe('ui_read')
+    expect(select.attributes('disabled')).toBeUndefined()
+    await select.setValue('full')
+    await flushPromises()
+
+    expect(vi.mocked(api.PUT)).toHaveBeenCalledWith('/api/v1/admin/feature-flags/assistant-capability', {
+      body: { tier: 'full' },
+    })
+    expect((select.element as HTMLSelectElement).value).toBe('ui_read')
+    expect(wrapper.find('[data-testid="assistant-capability-save-status"]').text()).toContain(
+      'Assistant access saved.',
+    )
+    wrapper.unmount()
+  })
+
+  it('keeps the previous tier and reports an API error when saving fails', async () => {
+    const wrapper = await mountView({
+      assistantCapability: {
+        data: { ...assistantCapabilityPayload, hard_disabled: false },
+        error: undefined,
+      },
+      put: { data: null, error: 'tier denied' },
+    })
+
+    const select = wrapper.find('[data-testid="assistant-capability-select"]')
+    await select.setValue('full')
+    await flushPromises()
+
+    expect(wrapper.find('[data-testid="assistant-capability-save-error"]').text()).toContain('tier denied')
+    expect((select.element as HTMLSelectElement).value).toBe('disabled')
+    wrapper.unmount()
+  })
+
+  it('reports a thrown save failure and restores the previous tier', async () => {
+    const wrapper = await mountView({
+      assistantCapability: {
+        data: { ...assistantCapabilityPayload, hard_disabled: false },
+        error: undefined,
+      },
+      put: () => Promise.reject(new Error('network down')),
+    })
+
+    const select = wrapper.find('[data-testid="assistant-capability-select"]')
+    await select.setValue('chat_only')
+    await flushPromises()
+
+    expect(wrapper.find('[data-testid="assistant-capability-save-error"]').text()).toContain('network down')
+    expect((select.element as HTMLSelectElement).value).toBe('disabled')
+    wrapper.unmount()
+  })
+
+  it('ignores an invalid tier value and restores the select without calling the API', async () => {
+    const wrapper = await mountView({
+      assistantCapability: {
+        data: { ...assistantCapabilityPayload, hard_disabled: false },
+        error: undefined,
+      },
+    })
+
+    const select = wrapper.find('[data-testid="assistant-capability-select"]')
+    ;(select.element as HTMLSelectElement).value = 'bogus'
+    await select.trigger('change')
+    await flushPromises()
+
+    expect(vi.mocked(api.PUT)).not.toHaveBeenCalled()
+    expect((select.element as HTMLSelectElement).value).toBe('disabled')
+    wrapper.unmount()
+  })
+
+  it('ignores a second capability change while a save is in flight', async () => {
+    let resolvePut: (value: ApiResult) => void = () => {}
+    const putMock = vi.fn(
+      () =>
+        new Promise<ApiResult>((resolve) => {
+          resolvePut = resolve
+        }),
+    )
+    mockApi({
+      assistantCapability: {
+        data: { ...assistantCapabilityPayload, hard_disabled: false },
+        error: undefined,
+      },
+      put: putMock as unknown as (path: string, request: unknown) => Promise<ApiResult>,
+    })
+    const pinia = createPinia()
+    setActivePinia(pinia)
+    const wrapper = mount(AdminFeaturesView, { global: { plugins: [pinia] } })
+    for (let i = 0; i < 10; i++) await flushPromises()
+
+    const select = wrapper.find('[data-testid="assistant-capability-select"]')
+    await select.setValue('ui_read')
+    await flushPromises()
+    ;(select.element as HTMLSelectElement).value = 'full'
+    await select.trigger('change')
+    await flushPromises()
+    expect(putMock).toHaveBeenCalledTimes(1)
+
+    resolvePut({ data: { ...assistantCapabilityPayload, stored_tier: 'ui_read', effective_tier: 'ui_read', hard_disabled: false }, error: undefined })
+    await flushPromises()
+    expect(wrapper.find('[data-testid="assistant-capability-save-status"]').exists()).toBe(true)
+    wrapper.unmount()
+  })
+
+  it('reports a load error with a retry control', async () => {
+    const wrapper = await mountView({ assistantCapability: { data: null, error: 'capability offline' } })
+
+    expect(wrapper.find('[data-testid="assistant-capability-load-error"]').text()).toContain('capability offline')
+    expect(wrapper.find('[data-testid="assistant-capability-load-error"] [data-testid="error-alert-retry"]').exists()).toBe(true)
+    wrapper.unmount()
+  })
+
+  it('reports a rejected load request', async () => {
+    const wrapper = await mountView({ assistantCapabilityReject: new Error('capability unreachable') })
+
+    expect(wrapper.find('[data-testid="assistant-capability-load-error"]').text()).toContain('capability unreachable')
+    expect(wrapper.find('[data-testid="assistant-capability-select"]').exists()).toBe(false)
+    wrapper.unmount()
   })
 })

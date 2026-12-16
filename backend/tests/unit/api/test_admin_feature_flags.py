@@ -5,7 +5,7 @@ import base64
 import json
 import logging
 import uuid
-from collections.abc import Generator
+from collections.abc import AsyncGenerator, Generator
 from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
@@ -2848,3 +2848,183 @@ class TestThreePositionOrgOverride:
 
         assert resp.status_code == 200
         assert resp.json() == {"override": None, "position": None}
+
+
+# ---------------------------------------------------------------------------
+# GET / PUT /api/v1/admin/feature-flags/assistant-capability (FAR-3443)
+# ---------------------------------------------------------------------------
+
+
+def _capability_session() -> AsyncMock:
+    session = AsyncMock()
+    begin_cm = AsyncMock()
+    begin_cm.__aenter__ = AsyncMock(return_value=None)
+    begin_cm.__aexit__ = AsyncMock(return_value=False)
+    session.begin = MagicMock(return_value=begin_cm)
+    return session
+
+
+@pytest.fixture
+def capability_client() -> Generator[tuple[TestClient, AsyncMock], None, None]:
+    session = _capability_session()
+
+    async def override_session() -> AsyncGenerator[AsyncMock, None]:
+        yield session
+
+    app.dependency_overrides[get_settings] = _make_internal_settings
+    app.dependency_overrides[get_plan_context] = lambda: MagicMock()
+    app.dependency_overrides[get_db_session] = override_session
+    app.dependency_overrides[_get_engine] = lambda: MagicMock()
+    app.dependency_overrides[get_current_user] = lambda: AuthenticatedPrincipal(
+        username="testuser",
+        organisation_id="00000000-0000-0000-0000-000000000001",
+        account_id="00000000-0000-0000-0000-000000000002",
+        org_role="admin",
+        is_system_admin=True,
+    )
+    try:
+        yield TestClient(app), session
+    finally:
+        app.dependency_overrides.clear()
+
+
+class TestAssistantCapabilityRoute:
+    _URL = "/api/v1/admin/feature-flags/assistant-capability"
+    _ACCOUNT_ID = "00000000-0000-0000-0000-000000000002"
+
+    def _stored_config(self, value: object) -> MagicMock:
+        entry = MagicMock()
+        entry.value = value
+        result = MagicMock()
+        result.scalar_one_or_none.return_value = entry if value is not None else None
+        return result
+
+    def test_get_returns_stored_effective_hard_disabled_and_catalogue(self, capability_client: tuple[TestClient, AsyncMock]) -> None:
+        client, session = capability_client
+        session.execute = AsyncMock(return_value=self._stored_config({"tier": "full"}))
+        with patch("farna.api.routes.admin_feature_flags.get_config", new_callable=AsyncMock, return_value=MagicMock(value={"tier": "full"})):
+            resp = client.get(self._URL)
+
+        assert resp.status_code == 200, resp.text
+        body = resp.json()
+        assert body["stored_tier"] == "full"
+        assert body["effective_tier"] == "disabled"
+        assert body["hard_disabled"] is True
+        assert not body["capabilities"]
+        assert [tier["value"] for tier in body["tiers"]] == ["disabled", "chat_only", "ui_read", "full"]
+        full = next(tier for tier in body["tiers"] if tier["value"] == "full")
+        assert full["capabilities"] == ["chat", "ui_read", "edit"]
+
+    def test_get_defaults_to_disabled_when_no_policy_stored(self, capability_client: tuple[TestClient, AsyncMock]) -> None:
+        client, _session = capability_client
+        with patch("farna.api.routes.admin_feature_flags.get_config", new_callable=AsyncMock, return_value=None):
+            resp = client.get(self._URL)
+
+        assert resp.status_code == 200, resp.text
+        body = resp.json()
+        assert body["stored_tier"] == "disabled"
+        assert body["effective_tier"] == "disabled"
+        assert body["hard_disabled"] is True
+        assert not body["capabilities"]
+
+    def test_get_requires_system_admin(self, non_sys_admin_client: TestClient) -> None:
+        resp = non_sys_admin_client.get(self._URL)
+        assert resp.status_code == 403
+
+    def test_get_unauthenticated_returns_4xx(self, unauth_client: TestClient) -> None:
+        resp = unauth_client.get(self._URL)
+        assert resp.status_code in (401, 403)
+
+    def test_put_rejects_non_disabled_tier_while_hard_disabled(self, capability_client: tuple[TestClient, AsyncMock]) -> None:
+        client, _session = capability_client
+        update = AsyncMock()
+        invalidate = AsyncMock()
+        with (
+            patch("farna.api.routes.admin_feature_flags.update_config", new=update),
+            patch("farna.api.routes.admin_feature_flags._invalidate_all_flag_caches", new=invalidate),
+        ):
+            resp = client.put(self._URL, json={"tier": "full"})
+
+        assert resp.status_code == 409, resp.text
+        assert "unavailable in this release" in resp.json()["detail"]
+        update.assert_not_awaited()
+        invalidate.assert_not_awaited()
+
+    def test_put_rejects_unknown_tier(self, capability_client: tuple[TestClient, AsyncMock]) -> None:
+        client, _session = capability_client
+        resp = client.put(self._URL, json={"tier": "bogus"})
+        assert resp.status_code == 422, resp.text
+
+    def test_put_disabled_persists_invalidates_cache_and_audits(self, capability_client: tuple[TestClient, AsyncMock]) -> None:
+        client, _session = capability_client
+        update = AsyncMock()
+        invalidate = AsyncMock()
+        audit = AsyncMock()
+        with (
+            patch("farna.api.routes.admin_feature_flags.update_config", new=update),
+            patch("farna.api.routes.admin_feature_flags._invalidate_all_flag_caches", new=invalidate),
+            patch("farna.api.routes.admin_feature_flags.append_audit_event_isolated", new=audit),
+        ):
+            resp = client.put(self._URL, json={"tier": "disabled"})
+
+        assert resp.status_code == 200, resp.text
+        body = resp.json()
+        assert body["stored_tier"] == "disabled"
+        assert body["effective_tier"] == "disabled"
+        assert body["hard_disabled"] is True
+        update.assert_awaited_once()
+        kwargs = update.await_args.kwargs
+        assert kwargs["key"] == "assistant_capability_policy"
+        assert kwargs["value"] == {"tier": "disabled"}
+        assert kwargs["updated_by"] == self._ACCOUNT_ID
+        invalidate.assert_awaited_once()
+        audit.assert_awaited_once()
+        assert audit.await_args.kwargs["event_type"] == "assistant_capability_tier_updated"
+        assert audit.await_args.kwargs["resource_type"] == "system_config"
+        assert audit.await_args.kwargs["payload"] == {"tier": "disabled"}
+        assert audit.await_args.kwargs["log_key"] == "feature_flags.assistant_capability_audit_append_failed"
+        assert audit.await_args.args[1].organisation_id == "00000000-0000-0000-0000-000000000001"
+
+    def test_put_allows_tier_after_hard_disable_lifted(
+        self,
+        capability_client: tuple[TestClient, AsyncMock],
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        import farna.core.feature_flags as ff
+
+        monkeypatch.setattr(ff, "HARD_DISABLED_FLAGS", frozenset())
+        client, _session = capability_client
+        update = AsyncMock()
+        with (
+            patch("farna.api.routes.admin_feature_flags.update_config", new=update),
+            patch("farna.api.routes.admin_feature_flags._invalidate_all_flag_caches", new=AsyncMock()),
+            patch("farna.api.routes.admin_feature_flags.append_audit_event_isolated", new=AsyncMock()),
+        ):
+            resp = client.put(self._URL, json={"tier": "ui_read"})
+
+        assert resp.status_code == 200, resp.text
+        body = resp.json()
+        assert body["stored_tier"] == "ui_read"
+        assert body["effective_tier"] == "ui_read"
+        assert body["hard_disabled"] is False
+        assert body["capabilities"] == ["chat", "ui_read"]
+        assert update.await_args.kwargs["value"] == {"tier": "ui_read"}
+
+    def test_put_requires_system_admin(self, non_sys_admin_client: TestClient) -> None:
+        resp = non_sys_admin_client.put(self._URL, json={"tier": "disabled"})
+        assert resp.status_code == 403
+
+    async def test_assistant_capability_audit_attributes_orgless_admin_to_system_partition(self) -> None:
+        from farna.api.routes.admin_feature_flags import _emit_assistant_capability_audit
+
+        audit = AsyncMock()
+        principal = AuthenticatedPrincipal(
+            username="sysadmin",
+            organisation_id=None,
+            account_id=uuid.UUID(self._ACCOUNT_ID),
+            org_role="admin",
+            is_system_admin=True,
+        )
+        with patch("farna.api.routes.admin_feature_flags.append_audit_event_isolated", new=audit):
+            await _emit_assistant_capability_audit(AsyncMock(), principal, tier="disabled")
+        assert audit.await_args.args[1].organisation_id == SYSTEM_ORG_ID

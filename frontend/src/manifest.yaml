@@ -2479,6 +2479,27 @@ elements:
       - testid: feature-instance-control
         type: element
         dynamic_testid: false
+      - testid: assistant-capability-card
+        type: section
+        dynamic_testid: false
+      - testid: assistant-capability-loading
+        type: element
+        dynamic_testid: false
+      - testid: assistant-capability-load-error
+        type: element
+        dynamic_testid: false
+      - testid: assistant-capability-select
+        type: select
+        dynamic_testid: false
+      - testid: assistant-capability-hard-disabled-note
+        type: element
+        dynamic_testid: false
+      - testid: assistant-capability-save-error
+        type: element
+        dynamic_testid: false
+      - testid: assistant-capability-save-status
+        type: element
+        dynamic_testid: false
     /admin/errors:
       - testid: lock-icon
         type: element
@@ -3184,6 +3205,9 @@ elements:
         dynamic_testid: false
         label: Save Access List
       - testid: assistant-model-provider
+        type: select
+        dynamic_testid: false
+      - testid: assistant-model-backend
         type: select
         dynamic_testid: false
       - testid: assistant-model-name
@@ -8777,7 +8801,12 @@ features:
             - "[x] The /assistant page provides an AI assistant interface with analytics"
             - "[x] Browser UI driving was removed in FAR-2232, and its configuration surface removed with it: the assistant advertises only the read-only get_manifest tool, and the admin assistant config carries no tool_permissions/permission_mode/allowed_page_patterns/allowed_selectors/nogo_*/auto_execute_threshold/rate-limit fields (AssistantConfig in core/assistant/config_service.py); the /admin/assistant page renders provider/model/prompt/guidance/access/context-source/skills sections only, with no Tool Permissions or Safety & Limits panel; migration 0340 deletes the leftover assistant_ui_driving feature-flag catalog row, and the obsolete en-US i18n keys are swept"
             - "[x] Guidance tuning ships end to end: additional_guidance is a first-class field on the admin assistant config (AssistantConfig in core/assistant/config_service.py, GET/PUT /api/v1/admin/assistant/config in api/routes/admin_assistant.py) edited through the Additional Guidance textarea in the admin settings view and asserted on the PUT body in AdminAssistantView.spec.ts"
-            - "[x] Using the assistant needs the runner org role or higher (assistant.use): chat session create/rename/delete, message append, chat streaming and personal skill and context-source changes are refused with 403 for a viewer (including the read-only demo user) while reads stay open; the UI offers a viewer no assistant panel, launcher or Analyze button, shows /assistant as needing the runner role and /settings/assistant read-only, and the admin access list no longer offers viewer. The saved access list is not enforced by any route"
+            - "[x] Using the assistant needs the runner org role or higher (assistant.use): chat session create/rename/delete, message append, chat streaming and personal skill and context-source changes are refused with 403 for a viewer (including the read-only demo user) while reads stay open; the UI offers a viewer no assistant panel, launcher or Analyze button, shows /assistant as needing the runner role and /settings/assistant read-only, and the admin access list no longer offers viewer. The saved access list is not enforced by any route (enforcing the access list is FAR-3013 and is not duplicated here)"
+            - "[x] Assistant capability tiers are explicit and enforced system-wide (FAR-3443): disabled (no capabilities), chat_only (chat), ui_read (chat + ui_read) and full (chat + ui_read + edit) defined in backend/src/farna/core/feature_flags.py with an additive tier-to-capability map; the stored policy lives in system_config under assistant_capability_policy ({\"tier\": ...}) and the effective tier reads the plan context (FeatureFlagRegistry loads it during the DB catalog load; a read or parse failure fails closed to disabled). The assistant feature flag is forced inactive whenever the effective tier has no chat capability, so the plan payload agrees with the API gates"
+            - "[x] The Alpha hard-disable (HARD_DISABLED_FLAGS, FAR-2993) is preserved and documented: assistant remains hard-disabled and the system-wide policy defaults to disabled, so the assistant is unreachable in Alpha; NON_ORG_OVERRIDABLE_FLAGS is decoupled from HARD_DISABLED_FLAGS and keeps containing assistant so lifting the hard-disable can never open an org-override path; the documented lift procedure is remove assistant from HARD_DISABLED_FLAGS and DEFAULT_OFF_FLAGS, keep it in NON_ORG_OVERRIDABLE_FLAGS and let the stored policy tier (default disabled) be the switch"
+            - "[x] System administrators manage the capability tier on the admin Features page (/admin/features, AdminFeaturesView.vue) through GET and PUT /api/v1/admin/feature-flags/assistant-capability (system.config.manage): GET returns the stored tier, effective tier, hard_disabled flag, capabilities and the full server-driven tier catalogue; PUT validates the tier (422 for unknown), refuses a non-disabled tier with 409 while the Alpha hard-disable applies, persists the policy via SystemConfig update_config, invalidates every feature-flag cache and emits the assistant_capability_tier_updated audit event; the page shows the four plain-English tiers, disables the control while hard-disabled with an explanation, and reports loading, error and saved states"
+            - "[x] Capability tiers gate behaviour server-side: the assistant router and every feature-gated /me/assistant route require the chat capability (denials keep the 402 feature_required problem shape with instance assistant; higher capability denials answer 403 naming the capability and tier); below ui_read the model system prompt ignores page_context and navigation tools are excluded from the tools parameter and refused if emitted; below edit MCP tool definitions are omitted and emitted MCP tool calls are refused with a denied tool_call event; GET /api/v1/me/assistant/capabilities is authenticated-only (not feature-gated) and returns tier, enabled, capabilities, ui_read and edits, consumed by the useAssistantCapabilities() composable (canReadUi/canEdit)"
+            - "[x] System-wide model backend configuration: the admin assistant config carries an optional model_backend_id (validated as a UUID belonging to the caller's organisation on PUT, empty string clears it), the admin assistant view offers a System model backend select populated from the model-backends list, and session provider/model resolution prefers the configured backend before falling back to the first configured backend"
     feat-runs:
         description: Run execution, history, detail, and output diffs
         status: covered

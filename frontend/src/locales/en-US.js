@@ -553,6 +553,8 @@ export default {
     "AdminAssistantView": {
       "configure_assistant_ai_assistant_behaviour_access_and_skills": "Set the assistant access list, models and skills.",
       "default_model": "Default Model",
+      "system_model_backend": "System model backend",
+      "system_model_backend_default": "Use the first configured model backend",
       "configure_an_openai_api_key_to_enable_gpt_models_gpt4o_gpt4o": "Configure an OpenAI API key to enable GPT models (GPT-4o, GPT-4o-mini).",
       "control_who_can_use_assistant_within_the_organisation": "Record who in the organization should use Assistant. Using the assistant needs the runner role or higher. This list is saved but does not yet restrict access.",
       "claudesonnet420250514_gpt4o_gemini25pro": "claude-sonnet-4-20250514, gpt-4o, gemini-2.5-pro",
@@ -2719,7 +2721,23 @@ export default {
       "empty": "No features match your search.",
       "empty_description": "No feature matches the current search and state filter.",
       "save_failed": "Failed to update {name}: {error}",
-      "saved": "Saved {name}."
+      "saved": "Saved {name}.",
+      "assistant_access_title": "Assistant access",
+      "assistant_access_description": "Choose what the assistant can do across this whole instance. This applies to every organisation and user.",
+      "assistant_access_label": "System-wide assistant capability",
+      "assistant_capability_loading": "Loading assistant access...",
+      "assistant_capability_load_failed": "Failed to load assistant access: {error}",
+      "assistant_capability_save_failed": "Failed to save assistant access: {error}",
+      "assistant_capability_saved": "Assistant access saved.",
+      "assistant_hard_disabled_note": "Unavailable in this release. The assistant stays disabled until it returns; the saved choice applies once the feature is released.",
+      "assistant_tier_disabled_label": "Disabled",
+      "assistant_tier_disabled_description": "The assistant is off system-wide",
+      "assistant_tier_chat_only_label": "Chat only",
+      "assistant_tier_chat_only_description": "No UI reading, no edits",
+      "assistant_tier_ui_read_label": "Read UI",
+      "assistant_tier_ui_read_description": "Reads the UI, no edits",
+      "assistant_tier_full_label": "Full",
+      "assistant_tier_full_description": "Reads the UI and can make edits"
     },
     "EvalsListView": {
       "title": "Evals",
