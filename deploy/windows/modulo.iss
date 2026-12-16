@@ -13,7 +13,7 @@
 ;   BUNDLE_ARCH - amd64 (the only supported installer architecture)
 ;   BUNDLE_DIR  - extracted native Windows bundle root
 ; Optional ISPP define:
-;   FARNA_CONTROL_URL  - local URL opened by the post-install checkbox
+;   FARNA_CONTROL_URL  - local URL shown on the finished page for first-run setup
 ;
 ; Bundle contract:
 ;   BUNDLE_DIR\bin\modulo.exe
@@ -67,7 +67,7 @@
   #error BUNDLE_DIR is required
 #endif
 #ifndef FARNA_CONTROL_URL
-  #define FARNA_CONTROL_URL "http://127.0.0.1:8000"
+  #define FARNA_CONTROL_URL "http://127.0.0.1:18000"
 #endif
 
 #if BUNDLE_ARCH != "amd64"
@@ -147,9 +147,11 @@ Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{
 ; scoped to a NEW installation because an upgrade over an existing install
 ; already has an administrator and /setup then answers "already set up".
 ; "%n" is Inno Setup's line break in a message string; {#FARNA_CONTROL_URL} is
-; expanded at compile time to the same URL the post-install check box opens.
-FinishedLabel=Setup has finished installing [name] on your computer.%n%nOn a new installation, you create the first administrator in your browser at {#FARNA_CONTROL_URL}/setup. The installer does not create a login account.%n%nTick "Open Farna Control in your browser" to open it now.
-FinishedLabelNoIcons=Setup has finished installing [name] on your computer.%n%nOn a new installation, you create the first administrator in your browser at {#FARNA_CONTROL_URL}/setup. The installer does not create a login account.%n%nStart Farna Control from the Start Menu to open it now.
+; expanded at compile time to the local URL the finished page points the browser
+; at for first-run setup. The post-install check box starts the launcher itself,
+; not that URL.
+FinishedLabel=Setup has finished installing [name] on your computer.%n%nOn a new installation, you create the first administrator in your browser at {#FARNA_CONTROL_URL}/setup once Farna Control is running. The installer does not create a login account.%n%nTick "Start Farna Control now" to start it, or start it later from the Start Menu. A console window stays open while Farna Control runs - keep it open.
+FinishedLabelNoIcons=Setup has finished installing [name] on your computer.%n%nOn a new installation, you create the first administrator in your browser at {#FARNA_CONTROL_URL}/setup once Farna Control is running. The installer does not create a login account.%n%nStart Farna Control from the Start Menu (or tick "Start Farna Control now"). A console window stays open while Farna Control runs - keep it open.
 
 [Files]
 ; The compile-time contract above is the primary guard. These explicit entries
@@ -164,13 +166,15 @@ Source: "{#BUNDLE_DIR}\modulo-runtime.json"; DestDir: "{app}"; Flags: ignorevers
 Source: "{#BUNDLE_DIR}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs skipifsourcedoesntexist; Excludes: "bin\modulo.exe,modulo-runtime.json"
 
 [Icons]
-Name: "{group}\Farna Control"; Filename: "{app}\bin\modulo.exe"; WorkingDir: "{app}"
-Name: "{userdesktop}\Farna Control"; Filename: "{app}\bin\modulo.exe"; WorkingDir: "{app}"; Tasks: desktopicon
+Name: "{group}\Farna Control"; Filename: "{app}\bin\modulo.exe"; Parameters: "start"; WorkingDir: "{app}"
+Name: "{userdesktop}\Farna Control"; Filename: "{app}\bin\modulo.exe"; Parameters: "start"; WorkingDir: "{app}"; Tasks: desktopicon
 
 [Run]
-; The only post-install action is opening the local URL. Nothing here touches
-; the Service Control Manager: no service is registered (see the header).
-Filename: "{#FARNA_CONTROL_URL}"; Description: "Open Farna Control in your browser"; Flags: postinstall shellexec unchecked; Check: ShouldOpenModulo
+; The only post-install action is starting the launcher. It opens a console
+; window and runs in the foreground (no Windows service is registered - see the
+; header), so nowait lets Setup exit while the app keeps running, and
+; skipifsilent keeps a silent install from starting the app.
+Filename: "{app}\bin\modulo.exe"; Parameters: "start"; Description: "Start Farna Control now (keep the console window open while it runs)"; Flags: postinstall shellexec nowait unchecked skipifsilent; Check: ShouldOpenModulo
 
 ; No [UninstallRun] section: no Windows service is registered at install time,
 ; so there is no service to stop or delete on uninstall.
@@ -515,7 +519,8 @@ begin
 end;
 
 { Records the deferred Windows service seam in the install transcript. Alpha
-  installs a Start Menu shortcut that runs `modulo.exe start` in the foreground;
+  installs a Start Menu shortcut that runs the launcher with the `start` argument
+  in the foreground;
   no Windows service is registered because the launcher has no service mode yet
   (TODO(P3) in backend/src/farna/launcher/entry.py). This is a documented
   limitation, not a failure: nothing was attempted that could fail. }
@@ -714,8 +719,9 @@ begin
   else if CurStep = ssPostInstall then
   begin
     SetStage('post-install');
-    { Nothing is registered or started here: Alpha's launch path is the Start
-      Menu shortcut, and the transcript records that service mode is deferred. }
+    { Nothing is registered here: Alpha's launch path is the Start Menu
+      shortcut and the optional post-install start check box, and the transcript
+      records that service mode is deferred. }
     WriteServiceModeNotice;
     { Record the analytics opt-in (if accepted) before the first launcher start. }
     WriteProductAnalyticsConfig;
