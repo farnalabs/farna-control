@@ -1,13 +1,13 @@
-"""Per-agent Model Backend env-var bindings (FAR-592 / D6).
+"""Per-agent Model Backend credential bindings (FAR-592 / D6).
 
-A binding injects one decrypted Model Backend credential field into the
-agent's runner env under a named env var at provision time:
+A binding resolves one decrypted Model Backend credential field for a run:
 ``{backend X, target_env_var="OPENCODE_API_KEY", source_field="api_key"}``.
+The resolved credential is bound host-side on the egress broker behind the
+per-run broker token; the job container receives only that token.
 
-Standing-credential posture (ADR 029 amendment): the injected value is a
-user-configured credential readable by the agent's own code — that is the
-feature's purpose. Mitigations: reserved-var exclusion, audit-logged
-resolutions (never values), and a real FK so a bound backend cannot be deleted.
+Standing-credential posture: resolution happens host-side at provision time.
+Mitigations: reserved-var exclusion, audit-logged resolutions (never values),
+and a real FK so a bound backend cannot be deleted.
 
 The hub driven here is a FRESH, short-lived :class:`ModelBackendHub` per
 provisioning — the documented one-instance-per-run contract — resolving ONLY
@@ -76,7 +76,7 @@ class AgentBindingResolutionError(RuntimeError):
 class LocalProviderBindingsRefusedError(RuntimeError):
     """The Local (host-subprocess) provider refused a bindings-carrying agent.
 
-    Mirrors the D7 hard-refusal posture: bindings inject standing host-env
+    Mirrors the D7 hard-refusal posture: bindings carry standing provider
     credentials, and the Local tier executes on the HOST process (no container
     isolation), so a Local profile without an explicit
     ``config_json.allow_runner_env_bindings`` opt-in MUST refuse at provision
@@ -206,17 +206,18 @@ async def resolve_agent_bindings(
     run_id: str = "",
     node_id: str = "",
 ) -> dict[str, str]:
-    """Resolve an agent's runner bindings to an env dict at provision time.
+    """Resolve an agent's runner bindings to credential values at provision time.
 
-    Precedence with the caller (DELIBERATE, node_runner.py): profile secrets <
-    runner bindings < node ``env_vars_extra`` — the caller merges this dict
-    BETWEEN its profile/host creds and the node's extra envs, so the NODE WINS
-    (the reviewbot ``GITHUB_TOKEN`` override keeps working).
+    The resolved mapping is keyed by the binding's target env var and is NOT
+    injected into the job container: the dispatch seals it inside the
+    short-lived per-run egress broker token and the control-plane proxy injects
+    it host-side. Node ``env_vars_extra`` still merges last for non-credential
+    variables (the reviewbot ``GITHUB_TOKEN`` override keeps working).
 
     FRESH short-lived hub per provisioning (documented one-instance-per-run),
     resolving ONLY the referenced backends, explicitly disposed via the async
-    context manager. Every injected var is audit-logged (backend id, env var
-    name, run id — NEVER values).
+    context manager. Every resolved binding is audit-logged (backend id, env
+    var name, run id — NEVER values).
 
     Raises:
         LocalProviderBindingsRefusedError: the Local provider tier refuses

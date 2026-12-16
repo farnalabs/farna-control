@@ -63,7 +63,7 @@ BASE_URL = "https://control.farna.dev"
         ),
         pytest.param(
             "externalId",
-            (TYPE_STRING, False, False, READ_WRITE, RETURNED_DEFAULT, UNIQUENESS_NONE, False, False),
+            (TYPE_STRING, False, False, READ_WRITE, RETURNED_DEFAULT, UNIQUENESS_NONE, False, True),
             id="externalId",
         ),
         pytest.param(
@@ -189,6 +189,11 @@ def test_group_schema_urn_and_resource_type() -> None:
     assert GROUP_SCHEMA.urn == "urn:ietf:params:scim:schemas:core:2.0:Group"
     assert GROUP_SCHEMA.resource_type == "Group"
     assert GROUP_SCHEMA.endpoint == "/scim/v2/Groups"
+
+
+def test_external_id_is_implemented_on_both_resources() -> None:
+    assert USER_SCHEMA.find("externalId").implemented is True
+    assert GROUP_SCHEMA.find("externalId").implemented is True
 
 
 def test_group_display_name_is_required_and_server_unique() -> None:

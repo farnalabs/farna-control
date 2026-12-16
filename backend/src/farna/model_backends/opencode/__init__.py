@@ -20,13 +20,12 @@ we have — the hub creates a fresh backend per run).
 import uuid
 from typing import Any
 
+from farna.core.provider_endpoints import OPENCODE_BASE_URL as _OPENCODE_BASE_URL
 from farna.model_backends.base import ProviderUnavailableError
 from farna.model_backends.module import OpenAICompatibleBackend
 from farna.version import get_version
 
 __all__ = ["OpenCodeBackend", "ProviderUnavailableError"]
-
-_OPENCODE_BASE_URL = "https://opencode.ai/zen/go/v1"
 
 
 class OpenCodeBackend(OpenAICompatibleBackend):

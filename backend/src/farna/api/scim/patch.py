@@ -40,6 +40,7 @@ from farna.api.scim.errors import (
     scim_error_body,
 )
 from farna.scim.schema import (
+    EXTERNAL_ID_MAX_LENGTH,
     READ_WRITE,
     TYPE_BOOLEAN,
     TYPE_COMPLEX,
@@ -103,10 +104,12 @@ class ParsedOperation:
 
 @dataclass(frozen=True, slots=True)
 class UserPatchOutcome:
-    """The membership-scoped active changes a User PATCH requested."""
+    """The membership-scoped changes a User PATCH requested."""
 
     deactivate_requested: bool
     activate_requested: bool
+    external_id_changed: bool = False
+    external_id: str | None = None
 
 
 class UserPatchTarget(Protocol):
@@ -124,6 +127,7 @@ class GroupPatchTarget:
     list_member_ids: Callable[[], Awaitable[list[uuid.UUID]]]
     add_member: Callable[[uuid.UUID], Awaitable[None]]
     remove_member: Callable[[uuid.UUID], Awaitable[None]]
+    set_external_id: Callable[[str | None], Awaitable[None]] | None = None
 
 
 def patch_error(detail: str, scim_type: str) -> HTTPException:
@@ -169,6 +173,8 @@ def apply_user_patch_operations(
     """
     deactivate_requested = False
     activate_requested = False
+    external_id_changed = False
+    external_id: str | None = None
     for operation in parse_patch_operations(schema, operations):
         attribute_name = operation.path.attribute.name
         if attribute_name == "userName":
@@ -182,12 +188,20 @@ def apply_user_patch_operations(
                 deactivate_requested = True
         elif attribute_name == "name":
             account.display_name = _apply_name(account.display_name, operation)
+        elif attribute_name == "externalId":
+            external_id_changed = True
+            external_id = None if operation.op == "remove" else str(operation.value)
         else:
             raise patch_error(
                 f"Attribute '{operation.path.raw}' is not supported by the User PATCH engine",
                 SCIM_TYPE_INVALID_PATH,
             )
-    return UserPatchOutcome(deactivate_requested=deactivate_requested, activate_requested=activate_requested)
+    return UserPatchOutcome(
+        deactivate_requested=deactivate_requested,
+        activate_requested=activate_requested,
+        external_id_changed=external_id_changed,
+        external_id=external_id,
+    )
 
 
 async def apply_group_patch_operations(
@@ -202,11 +216,22 @@ async def apply_group_patch_operations(
             await target.rename(str(operation.value))
         elif attribute_name == "members":
             await _apply_group_members(target, operation)
+        elif attribute_name == "externalId":
+            await _apply_group_external_id(target, operation)
         else:
             raise patch_error(
                 f"Attribute '{operation.path.raw}' is not supported by the Group PATCH engine",
                 SCIM_TYPE_INVALID_PATH,
             )
+
+
+async def _apply_group_external_id(target: GroupPatchTarget, operation: ParsedOperation) -> None:
+    if target.set_external_id is None:
+        raise patch_error(
+            "Attribute 'externalId' is not supported by the Group PATCH engine",
+            SCIM_TYPE_INVALID_PATH,
+        )
+    await target.set_external_id(None if operation.op == "remove" else str(operation.value))
 
 
 def parse_member_uuid(value: Any) -> uuid.UUID | None:
@@ -398,6 +423,14 @@ def _coerce_multi_complex(attribute: ScimAttribute, value: Any, field: str) -> l
     return [_coerce_complex(attribute, item, field) for item in items]
 
 
+def _check_external_id_length(attribute: ScimAttribute, value: str, field: str) -> None:
+    if attribute.name == "externalId" and len(value) > EXTERNAL_ID_MAX_LENGTH:
+        raise patch_error(
+            f"Attribute '{field}' exceeds the maximum length of {EXTERNAL_ID_MAX_LENGTH} characters",
+            SCIM_TYPE_INVALID_VALUE,
+        )
+
+
 def _coerce_scalar(attribute: ScimAttribute, value: Any, field: str) -> str | bool:
     if attribute.type == TYPE_BOOLEAN:
         if isinstance(value, bool):
@@ -413,6 +446,7 @@ def _coerce_scalar(attribute: ScimAttribute, value: Any, field: str) -> str | bo
         raise patch_error(f"Attribute '{field}' requires a string value", SCIM_TYPE_INVALID_VALUE)
     if attribute.required and not value:
         raise patch_error(f"Attribute '{field}' is required", SCIM_TYPE_INVALID_VALUE)
+    _check_external_id_length(attribute, value, field)
     return value
 
 
