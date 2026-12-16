@@ -95,6 +95,29 @@ class TestEgressMetricsRecords:
             egress_metrics._init()
         assert meter.create_counter.call_count == 3
 
+    def test_init_only_recreates_missing_pinned_counter(self) -> None:
+        meter, _counters = _storage_meter()
+        existing = MagicMock()
+        egress_metrics._pinned_total = existing
+        with patch.object(egress_metrics, "_get_meter", return_value=meter):
+            egress_metrics._init()
+        assert egress_metrics._pinned_total is existing
+        created = [call.kwargs["name"] for call in meter.create_counter.call_args_list]
+        assert created == [egress_metrics.REJECTED_COUNTER_NAME, egress_metrics.BROKER_TOKEN_DENIED_COUNTER_NAME]
+
+    def test_init_only_recreates_missing_pinned_after_other_counters_exist(self) -> None:
+        meter, _counters = _storage_meter()
+        existing_rejected = MagicMock()
+        existing_denied = MagicMock()
+        egress_metrics._rejected_total = existing_rejected
+        egress_metrics._broker_token_denied_total = existing_denied
+        with patch.object(egress_metrics, "_get_meter", return_value=meter):
+            egress_metrics._init()
+        assert egress_metrics._rejected_total is existing_rejected
+        assert egress_metrics._broker_token_denied_total is existing_denied
+        created = [call.kwargs["name"] for call in meter.create_counter.call_args_list]
+        assert created == [egress_metrics.PINNED_COUNTER_NAME]
+
     def test_broker_token_denied_counter_creation_failure_is_swallowed(self) -> None:
         meter = MagicMock()
         created: list[str] = []

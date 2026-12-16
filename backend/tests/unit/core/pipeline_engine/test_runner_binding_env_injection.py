@@ -135,6 +135,8 @@ def test_build_sandbox_envs_no_bindings_still_issues_token():
 
 
 def test_build_sandbox_envs_non_script_injects_github_pat_but_no_opencode_provider_key(monkeypatch):
+    monkeypatch.delenv("GITHUB_DOGFOOD_PAT_ALL", raising=False)
+    monkeypatch.delenv("GITHUB_DOGFOOD_PAT_WR", raising=False)
     monkeypatch.setenv("GITHUB_TOKEN", "host-pat")
     monkeypatch.setenv("FARNA_CONTROL_OPENCODE_API_KEY", "host-opencode-key")
     env = _build_sandbox_envs(

@@ -96,32 +96,35 @@ def _init() -> None:
     if meter is None:
         return
 
-    try:
-        _pinned_total = meter.create_counter(
-            name=PINNED_COUNTER_NAME,
-            description="Total pinned egress clients/transports built, labelled by destination host and connector type",
-            unit="1",
-        )
-    except Exception:
-        _log.warning("egress_metrics.pinned_counter_failed")
+    if _pinned_total is None:
+        try:
+            _pinned_total = meter.create_counter(
+                name=PINNED_COUNTER_NAME,
+                description="Total pinned egress clients/transports built, labelled by destination host and connector type",
+                unit="1",
+            )
+        except Exception:
+            _log.warning("egress_metrics.pinned_counter_failed")
 
-    try:
-        _rejected_total = meter.create_counter(
-            name=REJECTED_COUNTER_NAME,
-            description="Total egress requests rejected by the SSRF guard, labelled by host, connector type and reason",
-            unit="1",
-        )
-    except Exception:
-        _log.warning("egress_metrics.rejected_counter_failed")
+    if _rejected_total is None:
+        try:
+            _rejected_total = meter.create_counter(
+                name=REJECTED_COUNTER_NAME,
+                description="Total egress requests rejected by the SSRF guard, labelled by host, connector type and reason",
+                unit="1",
+            )
+        except Exception:
+            _log.warning("egress_metrics.rejected_counter_failed")
 
-    try:
-        _broker_token_denied_total = meter.create_counter(
-            name=BROKER_TOKEN_DENIED_COUNTER_NAME,
-            description="Total egress broker tokens denied by run scope, audience or expiry checks, labelled by reason",
-            unit="1",
-        )
-    except Exception:
-        _log.warning("egress_metrics.broker_token_denied_counter_failed")
+    if _broker_token_denied_total is None:
+        try:
+            _broker_token_denied_total = meter.create_counter(
+                name=BROKER_TOKEN_DENIED_COUNTER_NAME,
+                description="Total egress broker tokens denied by run scope, audience or expiry checks, labelled by reason",
+                unit="1",
+            )
+        except Exception:
+            _log.warning("egress_metrics.broker_token_denied_counter_failed")
 
     _log.info("egress_metrics.registered")
 
