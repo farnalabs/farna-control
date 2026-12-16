@@ -586,7 +586,7 @@ LOAD.
 |----------|----------|---------|-------------|
 | `FARNA_CONTROL_PLUGIN_DISCOVERY` | No | `true` | Enable automatic plugin discovery |
 | `FARNA_CONTROL_AGENT_FAILURE_ELEVATION_ENABLED` | No | `true` | When a sandbox node reports agent_status=failed, terminalize the run as failed |
-| `FARNA_CONTROL_IDEMPOTENCY_GATE_ENABLED` | No | `true` | Enable sandbox idempotency gate (re-run skip for single sandbox nodes) |
+| `FARNA_CONTROL_IDEMPOTENCY_GATE_ENABLED` | No | `true` | Enable sandbox idempotency gate (per-node delivery-sentinel re-run skip) |
 | `FARNA_CONTROL_CONNECTOR_WRITE_GATE_ENABLED` | No | `false` | Enable connector-write idempotency gate (skip byte-identical re-executed writes) |
 | `FARNA_CONTROL_SEED_DEMO_ORGS` | No | `false` | Seed demo organizations with signed licenses on boot (gated framework) |
 | `FARNA_CONTROL_PRODUCT_ANALYTICS_ENDPOINT_URL` | No | `""` | Endpoint URL for opt-in aggregate product analytics. Empty disables. |

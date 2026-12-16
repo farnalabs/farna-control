@@ -28,11 +28,10 @@ echo "Running database migrations..."
 # FAR-3132 / ADR 072 Decision 3: a pod whose database is AHEAD of its own head
 # must SKIP its migration and serve, never crash-loop one step later. Ask the
 # shared alignment module for the verdict in REPORT mode (one token on stdout,
-# never exit 78); the default refusal mode stays for every other caller (the
-# Fly release command and the native launcher keep it). Passing the alignment
-# check is NOT enough on its own: an N-1 image that passed it would still reach
-# `alembic upgrade heads`, fail with "Can't locate revision identified by <N>",
-# and `set -e` would end the pod.
+# always exit 0 - ADR 072 makes the boot guard a reporter and never a refusal).
+# Passing the alignment check is NOT enough on its own: an N-1 image that
+# skipped it would still reach `alembic upgrade heads`, fail with "Can't locate
+# revision identified by <N>", and `set -e` would end the pod.
 ALIGNMENT_STATE="$(python -m farna.db.alignment --report)" || ALIGNMENT_STATE="ok"
 SKIP_MIGRATION=0
 if [ "$ALIGNMENT_STATE" = "ahead" ]; then
@@ -62,9 +61,10 @@ if [ "$SKIP_MIGRATION" -eq 0 ]; then
   # FARNA_CONTROL_SNAPSHOT_DIR at a directory that survives the container
   # (deploy/compose/docker-compose.prod.yml does this via its snapshot volume).
   # Unset -> skipped, so local development containers stay unchanged.
-  # ORDER: after the alignment guard (a database from a NEWER release is skipped
-  # before anything is dumped) and before the migrations. If the snapshot cannot
-  # be taken or verified this exits non-zero and NO migration is applied.
+  # ORDER: after the alignment guard (a database from a NEWER release skips
+  # this whole block, so nothing is dumped or migrated) and before the
+  # migrations. If the snapshot cannot be taken or verified this exits non-zero
+  # and NO migration is applied.
   if [ -n "${FARNA_CONTROL_SNAPSHOT_DIR:-}" ]; then
     # pg_dump must run as the OWNER role: farna_control_app is NOBYPASSRLS, so a
     # dump through it would read only the rows its session can see and produce a

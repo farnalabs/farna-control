@@ -231,7 +231,6 @@ def _config(**overrides) -> SimpleNamespace:
         "context_files": {},
         "delivery_sentinel": None,
         "session_factory": lambda: _session_cm(),
-        "single_sandbox_node": False,
         "loop_intercept_config": None,
         "enable_heartbeat": True,
         "stdout_percentage_delta": 0.0,
@@ -482,7 +481,7 @@ async def test_run_idempotency_gate_skip(patch_node_runner, monkeypatch) -> None
     import farna.core.pipeline_engine.node_runner as nrm
 
     monkeypatch.setattr(nrm, "_marker_delivery_done_for_node", lambda *a, **k: True, raising=False)
-    cfg = _config(single_sandbox_node=True, delivery_sentinel="DONE")
+    cfg = _config(delivery_sentinel="DONE")
     out = await runner_dispatch.run_bundled_runner_node(_state(), cfg, _route())
     assert out["status"] == "skipped"
 

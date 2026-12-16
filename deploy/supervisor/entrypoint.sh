@@ -11,10 +11,11 @@
 # migration is applied.
 #
 # ORDER (FAR-2659 + FAR-2667, pinned by test): alignment guard -> snapshot ->
-# migrate. A database from a NEWER release is refused before anything is
-# dumped; a migration that is actually PENDING is the only case that takes a
-# snapshot, so a release that migrates and then crash-loops cannot rotate its
-# own recovery point away on every restart.
+# migrate. A database from a NEWER release skips the whole migration block
+# (snapshot included), so nothing is dumped or migrated; a migration that is
+# actually PENDING is the only case that takes a snapshot, so a release that
+# migrates and then crash-loops cannot rotate its own recovery point away on
+# every restart.
 #
 # The snapshot lives on the /backups mount, never inside the postgres_data
 # volume: it survives image replacement and `compose down` (but NOT
@@ -30,10 +31,10 @@ echo "Running database migrations..."
 # FAR-3132 / ADR 072 Decision 3: a container whose database is AHEAD of its own
 # head must SKIP its migration and serve, never crash-loop one step later. Ask
 # the shared alignment module for the verdict in REPORT mode (one token on
-# stdout, never exit 78); the default refusal mode stays for every other caller.
-# Passing the alignment check is NOT enough on its own: an N-1 image that passed
-# it would still reach `alembic upgrade heads`, fail with "Can't locate revision
-# identified by <N>", and `set -e` would end the container.
+# stdout, always exit 0 - ADR 072 makes the boot guard a reporter and never a
+# refusal). Passing the alignment check is NOT enough on its own: an N-1 image
+# that skipped it would still reach `alembic upgrade heads`, fail with "Can't
+# locate revision identified by <N>", and `set -e` would end the container.
 ALIGNMENT_STATE="$(python -m farna.db.alignment --report)" || ALIGNMENT_STATE="ok"
 SKIP_MIGRATION=0
 if [ "$ALIGNMENT_STATE" = "ahead" ]; then
