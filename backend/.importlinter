@@ -387,6 +387,7 @@ protected_modules =
 allowed_importers =
     farna.api
     farna.auth
+    farna.binding_snapshot
     farna.cli
     farna.connectors
     farna.core

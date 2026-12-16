@@ -6,8 +6,10 @@ run-binding snapshot builder.
 
 from __future__ import annotations
 
+import hashlib
 from dataclasses import dataclass
 from enum import StrEnum
+from typing import Any
 
 CURRENT_MAJOR = 1
 CURRENT_MINOR = 0
@@ -198,6 +200,42 @@ def registered_ports() -> tuple[Port, ...]:
     return tuple(Port)
 
 
+def reference_manifest_payload(port: Port) -> dict[str, Any]:
+    """Build the closed reference adapter manifest payload for a registered port."""
+    contract = port_contract(port)
+    identifier = f"contract-reference:{port.value}"
+    digest = hashlib.sha256(f"{identifier}:{contract.contract_version}".encode()).hexdigest()
+    capabilities = sorted(contract.capabilities)
+    events = sorted(contract.governance_events)
+    return {
+        "port": port.value,
+        "contract_version": contract.contract_version,
+        "adapter": {
+            "identifier": identifier,
+            "version": contract.contract_version,
+            "digest": f"sha256:{digest}",
+        },
+        "required_capabilities": capabilities,
+        "optional_capabilities": [],
+        "degraded_modes": [],
+        "configuration_schema": {"type": "object", "properties": {}},
+        "credential_requirements": [],
+        "observability_events": events,
+        "adapter_private_events": [],
+        "licence_metadata": {"licence": "BUSL-1.1", "bundled_components": []},
+        "proof_references": [
+            {
+                "kind": "conformance_kit",
+                "reference": f"conformance-kit:{port.value}:{CURRENT_CONTRACT_VERSION}",
+                "passed": True,
+                "contract_version": CURRENT_CONTRACT_VERSION,
+                "adapter_digest": f"sha256:{digest}",
+                "kit_contract_version": CURRENT_CONTRACT_VERSION,
+            }
+        ],
+    }
+
+
 __all__ = [
     "CLOSED_PORT_SET",
     "CURRENT_CONTRACT_VERSION",
@@ -207,5 +245,6 @@ __all__ = [
     "Port",
     "PortContract",
     "port_contract",
+    "reference_manifest_payload",
     "registered_ports",
 ]

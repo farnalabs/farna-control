@@ -15,6 +15,7 @@ from collections.abc import Iterable
 from typing import Any
 
 from farna.port_contracts import Port, port_contract
+from farna.provider_class import resolve_provider_class
 
 logger = logging.getLogger(__name__)
 
@@ -86,17 +87,7 @@ _PROVIDER_CLASS_SOURCES: dict[str, tuple[str, str]] = {
 
 def model_backend_class_for_provider(provider: str | None) -> type[Any] | None:
     """Return the concrete model-backend adapter class for a provider name."""
-    normalized = (provider or "").strip().lower()
-    source = _PROVIDER_CLASS_SOURCES.get(normalized)
-    if source is None:
-        return None
-    module_name, class_name = source
-    try:
-        module = importlib.import_module(module_name)
-    except ImportError:
-        return None
-    candidate = getattr(module, class_name, None)
-    return candidate if isinstance(candidate, type) else None
+    return resolve_provider_class(_PROVIDER_CLASS_SOURCES, provider, importlib.import_module)
 
 
 def supports_native_structured_output(provider: str | None) -> bool:

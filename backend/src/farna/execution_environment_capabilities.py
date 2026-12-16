@@ -20,6 +20,7 @@ from farna.ports.execution_environment import (
     CAPABILITY_WORKSPACE_FILE_WRITE,
     CAPABILITY_WORKSPACE_TEARDOWN,
 )
+from farna.provider_class import resolve_provider_class
 
 EXECUTION_ENVIRONMENT_REQUIRED_CAPABILITIES: frozenset[str] = frozenset(
     {
@@ -52,17 +53,7 @@ _PROVIDER_CLASS_SOURCES: dict[str, tuple[str, str]] = {
 
 def runtime_provider_class_for_type(provider_type: str | None) -> type[Any] | None:
     """Return the concrete provider class for a profile ``provider_type``."""
-    normalized = (provider_type or "").strip().lower()
-    source = _PROVIDER_CLASS_SOURCES.get(normalized)
-    if source is None:
-        return None
-    module_name, class_name = source
-    try:
-        module = importlib.import_module(module_name)
-    except ImportError:
-        return None
-    candidate = getattr(module, class_name, None)
-    return candidate if isinstance(candidate, type) else None
+    return resolve_provider_class(_PROVIDER_CLASS_SOURCES, provider_type, importlib.import_module)
 
 
 def provider_identity_for_class(provider_cls: type[Any] | None, *, fallback: str) -> str:

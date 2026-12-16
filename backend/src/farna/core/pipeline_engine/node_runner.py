@@ -558,6 +558,7 @@ from farna.db.rls import set_rls_execution_context as set_rls_execution_context 
 from farna.db.rls import set_rls_org
 from farna.settings import work_item_refs_cap
 from farna.util.sandbox_render import render_template
+from farna.util.uuid import coerce_uuid as _coerce_optional_uuid
 
 # FAR-2693: the pre-rename workspace-metadata keys. Stamped alongside the
 # current keys and read as a fallback, so a workspace created before the
@@ -4047,17 +4048,6 @@ def _run_identity_strs(state: dict[str, Any]) -> tuple[str, str, str]:
         str(_pipeline_id) if _pipeline_id is not None else "",
         str(_org_id) if _org_id is not None else "",
     )
-
-
-def _coerce_optional_uuid(value: Any) -> uuid.UUID | None:
-    if isinstance(value, uuid.UUID):
-        return value
-    if isinstance(value, str) and value.strip():
-        try:
-            return uuid.UUID(value.strip())
-        except ValueError:
-            return None
-    return None
 
 
 async def _resolve_sandbox_dispatch_route_for_run(state: dict[str, Any], session_factory: Any) -> Any:

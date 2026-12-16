@@ -350,17 +350,20 @@ class RunExecuteMixin(_ExecutorHost):
         binding_snapshots = await ensure_run_binding_snapshot_in_session(session, org_id=org_id, run_id=run_id)
         if binding_snapshots is not None:
             set_run_binding_snapshot(binding_snapshots, run_id=run_id)
-        validation = await _ref("GraphValidator")().validate_for_run(snapshot, {}, session)
-        if not validation.is_valid:
+        try:
+            validation = await _ref("GraphValidator")().validate_for_run(snapshot, {}, session)
+            if not validation.is_valid:
+                raise GraphValidationError(validation.issues, run_id)
+            pin_run = await self._check_policy_gate_pin(
+                session,
+                run_id=run_id,
+                org_id=org_id,
+                snapshot=snapshot,
+                claim_token=claim_token,
+            )
+        except BaseException:
             clear_run_binding_snapshot()
-            raise GraphValidationError(validation.issues, run_id)
-        pin_run = await self._check_policy_gate_pin(
-            session,
-            run_id=run_id,
-            org_id=org_id,
-            snapshot=snapshot,
-            claim_token=claim_token,
-        )
+            raise
         if pin_run is not None:
             clear_run_binding_snapshot()
             return pin_run, None, None, None  # type: ignore[return-value]
@@ -1885,37 +1888,39 @@ class RunExecuteMixin(_ExecutorHost):
             binding_snapshots = await ensure_run_binding_snapshot_in_session(session, org_id=org_id, run_id=run_id)
             if binding_snapshots is not None:
                 set_run_binding_snapshot(binding_snapshots, run_id=run_id)
-            validation = await _ref("GraphValidator")().validate_for_run(snapshot, input_payload, session)
-            if not validation.is_valid:
-                clear_run_binding_snapshot()
-                raise GraphValidationError(validation.issues, run_id)
+            try:
+                validation = await _ref("GraphValidator")().validate_for_run(snapshot, input_payload, session)
+                if not validation.is_valid:
+                    raise GraphValidationError(validation.issues, run_id)
 
-            # A malformed pipeline retry_policy must not silently disable retries
-            # at run time — surface it as a hard validation error (default no-policy
-            # is unaffected). Only dict values carry a policy; None/non-dicts (e.g.
-            # legacy rows) are the no-policy default and _retry_after_policy
-            # already fail-safes them to no retry.
-            retry_policy_check = ValidationResult()
-            _retry_policy_value = getattr(pipeline, "retry_policy", None)
-            if isinstance(_retry_policy_value, dict):
-                # Core shape faults (on / max_retries) stay HARD errors at run
-                # start — a malformed core policy silently disables retries.
-                _ref("GraphValidator").check_retry_policy(_retry_policy_value, retry_policy_check)
-                if not retry_policy_check.is_valid:
-                    clear_run_binding_snapshot()
-                    raise GraphValidationError(retry_policy_check.issues, run_id)
-                # FAR-525: the OPTIONAL backoff_schedule is validated SEPARATELY
-                # and is NON-BLOCKING at run start — the runtime resolver
-                # fail-opens to the hardcoded default schedule, so a faulting
-                # schedule must warn loudly but never brick the run (direct DB
-                # writes and future bounds tightening must not strand runs).
-                schedule_check = ValidationResult()
-                _ref("GraphValidator").check_retry_policy_schedule(_retry_policy_value, schedule_check)
-                for issue in schedule_check.issues:
-                    _log.warning(
-                        "pipeline.retry_policy_schedule_malformed",
-                        extra={"run_id": str(run_id), "code": issue.code, "detail": issue.message},
-                    )
+                # A malformed pipeline retry_policy must not silently disable retries
+                # at run time — surface it as a hard validation error (default no-policy
+                # is unaffected). Only dict values carry a policy; None/non-dicts (e.g.
+                # legacy rows) are the no-policy default and _retry_after_policy
+                # already fail-safes them to no retry.
+                retry_policy_check = ValidationResult()
+                _retry_policy_value = getattr(pipeline, "retry_policy", None)
+                if isinstance(_retry_policy_value, dict):
+                    # Core shape faults (on / max_retries) stay HARD errors at run
+                    # start — a malformed core policy silently disables retries.
+                    _ref("GraphValidator").check_retry_policy(_retry_policy_value, retry_policy_check)
+                    if not retry_policy_check.is_valid:
+                        raise GraphValidationError(retry_policy_check.issues, run_id)
+                    # FAR-525: the OPTIONAL backoff_schedule is validated SEPARATELY
+                    # and is NON-BLOCKING at run start — the runtime resolver
+                    # fail-opens to the hardcoded default schedule, so a faulting
+                    # schedule must warn loudly but never brick the run (direct DB
+                    # writes and future bounds tightening must not strand runs).
+                    schedule_check = ValidationResult()
+                    _ref("GraphValidator").check_retry_policy_schedule(_retry_policy_value, schedule_check)
+                    for issue in schedule_check.issues:
+                        _log.warning(
+                            "pipeline.retry_policy_schedule_malformed",
+                            extra={"run_id": str(run_id), "code": issue.code, "detail": issue.message},
+                        )
+            except BaseException:
+                clear_run_binding_snapshot()
+                raise
         return run, pipeline, snapshot, graph_json, node_type_map
 
     def _capture_execution_scalars(self, pipeline: Pipeline, run: Run) -> dict[str, Any]:

@@ -9,7 +9,6 @@ for both the model endpoint and the execution-environment binding.
 from __future__ import annotations
 
 import json
-import os
 import uuid
 from typing import Any
 
@@ -168,7 +167,7 @@ async def _seed_model_backend(
     fixture_map: dict[str, str],
 ) -> uuid.UUID:
     backend_id = uuid.uuid4()
-    ciphertext = Fernet(os.environ["FERNET_KEY"].encode()).encrypt(b"unused-key")
+    ciphertext = Fernet(Fernet.generate_key()).encrypt(b"unused-key")
     async with engine.begin() as conn:
         await conn.execute(
             text(

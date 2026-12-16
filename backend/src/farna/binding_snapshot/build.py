@@ -34,7 +34,8 @@ from farna.model_endpoint_capabilities import (
     MODEL_ENDPOINT_REQUIRED_CAPABILITIES,
     model_endpoint_capabilities_for_providers,
 )
-from farna.port_contracts import CURRENT_CONTRACT_VERSION, Port, port_contract
+from farna.port_contracts import Port, port_contract, reference_manifest_payload
+from farna.util.uuid import coerce_uuid as _optional_uuid
 
 MODEL_REQUESTED_CLASSES_PROVENANCE_METHOD = "run_snapshot.graph_json.nodes.model_class"
 MODEL_REQUESTED_IDENTITIES_PROVENANCE_METHOD = "run_snapshot.graph_json_model_backend_pins_and_rows"
@@ -172,42 +173,6 @@ def _canonical_digest(value: str) -> str:
 def _manifest_digest(payload: Mapping[str, Any]) -> str:
     canonical = json.dumps(dict(payload), sort_keys=True, separators=(",", ":"), ensure_ascii=False)
     return _canonical_digest(canonical)
-
-
-def reference_manifest_payload(port: Port) -> dict[str, Any]:
-    """Build the closed reference adapter manifest payload for a registered port."""
-    contract = port_contract(port)
-    identifier = f"contract-reference:{port.value}"
-    digest = _canonical_digest(f"{identifier}:{contract.contract_version}")
-    capabilities = sorted(contract.capabilities)
-    events = sorted(contract.governance_events)
-    return {
-        "port": port.value,
-        "contract_version": contract.contract_version,
-        "adapter": {
-            "identifier": identifier,
-            "version": contract.contract_version,
-            "digest": digest,
-        },
-        "required_capabilities": capabilities,
-        "optional_capabilities": [],
-        "degraded_modes": [],
-        "configuration_schema": {"type": "object", "properties": {}},
-        "credential_requirements": [],
-        "observability_events": events,
-        "adapter_private_events": [],
-        "licence_metadata": {"licence": _REFERENCE_LICENCE, "bundled_components": []},
-        "proof_references": [
-            {
-                "kind": "conformance_kit",
-                "reference": f"conformance-kit:{port.value}:{CURRENT_CONTRACT_VERSION}",
-                "passed": True,
-                "contract_version": CURRENT_CONTRACT_VERSION,
-                "adapter_digest": digest,
-                "kit_contract_version": CURRENT_CONTRACT_VERSION,
-            }
-        ],
-    }
 
 
 def slot_manifest_from_payload(payload: Mapping[str, Any]) -> SlotManifest:
@@ -746,17 +711,6 @@ def _optional_string(value: Any) -> str | None:
         return None
     text = str(value).strip()
     return text or None
-
-
-def _optional_uuid(value: Any) -> uuid.UUID | None:
-    if isinstance(value, uuid.UUID):
-        return value
-    if isinstance(value, str) and value.strip():
-        try:
-            return uuid.UUID(value.strip())
-        except ValueError:
-            return None
-    return None
 
 
 def _optional_int(value: Any) -> int | None:
