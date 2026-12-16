@@ -129,39 +129,57 @@ def _sha256(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
+def _write_mxc_tree(bundle_dir: Path, *, executor_bytes: bytes = b"#!/bin/sh\nexit 0\n") -> None:
+    """Add the verified pinned MXC tree install.sh requires (FAR-3318)."""
+    mxc_dir = bundle_dir / "mxc"
+    mxc_dir.mkdir()
+    executor = mxc_dir / "lxc-exec"
+    executor.write_bytes(executor_bytes)
+    executor.chmod(0o755)
+    (mxc_dir / "LICENSE").write_text("MIT License\nCopyright (c) Microsoft Corporation.\n", encoding="utf-8")
+    (mxc_dir / "build-info.json").write_text('{"platform": "linux-x64", "executor": "lxc-exec"}\n', encoding="utf-8")
+    mxc_sums = "".join(f"{_sha256(mxc_dir / name)}  {name}\n" for name in ("lxc-exec", "LICENSE", "build-info.json"))
+    (mxc_dir / "SHA256SUMS").write_text(mxc_sums, encoding="utf-8")
+
+
 def _signed_release(
     tmp_path: Path,
     *,
     trust_key: Ed25519PrivateKey,
     launcher_script: str = "#!/bin/sh\nexit 0\n",
+    version_num: str = _VERSION_NUM,
+    executor_bytes: bytes = b"#!/bin/sh\nexit 0\n",
 ) -> _Release:
     """Lay out ``--from-bundle``'s contract: bundle dir + adjacent signed tarball.
 
     ``install.sh`` requires the extracted bundle directory to be named after the
-    archive (``farna-control-<version>-linux-<arch>``) and the signed manifest plus the
-    tarball to sit BESIDE it. ``--from-bundle`` never extracts the tarball, so
+    archive (``farna-control-<version>-linux-<arch>``) and the signed manifest plus
+    the tarball to sit BESIDE it. ``--from-bundle`` never extracts the tarball, so
     its bytes only need to match the manifest's sha256.
     """
+    release_tag = f"bundle-v{version_num}"
     artifacts = tmp_path / "artifacts"
     artifacts.mkdir(parents=True)
-    tarball_name = f"farna-control-{_VERSION_NUM}-linux-{_host_arch()}.tar.gz"
+    tarball_name = f"farna-control-{version_num}-linux-{_host_arch()}.tar.gz"
     tarball = artifacts / tarball_name
     tarball.write_bytes(b"placeholder-tarball-for-from-bundle-mode\n")
 
     bundle_dir = artifacts / tarball_name.removesuffix(".tar.gz")
     bundle_dir.mkdir()
-    (bundle_dir / "VERSION").write_text(f"{_RELEASE_TAG}\n", encoding="utf-8")
+    (bundle_dir / "VERSION").write_text(f"{release_tag}\n", encoding="utf-8")
     launcher = bundle_dir / "launcher"
     launcher.write_text(launcher_script, encoding="utf-8")
     launcher.chmod(0o755)
+    _write_mxc_tree(bundle_dir, executor_bytes=executor_bytes)
     # The bundle's internal manifest lists every shipped file with a "./" prefix.
-    sums = "".join(f"{_sha256(bundle_dir / name)}  ./{name}\n" for name in ("VERSION", "launcher"))
+    shipped = sorted(path.relative_to(bundle_dir).as_posix() for path in bundle_dir.rglob("*") if path.is_file() and path != bundle_dir / "SHA256SUMS")
+    sums = "".join(f"{_sha256(bundle_dir / name)}  ./{name}\n" for name in shipped)
     (bundle_dir / "SHA256SUMS").write_text(sums, encoding="utf-8")
 
     manifest_payload = json.dumps(
         {
             "manifest_version": 1,
-            "release": _RELEASE_TAG,
+            "release": release_tag,
             "artifacts": [{"name": tarball_name, "sha256": _sha256(tarball)}],
         }
     ).encode()
@@ -264,6 +282,14 @@ def test_finalise_writes_a_usable_env_sh_under_set_u(tmp_path: Path) -> None:
     assert activation.is_file(), "finalise did not write the activation file"
     text = activation.read_text(encoding="utf-8")
 
+    # FAR-3318: the verified MXC executor tree is installed at the resolver's
+    # <install_root>/mxc/<executor> path, executable, with its MIT licence.
+    installed_mxc = install_root / "mxc"
+    assert (installed_mxc / "lxc-exec").is_file()
+    assert os.access(installed_mxc / "lxc-exec", os.X_OK)
+    assert (installed_mxc / "LICENSE").is_file()
+    assert "Copyright (c) Microsoft Corporation." in (installed_mxc / "LICENSE").read_text(encoding="utf-8")
+
     # The generated file carries RESOLVED paths, not install-time names.
     assert f'export FARNA_CONTROL_INSTALL_ROOT="{install_root}"' in text
     assert f'export FARNA_CONTROL_BIN_DIR="{bin_dir}"' in text
@@ -318,6 +344,72 @@ def test_finalise_writes_a_usable_env_sh_under_set_u(tmp_path: Path) -> None:
     assert exported[4] == f"{bin_dir}:/usr/bin:/bin"
     assert "::" not in exported[4], "PATH gained an EMPTY component (an empty PATH entry means the current directory)"
     assert not exported[4].startswith(":"), "PATH starts with an empty component (an empty PATH entry means the current directory)"
+
+
+def test_upgrade_replaces_the_installed_mxc_executor_tree(tmp_path: Path) -> None:
+    """FAR-3318: an upgrade replaces <install_root>/mxc with the new bundle's tree."""
+    _require_openssl_3()
+    trust_key = Ed25519PrivateKey.generate()
+    env = _install_env(tmp_path)
+    script = _installer_with_test_trust_key(tmp_path, trust_key=trust_key)
+    install_root = _default_install_root(env)
+
+    first = _signed_release(tmp_path / "v1", trust_key=trust_key, version_num="1.2.3", executor_bytes=b"#!/bin/sh\necho v1\n")
+    result = _run_install(script, first, env, tmp_path)
+    assert result.returncode == 0, f"first install failed:\n{_diagnose(result)}"
+    assert (install_root / "mxc" / "lxc-exec").read_bytes() == b"#!/bin/sh\necho v1\n"
+
+    # Tamper with the installed tree, then install the next version: the
+    # upgrade must replace the whole tree with the newly verified bundle's.
+    (install_root / "mxc" / "lxc-exec").write_bytes(b"tampered")
+    second = _signed_release(tmp_path / "v2", trust_key=trust_key, version_num="1.2.4", executor_bytes=b"#!/bin/sh\necho v2\n")
+    result = _run_install(script, second, env, tmp_path)
+    assert result.returncode == 0, f"upgrade install failed:\n{_diagnose(result)}"
+    assert (install_root / "mxc" / "lxc-exec").read_bytes() == b"#!/bin/sh\necho v2\n"
+    assert "Copyright (c) Microsoft Corporation." in (install_root / "mxc" / "LICENSE").read_text(encoding="utf-8")
+
+
+def test_a_bundle_without_the_mxc_executor_is_refused_before_install(tmp_path: Path) -> None:
+    """FAR-3318: a missing executor fails closed, before any install-root mutation."""
+    _require_openssl_3()
+    trust_key = Ed25519PrivateKey.generate()
+    env = _install_env(tmp_path)
+    script = _installer_with_test_trust_key(tmp_path, trust_key=trust_key)
+    release = _signed_release(tmp_path, trust_key=trust_key)
+    # Remove the executor and rebuild both checksum manifests so the failure is
+    # the explicit missing-executor gate, not a generic checksum mismatch.
+    (release.bundle_dir / "mxc" / "lxc-exec").unlink()
+    mxc_sums = "".join(f"{_sha256(path)}  {path.name}\n" for path in sorted((release.bundle_dir / "mxc").iterdir()) if path.name != "SHA256SUMS")
+    (release.bundle_dir / "mxc" / "SHA256SUMS").write_text(mxc_sums, encoding="utf-8")
+    outer = "".join(f"{_sha256(path)}  ./{path.relative_to(release.bundle_dir).as_posix()}\n" for path in sorted(release.bundle_dir.rglob("*")) if path.is_file() and path != release.bundle_dir / "SHA256SUMS")
+    (release.bundle_dir / "SHA256SUMS").write_text(outer, encoding="utf-8")
+
+    result = _run_install(script, release, env, tmp_path)
+    combined = result.stdout + result.stderr
+    assert result.returncode != 0
+    assert "mxc/lxc-exec" in combined
+    assert "missing" in combined
+    assert not (_default_install_root(env) / "current").exists()
+
+
+def test_a_tampered_mxc_executor_digest_fails_the_install(tmp_path: Path) -> None:
+    """FAR-3318: a modified executor fails the MXC checksum gate closed."""
+    _require_openssl_3()
+    trust_key = Ed25519PrivateKey.generate()
+    env = _install_env(tmp_path)
+    script = _installer_with_test_trust_key(tmp_path, trust_key=trust_key)
+    release = _signed_release(tmp_path, trust_key=trust_key)
+    (release.bundle_dir / "mxc" / "lxc-exec").write_bytes(b"#!/bin/sh\necho tampered\n")
+    # Rewrite only the outer bundle manifest to match, so the failure must come
+    # from the MXC tree's own SHA256SUMS verification.
+    outer = "".join(f"{_sha256(path)}  ./{path.relative_to(release.bundle_dir).as_posix()}\n" for path in sorted(release.bundle_dir.rglob("*")) if path.is_file() and path != release.bundle_dir / "SHA256SUMS")
+    (release.bundle_dir / "SHA256SUMS").write_text(outer, encoding="utf-8")
+
+    result = _run_install(script, release, env, tmp_path)
+    combined = result.stdout + result.stderr
+    assert result.returncode != 0
+    assert "bundle integrity check FAILED for lxc-exec" in combined
+    assert not (_default_install_root(env) / "current").exists()
 
 
 def test_the_historical_unbound_heredoc_fails_the_finalise_stage(tmp_path: Path) -> None:

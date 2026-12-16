@@ -21,7 +21,9 @@ names and the Windows ``.exe`` suffix) to the resolver.
 
 from __future__ import annotations
 
+import hashlib
 import importlib.util
+import json
 from pathlib import Path
 from types import ModuleType
 
@@ -72,6 +74,20 @@ def _stage_delivered_layout(root: Path) -> None:
         _write(root / "share" / relative)
     _write(root / "share" / "timezone" / "UTC")
     _write(root / "lib" / "plpgsql.dll")
+    _stage_mxc_layout(root / "mxc")
+
+
+def _stage_mxc_layout(mxc: Path) -> None:
+    """The pinned MXC Windows executor tree staged at <bundle>/mxc (FAR-3318)."""
+    assets = ["wxc-exec.exe", "wxc-host-prep.exe", "winhttp-proxy-shim.exe", "plm.exe"]
+    for name in [*assets, "LICENSE"]:
+        _write(mxc / name, f"fixture {name}")
+    sums = "".join(f"{hashlib.sha256((mxc / name).read_bytes()).hexdigest()}  {name}\n" for name in [*assets, "LICENSE"])
+    _write(mxc / "SHA256SUMS", sums)
+    _write(
+        mxc / "build-info.json",
+        json.dumps({"platform": "windows-x64", "executor": "wxc-exec.exe", "assets": [{"name": name} for name in assets]}),
+    )
 
 
 def _stage_bin_only_layout(root: Path) -> None:
@@ -174,6 +190,34 @@ def test_gate_rejects_a_bundle_that_still_ships_redis_instead_of_garnet(gate: Mo
 
     problems = gate.check_bundle(bundle)
     assert any("bin/GarnetServer.exe" in problem for problem in problems)
+
+
+def test_gate_rejects_a_bundle_missing_the_mxc_executor(gate: ModuleType, tmp_path: Path) -> None:
+    bundle = tmp_path / "bundle"
+    _stage_delivered_layout(bundle)
+    (bundle / "mxc" / "wxc-exec.exe").unlink()
+
+    problems = gate.check_bundle(bundle)
+    assert any("mxc/wxc-exec.exe" in problem for problem in problems)
+    assert gate.main(["--bundle", str(bundle)]) == 1
+
+
+def test_gate_rejects_a_tampered_mxc_executor_digest(gate: ModuleType, tmp_path: Path) -> None:
+    bundle = tmp_path / "bundle"
+    _stage_delivered_layout(bundle)
+    (bundle / "mxc" / "wxc-exec.exe").write_text("tampered", encoding="utf-8")
+
+    problems = gate.check_bundle(bundle)
+    assert any("does not match its SHA256SUMS digest" in problem for problem in problems)
+
+
+def test_gate_rejects_a_bundle_missing_the_mxc_licence(gate: ModuleType, tmp_path: Path) -> None:
+    bundle = tmp_path / "bundle"
+    _stage_delivered_layout(bundle)
+    (bundle / "mxc" / "LICENSE").unlink()
+
+    problems = gate.check_bundle(bundle)
+    assert any("mxc/LICENSE is missing" in problem for problem in problems)
 
 
 def test_gate_fails_when_the_bundle_root_is_missing(gate: ModuleType, tmp_path: Path) -> None:
