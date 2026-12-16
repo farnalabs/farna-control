@@ -112,7 +112,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          uv pip install pytest-testmon
+          uv pip install --python .venv --no-build "pytest-testmon==2.4.2"
           uv pip show pytest-testmon | head -n 5
           version="$(uv pip show pytest-testmon | awk '/^Version:/ {print $2}')"
           if [ -z "${version}" ]; then
