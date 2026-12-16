@@ -23,6 +23,7 @@ from farna.core.evidence_pack.manifest import (
     build_manifest,
     sha256_hex,
 )
+from farna.core.evidence_pack.redaction import scrub_event_credentials
 from farna.core.evidence_pack.signing import (
     public_key_pem_from_private,
     resolve_signing_key_pem,
@@ -87,8 +88,9 @@ def build_evidence_pack(
         raise ValueError("truncated and truncation must be set together: a descriptor without truncation (or truncation without a descriptor) is an inconsistent pack")
     resolved_key = resolve_signing_key_pem(private_key_pem)
     resolved_created_at = created_at or datetime.now(UTC).isoformat()
+    scrubbed_events, _ = scrub_event_credentials([dict(event) for event in events])
 
-    payloads: dict[str, bytes] = {AUDIT_EVENTS_FILE: encode_ndjson(events)}
+    payloads: dict[str, bytes] = {AUDIT_EVENTS_FILE: encode_ndjson(scrubbed_events)}
     for path, content in (extra_files or {}).items():
         if path in payloads:
             raise ValueError(f"duplicate bundle file path: {path!r}")
@@ -97,7 +99,7 @@ def build_evidence_pack(
         payloads[path] = content
 
     file_entries = [EvidenceFile(path=path, sha256=sha256_hex(content), size=len(content)) for path, content in payloads.items()]
-    audit_chain = recompute_chain(events, organisation_id, truncated=truncated, scope=scope)
+    audit_chain = recompute_chain(scrubbed_events, organisation_id, truncated=truncated, scope=scope)
     manifest = build_manifest(
         organisation_id=organisation_id,
         exporter_identity=_exporter_identity(exporter_identity),

@@ -1,0 +1,270 @@
+"""Canonical credential patterns and structured credential scrubbing.
+
+Shared by the observation-capture redaction boundary, the evidence-pack
+exporter and the audit logger. The module imports no other ``farna`` package so
+DB-layer callers can scrub before a durable write without an indirect import
+of ``farna.core``.
+"""
+
+from __future__ import annotations
+
+import re
+from collections.abc import Mapping, Sequence
+from typing import Any
+
+SENSITIVE_VALUE_MASK = "\u2022\u2022\u2022\u2022\u2022\u2022"
+REDACTED_VALUE = "[REDACTED]"
+
+SECRET_VALUE_REDACT_CHAR_CAP = 5000
+
+GITHUB_PAT_PATTERN = re.compile(r"github_pat_\w{50,}", re.ASCII)
+AWS_ACCESS_KEY_PATTERN = re.compile(r"(?:AKIA|ASIA)[\dA-Z]{16}", re.ASCII)
+CONNECTION_STRING_PATTERN = re.compile(r"(?i)([a-z][a-z0-9+.\-]*://[^\s:/@]*:)(\S+)(@)")
+PRIVATE_KEY_PATTERN = re.compile(
+    r"-----BEGIN (?:RSA |EC |OPENSSH |DSA |PGP |)PRIVATE KEY-----[^-]*"
+    r"(?:-[^-]*)*-----END (?:RSA |EC |OPENSSH |DSA |PGP |)PRIVATE KEY-----",
+    re.DOTALL,
+)
+
+_BOUNDED_REDACT_PATTERNS: frozenset[re.Pattern[str]] = frozenset({CONNECTION_STRING_PATTERN, PRIVATE_KEY_PATTERN})
+_BOUNDED_WINDOW_HINTS: dict[re.Pattern[str], tuple[str, str, int]] = {
+    PRIVATE_KEY_PATTERN: ("-----BEGIN ", "-----END ", 0),
+    CONNECTION_STRING_PATTERN: ("://", "@", 40),
+}
+
+SECRET_VALUE_PATTERNS: list[tuple[re.Pattern[str], Any]] = [
+    (AWS_ACCESS_KEY_PATTERN, SENSITIVE_VALUE_MASK),
+    (re.compile(r"AIza[0-9A-Za-z_\-]{35}"), SENSITIVE_VALUE_MASK),
+    (re.compile(r"gh[pousr]_[0-9A-Za-z]{36,}"), SENSITIVE_VALUE_MASK),
+    (GITHUB_PAT_PATTERN, SENSITIVE_VALUE_MASK),
+    (re.compile(r"xox[baprs]-[0-9A-Za-z-]{8,}"), SENSITIVE_VALUE_MASK),
+    (re.compile(r"(?:sk|rk)_live_[0-9A-Za-z]{16,}"), SENSITIVE_VALUE_MASK),
+    (re.compile(r"sk-[A-Za-z0-9]{20,}"), SENSITIVE_VALUE_MASK),
+    (re.compile(r"sk-ant-[A-Za-z0-9_\-]{20,}"), SENSITIVE_VALUE_MASK),
+    (
+        re.compile(r"eyJ[A-Za-z0-9_\-]+\.eyJ[A-Za-z0-9_\-]+\.[A-Za-z0-9_\-]+"),
+        SENSITIVE_VALUE_MASK,
+    ),
+    (PRIVATE_KEY_PATTERN, SENSITIVE_VALUE_MASK),
+    (
+        CONNECTION_STRING_PATTERN,
+        lambda m: f"{m.group(1)}{SENSITIVE_VALUE_MASK}{m.group(3)}",
+    ),
+    (
+        re.compile(r"(?i)(Bearer\s+)[^\"'}\s]+"),
+        lambda m: f"{m.group(1)}{SENSITIVE_VALUE_MASK}",
+    ),
+]
+
+_SENSITIVE_ENV_KEYS: frozenset[str] = frozenset({"FARNA_CONTROL_USERS", "DATABASE_URL", "PYPI_TOKEN"})
+
+_SENSITIVE_KEY_PATTERNS: frozenset[str] = frozenset(
+    {
+        "token",
+        "secret",
+        "api_key",
+        "password",
+        "passwd",
+        "key",
+        "credential",
+        "database_url",
+        "encryption",
+        "signing",
+        "private",
+    }
+)
+
+SENSITIVE_CREDENTIAL_FIELD_NAMES: frozenset[str] = frozenset(
+    {
+        "kubeconfig_data",
+        "docker_config",
+        "gcp_service_account_json",
+        "client_certificate_data",
+    }
+)
+
+WHOLESALE_REDACT_FIELDS: frozenset[str] = frozenset(
+    {
+        "oidc_providers",
+        "users",
+        "alert_webhook_url",
+        "alert_teams_webhook_url",
+    }
+)
+
+_NON_CREDENTIAL_METADATA_KEYS: frozenset[str] = frozenset(
+    {
+        "argument_keys",
+        "key",
+        "input_tokens",
+        "output_tokens",
+        "total_tokens",
+        "token_usage",
+    }
+)
+
+
+def _close_marker_end(text: str, pattern: re.Pattern[str], close_off: int, close: str) -> int:
+    if pattern is CONNECTION_STRING_PATTERN:
+        return close_off + len(close)
+    idx = text.find("PRIVATE KEY-----", close_off)
+    if idx != -1:
+        return idx + len("PRIVATE KEY-----")
+    return close_off + len(close)
+
+
+def _resolve_overlaps(text: str, matches: Sequence[tuple[int, int, str]]) -> str:
+    parts: list[str] = []
+    last = 0
+    for start, end, mask in matches:
+        if start < last:
+            continue
+        parts.append(text[last:start])
+        parts.append(mask)
+        last = end
+    parts.append(text[last:])
+    return "".join(parts)
+
+
+def _mask_bounded_pattern(text: str, pattern: re.Pattern[str], replacement: Any) -> str:
+    if len(text) <= SECRET_VALUE_REDACT_CHAR_CAP:
+        return pattern.sub(replacement, text)
+    anchor, close, prefix = _BOUNDED_WINDOW_HINTS[pattern]
+    render = replacement if callable(replacement) else (lambda _match: replacement)
+    span_mask = SENSITIVE_VALUE_MASK if callable(replacement) else replacement
+    matches: list[tuple[int, int, str]] = []
+    pos = 0
+    while (off := text.find(anchor, pos)) != -1:
+        pos = off + 1
+        window_start = max(0, off - prefix)
+        region_end = window_start + SECRET_VALUE_REDACT_CHAR_CAP
+        close_off = text.rfind(close, off + len(anchor), region_end) if pattern is CONNECTION_STRING_PATTERN else -1
+        if close_off == -1:
+            close_off = text.find(close, off + len(anchor))
+        if close_off == -1:
+            continue
+        close_end = _close_marker_end(text, pattern, close_off, close)
+        if close_end - window_start > SECRET_VALUE_REDACT_CHAR_CAP:
+            matches.append((window_start, close_end, span_mask))
+            continue
+        window = text[window_start:close_end]
+        matches.extend((window_start + match.start(), window_start + match.end(), render(match)) for match in pattern.finditer(window))
+    return _resolve_overlaps(text, matches)
+
+
+def mask_secret_values_in_text(text: str) -> str:
+    """Mask gitleaks-style secret VALUES embedded in free text.
+
+    Non-secret content is preserved in full. Patterns with nested quantifiers
+    are fed ReDoS-bounded windows anchored at the secret start.
+    """
+    if not isinstance(text, str) or not text:
+        return text
+    masked = text
+    for pattern, replacement in SECRET_VALUE_PATTERNS:
+        if pattern in _BOUNDED_REDACT_PATTERNS:
+            continue
+        masked = pattern.sub(replacement, masked)
+    for pattern, replacement in SECRET_VALUE_PATTERNS:
+        if pattern not in _BOUNDED_REDACT_PATTERNS:
+            continue
+        masked = _mask_bounded_pattern(masked, pattern, replacement)
+    return masked
+
+
+def is_sensitive_key(key: str) -> bool:
+    """Return True when *key* is credential-shaped."""
+    key_lower = key.lower().replace("-", "_").replace(" ", "_")
+    if key_lower in SENSITIVE_CREDENTIAL_FIELD_NAMES:
+        return True
+    return any(pattern in key_lower for pattern in _SENSITIVE_KEY_PATTERNS)
+
+
+def is_sensitive_env_key(key: str) -> bool:
+    """Return True when *key* is always treated as a credential."""
+    return key in _SENSITIVE_ENV_KEYS or is_sensitive_key(key)
+
+
+def is_sensitive_field_name(name: str) -> bool:
+    """Return True when *name* is a sensitive field name."""
+    if name.lower() in WHOLESALE_REDACT_FIELDS:
+        return True
+    return is_sensitive_env_key(name.upper())
+
+
+def _is_scrubbable_key(key: str) -> bool:
+    if key.startswith("_"):
+        return False
+    normalised = key.lower().replace("-", "_").replace(" ", "_")
+    if normalised in _NON_CREDENTIAL_METADATA_KEYS:
+        return False
+    return is_sensitive_env_key(key.upper())
+
+
+def scrub_credentials(
+    value: Any,
+    *,
+    sentinel: str = REDACTED_VALUE,
+    scrub_keys: bool = True,
+) -> tuple[Any, bool]:
+    """Return ``(copied_value, changed)`` with credentials replaced by *sentinel*.
+
+    Sensitive mapping keys have their values replaced wholly, and string values
+    at any depth are masked for secret-shaped content. A value with no
+    credentials is returned unchanged without copying.
+    """
+    if isinstance(value, Mapping):
+        changed = False
+        result: dict[Any, Any] = {}
+        for key, item in value.items():
+            if scrub_keys and isinstance(key, str) and _is_scrubbable_key(key) and not isinstance(item, (Mapping, list)):
+                already_masked = isinstance(item, str) and item in (sentinel, SENSITIVE_VALUE_MASK)
+                if already_masked:
+                    result[key] = item
+                    continue
+                changed = True
+                result[key] = sentinel
+                continue
+            scrubbed, item_changed = scrub_credentials(item, sentinel=sentinel, scrub_keys=scrub_keys)
+            if item_changed:
+                changed = True
+                result[key] = scrubbed
+            else:
+                result[key] = item
+        return (result, True) if changed else (value, False)
+    if isinstance(value, list):
+        changed = False
+        items: list[Any] = []
+        for item in value:
+            scrubbed, item_changed = scrub_credentials(item, sentinel=sentinel, scrub_keys=scrub_keys)
+            if item_changed:
+                changed = True
+                items.append(scrubbed)
+            else:
+                items.append(item)
+        return (items, True) if changed else (value, False)
+    if isinstance(value, str):
+        masked = mask_secret_values_in_text(value)
+        return (masked, True) if masked != value else (value, False)
+    return value, False
+
+
+__all__ = [
+    "AWS_ACCESS_KEY_PATTERN",
+    "CONNECTION_STRING_PATTERN",
+    "GITHUB_PAT_PATTERN",
+    "PRIVATE_KEY_PATTERN",
+    "REDACTED_VALUE",
+    "SECRET_VALUE_PATTERNS",
+    "SECRET_VALUE_REDACT_CHAR_CAP",
+    "SENSITIVE_CREDENTIAL_FIELD_NAMES",
+    "SENSITIVE_VALUE_MASK",
+    "WHOLESALE_REDACT_FIELDS",
+    "_SENSITIVE_KEY_PATTERNS",
+    "_close_marker_end",
+    "is_sensitive_env_key",
+    "is_sensitive_field_name",
+    "is_sensitive_key",
+    "mask_secret_values_in_text",
+    "scrub_credentials",
+]

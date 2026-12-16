@@ -6,7 +6,9 @@ code:
   - backend/src/farna/api/routes/evidence.py
   - backend/src/farna/api/routes/compliance.py
   - backend/src/farna/core/evidence_redaction.py
+  - backend/src/farna/credential_redaction.py
   - backend/src/farna/capture/contract.py
+  - backend/src/farna/capture/redaction.py
   - backend/src/farna/compliance/evidence_index.py
   - backend/src/farna/compliance/pack.py
   - backend/src/farna/db/crud/observation_capture.py
@@ -14,6 +16,7 @@ code:
   - backend/src/farna/db/models/observation_capture.py
   - backend/src/farna/db/migrations/versions/0350_baseline_schema.py
   - backend/src/farna/db/migrations/versions/0383_observation_captures.py
+  - backend/src/farna/db/migrations/versions/0385_observation_capture_redaction.py
   - frontend/src/views/EvidenceView.vue
   - frontend/src/views/ComplianceEvidenceIndexView.vue
   - frontend/src/views/AdminEvidenceRedactionView.vue
@@ -22,6 +25,8 @@ unit-tests:
   - backend/tests/unit/api/test_compliance_endpoint.py
   - backend/tests/unit/core/evidence/test_evidence_redaction.py
   - backend/tests/unit/core/test_capture_allowlist.py
+  - backend/tests/unit/core/test_credential_redaction.py
+  - backend/tests/unit/core/evidence_pack/test_evidence_pack_credential_scrub.py
   - backend/tests/unit/db/test_observation_capture.py
   - backend/tests/unit/compliance/test_evidence_index.py
   - backend/tests/integration/test_compliance_evidence_index.py
@@ -135,6 +140,14 @@ compatibility alias to the same view.
       to the run, and run creation records the allowlisted configuration
       snapshot through the same capture boundary
       <!-- behaviour: evidence-09 | tests: backend/tests/unit/core/test_capture_allowlist.py::test_capture_allowlist_rejects_raw_reasoning_memory_and_private_state_fields, backend/tests/unit/db/test_observation_capture.py::test_seeded_run_persists_only_allowlisted_configuration_capture -->
+- [x] Redaction runs before durable capture, audit and evidence writes; a
+      seeded credential is absent from stored input, capture rows, audit event
+      payloads, operator-facing run values and signed evidence files
+      <!-- behaviour: evidence-10 | tests: backend/tests/unit/db/test_observation_capture.py::test_redaction_runs_before_insert, backend/tests/integration/test_observation_capture.py::test_real_postgres_seeded_credential_is_absent_from_capture_audit_and_pack -->
+- [x] A scrub failure writes only a tombstone capture payload and marks the
+      capture degraded; the failed value is absent from the row and evidence
+      output
+      <!-- behaviour: evidence-11 | tests: backend/tests/unit/db/test_observation_capture.py::test_scrub_failure_writes_tombstone_and_marks_capture_degraded, backend/tests/integration/test_observation_capture.py::test_real_postgres_scrub_failure_writes_tombstone_and_no_raw_row -->
 
 ## Redaction rule editor
 

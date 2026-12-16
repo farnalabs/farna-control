@@ -23,6 +23,7 @@ from sqlalchemy.exc import IntegrityError, ProgrammingError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import defer, selectinload
 
+from farna.capture.redaction import capture_tombstone_payload, scrub_capture_payload
 from farna.connectors.base import connector_binding_operation
 from farna.core.exceptions import (
     DeploymentDrainError,
@@ -360,6 +361,15 @@ def _strip_reserved_keys(input_payload: dict[str, Any]) -> dict[str, Any]:
     if WORK_ITEM_REFS_KEY in input_payload:
         notify_refs_shadow_strip_hit("input_payload")
     return {k: v for k, v in input_payload.items() if k == WORK_ITEM_REFS_KEY or k not in _RESERVED_INPUT_PAYLOAD_KEYS}
+
+
+def _scrub_run_input_payload(payload: dict[str, Any]) -> dict[str, Any]:
+    """Scrub credentials before the input payload is hashed or persisted."""
+    try:
+        return scrub_capture_payload(payload)
+    except Exception:
+        _log.warning("run.input_payload_scrub_failed")
+        return capture_tombstone_payload()
 
 
 async def _load_registered_guardrail_capabilities(
@@ -2514,6 +2524,7 @@ async def create_run(
         opts.coalesce_key,
         opts.ci_failure_coalesce_key,
     )
+    stored_payload = _scrub_run_input_payload(stored_payload)
 
     identity = await _resolve_run_creation_identity(
         session,
@@ -3031,6 +3042,7 @@ async def coalesce_pending_run(
     """
     stored_payload = _strip_reserved_keys(input_payload)
     stored_payload[_COALESCE_KEY_FIELD] = coalesce_key
+    stored_payload = _scrub_run_input_payload(stored_payload)
 
     run = await _find_coalesce_target(session, org_id=org_id, pipeline_id=pipeline_id, coalesce_key=coalesce_key)
     if run is None:

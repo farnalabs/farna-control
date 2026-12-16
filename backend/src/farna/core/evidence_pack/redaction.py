@@ -32,12 +32,14 @@ surfaces can never drift.
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, cast
 
 from farna.core.evidence_redaction import (
+    REDACTED_SENTINEL,
     REDACTION_CLASS_FIELDS,
     apply_redaction_with_extra_keys,
 )
+from farna.credential_redaction import scrub_credentials
 
 __all__ = [
     "PACK_REDACTION_CLASSES",
@@ -45,6 +47,8 @@ __all__ = [
     "build_redaction_descriptor",
     "redact_event_payloads",
     "redact_run_record",
+    "scrub_event_credentials",
+    "scrub_run_record_credentials",
 ]
 
 #: The redaction classes a redacted pack applies. Both are applied
@@ -141,6 +145,27 @@ def redact_run_record(record: dict[str, Any], classes: frozenset[str]) -> tuple[
     resolved = _resolved_keys(classes)
     redacted = apply_redaction_with_extra_keys(record, classes, PACK_STRUCTURAL_REDACTED_KEYS)
     return redacted, _collect_replaced_keys(record, resolved)
+
+
+def scrub_event_credentials(events: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], int]:
+    """Scrub credential values from every event's ``payload_json`` before signing."""
+    scrubbed_events: list[dict[str, Any]] = []
+    changed = 0
+    for event in events:
+        cloned = dict(event)
+        payload = cloned.get("payload_json")
+        scrubbed, payload_changed = scrub_credentials(payload, sentinel=REDACTED_SENTINEL, scrub_keys=True)
+        if payload_changed:
+            changed += 1
+            cloned["payload_json"] = scrubbed
+        scrubbed_events.append(cloned)
+    return scrubbed_events, changed
+
+
+def scrub_run_record_credentials(record: dict[str, Any]) -> tuple[dict[str, Any], bool]:
+    """Scrub credential values from a run record before it is encoded or signed."""
+    scrubbed, changed = scrub_credentials(record, sentinel=REDACTED_SENTINEL, scrub_keys=True)
+    return cast(dict[str, Any], scrubbed), changed
 
 
 def build_redaction_descriptor(rule_set: frozenset[str] | tuple[str, ...], redacted_fields: set[str], redacted_event_count: int) -> dict[str, Any]:

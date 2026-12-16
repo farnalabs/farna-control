@@ -1,0 +1,149 @@
+"""Unit tests for the canonical credential scrubber (OBS-02)."""
+
+from __future__ import annotations
+
+from typing import Any
+
+from farna.credential_redaction import (
+    REDACTED_VALUE,
+    SENSITIVE_VALUE_MASK,
+    is_sensitive_field_name,
+    is_sensitive_key,
+    scrub_credentials,
+)
+
+_SEEDED_CREDENTIAL = "ghp_" + ("a" * 40)
+
+
+def test_masks_secret_value_in_string() -> None:
+    scrubbed, changed = scrub_credentials(f"token {_SEEDED_CREDENTIAL}")
+
+    assert changed is True
+    assert _SEEDED_CREDENTIAL not in scrubbed
+    assert SENSITIVE_VALUE_MASK in scrubbed
+
+
+def test_leaves_plain_string_unchanged() -> None:
+    value = "ordinary text"
+
+    scrubbed, changed = scrub_credentials(value)
+
+    assert changed is False
+    assert scrubbed is value
+
+
+def test_scrubs_sensitive_key_at_any_depth() -> None:
+    payload: dict[str, Any] = {
+        "api_key": "opaque-api-secret",
+        "nested": [{"password": "opaque-password"}],
+        "safe": "ok",
+    }
+
+    scrubbed, changed = scrub_credentials(payload)
+
+    assert changed is True
+    assert scrubbed["api_key"] == REDACTED_VALUE
+    assert scrubbed["nested"][0]["password"] == REDACTED_VALUE
+    assert scrubbed["safe"] == "ok"
+    assert payload["api_key"] == "opaque-api-secret"
+
+
+def test_scrubs_sensitive_key_value_in_list() -> None:
+    payload = [{"secret": "opaque"}, "plain"]
+
+    scrubbed, changed = scrub_credentials(payload)
+
+    assert changed is True
+    assert scrubbed[0]["secret"] == REDACTED_VALUE
+    assert scrubbed[1] == "plain"
+
+
+def test_credentials_container_preserves_shape_and_scrubs_leaves() -> None:
+    payload = {"credentials": {"api_key": "opaque-api-secret", "note": "clean"}}
+
+    scrubbed, changed = scrub_credentials(payload)
+
+    assert changed is True
+    assert scrubbed["credentials"]["api_key"] == REDACTED_VALUE
+    assert scrubbed["credentials"]["note"] == "clean"
+
+
+def test_underscore_system_keys_are_preserved() -> None:
+    payload = {"_coalesce_key": "github:o/r:pr:1", "_ci_failure_coalesce_key": "github:o/r:pr:1"}
+
+    scrubbed, changed = scrub_credentials(payload)
+
+    assert changed is False
+    assert scrubbed is payload
+
+
+def test_already_masked_bullet_value_is_preserved() -> None:
+    payload = {"api_key": SENSITIVE_VALUE_MASK}
+
+    scrubbed, changed = scrub_credentials(payload)
+
+    assert changed is False
+    assert scrubbed is payload
+
+
+def test_preserves_non_credential_metadata_keys() -> None:
+    payload: dict[str, Any] = {
+        "argument_keys": ["path"],
+        "input_tokens": 1,
+        "output_tokens": 2,
+        "total_tokens": 3,
+    }
+
+    scrubbed, changed = scrub_credentials(payload)
+
+    assert changed is False
+    assert scrubbed is payload
+
+
+def test_scrub_keys_false_only_masks_values() -> None:
+    payload = {"api_key": "opaque-api-secret"}
+
+    scrubbed, changed = scrub_credentials(payload, scrub_keys=False)
+
+    assert changed is False
+    assert scrubbed is payload
+
+
+def test_sensitive_key_already_sentinel_is_unchanged() -> None:
+    payload = {"password": REDACTED_VALUE}
+
+    scrubbed, changed = scrub_credentials(payload)
+
+    assert changed is False
+    assert scrubbed is payload
+
+
+def test_non_string_scalar_is_unchanged() -> None:
+    for value in (123, True, None):
+        scrubbed, changed = scrub_credentials(value)
+        assert changed is False
+        assert scrubbed == value
+
+
+def test_unchanged_mapping_returns_same_object() -> None:
+    payload = {"status": "ok", "nested": {"count": 1}}
+
+    scrubbed, changed = scrub_credentials(payload)
+
+    assert changed is False
+    assert scrubbed is payload
+
+
+def test_unchanged_list_returns_same_object() -> None:
+    payload = ["plain", {"status": "ok"}]
+
+    scrubbed, changed = scrub_credentials(payload)
+
+    assert changed is False
+    assert scrubbed is payload
+
+
+def test_sensitive_key_classifiers_cover_credential_fields_and_wholesale_names() -> None:
+    assert is_sensitive_key("kubeconfig_data") is True
+    assert is_sensitive_field_name("oidc_providers") is True
+    assert is_sensitive_field_name("status") is False
