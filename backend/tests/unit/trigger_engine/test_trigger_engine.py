@@ -911,7 +911,7 @@ async def test_handle_webhook_success_with_hmac() -> None:
 
 async def test_handle_webhook_github_signature_verified_skips_modulo_checks() -> None:
     """FAR-2241: a delivery the route already authenticated via
-    ``X-Hub-Signature-256`` carries no Modulo timestamp/HMAC, so the engine must
+    ``X-Hub-Signature-256`` carries no Farna Control timestamp/HMAC, so the engine must
     skip those checks (rather than reject a missing timestamp) and still fire."""
     trigger = _make_trigger(hmac_secret="test-secret")
     session = _make_session(trigger=trigger, active_run_count=0)
