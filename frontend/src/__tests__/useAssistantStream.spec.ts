@@ -451,6 +451,26 @@ describe('useAssistantStream', () => {
     expect(lastMsg.content).toBe('not-json-at-all')
   })
 
+  it('ignores a token event without a token string', async () => {
+    const store = setupStore()
+    global.fetch = vi.fn().mockResolvedValue({
+      ok: true,
+      body: createMockSSEStream([
+        { event: 'token', data: {} },
+        { event: 'token', data: { token: '' } },
+        { event: 'token', data: { token: 42 } },
+        { event: 'done', data: { message_id: 'm1' } },
+      ]),
+    })
+
+    const { connectStream } = useAssistantStream()
+    await connectStream('session-1')
+
+    expect(store.messages).toHaveLength(1)
+    expect(store.messages[0].role).toBe('user')
+    expect(store.isStreaming).toBe(false)
+  })
+
   it('ignores ping keepalives', async () => {
     const store = setupStore()
     global.fetch = vi.fn().mockResolvedValue({
