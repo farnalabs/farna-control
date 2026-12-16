@@ -1,0 +1,582 @@
+# testmon-spike - manual-only pytest-testmon selection spike (FAR-3321).
+#
+# Why this exists
+# ---------------
+# PR-tier test selection by changed file is currently filename-stem based
+# (scripts/run_affected_tests.py), which missed a real regression: #4274
+# changed backend/src/farna/api/routes/scim.py and the PR CI passed, while the
+# merge train failed tests/unit/api/test_coverage_batch5_api_routes.py::
+# TestScimRouteDispatch because that file's name does not contain "scim".
+# This workflow measures pytest-testmon as an off-the-shelf coverage-map
+# selector for that suite. It is a bounded spike, not production wiring.
+#
+# Manual only
+# -----------
+# workflow_dispatch is the ONLY trigger. No push / pull_request / schedule
+# event runs this workflow, and it never edits backend/pyproject.toml or
+# backend/uv.lock: pytest-testmon is installed into the job's virtualenv only.
+#
+# How to run it (two dispatches)
+# ------------------------------
+#   1. mode=seed    ref=<baseline commit, e.g. main>
+#      Runs the full backend unit suite with --testmon, writes
+#      backend/.testmondata and uploads it as artifact `testmon-testmondata`.
+#   2. mode=measure ref=<commit under test, e.g. a PR head SHA>
+#      Downloads the latest unexpired `testmon-testmondata` artifact and
+#      measures what test selection collects and runs against that checkout.
+#
+# Two repo-config interactions this workflow accounts for
+# --------------------------------------------------------
+# * backend/pyproject.toml addopts carries
+#   `-m 'not awaiting-implementation and not runtime_provider_conformance'`.
+#   pytest-testmon 2.4.2 automatically DEACTIVATES selection when `-m` is used
+#   ("testmon: selection automatically deactivated because -m was used"), so
+#   the measure steps run `--testmon-forceselect` to keep selection active
+#   under the repo's marker filter. The plain `--testmon` collect-only run is
+#   kept alongside it to record whether selection is active or deactivated.
+# * addopts already carries `-q`; a CLI `-q` stacks to `-qq` and hides the
+#   collect-only node ids and the summary line. The measurement steps add
+#   `-v` / `-vv` deliberately so counts and node ids stay machine-readable.
+#
+# The .testmondata artifact is a hidden file: the upload sets
+# include-hidden-files: true (otherwise action/upload-artifact drops it).
+
+name: "Testmon selection spike (manual only)"
+
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "seed = run the full unit suite to build .testmondata; measure = reuse a seed artifact and time testmon selection"
+        required: false
+        type: choice
+        options:
+          - seed
+          - measure
+        default: measure
+      ref:
+        description: "Commit/ref to check out (main, a branch, or a PR head SHA)"
+        required: false
+        type: string
+        default: main
+
+env:
+  # Fixed, non-production test fallbacks, same shape as merge-validate.yml: a
+  # dispatch can arrive without secrets and backend settings validate at import.
+  SECRET_KEY: ${{ secrets.SECRET_KEY || 'ci-only-placeholder-secret-key-not-for-production' }}
+  FERNET_KEY: ${{ secrets.FERNET_KEY || 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=' }}
+  # Authenticate git fetches so `uv sync --frozen` can resolve git-pinned
+  # dependencies (pytest-bdd @ archive tarball) on GitHub runners.
+  GIT_CONFIG_COUNT: "1"
+  GIT_CONFIG_KEY_0: 'url.https://x-access-token:${{ github.token }}@github.com/.insteadOf'
+  GIT_CONFIG_VALUE_0: "https://github.com/"
+
+permissions:
+  contents: read
+  # Read-only: the measure leg resolves and downloads the seed run's artifact
+  # from another workflow run through the GitHub API.
+  actions: read
+
+concurrency:
+  # One spike at a time; a newer dispatch queues behind the running one rather
+  # than cancelling a seed run mid-way (cancel-in-progress: false).
+  group: testmon-spike
+  cancel-in-progress: false
+
+jobs:
+  testmon-spike:
+    name: "Testmon spike (${{ inputs.mode }})"
+    runs-on: ubicloud-standard-2
+    timeout-minutes: 90
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.ref }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78
+        with:
+          python-version: "3.12"
+          enable-cache: true
+
+      - name: Sync backend dependencies
+        shell: bash
+        run: bash ../scripts/uv_sync_with_retry.sh --frozen  # NOSONAR githubactions:S8541: backend lockfile pins source-archive deps (pytest-bdd, ibm-cos-sdk); --frozen pins exact revisions so builds are deterministic.
+
+      - name: Install pytest-testmon into the job virtualenv only
+        id: install-testmon
+        shell: bash
+        run: |
+          set -euo pipefail
+          uv pip install pytest-testmon
+          uv pip show pytest-testmon | head -n 5
+          version="$(uv pip show pytest-testmon | awk '/^Version:/ {print $2}')"
+          if [ -z "${version}" ]; then
+            echo "::error::Could not read the installed pytest-testmon version from uv pip show"
+            exit 1
+          fi
+          echo "pytest-testmon ${version} installed into backend/.venv (pyproject.toml and uv.lock unchanged)"
+          echo "version=${version}" >> "$GITHUB_OUTPUT"
+
+      - name: "Seed: run the full unit suite with testmon to build .testmondata"
+        id: seed-run
+        if: inputs.mode == 'seed'
+        shell: bash
+        env:
+          TARGET_REF: ${{ inputs.ref }}
+          TESTMON_VERSION: ${{ steps.install-testmon.outputs.version }}
+        run: |
+          set -euo pipefail
+          LOG_DIR="${RUNNER_TEMP}/testmon-spike"
+          mkdir -p "${LOG_DIR}"
+          rm -f .testmondata .testmondata-shm .testmondata-wal
+
+          xdist_rc=0
+          xdist_wall=0
+          xdist_data=no
+          xdist_bytes=0
+          serial_ran=no
+          serial_rc=""
+          serial_wall=""
+          serial_data=""
+          serial_bytes=""
+          chosen_method="none"
+          chosen_label="none"
+          chosen_wall=0
+          final_rc=1
+
+          echo "=== seed attempt 1: pytest tests/unit --testmon -n auto ==="
+          xdist_start=$(date +%s)
+          set +e
+          uv run --no-sync pytest tests/unit --testmon -n auto -q -vv --timeout=120 --tb=short \
+            -W "error::pytest.PytestUnraisableExceptionWarning" --disable-warnings \
+            2>&1 | tee "${LOG_DIR}/seed-xdist.log"
+          xdist_rc=${PIPESTATUS[0]}
+          set -e
+          xdist_end=$(date +%s)
+          xdist_wall=$((xdist_end - xdist_start))
+          if [ -s .testmondata ]; then
+            xdist_data=yes
+            xdist_bytes=$(wc -c < .testmondata | tr -d ' ')
+          fi
+          echo "seed attempt 1 (-n auto): rc=${xdist_rc} wall=${xdist_wall}s .testmondata=${xdist_data} bytes=${xdist_bytes}"
+
+          if [ "${xdist_rc}" -eq 0 ] && [ "${xdist_data}" = "yes" ]; then
+            chosen_method="xdist"
+            chosen_label="xdist (-n auto)"
+            chosen_wall="${xdist_wall}"
+            final_rc=0
+          else
+            echo "::warning::seed attempt 1 (--testmon -n auto) did not build a usable .testmondata (rc=${xdist_rc}, data=${xdist_data}); trying WITHOUT -n auto."
+            tail -n 30 "${LOG_DIR}/seed-xdist.log"
+            rm -f .testmondata .testmondata-shm .testmondata-wal
+            serial_ran=yes
+            echo "=== seed attempt 2: pytest tests/unit --testmon (no xdist) ==="
+            serial_start=$(date +%s)
+            set +e
+            uv run --no-sync pytest tests/unit --testmon -q -vv --timeout=120 --tb=short \
+              -W "error::pytest.PytestUnraisableExceptionWarning" --disable-warnings \
+              2>&1 | tee "${LOG_DIR}/seed-serial.log"
+            serial_rc=${PIPESTATUS[0]}
+            set -e
+            serial_end=$(date +%s)
+            serial_wall=$((serial_end - serial_start))
+            serial_data=no
+            serial_bytes=0
+            if [ -s .testmondata ]; then
+              serial_data=yes
+              serial_bytes=$(wc -c < .testmondata | tr -d ' ')
+            fi
+            echo "seed attempt 2 (no xdist): rc=${serial_rc} wall=${serial_wall}s .testmondata=${serial_data} bytes=${serial_bytes}"
+            if [ "${serial_rc}" -eq 0 ] && [ "${serial_data}" = "yes" ]; then
+              chosen_method="serial"
+              chosen_label="serial (no xdist)"
+              chosen_wall="${serial_wall}"
+              final_rc=0
+            else
+              tail -n 30 "${LOG_DIR}/seed-serial.log"
+              final_rc="${serial_rc}"
+              if [ "${final_rc}" -eq 0 ]; then
+                final_rc=1
+              fi
+            fi
+          fi
+
+          {
+            echo "### Testmon spike - seed"
+            echo ""
+            echo "- mode: seed"
+            echo "- ref: \`${TARGET_REF}\`"
+            echo "- testmon version: \`${TESTMON_VERSION}\`"
+            echo "- attempt 1 (\`--testmon -n auto\`): rc=${xdist_rc}, wall=${xdist_wall}s, .testmondata=${xdist_data} (${xdist_bytes} bytes)"
+            if [ "${serial_ran}" = "yes" ]; then
+              echo "- attempt 2 (\`--testmon\`, no xdist): rc=${serial_rc}, wall=${serial_wall}s, .testmondata=${serial_data} (${serial_bytes} bytes)"
+            else
+              echo "- attempt 2 (serial fallback): not needed"
+            fi
+            echo "- invocation that built .testmondata: ${chosen_label}"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+          {
+            echo "method=${chosen_method}"
+            echo "rc=${final_rc}"
+            echo "wall_seconds=${chosen_wall}"
+          } >> "$GITHUB_OUTPUT"
+
+          if [ "${final_rc}" -ne 0 ]; then
+            echo "::error::testmon seed failed: no usable .testmondata was built (see the seed logs above)."
+            exit 1
+          fi
+          echo "testmon seed built .testmondata via ${chosen_label} in ${chosen_wall}s"
+
+      - name: Upload testmon database artifact (seed, success only)
+        if: success() && inputs.mode == 'seed'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: testmon-testmondata
+          path: backend/.testmondata
+          if-no-files-found: error
+          include-hidden-files: true
+          retention-days: 7
+
+      - name: "Measure: resolve latest testmon-testmondata artifact"
+        id: seed-artifact
+        if: inputs.mode == 'measure'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          artifacts="$(gh api "/repos/${REPO}/actions/artifacts?name=testmon-testmondata&per_page=100")"
+          resolved="$(ARTIFACTS_JSON="${artifacts}" python3 - <<'PY'
+          import json
+          import os
+
+          data = json.loads(os.environ["ARTIFACTS_JSON"])
+          active = [a for a in data.get("artifacts", []) if not a.get("expired")]
+          active.sort(key=lambda a: a.get("created_at", ""), reverse=True)
+          if active:
+              a = active[0]
+              print(a["workflow_run"]["id"], a["id"], a.get("created_at", ""))
+          PY
+          )"
+          if [ -z "${resolved}" ]; then
+            echo "::error::No unexpired testmon-testmondata artifact was found. Run this workflow with mode=seed first (on the baseline ref), then re-run mode=measure."
+            exit 1
+          fi
+          read -r run_id artifact_id created_at <<< "${resolved}"
+          echo "Using seed artifact id=${artifact_id} created=${created_at} from workflow run id=${run_id}"
+          echo "run_id=${run_id}" >> "$GITHUB_OUTPUT"
+
+      - name: "Measure: download testmon-testmondata artifact"
+        if: inputs.mode == 'measure'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: testmon-testmondata
+          run-id: ${{ steps.seed-artifact.outputs.run_id }}
+          github-token: ${{ github.token }}
+          repository: ${{ github.repository }}
+          path: backend
+
+      - name: "Measure: verify downloaded .testmondata"
+        if: inputs.mode == 'measure'
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ ! -s .testmondata ]; then
+            echo "::error::backend/.testmondata is missing or empty after the artifact download - run this workflow with mode=seed first, then re-run mode=measure."
+            exit 1
+          fi
+          echo "Downloaded backend/.testmondata ($(wc -c < .testmondata) bytes)"
+
+      - name: "Measure: baseline collect without testmon (all eligible node ids)"
+        if: inputs.mode == 'measure'
+        shell: bash
+        env:
+          LOG_DIR: ${{ runner.temp }}/testmon-spike
+        run: |
+          set -euo pipefail
+          mkdir -p "${LOG_DIR}"
+          if ! uv run --no-sync pytest tests/unit --collect-only -q -v \
+            -W "error::pytest.PytestUnraisableExceptionWarning" --disable-warnings \
+            > "${LOG_DIR}/baseline-collect.log" 2>&1; then
+            echo "::error::baseline collect-only failed; tail of log:"
+            tail -n 30 "${LOG_DIR}/baseline-collect.log"
+            exit 1
+          fi
+          tail -n 5 "${LOG_DIR}/baseline-collect.log"
+
+      - name: "Measure: plain --testmon collect-only (selection deactivation check)"
+        if: inputs.mode == 'measure'
+        shell: bash
+        env:
+          LOG_DIR: ${{ runner.temp }}/testmon-spike
+        run: |
+          set -euo pipefail
+          mkdir -p "${LOG_DIR}"
+          export TESTMON_DATAFILE="${LOG_DIR}/plain-collect.testmondata"
+          cp .testmondata "${TESTMON_DATAFILE}"
+          if ! uv run --no-sync pytest tests/unit --testmon --collect-only -q -vv \
+            -W "error::pytest.PytestUnraisableExceptionWarning" --disable-warnings \
+            > "${LOG_DIR}/plain-testmon-collect.log" 2>&1; then
+            echo "::error::plain --testmon collect-only failed; tail of log:"
+            tail -n 30 "${LOG_DIR}/plain-testmon-collect.log"
+            exit 1
+          fi
+          if grep -q "testmon:" "${LOG_DIR}/plain-testmon-collect.log"; then
+            grep -m 5 "testmon:" "${LOG_DIR}/plain-testmon-collect.log"
+          else
+            echo "::warning::no testmon header line found in the plain collect-only log"
+          fi
+          tail -n 3 "${LOG_DIR}/plain-testmon-collect.log"
+
+      - name: "Measure: testmon collect-only with selection forced active"
+        if: inputs.mode == 'measure'
+        shell: bash
+        env:
+          LOG_DIR: ${{ runner.temp }}/testmon-spike
+        run: |
+          set -euo pipefail
+          mkdir -p "${LOG_DIR}"
+          export TESTMON_DATAFILE="${LOG_DIR}/forceselect-collect.testmondata"
+          cp .testmondata "${TESTMON_DATAFILE}"
+          if ! uv run --no-sync pytest tests/unit --testmon-forceselect --collect-only -q -v \
+            -W "error::pytest.PytestUnraisableExceptionWarning" --disable-warnings \
+            > "${LOG_DIR}/forceselect-collect.log" 2>&1; then
+            echo "::error::--testmon-forceselect collect-only failed; tail of log:"
+            tail -n 30 "${LOG_DIR}/forceselect-collect.log"
+            exit 1
+          fi
+          tail -n 5 "${LOG_DIR}/forceselect-collect.log"
+
+      - name: "Measure: timed selected run (--testmon-forceselect)"
+        id: timed-run
+        if: inputs.mode == 'measure'
+        shell: bash
+        env:
+          LOG_DIR: ${{ runner.temp }}/testmon-spike
+        run: |
+          set -euo pipefail
+          mkdir -p "${LOG_DIR}"
+          export TESTMON_DATAFILE="${LOG_DIR}/timed-run.testmondata"
+          cp .testmondata "${TESTMON_DATAFILE}"
+          start=$(date +%s)
+          set +e
+          uv run --no-sync pytest tests/unit --testmon-forceselect -q -vv --timeout=120 --tb=short \
+            -W "error::pytest.PytestUnraisableExceptionWarning" --disable-warnings \
+            > "${LOG_DIR}/timed-run.log" 2>&1
+          rc=$?
+          set -e
+          end=$(date +%s)
+          wall=$((end - start))
+          echo "rc=${rc}" >> "$GITHUB_OUTPUT"
+          echo "wall_seconds=${wall}" >> "$GITHUB_OUTPUT"
+          echo "timed selected run finished: rc=${rc}, wall=${wall}s"
+          tail -n 20 "${LOG_DIR}/timed-run.log"
+          if [ "${rc}" -ne 0 ]; then
+            echo "::warning::the timed selected run exited ${rc}; the summary is still written and a later step fails the job."
+          fi
+          exit 0
+
+      - name: "Measure: write selection summary"
+        if: inputs.mode == 'measure'
+        shell: bash
+        env:
+          LOG_DIR: ${{ runner.temp }}/testmon-spike
+          TARGET_REF: ${{ inputs.ref }}
+          TESTMON_VERSION: ${{ steps.install-testmon.outputs.version }}
+          TIMED_RC: ${{ steps.timed-run.outputs.rc }}
+          TIMED_WALL: ${{ steps.timed-run.outputs.wall_seconds }}
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import os
+          import re
+          from pathlib import Path
+
+          log_dir = Path(os.environ["LOG_DIR"])
+          ansi = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
+
+          def read(name: str) -> str:
+              path = log_dir / name
+              if not path.is_file():
+                  return ""
+              return ansi.sub("", path.read_text(encoding="utf-8", errors="replace"))
+
+          baseline_text = read("baseline-collect.log")
+          plain_text = read("plain-testmon-collect.log")
+          forced_text = read("forceselect-collect.log")
+          run_text = read("timed-run.log")
+
+          def node_ids(text: str) -> list[str]:
+              out = []
+              for raw in text.splitlines():
+                  line = raw.strip()
+                  if line.startswith("tests/unit/") and "::" in line:
+                      out.append(line)
+              return out
+
+          def collect_counts(text: str) -> dict:
+              found = {"selected": 0, "deselected": 0, "total": 0, "line": "(no collect summary line found)"}
+              for raw in text.splitlines():
+                  line = raw.strip().strip("= ").strip()
+                  match = re.match(r"^(?:no tests collected)(?: \((\d+) deselected\))? in [\d.]+s", line)
+                  if match:
+                      deselected = int(match.group(1) or 0)
+                      found = {"selected": 0, "deselected": deselected, "total": deselected, "line": line}
+                      continue
+                  match = re.match(r"^(\d+)(?:/(\d+))? tests? collected(?: \((\d+) deselected\))? in [\d.]+s", line)
+                  if match:
+                      selected = int(match.group(1))
+                      total = int(match.group(2)) if match.group(2) else None
+                      deselected = int(match.group(3)) if match.group(3) else 0
+                      if total is None:
+                          total = selected + deselected
+                      found = {"selected": selected, "deselected": deselected, "total": total, "line": line}
+              return found
+
+          def run_counts(text: str) -> dict:
+              found = {"passed": 0, "failed": 0, "errors": 0, "skipped": 0, "deselected": 0, "collected": None, "line": "(no run summary line found)"}
+              for raw in text.splitlines():
+                  line = raw.strip().strip("= ").strip()
+                  match = re.match(r"^collected (\d+) items?(?: / (\d+) deselected)?(?: / (\d+) selected)?$", line)
+                  if match:
+                      found["collected"] = int(match.group(1))
+                      if match.group(2):
+                          found["deselected"] = int(match.group(2))
+                      continue
+                  if not re.search(r" in [\d.]+s$", line):
+                      continue
+                  if not re.search(r"(passed|failed|errors?|skipped|deselected|no tests ran)", line):
+                      continue
+                  counts = {"passed": 0, "failed": 0, "errors": 0, "skipped": 0, "deselected": 0}
+                  for number, label in re.findall(r"(\d+) (passed|failed|errors?|skipped|deselected)", line):
+                      key = "errors" if label.startswith("error") else label
+                      counts[key] = int(number)
+                  found.update(counts)
+                  found["line"] = line
+              return found
+
+          def headers(text: str) -> list[str]:
+              return [line.strip() for line in text.splitlines() if line.strip().startswith("testmon:")]
+
+          baseline_ids = node_ids(baseline_text)
+          forced_ids = node_ids(forced_text)
+          baseline_set = set(baseline_ids)
+          forced_set = set(forced_ids)
+          deselected_ids = sorted(baseline_set - forced_set)
+          bracketed = [nid for nid in deselected_ids if "[" in nid]
+          safe = re.compile(r"^[A-Za-z0-9_./:\[\]\- ]+$")
+          unusual = [nid for nid in deselected_ids if not safe.match(nid)]
+
+          baseline_counts = collect_counts(baseline_text)
+          plain_counts = collect_counts(plain_text)
+          forced_counts = collect_counts(forced_text)
+          run_summary = run_counts(run_text)
+          plain_headers = headers(plain_text)
+          run_headers = headers(run_text)
+          plain_header = plain_headers[0] if plain_headers else "(no testmon header captured)"
+          run_header = run_headers[0] if run_headers else "(no testmon header captured)"
+
+          def sample(items: list[str], limit: int = 5) -> str:
+              if not items:
+                  return "none"
+              rendered = []
+              for item in items[:limit]:
+                  rendered.append(item if len(item) <= 200 else item[:200] + "...")
+              return "; ".join(rendered)
+
+          mode_label = "DEACTIVATED" if "deactivated" in plain_header else "not reported as deactivated"
+          lines = [
+              "### Testmon spike - measure",
+              "",
+              f"- mode: measure",
+              f"- ref: `{os.environ.get('TARGET_REF', '')}`",
+              f"- testmon version: `{os.environ.get('TESTMON_VERSION', '')}`",
+              f"- baseline collect (no testmon): {baseline_counts['selected']} collected; node ids={len(baseline_ids)}; summary: `{baseline_counts['line']}`",
+              f"- plain `--testmon` collect-only: {plain_counts['selected']} collected, {plain_counts['deselected']} deselected; plain selection: {mode_label} (`{plain_header}`)",
+              f"- `--testmon-forceselect` collect-only: total={forced_counts['total']}, selected={forced_counts['selected']}, deselected={forced_counts['deselected']}; node ids={len(forced_ids)}; summary: `{forced_counts['line']}`",
+              f"- timed `--testmon-forceselect` run: wall={os.environ.get('TIMED_WALL', '')}s, rc={os.environ.get('TIMED_RC', '')}",
+              f"- timed run outcomes: passed={run_summary['passed']}, failed={run_summary['failed']}, errors={run_summary['errors']}, skipped={run_summary['skipped']}, deselected={run_summary['deselected']}; summary: `{run_summary['line']}`",
+              f"- testmon header (timed run): `{run_header}`",
+              f"- node id cross-check: baseline={len(baseline_ids)}, selected-collected={len(forced_ids)}, deselected-by-difference={len(deselected_ids)}",
+              f"- bracketed node ids deselected: {len(bracketed)} (0 = none); examples: {sample(bracketed)}",
+              f"- unusual node ids deselected: {len(unusual)} (0 = none); examples: {sample(unusual)}",
+          ]
+          if forced_counts["deselected"] != len(deselected_ids):
+              lines.append(
+                  f"- warning: collect summary deselected={forced_counts['deselected']} differs from node-id difference={len(deselected_ids)} (parametrised or wrapped ids may explain it)"
+              )
+          if baseline_counts["selected"] != len(baseline_ids):
+              lines.append(
+                  f"- warning: baseline collect summary={baseline_counts['selected']} differs from printed node ids={len(baseline_ids)}"
+              )
+          text = "\n".join(lines) + "\n"
+          print(text)
+          summary_path = os.environ.get("GITHUB_STEP_SUMMARY")
+          if summary_path:
+              with open(summary_path, "a", encoding="utf-8") as handle:
+                  handle.write(text)
+          else:
+              print("::warning::GITHUB_STEP_SUMMARY is not set; summary printed to the log only")
+          PY
+
+      - name: "Measure: report TestScimRouteDispatch selection (#4274 case)"
+        if: inputs.mode == 'measure'
+        shell: bash
+        env:
+          LOG_DIR: ${{ runner.temp }}/testmon-spike
+        run: |
+          set -euo pipefail
+          selected_log="${LOG_DIR}/forceselect-collect.log"
+          baseline_log="${LOG_DIR}/baseline-collect.log"
+          pattern="test_coverage_batch5_api_routes.*TestScimRouteDispatch"
+          if grep -q "${pattern}" "${selected_log}"; then
+            echo "SELECTED: TestScimRouteDispatch test id(s) are present in the testmon-selected collect-only output:"
+            grep -m 20 "${pattern}" "${selected_log}"
+            selected_count=$(grep -c "${pattern}" "${selected_log}")
+            {
+              echo ""
+              echo "### TestScimRouteDispatch (#4274 case)"
+              echo ""
+              echo "- SELECTED: ${selected_count} test id(s) in the testmon-selected collect list"
+              echo '```'
+              grep -m 20 "${pattern}" "${selected_log}"
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+          elif grep -q "${pattern}" "${baseline_log}"; then
+            baseline_count=$(grep -c "${pattern}" "${baseline_log}")
+            echo "DESELECTED: TestScimRouteDispatch test id(s) are in the baseline collection (${baseline_count} id(s)) but absent from the testmon-selected collect-only output."
+            {
+              echo ""
+              echo "### TestScimRouteDispatch (#4274 case)"
+              echo ""
+              echo "- DESELECTED: 0 selected; ${baseline_count} baseline id(s) absent from the testmon-selected collect list"
+              echo '```'
+              grep -m 20 "${pattern}" "${baseline_log}"
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "NOT FOUND: no TestScimRouteDispatch node id appears in either the baseline or the testmon-selected collect-only output."
+            {
+              echo ""
+              echo "### TestScimRouteDispatch (#4274 case)"
+              echo ""
+              echo "- NOT FOUND in baseline or testmon-selected collect output"
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: "Measure: fail when the timed selected run failed"
+        if: inputs.mode == 'measure' && steps.timed-run.outputs.rc != '0'
+        shell: bash
+        env:
+          TIMED_RC: ${{ steps.timed-run.outputs.rc }}
+        run: |
+          set -euo pipefail
+          echo "::error::The timed testmon-selected run exited ${TIMED_RC}; the selection summary above was still written, inspect the timed run output."
+          exit 1
