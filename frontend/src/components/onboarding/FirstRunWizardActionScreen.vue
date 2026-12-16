@@ -18,7 +18,7 @@
     <section class="space-y-2" aria-labelledby="first-run-wizard-model-heading">
       <h3 id="first-run-wizard-model-heading" class="text-sm font-semibold">{{ $t('components.onboarding.FirstRunWizard.model_heading') }}</h3>
       <p v-if="presetsError" class="text-sm text-destructive" data-testid="first-run-wizard-presets-error">
-        {{ presetsError }}
+        {{ $t('components.onboarding.FirstRunWizard.presets_error') }}
         <Button variant="link" size="sm" class="ml-2 underline" data-testid="first-run-wizard-presets-retry" @click="() => void loadPresets()">
           {{ $t('components.onboarding.FirstRunWizard.retry') }}
         </Button>
@@ -29,7 +29,7 @@
         :provider-options="providerOptions"
         :show-base-url="showBaseUrl"
         compact
-        :summary="configuredSummary"
+        :summary="$t('components.onboarding.FirstRunWizard.model_configured')"
         v-model:collapsed="collapsed"
         id-prefix="first-run-wizard-model"
         name-testid="first-run-wizard-model-name"
@@ -82,9 +82,8 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { api } from '@/lib/api/client'
 import type { components } from '@/lib/api/client'
 import ModelBackendFormFields from '../model-backends/ModelBackendFormFields.vue'
 import Textarea from '../ui/Textarea.vue'
@@ -115,7 +114,6 @@ const { t } = useI18n()
 
 const createdLocally = ref(false)
 const configured = computed(() => props.modelBackendConfigured || createdLocally.value)
-const existingBackendName = ref<string | null>(null)
 const collapsed = ref(props.modelBackendConfigured)
 
 const presetProviderChoices = ref<ProviderOption[]>([])
@@ -171,13 +169,6 @@ const modelStateText = computed(() =>
     : t('components.onboarding.FirstRunWizard.model_state_not_configured'),
 )
 
-const configuredSummary = computed(() => {
-  if (existingBackendName.value) {
-    return t('components.onboarding.FirstRunWizard.model_configured_named', { name: existingBackendName.value })
-  }
-  return t('components.onboarding.FirstRunWizard.model_configured')
-})
-
 const runnerState = computed(() => props.runnerReadiness?.state ?? 'unknown')
 
 const runnerFact = computed(() => {
@@ -210,29 +201,20 @@ const canRun = computed(() => {
 
 async function handleRun(): Promise<void> {
   if (configured.value) {
-    emit('run', { modelBackendName: existingBackendName.value })
+    // An already-configured org may have several backends; the wizard has not
+    // observed which one the materialised pipeline will resolve, so do not
+    // infer a producer name from the list. The result screen shows the generic
+    // model note unless this run's own creation supplied an observed name.
+    emit('run', { modelBackendName: null })
     return
   }
   const created = await createBackend()
   if (!created) return
   createdLocally.value = true
   collapsed.value = true
-  existingBackendName.value = created.display_name || created.name
   closeForm()
-  emit('run', { modelBackendName: existingBackendName.value })
+  emit('run', { modelBackendName: created.display_name || created.name })
 }
-
-onMounted(async () => {
-  if (!configured.value) return
-  try {
-    const res = await api.GET('/api/v1/model-backends', { params: { query: { page_size: 1 } } })
-    if (res?.error || !res?.data) return
-    const first = (res.data.items ?? [])[0]
-    if (first) existingBackendName.value = first.display_name || first.name
-  } catch {
-    existingBackendName.value = null
-  }
-})
 
 onBeforeUnmount(() => {
   patchForm({ api_key: '' })

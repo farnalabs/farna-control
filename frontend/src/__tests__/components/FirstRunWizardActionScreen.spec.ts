@@ -167,24 +167,26 @@ describe('FirstRunWizardActionScreen', () => {
     expect(wrapper.find('[data-testid="first-run-wizard-run"]').attributes('disabled')).toBeDefined()
   })
 
-  it('falls back to the generic configured summary when the existing backend cannot be read', async () => {
+  it('shows the generic configured summary without inferring a name from the backend list', async () => {
     getMock.mockImplementation(async (url: string) => {
       if (url === '/api/v1/model-backends/presets') return { data: presetsResponse, error: undefined }
-      if (url === '/api/v1/model-backends') return { data: undefined, error: { detail: 'unavailable' } }
+      if (url === '/api/v1/model-backends') {
+        return {
+          data: {
+            total: 2,
+            items: [existingBackend, { ...existingBackend, id: 'backend-3', display_name: 'Another Backend' }],
+          },
+          error: undefined,
+        }
+      }
       return { data: null, error: undefined }
     })
     const wrapper = mountScreen({ modelBackendConfigured: true })
     await settle()
     expect(wrapper.text()).toContain('Model backend configured')
-
-    getMock.mockImplementation(async (url: string) => {
-      if (url === '/api/v1/model-backends/presets') return { data: presetsResponse, error: undefined }
-      if (url === '/api/v1/model-backends') throw new Error('backend lookup failed')
-      return { data: null, error: undefined }
-    })
-    const thrown = mountScreen({ modelBackendConfigured: true })
-    await settle()
-    expect(thrown.text()).toContain('Model backend configured')
+    expect(wrapper.text()).not.toContain('My Anthropic')
+    expect(wrapper.text()).not.toContain('Another Backend')
+    expect(getMock).not.toHaveBeenCalledWith('/api/v1/model-backends', expect.anything())
   })
 
   it('falls back to the backend name when display_name is blank', async () => {
@@ -200,15 +202,16 @@ describe('FirstRunWizardActionScreen', () => {
     expect(wrapper.emitted('run')).toEqual([[{ modelBackendName: 'fallback-name' }]])
   })
 
-  it('handles a backends list response without items', async () => {
+  it('renders the configured summary without depending on a backend list response', async () => {
     getMock.mockImplementation(async (url: string) => {
       if (url === '/api/v1/model-backends/presets') return { data: presetsResponse, error: undefined }
-      if (url === '/api/v1/model-backends') return { data: { total: 0 }, error: undefined }
+      if (url === '/api/v1/model-backends') throw new Error('backend lookup must not run')
       return { data: null, error: undefined }
     })
     const wrapper = mountScreen({ modelBackendConfigured: true })
     await settle()
     expect(wrapper.text()).toContain('Model backend configured')
+    expect(getMock).not.toHaveBeenCalledWith('/api/v1/model-backends', expect.anything())
   })
 
   it('only creates the backend when configured is false and the form is complete', async () => {
@@ -232,7 +235,10 @@ describe('FirstRunWizardActionScreen', () => {
     })
     const wrapper = mountScreen()
     await settle()
-    expect(wrapper.find('[data-testid="first-run-wizard-presets-error"]').exists()).toBe(true)
+    const error = wrapper.find('[data-testid="first-run-wizard-presets-error"]')
+    expect(error.exists()).toBe(true)
+    expect(error.text()).toContain('Could not load the model provider presets.')
+    expect(error.text()).not.toContain('presets offline')
     await wrapper.find('[data-testid="first-run-wizard-presets-retry"]').trigger('click')
     await settle()
     expect(presetsCalls).toBe(2)
@@ -244,7 +250,7 @@ describe('FirstRunWizardActionScreen', () => {
     await settle()
     expect(wrapper.find('[data-testid="first-run-wizard-model-state"]').text()).toBe('Configured')
     expect(wrapper.find('[data-testid="first-run-wizard-model-change"]').exists()).toBe(true)
-    expect(wrapper.text()).toContain('Model backend configured: My Anthropic')
+    expect(wrapper.find('[data-testid="first-run-wizard-presets-error"]').exists()).toBe(false)
     expect(wrapper.find('[data-testid="first-run-wizard-model-name"]').exists()).toBe(false)
 
     await wrapper.find('[data-testid="first-run-wizard-model-change"]').trigger('click')
@@ -252,17 +258,12 @@ describe('FirstRunWizardActionScreen', () => {
     expect(wrapper.find('[data-testid="first-run-wizard-model-name"]').exists()).toBe(true)
   })
 
-  it('falls back to the backend name for the configured summary when display_name is blank', async () => {
-    getMock.mockImplementation(async (url: string) => {
-      if (url === '/api/v1/model-backends/presets') return { data: presetsResponse, error: undefined }
-      if (url === '/api/v1/model-backends') {
-        return { data: { total: 1, items: [{ ...existingBackend, display_name: '', name: 'Fallback Existing' }] }, error: undefined }
-      }
-      return { data: null, error: undefined }
-    })
+  it('omits an inferred producer name when an already-configured backend is used', async () => {
     const wrapper = mountScreen({ modelBackendConfigured: true })
     await settle()
-    expect(wrapper.text()).toContain('Model backend configured: Fallback Existing')
+    await wrapper.find('[data-testid="first-run-wizard-run"]').trigger('click')
+    await settle()
+    expect(wrapper.emitted('run')).toEqual([[{ modelBackendName: null }]])
   })
 
   it('creates the model backend on Run it and emits only the display name', async () => {
@@ -294,7 +295,7 @@ describe('FirstRunWizardActionScreen', () => {
     await wrapper.find('[data-testid="first-run-wizard-run"]').trigger('click')
     await settle()
     expect(postMock).not.toHaveBeenCalled()
-    expect(wrapper.emitted('run')).toEqual([[{ modelBackendName: 'My Anthropic' }]])
+    expect(wrapper.emitted('run')).toEqual([[{ modelBackendName: null }]])
   })
 
   it('keeps the api key out of emitted events and zeros it from the form state on exit', async () => {

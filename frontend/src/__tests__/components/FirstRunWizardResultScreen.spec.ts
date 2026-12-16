@@ -29,6 +29,7 @@ function mountScreen(over: Record<string, unknown> = {}) {
       runEvals: null,
       runEvalsError: false,
       readinessRunnable: true,
+      readinessUnmet: [],
       pipelineId: null,
       pipelineName: null,
       modelBackendName: null,
@@ -369,6 +370,22 @@ describe('FirstRunWizardResultScreen - failure path', () => {
     expect(wrapper.find('[data-testid="first-run-wizard-receipt"]').exists()).toBe(false)
     await wrapper.find('[data-testid="first-run-wizard-retry"]').trigger('click')
     expect(wrapper.emitted('retry')).toHaveLength(1)
+  })
+
+  it('surfaces unmet readiness requirements when the pipeline is not runnable', () => {
+    const wrapper = mountScreen({
+      phase: 'error',
+      error: null,
+      pipelineId: 'pipe-1',
+      readinessRunnable: false,
+      readinessUnmet: [{ code: 'model_backend.missing', detail: 'No active model backend' }],
+    })
+    expect(wrapper.find('[data-testid="first-run-wizard-failure"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="first-run-wizard-failure-reason"]').text()).toBe(
+      'This pipeline cannot run yet: No active model backend',
+    )
+    expect(wrapper.find('[data-testid="first-run-wizard-concept-notes"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="first-run-wizard-retry"]').exists()).toBe(true)
   })
 
   it('explains a missing Simplest Workflow starter', () => {

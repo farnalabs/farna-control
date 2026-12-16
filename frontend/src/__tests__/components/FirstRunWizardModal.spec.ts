@@ -165,6 +165,7 @@ function mockApis(over: {
   readiness?: Record<string, unknown>
   createBackend?: () => Promise<unknown>
   dismiss?: () => Promise<unknown>
+  materialised?: Record<string, unknown>
   runRecord?: Record<string, unknown>
 } = {}) {
   getMock.mockImplementation(async (url: string) => {
@@ -200,7 +201,7 @@ function mockApis(over: {
       return { data: createdBackend, error: undefined }
     }
     if (url === '/api/v1/libraries/{primitive_id}/onboarding-pipeline') {
-      return { data: materialisedReady, error: undefined }
+      return { data: over.materialised ?? materialisedReady, error: undefined }
     }
     if (url === '/api/v1/runs') {
       return { data: { id: 'run-1', run_id: 'run-1' }, error: undefined }
@@ -430,6 +431,34 @@ describe('FirstRunWizardModal - lifecycle', () => {
 
     expect(el('[data-testid="first-run-wizard-failure-reason"]').textContent).toContain('model exploded')
     expect(el('[data-testid="first-run-wizard-error-announcer"]').textContent).toContain('model exploded')
+    wrapper.unmount()
+  })
+
+  it('surfaces unmet readiness requirements when materialisation is not runnable and offers retry', async () => {
+    mockApis({
+      readiness: readyReadiness({ model_backend_configured: true }),
+      materialised: {
+        ...materialisedReady,
+        readiness: {
+          runnable: false,
+          unmet: [{ code: 'model_backend.missing', detail: 'No active model backend' }],
+        },
+      },
+    })
+    const wrapper = mountShell()
+    await settle(5)
+    await click('first-run-wizard-run')
+    await settle(6)
+
+    expect(el('[data-testid="first-run-wizard-failure"]')).toBeTruthy()
+    expect(el('[data-testid="first-run-wizard-failure-reason"]').textContent).toContain(
+      'This pipeline cannot run yet: No active model backend',
+    )
+    expect(el('[data-testid="first-run-wizard-error-announcer"]').textContent).toContain(
+      'No active model backend',
+    )
+    expect(el('[data-testid="first-run-wizard-retry"]')).toBeTruthy()
+    expect(postMock).not.toHaveBeenCalledWith('/api/v1/runs', expect.anything())
     wrapper.unmount()
   })
 

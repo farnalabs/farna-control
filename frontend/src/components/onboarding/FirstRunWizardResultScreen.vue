@@ -241,6 +241,7 @@ const props = defineProps<{
   runEvals: RunEvalResult[] | null
   runEvalsError: boolean
   readinessRunnable: boolean
+  readinessUnmet: components['schemas']['ReadinessRequirementResponse'][]
   pipelineId: string | null
   pipelineName: string | null
   modelBackendName: string | null
@@ -315,6 +316,11 @@ const failureReason = computed(() => {
     if (props.missingWorkflow) {
       return t('views.OnboardingWizard.first_run_workflow_missing')
     }
+    if (props.readinessUnmet.length > 0) {
+      return t('components.onboarding.FirstRunWizard.readiness_blocked', {
+        requirements: props.readinessUnmet.map(requirement => requirement.detail).join('; '),
+      })
+    }
     return props.error ?? t('views.OnboardingWizard.first_run_failed')
   }
   return (
@@ -339,7 +345,7 @@ const {
   () => props.runEvals,
 )
 
-const showNotes = computed(() => props.phase !== 'creating' && Boolean(props.runId || props.pipelineId))
+const showNotes = computed(() => props.phase !== 'creating' && Boolean(props.runId))
 const showReceipt = computed(() => Boolean(props.runId) && props.phase === 'done')
 
 const modelNote = computed(() => {

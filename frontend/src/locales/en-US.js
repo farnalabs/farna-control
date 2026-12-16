@@ -5680,7 +5680,7 @@ export default {
       "FirstRunWizard": {
         "title": "Run your first agent",
         "result_title": "Result",
-        "subtitle": "One model, one agent pipeline, one run. No connector, no schema.",
+        "subtitle": "Run an agent on a spec and review its result, without setting up a connector or schema.",
         "concept_strip_label": "What this first run uses",
         "concept_model": "Model",
         "concept_pipeline": "Pipeline",
@@ -5689,8 +5689,8 @@ export default {
         "model_state_not_configured": "Not configured",
         "model_heading": "Model backend",
         "model_configured": "Model backend configured",
-        "model_configured_named": "Model backend configured: {name}",
         "presets_error": "Could not load the model provider presets.",
+        "readiness_blocked": "This pipeline cannot run yet: {requirements}",
         "pipeline_summary": "Simplest Workflow — one agent, no connector, no schema",
         "runner_ready": "Runner ready",
         "runner_ready_named": "Runner ready: {runner}",

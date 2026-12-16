@@ -66,6 +66,7 @@
         :run-evals="runEvals"
         :run-evals-error="runEvalsError"
         :readiness-runnable="readinessRunnable"
+        :readiness-unmet="readiness?.unmet ?? []"
         :pipeline-id="pipelineId"
         :pipeline-name="pipelineName"
         :model-backend-name="modelBackendName"
@@ -97,6 +98,7 @@ const {
   phase,
   error: runError,
   missingWorkflow,
+  readiness,
   readinessRunnable,
   runId,
   runRecord,
@@ -220,6 +222,11 @@ function computeAssertiveError(): string {
   if (screen.value === 'action') return store.error ?? actionError.value ?? ''
   if (phase.value === 'error') {
     if (missingWorkflow.value) return t('views.OnboardingWizard.first_run_workflow_missing')
+    if ((readiness.value?.unmet ?? []).length > 0) {
+      return t('components.onboarding.FirstRunWizard.readiness_blocked', {
+        requirements: (readiness.value?.unmet ?? []).map(requirement => requirement.detail).join('; '),
+      })
+    }
     return runError.value ?? t('views.OnboardingWizard.first_run_failed')
   }
   if (phase.value === 'done' && runRecord.value?.status === 'failed') {
