@@ -39,7 +39,7 @@ _MINIMAL_GRAPH_NODES = [
         "position": {"x": 0, "y": 0},
     }
 ]
-_IMAGE_REF = "ghcr.io/farnalabs/modulo-runner:test@sha256:" + "a" * 64
+_IMAGE_REF = "ghcr.io/farnalabs/farna-control/runner-opencode@sha256:" + "a" * 64
 
 
 def _auth_headers(org_id: uuid.UUID, account_id: uuid.UUID, role: str = "admin") -> dict[str, str]:
