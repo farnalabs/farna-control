@@ -1,25 +1,32 @@
-"""Unit tests for composition-root binding assembly and mint refusal (ARCH-04)."""
+"""Unit tests for composition-root binding selection, assembly and mint refusal (ARCH-04)."""
 
 from __future__ import annotations
 
+from types import SimpleNamespace
 from typing import Any, cast
 
 import pytest
 
-from farna.composition_root import (
+from farna.composition_root.execution_environment import SANDBOX_TEST_REQUIRED_CAPABILITIES
+from farna.composition_root.installation import (
     EXECUTION_ENVIRONMENT_SLOT_REQUIREMENT,
     REQUIRED_INSTALLATION_SLOTS,
-    SANDBOX_TEST_REQUIRED_CAPABILITIES,
-    InstallationBindingSelection,
     mint_installation_bindings,
 )
+from farna.composition_root.selection import select_execution_environment_provider
 from farna.core.runtime_provider import RuntimeProvider
+from farna.core.runtime_provider.hub import RuntimeProviderHub
 from farna.ports import (
     REFUSAL_PROBE_FAILED,
     SLOT_EXECUTION_ENVIRONMENT,
     UNBOUND_SLOT_ERROR_CODE,
     BindingRefusedError,
     UnboundSlotError,
+)
+from farna.ports.execution_environment import (
+    CAPABILITY_WORKSPACE_CREATE,
+    CAPABILITY_WORKSPACE_EXEC,
+    CAPABILITY_WORKSPACE_TEARDOWN,
 )
 
 
@@ -40,23 +47,45 @@ class _NoCapabilityProvider:
     provider_id = "empty-provider"
 
 
+def _hub_with(provider_type: str, provider: Any) -> RuntimeProviderHub:
+    hub = RuntimeProviderHub()
+    hub.register(provider_type, cast("RuntimeProvider", provider))
+    return hub
+
+
 def test_mint_assembles_bound_execution_environment_slot() -> None:
-    selection = InstallationBindingSelection(execution_environment=cast("RuntimeProvider", _BareProvider()))
-    bindings = mint_installation_bindings(selection)
+    hub = _hub_with("bare-test-provider", _BareProvider())
+    profile = SimpleNamespace(provider_type="bare-test-provider")
+    bindings = mint_installation_bindings(profile, hub=hub)
     assert bindings.execution_environment.adapter_identity == "bare-test-provider"
     assert bindings.execution_environment_decision.eligible is True
     assert bindings.execution_environment_decision.refusal_code is None
 
 
-@pytest.mark.parametrize(
-    "selection",
-    [None, InstallationBindingSelection(), InstallationBindingSelection(execution_environment=None)],
-)
-def test_mint_rejects_unbound_required_slot_naming_slot_and_requirement(
-    selection: InstallationBindingSelection | None,
-) -> None:
+def test_mint_builds_a_fresh_hub_when_none_is_supplied(monkeypatch: pytest.MonkeyPatch) -> None:
+    from farna.core.runtime_provider import ProviderNotConfiguredError
+
+    hub = _hub_with("bare-test-provider", _BareProvider())
+    calls: list[int] = []
+
+    def _build_hub(max_local_concurrency: int = 2) -> RuntimeProviderHub:
+        calls.append(max_local_concurrency)
+        return hub
+
+    monkeypatch.setattr("farna.core.runtime_provider.build_hub", _build_hub)
+    bindings = mint_installation_bindings(SimpleNamespace(provider_type="bare-test-provider"))
+    assert bindings.execution_environment.adapter_identity == "bare-test-provider"
+    assert calls == [2]
+    assert select_execution_environment_provider(
+        SimpleNamespace(provider_type="bare-test-provider"),
+        hub=hub,
+        unbound_error_types=(ProviderNotConfiguredError,),
+    ) is hub.get("bare-test-provider")
+
+
+def test_mint_rejects_missing_profile_selection_naming_slot_and_requirement() -> None:
     with pytest.raises(UnboundSlotError) as exc_info:
-        mint_installation_bindings(selection)
+        mint_installation_bindings(None, hub=RuntimeProviderHub())
     error = exc_info.value
     assert error.slot == SLOT_EXECUTION_ENVIRONMENT
     assert error.code == UNBOUND_SLOT_ERROR_CODE
@@ -65,15 +94,44 @@ def test_mint_rejects_unbound_required_slot_naming_slot_and_requirement(
     assert error.requirement in str(error)
 
 
+@pytest.mark.parametrize("provider_type", ["e2b", "kubernetes", "unregistered-provider"])
+def test_mint_rejects_unbound_required_slot_from_real_hub_naming_slot_and_requirement(
+    provider_type: str,
+) -> None:
+    profile = SimpleNamespace(provider_type=provider_type)
+    with pytest.raises(UnboundSlotError) as exc_info:
+        mint_installation_bindings(profile, hub=RuntimeProviderHub())
+    error = exc_info.value
+    assert error.slot == SLOT_EXECUTION_ENVIRONMENT
+    assert error.code == UNBOUND_SLOT_ERROR_CODE
+    assert error.requirement == EXECUTION_ENVIRONMENT_SLOT_REQUIREMENT.requirement
+    assert error.slot in str(error)
+    assert error.requirement in str(error)
+    assert error.cause is not None
+    assert "No runtime provider registered" in error.cause or "Unknown provider_type" in error.cause
+
+
 def test_mint_rejects_bound_slot_that_fails_the_capability_decision() -> None:
-    selection = InstallationBindingSelection(execution_environment=cast("RuntimeProvider", _NoCapabilityProvider()))
+    hub = _hub_with("empty-provider", _NoCapabilityProvider())
+    profile = SimpleNamespace(provider_type="empty-provider")
     with pytest.raises(BindingRefusedError) as exc_info:
-        mint_installation_bindings(selection)
+        mint_installation_bindings(profile, hub=hub)
     assert exc_info.value.code == REFUSAL_PROBE_FAILED
+
+
+def test_unbound_slot_error_without_a_cause_omits_the_cause_clause() -> None:
+    error = UnboundSlotError(EXECUTION_ENVIRONMENT_SLOT_REQUIREMENT)
+    assert error.cause is None
+    assert "Cause:" not in str(error)
+    assert error.slot in str(error)
 
 
 def test_required_installation_slots_name_the_execution_environment_requirement() -> None:
     assert REQUIRED_INSTALLATION_SLOTS == (EXECUTION_ENVIRONMENT_SLOT_REQUIREMENT,)
     assert EXECUTION_ENVIRONMENT_SLOT_REQUIREMENT.slot == SLOT_EXECUTION_ENVIRONMENT
+    actual_capabilities = SANDBOX_TEST_REQUIRED_CAPABILITIES
+    assert actual_capabilities == frozenset(
+        {CAPABILITY_WORKSPACE_CREATE, CAPABILITY_WORKSPACE_EXEC, CAPABILITY_WORKSPACE_TEARDOWN},
+    )
     for capability in SANDBOX_TEST_REQUIRED_CAPABILITIES:
         assert capability in EXECUTION_ENVIRONMENT_SLOT_REQUIREMENT.requirement

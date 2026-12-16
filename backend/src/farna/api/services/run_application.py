@@ -35,7 +35,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from farna.api.team_scope import enforce_principal_team_scope, evaluate_team_gate
 from farna.auth.jwt import TenantPrincipal
+from farna.composition_root.execution_environment import execution_environment_refusal_message
+from farna.composition_root.installation import AssembledInstallationBindings, mint_installation_bindings
+from farna.composition_root.selection import EXECUTION_ENVIRONMENT_SLOT_REQUIREMENT
 from farna.core.trigger_engine import TriggerEngine
+from farna.db.crud.environment_profile import get_environment_profile
 from farna.db.crud.pipeline import get_pipeline
 from farna.db.crud.pipeline_snapshot import create_snapshot_from_live_graph
 from farna.db.crud.run import create_run
@@ -43,6 +47,7 @@ from farna.db.models.agent import Agent
 from farna.db.models.pipeline import Pipeline
 from farna.db.models.pipeline_snapshot import PipelineSnapshot
 from farna.db.models.run import TERMINAL_STATUSES, Run
+from farna.ports import BindingRefusedError, UnboundSlotError
 
 
 @dataclass(frozen=True)
@@ -149,6 +154,46 @@ async def _enforce_trigger_rate_limit(
     return key
 
 
+async def mint_run_installation_bindings(
+    session: AsyncSession,
+    snapshot: PipelineSnapshot,
+) -> AssembledInstallationBindings | None:
+    """Validate the snapshot's bound execution-environment slot at run-creation mint.
+
+    Runs inside the caller's transaction before any run row is inserted or job
+    starts. A snapshot with no environment-profile binding keeps the legacy
+    profile-less route, while a bound profile is selected and assembled by the
+    composition root; an unbound required slot or an ineligible binding fails
+    closed naming the slot and requirement.
+    """
+    raw_profile_id = getattr(snapshot, "environment_profile_id", None)
+    if not isinstance(raw_profile_id, uuid.UUID):
+        return None
+    profile = await get_environment_profile(session, raw_profile_id)
+    if profile is None:
+        raise UnboundSlotError(
+            EXECUTION_ENVIRONMENT_SLOT_REQUIREMENT,
+            cause=f"bound environment profile {raw_profile_id} was not found",
+        )
+    return mint_installation_bindings(profile)
+
+
+def _run_mint_http_error(exc: UnboundSlotError | BindingRefusedError) -> HTTPException:
+    """Map a run-creation mint refusal to a fail-closed 409 conflict."""
+    detail = execution_environment_refusal_message(exc.decision) if isinstance(exc, BindingRefusedError) else str(exc)
+    return HTTPException(status_code=status.HTTP_409_CONFLICT, detail=detail)
+
+
+async def _require_run_mint_bindings(
+    session: AsyncSession,
+    snapshot: PipelineSnapshot,
+) -> AssembledInstallationBindings | None:
+    try:
+        return await mint_run_installation_bindings(session, snapshot)
+    except (UnboundSlotError, BindingRefusedError) as exc:
+        raise _run_mint_http_error(exc) from exc
+
+
 async def create_manual_run(
     session: AsyncSession,
     principal: TenantPrincipal,
@@ -181,6 +226,7 @@ async def create_manual_run(
         )
     await _validate_run_input_basics(session, snapshot.graph_json, command.input_payload)
     rate_limit_key = await _enforce_trigger_rate_limit(session, pipeline, command.input_payload)
+    await _require_run_mint_bindings(session, snapshot)
     run = await create_run(
         session,
         org_id=principal.organisation_id,
@@ -295,6 +341,7 @@ async def create_rerun_run(
     copied_payload = deepcopy(source_run.input_payload) if isinstance(source_run.input_payload, dict) else {}
 
     await _validate_run_input_basics(session, snapshot.graph_json, copied_payload)
+    await _require_run_mint_bindings(session, snapshot)
 
     run = await create_run(
         session,

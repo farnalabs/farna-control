@@ -2362,6 +2362,65 @@ class TestTriggerPipelinePaths(_AuthContext):
         assert err is not None
         assert err["error"] == "validation_failed"
 
+    async def test_create_manual_run_unbound_slot_returns_binding_error(self) -> None:
+        from farna.composition_root.selection import EXECUTION_ENVIRONMENT_SLOT_REQUIREMENT
+        from farna.ports import UnboundSlotError
+
+        pipeline = MagicMock()
+        pipeline.owner_team_id = None
+        snapshot = MagicMock()
+        snapshot.graph_json = {"nodes": [{"id": "n1"}]}
+        snapshot.environment_profile_id = uuid.uuid4()
+        error = UnboundSlotError(EXECUTION_ENVIRONMENT_SLOT_REQUIREMENT, cause="no provider")
+        with (
+            patch.object(ms, "get_pipeline", new=AsyncMock(return_value=pipeline)),
+            patch(
+                "farna.db.crud.pipeline_snapshot.create_snapshot_from_live_graph",
+                new=AsyncMock(return_value=snapshot),
+            ),
+            patch(
+                "farna.api.services.run_application.mint_run_installation_bindings",
+                new=AsyncMock(side_effect=error),
+            ),
+        ):
+            _run_id, _thread_id, err = await _create_manual_run(_mock_session(), _ORG_ID, uuid.uuid4(), str(uuid.uuid4()), {})
+        assert err is not None
+        assert err["error"] == "binding_unbound"
+        assert EXECUTION_ENVIRONMENT_SLOT_REQUIREMENT.requirement in err["detail"]
+
+    async def test_create_manual_run_binding_refusal_returns_binding_error(self) -> None:
+        from farna.ports import BindingDecision, BindingRefusedError
+
+        pipeline = MagicMock()
+        pipeline.owner_team_id = None
+        snapshot = MagicMock()
+        snapshot.graph_json = {"nodes": [{"id": "n1"}]}
+        snapshot.environment_profile_id = uuid.uuid4()
+        decision = BindingDecision(
+            port="execution_environment",
+            eligible=False,
+            refusal_code="missing_required_capability",
+            missing_required=("workspace.exec",),
+            capability_deltas=(),
+            available_capabilities=frozenset(),
+        )
+        error = BindingRefusedError(decision, adapter_identity="adapter")
+        with (
+            patch.object(ms, "get_pipeline", new=AsyncMock(return_value=pipeline)),
+            patch(
+                "farna.db.crud.pipeline_snapshot.create_snapshot_from_live_graph",
+                new=AsyncMock(return_value=snapshot),
+            ),
+            patch(
+                "farna.api.services.run_application.mint_run_installation_bindings",
+                new=AsyncMock(side_effect=error),
+            ),
+        ):
+            _run_id, _thread_id, err = await _create_manual_run(_mock_session(), _ORG_ID, uuid.uuid4(), str(uuid.uuid4()), {})
+        assert err is not None
+        assert err["error"] == "binding_refused"
+        assert "workspace.exec" in err["detail"]
+
     async def test_impl_invalid_pipeline_id(self) -> None:
         with patch.object(ms, "validate_current_auth", new=AsyncMock(return_value=True)):
             result = await _trigger_pipeline_impl("nope", None)

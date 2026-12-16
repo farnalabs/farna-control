@@ -31,22 +31,15 @@ from farna.api.team_scope import (
 )
 from farna.auth.dependencies import get_current_tenant_user
 from farna.auth.jwt import TenantPrincipal
-from farna.composition_root import (
-    InstallationBindingSelection,
-    execution_environment_refusal_message,
-    mint_installation_bindings,
-)
+from farna.composition_root.execution_environment import execution_environment_refusal_message
+from farna.composition_root.installation import mint_installation_bindings
 from farna.core.air_gap import (
     air_gap_provider_type_filter,
     is_air_gap_mode_enabled,
     provider_type_is_air_gap_capable,
 )
 from farna.core.audit_coverage import audited
-from farna.core.runtime_provider import (
-    ProviderNotConfiguredError,
-    RuntimeProvider,
-    build_hub,
-)
+from farna.core.runtime_provider import build_hub
 from farna.core.runtime_provider.hub import RuntimeProviderHub
 from farna.core.runtime_provider.process_sandbox import (
     LocalSandboxConfigError,
@@ -890,7 +883,7 @@ def _sandbox_failure_event(exc: Exception) -> str | None:
     return None
 
 
-async def _cleanup_failed_sandbox(provider: RuntimeProvider, provider_ref: str) -> None:
+async def _cleanup_failed_sandbox(provider: Any, provider_ref: str) -> None:
     """Best-effort teardown of a sandbox whose test failed mid-stream."""
     try:
         await provider.destroy_workspace(provider_ref)
@@ -988,7 +981,7 @@ def _sandbox_probe_command(provider_type: str | None) -> list[str]:
 async def _sandbox_test_stream(profile: EnvironmentProfile) -> AsyncIterator[str]:
     """Stream sandbox lifecycle events as SSE."""
     provider_ref: str | None = None
-    provider: RuntimeProvider | None = None
+    binding: Any = None
     hub: RuntimeProviderHub | None = None
 
     try:
@@ -1014,27 +1007,22 @@ async def _sandbox_test_stream(profile: EnvironmentProfile) -> AsyncIterator[str
 
         hub = _get_hub()
         try:
-            provider = hub.resolve(profile)
-        except ProviderNotConfiguredError as exc:
-            yield _sse_event("failed", str(exc))
-            return
-
-        try:
-            mint_installation_bindings(InstallationBindingSelection(execution_environment=provider))
+            assembled = mint_installation_bindings(profile, hub=hub)
         except UnboundSlotError as exc:
             yield _sse_event("failed", str(exc))
             return
         except BindingRefusedError as exc:
             yield _sse_event("failed", execution_environment_refusal_message(exc.decision))
             return
+        binding = assembled.execution_environment
 
         spec = _build_workspace_spec(profile)
-        provider_ref = await provider.create_workspace(spec)
-        yield _sse_event("provisioned", f"Workspace created via {type(provider).__name__}: {provider_ref}")
+        provider_ref = await binding.create_workspace(spec)
+        yield _sse_event("provisioned", f"Workspace created via {binding.adapter_identity}: {provider_ref}")
         await asyncio.sleep(0.3)
 
         yield _sse_event("command_start", 'Executing: echo "Hello from Farna Control sandbox"')
-        result = await provider.exec_command(provider_ref, _sandbox_probe_command(profile.provider_type), cmd_timeout=30)
+        result = await binding.exec_command(provider_ref, _sandbox_probe_command(profile.provider_type), cmd_timeout=30)
         yield _sse_event(
             "command_complete",
             json.dumps(
@@ -1049,7 +1037,7 @@ async def _sandbox_test_stream(profile: EnvironmentProfile) -> AsyncIterator[str
         await asyncio.sleep(0.3)
 
         yield _sse_event("destroying", "Destroying sandbox...")
-        await provider.destroy_workspace(provider_ref)
+        await binding.destroy_workspace(provider_ref)
         yield _sse_event("destroyed", "Sandbox destroyed successfully")
     except HTTPException:
         raise
@@ -1060,8 +1048,8 @@ async def _sandbox_test_stream(profile: EnvironmentProfile) -> AsyncIterator[str
             return
         _log.exception("Sandbox test failed for profile %s", profile.id)
         yield _sse_event("failed", "Test failed — check server logs for details")
-        if provider_ref and provider is not None:
-            await _cleanup_failed_sandbox(provider, provider_ref)
+        if provider_ref and binding is not None:
+            await _cleanup_failed_sandbox(binding, provider_ref)
     finally:
         # Per-provision disposal (ADR 029): release provider-owned clients
         # explicitly instead of leaving them to GC.

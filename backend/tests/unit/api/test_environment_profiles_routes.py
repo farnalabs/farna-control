@@ -993,8 +993,7 @@ class TestProfileTestEndpoint:
 
     def test_profile_test_unbound_required_slot_refuses_before_provisioning(self, client: TestClient) -> None:
         fake = _fake_profile()
-        hub = MagicMock()
-        hub.resolve.return_value = None
+        hub = RuntimeProviderHub()  # real hub: the profile's provider is unbound
         with (
             patch(f"{_ROUTES}.get_environment_profile") as mock_get,
             patch(f"{_ROUTES}.set_rls_org"),
@@ -1008,6 +1007,7 @@ class TestProfileTestEndpoint:
         assert '"event": "failed"' in body
         assert "required slot 'execution_environment' is unbound" in body
         assert "workspace.create" in body
+        assert "binding.unbound_slot" in body
         assert '"event": "provisioned"' not in body
 
     def test_profile_test_unconfigured_provider_streams_failed_event(self, client: TestClient) -> None:

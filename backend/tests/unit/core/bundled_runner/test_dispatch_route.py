@@ -145,6 +145,12 @@ def disable_air_gap() -> Generator[None, None, None]:
     RuntimeConfigStore.reset()
 
 
+@pytest.fixture(autouse=True)
+def _default_e2b_api_key(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Bound e2b profile routes are now selected at dispatch; register a fake key."""
+    monkeypatch.setenv("FARNA_CONTROL_E2B_API_KEY", "unit-e2b-api-key")
+
+
 # ---------------------------------------------------------------------------
 # Route resolution
 # ---------------------------------------------------------------------------
@@ -165,11 +171,18 @@ async def test_missing_session_factory_resolves_none_route() -> None:
 
 async def test_e2b_profile_resolves_e2b_route() -> None:
     route = await resolve_sandbox_dispatch_route(_session_factory_returning(_profile("e2b")), _ORG, _PROFILE_ID)
-    assert route.provider_type == "e2b"
-    assert route.profile is not None
-    assert route.provider is None
-    # The e2b route keeps the node's own template_id; no image override.
-    assert route.image_ref_override is None
+    try:
+        assert route.provider_type == "e2b"
+        assert route.profile is not None
+        # Selection happens in the composition root at route resolution; the
+        # selected provider is carried so node_runner reuses it.
+        assert route.provider is not None
+        assert route.hub is not None
+        # The e2b route keeps the node's own template_id; no image override.
+        assert route.image_ref_override is None
+    finally:
+        if route.hub is not None:
+            await route.hub.aclose()
 
 
 async def test_local_without_sandbox_setting_is_dispatch_unbound() -> None:

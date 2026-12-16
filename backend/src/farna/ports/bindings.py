@@ -22,10 +22,12 @@ class UnboundSlotError(RuntimeError):
 
     error_code = UNBOUND_SLOT_ERROR_CODE
 
-    def __init__(self, requirement: SlotRequirement) -> None:
+    def __init__(self, requirement: SlotRequirement, *, cause: str | None = None) -> None:
         self.slot = requirement.slot
         self.requirement = requirement.requirement
         self.code = UNBOUND_SLOT_ERROR_CODE
+        self.cause = cause
+        reason = f" Cause: {cause}" if cause else ""
         super().__init__(
-            f"Binding refused ({self.code}) at mint: required slot '{self.slot}' is unbound; requirement: {self.requirement}.",
+            f"Binding refused ({self.code}) at mint: required slot '{self.slot}' is unbound; requirement: {self.requirement}.{reason}",
         )

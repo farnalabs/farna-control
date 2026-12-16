@@ -1174,9 +1174,16 @@ package. `backend/src/farna/composition_root/execution_environment.py` is the on
 importer of the execution-environment adapter and evaluates the sandbox-test
 binding through that core decision before provisioning. Binding selection and
 assembly for an installation happen only in the composition root:
-`mint_installation_bindings` validates every required slot and fails closed with
-`UnboundSlotError` naming the slot and requirement before any job starts; an
-architecture test confines adapter imports and adapter assembly calls to that package.
+`farna.composition_root.selection.select_execution_environment_provider` is the
+sole production caller of `RuntimeProviderHub.resolve` (and its registration
+lookups), and `farna.composition_root.installation.mint_installation_bindings`
+selects, assembles and validates every bound slot. An unbound required slot
+raises `UnboundSlotError` naming the slot and requirement at the run-creation
+mint (REST manual/rerun and MCP manual trigger) and at every bound-provider
+sandbox dispatch route resolution before any sandbox job starts; the returned
+assembly drives the profile test's provisioning. Architecture tests confine
+concrete adapter imports, adapter assembly calls and runtime-provider binding
+selection to that package.
 
 ### Boundary exceptions
 

@@ -83,6 +83,18 @@ class RuntimeProviderAdapter:
     def adapter_identity(self) -> str:
         return self._adapter_identity
 
+    async def create_workspace(self, spec: object) -> str:
+        """Provision a workspace through the bound runtime provider."""
+        return await self._provider.create_workspace(spec)  # type: ignore[arg-type]
+
+    async def exec_command(self, provider_ref: str, command: list[str], **kwargs: object) -> object:
+        """Execute a command through the bound runtime provider."""
+        return await self._provider.exec_command(provider_ref, command, **kwargs)  # type: ignore[arg-type]
+
+    async def destroy_workspace(self, provider_ref: str) -> None:
+        """Destroy a workspace through the bound runtime provider."""
+        await self._provider.destroy_workspace(provider_ref)
+
     def manifest(self) -> ExecutionEnvironmentCapabilityManifest:
         optional = tuple(sorted(_declared_optional_capabilities(self._provider)))
         supported = _PORT_CONTRACT_BASELINE | frozenset(optional)

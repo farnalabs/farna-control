@@ -206,8 +206,11 @@ async def _create_manual_run(
     payload: dict[str, Any],
     work_item_refs: list[dict[str, Any]] | None = None,
 ) -> tuple[uuid.UUID | None, str | None, dict[str, Any] | None]:
+    from farna.api.services.run_application import mint_run_installation_bindings
+    from farna.composition_root.execution_environment import execution_environment_refusal_message
     from farna.db.crud.pipeline_snapshot import create_snapshot_from_live_graph
     from farna.db.crud.run import create_run
+    from farna.ports import BindingRefusedError, UnboundSlotError
 
     uid = _ctx_user_id_val()
     pipeline = await get_pipeline(s, pid, organisation_id=org_id)
@@ -229,6 +232,12 @@ async def _create_manual_run(
                 "detail": "Pipeline graph has no nodes — cannot trigger run",
             },
         )
+    try:
+        await mint_run_installation_bindings(s, snapshot)
+    except UnboundSlotError as exc:
+        return None, None, {"error": "binding_unbound", "detail": str(exc)}
+    except BindingRefusedError as exc:
+        return None, None, {"error": "binding_refused", "detail": execution_environment_refusal_message(exc.decision)}
     run = await create_run(
         s,
         org_id=org_id,

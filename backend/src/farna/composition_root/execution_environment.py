@@ -46,19 +46,20 @@ def build_execution_environment_adapter(provider: RuntimeProvider) -> RuntimePro
 def require_execution_environment_binding(
     provider: RuntimeProvider,
     *,
+    adapter: RuntimeProviderAdapter | None = None,
     required_capabilities: Iterable[str] = SANDBOX_TEST_REQUIRED_CAPABILITIES,
     optional_capabilities: Iterable[str] = (),
 ) -> BindingDecision:
     """Return the eligible decision or raise a named refusal error."""
-    adapter = build_execution_environment_adapter(provider)
+    resolved_adapter = adapter if adapter is not None else build_execution_environment_adapter(provider)
     decision = decide_binding(
-        adapter.manifest(),
-        adapter.probe(),
+        resolved_adapter.manifest(),
+        resolved_adapter.probe(),
         required_capabilities=required_capabilities,
         optional_capabilities=optional_capabilities,
     )
     if not decision.eligible:
-        raise BindingRefusedError(decision, adapter_identity=adapter.adapter_identity)
+        raise BindingRefusedError(decision, adapter_identity=resolved_adapter.adapter_identity)
     return decision
 
 
