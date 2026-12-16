@@ -36,6 +36,7 @@ def test_provider_sets_match_the_hub_maps() -> None:
         ("custom", False),
         (None, False),
     ],
+    ids=["anthropic", "openai", "opencode", "ollama", "cohere", "bedrock", "custom", "none"],
 )
 def test_supports_native_structured_output_reads_concrete_adapter(provider: str | None, expected: bool) -> None:
     assert supports_native_structured_output(provider) is expected
