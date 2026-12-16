@@ -32,8 +32,8 @@ Downgrade
 Drops ``observation_captures``. **DATA LOSS** for every capture written after
 this migration.
 
-Revision ID: 0381_observation_captures
-Revises: 0380_pipeline_create_idempotency
+Revision ID: 0382_observation_captures
+Revises: 0381_runs_admission_deferred
 Create Date: 2026-12-15
 """
 
@@ -43,8 +43,8 @@ import sqlalchemy as sa
 from alembic import op
 from sqlalchemy.dialects import postgresql
 
-revision: str = "0381_observation_captures"
-down_revision: str | None = "0380_pipeline_create_idempotency"
+revision: str = "0382_observation_captures"
+down_revision: str | None = "0381_runs_admission_deferred"
 branch_labels = None
 depends_on = None
 
