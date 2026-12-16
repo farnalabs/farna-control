@@ -13,14 +13,15 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-import farna.core.pipeline_engine.node_runner as node_runner
 from farna.core.model_backend_hub import AirGapModelBackendRefusedError
+from farna.core.pipeline_engine import node_runner
 from farna.core.pipeline_engine.node_runner import (
     SandboxBindingResolutionError,
     SandboxQueueTimeoutError,
     SandboxTierRefusedError,
     make_sandbox_agent_fn,
 )
+from farna.core.pipeline_engine.sandbox_agent import dispatch as sandbox_dispatch
 from farna.core.pipeline_engine.sandbox_agent import provisioning as sandbox_provisioning
 from farna.core.runner_bindings import AgentBindingResolutionError, LocalProviderBindingsRefusedError
 
@@ -285,7 +286,7 @@ async def test_healthy_provisioning_is_not_falsely_failed(monkeypatch: pytest.Mo
     sandbox = _script_sandbox_mock()
 
     monkeypatch.setattr(sandbox_provisioning, "_sandbox_provisioning_timeout", lambda: 0.2)
-    monkeypatch.setattr(node_runner, "_sandbox_binding_resolve_timeout", lambda: 0.2)
+    monkeypatch.setattr(sandbox_dispatch, "_sandbox_binding_resolve_timeout", lambda: 0.2)
     with (
         patch("e2b.AsyncSandbox.create", new=AsyncMock(return_value=sandbox)),
         patch("farna.core.runner_bindings.resolve_agent_bindings", new=AsyncMock(return_value={})),
@@ -306,7 +307,7 @@ async def test_binding_resolution_timeout_classifies_retryable(monkeypatch: pyte
         await asyncio.sleep(30)
         raise AssertionError("resolve_agent_bindings must have been cancelled")
 
-    monkeypatch.setattr(node_runner, "_sandbox_binding_resolve_timeout", lambda: 0.2)
+    monkeypatch.setattr(sandbox_dispatch, "_sandbox_binding_resolve_timeout", lambda: 0.2)
     with (
         patch("e2b.AsyncSandbox.create", new=AsyncMock(return_value=_script_sandbox_mock())) as create_mock,
         patch("farna.core.runner_bindings.resolve_agent_bindings", new=_hang_resolve),
@@ -602,3 +603,32 @@ async def test_sandbox_runner_binding_resolution_refuses_run_scoped_missing_sess
     finally:
         node_runner.set_conformance_ctx(None, None, None, None, [], False, None)
         clear_run_binding_snapshot()
+
+
+def test_binding_resolve_timeout_falls_back_on_settings_error(monkeypatch: pytest.MonkeyPatch) -> None:
+    """FAR-766: a settings read failure falls back to the safe default bound."""
+
+    def _boom(**_kwargs: object) -> object:
+        raise RuntimeError("settings unavailable")
+
+    monkeypatch.setattr("farna.settings.get_settings", _boom)
+    assert sandbox_dispatch._sandbox_binding_resolve_timeout() == sandbox_dispatch._SANDBOX_BINDING_RESOLVE_TIMEOUT_DEFAULT_S
+
+
+async def test_runner_binding_resolution_cancellation_propagates() -> None:
+    """A CancelledError during binding resolution re-raises; never wrapped retryably."""
+
+    async def _cancel(**_kwargs: object) -> dict[str, str]:
+        raise asyncio.CancelledError
+
+    with (
+        patch("farna.core.runner_bindings.resolve_agent_bindings", new=_cancel),
+        pytest.raises(asyncio.CancelledError),
+    ):
+        await sandbox_dispatch._sandbox_resolve_runner_bindings(
+            agent_id=uuid.uuid4(),
+            session_factory=None,
+            org_id=_ORG_ID,
+            run_id=str(uuid.uuid4()),
+            node_id="node-1",
+        )

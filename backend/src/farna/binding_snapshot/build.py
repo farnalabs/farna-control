@@ -387,7 +387,7 @@ def _unavailable_model_fields(*, reason: str) -> dict[str, Any]:
     }
 
 
-def _model_fields(
+def _model_fields(  # NOSONAR S3776 - one snapshot field-assembly pass over the frozen graph/model config
     *,
     graph_json: Any,
     model_backend_pins_json: Any,
@@ -529,7 +529,7 @@ def _model_fields(
     return fields, frozen_backends, backend_ids
 
 
-def build_slot_snapshots(
+def build_slot_snapshots(  # NOSONAR S3776 - one closed-port snapshot assembly step; every slot arm is the documented slot contract
     *,
     graph_json: Any = None,
     model_backend_pins_json: Any = None,

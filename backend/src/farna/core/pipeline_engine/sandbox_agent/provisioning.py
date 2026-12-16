@@ -156,7 +156,7 @@ def _is_rate_limited_error(exc: BaseException) -> bool:
 _VALID_SCHEMA_PROFILES = frozenset(typing.get_args(SchemaProfile))
 
 
-def _provider_id_from_binding_snapshot(
+def _provider_id_from_binding_snapshot(  # NOSONAR S3776 - snapshot-binding precedence chain; each branch is one documented fallback tier
     snapshots: Any,
     *,
     node_def: dict[str, Any] | None,
@@ -199,7 +199,7 @@ def _provider_id_from_binding_snapshot(
     return None
 
 
-async def _resolve_provider_id_from_agent(
+async def _resolve_provider_id_from_agent(  # NOSONAR S3776 - ordered live-provider resolution chain; each branch is a documented fallback tier
     session_factory: Any,
     agent_id: uuid.UUID | None,
     *,

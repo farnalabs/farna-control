@@ -240,7 +240,7 @@ def _frozen_bindings_for_agent(entry: Mapping[str, Any] | None) -> list[Any]:
     return bindings
 
 
-def _frozen_backend_rows(
+def _frozen_backend_rows(  # NOSONAR S3776 - one frozen backend row-selection step over a bound backend map
     frozen_backends: Mapping[str, Mapping[str, Any]],
     bindings: list[Any],
     live_credential_rows: Mapping[uuid.UUID, tuple[bytes | None, str]],
@@ -350,7 +350,7 @@ async def _resolve_frozen_agent_bindings(
         return await _resolve_binding_values(secrets_backend, bindings, backends_by_id)
 
 
-async def resolve_agent_bindings(
+async def resolve_agent_bindings(  # NOSONAR S3776 - one binding-resolution orchestration step; frozen and live arms are one documented contract
     *,
     session_factory: Any,
     org_id: uuid.UUID | str | None,

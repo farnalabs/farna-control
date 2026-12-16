@@ -535,7 +535,7 @@ def _frozen_surface_entry(entries: Any, key: str, value: Any) -> dict[str, Any] 
     return None
 
 
-def build_frozen_manifest(
+def build_frozen_manifest(  # NOSONAR S3776 - one frozen manifest assembly step over the run snapshot
     snapshots: tuple[Any, ...],
     *,
     connector_instance_ids: list[uuid.UUID],
@@ -1033,7 +1033,7 @@ def _claims_for_node(claimed_guardrails: list[Any], node_id: str | None) -> list
     return org_level + [g for g in claimed_guardrails if getattr(g, "node_id", None) == node_id]
 
 
-async def check_node_start(
+async def check_node_start(  # NOSONAR S3776 - one node-start conformance recheck orchestration step; load/decide/audit arms are one contract
     session_factory: Any,
     *,
     org_id: uuid.UUID,

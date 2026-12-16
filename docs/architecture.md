@@ -1222,6 +1222,28 @@ decrypted from the live secrets backend/ciphertext at hub setup, and runner-bind
 come from the live secret store. Concrete connector-instance credentials, health and
 binding/ACL validation still resolve through the live connector rows at execution setup.
 
+### Versioned conformance kit and adapter registration
+
+`backend/src/farna/core/conformance_kit/` runs one versioned component list
+against an adapter under test, real or fault-injecting fake: capability probe,
+canonical governance-envelope diff, per-field provenance table, fault battery,
+edge battery, captured-wire fixtures and negative controls. Each result records
+the kit contract version, port contract version, adapter digest and manifest
+digest. The execution-environment conformance projection derives its manifest,
+probe observations, governance envelope, provenance records, fail-closed binding
+fault outcomes, deterministic probe/binding edge outcomes and live manifest/probe
+wire replays from the real `RuntimeProviderAdapter` and its provider; the
+fault-injecting fake starts from a conforming fake provider and injects one
+concrete defect into each of the six adapter-output components, so the kit rejects
+those components. An adapter
+probe that raises fails closed with an empty observed capability set and a probe
+refusal. `ConformanceKitRegistry` stores kit results and gates adapter registration
+on a stored passing result for the current contract version, adapter digest and
+kit contract version; a changed adapter digest without a fresh passing result is
+refused with `AdapterRegistrationBlockedError`. The composition root builds the
+closed execution-environment manifest and routes registration through that gate
+with `register_execution_environment_adapter`.
+
 ### Boundary exceptions
 
 An `ignore_imports` entry is a deliberate transitional seam, not a general escape hatch.

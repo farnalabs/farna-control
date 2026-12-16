@@ -44,6 +44,16 @@
 #
 # The .testmondata artifact is a hidden file: the upload sets
 # include-hidden-files: true (otherwise action/upload-artifact drops it).
+#
+# Runner lifetime and scoping inputs
+# ----------------------------------
+# A seed of the whole unit suite cannot finish in one ubicloud-standard-2 job:
+# both mode=seed dispatches (runs 49836174399 and 49847186800) were killed by
+# the runner about 33 minutes in (exit 143, "The runner has received a shutdown
+# signal") while seed attempt 1 was still running. Two inputs exist so a seed
+# can fit under that lifetime: `paths` scopes every pytest invocation to a
+# space-separated list of targets (e.g. paths: tests/unit/api), and `runner`
+# selects a larger runner (ubicloud-standard-2 or ubicloud-standard-4).
 
 name: "Testmon selection spike (manual only)"
 
@@ -68,6 +78,19 @@ on:
         required: false
         type: string
         default: ""
+      paths:
+        description: "Space-separated pytest targets passed to every pytest invocation (e.g. tests/unit or 'tests/unit/api tests/unit/core')"
+        required: false
+        type: string
+        default: tests/unit
+      runner:
+        description: "Runner label for the spike job"
+        required: false
+        type: choice
+        options:
+          - ubicloud-standard-2
+          - ubicloud-standard-4
+        default: ubicloud-standard-2
 
 env:
   # Fixed, non-production test fallbacks, same shape as merge-validate.yml: a
@@ -95,7 +118,7 @@ concurrency:
 jobs:
   testmon-spike:
     name: "Testmon spike (${{ inputs.mode }})"
-    runs-on: ubicloud-standard-2
+    runs-on: ${{ inputs.runner }}
     timeout-minutes: 90
     defaults:
       run:
@@ -106,6 +129,19 @@ jobs:
           ref: ${{ inputs.ref }}
           fetch-depth: 0
           persist-credentials: false
+
+      - name: Validate paths input
+        shell: bash
+        env:
+          TESTMON_PATHS: ${{ inputs.paths }}
+        run: |
+          set -euo pipefail
+          if [ -z "$(printf '%s' "${TESTMON_PATHS}" | tr -d '[:space:]')" ]; then
+            echo "::error::inputs.paths is blank; pass a space-separated list of test targets (e.g. the backend unit test directory)."
+            exit 1
+          fi
+          read -r -a TESTMON_TARGETS <<< "${TESTMON_PATHS}"
+          echo "test targets (${#TESTMON_TARGETS[@]}): ${TESTMON_TARGETS[*]}"
 
       - uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78
         with:
@@ -138,8 +174,10 @@ jobs:
         env:
           TARGET_REF: ${{ inputs.ref }}
           TESTMON_VERSION: ${{ steps.install-testmon.outputs.version }}
+          TESTMON_PATHS: ${{ inputs.paths }}
         run: |
           set -euo pipefail
+          read -r -a TESTMON_TARGETS <<< "${TESTMON_PATHS}"
           LOG_DIR="${RUNNER_TEMP}/testmon-spike"
           mkdir -p "${LOG_DIR}"
           rm -f .testmondata .testmondata-shm .testmondata-wal
@@ -158,10 +196,10 @@ jobs:
           chosen_wall=0
           final_rc=1
 
-          echo "=== seed attempt 1: pytest tests/unit --testmon -n auto ==="
+          echo "=== seed attempt 1: pytest ${TESTMON_TARGETS[*]} --testmon -n auto ==="
           xdist_start=$(date +%s)
           set +e
-          uv run --no-sync pytest tests/unit --testmon -n auto -q -vv --timeout=120 --tb=short \
+          uv run --no-sync pytest "${TESTMON_TARGETS[@]}" --testmon -n auto -q -vv --timeout=120 --tb=short \
             -W "error::pytest.PytestUnraisableExceptionWarning" --disable-warnings \
             2>&1 | tee "${LOG_DIR}/seed-xdist.log"
           xdist_rc=${PIPESTATUS[0]}
@@ -184,10 +222,10 @@ jobs:
             tail -n 30 "${LOG_DIR}/seed-xdist.log"
             rm -f .testmondata .testmondata-shm .testmondata-wal
             serial_ran=yes
-            echo "=== seed attempt 2: pytest tests/unit --testmon (no xdist) ==="
+            echo "=== seed attempt 2: pytest ${TESTMON_TARGETS[*]} --testmon (no xdist) ==="
             serial_start=$(date +%s)
             set +e
-            uv run --no-sync pytest tests/unit --testmon -q -vv --timeout=120 --tb=short \
+            uv run --no-sync pytest "${TESTMON_TARGETS[@]}" --testmon -q -vv --timeout=120 --tb=short \
               -W "error::pytest.PytestUnraisableExceptionWarning" --disable-warnings \
               2>&1 | tee "${LOG_DIR}/seed-serial.log"
             serial_rc=${PIPESTATUS[0]}
@@ -368,10 +406,12 @@ jobs:
         shell: bash
         env:
           LOG_DIR: ${{ runner.temp }}/testmon-spike
+          TESTMON_PATHS: ${{ inputs.paths }}
         run: |
           set -euo pipefail
+          read -r -a TESTMON_TARGETS <<< "${TESTMON_PATHS}"
           mkdir -p "${LOG_DIR}"
-          if ! uv run --no-sync pytest tests/unit --collect-only -q -v \
+          if ! uv run --no-sync pytest "${TESTMON_TARGETS[@]}" --collect-only -q -v \
             -W "error::pytest.PytestUnraisableExceptionWarning" --disable-warnings \
             > "${LOG_DIR}/baseline-collect.log" 2>&1; then
             echo "::error::baseline collect-only failed; tail of log:"
@@ -385,12 +425,14 @@ jobs:
         shell: bash
         env:
           LOG_DIR: ${{ runner.temp }}/testmon-spike
+          TESTMON_PATHS: ${{ inputs.paths }}
         run: |
           set -euo pipefail
+          read -r -a TESTMON_TARGETS <<< "${TESTMON_PATHS}"
           mkdir -p "${LOG_DIR}"
           export TESTMON_DATAFILE="${LOG_DIR}/plain-collect.testmondata"
           cp .testmondata "${TESTMON_DATAFILE}"
-          if ! uv run --no-sync pytest tests/unit --testmon --collect-only -q -vv \
+          if ! uv run --no-sync pytest "${TESTMON_TARGETS[@]}" --testmon --collect-only -q -vv \
             -W "error::pytest.PytestUnraisableExceptionWarning" --disable-warnings \
             > "${LOG_DIR}/plain-testmon-collect.log" 2>&1; then
             echo "::error::plain --testmon collect-only failed; tail of log:"
@@ -409,12 +451,14 @@ jobs:
         shell: bash
         env:
           LOG_DIR: ${{ runner.temp }}/testmon-spike
+          TESTMON_PATHS: ${{ inputs.paths }}
         run: |
           set -euo pipefail
+          read -r -a TESTMON_TARGETS <<< "${TESTMON_PATHS}"
           mkdir -p "${LOG_DIR}"
           export TESTMON_DATAFILE="${LOG_DIR}/forceselect-collect.testmondata"
           cp .testmondata "${TESTMON_DATAFILE}"
-          if ! uv run --no-sync pytest tests/unit --testmon-forceselect --collect-only -q -v \
+          if ! uv run --no-sync pytest "${TESTMON_TARGETS[@]}" --testmon-forceselect --collect-only -q -v \
             -W "error::pytest.PytestUnraisableExceptionWarning" --disable-warnings \
             > "${LOG_DIR}/forceselect-collect.log" 2>&1; then
             echo "::error::--testmon-forceselect collect-only failed; tail of log:"
@@ -429,14 +473,16 @@ jobs:
         shell: bash
         env:
           LOG_DIR: ${{ runner.temp }}/testmon-spike
+          TESTMON_PATHS: ${{ inputs.paths }}
         run: |
           set -euo pipefail
+          read -r -a TESTMON_TARGETS <<< "${TESTMON_PATHS}"
           mkdir -p "${LOG_DIR}"
           export TESTMON_DATAFILE="${LOG_DIR}/timed-run.testmondata"
           cp .testmondata "${TESTMON_DATAFILE}"
           start=$(date +%s)
           set +e
-          uv run --no-sync pytest tests/unit --testmon-forceselect -q -vv --timeout=120 --tb=short \
+          uv run --no-sync pytest "${TESTMON_TARGETS[@]}" --testmon-forceselect -q -vv --timeout=120 --tb=short \
             -W "error::pytest.PytestUnraisableExceptionWarning" --disable-warnings \
             > "${LOG_DIR}/timed-run.log" 2>&1
           rc=$?
@@ -465,6 +511,7 @@ jobs:
           SEED_HEAD_SHA: ${{ steps.seed-artifact.outputs.seed_head_sha }}
           SEED_HEAD_BRANCH: ${{ steps.seed-artifact.outputs.seed_head_branch }}
           SEED_ARTIFACT_CREATED: ${{ steps.seed-artifact.outputs.created_at }}
+          TESTMON_PATHS: ${{ inputs.paths }}
         run: |
           set -euo pipefail
           python3 - <<'PY'
@@ -486,11 +533,24 @@ jobs:
           forced_text = read("forceselect-collect.log")
           run_text = read("timed-run.log")
 
+          target_roots = tuple(
+              token.rstrip("/")
+              for token in os.environ.get("TESTMON_PATHS", "tests/unit").split()
+          )
+
+          def matches_targets(node_id: str) -> bool:
+              return any(
+                  node_id == root
+                  or node_id.startswith(root + "/")
+                  or node_id.startswith(root + "::")
+                  for root in target_roots
+              )
+
           def node_ids(text: str) -> list[str]:
               out = []
               for raw in text.splitlines():
                   line = raw.strip()
-                  if line.startswith("tests/unit/") and "::" in line:
+                  if "::" in line and matches_targets(line):
                       out.append(line)
               return out
 

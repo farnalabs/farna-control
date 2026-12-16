@@ -55,6 +55,9 @@ $$;
 """
 
 
+_EMPTY_JSONB_ARRAY = "'[]'::jsonb"
+
+
 def _grant(table: str) -> None:
     for role in _APP_ROLES:
         # migration-gate: additive-sql
@@ -74,10 +77,10 @@ def upgrade() -> None:
         sa.Column("manifest_digest", sa.String(length=128), nullable=False),
         sa.Column("resolved_capabilities", postgresql.JSONB(astext_type=sa.Text()), nullable=False),
         sa.Column("capability_deltas", postgresql.JSONB(astext_type=sa.Text()), nullable=False),
-        sa.Column("model_requested_classes", postgresql.JSONB(astext_type=sa.Text()), nullable=False, server_default=sa.text("'[]'::jsonb")),
-        sa.Column("model_requested_identities", postgresql.JSONB(astext_type=sa.Text()), nullable=False, server_default=sa.text("'[]'::jsonb")),
-        sa.Column("model_served_identities", postgresql.JSONB(astext_type=sa.Text()), nullable=False, server_default=sa.text("'[]'::jsonb")),
-        sa.Column("model_identity_origins", postgresql.JSONB(astext_type=sa.Text()), nullable=False, server_default=sa.text("'[]'::jsonb")),
+        sa.Column("model_requested_classes", postgresql.JSONB(astext_type=sa.Text()), nullable=False, server_default=sa.text(_EMPTY_JSONB_ARRAY)),
+        sa.Column("model_requested_identities", postgresql.JSONB(astext_type=sa.Text()), nullable=False, server_default=sa.text(_EMPTY_JSONB_ARRAY)),
+        sa.Column("model_served_identities", postgresql.JSONB(astext_type=sa.Text()), nullable=False, server_default=sa.text(_EMPTY_JSONB_ARRAY)),
+        sa.Column("model_identity_origins", postgresql.JSONB(astext_type=sa.Text()), nullable=False, server_default=sa.text(_EMPTY_JSONB_ARRAY)),
         sa.Column("model_identity_provenance", postgresql.JSONB(astext_type=sa.Text()), nullable=False, server_default=sa.text("'{}'::jsonb")),
         sa.Column("binding_config", postgresql.JSONB(astext_type=sa.Text()), nullable=False),
         sa.Column("created_at", sa.DateTime(timezone=True), server_default=sa.text("CURRENT_TIMESTAMP"), nullable=False),

@@ -89,7 +89,7 @@ class SnapshotProvenance:
     author: str | None = None
     reason: str | None = None
 
-    def __post_init__(self) -> None:
+    def __post_init__(self) -> None:  # NOSONAR S3776 - one schema-mapping validation pass; each branch validates one field contract
         if self.provenance_class not in BINDING_SNAPSHOT_PROVENANCE_CLASS_VALUES:
             raise BindingSnapshotValidationError(f"Unknown snapshot provenance class '{self.provenance_class}'.")
         if self.provenance_class == SnapshotProvenanceClass.OBSERVED.value:

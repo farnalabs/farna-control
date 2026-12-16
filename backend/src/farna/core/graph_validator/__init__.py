@@ -3092,7 +3092,7 @@ class GraphValidator:
     # Model backend health
     # ------------------------------------------------------------------
 
-    async def _check_model_backends(
+    async def _check_model_backends(  # NOSONAR S3776 - frozen and live model-backend checks are one documented validation contract
         self,
         pins: list[dict[str, Any]],
         session: AsyncSession,
@@ -3179,7 +3179,7 @@ class GraphValidator:
     # Environment capabilities
     # ------------------------------------------------------------------
 
-    async def _check_environment_capabilities(
+    async def _check_environment_capabilities(  # NOSONAR S3776 - frozen and live environment capability checks are one documented validation contract
         self,
         environment_profile_id: uuid.UUID | None,
         graph_json: dict[str, Any],

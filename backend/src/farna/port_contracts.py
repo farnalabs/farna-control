@@ -14,6 +14,7 @@ from typing import Any
 CURRENT_MAJOR = 1
 CURRENT_MINOR = 0
 CURRENT_CONTRACT_VERSION = f"{CURRENT_MAJOR}.{CURRENT_MINOR}"
+CURRENT_KIT_CONTRACT_VERSION = "1.0"
 
 
 class Port(StrEnum):
@@ -230,7 +231,7 @@ def reference_manifest_payload(port: Port) -> dict[str, Any]:
                 "passed": True,
                 "contract_version": CURRENT_CONTRACT_VERSION,
                 "adapter_digest": f"sha256:{digest}",
-                "kit_contract_version": CURRENT_CONTRACT_VERSION,
+                "kit_contract_version": CURRENT_KIT_CONTRACT_VERSION,
             }
         ],
     }
@@ -239,6 +240,7 @@ def reference_manifest_payload(port: Port) -> dict[str, Any]:
 __all__ = [
     "CLOSED_PORT_SET",
     "CURRENT_CONTRACT_VERSION",
+    "CURRENT_KIT_CONTRACT_VERSION",
     "CURRENT_MAJOR",
     "CURRENT_MINOR",
     "PORT_CONTRACTS",

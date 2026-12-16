@@ -12,6 +12,7 @@ from farna.core.capability_manifest.errors import (
 from farna.port_contracts import (
     CLOSED_PORT_SET,
     CURRENT_CONTRACT_VERSION,
+    CURRENT_KIT_CONTRACT_VERSION,
     CURRENT_MAJOR,
     CURRENT_MINOR,
     PORT_CONTRACTS,
@@ -64,6 +65,7 @@ def validate_contract_version(raw_version: object, *, port: str, adapter: str) -
 __all__ = [
     "CLOSED_PORT_SET",
     "CURRENT_CONTRACT_VERSION",
+    "CURRENT_KIT_CONTRACT_VERSION",
     "PORT_CONTRACTS",
     "ContractVersion",
     "Port",

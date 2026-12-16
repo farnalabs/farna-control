@@ -33,6 +33,7 @@ from farna.core.pipeline_engine.decorator import set_model_backend_hub
 from farna.core.pipeline_engine.executor import PipelineExecutor
 from farna.db.crud.run import create_run
 from farna.db.rls import set_rls_org
+from farna.settings import get_settings
 
 pytestmark = pytest.mark.integration
 
@@ -167,7 +168,7 @@ async def _seed_model_backend(
     fixture_map: dict[str, str],
 ) -> uuid.UUID:
     backend_id = uuid.uuid4()
-    ciphertext = Fernet(Fernet.generate_key()).encrypt(b"unused-key")
+    ciphertext = Fernet(get_settings().fernet_key.encode()).encrypt(b"unused-key")
     async with engine.begin() as conn:
         await conn.execute(
             text(

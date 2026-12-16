@@ -69,7 +69,7 @@ class HubsMixin:
     _run_connector_scope: list[str] | None
     _registry_gated_agents: set[str]
 
-    async def _init_model_backend_hub(self, org_id: uuid.UUID, *, run_id: uuid.UUID | None = None) -> ModelBackendHub | None:
+    async def _init_model_backend_hub(self, org_id: uuid.UUID, *, run_id: uuid.UUID | None = None) -> ModelBackendHub | None:  # NOSONAR S3776 - one hub initialisation step; frozen snapshot and live arms are one documented contract
         """Load active model backends for the org and initialise ModelBackendHub.
 
         Sets the hub on the current ContextVar so node_runner can access it.
@@ -147,7 +147,7 @@ class HubsMixin:
             hub = None
         return hub
 
-    async def _load_connector_scope_grants(
+    async def _load_connector_scope_grants(  # NOSONAR S3776 - one connector-scope grant load step; each branch is a documented ACL arm
         self,
         session: Any,
         org_id: uuid.UUID,

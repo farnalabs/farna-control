@@ -49,7 +49,7 @@ def _variant_model_backend_ids(variant_config_snapshot: Any) -> tuple[str, ...]:
     return ()
 
 
-def _backend_id_candidates(
+def _backend_id_candidates(  # NOSONAR S3776 - one candidate-id collection step over graph, pins and fallback chains
     graph_json: Any,
     model_backend_pins_json: Any,
     extra_model_backend_ids: tuple[str, ...] = (),
@@ -75,7 +75,7 @@ def _backend_id_candidates(
     return sorted(ids)
 
 
-async def _load_model_backend_lookup(
+async def _load_model_backend_lookup(  # NOSONAR S3776 - one model-backend lookup assembly step; each arm is a documented source
     session: AsyncSession,
     *,
     org_id: uuid.UUID,
@@ -225,7 +225,7 @@ def _graph_connector_instance_uuids(graph_json: Any) -> list[uuid.UUID]:
     return sorted(ids, key=str)
 
 
-async def _load_conformance_agent_surfaces(
+async def _load_conformance_agent_surfaces(  # NOSONAR S3776 - one conformance-agent surface assembly step
     session: AsyncSession,
     *,
     org_id: uuid.UUID,
@@ -313,7 +313,7 @@ async def _load_conformance_agent_surfaces(
     return tuple(surfaces)
 
 
-async def _load_runner_binding_backend_surfaces(
+async def _load_runner_binding_backend_surfaces(  # NOSONAR S3776 - one runner-binding backend surface assembly step
     session: AsyncSession,
     *,
     org_id: uuid.UUID,

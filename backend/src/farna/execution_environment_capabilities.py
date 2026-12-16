@@ -40,11 +40,13 @@ _OPTIONAL_CAPABILITY_METHODS: tuple[tuple[str, str], ...] = (
 #: provider_type vocabulary -> concrete provider implementation. Mirrors the
 #: hub's registration/alias vocabulary; the concrete classes are imported
 #: lazily only for the requested type.
+_DOCKER_RUNTIME_PROVIDER_MODULE = "farna.core.runtime_provider.docker"
+
 _PROVIDER_CLASS_SOURCES: dict[str, tuple[str, str]] = {
     "e2b": ("farna.core.runtime_provider.e2b", "E2BRuntimeProvider"),
-    "runner_docker": ("farna.core.runtime_provider.docker", "DockerRuntimeProvider"),
-    "docker": ("farna.core.runtime_provider.docker", "DockerRuntimeProvider"),
-    "local_docker": ("farna.core.runtime_provider.docker", "DockerRuntimeProvider"),
+    "runner_docker": (_DOCKER_RUNTIME_PROVIDER_MODULE, "DockerRuntimeProvider"),
+    "docker": (_DOCKER_RUNTIME_PROVIDER_MODULE, "DockerRuntimeProvider"),
+    "local_docker": (_DOCKER_RUNTIME_PROVIDER_MODULE, "DockerRuntimeProvider"),
     "local": ("farna.core.runtime_provider.local", "LocalRuntimeProvider"),
     "kubernetes": ("farna.core.runtime_provider.k8s", "KubernetesRuntimeProvider"),
     "k8s": ("farna.core.runtime_provider.k8s", "KubernetesRuntimeProvider"),

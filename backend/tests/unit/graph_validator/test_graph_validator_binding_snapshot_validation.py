@@ -170,7 +170,7 @@ async def test_frozen_model_backends_report_every_error_with_exact_detail() -> N
         pins = [
             {"node_id": "invalid", "model_backend_id": "not-a-uuid"},
             {"node_id": "frozen-missing", "model_backend_id": str(frozen_missing)},
-            {"model_backend_id": str(live_missing)},
+            {"node_id": "live-missing-node", "model_backend_id": str(live_missing)},
             {"node_id": "inactive-node", "model_backend_id": str(inactive)},
             {"node_id": "unhealthy-node", "model_backend_id": str(unhealthy)},
         ]
@@ -188,7 +188,7 @@ async def test_frozen_model_backends_report_every_error_with_exact_detail() -> N
         clear_run_binding_snapshot()
     assert [(issue.code, issue.message, issue.node_id) for issue in result.issues] == [
         ("MODEL_BACKEND_NOT_FOUND", f"Model backend {frozen_missing} not found", "frozen-missing"),
-        ("MODEL_BACKEND_NOT_FOUND", f"Model backend {live_missing} not found", None),
+        ("MODEL_BACKEND_NOT_FOUND", f"Model backend {live_missing} not found", "live-missing-node"),
         ("MODEL_BACKEND_INACTIVE", f"Model backend {inactive} ('Inactive') has status 'disabled'", "inactive-node"),
         ("MODEL_BACKEND_UNHEALTHY", f"Model backend 'Unhealthy' (id={unhealthy}) is unhealthy: refused", "unhealthy-node"),
     ]
