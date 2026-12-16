@@ -310,14 +310,18 @@ def _model_fields(
     for backend_id in sorted(backend_ids):
         lookup = dict(model_backend_lookup.get(backend_id) or {})
         pin = pins_by_backend.get(backend_id, {})
-        entry: dict[str, Any] = {"model_backend_id": backend_id}
+        entry: dict[str, Any] = {
+            "model_backend_id": backend_id,
+            "fallback_backend_ids": list(lookup.get("fallback_backend_ids") or []),
+        }
         model_id = lookup.get("model_id") or pin.get("model_id")
         if isinstance(model_id, str) and model_id.strip():
             entry["model_id"] = model_id.strip()
             model_ids.add(model_id.strip())
-        for name in ("provider", "default_params", "fallback_backend_ids"):
-            if lookup.get(name) is not None:
-                entry[name] = lookup[name]
+        if isinstance(lookup.get("provider"), str) and lookup["provider"].strip():
+            entry["provider"] = lookup["provider"].strip()
+        if isinstance(lookup.get("default_params"), Mapping):
+            entry["default_params"] = dict(lookup["default_params"])
         frozen_backends.append(entry)
     model_ids.update(resolved_models)
     requested_class = _joined(sorted(requested_classes)) if requested_classes else None

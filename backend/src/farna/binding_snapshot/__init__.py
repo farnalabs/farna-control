@@ -13,7 +13,6 @@ from farna.binding_snapshot.build import (
 from farna.binding_snapshot.mint import (
     ensure_run_binding_snapshot,
     ensure_run_binding_snapshot_in_session,
-    load_complete_binding_snapshot_in_session,
     mint_run_binding_snapshot_in_session,
 )
 from farna.binding_snapshot.runtime import (
@@ -58,7 +57,6 @@ __all__ = [
     "frozen_model_backends",
     "get_run_binding_snapshot",
     "get_run_binding_snapshot_run_id",
-    "load_complete_binding_snapshot_in_session",
     "mint_run_binding_snapshot_in_session",
     "set_run_binding_snapshot",
     "slot_snapshot",

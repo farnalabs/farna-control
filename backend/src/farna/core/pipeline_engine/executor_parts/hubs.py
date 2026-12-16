@@ -600,15 +600,17 @@ def _apply_frozen_model_backends(rows: list[Any], frozen: dict[str, dict[str, An
             continue
         fallback = entry.get("fallback_backend_ids")
         default_params = entry.get("default_params")
+        provider = entry.get("provider")
+        model_id = entry.get("model_id")
         applied.append(
             SimpleNamespace(
                 id=row.id,
-                provider=entry.get("provider") or getattr(row, "provider", ""),
-                model_id=entry.get("model_id") or getattr(row, "model_id", ""),
-                default_params=default_params if isinstance(default_params, dict) else getattr(row, "default_params", {}),
+                provider=provider if isinstance(provider, str) else "",
+                model_id=model_id if isinstance(model_id, str) else "",
+                default_params=default_params if isinstance(default_params, dict) else {},
                 credentials_ciphertext=getattr(row, "credentials_ciphertext", None),
                 name=getattr(row, "name", None),
-                fallback_backend_ids=fallback if isinstance(fallback, list) else getattr(row, "fallback_backend_ids", None),
+                fallback_backend_ids=fallback if isinstance(fallback, list) else [],
             )
         )
     return applied

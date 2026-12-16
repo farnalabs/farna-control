@@ -13,6 +13,8 @@ from farna.binding_snapshot import (
     build_slot_snapshots,
     clear_run_binding_snapshot,
     frozen_environment_profile,
+    get_run_binding_snapshot,
+    get_run_binding_snapshot_run_id,
     set_run_binding_snapshot,
 )
 from farna.core.bundled_runner import runner_dispatch
@@ -128,3 +130,50 @@ async def test_snapshot_missing_execution_environment_slot_fails_closed(monkeypa
             await node_runner._resolve_sandbox_dispatch_route_for_run({"_org_id": str(_ORG)}, None)
     finally:
         clear_run_binding_snapshot()
+
+
+@pytest.mark.asyncio
+async def test_binding_snapshot_context_is_task_local() -> None:
+    import asyncio
+
+    snapshots_a = _snapshots()
+    snapshots_b = _snapshots()
+    ready_a = asyncio.Event()
+    ready_b = asyncio.Event()
+
+    async def _worker(snapshots: tuple[Any, ...], run_id: uuid.UUID, own: asyncio.Event, other: asyncio.Event) -> tuple[Any, ...] | None:
+        set_run_binding_snapshot(snapshots, run_id=run_id)
+        own.set()
+        await other.wait()
+        await asyncio.sleep(0)
+        observed = get_run_binding_snapshot()
+        clear_run_binding_snapshot()
+        assert get_run_binding_snapshot() is None
+        return observed
+
+    run_a = uuid.uuid4()
+    run_b = uuid.uuid4()
+    task_a = asyncio.create_task(_worker(snapshots_a, run_a, ready_a, ready_b))
+    task_b = asyncio.create_task(_worker(snapshots_b, run_b, ready_b, ready_a))
+    await ready_a.wait()
+    await ready_b.wait()
+    assert await task_a is snapshots_a
+    assert await task_b is snapshots_b
+    assert get_run_binding_snapshot() is None
+    assert get_run_binding_snapshot_run_id() is None
+
+
+@pytest.mark.asyncio
+async def test_run_scoped_dispatch_fails_closed_when_snapshot_cannot_be_resolved(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def _live_loader(*_args: Any, **_kwargs: Any) -> Any:
+        raise AssertionError("live profile must not be used when a run-scoped snapshot cannot be resolved")
+
+    monkeypatch.setattr(runner_dispatch, "load_environment_profile", _live_loader)
+    clear_run_binding_snapshot()
+    node_runner.set_conformance_ctx(None, _ORG, _PROFILE_ID, uuid.uuid4(), [], False, uuid.uuid4())
+    try:
+        with pytest.raises(SandboxDispatchUnboundError, match="refusing live dispatch"):
+            await node_runner._resolve_sandbox_dispatch_route_for_run({"_org_id": "not-a-uuid"}, None)
+    finally:
+        clear_run_binding_snapshot()
+        node_runner._conformance_ctx_cv.set(None)

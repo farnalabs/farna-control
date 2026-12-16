@@ -41,13 +41,14 @@ def test_frozen_model_backend_overrides_changed_live_row() -> None:
         default_params={"fixture_map": {"hi": "changed"}},
         credentials_ciphertext=b"cipher",
         name="live",
-        fallback_backend_ids=None,
+        fallback_backend_ids=["live-fallback-id"],
     )
     applied = _apply_frozen_model_backends([live_row], frozen)
     assert len(applied) == 1
     assert applied[0].model_id == "frozen-model"
     assert applied[0].provider == "custom"
     assert applied[0].default_params == {"fixture_map": {"hi": "hello"}}
+    assert not applied[0].fallback_backend_ids
     assert applied[0].id == live_row.id
 
 

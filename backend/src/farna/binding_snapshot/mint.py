@@ -192,24 +192,8 @@ async def ensure_run_binding_snapshot(
         return await ensure_run_binding_snapshot_in_session(session, org_id=org_id, run_id=run_id)
 
 
-async def load_complete_binding_snapshot_in_session(
-    session: AsyncSession,
-    *,
-    org_id: uuid.UUID,
-    run_id: uuid.UUID,
-) -> tuple[SlotBindingSnapshot, ...] | None:
-    """Load an existing run binding snapshot; fail closed if it is partial."""
-    rows = await _select_run_slot_rows(session, org_id=org_id, run_id=run_id)
-    if rows is None:
-        return None
-    if not rows:
-        return None
-    return _rows_to_slots(rows)
-
-
 __all__ = [
     "ensure_run_binding_snapshot",
     "ensure_run_binding_snapshot_in_session",
-    "load_complete_binding_snapshot_in_session",
     "mint_run_binding_snapshot_in_session",
 ]

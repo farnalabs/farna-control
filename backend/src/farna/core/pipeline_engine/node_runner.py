@@ -4327,6 +4327,7 @@ async def _resolve_sandbox_dispatch_route_for_run(state: dict[str, Any], session
         ensure_run_binding_snapshot,
         frozen_environment_profile,
         get_run_binding_snapshot,
+        get_run_binding_snapshot_run_id,
         set_run_binding_snapshot,
         snapshot_by_slot,
     )
@@ -4338,29 +4339,37 @@ async def _resolve_sandbox_dispatch_route_for_run(state: dict[str, Any], session
     ctx = get_conformance_ctx()
     environment_profile_id = ctx[2] if ctx is not None and len(ctx) > 2 else None
     pipeline_id = ctx[3] if ctx is not None and len(ctx) > 3 else None
+    ctx_org_id = ctx[1] if ctx is not None and len(ctx) > 1 else None
     run_id_raw = ctx[6] if ctx is not None and len(ctx) > 6 else None
+    run_scoped = run_id_raw is not None
+    run_uuid = _coerce_optional_uuid(run_id_raw) if run_scoped else None
+    org_id_raw = state.get("_org_id") if state.get("_org_id") is not None else ctx_org_id
+    org_uuid = _coerce_optional_uuid(org_id_raw)
     snapshots = get_run_binding_snapshot()
-    if snapshots is None and run_id_raw is not None and session_factory is not None:
-        run_uuid = _coerce_optional_uuid(run_id_raw)
-        org_uuid = _coerce_optional_uuid(state.get("_org_id"))
-        if run_uuid is not None and org_uuid is not None:
-            snapshots = await ensure_run_binding_snapshot(session_factory, org_id=org_uuid, run_id=run_uuid)
-            if snapshots is not None:
-                set_run_binding_snapshot(snapshots, run_id=run_uuid)
+    snapshot_run_id = get_run_binding_snapshot_run_id()
+    if snapshots is not None and run_scoped and snapshot_run_id is not None and snapshot_run_id != run_uuid:
+        snapshots = None
+    if snapshots is None and run_scoped:
+        if run_uuid is None or org_uuid is None or session_factory is None:
+            raise SandboxDispatchUnboundError("Run binding snapshot could not be resolved for this run; refusing live dispatch without the frozen binding.")
+        snapshots = await ensure_run_binding_snapshot(session_factory, org_id=org_uuid, run_id=run_uuid)
+        if snapshots is None:
+            raise SandboxDispatchUnboundError("Run binding snapshot could not be loaded or minted for this run; refusing live dispatch without the frozen binding.")
+        set_run_binding_snapshot(snapshots, run_id=run_uuid)
     if snapshots is not None:
         slot = snapshot_by_slot(snapshots).get("execution_environment")
         if slot is None:
             raise SandboxDispatchUnboundError("Run binding snapshot is missing the execution_environment slot; refusing to dispatch without the frozen binding.")
         return await resolve_sandbox_dispatch_route(
             session_factory,
-            state.get("_org_id"),
+            org_id_raw,
             environment_profile_id,
             pipeline_id=pipeline_id,
             frozen_profile=frozen_environment_profile(slot),
         )
     return await resolve_sandbox_dispatch_route(
         session_factory,
-        state.get("_org_id"),
+        org_id_raw,
         environment_profile_id,
         pipeline_id=pipeline_id,
     )
