@@ -63,8 +63,8 @@
         :run-io="runResult"
         :run-audit="runAudit"
         :run-audit-error="runAuditError"
-        :run-evals="runEvals"
-        :run-evals-error="runEvalsError"
+        :run-checks="runChecks"
+        :run-checks-error="runChecksError"
         :readiness-runnable="readinessRunnable"
         :readiness-unmet="readiness?.unmet ?? []"
         :pipeline-id="pipelineId"
@@ -72,7 +72,7 @@
         :model-backend-name="modelBackendName"
         @retry="handleRetry"
         @retry-audit="handleRetryAudit"
-        @retry-evals="handleRetryEvals"
+        @retry-checks="handleRetryChecks"
         @navigate="handleNavigate"
       />
     </div>
@@ -105,13 +105,13 @@ const {
   runResult,
   runAudit,
   runAuditError,
-  runEvals,
-  runEvalsError,
+  runChecks,
+  runChecksError,
   pipelineId,
   pipelineName,
   startFirstRun,
   loadRunAudit,
-  loadRunEvals,
+  loadRunChecks,
   reset,
   dispose,
 } = useFirstRun()
@@ -180,8 +180,8 @@ function handleRetryAudit(): void {
   if (runId.value) void loadRunAudit(runId.value)
 }
 
-function handleRetryEvals(): void {
-  if (runId.value) void loadRunEvals(runId.value)
+function handleRetryChecks(): void {
+  if (runId.value) void loadRunChecks(runId.value)
 }
 
 function handleDismiss(): void {

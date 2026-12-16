@@ -1387,10 +1387,10 @@ elements:
       - testid: first-run-wizard-error-announcer
         type: element
         dynamic_testid: false
-      - testid: first-run-wizard-eval
+      - testid: first-run-wizard-check
         type: element
         dynamic_testid: false
-      - testid: first-run-wizard-eval-retry
+      - testid: first-run-wizard-check-retry
         type: button
         dynamic_testid: false
       - testid: first-run-wizard-evidence-export
