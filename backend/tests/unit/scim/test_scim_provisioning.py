@@ -6,6 +6,7 @@ from unittest.mock import ANY, AsyncMock, MagicMock, patch
 
 import pytest
 from fastapi.testclient import TestClient
+from httpx import Response
 
 from farna.api.main import app
 from farna.api.routes.scim import _MSG_NO_ACTIVE_ADMIN_EXISTS, get_scim_audit_principal
@@ -250,8 +251,21 @@ class TestFilterValidation:
 
 
 class TestInputValidation:
+    USER_SCHEMA = "urn:ietf:params:scim:schemas:core:2.0:User"
+    GROUP_SCHEMA = "urn:ietf:params:scim:schemas:core:2.0:Group"
+    ENTERPRISE_USER_EXTENSION = "urn:ietf:params:scim:schemas:extension:enterprise:2.0:User"
+
+    def _create_user(self, client: TestClient, body: dict[str, object]) -> Response:
+        with (
+            patch("farna.api.routes.scim.get_account_by_email", new_callable=AsyncMock, return_value=None),
+            patch("farna.api.routes.scim.set_rls_org"),
+            patch("farna.api.routes.scim.scim_create_user", new_callable=AsyncMock, return_value=_MOCK_USER),
+            patch("farna.api.routes.scim.scim_user_active", new_callable=AsyncMock, return_value=True),
+        ):
+            return client.post("/scim/v2/Users", json=body, headers=AUTH_HEADERS)
+
     def test_create_user_missing_username_returns_400_invalid_value(self, client: TestClient) -> None:
-        body = {"schemas": ["urn:ietf:params:scim:schemas:core:2.0:User"]}
+        body = {"schemas": [self.USER_SCHEMA]}
         resp = client.post(
             "/scim/v2/Users",
             json=body,
@@ -259,31 +273,86 @@ class TestInputValidation:
         )
         assert_scim_error(resp, 400, scim_type="invalidValue")
 
-    def test_create_user_invalid_schemas_returns_422(self, client: TestClient) -> None:
-        body = {**USER_CREATE_BODY, "schemas": ["urn:ietf:params:scim:schemas:core:2.0:Group"]}
-        with (
-            patch("farna.api.routes.scim.get_account_by_email", new_callable=AsyncMock, return_value=None),
-            patch("farna.api.routes.scim.set_rls_org"),
-            patch(
-                "farna.api.routes.scim.scim_create_user",
-                return_value=_MOCK_USER,
-            ),
-        ):
-            resp = client.post(
-                "/scim/v2/Users",
-                json=body,
-                headers=AUTH_HEADERS,
-            )
+    @pytest.mark.parametrize("user_name", ["", "   "], ids=["empty", "whitespace"])
+    def test_create_user_blank_username_returns_400_invalid_value(self, client: TestClient, user_name: str) -> None:
+        body = {**USER_CREATE_BODY, "userName": user_name}
+        resp = client.post("/scim/v2/Users", json=body, headers=AUTH_HEADERS)
+        assert_scim_error(resp, 400, scim_type="invalidValue")
+
+    def test_create_user_missing_schemas_returns_400_invalid_value(self, client: TestClient) -> None:
+        body = {key: value for key, value in USER_CREATE_BODY.items() if key != "schemas"}
+        resp = client.post("/scim/v2/Users", json=body, headers=AUTH_HEADERS)
+        assert_scim_error(resp, 400, scim_type="invalidValue")
+
+    def test_create_user_group_schema_returns_400_invalid_value(self, client: TestClient) -> None:
+        body = {**USER_CREATE_BODY, "schemas": [self.GROUP_SCHEMA]}
+        resp = client.post(
+            "/scim/v2/Users",
+            json=body,
+            headers=AUTH_HEADERS,
+        )
+        assert_scim_error(resp, 400, scim_type="invalidValue")
+
+    def test_create_user_unknown_schema_returns_400_invalid_value(self, client: TestClient) -> None:
+        body = {**USER_CREATE_BODY, "schemas": [self.USER_SCHEMA, "urn:example:unknown"]}
+        resp = client.post("/scim/v2/Users", json=body, headers=AUTH_HEADERS)
+        assert_scim_error(resp, 400, scim_type="invalidValue")
+
+    def test_create_user_allows_enterprise_extension_schema(self, client: TestClient) -> None:
+        body = {**USER_CREATE_BODY, "schemas": [self.USER_SCHEMA, self.ENTERPRISE_USER_EXTENSION]}
+        resp = self._create_user(client, body)
+        assert resp.status_code == 201
+
+    @pytest.mark.parametrize(
+        ("attribute", "value"),
+        [
+            pytest.param("groups", [{"value": str(USER_ID)}], id="groups"),
+            pytest.param("id", str(USER_ID), id="id"),
+            pytest.param("meta", {"resourceType": "User"}, id="meta"),
+        ],
+    )
+    def test_create_user_read_only_attribute_returns_400_mutability(
+        self,
+        client: TestClient,
+        attribute: str,
+        value: object,
+    ) -> None:
+        body = {**USER_CREATE_BODY, attribute: value}
+        resp = client.post("/scim/v2/Users", json=body, headers=AUTH_HEADERS)
+        assert_scim_error(resp, 400, scim_type="mutability")
+
+    def test_create_user_unknown_or_unimplemented_attribute_is_ignored(self, client: TestClient) -> None:
+        body = {**USER_CREATE_BODY, "nickName": "janie", "unknownAttribute": "value"}
+        resp = self._create_user(client, body)
         assert resp.status_code == 201
 
     def test_create_group_missing_displayname_returns_400_invalid_value(self, client: TestClient) -> None:
-        body = {"schemas": ["urn:ietf:params:scim:schemas:core:2.0:Group"]}
+        body = {"schemas": [self.GROUP_SCHEMA]}
         resp = client.post(
             "/scim/v2/Groups",
             json=body,
             headers=AUTH_HEADERS,
         )
         assert_scim_error(resp, 400, scim_type="invalidValue")
+
+    @pytest.mark.parametrize("display_name", ["", "   "], ids=["empty", "whitespace"])
+    def test_create_group_blank_displayname_returns_400_invalid_value(self, client: TestClient, display_name: str) -> None:
+        body = {**GROUP_CREATE_BODY, "displayName": display_name}
+        resp = client.post("/scim/v2/Groups", json=body, headers=AUTH_HEADERS)
+        assert_scim_error(resp, 400, scim_type="invalidValue")
+
+    def test_create_group_user_schema_returns_400_invalid_value(self, client: TestClient) -> None:
+        body = {**GROUP_CREATE_BODY, "schemas": [self.USER_SCHEMA]}
+        resp = client.post("/scim/v2/Groups", json=body, headers=AUTH_HEADERS)
+        assert_scim_error(resp, 400, scim_type="invalidValue")
+
+    def test_create_group_read_only_member_display_returns_400_mutability(self, client: TestClient) -> None:
+        body = {
+            **GROUP_CREATE_BODY,
+            "members": [{"value": str(USER_ID), "display": "Jane"}],
+        }
+        resp = client.post("/scim/v2/Groups", json=body, headers=AUTH_HEADERS)
+        assert_scim_error(resp, 400, scim_type="mutability")
 
     def test_create_group_invalid_member_ref_is_skipped(self, client: TestClient) -> None:
         body = {**GROUP_CREATE_BODY, "members": [{"value": "not-a-uuid", "type": "User"}]}
@@ -301,7 +370,80 @@ class TestInputValidation:
         assert resp.status_code == 201
 
 
+class TestReplaceValidation:
+    USER_SCHEMA = "urn:ietf:params:scim:schemas:core:2.0:User"
+    GROUP_SCHEMA = "urn:ietf:params:scim:schemas:core:2.0:Group"
+
+    def test_replace_user_group_schema_returns_400_invalid_value(self, client: TestClient) -> None:
+        body = {**USER_CREATE_BODY, "schemas": [self.GROUP_SCHEMA]}
+        resp = client.put(f"/scim/v2/Users/{USER_ID}", json=body, headers=AUTH_HEADERS)
+        assert_scim_error(resp, 400, scim_type="invalidValue")
+
+    def test_replace_user_missing_username_returns_400_invalid_value(self, client: TestClient) -> None:
+        body = {key: value for key, value in USER_CREATE_BODY.items() if key != "userName"}
+        resp = client.put(f"/scim/v2/Users/{USER_ID}", json=body, headers=AUTH_HEADERS)
+        assert_scim_error(resp, 400, scim_type="invalidValue")
+
+    def test_replace_user_read_only_attribute_returns_400_mutability(self, client: TestClient) -> None:
+        body = {**USER_CREATE_BODY, "groups": [{"value": str(USER_ID)}]}
+        resp = client.put(f"/scim/v2/Users/{USER_ID}", json=body, headers=AUTH_HEADERS)
+        assert_scim_error(resp, 400, scim_type="mutability")
+
+    def test_replace_group_user_schema_returns_400_invalid_value(self, client: TestClient) -> None:
+        body = {**GROUP_CREATE_BODY, "schemas": [self.USER_SCHEMA]}
+        resp = client.put(f"/scim/v2/Groups/{TEAM_ID}", json=body, headers=AUTH_HEADERS)
+        assert_scim_error(resp, 400, scim_type="invalidValue")
+
+    def test_replace_group_missing_displayname_returns_400_invalid_value(self, client: TestClient) -> None:
+        body = {key: value for key, value in GROUP_CREATE_BODY.items() if key != "displayName"}
+        resp = client.put(f"/scim/v2/Groups/{TEAM_ID}", json=body, headers=AUTH_HEADERS)
+        assert_scim_error(resp, 400, scim_type="invalidValue")
+
+    def test_replace_group_read_only_attribute_returns_400_mutability(self, client: TestClient) -> None:
+        body = {**GROUP_CREATE_BODY, "id": str(TEAM_ID)}
+        resp = client.put(f"/scim/v2/Groups/{TEAM_ID}", json=body, headers=AUTH_HEADERS)
+        assert_scim_error(resp, 400, scim_type="mutability")
+
+
 # ── PATCH Edge Cases ─────────────────────────────────────────────────
+
+
+class TestPatchValidation:
+    USER_SCHEMA = "urn:ietf:params:scim:schemas:core:2.0:User"
+    GROUP_SCHEMA = "urn:ietf:params:scim:schemas:core:2.0:Group"
+
+    def test_patch_user_group_schema_returns_400_invalid_value(self, client: TestClient) -> None:
+        body = {
+            "schemas": [self.GROUP_SCHEMA],
+            "Operations": [{"op": "replace", "path": "active", "value": False}],
+        }
+        resp = client.patch(f"/scim/v2/Users/{USER_ID}", json=body, headers=AUTH_HEADERS)
+        assert_scim_error(resp, 400, scim_type="invalidValue")
+
+    def test_patch_user_missing_schemas_returns_400_invalid_value(self, client: TestClient) -> None:
+        body = {"Operations": [{"op": "replace", "path": "active", "value": False}]}
+        resp = client.patch(f"/scim/v2/Users/{USER_ID}", json=body, headers=AUTH_HEADERS)
+        assert_scim_error(resp, 400, scim_type="invalidValue")
+
+    def test_patch_group_user_schema_returns_400_invalid_value(self, client: TestClient) -> None:
+        body = {
+            "schemas": [self.USER_SCHEMA],
+            "Operations": [{"op": "replace", "path": "displayName", "value": "Renamed"}],
+        }
+        resp = client.patch(f"/scim/v2/Groups/{TEAM_ID}", json=body, headers=AUTH_HEADERS)
+        assert_scim_error(resp, 400, scim_type="invalidValue")
+
+    def test_patch_user_read_only_path_returns_400_mutability(self, client: TestClient) -> None:
+        body = {
+            "schemas": ["urn:ietf:params:scim:api:messages:2.0:PatchOp"],
+            "Operations": [{"op": "replace", "path": "id", "value": str(USER_ID)}],
+        }
+        with (
+            patch("farna.api.routes.scim.scim_get_user", return_value=make_user()),
+            patch("farna.api.routes.scim.set_rls_org"),
+        ):
+            resp = client.patch(f"/scim/v2/Users/{USER_ID}", json=body, headers=AUTH_HEADERS)
+        assert_scim_error(resp, 400, scim_type="mutability")
 
 
 class TestPatchEdgeCases:
