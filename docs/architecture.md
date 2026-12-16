@@ -1172,7 +1172,11 @@ optional capabilities as named deltas. It never reads adapter identity, and the
 architecture suite's identity scanner rejects identity tokens in the core controller
 package. `backend/src/farna/composition_root/execution_environment.py` is the only
 importer of the execution-environment adapter and evaluates the sandbox-test
-binding through that core decision before provisioning.
+binding through that core decision before provisioning. Binding selection and
+assembly for an installation happen only in the composition root:
+`mint_installation_bindings` validates every required slot and fails closed with
+`UnboundSlotError` naming the slot and requirement before any job starts; an
+architecture test confines adapter imports and adapter assembly calls to that package.
 
 ### Boundary exceptions
 
