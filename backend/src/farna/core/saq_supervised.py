@@ -87,7 +87,8 @@ def main(argv: list[str] | None = None) -> None:
         # Windows has no execv*: stay alive as the parent and forward the exit
         # code. The supervisor's Job Object tears down the tree, and the SAQ
         # worker watches this shim's PID (FARNA_CONTROL_SUPERVISED_PARENT).
-        rc = subprocess.call(saq_command, env=dict(os.environ))  # noqa: S603 — fixed argv, never through a shell
+        # Fixed argv, never through a shell.
+        rc = subprocess.call(saq_command, env=dict(os.environ))  # noqa: S603
         raise SystemExit(rc)
     # argv is built here and never passed through a shell.
     os.execvpe(sys.executable, saq_command, os.environ)  # noqa: S606
