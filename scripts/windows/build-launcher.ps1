@@ -333,8 +333,12 @@ function Test-WindowsStagedRuntime {
     # renders a "Usage:" banner, so that is what a successful run must contain.
     $help = & $launcher --help 2>&1
     $helpExit = [int]$LASTEXITCODE
-    if ($helpExit -ne 0 -or ($help -notmatch 'Usage')) {
-        throw "Staged launcher --help failed: exit=$helpExit output=$(($help | Out-String).Trim())"
+    # PowerShell's -notmatch over an array filters per line, so it is truthy on
+    # any multi-line output with a line lacking the pattern. Flatten the help
+    # into one string before matching, the same way the workflow gate does.
+    $helpText = $help -join "`n"
+    if ($helpExit -ne 0 -or ($helpText -notmatch 'Usage')) {
+        throw "Staged launcher --help failed: exit=$helpExit output=$(($helpText).Trim())"
     }
     return $true
 }

@@ -42,6 +42,10 @@ _ORG_SCOPED_EXEMPT_TABLES: frozenset[str] = frozenset(
         # row: every read resolves the parent run under the caller's
         # organisation context first, then filters by ``run_id``.
         "run_events",
+        # observation_captures is an aggregate child of the org-scoped ``runs``
+        # row: every read resolves the parent run under the caller's
+        # organisation context first, then filters by ``run_id``.
+        "observation_captures",
         # organisation_cost_state (FAR-1833) is a one-row-per-org child keyed by
         # ``org_id`` (its primary key), not ``organisation_id``, so it is outside
         # the generic organisation_id sweep. It STILL enables its own ``org_id``
@@ -74,6 +78,7 @@ def test_org_scoped_exempt_tables_is_pinned() -> None:
         "licence_gate_baselines",
         "licence_gate_verdicts",
         "licence_gate_waivers",
+        "observation_captures",
         "organisation_cost_state",
         "organisations",
         "run_events",
@@ -135,6 +140,7 @@ def test_initial_schema_contains_required_tables() -> None:
         "node_categories",
         "node_observations",
         "nodes",
+        "observation_captures",
         "notification_delivery_log",
         "notification_endpoints",
         "notification_preferences",

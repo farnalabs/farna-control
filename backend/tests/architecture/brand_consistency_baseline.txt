@@ -179,11 +179,12 @@ backend/src/farna/core/pipeline_engine/git_content.py	3
 backend/src/farna/core/pipeline_engine/idempotency.py	1
 backend/src/farna/core/pipeline_engine/modulo_saver.py	12
 backend/src/farna/core/pipeline_engine/node_markers.py	1
-backend/src/farna/core/pipeline_engine/node_runner.py	19
+backend/src/farna/core/pipeline_engine/node_runner.py	17
 backend/src/farna/core/pipeline_engine/node_sandbox_commands.py	3
 backend/src/farna/core/pipeline_engine/recovery.py	3
 backend/src/farna/core/pipeline_engine/retry_policy.py	2
 backend/src/farna/core/pipeline_engine/sandbox_agent/execution.py	8
+backend/src/farna/core/pipeline_engine/sandbox_agent/provisioning.py	2
 backend/src/farna/core/pipeline_engine/sandbox_policy.py	35
 backend/src/farna/core/pipeline_engine/workspace_input_credentials.py	24
 backend/src/farna/core/pipeline_execution.py	1
@@ -639,9 +640,6 @@ backend/tests/unit/scripts/test_install_per_user_far3121.py	2
 backend/tests/unit/scripts/test_install_support_block.py	1
 backend/tests/unit/scripts/test_install_unreadable_cwd.py	6
 backend/tests/unit/scripts/test_linux_deb_contract.py	3
-# The eligibility-gate unit test pins the real ``modulo-cannot-fix`` hold-label
-# literal (an internal repo label, not brand copy), mirroring the source entry.
-backend/tests/unit/scripts/test_merge_train_eligibility.py	1
 backend/tests/unit/scripts/test_pr_review_set_pr_details.py	2
 backend/tests/unit/scripts/test_restore.py	13
 backend/tests/unit/scripts/test_run_prepush_gated_check.py	2

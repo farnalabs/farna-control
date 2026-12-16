@@ -33,11 +33,11 @@ No existing row is rewritten and no data is moved.
 
 Downgrade
 ---------
-Drops both indexes and both columns, restoring the exact pre-0383 shape.
+Drops both indexes and both columns, restoring the exact pre-0384 shape.
 **DATA LOSS** for every SCIM externalId written after this migration.
 
-Revision ID: 0383_scim_external_id
-Revises: 0382_onboarding_dismissal
+Revision ID: 0384_scim_external_id
+Revises: 0383_observation_captures
 Create Date: 2026-12-15
 """
 
@@ -46,8 +46,8 @@ from __future__ import annotations
 import sqlalchemy as sa
 from alembic import op
 
-revision: str = "0383_scim_external_id"
-down_revision: str | None = "0382_onboarding_dismissal"
+revision: str = "0384_scim_external_id"
+down_revision: str | None = "0383_observation_captures"
 branch_labels = None
 depends_on = None
 

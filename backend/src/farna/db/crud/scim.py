@@ -22,7 +22,7 @@ FAR-3226 (externalId)
 The client-supplied SCIM ``externalId`` is persisted per organisation on the
 resource the SCIM resource actually is: the org membership for Users and the
 team for Groups. It is nullable (absent means NULL) and unique within an
-organisation where present (partial unique indexes in migration 0383). Create
+organisation where present (partial unique indexes in migration 0384). Create
 idempotency is keyed on it: the route resolves a POST carrying an existing
 externalId to the existing live resource (HTTP 200, unchanged) instead of
 creating a duplicate, uniformly for Users and Groups. A tombstoned User

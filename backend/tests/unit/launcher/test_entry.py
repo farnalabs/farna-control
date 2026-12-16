@@ -2838,6 +2838,51 @@ def test_serve_api_without_ready_fd_or_callback_wires_nothing(monkeypatch: pytes
     assert installed == []
 
 
+@pytest.mark.parametrize(("platform_is_windows", "expected_loop"), [(True, "none"), (False, "auto")])
+def test_serve_api_uses_loop_none_on_windows_so_the_selector_policy_applies(
+    monkeypatch: pytest.MonkeyPatch,
+    platform_is_windows: bool,
+    expected_loop: str,
+) -> None:
+    """FAR-2346: uvicorn's default loop factory overrides the selector policy.
+
+    On Windows the config must pass loop="none" so Server.run's asyncio.run
+    defers to the installed WindowsSelectorEventLoopPolicy (async psycopg
+    cannot use ProactorEventLoop). POSIX keeps loop="auto" (uvloop).
+    """
+    import uvicorn
+
+    import farna.launcher.platform as platform_module
+
+    captured: list[dict[str, object]] = []
+
+    class _FakeServer:
+        def __init__(self, config: object) -> None:
+            self.should_exit = False
+            self.force_exit = False
+
+        def run(self) -> None:
+            return None
+
+    def _capture_config(*args: object, **kwargs: object) -> object:
+        captured.append(kwargs)
+        return object()
+
+    monkeypatch.setattr(platform_module, "is_windows", lambda: platform_is_windows)
+    monkeypatch.setattr(uvicorn, "Config", _capture_config)
+    monkeypatch.setattr(uvicorn, "Server", _FakeServer)
+
+    stop_event = threading.Event()
+    stop_event.set()
+    force_exit = threading.Event()
+    force_exit.set()
+
+    entry_module._serve_api("127.0.0.1", 18000, stop_event, force_exit, ready_fd=None)
+
+    assert len(captured) == 1
+    assert captured[0]["loop"] == expected_loop
+
+
 def test_boot_ensure_delegates_to_the_workspace_network_ensure(monkeypatch: pytest.MonkeyPatch) -> None:
     """FAR-3050: the launcher boot seam is a thin call into the core ensure.
 

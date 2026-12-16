@@ -181,7 +181,7 @@ async def test_contract_write_failure_is_best_effort() -> None:
         patch("e2b.AsyncSandbox.create", new=AsyncMock(return_value=sandbox)),
         patch("farna.core.runner_bindings.resolve_agent_bindings", new=AsyncMock(return_value={})),
         patch(
-            "farna.core.pipeline_engine.node_runner.write_schema_contract",
+            "farna.core.pipeline_engine.sandbox_agent.provisioning.write_schema_contract",
             side_effect=RuntimeError("disk full"),
         ),
     ):
@@ -233,7 +233,7 @@ async def test_contract_write_warnings_are_logged_but_do_not_fail() -> None:
         patch("e2b.AsyncSandbox.create", new=AsyncMock(return_value=sandbox)),
         patch("farna.core.runner_bindings.resolve_agent_bindings", new=AsyncMock(return_value={})),
         patch(
-            "farna.core.pipeline_engine.node_runner.write_schema_contract",
+            "farna.core.pipeline_engine.sandbox_agent.provisioning.write_schema_contract",
             return_value=writer_result,
         ),
     ):
@@ -332,7 +332,7 @@ async def test_contract_written_but_local_dir_missing_skips_upload() -> None:
         patch("e2b.AsyncSandbox.create", new=AsyncMock(return_value=sandbox)),
         patch("farna.core.runner_bindings.resolve_agent_bindings", new=AsyncMock(return_value={})),
         patch(
-            "farna.core.pipeline_engine.node_runner.write_schema_contract",
+            "farna.core.pipeline_engine.sandbox_agent.provisioning.write_schema_contract",
             return_value=ContractWriteResult(schema_files_written=True),
         ),
     ):
@@ -358,7 +358,7 @@ async def test_contract_non_file_entries_are_skipped(tmp_path: Path) -> None:
         patch("e2b.AsyncSandbox.create", new=AsyncMock(return_value=sandbox)),
         patch("farna.core.runner_bindings.resolve_agent_bindings", new=AsyncMock(return_value={})),
         patch("tempfile.mkdtemp", return_value=str(contract_tmp)),
-        patch("farna.core.pipeline_engine.node_runner.write_schema_contract", side_effect=_nested_dir_writer),
+        patch("farna.core.pipeline_engine.sandbox_agent.provisioning.write_schema_contract", side_effect=_nested_dir_writer),
     ):
         result = await fn(_run_state())
 
