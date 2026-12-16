@@ -14,6 +14,8 @@ from farna.composition_root import (
 from farna.core.runtime_provider import RuntimeProvider
 from farna.ports import SLOT_EXECUTION_ENVIRONMENT, UnboundSlotError
 
+pytestmark = pytest.mark.integration
+
 
 class _RecordingProvider:
     provider_id = "recording-provider"
@@ -35,12 +37,10 @@ class _RecordingProvider:
 
 async def test_missing_required_binding_fails_at_mint_before_any_job_starts() -> None:
     provider = cast("RuntimeProvider", _RecordingProvider())
-    started_jobs: list[str] = []
     selection = InstallationBindingSelection(execution_environment=None)
 
     async def start_installation_job() -> None:
-        bindings = mint_installation_bindings(selection)
-        started_jobs.append(bindings.execution_environment.adapter_identity)
+        mint_installation_bindings(selection)
         await provider.create_workspace(object())
 
     with pytest.raises(UnboundSlotError) as exc_info:
@@ -52,5 +52,4 @@ async def test_missing_required_binding_fails_at_mint_before_any_job_starts() ->
     assert error.requirement == requirement.requirement
     assert SLOT_EXECUTION_ENVIRONMENT in str(error)
     assert requirement.requirement in str(error)
-    assert not started_jobs
     assert not cast("_RecordingProvider", provider).job_calls

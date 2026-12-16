@@ -32,8 +32,9 @@ from farna.api.team_scope import (
 from farna.auth.dependencies import get_current_tenant_user
 from farna.auth.jwt import TenantPrincipal
 from farna.composition_root import (
+    InstallationBindingSelection,
     execution_environment_refusal_message,
-    require_execution_environment_binding,
+    mint_installation_bindings,
 )
 from farna.core.air_gap import (
     air_gap_provider_type_filter,
@@ -1019,7 +1020,7 @@ async def _sandbox_test_stream(profile: EnvironmentProfile) -> AsyncIterator[str
             return
 
         try:
-            require_execution_environment_binding(provider)
+            mint_installation_bindings(InstallationBindingSelection(execution_environment=provider))
         except BindingRefusedError as exc:
             yield _sse_event("failed", execution_environment_refusal_message(exc.decision))
             return
