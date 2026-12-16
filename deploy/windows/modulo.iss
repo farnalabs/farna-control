@@ -181,14 +181,22 @@ Filename: "{app}\bin\modulo.exe"; Parameters: "start"; Description: "Start Farna
 
 ; FAR-3121 / ADR 031 Decision 6: uninstall PRESERVES the runtime data directory.
 ; Since the per-user install (FAR-3121) the data dir is %LOCALAPPDATA%\Farna
-; Control\data - a CHILD of {app} - so a broad "{app}" UninstallDelete would
-; delete the runtime database and config on uninstall. Inno Setup's normal
-; uninstall already removes only the files it installed and leaves untracked
-; data in place, so this section deliberately declares no entries. Do NOT add a
-; filesandordirs entry for "{app}" or "{app}\data"; the installer test
-; (test_install_per_user_far3121.py) fails if either reappears.
+; Control\data - a CHILD of {app}. The program trees under {app} are removed
+; explicitly here because the runtime generates untracked files inside them
+; (.pyc bytecode caches under backend\ and runtime\), which Inno Setup otherwise
+; leaves behind, and the launcher's data.lock at the app root is also untracked
+; (FAR-3452). Because those entries are children of {app} and {app}\data is
+; never named, the data directory survives. Do NOT add a filesandordirs entry
+; for "{app}" or any entry naming "{app}\data"; the installer tests
+; (test_install_per_user_far3121.py) fail if either reappears.
 [UninstallDelete]
-; (intentionally empty: the data directory under {app}\data must survive)
+Type: filesandordirs; Name: "{app}\backend"
+Type: filesandordirs; Name: "{app}\runtime"
+Type: filesandordirs; Name: "{app}\frontend-dist"
+Type: filesandordirs; Name: "{app}\lib"
+Type: filesandordirs; Name: "{app}\share"
+Type: filesandordirs; Name: "{app}\bin"
+Type: files; Name: "{app}\data.lock"
 
 [Code]
 const

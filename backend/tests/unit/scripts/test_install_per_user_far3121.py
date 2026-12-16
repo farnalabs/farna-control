@@ -37,8 +37,7 @@ def _kv_section_entries(source: str, section: str) -> list[dict[str, str]]:
     """Return the ``Key: Value; Key: Value`` entries declared in ``[section]``.
 
     Comment lines (leading ``;``) and blank lines are skipped, so a
-    comment-only section parses as an empty list - which is the correct reading
-    of a ``[UninstallDelete]`` block that deliberately declares no entries.
+    comment-only section parses as an empty list.
     This is distinct from the raw-line ``_section_entries`` helper in
     ``test_windows_installer_service.py``: it folds each ``Key: Value;`` entry
     into a dict keyed by the lowercased key.
@@ -130,6 +129,34 @@ def test_uninstall_never_names_the_data_directory(installer_source: str) -> None
         name = entry.get("name", "").rstrip("\\")
         assert name != data_path, f"an [UninstallDelete] entry names the runtime data directory {data_path}"
         assert not name.startswith(data_path + "\\"), f"an [UninstallDelete] entry deletes inside the runtime data directory {data_path}: {name}"
+
+
+def test_uninstall_removes_generated_program_trees_and_lock_file(installer_source: str) -> None:
+    # FAR-3452: the runtime generates untracked files inside the installed
+    # program trees (.pyc bytecode caches under backend\ and runtime\, plus the
+    # launcher's data.lock at the app root), so Inno Setup's normal uninstall
+    # leaves the directories non-empty (error 145) unless [UninstallDelete]
+    # removes those children explicitly. The data directory under {app}\data is
+    # a sibling child of {app} and is never named, so it survives.
+    entries = _kv_section_entries(installer_source, "UninstallDelete")
+    by_type: dict[str, set[str]] = {}
+    for entry in entries:
+        entry_type = entry.get("type", "").lower()
+        by_type.setdefault(entry_type, set()).add(entry.get("name", ""))
+
+    expected_trees = {
+        "{app}\\backend",
+        "{app}\\runtime",
+        "{app}\\frontend-dist",
+        "{app}\\lib",
+        "{app}\\share",
+        "{app}\\bin",
+    }
+    assert by_type.get("filesandordirs", set()) == expected_trees
+    assert by_type.get("files", set()) == {"{app}\\data.lock"}
+    for name in by_type.get("filesandordirs", set()):
+        assert name != "{app}"
+        assert name != "{app}\\data"
 
 
 def test_installer_shortcuts_start_the_launcher(installer_source: str) -> None:
