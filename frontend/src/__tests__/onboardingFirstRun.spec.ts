@@ -14,6 +14,7 @@ vi.mock('../lib/api/client', () => ({
 }))
 
 import { useFirstRunOnboardingStore } from '../stores/onboardingFirstRun'
+import { setDemoSession } from '../lib/api/auth'
 
 function tokenFor(role: string): string {
   return `x.${btoa(JSON.stringify({ sub: 'user-1', org_role: role, is_system_admin: false }))}.y`
@@ -98,7 +99,7 @@ describe('useFirstRunOnboardingStore - auto-open decision', () => {
   })
 
   it('does not auto-open in a demo session', async () => {
-    localStorage.setItem('modulo_demo_session', '1')
+    setDemoSession(true)
     getMock.mockResolvedValue({ data: readiness(), error: undefined })
     const store = useFirstRunOnboardingStore()
     await store.load()

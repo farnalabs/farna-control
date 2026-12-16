@@ -19,9 +19,9 @@
       <h3 id="first-run-wizard-model-heading" class="text-sm font-semibold">{{ $t('components.onboarding.FirstRunWizard.model_heading') }}</h3>
       <p v-if="presetsError" class="text-sm text-destructive" data-testid="first-run-wizard-presets-error">
         {{ presetsError }}
-        <button type="button" class="ml-2 underline" data-testid="first-run-wizard-presets-retry" @click="() => void loadPresets()">
+        <Button variant="link" size="sm" class="ml-2 underline" data-testid="first-run-wizard-presets-retry" @click="() => void loadPresets()">
           {{ $t('components.onboarding.FirstRunWizard.retry') }}
-        </button>
+        </Button>
       </p>
       <ModelBackendFormFields
         :form-data="formData"

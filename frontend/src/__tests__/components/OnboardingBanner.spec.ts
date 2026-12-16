@@ -77,7 +77,7 @@ describe('OnboardingBanner', () => {
 
   it('stays hidden while the first-run wizard owns the onboarding decision', async () => {
     vi.mocked(getAccessToken).mockReturnValue(
-      `x.${btoa(JSON.stringify({ sub: 'admin@modulo.run', org_role: 'admin', is_system_admin: false }))}.y`,
+      `x.${btoa(JSON.stringify({ sub: 'admin@farna.test', org_role: 'admin', is_system_admin: false }))}.y`,
     )
     const store = useOnboardingStore()
     store.ready = true

@@ -33,7 +33,7 @@ const RouterLinkStub = {
 }
 
 function tokenFor(role: string): string {
-  return `x.${btoa(JSON.stringify({ sub: 'admin@modulo.run', org_role: role, is_system_admin: false }))}.y`
+  return `x.${btoa(JSON.stringify({ sub: 'admin@farna.test', org_role: role, is_system_admin: false }))}.y`
 }
 
 function readyReadiness(over: Record<string, unknown> = {}) {

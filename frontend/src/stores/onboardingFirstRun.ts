@@ -30,7 +30,7 @@ export const useFirstRunOnboardingStore = defineStore('onboardingFirstRun', () =
   const shouldShowWizard = computed(() => {
     if (!loaded.value || dismissedLocally.value) return false
     const current = readiness.value
-    if (!current || current.should_show !== true || current.dismissed === true) return false
+    if (current?.should_show !== true || current?.dismissed === true) return false
     if (isDemoSession()) return false
     return isOperator.value
   })

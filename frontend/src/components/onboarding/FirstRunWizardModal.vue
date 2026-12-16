@@ -1,5 +1,5 @@
 <template>
-  <Dialog
+  <ModalDialog
     v-model:visible="visible"
     :id="dialogId"
     :modal="true"
@@ -12,31 +12,30 @@
     data-testid="first-run-wizard-dialog"
   >
     <template #header>
-      <div class="flex w-full items-start justify-between gap-3">
-        <div>
-          <h2
-            :id="`${dialogId}_header`"
-            ref="headingRef"
-            tabindex="-1"
-            class="text-lg font-semibold outline-none"
-            data-testid="first-run-wizard-heading"
+      <CardHeader
+        :id="`${dialogId}_header`"
+        ref="headingRef"
+        :title="headingText"
+        :description="screen === 'action' ? $t('components.onboarding.FirstRunWizard.subtitle') : undefined"
+        heading-level="h2"
+        class="w-full outline-none"
+        data-testid="first-run-wizard-heading"
+        tabindex="-1"
+      >
+        <template #actions>
+          <Button
+            variant="secondary-text"
+            size="sm"
+            type="button"
+            :disabled="closeBlocked"
+            :aria-label="$t('common.close')"
+            data-testid="first-run-wizard-close"
+            @click="requestClose"
           >
-            {{ headingText }}
-          </h2>
-          <p v-if="screen === 'action'" class="mt-0.5 text-sm text-muted-foreground">{{ $t('components.onboarding.FirstRunWizard.subtitle') }}</p>
-        </div>
-        <Button
-          variant="secondary-text"
-          size="sm"
-          type="button"
-          :disabled="closeBlocked"
-          :aria-label="$t('common.close')"
-          data-testid="first-run-wizard-close"
-          @click="requestClose"
-        >
-          {{ $t('common.close') }}
-        </Button>
-      </div>
+            {{ $t('common.close') }}
+          </Button>
+        </template>
+      </CardHeader>
     </template>
 
     <div v-if="store.open" class="first-run-wizard-content space-y-4">
@@ -77,14 +76,15 @@
         @navigate="handleNavigate"
       />
     </div>
-  </Dialog>
+  </ModalDialog>
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, useId, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, useId, watch, type ComponentPublicInstance } from 'vue'
 import { useI18n } from 'vue-i18n'
-import Dialog from 'primevue/dialog'
 import Button from '../ui/Button.vue'
+import CardHeader from '../ui/CardHeader.vue'
+import ModalDialog from '../shared/ModalDialog.vue'
 import FirstRunWizardActionScreen from './FirstRunWizardActionScreen.vue'
 import FirstRunWizardResultScreen from './FirstRunWizardResultScreen.vue'
 import { useFirstRun } from '../../composables/useFirstRun'
@@ -122,7 +122,7 @@ const formSaving = ref(false)
 const actionError = ref<string | null>(null)
 const politeStatus = ref('')
 const assertiveError = ref('')
-const headingRef = ref<HTMLElement | null>(null)
+const headingRef = ref<ComponentPublicInstance | null>(null)
 let previousFocus: HTMLElement | null = null
 
 const screen = computed<'action' | 'result'>(() => (started.value ? 'result' : 'action'))
@@ -146,6 +146,11 @@ const visible = computed({
     requestClose()
   },
 })
+
+function focusHeading(): void {
+  const element = headingRef.value?.$el as HTMLElement | undefined
+  element?.focus()
+}
 
 function requestClose(): void {
   if (closeBlocked.value) return
@@ -239,7 +244,7 @@ watch(
       actionError.value = null
       spec.value = t('components.onboarding.FirstRunWizard.default_spec')
       await nextTick()
-      headingRef.value?.focus()
+      focusHeading()
       return
     }
     reset()
@@ -256,7 +261,7 @@ watch(
 watch(screen, async (next, previous) => {
   if (!store.open || next === previous) return
   await nextTick()
-  headingRef.value?.focus()
+  focusHeading()
 })
 
 watch(

@@ -16,6 +16,7 @@ vi.mock('../../lib/api/client', () => ({
 
 import FirstRunWizardModal from '../../components/onboarding/FirstRunWizardModal.vue'
 import { useFirstRunOnboardingStore } from '../../stores/onboardingFirstRun'
+import { setDemoSession } from '../../lib/api/auth'
 
 const RouterLinkStub = {
   name: 'RouterLink',
@@ -25,7 +26,7 @@ const RouterLinkStub = {
 }
 
 function tokenFor(role: string): string {
-  return `x.${btoa(JSON.stringify({ sub: 'admin@modulo.run', org_role: role, is_system_admin: false }))}.y`
+  return `x.${btoa(JSON.stringify({ sub: 'admin@farna.test', org_role: role, is_system_admin: false }))}.y`
 }
 
 const presetsResponse = {
@@ -572,7 +573,7 @@ describe('FirstRunWizardModal - lifecycle', () => {
   })
 
   it('does not auto-open in a demo session', async () => {
-    localStorage.setItem('modulo_demo_session', '1')
+    setDemoSession(true)
     const wrapper = mountShell()
     await settle(5)
     expect(maybeEl('[role="dialog"]')).toBeNull()
