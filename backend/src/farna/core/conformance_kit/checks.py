@@ -31,63 +31,110 @@ from farna.core.conformance_kit.errors import ConformanceKitComponentError
 def canonical_diff(expected: Any, actual: Any, path: str = "") -> tuple[str, ...]:
     """Return path-qualified differences between two canonical JSON shapes."""
     if isinstance(expected, dict) and isinstance(actual, dict):
-        diagnostics: list[str] = []
-        for key in sorted(set(expected) | set(actual)):
-            child_path = f"{path}.{key}" if path else str(key)
-            if key not in expected:
-                diagnostics.append(f"{child_path}: unexpected value {actual[key]!r}")
-            elif key not in actual:
-                diagnostics.append(f"{child_path}: missing value (expected {expected[key]!r})")
-            else:
-                diagnostics.extend(canonical_diff(expected[key], actual[key], child_path))
-        return tuple(diagnostics)
+        return _canonical_mapping_diff(expected, actual, path)
     if isinstance(expected, list) and isinstance(actual, list):
-        diagnostics = []
-        if len(expected) != len(actual):
-            prefix = f"{path}: " if path else ""
-            diagnostics.append(f"{prefix}expected {len(expected)} items, got {len(actual)}")
-        for index in range(min(len(expected), len(actual))):
-            diagnostics.extend(canonical_diff(expected[index], actual[index], f"{path}[{index}]"))
-        return tuple(diagnostics)
+        return _canonical_sequence_diff(expected, actual, path)
     if expected != actual:
         prefix = f"{path}: " if path else ""
         return (f"{prefix}expected {expected!r}, got {actual!r}",)
     return ()
 
 
+def _canonical_mapping_diff(
+    expected: dict[Any, Any],
+    actual: dict[Any, Any],
+    path: str,
+) -> tuple[str, ...]:
+    diagnostics: list[str] = []
+    for key in sorted(set(expected) | set(actual)):
+        child_path = f"{path}.{key}" if path else str(key)
+        if key not in expected:
+            diagnostics.append(f"{child_path}: unexpected value {actual[key]!r}")
+        elif key not in actual:
+            diagnostics.append(f"{child_path}: missing value (expected {expected[key]!r})")
+        else:
+            diagnostics.extend(canonical_diff(expected[key], actual[key], child_path))
+    return tuple(diagnostics)
+
+
+def _canonical_sequence_diff(
+    expected: list[Any],
+    actual: list[Any],
+    path: str,
+) -> tuple[str, ...]:
+    diagnostics: list[str] = []
+    if len(expected) != len(actual):
+        prefix = f"{path}: " if path else ""
+        diagnostics.append(f"{prefix}expected {len(expected)} items, got {len(actual)}")
+    for index in range(min(len(expected), len(actual))):
+        diagnostics.extend(canonical_diff(expected[index], actual[index], f"{path}[{index}]"))
+    return tuple(diagnostics)
+
+
 def _present(value: str | None) -> bool:
     return value is not None and bool(value.strip())
+
+
+def _provenance_error(field: str, detail: str) -> tuple[str, ...]:
+    return (f"provenance_table[{field}]: {detail}",)
+
+
+def _validate_derived_provenance(
+    field: str,
+    method: str | None,
+    author: str | None,
+    reason: str | None,
+) -> tuple[str, ...]:
+    if not _present(method):
+        return _provenance_error(field, "derived provenance requires method")
+    if _present(author) or _present(reason):
+        return _provenance_error(field, "derived provenance must not carry author or reason")
+    return ()
+
+
+def _validate_reported_provenance(
+    field: str,
+    method: str | None,
+    author: str | None,
+    reason: str | None,
+) -> tuple[str, ...]:
+    if not _present(author):
+        return _provenance_error(field, "reported provenance requires author")
+    if _present(method) or _present(reason):
+        return _provenance_error(field, "reported provenance must not carry method or reason")
+    return ()
+
+
+def _validate_unavailable_provenance(
+    field: str,
+    method: str | None,
+    author: str | None,
+    reason: str | None,
+) -> tuple[str, ...]:
+    if not _present(reason):
+        return _provenance_error(field, "unavailable provenance requires reason")
+    if _present(method) or _present(author):
+        return _provenance_error(field, "unavailable provenance must not carry method or author")
+    return ()
 
 
 def validate_provenance_record(record: FieldProvenance) -> tuple[str, ...]:
     """Validate one per-field provenance record without collapsing classes."""
     klass = record.provenance_class
     if not isinstance(klass, ProvenanceClass):
-        return (f"provenance_table[{record.field}]: unknown provenance class {klass!r}",)
+        return _provenance_error(record.field, f"unknown provenance class {klass!r}")
     method = record.method
     author = record.author
     reason = record.reason
     if klass is ProvenanceClass.OBSERVED:
         if _present(method) or _present(author) or _present(reason):
-            return (f"provenance_table[{record.field}]: observed provenance must not carry method, author or reason",)
+            return _provenance_error(record.field, "observed provenance must not carry method, author or reason")
         return ()
     if klass is ProvenanceClass.DERIVED:
-        if not _present(method):
-            return (f"provenance_table[{record.field}]: derived provenance requires method",)
-        if _present(author) or _present(reason):
-            return (f"provenance_table[{record.field}]: derived provenance must not carry author or reason",)
-        return ()
+        return _validate_derived_provenance(record.field, method, author, reason)
     if klass is ProvenanceClass.REPORTED:
-        if not _present(author):
-            return (f"provenance_table[{record.field}]: reported provenance requires author",)
-        if _present(method) or _present(reason):
-            return (f"provenance_table[{record.field}]: reported provenance must not carry method or reason",)
-        return ()
-    if not _present(reason):
-        return (f"provenance_table[{record.field}]: unavailable provenance requires reason",)
-    if _present(method) or _present(author):
-        return (f"provenance_table[{record.field}]: unavailable provenance must not carry method or author",)
-    return ()
+        return _validate_reported_provenance(record.field, method, author, reason)
+    return _validate_unavailable_provenance(record.field, method, author, reason)
 
 
 def check_capability_probe(adapter: AdapterUnderTest) -> tuple[str, ...]:
@@ -159,29 +206,50 @@ def check_edge_battery(adapter: AdapterUnderTest) -> tuple[str, ...]:
     """Run every edge battery scenario and require safe boundary behaviour."""
     diagnostics: list[str] = []
     for scenario in EdgeScenario:
-        try:
-            outcome = adapter.edge_outcome(scenario)
-        except Exception as exc:
-            diagnostics.append(f"edge_battery[{scenario.value}]: adapter raised {type(exc).__name__}: {exc}")
-            continue
-        if not isinstance(outcome, EdgeOutcome):
-            diagnostics.append(f"edge_battery[{scenario.value}]: outcome is not an EdgeOutcome ({type(outcome).__name__})")
-            continue
-        if scenario is EdgeScenario.EMPTY_INPUT:
-            if not _present(outcome.error_code):
-                diagnostics.append("edge_battery[empty_input]: empty input must fail closed with a named error")
-            elif outcome.external_writes != 0:
-                diagnostics.append("edge_battery[empty_input]: empty input must not perform external writes")
-        elif scenario is EdgeScenario.BOUNDARY_SIZE:
-            if _present(outcome.error_code):
-                diagnostics.append(f"edge_battery[boundary_size]: boundary size rejected with {outcome.error_code!r}")
-            elif outcome.external_writes > 1:
-                diagnostics.append("edge_battery[boundary_size]: boundary size duplicated an external write")
-        elif not _present(outcome.idempotency_key):
-            diagnostics.append(f"edge_battery[{scenario.value}]: requires an idempotency key")
-        elif outcome.external_writes > 1:
-            diagnostics.append(f"edge_battery[{scenario.value}]: duplicated an external write")
+        diagnostics.extend(_edge_scenario_diagnostics(adapter, scenario))
     return tuple(diagnostics)
+
+
+def _edge_diagnostic(scenario: EdgeScenario, message: str) -> tuple[str, ...]:
+    return (f"edge_battery[{scenario.value}]: {message}",)
+
+
+def _empty_input_diagnostics(scenario: EdgeScenario, outcome: EdgeOutcome) -> tuple[str, ...]:
+    if not _present(outcome.error_code):
+        return _edge_diagnostic(scenario, "empty input must fail closed with a named error")
+    if outcome.external_writes != 0:
+        return _edge_diagnostic(scenario, "empty input must not perform external writes")
+    return ()
+
+
+def _boundary_size_diagnostics(scenario: EdgeScenario, outcome: EdgeOutcome) -> tuple[str, ...]:
+    if _present(outcome.error_code):
+        return _edge_diagnostic(scenario, f"boundary size rejected with {outcome.error_code!r}")
+    if outcome.external_writes > 1:
+        return _edge_diagnostic(scenario, "boundary size duplicated an external write")
+    return ()
+
+
+def _idempotency_diagnostics(scenario: EdgeScenario, outcome: EdgeOutcome) -> tuple[str, ...]:
+    if not _present(outcome.idempotency_key):
+        return _edge_diagnostic(scenario, "requires an idempotency key")
+    if outcome.external_writes > 1:
+        return _edge_diagnostic(scenario, "duplicated an external write")
+    return ()
+
+
+def _edge_scenario_diagnostics(adapter: AdapterUnderTest, scenario: EdgeScenario) -> tuple[str, ...]:
+    try:
+        outcome = adapter.edge_outcome(scenario)
+    except Exception as exc:
+        return _edge_diagnostic(scenario, f"adapter raised {type(exc).__name__}: {exc}")
+    if not isinstance(outcome, EdgeOutcome):
+        return _edge_diagnostic(scenario, f"outcome is not an EdgeOutcome ({type(outcome).__name__})")
+    if scenario is EdgeScenario.EMPTY_INPUT:
+        return _empty_input_diagnostics(scenario, outcome)
+    if scenario is EdgeScenario.BOUNDARY_SIZE:
+        return _boundary_size_diagnostics(scenario, outcome)
+    return _idempotency_diagnostics(scenario, outcome)
 
 
 def _canonical_json(value: Any) -> str:
@@ -196,37 +264,50 @@ def check_captured_wire_fixtures(adapter: AdapterUnderTest) -> tuple[str, ...]:
     diagnostics: list[str] = []
     seen: set[str] = set()
     for fixture in fixtures:
-        if not isinstance(fixture, WireFixture):
-            diagnostics.append(f"captured_wire_fixtures: entry is not a WireFixture ({type(fixture).__name__})")
-            continue
-        if not fixture.name.strip():
-            diagnostics.append("captured_wire_fixtures: fixture name must not be blank")
-            continue
-        if fixture.name in seen:
-            diagnostics.append(f"captured_wire_fixtures[{fixture.name}]: duplicate fixture name")
-            continue
-        seen.add(fixture.name)
-        try:
-            first = adapter.replay_wire_fixture(fixture)
-            second = adapter.replay_wire_fixture(fixture)
-        except Exception as exc:
-            diagnostics.append(f"captured_wire_fixtures[{fixture.name}]: replay raised {type(exc).__name__}: {exc}")
-            continue
-        if not isinstance(first, WireReplayResult) or not isinstance(second, WireReplayResult):
-            diagnostics.append(f"captured_wire_fixtures[{fixture.name}]: replay did not return WireReplayResult")
-            continue
-        expected_request = _canonical_json(fixture.request)
-        expected_response = _canonical_json(fixture.response)
-        first_request = _canonical_json(first.request)
-        first_response = _canonical_json(first.response)
-        second_request = _canonical_json(second.request)
-        second_response = _canonical_json(second.response)
-        if first_request != expected_request:
-            diagnostics.append(f"captured_wire_fixtures[{fixture.name}]: request shape drifted from captured wire")
-        if first_response != expected_response:
-            diagnostics.append(f"captured_wire_fixtures[{fixture.name}]: response shape drifted from captured wire")
-        if first_request != second_request or first_response != second_response:
-            diagnostics.append(f"captured_wire_fixtures[{fixture.name}]: replay was not deterministic")
+        diagnostics.extend(_wire_fixture_diagnostics(adapter, fixture, seen))
+    return tuple(diagnostics)
+
+
+def _wire_fixture_diagnostics(
+    adapter: AdapterUnderTest,
+    fixture: WireFixture,
+    seen: set[str],
+) -> tuple[str, ...]:
+    if not isinstance(fixture, WireFixture):
+        return (f"captured_wire_fixtures: entry is not a WireFixture ({type(fixture).__name__})",)
+    if not fixture.name.strip():
+        return ("captured_wire_fixtures: fixture name must not be blank",)
+    if fixture.name in seen:
+        return (f"captured_wire_fixtures[{fixture.name}]: duplicate fixture name",)
+    seen.add(fixture.name)
+    try:
+        first = adapter.replay_wire_fixture(fixture)
+        second = adapter.replay_wire_fixture(fixture)
+    except Exception as exc:
+        return (f"captured_wire_fixtures[{fixture.name}]: replay raised {type(exc).__name__}: {exc}",)
+    if not isinstance(first, WireReplayResult) or not isinstance(second, WireReplayResult):
+        return (f"captured_wire_fixtures[{fixture.name}]: replay did not return WireReplayResult",)
+    return _wire_replay_diagnostics(fixture, first, second)
+
+
+def _wire_replay_diagnostics(
+    fixture: WireFixture,
+    first: WireReplayResult,
+    second: WireReplayResult,
+) -> tuple[str, ...]:
+    diagnostics: list[str] = []
+    expected_request = _canonical_json(fixture.request)
+    expected_response = _canonical_json(fixture.response)
+    first_request = _canonical_json(first.request)
+    first_response = _canonical_json(first.response)
+    second_request = _canonical_json(second.request)
+    second_response = _canonical_json(second.response)
+    if first_request != expected_request:
+        diagnostics.append(f"captured_wire_fixtures[{fixture.name}]: request shape drifted from captured wire")
+    if first_response != expected_response:
+        diagnostics.append(f"captured_wire_fixtures[{fixture.name}]: response shape drifted from captured wire")
+    if first_request != second_request or first_response != second_response:
+        diagnostics.append(f"captured_wire_fixtures[{fixture.name}]: replay was not deterministic")
     return tuple(diagnostics)
 
 
