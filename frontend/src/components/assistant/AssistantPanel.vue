@@ -58,10 +58,7 @@
           data-testid="assistant-new-conversation"
         >
           <template #icon>
-            <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true" focusable="false">
-              <line x1="12" y1="5" x2="12" y2="19" />
-              <line x1="5" y1="12" x2="19" y2="12" />
-            </svg>
+            <Plus class="h-3.5 w-3.5" aria-hidden="true" />
           </template>
         </Button>
 
@@ -226,6 +223,7 @@
 
 <script setup lang="ts">
 import { ref, computed, watch, nextTick, onMounted, onUnmounted } from "vue";
+import { Plus } from "@lucide/vue";
 import { shortId } from "@/utils/format";
 import { useAssistantStore } from "@/composables/useAssistantStore";
 import { useAssistantContext } from "@/composables/useAssistantContext";

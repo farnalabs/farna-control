@@ -1,4 +1,5 @@
 <template>
+  <!-- FAR-3440: retained unmounted with its spec pending a separate cleanup; see docs/product-map/configure/assistant.md. -->
   <div class="assistant-sessions">
     <div class="flex items-center justify-between p-3 border-b">
       <h3
@@ -95,7 +96,6 @@
   </div>
 </template>
 
-// Kept for a future reintroduction of the conversation history drawer; the simplified assistant UI no longer mounts it.
 <script setup lang="ts">
 import { shortId } from "@/utils/format";
 import { useAssistantStore } from "@/composables/useAssistantStore";

@@ -1,4 +1,5 @@
 <template>
+  <!-- FAR-3440: retained unmounted with its spec pending a separate cleanup; see docs/product-map/configure/assistant.md. -->
   <div class="assistant-skills flex flex-col flex-1 overflow-hidden">
     <div class="flex items-center justify-between p-3 border-b">
       <h3
@@ -143,7 +144,6 @@
   </div>
 </template>
 
-// Kept for a future reintroduction of the skills panel; the simplified assistant UI no longer mounts it.
 <script setup lang="ts">
 import { ref, onMounted } from "vue";
 import { api } from "@/lib/api/client";

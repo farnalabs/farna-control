@@ -182,17 +182,19 @@ describe('AssistantPanel', () => {
     expect(store.panelState).toBe('docked')
   })
 
-  it('handles a failed new conversation without an unhandled rejection', async () => {
+  it('logs an error when creating a new conversation rejects', async () => {
     const wrapper = await mountPanelOpen('docked')
     const store = useAssistantStore()
-    vi.spyOn(store, 'createSession').mockRejectedValue(new Error('boom'))
-    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
-
-    await wrapper.find('[data-testid="assistant-new-conversation"]').trigger('click')
+    const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const createSession = vi.spyOn(store, 'createSession').mockRejectedValueOnce(new Error('session failed'))
+    const button = wrapper.find('[data-testid="assistant-new-conversation"]')
+    await button.trigger('click')
     await flushPromises()
-
-    expect(errorSpy).toHaveBeenCalled()
-    errorSpy.mockRestore()
+    expect(createSession).toHaveBeenCalledTimes(1)
+    expect(consoleError).toHaveBeenCalledWith('Failed to create session:', expect.any(Error))
+    expect(store.activeSessionId).toBe('sess-1')
+    consoleError.mockRestore()
+    createSession.mockRestore()
   })
 
   it('docks a floating panel and undocks a docked panel', async () => {

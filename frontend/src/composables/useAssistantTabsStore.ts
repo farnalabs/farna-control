@@ -1,4 +1,4 @@
-// Kept for a future reintroduction of session tabs; the simplified assistant UI no longer mounts it.
+// FAR-3440: retained unmounted with its spec pending a separate cleanup; see docs/product-map/configure/assistant.md.
 import { defineStore } from 'pinia'
 import { computed, watch } from 'vue'
 import { useStorage } from '@vueuse/core'

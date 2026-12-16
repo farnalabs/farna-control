@@ -416,7 +416,7 @@ async def _get_owned_session(
 
 
 def _get_all_tool_definitions() -> list[dict[str, Any]]:
-    """Return MCP definitions that are safe to advertise to the LLM."""
+    """Return MCP tool definitions that are safe to advertise to the LLM."""
     return [tool for tool in get_mcp_tool_definitions() if tool.get("function", {}).get("name") not in REMOVED_TOOL_NAMES]
 
 

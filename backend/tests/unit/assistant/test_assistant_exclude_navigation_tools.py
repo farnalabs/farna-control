@@ -205,6 +205,7 @@ def test_get_all_tool_definitions_returns_only_mcp_tools() -> None:
     mcp_tools = [
         {"type": "function", "function": {"name": "list_pipelines", "parameters": {}}},
         {"type": "function", "function": {"name": "wait", "parameters": {}}},
+        {"type": "function", "function": {"name": "click", "parameters": {}}},
         {"type": "function", "function": {"name": "search_documentation", "parameters": {}}},
     ]
     with patch("farna.api.routes.assistant.get_mcp_tool_definitions", return_value=mcp_tools):

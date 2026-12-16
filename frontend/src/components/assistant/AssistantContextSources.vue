@@ -1,4 +1,5 @@
 <template>
+  <!-- FAR-3440: retained unmounted with its spec pending a separate cleanup; see docs/product-map/configure/assistant.md. -->
   <div class="assistant-cs flex flex-col flex-1 overflow-hidden">
     <div class="p-3 border-b">
       <h3 class="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
@@ -91,7 +92,6 @@
   </div>
 </template>
 
-// Kept for a future reintroduction of context-source management; the simplified assistant UI no longer mounts it.
 <script setup lang="ts">
 import { computed, ref, onMounted } from "vue";
 import { useI18n } from "vue-i18n";
