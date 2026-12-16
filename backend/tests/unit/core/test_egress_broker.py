@@ -527,6 +527,39 @@ class TestResolveBrokerBaseUrl:
         assert resolved == "http://localhost:8000"
         assert "egress_broker.unreachable_public_url" in caplog.messages
 
+    def test_loopback_public_url_is_kept_for_other_providers(self, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture) -> None:
+        import logging
+        from types import SimpleNamespace
+
+        from farna.core import egress_broker as module
+
+        monkeypatch.setattr("farna.settings.get_settings", lambda: SimpleNamespace(egress_broker_url="", public_url="http://localhost:8000"))
+        with caplog.at_level(logging.WARNING, logger="farna.core.egress_broker"):
+            resolved = module.resolve_egress_broker_base_url("filesystem")
+        assert resolved == "http://localhost:8000"
+        assert "egress_broker.unreachable_public_url" not in caplog.messages
+
+    def test_remote_public_url_is_kept_for_docker(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        from types import SimpleNamespace
+
+        from farna.core import egress_broker as module
+
+        monkeypatch.setattr("farna.settings.get_settings", lambda: SimpleNamespace(egress_broker_url="", public_url="https://control.example.com/"))
+        assert module.resolve_egress_broker_base_url("runner_docker") == "https://control.example.com"
+
+    def test_settings_failure_falls_back_to_env_and_default(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        from farna.core import egress_broker as module
+
+        def raise_unavailable() -> None:
+            raise RuntimeError("settings unavailable")
+
+        monkeypatch.setattr("farna.settings.get_settings", raise_unavailable)
+        monkeypatch.setenv("FARNA_CONTROL_PUBLIC_URL", "https://env.example.com/")
+        assert module.resolve_egress_broker_base_url("e2b") == "https://env.example.com"
+
+        monkeypatch.delenv("FARNA_CONTROL_PUBLIC_URL")
+        assert module.resolve_egress_broker_base_url("filesystem") == "http://localhost:8000"
+
 
 class TestBrokerUnavailable:
     def test_blank_signing_key_raises_unavailable(self) -> None:

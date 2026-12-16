@@ -108,10 +108,7 @@ class TestEgressMetricsRecords:
         meter.create_counter.side_effect = mk_counter
         with patch.object(egress_metrics, "_get_meter", return_value=meter):
             egress_metrics.record_broker_token_denied("expired")
-        assert len(created) == 3
-        assert created[-1] == "farna_egress_broker_token_denied_total"
-        assert egress_metrics._pinned_total is not None
-        assert egress_metrics._rejected_total is not None
+        assert created == [egress_metrics.PINNED_COUNTER_NAME, egress_metrics.REJECTED_COUNTER_NAME, egress_metrics.BROKER_TOKEN_DENIED_COUNTER_NAME]
         assert egress_metrics._broker_token_denied_total is None
 
     def test_noop_when_no_meter_provider(self) -> None:

@@ -64,6 +64,10 @@ _REASONS = frozenset(
 # explicit type (see the per-connector staged rollout in docs/architecture.md).
 DEFAULT_CONNECTOR_TYPE = "unknown"
 
+PINNED_COUNTER_NAME = "modulo_egress_pinned_total"
+REJECTED_COUNTER_NAME = "modulo_egress_rejected_total"
+BROKER_TOKEN_DENIED_COUNTER_NAME = "farna_egress_broker_token_denied_total"
+
 # Module-level handles — initialised once by _init().
 _pinned_total: Any = None
 _rejected_total: Any = None
@@ -94,7 +98,7 @@ def _init() -> None:
 
     try:
         _pinned_total = meter.create_counter(
-            name="modulo_egress_pinned_total",
+            name=PINNED_COUNTER_NAME,
             description="Total pinned egress clients/transports built, labelled by destination host and connector type",
             unit="1",
         )
@@ -103,7 +107,7 @@ def _init() -> None:
 
     try:
         _rejected_total = meter.create_counter(
-            name="modulo_egress_rejected_total",
+            name=REJECTED_COUNTER_NAME,
             description="Total egress requests rejected by the SSRF guard, labelled by host, connector type and reason",
             unit="1",
         )
@@ -112,7 +116,7 @@ def _init() -> None:
 
     try:
         _broker_token_denied_total = meter.create_counter(
-            name="farna_egress_broker_token_denied_total",
+            name=BROKER_TOKEN_DENIED_COUNTER_NAME,
             description="Total egress broker tokens denied by run scope, audience or expiry checks, labelled by reason",
             unit="1",
         )

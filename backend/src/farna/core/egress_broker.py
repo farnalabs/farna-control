@@ -24,7 +24,7 @@ from collections import deque
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
-from typing import Any, cast
+from typing import Any, NoReturn, cast
 from urllib.parse import quote, urlsplit, urlunsplit
 
 from cryptography.fernet import Fernet, InvalidToken
@@ -237,6 +237,30 @@ def _hash_token(token: str) -> str:
     return hashlib.sha256(token.encode("utf-8")).hexdigest()
 
 
+def _valid_host_credentials(host_credentials_expected: Any, raw_host_credentials: Any) -> bool:
+    if host_credentials_expected is True:
+        if not isinstance(raw_host_credentials, Mapping) or not raw_host_credentials:
+            return False
+        return not any(not isinstance(key, str) or not isinstance(value, str) for key, value in raw_host_credentials.items())
+    return raw_host_credentials in (None, {})
+
+
+def _valid_token_claims(payload: Mapping[str, Any], *, token_id: Any, presented_run: str | None, presented_audience: str | None, issued_raw: Any, expires_raw: Any) -> bool:
+    host_credentials_expected = payload.get("hcr", False)
+    return (
+        payload.get("v") == _PAYLOAD_VERSION
+        and isinstance(token_id, str)
+        and presented_run is not None
+        and presented_audience is not None
+        and isinstance(host_credentials_expected, bool)
+        and _valid_host_credentials(host_credentials_expected, payload.get("hcred"))
+        and not isinstance(issued_raw, bool)
+        and isinstance(issued_raw, (int, float))
+        and not isinstance(expires_raw, bool)
+        and isinstance(expires_raw, (int, float))
+    )
+
+
 def resolve_egress_token_ttl(sandbox_timeout: int | None) -> int:
     """Return the token lifetime in seconds for a sandbox dispatch timeout."""
     if sandbox_timeout is None:
@@ -443,97 +467,77 @@ class EgressTokenBroker:
         current = _as_utc(now or self._clock())
         payload = self._decrypt_payload(token)
         if payload is None:
-            denial = self._record_denial(
+            self._deny(
                 reason=DENIAL_INVALID_TOKEN,
-                token=token if isinstance(token, str) else "",
-                expected_run_id=expected_run,
+                token=token,
+                expected_run=expected_run,
                 expected_audience=expected_audience,
-                presented_run_id=None,
+                presented_run=None,
                 presented_audience=None,
                 org_id=None,
                 occurred_at=current,
             )
-            raise EgressTokenDeniedError(denial)
         presented_run = payload.get("rid") if isinstance(payload.get("rid"), str) else None
         presented_audience = payload.get("aud") if isinstance(payload.get("aud"), str) else None
         org_raw = payload.get("org") if isinstance(payload.get("org"), str) else None
         token_id = payload.get("jti")
         issued_raw = payload.get("iat")
         expires_raw = payload.get("exp")
-        host_credentials_expected = payload.get("hcr", False)
-        raw_host_credentials = payload.get("hcred")
-        valid_host_credentials = False
-        if host_credentials_expected is True:
-            if isinstance(raw_host_credentials, Mapping) and raw_host_credentials:
-                valid_host_credentials = True
-                for key, value in raw_host_credentials.items():
-                    if not isinstance(key, str) or not isinstance(value, str):
-                        valid_host_credentials = False
-                        break
-        elif raw_host_credentials in (None, {}):
-            valid_host_credentials = True
-        valid_claims = (
-            payload.get("v") == _PAYLOAD_VERSION
-            and isinstance(token_id, str)
-            and presented_run is not None
-            and presented_audience is not None
-            and isinstance(host_credentials_expected, bool)
-            and valid_host_credentials
-            and not isinstance(issued_raw, bool)
-            and isinstance(issued_raw, (int, float))
-            and not isinstance(expires_raw, bool)
-            and isinstance(expires_raw, (int, float))
-        )
-        if not valid_claims:
-            denial = self._record_denial(
+        if not _valid_token_claims(
+            payload,
+            token_id=token_id,
+            presented_run=presented_run,
+            presented_audience=presented_audience,
+            issued_raw=issued_raw,
+            expires_raw=expires_raw,
+        ):
+            self._deny(
                 reason=DENIAL_INVALID_TOKEN,
-                token=token if isinstance(token, str) else "",
-                expected_run_id=expected_run,
+                token=token,
+                expected_run=expected_run,
                 expected_audience=expected_audience,
-                presented_run_id=presented_run,
+                presented_run=presented_run,
                 presented_audience=presented_audience,
                 org_id=org_raw,
                 occurred_at=current,
             )
-            raise EgressTokenDeniedError(denial)
         issued_at = datetime.fromtimestamp(float(cast("float", issued_raw)), tz=UTC)
         expires_at = datetime.fromtimestamp(float(cast("float", expires_raw)), tz=UTC)
         if current >= expires_at:
-            denial = self._record_denial(
+            self._deny(
                 reason=DENIAL_EXPIRED,
                 token=token,
-                expected_run_id=expected_run,
+                expected_run=expected_run,
                 expected_audience=expected_audience,
-                presented_run_id=presented_run,
+                presented_run=presented_run,
                 presented_audience=presented_audience,
                 org_id=org_raw,
                 occurred_at=current,
             )
-            raise EgressTokenDeniedError(denial)
         if presented_run != expected_run:
-            denial = self._record_denial(
+            self._deny(
                 reason=DENIAL_WRONG_RUN,
                 token=token,
-                expected_run_id=expected_run,
+                expected_run=expected_run,
                 expected_audience=expected_audience,
-                presented_run_id=presented_run,
+                presented_run=presented_run,
                 presented_audience=presented_audience,
                 org_id=org_raw,
                 occurred_at=current,
             )
-            raise EgressTokenDeniedError(denial)
         if presented_audience != expected_audience:
-            denial = self._record_denial(
+            self._deny(
                 reason=DENIAL_WRONG_AUDIENCE,
                 token=token,
-                expected_run_id=expected_run,
+                expected_run=expected_run,
                 expected_audience=expected_audience,
-                presented_run_id=presented_run,
+                presented_run=presented_run,
                 presented_audience=presented_audience,
                 org_id=org_raw,
                 occurred_at=current,
             )
-            raise EgressTokenDeniedError(denial)
+        host_credentials_expected = payload.get("hcr", False)
+        raw_host_credentials = payload.get("hcred")
         sealed_credentials: dict[str, str] = {}
         if host_credentials_expected is True and isinstance(raw_host_credentials, Mapping):
             sealed_credentials = {str(key): str(value) for key, value in raw_host_credentials.items()}
@@ -547,6 +551,30 @@ class EgressTokenBroker:
             host_credentials_expected=host_credentials_expected,
             host_credentials=sealed_credentials,
         )
+
+    def _deny(
+        self,
+        *,
+        reason: str,
+        token: Any,
+        expected_run: str,
+        expected_audience: str,
+        presented_run: str | None,
+        presented_audience: str | None,
+        org_id: str | None,
+        occurred_at: datetime,
+    ) -> NoReturn:
+        denial = self._record_denial(
+            reason=reason,
+            token=token if isinstance(token, str) else "",
+            expected_run_id=expected_run,
+            expected_audience=expected_audience,
+            presented_run_id=presented_run,
+            presented_audience=presented_audience,
+            org_id=org_id,
+            occurred_at=occurred_at,
+        )
+        raise EgressTokenDeniedError(denial)
 
     def resolve_host_credentials(
         self,
@@ -692,16 +720,7 @@ def build_container_egress_env(
     }
 
 
-def resolve_egress_broker_base_url(provider_type: str | None = None) -> str:
-    """Resolve the control-plane base URL job containers use to reach the broker.
-
-    An explicit ``FARNA_CONTROL_EGRESS_BROKER_URL`` setting wins. Otherwise the
-    public URL is used; for a local Docker workspace the loopback default is
-    rewritten to ``host.docker.internal`` (the Docker provider maps that name to
-    the host gateway) so the container reaches the control plane.
-    """
-    resolved = ""
-    explicit = ""
+def _explicit_or_public_egress_urls() -> tuple[str, str]:
     try:
         from farna.core.runtime_config.key_bridge import get_public_url
         from farna.settings import get_settings
@@ -710,25 +729,42 @@ def resolve_egress_broker_base_url(provider_type: str | None = None) -> str:
         explicit = str(getattr(settings, "egress_broker_url", "") or "").strip()
         resolved = explicit or str(get_public_url(settings) or "")
     except Exception:
-        resolved = ""
+        return "", ""
+    return explicit, resolved
+
+
+def _rewrite_loopback_egress_url(resolved: str, provider: str) -> str:
+    parsed = urlsplit(resolved)
+    host = (parsed.hostname or "").lower()
+    if host not in {"localhost", "127.0.0.1", "::1"}:
+        return resolved
+    if provider in {"runner_docker", "docker", "local_docker"}:
+        netloc = f"host.docker.internal:{parsed.port}" if parsed.port else "host.docker.internal"
+        return urlunsplit((parsed.scheme, netloc, parsed.path, parsed.query, parsed.fragment)).rstrip("/")
+    if provider in {"e2b", "kubernetes"}:
+        _log.warning(
+            "egress_broker.unreachable_public_url",
+            extra={"provider_type": provider, "public_url": resolved},
+        )
+    return resolved
+
+
+def resolve_egress_broker_base_url(provider_type: str | None = None) -> str:
+    """Resolve the control-plane base URL job containers use to reach the broker.
+
+    An explicit ``FARNA_CONTROL_EGRESS_BROKER_URL`` setting wins. Otherwise the
+    public URL is used; for a local Docker workspace the loopback default is
+    rewritten to ``host.docker.internal`` (the Docker provider maps that name to
+    the host gateway) so the container reaches the control plane.
+    """
+    explicit, resolved = _explicit_or_public_egress_urls()
     if explicit:
         return resolved.rstrip("/")
     if not resolved:
         resolved = os.environ.get("FARNA_CONTROL_PUBLIC_URL", "") or "http://localhost:8000"
     resolved = resolved.rstrip("/")
     provider = (provider_type or "").strip().lower()
-    parsed = urlsplit(resolved)
-    host = (parsed.hostname or "").lower()
-    if host in {"localhost", "127.0.0.1", "::1"}:
-        if provider in {"runner_docker", "docker", "local_docker"}:
-            netloc = f"host.docker.internal:{parsed.port}" if parsed.port else "host.docker.internal"
-            resolved = urlunsplit((parsed.scheme, netloc, parsed.path, parsed.query, parsed.fragment)).rstrip("/")
-        elif provider in {"e2b", "kubernetes"}:
-            _log.warning(
-                "egress_broker.unreachable_public_url",
-                extra={"provider_type": provider, "public_url": resolved},
-            )
-    return resolved
+    return _rewrite_loopback_egress_url(resolved, provider)
 
 
 def build_egress_broker_proxy_base_url(run_id: str | uuid.UUID, base_url: str) -> str:
@@ -737,6 +773,29 @@ def build_egress_broker_proxy_base_url(run_id: str | uuid.UUID, base_url: str) -
     base = _required_text(base_url, "base_url").rstrip("/")
     path = EGRESS_BROKER_PROXY_PATH_TEMPLATE.format(run_id=quote(run_value, safe=""))
     return f"{base}{path}"
+
+
+def _parse_existing_opencode_config(existing_content: str | None) -> dict[str, Any]:
+    if not existing_content:
+        return {}
+    try:
+        parsed = json.loads(existing_content)
+    except (TypeError, ValueError):
+        return {}
+    return parsed if isinstance(parsed, dict) else {}
+
+
+def _provider_credential_env_map(credential_env_names: Iterable[str] | None) -> dict[str, str]:
+    if credential_env_names is None:
+        return {"opencode-go": "OPENCODE_API_KEY", "opencode": "OPENCODE_API_KEY"}
+    names = {str(name) for name in credential_env_names}
+    ordered_names = [name for name in _CREDENTIAL_PRIORITY if name in names]
+    ordered_names.extend(sorted(name for name in names if name not in _CREDENTIAL_PRIORITY))
+    mapping: dict[str, str] = {}
+    for name in ordered_names:
+        for provider_id in PROVIDER_OPENCODE_IDS.get(name, ()):
+            mapping.setdefault(provider_id, name)
+    return mapping
 
 
 def build_opencode_egress_config(
@@ -753,29 +812,13 @@ def build_opencode_egress_config(
     a provider key). Any existing JSON config content is preserved and only the
     provider endpoint options are overlaid.
     """
-    merged: dict[str, Any] = {}
-    if existing_content:
-        try:
-            parsed = json.loads(existing_content)
-        except (TypeError, ValueError):
-            parsed = None
-        if isinstance(parsed, dict):
-            merged = parsed
+    merged = _parse_existing_opencode_config(existing_content)
     providers = merged.get("provider")
     if not isinstance(providers, dict):
         providers = {}
         merged["provider"] = providers
     proxy_root = broker_proxy_base_url.rstrip("/")
-    provider_to_credential: dict[str, str] = {}
-    if credential_env_names is None:
-        provider_to_credential = {"opencode-go": "OPENCODE_API_KEY", "opencode": "OPENCODE_API_KEY"}
-    else:
-        names = {str(name) for name in credential_env_names}
-        ordered_names = [name for name in _CREDENTIAL_PRIORITY if name in names]
-        ordered_names.extend(sorted(name for name in names if name not in _CREDENTIAL_PRIORITY))
-        for name in ordered_names:
-            for provider_id in PROVIDER_OPENCODE_IDS.get(name, ()):
-                provider_to_credential.setdefault(provider_id, name)
+    provider_to_credential = _provider_credential_env_map(credential_env_names)
     for provider_id, credential_env in provider_to_credential.items():
         entry = providers.get(provider_id)
         if not isinstance(entry, dict):
@@ -847,6 +890,20 @@ def _scan_configuration(
         findings.append(CredentialLeakFinding(surface=SURFACE_CONFIGURATION, source=path, kind="secret_value"))
 
 
+def _inspect_environment_for_credentials(
+    environment: Mapping[str, Any] | None,
+    cleaned_secrets: Sequence[str],
+    findings: list[CredentialLeakFinding],
+) -> None:
+    for raw_name, raw_value in (environment or {}).items():
+        name = str(raw_name)
+        text = "" if raw_value is None else str(raw_value)
+        if is_provider_credential_env_name(name):
+            findings.append(CredentialLeakFinding(surface=SURFACE_ENVIRONMENT, source=name, kind="env_name"))
+        if _contains_secret(text, cleaned_secrets):
+            findings.append(CredentialLeakFinding(surface=SURFACE_ENVIRONMENT, source=name, kind="secret_value"))
+
+
 def inspect_container_for_provider_credentials(
     *,
     environment: Mapping[str, Any] | None = None,
@@ -857,13 +914,7 @@ def inspect_container_for_provider_credentials(
     """Inspect container-visible surfaces for provider credentials."""
     cleaned_secrets = tuple(sorted({value for value in (secret_values or ()) if isinstance(value, str) and value}))
     findings: list[CredentialLeakFinding] = []
-    for raw_name, raw_value in (environment or {}).items():
-        name = str(raw_name)
-        text = "" if raw_value is None else str(raw_value)
-        if is_provider_credential_env_name(name):
-            findings.append(CredentialLeakFinding(surface=SURFACE_ENVIRONMENT, source=name, kind="env_name"))
-        if _contains_secret(text, cleaned_secrets):
-            findings.append(CredentialLeakFinding(surface=SURFACE_ENVIRONMENT, source=name, kind="secret_value"))
+    _inspect_environment_for_credentials(environment, cleaned_secrets, findings)
     for raw_path, raw_content in (files or {}).items():
         path = str(raw_path)
         text = "" if raw_content is None else str(raw_content)
