@@ -202,13 +202,13 @@ importers:
     dependencies:
       '@fontsource-variable/inter':
         specifier: ^5.3.0
-        version: 5.3.1
+        version: 5.3.2
       '@fontsource-variable/jetbrains-mono':
         specifier: ^5.3.0
         version: 5.3.1
       '@lucide/vue':
         specifier: ^1.41.0
-        version: 1.91.0(vue@3.5.47(@typescript/typescript6@6.0.2))
+        version: 1.92.0(vue@3.5.47(@typescript/typescript6@6.0.2))
       '@primeuix/styled':
         specifier: ^0.7.4
         version: 0.7.4
@@ -408,10 +408,10 @@ importers:
     optionalDependencies:
       '@datadog/browser-logs':
         specifier: ^7.12.0
-        version: 7.21.0(@datadog/browser-rum@7.21.0)
+        version: 7.22.0(@datadog/browser-rum@7.22.0)
       '@datadog/browser-rum':
         specifier: ^7.12.0
-        version: 7.21.0(@datadog/browser-logs@7.21.0)
+        version: 7.22.0(@datadog/browser-logs@7.22.0)
       '@grafana/faro-web-sdk':
         specifier: ^2.8.2
         version: 2.16.0
@@ -707,30 +707,30 @@ packages:
   '@cacheable/utils@2.5.0':
     resolution: {integrity: sha512-buipgOVDkkPXNR5+xBpDw7Zk2n1EvU7qBJCNUcL7rhQ//kfpOXPAvQ511Os0vpLYJ1pZnvudNytkQt2hst3wqA==}
 
-  '@datadog/browser-core@7.21.0':
-    resolution: {integrity: sha512-31XX9Vl8+FlZAm5nU53WR3ady1EZCNOT5QkoFHGwdbkZsaTyW3f2CKL77miT4MQf2sTC7QSY40MJBCHg2BVd1w==}
+  '@datadog/browser-core@7.22.0':
+    resolution: {integrity: sha512-j6uOoNyubyU4YQI7klC3TjIEJpsxK9oQmJR6EUzM5BoV/8zw+CCDCb5JwqiEyhYYGF4ZWRRQOV0tEpGqU2Sdyg==}
 
-  '@datadog/browser-logs@7.21.0':
-    resolution: {integrity: sha512-8lNmPk+eOSq8TzldsuJbuVa0lMFQhRuq5lZ/L5G9Cv73GVreCR7YgJw1JNWurA8G/Tbf4B2oKcDmsxhE1RyYOg==}
+  '@datadog/browser-logs@7.22.0':
+    resolution: {integrity: sha512-6jDnHNMpvEi+f5JsaRVuxpUvE4z4cCfNL2VpjTvRaV+XQ1Z0P7bFRJKN2ZZV0nqov6lJon1xlA8L1vgseivy6w==}
     peerDependencies:
-      '@datadog/browser-rum': 7.21.0
+      '@datadog/browser-rum': 7.22.0
     peerDependenciesMeta:
       '@datadog/browser-rum':
         optional: true
 
-  '@datadog/browser-rum-core@7.21.0':
-    resolution: {integrity: sha512-Y2B3uTIicT/RvFtzBDw08lZaMXraYYh+RWXCrgpJVhTIqyIAdBiJF9QoM8r6v6jWyNVzz6djNIaE/9sHx+fmHQ==}
+  '@datadog/browser-rum-core@7.22.0':
+    resolution: {integrity: sha512-afLxn7fOKuN7subcbHqJTwh9rpgOXxDMX5oOPckakfo/OjzqGcC74WKt77oQ++THGNj/Gh7IL4w0oS3pdkHEwA==}
 
-  '@datadog/browser-rum@7.21.0':
-    resolution: {integrity: sha512-r8ZAvCpM70KsmltzhZCqbAuGYLqrkP58nHu/KB/RQmJZHIhDY7s7B2+0OSdWHgUPhxBQc3FwzJ5sAobpHg/+Cg==}
+  '@datadog/browser-rum@7.22.0':
+    resolution: {integrity: sha512-BoW2aPLgGvZlA1Rr3teuxZ1dH8Vfh29/huPItl6+aLf730VGpk3/+ihBAsLjE86GOXP46XlQ8b+UQCSHnuwOmQ==}
     peerDependencies:
-      '@datadog/browser-logs': 7.21.0
+      '@datadog/browser-logs': 7.22.0
     peerDependenciesMeta:
       '@datadog/browser-logs':
         optional: true
 
-  '@datadog/js-core@0.0.25':
-    resolution: {integrity: sha512-NsuEXt4IvEB7SHrBoPf/wDAVbR4TY/kB/owYdv6wEHg5UZiGcUIda/RIKpllNaUjrpzEu22jUzK8wSt3eU+SsA==}
+  '@datadog/js-core@0.0.26':
+    resolution: {integrity: sha512-4tJ7v5oMF+LE122sP5xjikG0DS9HTHElwvPnqnVfdJR+jYvLbCy4BAa5wrbxZ/OuOSU3lT8q5qrFbkpWTnKj4w==}
 
   '@epic-web/invariant@1.0.0':
     resolution: {integrity: sha512-lrTPqgvfFQtR/eY/qkIzp98OGdNJu0m5ji3q/nJI8v3SXkRKEnWiOxMmbvcSoAIzv/cGiuvRy57k4suKQSAdwA==}
@@ -774,8 +774,8 @@ packages:
       '@noble/hashes':
         optional: true
 
-  '@fontsource-variable/inter@5.3.1':
-    resolution: {integrity: sha512-McJ04rv2/XRd98ijTMKdCTKTDn3DLEiKQ3ZwZ2/DZ+SZPLDVyBkmECYEOV322SwIljiiUzis+IZ6NxZ7+bUPQQ==}
+  '@fontsource-variable/inter@5.3.2':
+    resolution: {integrity: sha512-uCZvVMkXSHx/ZIfx4ahVFFH1iyI+Lm2utPI5X12NXXfoAjWBm50tC6N9clm5vBrAl0Fm0sa5Vrnr1qYGcEs67A==}
 
   '@fontsource-variable/jetbrains-mono@5.3.1':
     resolution: {integrity: sha512-vMT6GZLekHGSS+WxmiIcIiA7rStudDPKVMNezDVonS/8cVB12vyF0bhGAHWWBJuTq4c8VYf36/N+eMLhlPsQBg==}
@@ -991,8 +991,8 @@ packages:
   '@keyv/serialize@1.1.1':
     resolution: {integrity: sha512-dXn3FZhPv0US+7dtJsIi2R+c7qWYiReoEh5zUntWCf4oSpMNib8FDhSoed6m3QyZdx5hK7iLFkYk3rNxwt8vTA==}
 
-  '@lucide/vue@1.91.0':
-    resolution: {integrity: sha512-+ELIolM2E3A6mkzgpiSCUG4gZXS4SEwPa/6YCnXUCNqEs4+KJkUdpIpAfAkoJzHiv7Wq8Gyl+L3UmBndBWWxkA==}
+  '@lucide/vue@1.92.0':
+    resolution: {integrity: sha512-g37eh1FB/kEze7/wMzWtlugd/sbYkFN2mvSMARAP+ecpo0PdzA2MnazH/9VoE1kp01nedh4Nc5OYnbMGSO689Q==}
     peerDependencies:
       vue: '>=3.0.1'
 
@@ -4034,35 +4034,35 @@ snapshots:
       hashery: 1.5.1
       keyv: 5.6.0
 
-  '@datadog/browser-core@7.21.0':
+  '@datadog/browser-core@7.22.0':
     dependencies:
-      '@datadog/js-core': 0.0.25
+      '@datadog/js-core': 0.0.26
     optional: true
 
-  '@datadog/browser-logs@7.21.0(@datadog/browser-rum@7.21.0)':
+  '@datadog/browser-logs@7.22.0(@datadog/browser-rum@7.22.0)':
     dependencies:
-      '@datadog/browser-core': 7.21.0
-      '@datadog/js-core': 0.0.25
+      '@datadog/browser-core': 7.22.0
+      '@datadog/js-core': 0.0.26
     optionalDependencies:
-      '@datadog/browser-rum': 7.21.0(@datadog/browser-logs@7.21.0)
+      '@datadog/browser-rum': 7.22.0(@datadog/browser-logs@7.22.0)
     optional: true
 
-  '@datadog/browser-rum-core@7.21.0':
+  '@datadog/browser-rum-core@7.22.0':
     dependencies:
-      '@datadog/browser-core': 7.21.0
-      '@datadog/js-core': 0.0.25
+      '@datadog/browser-core': 7.22.0
+      '@datadog/js-core': 0.0.26
     optional: true
 
-  '@datadog/browser-rum@7.21.0(@datadog/browser-logs@7.21.0)':
+  '@datadog/browser-rum@7.22.0(@datadog/browser-logs@7.22.0)':
     dependencies:
-      '@datadog/browser-core': 7.21.0
-      '@datadog/browser-rum-core': 7.21.0
-      '@datadog/js-core': 0.0.25
+      '@datadog/browser-core': 7.22.0
+      '@datadog/browser-rum-core': 7.22.0
+      '@datadog/js-core': 0.0.26
     optionalDependencies:
-      '@datadog/browser-logs': 7.21.0(@datadog/browser-rum@7.21.0)
+      '@datadog/browser-logs': 7.22.0(@datadog/browser-rum@7.22.0)
     optional: true
 
-  '@datadog/js-core@0.0.25':
+  '@datadog/js-core@0.0.26':
     optional: true
 
   '@epic-web/invariant@1.0.0': {}
@@ -4099,7 +4099,7 @@ snapshots:
 
   '@exodus/bytes@1.16.0': {}
 
-  '@fontsource-variable/inter@5.3.1': {}
+  '@fontsource-variable/inter@5.3.2': {}
 
   '@fontsource-variable/jetbrains-mono@5.3.1': {}
 
@@ -4306,7 +4306,7 @@ snapshots:
 
   '@keyv/serialize@1.1.1': {}
 
-  '@lucide/vue@1.91.0(vue@3.5.47(@typescript/typescript6@6.0.2))':
+  '@lucide/vue@1.92.0(vue@3.5.47(@typescript/typescript6@6.0.2))':
     dependencies:
       vue: 3.5.47(@typescript/typescript6@6.0.2)
 
@@ -5009,7 +5009,7 @@ snapshots:
       '@jridgewell/trace-mapping': 0.3.31
       '@vitest/spy': 5.1.2
       estree-walker: 3.0.3
-      magic-string: 1.4.5
+      magic-string: 1.5.0
     optionalDependencies:
       vite: 8.4.2(@types/node@26.6.12)(jiti@2.7.0)
 
@@ -6596,7 +6596,7 @@ snapshots:
       chai: 6.3.0
       es-module-lexer: 2.3.2
       expect-type: 1.4.0
-      magic-string: 1.4.5
+      magic-string: 1.5.0
       obug: 3.0.0
       picomatch: 4.0.7
       std-env: 4.3.0
@@ -6669,7 +6669,7 @@ snapshots:
       chokidar: 6.0.0
       confbox: 0.3.2
       local-pkg: 2.0.0
-      magic-string: 1.4.5
+      magic-string: 1.5.0
       mlly: 1.8.2
       muggle-string: 1.0.6
       nostics: 1.4.0
