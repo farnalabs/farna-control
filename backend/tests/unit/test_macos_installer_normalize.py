@@ -1304,7 +1304,7 @@ def test_macos_bundle_layout_binaries_resolve_at_the_launcher_exported_directory
         entry_module._verify_bundled_binaries(exported)
 
     symlinked = 0
-    for name in entry_module.REQUIRED_BUNDLED_BINARIES:
+    for name in entry_module.POSIX_REQUIRED_BUNDLED_BINARIES:
         binary = exported / name
         assert binary.exists(), name
         if not binary.is_symlink():
@@ -1317,9 +1317,10 @@ def test_macos_bundle_layout_binaries_resolve_at_the_launcher_exported_directory
     # POSIX creates the real relative symlinks the bundle ships; Windows may
     # materialise the same layout as copies, so only assert the shape there.
     if os.name != "nt":
-        assert symlinked == len(entry_module.REQUIRED_BUNDLED_BINARIES)
+        assert symlinked == len(entry_module.POSIX_REQUIRED_BUNDLED_BINARIES)
 
 
+@pytest.mark.skipif(os.name == "nt", reason="the macOS build-gate subprocess resolves POSIX bundled names; CI runs it on Linux and macOS")
 def test_macos_bundle_build_gate_passes_for_the_shipped_producer_contract(tmp_path: Path) -> None:
     """FAR-2554: the shipped launcher + shipped layout satisfy the build gate."""
     script = _bundle_build_script()
@@ -4207,7 +4208,7 @@ def test_macos_workflow_declares_and_passes_the_runner_image_ref() -> None:
     assert build["env"]["REQUIRE_RUNNER_IMAGE_PIN"] == "${{ inputs.require_runner_image_pin }}"
     step = next(step for step in build["steps"] if step.get("name") == "Build genuine native bundle")
     run = step["run"]
-    assert 'scripts/macos/build-native-bundle.sh "$VERSION_NUM" "$PWD/build" "$MACOS_ARCH" "$RUNNER_IMAGE_REF" "$REQUIRE_RUNNER_IMAGE_PIN"' in run
+    assert 'scripts/macos/build-native-bundle.sh "$VERSION_NUM" "$PWD/build" "$MACOS_ARCH" "$RUNNER_IMAGE_REF" "$REQUIRE_RUNNER_IMAGE_PIN" "$PWD/mxc-artefact/$MXC_PLATFORM"' in run
     assert "inject_bundled_runner_image_ref.py" in run
     assert "Contents/Resources/bundle/backend/src/farna/db/bundled_runner_template.py" in run
 
