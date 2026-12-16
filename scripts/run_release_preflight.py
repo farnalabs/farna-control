@@ -37,6 +37,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
@@ -906,7 +907,7 @@ class ReleasePreflightChecker:
             run_id = str(run.get("databaseId", "") or "")
             if not run_id:
                 continue
-            digest, error = self._windows_artifact_digest(run_id, gh_repo)
+            digest, error = self._windows_artifact_payload_digest(run_id, gh_repo)
             if error is not None:
                 return PreflightCheckResult(name, False, error)
             if digest is None:
@@ -975,6 +976,49 @@ class ReleasePreflightChecker:
                 f"has no valid digest (got {raw_digest!r})"
             )
         return digest, None
+
+    def _windows_artifact_payload_digest(self, run_id: str, gh_repo: str) -> tuple[str | None, str | None]:
+        """Return ``(digest, error)`` for the inner payload zip of one Actions run.
+
+        The artifacts API reports the digest of the wrapper archive that holds the
+        uploaded files, while ``WINDOWS_PAYLOAD_SHA256`` is the SHA-256 of the inner
+        ``windows-native-artifacts.zip`` produced by windows-artifacts.yml and
+        verified by windows-installer.yml. Download the artifact and hash the inner
+        zip so the expected-vs-actual comparison is like-for-like.
+        """
+        artifact_digest, error = self._windows_artifact_digest(run_id, gh_repo)
+        if artifact_digest is None:
+            return None, error
+        with tempfile.TemporaryDirectory(prefix="farna-windows-payload-") as tmpdir:
+            rc, stdout, stderr = self.run_cmd(
+                [
+                    "gh",
+                    "run",
+                    "download",
+                    run_id,
+                    "--repo",
+                    gh_repo,
+                    "--name",
+                    _WINDOWS_ARTIFACTS_ARTIFACT,
+                    "--dir",
+                    tmpdir,
+                ],
+                cwd=self.repo_root,
+                env=self.env,
+            )
+            if rc != 0:
+                reason = (stderr or stdout).strip() or f"exit code {rc}"
+                return None, (
+                    f"Could not download artifact '{_WINDOWS_ARTIFACTS_ARTIFACT}' from "
+                    f"{_WINDOWS_ARTIFACTS_WORKFLOW} run {run_id}: {reason}"
+                )
+            payload = Path(tmpdir) / _WINDOWS_ARTIFACTS_ZIP
+            if not payload.is_file():
+                return None, (
+                    f"{_WINDOWS_ARTIFACTS_WORKFLOW} run {run_id} artifact "
+                    f"'{_WINDOWS_ARTIFACTS_ARTIFACT}' did not contain {_WINDOWS_ARTIFACTS_ZIP}"
+                )
+            return self._sha256_file(payload), None
 
     @staticmethod
     def _sha256_file(path: Path) -> str:
