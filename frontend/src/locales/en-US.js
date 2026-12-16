@@ -5818,6 +5818,8 @@ export default {
     },
     "AppLayout": {
       "all_features": "All Features",
+      "hidden_from_sidebar": "Hidden from your sidebar.",
+      "show_it": "Show it",
       "modulo": "Farna Control",
       "search_pages": "Search pages",
       "search_pages_hint": "Search pages... ({modifier}+K)",

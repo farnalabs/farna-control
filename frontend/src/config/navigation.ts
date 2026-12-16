@@ -510,6 +510,42 @@ export interface NavVisibilityContext {
   // FAR-656: resolves manifest-declared route flags (planStore.featureEnabled)
   // so flag-gated sidebar items stay consistent with the router guard.
   isFeatureEnabled: (flag: string) => boolean
+  // FAR-3450: personal sidebar visibility. A flag-gated item is in the sidebar
+  // only when the feature is allowed AND either the person chose `show` or
+  // they have no preference and the organisation position is On. Optional so
+  // contexts built for the other gates (and fixtures that predate personal
+  // visibility) keep the allowed-only rule; absent means no personal filter.
+  // This filters the SIDEBAR only — the router guard and command palette never
+  // consult the preference, so a hidden route stays reachable.
+  isFeatureVisibleInSidebar?: (flag: string) => boolean
+}
+
+/**
+ * FAR-3450: the manifest feature flag that governs the route a person is on,
+ * including nested/detail routes that inherit it from their manifest ancestry.
+ *
+ * Walks the route's manifest entry and then its `parent` chain, so a detail
+ * page (e.g. `/runs/:id`) reports its owning list page's flag even though the
+ * detail route carries none of its own. Falls back to the hydrated
+ * `route.meta.featureFlag` when the route cannot be placed in the manifest.
+ */
+export function resolveRouteFeatureFlag(
+  route: NavActiveRoute & { meta?: { featureFlag?: string | null } },
+): string | null {
+  const manifestPath = resolveManifestPath(route)
+  if (manifestPath !== undefined) {
+    let current: string | undefined = manifestPath
+    while (current !== undefined) {
+      const entry: ManifestRoute | null | undefined = manifestRouteTable[current]
+      if (!isManifestEntry(entry)) break
+      if (typeof entry.feature_flag === 'string' && entry.feature_flag.length > 0) {
+        return entry.feature_flag
+      }
+      current = entry.parent ?? undefined
+    }
+  }
+  const metaFlag = route.meta?.featureFlag
+  return typeof metaFlag === 'string' && metaFlag.length > 0 ? metaFlag : null
 }
 
 export function isNavItemVisible(item: NavItem, ctx: NavVisibilityContext): boolean {
@@ -536,6 +572,12 @@ export function isNavItemVisible(item: NavItem, ctx: NavVisibilityContext): bool
   // enforces the same flag on the route itself.
   if (item.requiredFeatureFlag && !ctx.tierInfoLoaded) return false
   if (item.requiredFeatureFlag && !ctx.isFeatureEnabled(item.requiredFeatureFlag)) return false
+  if (
+    item.requiredFeatureFlag
+    && ctx.isFeatureVisibleInSidebar
+    && !ctx.isFeatureVisibleInSidebar(item.requiredFeatureFlag)
+  )
+    return false
   if (item.requiredEntitlement && !ctx.planLoaded) return false
   return canSeeItem(
     item,
