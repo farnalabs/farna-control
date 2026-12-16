@@ -548,7 +548,7 @@ class TestFileIo:
 
     async def test_map_sandbox_env_maps_logical_paths_only(self, provider: LocalRuntimeProvider, spec: WorkspaceSpec) -> None:
         ref = await provider.create_workspace(spec)
-        workspace = Path(provider._workspaces[ref])
+        workspace = await Path(provider._workspaces[ref]).resolve()
         try:
             mapped = provider.map_sandbox_env(ref, {"FARNA_CONTROL_SCHEMA_DIR": "/home/user/schemas", "PLAIN": "/home/userish/x"})
             assert mapped["FARNA_CONTROL_SCHEMA_DIR"] == str(workspace / "schemas")
