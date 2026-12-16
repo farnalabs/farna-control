@@ -31,8 +31,10 @@ What this migration adds
      pair populated from whichever side the writer supplied;
    * a recursive JSON key mirror that keeps both the legacy ``eval_*`` and new
      ``check_*`` spellings in stored pipeline/snapshot/edge/library JSON;
-   * an evidence-vocabulary compatibility trigger that keeps legacy writes and
-     new writes storable under the legacy CHECK constraint;
+   * an evidence-vocabulary compatibility trigger that maps new Check-era raw
+     writes (producer ``check``, subject ``check``, ``check_`` key prefix) onto
+     the legacy storable vocabulary (``eval`` / ``eval_``) so they satisfy the
+     legacy CHECK constraint and keep the legacy key prefix;
    * tenant-guard triggers on the new Check tables / the new check_id column
      using the existing ``enforce_same_organisation`` function.
 
@@ -45,10 +47,13 @@ The legacy CHECK constraints on ``runs.status`` / ``run_daily_facts.status``
 recreating it, which is contraction and is forbidden in an expand-only R1
 migration (and rejected by the migration gate). This migration therefore does
 NOT rewrite those constrained stored values and does NOT install a trigger that
-would silently mask a value rewrite. For evidence, a compatibility trigger at
-least translates new ``check`` writes into the legacy storable value so appends
-succeed. The CHECK relaxations, value rewrites and contract cleanup belong to
-the later R2 contract release.
+would silently mask a value rewrite; the R1 application layer keeps storing the
+legacy vocabulary and translates at its boundary. The evidence compatibility
+trigger normalizes new raw Check-era writes onto the legacy stored vocabulary
+(``check`` -> ``eval`` producer/subject, ``check_`` -> ``eval_`` key prefix)
+without rewriting existing rows, so legacy rows and legacy app instances keep
+working unchanged. The CHECK relaxations, value rewrites and contract cleanup
+belong to the later R2 contract release.
 
 Downgrade
 ---------
@@ -457,11 +462,11 @@ BEGIN
     IF NEW.producer_type = 'check' THEN
         NEW.producer_type := 'eval';
     END IF;
-    IF NEW.subject_type = 'eval' THEN
-        NEW.subject_type := 'check';
+    IF NEW.subject_type = 'check' THEN
+        NEW.subject_type := 'eval';
     END IF;
-    IF NEW.key LIKE 'eval!_%' ESCAPE '!' THEN
-        NEW.key := 'check_' || substr(NEW.key, 6);
+    IF NEW.key LIKE 'check!_%' ESCAPE '!' THEN
+        NEW.key := 'eval_' || substr(NEW.key, 7);
     END IF;
     RETURN NEW;
 END $$;
@@ -861,8 +866,9 @@ def _backfill_json_and_evidence() -> None:
         cast = "jsonb" if col_type == "jsonb" else "json"
         sql = f"UPDATE public.{table} SET {column} = public.r1_dual_vocab_json({column}::jsonb)::{cast} WHERE {column} IS NOT NULL AND public.r1_dual_vocab_json({column}::jsonb) IS DISTINCT FROM {column}::jsonb"  # noqa: S608  # nosec B608 - identifiers come from module constants
         op.execute(sql)  # migration-gate: data-only
-    op.execute("UPDATE public.evidence SET key = 'check_' || substr(key, 6) WHERE key LIKE 'eval!_%' ESCAPE '!'")  # migration-gate: data-only
-    op.execute("UPDATE public.evidence SET subject_type = 'check' WHERE subject_type = 'eval'")  # migration-gate: data-only
+    # Evidence rows are NOT rewritten: R1 keeps the legacy producer/subject/key
+    # vocabulary stored, and the compatibility trigger maps new Check-era raw
+    # writes onto it (legacy app instances keep reading the stored spellings).
 
 
 def _create_existing_table_constraints_and_indexes() -> None:

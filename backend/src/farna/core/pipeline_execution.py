@@ -75,6 +75,7 @@ from farna.db.models.run_attempt import (
 from farna.db.rls import set_rls_org
 from farna.db.sqlstates import LOCK_NOT_AVAILABLE_SQLSTATE, sqlstate_of
 from farna.lifecycle import ACTIVE_RUN_STATUSES, HITL_ACTIONABLE_RUN_STATUSES, PIPELINE_CAPACITY_STATUSES, TERMINAL_STATUSES
+from farna.vocab_compat import from_storage_status, storage_status_sql_in_list, to_storage_statuses
 
 __all__ = [
     "PHASE_CAPACITY_CHECK",
@@ -1186,7 +1187,7 @@ async def heartbeat_once(
     expiry propagates to ``_heartbeat_round``, which owns the contract (skip
     the beat + WARNING + re-process next round; see there for the rationale).
     """
-    params: dict[str, Any] = {"rid": run_id, _HEARTBEAT_ACTIVE_STATUSES: sorted(ACTIVE_RUN_STATUSES)}
+    params: dict[str, Any] = {"rid": run_id, _HEARTBEAT_ACTIVE_STATUSES: list(to_storage_statuses(ACTIVE_RUN_STATUSES))}
     if claim_token is not None:
         params["tok"] = claim_token
     updated = False
@@ -2935,7 +2936,7 @@ async def _read_run_status(aeng: AsyncEngine, run_id: str, org_id: str) -> str |
         await set_rls_org(c, org_id)
         result = await c.execute(text("SELECT status FROM runs WHERE id=:rid"), {"rid": run_id})
         row = result.first()
-        return str(row[0]) if row and row[0] else None
+        return from_storage_status(str(row[0])) if row and row[0] else None
 
 
 async def _kill_sandbox_best_effort(aeng: AsyncEngine, run_id: str, org_id: str) -> None:
@@ -4838,11 +4839,11 @@ async def stale_run_recovery_sweep(
 # for them.
 #: The resume-claim source statuses as a SQL literal list, derived from
 #: ``HITL_ACTIONABLE_RUN_STATUSES`` (the lifecycle table keeps it authoritative).
-_RESUME_CLAIM_SOURCE_STATUS_SQL = ", ".join(f"'{status}'" for status in sorted(HITL_ACTIONABLE_RUN_STATUSES))
+_RESUME_CLAIM_SOURCE_STATUS_SQL = storage_status_sql_in_list(HITL_ACTIONABLE_RUN_STATUSES)
 
 #: The statuses a resume claim would make / keep capacity-holding, derived from
 #: ``PIPELINE_CAPACITY_STATUSES`` (the lifecycle table is the authority).
-_PIPELINE_CAPACITY_STATUS_SQL = ", ".join(f"'{status}'" for status in sorted(PIPELINE_CAPACITY_STATUSES))
+_PIPELINE_CAPACITY_STATUS_SQL = storage_status_sql_in_list(PIPELINE_CAPACITY_STATUSES)
 
 #: The RESUME claim's capacity predicate (FAR-2705, capacity-leak fix).
 #:

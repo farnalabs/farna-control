@@ -232,7 +232,7 @@ async def test_purge_leaves_other_orgs_rows_untouched(db_session: AsyncSession, 
             {"id": str(foreign_org), "name": "foreign", "slug": f"foreign-{foreign_org.hex[:12]}"},
         )
         await conn.execute(
-            text("INSERT INTO evidence (id, organisation_id, key, subject_type, subject_id, producer_type, created_at) VALUES (:id, :oid, :k, 'check', 's', 'check', :created)"),
+            text("INSERT INTO evidence (id, organisation_id, key, subject_type, subject_id, producer_type, created_at) VALUES (:id, :oid, :k, 'eval', 's', 'eval', :created)"),
             {"id": str(uuid.uuid4()), "oid": str(foreign_org), "k": "theirs.old", "created": _utc_days_ago(200)},
         )
     _add_evidence(db_session, org, "mine.old", created_at=_utc_days_ago(200))

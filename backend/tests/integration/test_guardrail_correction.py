@@ -190,7 +190,7 @@ async def _create_feedback_record(
         await set_rls_org(session, rig["org_id"])
         run_number = await _allocate_run_number(session, uuid.UUID(str(rig["org_id"])))
         await session.execute(
-            text("INSERT INTO runs (id, organisation_id, pipeline_id, snapshot_id, trigger_type, status, input_payload, input_hash, langgraph_thread_id, account_id, run_number) VALUES (:id, :oid, :pid, :sid, 'manual', 'check_failed', '{}'::json, 'hash', :thread, :aid, :rnum)"),
+            text("INSERT INTO runs (id, organisation_id, pipeline_id, snapshot_id, trigger_type, status, input_payload, input_hash, langgraph_thread_id, account_id, run_number) VALUES (:id, :oid, :pid, :sid, 'manual', 'eval_failed', '{}'::json, 'hash', :thread, :aid, :rnum)"),
             {
                 "id": str(run_id),
                 "oid": str(rig["org_id"]),

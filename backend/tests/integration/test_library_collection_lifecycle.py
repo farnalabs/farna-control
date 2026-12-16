@@ -199,7 +199,7 @@ async def _seed_check(
     }
     async with db_engine.connect() as conn, conn.begin():
         await conn.execute(
-            text("INSERT INTO library_primitives (id, organisation_id, source, primitive_type, name, slug, author, version, tags, content_json, visibility, tier) VALUES (:id, :oid, 'local', 'check', :name, :slug, 'test', :version, '[]'::json, :content, 'org', 'native')"),
+            text("INSERT INTO library_primitives (id, organisation_id, source, primitive_type, name, slug, author, version, tags, content_json, visibility, tier) VALUES (:id, :oid, 'local', 'eval', :name, :slug, 'test', :version, '[]'::json, :content, 'org', 'native')"),
             {
                 "id": str(prim_id),
                 "oid": str(org_id),

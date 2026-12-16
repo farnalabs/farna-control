@@ -45,6 +45,13 @@ def _unique_key(prefix: str = "check_") -> str:
     return f"{prefix}{uuid.uuid4().hex[:8]}"
 
 
+def _storage_key(key: str) -> str:
+    """Translate a logical ``check_`` key to the R1 stored legacy ``eval_`` key."""
+    if key.startswith("check_"):
+        return "eval_" + key[len("check_") :]
+    return key
+
+
 def _seed(
     evidence_id: uuid.UUID,
     org_id: uuid.UUID,
@@ -52,14 +59,14 @@ def _seed(
     subject_id: str,
     value: bool,
     created_at: datetime,
-    producer_type: str = "check",
+    producer_type: str = "eval",
 ) -> dict[str, object]:
     # asyncpg binds by native type: the JSONB parameter must be TEXT payloads
     # (a bare Python bool fails with "'bool' object has no attribute 'encode'").
     return {
         "id": str(evidence_id),
         "org": str(org_id),
-        "key": key,
+        "key": _storage_key(key),
         "stype": _SUBJECT,
         "sid": subject_id,
         "value": json.dumps(value),
@@ -86,7 +93,7 @@ async def _clean_key(engine: AsyncEngine, org_id: uuid.UUID, key: str) -> None:
     await _run(
         engine,
         "DELETE FROM evidence WHERE organisation_id = :org AND key = :key",
-        {"org": str(org_id), "key": key},
+        {"org": str(org_id), "key": _storage_key(key)},
     )
 
 
@@ -215,7 +222,7 @@ async def test_e6_exact_duplicate_insert_rejected(db_engine: AsyncEngine, test_o
             count = (
                 await conn.execute(
                     text("SELECT count(*) FROM evidence WHERE organisation_id = :org AND key = :key"),
-                    {"org": str(test_org), "key": key},
+                    {"org": str(test_org), "key": _storage_key(key)},
                 )
             ).scalar()
         assert count == 2
@@ -408,7 +415,7 @@ async def test_e9_every_valid_producer_type_is_accepted(db_engine: AsyncEngine, 
     key = _unique_key()
     inserted_ids: list[str] = []
     try:
-        for producer_type in ("check", "policy_gate", "run", "system_state", "derived"):
+        for producer_type in ("eval", "policy_gate", "run", "system_state", "derived"):
             evidence_id = uuid.uuid4()
             inserted_ids.append(str(evidence_id))
             params = _seed(evidence_id, test_org, key, subject_id, True, _BASE)
@@ -418,7 +425,7 @@ async def test_e9_every_valid_producer_type_is_accepted(db_engine: AsyncEngine, 
             count = (
                 await conn.execute(
                     text("SELECT count(*) FROM evidence WHERE organisation_id = :org AND key = :key"),
-                    {"org": str(test_org), "key": key},
+                    {"org": str(test_org), "key": _storage_key(key)},
                 )
             ).scalar()
         assert count == 5
@@ -486,7 +493,7 @@ async def _scoped_ids(app_engine: AsyncEngine, own_org: uuid.UUID, key: str) -> 
         rows = (
             await conn.execute(
                 text("SELECT organisation_id::text FROM evidence WHERE key = :key"),
-                {"key": key},
+                {"key": _storage_key(key)},
             )
         ).all()
     return [row[0] for row in rows]

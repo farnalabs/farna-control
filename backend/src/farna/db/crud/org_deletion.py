@@ -42,6 +42,7 @@ from farna.db.models.primitive_rating import PrimitiveRating
 from farna.db.models.publisher import Publisher
 from farna.db.models.run import TERMINAL_STATUSES, Run
 from farna.db.soft_delete import include_soft_deleted
+from farna.vocab_compat import to_storage_statuses
 
 _log = logging.getLogger(__name__)
 
@@ -122,7 +123,7 @@ async def _abort_org_live_sandboxes(session: AsyncSession, org_id: uuid.UUID) ->
 
         result = await session.execute(
             text("SELECT DISTINCT sandbox_id FROM runs WHERE organisation_id = :org_id AND sandbox_id IS NOT NULL AND status NOT IN :terminal").bindparams(bindparam("terminal", expanding=True)),
-            {"org_id": org_id, "terminal": tuple(TERMINAL_STATUSES)},
+            {"org_id": org_id, "terminal": to_storage_statuses(TERMINAL_STATUSES)},
         )
         sandbox_ids = [row[0] for row in result.all()]
     except SQLAlchemyError:
@@ -732,7 +733,7 @@ async def batch_delete_langgraph_checkpoints(
     so every statement here sits inside an explicit ``session.begin()``.
     """
     cutoff = datetime.now(UTC) - timedelta(days=max_age_days)
-    terminal_statuses = list(TERMINAL_STATUSES)
+    terminal_statuses = list(to_storage_statuses(TERMINAL_STATUSES))
     deleted_total = 0
 
     async with session.begin():

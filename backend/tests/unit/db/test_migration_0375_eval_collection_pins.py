@@ -76,13 +76,16 @@ def test_previous_check_rejected_eval_so_the_migration_is_what_widened_it() -> N
 
 
 def test_current_model_uses_check_and_not_eval() -> None:
-    """The current ORM vocabulary is ``check`` (ADR 075); 0385 carries the rename."""
+    """The logical ORM vocabulary is ``check`` (ADR 075); R1 stores ``eval``."""
+    from farna.core.library_service.primitive_types import PRIMITIVE_TYPES
     from farna.db.models.library_primitive import LibraryPrimitive
 
+    assert "check" in PRIMITIVE_TYPES
+    assert "eval" not in PRIMITIVE_TYPES
     constraints = [c for c in LibraryPrimitive.__table__.constraints if getattr(c, "name", None) == "ck_library_primitives_type"]
     assert len(constraints) == 1
     model_sql = str(constraints[0].sqltext)
 
-    for primitive_type in ("schema", "agent", "workflow", "pipeline_template", "library_collection", "check"):
+    for primitive_type in ("schema", "agent", "workflow", "pipeline_template", "library_collection", "eval"):
         assert f"'{primitive_type}'" in model_sql
-    assert "'eval'" not in model_sql
+    assert "'check'" not in model_sql

@@ -80,7 +80,8 @@ from farna.db.models.run import (
 from farna.db.rls import OutputsRlsMismatch, read_rls_org
 from farna.db.sqlstates import DUAL_WRITE_RETRYABLE_SQLSTATES, sqlstate_of
 from farna.db.unique_violation import is_unique_violation
-from farna.lifecycle import TERMINAL_STATUS_SQL, allowed_from_for_target
+from farna.lifecycle import allowed_from_for_target
+from farna.vocab_compat import STORAGE_TERMINAL_STATUS_SQL, to_storage_status, to_storage_statuses
 
 _log = logging.getLogger(__name__)
 
@@ -4434,7 +4435,7 @@ _UPDATE_STATUS_FENCED_SQL = text(
     "started_at = CASE WHEN :status = 'running' AND started_at IS NULL THEN now() ELSE started_at END, "
     "completed_at = CASE "
     "  WHEN cancellation_requested AND :status IN ('awaiting_human', 'complete') THEN now() "
-    "  WHEN :status IN (" + TERMINAL_STATUS_SQL + ") THEN now() "
+    "  WHEN :status IN (" + STORAGE_TERMINAL_STATUS_SQL + ") THEN now() "
     "  ELSE completed_at END, "
     "claimed_by = CASE WHEN CAST(:claimed_by AS text) IS NOT NULL THEN CAST(:claimed_by AS text) ELSE claimed_by END, "
     "error_code = CASE WHEN :clear_error_code THEN NULL "
@@ -4488,11 +4489,11 @@ async def _update_run_status_fenced(
     result = await session.execute(
         _UPDATE_STATUS_FENCED_SQL,
         {
-            "status": status,
+            "status": to_storage_status(status),
             "rid": str(run_id),
             "tok": update.claim_token,
-            "from_status": update.from_status,
-            "not_status": update.not_status,
+            "from_status": to_storage_status(update.from_status),
+            "not_status": to_storage_status(update.not_status),
             "error_code": update.error_code,
             "error_detail": update.error_detail,
             "total_tokens": update.total_tokens,
@@ -4597,7 +4598,7 @@ async def unpark_parked_run(session: AsyncSession, *, run_id: uuid.UUID, org_id:
 
 _TRANSITION_SQL = text(
     "UPDATE runs SET status=CAST(:target AS text), "  # nosec B608  # noqa: S608 - interpolates the lifecycle's own status literals only (never caller data)
-    "completed_at = CASE WHEN CAST(:target AS text) IN (" + TERMINAL_STATUS_SQL + ") "
+    "completed_at = CASE WHEN CAST(:target AS text) IN (" + STORAGE_TERMINAL_STATUS_SQL + ") "
     "THEN now() ELSE completed_at END, "
     "error_code = COALESCE(CAST(:error_code AS text), error_code), "
     "error_detail = CASE WHEN CAST(:error_code AS text) IS NOT NULL "
@@ -4676,13 +4677,13 @@ async def transition_run(
     result = await session.execute(
         _TRANSITION_SQL,
         {
-            "target": target_status,
+            "target": to_storage_status(target_status),
             "rid": str(run_id),
             "oid": str(org_id),
             "error_code": error_code,
             "error_detail": error_detail,
             "tok": claim_token,
-            "allowed_from": sorted(allowed_from),
+            "allowed_from": list(to_storage_statuses(allowed_from)),
         },
     )
     ok = result.fetchone() is not None

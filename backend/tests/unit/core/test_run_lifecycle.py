@@ -171,13 +171,18 @@ class TestTheConstraintIsDerived:
     """``ck_runs_status`` is built from the vocabulary, never hand-written twice."""
 
     def test_the_check_constraint_equals_the_lifecycle_vocabulary(self) -> None:
-        assert _ck_runs_status_values() == set(lifecycle.ALL_RUN_STATUSES)
+        from farna.vocab_compat import to_storage_status
+
+        expected = {to_storage_status(status) for status in lifecycle.ALL_RUN_STATUSES}
+        assert _ck_runs_status_values() == expected
 
     def test_the_model_renders_the_constraint_from_the_vocabulary(self) -> None:
         from farna.db.models import run as model
+        from farna.vocab_compat import to_storage_status
 
         assert "status IN (" in model.CK_RUNS_STATUS_SQL
-        assert set(re.findall(r"'([^']+)'", model.CK_RUNS_STATUS_SQL)) == set(lifecycle.ALL_RUN_STATUSES)
+        expected = {to_storage_status(status) for status in lifecycle.ALL_RUN_STATUSES}
+        assert set(re.findall(r"'([^']+)'", model.CK_RUNS_STATUS_SQL)) == expected
 
     def test_the_constraint_is_not_a_second_literal_list(self) -> None:
         """The model source must not spell the status values in the constraint call."""

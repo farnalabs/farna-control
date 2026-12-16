@@ -161,8 +161,8 @@ def test_upgrade_backfills_new_tables_and_columns_idempotently() -> None:
     for table, old_col, new_col in module._SHARED_COLUMN_PAIRS:
         assert f"UPDATE public.{table} SET {new_col} = {old_col} WHERE {new_col} IS NULL AND {old_col} IS NOT NULL" in sql  # noqa: S608  # nosec B608 - test assertion over module constants
     assert "UPDATE public.pipelines SET graph_nodes_json = public.r1_dual_vocab_json(graph_nodes_json::jsonb)::json" in sql
-    assert "UPDATE public.evidence SET key = 'check_' || substr(key, 6) WHERE key LIKE 'eval!_%' ESCAPE '!'" in sql
-    assert "UPDATE public.evidence SET subject_type = 'check' WHERE subject_type = 'eval'" in sql
+    assert "UPDATE public.evidence SET key = 'check_' || substr(key, 6)" not in sql
+    assert "UPDATE public.evidence SET subject_type = 'check'" not in sql
 
 
 def test_upgrade_installs_compatibility_triggers_and_recursion_guards() -> None:
@@ -190,7 +190,12 @@ def test_upgrade_installs_compatibility_triggers_and_recursion_guards() -> None:
     assert "CREATE FUNCTION public.r1_sync_evidence_vocabulary() RETURNS trigger" in sql
     assert "CREATE TRIGGER r1_sync_evidence_vocabulary BEFORE INSERT OR UPDATE ON public.evidence" in sql
     assert "IF NEW.producer_type = 'check' THEN" in sql
-    assert "NEW.key LIKE 'eval!_%' ESCAPE '!'" in sql
+    assert "NEW.producer_type := 'eval';" in sql
+    assert "IF NEW.subject_type = 'check' THEN" in sql
+    assert "NEW.subject_type := 'eval';" in sql
+    assert "NEW.key LIKE 'check!_%' ESCAPE '!'" in sql
+    assert "NEW.key := 'eval_' || substr(NEW.key, 7);" in sql
+    assert "NEW.key LIKE 'eval!_%' ESCAPE '!'" not in sql
 
     for table, column, _col_type in module._JSON_SYNC_SPECS:
         assert f"CREATE FUNCTION public.r1_json_sync_{table}() RETURNS trigger" in sql

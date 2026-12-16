@@ -793,6 +793,8 @@ def _sanitize_message(message: Any) -> str:
 async def _build_runs_json(session: Any, org_id: Any) -> str:
     from sqlalchemy import bindparam, text
 
+    from farna.vocab_compat import from_storage_status, to_storage_statuses
+
     statement = text(
         "SELECT r.id, r.run_number, r.pipeline_id, p.name AS pipeline_name, r.status, "
         "r.error_code, r.started_at, r.completed_at, r.created_at, r.total_cost_usd "
@@ -805,7 +807,7 @@ async def _build_runs_json(session: Any, org_id: Any) -> str:
             statement,
             {
                 "oid": str(org_id),
-                "statuses": list(_FAILED_RUN_STATUSES),
+                "statuses": list(to_storage_statuses(_FAILED_RUN_STATUSES)),
                 "limit": MAX_FAILED_RUNS,
             },
         )
@@ -815,7 +817,7 @@ async def _build_runs_json(session: Any, org_id: Any) -> str:
                 "run_number": row.run_number,
                 "pipeline_id": row.pipeline_id,
                 "pipeline_name": row.pipeline_name,
-                "status": row.status,
+                "status": from_storage_status(row.status),
                 "error_code": row.error_code,
                 "started_at": row.started_at,
                 "completed_at": row.completed_at,

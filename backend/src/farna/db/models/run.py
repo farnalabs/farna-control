@@ -35,8 +35,12 @@ from farna.lifecycle import (
     REDISPATCHABLE_STATUSES,
     RUN_STATUS_WHITELIST,
     SUCCESS_STATUSES,
-    TERMINAL_STATUS_SQL,
     TERMINAL_STATUSES,
+)
+from farna.vocab_compat import (
+    STORAGE_TERMINAL_STATUS_SQL,
+    StorageStatusType,
+    storage_status_sql_in_list,
 )
 
 # FAR-2705: the run-status vocabulary and every derived projection now live in
@@ -64,9 +68,11 @@ _STATUS_IN_PREFIX = "status IN ("
 
 #: The ``ck_runs_status`` CHECK text is DERIVED from the lifecycle vocabulary —
 #: never a second hand-written literal list. A status added to the table lands
-#: in the constraint automatically; the unit test parses this constraint back
-#: and asserts it equals ``ALL_RUN_STATUSES``.
-CK_RUNS_STATUS_SQL: str = _STATUS_IN_PREFIX + ", ".join(f"'{status}'" for status in sorted(ALL_RUN_STATUSES)) + ")"
+#: in the constraint automatically. R1 keeps the legacy stored vocabulary
+#: (``eval_failed``) in the database constraint while the lifecycle and ORM
+#: surface the logical Check vocabulary (``check_failed``); the unit test parses
+#: this constraint back and asserts it equals the mapped storage vocabulary.
+CK_RUNS_STATUS_SQL: str = _STATUS_IN_PREFIX + storage_status_sql_in_list(ALL_RUN_STATUSES) + ")"
 
 if TYPE_CHECKING:
     from farna.db.models.organisation import Organisation
@@ -305,8 +311,8 @@ class Run(OrgScoped):
         Index(
             "ix_runs_workspace_drift_sweep",
             "id",
-            postgresql_where=text(_STATUS_IN_PREFIX + TERMINAL_STATUS_SQL + ") AND workspace_inputs_drift_detected IS NULL"),
-            sqlite_where=text(_STATUS_IN_PREFIX + TERMINAL_STATUS_SQL + ") AND workspace_inputs_drift_detected IS NULL"),
+            postgresql_where=text(_STATUS_IN_PREFIX + STORAGE_TERMINAL_STATUS_SQL + ") AND workspace_inputs_drift_detected IS NULL"),
+            sqlite_where=text(_STATUS_IN_PREFIX + STORAGE_TERMINAL_STATUS_SQL + ") AND workspace_inputs_drift_detected IS NULL"),
         ),
         # FAR-2116 — pipeline-decay alerting (core/pipeline_decay_alerts.py).
         # The sweep runs on EVERY reconcile tick (60s) and reads a 2-hour
@@ -329,8 +335,8 @@ class Run(OrgScoped):
                 "status",
                 "node_deadline_watchdog_fired_count",
             ],
-            postgresql_where=text("trigger_type = 'webhook' AND status IN (" + TERMINAL_STATUS_SQL + ")"),
-            sqlite_where=text("trigger_type = 'webhook' AND status IN (" + TERMINAL_STATUS_SQL + ")"),
+            postgresql_where=text("trigger_type = 'webhook' AND status IN (" + STORAGE_TERMINAL_STATUS_SQL + ")"),
+            sqlite_where=text("trigger_type = 'webhook' AND status IN (" + STORAGE_TERMINAL_STATUS_SQL + ")"),
         ),
         # FAR-153 / §15.1 — the two partial unique indexes that REPLACE the
         # former global UNIQUE(langgraph_thread_id) (dropped by migration
@@ -389,7 +395,7 @@ class Run(OrgScoped):
     # and the run detail response — it is the claim-ready surface ADR-042
     # requires to distinguish the two origins.
     execution_origin: Mapped[str | None] = mapped_column(String(20), nullable=True)
-    status: Mapped[str] = mapped_column(String(30), nullable=False, server_default="pending")
+    status: Mapped[str] = mapped_column(StorageStatusType(30), nullable=False, server_default="pending")
     parent_run_id: Mapped[uuid.UUID | None] = mapped_column(Uuid(), ForeignKey("runs.id", ondelete=ONDELETE_SET_NULL), nullable=True, index=True)
     # FAR-153 / §15.1 — run-group identity. ``run_group_id`` is the ROOT run
     # id of the retry/resume group this attempt belongs to (indexed: group
