@@ -353,7 +353,7 @@ class WorkspaceSpec:
     # Never injected into the workspace; carried so a provider's container/pod
     # credential guard can detect a value leak under an arbitrary env or label
     # name (by value, not only by provider env-var name).
-    secret_values: tuple[str, ...] = ()
+    secret_values: tuple[str, ...] = field(default=(), repr=False)
 
 
 @dataclass(frozen=True)
