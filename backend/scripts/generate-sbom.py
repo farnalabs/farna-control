@@ -147,6 +147,124 @@ def parse_pnpm_lock(lock_path: Path) -> list[dict[str, Any]]:
     return sorted(components, key=lambda c: c["name"].lower())
 
 
+def native_windows_components(repo_root: Path, payload_manifest: dict[str, Any] | None = None) -> list[dict[str, Any]]:
+    """Return the pinned native Windows runtime components for the release SBOM.
+
+    PostgreSQL and CPython are downloaded external release archives. Their
+    digests are disclosed as identity properties only, not treated as build
+    provenance or an attestation. Garnet is source-built from its pinned commit;
+    when the Windows payload manifest is supplied its built-binary digests are
+    recorded on the component too.
+    """
+    pins_path = repo_root / "scripts" / "bundle-versions-windows.env"
+    if not pins_path.exists():
+        return []
+    pins: dict[str, str] = {}
+    for raw in pins_path.read_text(encoding="utf-8").splitlines():
+        line = raw.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, value = line.split("=", 1)
+        pins[key] = value
+
+    required = (
+        "EXTERNAL_ARCHIVE_PROVENANCE_POLICY",
+        "GARNET_VERSION",
+        "GARNET_PROVENANCE_POLICY",
+        "GARNET_SOURCE_REPO",
+        "GARNET_SOURCE_COMMIT",
+        "PBS_CPYTHON_VERSION",
+        "PBS_WIN_X64_SHA256",
+        "PG_VERSION",
+        "PG_WIN_X64_ZIP_SHA256",
+    )
+    if any(not pins.get(key) for key in required):
+        raise ValueError("bundle-versions-windows.env is missing a native SBOM pin")
+    if pins["EXTERNAL_ARCHIVE_PROVENANCE_POLICY"] != "disclosure-only":
+        raise ValueError("external archive provenance policy must be disclosure-only")
+    if pins["GARNET_PROVENANCE_POLICY"] != "source-built":
+        raise ValueError("Garnet provenance policy must be source-built")
+
+    def component(
+        name: str,
+        version: str,
+        purl: str,
+        properties: list[dict[str, str]],
+    ) -> dict[str, Any]:
+        return {
+            "type": "framework",
+            "bom-ref": purl,
+            "name": name,
+            "version": version,
+            "purl": purl,
+            "properties": properties,
+            "evidence": {
+                "identity": {
+                    "field": "purl",
+                    "confidence": 1.0,
+                    "methods": [{"technique": "source-and-pin-analysis", "confidence": 1.0, "value": str(pins_path)}],
+                }
+            },
+        }
+
+    garnet_properties = [
+        {"name": "farnalabs:provenance", "value": pins["GARNET_PROVENANCE_POLICY"]},
+        {"name": "farnalabs:source-repository", "value": pins["GARNET_SOURCE_REPO"]},
+        {"name": "farnalabs:source-commit", "value": pins["GARNET_SOURCE_COMMIT"]},
+        {"name": "farnalabs:runtime-identifier", "value": "win-x64"},
+    ]
+    if payload_manifest is not None:
+        payload_garnet = payload_manifest.get("garnet")
+        if not isinstance(payload_garnet, dict):
+            raise ValueError("Windows payload manifest is missing the garnet block")
+        for key, property_name in (
+            ("server_sha256", "farnalabs:server-sha256"),
+            ("publish_sha256", "farnalabs:publish-sha256"),
+        ):
+            garnet_digest = payload_garnet.get(key)
+            if not isinstance(garnet_digest, str) or not re.fullmatch(r"[a-f0-9]{64}", garnet_digest):
+                raise ValueError(f"Windows payload manifest garnet.{key} is not a SHA-256 digest")
+            garnet_properties.append({"name": property_name, "value": garnet_digest})
+        dotnet_sdk = payload_garnet.get("dotnet_sdk")
+        if isinstance(dotnet_sdk, str) and dotnet_sdk:
+            garnet_properties.append({"name": "farnalabs:dotnet-sdk", "value": dotnet_sdk})
+        payload_python = payload_manifest.get("python")
+        payload_postgres = payload_manifest.get("postgres")
+        if not isinstance(payload_python, dict) or payload_python.get("archive_sha256") != pins["PBS_WIN_X64_SHA256"]:
+            raise ValueError("Windows payload manifest python.archive_sha256 does not match the CPython pin")
+        if not isinstance(payload_postgres, dict) or payload_postgres.get("archive_sha256") != pins["PG_WIN_X64_ZIP_SHA256"]:
+            raise ValueError("Windows payload manifest postgres.archive_sha256 does not match the PostgreSQL pin")
+
+    return [
+        component(
+            "Garnet",
+            pins["GARNET_VERSION"].removeprefix("v"),
+            f"pkg:nuget/Garnet@{pins['GARNET_VERSION'].removeprefix('v')}",
+            garnet_properties,
+        ),
+        component(
+            "CPython",
+            pins["PBS_CPYTHON_VERSION"],
+            f"pkg:generic/CPython@{pins['PBS_CPYTHON_VERSION']}?platform=windows-x64",
+            [
+                {"name": "farnalabs:provenance", "value": "external-release-pinned"},
+                {"name": "farnalabs:provenance-policy", "value": pins["EXTERNAL_ARCHIVE_PROVENANCE_POLICY"]},
+                {"name": "farnalabs:archive-sha256", "value": pins["PBS_WIN_X64_SHA256"]},
+            ],
+        ),
+        component(
+            "PostgreSQL",
+            pins["PG_VERSION"],
+            f"pkg:generic/PostgreSQL@{pins['PG_VERSION']}?platform=windows-x64",
+            [
+                {"name": "farnalabs:provenance", "value": "external-release-pinned"},
+                {"name": "farnalabs:provenance-policy", "value": pins["EXTERNAL_ARCHIVE_PROVENANCE_POLICY"]},
+                {"name": "farnalabs:archive-sha256", "value": pins["PG_WIN_X64_ZIP_SHA256"]},
+            ],
+        ),
+    ]
+
+
 def generate_sbom(components: list[dict[str, Any]], version: str, timestamp: str, supplier: str, product: str) -> dict[str, Any]:
     serial = str(uuid.uuid4())
 
@@ -179,6 +297,11 @@ def generate_sbom(components: list[dict[str, Any]], version: str, timestamp: str
 def main() -> None:
     parser = argparse.ArgumentParser(description="Generate CycloneDX SBOM for Modulo")
     parser.add_argument("--output", "-o", help="Output file path (default: stdout)")
+    parser.add_argument(
+        "--payload-manifest",
+        default=os.environ.get("WINDOWS_PAYLOAD_MANIFEST", ""),
+        help="Optional Windows payload manifest.json whose Garnet build digests are recorded",
+    )
     args = parser.parse_args()
 
     repo_root = Path(__file__).resolve().parent.parent.parent
@@ -208,7 +331,11 @@ def main() -> None:
     if pnpm_lock_path.exists():
         js_components = parse_pnpm_lock(pnpm_lock_path)
 
-    all_components = python_components + js_components
+    payload_manifest = None
+    if args.payload_manifest:
+        with Path(args.payload_manifest).open(encoding="utf-8") as manifest_handle:
+            payload_manifest = json.load(manifest_handle)
+    all_components = python_components + js_components + native_windows_components(repo_root, payload_manifest)
     timestamp = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
     bom = generate_sbom(all_components, version, timestamp, supplier, product)
 

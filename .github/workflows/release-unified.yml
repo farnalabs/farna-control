@@ -4414,6 +4414,9 @@ jobs:
       rc_tag: ${{ needs.release.outputs.rc_tag }}
       ref: ${{ needs.release.outputs.rc_tag }}
       mode: ${{ inputs.mode }}
+      # FAR-3126: the installer build verifies the downloaded payload by this
+      # exact digest (and its build-provenance attestation) before staging it.
+      payload_sha256: ${{ needs.windows-native-artifacts.outputs.payload_sha256 }}
     secrets: inherit
 
 
@@ -4740,7 +4743,36 @@ jobs:
               # a single chunk regardless of how large the installers are.
               with path.open("rb") as handle:
                   return hashlib.file_digest(handle, "sha256").hexdigest()
+          # FAR-3126: when Windows is included, embed the installer provenance
+          # manifest (the attested payload digest, the payload manifest's native
+          # digests and the toolchain) in the signed release manifest. Verify the
+          # embedded installer digest against the signed exe's bytes so a release
+          # verifier can prove the installer matches the attested payload inputs.
+          manifest_extras = {}
+          if include_windows:
+              installer_name = f"farna-control-{version}-windows-amd64.exe"
+              windows_manifest_path = root / "windows-installer-manifest.json"
+              if not windows_manifest_path.is_file():
+                  raise SystemExit("include_windows=true but windows-installer-manifest.json is missing from the windows-installer artifact")
+              windows_manifest = json.loads(windows_manifest_path.read_text(encoding="utf-8"))
+              installer_entry = windows_manifest.get("installer") or {}
+              if installer_entry.get("filename") != installer_name:
+                  raise SystemExit(f"windows-installer-manifest.json names installer {installer_entry.get('filename')!r}, expected {installer_name!r}")
+              if installer_entry.get("sha256") != digest(root / installer_name):
+                  raise SystemExit("windows-installer-manifest.json installer sha256 does not match the signed Windows installer bytes")
+              payload_entry = windows_manifest.get("payload") or {}
+              if payload_entry.get("attestation_verified") is not True:
+                  raise SystemExit("windows-installer-manifest.json does not record a verified payload attestation")
+              payload_sha = payload_entry.get("sha256")
+              if not isinstance(payload_sha, str) or len(payload_sha) != 64:
+                  raise SystemExit("windows-installer-manifest.json carries no valid attested payload sha256")
+              if not isinstance(payload_entry.get("manifest"), dict):
+                  raise SystemExit("windows-installer-manifest.json carries no payload manifest digests/toolchain")
+              if windows_manifest.get("version") != version:
+                  raise SystemExit(f"windows-installer-manifest.json version {windows_manifest.get('version')!r} does not match release version {version!r}")
+              manifest_extras["windows_provenance"] = windows_manifest
           body = m.build_release_manifest(release=f"bundle-v{version}", platform="multi-platform", generated_at=os.environ["SOURCE_COMMIT"], components=components, artifacts=[{"name": n, "sha256": digest(root / n), "version": version} for n in names])
+          body.update(manifest_extras)
           payload = json.dumps(body, indent=2, sort_keys=True).encode()
           signing_key = os.environ["MANIFEST_SIGNING_KEY"]
           if len(signing_key) != 64:

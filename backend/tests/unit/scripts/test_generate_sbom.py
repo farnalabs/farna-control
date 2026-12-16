@@ -6,6 +6,8 @@ from importlib.machinery import SourceFileLoader
 from importlib.util import module_from_spec, spec_from_loader
 from pathlib import Path
 
+import pytest
+
 for parent in Path(__file__).resolve().parents:
     script_path = parent / "backend" / "scripts" / "generate-sbom.py"
     if script_path.exists():
@@ -252,3 +254,111 @@ def test_generate_sbom_builds_cyclonedx_document():
     assert doc["metadata"]["component"]["version"] == "1.2.3"
     assert doc["components"] == components
     assert doc["serialNumber"].startswith("urn:uuid:")
+
+
+def test_native_windows_components_include_postgres_garnet_and_cpython():
+    repo_root = script_path.parent.parent.parent
+    components = mod.native_windows_components(repo_root)
+    by_name = {c["name"]: c for c in components}
+    assert set(by_name) == {"Garnet", "CPython", "PostgreSQL"}
+    pins = {}
+    for raw in (repo_root / "scripts" / "bundle-versions-windows.env").read_text(encoding="utf-8").splitlines():
+        line = raw.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, value = line.split("=", 1)
+        pins[key] = value
+
+    garnet = by_name["Garnet"]
+    assert garnet["version"] == "2.2.15"
+    assert garnet["purl"] == "pkg:nuget/Garnet@2.2.15"
+    props = {p["name"]: p["value"] for p in garnet["properties"]}
+    assert props["farnalabs:provenance"] == "source-built"
+    assert props["farnalabs:source-repository"] == pins["GARNET_SOURCE_REPO"]
+    assert props["farnalabs:source-commit"] == pins["GARNET_SOURCE_COMMIT"]
+
+    cpython = by_name["CPython"]
+    assert cpython["version"] == pins["PBS_CPYTHON_VERSION"]
+    cprops = {p["name"]: p["value"] for p in cpython["properties"]}
+    assert cprops["farnalabs:provenance"] == "external-release-pinned"
+    assert cprops["farnalabs:provenance-policy"] == "disclosure-only"
+    assert cprops["farnalabs:archive-sha256"] == pins["PBS_WIN_X64_SHA256"]
+
+    postgres = by_name["PostgreSQL"]
+    assert postgres["version"] == pins["PG_VERSION"]
+    pprops = {p["name"]: p["value"] for p in postgres["properties"]}
+    assert pprops["farnalabs:provenance"] == "external-release-pinned"
+    assert pprops["farnalabs:provenance-policy"] == "disclosure-only"
+    assert pprops["farnalabs:archive-sha256"] == pins["PG_WIN_X64_ZIP_SHA256"]
+
+
+def test_native_windows_components_refuse_a_non_disclosure_external_policy(tmp_path):
+    repo = tmp_path / "repo"
+    (repo / "scripts").mkdir(parents=True)
+    pins = (script_path.parent.parent.parent / "scripts" / "bundle-versions-windows.env").read_text(encoding="utf-8")
+    (repo / "scripts" / "bundle-versions-windows.env").write_text(
+        pins.replace("EXTERNAL_ARCHIVE_PROVENANCE_POLICY=disclosure-only", "EXTERNAL_ARCHIVE_PROVENANCE_POLICY=provenance-control"),
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match="disclosure-only"):
+        mod.native_windows_components(repo)
+
+
+def test_native_windows_components_refuse_drifted_garnet_policy(tmp_path):
+    repo = tmp_path / "repo"
+    (repo / "scripts").mkdir(parents=True)
+    pins = (script_path.parent.parent.parent / "scripts" / "bundle-versions-windows.env").read_text(encoding="utf-8")
+    (repo / "scripts" / "bundle-versions-windows.env").write_text(
+        pins.replace("GARNET_PROVENANCE_POLICY=source-built", "GARNET_PROVENANCE_POLICY=external-release-pinned"),
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match="source-built"):
+        mod.native_windows_components(repo)
+
+
+def test_generate_sbom_remains_valid_cyclonedx_with_native_components():
+    repo_root = script_path.parent.parent.parent
+    components = mod.native_windows_components(repo_root)
+    doc = mod.generate_sbom(components, "1.2.3", "2026-01-01T00:00:00Z", "Farnalabs", "modulo")
+    assert doc["bomFormat"] == "CycloneDX"
+    assert doc["specVersion"] == "1.5"
+    assert len(doc["components"]) == 3
+    for component in doc["components"]:
+        assert component["properties"]
+
+
+def test_native_windows_components_include_payload_manifest_garnet_digests():
+    repo_root = script_path.parent.parent.parent
+    pins = {}
+    for raw in (repo_root / "scripts" / "bundle-versions-windows.env").read_text(encoding="utf-8").splitlines():
+        line = raw.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, value = line.split("=", 1)
+        pins[key] = value
+    payload_manifest = {
+        "garnet": {
+            "server_sha256": "a" * 64,
+            "publish_sha256": "b" * 64,
+            "dotnet_sdk": "10.0.405",
+        },
+        "python": {"archive_sha256": pins["PBS_WIN_X64_SHA256"]},
+        "postgres": {"archive_sha256": pins["PG_WIN_X64_ZIP_SHA256"]},
+    }
+    components = mod.native_windows_components(repo_root, payload_manifest)
+    garnet = next(c for c in components if c["name"] == "Garnet")
+    props = {p["name"]: p["value"] for p in garnet["properties"]}
+    assert props["farnalabs:server-sha256"] == "a" * 64
+    assert props["farnalabs:publish-sha256"] == "b" * 64
+    assert props["farnalabs:dotnet-sdk"] == "10.0.405"
+
+
+def test_native_windows_components_reject_payload_manifest_archive_drift():
+    repo_root = script_path.parent.parent.parent
+    payload_manifest = {
+        "garnet": {"server_sha256": "a" * 64, "publish_sha256": "b" * 64},
+        "python": {"archive_sha256": "c" * 64},
+        "postgres": {"archive_sha256": "d" * 64},
+    }
+    with pytest.raises(ValueError, match="does not match"):
+        mod.native_windows_components(repo_root, payload_manifest)
