@@ -89,62 +89,6 @@
       "entry": "docs/product-map/infra/deployment-drain.md",
       "reason": "behaviour text names no test; only code paths (or nothing) are cited"
     },
-    "determination-01": {
-      "entry": "docs/product-map/build/determination.md",
-      "reason": "behaviour text names no test; only code paths (or nothing) are cited"
-    },
-    "determination-02": {
-      "entry": "docs/product-map/build/determination.md",
-      "reason": "behaviour text names no test; only code paths (or nothing) are cited"
-    },
-    "determination-03": {
-      "entry": "docs/product-map/build/determination.md",
-      "reason": "behaviour text names no test; only code paths (or nothing) are cited"
-    },
-    "determination-04": {
-      "entry": "docs/product-map/build/determination.md",
-      "reason": "behaviour text names no test; only code paths (or nothing) are cited"
-    },
-    "determination-05": {
-      "entry": "docs/product-map/build/determination.md",
-      "reason": "behaviour text names no test; only code paths (or nothing) are cited"
-    },
-    "determination-06": {
-      "entry": "docs/product-map/build/determination.md",
-      "reason": "behaviour text names no test; only code paths (or nothing) are cited"
-    },
-    "determination-07": {
-      "entry": "docs/product-map/build/determination.md",
-      "reason": "behaviour text names no test; only code paths (or nothing) are cited"
-    },
-    "determination-08": {
-      "entry": "docs/product-map/build/determination.md",
-      "reason": "behaviour text names no test; only code paths (or nothing) are cited"
-    },
-    "determination-09": {
-      "entry": "docs/product-map/build/determination.md",
-      "reason": "behaviour text names no test; only code paths (or nothing) are cited"
-    },
-    "determination-10": {
-      "entry": "docs/product-map/build/determination.md",
-      "reason": "behaviour text names no test; only code paths (or nothing) are cited"
-    },
-    "determination-11": {
-      "entry": "docs/product-map/build/determination.md",
-      "reason": "behaviour text names no test; only code paths (or nothing) are cited"
-    },
-    "determination-12": {
-      "entry": "docs/product-map/build/determination.md",
-      "reason": "behaviour text names no test; only code paths (or nothing) are cited"
-    },
-    "determination-13": {
-      "entry": "docs/product-map/build/determination.md",
-      "reason": "behaviour text names no test; only code paths (or nothing) are cited"
-    },
-    "determination-14": {
-      "entry": "docs/product-map/build/determination.md",
-      "reason": "behaviour text names no test; only code paths (or nothing) are cited"
-    },
     "environments-02": {
       "entry": "docs/product-map/environments/environments.md",
       "reason": "behaviour text names no test; only code paths (or nothing) are cited"
