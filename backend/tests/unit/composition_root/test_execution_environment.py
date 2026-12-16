@@ -1,0 +1,204 @@
+"""Unit tests for execution-environment adapter assembly and refusal messages."""
+
+from __future__ import annotations
+
+from typing import Any, cast
+
+import pytest
+
+from farna.adapters.execution_environment import (
+    EXECUTION_ENVIRONMENT_CONTRACT_VERSION,
+    EXECUTION_ENVIRONMENT_PORT,
+    RuntimeProviderAdapter,
+)
+from farna.composition_root import (
+    build_execution_environment_adapter,
+    execution_environment_refusal_message,
+    require_execution_environment_binding,
+)
+from farna.core.runtime_provider import RuntimeProvider
+from farna.ports import (
+    DELTA_REASON_NOT_DECLARED,
+    REFUSAL_CONTRACT_VERSION_MISMATCH,
+    REFUSAL_MISSING_REQUIRED_CAPABILITY,
+    REFUSAL_PORT_MISMATCH,
+    REFUSAL_PROBE_FAILED,
+    REFUSAL_UNDECLARED_CAPABILITY,
+    BindingDecision,
+    BindingRefusedError,
+    CapabilityDelta,
+)
+from farna.ports.execution_environment import (
+    CAPABILITY_ISOLATION_ENFORCE,
+    CAPABILITY_LOG_TAIL,
+    CAPABILITY_WORKSPACE_CREATE,
+    CAPABILITY_WORKSPACE_EXEC,
+    CAPABILITY_WORKSPACE_FILE_READ,
+    CAPABILITY_WORKSPACE_FILE_WRITE,
+    CAPABILITY_WORKSPACE_TEARDOWN,
+)
+
+
+class _BareProvider:
+    provider_id = "bare-test-provider"
+
+    async def create_workspace(self, spec: Any) -> str:
+        return "ref"
+
+    async def exec_command(self, provider_ref: str, command: list[str], **kwargs: Any) -> Any:
+        raise NotImplementedError
+
+    async def destroy_workspace(self, provider_ref: str) -> None:
+        return None
+
+
+class _IsolatingProvider(_BareProvider):
+    provider_id = "isolating-provider"
+
+    async def read_file(self, provider_ref: str, path: str) -> bytes:
+        return b""
+
+    async def write_file(self, provider_ref: str, path: str, data: bytes) -> None:
+        return None
+
+    async def read_log_tail(self, provider_ref: str, *, max_bytes: int) -> bytes:
+        return b""
+
+    async def apply_isolation(self, provider_ref: str, spec: Any, policy: Any) -> None:
+        return None
+
+
+class _AnonymousProvider(_BareProvider):
+    provider_id = 42
+
+
+def test_build_adapter_uses_provider_identity() -> None:
+    adapter = build_execution_environment_adapter(cast("RuntimeProvider", _BareProvider()))
+    assert adapter.adapter_identity == "bare-test-provider"
+    assert adapter.manifest().contract_version == EXECUTION_ENVIRONMENT_CONTRACT_VERSION
+    assert adapter.manifest().adapter_identity == "bare-test-provider"
+
+
+def test_build_adapter_falls_back_to_class_name() -> None:
+    adapter = build_execution_environment_adapter(cast("RuntimeProvider", _AnonymousProvider()))
+    assert adapter.adapter_identity == "_AnonymousProvider"
+
+
+def test_real_adapter_manifest_and_probe_match_structural_capabilities() -> None:
+    provider = _IsolatingProvider()
+    adapter = RuntimeProviderAdapter(cast("RuntimeProvider", provider), adapter_identity="isolating")
+    manifest = adapter.manifest()
+    probe = adapter.probe()
+    expected = frozenset(
+        {
+            CAPABILITY_WORKSPACE_CREATE,
+            CAPABILITY_WORKSPACE_EXEC,
+            CAPABILITY_WORKSPACE_TEARDOWN,
+            CAPABILITY_WORKSPACE_FILE_READ,
+            CAPABILITY_WORKSPACE_FILE_WRITE,
+            CAPABILITY_LOG_TAIL,
+            CAPABILITY_ISOLATION_ENFORCE,
+        },
+    )
+    assert manifest.supported_capabilities == expected
+    assert probe.observed_capabilities == expected
+    assert manifest.required_capabilities == (
+        CAPABILITY_WORKSPACE_CREATE,
+        CAPABILITY_WORKSPACE_EXEC,
+        CAPABILITY_WORKSPACE_FILE_READ,
+        CAPABILITY_WORKSPACE_FILE_WRITE,
+        CAPABILITY_WORKSPACE_TEARDOWN,
+    )
+    assert manifest.optional_capabilities == (CAPABILITY_ISOLATION_ENFORCE, CAPABILITY_LOG_TAIL)
+    assert manifest.port == EXECUTION_ENVIRONMENT_PORT
+    assert probe.port == EXECUTION_ENVIRONMENT_PORT
+
+
+def test_absent_methods_are_not_observed_by_the_probe() -> None:
+    adapter = RuntimeProviderAdapter(cast("RuntimeProvider", _BareProvider()), adapter_identity="bare")
+    observed = adapter.probe().observed_capabilities
+    assert observed == frozenset(
+        {
+            CAPABILITY_WORKSPACE_CREATE,
+            CAPABILITY_WORKSPACE_EXEC,
+            CAPABILITY_WORKSPACE_TEARDOWN,
+        },
+    )
+    assert CAPABILITY_WORKSPACE_FILE_READ not in adapter.manifest().optional_capabilities
+    assert CAPABILITY_LOG_TAIL not in adapter.manifest().optional_capabilities
+    assert CAPABILITY_ISOLATION_ENFORCE not in adapter.manifest().optional_capabilities
+
+
+def test_require_binding_returns_eligible_decision_for_bare_provider() -> None:
+    decision = require_execution_environment_binding(cast("RuntimeProvider", _BareProvider()))
+    assert decision.eligible is True
+    assert decision.refusal_code is None
+    assert decision.port == EXECUTION_ENVIRONMENT_PORT
+
+
+def test_require_binding_records_optional_delta() -> None:
+    decision = require_execution_environment_binding(
+        cast("RuntimeProvider", _BareProvider()),
+        optional_capabilities=(CAPABILITY_LOG_TAIL,),
+    )
+    assert decision.eligible is True
+    assert decision.capability_deltas[0].capability == CAPABILITY_LOG_TAIL
+    assert decision.capability_deltas[0].reason == DELTA_REASON_NOT_DECLARED
+
+
+def test_probe_fails_closed_when_provider_exposes_no_capability_method() -> None:
+    class _Empty:
+        pass
+
+    adapter = RuntimeProviderAdapter(cast("RuntimeProvider", _Empty()), adapter_identity="empty")
+    probe = adapter.probe()
+    assert probe.succeeded is False
+    assert not probe.observed_capabilities
+    assert "no execution-environment capability" in probe.detail
+    with pytest.raises(BindingRefusedError) as exc_info:
+        require_execution_environment_binding(cast("RuntimeProvider", _Empty()))
+    assert exc_info.value.code == REFUSAL_PROBE_FAILED
+
+
+def test_require_binding_raises_named_refusal_when_capability_missing() -> None:
+    with pytest.raises(BindingRefusedError) as exc_info:
+        require_execution_environment_binding(
+            cast("RuntimeProvider", _BareProvider()),
+            required_capabilities=(CAPABILITY_LOG_TAIL,),
+        )
+    error = exc_info.value
+    assert error.code == REFUSAL_MISSING_REQUIRED_CAPABILITY
+    assert error.adapter_identity == "bare-test-provider"
+    assert CAPABILITY_LOG_TAIL in str(error)
+
+
+def test_missing_method_attributes_are_not_observed_capabilities() -> None:
+    class _Missing:
+        pass
+
+    adapter = RuntimeProviderAdapter(cast("RuntimeProvider", _Missing()), adapter_identity="missing")
+    assert adapter.manifest().supported_capabilities
+    assert not adapter.probe().observed_capabilities
+
+
+@pytest.mark.parametrize(
+    ("refusal_code", "expected_fragment"),
+    [
+        (REFUSAL_MISSING_REQUIRED_CAPABILITY, "does not provide required capabilities"),
+        (REFUSAL_PORT_MISMATCH, "did not match the execution-environment port"),
+        (REFUSAL_CONTRACT_VERSION_MISMATCH, "incompatible contract version"),
+        (REFUSAL_PROBE_FAILED, "capability probe failed"),
+        (REFUSAL_UNDECLARED_CAPABILITY, "undeclared capabilities"),
+        ("unknown_refusal", "cannot satisfy the required capabilities"),
+    ],
+)
+def test_refusal_messages_are_specific_per_code(refusal_code: str, expected_fragment: str) -> None:
+    decision = BindingDecision(
+        port=EXECUTION_ENVIRONMENT_PORT,
+        eligible=False,
+        refusal_code=refusal_code,
+        missing_required=("workspace.exec",),
+        capability_deltas=(CapabilityDelta(port=EXECUTION_ENVIRONMENT_PORT, capability="x", required=False, reason="not_observed", effect="e"),),
+        available_capabilities=frozenset(),
+    )
+    assert expected_fragment in execution_environment_refusal_message(decision)

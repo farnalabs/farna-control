@@ -131,6 +131,10 @@ class ModuloGroup(click.Group):
 )
 def cli() -> None:
     """Farna Control command line: start/stop/status plus backup and restore."""
+    from farna.core.event_loop_policy import install_windows_selector_event_loop_policy
+
+    # FAR-2346: all CLI commands' asyncio.run get the selector loop on Windows.
+    install_windows_selector_event_loop_policy()
 
 
 def _eager_version(ctx: click.Context, value: bool) -> None:

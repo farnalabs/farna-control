@@ -66,7 +66,7 @@ const AgentOutputDiffView = () => import('../views/AgentOutputDiffView.vue')
 const EvidenceView = () => import('../views/EvidenceView.vue')
 const RiskAssessmentView = () => import('../views/RiskAssessmentView.vue')
 const AdminAuditView = () => import('../views/AdminAuditView.vue')
-const AdminFeatureFlagsView = () => import('../views/AdminFeatureFlagsView.vue')
+const AdminFeaturesView = () => import('../views/AdminFeaturesView.vue')
 const AdminPluginsView = () => import('../views/AdminPluginsView.vue')
 const PipelineEditorView = () => import('../views/PipelineEditorView.vue')
 const AgentEditorView = () => import('../views/AgentEditorView.vue')
@@ -478,9 +478,15 @@ const router = createRouter({
       component: AdminModelBackendsView,
     },
     {
-      path: '/admin/feature-flags',
+      path: '/admin/features',
       name: 'admin-feature-flags',
-      component: AdminFeatureFlagsView,
+      component: AdminFeaturesView,
+    },
+    {
+      // FAR-3346: the old feature-flags page became the Features page; keep
+      // existing deep links working.
+      path: '/admin/feature-flags',
+      redirect: '/admin/features',
     },
     {
       path: '/admin/org',

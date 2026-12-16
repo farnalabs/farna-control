@@ -194,11 +194,14 @@ AIR_GAP_CAPABLE_MODEL_PROVIDERS: frozenset[str] = frozenset(
 #: - ``kubernetes`` — ``KubernetesRuntimeProvider`` against the operator's
 #:   cluster (operator-supplied kubeconfig / in-cluster service account); no
 #:   vendor API.
-#: - ``local`` — ``LocalRuntimeProvider`` executes commands as subprocesses on
-#:   the host running the instance: no network dependency and no credential at
-#:   all. NOT a test/dev-only shim: ``build_hub`` always registers it as the
-#:   host-process fallback tier and its module docstring names single-VPS /
-#:   self-hosted deployments as genuine targets.
+#: - ``local`` — ``LocalRuntimeProvider`` executes commands inside an OS
+#:   process sandbox (MXC) on the host running the instance: no network
+#:   dependency and no credential at all (the sandbox denies network by
+#:   default). NOT a test/dev-only shim and not a bare host-process fallback:
+#:   ``build_hub`` always registers it, it requires an explicit
+#:   ``config_json.sandbox.engine`` setting plus a discovered executor (failing
+#:   closed otherwise), and its module docstring names single-VPS / self-hosted
+#:   deployments as genuine targets.
 #: - ``local_docker`` — the deprecated compatibility alias of ``runner_docker``
 #:   (``LocalDockerRuntimeProvider`` delegates to the same
 #:   ``DockerRuntimeProvider``, and the hub resolves the type to it). It remains

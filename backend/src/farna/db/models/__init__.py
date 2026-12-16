@@ -73,6 +73,7 @@ from farna.db.models.notification_endpoint import NotificationEndpoint
 from farna.db.models.oauth_client import OAuthClient
 from farna.db.models.oauth_token import OAuthAuthorizationCode, OAuthTokenFamily
 from farna.db.models.observation_capture import ObservationCapture
+from farna.db.models.onboarding_dismissal import OnboardingDismissal
 from farna.db.models.onboarding_progress import OnboardingProgress
 from farna.db.models.org_membership import OrgMembership
 from farna.db.models.organisation import Organisation
@@ -190,6 +191,7 @@ __all__ = [
     "OAuthClient",
     "OAuthTokenFamily",
     "ObservationCapture",
+    "OnboardingDismissal",
     "OnboardingProgress",
     "OptimisticLockError",
     "OrgApiKey",
