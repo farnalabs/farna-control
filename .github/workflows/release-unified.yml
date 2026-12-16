@@ -1134,6 +1134,8 @@ jobs:
           enable-cache: true
 
       - name: Verify SBOM generation
+        env:
+          INCLUDE_WINDOWS: ${{ inputs.include_windows }}
         run: |
           # --no-sync/--no-build + an exact pin (S8541/S8544): no dependency
           # build scripts run and the one dependency is a verified version.
@@ -7186,6 +7188,10 @@ jobs:
     timeout-minutes: 90
     permissions:
       contents: read
+    env:
+      # FAR-3126: native Windows payload components appear in the SBOM only
+      # when the release includes Windows.
+      INCLUDE_WINDOWS: ${{ inputs.include_windows }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

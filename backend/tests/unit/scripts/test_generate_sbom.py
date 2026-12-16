@@ -362,3 +362,49 @@ def test_native_windows_components_reject_payload_manifest_archive_drift():
     }
     with pytest.raises(ValueError, match="does not match"):
         mod.native_windows_components(repo_root, payload_manifest)
+
+
+def test_release_native_windows_components_are_gated_on_include_windows():
+    repo_root = script_path.parent.parent.parent
+    assert mod.release_native_windows_components(repo_root, include_windows=False) == []
+    enabled = mod.release_native_windows_components(repo_root, include_windows=True)
+    assert {c["name"] for c in enabled} == {"Garnet", "CPython", "PostgreSQL"}
+
+
+def test_release_native_windows_components_refuse_manifest_without_windows():
+    repo_root = script_path.parent.parent.parent
+    with pytest.raises(ValueError, match="requires include_windows"):
+        mod.release_native_windows_components(repo_root, include_windows=False, payload_manifest={"garnet": {}})
+
+
+def test_payload_manifest_path_rejects_parent_traversal(tmp_path):
+    with pytest.raises(ValueError, match=r"must not contain '\.\.'"):
+        mod.load_payload_manifest("../manifest.json", tmp_path)
+
+
+def test_payload_manifest_path_rejects_symlink_escape(tmp_path):
+    root = tmp_path / "root"
+    root.mkdir()
+    outside = tmp_path / "outside.json"
+    outside.write_text("{}", encoding="utf-8")
+    link = root / "manifest.json"
+    link.symlink_to(outside)
+    with pytest.raises(ValueError, match="resolves outside"):
+        mod.load_payload_manifest(str(link), root)
+
+
+def test_payload_manifest_path_loads_a_manifest_inside_the_root(tmp_path):
+    root = tmp_path / "root"
+    root.mkdir()
+    manifest = root / "manifest.json"
+    manifest.write_text('{"garnet": {"server_sha256": "a"}}', encoding="utf-8")
+    assert mod.load_payload_manifest("manifest.json", root) == {"garnet": {"server_sha256": "a"}}
+
+
+def test_payload_manifest_path_rejects_an_absolute_path_outside_the_root(tmp_path):
+    outside = tmp_path / "outside.json"
+    outside.write_text("{}", encoding="utf-8")
+    root = tmp_path / "root"
+    root.mkdir()
+    with pytest.raises(ValueError, match="resolves outside"):
+        mod.load_payload_manifest(str(outside), root)

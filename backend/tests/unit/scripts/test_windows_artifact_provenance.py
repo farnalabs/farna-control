@@ -1132,7 +1132,7 @@ def test_workflow_pins_python_toolchain_inputs(workflow_source: str) -> None:
     assert "VC/Tools/MSVC" in launcher_run
 
 
-def test_installer_verifies_payload_digest_and_attestation_before_staging(installer_workflow_source: str) -> None:
+def test_installer_verifies_payload_digest_and_attestation_before_staging(installer_workflow_source: str, repo_root: Path) -> None:
     """FAR-3126: fail closed on missing/mismatched digest or unverifiable attestation."""
     workflow = yaml.safe_load(installer_workflow_source)
     inputs = workflow.get("on", workflow.get(True))["workflow_call"]["inputs"]
@@ -1150,12 +1150,13 @@ def test_installer_verifies_payload_digest_and_attestation_before_staging(instal
     assert verify["env"]["PAYLOAD_SHA256"] == "${{ inputs.payload_sha256 }}"
     assert verify["env"]["GH_TOKEN"] == "${{ github.token }}"
     verify_run = verify["run"]
-    assert "Get-FileHash -Algorithm SHA256" in verify_run
-    assert "if ($actual -ne $expected)" in verify_run
-    assert "$expected -notmatch '^[a-f0-9]{64}$'" in verify_run
-    assert "gh attestation verify $archive --repo" in verify_run
-    assert "if ($LASTEXITCODE -ne 0)" in verify_run
-    assert verify_run.index("$actual -ne $expected") < verify_run.index("gh attestation verify")
+    assert ". ./scripts/windows/windows-payload-verify.ps1" in verify_run
+    assert "Assert-WindowsPayloadVerified -ArchivePath $archive" in verify_run
+    assert "VERIFIED_PAYLOAD_SHA256=$actual" in verify_run
+    helper_source = (repo_root / "scripts" / "windows" / "windows-payload-verify.ps1").read_text(encoding="utf-8")
+    assert "Get-FileHash -Algorithm SHA256" in helper_source
+    assert "gh attestation verify $ArchivePath --repo $Repository" in helper_source
+    assert helper_source.index("$actual -ne $expected") < helper_source.index("gh attestation verify")
     # The build job needs attestations: read to verify the payload attestation.
     assert workflow["jobs"]["build"]["permissions"]["attestations"] == "read"
 
@@ -1221,28 +1222,26 @@ def test_installer_provenance_manifest_carries_payload_and_toolchain(installer_w
         assert expected in script, expected
 
 
-def test_inno_setup_is_pinned_with_version_and_digest_in_installer_workflow(installer_workflow_source: str, windows_pins: dict[str, str]) -> None:
-    """FAR-3126: both installer jobs download the pinned Inno Setup and verify its hash."""
+def test_inno_setup_is_pinned_with_version_and_digest_in_installer_workflow(installer_workflow_source: str, repo_root: Path) -> None:
+    """FAR-3126: both installer jobs call the pinned helper, which verifies the hash before installing."""
     workflow = yaml.safe_load(installer_workflow_source)
-    install_steps = {}
     for job_name in ("compile-check", "build"):
         steps = [step for step in workflow["jobs"][job_name]["steps"] if step.get("name") == "Install pinned Inno Setup"]
         assert len(steps) == 1, job_name
-        install_steps[job_name] = steps[0]["run"]
-    for job_name, script in install_steps.items():
-        assert "scripts/bundle-versions-windows.env" in script, job_name
-        assert "Read-PinnedValue 'INNO_SETUP_VERSION'" in script, job_name
-        assert "Read-PinnedValue 'INNO_SETUP_URL'" in script, job_name
-        assert "Read-PinnedValue 'INNO_SETUP_SHA256'" in script, job_name
-        assert "Get-FileHash -Algorithm SHA256" in script, job_name
-        assert "if ($actualSha256 -ne $expectedSha256)" in script, job_name
-        assert "Start-Process -FilePath $installerPath" in script, job_name
-        assert "/VERYSILENT" in script, job_name
-        assert "Inno Setup version mismatch" in script, job_name
-        assert "choco install innosetup" not in script, job_name
-        assert "Add-Content -Path $env:GITHUB_PATH" in script, job_name
-        assert script.index("if ($actualSha256 -ne $expectedSha256)") < script.index("Start-Process -FilePath $installerPath"), job_name
-        assert windows_pins["INNO_SETUP_VERSION"] in script or "Read-PinnedValue 'INNO_SETUP_VERSION'" in script
+        assert steps[0].get("shell") == "pwsh", job_name
+        script = steps[0]["run"]
+        assert ". ./scripts/windows/inno-setup.ps1" in script, job_name
+        assert "Install-PinnedInnoSetup -PinsPath 'scripts/bundle-versions-windows.env'" in script, job_name
+    helper = (repo_root / "scripts" / "windows" / "inno-setup.ps1").read_text(encoding="utf-8")
+    for name in ("INNO_SETUP_VERSION", "INNO_SETUP_URL", "INNO_SETUP_SHA256"):
+        assert f"-Name '{name}'" in helper, name
+    assert "Get-FileHash -Algorithm SHA256" in helper
+    assert "Start-Process -FilePath $installerPath" in helper
+    assert "/VERYSILENT" in helper
+    assert "Inno Setup version mismatch" in helper
+    assert "choco install innosetup" not in helper
+    assert "Add-Content -Path $env:GITHUB_PATH" in helper
+    assert helper.index("Assert-InnoSetupInstallerDigest") < helper.index("Start-Process -FilePath $installerPath")
     # Every Windows runner in the installer workflow is pinned, never windows-latest.
     assert "windows-latest" not in installer_workflow_source
     for job_name in ("compile-check", "version-parity", "build", "sign"):
@@ -1263,3 +1262,120 @@ def test_release_unified_embeds_windows_provenance_in_the_signed_manifest(releas
     assert "windows-installer-manifest.json carries no payload manifest digests/toolchain" in script
     # The manifest payload (and therefore windows_provenance) is inside the signed bytes.
     assert script.index("body.update(manifest_extras)") < script.index("payload = json.dumps(body, indent=2, sort_keys=True).encode()")
+
+
+def test_payload_verify_helper_checks_digest_before_attestation() -> None:
+    source = (Path(__file__).parents[4] / "scripts" / "windows" / "windows-payload-verify.ps1").read_text(encoding="utf-8")
+    assert source.index("$actual -ne $expected") < source.index("gh attestation verify")
+    assert "$expected -notmatch '^[a-f0-9]{64}$'" in source
+    assert "if ($LASTEXITCODE -ne 0)" in source
+
+
+def _payload_verify_script_path() -> Path:
+    return Path(__file__).parents[4] / "scripts" / "windows" / "windows-payload-verify.ps1"
+
+
+def _run_pwsh_command(script: str, *, env_extra: dict[str, str] | None = None) -> subprocess.CompletedProcess[str]:
+    assert POWERSHELL is not None  # guaranteed by requires_powershell
+    command = [POWERSHELL, "-NoProfile", "-NonInteractive"]
+    if sys.platform == "win32":
+        command += ["-ExecutionPolicy", "Bypass"]
+    command += ["-Command", script]
+    environment = dict(os.environ)
+    if env_extra:
+        environment.update(env_extra)
+    return subprocess.run(  # noqa: S603 - resolved PowerShell runs a fixed test script with isolated temp paths
+        command,
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=60,
+        env=environment,
+    )
+
+
+def _write_fake_gh(directory: Path, *, exit_code: int, record: Path) -> None:
+    if sys.platform == "win32":
+        path = directory / "gh.cmd"
+        path.write_text(f'@echo off\r\necho %* > "{record}"\r\nexit /b {exit_code}\r\n', encoding="utf-8")
+        return
+    path = directory / "gh"
+    path.write_text(f"#!/bin/sh\necho \"$*\" > '{record}'\nexit {exit_code}\n", encoding="utf-8")
+    path.chmod(0o755)
+
+
+def _payload_verify_env(fake_dir: Path) -> dict[str, str]:
+    current = os.environ.get("PATH", "")
+    return {"PATH": f"{fake_dir}{os.pathsep}{current}"}
+
+
+@requires_powershell
+def test_payload_verify_helper_accepts_matching_digest_and_verified_attestation(tmp_path: Path) -> None:
+    verify_script = _payload_verify_script_path()
+    archive = tmp_path / "windows-native-artifacts.zip"
+    archive.write_bytes(b"payload bytes")
+    digest = hashlib.sha256(b"payload bytes").hexdigest()
+    fake_dir = tmp_path / "bin"
+    fake_dir.mkdir()
+    record = tmp_path / "gh-call.txt"
+    _write_fake_gh(fake_dir, exit_code=0, record=record)
+    result = _run_pwsh_command(
+        f". '{verify_script}'; Assert-WindowsPayloadVerified -ArchivePath '{archive}' -ExpectedSha256 '{digest}' -Repository 'farnalabs/farna-control'",
+        env_extra=_payload_verify_env(fake_dir),
+    )
+    assert result.returncode == 0, result.stderr
+    assert digest in result.stdout
+    called = record.read_text(encoding="utf-8")
+    assert "attestation verify" in called
+    assert "--repo farnalabs/farna-control" in called
+
+
+@requires_powershell
+def test_payload_verify_helper_rejects_tampered_digest_without_attestation_call(tmp_path: Path) -> None:
+    verify_script = _payload_verify_script_path()
+    archive = tmp_path / "windows-native-artifacts.zip"
+    archive.write_bytes(b"tampered bytes")
+    fake_dir = tmp_path / "bin"
+    fake_dir.mkdir()
+    record = tmp_path / "gh-call.txt"
+    _write_fake_gh(fake_dir, exit_code=0, record=record)
+    result = _run_pwsh_command(
+        f". '{verify_script}'; Assert-WindowsPayloadVerified -ArchivePath '{archive}' -ExpectedSha256 '{'0' * 64}' -Repository 'farnalabs/farna-control'",
+        env_extra=_payload_verify_env(fake_dir),
+    )
+    assert result.returncode != 0
+    assert "digest mismatch" in result.stderr
+    assert not record.exists()
+
+
+@requires_powershell
+def test_payload_verify_helper_rejects_malformed_expected_digest_and_failed_attestation(tmp_path: Path) -> None:
+    verify_script = _payload_verify_script_path()
+    archive = tmp_path / "windows-native-artifacts.zip"
+    archive.write_bytes(b"payload bytes")
+    digest = hashlib.sha256(b"payload bytes").hexdigest()
+    fake_dir = tmp_path / "bin"
+    fake_dir.mkdir()
+    record = tmp_path / "gh-call.txt"
+    _write_fake_gh(fake_dir, exit_code=1, record=record)
+
+    malformed = _run_pwsh_command(
+        f". '{verify_script}'; Assert-WindowsPayloadVerified -ArchivePath '{archive}' -ExpectedSha256 'not-a-digest' -Repository 'farnalabs/farna-control'",
+        env_extra=_payload_verify_env(fake_dir),
+    )
+    assert malformed.returncode != 0
+    assert "payload_sha256 input is required" in malformed.stderr
+
+    failed = _run_pwsh_command(
+        f". '{verify_script}'; Assert-WindowsPayloadVerified -ArchivePath '{archive}' -ExpectedSha256 '{digest}' -Repository 'farnalabs/farna-control'",
+        env_extra=_payload_verify_env(fake_dir),
+    )
+    assert failed.returncode != 0
+    assert "gh attestation verify failed" in failed.stderr
+
+    missing = _run_pwsh_command(
+        f". '{verify_script}'; Assert-WindowsPayloadVerified -ArchivePath '{tmp_path / 'absent.zip'}' -ExpectedSha256 '{digest}' -Repository 'farnalabs/farna-control'",
+        env_extra=_payload_verify_env(fake_dir),
+    )
+    assert missing.returncode != 0
+    assert "is missing" in missing.stderr

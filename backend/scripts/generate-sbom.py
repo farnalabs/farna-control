@@ -34,6 +34,30 @@ def _safe_output_path(path: Path) -> Path:
     return Path(resolved)
 
 
+def _safe_input_path(path: Path, root: Path | None = None) -> Path:
+    """Resolve *path*, reject traversal, and require it to stay within *root*."""
+    raw = str(path)
+    if any(part == ".." for part in Path(raw).parts):
+        raise ValueError(f"input path {raw!r} must not contain '..' components")
+    base = os.path.realpath(str(root if root is not None else Path.cwd()))
+    candidate = Path(raw)
+    if not candidate.is_absolute():
+        candidate = Path(base) / candidate
+    resolved = os.path.realpath(str(candidate))
+    if resolved == base or not resolved.startswith(base + os.sep):
+        raise ValueError(f"input path {raw!r} resolves outside {base!r}")
+    return Path(resolved)
+
+
+def load_payload_manifest(raw_path: str, root: Path | None = None) -> dict[str, Any]:
+    """Load a Windows payload manifest from a validated path inside *root*."""
+    manifest_path = _safe_input_path(Path(raw_path), root)
+    if not manifest_path.is_file():
+        raise ValueError(f"Windows payload manifest does not exist: {raw_path}")
+    with manifest_path.open(encoding="utf-8") as manifest_handle:
+        return json.load(manifest_handle)
+
+
 def parse_uv_lock(lock_path: Path) -> list[dict[str, Any]]:
     with lock_path.open("rb") as f:
         data = tomllib.load(f)
@@ -294,6 +318,19 @@ def native_windows_components(repo_root: Path, payload_manifest: dict[str, Any] 
     ]
 
 
+def release_native_windows_components(
+    repo_root: Path,
+    include_windows: bool,
+    payload_manifest: dict[str, Any] | None = None,
+) -> list[dict[str, Any]]:
+    """Return native Windows components only when the release includes Windows."""
+    if not include_windows:
+        if payload_manifest is not None:
+            raise ValueError("a Windows payload manifest requires include_windows")
+        return []
+    return native_windows_components(repo_root, payload_manifest)
+
+
 def generate_sbom(components: list[dict[str, Any]], version: str, timestamp: str, supplier: str, product: str) -> dict[str, Any]:
     serial = str(uuid.uuid4())
 
@@ -331,6 +368,12 @@ def main() -> None:
         default=os.environ.get("WINDOWS_PAYLOAD_MANIFEST", ""),
         help="Optional Windows payload manifest.json whose Garnet build digests are recorded",
     )
+    parser.add_argument(
+        "--include-windows",
+        action="store_true",
+        default=os.environ.get("INCLUDE_WINDOWS", "").strip().lower() == "true",
+        help="Include the native Windows payload components (Garnet, CPython, PostgreSQL)",
+    )
     args = parser.parse_args()
 
     repo_root = Path(__file__).resolve().parent.parent.parent
@@ -362,12 +405,10 @@ def main() -> None:
 
     payload_manifest = None
     if args.payload_manifest:
-        manifest_path = Path(args.payload_manifest)
-        if not manifest_path.is_file():
-            raise ValueError(f"Windows payload manifest does not exist: {args.payload_manifest}")
-        with manifest_path.open(encoding="utf-8") as manifest_handle:  # NOSONAR pythonsecurity:S8707 - trusted CI-supplied manifest path, not untrusted request input
-            payload_manifest = json.load(manifest_handle)
-    all_components = python_components + js_components + native_windows_components(repo_root, payload_manifest)
+        if not args.include_windows:
+            raise ValueError("--payload-manifest requires --include-windows")
+        payload_manifest = load_payload_manifest(args.payload_manifest)
+    all_components = python_components + js_components + release_native_windows_components(repo_root, args.include_windows, payload_manifest)
     timestamp = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
     bom = generate_sbom(all_components, version, timestamp, supplier, product)
 

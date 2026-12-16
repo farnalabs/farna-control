@@ -69,84 +69,15 @@ jobs:
           ref: ${{ inputs.ref || github.ref }}
           persist-credentials: false
       - name: Install pinned Inno Setup
+        shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-
           # FAR-3126: pin Inno Setup to the exact version and SHA-256 recorded in
-          # scripts/bundle-versions-windows.env. Never trust the runner image's
-          # preinstalled compiler or a floating Chocolatey package: download the
-          # pinned installer, verify its hash BEFORE running it, install silently
-          # and prove the resolved ISCC reports the pinned version.
-          function Read-PinnedValue([string]$Name) {
-            $values = @()
-            foreach ($line in (Get-Content -LiteralPath 'scripts/bundle-versions-windows.env')) {
-              $trimmed = $line.Trim()
-              if (-not $trimmed -or $trimmed.StartsWith('#')) { continue }
-              if ($trimmed.StartsWith($Name + '=')) { $values += $trimmed.Substring($Name.Length + 1) }
-            }
-            if ($values.Count -ne 1) { throw "Expected exactly one $Name pin in scripts/bundle-versions-windows.env, found $($values.Count)" }
-            return $values[0]
-          }
-          $expectedVersion = Read-PinnedValue 'INNO_SETUP_VERSION'
-          $installerUrl = Read-PinnedValue 'INNO_SETUP_URL'
-          $expectedSha256 = Read-PinnedValue 'INNO_SETUP_SHA256'
-          if ($expectedSha256 -notmatch '^[a-f0-9]{64}$') { throw "Invalid INNO_SETUP_SHA256 pin: $expectedSha256" }
-          $installerPath = Join-Path $env:RUNNER_TEMP "innosetup-$expectedVersion.exe"
-          Invoke-WebRequest -Uri $installerUrl -OutFile $installerPath -UseBasicParsing
-          $actualSha256 = (Get-FileHash -Algorithm SHA256 -LiteralPath $installerPath).Hash.ToLowerInvariant()
-          if ($actualSha256 -ne $expectedSha256) { throw "Inno Setup installer SHA-256 mismatch: expected $expectedSha256, got $actualSha256" }
-
-          function Find-Iscc {
-            foreach ($programFiles in @(${env:ProgramFiles(x86)}, $env:ProgramFiles)) {
-              if ($programFiles) {
-                $candidate = Join-Path $programFiles 'Inno Setup 6\ISCC.exe'
-                if (Test-Path -LiteralPath $candidate -PathType Leaf) {
-                  return $candidate
-                }
-              }
-            }
-            $found = Get-Command -Name 'ISCC.exe' -ErrorAction SilentlyContinue
-            if ($found) {
-              return $found.Source
-            }
-            return $null
-          }
-
-          $installProcess = Start-Process -FilePath $installerPath -ArgumentList @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/SP-') -Wait -PassThru
-          if ($installProcess.ExitCode -ne 0) { throw "Inno Setup silent install exited $($installProcess.ExitCode)" }
-          $isccPath = Find-Iscc
-          if (-not $isccPath) {
-            throw 'ISCC.exe is not available after the pinned Inno Setup install: it is not under Program Files\Inno Setup 6 or on PATH.'
-          }
-          # ISCC.exe's embedded version resource is 0.0.0.0 in the official Inno
-          # Setup releases, so prove the version from the compiler engine itself:
-          # compile a minimal throwaway script and require its reported engine
-          # version to equal the pin.
-          $probeScript = Join-Path $env:RUNNER_TEMP 'inno-setup-version-probe.iss'
-          $probeDir = Join-Path $env:RUNNER_TEMP 'inno-setup-version-probe'
-          New-Item -ItemType Directory -Force -Path $probeDir | Out-Null
-          @"
-          [Setup]
-          AppName=Version Probe
-          AppVersion=1.0.0
-          DefaultDirName={tmp}\iscc-version-probe
-          OutputDir=$probeDir
-          OutputBaseFilename=version-probe
-          Uninstallable=no
-          "@ | Set-Content -LiteralPath $probeScript -Encoding ASCII
-          $probeOutput = (& $isccPath $probeScript 2>&1 | Out-String)
-          $probeExit = $LASTEXITCODE
-          Remove-Item -LiteralPath $probeScript -Force -ErrorAction SilentlyContinue
-          Remove-Item -LiteralPath $probeDir -Recurse -Force -ErrorAction SilentlyContinue
-          if ($probeExit -ne 0) { throw "Inno Setup version probe compile exited $probeExit`: $probeOutput" }
-          if ($probeOutput -notmatch ('Compiler engine version:.*\b' + [regex]::Escape($expectedVersion) + '\b')) {
-            throw "Inno Setup version mismatch: expected pinned $expectedVersion, compiler reported: $($probeOutput.Trim())"
-          }
-          $engineVersion = ([regex]::Match($probeOutput, 'Compiler engine version:[^\r\n]*')).Value.Trim()
-          Write-Host "ISCC: $isccPath (pinned $expectedVersion; sha256 $actualSha256; $engineVersion)"
-          Add-Content -Path $env:GITHUB_PATH -Value (Split-Path -Parent $isccPath)
-          "INNO_SETUP_VERSION=$expectedVersion" | Add-Content -Path $env:GITHUB_ENV
-          "INNO_SETUP_SHA256=$actualSha256" | Add-Content -Path $env:GITHUB_ENV
+          # scripts/bundle-versions-windows.env. The helper verifies the hash
+          # before running the installer, installs silently and proves the
+          # resolved compiler reports the pinned engine version.
+          . ./scripts/windows/inno-setup.ps1
+          Install-PinnedInnoSetup -PinsPath 'scripts/bundle-versions-windows.env'
       - name: Compile the installer and run the contract tests
         run: |
           $ErrorActionPreference = 'Stop'
@@ -220,78 +151,15 @@ jobs:
           ref: ${{ inputs.ref }}
           persist-credentials: false
       - name: Install pinned Inno Setup
+        shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-
           # FAR-3126: pin Inno Setup to the exact version and SHA-256 recorded in
-          # scripts/bundle-versions-windows.env. Never trust the runner image's
-          # preinstalled compiler or a floating Chocolatey package: download the
-          # pinned installer, verify its hash BEFORE running it, install silently
-          # and prove the resolved ISCC reports the pinned version.
-          function Read-PinnedValue([string]$Name) {
-            $values = @()
-            foreach ($line in (Get-Content -LiteralPath 'scripts/bundle-versions-windows.env')) {
-              $trimmed = $line.Trim()
-              if (-not $trimmed -or $trimmed.StartsWith('#')) { continue }
-              if ($trimmed.StartsWith($Name + '=')) { $values += $trimmed.Substring($Name.Length + 1) }
-            }
-            if ($values.Count -ne 1) { throw "Expected exactly one $Name pin in scripts/bundle-versions-windows.env, found $($values.Count)" }
-            return $values[0]
-          }
-          $expectedVersion = Read-PinnedValue 'INNO_SETUP_VERSION'
-          $installerUrl = Read-PinnedValue 'INNO_SETUP_URL'
-          $expectedSha256 = Read-PinnedValue 'INNO_SETUP_SHA256'
-          if ($expectedSha256 -notmatch '^[a-f0-9]{64}$') { throw "Invalid INNO_SETUP_SHA256 pin: $expectedSha256" }
-          $installerPath = Join-Path $env:RUNNER_TEMP "innosetup-$expectedVersion.exe"
-          Invoke-WebRequest -Uri $installerUrl -OutFile $installerPath -UseBasicParsing
-          $actualSha256 = (Get-FileHash -Algorithm SHA256 -LiteralPath $installerPath).Hash.ToLowerInvariant()
-          if ($actualSha256 -ne $expectedSha256) { throw "Inno Setup installer SHA-256 mismatch: expected $expectedSha256, got $actualSha256" }
-
-          function Find-Iscc {
-            foreach ($programFiles in @(${env:ProgramFiles(x86)}, $env:ProgramFiles)) {
-              if ($programFiles) {
-                $candidate = Join-Path $programFiles 'Inno Setup 6\ISCC.exe'
-                if (Test-Path -LiteralPath $candidate -PathType Leaf) { return $candidate }
-              }
-            }
-            $found = Get-Command -Name 'ISCC.exe' -ErrorAction SilentlyContinue
-            if ($found) { return $found.Source }
-            return $null
-          }
-
-          $installProcess = Start-Process -FilePath $installerPath -ArgumentList @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/SP-') -Wait -PassThru
-          if ($installProcess.ExitCode -ne 0) { throw "Inno Setup silent install exited $($installProcess.ExitCode)" }
-          $isccPath = Find-Iscc
-          if (-not $isccPath) { throw 'ISCC.exe is not available after the pinned Inno Setup install: it is not under Program Files\Inno Setup 6 or on PATH.' }
-          # ISCC.exe's embedded version resource is 0.0.0.0 in the official Inno
-          # Setup releases, so prove the version from the compiler engine itself:
-          # compile a minimal throwaway script and require its reported engine
-          # version to equal the pin.
-          $probeScript = Join-Path $env:RUNNER_TEMP 'inno-setup-version-probe.iss'
-          $probeDir = Join-Path $env:RUNNER_TEMP 'inno-setup-version-probe'
-          New-Item -ItemType Directory -Force -Path $probeDir | Out-Null
-          @"
-          [Setup]
-          AppName=Version Probe
-          AppVersion=1.0.0
-          DefaultDirName={tmp}\iscc-version-probe
-          OutputDir=$probeDir
-          OutputBaseFilename=version-probe
-          Uninstallable=no
-          "@ | Set-Content -LiteralPath $probeScript -Encoding ASCII
-          $probeOutput = (& $isccPath $probeScript 2>&1 | Out-String)
-          $probeExit = $LASTEXITCODE
-          Remove-Item -LiteralPath $probeScript -Force -ErrorAction SilentlyContinue
-          Remove-Item -LiteralPath $probeDir -Recurse -Force -ErrorAction SilentlyContinue
-          if ($probeExit -ne 0) { throw "Inno Setup version probe compile exited $probeExit`: $probeOutput" }
-          if ($probeOutput -notmatch ('Compiler engine version:.*\b' + [regex]::Escape($expectedVersion) + '\b')) {
-            throw "Inno Setup version mismatch: expected pinned $expectedVersion, compiler reported: $($probeOutput.Trim())"
-          }
-          $engineVersion = ([regex]::Match($probeOutput, 'Compiler engine version:[^\r\n]*')).Value.Trim()
-          Write-Host "ISCC: $isccPath (pinned $expectedVersion; sha256 $actualSha256; $engineVersion)"
-          Add-Content -Path $env:GITHUB_PATH -Value (Split-Path -Parent $isccPath)
-          "INNO_SETUP_VERSION=$expectedVersion" | Add-Content -Path $env:GITHUB_ENV
-          "INNO_SETUP_SHA256=$actualSha256" | Add-Content -Path $env:GITHUB_ENV
+          # scripts/bundle-versions-windows.env. The helper verifies the hash
+          # before running the installer, installs silently and proves the
+          # resolved compiler reports the pinned engine version.
+          . ./scripts/windows/inno-setup.ps1
+          Install-PinnedInnoSetup -PinsPath 'scripts/bundle-versions-windows.env'
       - name: Dry-run contract summary
         if: ${{ inputs.mode == 'dry-run' }}
         run: |
@@ -319,24 +187,13 @@ jobs:
         env:
           PAYLOAD_SHA256: ${{ inputs.payload_sha256 }}
           GH_TOKEN: ${{ github.token }}
+        shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
+          . ./scripts/windows/windows-payload-verify.ps1
           $archive = Join-Path $env:RUNNER_TEMP 'windows-native-artifacts\windows-native-artifacts.zip'
-          if (-not (Test-Path -LiteralPath $archive -PathType Leaf)) { throw 'windows-native-artifacts.zip is missing' }
-          $expected = "$env:PAYLOAD_SHA256".Trim().ToLowerInvariant()
-          if ($expected -notmatch '^[a-f0-9]{64}$') {
-            throw "payload_sha256 input is required for a non-dry-run build and must be a 64-character SHA-256 digest; got '$expected'"
-          }
-          $actual = (Get-FileHash -Algorithm SHA256 -LiteralPath $archive).Hash.ToLowerInvariant()
-          if ($actual -ne $expected) {
-            throw "windows-native-artifacts.zip digest mismatch: expected $expected, got $actual"
-          }
-          & gh attestation verify $archive --repo '${{ github.repository }}'
-          if ($LASTEXITCODE -ne 0) {
-            throw "gh attestation verify failed for windows-native-artifacts.zip (exit $LASTEXITCODE): the payload carries no verifiable build provenance attestation"
-          }
+          $actual = Assert-WindowsPayloadVerified -ArchivePath $archive -ExpectedSha256 "$env:PAYLOAD_SHA256" -Repository '${{ github.repository }}'
           "VERIFIED_PAYLOAD_SHA256=$actual" | Add-Content -Path $env:GITHUB_ENV
-          Write-Output "PASS: windows-native-artifacts.zip matches $actual and carries a verified build provenance attestation."
       - name: Stage native Windows payload
         if: ${{ inputs.mode != 'dry-run' }}
         run: |
