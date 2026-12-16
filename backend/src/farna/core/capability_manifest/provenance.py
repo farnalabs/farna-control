@@ -22,6 +22,10 @@ from farna.core.capability_manifest.errors import (
 )
 from farna.core.capability_manifest.manifest import CapabilityManifest
 
+_METHOD_NAME = "a method"
+_AUTHOR_NAME = "an author"
+_REASON_NAME = "a reason"
+
 
 class ProvenanceClass(StrEnum):
     """Closed set of per-field provenance classes."""
@@ -47,26 +51,26 @@ class ProvenanceRecord(BaseModel):
     @model_validator(mode="after")
     def _validate_class_shape(self) -> ProvenanceRecord:
         if self.provenance_class is ProvenanceClass.OBSERVED:
-            self._reject_text(self.method, name="a method")
-            self._reject_text(self.author, name="an author")
-            self._reject_text(self.reason, name="a reason")
+            self._reject_text(self.method, name=_METHOD_NAME)
+            self._reject_text(self.author, name=_AUTHOR_NAME)
+            self._reject_text(self.reason, name=_REASON_NAME)
             self._require_value()
             return self
         if self.provenance_class is ProvenanceClass.DERIVED:
-            self._require_text(self.method, name="a method")
-            self._reject_text(self.author, name="an author")
-            self._reject_text(self.reason, name="a reason")
+            self._require_text(self.method, name=_METHOD_NAME)
+            self._reject_text(self.author, name=_AUTHOR_NAME)
+            self._reject_text(self.reason, name=_REASON_NAME)
             self._require_value()
             return self
         if self.provenance_class is ProvenanceClass.REPORTED:
-            self._require_text(self.author, name="an author")
-            self._reject_text(self.method, name="a method")
-            self._reject_text(self.reason, name="a reason")
+            self._require_text(self.author, name=_AUTHOR_NAME)
+            self._reject_text(self.method, name=_METHOD_NAME)
+            self._reject_text(self.reason, name=_REASON_NAME)
             self._require_value()
             return self
-        self._require_text(self.reason, name="a reason")
-        self._reject_text(self.method, name="a method")
-        self._reject_text(self.author, name="an author")
+        self._require_text(self.reason, name=_REASON_NAME)
+        self._reject_text(self.method, name=_METHOD_NAME)
+        self._reject_text(self.author, name=_AUTHOR_NAME)
         self._reject_value()
         return self
 
