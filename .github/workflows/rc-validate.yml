@@ -33,9 +33,10 @@ name: "RC Validation (clean-host compose + upgrade matrix + own-stack fuzz)"
 #
 # Why the fuzz leg targets the RC's own stack and never a deployed host: the
 # production deployment tracks main, so an RC tag - an ancestor of main - is a
-# downgrade there, and it cannot even start because main has already migrated
-# the database past the RC's head (the FAR-2659 alignment guard refuses it).
-# Validation therefore stands the RC up itself.
+# downgrade there. Under ADR 072 the alignment guard no longer refuses an older
+# image on a newer database: it reports the release skew (image behind the
+# database) and the RC boots and serves without migrating. Validation does not
+# need a deployment at all, so it stands the RC up itself.
 #
 # v1 fuzz scope: read-only (GET) operations. The stack is disposable, so
 # write-method fuzzing becomes possible, but it is deliberately not enabled in

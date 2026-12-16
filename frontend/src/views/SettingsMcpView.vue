@@ -304,7 +304,7 @@
       </div>
     </FormDialog>
 
-    <Dialog v-model:visible="keyCreatedDialogOpen" :modal="true" :dismissable-mask="true" class="sm:max-w-lg" @hide="onKeyCreatedDialogClose">
+    <Dialog v-model:visible="keyCreatedDialogOpen" :modal="true" :draggable="false" :dismissable-mask="true" class="sm:max-w-lg" @hide="onKeyCreatedDialogClose">
       <template #header>
         <div class="text-lg font-semibold">{{ $t('views.SettingsMcpView.api_key_created') }}</div>
       </template>

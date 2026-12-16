@@ -4014,6 +4014,14 @@ async def _sweep_org_stale_runs(
             "AND (error_code IS DISTINCT FROM 'heartbeat_stale') "
             "AND cancellation_requested = false "
             "AND (error_code IS NULL OR error_code NOT IN ('org_capacity_limited', 'pipeline_capacity')) "
+            # FAR-3135: an admission-deferred run (a deploy drain persisted a
+            # fire-originated run instead of refusing it) is QUEUED behind the
+            # drain, not lost. Its dispatch is held by ``dispatch_run`` until
+            # the drain releases, which can legitimately outlast this window -
+            # so it is never "never dispatched". Same exclusion class as the
+            # capacity markers above; the drain-release re-dispatch is the
+            # recovery route, exactly as the reconcile leg is for capacity.
+            "AND admission_deferred_at IS NULL "
             "AND (dispatcher IS NULL OR dispatcher != 'saq') "
             "RETURNING id"
         ),

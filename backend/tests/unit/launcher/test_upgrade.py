@@ -683,7 +683,9 @@ def test_perform_upgrade_pg_major_mismatch_refuses(tmp_path, monkeypatch, patche
 
 
 @pytest.mark.skipif(os.name != "posix", reason="posix symlinks only (TODO(P3) windows seam)")
-def test_perform_upgrade_downgrade_refuses(tmp_path, monkeypatch, patched_trust_store):
+def test_perform_upgrade_reports_skew_without_refusing(tmp_path, monkeypatch, patched_trust_store, caplog):
+    """ADR 072 Decision 1: a readable database ahead of the target is reported
+    with the release distance and the upgrade is NOT refused."""
     from farna.launcher import upgrade as upgrade_module
 
     data_dir = tmp_path / "data"
@@ -698,22 +700,17 @@ def test_perform_upgrade_downgrade_refuses(tmp_path, monkeypatch, patched_trust_
         return _upgrade_dump_seam(data_dir, recorded_heads=["head-the-target-never-shipped"])(data_dir)
 
     monkeypatch.setattr(upgrade_module, "pre_upgrade_dump", _dump)
-    # The target bundle's migrations tree must be READABLE for this refusal to be
-    # a downgrade decision: the fixture bundle ships an EMPTY migrations dir, and
-    # an unreadable target set makes the check UNDECIDABLE (proceed), not a
-    # refusal. Pin the target's revisions so the refusal comes from the recorded
-    # head being absent from a real target set - the behaviour this test claims
-    # to pin - rather than from "an empty target set marks everything ahead".
     monkeypatch.setattr(upgrade_module, "_bundle_alembic_revisions", lambda _bundle: {"head-the-target-ships"})
-    with pytest.raises(upgrade_module.UpgradeError, match="DOWNGRADE"):
-        upgrade_module.perform_upgrade(
+    with caplog.at_level(logging.WARNING, logger="farna.launcher.upgrade"):
+        result = upgrade_module.perform_upgrade(
             data_dir,
             install_root=install_root,
             target_version="bundle-v1.2.0",
             fetch=_upgrade_fetch_seam(release_fixture),
             boot=lambda boot_argv, *, api_port: 0,
         )
-    assert not (data_dir / upgrade_module.UPGRADE_MARKER_FILENAME).exists()
+    assert result.version == "1.2.0"
+    assert any("upgrade.skew_reported" in record.getMessage() for record in caplog.records)
 
 
 @pytest.mark.skipif(os.name != "posix", reason="posix symlinks only (TODO(P3) windows seam)")
@@ -1611,15 +1608,17 @@ class TestCheckPgMajor:
 
 
 class TestCheckNoDowngradeExtended:
-    def test_unknown_to_target_refuses(self, tmp_path, monkeypatch):
+    def test_readable_ahead_reports_skew_without_refusing(self, tmp_path, monkeypatch, caplog):
+        """ADR 072 Decision 1: readable skew is reported, never refused."""
         monkeypatch.setattr(upgrade_module, "_bundle_alembic_revisions", lambda _: {"abc123"})
         bundle_dir = tmp_path / "bundle"
         bundle_dir.mkdir()
         snapshot_dir = tmp_path / "snap"
         snapshot_dir.mkdir()
         (snapshot_dir / "backup-info.json").write_text(json.dumps({"schema_versions": ["abc123", "future_head"]}), encoding="utf-8")
-        with pytest.raises(UpgradeError, match="DOWNGRADE"):
-            upgrade_module.check_no_downgrade(["unknown"], snapshot_dir, bundle_dir)
+        with caplog.at_level(logging.WARNING, logger="farna.launcher.upgrade"):
+            assert upgrade_module.check_no_downgrade(["unknown"], snapshot_dir, bundle_dir) is None
+        assert any("upgrade.skew_reported" in record.getMessage() for record in caplog.records)
 
     def test_matching_heads_passes(self, tmp_path, monkeypatch):
         monkeypatch.setattr(upgrade_module, "_bundle_alembic_revisions", lambda _: {"abc123"})
@@ -1653,11 +1652,22 @@ class TestCheckNoDowngradeExtended:
         bundle_dir.mkdir()
         with caplog.at_level(logging.WARNING, logger="farna.launcher.upgrade"):
             assert upgrade_module.check_no_downgrade(["abc123"], None, bundle_dir) is None
-            # The pre-snapshot refusal shares the decision, so it must agree.
-            assert upgrade_module._refuse_a_live_downgrade(["abc123"], bundle_dir) is None
+            # The pre-snapshot report shares the decision, so it must agree.
+            assert upgrade_module._report_live_skew(["abc123"], bundle_dir) is None
 
         undecidable = [record.getMessage() for record in caplog.records if "downgrade_check_undecidable" in record.getMessage()]
         assert undecidable
+
+    def test_report_skew_logs_a_real_release_distance(self, tmp_path, monkeypatch, caplog):
+        """The launcher preflight reports distance through the shared function."""
+        monkeypatch.setattr(upgrade_module, "_bundle_alembic_revisions", lambda _: {"0378_hitl_claims_pending_expiry_redrive"})
+        bundle_dir = tmp_path / "bundle"
+        bundle_dir.mkdir()
+        with caplog.at_level(logging.WARNING, logger="farna.launcher.upgrade"):
+            upgrade_module.check_no_downgrade(["0378_hitl_claims_pending_expiry_redrive"], None, bundle_dir, target_release="0.4.9")
+        messages = "\n".join(record.getMessage() for record in caplog.records)
+        assert "direction=ahead" in messages
+        assert "releases_apart=1" in messages
 
 
 class TestSnapshotSchemaVersions:
@@ -3223,3 +3233,72 @@ def test_extract_rejects_checksum_entry_with_missing_parent_directory(tmp_path: 
         handle.add(bundle, arcname=bundle.name, recursive=True)
     with pytest.raises(UpgradeError, match="unsafe artifact path"):
         upgrade_module.extract_and_verify_bundle(archive, tmp_path / "extract")
+
+
+def test_release_for_revisions_maps_one_release_and_skips_unknown() -> None:
+    from farna.launcher import upgrade as upgrade_module
+
+    assert upgrade_module._release_for_revisions(["unknown", "0376_run_events"]) == "0.4.10"
+    assert upgrade_module._release_for_revisions(["9999_future_release"]) is None
+    assert upgrade_module._release_for_revisions(["0376_run_events", "0372_collection_install_owner_team"]) is None
+    assert upgrade_module._release_for_revisions([]) is None
+
+
+def test_report_skew_logs_a_behind_distance(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture) -> None:
+    from farna.launcher import upgrade as upgrade_module
+
+    monkeypatch.setattr(upgrade_module, "_bundle_alembic_revisions", lambda _: {"0373_licence_gate"})
+    bundle_dir = tmp_path / "bundle"
+    bundle_dir.mkdir()
+    with caplog.at_level(logging.INFO, logger="farna.launcher.upgrade"):
+        upgrade_module.check_no_downgrade(["0373_licence_gate"], None, bundle_dir, target_release="0.4.10")
+    assert "direction=behind" in caplog.text
+    assert "releases_apart=9" in caplog.text
+
+
+def test_report_skew_aligned_logs_nothing(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture) -> None:
+    from farna.launcher import upgrade as upgrade_module
+
+    monkeypatch.setattr(upgrade_module, "_bundle_alembic_revisions", lambda _: {"0378_hitl_claims_pending_expiry_redrive"})
+    bundle_dir = tmp_path / "bundle"
+    bundle_dir.mkdir()
+    with caplog.at_level(logging.INFO, logger="farna.launcher.upgrade"):
+        upgrade_module.check_no_downgrade(["0378_hitl_claims_pending_expiry_redrive"], None, bundle_dir, target_release="0.4.10")
+    assert "upgrade.skew_reported" not in caplog.text
+
+
+def _write_realistic_bundle_tree(bundle_dir: Path, release: str) -> None:
+    versions_dir = bundle_dir / "backend" / "src" / "farna" / "db" / "migrations" / "versions"
+    versions_dir.mkdir(parents=True)
+    (bundle_dir / "VERSION").write_text(f"bundle-v{release}\n", encoding="utf-8")
+    chain = [
+        ("0373_licence_gate", None),
+        ("0376_run_events", "0373_licence_gate"),
+        ("0378_hitl_claims_pending_expiry_redrive", "0376_run_events"),
+        ("0379_schema_release_identity", "0378_hitl_claims_pending_expiry_redrive"),
+    ]
+    for revision, down_revision in chain:
+        down = repr(down_revision) if down_revision is not None else "None"
+        (versions_dir / f"{revision}.py").write_text(f"revision = {revision!r}\ndown_revision = {down}\n", encoding="utf-8")
+
+
+def test_report_skew_resolves_target_release_from_bundle_version_with_a_multi_release_tree(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
+    """A bundle ships every revision back to baseline plus an untagged head.
+
+    The installer path passes ``--release``/``--target-bundle``, but a
+    direct ``pre_upgrade_dump`` call without an explicit release must still name
+    the target from the bundle's VERSION file: a revision-derived release is
+    unknowable across the multi-release tree and the unmapped head 0379.
+    """
+    from farna.launcher import upgrade as upgrade_module
+
+    bundle_dir = tmp_path / "bundle"
+    _write_realistic_bundle_tree(bundle_dir, "0.4.9")
+    revisions = upgrade_module._bundle_alembic_revisions(bundle_dir)
+    assert {"0373_licence_gate", "0378_hitl_claims_pending_expiry_redrive", "0379_schema_release_identity"} <= revisions
+    assert upgrade_module._release_for_revisions(sorted(revisions)) is None
+    with caplog.at_level(logging.WARNING, logger="farna.launcher.upgrade"):
+        upgrade_module.check_no_downgrade(["0378_hitl_claims_pending_expiry_redrive"], None, bundle_dir)
+    assert "direction=ahead" in caplog.text
+    assert "releases_apart=1" in caplog.text
+    assert "target_release=0.4.9" in caplog.text
