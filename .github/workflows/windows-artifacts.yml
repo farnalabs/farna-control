@@ -143,7 +143,7 @@ jobs:
         env:
           DOTNET_INSTALL_DIR: ${{ runner.temp }}\dotnet-sdk
         with:
-          dotnet-version: '10.0.404'
+          dotnet-version: '10.0.405'
       - name: Build Garnet from pinned source and prove PING on the build output
         id: garnet
         shell: pwsh
