@@ -1337,7 +1337,7 @@ async def test_e2b_rate_limit_retries_then_succeeds():
 
     with (
         patch("e2b.AsyncSandbox.create", new=create),
-        patch("farna.core.pipeline_engine.node_runner._SANDBOX_RATE_LIMIT_BASE_BACKOFF_S", 0),
+        patch("farna.core.pipeline_engine.sandbox_agent.provisioning._SANDBOX_RATE_LIMIT_BASE_BACKOFF_S", 0),
     ):
         result = await fn(_run_state())
 
@@ -1355,7 +1355,7 @@ async def test_e2b_rate_limit_exhausts_retries():
 
     with (
         patch("e2b.AsyncSandbox.create", new=create),
-        patch("farna.core.pipeline_engine.node_runner._SANDBOX_RATE_LIMIT_BASE_BACKOFF_S", 0),
+        patch("farna.core.pipeline_engine.sandbox_agent.provisioning._SANDBOX_RATE_LIMIT_BASE_BACKOFF_S", 0),
         pytest.raises(SandboxQueueTimeoutError, match="rate-limited"),
     ):
         await fn(_run_state())
@@ -1578,7 +1578,7 @@ async def test_e2b_rate_limit_exhaustion_maps_to_queue_timeout():
 
     with (
         patch("e2b.AsyncSandbox.create", new=create),
-        patch("farna.core.pipeline_engine.node_runner._SANDBOX_RATE_LIMIT_BASE_BACKOFF_S", 0),
+        patch("farna.core.pipeline_engine.sandbox_agent.provisioning._SANDBOX_RATE_LIMIT_BASE_BACKOFF_S", 0),
         pytest.raises(SandboxQueueTimeoutError) as exc_info,
     ):
         await fn(_run_state())
@@ -1732,7 +1732,7 @@ async def test_script_mode_rate_limited_retry_emits_event(mock_get_span):
 
     with (
         patch("e2b.AsyncSandbox.create", new=create),
-        patch("farna.core.pipeline_engine.node_runner._SANDBOX_RATE_LIMIT_BASE_BACKOFF_S", 0),
+        patch("farna.core.pipeline_engine.sandbox_agent.provisioning._SANDBOX_RATE_LIMIT_BASE_BACKOFF_S", 0),
     ):
         await fn(_run_state())
 

@@ -21,6 +21,7 @@ from farna.core.pipeline_engine.node_runner import (
     SandboxTierRefusedError,
     make_sandbox_agent_fn,
 )
+from farna.core.pipeline_engine.sandbox_agent import provisioning as sandbox_provisioning
 from farna.core.runner_bindings import AgentBindingResolutionError, LocalProviderBindingsRefusedError
 
 _ORG_ID = str(uuid.UUID("11111111-2222-3333-4444-555555555555"))
@@ -267,7 +268,7 @@ async def test_provisioning_watchdog_fires_on_stuck_dispatching(monkeypatch: pyt
         await asyncio.sleep(30)
         raise AssertionError("create must have been cancelled by the provisioning watchdog")
 
-    monkeypatch.setattr(node_runner, "_sandbox_provisioning_timeout", lambda: 0.2)
+    monkeypatch.setattr(sandbox_provisioning, "_sandbox_provisioning_timeout", lambda: 0.2)
     with (
         patch("e2b.AsyncSandbox.create", new=_hang_create),
         patch("farna.core.runner_bindings.resolve_agent_bindings", new=AsyncMock(return_value={})),
@@ -283,7 +284,7 @@ async def test_healthy_provisioning_is_not_falsely_failed(monkeypatch: pytest.Mo
     fn = make_sandbox_agent_fn(_script_node_def())
     sandbox = _script_sandbox_mock()
 
-    monkeypatch.setattr(node_runner, "_sandbox_provisioning_timeout", lambda: 0.2)
+    monkeypatch.setattr(sandbox_provisioning, "_sandbox_provisioning_timeout", lambda: 0.2)
     monkeypatch.setattr(node_runner, "_sandbox_binding_resolve_timeout", lambda: 0.2)
     with (
         patch("e2b.AsyncSandbox.create", new=AsyncMock(return_value=sandbox)),
