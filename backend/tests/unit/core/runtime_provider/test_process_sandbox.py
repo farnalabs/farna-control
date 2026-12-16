@@ -493,7 +493,7 @@ class TestProbeAndRunEdgeCases:
 
         monkeypatch.setattr(_ps_module.asyncio, "create_subprocess_exec", _proc)
         with pytest.raises(SandboxExecutorUnavailableError, match="exited 1"):
-            await _ps_module._run_probe("broken-exec")
+            await _ps_module._run_probe("broken-exec", platform="linux")
 
     async def test_probe_invalid_json_raises_typed(self, monkeypatch: pytest.MonkeyPatch) -> None:
         async def _proc(*args: object, **kwargs: object) -> object:
@@ -501,7 +501,7 @@ class TestProbeAndRunEdgeCases:
 
         monkeypatch.setattr(_ps_module.asyncio, "create_subprocess_exec", _proc)
         with pytest.raises(SandboxExecutorUnavailableError, match="valid JSON"):
-            await _ps_module._run_probe("bad-json-exec")
+            await _ps_module._run_probe("bad-json-exec", platform="linux")
 
     async def test_probe_non_object_json_raises_typed(self, monkeypatch: pytest.MonkeyPatch) -> None:
         async def _proc(*args: object, **kwargs: object) -> object:

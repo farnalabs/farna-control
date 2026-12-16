@@ -21,14 +21,6 @@ import { stripNonTemplateBlocks } from '../test-utils/design-system-detectors'
 
 const SRC_DIR = join(__dirname, '..')
 
-/**
- * Files temporarily out of the scan because a separate in-flight PR owns their
- * `:draggable="false"` fix. FAR-3333 (PR #4347) fixes `FormDialog.vue`; this
- * sweep must not edit that file while #4347 is unmerged. Once #4347 lands this
- * set must be emptied - `FormDialog.vue` sets the prop and passes naturally.
- */
-const PENDING_OTHER_PR = new Set(['components/shared/FormDialog.vue'])
-
 /** A PrimeVue `<Dialog>` opening tag (case-sensitive; native `<dialog>` is lowercase). */
 const DIALOG_OPEN_TAG = /<Dialog(?=[\s/>])/g
 
@@ -80,8 +72,7 @@ function walkVue(dir: string): string[] {
 function scannedFiles(): string[] {
   return walkVue(SRC_DIR).filter((file) => {
     const relPath = relative(SRC_DIR, file).split(sep).join('/')
-    if (relPath.startsWith('__tests__/')) return false
-    return !PENDING_OTHER_PR.has(relPath)
+    return !relPath.startsWith('__tests__/')
   })
 }
 
