@@ -182,6 +182,14 @@ describe('AssistantPanel', () => {
     expect(store.panelState).toBe('docked')
   })
 
+  it('renders the new conversation action with the named Plus icon', async () => {
+    const wrapper = await mountPanelOpen('docked')
+    const icon = wrapper.find('[data-testid="assistant-new-conversation"] svg')
+    expect(icon.exists()).toBe(true)
+    expect(icon.classes()).toContain('lucide')
+    expect(icon.classes()).toContain('lucide-plus')
+  })
+
   it('logs an error when creating a new conversation rejects', async () => {
     const wrapper = await mountPanelOpen('docked')
     const store = useAssistantStore()
