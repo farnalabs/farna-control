@@ -6157,6 +6157,9 @@ elements:
       - testid: run-detail-share-summary
         type: button
         dynamic_testid: false
+      - testid: run-detail-compare-output
+        type: link
+        dynamic_testid: false
       - testid: run-detail-export-evidence-pack
         type: button
         dynamic_testid: false

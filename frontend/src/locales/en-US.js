@@ -2992,6 +2992,7 @@ export default {
       "total_tokens_node_reported": "{count} tokens reported by nodes",
       "total_tokens_not_reported_by_nodes": "{count} tokens reported in cost basis (nodes did not report per-node totals)",
       "support_reference": "Copy support reference",
+      "compare_output": "Compare output",
       "copy_node_trace_id": "Copy node trace ID",
       "copy_node_span_id": "Copy node span ID",
       "copy_review_id": "Copy gate ID",
