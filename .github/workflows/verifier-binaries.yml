@@ -449,7 +449,9 @@ jobs:
           NOTARY_POLL_BUDGET=2700
           NOTARY_POLL_INTERVAL=60
           normalise_notary_json() {
-            python3 - "$1" "$2" <<'PY'
+            local source="$1"
+            local destination="$2"
+            python3 - "$source" "$destination" <<'PY'
           import json
           import sys
           from pathlib import Path
@@ -484,7 +486,9 @@ jobs:
           PY
           }
           read_notary_field() {
-            sed -n "s/^${2}=//p" "$1" | head -n 1
+            local env_file="$1"
+            local field="$2"
+            sed -n "s/^${field}=//p" "$env_file" | head -n 1
           }
           submit_env="${work_dir}/notarytool-submit.env"
           set +e
