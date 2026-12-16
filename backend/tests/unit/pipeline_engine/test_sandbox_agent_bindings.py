@@ -581,3 +581,24 @@ async def test_sandbox_runner_binding_resolution_refuses_unresolved_snapshot() -
     finally:
         node_runner.set_conformance_ctx(None, None, None, None, [], False, None)
         clear_run_binding_snapshot()
+
+
+async def test_sandbox_runner_binding_resolution_refuses_run_scoped_missing_session() -> None:
+    from farna.binding_snapshot import clear_run_binding_snapshot
+
+    clear_run_binding_snapshot()
+    run_id = uuid.uuid4()
+    org_id = uuid.uuid4()
+    node_runner.set_conformance_ctx(None, str(org_id), None, None, [], False, run_id)
+    try:
+        with pytest.raises(SandboxBindingResolutionError, match="could not be resolved"):
+            await node_runner._sandbox_resolve_runner_bindings(
+                agent_id=uuid.uuid4(),
+                session_factory=None,
+                org_id=str(org_id),
+                run_id=str(run_id),
+                node_id="n1",
+            )
+    finally:
+        node_runner.set_conformance_ctx(None, None, None, None, [], False, None)
+        clear_run_binding_snapshot()

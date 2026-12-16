@@ -6379,6 +6379,46 @@ async def test_resume_load_and_validate_raises_on_invalid_graph() -> None:
             )
 
 
+async def test_resume_load_and_validate_clears_binding_snapshot_on_pin_stop() -> None:
+    """A policy-gate pin stop must not leave the run's binding snapshot context behind."""
+    from farna.binding_snapshot import build_slot_snapshots, get_run_binding_snapshot, set_run_binding_snapshot
+
+    run = _make_run()
+    snapshot = _make_snapshot()
+    snapshot_result = MagicMock()
+    snapshot_result.scalar_one.return_value = snapshot
+    session = AsyncMock(spec=AsyncSession)
+    session.execute = AsyncMock(return_value=snapshot_result)
+
+    validation = MagicMock()
+    validation.is_valid = True
+    validator_cls = MagicMock()
+    validator_cls.return_value.validate_for_run = AsyncMock(return_value=validation)
+    pin_run = MagicMock()
+
+    executor = PipelineExecutor(MagicMock())
+    executor._check_policy_gate_pin = AsyncMock(return_value=pin_run)
+    set_run_binding_snapshot(build_slot_snapshots(), run_id=run.id)
+    with (
+        patch("farna.core.pipeline_engine.executor.set_rls_org", new=AsyncMock()),
+        patch("farna.core.pipeline_engine.executor.set_rls_execution_context", new=AsyncMock()),
+        patch("farna.core.pipeline_engine.executor.set_mutation_row_lock_timeout", new=AsyncMock()),
+        patch("farna.core.pipeline_engine.executor.get_run", new=AsyncMock(return_value=run)),
+        patch("farna.core.pipeline_engine.executor.update_run_status", new=AsyncMock()),
+        patch("farna.core.pipeline_engine.executor.GraphValidator", validator_cls),
+    ):
+        result = await executor._resume_load_and_validate(
+            session=session,
+            run_id=run.id,
+            org_id=uuid.uuid4(),
+            claim_token=None,
+            expected_claim_status=None,
+            check_sandbox_capacity=False,
+        )
+    assert result[1] is None
+    assert get_run_binding_snapshot() is None
+
+
 async def test_resume_prepare_second_transaction_raises_when_pipeline_missing() -> None:
     pipeline_result = MagicMock()
     pipeline_result.scalar_one_or_none.return_value = None
