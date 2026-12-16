@@ -56,6 +56,10 @@ services:
     # there). There is no `backend` service in this file - the API runs on the
     # host - so the two SAQ workers are the local stack's app services.
     restart: unless-stopped
+    # FAR-3135: same 90s worker-drain ceiling + handback as the root compose's
+    # `saq-runner` - see that service's comment. Docker's 10s default SIGKILLs
+    # the worker mid-drain.
+    stop_grace_period: 180s
     command: ["python", "-m", "saq", "farna.core.saq_worker.runs_settings"]
     depends_on:
       db-local:
@@ -103,6 +107,8 @@ services:
     # FAR-2808: same failure class as the root compose's `saq-system` (see
     # there): a dead scheduler silently stops every cron and polling trigger.
     restart: unless-stopped
+    # FAR-3135: same worker-drain window as `saq-runner` above.
+    stop_grace_period: 180s
     command: ["python", "-m", "farna.core.saq_worker"]
     depends_on:
       db-local:

@@ -56,6 +56,7 @@ from farna.core.pipeline_engine.node_runner import (
     _wait_command_with_exec_process,
     make_sandbox_agent_fn,
 )
+from farna.core.pipeline_engine.sandbox_agent import execution as sandbox_execution
 from farna.core.runtime_provider import (
     ExecProcess,
     ExecResult,
@@ -618,7 +619,7 @@ async def test_provider_selected_allowlist_rides_the_spec_metadata(monkeypatch: 
     dispatch = install_fake_dispatch(monkeypatch, ref="sbx-egress-selected", exit_code=0)
     # Keep the unit offline: allowlist pre-resolution is a DNS lookup on both
     # paths, and the legacy resolution helper is unchanged by this slice.
-    monkeypatch.setattr(nr, "_resolve_egress_allowlist", AsyncMock(side_effect=lambda v: v))
+    monkeypatch.setattr(sandbox_execution, "_resolve_egress_allowlist", AsyncMock(side_effect=lambda v: v))
     # The selected-mode policy step routes through apply_isolation; a
     # recording stand-in keeps the run on the fake dispatch (no network).
     isolation = MagicMock(apply_isolation=AsyncMock())
@@ -1036,8 +1037,14 @@ async def test_sandbox_exec_command_threads_cmd_timeout_for_a_timeout_aware_prov
         return ("done", None)
 
     with (
-        patch.object(nr, "_wait_command_with_exec_process", new=_wait),
-        patch.object(nr, "_emit_script_span_event", new=lambda *a, **k: None),
+        patch(
+            "farna.core.pipeline_engine.sandbox_agent.execution._wait_command_with_exec_process",
+            new=_wait,
+        ),
+        patch(
+            "farna.core.pipeline_engine.sandbox_agent.execution._emit_script_span_event",
+            new=lambda *a, **k: None,
+        ),
     ):
         outcome = await nr._sandbox_exec_command(
             state,  # type: ignore[arg-type]

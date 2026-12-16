@@ -251,7 +251,7 @@
     </div>
   </FormDialog>
 
-  <Dialog v-model:visible="oauthCreatedDialogOpen" :modal="true" :dismissable-mask="true" class="sm:max-w-lg" @hide="onOauthCreatedDialogClose">
+  <Dialog v-model:visible="oauthCreatedDialogOpen" :modal="true" :draggable="false" :dismissable-mask="true" class="sm:max-w-lg" @hide="onOauthCreatedDialogClose">
     <template #header>
       <div class="text-lg font-semibold">{{ $t('views.SettingsMcpView.oauth_client_created') }}</div>
     </template>

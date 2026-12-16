@@ -212,6 +212,7 @@ def _run_row(
     retry_policy: Any = None,
     trigger_id: uuid.UUID | None = None,
     execution_attempt_count: int | None = None,
+    admission_deferred_at: Any = None,
 ) -> SimpleNamespace:
     heartbeat = datetime.now(UTC) - timedelta(minutes=30) if stale else datetime.now(UTC)
     if dispatched_minutes_ago is not None:
@@ -235,6 +236,9 @@ def _run_row(
         node_token_usage=None if nodeless else {},
         outputs_absent=nodeless,
         checkpoints_absent=nodeless,
+        # FAR-3135: the reconcile SELECT carries ``admission_deferred_at`` so
+        # the drain hold can outrank the capacity deferral below.
+        admission_deferred_at=admission_deferred_at,
         # FAR-1649: the real reconcile SELECT carries ``dispatch_phase``; the
         # row recheck fails closed on a row source that omits the column, so
         # this fixture simulates the product's actual row shape.
@@ -414,6 +418,31 @@ class TestReconcilePredicateMatrix:
         reenqueue.assert_awaited_once()
         assert reenqueue.await_args.args[3] == "execute_run"
         ingest.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_admission_deferred_row_is_not_capacity_marked(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """FAR-3135: a deploy-drain hold outranks capacity.
+
+        The row is handed to ``dispatch_run`` (the single decision point: it
+        holds it while the drain is active, clears the marker and enqueues once
+        it releases) — the reconcile never stamps a ``pipeline_capacity``
+        marker on it, so a deploy hold is never misreported as a capacity queue.
+        """
+        row = _run_row(
+            RUN_PENDING_UNDISPATCHED,
+            "pending",
+            dispatched=False,
+            admission_deferred_at=datetime.now(UTC),
+        )
+        summary, reenqueue, _ingest, _, _, session = await _run_reconcile(monkeypatch, [row], capacity_free=False)
+
+        assert summary["capacity_deferred"] == 0
+        # No capacity-marking UPDATE was issued (its signature is
+        # ``SET error_code = :code``; the dispatched terminalizers write
+        # ``status=...``). Scanned directly so the assertion does not depend on
+        # classifying every unrelated statement the tick also issued.
+        assert [str(stmt) for stmt, _params in session.executed if "SET error_code = :code" in str(stmt)] == []
+        reenqueue.assert_awaited_once()
 
     @pytest.mark.asyncio
     async def test_pending_undispatched_capacity_full_skipped(self, monkeypatch: pytest.MonkeyPatch) -> None:

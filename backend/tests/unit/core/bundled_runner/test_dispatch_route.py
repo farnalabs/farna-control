@@ -1227,7 +1227,6 @@ async def test_sandbox_impl_runner_docker_validates_profile_timeout_cap(monkeypa
     config.single_pr_per_run = False
     config.loop_intercept_config = None
     config.session_factory = session_factory
-    config.single_sandbox_node = False
     config.workspace_inputs = None
     config.schema_id = None
     config.schema_version = None
@@ -1358,7 +1357,6 @@ def _bare_sandbox_config(session_factory: object, *, sandbox_timeout: int = 300)
         "single_pr_per_run": False,
         "loop_intercept_config": None,
         "session_factory": session_factory,
-        "single_sandbox_node": False,
         "workspace_inputs": None,
         "schema_id": None,
         "schema_version": None,

@@ -43,6 +43,7 @@ from farna.core.pipeline_engine.node_runner import (
     make_connector_fn,
     make_sandbox_agent_fn,
 )
+from farna.core.pipeline_engine.sandbox_agent import execution as sandbox_execution
 from farna.core.pipeline_engine.schema_repair import SchemaValidationOutcome
 
 _ORG_ID = str(uuid.UUID("11111111-2222-3333-4444-555555555555"))
@@ -202,7 +203,7 @@ async def test_egress_allowlist_unresolvable_host_stays_denied(monkeypatch: pyte
     def _boom(*args: Any, **kwargs: Any) -> Any:
         raise OSError("no dns")
 
-    monkeypatch.setattr(nr.socket, "getaddrinfo", _boom)
+    monkeypatch.setattr(sandbox_execution.socket, "getaddrinfo", _boom)
     entries = [{"host": "does-not-exist.invalid"}]
     resolved = await nr._resolve_egress_allowlist(entries)
     assert resolved[0]["host"] == "does-not-exist.invalid"
@@ -210,7 +211,7 @@ async def test_egress_allowlist_unresolvable_host_stays_denied(monkeypatch: pyte
 
 
 async def test_egress_allowlist_empty_result_keeps_hostname(monkeypatch: pytest.MonkeyPatch):
-    monkeypatch.setattr(nr.socket, "getaddrinfo", lambda *a, **k: [])
+    monkeypatch.setattr(sandbox_execution.socket, "getaddrinfo", lambda *a, **k: [])
     entries = [{"host": "empty-records.example"}]
     resolved = await nr._resolve_egress_allowlist(entries)
     assert "_resolved_ip" not in resolved[0]
@@ -3187,7 +3188,7 @@ async def test_sandbox_command_timeout_kill_failure_still_raises_retryable(caplo
 async def test_sandbox_gate_killswitch_read_failure_fails_open(monkeypatch: pytest.MonkeyPatch, caplog):
     """A settings read failure inside the single-node idempotency gate degrades
     to the safe default (gate enabled) with a warning — dispatch proceeds."""
-    fn = make_sandbox_agent_fn(_sandbox_node_def(delivery_sentinel="ALL DONE"), single_sandbox_node=True)
+    fn = make_sandbox_agent_fn(_sandbox_node_def(delivery_sentinel="ALL DONE"))
 
     def _boom() -> Any:
         raise RuntimeError("settings down")
@@ -3900,7 +3901,7 @@ async def test_sandbox_budget_killed_on_timeout_raises_script_budget_killed():
 
     with (
         patch("e2b.AsyncSandbox.create", new=AsyncMock(return_value=sandbox)),
-        patch.object(nr, "_SandboxWatchdog", _PreKilledWatchdog),
+        patch.object(sandbox_execution, "_SandboxWatchdog", _PreKilledWatchdog),
         pytest.raises(ScriptBudgetKilledError, match="exceeded its budget"),
     ):
         await fn(_run_state())
@@ -3991,7 +3992,7 @@ async def test_exec_phase_policy_step_failure_is_never_unbound_local():
     ``watchdog is None`` read.
     """
     state = _exec_phase_state()
-    with patch.object(nr, "_sandbox_apply_runtime_policy", new=AsyncMock(side_effect=ValueError("policy boom"))), pytest.raises(ValueError, match="policy boom"):
+    with patch.object(sandbox_execution, "_sandbox_apply_runtime_policy", new=AsyncMock(side_effect=ValueError("policy boom"))), pytest.raises(ValueError, match="policy boom"):
         await _run_exec_phase(state)
     # The guard was never reached, so nothing was published for the command.
     assert state.script_lease_claimed is False
@@ -4012,8 +4013,8 @@ async def test_exec_phase_runtime_build_failure_surfaces_its_own_cause():
     with (
         # Let the policy step succeed so the failure lands on the runtime build
         # (the other pre-watchdog step) rather than on the policy phase.
-        patch.object(nr, "_sandbox_apply_runtime_policy", new=AsyncMock(return_value=None)),
-        patch.object(nr, "_sandbox_build_exec_runtime", new=MagicMock(side_effect=ValueError("stall detector boom"))),
+        patch.object(sandbox_execution, "_sandbox_apply_runtime_policy", new=AsyncMock(return_value=None)),
+        patch.object(sandbox_execution, "_sandbox_build_exec_runtime", new=MagicMock(side_effect=ValueError("stall detector boom"))),
         pytest.raises(ValueError, match="stall detector boom") as exc_info,
     ):
         await _run_exec_phase(state)
