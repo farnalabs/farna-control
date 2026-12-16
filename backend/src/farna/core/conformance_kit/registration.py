@@ -86,32 +86,16 @@ class ConformanceKitRegistry:
         return self._results.get(key)
 
     def has_current_passing_result(self, manifest: CapabilityManifest) -> bool:
-        """Whether a current passing kit result matches the manifest digest."""
-        result = self.stored_kit_result(manifest)
-        if result is None:
+        """Whether a registry holds a result the registration gate would accept."""
+        try:
+            self._checked_result(manifest)
+        except AdapterRegistrationBlockedError:
             return False
-        return result.passed and result.manifest_digest == manifest.manifest_digest
+        return True
 
     def register_adapter(self, manifest: CapabilityManifest) -> AdapterRegistration:
         """Register an adapter only with a stored passing current kit result."""
-        if manifest.contract_version != CURRENT_CONTRACT_VERSION:
-            raise self._blocked(
-                manifest,
-                f"contract version {manifest.contract_version!r} is not the current contract version {CURRENT_CONTRACT_VERSION!r}",
-            )
-        result = self.stored_kit_result(manifest)
-        if result is None:
-            raise self._blocked(
-                manifest,
-                "no stored conformance kit result for the current adapter digest, contract version and kit contract version",
-            )
-        if not result.passed:
-            failed = ", ".join(component.value for component in result.failed_components)
-            raise self._blocked(manifest, f"stored conformance kit result did not pass; failed components: {failed}")
-        if tuple(component.component for component in result.components) != KIT_COMPONENTS:
-            raise self._blocked(manifest, "stored conformance kit result does not cover the full component list")
-        if result.manifest_digest != manifest.manifest_digest:
-            raise self._blocked(manifest, "stored conformance kit result manifest digest does not match the manifest")
+        result = self._checked_result(manifest)
         registration = AdapterRegistration(
             port=manifest.port,
             contract_version=manifest.contract_version,
@@ -130,6 +114,27 @@ class ConformanceKitRegistry:
     def get_registration(self, port: Port, adapter_identifier: str) -> AdapterRegistration | None:
         """Return the stored registration for a port and adapter identifier."""
         return self._registrations.get((port, adapter_identifier))
+
+    def _checked_result(self, manifest: CapabilityManifest) -> ConformanceKitResult:
+        if manifest.contract_version != CURRENT_CONTRACT_VERSION:
+            raise self._blocked(
+                manifest,
+                f"contract version {manifest.contract_version!r} is not the current contract version {CURRENT_CONTRACT_VERSION!r}",
+            )
+        result = self.stored_kit_result(manifest)
+        if result is None:
+            raise self._blocked(
+                manifest,
+                "no stored conformance kit result for the current adapter digest, contract version and kit contract version",
+            )
+        if not result.passed:
+            failed = ", ".join(component.value for component in result.failed_components)
+            raise self._blocked(manifest, f"stored conformance kit result did not pass; failed components: {failed}")
+        if tuple(component.component for component in result.components) != KIT_COMPONENTS:
+            raise self._blocked(manifest, "stored conformance kit result does not cover the full component list")
+        if result.manifest_digest != manifest.manifest_digest:
+            raise self._blocked(manifest, "stored conformance kit result manifest digest does not match the manifest")
+        return result
 
     def _blocked(self, manifest: CapabilityManifest, reason: str) -> AdapterRegistrationBlockedError:
         return AdapterRegistrationBlockedError(

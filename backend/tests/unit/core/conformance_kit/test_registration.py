@@ -125,6 +125,7 @@ def test_registration_requires_complete_and_manifest_matching_kit_result() -> No
     result = _kit_result(manifest)
     registry = ConformanceKitRegistry()
     record_kit_result(registry, replace(result, components=result.components[:-1]))
+    assert has_current_passing_result(registry, manifest) is False
     with pytest.raises(AdapterRegistrationBlockedError) as exc_info:
         register_adapter(registry, manifest)
     assert exc_info.value.reason == "stored conformance kit result does not cover the full component list"
@@ -173,7 +174,8 @@ def test_registration_blocks_non_current_contract_version(monkeypatch: pytest.Mo
     manifest = _manifest()
     monkeypatch.setattr("farna.core.conformance_kit.registration.CURRENT_CONTRACT_VERSION", "1.1")
     registry = ConformanceKitRegistry()
-    registry.record_kit_result(_kit_result(manifest))
+    record_kit_result(registry, _kit_result(manifest))
+    assert has_current_passing_result(registry, manifest) is False
     with pytest.raises(AdapterRegistrationBlockedError) as exc_info:
         register_adapter(registry, manifest)
     assert "is not the current contract version" in exc_info.value.reason
