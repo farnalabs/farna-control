@@ -619,5 +619,8 @@ local sandbox from an executor that failed its probe ("unproven") and from "no
 execution path at all"; availability/proven is never reported without a
 successful probe of the current executor (resolved path + mtime + size).
 
-Packaging the executor binaries into releases is tracked separately (FAR-3318);
-this tier never downloads them at runtime.
+The pinned MXC executor is packaged into the native Linux, macOS and Windows
+bundles at `<install_root>/mxc/` (see `deploy/mxc/README.md`); this tier never
+downloads the executor at runtime. The Windows `wxc-host-prep.exe
+prepare-system-drive` / `prepare-null-device` step remains a manual elevated
+action, never run silently by the per-user installer.

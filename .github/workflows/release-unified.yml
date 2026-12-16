@@ -4383,8 +4383,11 @@ jobs:
     # outright in resume-artefacts (the cached set is Alpha Linux+macOS only),
     # so the builder must never run on a resume either.
     if: (inputs.mode == 'cut' || inputs.mode == 'recut') && inputs.include_windows && inputs.resume != true
+    # The payload workflow also calls the pinned MXC reusable build, whose
+    # attestation verification reads Actions run/attestation metadata.
     permissions:
       contents: read
+      actions: read
       id-token: write
       attestations: write
     uses: ./.github/workflows/windows-artifacts.yml
@@ -4438,11 +4441,14 @@ jobs:
       fail-fast: false
       matrix:
         architecture: [arm64, x86_64]
-    # macOS currently declares only contents: read. The structural test derives
-    # this from the called workflow and forces a caller update if macOS ever
-    # adds an attest/OIDC job that requires a stronger permission.
+    # macOS now calls the reusable pinned MXC build (its own attestation job
+    # needs OIDC/attestations/actions reads); the structural test derives this
+    # ceiling from the called workflow and forces a caller update on drift.
     permissions:
       contents: read
+      actions: read
+      id-token: write
+      attestations: write
     uses: ./.github/workflows/macos-installer.yml
     with:
       version: ${{ inputs.version }}

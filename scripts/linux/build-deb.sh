@@ -14,6 +14,8 @@
 #   /opt/farna-control/versions/<version>/   the verified bundle, unmodified
 #                                            apart from precompiled bytecode
 #   /opt/farna-control/current               symlink -> versions/<version>
+#   /opt/farna-control/mxc/                  verified MXC executor tree (resolver path:
+#                                            <install_root>/mxc/lxc-exec)
 #   /usr/bin/farna-control                   wrapper -> current/launcher
 #
 # The versioned tree sits under versions/ (as in install.sh) rather than
@@ -94,11 +96,14 @@ BUNDLE="${entries[0]}"
 
 [[ "$(cat -- "${BUNDLE}/VERSION")" = "bundle-v${VERSION}" ]] || \
   die "bundle VERSION '$(cat -- "${BUNDLE}/VERSION")' does not match bundle-v${VERSION}"
-for required in launcher SHA256SUMS runtime/bin/python3 pg/bin/postgres redis/redis-server backend/src frontend-dist/index.html; do
+for required in launcher SHA256SUMS runtime/bin/python3 pg/bin/postgres redis/redis-server backend/src frontend-dist/index.html mxc/lxc-exec mxc/LICENSE mxc/SHA256SUMS; do
   [[ -e "${BUNDLE}/${required}" ]] || die "malformed bundle: ${required} is missing"
 done
+[[ -x "${BUNDLE}/mxc/lxc-exec" ]] || die "malformed bundle: the MXC executor mxc/lxc-exec is not executable"
 info "verifying the bundle's internal SHA256SUMS"
 (cd -- "${BUNDLE}" && sha256sum --check --strict --quiet SHA256SUMS) || die "bundle internal SHA256SUMS verification FAILED"
+info "verifying the MXC executor tree's SHA256SUMS"
+(cd -- "${BUNDLE}/mxc" && sha256sum --check --strict --quiet SHA256SUMS) || die "MXC executor SHA256SUMS verification FAILED"
 
 # --- stage the package tree -------------------------------------------------
 
@@ -108,6 +113,13 @@ mkdir -p -- "${PKGROOT}${INSTALL_PREFIX}/versions" "${PKGROOT}/usr/bin" "${PKGRO
   "${PKGROOT}/usr/share/doc/${PACKAGE}" "${PKGROOT}/usr/share/man/man1" "${PKGROOT}/usr/share/lintian/overrides"
 mv -- "${BUNDLE}" "${VERSIONED}"
 ln -s "versions/${VERSION}" "${PKGROOT}${INSTALL_PREFIX}/current"
+# Publish the verified MXC executor tree at the resolver's install-root path
+# (<install_root>/mxc/lxc-exec), mirroring scripts/install.sh.
+mkdir -p -- "${PKGROOT}${INSTALL_PREFIX}/mxc"
+cp -a -- "${VERSIONED}/mxc/." "${PKGROOT}${INSTALL_PREFIX}/mxc/"
+[[ -x "${PKGROOT}${INSTALL_PREFIX}/mxc/lxc-exec" ]] || die "staged MXC executor is missing or not executable"
+[[ -s "${PKGROOT}${INSTALL_PREFIX}/mxc/LICENSE" ]] || die "staged MXC licence is missing or empty"
+(cd -- "${PKGROOT}${INSTALL_PREFIX}/mxc" && sha256sum --check --strict --quiet SHA256SUMS) || die "staged MXC executor tree failed SHA256SUMS verification"
 
 # Precompile bytecode at build time. Every user runs from a root-owned,
 # read-only tree, so Python can never cache bytecode there at runtime: without

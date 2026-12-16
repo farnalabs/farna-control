@@ -119,6 +119,9 @@ dpkg -s farna-control | sed -n '/^Package:/p;/^Version:/p;/^Depends:/p'
 [[ -x /usr/bin/farna-control ]] || fail "/usr/bin/farna-control missing after install"
 [[ -L /opt/farna-control/current ]] || fail "/opt/farna-control/current symlink missing"
 printf 'current -> %s\n' "$(readlink /opt/farna-control/current)"
+[[ -x /opt/farna-control/mxc/lxc-exec ]] || fail "bundled MXC executor missing or not executable at /opt/farna-control/mxc/lxc-exec"
+[[ -s /opt/farna-control/mxc/LICENSE ]] || fail "bundled MXC licence missing or empty at /opt/farna-control/mxc/LICENSE"
+printf 'mxc executor: %s\n' "$(ls -l /opt/farna-control/mxc/lxc-exec)"
 
 step "create non-root user ${VALIDATION_USER}"
 id "${VALIDATION_USER}" >/dev/null 2>&1 || useradd --create-home --shell /bin/bash "${VALIDATION_USER}"

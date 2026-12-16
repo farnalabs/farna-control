@@ -266,6 +266,31 @@ def platform_by_id(pin: dict[str, Any], platform_id: str) -> dict[str, Any]:
     raise PinError(f"unknown platform {platform_id!r}; the pin declares: {known}")
 
 
+def selected_platforms(pin: dict[str, Any], platform_ids: str | None = None) -> list[dict[str, Any]]:
+    """Return the pin platforms selected by a whitespace/comma separated id list.
+
+    An empty/None selection means every platform in the pin (the standalone
+    build's behaviour). Every requested id must exist in the pin; an unknown id
+    is a :class:`PinError` (exit 2 - could not run), never an empty matrix that
+    silently builds nothing. The order follows the pin so output is stable.
+    """
+    requested: list[str] = []
+    if platform_ids is not None:
+        requested = [token for token in platform_ids.replace(",", " ").split() if token]
+    if not requested:
+        return list(pin["platforms"])
+    # Validate every id first through the one lookup, then filter in pin order.
+    for platform_id in requested:
+        platform_by_id(pin, platform_id)
+    wanted = set(requested)
+    return [platform for platform in pin["platforms"] if platform["id"] in wanted]
+
+
+def _artefact_map(platforms: list[dict[str, Any]]) -> dict[str, str]:
+    """Map each selected pin platform id to the artefact name the build uploads."""
+    return {platform["id"]: f"mxc-{platform['id']}" for platform in platforms}
+
+
 def platform_containment(platform: dict[str, Any]) -> str:
     """Return the validated containment type for a pin platform entry."""
     containment = _require_str(platform, "containment", f"platform {platform.get('id')!r}")
@@ -504,9 +529,12 @@ def cmd_matrix(args: argparse.Namespace) -> int:
 
     The workflow reads the telemetry switch name/value, rust channel,
     toolchain file, release metadata and per-platform containment/executor from
-    these lines instead of hardcoding them.
+    these lines instead of hardcoding them. ``--platforms`` narrows the matrix
+    and emits the selected ``platforms`` / ``artefacts`` outputs for a reusable
+    workflow_call; empty means every platform in the pin.
     """
     pin = load_pin(Path(args.pin))
+    platforms = selected_platforms(pin, args.platforms)
     entries = [
         {
             "id": platform["id"],
@@ -517,10 +545,12 @@ def cmd_matrix(args: argparse.Namespace) -> int:
             "cargo_packages": " ".join(platform["cargo_packages"]),
             "assets": " ".join(platform["assets"]),
         }
-        for platform in pin["platforms"]
+        for platform in platforms
     ]
     posture = pin["telemetry_posture"]
     print(f"matrix={json.dumps({'include': entries}, separators=(',', ':'))}")
+    print(f"platforms={','.join(platform['id'] for platform in platforms)}")
+    print(f"artefacts={json.dumps(_artefact_map(platforms), separators=(',', ':'))}")
     print(f"commit={pin['commit']}")
     print(f"tag={pin['tag']}")
     print(f"source={pin['source_url']}")
@@ -962,25 +992,36 @@ def _verify_one_dir(pin: dict[str, Any], platform: dict[str, Any], directory: Pa
     return failures
 
 
+def verify_platform_directory(pin: dict[str, Any], platform: dict[str, Any], directory: Path) -> list[str]:
+    """Verify one staged/downloaded platform artefact directory against the pin.
+
+    Public entry point for the bundle staging helper; the same checks
+    ``verify-artefacts`` runs (manifest identity, asset sizes/digests, provider
+    definitions, licence, re-run component/endpoint gates, SHA256SUMS).
+    """
+    return _verify_one_dir(pin, platform, directory)
+
+
 def cmd_verify_artefacts(args: argparse.Namespace) -> int:
     pin = load_pin(Path(args.pin))
     root = Path(args.root)
     if not root.is_dir():
         raise PinError(f"artefact root {root} does not exist")
+    platforms = selected_platforms(pin, args.platforms)
 
     failures: list[str] = []
-    for platform in pin["platforms"]:
+    for platform in platforms:
         candidates = [root / platform["id"], root / f"mxc-{platform['id']}"]
         directory = next((path for path in candidates if path.is_dir()), None)
         if directory is None:
             failures.append(f"no downloaded artefact directory for {platform['id']} under {root} (looked for {platform['id']} and mxc-{platform['id']})")
             continue
-        failures.extend(_verify_one_dir(pin, platform, directory))
+        failures.extend(verify_platform_directory(pin, platform, directory))
 
     if failures:
         _emit(failures, "artefact contract")
         return EXIT_GATE_FAILED
-    print(f"artefact contract ok: {len(pin['platforms'])} platforms match the pin ({pin['commit']}); re-ran provider_def, component, endpoint and licence gates on the downloaded bytes")
+    print(f"artefact contract ok: {len(platforms)} platforms match the pin ({pin['commit']}); re-ran provider_def, component, endpoint and licence gates on the downloaded bytes")
     return EXIT_OK
 
 
@@ -1018,7 +1059,9 @@ def cmd_attest_subjects(args: argparse.Namespace) -> int:
     root = Path(args.root)
     if not root.is_dir():
         raise PinError(f"artefact root {root} does not exist")
-    platforms = [platform_by_id(pin, args.platform)] if args.platform else pin["platforms"]
+    if args.platform and args.platforms:
+        raise PinError("--platform and --platforms are mutually exclusive")
+    platforms = [platform_by_id(pin, args.platform)] if args.platform else selected_platforms(pin, args.platforms)
     for platform in platforms:
         candidates = [root / platform["id"], root / f"mxc-{platform['id']}"]
         directory = next((path for path in candidates if path.is_dir()), None)
@@ -1043,6 +1086,11 @@ def build_parser() -> argparse.ArgumentParser:
     validate.set_defaults(func=cmd_validate_pin)
 
     matrix = subparsers.add_parser("matrix", parents=[common], help="emit the build matrix and pin outputs for $GITHUB_OUTPUT")
+    matrix.add_argument(
+        "--platforms",
+        default="",
+        help="whitespace/comma separated pin platform ids to select (default: every platform in the pin)",
+    )
     matrix.set_defaults(func=cmd_matrix)
 
     provider_def = subparsers.add_parser(
@@ -1084,6 +1132,11 @@ def build_parser() -> argparse.ArgumentParser:
         help="re-run every gate on a downloaded artefact tree and verify it against the pin",
     )
     verify.add_argument("--root", required=True, help="directory holding one subdirectory per platform")
+    verify.add_argument(
+        "--platforms",
+        default="",
+        help="whitespace/comma separated pin platform ids to verify (default: every platform in the pin)",
+    )
     verify.set_defaults(func=cmd_verify_artefacts)
 
     attest = subparsers.add_parser(
@@ -1093,6 +1146,11 @@ def build_parser() -> argparse.ArgumentParser:
     )
     attest.add_argument("--root", required=True, help="directory holding one subdirectory per platform")
     attest.add_argument("--platform", default=None, help="restrict to one platform id")
+    attest.add_argument(
+        "--platforms",
+        default="",
+        help="whitespace/comma separated pin platform ids to attest (default: every platform in the pin)",
+    )
     attest.set_defaults(func=cmd_attest_subjects)
     return parser
 

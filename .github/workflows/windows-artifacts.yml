@@ -62,7 +62,23 @@ env:
   PG_VERSION: 16.15
 
 jobs:
+  mxc:
+    # Build the pinned MXC Windows executor from deploy/mxc/PIN.json in this
+    # same run. The reusable mxc-build workflow owns the build, telemetry and
+    # licence gates, smoke, attestation and verification.
+    name: Build pinned MXC executor for Windows x64
+    permissions:
+      contents: read
+      actions: read
+      id-token: write
+      attestations: write
+    uses: ./.github/workflows/mxc-build.yml
+    with:
+      platforms: windows-x64
+      ref: ${{ inputs.ref || github.ref }}
+
   download-and-verify:
+    needs: [mxc]
     runs-on: windows-latest
     timeout-minutes: 30
     # contents: read covers actions/checkout. actions/upload-artifact authenticates
@@ -75,6 +91,11 @@ jobs:
         with:
           ref: ${{ inputs.ref || github.ref }}
           persist-credentials: false
+      - name: Download the pinned MXC Windows artifact
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: mxc-windows-x64
+          path: mxc-artefact/windows-x64
       - name: Load and validate version pins
         id: pins
         shell: pwsh
@@ -447,11 +468,17 @@ jobs:
           # cleanly and then dies on the operator's first boot. Fail here, where
           # the archive is, rather than at boot on a host we cannot inspect.
           foreach ($subtree in @('bin','share','lib')) { if (-not (Test-Path -LiteralPath (Join-Path $pgRoot $subtree) -PathType Container)) { throw "PostgreSQL archive layout changed: $subtree is missing from $pgRoot" } }
+          # FAR-3318: verify the downloaded pinned MXC payload against
+          # deploy/mxc/PIN.json and stage it for the bundle staging function.
+          $mxcStaged = Join-Path $PWD 'mxc-staged'
+          & uv run --project backend --no-sync --no-build python scripts/mxc_bundle_stage.py stage --pin deploy/mxc/PIN.json --platform windows-x64 --artifact-dir 'mxc-artefact/windows-x64' --destination $mxcStaged
+          if ($LASTEXITCODE -ne 0) { throw "Pinned MXC payload staging/verification failed (exit $LASTEXITCODE)" }
+          if (-not (Test-Path -LiteralPath (Join-Path $mxcStaged 'wxc-exec.exe') -PathType Leaf)) { throw 'Staged MXC payload is missing wxc-exec.exe' }
           # Single canonical staging invocation: every bundled payload is copied here.
           # The Garnet publish directory (GarnetServer.exe plus its self-contained
           # .NET runtime and assemblies) replaces the old redis-server/redis-cli
           # binaries and msys-2.0.dll in bin\.
-          Invoke-WindowsBundleStaging -StagePath $stage -PythonRoot $pythonRoot -BackendSource (Join-Path $PWD 'backend/src') -SitePackagesSource (Join-Path $PWD 'backend/.venv/Lib/site-packages') -FrontendDistSource (Join-Path $PWD 'frontend/dist') -LauncherPath (Join-Path $PWD 'modulo.exe') -PostgresSource $pgRoot -GarnetSource $garnetDir
+          Invoke-WindowsBundleStaging -StagePath $stage -PythonRoot $pythonRoot -BackendSource (Join-Path $PWD 'backend/src') -SitePackagesSource (Join-Path $PWD 'backend/.venv/Lib/site-packages') -FrontendDistSource (Join-Path $PWD 'frontend/dist') -LauncherPath (Join-Path $PWD 'modulo.exe') -PostgresSource $pgRoot -GarnetSource $garnetDir -MxcSource $mxcStaged
           if (-not (Test-Path -LiteralPath (Join-Path $stage 'backend/src/farna') -PathType Container)) { throw 'Backend payload contract missing: backend/src/farna' }
           if (-not (Test-Path -LiteralPath (Join-Path $stage 'runtime/python/Lib/site-packages') -PathType Container)) { throw 'Backend payload contract missing: runtime/python/Lib/site-packages' }
           if (-not (Test-Path -LiteralPath (Join-Path $stage 'frontend-dist/index.html') -PathType Leaf)) { throw 'Frontend payload contract missing: frontend-dist/index.html' }
@@ -537,6 +564,25 @@ jobs:
           }
           if ($gateExit -ne 0) { throw "Bundle payload contract gate failed (exit $gateExit): the staged tree does not satisfy farna.launcher.entry.REQUIRED_BUNDLED_BINARIES on <bundle>\bin, or PostgreSQL's share/lib trees are missing." }
           Write-Output 'PASS: the staged tree satisfies the launcher payload contract.'
+
+      - name: Smoke the bundled MXC executor
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Continue'
+          if (Get-Variable PSNativeCommandUseErrorActionPreference -ErrorAction SilentlyContinue) {
+            $PSNativeCommandUseErrorActionPreference = $false
+          }
+          $stage = '${{ steps.stage.outputs.stage }}'
+          & python scripts/mxc_bundle_smoke.py --pin deploy/mxc/PIN.json --platform windows-x64 --install-root $stage --out (Join-Path $env:RUNNER_TEMP 'mxc-bundle-smoke-probe.out') --allow-unsupported
+          $smokeExit = [int]$LASTEXITCODE
+          if ($smokeExit -eq 3) {
+            Write-Output '::warning::mxc_bundle_smoke=unsupported on this runner host (explicitly reported; the mxc-build windows-2025 smoke remains the hard capability gate)'
+            'mxc_bundle_smoke=unsupported platform=windows-x64 runner=${{ runner.os }}' | Add-Content -Path $env:GITHUB_STEP_SUMMARY
+          } elseif ($smokeExit -ne 0) {
+            throw "Bundled MXC executor smoke failed (exit $smokeExit)"
+          } else {
+            Write-Output 'PASS: the bundled MXC executor resolved at <bundle>\mxc\wxc-exec.exe and passed the capability probe.'
+          }
 
       - name: Verify staged binaries and launcher
         shell: pwsh
@@ -696,10 +742,12 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           $stage = '${{ steps.stage.outputs.stage }}'
+          $mxcInfo = Get-Content -LiteralPath (Join-Path $stage 'mxc/build-info.json') -Raw | ConvertFrom-Json
           $manifest = [ordered]@{
             garnet = @{ version='${{ steps.pins.outputs.GARNET_VERSION }}'; provenance='source-built'; source_repo='${{ steps.pins.outputs.GARNET_SOURCE_REPO }}'; source_commit='${{ steps.pins.outputs.GARNET_SOURCE_COMMIT }}'; runtime_identifier='win-x64'; self_contained=$true; server_sha256='${{ steps.garnet.outputs.server_sha256 }}'; publish_sha256='${{ steps.garnet.outputs.publish_sha256 }}'; dotnet_sdk='${{ steps.garnet.outputs.dotnet_version }}' }
             python = @{ version='${{ steps.pins.outputs.PBS_CPYTHON_VERSION }}'; release='${{ steps.pins.outputs.PBS_RELEASE }}'; archive_sha256='${{ steps.downloads.outputs.python_sha256 }}' }
             postgres = @{ version='${{ steps.pins.outputs.PG_VERSION }}'; archive_sha256='${{ steps.downloads.outputs.postgres_sha256 }}' }
+            mxc = @{ platform=$mxcInfo.platform; executor=$mxcInfo.executor; containment=$mxcInfo.containment; tag=$mxcInfo.mxc.tag; commit=$mxcInfo.mxc.commit; licence=$mxcInfo.licence; assets=$mxcInfo.assets; gates=$mxcInfo.gates }
             generated_at = (Get-Date -AsUTC -Format 'yyyy-MM-ddTHH:mm:ssZ')
             generated_by = "github-actions-${{ github.run_id }}"
           }

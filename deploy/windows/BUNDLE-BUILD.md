@@ -30,19 +30,26 @@ Windows runner:
    and `backend/pyproject.toml` / `backend/uv.lock` when present in the backend
    root - then `frontend-dist` and `bin/modulo.exe`, writes the root
    `modulo-runtime.json` marker, then stages the runtime payload from
-   `-PostgresSource` (a PostgreSQL install prefix: `bin`, `share`, `lib`) and
+   `-PostgresSource` (a PostgreSQL install prefix: `bin`, `share`, `lib`),
    `-GarnetSource` (the Garnet self-contained publish directory: `GarnetServer.exe`
-   plus the bundled .NET runtime and assemblies). The PostgreSQL executables and
-   the whole Garnet publish output join `bin/`, and `share/` and `lib/` sit
-   beside it, because PostgreSQL finds them by trimming its own executable's
-   `bin/` directory - see the payload contract below.
+   plus the bundled .NET runtime and assemblies) and `-MxcSource` (the verified
+   pinned MXC `mxc-windows-x64` artefact staged by
+   `scripts/mxc_bundle_stage.py`). The PostgreSQL executables and the whole
+   Garnet publish output join `bin/`, and `share/` and `lib/` sit beside it,
+   because PostgreSQL finds them by trimming its own executable's `bin/`
+   directory - see the payload contract below. The MXC tree lands at `mxc/`:
+   `wxc-exec.exe`, `wxc-host-prep.exe`, `winhttp-proxy-shim.exe`, `plm.exe`,
+   `LICENSE`, `SHA256SUMS`, `build-info.json` and `provider-def/`.
 4. Runs `scripts/windows/check_windows_bundle_payload.py` against the produced
-   tree, boots the staged GarnetServer and proves it answers AUTH/PING and
-   SET/GET over RESP, verifies the staged binaries (including the Docker client
-   and launcher imports), writes `manifest.json`, and uploads the payload
-   archive as the `windows-native-artifacts` artifact. The release's pinned
-   runner image reference is injected into the staged `backend/src` first, so
-   the archive carries the real pin - see the Bundled Runner section below.
+   tree (including the `mxc/` executor/licence/SHA256SUMS checks), smoke-tests
+   the bundled MXC executor (`scripts/mxc_bundle_smoke.py`), boots the staged
+   GarnetServer and proves it answers AUTH/PING and SET/GET over RESP, verifies
+   the staged binaries (including the Docker client and launcher imports),
+   writes `manifest.json` (including an `mxc` provenance record from
+   `mxc/build-info.json`), and uploads the payload archive as the
+   `windows-native-artifacts` artifact. The release's pinned runner image
+   reference is injected into the staged `backend/src` first, so the archive
+   carries the real pin - see the Bundled Runner section below.
 
 ## Garnet: built from pinned upstream source (FAR-2323)
 
@@ -163,6 +170,48 @@ fails the build on any missing executable, on a missing `share` item and on a
 fails at `initdb` on the operator's host, which is the defect this gate exists to
 prevent.
 
+### MXC executor payload (FAR-3318)
+
+`windows-artifacts.yml` calls the reusable `.github/workflows/mxc-build.yml`
+for `windows-x64` in the same run, downloads the attested `mxc-windows-x64`
+artefact, re-verifies it against `deploy/mxc/PIN.json` with
+`scripts/mxc_bundle_stage.py` and passes it to `Invoke-WindowsBundleStaging` as
+`-MxcSource`. The staged tree is `<bundle>\mxc\` with `wxc-exec.exe`,
+`wxc-host-prep.exe`, `winhttp-proxy-shim.exe`, `plm.exe`, `LICENSE`,
+`SHA256SUMS`, `build-info.json` and `provider-def/`. The compiled launcher
+exports `FARNA_CONTROL_INSTALL_ROOT=<bundle root>`, so the product resolver
+finds `<install_root>\mxc\wxc-exec.exe`; the installer copies the tree to
+`{app}\mxc\`.
+
+`Import-MxcPayload` (in `scripts/windows/build-launcher.ps1`) verifies the
+payload's `SHA256SUMS` before copying, so a missing or tampered executor fails
+staging closed. `scripts/windows/check_windows_bundle_payload.py` also checks
+the executor, companions, licence and digest manifest in the staged tree.
+`scripts/create-windows-launcher.ps1 -BundleRoot <staged>` validates the MXC
+layout alongside the launcher contract.
+
+**Signing (release only, Azure Trusted Signing).** `windows-installer.yml`'
+build job signs `wxc-exec.exe`, `wxc-host-prep.exe`, `winhttp-proxy-shim.exe`
+and `plm.exe` with the existing Azure Trusted Signing account
+(`farnasigning` / `farna-public-trust`) BEFORE compiling the Inno installer,
+verifies each Authenticode signature with `Get-AuthenticodeSignature`, and runs
+the bundled MXC smoke against the signed tree. The existing `sign` job then
+signs the installer executable itself. Dry-run and payload validation builds do
+not sign.
+
+**Elevated host prep (manual, one-time).** The `processcontainer` backend's
+Tier 3 fallback may need host-wide setup that requires an administrator token.
+The installer is per-user (`PrivilegesRequired=lowest`) and never runs an
+elevated command silently. If `wxc-exec --probe` / the runner status
+recommends it, run these from an elevated prompt in the app's `mxc` folder:
+
+```
+wxc-host-prep.exe prepare-system-drive
+wxc-host-prep.exe prepare-null-device
+```
+
+MXC is MIT licensed; the staged licence is shipped at `mxc\LICENSE`.
+
 The bundle also carries the backend root files at `backend/alembic.ini` (and
 `backend/pyproject.toml` / `backend/uv.lock` when present in the source), beside
 `backend/src`. Both the API (`_resolve_alembic_ini`) and the launcher
@@ -274,8 +323,10 @@ Alpha manifest.
 |---|---|
 | `<BUNDLE_DIR>\bin\modulo.exe` | Native Windows Farna Control launcher |
 | `<BUNDLE_DIR>\modulo-runtime.json` | Native runtime marker |
+| `<BUNDLE_DIR>\mxc\wxc-exec.exe`, `wxc-host-prep.exe`, `winhttp-proxy-shim.exe`, `plm.exe`, `LICENSE` | Pinned MXC executor tree (compile-time `#ifexist` required) |
 
-Everything else under `BUNDLE_DIR` is copied into the install directory.
+Everything else under `BUNDLE_DIR` (including `mxc\` and its `SHA256SUMS`,
+`build-info.json` and `provider-def\`) is copied into the install directory.
 Required defines: `VERSION_NUM`, `BUNDLE_ARCH` (only `amd64` is accepted) and
 `BUNDLE_DIR`; `FARNA_CONTROL_URL` is optional.
 

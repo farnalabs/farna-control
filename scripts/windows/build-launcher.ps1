@@ -95,6 +95,81 @@ function Import-GarnetPayload {
     }
 }
 
+function Import-MxcPayload {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)] [string]$MxcSource,
+        [Parameter(Mandatory)] [string]$StagePath
+    )
+
+    # FAR-3318: stage the pinned MXC Windows executor payload into
+    # <bundle>\mxc, the path the launcher exports as FARNA_CONTROL_INSTALL_ROOT
+    # and the resolver reads (<install_root>\mxc\wxc-exec.exe). The source is
+    # the verified mxc-windows-x64 artefact staged by scripts/mxc_bundle_stage.py;
+    # this function re-checks its SHA256SUMS before copying (so a tampered or
+    # incomplete payload fails staging, not the operator's first dispatch) and
+    # requires every file the installer/executor contract needs.
+    if (-not (Test-Path -LiteralPath $MxcSource -PathType Container)) {
+        throw "MXC payload source directory is missing: $MxcSource"
+    }
+    $requiredMxcFiles = @(
+        'wxc-exec.exe',
+        'wxc-host-prep.exe',
+        'winhttp-proxy-shim.exe',
+        'plm.exe',
+        'LICENSE',
+        'SHA256SUMS',
+        'build-info.json'
+    )
+    foreach ($requiredName in $requiredMxcFiles) {
+        $sourcePath = Join-Path $MxcSource $requiredName
+        if (-not (Test-Path -LiteralPath $sourcePath -PathType Leaf)) {
+            throw "MXC payload source is missing $requiredName`: $sourcePath"
+        }
+    }
+    $manifestPath = Join-Path $MxcSource 'build-info.json'
+    $buildInfo = Get-Content -LiteralPath $manifestPath -Raw | ConvertFrom-Json
+    if ($buildInfo.platform -ne 'windows-x64' -or $buildInfo.executor -ne 'wxc-exec.exe') {
+        throw "MXC payload build-info.json is not the windows-x64/wxc-exec.exe artefact: platform=$($buildInfo.platform) executor=$($buildInfo.executor)"
+    }
+    $sumsPath = Join-Path $MxcSource 'SHA256SUMS'
+    $recorded = @{}
+    foreach ($line in (Get-Content -LiteralPath $sumsPath)) {
+        $trimmed = "$line".Trim()
+        if (-not $trimmed) { continue }
+        if ($trimmed -notmatch '^([0-9a-fA-F]{64})  (.+)$') {
+            throw "MXC payload SHA256SUMS has an unparsable line: $trimmed"
+        }
+        $expected = $Matches[1].ToLowerInvariant()
+        $relative = $Matches[2]
+        if ($relative -match '(?:^[\\/]|[A-Za-z]:)|(?:^|[\\/])\.\.(?:[\\/]|$)') {
+            throw "MXC payload SHA256SUMS contains an unsafe path: $relative"
+        }
+        $filePath = Join-Path $MxcSource $relative
+        if (-not (Test-Path -LiteralPath $filePath -PathType Leaf)) {
+            throw "MXC payload file named by SHA256SUMS is missing: $relative"
+        }
+        $actual = (Get-FileHash -Algorithm SHA256 -LiteralPath $filePath).Hash.ToLowerInvariant()
+        if ($actual -ne $expected) {
+            throw "MXC payload integrity check FAILED for ${relative}: expected $expected got $actual"
+        }
+        $recorded[$relative] = $true
+    }
+    foreach ($requiredName in @('wxc-exec.exe', 'wxc-host-prep.exe', 'winhttp-proxy-shim.exe', 'plm.exe', 'LICENSE')) {
+        if (-not $recorded.ContainsKey($requiredName)) {
+            throw "MXC payload SHA256SUMS does not cover required file $requiredName"
+        }
+    }
+    $destination = Join-Path $StagePath 'mxc'
+    Copy-DirectoryContents -Source $MxcSource -Destination $destination
+    foreach ($requiredName in @('wxc-exec.exe', 'wxc-host-prep.exe', 'winhttp-proxy-shim.exe', 'plm.exe', 'LICENSE', 'SHA256SUMS', 'build-info.json')) {
+        $stagedPath = Join-Path $destination $requiredName
+        if (-not (Test-Path -LiteralPath $stagedPath -PathType Leaf)) {
+            throw "MXC payload staging output is missing $requiredName`: $stagedPath"
+        }
+    }
+}
+
 function Copy-RuntimeDlls {
     [CmdletBinding()]
     param(
@@ -187,6 +262,9 @@ function Invoke-WindowsBundleStaging {
         # assemblies) are merged into <bundle>\bin, where the launcher resolves
         # GarnetServer.exe and Windows resolves the adjacent DLLs.
         [string]$GarnetSource,
+        # FAR-3318: the verified pinned MXC Windows executor payload (mxc-windows-x64
+        # artefact staged by scripts/mxc_bundle_stage.py). Copied to <bundle>\mxc.
+        [string]$MxcSource,
         [switch]$PreserveExisting
     )
 
@@ -230,6 +308,9 @@ function Invoke-WindowsBundleStaging {
     }
     if ($GarnetSource) {
         Import-GarnetPayload -GarnetSource $GarnetSource -StagePath $StagePath
+    }
+    if ($MxcSource) {
+        Import-MxcPayload -MxcSource $MxcSource -StagePath $StagePath
     }
     Copy-Item -LiteralPath $LauncherPath -Destination (Join-Path $StagePath 'bin/modulo.exe') -Force
     # The launcher invokes runtime\bin\python3.exe; provide both interpreter entry points.

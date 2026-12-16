@@ -78,7 +78,13 @@
 #         ├── pg/                             (PostgreSQL server + client binaries)
 #         ├── redis/                          (redis-server + redis-cli)
 #         ├── backend/                        (backend src, .venv, pyproject.toml, uv.lock)
+#         ├── mxc/                            (pinned MXC executor assets, LICENSE, SHA256SUMS, build-info.json)
 #         └── frontend-dist/                  (built SPA static files)
+#
+# The installer also publishes the verified MXC tree at <install_root>/mxc/,
+# the exact path the OS-sandbox executor resolver reads (FAR-3279/FAR-3318):
+# <install_root>/mxc/lxc-exec. An upgrade replaces that tree atomically; a
+# missing or tampered executor fails the install closed before any swap.
 
 set -euo pipefail
 
@@ -513,6 +519,67 @@ verify_sums_in_dir() {
     actual="$(sha256_of "${artifact}")"
     [[ "${actual}" = "${sum}" ]] || die "bundle integrity check FAILED for ${path}: expected ${sum}, got ${actual}"
   done < "${dir}/SHA256SUMS"
+}
+
+# The Linux MXC executor binary name (deploy/mxc/PIN.json platforms linux-x64
+# and linux-arm64). install.sh verifies and publishes the bundled tree at the
+# resolver's <install_root>/mxc/<executor> path.
+MXC_EXECUTOR_NAME="lxc-exec"
+
+verify_bundle_mxc() {
+  # verify_bundle_mxc <bundle-dir> — the bundle must carry the pinned MXC tree,
+  # with its own SHA256SUMS intact. A missing/empty/tampered executor fails the
+  # install closed before extraction is moved or `current` is touched.
+  local dir="$1"
+  local mxc_dir="${dir}/mxc"
+  [[ -d "${mxc_dir}" && ! -L "${mxc_dir}" ]] || die \
+    "malformed bundle: the MXC executor directory mxc/ is missing (expected the pinned linux ${MXC_EXECUTOR_NAME} under mxc/)"
+  [[ -f "${mxc_dir}/${MXC_EXECUTOR_NAME}" && ! -L "${mxc_dir}/${MXC_EXECUTOR_NAME}" ]] || die \
+    "malformed bundle: the required MXC executor mxc/${MXC_EXECUTOR_NAME} is missing"
+  [[ -x "${mxc_dir}/${MXC_EXECUTOR_NAME}" ]] || die \
+    "malformed bundle: the MXC executor mxc/${MXC_EXECUTOR_NAME} is not executable (missing execute bit)"
+  [[ -f "${mxc_dir}/LICENSE" && ! -L "${mxc_dir}/LICENSE" && -s "${mxc_dir}/LICENSE" ]] || die \
+    "malformed bundle: the MXC licence mxc/LICENSE is missing or empty"
+  [[ -f "${mxc_dir}/SHA256SUMS" && ! -L "${mxc_dir}/SHA256SUMS" ]] || die \
+    "malformed bundle: the MXC integrity manifest mxc/SHA256SUMS is missing"
+  verify_sums_in_dir "${mxc_dir}"
+  info "MXC executor verified: ${mxc_dir}/${MXC_EXECUTOR_NAME}"
+}
+
+install_mxc_tree() {
+  # install_mxc_tree <version-dir> — publish the verified MXC tree at
+  # <install_root>/mxc/ (the resolver path), replacing any previous tree
+  # atomically. The tree is copied from the versioned bundle so an upgrade
+  # replaces it alongside `current`.
+  local version_dir="$1"
+  local source="${version_dir}/mxc"
+  local destination="${INSTALL_ROOT}/mxc"
+  local staging="${INSTALL_ROOT}/.mxc.staging.$$"
+  local backup="${INSTALL_ROOT}/.mxc.previous.$$"
+  [[ -d "${source}" && ! -L "${source}" ]] || die "malformed bundle: mxc/ is missing from ${version_dir}"
+  if [[ -L "${destination}" ]]; then
+    die "refusing to replace ${destination}: it is a symlink; remove it and re-run"
+  fi
+  rm -rf -- "${staging}" "${backup}"
+  mkdir -p -- "${staging}"
+  cp -a -- "${source}/." "${staging}/"
+  # Verify the copied tree against its own SHA256SUMS before swapping it in.
+  verify_sums_in_dir "${staging}"
+  if [[ -e "${destination}" ]]; then
+    [[ -d "${destination}" ]] || die "refusing to replace ${destination}: it is not a directory"
+    mv -- "${destination}" "${backup}" || die "could not move the existing MXC tree aside: ${destination}"
+  fi
+  if ! mv -- "${staging}" "${destination}"; then
+    if [[ -e "${backup}" ]]; then
+      mv -- "${backup}" "${destination}" || true
+    fi
+    die "could not install the MXC executor tree into ${destination}"
+  fi
+  rm -rf -- "${backup}"
+  [[ -x "${destination}/${MXC_EXECUTOR_NAME}" ]] || die \
+    "installed MXC executor is missing or not executable: ${destination}/${MXC_EXECUTOR_NAME}"
+  [[ -s "${destination}/LICENSE" ]] || die "installed MXC licence is missing or empty: ${destination}/LICENSE"
+  info "installed MXC executor tree: ${destination}"
 }
 
 validate_legacy_shim_collision() {
@@ -1162,6 +1229,7 @@ fi
 stage "verify (bundle checksums)"
 verify_sums_in_dir "${bundle_dir}"
 info "bundle internal SHA256SUMS verified"
+verify_bundle_mxc "${bundle_dir}"
 
 # --- migrate a pre-rebrand install (FAR-2571) -------------------------------
 #
@@ -1471,6 +1539,11 @@ else
   mv -Tf "${INSTALL_ROOT}/.current.new.$$" "${INSTALL_ROOT}/current"
 fi
 info "current -> $(readlink "${INSTALL_ROOT}/current")"
+
+# Publish the MXC executor tree at the resolver's <install_root>/mxc/ path.
+# This replaces any previous tree, so an upgrade carries the new executor too.
+stage "mxc (installing the verified executor tree)"
+install_mxc_tree "${target}"
 
 # Persist the shared application runtime keys before any launcher child starts.
 stage "security (persisting native runtime configuration)"

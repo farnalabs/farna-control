@@ -160,6 +160,9 @@ jobs:
     needs: [version-parity, compile-check]
     runs-on: windows-latest
     timeout-minutes: 30
+    permissions:
+      contents: read
+      id-token: write
     env:
       VERSION_NUM: ${{ inputs.version }}
     steps:
@@ -217,18 +220,95 @@ jobs:
           $stageScript = Join-Path $env:GITHUB_WORKSPACE 'scripts/windows/build-launcher.ps1'
           . $stageScript
           $staged = Join-Path $env:RUNNER_TEMP 'windows-bundle-staged'
+          $payloadManifest = Get-Content -LiteralPath (Join-Path $payload 'manifest.json') -Raw | ConvertFrom-Json
+          if ($null -eq $payloadManifest.mxc -or $payloadManifest.mxc.platform -ne 'windows-x64' -or $payloadManifest.mxc.executor -ne 'wxc-exec.exe') {
+            throw 'windows-native-artifacts payload manifest.json carries no verified windows-x64 MXC executor record'
+          }
           # FAR-2556: the payload IS a bundle-shaped tree, so its runtime payload
           # is re-staged through the same parameter the artifact workflow uses
           # (-PostgresSource takes a directory with bin, share and lib). This
           # replaces the old pg\ and redis\ copies: the bundled executables now
           # live in bin\ next to the launcher, where farna.launcher.entry resolves
           # them, and PostgreSQL finds share\ and lib\ beside bin\.
-          Invoke-WindowsBundleStaging -StagePath $staged -PythonRoot (Join-Path $payload 'runtime/python') -BackendSource (Join-Path $payload 'backend/src') -SitePackagesSource (Join-Path $payload 'runtime/python/Lib/site-packages') -FrontendDistSource (Join-Path $payload 'frontend-dist') -LauncherPath (Join-Path $payload 'bin/modulo.exe') -Version $env:VERSION_NUM -PostgresSource $payload
+          # FAR-3318: -MxcSource carries the payload's verified MXC tree into
+          # {app}\mxc\ and re-checks its SHA256SUMS before the binaries are signed.
+          Invoke-WindowsBundleStaging -StagePath $staged -PythonRoot (Join-Path $payload 'runtime/python') -BackendSource (Join-Path $payload 'backend/src') -SitePackagesSource (Join-Path $payload 'runtime/python/Lib/site-packages') -FrontendDistSource (Join-Path $payload 'frontend-dist') -LauncherPath (Join-Path $payload 'bin/modulo.exe') -Version $env:VERSION_NUM -PostgresSource $payload -MxcSource (Join-Path $payload 'mxc')
           if (-not (Test-Path -LiteralPath (Join-Path $staged 'modulo-runtime.json') -PathType Leaf)) { throw 'staged runtime marker is missing' }
           if (-not (Test-Path -LiteralPath (Join-Path $staged 'bin/modulo.exe') -PathType Leaf)) { throw 'staged native launcher is missing' }
           if (-not (Test-Path -LiteralPath (Join-Path $staged 'bin/initdb.exe') -PathType Leaf)) { throw 'staged bundled PostgreSQL payload is missing: bin/initdb.exe' }
           if (-not (Test-Path -LiteralPath (Join-Path $staged 'share/postgres.bki') -PathType Leaf)) { throw 'staged bundled PostgreSQL payload is missing: share/postgres.bki' }
+          foreach ($mxcFile in @('mxc/wxc-exec.exe', 'mxc/wxc-host-prep.exe', 'mxc/winhttp-proxy-shim.exe', 'mxc/plm.exe', 'mxc/LICENSE', 'mxc/SHA256SUMS')) {
+            if (-not (Test-Path -LiteralPath (Join-Path $staged $mxcFile) -PathType Leaf)) { throw "staged MXC payload is missing: $mxcFile" }
+          }
           "BUNDLE_DIR=$staged" | Add-Content -Path $env:GITHUB_ENV
+      - name: Validate the staged launcher and MXC bundle contract
+        if: ${{ inputs.mode != 'dry-run' }}
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          & ./scripts/create-windows-launcher.ps1 -Version $env:VERSION_NUM -OutputPath (Join-Path $env:BUNDLE_DIR 'bin/modulo.exe') -BundleRoot $env:BUNDLE_DIR -RequireBinary
+      - name: Stage MXC executables for signing
+        if: ${{ inputs.mode != 'dry-run' }}
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $signDir = Join-Path $env:RUNNER_TEMP 'mxc-signing'
+          if (Test-Path -LiteralPath $signDir) { Remove-Item -LiteralPath $signDir -Recurse -Force }
+          New-Item -ItemType Directory -Force -Path $signDir | Out-Null
+          foreach ($name in @('wxc-exec.exe', 'wxc-host-prep.exe', 'winhttp-proxy-shim.exe', 'plm.exe')) {
+            Copy-Item -LiteralPath (Join-Path $env:BUNDLE_DIR "mxc\$name") -Destination (Join-Path $signDir $name) -Force
+          }
+      - name: Log in to Azure (OIDC)
+        if: ${{ inputs.mode != 'dry-run' }}
+        uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+      - name: Sign MXC executor binaries with Azure Trusted Signing
+        if: ${{ inputs.mode != 'dry-run' }}
+        uses: Azure/trusted-signing-action@c7ab2a863ab5f9a846ddb8265964877ef296ee82 # v2.0.0
+        with:
+          endpoint: https://eus.codesigning.azure.net/
+          signing-account-name: farnasigning
+          certificate-profile-name: farna-public-trust
+          files-folder: ${{ runner.temp }}\\mxc-signing
+          file-digest: SHA256
+          timestamp-rfc3161: http://timestamp.acs.microsoft.com
+          timestamp-digest: SHA256
+      - name: Install and verify the signed MXC executor binaries
+        if: ${{ inputs.mode != 'dry-run' }}
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $signDir = Join-Path $env:RUNNER_TEMP 'mxc-signing'
+          foreach ($name in @('wxc-exec.exe', 'wxc-host-prep.exe', 'winhttp-proxy-shim.exe', 'plm.exe')) {
+            $signed = Join-Path $signDir $name
+            $sig = Get-AuthenticodeSignature -FilePath $signed
+            if ($sig.Status -ne 'Valid' -or $null -eq $sig.SignerCertificate) {
+              throw "MXC binary $name has no valid Authenticode signature after Azure Trusted Signing (status=$($sig.Status))"
+            }
+            Copy-Item -LiteralPath $signed -Destination (Join-Path $env:BUNDLE_DIR "mxc\$name") -Force
+          }
+          Write-Output 'PASS: all four MXC Windows executables carry a valid Authenticode signature in the staged bundle.'
+      - name: Smoke the signed bundled MXC executor
+        if: ${{ inputs.mode != 'dry-run' }}
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Continue'
+          if (Get-Variable PSNativeCommandUseErrorActionPreference -ErrorAction SilentlyContinue) {
+            $PSNativeCommandUseErrorActionPreference = $false
+          }
+          & python scripts/mxc_bundle_smoke.py --pin deploy/mxc/PIN.json --platform windows-x64 --install-root $env:BUNDLE_DIR --out (Join-Path $env:RUNNER_TEMP 'mxc-bundle-smoke-probe.out') --allow-unsupported
+          $smokeExit = [int]$LASTEXITCODE
+          if ($smokeExit -eq 3) {
+            Write-Output '::warning::mxc_bundle_smoke=unsupported on this runner host (explicitly reported; the mxc-build windows-2025 smoke remains the hard capability gate)'
+            'mxc_bundle_smoke=unsupported platform=windows-x64 runner=${{ runner.os }}' | Add-Content -Path $env:GITHUB_STEP_SUMMARY
+          } elseif ($smokeExit -ne 0) {
+            throw "Signed bundled MXC executor smoke failed (exit $smokeExit)"
+          } else {
+            Write-Output 'PASS: the signed bundled MXC executor resolved and passed the capability probe.'
+          }
       - name: Compile Windows installer
         if: ${{ inputs.mode != 'dry-run' }}
         run: |

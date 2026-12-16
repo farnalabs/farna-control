@@ -31,6 +31,8 @@ gate that cannot run is a failure, not a pass.
 from __future__ import annotations
 
 import argparse
+import hashlib
+import json
 import sys
 from collections.abc import Sequence
 from pathlib import Path
@@ -73,10 +75,86 @@ def required_executables() -> tuple[str, ...]:
     return tuple(f"{name}{WINDOWS_EXE_SUFFIX}" for name in WINDOWS_REQUIRED_BUNDLED_BINARIES)
 
 
+MXC_REQUIRED_FILES = frozenset(
+    {
+        "wxc-exec.exe",
+        "wxc-host-prep.exe",
+        "winhttp-proxy-shim.exe",
+        "plm.exe",
+        "LICENSE",
+        "SHA256SUMS",
+        "build-info.json",
+    }
+)
+
+
+def _sha256(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def _check_mxc(bundle: Path) -> list[str]:
+    """The bundled MXC executor tree the Windows launcher's install root resolves.
+
+    FAR-3318: the launcher exports the bundle root as FARNA_CONTROL_INSTALL_ROOT,
+    so the product resolver reads ``<bundle>/mxc/<executor>``. This gate proves
+    the staged tree carries the pinned windows-x64 artefact's executor, its
+    companion asset names, its MIT licence and an intact SHA256SUMS manifest.
+    """
+    mxc = bundle / "mxc"
+    problems: list[str] = []
+    if not mxc.is_dir():
+        return ["mxc/ is missing - the pinned MXC executor tree must sit at <bundle>/mxc/ (resolver path <install_root>/mxc/<executor>)"]
+    manifest_path = mxc / "build-info.json"
+    manifest: dict[str, object] = {}
+    if not manifest_path.is_file():
+        problems.append("mxc/build-info.json is missing - the MXC artefact's provenance manifest must be staged")
+    else:
+        try:
+            parsed = json.loads(manifest_path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError) as error:
+            problems.append(f"mxc/build-info.json is unreadable: {error}")
+            parsed = {}
+        if isinstance(parsed, dict):
+            manifest = parsed
+        else:
+            problems.append("mxc/build-info.json is not a JSON object")
+    if manifest.get("platform") != "windows-x64":
+        problems.append(f"mxc/build-info.json platform is {manifest.get('platform')!r}, expected 'windows-x64'")
+    executor = manifest.get("executor")
+    if not isinstance(executor, str) or not executor:
+        problems.append("mxc/build-info.json records no executor name")
+    elif not (mxc / executor).is_file():
+        problems.append(f"mxc/{executor} is missing - the resolver reads <bundle>/mxc/<executor>")
+    for name in sorted(MXC_REQUIRED_FILES):
+        if not (mxc / name).is_file():
+            problems.append(f"mxc/{name} is missing - the Windows bundle must ship the complete pinned MXC payload")
+    sums_path = mxc / "SHA256SUMS"
+    if sums_path.is_file():
+        for line in sums_path.read_text(encoding="utf-8").splitlines():
+            if not line.strip():
+                continue
+            parts = line.split("  ", 1)
+            if len(parts) != 2:
+                problems.append(f"mxc/SHA256SUMS has an unparsable line: {line!r}")
+                continue
+            digest, relative = parts
+            target = mxc / relative
+            if not target.is_file():
+                problems.append(f"mxc/SHA256SUMS names a missing file: {relative}")
+            elif _sha256(target) != digest:
+                problems.append(f"mxc/{relative} does not match its SHA256SUMS digest (tampered or corrupted MXC payload)")
+    return problems
+
+
 def check_bundle(bundle: Path) -> list[str]:
     """Return one human-readable problem per unmet contract item (empty when valid)."""
     bin_dir = bundle / "bin"
     problems: list[str] = [f"bin/{executable} is missing - every bundled executable must sit in <bundle>/bin, the one directory the launcher resolves" for executable in required_executables() if not (bin_dir / executable).is_file()]
+    problems.extend(_check_mxc(bundle))
     problems.extend(f"share/{relative} is missing - PostgreSQL reads share/ relative to its own bin directory, so with the payload in <bundle>/bin it must be <bundle>/share/{relative}" for relative in REQUIRED_SHARE_FILES if not (bundle / "share" / relative).is_file())
     problems.extend(f"share/{relative}/ is missing - the server needs the zone rules it ships in share/timezone" for relative in REQUIRED_SHARE_DIRS if not (bundle / "share" / relative).is_dir())
     lib_dir = bundle / REQUIRED_LIB_DIR
@@ -100,7 +178,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         print(f"FAILED: {bundle} does not satisfy the launcher payload contract:", file=sys.stderr)
         for problem in problems:
             print(f"  - {problem}", file=sys.stderr)
-        print("Stage the whole PostgreSQL install prefix (bin, share, lib) and the Garnet publish output (GarnetServer.exe plus its runtime) into <bundle>/bin.", file=sys.stderr)
+        print("Stage the whole PostgreSQL install prefix (bin, share, lib) and the Garnet publish output (GarnetServer.exe plus its runtime) into <bundle>/bin, and the verified MXC payload (with LICENSE and SHA256SUMS) into <bundle>/mxc.", file=sys.stderr)
         return 1
     print(f"PASS: {bundle} satisfies the launcher payload contract ({len(required_executables())} bundled executables, PostgreSQL share/lib present).")
     return 0
