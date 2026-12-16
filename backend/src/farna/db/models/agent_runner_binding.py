@@ -7,11 +7,11 @@ from farna.db.models.base import OrgScoped
 
 
 class AgentRunnerBinding(OrgScoped):
-    """Per-agent Model Backend env-var binding (FAR-592 / D6).
+    """Per-agent Model Backend binding (FAR-592 / D6).
 
-    At provision time each binding injects one decrypted credential field of
-    ``model_backend_id`` into the runner env under ``target_env_var`` (profile
-    secrets < runner bindings < node ``env_vars_extra`` — the node wins).
+    At provision time each binding resolves one decrypted credential field of
+    ``model_backend_id`` for ``target_env_var``; the value is sealed host-side
+    in the egress broker token and never injected into the job container.
 
     The ``model_backends`` FK is RESTRICT at the DB level so a bound backend
     cannot be deleted while any binding references it (the CRUD pre-delete
