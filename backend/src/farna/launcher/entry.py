@@ -483,6 +483,12 @@ def _run_foreground(
 ) -> int:
     import time as time_module
 
+    from farna.core.event_loop_policy import install_windows_selector_event_loop_policy
+
+    # FAR-2346: install the Windows selector loop policy before any loop is
+    # created (the uvicorn loop is created later in the serve function).
+    install_windows_selector_event_loop_policy()
+
     from farna.launcher import initdb as initdb_module
     from farna.launcher import policy, secrets_file
     from farna.launcher import state as state_module
