@@ -245,37 +245,38 @@ describe('PipelineListView failure and retry', () => {
   })
 })
 
+// Shared create-action fixtures for the FAR-3223 and FAR-3291 describe blocks.
+const createTestId = '[data-testid="pipeline-list-new-pipeline"]'
+// setup.ts mocks vue-router globally, so `currentRoute` never moves; the
+// navigation is asserted on the router's own push spy instead.
+const pushMock = router.push as unknown as ReturnType<typeof vi.fn>
+const editorNavigations = () =>
+  pushMock.mock.calls.filter(([to]) => typeof to === 'string' && to.endsWith('/editor'))
+
+async function mountList() {
+  await router.push('/pipelines')
+  await router.isReady()
+  const wrapper = mount(PipelineListView, {
+    global: { plugins: [router], stubs: { FolderTree: true } },
+  })
+  await flushPromises()
+  await nextTick()
+  return wrapper
+}
+
+const created = (id = 'created-1', name = 'Untitled pipeline') => ({
+  data: { id, name },
+  error: undefined,
+  response: new Response(null, { status: 201 }),
+})
+
+const conflict = () => ({
+  data: undefined,
+  error: { status: 409, title: 'Conflict', detail: 'Pipeline name already exists', code: 'pipeline_name_conflict' },
+  response: new Response(null, { status: 409 }),
+})
+
 describe('PipelineListView create action (FAR-3223)', () => {
-  const createTestId = '[data-testid="pipeline-list-new-pipeline"]'
-  // setup.ts mocks vue-router globally, so `currentRoute` never moves; the
-  // navigation is asserted on the router's own push spy instead.
-  const pushMock = router.push as unknown as ReturnType<typeof vi.fn>
-  const editorNavigations = () =>
-    pushMock.mock.calls.filter(([to]) => typeof to === 'string' && to.endsWith('/editor'))
-
-  async function mountList() {
-    await router.push('/pipelines')
-    await router.isReady()
-    const wrapper = mount(PipelineListView, {
-      global: { plugins: [router], stubs: { FolderTree: true } },
-    })
-    await flushPromises()
-    await nextTick()
-    return wrapper
-  }
-
-  const created = (id = 'created-1', name = 'Untitled pipeline') => ({
-    data: { id, name },
-    error: undefined,
-    response: new Response(null, { status: 201 }),
-  })
-
-  const conflict = () => ({
-    data: undefined,
-    error: { status: 409, title: 'Conflict', detail: 'Pipeline name already exists', code: 'pipeline_name_conflict' },
-    response: new Response(null, { status: 409 }),
-  })
-
   // A typed-client error can arrive without a `Response` object; the conflict
   // is then recognised from the problem detail's code alone.
   const conflictWithoutResponse = () => ({
@@ -652,6 +653,193 @@ describe('PipelineListView create action (FAR-3223)', () => {
     expect(wrapper.text()).toContain('No pipelines match your search')
 
     wrapper.unmount()
+  })
+})
+
+
+describe('PipelineListView create idempotency (FAR-3291)', () => {
+  const uuid = (value: string) => value as ReturnType<typeof crypto.randomUUID>
+  const UUID_V4 = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
+
+  // The POST mock receives the typed-client options as its second argument;
+  // the create sends one Idempotency-Key per user action.
+  const idempotencyKeys = () =>
+    postMock.mock.calls.map(
+      (call) =>
+        (call[1] as { params?: { header?: Record<string, string | null | undefined> } }).params?.header?.['Idempotency-Key'],
+    )
+
+  it('sends an Idempotency-Key and reuses it on the inline retry', async () => {
+    const randomUUIDSpy = vi
+      .spyOn(crypto, 'randomUUID')
+      .mockReturnValue(uuid('11111111-1111-4111-8111-111111111111'))
+    try {
+      postMock
+        .mockResolvedValueOnce({
+          data: undefined,
+          error: { status: 500, title: 'Internal Server Error', detail: 'Boom' },
+          response: new Response(null, { status: 500 }),
+        })
+        .mockResolvedValueOnce(created())
+      const wrapper = await mountList()
+
+      await wrapper.find(createTestId).trigger('click')
+      await flushPromises()
+      await nextTick()
+
+      const retry = wrapper.find('[data-testid="pipeline-list-create-error"] [data-testid="error-alert-retry"]')
+      expect(retry.exists()).toBe(true)
+      await retry.trigger('click')
+      await flushPromises()
+      await nextTick()
+
+      expect(postMock).toHaveBeenCalledTimes(2)
+      expect(idempotencyKeys()).toEqual([
+        '11111111-1111-4111-8111-111111111111',
+        '11111111-1111-4111-8111-111111111111',
+      ])
+      expect(randomUUIDSpy).toHaveBeenCalledTimes(1)
+
+      wrapper.unmount()
+    } finally {
+      randomUUIDSpy.mockRestore()
+    }
+  })
+
+  it('reuses the same Idempotency-Key across the numbered-name conflict retry', async () => {
+    const randomUUIDSpy = vi
+      .spyOn(crypto, 'randomUUID')
+      .mockReturnValue(uuid('33333333-3333-4333-8333-333333333333'))
+    try {
+      postMock.mockResolvedValueOnce(conflict()).mockResolvedValueOnce(created('created-2', 'Untitled pipeline (2)'))
+      const wrapper = await mountList()
+
+      await wrapper.find(createTestId).trigger('click')
+      await flushPromises()
+      await nextTick()
+
+      expect(postMock).toHaveBeenCalledTimes(2)
+      expect(idempotencyKeys()).toEqual([
+        '33333333-3333-4333-8333-333333333333',
+        '33333333-3333-4333-8333-333333333333',
+      ])
+      expect(randomUUIDSpy).toHaveBeenCalledTimes(1)
+
+      wrapper.unmount()
+    } finally {
+      randomUUIDSpy.mockRestore()
+    }
+  })
+
+  it('uses a fresh Idempotency-Key for a create after a successful one', async () => {
+    const randomUUIDSpy = vi
+      .spyOn(crypto, 'randomUUID')
+      .mockReturnValueOnce(uuid('aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'))
+      .mockReturnValueOnce(uuid('bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb'))
+    try {
+      postMock.mockResolvedValueOnce(created()).mockResolvedValueOnce(created('created-2'))
+      const wrapper = await mountList()
+
+      await wrapper.find(createTestId).trigger('click')
+      await flushPromises()
+      await nextTick()
+
+      const vm = wrapper.vm as unknown as { createPipeline: () => Promise<void> }
+      await vm.createPipeline()
+      await flushPromises()
+      await nextTick()
+
+      expect(postMock).toHaveBeenCalledTimes(2)
+      const keys = idempotencyKeys()
+      expect(keys[0]).toBe('aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa')
+      expect(keys[1]).toBe('bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb')
+      expect(randomUUIDSpy).toHaveBeenCalledTimes(2)
+
+      wrapper.unmount()
+    } finally {
+      randomUUIDSpy.mockRestore()
+    }
+  })
+
+  it('sends a UUID Idempotency-Key when crypto.randomUUID is unavailable', async () => {
+    const realCrypto = globalThis.crypto
+    vi.stubGlobal('crypto', { getRandomValues: realCrypto.getRandomValues.bind(realCrypto) })
+    try {
+      postMock.mockResolvedValueOnce(created())
+      const wrapper = await mountList()
+
+      await wrapper.find(createTestId).trigger('click')
+      await flushPromises()
+      await nextTick()
+
+      expect(postMock).toHaveBeenCalledTimes(1)
+      const keys = idempotencyKeys()
+      expect(keys[0]).toMatch(UUID_V4)
+
+      wrapper.unmount()
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+
+  it('mints a fresh Idempotency-Key after an exhausted name-conflict run', async () => {
+    const randomUUIDSpy = vi
+      .spyOn(crypto, 'randomUUID')
+      .mockReturnValueOnce(uuid('44444444-4444-4444-8444-444444444444'))
+      .mockReturnValueOnce(uuid('55555555-5555-4555-8555-555555555555'))
+    try {
+      for (let attempt = 1; attempt <= 5; attempt += 1) {
+        postMock.mockResolvedValueOnce(conflict())
+      }
+      postMock.mockResolvedValueOnce(created('created-2'))
+      const wrapper = await mountList()
+
+      await wrapper.find(createTestId).trigger('click')
+      await flushPromises()
+      await nextTick()
+
+      expect(postMock).toHaveBeenCalledTimes(5)
+      const errorAlert = wrapper.find('[data-testid="pipeline-list-create-error"]')
+      expect(errorAlert.exists()).toBe(true)
+      expect(errorAlert.find('[data-testid="error-alert-retry"]').exists()).toBe(false)
+
+      await wrapper.find(createTestId).trigger('click')
+      await flushPromises()
+      await nextTick()
+
+      expect(postMock).toHaveBeenCalledTimes(6)
+      const keys = idempotencyKeys()
+      expect(keys[0]).toBe('44444444-4444-4444-8444-444444444444')
+      expect(keys[4]).toBe('44444444-4444-4444-8444-444444444444')
+      expect(keys[5]).toBe('55555555-5555-4555-8555-555555555555')
+      expect(randomUUIDSpy).toHaveBeenCalledTimes(2)
+
+      wrapper.unmount()
+    } finally {
+      randomUUIDSpy.mockRestore()
+    }
+  })
+
+  it('does not mint an Idempotency-Key when the role may not create', async () => {
+    roleMock.value = 'viewer'
+    const randomUUIDSpy = vi
+      .spyOn(crypto, 'randomUUID')
+      .mockReturnValue(uuid('66666666-6666-4666-8666-666666666666'))
+    try {
+      const wrapper = await mountList()
+
+      expect(wrapper.findAll(createTestId)).toHaveLength(0)
+      const vm = wrapper.vm as unknown as { createPipeline: () => Promise<void> }
+      await vm.createPipeline()
+      await flushPromises()
+
+      expect(postMock).not.toHaveBeenCalled()
+      expect(randomUUIDSpy).not.toHaveBeenCalled()
+
+      wrapper.unmount()
+    } finally {
+      randomUUIDSpy.mockRestore()
+    }
   })
 })
 

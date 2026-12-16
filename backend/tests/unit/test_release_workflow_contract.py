@@ -4449,6 +4449,7 @@ def test_the_install_block_is_inlined_in_every_job_that_needs_minisign() -> None
         (".github/workflows/release-unified.yml", "promote-compose"),
         (".github/workflows/macos-staple-retry.yml", "publish-stapled"),
         (".github/workflows/bundle-release.yml", "publish-release"),
+        (".github/workflows/verifier-release.yml", "release"),
         (".github/workflows/deploy.yml", "backend-unit"),
         (".github/actions/sign-release-checksums/action.yml", "action"),
     }
@@ -4461,6 +4462,7 @@ _SIGN_SITES = {
     (".github/workflows/release-unified.yml", "promote-compose"),
     (".github/workflows/bundle-release.yml", "publish-release"),
     (".github/workflows/macos-staple-retry.yml", "publish-stapled"),
+    (".github/workflows/verifier-release.yml", "release"),
 }
 _VERIFY_SITES = {
     (".github/workflows/release-unified.yml", "publish-release"),
@@ -4507,15 +4509,25 @@ def test_a_historical_ref_job_never_requires_the_signature_or_key_unconditionall
 
     Without this, resuming or promoting an RC cut before this branch merged failed
     AFTER the sign block skipped, instead of publishing unsigned as intended.
+
+    ``verifier-release.yml`` is NOT a historical-ref publishing job: it fails
+    before the build when the tag has no committed ``release/minisign.pub`` (see
+    ``test_build_verifier_binary.py``), so its release job legitimately requires
+    the signature and key unconditionally and is excluded here.
     """
-    for file, job in sorted(_SIGN_SITES):
+    verifier_release_job = (".github/workflows/verifier-release.yml", "release")
+    historical_sites = sorted(_SIGN_SITES - {verifier_release_job})
+    assert historical_sites, "the historical-ref sign-site inventory must not be empty"
+    for file, job in historical_sites:
         document = yaml.safe_load((REPO_ROOT / file).read_text(encoding="utf-8"))
         for index, step in enumerate(_job_steps(document["jobs"][job])):
             run = step.get("run")
             if not isinstance(run, str):
                 continue
             location = f"{file} ({job} step{index})"
-            for array_name in ("ASSETS", "MANIFEST_ASSETS"):
+            # Case-insensitive array names: a lowercase `assets=(...)` literal
+            # is just as unconditional as the uppercase ASSETS form.
+            for array_name in ("ASSETS", "MANIFEST_ASSETS", "assets", "manifest_assets"):
                 for match in re.finditer(rf"(?<![A-Za-z0-9_]){array_name}=\(", run):
                     start = match.end() - 1
                     end = run.index(")", start)
@@ -4709,3 +4721,87 @@ def test_only_current_commit_jobs_use_the_local_signing_action() -> None:
         text = path.read_text(encoding="utf-8")
         assert ".actions-src" not in text, f"{path.name} still references the .actions-src checkout, which no longer exists"
         assert "${{ job.workflow_sha }}" not in text, f"{path.name} still checks out its own workflow commit; the inlined blocks replaced that"
+
+
+# ---------------------------------------------------------------------------
+# FAR-3262: the verifier binaries are published as their OWN verifier release,
+# keyed by the verifier's TOOL_VERSION, with byte-identical inlined signing
+# blocks. The product release workflows are deliberately untouched.
+# ---------------------------------------------------------------------------
+
+VERIFIER_RELEASE_WORKFLOW = REPO_ROOT / ".github" / "workflows" / "verifier-release.yml"
+VERIFIER_BUILD_SCRIPT = REPO_ROOT / "scripts" / "build_verifier_binary.py"
+
+
+def test_the_verifier_release_inlines_its_own_copies_of_the_signing_blocks() -> None:
+    """FAR-3262: verifier-release.yml carries the marked blocks, byte-identical."""
+    install = _block_sites(_BLOCK_MARKERS[0])
+    sign = _block_sites(_BLOCK_MARKERS[1])
+    assert (".github/workflows/verifier-release.yml", "release") in install
+    assert (".github/workflows/verifier-release.yml", "release") in sign
+    for marker in (_BLOCK_MARKERS[0], _BLOCK_MARKERS[1]):
+        copies = _marked_blocks(marker)
+        own = [text for file, _where, text in copies if file == ".github/workflows/verifier-release.yml"]
+        assert len(own) == 1, f"expected one {marker!r} copy in verifier-release.yml, found {len(own)}"
+        for file, where, text in copies:
+            assert text == own[0], f"the {marker!r} copy in {file} ({where}) drifted from the verifier-release copy"
+
+
+def test_the_verifier_release_workflow_is_keyed_by_tool_version_and_fails_on_mismatch() -> None:
+    """FAR-3262: the tag verifier-v<TOOL_VERSION> cannot disagree with the verifier it ships."""
+    workflow_text = VERIFIER_RELEASE_WORKFLOW.read_text(encoding="utf-8")
+    workflow = yaml.safe_load(workflow_text)
+    triggers = workflow.get("on", workflow.get(True))
+    # Dispatch-only from the default branch with a required version input: no
+    # push (tag) trigger, so the workflow definition that runs is main's
+    # reviewed copy rather than whatever file sits at a tag commit.
+    assert "push" not in triggers
+    assert "workflow_dispatch" in triggers
+    assert triggers["workflow_dispatch"]["inputs"]["version"]["required"] is True
+    assert "REQUESTED_VERSION: ${{ inputs.version }}" in workflow_text
+    assert "refs/heads/main" in workflow_text
+
+    version_job = workflow["jobs"]["verify-version"]
+    check = next(step for step in version_job["steps"] if step.get("id") == "check")
+    assert "python3 scripts/build_verifier_binary.py --check-release-version" in check["run"]
+    assert "scripts/build_verifier_binary.py --print-release-assets" in check["run"]
+
+    build = workflow["jobs"]["build"]
+    assert build["uses"] == "./.github/workflows/verifier-binaries.yml"
+    assert build["with"]["ref"] == "${{ needs.verify-version.outputs.sha }}"
+    assert build["with"]["environment"] == "verifier-release"
+    assert build["with"]["require_signing"] is True
+    assert workflow["jobs"]["release"]["environment"] == "verifier-release"
+    assert workflow["jobs"]["release"]["env"]["TAG"] == "verifier-v${{ needs.verify-version.outputs.version }}"
+
+    # The build helper enforces the equality and FAILS on a mismatch.
+    printed = subprocess.run(  # noqa: S603 - fixed repository script under test
+        [sys.executable, str(VERIFIER_BUILD_SCRIPT), "--print-version"],
+        cwd=REPO_ROOT,
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=60,
+    )
+    assert printed.returncode == 0, printed.stderr
+    version = printed.stdout.strip()
+    matched = subprocess.run(  # noqa: S603 - fixed repository script under test
+        [sys.executable, str(VERIFIER_BUILD_SCRIPT), "--check-release-version", f"verifier-v{version}"],
+        cwd=REPO_ROOT,
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=60,
+    )
+    assert matched.returncode == 0, matched.stderr
+    wrong = "0.0.0" if version != "0.0.0" else "9.9.9"
+    mismatch = subprocess.run(  # noqa: S603 - fixed repository script under test
+        [sys.executable, str(VERIFIER_BUILD_SCRIPT), "--check-release-version", f"verifier-v{wrong}"],
+        cwd=REPO_ROOT,
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=60,
+    )
+    assert mismatch.returncode != 0
+    assert "does not match TOOL_VERSION" in mismatch.stderr

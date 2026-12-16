@@ -48,9 +48,9 @@ from datetime import UTC, datetime
 from pathlib import Path, PureWindowsPath
 from typing import IO, Any
 
+from farna.launcher import env_contract
 from farna.launcher import manifest as manifest_module
 from farna.launcher.entry import APP_DB_NAME
-from farna.launcher.env_contract import INSTALL_ROOT_ENV, read_env
 from farna.launcher.env_safety import scrub_os_environment
 from farna.launcher.initdb import _binary
 from farna.launcher.manifest import ManifestSecurityError, ReleaseManifest
@@ -77,6 +77,8 @@ from farna.launcher.supervisor import (
 from farna.launcher.supervisor import (
     _pid_alive as _pid_alive,  # noqa: PLC0414 - explicit re-export (farna.cli.backup imports it from here)
 )
+from farna.schema_release.distance import DIRECTION_AHEAD, release_distance
+from farna.schema_release.query import normalise_version, release_for_revision
 
 _log = logging.getLogger(__name__)
 
@@ -349,11 +351,11 @@ def pre_upgrade_dump(
     "undecidable", which takes the snapshot: an unproven "nothing to do" must
     never cost the recovery point.
 
-    The FAR-2659 database-ahead refusal runs HERE, before the dump, whenever a
-    *target_bundle* names the code being upgraded to: ``install.sh`` calls this
-    helper directly, so a check that lived only in the ``farna-control upgrade``
-    flow would let an install against a database migrated by a NEWER release
-    dump (and retention-prune) before refusing at the new binary's boot.
+    ADR 072: a readable database ahead of the target is REPORTED here (direction
+    and release distance through the shared distance definition) before the
+    dump, because `install.sh` calls this helper directly and a readable skew
+    must never refuse. Unreadable state stays fail-closed (reported by
+    :func:`check_no_downgrade` when readability cannot be established).
 
     Produces ``<data-dir>/pre-upgrade-dump-[<release>-]<timestamp>/`` beside
     the cluster (never inside ``pgdata/``), containing the pg_dump SQL file,
@@ -370,15 +372,13 @@ def pre_upgrade_dump(
 
     url_with_password, state = _owner_database_url(data_dir)
 
-    # FAR-2659 BEFORE the dump on EVERY native caller, not just the
-    # `farna-control upgrade` flow: `scripts/install.sh` drives this helper
-    # directly (`--data-dir --target-bundle`), so a database a NEWER release
-    # already migrated would otherwise be dumped (and retention-pruned) here and
-    # only refused later, at the new binary's boot. Decidable only when the live
-    # probe reads usable revisions AND the target tree is known; otherwise the
-    # snapshot is still the safer first move and the guard decides afterwards.
+    # ADR 072 Decision 6: the launcher preflight runs BEFORE the dump on EVERY
+    # native caller (`scripts/install.sh` drives this helper directly). It
+    # reports the release distance (direction + how many releases) for a
+    # readable database that is ahead of the target bundle and never refuses
+    # readable skew; it stays fail-closed when the live state cannot be read.
     if target_bundle is not None:
-        _refuse_a_live_downgrade(_database_revisions(url_with_password), target_bundle)
+        _report_live_skew(_database_revisions(url_with_password), target_bundle, target_release=release)
 
     if _pending_for_target(url_with_password, target_heads=target_heads, target_bundle=target_bundle) is False:
         _log.info("upgrade.pre_upgrade_dump_skipped (no migration pending) data_dir=%s", data_dir)
@@ -1233,8 +1233,10 @@ def migration_pending(db_url: str, *, code_heads: list[str] | None = None) -> bo
             must never cost the recovery point.
 
     The comparison is set equality: a database that records a revision the code
-    does not ship is AHEAD, which the FAR-2659 alignment guard refuses before
-    this runs — it is never silently treated as "pending".
+    does not ship is AHEAD (ADR 072: the boot reports the release distance and
+    skips the migration it does not own - it is never silently treated as
+    "pending" for migration purposes, though this conservative helper still
+    treats an unequal set as taking a recovery point).
     """
     heads = code_heads if code_heads is not None else _alembic_heads()
     if not heads or "unknown" in heads:
@@ -1391,8 +1393,9 @@ def main(argv: list[str] | None = None) -> int:
 #      is the offline escape hatch (operator-provided manifest + sig).
 #   2. Pre-flight refusals BEFORE the swap: PG major vs PG_VERSION (hard,
 #      never auto-initdb; the manual pg_upgrade remediation per the ADR's
-#      bundled-PG-16-only policy); downgrade (DB revision ahead of the
-#      target head); quantified disk incl. dump headroom.
+#      bundled-PG-16-only policy); readable release skew is REPORTED (ADR 072)
+#      and never refused; unreadable live state stays fail-closed; quantified
+#      disk incl. dump headroom.
 #   3. ENFORCED pre-upgrade pg_dump (--skip-backup is the loud flag).
 #   4. Service-aware stop (the FAR-674 systemd user unit when installed,
 #      else the foreground lock holder) + no-live-process abort (exe/cwd
@@ -1461,10 +1464,7 @@ _PRESSURE_RESTORE_MANIFEST_NAME = _RESTORE_MANIFEST_NAME
 
 def default_install_root() -> Path:
     """Per-user install root (install.sh's own default + env override)."""
-    from_env = read_env(os.environ, INSTALL_ROOT_ENV)
-    if from_env:
-        return Path(from_env).expanduser()
-    return Path.home() / ".local" / "opt" / "farna-control"
+    return env_contract.default_install_root()
 
 
 def _strip_bundle_prefix(version_text: str) -> str:
@@ -2076,32 +2076,79 @@ def _bundle_alembic_revisions(bundle_dir: Path) -> set[str]:
         return set()
 
 
+def _bundle_release(bundle_dir: Path) -> str | None:
+    """The target bundle's release token from its root ``VERSION`` file, else ``None``.
+
+    The bundle build writes ``bundle-v<version>`` at the bundle root. This is
+    the release the bundle IS: a bundle ships every revision back to the
+    baseline (spanning several releases) and may carry an untagged head
+    revision, so the release cannot be inferred from the migration tree.
+    """
+    try:
+        raw = (bundle_dir / "VERSION").read_text(encoding="utf-8").strip()
+    except (OSError, UnicodeDecodeError):
+        return None
+    if not raw:
+        return None
+    return normalise_version(raw)
+
+
+def _release_for_revisions(revisions: list[str]) -> str | None:
+    """Map a revision set to ONE release via the generated record, else ``None``.
+
+    Uses the same total revision->release map as the preflight and the boot
+    guard (ADR 072 Open 2); a set naming revisions from different releases, or an
+    unmapped revision, returns ``None`` rather than inventing a release.
+    """
+    mapped: set[str] = set()
+    for revision in revisions:
+        if not revision or revision == "unknown":
+            continue
+        release = release_for_revision(revision)
+        if release is None:
+            return None
+        mapped.add(release)
+    if len(mapped) == 1:
+        return next(iter(mapped))
+    return None
+
+
 def check_no_downgrade(
     current_heads: list[str],
     snapshot_dir: Path | None,
     bundle_dir: Path,
+    *,
+    target_release: str | None = None,
 ) -> None:
-    """Refuse a downgrade: DB revision ahead of the target bundle's head.
+    """Fail-closed readability preflight plus ADR 072 release-distance report.
 
     *current_heads* is the LIVE DB side (the caller passes the old runtime's
     live alembic probe on a skip-backup run, the snapshot's recorded heads
-    otherwise). "unknown" is never pass-through: when the live side reads
-    unknown and a snapshot exists, the snapshot's recorded schema versions
-    answer instead - and if BOTH read unknown (or nothing at all), the
-    check REFUSES blind, never guesses. The refusal carries the restore
-    guidance wording.
+    otherwise).
+
+    ADR 072 Decision 6: the launcher preflight stays FAIL-CLOSED on unreadable
+    state. When neither the live probe nor the snapshot records usable
+    revisions the check refuses blind rather than guessing. "unknown" is never
+    pass-through: the snapshot's recorded schema versions answer instead, and
+    if BOTH read unknown (or nothing at all) the check refuses.
+
+    Readable SKEW is never refused (ADR 072 Decision 1): a database ahead of
+    the target is reported with its direction and release distance through the
+    ONE shared :func:`farna.schema_release.distance.release_distance` and the
+    upgrade proceeds - a refusal would turn a rollback into an outage.
 
     An UNREADABLE target tree is a different case: with no target revisions
-    nothing can be compared, and every live revision would trivially look
-    "ahead", so refusing would abort a legitimate install with a misleading
-    DOWNGRADE. That is undecidable, not a downgrade: log it and proceed -
-    the same reading :func:`_pending_for_target` already applies to a bundle
-    whose heads cannot be read (it takes the snapshot rather than deciding).
+    nothing can be compared, so refusing would abort a legitimate install with
+    a misleading error. That is undecidable, not skew: log it and proceed.
+
+    *target_release* names the bundle being upgraded to; when omitted it is
+    read from the bundle's root ``VERSION`` file. Only when that is missing does
+    the target fall back to a release derived from the revision tree.
     """
     target_heads = _bundle_alembic_revisions(bundle_dir)
     if not target_heads:
         _log.warning(
-            "upgrade.downgrade_check_undecidable bundle=%s reason=target_migrations_unreadable (proceeding without the downgrade refusal; the boot's own alignment guard is the backstop)",
+            "upgrade.downgrade_check_undecidable bundle=%s reason=target_migrations_unreadable (proceeding without a skew refusal; the boot's alignment reporter logs the release distance)",
             bundle_dir,
         )
         return
@@ -2111,15 +2158,39 @@ def check_no_downgrade(
     unknown = [head for head in db_heads if head == "unknown"]
     if not db_heads or len(unknown) == len(db_heads):
         raise UpgradeError("cannot verify the database's migration revision(s): neither the live probe nor the pre-upgrade snapshot recorded them - refusing the downgrade check blind")
-    unknown_to_target = [head for head in db_heads if head not in target_heads and head != "unknown"]
-    if unknown_to_target:
-        raise UpgradeError(
-            "Refusing to DOWNGRADE: the database revision(s) "
-            f"{', '.join(unknown_to_target)} are ahead of the target bundle's supported "
-            "migration head.\n"
-            "Restore guidance: re-point `current` back to the previous version (ln -sfn "
-            "versions/<previous> <install-root>/current) and restore the pre-upgrade snapshot "
-            "(farna-control restore <snapshot-dir> --yes)."
+    resolved_target = target_release if target_release is not None else _bundle_release(bundle_dir)
+    _report_release_skew(db_heads, sorted(target_heads), resolved_target)
+
+
+def _report_release_skew(db_heads: list[str], target_heads: list[str], target_release: str | None) -> None:
+    """Log the database-vs-target release distance (ADR 072; never refuses)."""
+    database_release = _release_for_revisions(db_heads)
+    target = normalise_version(target_release) if target_release is not None else _release_for_revisions(target_heads)
+    skew = release_distance(database_release, target)
+    if skew.direction == DIRECTION_AHEAD:
+        _log.warning(
+            "upgrade.skew_reported direction=%s releases_apart=%s database_release=%s target_release=%s detail=%s recovery=deploy-forward-or-restore-snapshot",
+            skew.direction,
+            skew.releases_apart,
+            database_release,
+            target,
+            skew.detail,
+        )
+    elif skew.direction == "unknown":
+        _log.warning(
+            "upgrade.skew_reported direction=%s database_release=%s target_release=%s detail=%s",
+            skew.direction,
+            database_release,
+            target,
+            skew.detail,
+        )
+    elif skew.direction == "behind":
+        _log.info(
+            "upgrade.skew_reported direction=%s releases_apart=%s database_release=%s target_release=%s",
+            skew.direction,
+            skew.releases_apart,
+            database_release,
+            target,
         )
 
 
@@ -2882,19 +2953,19 @@ def _run_upgrade_preflight(
     tarball: Path,
     version: str,
 ) -> Path | None:
-    """Pre-flight refusals + the enforced dump; returns the snapshot dir.
+    """Pre-flight skew report + readability checks + the enforced dump; returns the snapshot dir.
 
-    Runs BEFORE anything version-specific: the PG-major gate, the downgrade
+    Runs BEFORE anything version-specific: the PG-major gate, the skew/readability
     check and the quantified disk preflight. The DB side of both checks is read
     from the LIVE DATABASE (never from the old bundle's script heads — a
     database already migrated ahead is only detectable by asking it).
 
-    ORDER (FAR-2667 acceptance criterion 8): PG-major gate -> live downgrade
-    refusal -> snapshot -> disk preflight. A database a NEWER release already
-    migrated is refused BEFORE the dump, so a doomed upgrade never writes a
-    recovery point or lets retention prune the ones already on disk. The
-    downgrade check re-runs after the snapshot, which is when it can decide
-    from the snapshot's recorded heads if the live probe read "unknown".
+    ORDER (FAR-2667 + ADR 072): PG-major gate -> live skew report / readability
+    check -> snapshot -> disk preflight. A readable database ahead of the target
+    is reported with its release distance and NOT refused (ADR 072 Decision 1);
+    unreadable live state is fail-closed. The readability check re-runs after
+    the snapshot, which is when it can decide from the snapshot's recorded
+    heads if the live probe read "unknown".
 
     A snapshot is taken only when a migration is actually pending (the
     database's revisions differ from the TARGET bundle's heads). A database
@@ -2904,12 +2975,12 @@ def _run_upgrade_preflight(
     """
     _check_pg_major(release_manifest.components, data_dir, bundle_dir)
     db_heads = live_database_revisions(data_dir)
-    # FAR-2659 BEFORE any snapshot work (acceptance criterion 8): an install
-    # against a database a NEWER release already migrated must be refused
-    # before the dump writes a recovery point and retention prunes the ones
-    # already there. The post-snapshot check below still runs - it is the
-    # decisive one when the live probe could not read the revision.
-    _refuse_a_live_downgrade(db_heads, bundle_dir)
+    # ADR 072 Decision 6: report the live release skew before any snapshot
+    # work. Readable skew (including a database ahead of the target) is
+    # reported with direction and distance and never refused; unreadable state
+    # stays fail-closed. The post-snapshot check below re-runs as the decisive
+    # readability check when the live probe could not read the revision.
+    _report_live_skew(db_heads, bundle_dir, target_release=version)
     if skip_backup:
         existing = _require_existing_snapshot(data_dir, current_heads=db_heads)
         snapshot_dir: Path | None = existing
@@ -2939,26 +3010,24 @@ def _run_upgrade_preflight(
             snapshot_dir = snapshot.directory if snapshot is not None else None
             if snapshot is None:
                 _log.warning("upgrade.snapshot_skipped_after_pending_probe data_dir=%s", data_dir)
-    check_no_downgrade(db_heads, snapshot_dir, bundle_dir)
+    check_no_downgrade(db_heads, snapshot_dir, bundle_dir, target_release=version)
     _quantified_disk_preflight(tarball, data_dir)
     return snapshot_dir
 
 
-def _refuse_a_live_downgrade(db_heads: list[str], bundle_dir: Path) -> None:
-    """The FAR-2659 refusal on the LIVE probe, BEFORE any snapshot is written.
+def _report_live_skew(db_heads: list[str], bundle_dir: Path, *, target_release: str | None = None) -> None:
+    """Report readable live skew BEFORE any snapshot is written (ADR 072).
 
-    Only decidable when the probe returned usable revisions AND the target
-    tree's revisions can be read; the readability half is enforced inside
-    :func:`check_no_downgrade` (an unreadable bundle is undecidable, never a
-    refusal). An unknown or empty probe is not a licence to refuse here either:
-    the decisive check re-runs after the snapshot (whose recorded heads are the
-    documented fallback), and refusing blind at this point would turn one
-    transient probe failure into a hard upgrade failure that never took a
-    recovery point.
+    Kept fail-closed only for unreadable state (handled inside
+    :func:`check_no_downgrade`); readable skew is reported and never refuses.
+    An unknown or empty probe is not a refusal either: the decisive readability
+    check re-runs after the snapshot (whose recorded heads are the documented
+    fallback), so a transient probe failure cannot turn into a hard refusal
+    before a recovery point exists.
     """
     if not db_heads or "unknown" in db_heads:
         return
-    check_no_downgrade(db_heads, None, bundle_dir)
+    check_no_downgrade(db_heads, None, bundle_dir, target_release=target_release)
 
 
 def _pending_against(db_heads: list[str], target_heads: set[str]) -> bool | None:

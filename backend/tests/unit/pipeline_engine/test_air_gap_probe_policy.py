@@ -37,6 +37,7 @@ from farna.core.pipeline_engine.error_codes import (
     error_code_map_conflicts,
     map_legacy_code,
 )
+from farna.core.pipeline_engine.sandbox_agent import execution as sandbox_execution
 from farna.core.runtime_config.store import RuntimeConfigStore, get_runtime_config_store
 from farna.core.runtime_provider import RuntimeProviderError
 
@@ -285,7 +286,7 @@ async def test_air_gap_off_evidence_grounding_still_probes(disable_air_gap: None
     monkeypatch.setattr(node_provider_seams, "_build_log_tail_provider", MagicMock(return_value=provider))
     monkeypatch.setattr(node_provider_seams, "_build_file_io_provider", MagicMock(return_value=provider))
     marker = AsyncMock(return_value=None)
-    with patch.object(nr, "_retain_raw_output_marker", new=marker):
+    with patch.object(sandbox_execution, "_retain_raw_output_marker", new=marker):
         await _probe_evidence_grounding()
 
     # Both the pre-kill log tail and the fresh log-file read reached the provider.
@@ -315,7 +316,7 @@ async def test_air_gap_on_non_e2b_evidence_grounding_still_probes(enable_air_gap
     """Air-gap ON: an evidence probe on a kubernetes-borrowed provider still reads."""
     provider = _RecordingProvider()
     marker = AsyncMock(return_value=None)
-    with patch.object(nr, "_retain_raw_output_marker", new=marker):
+    with patch.object(sandbox_execution, "_retain_raw_output_marker", new=marker):
         await _probe_evidence_grounding(provider_type="kubernetes", provider=provider)
 
     assert provider.log_calls == [(_SANDBOX_REF, 6000)]
@@ -345,7 +346,7 @@ async def _run_stall_evidence(enable_air_gap: None, monkeypatch: pytest.MonkeyPa
     state = _evidence_state()
     state.stall_reason = "stalled"
     marker = AsyncMock(return_value=None)
-    with patch.object(nr, "_retain_raw_output_marker", new=marker):
+    with patch.object(sandbox_execution, "_retain_raw_output_marker", new=marker):
         command_error, _source = await nr._sandbox_retain_stall_evidence(
             state,
             cmd_result=None,
@@ -380,7 +381,7 @@ async def test_air_gap_on_stall_path_keeps_retryable_terminal_class(enable_air_g
     state = _evidence_state()
     state.stall_reason = "stalled"
     marker = AsyncMock(return_value=None)
-    with patch.object(nr, "_retain_raw_output_marker", new=marker), pytest.raises(nr.SandboxNodeFailedError) as excinfo:
+    with patch.object(sandbox_execution, "_retain_raw_output_marker", new=marker), pytest.raises(nr.SandboxNodeFailedError) as excinfo:
         await nr._sandbox_derive_command_error(
             state,
             cmd_result=None,
@@ -409,7 +410,7 @@ async def test_air_gap_on_invalid_output_path_keeps_its_terminal_class(enable_ai
     state = _evidence_state()
     state.output_json = None
     marker = AsyncMock(return_value=None)
-    with patch.object(nr, "_retain_raw_output_marker", new=marker), pytest.raises(nr.SandboxNodeFailedError) as excinfo:
+    with patch.object(sandbox_execution, "_retain_raw_output_marker", new=marker), pytest.raises(nr.SandboxNodeFailedError) as excinfo:
         await nr._sandbox_reject_unusable_output(
             state,
             raw_output="not json",

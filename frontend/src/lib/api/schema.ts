@@ -22593,6 +22593,10 @@ export interface components {
             /** Profiles */
             profiles?: components["schemas"]["ProfileHealthResponse"][];
             concurrency: components["schemas"]["ConcurrencyContractResponse"];
+            /** Execution Path */
+            execution_path?: ("local_sandboxed" | "local_sandboxed_unproven" | "engine_configured" | "no_execution_path") | null;
+            /** Local Runner Proven */
+            local_runner_proven?: boolean | null;
         };
         /** SampleResponse */
         SampleResponse: {
@@ -32163,7 +32167,9 @@ export interface operations {
             query?: {
                 _fresh?: boolean;
             };
-            header?: never;
+            header?: {
+                "Idempotency-Key"?: string | null;
+            };
             path?: never;
             cookie?: never;
         };

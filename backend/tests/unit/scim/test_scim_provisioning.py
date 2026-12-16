@@ -8,12 +8,17 @@ import pytest
 from fastapi.testclient import TestClient
 
 from farna.api.main import app
-from farna.api.routes.scim import _MSG_NO_ACTIVE_ADMIN_EXISTS, get_scim_audit_principal
+from farna.api.routes.scim import (
+    _MSG_COULD_NOT_VERIFY_LAST,
+    _MSG_NO_ACTIVE_ADMIN_EXISTS,
+    get_scim_audit_principal,
+)
 from farna.api.scim.patch import parse_member_uuid
 from farna.auth.jwt import TenantPrincipal
 from farna.auth.scim_auth import ScimPrincipal, get_scim_plan_context
 from farna.core.feature_flags import CommunityTier, DbPlanContext, FeatureFlagRegistry
 from farna.core.principals import KIND_MACHINE
+from farna.db.crud.last_admin_guard import LastAdminLockoutError, LastAdminLockoutUnavailableError
 from farna.settings import get_settings
 from tests.unit.scim.helpers import (
     AUTH_HEADERS,
@@ -539,7 +544,7 @@ class TestParseMemberUuid:
 
 
 class TestServiceProviderConfig:
-    def test_returns_200(self, client: TestClient) -> None:
+    def test_service_provider_config_returns_patch_supported(self, client: TestClient) -> None:
         resp = client.get(
             "/scim/v2/ServiceProviderConfig",
             headers=AUTH_HEADERS,
@@ -815,7 +820,7 @@ class TestCrudUnauthorized:
 
 
 class TestListUsers:
-    def test_returns_200(self, client: TestClient) -> None:
+    def test_list_users_returns_scim_list_response(self, client: TestClient) -> None:
         with (
             patch("farna.api.routes.scim.scim_list_users", return_value=_MOCK_USER_LIST),
             patch("farna.api.routes.scim.scim_user_active_map", new=AsyncMock(return_value={USER_ID: True})),
@@ -828,6 +833,8 @@ class TestListUsers:
         assert resp.status_code == 200
         data = resp.json()
         assert data["totalResults"] == 1
+        assert data["itemsPerPage"] == 20
+        assert data["startIndex"] == 1
         assert len(data["Resources"]) == 1
         assert data["Resources"][0]["userName"] == "jane@example.com"
 
@@ -1307,6 +1314,77 @@ class TestNoActiveAdminGuard:
         assert _MSG_NO_ACTIVE_ADMIN_EXISTS in resp.text
 
 
+class TestLastAdminGuardErrorMapping:
+    """SCIM maps the shared last-admin guard's failures to honest statuses.
+
+    ``LastAdminLockoutError`` is a 409 carrying the guard's reason, and an
+    unverifiable guard (advisory lock unavailable) is a 503 rather than a
+    silent deactivation that could lock the org out.
+    """
+
+    _REASON = "Cannot remove the last admin. Promote another user to admin first."
+    _DEACTIVATION_REQUESTS = (
+        pytest.param("delete", None, id="delete"),
+        pytest.param("put", {**USER_CREATE_BODY, "active": False}, id="replace-deactivate"),
+        pytest.param("patch", PATCH_USER_BODY, id="patch-deactivate"),
+    )
+
+    @staticmethod
+    def _send_deactivation(client: TestClient, method: str, body: dict[str, object] | None):
+        url = f"/scim/v2/Users/{USER_ID}"
+        if method == "delete":
+            return client.delete(url, headers=AUTH_HEADERS)
+        return getattr(client, method)(url, json=body, headers=AUTH_HEADERS)
+
+    @pytest.mark.parametrize(("method", "body"), _DEACTIVATION_REQUESTS)
+    def test_last_admin_lockout_returns_409_with_guard_reason(
+        self,
+        client: TestClient,
+        method: str,
+        body: dict[str, object] | None,
+    ) -> None:
+        guard = AsyncMock(side_effect=LastAdminLockoutError(org_id=ORG_ID, reason=self._REASON))
+        with (
+            patch("farna.api.routes.scim.scim_get_user", return_value=make_user()),
+            patch("farna.api.routes.scim._resolve_scim_admin_caller", new=AsyncMock(return_value=USER_ID)),
+            patch("farna.api.routes.scim.assert_not_last_admin", new=guard),
+            patch("farna.api.routes.scim.scim_deactivate_user", new=AsyncMock()) as deactivate,
+            patch("farna.api.routes.scim.scim_delete_user_by_id", new=AsyncMock()) as delete_user,
+            patch("farna.api.routes.scim.set_rls_org"),
+        ):
+            resp = self._send_deactivation(client, method, body)
+        assert resp.status_code == 409
+        assert_scim_error(resp, 409, scim_type="uniqueness")
+        assert self._REASON in resp.json()["detail"]
+        guard.assert_awaited_once()
+        deactivate.assert_not_awaited()
+        delete_user.assert_not_awaited()
+
+    @pytest.mark.parametrize(("method", "body"), _DEACTIVATION_REQUESTS)
+    def test_unverifiable_last_admin_guard_returns_503(
+        self,
+        client: TestClient,
+        method: str,
+        body: dict[str, object] | None,
+    ) -> None:
+        guard = AsyncMock(side_effect=LastAdminLockoutUnavailableError(org_id=ORG_ID))
+        with (
+            patch("farna.api.routes.scim.scim_get_user", return_value=make_user()),
+            patch("farna.api.routes.scim._resolve_scim_admin_caller", new=AsyncMock(return_value=USER_ID)),
+            patch("farna.api.routes.scim.assert_not_last_admin", new=guard),
+            patch("farna.api.routes.scim.scim_deactivate_user", new=AsyncMock()) as deactivate,
+            patch("farna.api.routes.scim.scim_delete_user_by_id", new=AsyncMock()) as delete_user,
+            patch("farna.api.routes.scim.set_rls_org"),
+        ):
+            resp = self._send_deactivation(client, method, body)
+        assert resp.status_code == 503
+        assert_scim_error(resp, 503)
+        assert _MSG_COULD_NOT_VERIFY_LAST in resp.json()["detail"]
+        guard.assert_awaited_once()
+        deactivate.assert_not_awaited()
+        delete_user.assert_not_awaited()
+
+
 class TestNoScimRouteSetsOrgRole:
     """ADR 047: SCIM is exempt via FARNA_CONTROL_SCIM_TOKEN, but no route may set an
     org role. ``scim_update_user`` has a *functional* role-UPDATE that must
@@ -1370,7 +1448,7 @@ class TestNoScimRouteSetsOrgRole:
 
 
 class TestListGroups:
-    def test_returns_200(self, client: TestClient) -> None:
+    def test_list_groups_returns_scim_list_response(self, client: TestClient) -> None:
         with (
             patch("farna.api.routes.scim.scim_list_groups", return_value=_MOCK_TEAM_LIST),
             patch("farna.api.routes.scim.scim_list_group_members", return_value=_MOCK_MEMBERSHIPS),
@@ -1383,6 +1461,8 @@ class TestListGroups:
         assert resp.status_code == 200
         data = resp.json()
         assert data["totalResults"] == 1
+        assert data["itemsPerPage"] == 20
+        assert data["startIndex"] == 1
         assert data["Resources"][0]["displayName"] == "Engineering"
 
     def test_echoes_stored_external_id(self, client: TestClient) -> None:

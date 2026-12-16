@@ -577,8 +577,9 @@ class Settings(BaseSettings):
     agent_failure_elevation_enabled: bool = Field(True, validation_alias="FARNA_CONTROL_AGENT_FAILURE_ELEVATION_ENABLED")
     # FAR-228 kill-switch for the sandbox idempotency gate (opt-in per node via
     # PipelineGraphNode.delivery_sentinel). Consumed at BOTH sandbox guards: guard
-    # A (node_runner early skip for single sandbox node) and guard B (executor
-    # retry suppression). When disabled the gate never fires and transient node
+    # A (node_runner early skip for a node whose own marker already delivered)
+    # and guard B (executor retry suppression). When disabled the gate never
+    # fires and transient node
     # failures retry exactly as before. The FAR-458 connector-write gate is a
     # separate concern with its OWN opt-in kill-switch below — this flag never
     # gates it.

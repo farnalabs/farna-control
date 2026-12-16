@@ -14,7 +14,7 @@ weekly schedule, or `workflow_dispatch`) builds and stages the payload on a
 Windows runner:
 
 1. Builds Garnet from a pinned upstream commit with the pinned .NET 10 SDK
-   (`10.0.404`, installed into an isolated SDK root so the runner's newer
+   (`10.0.405`, installed into an isolated SDK root so the runner's newer
    preinstalled SDK cannot be selected; published self-contained for win-x64),
    and downloads and sha256-verifies the remaining third-party archives pinned
    in `scripts/bundle-versions-windows.env` (python-build-standalone CPython,
@@ -25,7 +25,10 @@ Windows runner:
    (MSVC by default, `-Compiler clang-cl` also supported).
 3. Stages the layout with `Invoke-WindowsBundleStaging` (defined in
    `scripts/windows/build-launcher.ps1`): `runtime/python`, `runtime/bin`,
-   `backend/src`, `frontend-dist` and `bin/modulo.exe`, writes the root
+   `backend/src` plus the backend root files staged beside it -
+   `backend/alembic.ini` (required; staging fails loudly if the source has none)
+   and `backend/pyproject.toml` / `backend/uv.lock` when present in the backend
+   root - then `frontend-dist` and `bin/modulo.exe`, writes the root
    `modulo-runtime.json` marker, then stages the runtime payload from
    `-PostgresSource` (a PostgreSQL install prefix: `bin`, `share`, `lib`) and
    `-GarnetSource` (the Garnet self-contained publish directory: `GarnetServer.exe`
@@ -159,6 +162,19 @@ fails the build on any missing executable, on a missing `share` item and on a
 `lib` directory with no modules. A bin-only payload stages cleanly and then
 fails at `initdb` on the operator's host, which is the defect this gate exists to
 prevent.
+
+The bundle also carries the backend root files at `backend/alembic.ini` (and
+`backend/pyproject.toml` / `backend/uv.lock` when present in the source), beside
+`backend/src`. Both the API (`_resolve_alembic_ini`) and the launcher
+(`health_checks.resolve_alembic_ini`) locate `alembic.ini` by walking parents of
+the bundled module; with no `alembic.ini` in the bundle that walk falls through
+to the working directory and `resolve_migration_script_location` resolves
+`<cwd>/src/farna/db/migrations`, which does not exist in the bundle, so boot
+fails with `FileNotFoundError: Alembic migration tree does not exist`
+(FAR-2346). `Invoke-WindowsBundleStaging` copies these files from the backend
+root (the parent of the `-BackendSource` src tree), fails loudly when
+`alembic.ini` is missing, and `scripts/test-windows-installer.ps1` asserts them
+in the staged-bundle contract.
 
 ## Bundled Runner: Docker client and pinned image
 

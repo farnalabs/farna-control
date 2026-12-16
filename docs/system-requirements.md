@@ -1,6 +1,6 @@
 # System Requirements
 
-Supported platforms, minimum resources, and database backends for running Farna Control in production. Farna Control v1 supports Linux hosts and native macOS arm64 and x86_64 single-install artifacts.
+Supported platforms, minimum resources, and database backends for running Farna Control in production. Farna Control v1 supports Linux hosts and native macOS arm64 and x86_64 single-install artifacts. Pinned component versions and digests, supported stack tuples and capability declarations live in the [version manifest](./version-manifest.md).
 
 ---
 
@@ -423,3 +423,37 @@ If a version badge, changelog mirror, or downloads page is desired for the websi
 | Upgrade process | [`docs/upgrade-process.md`](./upgrade-process.md) |
 | Troubleshooting | [`docs/troubleshooting.md`](./troubleshooting.md) |
 | Network egress | [`docs/operations/network-egress.md`](./operations/network-egress.md) |
+
+## Local runner (OS sandbox, no Docker engine)
+
+A native install without a Docker engine can dispatch `sandbox_agent` nodes on
+an **OS-sandboxed local runner** (Microsoft Execution Containers, MIT v1.0.0).
+It is OS-process isolation with **no VM or hypervisor** — a process sandbox, not
+a separate kernel. Docker and E2B remain the recommended default tiers for
+untrusted agent code.
+
+- **Prerequisites:** Windows 11 24H2 (build 26100) with the one-time elevated
+  MXC host-prep (`wxc-host-prep prepare-system-drive` / `prepare-null-device`);
+  Linux with unprivileged user namespaces (Ubuntu 24.04 needs an AppArmor
+  exception); macOS 15+ (Seatbelt only). The MXC executor binary must be present
+  (`FARNA_CONTROL_MXC_EXECUTOR`, `<install_root>/mxc/<platform binary>`, or
+  `PATH`).
+- **Enforces:** filesystem grants limited to the workspace, a temp directory and
+  explicit read-only tool paths; capability-based network denial by default
+  (egress is allowed only when the profile explicitly opts in with
+  `network_policy: outbound`).
+- **Does not enforce:** a VM boundary, a selective egress allowlist on the
+  Windows AppContainer fallback, a read-only workspace seal, or per-workspace
+  git-credential scoping (those requests are refused, not silently dropped).
+- **Commands:** node_runner asks the provider how to wrap the command and where
+  its log goes; the local provider maps workspace paths and the log into the
+  workspace grant and runs in the host shell (Windows `cmd.exe /d /s /c` direct
+  command line with no wrapper file, POSIX `bash`/`sh`). On Windows
+  `agent_command` must be platform-native. Discovery uses each binary's real
+  CLI: `wxc-exec --probe` on Windows, `lxc-exec --available-backends` plus a
+  trivial execution probe on Linux, and a trivial execution probe on macOS.
+- **Environment:** the sandboxed child gets an explicit allowlist and never the
+  backend's `FERNET_KEY` / `DATABASE_URL` / connector secrets.
+
+The operator guide is
+[`docs/security/bundled-runner-operator-guide.md`](./security/bundled-runner-operator-guide.md).

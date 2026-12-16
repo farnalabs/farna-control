@@ -31,7 +31,7 @@
   },
   "src/__tests__/AdminOrgSettingsView.spec.ts": {
     "@typescript-eslint/no-explicit-any": {
-      "count": 13
+      "count": 9
     }
   },
   "src/__tests__/AdminSpendLimitsView.spec.ts": {
@@ -352,31 +352,6 @@
   "src/__tests__/useOnboarding.spec.ts": {
     "@typescript-eslint/no-explicit-any": {
       "count": 11
-    }
-  },
-  "tests/e2e/app-bootstrap.spec.ts": {
-    "@typescript-eslint/no-explicit-any": {
-      "count": 1
-    }
-  },
-  "tests/e2e/library.spec.ts": {
-    "@typescript-eslint/no-explicit-any": {
-      "count": 1
-    }
-  },
-  "tests/e2e/pipeline-editor.spec.ts": {
-    "@typescript-eslint/no-explicit-any": {
-      "count": 3
-    }
-  },
-  "tests/e2e/setup/coverage-teardown.ts": {
-    "@typescript-eslint/no-explicit-any": {
-      "count": 3
-    }
-  },
-  "tests/e2e/setup/coverage.ts": {
-    "@typescript-eslint/no-explicit-any": {
-      "count": 6
     }
   }
 }
