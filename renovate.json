@@ -154,12 +154,13 @@
       "allowedVersions": "<3.15"
     },
     {
-      "description": "Hold actions/setup-python's python-version below 3.15 by manager. The datasource-scoped Hold Python rule above did not catch Renovate's github-actions extraction of the actions/setup-python 'with: python-version' input (PR #3548 bumped the Copy consistency job to 3.15), so cap it explicitly by manager. Remove together with the Hold Python rule once the native dependencies publish cp315 wheels.",
+      "description": "Hold actions/setup-python's python-version below 3.15 by manager. The datasource-scoped Hold Python rule above did not catch Renovate's github-actions extraction of the actions/setup-python 'with: python-version' input (PR #3548 bumped the Copy consistency job to 3.15), so cap it explicitly by manager. Renovate resolves that input against the actions/python-versions packageName (the CI tooling PR #4394 bumped three pins to 3.15), so match both names. Remove together with the Hold Python rule once the native dependencies publish cp315 wheels.",
       "matchManagers": [
         "github-actions"
       ],
       "matchPackageNames": [
-        "python"
+        "python",
+        "actions/python-versions"
       ],
       "allowedVersions": "<3.15"
     },
