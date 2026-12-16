@@ -58,7 +58,7 @@
         class="w-full rounded-lg border border-input bg-background px-3 py-2 text-sm"
         :placeholder="$t('components.onboarding.FirstRunWizard.spec_placeholder')"
         data-testid="first-run-wizard-spec-input"
-        @update:model-value="value => emit('update:spec', String(value))"
+        @update:model-value="updateSpec"
       />
     </div>
 
@@ -106,6 +106,10 @@ const emit = defineEmits<{
 }>()
 
 const spec = defineModel<string>('spec', { required: true })
+
+function updateSpec(value: unknown): void {
+  spec.value = String(value)
+}
 
 const { t } = useI18n()
 
