@@ -96,8 +96,8 @@ class TestSuccessfulMutationWritesOneMachineEvent:
         client = scim_client()
         with (
             patch(_EVENT_TARGET, new=AsyncMock()) as emit,
-            patch("farna.db.crud.team.get_team_by_name", new=AsyncMock(return_value=None)),
-            patch("farna.db.crud.org_membership.list_memberships_for_org", new=AsyncMock(return_value=[])),
+            patch("farna.api.routes.scim.get_team_by_name", new=AsyncMock(return_value=None)),
+            patch("farna.api.routes.scim.list_memberships_for_org", new=AsyncMock(return_value=[])),
             patch("farna.api.routes.scim.scim_create_group", new=AsyncMock(return_value=_MOCK_TEAM)),
             patch("farna.api.routes.scim.scim_get_user", new=AsyncMock(return_value=_MOCK_USER)),
             patch("farna.api.routes.scim.scim_add_group_member", new=AsyncMock()),

@@ -37,11 +37,15 @@ The tests below prove both facts as shipped.
 from __future__ import annotations
 
 import json
+import os
 import uuid
 from collections.abc import AsyncGenerator
+from contextlib import asynccontextmanager
+from urllib.parse import urlparse
 
 import pytest
 import pytest_asyncio
+import redis.asyncio as aioredis
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
@@ -120,14 +124,13 @@ async def _reset_flag_model_state(db_engine: AsyncEngine) -> AsyncGenerator[None
             FeatureFlagRegistry._overrides.update(previous_overrides)
 
 
-@pytest_asyncio.fixture
-async def flag_client(db_url: str, app_engine: AsyncEngine) -> AsyncGenerator[AsyncClient, None]:
+@asynccontextmanager
+async def _flag_client(db_url: str, app_engine: AsyncEngine, *, redis_url: str) -> AsyncGenerator[AsyncClient, None]:
     """Real ASGI client with the REAL auth and plan-context dependencies.
 
     Unlike the shared ``integration_client``, ``get_plan_context`` is NOT
     stubbed with an all-features double: the enforcement gates must resolve the
-    real licence/entitlement/instance layers from Postgres. ``redis_url`` is
-    empty, so the admin-list cache is a fail-open miss (logged and ignored).
+    real licence/entitlement/instance layers from Postgres.
     """
     from farna.api.dependencies import _get_engine, get_db_session
     from farna.api.main import app
@@ -139,7 +142,7 @@ async def flag_client(db_url: str, app_engine: AsyncEngine) -> AsyncGenerator[As
         fernet_key=_VALID_32,
         csrf_enabled=False,
         auth_rate_limit_enabled=False,
-        redis_url="",
+        redis_url=redis_url,
         admin_password="",
         license_key="",
         dev_mode=True,
@@ -154,11 +157,80 @@ async def flag_client(db_url: str, app_engine: AsyncEngine) -> AsyncGenerator[As
     app.dependency_overrides[_get_engine] = lambda: app_engine
     app.dependency_overrides[get_db_session] = override_session
 
-    transport = ASGITransport(app=app)
-    async with AsyncClient(transport=transport, base_url="http://test", timeout=30.0) as client:
+    try:
+        transport = ASGITransport(app=app)
+        async with AsyncClient(transport=transport, base_url="http://test", timeout=30.0) as client:
+            yield client
+    finally:
+        app.dependency_overrides.clear()
+
+
+@pytest_asyncio.fixture
+async def flag_client(db_url: str, app_engine: AsyncEngine) -> AsyncGenerator[AsyncClient, None]:
+    """Real-dependency ASGI client with ``redis_url`` empty.
+
+    The admin-list cache is a fail-open miss here (logged and ignored). The
+    real-Redis cache test uses ``redis_flag_client`` instead.
+    """
+    async with _flag_client(db_url, app_engine, redis_url="") as client:
         yield client
 
-    app.dependency_overrides.clear()
+
+# Real-Redis harness: mirrors tests/integration/test_rate_bucket_redis.py (CI
+# starts redis:7-alpine at localhost:6379; RATE_LIMIT_REDIS_URL overrides).
+_REDIS_URL = os.environ.get("RATE_LIMIT_REDIS_URL", "redis://localhost:6379")
+
+
+def _redis_worker_url() -> str:
+    """Per-xdist-worker logical Redis DB (main-integration runs ``-n 2``)."""
+    worker = os.environ.get("PYTEST_XDIST_WORKER")
+    if not worker or not worker.startswith("gw"):
+        return _REDIS_URL
+    try:
+        db = int(worker[len("gw") :])
+    except ValueError:
+        return _REDIS_URL
+    parsed = urlparse(_REDIS_URL)
+    if parsed.path and parsed.path != "/":
+        return _REDIS_URL
+    return f"{_REDIS_URL}/{db}"
+
+
+@pytest_asyncio.fixture
+async def real_redis_url() -> AsyncGenerator[str, None]:
+    """A reachable real Redis URL, or a loud skip when no Redis is running."""
+    url = _redis_worker_url()
+    probe = aioredis.from_url(url, decode_responses=True)
+    try:
+        await probe.ping()
+    except Exception as exc:  # connectivity probe, not test logic
+        await probe.aclose()
+        pytest.skip(f"real Redis not available at {_REDIS_URL}: {exc}")
+    await probe.aclose()
+    yield url
+
+
+@pytest_asyncio.fixture
+async def real_redis(real_redis_url: str) -> AsyncGenerator[aioredis.Redis, None]:
+    """A real Redis client on the worker's logical DB, flushed at both ends."""
+    client = aioredis.from_url(real_redis_url, decode_responses=True)
+    await client.flushdb()
+    try:
+        yield client
+    finally:
+        await client.flushdb()
+        await client.aclose()
+
+
+@pytest_asyncio.fixture
+async def redis_flag_client(
+    real_redis_url: str,
+    db_url: str,
+    app_engine: AsyncEngine,
+) -> AsyncGenerator[AsyncClient, None]:
+    """Real-dependency ASGI client whose settings point ``redis_url`` at Redis."""
+    async with _flag_client(db_url, app_engine, redis_url=real_redis_url) as client:
+        yield client
 
 
 async def _seed_org_with_member(db_engine: AsyncEngine, role: str = "admin") -> tuple[uuid.UUID, uuid.UUID]:
@@ -454,7 +526,12 @@ async def test_hard_disabled_flag_cannot_be_enabled_by_instance_or_organisation_
     flag_client: AsyncClient,
     db_engine: AsyncEngine,
 ) -> None:
-    """``assistant`` is hard-disabled: no instance or organisation write enables it."""
+    """``assistant`` is hard-disabled: inert instance/org writes are refused.
+
+    FAR-3433: a write that can never take effect (the build-level hard-disabled
+    gate beats both the instance and organisation layers) is refused with a
+    typed 409 instead of accepted as a silent no-op, and no override is stored.
+    """
     org_id, account_id = await _seed_org_with_member(db_engine)
     org_headers = {"Authorization": f"Bearer {_token(org_id, account_id)}"}
     sys_headers = {"Authorization": f"Bearer {_token(org_id, account_id, is_system_admin=True)}"}
@@ -473,14 +550,14 @@ async def test_hard_disabled_flag_cannot_be_enabled_by_instance_or_organisation_
     assert baseline_skills.status_code == 402, baseline_skills.text
     assert baseline_skills.json()["instance"] == _ASSISTANT
 
-    # Instance write trying to turn it on: refused by L2 in the effective state.
+    # Instance write trying to turn it on: refused, no kill/restore is stored.
     instance_response = await flag_client.put(
         f"/api/v1/admin/feature-flags/{_ASSISTANT}/instance-availability",
         json={"available": True},
         headers=sys_headers,
     )
-    assert instance_response.status_code == 200, instance_response.text
-    assert instance_response.json() == {"name": _ASSISTANT, "available": True}
+    assert instance_response.status_code == 409, instance_response.text
+    assert instance_response.json()["code"] == "flag_hard_disabled"
     await _assert_flag_surfaces(
         flag_client,
         org_headers=org_headers,
@@ -512,15 +589,14 @@ async def test_hard_disabled_flag_cannot_be_enabled_by_instance_or_organisation_
         org_admin_listed=False,
     )
 
-    # System-admin org-override write is accepted at the storage layer, but the
-    # hard-disabled layer still forces the effective state off (source default).
+    # System-admin org-override write is refused (typed 409), nothing stored.
     override_write = await flag_client.put(
         f"/api/v1/admin/feature-flags/{_ASSISTANT}/org-override",
         json={"position": "on"},
         headers=sys_headers,
     )
-    assert override_write.status_code == 200, override_write.text
-    assert override_write.json() == {"override": True, "position": "on"}
+    assert override_write.status_code == 409, override_write.text
+    assert override_write.json()["code"] == "flag_not_org_overridable"
     await _assert_flag_surfaces(
         flag_client,
         org_headers=org_headers,
@@ -528,11 +604,30 @@ async def test_hard_disabled_flag_cannot_be_enabled_by_instance_or_organisation_
         flag_name=_ASSISTANT,
         active=False,
         source="default",
-        position="on",
+        position=None,
         org_admin_listed=False,
     )
     after_override_skills = await _assistant_skills(flag_client, org_headers)
     assert after_override_skills.status_code == 402, after_override_skills.text
+
+    # The legacy toggle shares the same refusal.
+    toggle_write = await flag_client.put(
+        f"/api/v1/admin/feature-flags/{_ASSISTANT}",
+        json={"position": "on"},
+        headers=sys_headers,
+    )
+    assert toggle_write.status_code == 409, toggle_write.text
+    assert toggle_write.json()["code"] == "flag_not_org_overridable"
+    await _assert_flag_surfaces(
+        flag_client,
+        org_headers=org_headers,
+        sys_headers=sys_headers,
+        flag_name=_ASSISTANT,
+        active=False,
+        source="default",
+        position=None,
+        org_admin_listed=False,
+    )
 
 
 async def test_code_default_off_flag_instance_write_does_not_enable_it(
@@ -770,10 +865,11 @@ async def test_instance_availability_write_is_visible_to_another_orgs_plan_immed
     has no organisation position and reads its plan straight after with no wait.
     ``GET /api/v1/plan`` reads the layers from Postgres on every request (no
     Redis cache), so the change is observed immediately. The admin-list Redis
-    cache is a fail-open miss here because ``redis_url`` is empty — the
-    DB-backed admin list is also asserted, but the cross-org Redis key delete
-    itself is covered by the unit test
-    ``TestInstanceAvailabilityCacheInvalidation``.
+    cache is a fail-open miss here because ``redis_url`` is empty; the real
+    cross-org Redis key delete is exercised against a live Redis by
+    ``test_instance_availability_change_invalidates_another_orgs_admin_list_cache``
+    (and the delete itself by the unit test
+    ``TestInstanceAvailabilityCacheInvalidation``).
     """
     org_a, account_a = await _seed_org_with_member(db_engine)
     org_b, account_b = await _seed_org_with_member(db_engine)
@@ -819,3 +915,56 @@ async def test_instance_availability_write_is_visible_to_another_orgs_plan_immed
     plan_b_restored = await _get_plan_flag(flag_client, headers_b, _ANALYTICS_PAGE)
     assert plan_b_restored["currently_active"] is True
     assert plan_b_restored["source"] == "default"
+
+
+async def test_instance_availability_change_invalidates_another_orgs_admin_list_cache(
+    redis_flag_client: AsyncClient,
+    real_redis: aioredis.Redis,
+    db_engine: AsyncEngine,
+) -> None:
+    """L3 cross-org cache invalidation against a real Redis (FAR-3433).
+
+    Every other test in this module runs with ``redis_url=""``, so the admin
+    list's 60s Redis cache is a fail-open miss and ``_invalidate_all_flag_caches``
+    is never exercised end to end. Here org B's list read really populates Redis;
+    an instance-availability kill made by org A must delete org B's cached
+    payload, so org B's next read is fresh rather than a stale 60s cache entry.
+    """
+    org_a, account_a = await _seed_org_with_member(db_engine)
+    org_b, account_b = await _seed_org_with_member(db_engine)
+    sys_a_headers = {"Authorization": f"Bearer {_token(org_a, account_a, is_system_admin=True)}"}
+    sys_b_headers = {"Authorization": f"Bearer {_token(org_b, account_b, is_system_admin=True)}"}
+
+    # Warm org B's admin feature-flag list cache. Assert the key is really in
+    # Redis so a fail-open cache miss cannot make this test pass vacuously.
+    admin_b_before = await _get_admin_list_flag(redis_flag_client, sys_b_headers, _ANALYTICS_PAGE)
+    assert admin_b_before["currently_active"] is True
+    cache_key_b = f"feature-flags:{org_b}"
+    cached_payload = await real_redis.get(cache_key_b)
+    assert cached_payload is not None
+    cached_flags = {flag["name"]: flag for flag in json.loads(cached_payload)["flags"]}
+    assert cached_flags[_ANALYTICS_PAGE]["currently_active"] is True
+
+    # Org A's system admin kills the flag on this instance.
+    kill_response = await redis_flag_client.put(
+        f"/api/v1/admin/feature-flags/{_ANALYTICS_PAGE}/instance-availability",
+        json={"available": False},
+        headers=sys_a_headers,
+    )
+    assert kill_response.status_code == 200, kill_response.text
+    assert kill_response.json() == {"name": _ANALYTICS_PAGE, "available": False}
+
+    # The install-wide invalidation removed org B's cached entry.
+    assert await real_redis.get(cache_key_b) is None
+
+    # Org B's next admin-list read is rebuilt fresh from Postgres, not stale.
+    admin_b_after = await _get_admin_list_flag(redis_flag_client, sys_b_headers, _ANALYTICS_PAGE)
+    assert admin_b_after["currently_active"] is False
+
+    restore_response = await redis_flag_client.put(
+        f"/api/v1/admin/feature-flags/{_ANALYTICS_PAGE}/instance-availability",
+        json={"available": True},
+        headers=sys_a_headers,
+    )
+    assert restore_response.status_code == 200, restore_response.text
+    assert restore_response.json() == {"name": _ANALYTICS_PAGE, "available": True}
