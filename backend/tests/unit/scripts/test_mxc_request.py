@@ -2,19 +2,24 @@
 
 The build smoke tests and the product adapter (FAR-3279) must author the same
 MXC 1.0.0 one-shot request and invoke the executor with the same CLI shape
-(``--config <path> --log-file <path>``). These tests assert:
+(``--config <path> --log-file <path>``). There is ONE implementation - the
+stdlib-only ``backend/src/farna/core/runtime_provider/mxc_request.py`` - which
+the adapter delegates to and ``scripts/mxc_request.py`` loads by path. These
+tests assert:
 
-* the builder emits the exact adapter request shape for every containment in
-  the pin (version 1.0.0, containerId, containment, process commandLine/cwd/
-  timeout/env/inheritDefaultEnv, filesystem paths, fallback, and the
-  containment-specific network control);
+* the builder emits the exact product adapter request shape for every
+  containment in the pin (version 1.0.0, containerId, containment, process
+  commandLine/cwd/timeout/env/inheritDefaultEnv, filesystem paths, fallback,
+  and the containment-specific network control);
+* per-platform command-line quoting matches the adapter (Windows
+  CommandLineToArgvW / cmd.exe raw script vs POSIX /bin/sh -c);
 * the child environment is the scrub allowlist (secrets never cross in);
 * the CLI builds a request from the real pin and refuses invalid input;
-* when the product adapter module is present in the checkout, the builder's
-  output is EQUAL to the adapter's ``build_sandbox_request`` for every pin
-  platform; and the pin's containment types match the adapter's contract;
-* the workflow uses the shared builder and the adapter CLI shape and carries
-  none of the old hardcoded contract literals.
+* the script delegates to the shared product module (no second implementation);
+* the builder's output is EQUAL to the adapter's ``build_sandbox_request`` for
+  every pin platform - a missing adapter fails the test, never skips;
+* the workflow uses the shared builder, the shared probe CLI and the adapter
+  CLI shape, and carries none of the old hardcoded contract literals.
 """
 
 from __future__ import annotations
@@ -150,14 +155,22 @@ def test_explicit_extra_env_is_added(tmp_path: Path) -> None:
 
 
 def test_command_tokens_are_joined_with_the_adapter_quoting(tmp_path: Path) -> None:
-    assert mxc_request.join_command(["echo", "a b", 'say "hi"']) == 'echo "a b" "say \\"hi\\""'
+    assert mxc_request.join_command(["echo", "a b", 'say "hi"'], platform="win32") == 'echo "a b" "say \\"hi\\""'
+    assert mxc_request.join_command(["/bin/sh", "-c", "printf %s MXC_PROBE_OK"], platform="linux") == "/bin/sh -c 'printf %s MXC_PROBE_OK'"
     request = mxc_request.build_request(
         containment="bubblewrap",
         workspace_dir=str(tmp_path),
         command=["echo", "a b"],
         container_id="cid",
     )
-    assert request["process"]["commandLine"] == 'echo "a b"'
+    assert request["process"]["commandLine"] == "echo 'a b'"
+    windows_request = mxc_request.build_request(
+        containment="processcontainer",
+        workspace_dir=str(tmp_path),
+        command=["cmd.exe", "/c", "echo hi"],
+        container_id="cid-win",
+    )
+    assert windows_request["process"]["commandLine"] == 'cmd.exe /c "echo hi"'
 
 
 def test_an_empty_command_is_rejected(tmp_path: Path) -> None:
@@ -300,12 +313,19 @@ _ADAPTER_SYS_PLATFORM = {
 }
 
 
-def _load_adapter() -> Any | None:
-    """Import the FAR-3279 adapter when it is present in this checkout."""
-    try:
-        return importlib.import_module("farna.core.runtime_provider.process_sandbox")
-    except ImportError:
-        return None
+_SHARED_CONTRACT_PATH = REPO_ROOT / "backend" / "src" / "farna" / "core" / "runtime_provider" / "mxc_request.py"
+
+
+def test_the_script_uses_the_one_shared_product_module() -> None:
+    assert Path(mxc_request.shared.__file__).resolve() == _SHARED_CONTRACT_PATH.resolve()
+    assert Path(mxc_request.build_request.__code__.co_filename).resolve() == _SHARED_CONTRACT_PATH.resolve()
+    assert Path(mxc_request.join_command.__code__.co_filename).resolve() == _SHARED_CONTRACT_PATH.resolve()
+    assert Path(mxc_request.build_environment.__code__.co_filename).resolve() == _SHARED_CONTRACT_PATH.resolve()
+
+
+def _load_adapter() -> Any:
+    """Import the real FAR-3279 adapter. A missing module MUST fail, never skip."""
+    return importlib.import_module("farna.core.runtime_provider.process_sandbox")
 
 
 def test_pin_containments_match_the_adapter_contract() -> None:
@@ -317,13 +337,8 @@ def test_pin_containments_match_the_adapter_contract() -> None:
         assert by_id[platform_id]["containment"] == containment
 
 
-def test_shared_builder_equals_the_adapter_request_when_the_adapter_is_present(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_shared_builder_equals_the_adapter_request_for_every_pin_platform(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     adapter = _load_adapter()
-    if adapter is None:
-        # FAR-3279 lands the adapter on a separate branch. This branch still
-        # pins the adapter's contract above; once the adapter is in the
-        # checkout this test enforces equality field for field.
-        return
     ws = str(tmp_path / "ws")
     ro = str(tmp_path / "ro")
     tool = str(tmp_path / "tools")
@@ -364,9 +379,11 @@ def test_shared_builder_equals_the_adapter_request_when_the_adapter_is_present(t
         assert our_allowed == adapter_allowed
 
 
-def test_the_workflow_uses_the_shared_builder_and_adapter_cli_shape() -> None:
+def test_the_workflow_uses_the_shared_builder_probe_cli_and_adapter_cli_shape() -> None:
     workflow = _MXC_WORKFLOW.read_text(encoding="utf-8")
     assert "scripts/mxc_request.py build" in workflow
+    assert "scripts/mxc_request.py probe" in workflow
+    assert "probe_exit=" in workflow
     assert "--config " in workflow
     assert "--log-file " in workflow
     assert "0.9.0-alpha" not in workflow
@@ -376,6 +393,116 @@ def test_the_workflow_uses_the_shared_builder_and_adapter_cli_shape() -> None:
     assert "needs.pin.outputs.switch" in workflow
     assert "needs.pin.outputs.switch_must_be" in workflow
     assert "matrix.containment" in workflow
+    assert "probe_not_macho" not in workflow
+    assert 'file "${exe}"' not in workflow
+
+
+def test_probe_contract_runs_the_shared_argv_and_parse_for_each_platform(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    executor = tmp_path / "fake-executor"
+    executor.write_bytes(b"fake executor placeholder")
+
+    calls: list[list[str]] = []
+
+    def _fake_run(_executor: str, args: list[str]) -> subprocess.CompletedProcess[bytes]:
+        calls.append(list(args))
+        if "--probe" in args:
+            return subprocess.CompletedProcess(args, 0, b'{"tier":"appcontainer"}', b"")
+        if "--available-backends" in args:
+            return subprocess.CompletedProcess(args, 0, b'[{"backend":"bubblewrap","tier":"bwrap"}]', b"")
+        return subprocess.CompletedProcess(args, 0, b"MXC_PROBE_OK", b"")
+
+    monkeypatch.setattr(mxc_request, "_run_executor", _fake_run)
+
+    win_out = tmp_path / "win-probe.json"
+    win = mxc_request.run_probe_for_platform(SHIPPED_PIN, "windows-x64", str(executor), win_out)
+    assert win["capability_argv"] == ["--probe"]
+    assert win["capability_exit"] == 0
+    assert win["tier"] == "appcontainer"
+    assert win_out.read_bytes() == b'{"tier":"appcontainer"}'
+
+    calls.clear()
+    linux_out = tmp_path / "linux-probe.json"
+    linux_summary = mxc_request.run_probe_for_platform(SHIPPED_PIN, "linux-x64", str(executor), linux_out)
+    assert linux_summary["capability_argv"] == ["--available-backends"]
+    assert linux_summary["backends"] == 1
+    assert linux_summary["tier"] == "bwrap"
+    assert linux_summary["execution_exit"] == 0
+    assert calls[0] == ["--available-backends"]
+    assert calls[1][0] == "--config"
+    assert linux_out.read_bytes() == b'[{"backend":"bubblewrap","tier":"bwrap"}]'
+
+    calls.clear()
+    mac_out = tmp_path / "mac-probe.json"
+    mac_summary = mxc_request.run_probe_for_platform(SHIPPED_PIN, "macos-arm64", str(executor), mac_out)
+    assert not mac_summary["capability_argv"]
+    assert "capability_exit" not in mac_summary
+    assert mac_summary["execution_exit"] == 0
+    assert len(calls) == 1
+    assert calls[0][0] == "--config"
+    assert mac_out.read_bytes() == b"MXC_PROBE_OK"
+
+
+def test_probe_contract_checks_the_executor_exit_code(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    executor = tmp_path / "fake-executor"
+    executor.write_bytes(b"fake executor placeholder")
+
+    def _failing_backends(_executor: str, args: list[str]) -> subprocess.CompletedProcess[bytes]:
+        return subprocess.CompletedProcess(args, 7, b"[]", b"backend unavailable")
+
+    monkeypatch.setattr(mxc_request, "_run_executor", _failing_backends)
+    with pytest.raises(ValueError, match="exited 7"):
+        mxc_request.run_probe_for_platform(SHIPPED_PIN, "linux-x64", str(executor), tmp_path / "out.json")
+
+    def _failing_probe(_executor: str, args: list[str]) -> subprocess.CompletedProcess[bytes]:
+        return subprocess.CompletedProcess(args, 9, b'{"tier":"x"}', b"")
+
+    monkeypatch.setattr(mxc_request, "_run_executor", _failing_probe)
+    with pytest.raises(ValueError, match="exited 9"):
+        mxc_request.run_probe_for_platform(SHIPPED_PIN, "windows-x64", str(executor), tmp_path / "win-out.json")
+
+    def _missing_marker(_executor: str, args: list[str]) -> subprocess.CompletedProcess[bytes]:
+        return subprocess.CompletedProcess(args, 0, b"no marker", b"")
+
+    monkeypatch.setattr(mxc_request, "_run_executor", _missing_marker)
+    with pytest.raises(ValueError, match="execution probe failed"):
+        mxc_request.run_probe_for_platform(SHIPPED_PIN, "macos-arm64", str(executor), tmp_path / "mac-out.json")
+
+
+def test_probe_contract_requires_the_executor_to_exist(tmp_path: Path) -> None:
+    with pytest.raises(mxc_gates.PinError, match="does not exist"):
+        mxc_request.run_probe_for_platform(SHIPPED_PIN, "linux-x64", str(tmp_path / "missing"), tmp_path / "out.json")
+
+
+def _workflow_step(workflow: str, name: str) -> str:
+    lines = workflow.splitlines()
+    start = None
+    for index, line in enumerate(lines):
+        if line.strip() == f"- name: {name}":
+            start = index
+            break
+    assert start is not None, f"workflow step {name!r} not found"
+    collected: list[str] = []
+    for line in lines[start:]:
+        if collected and line.startswith("      - name:"):
+            break
+        collected.append(line)
+    return "\n".join(collected)
+
+
+def test_the_workflow_pins_attestation_verification_and_fails_fast() -> None:
+    workflow = _MXC_WORKFLOW.read_text(encoding="utf-8")
+    step = _workflow_step(workflow, "Verify build-provenance attestations for every artefact file")
+    assert "set -euo pipefail" in step
+    assert "gh attestation verify" in step
+    assert "--signer-workflow" in step
+    assert "farnalabs/farna-control/.github/workflows/mxc-build.yml" in step
+    assert "--source-digest" in step
+    assert '"${GITHUB_SHA}"' in step
+    assert "--source-ref" in step
+    assert '"${GITHUB_REF}"' in step
+    assert "||" not in step
+    assert "continue-on-error" not in step
+    assert "set +e" not in step
 
 
 def test_the_workflow_passes_the_pin_derived_outputs_to_stage_and_attest() -> None:

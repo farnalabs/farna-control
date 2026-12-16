@@ -11,18 +11,20 @@ its telemetry, licence and toolchain gates and the per-platform artefacts are
 delivered here and run in CI. Wiring the artefacts into the Linux, macOS and
 Windows native bundles is a separate slice, and its remaining edits are listed
 under [Bundle integration follow-ups](#bundle-integration-follow-ups). The
-FAR-3279 product adapter implements the executor resolver and fails closed; until
-bundle wiring lands an installed bundle has no `mxc/` directory, so the resolver
-finds an executor only through `FARNA_CONTROL_MXC_EXECUTOR` or `PATH`.
+FAR-3279 product adapter implements the executor resolver and fails closed;
+until bundle wiring lands an installed bundle has no `mxc/` directory, so
+unless an operator populates `<install_root>/mxc/`, the resolver finds an
+executor only through `FARNA_CONTROL_MXC_EXECUTOR` or `PATH`.
 
 | File | What it is |
 |---|---|
 | `deploy/mxc/PIN.json` | The single source of truth: upstream commit, toolchain file/channel, licence file and required MIT notice text, telemetry posture to assert, and the per-platform containment type and asset list. |
 | `.github/workflows/mxc-build.yml` | Builds every platform from the pin, runs the gates, smoke-tests the result, attests build provenance and uploads one artefact per platform. |
 | `scripts/mxc_gates.py` | The gate implementation the workflow calls. Stdlib only; exit 0 pass, 1 gate failure, 2 could not run. |
-| `scripts/mxc_request.py` | The ONE request builder shared by the smoke tests and the request-shape contract against the FAR-3279 adapter. Stdlib only. |
+| `backend/src/farna/core/runtime_provider/mxc_request.py` | The ONE stdlib-only request and probe contract: request builder, per-platform command quoting, environment allowlists and per-platform probe argv/parse. Shared by the product adapter and the CI smoke. |
+| `scripts/mxc_request.py` | CI CLI that loads the shared contract module by path; builds requests and runs the shared probe contract. Stdlib only. |
 | `backend/tests/unit/scripts/test_mxc_gates.py` | Proves each gate fails when the thing it guards is broken. |
-| `backend/tests/unit/scripts/test_mxc_request.py` | Proves the shared request builder matches the adapter request shape and the workflow uses it. |
+| `backend/tests/unit/scripts/test_mxc_request.py` | Proves the shared request builder equals the product adapter's `build_sandbox_request` for every pin platform, the probe contract matches, and the workflow uses the shared CLI. |
 
 ## The pin
 
@@ -65,17 +67,27 @@ through `--config <path> --log-file <path>`. The product adapter (FAR-3279,
 `ProcessSandbox`) authors that request in production; the smoke tests must
 test the same contract or the build proves a shape the product never sends.
 
-`scripts/mxc_request.py` is the ONE producer for the smoke tests. It emits the
-adapter's request shape field for field: `version`, `containerId`,
-`containment`, `process` (`commandLine`, `cwd`, `timeout` in milliseconds, an
-explicit scrubbed `env` allowlist and `inheritDefaultEnv: false`), `filesystem`
-(`readwritePaths`, `readonlyPaths`), `fallback.allowDaclMutation`, and either
-`processContainer.capabilities` (Windows) or directional `network` rules
-(Linux/macOS). The workflow invokes every smoke probe through the same CLI
-shape the adapter uses (`--config <path> --log-file <path>`), never a positional
-policy argument or command override. `test_mxc_request.py` compares the builder
-with the adapter's `build_sandbox_request` whenever the adapter module is in the
-checkout and pins the adapter's containment contract in every case.
+`backend/src/farna/core/runtime_provider/mxc_request.py` is the ONE
+implementation of that contract - a stdlib-only product module holding the
+request builder, per-platform command quoting, child/executor environment
+allowlists and the per-platform probe argv/parse helpers. The product adapter
+(`ProcessSandbox`) delegates to it and re-exports the helpers; the CI CLI
+`scripts/mxc_request.py` loads that exact file by path (no project install is
+needed on a runner) and only adds pin lookup, file writing and subprocess
+execution. There is no second implementation of quoting or request building.
+
+The builder emits the adapter's request shape field for field: `version` (schema
+`1.0.0`), `containerId`, `containment`, `process` (`commandLine`, `cwd`,
+`timeout` in milliseconds, an explicit scrubbed `env` allowlist and
+`inheritDefaultEnv: false`), `filesystem` (`readwritePaths`, `readonlyPaths`),
+`fallback.allowDaclMutation`, and either `processContainer.capabilities`
+(Windows) or directional `network` rules (Linux/macOS). The workflow invokes
+every smoke probe through the same CLI shape the adapter uses (`--config <path>
+--log-file <path>`), never a positional policy argument or command override.
+`test_mxc_request.py` imports the real product adapter and asserts the builder's
+output is equal to `build_sandbox_request` for every pin platform (a missing or
+diverged adapter fails the test rather than skipping it), and pins the same
+per-platform probe argv/parse contract the adapter uses.
 
 ## What the workflow produces
 
@@ -109,11 +121,17 @@ The build job attests every staged artefact file (assets, `LICENSE`, notice
 files, `provider_def.rs` copies, `SHA256SUMS` and `build-info.json`) with GitHub
 build-provenance attestations (`actions/attest-build-provenance`). The
 `artefacts` job verifies each downloaded subject with `gh attestation verify`
-against this repository. That proves the downloaded bytes were produced by that
-workflow run in this repository; it does NOT prove the binary is code-signed,
-and the artefact upload/download transport is not by itself tamper detection.
-`verify-artefacts` additionally re-runs the substantive gates on the downloaded
-bytes rather than trusting the manifest.
+pinned to this repository (`--repo`), the exact signing workflow path
+(`--signer-workflow farnalabs/farna-control/.github/workflows/mxc-build.yml`),
+the triggering commit digest (`--source-digest ${GITHUB_SHA}`) and the full git
+ref (`--source-ref ${GITHUB_REF}`, e.g. `refs/heads/main`). That proves the
+downloaded bytes carry a GitHub-issued attestation signed by this workflow in
+this repository for that source commit and ref; it does NOT prove the binary is
+code-signed, and the artefact upload/download transport is not by itself tamper
+detection. `verify-artefacts` additionally re-runs the substantive gates on the
+downloaded bytes rather than trusting the manifest. The verification step keeps
+`set -euo pipefail` and has no `|| true` or other swallow: a failed or missing
+attestation fails the job.
 
 **Signing gap (explicit): the binaries are unsigned.** macOS code signing and
 notarization, and Windows code signing, are release-time steps that this
@@ -211,13 +229,22 @@ the LXC containment backend fetches a container rootfs on first use
 <install_root>/mxc/LICENSE           MXC's MIT licence text, staged in the artefact
 ```
 
-`<install_root>` is the bundle root the launcher already resolves, per platform:
+`<install_root>` for the resolver is the single value
+`farna.launcher.env_contract.default_install_root()` returns:
 
-| Platform | `<install_root>` |
+| Source | `<install_root>` |
 |---|---|
-| Linux | `~/.local/opt/farna-control/current` (a symlink to `versions/<version>`; `FARNA_CONTROL_INSTALL_ROOT` overrides the parent). Written by `scripts/install.sh`; the parent is the launcher's `default_install_root()`. |
-| macOS | `FarnaControl.app/Contents/Resources/bundle`, the directory `build-native-bundle.sh` populates and the launcher exports as the bundle root. |
-| Windows | `%LOCALAPPDATA%\Farna Control` (the installer's `{app}`; the launcher is `{app}\bin\modulo.exe`). |
+| `FARNA_CONTROL_INSTALL_ROOT` (`INSTALL_ROOT_ENV`) set and non-empty | that path, with `~` expanded |
+| unset / empty | `~/.local/opt/farna-control` (the launcher default) |
+
+The adapter reads no other install-root variable. `scripts/install.sh` exports
+`FARNA_CONTROL_INSTALL_ROOT` as its `INSTALL_ROOT` (default
+`~/.local/opt/farna-control`); the active release is symlinked under
+`${INSTALL_ROOT}/current`, while the resolver's bundled executor path is
+`<install_root>/mxc/<executor>`. Any other installer or launcher must export
+`FARNA_CONTROL_INSTALL_ROOT` to the directory that contains `mxc/` for the
+bundled lookup to resolve. The resolver fails closed when none of the three
+steps below resolves.
 
 Binary names are the ones in the table above and the pin: `wxc-exec.exe` on
 Windows, `lxc-exec` on both Linux architectures, `mxc-exec-mac` on both macOS
@@ -225,19 +252,21 @@ architectures.
 
 ### Resolver order (implemented by the FAR-3279 adapter)
 
-The product adapter (`ProcessSandbox`) implements this three-step order and
-fails closed with a message naming the environment variable, the bundled path
-and the `PATH` name it looked for:
+The product adapter (`ProcessSandbox` / `resolve_mxc_executor`) implements this
+three-step order and fails closed with a typed
+`SandboxExecutorUnavailableError` naming the environment variable, the bundled
+path and the `PATH` name it looked for:
 
-1. `FARNA_CONTROL_MXC_EXECUTOR` — an explicit absolute path to an executor
-   binary. Use this for a development or an externally managed MXC.
-2. `<install_root>/mxc/<executor>` — the bundled binary for this platform,
-   where `<install_root>` is resolved through the launcher's existing
-   environment contract: `FARNA_CONTROL_INSTALL_ROOT` (the canonical
-   `farna.launcher.env_contract` name) and the launcher's
-   `default_install_root()`, not a separate MXC-specific install-root variable.
-   The FAR-3279 fix aligns its install-root lookup with that contract.
-3. `PATH` — the first `<executor>` on `PATH`.
+1. `FARNA_CONTROL_MXC_EXECUTOR` (`MXC_EXECUTOR_ENV`) - an explicit path to an
+   executor binary. It wins outright: if set, the path must exist, be a regular
+   file and be executable, otherwise resolution fails typed (`missing` or
+   `unusable`) rather than falling through to a different binary.
+2. `<install_root>/mxc/<executor>` - the bundled binary for this platform,
+   using the `default_install_root()` contract above (`FARNA_CONTROL_INSTALL_ROOT`
+   or `~/.local/opt/farna-control`). If the candidate exists it must be a
+   regular executable file or resolution fails typed.
+3. `PATH` - the first `<executor>` on `PATH` (`shutil.which`), validated the
+   same way.
 
 Never fall back to "no sandbox": a run that cannot get an executor is refused,
 not downgraded to unsandboxed execution.
@@ -343,38 +372,55 @@ notices.
 - One job per platform, `fail-fast: false`, so a single-platform failure still
   leaves the other four's evidence intact.
 - Smoke tests run on the built binaries before upload. Every probe uses a
-  request built by `scripts/mxc_request.py` and the adapter's CLI shape
-  (`--config <path> --log-file <path>`). A failed probe, unavailable backend or
-  unobserved denial FAILS the job; there is no exit-0 unavailable result and
-  `unverified` never passes.
-  - `windows-x64` (AppContainer + DACL): the `--probe` exit code and JSON tier
-    are asserted; a trivial command succeeds; a write inside the granted
+  request built by the shared `mxc_request` module (via `scripts/mxc_request.py`)
+  and the adapter's CLI shape (`--config <path> --log-file <path>`). A failed
+  probe, unavailable backend or unobserved denial FAILS the job; there is no
+  exit-0 unavailable result and `unverified` never passes.
+  - Probe CLI contract (shared with the adapter and invoked by the smoke via
+    `scripts/mxc_request.py probe`, which uses the shared per-platform argv and
+    parse helpers and fails on a non-zero executor exit, invalid output or a
+    missing marker):
+    - Windows `wxc-exec.exe`: `--probe` must exit 0 and emit a JSON object (the
+      capability object); the smoke additionally asserts a `tier` property.
+    - Linux `lxc-exec`: `--available-backends` must exit 0 and emit a JSON array
+      containing a usable `bubblewrap` backend entry, followed by a trivial
+      `--config` execution probe (`/bin/sh -c "printf %s MXC_PROBE_OK"`) that
+      must exit 0 and print `MXC_PROBE_OK`.
+    - macOS `mxc-exec-mac`: no `--probe` or `--available-backends` flag (the
+      binary rejects them); the probe is the trivial `--config` execution probe
+      only, which must exit 0 and print `MXC_PROBE_OK`.
+  - `windows-x64` (AppContainer + DACL): the `--probe` JSON object with its
+    `tier` is asserted; a trivial command succeeds; a write inside the granted
     workspace succeeds; an outside write is refused with `Access is denied.`
     (attempt marker, non-zero exit, no host file, refusal reason), and egress
     without `internetClient` is refused (curl non-zero exit with a curl error
     reason). Both negatives require a host control proving the same operation
     works outside the sandbox.
   - `linux-x64` and `linux-arm64` (`lxc-exec`, `containment: bubblewrap`):
-    `--available-backends` must exit 0 and list `bubblewrap`; `--dry-run`
-    validation must exit 0 and report `validation passed`; a trivial command
-    succeeds; a write inside the granted workspace succeeds; a write to the
-    granted read-only path is refused with a specific reason; a write to a host
-    path outside the grant leaves the host file untouched after the probe ran to
-    completion; a host secret outside the grant is unreadable (attempt marker,
-    refusal reason, non-zero exit, no secret content); and egress is denied
-    (host control must succeed, then curl exit must be non-zero with a reason).
-  - `macos-arm64` and `macos-x64` (Seatbelt): the `file` probe asserts a Mach-O
-    executable; `--dry-run` validation passes; a trivial command succeeds; a
-    write inside the grant succeeds; a write outside it is refused (`Operation
-    not permitted`) with an attempt and refusal marker; a write to the
-    read-only path is refused; a host secret is unreadable; and egress is denied
-    with a successful host control.
+    `--available-backends` must exit 0 and list `bubblewrap`; the shared trivial
+    `--config` execution probe passes; `--dry-run` validation must exit 0 and
+    report `validation passed`; a trivial command succeeds; a write inside the
+    granted workspace succeeds; a write to the granted read-only path is refused
+    with a specific reason; a write to a host path outside the grant leaves the
+    host file untouched after the probe ran to completion; a host secret outside
+    the grant is unreadable (attempt marker, refusal reason, non-zero exit, no
+    secret content); and egress is denied (host control must succeed, then curl
+    exit must be non-zero with a reason).
+  - `macos-arm64` and `macos-x64` (Seatbelt): the trivial `--config` execution
+    probe passes (no `--probe` flag is sent); `--dry-run` validation passes; a
+    trivial command succeeds; a write inside the grant succeeds; a write
+    outside it is refused (`Operation not permitted`) with an attempt and
+    refusal marker; a write to the read-only path is refused; a host secret is
+    unreadable; and egress is denied with a successful host control.
 - The `pin` job also asserts the pinned tag still resolves to the pinned commit.
 - The final `artefacts` job downloads every artefact, re-verifies it against the
   pin (names, sizes, digests, commit, licence, provider_def records) and re-runs
   the provider_def, component, endpoint and licence gates on the downloaded
   bytes; it then verifies every subject's GitHub build-provenance attestation
-  with `gh attestation verify`. It runs even when a platform failed.
+  with `gh attestation verify --repo ... --signer-workflow
+  farnalabs/farna-control/.github/workflows/mxc-build.yml --source-digest
+  ${GITHUB_SHA} --source-ref ${GITHUB_REF}`. It runs even when a platform
+  failed.
 
 ## Bumping MXC
 
@@ -398,9 +444,11 @@ by the FAR-3279 adapter (using `FARNA_CONTROL_INSTALL_ROOT` and the launcher's
 `default_install_root()`):
 
 1. `scripts/install.sh` (Linux): download the `mxc-<platform>` release asset,
-   verify it against the published digests, extract to
-   `<install_root>/current/mxc/`, `chmod 0755` the executables, and place the
-   staged MIT licence text at `<install_root>/current/mxc/LICENSE`. Size: S.
+   verify it against the published digests, extract to `<install_root>/mxc/`
+   where `<install_root>` is the value exported as
+   `FARNA_CONTROL_INSTALL_ROOT` (the resolver reads `<install_root>/mxc/`),
+   `chmod 0755` the executables, and place the staged MIT licence text at
+   `<install_root>/mxc/LICENSE`. Size: S.
 2. `scripts/macos/build-native-bundle.sh`: stage the `macos-arm64` and
    `macos-x64` assets into `${BUNDLE_ROOT}/mxc/`, sign each Mach-O with the
    Developer ID and hardened runtime, and include them in the notarization and

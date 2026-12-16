@@ -301,17 +301,21 @@ jobs:
           Record ('executor=' + $exe)
           Record ('containment=' + $env:PLATFORM_CONTAINMENT)
 
-          # 1. Backend probe: reports the tier this host can run, spawns nothing.
+          # 1. Backend probe: the shared probe contract (wxc-exec --probe JSON
+          #    object), invoked through scripts/mxc_request.py so the argv and
+          #    parse are the adapter's exact contract. A non-zero script exit
+          #    (executor non-zero, invalid JSON, wrong shape) fails the smoke.
           $probePath = Join-Path $out 'probe.json'
-          $probe = (& $exe --probe 2>&1 | Out-String)
+          $probeRun = (& python3 scripts/mxc_request.py probe --pin $env:MXC_PIN --platform $env:PLATFORM --executor $exe --out $probePath 2>&1 | Out-String)
           $probeExit = $LASTEXITCODE
-          Write-Utf8 $probePath $probe
           Record ('probe_exit=' + $probeExit)
-          Record ('probe=' + $probe.Trim())
+          Record ('probe_run=' + $probeRun.Trim())
           $probeOk = $false
-          if ($probeExit -eq 0) {
+          if ($probeExit -eq 0 -and (Test-Path -LiteralPath $probePath)) {
+            $probeText = [System.IO.File]::ReadAllText($probePath, [System.Text.Encoding]::UTF8)
+            Record ('probe=' + $probeText.Trim())
             try {
-              $probeObject = $probe | ConvertFrom-Json
+              $probeObject = $probeText | ConvertFrom-Json
               if ($null -ne $probeObject -and ($probeObject.PSObject.Properties.Name -contains 'tier')) {
                 $probeOk = $true
               }
@@ -563,28 +567,31 @@ jobs:
             record "bwrap=$(bwrap --version 2>&1 | tr -d '\n')"
           fi
 
-          # 1. Probe. The exit code AND the probe content are asserted.
+          # 1. Probe. Run the shared per-platform probe argv/parse through
+          #    scripts/mxc_request.py (the adapter's exact contract): Linux
+          #    relies on --available-backends listing bubblewrap plus the
+          #    trivial execution probe; macOS has no probe flag and relies on
+          #    the trivial --config execution probe only. The exit code and
+          #    output are both asserted; a failed probe FAILS the job.
+          python3 scripts/mxc_request.py probe \
+            --pin "${MXC_PIN}" \
+            --platform "${PLATFORM}" \
+            --executor "${exe}" \
+            --out "${out}/probe.json" > "${out}/probe-run.txt" 2>&1
+          probe_exit=$?
+          record "probe_exit=${probe_exit}"
+          record "probe_run=$(tr '\n' ' ' < "${out}/probe-run.txt" | cut -c1-2000)"
+          record "probe=$(tr -d '\n' < "${out}/probe.json" 2>/dev/null | cut -c1-2000)"
+          if [ "${probe_exit}" -ne 0 ]; then
+            mark_failed "probe_exit=${probe_exit}"
+          fi
           if [ "${PLATFORM_CONTAINMENT}" = "bubblewrap" ]; then
-            "${exe}" --available-backends > "${out}/probe.json" 2>&1
-            probe_exit=$?
-            record "probe_exit=${probe_exit}"
-            record "probe=$(tr -d '\n' < "${out}/probe.json" | cut -c1-2000)"
-            if [ "${probe_exit}" -ne 0 ]; then
-              mark_failed "probe_exit=${probe_exit}"
-            fi
             if ! grep -Eq '"backend"[[:space:]]*:[[:space:]]*"bubblewrap"' "${out}/probe.json"; then
               mark_failed "probe_missing_bubblewrap_backend"
             fi
           else
-            file "${exe}" > "${out}/probe.json" 2>&1
-            probe_exit=$?
-            record "probe_exit=${probe_exit}"
-            record "probe=$(tr -d '\n' < "${out}/probe.json")"
-            if [ "${probe_exit}" -ne 0 ]; then
-              mark_failed "probe_exit=${probe_exit}"
-            fi
-            if ! grep -q 'Mach-O' "${out}/probe.json"; then
-              mark_failed "probe_not_macho"
+            if ! grep -q 'MXC_PROBE_OK' "${out}/probe.json"; then
+              mark_failed "probe_missing_execution_marker"
             fi
           fi
 
@@ -913,7 +920,11 @@ jobs:
           count=0
           while IFS= read -r subject; do
             echo "attestation verify: ${subject}"
-            gh attestation verify "${subject}" --repo "${GITHUB_REPOSITORY}"
+            gh attestation verify "${subject}" \
+              --repo "${GITHUB_REPOSITORY}" \
+              --signer-workflow "farnalabs/farna-control/.github/workflows/mxc-build.yml" \
+              --source-digest "${GITHUB_SHA}" \
+              --source-ref "${GITHUB_REF}"
             count=$((count + 1))
           done < mxc-subjects.txt
           if [ "${count}" -eq 0 ]; then
