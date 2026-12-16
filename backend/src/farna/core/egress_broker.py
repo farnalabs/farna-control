@@ -420,10 +420,10 @@ class EgressTokenBroker:
         return cast("Fernet", self._fernet_cache)
 
     def _fernet_candidates(self) -> tuple[Fernet, ...]:
-        current = self._fernet()
-        if self._fernet_old_cache is None:
-            return (current,)
-        return (current, self._fernet_old_cache)
+        candidates = [self._fernet()]
+        if self._fernet_old_cache is not None:
+            candidates.append(self._fernet_old_cache)
+        return tuple(candidates)
 
     def mint_token(
         self,
@@ -945,6 +945,24 @@ def _scan_configuration(
         findings.append(CredentialLeakFinding(surface=SURFACE_CONFIGURATION, source=path, kind="secret_value"))
 
 
+def _inspect_environment_entry_for_credentials(
+    name: str,
+    text: str,
+    broker_token: str | None,
+    cleaned_secrets: Sequence[str],
+    findings: list[CredentialLeakFinding],
+) -> None:
+    if is_provider_credential_env_name(name):
+        findings.append(CredentialLeakFinding(surface=SURFACE_ENVIRONMENT, source=name, kind="env_name"))
+    if _contains_secret(text, cleaned_secrets):
+        findings.append(CredentialLeakFinding(surface=SURFACE_ENVIRONMENT, source=name, kind="secret_value"))
+    if name.strip().upper() == "OPENCODE_CONFIG_CONTENT":
+        parsed_config = _parse_existing_opencode_config(text)
+        for key_path, api_key_value in _iter_opencode_provider_api_keys(parsed_config):
+            if not _is_allowed_opencode_api_key(api_key_value, broker_token):
+                findings.append(CredentialLeakFinding(surface=SURFACE_ENVIRONMENT, source=f"{name}.{key_path}", kind="provider_api_key"))
+
+
 def _inspect_environment_for_credentials(
     environment: Mapping[str, Any] | None,
     cleaned_secrets: Sequence[str],
@@ -955,15 +973,7 @@ def _inspect_environment_for_credentials(
     for raw_name, raw_value in (environment or {}).items():
         name = str(raw_name)
         text = "" if raw_value is None else str(raw_value)
-        if is_provider_credential_env_name(name):
-            findings.append(CredentialLeakFinding(surface=SURFACE_ENVIRONMENT, source=name, kind="env_name"))
-        if _contains_secret(text, cleaned_secrets):
-            findings.append(CredentialLeakFinding(surface=SURFACE_ENVIRONMENT, source=name, kind="secret_value"))
-        if name.strip().upper() == "OPENCODE_CONFIG_CONTENT":
-            parsed_config = _parse_existing_opencode_config(text)
-            for key_path, api_key_value in _iter_opencode_provider_api_keys(parsed_config):
-                if not _is_allowed_opencode_api_key(api_key_value, broker_token):
-                    findings.append(CredentialLeakFinding(surface=SURFACE_ENVIRONMENT, source=f"{name}.{key_path}", kind="provider_api_key"))
+        _inspect_environment_entry_for_credentials(name, text, broker_token, cleaned_secrets, findings)
 
 
 def inspect_container_for_provider_credentials(
