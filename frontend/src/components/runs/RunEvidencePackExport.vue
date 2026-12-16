@@ -83,6 +83,10 @@ import { api } from '@/lib/api/client'
 import { useRunSurfacePermissions } from '@/composables/useRunSurfacePermissions'
 import Button from '@/components/ui/Button.vue'
 
+const props = defineProps<{
+  runId?: string | null
+}>()
+
 const { t } = useI18n()
 const route = useRoute()
 const { canExportEvidencePack } = useRunSurfacePermissions()
@@ -140,7 +144,7 @@ function isEvidenceSigningFailure(error: unknown): boolean {
 }
 
 async function exportEvidencePack() {
-  const runId = route.params.id as string
+  const runId = props.runId || (route.params.id as string)
   if (!runId || evidenceExportBusy.value) return
   exportingEvidencePack.value = true
   evidenceExportStatus.value = ''

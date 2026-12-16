@@ -1,0 +1,469 @@
+import { describe, it, expect } from 'vitest'
+import { mount } from '@vue/test-utils'
+import FirstRunWizardResultScreen from '../../components/onboarding/FirstRunWizardResultScreen.vue'
+
+const RouterLinkStub = {
+  name: 'RouterLink',
+  props: ['to'],
+  emits: ['click'],
+  template: '<a :data-route="String(to && to.name)" @click="$emit(\'click\')"><slot /></a>',
+}
+
+const EvidenceExportStub = {
+  name: 'RunEvidencePackExport',
+  props: ['runId'],
+  template: '<div data-testid="stubbed-evidence-export" />',
+}
+
+function mountScreen(over: Record<string, unknown> = {}) {
+  return mount(FirstRunWizardResultScreen, {
+    props: {
+      phase: 'done',
+      error: null,
+      missingWorkflow: false,
+      runId: null,
+      runRecord: null,
+      runIo: null,
+      runAudit: null,
+      runAuditError: false,
+      runEvals: null,
+      runEvalsError: false,
+      readinessRunnable: true,
+      pipelineId: null,
+      pipelineName: null,
+      modelBackendName: null,
+      ...over,
+    },
+    global: {
+      stubs: {
+        RouterLink: RouterLinkStub,
+        RunEvidencePackExport: EvidenceExportStub,
+      },
+    },
+  })
+}
+
+const completedRun = {
+  run_id: 'run-1',
+  status: 'complete',
+  pipeline_id: 'pipe-1',
+  pipeline_name: 'Simplest Workflow',
+  langgraph_thread_id: 'thread-1',
+  error_detail: null,
+  error_code: null,
+  total_cost_usd: '0.0123',
+  aggregate_cost_usd: '0.0123',
+  child_runs_cost_usd: '0.000000',
+  child_runs_count: 0,
+  token_consumption: { total_tokens: 150 },
+  gate_fired: true,
+  guardrail_summary: { pii_guard: 2 },
+  execution_origin: null,
+  dispatcher: null,
+}
+
+const runIo = {
+  run_id: 'run-1',
+  status: 'complete',
+  outputs_json: { 'spec-implementer': { output: 'Done: implemented greet()' } },
+  stdout_total_length: 0,
+  stderr_total_length: 0,
+}
+
+const attestedAudit = [
+  {
+    run_id: 'run-1',
+    source: 'structured_event',
+    provenance: 'attested',
+    excerpt: 'run_started',
+    recorded_at: '2026-01-01T00:00:00Z',
+  },
+  {
+    run_id: 'run-1',
+    source: 'workspace_log_tail',
+    provenance: 'observed',
+    excerpt: 'tail',
+    recorded_at: null,
+  },
+]
+
+const evalItems = [
+  {
+    id: 'eval-result-1',
+    run_id: 'run-1',
+    node_id: null,
+    eval_id: 'eval-def-1',
+    outcome: 'pass',
+    passed: true,
+    score: 0.9,
+    detail: 'looks good',
+    error_code: null,
+    judge_confidence_kind: null,
+    evaluated_at: '2026-01-01T00:00:00Z',
+    resolution: 'auto',
+    resolution_reason: null,
+    resolved_at: null,
+    resolved_by: null,
+  },
+]
+
+describe('FirstRunWizardResultScreen - live and handoff states', () => {
+  it('shows creating and running live status and hides next steps while live', () => {
+    const creating = mountScreen({ phase: 'creating', pipelineId: 'pipe-1' })
+    expect(creating.find('[data-testid="first-run-wizard-live-status"]').text()).toContain('Creating the Simplest Workflow pipeline')
+    expect(creating.find('[data-testid="first-run-wizard-next-steps"]').exists()).toBe(false)
+    expect(creating.find('[data-testid="first-run-wizard-concept-notes"]').exists()).toBe(false)
+
+    const queued = mountScreen({ phase: 'running', runId: 'run-1', runRecord: { ...completedRun, status: 'pending' } })
+    expect(queued.find('[data-testid="first-run-wizard-live-status"]').text()).toContain('queued')
+
+    const running = mountScreen({ phase: 'running', runId: 'run-1', runRecord: { ...completedRun, status: 'running' } })
+    expect(running.find('[data-testid="first-run-wizard-live-status"]').text()).toContain('status: running')
+
+    const unknownStatus = mountScreen({ phase: 'running', runId: 'run-1', runRecord: null })
+    expect(unknownStatus.find('[data-testid="first-run-wizard-live-status"]').text()).toContain('status: Unknown')
+  })
+
+  it('shows the unknown status in the handoff block when no run record is loaded', () => {
+    const wrapper = mountScreen({ phase: 'handed_off', runId: null, runRecord: null })
+    expect(wrapper.find('[data-testid="first-run-wizard-live-status"]').text()).toBe('Unknown')
+    expect(wrapper.find('[data-testid="first-run-wizard-handoff-open-run"]').exists()).toBe(false)
+  })
+
+  it('renders a blocked readiness gate in the run checks', () => {
+    const wrapper = mountScreen({
+      phase: 'done',
+      runId: 'run-1',
+      runRecord: completedRun,
+      readinessRunnable: false,
+    })
+    expect(wrapper.find('[data-testid="first-run-wizard-checks"]').text()).toContain('Blocked')
+  })
+
+  it('emits navigate from the live open-run link', async () => {
+    const wrapper = mountScreen({ phase: 'running', runId: 'run-1', runRecord: { ...completedRun, status: 'running' } })
+    const link = wrapper.find('[data-testid="first-run-wizard-live-open-run"]')
+    expect(link.attributes('data-route')).toBe('run-detail')
+    await link.trigger('click')
+    expect(wrapper.emitted('navigate')).toHaveLength(1)
+  })
+
+  it('renders the handed-off notice with the still-live run status and link', async () => {
+    const wrapper = mountScreen({ phase: 'handed_off', runId: 'run-1', runRecord: { ...completedRun, status: 'running' } })
+    expect(wrapper.find('[data-testid="first-run-wizard-handoff"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="first-run-wizard-live-status"]').text()).toBe('running')
+    expect(wrapper.find('[data-testid="first-run-wizard-next-steps"]').exists()).toBe(true)
+    await wrapper.find('[data-testid="first-run-wizard-handoff-open-run"]').trigger('click')
+    expect(wrapper.emitted('navigate')).toHaveLength(1)
+  })
+})
+
+describe('FirstRunWizardResultScreen - terminal result', () => {
+  it('renders the complete run result, checks, concept notes, receipt and next steps', async () => {
+    const wrapper = mountScreen({
+      phase: 'done',
+      runId: 'run-1',
+      runRecord: completedRun,
+      runIo,
+      runAudit: attestedAudit.filter(entry => entry.provenance === 'attested'),
+      runEvals: evalItems,
+      pipelineId: 'pipe-1',
+      pipelineName: 'Simplest Workflow',
+      modelBackendName: 'My Model Backend',
+    })
+
+    expect(wrapper.find('[data-testid="first-run-wizard-result-summary"]').text()).toContain('Your first run')
+    expect(wrapper.find('[data-testid="first-run-wizard-status"]').text()).toBe('complete')
+    expect(wrapper.find('[data-testid="first-run-wizard-usage"]').text()).toContain('$0.0123')
+    expect(wrapper.find('[data-testid="first-run-wizard-usage"]').text()).toContain('150 tokens')
+    expect(wrapper.find('[data-testid="first-run-wizard-checks"]').text()).toContain('Passed')
+    expect(wrapper.find('[data-testid="first-run-wizard-checks"]').text()).toContain('Delivery guard: Fired')
+    expect(wrapper.find('[data-testid="first-run-wizard-checks"]').text()).toContain('pii_guard: 2')
+    expect(wrapper.find('[data-testid="first-run-wizard-output"]').text()).toContain('Done: implemented greet()')
+
+    expect(wrapper.find('[data-testid="first-run-wizard-note-model"]').text()).toContain('My Model Backend')
+    expect(wrapper.find('[data-testid="first-run-wizard-note-pipeline"]').text()).toContain('Simplest Workflow')
+    expect(wrapper.find('[data-testid="first-run-wizard-note-runner"]').text()).toContain('in-process')
+
+    expect(wrapper.find('[data-testid="first-run-wizard-receipt-run-id"]').text()).toBe('run-1')
+    expect(wrapper.find('[data-testid="first-run-wizard-receipt-pipeline-id"]').text()).toBe('pipe-1')
+    expect(wrapper.find('[data-testid="first-run-wizard-audit"]').text()).toContain('run_started')
+    expect(wrapper.find('[data-testid="first-run-wizard-audit"]').text()).toContain('Attested')
+    expect(wrapper.find('[data-testid="first-run-wizard-eval"]').text()).toContain('Passed')
+    expect(wrapper.find('[data-testid="first-run-wizard-eval"]').text()).toContain('looks good')
+
+    const exportStub = wrapper.findComponent({ name: 'RunEvidencePackExport' })
+    expect(exportStub.props('runId')).toBe('run-1')
+
+    expect(wrapper.find('[data-testid="first-run-wizard-next-open-run"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="first-run-wizard-next-connector"]').attributes('data-route')).toBe('admin-connectors')
+    expect(wrapper.find('[data-testid="first-run-wizard-next-pipeline"]').attributes('data-route')).toBe('pipeline-list')
+    expect(wrapper.find('[data-testid="first-run-wizard-next-trigger"]').attributes('data-route')).toBe('settings-triggers')
+    expect(wrapper.find('[data-testid="first-run-wizard-next-teammate"]').attributes('data-route')).toBe('settings-teams')
+    for (const testid of [
+      'first-run-wizard-next-open-run',
+      'first-run-wizard-next-connector',
+      'first-run-wizard-next-pipeline',
+      'first-run-wizard-next-trigger',
+      'first-run-wizard-next-teammate',
+    ]) {
+      await wrapper.find(`[data-testid="${testid}"]`).trigger('click')
+    }
+    expect(wrapper.emitted('navigate')).toHaveLength(5)
+  })
+
+  it('omits the cost span when only tokens were reported', () => {
+    const wrapper = mountScreen({
+      phase: 'done',
+      runId: 'run-1',
+      runRecord: { ...completedRun, total_cost_usd: null, aggregate_cost_usd: null, token_consumption: { total_tokens: 42 } },
+    })
+    const usage = wrapper.find('[data-testid="first-run-wizard-usage"]').text()
+    expect(usage).toContain('42 tokens')
+    expect(usage).not.toContain('$')
+  })
+
+  it('truncates a very long agent output', () => {
+    const wrapper = mountScreen({
+      phase: 'done',
+      runId: 'run-1',
+      runRecord: completedRun,
+      runIo: { ...runIo, outputs_json: { node: 'x'.repeat(1700) } },
+    })
+    const output = wrapper.find('[data-testid="first-run-wizard-output"]').text()
+    expect(output.endsWith('…')).toBe(true)
+    expect(output.length).toBeLessThanOrEqual(1601)
+  })
+
+  it('treats an unserialisable output as not reported', () => {
+    const circular: Record<string, unknown> = {}
+    circular.self = circular
+    const wrapper = mountScreen({
+      phase: 'done',
+      runId: 'run-1',
+      runRecord: completedRun,
+      runIo: { ...runIo, outputs_json: { node: circular } },
+    })
+    expect(wrapper.find('[data-testid="first-run-wizard-output"]').text()).toContain('No result was reported')
+  })
+
+  it('formats a whole-dollar cost without leaving a trailing dot', () => {
+    const wrapper = mountScreen({
+      phase: 'done',
+      runId: 'run-1',
+      runRecord: { ...completedRun, total_cost_usd: '15', aggregate_cost_usd: '15' },
+    })
+    expect(wrapper.find('[data-testid="first-run-wizard-usage"]').text()).toContain('$15')
+  })
+
+  it('renders a first-class failure with the reason, retry and run link', async () => {
+    const wrapper = mountScreen({
+      phase: 'done',
+      runId: 'run-1',
+      runRecord: { ...completedRun, status: 'failed', error_detail: 'Model refused the request' },
+      runIo,
+      pipelineId: 'pipe-1',
+      pipelineName: 'Simplest Workflow',
+    })
+    expect(wrapper.find('[data-testid="first-run-wizard-failure"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="first-run-wizard-failure-reason"]').text()).toContain('Model refused the request')
+    expect(wrapper.find('[data-testid="first-run-wizard-result-summary"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="first-run-wizard-status"]').text()).toBe('failed')
+    expect(wrapper.find('[data-testid="first-run-wizard-failure-open-run"]').attributes('data-route')).toBe('run-detail')
+    await wrapper.find('[data-testid="first-run-wizard-retry"]').trigger('click')
+    expect(wrapper.emitted('retry')).toHaveLength(1)
+    await wrapper.find('[data-testid="first-run-wizard-failure-open-run"]').trigger('click')
+    expect(wrapper.emitted('navigate')).toHaveLength(1)
+  })
+
+  it('falls back to the error code and then the generic failure reason', () => {
+    const withCode = mountScreen({
+      phase: 'done',
+      runRecord: { ...completedRun, status: 'failed', error_detail: null, error_code: 'provider.rate_limited' },
+    })
+    expect(withCode.find('[data-testid="first-run-wizard-failure-reason"]').text()).toBe('provider.rate_limited')
+
+    const generic = mountScreen({
+      phase: 'done',
+      runRecord: { ...completedRun, status: 'failed', error_detail: null, error_code: null },
+    })
+    expect(generic.find('[data-testid="first-run-wizard-failure-reason"]').text()).toContain('The run ended in failure.')
+  })
+
+  it('renders the cancelled outcome as a warning without a failure block', () => {
+    const wrapper = mountScreen({
+      phase: 'done',
+      runId: 'run-1',
+      runRecord: { ...completedRun, status: 'cancelled' },
+    })
+    expect(wrapper.find('[data-testid="first-run-wizard-failure"]').exists()).toBe(false)
+    const summary = wrapper.find('[data-testid="first-run-wizard-result-summary"]')
+    expect(summary.text()).toContain('This run was cancelled')
+    expect(summary.classes()).toContain('bg-warning/10')
+  })
+
+  it('renders unknown terminal statuses as the generic terminal outcome', () => {
+    const wrapper = mountScreen({
+      phase: 'done',
+      runRecord: { ...completedRun, status: 'paused' },
+    })
+    expect(wrapper.find('[data-testid="first-run-wizard-result-summary"]').text()).toContain('This run has finished')
+  })
+
+  it('reports usage and result as not reported when the run carries neither', () => {
+    const wrapper = mountScreen({
+      phase: 'done',
+      runId: 'run-1',
+      runRecord: { ...completedRun, total_cost_usd: null, aggregate_cost_usd: '0.000000', token_consumption: null },
+      runIo: { ...runIo, outputs_json: null },
+    })
+    expect(wrapper.find('[data-testid="first-run-wizard-usage"]').text()).toContain('Not reported')
+    expect(wrapper.find('[data-testid="first-run-wizard-output"]').text()).toContain('No result was reported')
+  })
+
+  it('handles an empty run record and empty object/JSON output shapes', () => {
+    const noRecord = mountScreen({ phase: 'done', runIo: { ...runIo, outputs_json: { node: { value: 42 } } } })
+    expect(noRecord.find('[data-testid="first-run-wizard-status"]').text()).toBe('Unknown')
+    const textOutput = mountScreen({
+      phase: 'done',
+      runRecord: { ...completedRun, total_cost_usd: null, aggregate_cost_usd: null, token_consumption: { total_tokens: 0 } },
+      runIo: { ...runIo, outputs_json: { node: { message: 'hello from the agent' } } },
+    })
+    expect(textOutput.find('[data-testid="first-run-wizard-usage"]').text()).toContain('Not reported')
+    expect(textOutput.find('[data-testid="first-run-wizard-output"]').text()).toBe('hello from the agent')
+    const unknownShot = mountScreen({
+      phase: 'done',
+      runIo: { ...runIo, outputs_json: { node: { weird: 'x' } } },
+    })
+    expect(unknownShot.find('[data-testid="first-run-wizard-output"]').text()).toBe('{"weird":"x"}')
+    const plainShot = mountScreen({
+      phase: 'done',
+      runIo: { ...runIo, outputs_json: { node: 'plain string output' } },
+    })
+    expect(plainShot.find('[data-testid="first-run-wizard-output"]').text()).toBe('plain string output')
+    const blankShot = mountScreen({
+      phase: 'done',
+      runIo: { ...runIo, outputs_json: { node: { output: '   ' } } },
+    })
+    expect(blankShot.find('[data-testid="first-run-wizard-output"]').text()).toBe('{"output":"   "}')
+    const nullShot = mountScreen({
+      phase: 'done',
+      runIo: { ...runIo, outputs_json: { node: null } },
+    })
+    expect(nullShot.find('[data-testid="first-run-wizard-output"]').text()).toContain('No result was reported')
+    const emptyOutputs = mountScreen({
+      phase: 'done',
+      runIo: { ...runIo, outputs_json: {} },
+    })
+    expect(emptyOutputs.find('[data-testid="first-run-wizard-output"]').text()).toContain('No result was reported')
+  })
+})
+
+describe('FirstRunWizardResultScreen - failure path', () => {
+  it('shows the error reason, retry, resolved runs link and next steps when no run exists', async () => {
+    const wrapper = mountScreen({ phase: 'error', error: 'Network down', runId: null, runRecord: null })
+    expect(wrapper.find('[data-testid="first-run-wizard-failure"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="first-run-wizard-failure-reason"]').text()).toBe('Network down')
+    expect(wrapper.find('[data-testid="first-run-wizard-failure-open-run"]').attributes('data-route')).toBe('runs-list')
+    expect(wrapper.find('[data-testid="first-run-wizard-next-open-run"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="first-run-wizard-receipt"]').exists()).toBe(false)
+    await wrapper.find('[data-testid="first-run-wizard-retry"]').trigger('click')
+    expect(wrapper.emitted('retry')).toHaveLength(1)
+  })
+
+  it('explains a missing Simplest Workflow starter', () => {
+    const wrapper = mountScreen({ phase: 'error', missingWorkflow: true, error: null })
+    expect(wrapper.find('[data-testid="first-run-wizard-failure-reason"]').text()).toContain('Simplest Workflow starter could not be found')
+  })
+
+  it('falls back to the generic start failure when no error text is supplied', () => {
+    const wrapper = mountScreen({ phase: 'error', error: null })
+    expect(wrapper.find('[data-testid="first-run-wizard-failure-reason"]').text()).toContain('The first run could not be started')
+  })
+})
+
+describe('FirstRunWizardResultScreen - receipt errors and retries', () => {
+  it('renders the audit and eval error states with working retries', async () => {
+    const wrapper = mountScreen({
+      phase: 'done',
+      runId: 'run-1',
+      runRecord: completedRun,
+      runAuditError: true,
+      runEvalsError: true,
+    })
+    expect(wrapper.find('[data-testid="first-run-wizard-audit"]').text()).toContain('could not be loaded')
+    expect(wrapper.find('[data-testid="first-run-wizard-eval"]').text()).toContain('could not be loaded')
+    await wrapper.find('[data-testid="first-run-wizard-audit-retry"]').trigger('click')
+    await wrapper.find('[data-testid="first-run-wizard-eval-retry"]').trigger('click')
+    expect(wrapper.emitted('retry-audit')).toHaveLength(1)
+    expect(wrapper.emitted('retry-evals')).toHaveLength(1)
+  })
+
+  it('renders empty audit and eval lists as explicit none states', () => {
+    const wrapper = mountScreen({
+      phase: 'done',
+      runId: 'run-1',
+      runRecord: completedRun,
+      runAudit: [],
+      runEvals: [],
+    })
+    expect(wrapper.find('[data-testid="first-run-wizard-audit"]').text()).toContain('No audit event recorded')
+    expect(wrapper.find('[data-testid="first-run-wizard-eval"]').text()).toContain('No eval attached')
+  })
+
+  it('renders a failed eval and its outcome, score and detail', () => {
+    const wrapper = mountScreen({
+      phase: 'done',
+      runId: 'run-1',
+      runRecord: completedRun,
+      runAudit: [],
+      runEvals: [{ ...evalItems[0], passed: false, outcome: 'fail', score: 0.1, detail: 'bad answer' }],
+    })
+    const evalText = wrapper.find('[data-testid="first-run-wizard-eval"]').text()
+    expect(evalText).toContain('Failed')
+    expect(evalText).toContain('fail')
+    expect(evalText).toContain('Score 0.1')
+    expect(evalText).toContain('bad answer')
+  })
+
+  it('formats a non-ISO audit timestamp by falling back to the recorded value', () => {
+    const wrapper = mountScreen({
+      phase: 'done',
+      runId: 'run-1',
+      runRecord: completedRun,
+      runAudit: [{ ...attestedAudit[0], recorded_at: 'not-a-date' }],
+    })
+    expect(wrapper.find('[data-testid="first-run-wizard-audit"]').text()).toContain('not-a-date')
+  })
+})
+
+describe('FirstRunWizardResultScreen - concept notes', () => {
+  it('uses generic model and pipeline notes when names are absent', () => {
+    const wrapper = mountScreen({
+      phase: 'done',
+      runId: 'run-1',
+      runRecord: completedRun,
+      pipelineId: 'pipe-1',
+    })
+    expect(wrapper.find('[data-testid="first-run-wizard-note-model"]').text()).toContain('This model backend produced this output.')
+    expect(wrapper.find('[data-testid="first-run-wizard-note-pipeline"]').text()).toContain('The Simplest Workflow pipeline graph produced these steps.')
+  })
+
+  it('names a dispatched runner and dispatcher honestly', () => {
+    const named = mountScreen({
+      phase: 'done',
+      runId: 'run-1',
+      runRecord: { ...completedRun, execution_origin: 'dispatched', dispatcher: 'sandbox-runner' },
+      pipelineId: 'pipe-1',
+    })
+    expect(named.find('[data-testid="first-run-wizard-note-runner"]').text()).toContain('sandbox-runner')
+
+    const unnamed = mountScreen({
+      phase: 'done',
+      runId: 'run-1',
+      runRecord: { ...completedRun, execution_origin: 'dispatched', dispatcher: null },
+      pipelineId: 'pipe-1',
+    })
+    expect(unnamed.find('[data-testid="first-run-wizard-note-runner"]').text()).toContain('external runner')
+  })
+})
