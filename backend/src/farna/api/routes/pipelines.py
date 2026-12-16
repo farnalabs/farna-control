@@ -2379,6 +2379,11 @@ class PipelineGraphNode(StdoutRetentionValidatorMixin, BaseModel):
         for source_path in self.context_files:
             if not source_path.startswith("/"):
                 raise ValueError(f"Sandbox agent context_files source '{source_path}' must be an absolute path (starting with /)")
+            if "\\" in source_path or "\x00" in source_path or source_path.startswith("//"):
+                raise ValueError(f"Sandbox agent context_files source '{source_path}' is not a normalised absolute POSIX path")
+            segments = source_path.split("/")[1:]
+            if any(segment in ("", ".", "..") for segment in segments):
+                raise ValueError(f"Sandbox agent context_files source '{source_path}' must not contain empty, '.' or '..' path segments")
 
 
 class EvalCondition(BaseModel):
