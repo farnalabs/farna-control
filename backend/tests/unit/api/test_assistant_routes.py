@@ -728,7 +728,10 @@ def test_stream_tool_events_rejects_ui_driving_tool_call() -> None:
 
 
 def test_get_all_tool_definitions_returns_only_mcp_tools() -> None:
-    mcp_tools = [{"type": "function", "function": {"name": "mcp_tool", "parameters": {}}}]
+    mcp_tools = [
+        {"type": "function", "function": {"name": "mcp_tool", "parameters": {}}},
+        {"type": "function", "function": {"name": "click", "parameters": {}}},
+    ]
     with patch("farna.api.routes.assistant.get_mcp_tool_definitions", return_value=mcp_tools):
         tools = assistant_routes._get_all_tool_definitions()
 

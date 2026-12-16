@@ -450,8 +450,12 @@ async function handleNewSession() {
 }
 
 async function startNewConversation() {
-  chatRef.value?.disconnect?.();
-  await store.createSession();
+  try {
+    chatRef.value?.disconnect?.();
+    await store.createSession();
+  } catch (e) {
+    console.error("Failed to create session:", e);
+  }
 }
 
 function onWindowResize() {

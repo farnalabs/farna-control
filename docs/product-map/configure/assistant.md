@@ -29,7 +29,7 @@ streaming and message CRUD. The assistant has no UI navigation or interaction ca
 browser UI driving (click/fill/select/press/extract) and the navigation tools
 (`navigate`, `go_back`, `get_url`, `get_manifest`) are removed. The stream advertises and
 dispatches only MCP tool definitions, and a model call for any removed navigation or
-browser-driving tool fails fast with a 400 error instead of executing. The `/assistant`
+browser-driving tool fails fast with an SSE error event instead of executing. The `/assistant`
 page is a single-conversation chat surface with a New conversation action and no session
 tabs, history drawer, skills or context-source management UI. The admin surface
 (`/api/v1/admin/assistant`,
@@ -53,8 +53,8 @@ assistant route, so it does not grant or restrict access.
       <!-- behaviour: assistant-03 | tests: none -->
 - [x] The assistant exposes no navigation or interaction tools: the stream advertises
       only MCP tool definitions and a model call for a removed navigation or
-      browser-driving tool (such as `get_manifest` or `click`) fails fast with an SSE 400
-      error instead of executing
+      browser-driving tool (such as `get_manifest` or `click`) fails fast with an SSE error
+      event instead of executing
       <!-- behaviour: assistant-04 | tests: backend/tests/unit/api/test_assistant_routes.py::test_stream_tool_events_rejects_get_manifest_tool_call, backend/tests/unit/api/test_assistant_routes.py::test_stream_tool_events_rejects_ui_driving_tool_call, backend/tests/unit/api/test_assistant_routes.py::test_get_all_tool_definitions_returns_only_mcp_tools -->
 - [x] Admin config: `GET/PUT /api/v1/admin/assistant/config` reads and updates the
       assistant's provider/model/prompt/access settings with feature-flag + org

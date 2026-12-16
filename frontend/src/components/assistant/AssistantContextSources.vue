@@ -91,6 +91,7 @@
   </div>
 </template>
 
+// Kept for a future reintroduction of context-source management; the simplified assistant UI no longer mounts it.
 <script setup lang="ts">
 import { computed, ref, onMounted } from "vue";
 import { useI18n } from "vue-i18n";

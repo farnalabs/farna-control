@@ -143,6 +143,7 @@
   </div>
 </template>
 
+// Kept for a future reintroduction of the skills panel; the simplified assistant UI no longer mounts it.
 <script setup lang="ts">
 import { ref, onMounted } from "vue";
 import { api } from "@/lib/api/client";

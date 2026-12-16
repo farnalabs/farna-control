@@ -95,6 +95,7 @@
   </div>
 </template>
 
+// Kept for a future reintroduction of the conversation history drawer; the simplified assistant UI no longer mounts it.
 <script setup lang="ts">
 import { shortId } from "@/utils/format";
 import { useAssistantStore } from "@/composables/useAssistantStore";

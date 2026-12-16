@@ -182,6 +182,19 @@ describe('AssistantPanel', () => {
     expect(store.panelState).toBe('docked')
   })
 
+  it('handles a failed new conversation without an unhandled rejection', async () => {
+    const wrapper = await mountPanelOpen('docked')
+    const store = useAssistantStore()
+    vi.spyOn(store, 'createSession').mockRejectedValue(new Error('boom'))
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
+
+    await wrapper.find('[data-testid="assistant-new-conversation"]').trigger('click')
+    await flushPromises()
+
+    expect(errorSpy).toHaveBeenCalled()
+    errorSpy.mockRestore()
+  })
+
   it('docks a floating panel and undocks a docked panel', async () => {
     const wrapper = await mountPanelOpen('floating')
     const store = useAssistantStore()

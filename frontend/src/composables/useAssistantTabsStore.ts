@@ -1,3 +1,4 @@
+// Kept for a future reintroduction of session tabs; the simplified assistant UI no longer mounts it.
 import { defineStore } from 'pinia'
 import { computed, watch } from 'vue'
 import { useStorage } from '@vueuse/core'
