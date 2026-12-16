@@ -6123,22 +6123,35 @@ class _SandboxProvisioned(NamedTuple):
     handle: Any
 
 
+@dataclass(frozen=True)
+class _SandboxCreateWorkspaceRequest:
+    """The phase F provisioning inputs ``_sandbox_create_workspace`` consumes.
+
+    Grouped into one immutable request so the helper takes the shared
+    ``_exec_ctx`` plus this bundle instead of a long keyword-only parameter
+    list (Sonar S107). Field names and order mirror the former parameters
+    exactly and the call site builds it from the same locals, so every value
+    passed is unchanged.
+    """
+
+    node_id: str
+    run_id: str
+    org_id: str
+    template_id: str
+    sandbox_mode: str
+    sandbox_timeout: int
+    resource_limits: dict[str, Any] | None
+    _metadata: dict[str, str]
+    _egress_resolved: Any
+    _route_provider: Any
+    _route_image_ref: str | None
+    _resolved_provider: str
+    secret_values: tuple[str, ...] = ()
+
+
 async def _sandbox_create_workspace(  # NOSONAR S3776 - one provisioning step; the nested rate-limit backoff + provisioning watchdog are a single documented retry contract
     _exec_ctx: _SandboxExecContext,
-    *,
-    node_id: str,
-    run_id: str,
-    org_id: str,
-    template_id: str,
-    sandbox_mode: str,
-    sandbox_timeout: int,
-    resource_limits: dict[str, Any] | None,
-    _metadata: dict[str, str],
-    _egress_resolved: Any,
-    _route_provider: Any,
-    _route_image_ref: str | None,
-    _resolved_provider: str,
-    secret_values: tuple[str, ...] = (),
+    request: _SandboxCreateWorkspaceRequest,
 ) -> _SandboxProvisioned:
     """Phase F: create the workspace, wrap its handle and stamp its id.
 
@@ -6159,6 +6172,19 @@ async def _sandbox_create_workspace(  # NOSONAR S3776 - one provisioning step; t
     """
     from farna.core.runtime_provider import RuntimeProviderError, WorkspaceSpec
 
+    node_id = request.node_id
+    run_id = request.run_id
+    org_id = request.org_id
+    template_id = request.template_id
+    sandbox_mode = request.sandbox_mode
+    sandbox_timeout = request.sandbox_timeout
+    resource_limits = request.resource_limits
+    _metadata = request._metadata
+    _egress_resolved = request._egress_resolved
+    _route_provider = request._route_provider
+    _route_image_ref = request._route_image_ref
+    _resolved_provider = request._resolved_provider
+    secret_values = request.secret_values
     _rate_limit_attempt = 0
     _provision_timeout = _sandbox_provisioning_timeout()
     _dispatch_spec: WorkspaceSpec | None = None
@@ -6610,19 +6636,21 @@ async def _sandbox_provision_and_materialise(
         # watchdog — see the helper) and wrap its handle.
         _provisioned = await _sandbox_create_workspace(
             _exec_ctx,
-            node_id=node_id,
-            run_id=run_id,
-            org_id=org_id,
-            template_id=template_id,
-            sandbox_mode=sandbox_mode,
-            sandbox_timeout=sandbox_timeout,
-            resource_limits=resource_limits,
-            _metadata=_metadata,
-            _egress_resolved=_egress_resolved,
-            _route_provider=_route_provider,
-            _route_image_ref=_route_image_ref,
-            _resolved_provider=_resolved_provider,
-            secret_values=_provider_secret_values,
+            _SandboxCreateWorkspaceRequest(
+                node_id=node_id,
+                run_id=run_id,
+                org_id=org_id,
+                template_id=template_id,
+                sandbox_mode=sandbox_mode,
+                sandbox_timeout=sandbox_timeout,
+                resource_limits=resource_limits,
+                _metadata=_metadata,
+                _egress_resolved=_egress_resolved,
+                _route_provider=_route_provider,
+                _route_image_ref=_route_image_ref,
+                _resolved_provider=_resolved_provider,
+                secret_values=_provider_secret_values,
+            ),
         )
         _dispatch_provider = _provisioned.dispatch_provider
         _sandbox_id = _provisioned.sandbox_id

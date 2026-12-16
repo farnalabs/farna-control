@@ -1252,22 +1252,34 @@ async def _provision_workspace(
     return _ProvisionResult(attempt_key=attempt_key, provider_ref=provider_ref)
 
 
+@dataclass(frozen=True)
+class _SandboxEnvSetupRequest:
+    """The inputs ``_resolve_sandbox_envs_with_script_setup`` consumes.
+
+    Grouped into one immutable request instead of a long keyword-only
+    parameter list (Sonar S107). Field names and order mirror the former
+    parameters exactly and call sites build it from the same locals, so every
+    value passed is unchanged.
+    """
+
+    node_def: dict[str, Any]
+    run_id: str
+    pipeline_id: str
+    org_id: str
+    sandbox_mode: str
+    state: dict[str, Any]
+    session_factory: Callable[..., Any] | None
+    wallclock_budget_seconds: int | None
+    start_time: float
+    attempt_key: str
+    sandbox_timeout: int
+    input_json: str
+    provider: str
+    runner_bindings: dict[str, str] | None = None
+
+
 async def _resolve_sandbox_envs_with_script_setup(
-    *,
-    node_def: dict[str, Any],
-    run_id: str,
-    pipeline_id: str,
-    org_id: str,
-    sandbox_mode: str,
-    state: dict[str, Any],
-    session_factory: Callable[..., Any] | None,
-    wallclock_budget_seconds: int | None,
-    start_time: float,
-    attempt_key: str,
-    sandbox_timeout: int,
-    input_json: str,
-    provider: str,
-    runner_bindings: dict[str, str] | None = None,
+    request: _SandboxEnvSetupRequest,
 ) -> tuple[dict[str, str], bool]:
     """Resolve sandbox env vars and perform pre-run setup.
 
@@ -1294,6 +1306,21 @@ async def _resolve_sandbox_envs_with_script_setup(
         _sandbox_wallclock_budget_exceeded,
         resolve_env_var_refs,
     )
+
+    node_def = request.node_def
+    run_id = request.run_id
+    pipeline_id = request.pipeline_id
+    org_id = request.org_id
+    sandbox_mode = request.sandbox_mode
+    state = request.state
+    session_factory = request.session_factory
+    wallclock_budget_seconds = request.wallclock_budget_seconds
+    start_time = request.start_time
+    attempt_key = request.attempt_key
+    sandbox_timeout = request.sandbox_timeout
+    input_json = request.input_json
+    provider = request.provider
+    runner_bindings = request.runner_bindings
 
     if runner_bindings is None:
         runner_bindings = await _sandbox_resolve_runner_bindings(
@@ -2032,20 +2059,22 @@ async def run_bundled_runner_node(
             )
 
         sandbox_envs, script_lease_claimed = await _resolve_sandbox_envs_with_script_setup(
-            node_def=node_def,
-            run_id=run_id,
-            pipeline_id=pipeline_id,
-            org_id=org_id,
-            sandbox_mode=sandbox_mode,
-            state=state,
-            session_factory=session_factory,
-            wallclock_budget_seconds=wallclock_budget_seconds,
-            start_time=start_time,
-            attempt_key=attempt_key,
-            sandbox_timeout=sandbox_timeout,
-            input_json=input_json,
-            provider=route.provider_type,
-            runner_bindings=resolved_runner_bindings,
+            _SandboxEnvSetupRequest(
+                node_def=node_def,
+                run_id=run_id,
+                pipeline_id=pipeline_id,
+                org_id=org_id,
+                sandbox_mode=sandbox_mode,
+                state=state,
+                session_factory=session_factory,
+                wallclock_budget_seconds=wallclock_budget_seconds,
+                start_time=start_time,
+                attempt_key=attempt_key,
+                sandbox_timeout=sandbox_timeout,
+                input_json=input_json,
+                provider=route.provider_type,
+                runner_bindings=resolved_runner_bindings,
+            )
         )
 
         effective_command = rendered_agent_command

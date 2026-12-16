@@ -287,19 +287,21 @@ async def test_resolve_sandbox_envs_fail_open_when_credential_issuance_returns_n
 
     monkeypatch.setattr(nrm, "_sandbox_issue_run_credential_for_sandbox", AsyncMock(return_value=None))
     envs, _claimed = await runner_dispatch._resolve_sandbox_envs_with_script_setup(
-        node_def={"node_id": "node-1", "capability_scope": {}},
-        run_id="run-1",
-        pipeline_id="pipe-1",
-        org_id=str(uuid.uuid4()),
-        sandbox_mode="llm",
-        state={},
-        session_factory=lambda: _session_cm(),
-        wallclock_budget_seconds=None,
-        start_time=0.0,
-        attempt_key="attempt-key",
-        sandbox_timeout=60,
-        input_json="{}",
-        provider="runner_docker",
+        runner_dispatch._SandboxEnvSetupRequest(
+            node_def={"node_id": "node-1", "capability_scope": {}},
+            run_id="run-1",
+            pipeline_id="pipe-1",
+            org_id=str(uuid.uuid4()),
+            sandbox_mode="llm",
+            state={},
+            session_factory=lambda: _session_cm(),
+            wallclock_budget_seconds=None,
+            start_time=0.0,
+            attempt_key="attempt-key",
+            sandbox_timeout=60,
+            input_json="{}",
+            provider="runner_docker",
+        )
     )
     assert "FARNA_CONTROL_API_KEY" not in envs
     assert "FARNA_CONTROL_CREDENTIAL_PROVENANCE" not in envs
@@ -322,19 +324,21 @@ async def test_resolve_sandbox_envs_replaces_runner_binding_with_broker_token(pa
     monkeypatch.setattr(nrm, "resolve_env_var_refs", AsyncMock(return_value={"GH_TOKEN": "node-token"}))
 
     envs, _claimed = await runner_dispatch._resolve_sandbox_envs_with_script_setup(
-        node_def={"node_id": "node-1", "agent_id": str(agent_id), "capability_scope": {}},
-        run_id="run-1",
-        pipeline_id="pipe-1",
-        org_id=str(uuid.uuid4()),
-        sandbox_mode="llm",
-        state={},
-        session_factory=lambda: _session_cm(),
-        wallclock_budget_seconds=None,
-        start_time=0.0,
-        attempt_key="attempt-key",
-        sandbox_timeout=60,
-        input_json="{}",
-        provider="runner_docker",
+        runner_dispatch._SandboxEnvSetupRequest(
+            node_def={"node_id": "node-1", "agent_id": str(agent_id), "capability_scope": {}},
+            run_id="run-1",
+            pipeline_id="pipe-1",
+            org_id=str(uuid.uuid4()),
+            sandbox_mode="llm",
+            state={},
+            session_factory=lambda: _session_cm(),
+            wallclock_budget_seconds=None,
+            start_time=0.0,
+            attempt_key="attempt-key",
+            sandbox_timeout=60,
+            input_json="{}",
+            provider="runner_docker",
+        )
     )
     assert "OPENCODE_API_KEY" not in envs
     assert "stanza-secret" not in envs.values()

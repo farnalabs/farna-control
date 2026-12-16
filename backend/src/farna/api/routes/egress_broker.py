@@ -21,7 +21,7 @@ from __future__ import annotations
 import logging
 import re
 from collections.abc import AsyncIterator, Mapping
-from typing import Any
+from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Request, status
 from fastapi.responses import StreamingResponse
@@ -46,7 +46,7 @@ router = APIRouter(prefix="/api/v1/egress/broker", tags=["egress-broker"])
 
 _UPSTREAM_TIMEOUT_SECONDS = 120.0
 _SAFE_UPSTREAM_PATH = re.compile(r"^[A-Za-z0-9._~:/-]+$")
-_SAFE_CREDENTIAL_SELECTOR = re.compile(r"^[A-Za-z0-9_]+$")
+_SAFE_CREDENTIAL_SELECTOR = re.compile(r"^\w+$", re.ASCII)
 
 
 def _extract_broker_token(authorization: str | None, x_api_key: str | None) -> str:
@@ -158,8 +158,8 @@ async def proxy_model_egress(
     credential_env: str,
     upstream_path: str,
     request: Request,
-    authorization: str | None = Header(default=None),
-    x_api_key: str | None = Header(default=None, alias="x-api-key"),
+    authorization: Annotated[str | None, Header()] = None,
+    x_api_key: Annotated[str | None, Header(alias="x-api-key")] = None,
 ) -> StreamingResponse:
     """Mediate one model call: verify the run token and inject the selected host credential."""
     _token, claims, credentials = _verify_broker_token(authorization, x_api_key, run_id=run_id)

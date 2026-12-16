@@ -607,7 +607,7 @@ class EgressTokenBroker:
             return None
         try:
             raw = self._fernet().decrypt(token[len(_TOKEN_PREFIX) :].encode("ascii"))
-        except (InvalidToken, ValueError, UnicodeEncodeError):
+        except (InvalidToken, ValueError):
             return None
         try:
             decoded = json.loads(raw.decode("utf-8"))
