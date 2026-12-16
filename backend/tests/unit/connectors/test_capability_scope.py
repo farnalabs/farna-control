@@ -1353,7 +1353,7 @@ async def test_run_environment_wires_fetch_scope_to_hub(tmp_path, monkeypatch):
 
     set_connector_hub(None)
     try:
-        _, connector_hub, _, _ = await executor._init_run_environment(
+        _, connector_hub, _ = await executor._init_run_environment(
             org_id=org_id,
             run_id=uuid.uuid4(),
             pipeline_id=uuid.uuid4(),
@@ -1454,7 +1454,7 @@ async def test_run_environment_mixed_graph_narrows_to_scoped_union(tmp_path, mon
 
     set_connector_hub(None)
     try:
-        _, connector_hub, _, _ = await executor._init_run_environment(
+        _, connector_hub, _ = await executor._init_run_environment(
             org_id=uuid.uuid4(),
             run_id=uuid.uuid4(),
             pipeline_id=uuid.uuid4(),
@@ -1547,7 +1547,7 @@ async def test_fully_unrestricted_run_fetches_all(tmp_path, monkeypatch):
 
     set_connector_hub(None)
     try:
-        _, connector_hub, _, _ = await executor._init_run_environment(
+        _, connector_hub, _ = await executor._init_run_environment(
             org_id=uuid.uuid4(),
             run_id=uuid.uuid4(),
             pipeline_id=uuid.uuid4(),
@@ -1651,7 +1651,7 @@ async def test_run_environment_agent_grants_confine_decryption(tmp_path, monkeyp
 
     set_connector_hub(None)
     try:
-        _, connector_hub, _, _ = await executor._init_run_environment(
+        _, connector_hub, _ = await executor._init_run_environment(
             org_id=uuid.uuid4(),
             run_id=uuid.uuid4(),
             pipeline_id=uuid.uuid4(),

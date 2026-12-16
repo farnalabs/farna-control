@@ -1121,7 +1121,8 @@ def test_release_sh_passes_rehearsal_env_through() -> None:
     and never unsets anything.
     """
     release_sh = (REPO_ROOT / "deploy" / "fly" / "release.sh").read_text(encoding="utf-8")
-    assert "unset " not in release_sh, "release.sh must not unset env vars (would strip ALEMBIC_REHEARSAL)"
+    active_lines = [line for line in release_sh.splitlines() if not line.lstrip().startswith("#")]
+    assert not any(re.match(r"\s*unset\b", line) for line in active_lines), "release.sh must not unset env vars (would strip ALEMBIC_REHEARSAL)"
     assert "alembic upgrade heads" in release_sh
 
 

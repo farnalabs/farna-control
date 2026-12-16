@@ -22,7 +22,7 @@ from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from pydantic import BaseModel, Field
-from sqlalchemy import text
+from sqlalchemy import ColumnElement, text
 from sqlalchemy.exc import IntegrityError, ProgrammingError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -30,7 +30,12 @@ from farna.api.constants import MSG_RESOURCE_ALREADY_EXISTS
 from farna.api.db_error_handling import raise_session_contract_error
 from farna.api.dependencies import get_db_session
 from farna.api.routes.admin import _raise_bg_pgcode
-from farna.api.scim.errors import ScimJSONResponse, scim_error_body
+from farna.api.scim.errors import SCIM_TYPE_INVALID_FILTER, ScimJSONResponse, scim_error_body
+from farna.api.scim.filter import (
+    ScimFilterError,
+    parse_group_filter,
+    parse_user_filter,
+)
 from farna.api.scim.patch import (
     GroupPatchTarget,
     apply_group_patch_operations,
@@ -146,6 +151,24 @@ def _scim_error(status_code: int, detail: str, scim_type: str | None = None) -> 
         status_code=status_code,
         detail=scim_error_body(status_code, detail, scim_type),
     )
+
+
+def _filter_expression(raw: str | None, parser: Callable[[str], ColumnElement[bool]]) -> ColumnElement[bool] | None:
+    """Parse a SCIM ``filter`` query param into a SQL predicate, or ``None``.
+
+    A malformed or unsupported filter is a ``400`` ``invalidFilter`` (RFC 7644
+    sections 3.4.2.2 and 3.12) — it must never reach the database and never
+    surface as a 500. Parsing happens before the request's transaction opens, so
+    a bad filter costs no database work. ``None`` (the parameter is absent) means
+    no filter; an empty string is present-but-invalid and is rejected by the
+    parser.
+    """
+    if raw is None:
+        return None
+    try:
+        return parser(raw)
+    except ScimFilterError as exc:
+        raise _scim_error(status.HTTP_400_BAD_REQUEST, str(exc), SCIM_TYPE_INVALID_FILTER) from None
 
 
 def _user_create_collision_error(user_name: str) -> HTTPException:
@@ -550,13 +573,14 @@ async def list_users(
     principal: ScimPrincipal = Depends(get_scim_principal),
     session: AsyncSession = Depends(get_db_session),
 ) -> ScimListResponse:
+    filter_expression = _filter_expression(filter, parse_user_filter)
     try:
         async with session.begin():
             await set_rls_org(session, principal.organisation_id)
             accounts, total = await scim_list_users(
                 session,
                 principal.organisation_id,
-                filter_str=filter,
+                filter_expression=filter_expression,
                 start_index=start_index,
                 count=count,
             )
@@ -564,9 +588,10 @@ async def list_users(
             # are excluded from the SCIM user list. Neither is provisionable: a
             # service principal has no human identity, and addressing a
             # break-glass account would reach the destructive
-            # deactivate_break_glass branch. Both are dropped from the page and
-            # from the count. A server-side filter is a separate change; the
-            # page-level exclusion is authoritative here.
+            # deactivate_break_glass branch. The RFC 7644 filter is applied
+            # server-side in scim_list_users, but this exclusion stays
+            # page-level and authoritative: the count is reduced by the number
+            # dropped from the page.
             human_accounts = [a for a in accounts if not is_service_account(a) and not _is_break_glass(a)]
             # FAR-3228: resolve the membership-scoped ``active`` for the whole
             # page in one query (never one lookup per row) so the list projects
@@ -1089,13 +1114,14 @@ async def list_groups(
     principal: ScimPrincipal = Depends(get_scim_principal),
     session: AsyncSession = Depends(get_db_session),
 ) -> ScimListResponse:
+    filter_expression = _filter_expression(filter, parse_group_filter)
     try:
         async with session.begin():
             await set_rls_org(session, principal.organisation_id)
             groups, total = await scim_list_groups(
                 session,
                 principal.organisation_id,
-                filter_str=filter,
+                filter_expression=filter_expression,
                 start_index=start_index,
                 count=count,
             )

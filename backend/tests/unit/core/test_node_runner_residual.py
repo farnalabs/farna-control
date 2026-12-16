@@ -3187,7 +3187,7 @@ async def test_sandbox_command_timeout_kill_failure_still_raises_retryable(caplo
 async def test_sandbox_gate_killswitch_read_failure_fails_open(monkeypatch: pytest.MonkeyPatch, caplog):
     """A settings read failure inside the single-node idempotency gate degrades
     to the safe default (gate enabled) with a warning — dispatch proceeds."""
-    fn = make_sandbox_agent_fn(_sandbox_node_def(delivery_sentinel="ALL DONE"), single_sandbox_node=True)
+    fn = make_sandbox_agent_fn(_sandbox_node_def(delivery_sentinel="ALL DONE"))
 
     def _boom() -> Any:
         raise RuntimeError("settings down")
