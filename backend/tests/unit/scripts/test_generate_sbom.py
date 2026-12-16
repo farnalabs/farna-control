@@ -319,7 +319,7 @@ def test_native_windows_components_refuse_drifted_garnet_policy(tmp_path):
 def test_generate_sbom_remains_valid_cyclonedx_with_native_components():
     repo_root = script_path.parent.parent.parent
     components = mod.native_windows_components(repo_root)
-    doc = mod.generate_sbom(components, "1.2.3", "2026-01-01T00:00:00Z", "Farnalabs", "modulo")
+    doc = mod.generate_sbom(components, "1.2.3", "2026-01-01T00:00:00Z", "Farnalabs", "farna-control")
     assert doc["bomFormat"] == "CycloneDX"
     assert doc["specVersion"] == "1.5"
     assert len(doc["components"]) == 3

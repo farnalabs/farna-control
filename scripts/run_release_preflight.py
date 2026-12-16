@@ -839,6 +839,24 @@ class ReleasePreflightChecker:
         if not (gh_token and gh_repo):
             return None
 
+        runs, query_error = self._query_windows_artifact_runs(target_sha, name)
+        if query_error is not None:
+            return query_error
+        matched_runs = [run for run in runs if self._is_matching_windows_run(run, target_sha)]
+        if not matched_runs:
+            return None
+
+        return self._matched_windows_run_verdict(matched_runs, target_sha, expected_digest, name, gh_repo)
+
+    @staticmethod
+    def _is_matching_windows_run(run: dict[str, object], target_sha: str) -> bool:
+        if not str(run.get("headSha", "")).lower().startswith(target_sha):
+            return False
+        return run.get("status") == "completed" and run.get("conclusion") == "success"
+
+    def _query_windows_artifact_runs(
+        self, target_sha: str, name: str
+    ) -> tuple[list[dict[str, object]], PreflightCheckResult | None]:
         rc, stdout, stderr = self.run_cmd(
             [
                 "gh",
@@ -858,33 +876,31 @@ class ReleasePreflightChecker:
         )
         if rc != 0:
             reason = (stderr or stdout).strip() or f"exit code {rc}"
-            return PreflightCheckResult(
+            return [], PreflightCheckResult(
                 name,
                 False,
                 f"Could not query {_WINDOWS_ARTIFACTS_WORKFLOW} runs for target commit {target_sha[:7]}: {reason}",
             )
         try:
-            runs = json.loads(stdout) if stdout.strip() else []
+            parsed = json.loads(stdout) if stdout.strip() else []
         except json.JSONDecodeError:
-            return PreflightCheckResult(
+            return [], PreflightCheckResult(
                 name,
                 False,
                 f"Could not parse the {_WINDOWS_ARTIFACTS_WORKFLOW} run list for target commit {target_sha[:7]}",
             )
-        if not isinstance(runs, list) or not runs:
-            return None
+        if not isinstance(parsed, list):
+            return [], None
+        return [run for run in parsed if isinstance(run, dict)], None
 
-        matched_runs = [
-            run
-            for run in runs
-            if isinstance(run, dict)
-            and str(run.get("headSha", "")).lower().startswith(target_sha)
-            and run.get("status") == "completed"
-            and run.get("conclusion") == "success"
-        ]
-        if not matched_runs:
-            return None
-
+    def _matched_windows_run_verdict(
+        self,
+        matched_runs: list[dict[str, object]],
+        target_sha: str,
+        expected_digest: str | None,
+        name: str,
+        gh_repo: str,
+    ) -> PreflightCheckResult | None:
         last_mismatch = ""
         for run in matched_runs:
             run_id = str(run.get("databaseId", "") or "")
@@ -914,6 +930,18 @@ class ReleasePreflightChecker:
             )
         return None
 
+    def _parse_windows_artifacts(
+        self, stdout: str, run_id: str
+    ) -> tuple[list[object], str | None]:
+        try:
+            data = json.loads(stdout) if stdout.strip() else {}
+        except json.JSONDecodeError:
+            return [], f"Could not parse the artifacts of {_WINDOWS_ARTIFACTS_WORKFLOW} run {run_id}"
+        artifacts = data.get("artifacts") if isinstance(data, dict) else None
+        if not isinstance(artifacts, list):
+            return [], f"Could not read the artifacts list of {_WINDOWS_ARTIFACTS_WORKFLOW} run {run_id}"
+        return artifacts, None
+
     def _windows_artifact_digest(self, run_id: str, gh_repo: str) -> tuple[str | None, str | None]:
         """Return ``(digest, error)`` for the payload artifact of one Actions run."""
         rc, stdout, stderr = self.run_cmd(
@@ -924,27 +952,29 @@ class ReleasePreflightChecker:
         if rc != 0:
             reason = (stderr or stdout).strip() or f"exit code {rc}"
             return None, f"Could not read the artifacts of {_WINDOWS_ARTIFACTS_WORKFLOW} run {run_id}: {reason}"
-        try:
-            data = json.loads(stdout) if stdout.strip() else {}
-        except json.JSONDecodeError:
-            return None, f"Could not parse the artifacts of {_WINDOWS_ARTIFACTS_WORKFLOW} run {run_id}"
-        artifacts = data.get("artifacts") if isinstance(data, dict) else None
-        if not isinstance(artifacts, list):
-            return None, f"Could not read the artifacts list of {_WINDOWS_ARTIFACTS_WORKFLOW} run {run_id}"
-        for artifact in artifacts:
-            if not isinstance(artifact, dict) or artifact.get("name") != _WINDOWS_ARTIFACTS_ARTIFACT:
-                continue
-            if artifact.get("expired") is True:
-                continue
-            raw_digest = str(artifact.get("digest") or "").strip()
-            digest = _normalise_sha256(raw_digest)
-            if not _SHA256_RE.fullmatch(digest):
-                return None, (
-                    f"{_WINDOWS_ARTIFACTS_WORKFLOW} run {run_id} artifact '{_WINDOWS_ARTIFACTS_ARTIFACT}' "
-                    f"has no valid digest (got {raw_digest!r})"
-                )
-            return digest, None
-        return None, None
+        artifacts, parse_error = self._parse_windows_artifacts(stdout, run_id)
+        if parse_error is not None:
+            return None, parse_error
+        artifact = next(
+            (
+                candidate
+                for candidate in artifacts
+                if isinstance(candidate, dict)
+                and candidate.get("name") == _WINDOWS_ARTIFACTS_ARTIFACT
+                and candidate.get("expired") is not True
+            ),
+            None,
+        )
+        if artifact is None:
+            return None, None
+        raw_digest = str(artifact.get("digest") or "").strip()
+        digest = _normalise_sha256(raw_digest)
+        if not _SHA256_RE.fullmatch(digest):
+            return None, (
+                f"{_WINDOWS_ARTIFACTS_WORKFLOW} run {run_id} artifact '{_WINDOWS_ARTIFACTS_ARTIFACT}' "
+                f"has no valid digest (got {raw_digest!r})"
+            )
+        return digest, None
 
     @staticmethod
     def _sha256_file(path: Path) -> str:
