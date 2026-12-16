@@ -284,18 +284,20 @@ async def test_local_dispatch_egress_posture(
         )
         provisioned = await node_runner._sandbox_create_workspace(
             exec_ctx,
-            node_id="n1",
-            run_id="",
-            org_id="",
-            template_id="local",
-            sandbox_mode="llm",
-            sandbox_timeout=30,
-            resource_limits=None,
-            _metadata=metadata,
-            _egress_resolved=egress_resolved,
-            _route_provider=route.provider,
-            _route_image_ref="local",
-            _resolved_provider="local",
+            node_runner._SandboxCreateWorkspaceRequest(
+                node_id="n1",
+                run_id="",
+                org_id="",
+                template_id="local",
+                sandbox_mode="llm",
+                sandbox_timeout=30,
+                resource_limits=None,
+                _metadata=metadata,
+                _egress_resolved=egress_resolved,
+                _route_provider=route.provider,
+                _route_image_ref="local",
+                _resolved_provider="local",
+            ),
         )
         sandbox_id = provisioned.sandbox_id
         assert sandbox_id in route.provider._workspaces

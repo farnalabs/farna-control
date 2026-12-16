@@ -452,6 +452,7 @@ from farna.core.pipeline_engine.node_sandbox_commands import _secret_ref_re as _
 from farna.core.pipeline_engine.node_sandbox_commands import _set_envelope_sentinels as _set_envelope_sentinels  # noqa: PLC0414 - explicit re-export
 from farna.core.pipeline_engine.node_sandbox_commands import _wait_command_with_exec_process as _wait_command_with_exec_process  # noqa: PLC0414 - explicit re-export
 from farna.core.pipeline_engine.node_sandbox_commands import resolve_env_var_refs as resolve_env_var_refs  # noqa: PLC0414 - explicit re-export
+from farna.core.pipeline_engine.node_sandbox_commands import validate_runner_binding_targets as validate_runner_binding_targets  # noqa: PLC0414 - explicit re-export
 from farna.core.pipeline_engine.sandbox_agent.execution import _MAX_DRAIN_WINDOW as _MAX_DRAIN_WINDOW  # noqa: PLC0414 - explicit re-export
 from farna.core.pipeline_engine.sandbox_agent.execution import _OUTPUT_READ_TIMEOUT as _OUTPUT_READ_TIMEOUT  # noqa: PLC0414 - explicit re-export
 from farna.core.pipeline_engine.sandbox_agent.execution import _SANDBOX_BUDGET_POLL_INTERVAL_TICKS as _SANDBOX_BUDGET_POLL_INTERVAL_TICKS  # noqa: PLC0414 - explicit re-export
@@ -528,6 +529,7 @@ from farna.core.pipeline_engine.sandbox_agent.provisioning import _sandbox_resol
 from farna.core.pipeline_engine.sandbox_agent.provisioning import _sandbox_upload_context_files as _sandbox_upload_context_files  # noqa: PLC0414 - explicit re-export
 from farna.core.pipeline_engine.sandbox_agent.provisioning import _sandbox_write_prompt_or_input as _sandbox_write_prompt_or_input  # noqa: PLC0414 - explicit re-export
 from farna.core.pipeline_engine.sandbox_agent.provisioning import _sandbox_write_schema_contract as _sandbox_write_schema_contract  # noqa: PLC0414 - explicit re-export
+from farna.core.pipeline_engine.sandbox_agent.provisioning import _SandboxCreateWorkspaceRequest as _SandboxCreateWorkspaceRequest  # noqa: PLC0414 - explicit re-export
 from farna.core.pipeline_engine.sandbox_agent.provisioning import _SandboxMaterialiseRequest as _SandboxMaterialiseRequest  # noqa: PLC0414 - explicit re-export
 from farna.core.pipeline_engine.sandbox_agent.provisioning import _SandboxNodeConfig as _SandboxNodeConfig  # noqa: PLC0414 - explicit re-export
 from farna.core.pipeline_engine.sandbox_agent.provisioning import _SandboxProvisioned as _SandboxProvisioned  # noqa: PLC0414 - explicit re-export
@@ -4229,9 +4231,10 @@ async def _sandbox_resolve_runner_bindings(
     (or a Local tier refusal) leaves the sandbox NEVER created and the script
     PROCESS never started: both error classes stay pre-claim/re-dispatch safe.
     A fresh short-lived hub per dispatch resolves ONLY the referenced backends
-    and is explicitly disposed inside ``resolve_agent_bindings``. Precedence is
-    deliberate: profile secrets < runner bindings < node ``env_vars_extra`` —
-    THE NODE WINS (see ``_build_sandbox_envs``).
+    and is explicitly disposed inside ``resolve_agent_bindings``. Resolved
+    bindings are provider credentials retained host-side on the egress broker
+    and never merged into the job container environment (see
+    ``_build_sandbox_envs``).
     """
     from farna.core.model_backend_hub import AirGapModelBackendRefusedError
     from farna.core.runner_bindings import (
@@ -4539,6 +4542,7 @@ async def _sandbox_prepare_dispatch(
     egress_allowlist: list[dict[str, Any]] | None,
     _profile_net_policy: str | None,
     _resolved_provider: str,
+    sandbox_mode: str,
 ) -> None:
     """Phases A-E: fenced dispatch acquire, runner bindings, managed workspace
     inputs, egress resolution and the attribution metadata.
@@ -4576,6 +4580,10 @@ async def _sandbox_prepare_dispatch(
             org_id=org_id,
             run_id=run_id,
             node_id=node_id,
+        )
+        validate_runner_binding_targets(
+            sandbox_mode=sandbox_mode,
+            runner_bindings=_runner_bindings,
         )
 
         # Phase C: managed workspace inputs, resolved host-side (see the helper).
@@ -5988,6 +5996,7 @@ async def _sandbox_agent_impl(  # NOSONAR S3776 - sandbox root dispatch; delegat
             egress_allowlist=egress_allowlist,
             _profile_net_policy=_profile_net_policy,
             _resolved_provider=_resolved_provider,
+            sandbox_mode=sandbox_mode,
         )
         _materialised = await _sandbox_provision_and_materialise(
             _state,
@@ -6005,6 +6014,7 @@ async def _sandbox_agent_impl(  # NOSONAR S3776 - sandbox root dispatch; delegat
                 context_files=context_files,
                 raw_input=raw_input,
                 rendered_prompt=rendered_prompt,
+                rendered_agent_command=rendered_agent_command,
                 _route_provider=_route_provider,
                 _route_image_ref=_route_image_ref,
                 _resolved_provider=_resolved_provider,
