@@ -10,6 +10,7 @@ import uuid
 from collections.abc import AsyncGenerator, Generator
 from contextlib import contextmanager
 from datetime import UTC, datetime
+from types import SimpleNamespace
 from typing import Any, ClassVar
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -851,6 +852,32 @@ class TestProfileTestEndpoint:
         assert "text/event-stream" in resp.headers.get("content-type", "")
         assert "command_complete" in resp.text
         assert "destroyed" in resp.text
+
+    def test_profile_test_missing_required_capability_refuses_before_provisioning(self, client: TestClient) -> None:
+        fake = _fake_profile()
+        hub = RuntimeProviderHub()
+        provider = SimpleNamespace(
+            provider_id="missing-exec",
+            create_workspace=AsyncMock(return_value="ws-ref-never"),
+            destroy_workspace=AsyncMock(),
+            close=AsyncMock(),
+        )
+        hub.register(str(fake.provider_type), provider)
+        with (
+            patch(f"{_ROUTES}.get_environment_profile") as mock_get,
+            patch(f"{_ROUTES}.set_rls_org"),
+            patch(f"{_ROUTES}._get_hub", return_value=hub),
+        ):
+            mock_get.return_value = fake
+            resp = client.post(f"{self.URL}/{_PROFILE_ID}/test")
+        assert resp.status_code == 200
+        assert "text/event-stream" in resp.headers.get("content-type", "")
+        body = resp.text
+        assert '"event": "failed"' in body
+        assert "does not provide required capabilities" in body
+        assert "workspace.exec" in body
+        assert '"event": "provisioned"' not in body
+        provider.create_workspace.assert_not_called()
 
     def test_profile_test_unconfigured_provider_streams_failed_event(self, client: TestClient) -> None:
         """No silent local fallback: an unresolvable profile surfaces the typed error (FAR-587)."""
