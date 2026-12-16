@@ -127,9 +127,9 @@ database.
 
 ## The deploy drain (all shapes)
 
-The drain is an instance-wide admission freeze for sandbox work. Enter it before
-a rollout if you want new sandbox runs held back, and leave it after the new
-release is verified.
+The drain is an instance-wide admission freeze for **sandbox work**. Enter it
+before a rollout if you want new sandbox runs held back, and leave it after the
+new release is verified.
 
 ```bash
 BASE=https://your-deployment.example.com
@@ -138,31 +138,102 @@ BASE=https://your-deployment.example.com
 curl -X POST "$BASE/api/v1/deployment/drain?active=true" \
   -H "Authorization: Bearer $FARNA_CONTROL_DEPLOY_DRAIN_TOKEN"
 
-# read the drain state and the live sandbox population
+# read the drain state, the live sandbox population and any deferred fires
 curl -s "$BASE/api/v1/deployment" | python -m json.tool
-# look for "deployment_drain" and "active_sandbox_runs"
+# look for "deployment_drain", "active_sandbox_runs",
+# "deferred_admission_runs" and "deferred_admission_oldest_at"
 
-# leave the drain
+# leave the drain (this is also what re-dispatches the deferred fires)
 curl -X POST "$BASE/api/v1/deployment/drain?active=false" \
   -H "Authorization: Bearer $FARNA_CONTROL_DEPLOY_DRAIN_TOKEN"
 ```
 
-What it does today, stated precisely:
+### Admission, handoff, or both, per run class (FAR-3135)
 
-- It refuses **new** runs whose frozen snapshot graph contains a top-level
-  `sandbox_agent` node. Non-sandbox graphs are admitted during an active drain.
-- It does **not** stop, cancel or quiesce work that is already running. There is
-  no cancel-on-drain. Wait for `active_sandbox_runs` to fall to the level you
-  accept, and know that non-sandbox runs continue throughout.
-- It is instance-wide, not per organisation or per team.
-- Only an exact `active` value of `true` refuses anything. A failure to read the
-  flag fails closed, so an unreadable drain state cannot silently admit a
-  sandbox run.
-- Releasing the drain nudges the dispatcher reconcile, so a run a drained worker
-  handed back as pending is re-dispatched in about one reconcile tick rather
-  than one full cron cadence.
+A drain does one of two things to a NEW run, decided by the run's ORIGIN, and
+nothing to a run already executing (the worker handoff owns that — see below).
+
+| Run class | Origins | Admission decision | A refused creation becomes |
+|---|---|---|---|
+| Interactive | `manual`, `rerun`, `correction` | Gated when the frozen snapshot graph dispatches a sandbox agent | A typed `409` (`deployment_drain`) the caller retries. Not persisted: the caller is present, and a run that starts minutes later by surprise is worse than a clear "deploy in progress". |
+| Fire (one-shot, nobody present) | `cron`, `polling`, `ongoing`, `webhook`, `agent_signal`, `slack_app_mention` | Gated when the frozen snapshot graph dispatches a sandbox agent | **Persisted as a deferred `pending` run** (`runs.admission_deferred_at`) and dispatched after the drain releases. Nothing is lost. |
+| Any origin, non-sandbox graph | all | Not gated | n/a — admitted during the drain |
+
+Why fire origins are deferred rather than refused: a cron epoch's
+`next_fire_at` is advanced before the fire job runs, so a skipped fire is a
+permanently lost epoch; a webhook delivery is acked once and never redelivered;
+an agent-signal child is produced once by a parent run; a Slack mention is a
+single event. None of them has a human to press "retry" after the rollout.
+
+Why interactive origins are refused rather than deferred: a person (or an API
+caller) is waiting for an answer, and a clear retryable `409` is honest. Nothing
+is dropped silently — the refusal is the response.
 
 The drain is not a global quiesce. Do not describe it as one.
+
+### What deferred means
+
+- The run row EXISTS and is visible in the runs list (status `pending`), with
+  its origin (`trigger_type`), its frozen snapshot and its input payload. The
+  deployment endpoint reports `deferred_admission_runs` and the oldest marker so
+  an operator can see the drain is holding work and for how long.
+- It has executed **zero nodes** (no `dispatched_at`, no dispatch phase, no
+  claim), which is the idempotency guarantee: re-dispatching it cannot repeat an
+  external side effect (a connector write, PR comment or git push are all
+  node-level).
+- `dispatch_run` holds it while the drain is active. Releasing the drain nudges
+  `dispatcher_reconcile` immediately; its pending-not-dispatched leg reaches
+  `dispatch_run` for each deferred run, which clears `admission_deferred_at` and
+  enqueues. Promptness is one nudge, not one cron cadence.
+- A deferred run is excluded from the stale-run `never_dispatched` sweep exactly
+  like a capacity-deferred run: a long deploy is a queue, not a lost dispatch.
+  If an operator leaves the drain on, deferred runs wait indefinitely (visible,
+  not lost) — leaving the drain is what releases them.
+
+Distinguish the three states an operator can see on a held run:
+
+| Observation | Meaning |
+|---|---|
+| `deployment_drain: true` and `deferred_admission_runs > 0` | The drain is holding new fires. Release it when the rollout is verified. |
+| a run is `pending` with `admission_deferred_at` set | A fire the drain deferred; it will run after release. |
+| a run is `pending`/`failed` with `org_capacity_limited` / `pipeline_capacity` | Capacity backpressure, not the deploy drain. |
+
+### In-flight runs and the stop window
+
+Admission control cannot bound a run that is already executing. The worker
+handoff (FAR-1627) does: on SIGTERM, the SAQ worker drains for 30s, then cancels
+with a 60s hard deadline (a 90s ceiling), then hands each run back as `pending`
+(with `harness.worker_lost` recorded) or terminal-fails it with the reason when
+a re-run is not safe (a non-idempotent graph or a `retry_policy` that forbids
+it). A requeued run re-executes the interrupted node — that re-run is gated on
+the pipeline's retry policy and graph idempotency, which is the contract for not
+repeating a node's external side effect.
+
+A run may legitimately last up to 3300s (the sandbox node ceiling), which no
+stop window can wait out. The stop window is therefore sized to the **handoff**,
+not to the run: it must cover the 90s ceiling plus the handback, and the
+handback — not the window — is what guarantees an in-flight run is finished or
+cleanly handed back. Per shape:
+
+| Shape | Worker stop window | Why |
+|---|---|---|
+| Fly | top-level `kill_timeout` + `WORKER_DRAIN_DEADLINE_S` (see `deploy/fly/`) | Pinned by `tests/architecture/test_deploy_worker_shutdown.py` |
+| Helm | `saqRunner.terminationGracePeriodSeconds: 180` | Above the 90s ceiling + handback |
+| Compose (split services) | `stop_grace_period: 180s` on `saq-runner` and `saq-system` | Same ceiling + handback |
+| Compose (all-in-one bundle) | `stop_grace_period: 300s` on `farna-control`, and `stopwaitsecs=120` on each SAQ program in `deploy/supervisor/supervisord.conf` | supervisord stops its programs sequentially, so the container window must exceed the SUM (2 × 120s workers + 35s API + 10s nginx) |
+
+Docker's default stop timeout is 10s, which SIGKILLs the worker mid-drain and
+orphans every in-flight run. All four compose shapes now declare a window, and
+`tests/architecture/test_compose_stop_grace.py` fails if one shrinks below the
+drain ceiling — or if the packaged release bundle loses it.
+
+- Only an exact `active` value of `true` holds anything. A failure to read the
+  flag fails closed: an unreadable drain state never silently admits a sandbox
+  run, and an unreadable flag at dispatch never releases a deferred run.
+- It is instance-wide, not per organisation or per team.
+- It does not stop, cancel or quiesce work that is already running. There is no
+  cancel-on-drain. Wait for `active_sandbox_runs` to fall to the level you
+  accept, and know that non-sandbox runs continue throughout.
 
 Only Farna Control's own deploy pipeline composes the enter, wait and leave
 sequence automatically. On Helm, Compose, native and Fly it is optional and
