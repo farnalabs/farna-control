@@ -43,6 +43,7 @@ from farna.core.trigger_engine import is_guardrail_blocked_run
 from farna.db.crud.run import create_run
 from farna.db.crud.run_node_outputs import replace_run_node_outputs
 from farna.db.rls import set_rls_org
+from farna.vocab_compat import from_storage_status
 from tests.integration.conftest import CheckFixture, insert_check
 
 pytestmark = pytest.mark.integration
@@ -203,7 +204,7 @@ async def _load_run_status(db_engine: AsyncEngine, run_id: uuid.UUID) -> tuple[s
     async with db_engine.connect() as conn:
         row = await conn.execute(text("SELECT status, error_code FROM runs WHERE id = :rid"), {"rid": str(run_id)})
         result = row.first()
-        return (result[0], result[1])
+        return (from_storage_status(result[0]), result[1])
 
 
 class TestBlockedPartialSummaryWrittenAtCreate:

@@ -129,6 +129,8 @@ async def test_rls_policies_exist_on_all_org_scoped_tables(
         # FAR-1514 (0287): the last neither-layer tables moved from the
         # org-only policy to the team policy.
         "lifecycle_maps",
+        "eval_datasets",
+        "eval_suites",
         "check_datasets",
         "check_suites",
         # FAR-1692 (0314): the registries carry the team-visibility pair, so
@@ -373,6 +375,8 @@ async def test_rls_team_isolation_policies_exist(db_engine: AsyncEngine) -> None
         "library_primitives",
         "environment_profiles",
         "lifecycle_maps",
+        "eval_datasets",
+        "eval_suites",
         "check_datasets",
         "check_suites",
         "external_agents",
@@ -799,6 +803,8 @@ async def test_team_scoped_tables_have_no_org_only_policy(db_engine: AsyncEngine
         "library_primitives",
         # FAR-1514 (0287):
         "lifecycle_maps",
+        "eval_datasets",
+        "eval_suites",
         "check_datasets",
         "check_suites",
         # FAR-1692 (0314):

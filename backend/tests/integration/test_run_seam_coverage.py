@@ -12,6 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine, async_sessionmaker
 
 from farna.db.crud.run import create_run
 from farna.db.rls import set_rls_org
+from farna.vocab_compat import from_storage_status
 from tests.integration.conftest import CheckFixture, insert_check
 
 pytestmark = pytest.mark.integration
@@ -127,7 +128,7 @@ async def _read_run_status(db_engine: AsyncEngine, run_id: uuid.UUID) -> tuple[s
             {"rid": str(run_id)},
         )
         result = row.first()
-        return (result[0], result[1])
+        return (from_storage_status(result[0]), result[1])
 
 
 class TestSeamCoverageNoGuardrailsBound:

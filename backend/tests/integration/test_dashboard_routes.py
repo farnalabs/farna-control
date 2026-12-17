@@ -32,6 +32,7 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncEngine
 
 from farna.auth.jwt import create_access_token
+from farna.vocab_compat import to_storage_status
 
 pytestmark = pytest.mark.integration
 
@@ -151,7 +152,7 @@ async def _seed_run(
                 "ih": uuid.uuid4().hex + uuid.uuid4().hex[:32],
                 "thread": f"{org_id}:{run_id}",
                 "rn": run_number,
-                "st": status,
+                "st": to_storage_status(status),
             },
         )
     return run_id
