@@ -35,6 +35,7 @@ from pydantic import (
     BaseModel,
     ConfigDict,
     Field,
+    ModelWrapValidatorHandler,
     StrictBool,
     ValidationError,
     ValidationInfo,
@@ -1819,7 +1820,7 @@ class PipelineGraphNode(StdoutRetentionValidatorMixin, BaseModel):
     def validate_node_type(
         cls,
         data: Any,
-        handler: Any,
+        handler: ModelWrapValidatorHandler[PipelineGraphNode],
         info: ValidationInfo,
     ) -> PipelineGraphNode:
         self: PipelineGraphNode = handler(data)
