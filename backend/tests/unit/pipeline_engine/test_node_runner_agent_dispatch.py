@@ -136,7 +136,7 @@ async def test_enforcement_record_survives_agent_node() -> None:
     nr.set_conformance_ctx(sf, org_id, None, None)
     try:
         with (
-            patch.object(nr, "_run_conformance_gate", new=AsyncMock(return_value=False)),
+            patch.dict(nr._dispatch_node.__globals__, {"_run_conformance_gate": AsyncMock(return_value=False)}),
             patch.object(nr, "_invoke_node_model", new=AsyncMock(return_value={"summary": "hello"})),
         ):
             result = await fn(
