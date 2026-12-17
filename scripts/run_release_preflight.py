@@ -933,45 +933,11 @@ class ReleasePreflightChecker:
             run_id = str(run.get("databaseId", "") or "")
             if not run_id:
                 continue
-            artifact, error = self._windows_artifact(run_id, gh_repo)
-            if error is not None:
-                return PreflightCheckResult(name, False, error)
-            if artifact is None:
-                last_mismatch = f"run {run_id} has no live '{_WINDOWS_ARTIFACTS_ARTIFACT}' artifact"
-                continue
-            wrapper_digest, digest_error = self._windows_artifact_archive_digest(artifact, run_id)
-            if digest_error is not None:
-                return PreflightCheckResult(name, False, digest_error)
-            if expected_digest is None:
-                return PreflightCheckResult(
-                    name,
-                    True,
-                    f"Windows native artifacts available for target commit {target_sha[:7]} from successful "
-                    f"{_WINDOWS_ARTIFACTS_WORKFLOW} run {run_id} (artifact '{_WINDOWS_ARTIFACTS_ARTIFACT}' "
-                    f"wrapper artifact archive sha256:{wrapper_digest}; inner '{_WINDOWS_ARTIFACTS_ZIP}' digest not compared "
-                    f"because {_WINDOWS_PAYLOAD_SHA256_ENV} was not supplied)",
-                )
-            # The Actions artifacts API ``digest`` is the SHA-256 of the WRAPPER
-            # archive uploaded by actions/upload-artifact, not of the inner
-            # windows-native-artifacts.zip that windows-artifacts.yml exports as
-            # payload_sha256. Compare like for like by hashing the inner zip.
-            payload_digest, payload_error = self._windows_payload_digest(artifact, run_id, gh_repo)
-            if payload_error is not None:
-                return PreflightCheckResult(name, False, payload_error)
-            if payload_digest is None:
-                last_mismatch = f"run {run_id} artifact has no readable inner '{_WINDOWS_ARTIFACTS_ZIP}' payload"
-                continue
-            if payload_digest != expected_digest:
-                last_mismatch = f"run {run_id} inner '{_WINDOWS_ARTIFACTS_ZIP}' sha256 {payload_digest} does not match expected {expected_digest} (wrapper artifact archive sha256 {wrapper_digest})"
-                continue
-            return PreflightCheckResult(
-                name,
-                True,
-                f"Windows native artifacts payload verified for target commit {target_sha[:7]} from successful "
-                f"{_WINDOWS_ARTIFACTS_WORKFLOW} run {run_id} (artifact '{_WINDOWS_ARTIFACTS_ARTIFACT}' "
-                f"inner '{_WINDOWS_ARTIFACTS_ZIP}' sha256:{payload_digest} matches expected {_WINDOWS_PAYLOAD_SHA256_ENV}; "
-                f"wrapper artifact archive sha256:{wrapper_digest})",
-            )
+            verdict, mismatch = self._windows_run_verdict(run_id, target_sha, expected_digest, name, gh_repo)
+            if verdict is not None:
+                return verdict
+            if mismatch:
+                last_mismatch = mismatch
         if last_mismatch:
             return PreflightCheckResult(
                 name,
@@ -979,6 +945,69 @@ class ReleasePreflightChecker:
                 f"Windows native artifacts payload for target commit {target_sha[:7]} could not be matched: {last_mismatch}",
             )
         return None
+
+    def _windows_run_verdict(
+        self,
+        run_id: str,
+        target_sha: str,
+        expected_digest: str | None,
+        name: str,
+        gh_repo: str,
+    ) -> tuple[PreflightCheckResult | None, str]:
+        """Return ``(verdict, mismatch)`` for one matched Actions run.
+
+        A non-None verdict is terminal (pass or hard failure); otherwise the
+        returned mismatch text lets the caller try the next matched run.
+        """
+        artifact, error = self._windows_artifact(run_id, gh_repo)
+        if error is not None:
+            return PreflightCheckResult(name, False, error), ""
+        if artifact is None:
+            return None, f"run {run_id} has no live '{_WINDOWS_ARTIFACTS_ARTIFACT}' artifact"
+        wrapper_digest, digest_error = self._windows_artifact_archive_digest(artifact, run_id)
+        if digest_error is not None:
+            return PreflightCheckResult(name, False, digest_error), ""
+        if expected_digest is None:
+            details = (
+                f"Windows native artifacts available for target commit {target_sha[:7]} from successful "
+                f"{_WINDOWS_ARTIFACTS_WORKFLOW} run {run_id} (artifact '{_WINDOWS_ARTIFACTS_ARTIFACT}' "
+                f"wrapper artifact archive sha256:{wrapper_digest}; inner '{_WINDOWS_ARTIFACTS_ZIP}' digest not compared "
+                f"because {_WINDOWS_PAYLOAD_SHA256_ENV} was not supplied)"
+            )
+            return PreflightCheckResult(name, True, details), ""
+        return self._windows_payload_match_verdict(artifact, run_id, target_sha, expected_digest, wrapper_digest, name, gh_repo)
+
+    def _windows_payload_match_verdict(
+        self,
+        artifact: dict[str, object],
+        run_id: str,
+        target_sha: str,
+        expected_digest: str,
+        wrapper_digest: str | None,
+        name: str,
+        gh_repo: str,
+    ) -> tuple[PreflightCheckResult | None, str]:
+        # The Actions artifacts API ``digest`` is the SHA-256 of the WRAPPER
+        # archive uploaded by actions/upload-artifact, not of the inner
+        # windows-native-artifacts.zip that windows-artifacts.yml exports as
+        # payload_sha256. Compare like for like by hashing the inner zip.
+        payload_digest, payload_error = self._windows_payload_digest(artifact, run_id, gh_repo)
+        if payload_error is not None:
+            return PreflightCheckResult(name, False, payload_error), ""
+        if payload_digest is None:
+            return None, f"run {run_id} artifact has no readable inner '{_WINDOWS_ARTIFACTS_ZIP}' payload"
+        if payload_digest != expected_digest:
+            return (
+                None,
+                f"run {run_id} inner '{_WINDOWS_ARTIFACTS_ZIP}' sha256 {payload_digest} does not match expected {expected_digest} (wrapper artifact archive sha256 {wrapper_digest})",
+            )
+        details = (
+            f"Windows native artifacts payload verified for target commit {target_sha[:7]} from successful "
+            f"{_WINDOWS_ARTIFACTS_WORKFLOW} run {run_id} (artifact '{_WINDOWS_ARTIFACTS_ARTIFACT}' "
+            f"inner '{_WINDOWS_ARTIFACTS_ZIP}' sha256:{payload_digest} matches expected {_WINDOWS_PAYLOAD_SHA256_ENV}; "
+            f"wrapper artifact archive sha256:{wrapper_digest})"
+        )
+        return PreflightCheckResult(name, True, details), ""
 
     def _parse_windows_artifacts(self, stdout: str, run_id: str) -> tuple[list[object], str | None]:
         try:
@@ -1069,7 +1098,6 @@ class ReleasePreflightChecker:
             EOFError,
             RuntimeError,
             ValueError,
-            NotImplementedError,
             zlib.error,
         ) as exc:
             return None, (f"Could not read the downloaded {_WINDOWS_ARTIFACTS_WORKFLOW} run {run_id} artifact archive: {exc}")
