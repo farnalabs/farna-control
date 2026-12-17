@@ -5857,6 +5857,9 @@ export default {
     },
     "AppLayout": {
       "all_features": "All Features",
+      "hidden_from_sidebar": "Hidden from your sidebar.",
+      "show_it": "Show it",
+      "show_it_failed": "Could not show this feature. Try again.",
       "modulo": "Farna Control",
       "search_pages": "Search pages",
       "search_pages_hint": "Search pages... ({modifier}+K)",
