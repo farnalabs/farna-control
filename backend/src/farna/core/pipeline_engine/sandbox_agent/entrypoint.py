@@ -373,7 +373,7 @@ async def _run_conformance_gate(
     An audit event is appended for the block before the interrupt. The audit
     write is best-effort (failure-isolated) and never carries raw payloads.
     """
-    ctx = get_conformance_ctx()
+    ctx = _legacy_node_runner_seam("get_conformance_ctx", get_conformance_ctx)()
     if ctx is None:
         return False
     session_factory, org_id_raw, environment_profile_id, pipeline_id_raw, *rest = ctx
@@ -410,7 +410,7 @@ async def _run_conformance_gate(
         return await _handle_conformance_block(session_factory, state, node_id, org_uuid, result)
     if result.warned:
         # Advisory (warn/observe) guardrails never block — log + audit only.
-        await _append_conformance_audit(
+        await _legacy_node_runner_seam("_append_conformance_audit", _append_conformance_audit)(
             session_factory,
             org_id=org_uuid,
             run_id=state.get("_run_id"),
@@ -469,7 +469,7 @@ def _handle_conformance_resume(state: dict[str, Any], node_id: str) -> bool:
         # Fail closed: the block STANDS — re-interrupt so the run keeps waiting
         # for a decision stamped for THIS block (a foreign decision never
         # clears a guardrail block).
-        replay = interrupt(
+        replay = _legacy_node_runner_seam("interrupt", interrupt)(
             {
                 "review_id": blocked_gate or node_id,
                 "node_id": node_id,
@@ -493,7 +493,7 @@ def _handle_conformance_resume(state: dict[str, Any], node_id: str) -> bool:
             "conformance.unknown_override_ignored",
             extra={"node_id": node_id, "decision_review_id": stamped_gate, "action": action},
         )
-        replay = interrupt(
+        replay = _legacy_node_runner_seam("interrupt", interrupt)(
             {
                 "review_id": blocked_gate or node_id,
                 "node_id": node_id,
@@ -538,7 +538,7 @@ async def _handle_conformance_block(
     result: Any,
 ) -> bool:
     """Audit + stamp the per-node block marker, then raise the HITL interrupt."""
-    await _append_conformance_audit(
+    await _legacy_node_runner_seam("_append_conformance_audit", _append_conformance_audit)(
         session_factory,
         org_id=org_uuid,
         run_id=state.get("_run_id"),
@@ -558,7 +558,7 @@ async def _handle_conformance_block(
     # (same pattern as ``_hitl_review`` / ``_manual_node``).
     state["_conformance_blocked_node"] = node_id
     state["_conformance_blocked_gate"] = str(result.review_id)
-    interrupt(
+    _legacy_node_runner_seam("interrupt", interrupt)(
         {
             "review_id": result.review_id,
             "reason": result.detail,
