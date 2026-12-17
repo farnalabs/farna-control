@@ -125,7 +125,7 @@ the .NET SDK version. This is the audit trail that replaces "trust a stranger's
 ZIP".
 
 **CI only.** The .NET build, the self-contained publish and both RESP smokes
-run on `windows-latest`; they are not exercised on a Linux host. A local run
+run on the pinned `windows-2025` runner; they are not exercised on a Linux host. A local run
 cannot prove them - a green Linux check proves only that the workflow and script
 parse.
 
@@ -237,24 +237,58 @@ with that job as a dependency.
 Inside `windows-installer.yml`:
 
 1. Job `build` downloads the `windows-native-artifacts` payload from the same
-   run, extracts it, and re-stages it with
+   run and verifies its SHA-256 equals the digest `windows-artifacts.yml` exported
+   through `workflow_call` (`payload_sha256`), then verifies the payload's build
+   provenance attestation with `gh attestation verify`. Both checks fail closed
+   before anything is staged. It extracts the payload and re-stages it with
    `Invoke-WindowsBundleStaging -Version <release version> -PostgresSource <payload>`
    so `modulo-runtime.json` records the release version and the runtime payload
    (`bin/`, `share/`, `lib/`) is carried over unchanged - the payload is itself
    shaped like the PostgreSQL install prefix the parameter consumes. It then
    compiles `modulo.iss` with
-   `ISCC /DVERSION_NUM=<version> /DBUNDLE_ARCH=amd64 /DBUNDLE_DIR=<staged>`
-   and uploads `windows-installer-unsigned-<version>`.
-2. Job `sign` downloads that artefact and signs it with the existing Azure
+   `ISCC /DVERSION_NUM=<version> /DBUNDLE_ARCH=amd64 /DBUNDLE_DIR=<staged>`,
+   writes `windows-installer-manifest.json` (release identity fields, attested
+   payload digest, payload manifest digests/toolchain, installer toolchain) and
+   uploads `windows-installer-unsigned-<version>`.
+2. Job `sign` downloads that artefact, signs the installer with the existing Azure
    Trusted Signing flow (`azure/login` OIDC with `AZURE_CLIENT_ID`,
    `AZURE_TENANT_ID`, `AZURE_SUBSCRIPTION_ID`, then
    `Azure/trusted-signing-action` against the `farnasigning` account and the
-   `farna-public-trust` certificate profile), then uploads
-   `windows-installer-signed-<version>`. No secret value is ever printed.
-3. Job `attest` downloads the signed installer, verifies the file is present and
-   non-empty, attests provenance with `actions/attest-build-provenance`, and
-   uploads the public `windows-installer-<version>` artefact the release
-   manifest consumes.
+   `farna-public-trust` certificate profile), rewrites the manifest with the
+   signed installer's SHA-256 and an Authenticode signature record, attests the
+   signed installer with `actions/attest-build-provenance`, and uploads the
+   public `windows-installer-<version>` artefact the release manifest consumes.
+   No secret value is ever printed. There is no separate download-and-attest
+   job.
+
+### Installer provenance manifest (`windows-installer-provenance-v1`)
+
+`windows-installer-manifest.json` travels beside the installer in the artifact.
+Its top-level fields are:
+
+| Field | Meaning |
+|---|---|
+| `schema` | `windows-installer-provenance-v1` |
+| `version` | Release version, non-empty |
+| `commit_sha` | 40-character lowercase commit SHA actually checked out and built |
+| `installer_sha256` | 64-character lowercase SHA-256 of the installer file: the compiled unsigned installer from the build job, replaced with the signed installer digest by the sign job |
+| `installer` | `{filename, sha256, signed}` for the installer file (`signed` becomes `true` in the sign job) |
+| `program_files` | `[{path, sha256}]` for the key installed program files from the staged bundle: the launcher under `bin/`, the runtime marker, and `manifest.json` when the staged bundle carries it; `path` is POSIX-separated relative to the install root and `sha256` is lowercase hex |
+| `signature` | `{"kind": "authenticode"}`, added by the sign job after Azure Trusted Signing (absent from the build job's manifest) |
+| `payload` | Attested payload artifact identity, its verified `sha256`, and the embedded payload manifest |
+| `toolchain` | Pinned installer and payload toolchain versions and runner image |
+
+The Inno Setup compiler is pinned in `scripts/bundle-versions-windows.env`
+(`INNO_SETUP_VERSION`, `INNO_SETUP_URL`, `INNO_SETUP_SHA256`): both
+`compile-check` and `build` download that exact installer, verify its SHA-256
+before running it, install silently and prove the resolved `ISCC.exe` reports
+the pinned version. Windows runners are pinned to `windows-2025`; the payload
+manifest records the runner image (`ImageOS`/`ImageVersion`), MSVC toolset,
+Python, Node, uv, pnpm and .NET SDK, and the signed release manifest embeds the
+installer provenance manifest (`windows_provenance`) when Windows is included.
+Downloaded PostgreSQL and CPython archives are labelled
+`external-release-pinned` with policy `disclosure-only` (a disclosure label, not
+a provenance control); Garnet remains `source-built`.
 
 Dry-run still skips the payload download, compile-against-real-payload, signing
 and attestation. It runs `scripts/test-windows-installer.ps1 -RequireIscc`, so
@@ -305,8 +339,8 @@ invokes it only when its Beta Windows input (`include_windows`) is enabled, so
 Windows native packaging does not run on the Alpha release path. All proofs live
 in `scripts/test-windows-installer.ps1`:
 
-- Job `compile-check` (Windows runner, using the preinstalled Inno Setup compiler
-  when available and an unpinned Chocolatey fallback otherwise) runs
+- Job `compile-check` (Windows runner, using the pinned Inno Setup 6.7.3
+  installer verified against its recorded SHA-256) runs
   `./scripts/test-windows-installer.ps1 -RequireIscc`. It compiles `modulo.iss`
   against fixture bundles: a bundle missing `bin\modulo.exe` (or with the
   launcher at the bundle root) **must fail**, a bundle missing

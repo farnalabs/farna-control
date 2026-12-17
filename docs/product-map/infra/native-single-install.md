@@ -317,8 +317,9 @@ curl -s -o /dev/null -w '%{http_code}\n' 'https://<your-domain>/install.sh?versi
       section). Its post-install stage records the Beta limitation without
       offering it as a tickable task or aborting, and architecture identifiers use
       the non-deprecated, 6.3-gated form. The workflow compiles the installer on a
-      preinstalled Inno Setup or a Chocolatey fallback, signs it with Azure
-      Trusted Signing, and attests the build provenance
+      pinned Inno Setup 6.7.3 after verifying the installer's SHA-256 (silent
+      install, no preinstalled/Chocolatey compiler), signs it with Azure
+      Trusted Signing, and attests the final signed installer in the signing job
       (`deploy/windows/modulo.iss`, `deploy/windows/INSTALLER-INFO.txt`,
       `.github/workflows/windows-installer.yml`;
       `test_windows_installer_service.py::test_the_installer_never_invokes_sc_exe`,
