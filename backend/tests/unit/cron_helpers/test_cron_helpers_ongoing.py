@@ -24,7 +24,9 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
+from farna.composition_root.selection import EXECUTION_ENVIRONMENT_SLOT_REQUIREMENT
 from farna.core import cron_helpers as ch
+from farna.ports import UnboundSlotError
 from tests.unit.cron_helpers._helpers import _Begin, _mock_result, _settings
 
 ORG = uuid.uuid4()
@@ -864,3 +866,35 @@ class TestSaqWorkerWiring:
 
         names = [f[0] for f in sw._runs_functions()]
         assert "farna.core.saq_worker.fire_ongoing_trigger" in names
+
+
+@pytest.mark.asyncio
+async def test_fire_ongoing_trigger_create_run_unbound_slot_rejects_naming_slot_and_requirement() -> None:
+    session = _RoutedSession(trigger=_make_trigger(max_concurrent_runs=1))
+    factory = MagicMock(return_value=session)
+    redis_client = AsyncMock()
+    error = UnboundSlotError(EXECUTION_ENVIRONMENT_SLOT_REQUIREMENT, cause="no provider")
+
+    with (
+        patch.object(ch, "get_settings", return_value=_settings()),
+        patch.object(ch, "_open_factory", return_value=factory),
+        patch.object(ch, "_set_rls_org", new_callable=AsyncMock),
+        patch.object(ch, "_count_ongoing_runs", new_callable=AsyncMock, return_value=0),
+        patch.object(ch, "_org_is_paused_degraded", new_callable=AsyncMock, return_value=False),
+        patch.object(ch, "_log_ongoing_event", new_callable=AsyncMock) as log_event,
+        patch("farna.db.crud.run.create_run", new_callable=AsyncMock, side_effect=error),
+        patch.object(ch, "AsyncRedis") as redis_cls,
+        patch.object(ch, "_dispatch_ongoing_runs", new_callable=AsyncMock),
+    ):
+        redis_cls.from_url.return_value = redis_client
+        with pytest.raises(UnboundSlotError) as exc_info:
+            await ch.fire_ongoing_trigger(
+                trigger_id=TRIGGER_ID,
+                org_id=ORG,
+                pipeline_id=PIPELINE_ID,
+                latest_snapshot_id=str(uuid.uuid4()),
+            )
+
+    assert exc_info.value.slot == EXECUTION_ENVIRONMENT_SLOT_REQUIREMENT.slot
+    assert exc_info.value.requirement == EXECUTION_ENVIRONMENT_SLOT_REQUIREMENT.requirement
+    log_event.assert_not_awaited()

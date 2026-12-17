@@ -991,6 +991,25 @@ class TestProfileTestEndpoint:
         assert '"event": "provisioned"' not in body
         provider.create_workspace.assert_not_called()
 
+    def test_profile_test_unbound_required_slot_refuses_before_provisioning(self, client: TestClient) -> None:
+        fake = _fake_profile()
+        hub = RuntimeProviderHub()  # real hub: the profile's provider is unbound
+        with (
+            patch(f"{_ROUTES}.get_environment_profile") as mock_get,
+            patch(f"{_ROUTES}.set_rls_org"),
+            patch(f"{_ROUTES}._get_hub", return_value=hub),
+        ):
+            mock_get.return_value = fake
+            resp = client.post(f"{self.URL}/{_PROFILE_ID}/test")
+        assert resp.status_code == 200
+        assert "text/event-stream" in resp.headers.get("content-type", "")
+        body = resp.text
+        assert '"event": "failed"' in body
+        assert "required slot 'execution_environment' is unbound" in body
+        assert "workspace.create" in body
+        assert "binding.unbound_slot" in body
+        assert '"event": "provisioned"' not in body
+
     def test_profile_test_unconfigured_provider_streams_failed_event(self, client: TestClient) -> None:
         """No silent local fallback: an unresolvable profile surfaces the typed error (FAR-587)."""
         fake = _fake_profile()

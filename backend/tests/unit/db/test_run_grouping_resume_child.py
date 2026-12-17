@@ -39,6 +39,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
 
 from farna.db.crud.run import create_run
 from farna.db.models.base import Base
+from farna.db.models.environment_profile import EnvironmentProfile
 from farna.db.models.eval import Eval
 from farna.db.models.journey import Journey
 from farna.db.models.observation_capture import ObservationCapture
@@ -67,6 +68,7 @@ _TABLES: list[Table] = cast(
         Team.__table__,
         Run.__table__,
         PipelineSnapshot.__table__,
+        EnvironmentProfile.__table__,
         Journey.__table__,
         VariantGroup.__table__,
         Eval.__table__,
@@ -99,6 +101,9 @@ async def _seed_org(session: AsyncSession) -> None:
 
 
 async def _seed_snapshot(session: AsyncSession) -> None:
+    from tests.helpers.run_binding import seed_bound_local_profile
+
+    profile_id = await seed_bound_local_profile(session, org_id=_ORG, account_id=_ORG)
     session.add(
         PipelineSnapshot(
             id=_SNAPSHOT,
@@ -110,6 +115,7 @@ async def _seed_snapshot(session: AsyncSession) -> None:
             schema_pins_json=[],
             prompt_pins_json=[],
             model_backend_pins_json=[],
+            environment_profile_id=profile_id,
         )
     )
     await session.flush()
