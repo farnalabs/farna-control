@@ -58,4 +58,12 @@ describe('SidebarFull header', () => {
     const button = mountFull().get('[aria-label="Collapse sidebar"]')
     expect(button.attributes('type')).toBe('button')
   })
+
+  it('renders the Features entry point under the user identity', () => {
+    const wrapper = mountFull()
+    const link = wrapper.get('[data-testid="sidebar-full-features-link"]')
+    expect(link.text()).toBe('Features')
+    expect(link.element.parentElement?.textContent).toContain('a@example.com')
+    expect(wrapper.find('[data-testid="sidebar-rail-features-link"]').exists()).toBe(false)
+  })
 })

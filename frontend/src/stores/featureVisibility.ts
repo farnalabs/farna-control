@@ -66,7 +66,8 @@ function readPreferences(data: FeatureVisibilityResponse | undefined): Record<st
 export const useFeatureVisibilityStore = defineStore("featureVisibility", () => {
   const preferences = ref<Record<string, FeatureVisibilityValue>>({});
   // 'none' = not attempted, 'server' = loaded, 'unavailable' = the read
-  // settled without a payload (terminal for the session, map stays inherit).
+  // settled without a payload (map stays inherit until refetchPreferences
+  // clears the unavailable state and retries the read).
   const source = ref<"none" | "server" | "unavailable">("none");
   let fetchPromise: Promise<void> | null = null;
   // Bumped on a principal change so a response in flight across the switch can
@@ -121,6 +122,12 @@ export const useFeatureVisibilityStore = defineStore("featureVisibility", () => 
     } finally {
       if (fetchPromise === request) fetchPromise = null;
     }
+  }
+
+  async function refetchPreferences(): Promise<void> {
+    source.value = "none";
+    fetchPromise = null;
+    await fetchPreferences();
   }
 
   async function doFetch(): Promise<void> {
@@ -215,6 +222,7 @@ export const useFeatureVisibilityStore = defineStore("featureVisibility", () => 
     preferences,
     source,
     fetchPreferences,
+    refetchPreferences,
     preferenceFor,
     setPreference,
     show,

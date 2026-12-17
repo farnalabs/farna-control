@@ -117,6 +117,22 @@ describe("useFeatureVisibilityStore", () => {
     expect(store.preferences).toEqual({});
   });
 
+  it("refetchPreferences clears unavailable and fetches again", async () => {
+    apiGet
+      .mockResolvedValueOnce({ data: undefined, error: { detail: "unavailable" } })
+      .mockResolvedValueOnce({ data: { preferences: { assistant: "show" } }, error: undefined });
+    const store = useFeatureVisibilityStore();
+
+    await store.fetchPreferences();
+    expect(store.source).toBe("unavailable");
+
+    await store.refetchPreferences();
+
+    expect(apiGet).toHaveBeenCalledTimes(2);
+    expect(store.source).toBe("server");
+    expect(store.preferenceFor("assistant")).toBe("show");
+  });
+
   it("writes hide and show through the PUT endpoint and applies the returned map", async () => {
     apiPut
       .mockResolvedValueOnce({
