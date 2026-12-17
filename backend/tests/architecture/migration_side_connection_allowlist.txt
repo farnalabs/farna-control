@@ -1,0 +1,15 @@
+# Migration side-connection allowlist.
+#
+# Format: key | why the step cannot be transactional | why re-running is safe
+#
+# key is a migration revision id for files under versions/, or
+# env.py:<function>:<call> for a side connection opened by the migration runner.
+#
+# Keep this list narrow. The normal Alembic environment wraps the complete
+# upgrade chain in one transaction. A new migration that checks out an engine
+# connection must add a reviewed entry here with both explanations.
+#
+# Shipped exceptions enumerated 2026-12-16:
+#   versions/*.py: none of the 34 migration revisions opens a side connection.
+#   env.py: the pre-flight alembic_version widening opens one side connection.
+env.py:do_run_migrations:connection.engine.begin | The widening is a best-effort pre-flight metadata repair on its own transaction so a non-owner failure can be caught and logged without aborting the outer migration transaction (a failed statement in the shared transaction would poison it). | The widening is guarded by information_schema.character_maximum_length < 255 and ALTER COLUMN TYPE VARCHAR(255) is a no-op once the column is wide, so after a rolled-back version bump a re-run re-checks the width and either skips or repeats the same idempotent widening.
