@@ -1132,6 +1132,15 @@ CONTRACT_SAMPLED_ROUTES: tuple[dict[str, str], ...] = (
         "method": "get",
         "operation_id": "plan_bootstrap_api_v1_plan_get",
     },
+    {
+        # FAR-3440 changed ``stream_chat`` (removed UI navigation tooling and the
+        # ``exclude_navigation_tools`` request flag). The route streams SSE through
+        # a free-form ``unknown`` 200 response, so a live call is not a JSON
+        # sample; pin its contract deterministically instead.
+        "path": "/api/v1/assistant/sessions/{session_id}/stream",
+        "method": "post",
+        "operation_id": "stream_chat_api_v1_assistant_sessions__session_id__stream_post",
+    },
 )
 
 #: REFUSAL samples: routes that carry NO success JSON body - they always refuse
@@ -2397,6 +2406,9 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
             }
         ],
     },
+    # FAR-3440 contract-only sample for the changed ``stream_chat`` handler; the
+    # SSE route's 200 body is free-form ``unknown``, so the minimal payload pins it.
+    "/api/v1/assistant/sessions/{session_id}/stream": {},
 }
 
 

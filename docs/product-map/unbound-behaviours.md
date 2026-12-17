@@ -10,7 +10,7 @@ the stale-entry check until the entry is removed from the baseline.
 A behaviour whose intended test genuinely does not exist is a real coverage gap, not a
 paperwork gap. Write the test and bind it; do not delete the behaviour.
 
-Bound today: 757 of 975 ticked behaviours (367 node, 155 feature, 235 module strength).
+Bound today: 758 of 975 ticked behaviours (368 node, 155 feature, 235 module strength).
 Weak bindings (module-only): 235. This count is ratcheted shrink-only in the baseline.
 
 ## docs/product-map/admin/product-analytics.md
@@ -99,8 +99,6 @@ Derived status: `partial`
 - `assistant-02` - Messages: `GET /api/v1/assistant/sessions/{id}/messages` lists paginated messages and
   - why: behaviour text names no test; only code paths (or nothing) are cited
 - `assistant-03` - Streaming: `POST /api/v1/assistant/sessions/{id}/stream` returns an SSE stream of the
-  - why: behaviour text names no test; only code paths (or nothing) are cited
-- `assistant-04` - Assistant resolves read-only `get_manifest` tool calls locally against the app
   - why: behaviour text names no test; only code paths (or nothing) are cited
 - `assistant-05` - Admin config: `GET/PUT /api/v1/admin/assistant/config` reads and updates the
   - why: behaviour text names no test; only code paths (or nothing) are cited
@@ -632,7 +630,7 @@ Every clean binding is one of three strengths:
 - `feature` - a registered BDD feature file whose scenarios execute; scenario-level proof.
 - `module` - the test module as a whole; the weak form, tolerated while backfilling.
 
-Node: 367  Feature: 155  Module (weak): 235
+Node: 368  Feature: 155  Module (weak): 235
 
 ### Weak (module-only) bindings
 

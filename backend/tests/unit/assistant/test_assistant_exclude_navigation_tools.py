@@ -1,13 +1,8 @@
-"""Unit coverage for the assistant-only stream mode (exclude_navigation_tools flag, FAR-109).
+"""Unit coverage for the assistant stream tool surface.
 
-Follows the direct-call pattern of ``test_stream_tool_credentials.py``:
-``stream_chat`` is invoked directly with a patched ``AsyncSession``,
-``_build_backend``, ``_get_all_tool_definitions`` and ``SkillLoader``. These
-tests assert on the real behaviour of the ``exclude_navigation_tools`` flag:
-
-* tool assembly is gated (``include_navigation=False``) when the flag is set;
-* manifest tool calls are resolved locally against the app manifest and
-  reported as ``tool_call`` events whose ``tool_name`` echoes the called tool.
+The assistant has no UI navigation or interaction capability: the stream
+advertises only MCP tool definitions, and a model call for a removed navigation
+or browser-driving tool fails fast instead of being executed.
 """
 
 from __future__ import annotations
@@ -23,7 +18,12 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 from langchain_core.messages import AIMessageChunk
 
-from farna.api.routes.assistant import StreamRequest, stream_chat
+from farna.api.routes.assistant import (
+    REMOVED_TOOL_NAMES,
+    StreamRequest,
+    _get_all_tool_definitions,
+    stream_chat,
+)
 from farna.auth.jwt import TenantPrincipal
 from farna.db.models.assistant_message import ChatMessage
 
@@ -40,7 +40,6 @@ class _FakeSession:
     def __init__(self, chat_session: SimpleNamespace | None = None) -> None:
         self.bind = object()
         self._chat_session = chat_session
-        self.added: list[object] = []
 
     async def __aenter__(self) -> Self:
         return self
@@ -57,7 +56,6 @@ class _FakeSession:
     def add(self, value: object) -> None:
         if isinstance(value, ChatMessage) and value.id is None:
             value.id = uuid.uuid4()
-        self.added.append(value)
 
     async def flush(self) -> None:
         return None
@@ -81,10 +79,6 @@ class _Backend:
             yield AIMessageChunk(content="Working", tool_call_chunks=self._first_turn_calls)
         else:
             yield AIMessageChunk(content="Finished")
-
-
-class _TextBackend(_Backend):
-    supports_tools = False
 
 
 def _tool_call(name: str, call_id: str, index: int) -> dict[str, Any]:
@@ -117,25 +111,21 @@ def _make_principal(account_id: uuid.UUID, organisation_id: uuid.UUID) -> Tenant
     )
 
 
-def _make_request(exclude_navigation_tools: bool = False, mcp_api_key: str | None = None) -> StreamRequest:
+def _make_request(mcp_api_key: str | None = None) -> StreamRequest:
     return StreamRequest(
         content="Help me",
         provider="stub",
         model="stub-model",
         api_key="provider-key",
         mcp_api_key=mcp_api_key,
-        exclude_navigation_tools=exclude_navigation_tools,
     )
 
 
 async def _run_stream(
     *,
-    exclude_navigation_tools: bool,
     backend: _Backend,
     captured_tool_defs: dict[str, Any] | None = None,
-    manifest_mock: MagicMock | None = None,
-    loader_build_prompt: AsyncMock | None = None,
-) -> list[tuple[str, dict[str, Any]]]:
+) -> tuple[list[tuple[str, dict[str, Any]]], AsyncMock]:
     session_id = uuid.uuid4()
     account_id = uuid.uuid4()
     organisation_id = uuid.uuid4()
@@ -147,11 +137,10 @@ async def _run_stream(
     request_session = _FakeSession(chat_session)
     stream_session = _FakeSession()
     loader = MagicMock()
-    loader.build_system_prompt = loader_build_prompt or AsyncMock(return_value="")
-    call_mcp_tool = AsyncMock()
+    loader.build_system_prompt = AsyncMock(return_value="")
 
     principal = _make_principal(account_id, organisation_id)
-    request = _make_request(exclude_navigation_tools=exclude_navigation_tools)
+    request = _make_request()
     settings = SimpleNamespace(public_url="http://test", fernet_key="unused")
 
     tool_defs_mock = MagicMock(side_effect=None)
@@ -165,6 +154,7 @@ async def _run_stream(
     else:
         tool_defs_mock.return_value = []
 
+    call_mcp_tool = AsyncMock()
     patches = [
         patch("farna.api.routes.assistant.AsyncSession", return_value=stream_session),
         patch("farna.api.routes.assistant.set_rls_org", new_callable=AsyncMock),
@@ -174,8 +164,6 @@ async def _run_stream(
         patch("farna.api.routes.assistant._call_mcp_tool", call_mcp_tool),
         patch("farna.api.routes.assistant._get_all_tool_definitions", tool_defs_mock),
     ]
-    if manifest_mock is not None:
-        patches.append(patch("farna.core.manifest.get_manifest", manifest_mock))
 
     with contextlib.ExitStack() as stack:
         for p in patches:
@@ -188,101 +176,88 @@ async def _run_stream(
             principal=principal,
             settings=settings,  # type: ignore[arg-type]
         )
-        return await _read_sse(response)
+        events = await _read_sse(response)
+    return events, call_mcp_tool
 
 
-# ── tool assembly gating ─────────────────────────────────────────────────
+# -- tool assembly -------------------------------------------------------
 
 
 @pytest.mark.asyncio
-async def test_exclude_navigation_tools_true_passes_include_navigation_false() -> None:
+async def test_stream_tool_definitions_are_built_without_navigation() -> None:
     captured: dict[str, Any] = {}
     backend = _Backend([])
-    events = await _run_stream(
-        exclude_navigation_tools=True,
+    events, _ = await _run_stream(
         backend=backend,
         captured_tool_defs=captured,
     )
-    assert captured.get("include_navigation") is False
+    assert captured == {}
     assert backend.turns == 1
     assert events[-1][0] == "done"
     assert all(event != "error" for event, _data in events)
 
 
+def test_stream_request_has_no_exclude_navigation_tools_flag() -> None:
+    assert "exclude_navigation_tools" not in StreamRequest.model_fields
+
+
+def test_get_all_tool_definitions_returns_only_mcp_tools() -> None:
+    mcp_tools = [
+        {"type": "function", "function": {"name": "list_pipelines", "parameters": {}}},
+        {"type": "function", "function": {"name": "wait", "parameters": {}}},
+        {"type": "function", "function": {"name": "click", "parameters": {}}},
+        {"type": "function", "function": {"name": "search_documentation", "parameters": {}}},
+    ]
+    with patch("farna.api.routes.assistant.get_mcp_tool_definitions", return_value=mcp_tools):
+        tools = _get_all_tool_definitions()
+
+    names = [tool["function"]["name"] for tool in tools]
+    assert names == ["list_pipelines", "search_documentation"]
+    assert not set(names) & REMOVED_TOOL_NAMES
+
+
+def test_removed_tool_names_cover_navigation_and_browser_driving() -> None:
+    expected = {"get_manifest", "navigate", "go_back", "get_url", "click", "fill", "select", "press", "extract", "wait"}
+    assert expected <= REMOVED_TOOL_NAMES
+
+
+# -- removed navigation and interaction calls fail fast ------------------
+
+
 @pytest.mark.asyncio
-async def test_exclude_navigation_tools_false_keeps_include_navigation_true() -> None:
-    captured: dict[str, Any] = {}
-    backend = _Backend([])
-    events = await _run_stream(
-        exclude_navigation_tools=False,
-        backend=backend,
-        captured_tool_defs=captured,
-    )
-    assert captured.get("include_navigation") is True
-    assert backend.turns == 1
-    assert events[-1][0] == "done"
-
-
-# ── text-mode backend fallback ───────────────────────────────────────────
-
-
-# ── navigation calls resolved locally ────────────────────────────────────
-
-
-@pytest.mark.asyncio
-async def test_get_manifest_call_is_resolved_locally_as_manifest_result() -> None:
-    manifest_mock = MagicMock(
-        return_value={
-            "routes": {"/admin/pipelines": {"name": "Pipelines", "testid": "pipelines-view", "type": "page"}},
-            "elements": {"/admin/pipelines": [{"testid": "create-btn"}]},
-            "sidebar_groups": {},
-        }
-    )
+async def test_get_manifest_tool_call_fails_fast() -> None:
     backend = _Backend([_tool_call("get_manifest", "nav-1", 0)])
-    events = await _run_stream(
-        exclude_navigation_tools=False,
-        backend=backend,
-        manifest_mock=manifest_mock,
-    )
+    events, call_mcp_tool = await _run_stream(backend=backend)
 
-    tool_events = [data for event, data in events if event == "tool_call"]
-    assert len(tool_events) == 1
-    result = tool_events[0]
-    assert result["tool_name"] == "get_manifest"
-    assert result["success"] is True
-    assert result["result"]["routes"]["/admin/pipelines"]["name"] == "Pipelines"
-    assert events[-1][0] == "done"
+    assert [event for event, _data in events if event == "tool_call"] == []
+    assert events[-1][0] == "error"
+    assert "get_manifest" in events[-1][1]["detail"]
+    assert "not available" in events[-1][1]["detail"]
+    call_mcp_tool.assert_not_awaited()
+    assert backend.turns == 1
 
 
 @pytest.mark.asyncio
-async def test_get_manifest_call_with_path_returns_single_route() -> None:
-    manifest_mock = MagicMock(
-        return_value={
-            "routes": {"/admin/pipelines": {"name": "Pipelines"}},
-            "elements": {"/admin/pipelines": [{"testid": "create-btn"}]},
-            "sidebar_groups": {},
-        }
-    )
-    backend = _Backend(
-        [
-            {
-                "name": "get_manifest",
-                "args": '{"path": "/admin/pipelines"}',
-                "id": "manifest-1",
-                "index": 0,
-            }
-        ]
-    )
-    events = await _run_stream(
-        exclude_navigation_tools=True,
-        backend=backend,
-        manifest_mock=manifest_mock,
-    )
+async def test_ui_driving_tool_call_fails_fast() -> None:
+    backend = _Backend([_tool_call("click", "ui-1", 0)])
+    events, call_mcp_tool = await _run_stream(backend=backend)
+
+    assert [event for event, _data in events if event == "tool_call"] == []
+    assert events[-1][0] == "error"
+    assert "click" in events[-1][1]["detail"]
+    call_mcp_tool.assert_not_awaited()
+    assert backend.turns == 1
+
+
+@pytest.mark.asyncio
+async def test_mcp_tool_call_still_executes() -> None:
+    backend = _Backend([_tool_call("list_pipelines", "mcp-1", 0)])
+    events, call_mcp_tool = await _run_stream(backend=backend)
 
     tool_events = [data for event, data in events if event == "tool_call"]
     assert len(tool_events) == 1
-    assert tool_events[0]["result"] == {
-        "route": {"name": "Pipelines"},
-        "elements": [{"testid": "create-btn"}],
-    }
+    assert tool_events[0]["tool_name"] == "list_pipelines"
+    assert tool_events[0]["success"] is False
+    assert "MCP API key" in tool_events[0]["error"]
+    call_mcp_tool.assert_not_awaited()
     assert events[-1][0] == "done"
