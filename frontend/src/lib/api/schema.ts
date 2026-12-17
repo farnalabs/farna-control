@@ -935,6 +935,35 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/admin/feature-flags/assistant-capability": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Assistant Capability
+         * @description Return the system-wide assistant capability policy and full tier catalogue.
+         */
+        get: operations["get_assistant_capability_api_v1_admin_feature_flags_assistant_capability_get"];
+        /**
+         * Set Assistant Capability
+         * @description Set the system-wide assistant capability tier.
+         *
+         *     Validates the tier against the catalogue (422 otherwise), refuses a
+         *     non-disabled tier while the assistant is hard-disabled in this release
+         *     (409), persists the policy, invalidates every cached flag payload and
+         *     records an audit event.
+         */
+        put: operations["set_assistant_capability_api_v1_admin_feature_flags_assistant_capability_put"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/admin/feature-flags/{flag_name}": {
         parameters: {
             query?: never;
@@ -8060,6 +8089,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/me/assistant/capabilities": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Assistant Capabilities
+         * @description Return the effective assistant capability tier and derived booleans.
+         */
+        get: operations["get_assistant_capabilities_api_v1_me_assistant_capabilities_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/me/assistant/skills": {
         parameters: {
             query?: never;
@@ -13037,6 +13086,58 @@ export interface components {
             /** Compression */
             compression: string;
         };
+        /** AssistantCapabilitiesResponse */
+        AssistantCapabilitiesResponse: {
+            /** Tier */
+            tier: string;
+            /** Enabled */
+            enabled: boolean;
+            /** Capabilities */
+            capabilities: string[];
+            /** Ui Read */
+            ui_read: boolean;
+            /** Edits */
+            edits: boolean;
+        };
+        /**
+         * AssistantCapabilityResponse
+         * @description The system-wide assistant capability policy.
+         *
+         *     ``stored_tier`` is the persisted policy value; ``effective_tier`` is the
+         *     tier actually in force (``disabled`` while the Alpha hard-disable applies);
+         *     ``capabilities`` are the effective capabilities; ``tiers`` is the full
+         *     server-driven catalogue for the Features page.
+         */
+        AssistantCapabilityResponse: {
+            /** Stored Tier */
+            stored_tier: string;
+            /** Effective Tier */
+            effective_tier: string;
+            /** Hard Disabled */
+            hard_disabled: boolean;
+            /** Capabilities */
+            capabilities: string[];
+            /** Tiers */
+            tiers: components["schemas"]["AssistantCapabilityTierInfo"][];
+        };
+        /**
+         * AssistantCapabilityTierInfo
+         * @description One selectable assistant capability tier and the capabilities it grants.
+         */
+        AssistantCapabilityTierInfo: {
+            /** Value */
+            value: string;
+            /** Capabilities */
+            capabilities: string[];
+        };
+        /**
+         * AssistantCapabilityUpdateRequest
+         * @description Write body for the system-wide assistant capability tier.
+         */
+        AssistantCapabilityUpdateRequest: {
+            /** Tier */
+            tier: string;
+        };
         /** AssistantConfigResponse */
         AssistantConfigResponse: {
             /** System Prompt */
@@ -13063,6 +13164,8 @@ export interface components {
             allowed_providers?: string[];
             /** Allowed Models */
             allowed_models?: string[];
+            /** Model Backend Id */
+            model_backend_id?: string | null;
         };
         /** AssistantConfigUpdate */
         AssistantConfigUpdate: {
@@ -13081,6 +13184,8 @@ export interface components {
             allowed_providers?: string[] | null;
             /** Allowed Models */
             allowed_models?: string[] | null;
+            /** Model Backend Id */
+            model_backend_id?: string | null;
         };
         /** AssistantMessageListResponse */
         AssistantMessageListResponse: {
@@ -23981,12 +24086,6 @@ export interface components {
              * @description System prompt override.
              */
             system_prompt?: string | null;
-            /**
-             * Exclude Navigation Tools
-             * @description Exclude navigation tools (assistant-only mode).
-             * @default false
-             */
-            exclude_navigation_tools: boolean;
         };
         /** StripeWebhookResponse */
         StripeWebhookResponse: {
@@ -28213,6 +28312,72 @@ export interface operations {
                 };
                 content: {
                     "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProblemDetail"];
+                };
+            };
+        };
+    };
+    get_assistant_capability_api_v1_admin_feature_flags_assistant_capability_get: {
+        parameters: {
+            query?: {
+                _fresh?: boolean;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AssistantCapabilityResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProblemDetail"];
+                };
+            };
+        };
+    };
+    set_assistant_capability_api_v1_admin_feature_flags_assistant_capability_put: {
+        parameters: {
+            query?: {
+                _fresh?: boolean;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AssistantCapabilityUpdateRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AssistantCapabilityResponse"];
                 };
             };
             /** @description Validation Error */
@@ -42382,6 +42547,37 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["PasswordChangeResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProblemDetail"];
+                };
+            };
+        };
+    };
+    get_assistant_capabilities_api_v1_me_assistant_capabilities_get: {
+        parameters: {
+            query?: {
+                _fresh?: boolean;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AssistantCapabilitiesResponse"];
                 };
             };
             /** @description Validation Error */

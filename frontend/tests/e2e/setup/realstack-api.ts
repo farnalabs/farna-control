@@ -207,7 +207,86 @@ interface PipelineResponse {
   name: string
 }
 
+interface EnvironmentProfileSummary {
+  id: string
+  name: string
+  provider_type: string
+}
+
+interface EnvironmentProfileListResponse {
+  items?: EnvironmentProfileSummary[]
+  total?: number
+}
+
+interface EnvironmentProfileResponse {
+  id: string
+}
+
+/** Name of the shared runnable profile the real-stack journeys bind pipelines to. */
+const LOCAL_BINDING_PROFILE_NAME = 'E2E Local Binding Profile'
+
+/**
+ * Resolve the environment profile every real-stack journey binds its pipelines
+ * to. Run creation is gated at mint on a bound, capability-eligible
+ * execution-environment slot, so a pipeline with no profile is rejected (409).
+ * The always-registered `local` runtime provider is the portable binding for
+ * the manual-node journeys (they never provision a sandbox).
+ */
+async function findLocalBindingProfileId(apiBase: string, token: string): Promise<string | null> {
+  for (let page = 1; page <= 20; page++) {
+    const res = await apiFetch<EnvironmentProfileListResponse>(
+      apiBase,
+      token,
+      'GET',
+      `/api/v1/environment-profiles?page=${page}&page_size=100`,
+    )
+    if (res.status !== 200) {
+      throw new Error(`[realstack] environment profile list failed: ${res.status} ${res.text.slice(0, 300)}`)
+    }
+    const items = Array.isArray(res.body?.items) ? res.body.items : []
+    const match = items.find((profile) => profile.name === LOCAL_BINDING_PROFILE_NAME)
+    if (match) return match.id
+    const total = typeof res.body?.total === 'number' ? res.body.total : items.length
+    if (items.length < 100 || page * 100 >= total) break
+  }
+  return null
+}
+
+export async function ensureLocalBindingProfile(apiBase: string, token: string): Promise<string> {
+  const existing = await findLocalBindingProfileId(apiBase, token)
+  if (existing) return existing
+  const created = await apiFetch<EnvironmentProfileResponse>(apiBase, token, 'POST', '/api/v1/environment-profiles', {
+    name: LOCAL_BINDING_PROFILE_NAME,
+    provider_type: 'local',
+    config_json: { sandbox: { engine: 'mxc' } },
+    network_policy: 'none',
+    visibility: 'org',
+  })
+  if (created.status === 201 && created.body?.id) return created.body.id
+  if (created.status === 409) {
+    // A parallel worker created the shared profile first — reuse it.
+    const raced = await findLocalBindingProfileId(apiBase, token)
+    if (raced) return raced
+  }
+  throw new Error(`[realstack] environment profile create failed: ${created.status} ${created.text.slice(0, 300)}`)
+}
+
+export async function bindPipelineEnvironmentProfile(
+  apiBase: string,
+  token: string,
+  pipelineId: string,
+  profileId: string,
+): Promise<void> {
+  const res = await apiFetch(apiBase, token, 'PATCH', `/api/v1/pipelines/${pipelineId}`, {
+    environment_profile_id: profileId,
+  })
+  if (res.status !== 200) {
+    throw new Error(`[realstack] pipeline profile bind failed: ${res.status} ${res.text.slice(0, 300)}`)
+  }
+}
+
 export async function createPipeline(apiBase: string, token: string, name: string): Promise<PipelineRef> {
+  const profileId = await ensureLocalBindingProfile(apiBase, token)
   const res = await apiFetch<PipelineResponse>(apiBase, token, 'POST', '/api/v1/pipelines', {
     name,
     description: 'Created by the FAR-1242 real-stack e2e journeys',
@@ -215,6 +294,12 @@ export async function createPipeline(apiBase: string, token: string, name: strin
   })
   if (res.status !== 201 || !res.body?.id) {
     throw new Error(`[realstack] pipeline create failed: ${res.status} ${res.text.slice(0, 300)}`)
+  }
+  try {
+    await bindPipelineEnvironmentProfile(apiBase, token, res.body.id, profileId)
+  } catch (err) {
+    await deletePipelineBestEffort(apiBase, token, res.body.id)
+    throw err
   }
   return { id: res.body.id, name: res.body.name }
 }

@@ -119,6 +119,70 @@
         data-testid="features-save-status"
       >{{ saveMessage }}</output>
 
+      <BaseCard v-if="isSystemAdmin" class="mt-6" data-testid="assistant-capability-card">
+        <div>
+          <h2 class="text-base font-medium">{{ $t('views.AdminFeaturesView.assistant_access_title') }}</h2>
+          <p class="mt-1 text-sm text-muted-foreground">
+            {{ $t('views.AdminFeaturesView.assistant_access_description') }}
+          </p>
+        </div>
+        <p
+          v-if="assistantCapabilityLoading"
+          class="mt-3 text-sm text-muted-foreground"
+          data-testid="assistant-capability-loading"
+        >
+          {{ $t('views.AdminFeaturesView.assistant_capability_loading') }}
+        </p>
+        <ErrorAlert
+          v-else-if="assistantCapabilityError"
+          compact
+          class="mt-3"
+          :message="assistantCapabilityError"
+          :on-retry="loadAssistantCapability"
+          data-testid="assistant-capability-load-error"
+        />
+        <div v-else class="mt-3 space-y-2">
+          <label
+            for="assistant-capability-select"
+            class="block text-xs font-medium text-muted-foreground"
+          >
+            {{ $t('views.AdminFeaturesView.assistant_access_label') }}
+          </label>
+          <select
+            id="assistant-capability-select"
+            :value="assistantCapabilityTier"
+            :disabled="assistantHardDisabled || assistantCapabilitySaving"
+            class="w-full max-w-xl rounded-lg border border-input bg-background px-3 py-2 text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-ring disabled:opacity-50"
+            data-testid="assistant-capability-select"
+            @change="onAssistantCapabilityChange"
+          >
+            <option v-for="tier in assistantCapabilityTiers" :key="tier.value" :value="tier.value">
+              {{ assistantTierOptionLabel(tier.value) }}
+            </option>
+          </select>
+          <p
+            v-if="assistantHardDisabled"
+            class="text-xs text-muted-foreground"
+            data-testid="assistant-capability-hard-disabled-note"
+          >
+            {{ $t('views.AdminFeaturesView.assistant_hard_disabled_note') }}
+          </p>
+          <ErrorAlert
+            v-if="assistantCapabilitySaveError"
+            compact
+            :message="assistantCapabilitySaveError"
+            :retryable="false"
+            data-testid="assistant-capability-save-error"
+          />
+          <output
+            v-if="assistantCapabilityMessage"
+            class="block text-sm text-success-text"
+            aria-live="polite"
+            data-testid="assistant-capability-save-status"
+          >{{ assistantCapabilityMessage }}</output>
+        </div>
+      </BaseCard>
+
       <div v-if="filteredRows.length === 0" class="mt-6" data-testid="features-empty">
         <EmptyState
           :title="$t('views.AdminFeaturesView.empty')"
@@ -224,6 +288,7 @@ import {
   type FlagPositionValue,
 } from '../composables/featureEnablement'
 import { api } from '../lib/api/client'
+import type { components } from '../lib/api/schema'
 import { formatApiError } from '../lib/api/formatError'
 import { withTimeout } from '../lib/asyncUtils'
 import { usePlanStore } from '../stores/planStore'
@@ -275,6 +340,10 @@ interface DevModeResponse {
   enabled?: boolean
   source?: string
 }
+
+type AssistantCapabilityTier = components['schemas']['AssistantCapabilityTierInfo']
+type AssistantCapabilityResponse = components['schemas']['AssistantCapabilityResponse']
+type AssistantCapabilityUpdateRequest = components['schemas']['AssistantCapabilityUpdateRequest']
 
 interface FeatureRow {
   flag: PlanFlag
@@ -379,6 +448,42 @@ const devModeSaving = ref(false)
 const devModeError = ref<string | null>(null)
 const devModeTarget = ref(Boolean(planStore.devMode))
 
+// FAR-3443: system-wide assistant capability tier (system admins only).
+const assistantCapability = ref<AssistantCapabilityResponse | null>(null)
+const assistantCapabilityTier = ref('disabled')
+const assistantCapabilityLoading = ref(false)
+const assistantCapabilityError = ref<string | null>(null)
+const assistantCapabilitySaving = ref(false)
+const assistantCapabilitySaveError = ref<string | null>(null)
+const assistantCapabilityMessage = ref<string | null>(null)
+
+const ASSISTANT_TIER_LABEL_KEYS: Record<string, string> = {
+  disabled: 'views.AdminFeaturesView.assistant_tier_disabled_label',
+  chat_only: 'views.AdminFeaturesView.assistant_tier_chat_only_label',
+  ui_read: 'views.AdminFeaturesView.assistant_tier_ui_read_label',
+  full: 'views.AdminFeaturesView.assistant_tier_full_label',
+}
+
+const ASSISTANT_TIER_DESCRIPTION_KEYS: Record<string, string> = {
+  disabled: 'views.AdminFeaturesView.assistant_tier_disabled_description',
+  chat_only: 'views.AdminFeaturesView.assistant_tier_chat_only_description',
+  ui_read: 'views.AdminFeaturesView.assistant_tier_ui_read_description',
+  full: 'views.AdminFeaturesView.assistant_tier_full_description',
+}
+
+const assistantCapabilityTiers = computed<AssistantCapabilityTier[]>(() => assistantCapability.value?.tiers ?? [])
+const assistantHardDisabled = computed(() => assistantCapability.value?.hard_disabled === true)
+
+function assistantTierLabel(value: string): string {
+  const key = ASSISTANT_TIER_LABEL_KEYS[value]
+  return key ? t(key) : value
+}
+
+function assistantTierOptionLabel(value: string): string {
+  const descriptionKey = ASSISTANT_TIER_DESCRIPTION_KEYS[value]
+  const label = assistantTierLabel(value)
+  return descriptionKey ? `${label}: ${t(descriptionKey)}` : label
+}
 function resolvePosition(flag: PlanFlag, orgItem: OrgFeatureFlagItem | undefined): FlagPositionValue | null {
   const fromPlan = validFlagPosition(flag.organisation_position)
   if (fromPlan) return fromPlan
@@ -517,6 +622,7 @@ async function loadFeatures(): Promise<void> {
     })
   } finally {
     loading.value = false
+    await loadAssistantCapability()
   }
 }
 
@@ -567,6 +673,75 @@ async function onPositionChange(row: FeatureRow, event: Event): Promise<void> {
     select.value = selectedPosition(row)
   } finally {
     savingFlag.value = null
+  }
+}
+
+function applyAssistantCapability(payload: AssistantCapabilityResponse): void {
+  assistantCapability.value = {
+    ...payload,
+    tiers: Array.isArray(payload.tiers) ? payload.tiers : [],
+  }
+  const stored = typeof payload.stored_tier === 'string' ? payload.stored_tier : null
+  const effective = typeof payload.effective_tier === 'string' ? payload.effective_tier : 'disabled'
+  assistantCapabilityTier.value = stored ?? effective
+}
+
+async function loadAssistantCapability(): Promise<void> {
+  if (!isSystemAdmin.value) return
+  assistantCapabilityLoading.value = true
+  assistantCapabilityError.value = null
+  try {
+    const resp = await api.GET('/api/v1/admin/feature-flags/assistant-capability')
+    if (resp.error) {
+      assistantCapabilityError.value = t('views.AdminFeaturesView.assistant_capability_load_failed', {
+        error: formatApiError(resp.error),
+      })
+      return
+    }
+    if (resp.data) applyAssistantCapability(resp.data)
+  } catch (e: unknown) {
+    assistantCapabilityError.value = t('views.AdminFeaturesView.assistant_capability_load_failed', {
+      error: formatApiError(e),
+    })
+  } finally {
+    assistantCapabilityLoading.value = false
+  }
+}
+
+async function onAssistantCapabilityChange(event: Event): Promise<void> {
+  const select = event.target as HTMLSelectElement
+  const next = select.value
+  const previous = assistantCapabilityTier.value
+  if (!assistantCapabilityTiers.value.some((tier) => tier.value === next)) {
+    select.value = previous
+    return
+  }
+  if (assistantCapabilitySaving.value) {
+    select.value = previous
+    return
+  }
+  assistantCapabilitySaveError.value = null
+  assistantCapabilityMessage.value = null
+  assistantCapabilitySaving.value = true
+  try {
+    const update: AssistantCapabilityUpdateRequest = { tier: next }
+    const resp = await api.PUT('/api/v1/admin/feature-flags/assistant-capability', { body: update })
+    if (resp.error) {
+      assistantCapabilitySaveError.value = t('views.AdminFeaturesView.assistant_capability_save_failed', {
+        error: formatApiError(resp.error),
+      })
+      select.value = previous
+      return
+    }
+    if (resp.data) applyAssistantCapability(resp.data)
+    assistantCapabilityMessage.value = t('views.AdminFeaturesView.assistant_capability_saved')
+  } catch (e: unknown) {
+    assistantCapabilitySaveError.value = t('views.AdminFeaturesView.assistant_capability_save_failed', {
+      error: formatApiError(e),
+    })
+    select.value = previous
+  } finally {
+    assistantCapabilitySaving.value = false
   }
 }
 

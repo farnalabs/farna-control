@@ -34,15 +34,22 @@ from farna.api.dependencies import (
     resolve_audit_principal,
 )
 from farna.api.routes._org_settings import apply_org_settings_patch_or_404
+from farna.auth.dependencies import get_current_tenant_user_or_api_key
 from farna.auth.jwt import AuthenticatedPrincipal, TenantPrincipal
 from farna.core.audit_coverage import audited
 from farna.core.audit_logger import append_audit_event_isolated
 from farna.core.feature_flags import (
+    ASSISTANT_CAPABILITY_POLICY_KEY,
+    ASSISTANT_CAPABILITY_TIER_DISABLED,
+    ASSISTANT_CAPABILITY_TIERS,
     HARD_DISABLED_FLAGS,
     INTERNAL_FLAGS,
     NON_ORG_OVERRIDABLE_FLAGS,
     RETIRED_INTERNAL_FLAGS,
     FeatureFlagRegistry,
+    assistant_capability_list,
+    assistant_capability_tier_from_stored,
+    effective_assistant_capability_tier,
     feature_overrides_from_settings,
     flag_value_for_position,
     position_from_stored,
@@ -52,6 +59,7 @@ from farna.core.feature_flags import (
 )
 from farna.core.license import get_license, verify_license_key
 from farna.db.crud.organisation import get_organisation, update_org_settings_patch
+from farna.db.crud.system_config import get_config, update_config
 from farna.db.crud.tier_catalog import set_feature_flag_is_active
 from farna.db.models.organisation import SYSTEM_ORG_ID
 from farna.db.rls import set_rls_org
@@ -60,8 +68,10 @@ from farna.settings import Settings, get_settings
 _AUDIT_EVENT_FLAG_OVERRIDE_SET = "feature_flag_override_set"
 _AUDIT_EVENT_FLAG_OVERRIDE_CLEARED = "feature_flag_override_cleared"
 _AUDIT_EVENT_INSTANCE_AVAILABILITY_SET = "feature_flag_instance_availability_set"
+_AUDIT_EVENT_ASSISTANT_CAPABILITY_TIER_UPDATED = "assistant_capability_tier_updated"
 _AUDIT_LOG_KEY = "feature_flags.audit_append_failed"
 _AUDIT_LOG_KEY_INSTANCE = "feature_flags.instance_audit_append_failed"
+_AUDIT_LOG_KEY_ASSISTANT_CAPABILITY = "feature_flags.assistant_capability_audit_append_failed"
 
 _CODE_FEATURE_FLAGS_LIST_FAILED = "feature_flags.list_failed"
 _MSG_FEATURE_FLAGS_NOT_AVAILABLE = "Feature flags are not available. Run database migrations to enable this feature."
@@ -639,6 +649,164 @@ async def list_feature_flags(
                 }
             },
         )
+
+
+class AssistantCapabilityTierInfo(BaseModel):
+    """One selectable assistant capability tier and the capabilities it grants."""
+
+    value: str
+    capabilities: list[str]
+
+
+class AssistantCapabilityResponse(BaseModel):
+    """The system-wide assistant capability policy.
+
+    ``stored_tier`` is the persisted policy value; ``effective_tier`` is the
+    tier actually in force (``disabled`` while the Alpha hard-disable applies);
+    ``capabilities`` are the effective capabilities; ``tiers`` is the full
+    server-driven catalogue for the Features page.
+    """
+
+    stored_tier: str
+    effective_tier: str
+    hard_disabled: bool
+    capabilities: list[str]
+    tiers: list[AssistantCapabilityTierInfo]
+
+
+class AssistantCapabilityUpdateRequest(BaseModel):
+    """Write body for the system-wide assistant capability tier."""
+
+    tier: str
+
+
+def _assistant_hard_disabled() -> bool:
+    """Whether the Alpha hard-disable currently blocks the assistant."""
+    from farna.core import feature_flags as _ff
+
+    return "assistant" in _ff.HARD_DISABLED_FLAGS
+
+
+def _assistant_capability_response(stored_tier: str) -> AssistantCapabilityResponse:
+    """Build the response payload for a stored tier (effective tier applied)."""
+    effective = effective_assistant_capability_tier(stored_tier)
+    return AssistantCapabilityResponse(
+        stored_tier=stored_tier,
+        effective_tier=effective,
+        hard_disabled=_assistant_hard_disabled(),
+        capabilities=assistant_capability_list(effective),
+        tiers=[AssistantCapabilityTierInfo(value=tier, capabilities=assistant_capability_list(tier)) for tier in ASSISTANT_CAPABILITY_TIERS],
+    )
+
+
+async def _read_stored_assistant_tier(session: AsyncSession) -> str:
+    """Read the stored assistant capability tier from ``system_config``."""
+    async with session.begin():
+        row = await get_config(session, ASSISTANT_CAPABILITY_POLICY_KEY)
+    value = getattr(row, "value", None) if row is not None else None
+    return assistant_capability_tier_from_stored(value)
+
+
+async def _write_assistant_capability_tier(session: AsyncSession, tier: str, updated_by: uuid.UUID | None) -> None:
+    """Persist the assistant capability tier into ``system_config``."""
+    async with session.begin():
+        await update_config(
+            session,
+            key=ASSISTANT_CAPABILITY_POLICY_KEY,
+            value={"tier": tier},
+            updated_by=updated_by,
+        )
+
+
+async def _emit_assistant_capability_audit(
+    session: AsyncSession,
+    current_user: AuthenticatedPrincipal,
+    *,
+    tier: str,
+) -> None:
+    """Record an assistant capability tier change on the tamper-evident audit chain.
+
+    Fail-open like the instance-availability audit: the policy row has already
+    committed and must never roll back because the audit write failed. An
+    org-less system administrator is attributed to ``SYSTEM_ORG_ID``.
+    """
+    principal = TenantPrincipal(
+        username=current_user.username,
+        organisation_id=current_user.organisation_id or SYSTEM_ORG_ID,
+        account_id=current_user.account_id,
+        org_role=current_user.org_role or "",
+        is_system_admin=current_user.is_system_admin,
+        via_api_key=current_user.via_api_key,
+        client_kind=current_user.client_kind,
+    )
+    await append_audit_event_isolated(
+        session,
+        principal,
+        resource_type="system_config",
+        resource_id=None,
+        event_type=_AUDIT_EVENT_ASSISTANT_CAPABILITY_TIER_UPDATED,
+        payload={"tier": tier},
+        log_key=_AUDIT_LOG_KEY_ASSISTANT_CAPABILITY,
+    )
+
+
+def _require_system_admin_any_credential(
+    principal: TenantPrincipal = Depends(get_current_tenant_user_or_api_key),
+) -> TenantPrincipal:
+    if not principal.is_system_admin:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=f"Permission '{PERM_SYSTEM_CONFIG_MANAGE}' requires system admin role",
+        )
+    return principal
+
+
+# FAR-3443: static routes registered BEFORE ``/{flag_name}`` so the dynamic
+# flag-name route cannot swallow ``assistant-capability``.
+@router.get("/assistant-capability")
+@handle_db_errors("admin.feature_flags.get_assistant_capability")
+async def get_assistant_capability(
+    session: AsyncSession = Depends(get_db_session),
+    current_user: TenantPrincipal = Depends(_require_system_admin_any_credential),
+) -> AssistantCapabilityResponse:
+    """Return the system-wide assistant capability policy and full tier catalogue."""
+    stored_tier = await _read_stored_assistant_tier(session)
+    return _assistant_capability_response(stored_tier)
+
+
+@router.put(
+    "/assistant-capability",
+    dependencies=[Depends(audited("api_access_put", "org", principal_dep=resolve_audit_principal))],
+)
+@handle_db_errors("admin.feature_flags.set_assistant_capability")
+async def set_assistant_capability(
+    req: AssistantCapabilityUpdateRequest,
+    settings: Settings = Depends(get_settings),
+    session: AsyncSession = Depends(get_db_session),
+    current_user: AuthenticatedPrincipal = require_system_permission(PERM_SYSTEM_CONFIG_MANAGE),  # type: ignore[assignment]
+) -> AssistantCapabilityResponse:
+    """Set the system-wide assistant capability tier.
+
+    Validates the tier against the catalogue (422 otherwise), refuses a
+    non-disabled tier while the assistant is hard-disabled in this release
+    (409), persists the policy, invalidates every cached flag payload and
+    records an audit event.
+    """
+    tier = req.tier.strip().lower()
+    if tier not in ASSISTANT_CAPABILITY_TIERS:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail=f"Unknown assistant capability tier: {req.tier!r}. Expected one of: {', '.join(ASSISTANT_CAPABILITY_TIERS)}",
+        )
+    if tier != ASSISTANT_CAPABILITY_TIER_DISABLED and _assistant_hard_disabled():
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="The assistant is unavailable in this release and cannot be enabled.",
+        )
+    await _write_assistant_capability_tier(session, tier, current_user.account_id)
+    await _invalidate_all_flag_caches(settings)
+    await _emit_assistant_capability_audit(session, current_user, tier=tier)
+    return _assistant_capability_response(tier)
 
 
 @router.get("/{flag_name}", response_model=None)

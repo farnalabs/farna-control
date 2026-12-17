@@ -342,3 +342,21 @@ breaking change pre-alpha), as does a missing `backend.admin` or a
   all-in-one Dockerfile/supervisord/nginx config, the Caddy sample, the release
   packaging and acceptance scripts, the Helm chart, and the architecture/unit
   tests that pin them. No product code changed in this pass.
+
+## Recovery state machine model (verification)
+
+The container boot order — release-alignment report, then the pre-upgrade
+snapshot, then migrations — and its one declared exclusion are modelled and
+pinned as property S3 in
+`docs/architecture/install-upgrade-recovery-model.md`. The compose and
+supervisor entrypoints can snapshot, so a pending migration there never runs
+without a verified snapshot; the Fly `[release]` stage is the pin-named gap
+that migrates without one. Under an orchestrator an uncommitted upgrade marker
+refuses legibly (non-zero exit, failing readiness, state in the log and the
+marker) and never starts the product's own restore or rollback, so it cannot
+compete with the platform's rollback; expand and contract keeps that rollback
+safe against a migrated schema. The boot checks are pinned by
+`backend/tests/unit/launcher/test_recovery_boot_wiring.py`; the model and its
+properties are in
+`backend/tests/architecture/test_install_upgrade_recovery_model.py`. No
+production behaviour changed in this pass.
