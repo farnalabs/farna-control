@@ -121,7 +121,7 @@ const loadError = ref<string | null>(null)
 const saveError = ref<string | null>(null)
 const saveMessage = ref<string | null>(null)
 const savingFlag = ref<string | null>(null)
-const isDemo = isDemoSession()
+const isDemo = computed(() => isDemoSession())
 
 function humanize(value: string): string {
   const trimmed = value.trim()
