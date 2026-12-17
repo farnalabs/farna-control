@@ -13,7 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from farna.api.constants import MSG_THIS_FEATURE_NOT_AVAILABLE
 from farna.api.db_error_handling import handle_db_errors
-from farna.api.dependencies import get_db_session, require_feature, require_permission
+from farna.api.dependencies import get_db_session, get_plan_context_any_credential, require_feature, require_permission
 from farna.api.permission_router import permission_gated_router
 from farna.api.routes.admin_assistant import (
     SkillCreate,
@@ -23,6 +23,7 @@ from farna.api.routes.admin_assistant import (
     get_user_skill_or_404,
     get_user_skills,
 )
+from farna.api.routes.assistant import require_assistant_capability
 from farna.api.routes.auth import PasswordChangeResponse, mint_password_change_response
 from farna.auth.dependencies import get_current_tenant_user, get_current_tenant_user_or_api_key
 from farna.auth.jwt import TenantPrincipal
@@ -33,6 +34,14 @@ from farna.core.assistant.context_source_service import (
     ContextSourceResponseItem,
 )
 from farna.core.audit_coverage import audited
+from farna.core.feature_flags import (
+    ASSISTANT_CAPABILITY_CHAT,
+    ASSISTANT_CAPABILITY_EDIT,
+    ASSISTANT_CAPABILITY_UI_READ,
+    PlanContext,
+    assistant_capabilities_for_tier,
+    assistant_capability_tier_for_plan,
+)
 from farna.core.feature_visibility import (
     VISIBILITY_INHERIT,
     is_known_feature_flag,
@@ -465,10 +474,39 @@ async def change_password(
 # re-enable it).
 
 
+# FAR-3443: assistant capability tiers for the client; FAR-3441 consumes the
+# canReadUi/canEdit signals. Deliberately NOT behind require_feature("assistant"):
+# the client needs to learn the capabilities even when the assistant is
+# disabled, so this route is authenticated only.
+class AssistantCapabilitiesResponse(BaseModel):
+    tier: str
+    enabled: bool
+    capabilities: list[str]
+    ui_read: bool
+    edits: bool
+
+
+@router.get("/me/assistant/capabilities")
+@handle_db_errors("me.get_assistant_capabilities")
+async def get_assistant_capabilities(
+    plan_ctx: PlanContext = Depends(get_plan_context_any_credential),
+) -> AssistantCapabilitiesResponse:
+    """Return the effective assistant capability tier and derived booleans."""
+    tier = assistant_capability_tier_for_plan(plan_ctx)
+    capabilities = assistant_capabilities_for_tier(tier)
+    return AssistantCapabilitiesResponse(
+        tier=tier,
+        enabled=ASSISTANT_CAPABILITY_CHAT in capabilities,
+        capabilities=[capability for capability in (ASSISTANT_CAPABILITY_CHAT, ASSISTANT_CAPABILITY_UI_READ, ASSISTANT_CAPABILITY_EDIT) if capability in capabilities],
+        ui_read=ASSISTANT_CAPABILITY_UI_READ in capabilities,
+        edits=ASSISTANT_CAPABILITY_EDIT in capabilities,
+    )
+
+
 # FAR-2682: deliberate JWT-only route. User-owned content keyed on the calling
 # account; an ``mk_`` key is a machine identity with no per-user skills. Do not
 # widen this in a credential sweep.
-@router.get("/me/assistant/skills", dependencies=[require_feature("assistant")])
+@router.get("/me/assistant/skills", dependencies=[require_feature("assistant"), require_assistant_capability(ASSISTANT_CAPABILITY_CHAT)])
 @handle_db_errors("me.list_user_skills")
 async def list_user_skills(
     current_user: TenantPrincipal = Depends(get_current_tenant_user),
@@ -493,6 +531,7 @@ async def list_user_skills(
     status_code=status.HTTP_201_CREATED,
     dependencies=[
         require_feature("assistant"),
+        require_assistant_capability(ASSISTANT_CAPABILITY_CHAT),
         Depends(audited("user_skill_created", "user_skill", principal_dep=get_current_tenant_user)),
     ],
 )
@@ -531,6 +570,7 @@ async def create_user_skill(
     "/me/assistant/skills/{skill_id}",
     dependencies=[
         require_feature("assistant"),
+        require_assistant_capability(ASSISTANT_CAPABILITY_CHAT),
         Depends(audited("user_skill_updated", "user_skill", principal_dep=get_current_tenant_user)),
     ],
 )
@@ -571,6 +611,7 @@ async def update_user_skill(
     status_code=status.HTTP_204_NO_CONTENT,
     dependencies=[
         require_feature("assistant"),
+        require_assistant_capability(ASSISTANT_CAPABILITY_CHAT),
         Depends(
             audited("user_skill_deleted", "user_skill", principal_dep=get_current_tenant_user, fail_closed=True),
             scope="function",  # NOSONAR python:S930 - valid FastAPI Depends() kwarg; bundled signature is stale
@@ -606,7 +647,7 @@ class ContextSourceModeUpdate(BaseModel):
 # FAR-2682: deliberate JWT-only route. The per-user override layer is keyed on
 # the calling account; an ``mk_`` key has no per-user overrides. Do not widen
 # this in a credential sweep.
-@router.get("/me/assistant/context-sources", dependencies=[require_feature("assistant")])
+@router.get("/me/assistant/context-sources", dependencies=[require_feature("assistant"), require_assistant_capability(ASSISTANT_CAPABILITY_CHAT)])
 @handle_db_errors("me.get_user_context_sources")
 async def get_user_context_sources(
     current_user: TenantPrincipal = Depends(get_current_tenant_user),
@@ -631,6 +672,7 @@ async def get_user_context_sources(
     "/me/assistant/context-sources/{source_key}",
     dependencies=[
         require_feature("assistant"),
+        require_assistant_capability(ASSISTANT_CAPABILITY_CHAT),
         Depends(audited("user_context_source_set", "user_context_source", principal_dep=get_current_tenant_user)),
     ],
 )
@@ -667,6 +709,7 @@ async def set_user_context_source(
     status_code=status.HTTP_200_OK,
     dependencies=[
         require_feature("assistant"),
+        require_assistant_capability(ASSISTANT_CAPABILITY_CHAT),
         Depends(
             audited(
                 "user_context_sources_reset",

@@ -1678,6 +1678,11 @@ def _run_navigation_engine(ctx: dict, tool_calls: list[dict[str, Any]]) -> dict[
 
     from farna.api.routes import assistant as assistant_routes
     from farna.auth.jwt import TenantPrincipal
+    from farna.core.feature_flags import (
+        ASSISTANT_CAPABILITY_CHAT,
+        ASSISTANT_CAPABILITY_EDIT,
+        ASSISTANT_CAPABILITY_UI_READ,
+    )
 
     req = assistant_routes.StreamRequest(**_valid_stream_payload())
     stream_ctx = assistant_routes._StreamContext(
@@ -1692,6 +1697,10 @@ def _run_navigation_engine(ctx: dict, tool_calls: list[dict[str, Any]]) -> dict[
         req=req,
         settings=make_settings(),
         chat_session=MagicMock(),
+        # These scenarios exercise manifest/navigation tool resolution, so the
+        # direct context must explicitly grant the full capability set rather
+        # than relying on the fail-closed default.
+        capabilities=frozenset({ASSISTANT_CAPABILITY_CHAT, ASSISTANT_CAPABILITY_UI_READ, ASSISTANT_CAPABILITY_EDIT}),
     )
     tool_results: list[dict[str, Any]] = []
 
