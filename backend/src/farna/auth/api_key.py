@@ -808,7 +808,7 @@ async def update_api_key(
     )
     if expires_at is not None:
         # FAR-1478 / ADR 058: the 365-day service ceiling applies to EXTENSION
-        # as well as mint — otherwise any runner/operator (api_key.revoke
+        # as well as mint — otherwise any runner/operator (api_key.update
         # floor) could extend a service-owned key arbitrarily via PUT. The cap
         # reads the key OWNER's kind, not the caller's, and runs BEFORE any
         # mutation so a refusal leaves the key completely untouched.
