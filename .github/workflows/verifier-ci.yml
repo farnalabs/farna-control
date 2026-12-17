@@ -2,18 +2,20 @@
 # to main (FAR-3262).
 #
 # It calls the reusable verifier-binaries.yml workflow with NO signing
-# credentials and require_signing: false, so PR CI stays usable without any
-# secrets and an all-empty platform credential group only warns. Naming no
-# secrets here is NOT the security boundary (a same-repo pull_request workflow
-# can edit its own workflow file); the boundary is the GitHub Environment
-# `verifier-release`, which the verifier release requires an operator to create
-# restricted to the `main` branch with required reviewers (mandatory for a
-# release) and to store the seven Windows/macOS signing credentials in as
-# environment secrets. This workflow names the unprotected `verifier-ci`
-# environment, which holds no secrets, so a PR run can never reach the signing
-# credentials even if it edits this file to name the protected environment: a
-# pull_request ref is not the `main` branch, so the environment's main-branch
-# restriction refuses it.
+# credentials and require_signing: false, so an all-empty platform credential
+# group only warns and the build gate stays usable without signing secrets. The
+# workflow declares no GitHub Environment and passes no secrets, and does not
+# grant id-token: write: the reusable workflow declares no permissions of its
+# own, so it inherits this caller's contents: read only, and its Azure
+# login/signing steps are gated on the signing secret group that is empty here,
+# so they never run.
+#
+# This is NOT a secret boundary: repository secrets are readable by a same-repo
+# pull_request workflow that edits a workflow file (fork pull requests receive
+# none). The verifier release's `verifier-release` environment (verifier-release.yml)
+# is an approval gate, not a secret boundary; the release reuses the repository's
+# existing signing credentials (FAR-3448), and moving shared secrets into a
+# protected environment for every release workflow is tracked under FAR-3432.
 name: "Verifier CI"
 
 on:
@@ -56,12 +58,14 @@ jobs:
     uses: ./.github/workflows/verifier-binaries.yml
     with:
       ref: ${{ github.ref }}
-      # Unprotected environment that holds no signing secrets; the
-      # `verifier-release` environment the verifier release requires an operator
-      # to create (restricted to the main branch, with required reviewers
-      # mandatory for a release) is the only one carrying credentials and is
-      # named solely by verifier-release.yml.
-      environment: verifier-ci
+      # No signing secrets are passed. The verifier release's approval gate is
+      # the `approve` job bound to the `verifier-release` environment in
+      # verifier-release.yml, and it reuses the repository's existing signing
+      # credentials (FAR-3448).
       require_signing: false
     permissions:
+      # No id-token: write here - this workflow never signs, and the reusable
+      # workflow inherits this caller's contents: read only. The Azure
+      # login/signing steps are gated on the signing secret group, which is
+      # empty here, so they never run.
       contents: read

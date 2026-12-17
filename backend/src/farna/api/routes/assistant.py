@@ -143,13 +143,22 @@ router = permission_gated_router(
     dependencies=[require_assistant_capability(ASSISTANT_CAPABILITY_CHAT)],
 )
 
-_NAV_TOOLS: dict[str, dict[str, Any]] = {
-    "get_manifest": {
-        "description": ("Resolve Farna Control route details from the app manifest. Provide a route path to get one page's route and element details, or omit it to get the whole app map. Read-only: this does not move the user's browser."),
-        "parameters": {"path": {"type": "string", "description": "Optional route path to resolve."}},
-    },
-}
-NAV_TOOL_NAMES: frozenset[str] = frozenset(_NAV_TOOLS)
+# Removed navigation and browser-driving tool names. They are never advertised
+# to the model and a call for one is refused without being executed.
+REMOVED_TOOL_NAMES: frozenset[str] = frozenset(
+    {
+        "click",
+        "extract",
+        "fill",
+        "get_manifest",
+        "get_url",
+        "go_back",
+        "navigate",
+        "press",
+        "select",
+        "wait",
+    }
+)
 
 # ── Provider → backend class mapping ──────────────────────────────────────
 SUPPORTED_PROVIDERS: frozenset[str] = frozenset(
@@ -224,10 +233,6 @@ class StreamRequest(BaseModel):
     mcp_api_key: str | None = Field(None, description="MCP API key for tool execution.")
     page_context: str | None = Field(None, description="Current page context for Assistant's context-awareness.")
     system_prompt: str | None = Field(None, description="System prompt override.")
-    exclude_navigation_tools: bool = Field(
-        False,
-        description="Exclude navigation tools (assistant-only mode).",
-    )
 
 
 class AssistantSessionResponse(BaseModel):
@@ -475,32 +480,9 @@ async def _get_owned_session(
     return chat_session
 
 
-def _get_all_tool_definitions(include_navigation: bool = True, include_mcp: bool = True) -> list[dict[str, Any]]:
-    """Combine navigation and MCP tool definitions for the LLM's tools parameter.
-
-    FAR-3443: ``include_navigation`` is gated by the ``ui_read`` capability and
-    ``include_mcp`` by the ``edit`` capability — below those tiers the tools
-    are omitted from the model's tools parameter entirely.
-    """
-    tools: list[dict[str, Any]] = []
-    if include_navigation:
-        for name, schema in _NAV_TOOLS.items():
-            tools.append(
-                {
-                    "type": "function",
-                    "function": {
-                        "name": name,
-                        "description": schema["description"],
-                        "parameters": {
-                            "type": "object",
-                            "properties": schema["parameters"],
-                        },
-                    },
-                }
-            )
-    if include_mcp:
-        tools.extend(get_mcp_tool_definitions())
-    return tools
+def _get_all_tool_definitions() -> list[dict[str, Any]]:
+    """Return MCP tool definitions that are safe to advertise to the LLM."""
+    return [tool for tool in get_mcp_tool_definitions() if tool.get("function", {}).get("name") not in REMOVED_TOOL_NAMES]
 
 
 # ── Stream event-generator helpers ───────────────────────────────────────
@@ -632,12 +614,9 @@ async def _build_stream_tools_param(
     if not getattr(backend, "supports_tools", False):
         return None
     await build_tool_registry()
-    can_read_ui = ASSISTANT_CAPABILITY_UI_READ in ctx.capabilities
-    can_edit = ASSISTANT_CAPABILITY_EDIT in ctx.capabilities
-    return _get_all_tool_definitions(
-        include_navigation=can_read_ui and not ctx.req.exclude_navigation_tools,
-        include_mcp=can_edit,
-    )
+    if ASSISTANT_CAPABILITY_EDIT not in ctx.capabilities:
+        return []
+    return _get_all_tool_definitions()
 
 
 def _prune_context_window(messages: list[BaseMessage], context_window: int) -> int:
@@ -755,42 +734,6 @@ async def _finalise_stream_assistant_message(
         msg_id = await _add_assistant_message(ctx, full_content, None, parent_msg_id)
         await _auto_name_stream_session(ctx.db_session, ctx.session_id, ctx.req, ctx.chat_session)
     return msg_id
-
-
-async def _run_manifest_calls(
-    manifest_calls: list[dict[str, Any]],
-) -> AsyncGenerator[dict[str, Any], None]:
-    """Resolve manifest tool calls locally (read-only; never drives the browser)."""
-    from farna.core.manifest import get_manifest
-
-    manifest = get_manifest()
-    for tool_call in manifest_calls:
-        path = tool_call["args"].get("path")
-        if path:
-            result = {
-                "route": manifest.get("routes", {}).get(path),
-                "elements": manifest.get("elements", {}).get(path, []),
-            }
-        else:
-            result = {
-                "routes": {
-                    route: {
-                        "name": data.get("name"),
-                        "testid": data.get("testid"),
-                        "type": data.get("type"),
-                        "sidebar_group": data.get("sidebar_group"),
-                    }
-                    for route, data in manifest.get("routes", {}).items()
-                },
-                "elements": manifest.get("elements", {}),
-                "sidebar_groups": manifest.get("sidebar_groups", {}),
-            }
-        yield {
-            "tool_call_id": tool_call["id"],
-            "tool_name": tool_call["name"],
-            "success": True,
-            "result": result,
-        }
 
 
 async def _run_mcp_tool_calls(
@@ -1379,36 +1322,24 @@ async def _stream_tool_events(
     ctx: _StreamContext,
     tool_results: list[dict[str, Any]],
 ) -> AsyncGenerator[str, None]:
-    """Execute navigation and MCP tool calls, yielding SSE events.
+    """Execute MCP tool calls, refusing removed navigation/UI-driving tools and enforcing capability tiers.
 
-    FAR-3443: capability tiers are enforced here server-side too. Navigation
-    tool calls require ``ui_read`` and MCP tool calls require ``edit``; a call
-    emitted below its tier is refused with a denied ``tool_call`` event (and a
-    failed tool result so the conversation remains well-formed for the next
-    turn).
+    FAR-3443: MCP tool calls require the ``edit`` capability. Removed
+    navigation and UI-driving tools are refused fail-fast (HTTP 400) before
+    the capability check because they are never advertised to the model.
     """
-    navigation_calls = [tc for tc in tool_calls if tc["name"] in NAV_TOOL_NAMES]
-    mcp_calls = [tc for tc in tool_calls if tc["name"] not in NAV_TOOL_NAMES]
-    if ASSISTANT_CAPABILITY_UI_READ in ctx.capabilities:
-        async for tr in _run_manifest_calls(navigation_calls):
-            tool_results.append(tr)
-            yield _sse_tool_call_event(tr)
-    else:
-        for tc in navigation_calls:
-            denied = {
-                "tool_call_id": tc["id"],
-                "tool_name": tc["name"],
-                "success": False,
-                "error": "Assistant UI reading is not enabled at the current capability tier",
-            }
-            tool_results.append(denied)
-            yield _sse_tool_call_event(denied)
+    for tool_call in tool_calls:
+        if tool_call["name"] in REMOVED_TOOL_NAMES:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"Tool '{tool_call['name']}' is not available: the assistant cannot navigate or interact with the UI.",
+            )
     if ASSISTANT_CAPABILITY_EDIT in ctx.capabilities:
-        async for tr in _run_mcp_tool_calls(mcp_calls, ctx.req, ctx.mcp_base_url):
+        async for tr in _run_mcp_tool_calls(tool_calls, ctx.req, ctx.mcp_base_url):
             tool_results.append(tr)
             yield _sse_tool_call_event(tr)
     else:
-        for tc in mcp_calls:
+        for tc in tool_calls:
             denied = {
                 "tool_call_id": tc["id"],
                 "tool_name": tc["name"],
@@ -1586,7 +1517,6 @@ async def stream_chat(
         extra={
             "org_id": str(principal.organisation_id),
             "session_id": session_id_str,
-            "exclude_navigation_tools": req.exclude_navigation_tools,
         },
     )
 

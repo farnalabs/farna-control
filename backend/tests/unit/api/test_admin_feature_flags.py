@@ -37,7 +37,7 @@ from farna.api.routes.admin_feature_flags import (
     _resolve_tier,
     _write_instance_availability,
 )
-from farna.auth.dependencies import get_current_user
+from farna.auth.dependencies import get_current_tenant_user_or_api_key, get_current_user
 from farna.auth.jwt import AuthenticatedPrincipal
 from farna.core.feature_flags import (
     FLAG_SOURCE_INSTANCE,
@@ -226,6 +226,13 @@ def non_sys_admin_client() -> Generator[TestClient, None, None]:
     app.dependency_overrides[get_db_session] = lambda: MagicMock()
     app.dependency_overrides[_get_engine] = lambda: MagicMock()
     app.dependency_overrides[get_current_user] = lambda: AuthenticatedPrincipal(
+        username="testuser",
+        organisation_id="00000000-0000-0000-0000-000000000001",
+        account_id="00000000-0000-0000-0000-000000000002",
+        org_role="admin",
+        is_system_admin=False,
+    )
+    app.dependency_overrides[get_current_tenant_user_or_api_key] = lambda: AuthenticatedPrincipal(
         username="testuser",
         organisation_id="00000000-0000-0000-0000-000000000001",
         account_id="00000000-0000-0000-0000-000000000002",
@@ -2877,6 +2884,13 @@ def capability_client() -> Generator[tuple[TestClient, AsyncMock], None, None]:
     app.dependency_overrides[get_db_session] = override_session
     app.dependency_overrides[_get_engine] = lambda: MagicMock()
     app.dependency_overrides[get_current_user] = lambda: AuthenticatedPrincipal(
+        username="testuser",
+        organisation_id="00000000-0000-0000-0000-000000000001",
+        account_id="00000000-0000-0000-0000-000000000002",
+        org_role="admin",
+        is_system_admin=True,
+    )
+    app.dependency_overrides[get_current_tenant_user_or_api_key] = lambda: AuthenticatedPrincipal(
         username="testuser",
         organisation_id="00000000-0000-0000-0000-000000000001",
         account_id="00000000-0000-0000-0000-000000000002",
