@@ -2039,8 +2039,8 @@ async def test_far844_exc_path_streaming_writer_finalize_emits_pointer(tmp_path)
     the streaming writer (created during drain) is finalised and its pointer is
     attached as _exc_stdout_artifact rather than falling through to the
     one-shot fallback."""
-    import farna.core.pipeline_engine.node_runner as _nr
     from farna.core.artifacts.store import LocalArtifactStore
+    from farna.core.pipeline_engine.sandbox_agent import interpretation as sandbox_interpretation
 
     store = LocalArtifactStore(tmp_path)
     cap = 2048  # small retention cap so over-cap stdout triggers the exc path
@@ -2060,7 +2060,7 @@ async def test_far844_exc_path_streaming_writer_finalize_emits_pointer(tmp_path)
         patch("e2b.AsyncSandbox.create", new=AsyncMock(return_value=sandbox)),
         patch("farna.core.pipeline_engine.node_runner._MAX_ARTIFACT_LOG", new=cap),
         patch("farna.core.artifacts.store.get_store", return_value=store),
-        patch.object(_nr, "_is_sandbox_session_lost_echo", _boom),
+        patch.object(sandbox_interpretation, "_is_sandbox_session_lost_echo", _boom),
     ):
         result = await fn(_run_state())
 
@@ -2160,9 +2160,9 @@ async def test_far844_exc_finalize_and_teardown_cleanup_failure_logs(tmp_path):
     failure (``sandbox_agent.streaming_writer_finalize_failed``) and the later
     teardown cleanup failure (``sandbox_agent.streaming_writer_cleanup_failed``)
     are both logged and do not crash the run."""
-    import farna.core.pipeline_engine.node_runner as _nr
     from farna.core.artifacts.store import LocalArtifactStore
     from farna.core.artifacts.streaming import StreamingArtifactWriter
+    from farna.core.pipeline_engine.sandbox_agent import interpretation as sandbox_interpretation
 
     cap = 2048
     log_content = "z" * 700_000
@@ -2177,7 +2177,7 @@ async def test_far844_exc_finalize_and_teardown_cleanup_failure_logs(tmp_path):
         patch("e2b.AsyncSandbox.create", new=AsyncMock(return_value=sandbox)),
         patch("farna.core.pipeline_engine.node_runner._MAX_ARTIFACT_LOG", new=cap),
         patch("farna.core.artifacts.store.get_store", return_value=LocalArtifactStore(tmp_path)),
-        patch.object(_nr, "_is_sandbox_session_lost_echo", _boom),
+        patch.object(sandbox_interpretation, "_is_sandbox_session_lost_echo", _boom),
         patch.object(StreamingArtifactWriter, "finalize", side_effect=RuntimeError("boom-finalize")),
         patch.object(StreamingArtifactWriter, "cleanup", side_effect=RuntimeError("boom-cleanup")),
     ):
@@ -2238,8 +2238,8 @@ async def test_far879_exc_path_over_cap_stderr_emits_pointer(tmp_path):
     """FAR-879 / FAR-1315 coverage: on the generic exception path with over-cap
     stderr, the stderr artifact pointer is persisted — the stderr parity of the
     stdout exception-path arm."""
-    import farna.core.pipeline_engine.node_runner as _nr
     from farna.core.artifacts.store import LocalArtifactStore
+    from farna.core.pipeline_engine.sandbox_agent import interpretation as sandbox_interpretation
 
     store = LocalArtifactStore(tmp_path)
     cap = 2048
@@ -2257,7 +2257,7 @@ async def test_far879_exc_path_over_cap_stderr_emits_pointer(tmp_path):
         patch("e2b.AsyncSandbox.create", new=AsyncMock(return_value=sandbox)),
         patch("farna.core.pipeline_engine.node_runner._MAX_ARTIFACT_LOG", new=cap),
         patch("farna.core.artifacts.store.get_store", return_value=store),
-        patch.object(_nr, "_is_sandbox_session_lost_echo", _boom),
+        patch.object(sandbox_interpretation, "_is_sandbox_session_lost_echo", _boom),
     ):
         result = await fn(_run_state())
 
