@@ -289,6 +289,50 @@ describe('FirstRunWizardModal - driven phase branches', () => {
     wrapper.unmount()
   })
 
+  it('re-checks the runner from the result gate and offers the sandbox step once it reports ready', async () => {
+    let runnerReadiness: Record<string, unknown> = {
+      state: 'unknown',
+      runner: null,
+      reason: null,
+      fix: null,
+      required_for_first_run: false,
+    }
+    let firstRunReads = 0
+    getMock.mockImplementation(async (url: string) => {
+      if (url === '/api/v1/onboarding/first-run') {
+        firstRunReads += 1
+        return { data: readyReadiness({ runner_readiness: runnerReadiness }), error: undefined }
+      }
+      if (url === '/api/v1/model-backends/presets') return { data: { items: [], base_url_providers: [] }, error: undefined }
+      if (url === '/api/v1/model-backends') return { data: { total: 0, items: [] }, error: undefined }
+      return { data: null, error: undefined }
+    })
+    postMock.mockResolvedValue({ data: null, error: undefined })
+
+    const wrapper = mountShell()
+    await settle(5)
+    await click('first-run-wizard-run')
+    await settle(3)
+
+    expect(el('[data-testid="first-run-wizard-runner-gate-status"]').textContent).toContain('not verified yet')
+    expect(maybeEl('[data-testid="first-run-wizard-runner-gate-sandbox-run"]')).toBeNull()
+
+    runnerReadiness = {
+      state: 'ready',
+      runner: 'bundled-runner',
+      reason: null,
+      fix: null,
+      required_for_first_run: false,
+    }
+    await click('first-run-wizard-runner-gate-recheck')
+    await settle(6)
+
+    expect(firstRunReads).toBe(2)
+    expect(el('[data-testid="first-run-wizard-runner-gate-status"]').textContent).toContain('bundled-runner')
+    expect(el('[data-testid="first-run-wizard-runner-gate-sandbox-run"]')).toBeTruthy()
+    wrapper.unmount()
+  })
+
   it('renders the action screen while readiness is not loaded yet when forced open', async () => {
     let resolveReadiness!: (value: unknown) => void
     const pending = new Promise((resolve) => {
