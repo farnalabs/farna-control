@@ -259,30 +259,14 @@ jobs:
         run: |
           set -euo pipefail
           printf 'build tools: runner_arch=%s target_arch=%s\n' "$(uname -m)" "$MACOS_ARCH"
-          # Intel macOS is a Homebrew Tier-3 configuration: Homebrew no longer
-          # builds bottles for x86_64 Darwin, so `brew install` on this runner
-          # either fails at the bottle fetch or falls back to an unbounded source
-          # build. The Intel job therefore never calls Homebrew: it installs the
-          # pinned, SHA-256-verified upstream ShellCheck release instead, so the
-          # Intel installer cannot deterministically fail on an upstream
-          # withdrawal (FAR-2479, FAR-2486). arm64 keeps the Homebrew path
-          # unchanged.
-          if [[ "$MACOS_ARCH" == x86_64 ]]; then
-            printf '::notice::Intel (x86_64) macOS is a Homebrew Tier-3 configuration with no bottles; installing a pinned, SHA-256-verified ShellCheck release instead of using Homebrew (FAR-2486).\n'
-            SHELLCHECK_BIN_DIR="$RUNNER_TEMP/shellcheck-bin"
-            bash scripts/macos/install-pinned-shellcheck.sh "$MACOS_ARCH" "$SHELLCHECK_BIN_DIR"
-            printf '%s\n' "$SHELLCHECK_BIN_DIR" >> "$GITHUB_PATH"
-            export PATH="$SHELLCHECK_BIN_DIR:$PATH"
-          else
-            if ! brew update; then
-              printf '::error::brew update failed on %s macOS (see the brew output above).\n' "$MACOS_ARCH" >&2
-              exit 1
-            fi
-            if ! brew install shellcheck; then
-              printf '::error::Homebrew could not install shellcheck on %s macOS (see the brew output above).\n' "$MACOS_ARCH" >&2
-              exit 1
-            fi
-          fi
+          # Use the repository's pinned, SHA-256-verified ShellCheck release on
+          # BOTH architectures. This keeps the contract-only dry-run and the
+          # native rehearsal on the same tool version, avoids Homebrew drift,
+          # and makes a missing or withdrawn tool a hard failure (FAR-2486).
+          SHELLCHECK_BIN_DIR="$RUNNER_TEMP/shellcheck-bin"
+          bash scripts/macos/install-pinned-shellcheck.sh "$MACOS_ARCH" "$SHELLCHECK_BIN_DIR"
+          printf '%s\n' "$SHELLCHECK_BIN_DIR" >> "$GITHUB_PATH"
+          export PATH="$SHELLCHECK_BIN_DIR:$PATH"
           command -v shellcheck >/dev/null 2>&1 || {
             printf '::error::shellcheck is not on PATH after installation (arch=%s)\n' "$MACOS_ARCH" >&2
             exit 1
