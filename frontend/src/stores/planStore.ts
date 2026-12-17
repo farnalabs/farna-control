@@ -59,6 +59,7 @@ interface PlanPayload {
   dev_mode?: boolean;
   flags: Array<{
     name: string;
+    description: string;
     currently_active: boolean;
     source?: string;
     organisation_position?: string | null;
@@ -264,6 +265,9 @@ export const usePlanStore = defineStore("plan", () => {
   // Available (allowed but not in the sidebar unless the person shows it)
   // without a second request.
   const organisationPositions = ref<Record<string, FlagPositionValue | null>>({});
+  // FAR-3451: each flag's human description from the same plan payload, used by
+  // the personal Features page as its "one line of what you get".
+  const featureDescriptions = ref<Record<string, string>>({});
   // FAR-2665: the commercial grant set, read from the SAME plan payload as the
   // tier and flags. Deliberately NOT persisted to the flag cache (that cache is
   // a first-paint boolean map); an entitlement-gated item stays hidden until the
@@ -477,8 +481,10 @@ export const usePlanStore = defineStore("plan", () => {
       // a flag the new payload did not resolve.
       const sources: Record<string, FeatureFlagSource> = {};
       const positions: Record<string, FlagPositionValue | null> = {};
+      const descriptions: Record<string, string> = {};
       for (const flag of res.data.flags) {
         map[flag.name] = flag.currently_active;
+        descriptions[flag.name] = flag.description;
         if (isFlagSource(flag.source)) {
           sources[flag.name] = flag.source;
         }
@@ -487,6 +493,7 @@ export const usePlanStore = defineStore("plan", () => {
       features.value = map;
       flagSourceByName.value = sources;
       organisationPositions.value = positions;
+      featureDescriptions.value = descriptions;
       entitlements.value = res.data.entitlements ?? [];
       flagsSource.value = "server";
       loaded.value = true;
@@ -779,6 +786,7 @@ export const usePlanStore = defineStore("plan", () => {
     featureState,
     resolveFeatureFlag,
     organisationPositions,
+    featureDescriptions,
     getTierLabel,
     isAtMinimumTier,
     entitlements,
