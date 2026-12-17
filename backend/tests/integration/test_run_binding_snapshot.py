@@ -9,7 +9,6 @@ for both the model endpoint and the execution-environment binding.
 from __future__ import annotations
 
 import json
-import os
 import uuid
 from typing import Any
 
@@ -200,41 +199,32 @@ async def _create_minted_run(
     snapshot_id: uuid.UUID,
     *,
     input_payload: dict[str, Any],
+    monkeypatch: pytest.MonkeyPatch,
     provider_type: str | None = None,
 ) -> uuid.UUID:
-    previous_e2b_key = os.environ.get("FARNA_CONTROL_E2B_API_KEY")
-    previous_docker_host = os.environ.get("FARNA_CONTROL_DOCKER_HOST")
-    if provider_type == "e2b":
-        os.environ["FARNA_CONTROL_E2B_API_KEY"] = "integration-e2b-key"
-    elif provider_type == "local_docker":
-        os.environ["FARNA_CONTROL_DOCKER_HOST"] = "unix:///var/run/docker.sock"
-    try:
-        factory = async_sessionmaker(engine, expire_on_commit=False)
-        async with factory() as session, session.begin():
-            await set_rls_org(session, org_id)
-            from farna.db.rls import set_rls_execution_context
+    if provider_type == "local_docker":
+        monkeypatch.setenv("FARNA_CONTROL_DOCKER_HOST", "unix:///var/run/docker.sock")
+        monkeypatch.delenv("FARNA_CONTROL_E2B_API_KEY", raising=False)
+    else:
+        monkeypatch.setenv("FARNA_CONTROL_E2B_API_KEY", "integration-e2b-key")
+        monkeypatch.delenv("FARNA_CONTROL_DOCKER_HOST", raising=False)
+    factory = async_sessionmaker(engine, expire_on_commit=False)
+    async with factory() as session, session.begin():
+        await set_rls_org(session, org_id)
+        from farna.db.rls import set_rls_execution_context
 
-            await set_rls_execution_context(session)
-            run = await create_run(
-                session,
-                org_id=org_id,
-                pipeline_id=pipeline_id,
-                snapshot_id=snapshot_id,
-                trigger_type="manual",
-                input_payload=input_payload,
-                account_id=account_id,
-            )
-            assert isinstance(run.id, uuid.UUID)
-            return run.id
-    finally:
-        if previous_e2b_key is None:
-            os.environ.pop("FARNA_CONTROL_E2B_API_KEY", None)
-        else:
-            os.environ["FARNA_CONTROL_E2B_API_KEY"] = previous_e2b_key
-        if previous_docker_host is None:
-            os.environ.pop("FARNA_CONTROL_DOCKER_HOST", None)
-        else:
-            os.environ["FARNA_CONTROL_DOCKER_HOST"] = previous_docker_host
+        await set_rls_execution_context(session)
+        run = await create_run(
+            session,
+            org_id=org_id,
+            pipeline_id=pipeline_id,
+            snapshot_id=snapshot_id,
+            trigger_type="manual",
+            input_payload=input_payload,
+            account_id=account_id,
+        )
+        assert isinstance(run.id, uuid.UUID)
+        return run.id
 
 
 async def _cleanup(
@@ -256,7 +246,10 @@ async def _cleanup(
             await conn.execute(text("DELETE FROM model_backends WHERE id = :id"), {"id": str(backend_id)})
 
 
-async def test_base_cell_run_snapshots_every_slot_and_rejects_update(db_engine: AsyncEngine) -> None:
+async def test_base_cell_run_snapshots_every_slot_and_rejects_update(
+    db_engine: AsyncEngine,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     org_id, account_id = await _seed_org_account(db_engine)
     pipeline_id, profile_id = await _seed_pipeline_and_profile(db_engine, org_id, account_id, provider_type="e2b")
     backend_id = await _seed_model_backend(
@@ -296,6 +289,7 @@ async def test_base_cell_run_snapshots_every_slot_and_rejects_update(db_engine: 
             pipeline_id,
             snapshot_id,
             input_payload={},
+            monkeypatch=monkeypatch,
             provider_type="e2b",
         )
         factory = async_sessionmaker(db_engine, expire_on_commit=False)
@@ -434,6 +428,7 @@ async def test_paused_run_resume_uses_frozen_model_identity_after_live_change(
         pipeline_id,
         snapshot_id,
         input_payload={"name": "World"},
+        monkeypatch=monkeypatch,
     )
     added_backend_id: uuid.UUID | None = None
     try:
@@ -521,6 +516,7 @@ async def test_paused_run_resume_sandbox_dispatch_uses_frozen_profile_after_live
         pipeline_id,
         snapshot_id,
         input_payload={},
+        monkeypatch=monkeypatch,
         provider_type="local_docker",
     )
     try:
@@ -560,6 +556,7 @@ async def test_paused_run_resume_sandbox_dispatch_uses_frozen_profile_after_live
 
 async def test_paused_run_conformance_uses_frozen_snapshot_after_live_profile_changes(
     db_engine: AsyncEngine,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Live environment-profile changes after mint do not alter conformance decisions."""
     from farna.core.eval_engine import EvalDefinition, EvalType
@@ -588,6 +585,7 @@ async def test_paused_run_conformance_uses_frozen_snapshot_after_live_profile_ch
         pipeline_id,
         snapshot_id,
         input_payload={},
+        monkeypatch=monkeypatch,
         provider_type="e2b",
     )
 
@@ -661,6 +659,7 @@ async def test_paused_run_conformance_uses_frozen_snapshot_after_live_profile_ch
 
 async def test_schema_contract_provider_reads_frozen_backend_after_live_change(
     db_engine: AsyncEngine,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """The schema-contract provider comes from the minted snapshot after a live backend change."""
     from farna.binding_snapshot import ensure_run_binding_snapshot_in_session, set_run_binding_snapshot
@@ -694,6 +693,7 @@ async def test_schema_contract_provider_reads_frozen_backend_after_live_change(
         pipeline_id,
         snapshot_id,
         input_payload={},
+        monkeypatch=monkeypatch,
     )
     factory = async_sessionmaker(db_engine, expire_on_commit=False)
     try:
@@ -723,7 +723,10 @@ async def test_schema_contract_provider_reads_frozen_backend_after_live_change(
         await _cleanup(db_engine, org_id, account_id, pipeline_id, snapshot_id, profile_id, backend_id)
 
 
-async def test_run_snapshot_freezes_model_judge_backend_for_hub(db_engine: AsyncEngine) -> None:
+async def test_run_snapshot_freezes_model_judge_backend_for_hub(
+    db_engine: AsyncEngine,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """A distinct model-judge backend used by an eval is frozen and registered in the hub."""
     org_id, account_id = await _seed_org_account(db_engine)
     pipeline_id, profile_id = await _seed_pipeline_and_profile(db_engine, org_id, account_id, provider_type=None)
@@ -768,6 +771,7 @@ async def test_run_snapshot_freezes_model_judge_backend_for_hub(db_engine: Async
         pipeline_id,
         snapshot_id,
         input_payload={},
+        monkeypatch=monkeypatch,
     )
     hub = None
     try:
@@ -790,6 +794,7 @@ async def test_run_snapshot_freezes_model_judge_backend_for_hub(db_engine: Async
 async def test_paused_run_resume_fails_closed_when_frozen_model_backend_is_disabled(
     db_engine: AsyncEngine,
     migrated_db_url: str,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Operator deactivation blocks a minted paused run at resume validation."""
     org_id, account_id = await _seed_org_account(db_engine)
@@ -820,6 +825,7 @@ async def test_paused_run_resume_fails_closed_when_frozen_model_backend_is_disab
         pipeline_id,
         snapshot_id,
         input_payload={"name": "World"},
+        monkeypatch=monkeypatch,
     )
     try:
         claim_token = await pe.claim_run_async(db_engine, str(run_id), str(org_id))
@@ -964,6 +970,7 @@ async def test_paused_run_runner_bindings_use_frozen_facts_after_live_profile_de
         pipeline_id,
         snapshot_id,
         input_payload={},
+        monkeypatch=monkeypatch,
     )
     recorded_builds: list[tuple[str, str]] = []
     original_build = model_backend_hub._build_backend
