@@ -584,7 +584,7 @@ async def validate_api_key(
 def enforce_api_key_owner_authorization(
     key: OrgApiKey,
     *,
-    actor_account_id: uuid.UUID,
+    actor_account_id: uuid.UUID | None,
     actor_role: str,
 ) -> None:
     """Allow user-key lifecycle changes only to the owner or an admin override.
@@ -643,11 +643,11 @@ async def revoke_api_key(
     if key is None:
         _log.info("api_key.revoke_not_found", extra={"key_id": str(key_id), "org_id": str(org_id)})
         return None
-    if actor_account_id is not None and actor_role is not None:
+    if actor_account_id is not None or actor_role is not None:
         enforce_api_key_owner_authorization(
             key,
             actor_account_id=actor_account_id,
-            actor_role=actor_role,
+            actor_role=actor_role or "",
         )
     key.revoked_at = datetime.now(UTC)
     await session.flush()
@@ -787,11 +787,11 @@ async def update_api_key(
     if key is None:
         _log.info("api_key.update_not_found", extra={"key_id": str(key_id), "org_id": str(org_id)})
         return None
-    if actor_account_id is not None and actor_role is not None:
+    if actor_account_id is not None or actor_role is not None:
         enforce_api_key_owner_authorization(
             key,
             actor_account_id=actor_account_id,
-            actor_role=actor_role,
+            actor_role=actor_role or "",
         )
     if expires_at is not None:
         # FAR-1478 / ADR 058: the 365-day service ceiling applies to EXTENSION

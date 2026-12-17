@@ -543,6 +543,47 @@ async def test_revoke_api_key_denies_other_owner_before_mutation() -> None:
     session.flush.assert_not_awaited()
 
 
+def test_enforce_api_key_owner_authorization_ignores_authz_kill_switch() -> None:
+    from farna.auth.permissions import reset_authz_enforce, set_authz_enforce
+
+    key = MagicMock()
+    key.scope = "user"
+    key.account_id = uuid.uuid4()
+    token = set_authz_enforce(False)
+    try:
+        with pytest.raises(ApiKeyOwnerAuthorizationError):
+            enforce_api_key_owner_authorization(
+                key,
+                actor_account_id=uuid.uuid4(),
+                actor_role="operator",
+            )
+    finally:
+        reset_authz_enforce(token)
+
+
+@pytest.mark.parametrize("method", ["update", "revoke"])
+@pytest.mark.asyncio
+async def test_partial_actor_context_fails_closed(method: str) -> None:
+    """A future caller passing only one actor field must not skip the guard."""
+    key = MagicMock()
+    key.scope = "user"
+    key.account_id = uuid.uuid4()
+    key.revoked_at = None
+    key.name = "Original"
+    key.role = "operator"
+    result = MagicMock()
+    result.scalar_one_or_none.return_value = key
+    session = AsyncMock()
+    session.execute = AsyncMock(return_value=result)
+    session.flush = AsyncMock()
+    kwargs = {"actor_account_id": uuid.uuid4()} if method == "update" else {"actor_role": "operator"}
+    call = update_api_key if method == "update" else revoke_api_key
+    with pytest.raises(ApiKeyOwnerAuthorizationError):
+        await call(session, uuid.uuid4(), uuid.uuid4(), **kwargs)
+    assert key.revoked_at is None
+    session.flush.assert_not_awaited()
+
+
 # ---------------------------------------------------------------------------
 # update_api_key
 # ---------------------------------------------------------------------------
