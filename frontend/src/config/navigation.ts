@@ -548,6 +548,15 @@ export function resolveRouteFeatureFlag(
   return typeof metaFlag === 'string' && metaFlag.length > 0 ? metaFlag : null
 }
 
+function isItemFlagAllowed(item: NavItem, ctx: NavVisibilityContext): boolean {
+  const flag = item.requiredFeatureFlag
+  if (!flag) return true
+  if (!ctx.tierInfoLoaded) return false
+  if (!ctx.isFeatureEnabled(flag)) return false
+  const isVisibleInSidebar = ctx.isFeatureVisibleInSidebar
+  return isVisibleInSidebar === undefined || isVisibleInSidebar(flag)
+}
+
 export function isNavItemVisible(item: NavItem, ctx: NavVisibilityContext): boolean {
   // FAR-1796: an item-level system-admin gate hides the item from non-system-
   // admins even inside a visible group. Checked FIRST so the early-true return
@@ -570,14 +579,7 @@ export function isNavItemVisible(item: NavItem, ctx: NavVisibilityContext): bool
   // FAR-656: flag-gated items stay hidden until the plan fetch resolves, and
   // are filtered out entirely while their flag is disabled — the router guard
   // enforces the same flag on the route itself.
-  if (item.requiredFeatureFlag && !ctx.tierInfoLoaded) return false
-  if (item.requiredFeatureFlag && !ctx.isFeatureEnabled(item.requiredFeatureFlag)) return false
-  if (
-    item.requiredFeatureFlag
-    && ctx.isFeatureVisibleInSidebar
-    && !ctx.isFeatureVisibleInSidebar(item.requiredFeatureFlag)
-  )
-    return false
+  if (!isItemFlagAllowed(item, ctx)) return false
   if (item.requiredEntitlement && !ctx.planLoaded) return false
   return canSeeItem(
     item,
