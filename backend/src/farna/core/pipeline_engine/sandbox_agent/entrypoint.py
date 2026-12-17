@@ -934,6 +934,19 @@ async def _resolve_sandbox_git_content_config(config: _SandboxNodeConfig) -> _Sa
     )
 
 
+def _legacy_node_runner_seam(name: str, default: Any) -> Any:
+    """Resolve a legacy ``node_runner`` test seam after the extraction.
+
+    ``node_runner`` re-exports these names for compatibility, and existing
+    callers/tests patch those re-exports.  The implementation now lives here,
+    so look up a patched compatibility binding at call time without importing
+    ``node_runner`` during module initialisation (which would create a cycle).
+    """
+    from farna.core.pipeline_engine import node_runner
+
+    return getattr(node_runner, name, default)
+
+
 async def _retain_cancellation_evidence(  # NOSONAR S3776 - one cancellation-evidence step; the deliberate nested CancelledError handlers + uncancel calls are a single documented contract
     _state: _SandboxDispatchState,
     *,
@@ -981,9 +994,12 @@ async def _retain_cancellation_evidence(  # NOSONAR S3776 - one cancellation-evi
         # shielded drain must never be re-started by the grace look (that
         # duplicated bytes and their step_finish costs on the same
         # _drain_offset); the second look joins the in-flight task instead.
-        _final_drain = _BoundedFinalDrain(
+        _final_drain = _legacy_node_runner_seam("_BoundedFinalDrain", _BoundedFinalDrain)(
             _drain_fn,
-            timeout=_IDEMPOTENCY_GATE_CANCEL_PERSIST_TIMEOUT,
+            timeout=_legacy_node_runner_seam(
+                "_IDEMPOTENCY_GATE_CANCEL_PERSIST_TIMEOUT",
+                _IDEMPOTENCY_GATE_CANCEL_PERSIST_TIMEOUT,
+            ),
             log_context={"node_id": node_id, "run_id": run_id},
         )
 
@@ -1031,7 +1047,10 @@ async def _retain_cancellation_evidence(  # NOSONAR S3776 - one cancellation-evi
                         borrowed_provider=_dispatch_provider,
                     )
                 ),
-                timeout=_IDEMPOTENCY_GATE_CANCEL_PERSIST_TIMEOUT,
+                timeout=_legacy_node_runner_seam(
+                    "_IDEMPOTENCY_GATE_CANCEL_PERSIST_TIMEOUT",
+                    _IDEMPOTENCY_GATE_CANCEL_PERSIST_TIMEOUT,
+                ),
             )
         # Nested cancellation is deliberate — the triage marker must
         # still be written; the caller re-raises the original
@@ -1080,7 +1099,10 @@ async def _retain_cancellation_evidence(  # NOSONAR S3776 - one cancellation-evi
         if _cancel_sentinel_hit:
             _cancel_marker["delivery_done"] = True
         try:
-            await _sandbox_cancel_retention_persist(
+            await _legacy_node_runner_seam(
+                "_sandbox_cancel_retention_persist",
+                _sandbox_cancel_retention_persist,
+            )(
                 session_factory=session_factory,
                 run_id=run_id,
                 org_id=org_id,
@@ -1091,7 +1113,10 @@ async def _retain_cancellation_evidence(  # NOSONAR S3776 - one cancellation-evi
                 # must not overwrite the attempt's real marker. The marker
                 # payload keeps the real attempt_key/node_id (evidence
                 # attribution); only the ROW identity moves.
-                attempt_key=_cancel_triage_attempt_key(run_id, node_id, attempt_key),
+                attempt_key=_legacy_node_runner_seam(
+                    "_cancel_triage_attempt_key",
+                    _cancel_triage_attempt_key,
+                )(run_id, node_id, attempt_key),
                 marker=_cancel_marker,
             )
         # Nested cancellation here is deliberate — idempotency-gate cleanup

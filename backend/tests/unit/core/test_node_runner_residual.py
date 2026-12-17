@@ -3522,12 +3522,14 @@ async def test_sandbox_cancellation_triage_marker_lands_outside_the_attempt_key(
     with (
         patch("e2b.AsyncSandbox.create", new=AsyncMock(return_value=sandbox)),
         patch.object(nr, "_sandbox_cancel_retention_persist", new=AsyncMock(side_effect=_capture)),
+        patch.object(nr, "_cancel_triage_attempt_key", return_value="cancel-triage:run-1:n1:compat"),
         patch.object(node_provider_seams, "_read_log_tail_via_provider", new=AsyncMock(return_value="")),
         pytest.raises(asyncio.CancelledError),
     ):
         await fn(_run_state())
 
     triage_key = captured["attempt_key"]
+    assert triage_key == "cancel-triage:run-1:n1:compat"
     from farna.db.crud.run_node_outputs import UNKNOWN_NODE_ID, parse_marker_node_id
 
     assert triage_key.startswith(f"cancel-triage:{_RUN_ID}:n1:")
