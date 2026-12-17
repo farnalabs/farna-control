@@ -366,7 +366,7 @@ describe('useFirstRun - fast path to a real run', () => {
     const firstRun = useFirstRun()
     await firstRun.startFirstRun('Add a greet function')
 
-    expect(firstRun.phase.value).toBe('idle')
+    expect(firstRun.phase.value).toBe('error')
     expect(firstRun.readinessRunnable.value).toBe(false)
     expect(firstRun.readiness.value?.unmet).toHaveLength(1)
     const runCall = (api.POST as Mock).mock.calls.find(([url]) => url === '/api/v1/runs')

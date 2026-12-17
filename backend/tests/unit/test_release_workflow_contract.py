@@ -4749,8 +4749,7 @@ def test_the_verifier_release_inlines_its_own_copies_of_the_signing_blocks() -> 
 
 def test_the_verifier_release_workflow_is_keyed_by_tool_version_and_fails_on_mismatch() -> None:
     """FAR-3262: the tag verifier-v<TOOL_VERSION> cannot disagree with the verifier it ships."""
-    workflow_text = VERIFIER_RELEASE_WORKFLOW.read_text(encoding="utf-8")
-    workflow = yaml.safe_load(workflow_text)
+    workflow = yaml.safe_load(VERIFIER_RELEASE_WORKFLOW.read_text(encoding="utf-8"))
     triggers = workflow.get("on", workflow.get(True))
     # Dispatch-only from the default branch with a required version input: no
     # push (tag) trigger, so the workflow definition that runs is main's
@@ -4758,10 +4757,11 @@ def test_the_verifier_release_workflow_is_keyed_by_tool_version_and_fails_on_mis
     assert "push" not in triggers
     assert "workflow_dispatch" in triggers
     assert triggers["workflow_dispatch"]["inputs"]["version"]["required"] is True
-    assert "REQUESTED_VERSION: ${{ inputs.version }}" in workflow_text
-    assert "refs/heads/main" in workflow_text
 
     version_job = workflow["jobs"]["verify-version"]
+    request = next(step for step in version_job["steps"] if step.get("id") == "request")
+    assert request["env"]["REQUESTED_VERSION"] == "${{ inputs.version }}"
+    assert "refs/heads/main" in request["run"]
     check = next(step for step in version_job["steps"] if step.get("id") == "check")
     assert "python3 scripts/build_verifier_binary.py --check-release-version" in check["run"]
     assert "scripts/build_verifier_binary.py --print-release-assets" in check["run"]
@@ -4769,9 +4769,13 @@ def test_the_verifier_release_workflow_is_keyed_by_tool_version_and_fails_on_mis
     build = workflow["jobs"]["build"]
     assert build["uses"] == "./.github/workflows/verifier-binaries.yml"
     assert build["with"]["ref"] == "${{ needs.verify-version.outputs.sha }}"
-    assert build["with"]["environment"] == "verifier-release"
+    # The approval gate is the `approve` job bound to verifier-release; the
+    # build call carries no environment so its Azure OIDC subject stays the
+    # main-branch binding.
+    assert "environment" not in build["with"]
     assert build["with"]["require_signing"] is True
-    assert workflow["jobs"]["release"]["environment"] == "verifier-release"
+    assert workflow["jobs"]["approve"]["environment"] == "verifier-release"
+    assert "environment" not in workflow["jobs"]["release"]
     assert workflow["jobs"]["release"]["env"]["TAG"] == "verifier-v${{ needs.verify-version.outputs.version }}"
 
     # The build helper enforces the equality and FAILS on a mismatch.

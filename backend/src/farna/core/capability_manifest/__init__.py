@@ -11,6 +11,7 @@ from farna.core.capability_manifest.conformance import (
 from farna.core.capability_manifest.contracts import (
     CLOSED_PORT_SET,
     CURRENT_CONTRACT_VERSION,
+    CURRENT_KIT_CONTRACT_VERSION,
     PORT_CONTRACTS,
     ContractVersion,
     Port,
@@ -68,6 +69,7 @@ from farna.core.capability_manifest.provenance import (
 __all__ = [
     "CLOSED_PORT_SET",
     "CURRENT_CONTRACT_VERSION",
+    "CURRENT_KIT_CONTRACT_VERSION",
     "PORT_CONTRACTS",
     "AdapterFactSpec",
     "AdapterFactSpecError",
