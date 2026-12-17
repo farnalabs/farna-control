@@ -1182,43 +1182,80 @@ def verify_signed_asset_proof(path: Path, method: str) -> list[str]:
     return [f"{path}: signing method {method!r} has no signature verifier, so a signed asset cannot be proven"]
 
 
+def _record_manifest_digest(
+    records: dict[str, str],
+    failures: list[str],
+    manifest_path: Path,
+    name: Any,
+    digest: Any,
+    label: str,
+) -> None:
+    if not isinstance(name, str) or not name:
+        failures.append(f"{manifest_path}: {label} has no file name")
+        return
+    if not isinstance(digest, str) or not digest:
+        failures.append(f"{manifest_path}: {label} for {name!r} has no sha256 digest")
+        return
+    if name in records and records[name] != digest:
+        failures.append(f"{manifest_path}: conflicting sha256 records for {name!r}")
+        return
+    records[name] = digest
+
+
+def _record_manifest_file_entries(
+    entries: Any,
+    manifest_path: Path,
+    records: dict[str, str],
+    failures: list[str],
+    key: str,
+) -> None:
+    if not isinstance(entries, list):
+        failures.append(f"{manifest_path}: no {key} list")
+        return
+    for entry in entries:
+        if isinstance(entry, dict):
+            _record_manifest_digest(
+                records,
+                failures,
+                manifest_path,
+                entry.get("file"),
+                entry.get("sha256"),
+                f"{key} record",
+            )
+        else:
+            failures.append(f"{manifest_path}: malformed {key} entry {entry!r}")
+
+
 def _manifest_file_digests(manifest: dict[str, Any], manifest_path: Path) -> tuple[dict[str, str], list[str]]:
     """Every file digest the prior manifest records, keyed by relative name."""
     failures: list[str] = []
     records: dict[str, str] = {}
-
-    def record_file(name: Any, digest: Any, label: str) -> None:
-        if not isinstance(name, str) or not name:
-            failures.append(f"{manifest_path}: {label} has no file name")
-            return
-        if not isinstance(digest, str) or not digest:
-            failures.append(f"{manifest_path}: {label} for {name!r} has no sha256 digest")
-            return
-        if name in records and records[name] != digest:
-            failures.append(f"{manifest_path}: conflicting sha256 records for {name!r}")
-            return
-        records[name] = digest
-
     for entry in manifest.get("assets") or []:
         if isinstance(entry, dict):
-            record_file(entry.get("name"), entry.get("sha256"), "asset record")
+            _record_manifest_digest(
+                records,
+                failures,
+                manifest_path,
+                entry.get("name"),
+                entry.get("sha256"),
+                "asset record",
+            )
         else:
             failures.append(f"{manifest_path}: malformed asset record {entry!r}")
     licence = manifest.get("licence")
     if isinstance(licence, dict):
-        record_file(licence.get("file"), licence.get("sha256"), "licence record")
+        _record_manifest_digest(
+            records,
+            failures,
+            manifest_path,
+            licence.get("file"),
+            licence.get("sha256"),
+            "licence record",
+        )
     else:
         failures.append(f"{manifest_path}: no licence record")
     for key in ("notices", "provider_defs"):
-        entries = manifest.get(key)
-        if not isinstance(entries, list):
-            failures.append(f"{manifest_path}: no {key} list")
-            continue
-        for entry in entries:
-            if isinstance(entry, dict):
-                record_file(entry.get("file"), entry.get("sha256"), f"{key} record")
-            else:
-                failures.append(f"{manifest_path}: malformed {key} entry {entry!r}")
+        _record_manifest_file_entries(manifest.get(key), manifest_path, records, failures, key)
     return records, failures
 
 
@@ -1268,13 +1305,12 @@ def _validate_refresh_files(
     actual_files: set[str],
     sums_order: list[str],
 ) -> list[str]:
-    failures = [
+    return [
         *(f"{directory}: unexpected file {name!r} is not covered by SHA256SUMS" for name in sorted(actual_files - expected_files)),
         *(f"{directory}: expected file {name!r} is missing before signing refresh" for name in sorted(expected_files - actual_files)),
         *(f"{sums_path}: unexpected SHA256SUMS entry {name!r}" for name in sorted(set(sums_order) - expected_sums_names)),
         *(f"{sums_path}: does not cover {name!r}" for name in sorted(expected_sums_names - set(sums_order))),
     ]
-    return failures
 
 
 def _validate_refresh_digests(
@@ -1313,16 +1349,13 @@ def _validate_refresh_digests(
     return failures
 
 
-def _refresh_manifest_records(
+def _refresh_asset_records(
     directory: Path,
-    manifest: dict[str, Any],
     recorded_assets: dict[str, dict[str, Any]],
-    sums_order: list[str],
 ) -> tuple[dict[str, str], dict[str, str]]:
     pre_sign: dict[str, str] = {}
     signed_digests: dict[str, str] = {}
-    for asset in recorded_assets:
-        record = recorded_assets[asset]
+    for asset, record in recorded_assets.items():
         path = directory / asset
         actual = _sha256(path)
         prior = record.get("pre_sign_sha256") if isinstance(record.get("pre_sign_sha256"), str) else record.get("sha256")
@@ -1331,18 +1364,41 @@ def _refresh_manifest_records(
         record["pre_sign_sha256"] = pre_sign[asset]
         record["sha256"] = actual
         record["size"] = path.stat().st_size
+    return pre_sign, signed_digests
+
+
+def _refresh_manifest_file_record(
+    directory: Path,
+    manifest: dict[str, Any],
+    name: str,
+    digest: str,
+) -> None:
+    entries_by_key = {
+        "licence": [manifest.get("licence")],
+        "notices": manifest.get("notices"),
+        "provider_defs": manifest.get("provider_defs"),
+    }
+    for entries in entries_by_key.values():
+        for entry in entries or []:
+            if isinstance(entry, dict) and entry.get("file") == name:
+                entry["sha256"] = digest
+                entry["size"] = (directory / name).stat().st_size
+
+
+def _refresh_manifest_records(
+    directory: Path,
+    manifest: dict[str, Any],
+    recorded_assets: dict[str, dict[str, Any]],
+    sums_order: list[str],
+) -> tuple[dict[str, str], dict[str, str], dict[str, str]]:
+    pre_sign, signed_digests = _refresh_asset_records(directory, recorded_assets)
     updated_sums: dict[str, str] = {}
     for name in sums_order:
         digest = _sha256(directory / name)
         updated_sums[name] = digest
         if name in recorded_assets:
             recorded_assets[name]["sha256"] = digest
-        for key in ("licence", "notices", "provider_defs"):
-            entries = manifest.get(key) if key != "licence" else [manifest.get(key)]
-            for entry in entries or []:
-                if isinstance(entry, dict) and entry.get("file") == name:
-                    entry["sha256"] = digest
-                    entry["size"] = (directory / name).stat().st_size
+        _refresh_manifest_file_record(directory, manifest, name, digest)
     return pre_sign, signed_digests, updated_sums
 
 
@@ -1408,7 +1464,7 @@ def refresh_platform_directory(
     expected_sums_names = expected_files - {_BUILD_INFO_NAME, "SHA256SUMS"}
     actual_files = {path.relative_to(directory).as_posix() for path in directory.rglob("*") if path.is_file() or path.is_symlink()}
     failures.extend(_validate_refresh_files(directory, sums_path, expected_files, expected_sums_names, actual_files, sums_order))
-    recorded_assets = {entry.get("name"): entry for entry in manifest.get("assets") or [] if isinstance(entry, dict) and isinstance(entry.get("name"), str)}
+    recorded_assets = {entry["name"]: entry for entry in manifest.get("assets") or [] if isinstance(entry, dict) and isinstance(entry.get("name"), str)}
     failures.extend(_validate_refresh_digests(directory, manifest_path, sums_path, platform, expected_sums_names, prior_sums, manifest_digests, recorded_assets, signed))
 
     if failures:
