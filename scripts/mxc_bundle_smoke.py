@@ -115,6 +115,38 @@ def resolve_bundled_executor(pin: dict[str, Any], platform: dict[str, Any], inst
     return resolved
 
 
+def _probe_output_path(out_path: Path | None) -> tuple[tempfile.TemporaryDirectory[str] | None, Path]:
+    if out_path is None:
+        temporary_output = tempfile.TemporaryDirectory(prefix="farna-control-mxc-bundle-smoke-")
+        return temporary_output, Path(temporary_output.name) / "probe.out"
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    return None, out_path
+
+
+def _probe_failure(
+    error: Exception,
+    *,
+    platform_id: str,
+    containment: str,
+    resolved: str,
+    allow_unsupported: bool,
+) -> int:
+    message = str(error)
+    if isinstance(error, mxc_request.shared.BackendUnsupportedError):
+        if allow_unsupported and containment == "bubblewrap":
+            reason = " ".join(message.split())[:500]
+            print(f"mxc_bundle_smoke=unsupported platform={platform_id} containment={containment} reason={reason}")
+            print(f"::warning::mxc_bundle_smoke=unsupported platform={platform_id}: the executor reported no usable {containment} backend: {reason}", file=sys.stderr)
+            return EXIT_UNSUPPORTED
+        print(f"::error::bundled MXC probe failed for {resolved}: {message}", file=sys.stderr)
+        return EXIT_FAILED
+    if isinstance(error, mxc_gates.PinError):
+        print(f"::error::bundled MXC smoke could not run: {error}", file=sys.stderr)
+        return EXIT_CANNOT_RUN
+    print(f"::error::bundled MXC probe failed for {resolved}: {message}", file=sys.stderr)
+    return EXIT_FAILED
+
+
 def run_smoke(
     *,
     pin_path: Path,
@@ -140,33 +172,20 @@ def run_smoke(
         return EXIT_FAILED
 
     print(f"platform={platform_id} containment={containment} install_root={install_root} resolved_executor={resolved}")
-
-    temporary_output: tempfile.TemporaryDirectory[str] | None = None
+    temporary_output, probe_out = _probe_output_path(out_path)
     try:
-        if out_path is None:
-            temporary_output = tempfile.TemporaryDirectory(prefix="farna-control-mxc-bundle-smoke-")
-            probe_out = Path(temporary_output.name) / "probe.out"
-        else:
-            probe_out = out_path
-            probe_out.parent.mkdir(parents=True, exist_ok=True)
-        summary = mxc_request.run_probe_for_platform(pin, platform_id, resolved, probe_out)
-        if containment == "processcontainer":
-            summary["execution_exit"] = _run_windows_execution_probe(resolved)
-    except mxc_request.shared.BackendUnsupportedError as error:
-        message = str(error)
-        if allow_unsupported and containment == "bubblewrap":
-            reason = " ".join(message.split())[:500]
-            print(f"mxc_bundle_smoke=unsupported platform={platform_id} containment={containment} reason={reason}")
-            print(f"::warning::mxc_bundle_smoke=unsupported platform={platform_id}: the executor reported no usable {containment} backend: {reason}", file=sys.stderr)
-            return EXIT_UNSUPPORTED
-        print(f"::error::bundled MXC probe failed for {resolved}: {message}", file=sys.stderr)
-        return EXIT_FAILED
-    except mxc_gates.PinError as error:
-        print(f"::error::bundled MXC smoke could not run: {error}", file=sys.stderr)
-        return EXIT_CANNOT_RUN
-    except ValueError as error:
-        print(f"::error::bundled MXC probe failed for {resolved}: {error}", file=sys.stderr)
-        return EXIT_FAILED
+        try:
+            summary = mxc_request.run_probe_for_platform(pin, platform_id, resolved, probe_out)
+            if containment == "processcontainer":
+                summary["execution_exit"] = _run_windows_execution_probe(resolved)
+        except (mxc_request.shared.BackendUnsupportedError, mxc_gates.PinError, ValueError) as error:
+            return _probe_failure(
+                error,
+                platform_id=platform_id,
+                containment=containment,
+                resolved=resolved,
+                allow_unsupported=allow_unsupported,
+            )
     finally:
         if temporary_output is not None:
             temporary_output.cleanup()

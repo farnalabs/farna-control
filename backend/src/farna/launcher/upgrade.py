@@ -2789,23 +2789,10 @@ def _move_into_place(bundle_dir: Path, install_root: Path, version: str) -> tupl
     return target, prior_dir
 
 
-def _verify_mxc_tree(directory: Path, *, owner_version: str) -> None:
-    """Verify a bundle's ``mxc/`` tree against its own SHA256SUMS + build-info.json.
-
-    The resolver reads ``<install_root>/mxc/<executor>``, NOT
-    ``versions/<version>/mxc``, so an upgrade must publish this tree. The
-    checks mirror the installer's: no symlinks, a safe-path SHA256SUMS whose
-    entries all match, a build-info.json naming an executable executor, and a
-    non-empty LICENSE. Any failure raises :class:`UpgradeError` before the live
-    tree is touched.
-    """
-    if directory.is_symlink():
-        raise UpgradeError(f"malformed bundle {owner_version}: the MXC tree {directory} is a symlink, which is not allowed")
-    if not directory.is_dir():
-        raise UpgradeError(f"malformed bundle {owner_version}: the MXC executor directory mxc/ is missing")
+def _read_mxc_sums(directory: Path, *, owner_version: str) -> set[str]:
     sums_path = directory / "SHA256SUMS"
     if sums_path.is_symlink() or not sums_path.is_file():
-        raise UpgradeError(f"malformed bundle {owner_version}: the MXC integrity manifest mxc/SHA256SUMS is missing")
+        raise UpgradeError(f"malformed bundle {owner_version}: mxc/SHA256SUMS is missing")
     listed: set[str] = set()
     for raw_line in sums_path.read_text(encoding="utf-8").splitlines():
         line = raw_line.strip()
@@ -2819,6 +2806,10 @@ def _verify_mxc_tree(directory: Path, *, owner_version: str) -> None:
         if actual != expected:
             raise UpgradeError(f"MXC integrity check FAILED for mxc/{name}: expected {expected}, got {actual}")
         listed.add(name.removeprefix("./"))
+    return listed
+
+
+def _read_mxc_executor(directory: Path, *, owner_version: str, listed: set[str]) -> str:
     build_info_path = directory / _MXC_BUILD_INFO_NAME
     if build_info_path.is_symlink() or not build_info_path.is_file():
         raise UpgradeError(f"malformed bundle {owner_version}: mxc/build-info.json is missing")
@@ -2831,6 +2822,17 @@ def _verify_mxc_tree(directory: Path, *, owner_version: str) -> None:
         raise UpgradeError(f"malformed bundle {owner_version}: mxc/build-info.json records no executor")
     if executor not in listed:
         raise UpgradeError(f"malformed bundle {owner_version}: mxc/SHA256SUMS does not cover the executor {executor}")
+    return executor
+
+
+def _verify_mxc_tree(directory: Path, *, owner_version: str) -> None:
+    """Verify a bundle's ``mxc/`` tree against its own SHA256SUMS + build-info.json."""
+    if directory.is_symlink():
+        raise UpgradeError(f"malformed bundle {owner_version}: the MXC tree {directory} is a symlink, which is not allowed")
+    if not directory.is_dir():
+        raise UpgradeError(f"malformed bundle {owner_version}: the MXC executor directory mxc/ is missing")
+    listed = _read_mxc_sums(directory, owner_version=owner_version)
+    executor = _read_mxc_executor(directory, owner_version=owner_version, listed=listed)
     if _MXC_LICENSE_NAME not in listed:
         raise UpgradeError(f"malformed bundle {owner_version}: mxc/SHA256SUMS does not cover mxc/LICENSE")
     executor_path = directory / executor
