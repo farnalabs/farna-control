@@ -685,6 +685,28 @@ def test_windows_installer_requires_and_signs_the_mxc_binaries() -> None:
         assert "--allow-unsupported" not in str(step.get("run", ""))
 
 
+def test_windows_release_workflow_keeps_release_gate_and_signed_manifest_order() -> None:
+    """The release-only gate and post-sign payload identity must stay explicit."""
+    workflow = yaml.safe_load((REPO_ROOT / ".github" / "workflows" / "windows-installer.yml").read_text(encoding="utf-8"))
+    triggers = workflow.get("on", workflow.get(True))
+    release_call = triggers["workflow_call"]["inputs"]["release_call"]
+    assert release_call["type"] == "boolean"
+    assert release_call["default"] is False
+
+    version_parity_if = workflow["jobs"]["version-parity"]["if"]
+    assert version_parity_if == "${{ inputs.release_call == true }}"
+    assert "github.event_name == 'workflow_call'" not in version_parity_if
+
+    install_step = next(step for step in workflow["jobs"]["build"]["steps"] if step.get("name") == "Install and verify the signed MXC executor binaries")
+    install_run = install_step["run"]
+    refresh = install_run.index("refresh-after-sign")
+    payload_manifest = install_run.index("$payloadManifest = Get-Content")
+    payload_update = install_run.index("$payloadManifest | Add-Member")
+    payload_write = install_run.index("ConvertTo-Json -Depth 10 | Set-Content")
+    assert refresh < payload_manifest < payload_update < payload_write
+    assert "--signed-assets $signedAssets" in install_run
+
+
 def test_bundle_workflows_call_the_reusable_mxc_build_and_shared_helpers() -> None:
     mxc_workflow = yaml.safe_load((REPO_ROOT / ".github" / "workflows" / "mxc-build.yml").read_text(encoding="utf-8"))
     triggers = mxc_workflow.get("on", mxc_workflow.get(True))
