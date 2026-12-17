@@ -83,8 +83,14 @@
 #
 # The installer also publishes the verified MXC tree at <install_root>/mxc/,
 # the exact path the OS-sandbox executor resolver reads (FAR-3279/FAR-3318):
-# <install_root>/mxc/lxc-exec. An upgrade replaces that tree atomically; a
-# missing or tampered executor fails the install closed before any swap.
+# <install_root>/mxc/lxc-exec. Ordering: the new tree is verified in a staging
+# sibling BEFORE anything live changes, then swapped in immediately before the
+# `current` symlink swap; if the `current` swap fails the previous MXC tree is
+# restored. The two renames are not one atomic operation, so a process killed
+# between them leaves `current` on the old version with the new mxc/ tree in
+# place - re-running the installer re-publishes the matching tree and repairs
+# the pair. A missing or tampered executor fails the install closed before
+# `current` is touched.
 
 set -euo pipefail
 
@@ -158,6 +164,10 @@ FORCE=0
 FROM_FILE=""
 FROM_BUNDLE=""
 SKIP_BACKUP=0
+# MXC tree publish state (see stage_mxc_tree / publish_mxc_tree / rollback_mxc_tree).
+MXC_STAGED_TREE=""
+MXC_BACKUP_TREE=""
+MXC_PUBLISHED=0
 # Opt-in post-install start (FAR-3029): never automatic; only when --start is
 # passed. A start failure must NOT fail an otherwise-successful install.
 START_AFTER_INSTALL=0
@@ -435,6 +445,10 @@ on_exit() {
     rm -rf -- "${tmp}" 2>/dev/null || true
     tmp=""
   fi
+  if [[ -n "${MXC_STAGED_TREE:-}" ]]; then
+    rm -rf -- "${MXC_STAGED_TREE}" 2>/dev/null || true
+    MXC_STAGED_TREE=""
+  fi
   if [[ "${rc}" -ne 0 ]]; then
     print_support_block || true
   fi
@@ -546,40 +560,101 @@ verify_bundle_mxc() {
   info "MXC executor verified: ${mxc_dir}/${MXC_EXECUTOR_NAME}"
 }
 
-install_mxc_tree() {
-  # install_mxc_tree <version-dir> — publish the verified MXC tree at
-  # <install_root>/mxc/ (the resolver path), replacing any previous tree
-  # atomically. The tree is copied from the versioned bundle so an upgrade
-  # replaces it alongside `current`.
+stage_mxc_tree() {
+  # stage_mxc_tree <version-dir> — copy + verify the new bundle's MXC tree into
+  # a staging sibling under the install root. Publishes NOTHING live: the
+  # existing <install_root>/mxc/ and the `current` symlink are untouched until
+  # publish_mxc_tree runs, so a failed verification aborts before any swap.
   local version_dir="$1"
   local source="${version_dir}/mxc"
-  local destination="${INSTALL_ROOT}/mxc"
   local staging="${INSTALL_ROOT}/.mxc.staging.$$"
-  local backup="${INSTALL_ROOT}/.mxc.previous.$$"
   [[ -d "${source}" && ! -L "${source}" ]] || die "malformed bundle: mxc/ is missing from ${version_dir}"
+  rm -rf -- "${staging}"
+  mkdir -p -- "${staging}"
+  MXC_STAGED_TREE="${staging}"
+  if ! cp -a -- "${source}/." "${staging}/"; then
+    rm -rf -- "${staging}"
+    die "could not copy the MXC executor tree into ${staging}"
+  fi
+  # Verify the copied tree against its own SHA256SUMS before it can be published.
+  if ! verify_sums_in_dir "${staging}"; then
+    rm -rf -- "${staging}"
+    die "staged MXC executor tree failed SHA256SUMS verification"
+  fi
+  if [[ ! -x "${staging}/${MXC_EXECUTOR_NAME}" ]]; then
+    rm -rf -- "${staging}"
+    die "staged MXC executor is missing or not executable: ${staging}/${MXC_EXECUTOR_NAME}"
+  fi
+  if [[ ! -s "${staging}/LICENSE" ]]; then
+    rm -rf -- "${staging}"
+    die "staged MXC licence is missing or empty: ${staging}/LICENSE"
+  fi
+  MXC_STAGED_TREE="${staging}"
+}
+
+publish_mxc_tree() {
+  # publish_mxc_tree — swap the staged tree into <install_root>/mxc (the
+  # resolver path), recording the previous tree as MXC_BACKUP_TREE so a failed
+  # `current` swap can be rolled back. Must run AFTER stage_mxc_tree and
+  # IMMEDIATELY BEFORE the `current` symlink swap; finalize_mxc_tree is called
+  # once `current` points at the new bundle.
+  local destination="${INSTALL_ROOT}/mxc"
+  local staging="${MXC_STAGED_TREE:-}"
+  [[ -n "${staging}" ]] || die "internal error: no staged MXC tree to publish"
   if [[ -L "${destination}" ]]; then
+    rm -rf -- "${staging}"
+    MXC_STAGED_TREE=""
     die "refusing to replace ${destination}: it is a symlink; remove it and re-run"
   fi
-  rm -rf -- "${staging}" "${backup}"
-  mkdir -p -- "${staging}"
-  cp -a -- "${source}/." "${staging}/"
-  # Verify the copied tree against its own SHA256SUMS before swapping it in.
-  verify_sums_in_dir "${staging}"
+  MXC_BACKUP_TREE=""
   if [[ -e "${destination}" ]]; then
-    [[ -d "${destination}" ]] || die "refusing to replace ${destination}: it is not a directory"
-    mv -- "${destination}" "${backup}" || die "could not move the existing MXC tree aside: ${destination}"
+    if [[ ! -d "${destination}" ]]; then
+      rm -rf -- "${staging}"
+      MXC_STAGED_TREE=""
+      die "refusing to replace ${destination}: it is not a directory"
+    fi
+    MXC_BACKUP_TREE="${INSTALL_ROOT}/.mxc.previous.$$"
+    rm -rf -- "${MXC_BACKUP_TREE}"
+    if ! mv -- "${destination}" "${MXC_BACKUP_TREE}"; then
+      rm -rf -- "${staging}"
+      MXC_STAGED_TREE=""
+      die "could not move the existing MXC tree aside: ${destination}"
+    fi
   fi
   if ! mv -- "${staging}" "${destination}"; then
-    if [[ -e "${backup}" ]]; then
-      mv -- "${backup}" "${destination}" || true
+    if [[ -n "${MXC_BACKUP_TREE}" ]]; then
+      mv -- "${MXC_BACKUP_TREE}" "${destination}" || true
+      MXC_BACKUP_TREE=""
     fi
+    rm -rf -- "${staging}"
+    MXC_STAGED_TREE=""
     die "could not install the MXC executor tree into ${destination}"
   fi
-  rm -rf -- "${backup}"
-  [[ -x "${destination}/${MXC_EXECUTOR_NAME}" ]] || die \
-    "installed MXC executor is missing or not executable: ${destination}/${MXC_EXECUTOR_NAME}"
-  [[ -s "${destination}/LICENSE" ]] || die "installed MXC licence is missing or empty: ${destination}/LICENSE"
+  MXC_STAGED_TREE=""
+  MXC_PUBLISHED=1
   info "installed MXC executor tree: ${destination}"
+}
+
+rollback_mxc_tree() {
+  # rollback_mxc_tree — restore the pre-publish tree after a failed `current`
+  # swap (or remove the newly published tree on a fresh install).
+  local destination="${INSTALL_ROOT}/mxc"
+  if [[ -n "${MXC_BACKUP_TREE:-}" ]]; then
+    rm -rf -- "${destination}" 2>/dev/null || true
+    mv -- "${MXC_BACKUP_TREE}" "${destination}" 2>/dev/null || true
+    MXC_BACKUP_TREE=""
+  elif [[ "${MXC_PUBLISHED}" -eq 1 ]]; then
+    rm -rf -- "${destination}" 2>/dev/null || true
+  fi
+  MXC_PUBLISHED=0
+}
+
+finalize_mxc_tree() {
+  # finalize_mxc_tree — discard the backup once `current` points at the new bundle.
+  if [[ -n "${MXC_BACKUP_TREE:-}" ]]; then
+    rm -rf -- "${MXC_BACKUP_TREE}"
+    MXC_BACKUP_TREE=""
+  fi
 }
 
 validate_legacy_shim_collision() {
@@ -1530,20 +1605,41 @@ fi
 mv "${staging}" "${target}"
 info "installed bundle to ${target}"
 
+# Stage the new MXC executor tree BEFORE any live swap. Verification happens
+# on the staged copy; nothing under <install_root>/mxc or `current` changes
+# until both the staged tree and the symlink target are ready.
+stage "mxc (verifying the new executor tree)"
+stage_mxc_tree "${target}"
+
+# Publish the MXC executor tree at the resolver's <install_root>/mxc/ path and
+# swap `current`. The MXC tree is published first and rolled back if the
+# symlink swap fails, so a failed install never leaves `current` on the new
+# bundle with the old (or missing) executor. See the header comment for the
+# crash window: the two renames are not one atomic operation, and re-running
+# the installer repairs the pair because each version keeps its own mxc/.
+stage "layout (publishing the MXC tree and switching current)"
+publish_mxc_tree
 # Atomic-ish symlink swap: build a temp symlink, then rename it over `current`
 # (GNU mv -T). The upgrade machinery (FAR-672) reuses this primitive.
-ln -sfn "versions/${VERSION_NUM}" "${INSTALL_ROOT}/.current.new.$$"
-if [[ "${OS}" = "darwin" ]]; then
-  mv -f "${INSTALL_ROOT}/.current.new.$$" "${INSTALL_ROOT}/current"
-else
-  mv -Tf "${INSTALL_ROOT}/.current.new.$$" "${INSTALL_ROOT}/current"
+if ! ln -sfn "versions/${VERSION_NUM}" "${INSTALL_ROOT}/.current.new.$$"; then
+  rollback_mxc_tree
+  die "could not create the new current symlink under ${INSTALL_ROOT}"
 fi
+if [[ "${OS}" = "darwin" ]]; then
+  if ! mv -f "${INSTALL_ROOT}/.current.new.$$" "${INSTALL_ROOT}/current"; then
+    rm -f -- "${INSTALL_ROOT}/.current.new.$$"
+    rollback_mxc_tree
+    die "could not switch the current symlink to versions/${VERSION_NUM}"
+  fi
+else
+  if ! mv -Tf "${INSTALL_ROOT}/.current.new.$$" "${INSTALL_ROOT}/current"; then
+    rm -f -- "${INSTALL_ROOT}/.current.new.$$"
+    rollback_mxc_tree
+    die "could not switch the current symlink to versions/${VERSION_NUM}"
+  fi
+fi
+finalize_mxc_tree
 info "current -> $(readlink "${INSTALL_ROOT}/current")"
-
-# Publish the MXC executor tree at the resolver's <install_root>/mxc/ path.
-# This replaces any previous tree, so an upgrade carries the new executor too.
-stage "mxc (installing the verified executor tree)"
-install_mxc_tree "${target}"
 
 # Persist the shared application runtime keys before any launcher child starts.
 stage "security (persisting native runtime configuration)"

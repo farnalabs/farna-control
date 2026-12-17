@@ -526,17 +526,57 @@ def test_windows_bundle_staging_and_contract_require_backend_alembic_ini(repo_ro
 
 def _stage_mxc_source(fixture: Path) -> Path:
     """A fake verified mxc-windows-x64 artefact source (FAR-3318)."""
+    repo_root = Path(__file__).parents[4]
+    pin = json.loads((repo_root / "deploy" / "mxc" / "PIN.json").read_text(encoding="utf-8"))
+    platform = next(entry for entry in pin["platforms"] if entry["id"] == "windows-x64")
+    assets = list(platform["assets"])
     mxc_source = fixture / "mxc-windows-x64"
     mxc_source.mkdir(parents=True)
-    assets = ["wxc-exec.exe", "wxc-host-prep.exe", "winhttp-proxy-shim.exe", "plm.exe"]
-    for name in [*assets, "LICENSE"]:
+    for name in assets:
         (mxc_source / name).write_text(f"mxc payload {name}", encoding="utf-8")
-    sums_lines = [f"{sha256(mxc_source / name)}  {name}" for name in [*assets, "LICENSE"]]
+    (mxc_source / "LICENSE").write_text("\n".join(pin["licence_text_must_contain"]) + "\n", encoding="utf-8")
+    provider_relative = "provider-def/00/provider_def.rs"
+    (mxc_source / provider_relative).parent.mkdir(parents=True)
+    (mxc_source / provider_relative).write_text("\n".join(pin["telemetry_posture"]["provider_def_must_contain"]) + "\n", encoding="utf-8")
+    covered = [*assets, "LICENSE", provider_relative]
+    sums_lines = [f"{sha256(mxc_source / name)}  {name}" for name in covered]
     (mxc_source / "SHA256SUMS").write_text("\n".join(sums_lines) + "\n", encoding="utf-8")
-    (mxc_source / "build-info.json").write_text(
-        json.dumps({"platform": "windows-x64", "executor": "wxc-exec.exe", "assets": [{"name": name} for name in assets]}),
-        encoding="utf-8",
-    )
+    licence_bytes = (mxc_source / "LICENSE").read_bytes()
+    provider_bytes = (mxc_source / provider_relative).read_bytes()
+    manifest = {
+        "schema": 1,
+        "platform": "windows-x64",
+        "executor": platform["executor"],
+        "containment": platform["containment"],
+        "runner": platform["runner"],
+        "target": platform["target"],
+        "mxc": {
+            "tag": pin["tag"],
+            "commit": pin["commit"],
+            "source_url": pin["source_url"],
+            "licence": pin["licence"],
+            "rust_channel": pin["rust_channel"],
+        },
+        "assets": [{"name": name, "size": (mxc_source / name).stat().st_size, "sha256": sha256(mxc_source / name)} for name in assets],
+        "licence": {
+            "spdx": pin["licence"],
+            "file": "LICENSE",
+            "source_path": pin["licence_file"],
+            "size": len(licence_bytes),
+            "sha256": hashlib.sha256(licence_bytes).hexdigest(),
+        },
+        "notices": [],
+        "provider_defs": [
+            {
+                "file": provider_relative,
+                "source_path": provider_relative,
+                "size": len(provider_bytes),
+                "sha256": hashlib.sha256(provider_bytes).hexdigest(),
+            }
+        ],
+        "gates": {"findings": 0},
+    }
+    (mxc_source / "build-info.json").write_text(json.dumps(manifest), encoding="utf-8")
     return mxc_source
 
 

@@ -629,17 +629,23 @@ jobs:
             */*) launcher_dir=${0%/*} ;;
             *) launcher_dir=. ;;
           esac
-          BUNDLE_ROOT=$(CDPATH= cd -- "$launcher_dir" && pwd)
+          # Resolve the PHYSICAL path: invoked as <root>/current/launcher, $0
+          # is the `current` symlink, so a logical `pwd` would report
+          # <root>/current and `../..` would be the PARENT of <root>. `cd -P`
+          # + `pwd -P` resolves the symlink to <root>/versions/<version>, so
+          # the bundle root and the install root derived below are correct for
+          # both `versions/<version>/launcher` and `current/launcher`.
+          BUNDLE_ROOT=$(CDPATH= cd -P -- "$launcher_dir" && pwd -P)
           # FAR-2571: the per-user install root (<root>/versions/<version> holds
           # this launcher), exported so `farna-control upgrade` resolves the
           # SAME root install.sh laid the bundle out under. farna.launcher.
           # upgrade's default_install_root() reads this name; the generated PATH
           # shim exports it too, but a direct `current/launcher` invocation (the
           # form the docs use for stop/start) has no shim in the way, so the
-          # launcher states the root itself. Deriving it from $0 keeps a
-          # relocated or custom-root install correct. An explicit caller value
-          # wins: the :- default only supplies one.
-          export FARNA_CONTROL_INSTALL_ROOT="${FARNA_CONTROL_INSTALL_ROOT:-$(CDPATH= cd -- "$BUNDLE_ROOT/../.." && pwd)}"
+          # launcher states the root itself. Deriving it from the physical $0
+          # keeps a relocated or custom-root install correct. An explicit
+          # caller value wins: the :- default only supplies one.
+          export FARNA_CONTROL_INSTALL_ROOT="${FARNA_CONTROL_INSTALL_ROOT:-$(CDPATH= cd -P -- "$BUNDLE_ROOT/../.." && pwd -P)}"
           SITE_PACKAGES="$BUNDLE_ROOT/backend/.venv/lib/python3.12/site-packages"
           export PATH="$BUNDLE_ROOT/runtime/bin:$BUNDLE_ROOT/pg/bin:$BUNDLE_ROOT/redis${PATH:+:$PATH}"
           export PYTHONPATH="$BUNDLE_ROOT/backend/src:$SITE_PACKAGES"
@@ -725,9 +731,12 @@ jobs:
                   ;;
               esac
             done < <(readelf -d "$binary" | sed -nE '/\(NEEDED\)/s/.*\[([^]]*)\].*/\1/p')
-          done < <(find "$BUNDLE/pg/bin" "$BUNDLE/redis" -type f -perm /111 -print0)
+          done < <(
+            find "$BUNDLE/pg/bin" "$BUNDLE/redis" -type f -perm /111 -print0
+            find "$BUNDLE/mxc" -type f \( -perm /111 -o -name '*.so*' \) -print0
+          )
           if [ "$checked" -eq 0 ]; then
-            echo "::error::no shipped executable ELF files found under pg/bin or redis" >&2
+            echo "::error::no shipped executable ELF files found under pg/bin, redis or mxc" >&2
             exit 1
           fi
           exit "$fail"
@@ -758,7 +767,10 @@ jobs:
           }
           while IFS= read -r -d '' binary; do
             check_binary "$binary"
-          done < <(find "$BUNDLE/pg/bin" "$BUNDLE/redis" -type f -perm /111 -print0)
+          done < <(
+            find "$BUNDLE/pg/bin" "$BUNDLE/redis" -type f -perm /111 -print0
+            find "$BUNDLE/mxc" -type f \( -perm /111 -o -name '*.so*' \) -print0
+          )
           if [ "$checked" -eq 0 ]; then
             echo "::error::no executable ELF files found for glibc validation" >&2
             exit 1

@@ -95,34 +95,27 @@ if ($LASTEXITCODE -ne 0) {
 }
 
 if ($BundleRoot) {
+    # Delegate to the ONE shared verifier (mxc_bundle_stage.py verify ->
+    # mxc_gates.verify_platform_directory against deploy/mxc/PIN.json). The
+    # asset list and executor name come from the pin, never a literal list here.
+    $repoRoot = Split-Path -Parent $PSScriptRoot
+    $verifier = Join-Path $repoRoot 'scripts/mxc_bundle_stage.py'
+    $pinPath = Join-Path $repoRoot 'deploy/mxc/PIN.json'
+    if (-not (Test-Path -LiteralPath $verifier -PathType Leaf)) { throw "MXC verifier script is missing: $verifier" }
+    $python = $null
+    foreach ($candidate in @('python', 'python3')) {
+        $command = Get-Command -Name $candidate -ErrorAction SilentlyContinue
+        if ($command) { $python = $command.Source; break }
+    }
+    if (-not $python) { throw 'MXC bundle verification requires a Python interpreter (python or python3) on PATH' }
     $mxcDir = Join-Path $BundleRoot 'mxc'
-    $buildInfoPath = Join-Path $mxcDir 'build-info.json'
-    if (-not (Test-Path -LiteralPath $buildInfoPath -PathType Leaf)) {
-        throw "Staged bundle is missing the MXC provenance manifest: $buildInfoPath"
+    $verifierOutput = & $python $verifier verify --pin $pinPath --platform windows-x64 --directory $mxcDir 2>&1
+    $verifierExit = [int]$LASTEXITCODE
+    if ($verifierExit -ne 0) {
+        $detail = ($verifierOutput | ForEach-Object { "$_" }) -join "`n"
+        throw "Staged bundle MXC verification FAILED (mxc_bundle_stage.py verify exit ${verifierExit}): ${detail}"
     }
-    $buildInfo = Get-Content -LiteralPath $buildInfoPath -Raw | ConvertFrom-Json
-    if ($buildInfo.platform -ne 'windows-x64') {
-        throw "Staged bundle MXC payload is for platform '$($buildInfo.platform)', expected 'windows-x64'"
-    }
-    $expectedExecutor = 'wxc-exec.exe'
-    if ($buildInfo.executor -ne $expectedExecutor) {
-        throw "Staged bundle MXC executor is '$($buildInfo.executor)', expected '$expectedExecutor'"
-    }
-    $requiredMxc = @($expectedExecutor)
-    foreach ($asset in @($buildInfo.assets)) {
-        if ($asset -and $asset.name) { $requiredMxc += [string]$asset.name }
-    }
-    $requiredMxc += @('LICENSE', 'SHA256SUMS', 'build-info.json')
-    foreach ($name in ($requiredMxc | Select-Object -Unique)) {
-        $path = Join-Path $mxcDir $name
-        if (-not (Test-Path -LiteralPath $path -PathType Leaf)) {
-            throw "Staged bundle MXC tree is missing $name`: $path"
-        }
-        if ((Get-Item -LiteralPath $path).Length -eq 0) {
-            throw "Staged bundle MXC file is empty: $path"
-        }
-    }
-    Write-Output "Bundled MXC executor contract validated: $mxcDir\$expectedExecutor"
+    Write-Output "Bundled MXC executor contract validated: $mxcDir"
 }
 
 Write-Output "Windows native runtime contract validated for version $Version."

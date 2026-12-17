@@ -130,6 +130,13 @@ MXC_DIR="$APP/Contents/Resources/bundle/mxc"
   echo "ERROR: app bundle is missing the MXC licence: $MXC_DIR/LICENSE" >&2
   exit 1
 }
+# The executor itself must carry a valid code signature (the app's deep-strict
+# seal above already covers it; this names the exact failure if it is unsigned
+# or modified).
+codesign --verify --strict "$MXC_DIR/mxc-exec-mac" || {
+  echo "ERROR: the bundled MXC executor failed codesign verification: $MXC_DIR/mxc-exec-mac" >&2
+  exit 1
+}
 LAUNCHER="$APP/Contents/MacOS/FarnaControl"
 [[ -f "$LAUNCHER" && ! -L "$LAUNCHER" ]] || { echo "ERROR: app bundle is missing its native launcher: $LAUNCHER" >&2; exit 1; }
 LAUNCHER_FILE_OUTPUT="$(file "$LAUNCHER" 2>&1)"

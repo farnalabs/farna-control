@@ -79,15 +79,61 @@ def _stage_delivered_layout(root: Path) -> None:
 
 def _stage_mxc_layout(mxc: Path) -> None:
     """The pinned MXC Windows executor tree staged at <bundle>/mxc (FAR-3318)."""
-    assets = ["wxc-exec.exe", "wxc-host-prep.exe", "winhttp-proxy-shim.exe", "plm.exe"]
-    for name in [*assets, "LICENSE"]:
+    pin = json.loads((_REPO_ROOT / "deploy" / "mxc" / "PIN.json").read_text(encoding="utf-8"))
+    platform = next(entry for entry in pin["platforms"] if entry["id"] == "windows-x64")
+    assets = list(platform["assets"])
+    for name in assets:
         _write(mxc / name, f"fixture {name}")
-    sums = "".join(f"{hashlib.sha256((mxc / name).read_bytes()).hexdigest()}  {name}\n" for name in [*assets, "LICENSE"])
+    _write(mxc / "LICENSE", "\n".join(pin["licence_text_must_contain"]) + "\n")
+    provider_relative = "provider-def/00/provider_def.rs"
+    _write(mxc / provider_relative, "\n".join(pin["telemetry_posture"]["provider_def_must_contain"]) + "\n")
+    asset_records = [
+        {
+            "name": name,
+            "size": (mxc / name).stat().st_size,
+            "sha256": hashlib.sha256((mxc / name).read_bytes()).hexdigest(),
+        }
+        for name in assets
+    ]
+    licence_bytes = (mxc / "LICENSE").read_bytes()
+    provider_bytes = (mxc / provider_relative).read_bytes()
+    manifest = {
+        "schema": 1,
+        "platform": "windows-x64",
+        "executor": platform["executor"],
+        "containment": platform["containment"],
+        "runner": platform["runner"],
+        "target": platform["target"],
+        "mxc": {
+            "tag": pin["tag"],
+            "commit": pin["commit"],
+            "source_url": pin["source_url"],
+            "licence": pin["licence"],
+            "rust_channel": pin["rust_channel"],
+        },
+        "assets": asset_records,
+        "licence": {
+            "spdx": pin["licence"],
+            "file": "LICENSE",
+            "source_path": pin["licence_file"],
+            "size": len(licence_bytes),
+            "sha256": hashlib.sha256(licence_bytes).hexdigest(),
+        },
+        "notices": [],
+        "provider_defs": [
+            {
+                "file": provider_relative,
+                "source_path": provider_relative,
+                "size": len(provider_bytes),
+                "sha256": hashlib.sha256(provider_bytes).hexdigest(),
+            }
+        ],
+        "gates": {"findings": 0},
+    }
+    _write(mxc / "build-info.json", json.dumps(manifest))
+    covered = [*assets, "LICENSE", provider_relative]
+    sums = "".join(f"{hashlib.sha256((mxc / name).read_bytes()).hexdigest()}  {name}\n" for name in covered)
     _write(mxc / "SHA256SUMS", sums)
-    _write(
-        mxc / "build-info.json",
-        json.dumps({"platform": "windows-x64", "executor": "wxc-exec.exe", "assets": [{"name": name} for name in assets]}),
-    )
 
 
 def _stage_bin_only_layout(root: Path) -> None:
@@ -198,7 +244,7 @@ def test_gate_rejects_a_bundle_missing_the_mxc_executor(gate: ModuleType, tmp_pa
     (bundle / "mxc" / "wxc-exec.exe").unlink()
 
     problems = gate.check_bundle(bundle)
-    assert any("mxc/wxc-exec.exe" in problem for problem in problems)
+    assert any("wxc-exec.exe" in problem and "missing" in problem for problem in problems)
     assert gate.main(["--bundle", str(bundle)]) == 1
 
 
@@ -208,7 +254,7 @@ def test_gate_rejects_a_tampered_mxc_executor_digest(gate: ModuleType, tmp_path:
     (bundle / "mxc" / "wxc-exec.exe").write_text("tampered", encoding="utf-8")
 
     problems = gate.check_bundle(bundle)
-    assert any("does not match its SHA256SUMS digest" in problem for problem in problems)
+    assert any("does not match the manifest" in problem for problem in problems)
 
 
 def test_gate_rejects_a_bundle_missing_the_mxc_licence(gate: ModuleType, tmp_path: Path) -> None:
@@ -217,7 +263,7 @@ def test_gate_rejects_a_bundle_missing_the_mxc_licence(gate: ModuleType, tmp_pat
     (bundle / "mxc" / "LICENSE").unlink()
 
     problems = gate.check_bundle(bundle)
-    assert any("mxc/LICENSE is missing" in problem for problem in problems)
+    assert any("LICENSE is missing" in problem for problem in problems)
 
 
 def test_gate_fails_when_the_bundle_root_is_missing(gate: ModuleType, tmp_path: Path) -> None:

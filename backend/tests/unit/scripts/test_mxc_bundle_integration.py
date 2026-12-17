@@ -17,6 +17,7 @@ These cover the packaging seams added on top of the pinned MXC build:
 
 from __future__ import annotations
 
+import hashlib
 import importlib.util
 import json
 import os
@@ -328,8 +329,7 @@ def test_verify_artefacts_accepts_a_single_flattened_download(tmp_path: Path) ->
 def test_smoke_rejects_a_resolver_fallback_to_path(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """A binary on PATH must not satisfy the bundled-layout smoke."""
     module = _load_smoke_module()
-    assert module._looks_like_unsupported_backend("bubblewrap", "no usable bubblewrap containment backend")
-    assert not module._looks_like_unsupported_backend("seatbelt", "execution probe failed")
+    assert module._SYS_PLATFORM_BY_CONTAINMENT is module.mxc_request.shared.SYS_PLATFORM_BY_CONTAINMENT
 
     platform = _platform("linux-x64")
     install_root = tmp_path / "install-root"
@@ -345,9 +345,9 @@ def test_smoke_rejects_a_resolver_fallback_to_path(tmp_path: Path, monkeypatch: 
         module.resolve_bundled_executor(SHIPPED_PIN, platform, install_root)
 
 
-def test_smoke_classifies_an_unsupported_host_only_when_allowed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+def _seed_smoke_root(tmp_path: Path, platform_id: str) -> tuple[Any, Path, Path]:
     module = _load_smoke_module()
-    platform = _platform("linux-x64")
+    platform = _platform(platform_id)
     install_root = tmp_path / "install-root"
     mxc_dir = install_root / "mxc"
     mxc_dir.mkdir(parents=True)
@@ -356,9 +356,14 @@ def test_smoke_classifies_an_unsupported_host_only_when_allowed(tmp_path: Path, 
     executor.write_bytes(b"fixture")
     if sys.platform != "win32":
         executor.chmod(0o755)
+    return module, install_root, executor
+
+
+def test_smoke_classifies_an_unsupported_host_only_when_allowed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    module, install_root, executor = _seed_smoke_root(tmp_path, "linux-x64")
     monkeypatch.setattr(module, "resolve_bundled_executor", lambda pin, entry, root: str(executor))
-    probe_error = module.mxc_request.shared.ProbeError("The OS-sandbox executor 'x' reported no usable bubblewrap containment backend (available: ['lxc']).")
-    monkeypatch.setattr(module.mxc_request, "run_probe_for_platform", lambda *args, **kwargs: (_ for _ in ()).throw(probe_error))
+    structured = module.mxc_request.shared.BackendUnsupportedError("The OS-sandbox executor 'x' reported no usable bubblewrap containment backend (available: ['lxc']).")
+    monkeypatch.setattr(module.mxc_request, "run_probe_for_platform", lambda *args, **kwargs: (_ for _ in ()).throw(structured))
 
     unsupported = module.run_smoke(
         pin_path=SHIPPED_PIN_PATH,
@@ -379,6 +384,81 @@ def test_smoke_classifies_an_unsupported_host_only_when_allowed(tmp_path: Path, 
     )
     assert failed == module.EXIT_FAILED
     assert "bundled MXC probe failed" in capsys.readouterr().err
+
+    # An unstructured ProbeError (executor crash / stderr text that merely
+    # mentions "bubblewrap") is NEVER classified as unsupported.
+    generic = module.mxc_request.shared.ProbeError("bubblewrap failed: no usable bubblewrap containment backend")
+    monkeypatch.setattr(module.mxc_request, "run_probe_for_platform", lambda *args, **kwargs: (_ for _ in ()).throw(generic))
+    failed_again = module.run_smoke(
+        pin_path=SHIPPED_PIN_PATH,
+        platform_id="linux-x64",
+        install_root=install_root,
+        out_path=tmp_path / "probe.out",
+        allow_unsupported=True,
+    )
+    assert failed_again == module.EXIT_FAILED
+    assert "no usable" in capsys.readouterr().err
+
+
+def test_smoke_windows_requires_tier_and_runs_a_sandboxed_command(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    module, install_root, executor = _seed_smoke_root(tmp_path, "windows-x64")
+    monkeypatch.setattr(module, "resolve_bundled_executor", lambda pin, entry, root: str(executor))
+    probes: list[str] = []
+
+    def _fake_probe(_pin: dict[str, Any], _platform_id: str, _executor: str, _out_path: Path) -> dict[str, Any]:
+        probes.append("probe")
+        return {"platform": "windows-x64", "tier": "appcontainer"}
+
+    def _fake_executor(_executor: str, args: list[str]) -> Any:
+        probes.append("execution")
+        assert args[0] == "--config"
+        return subprocess.CompletedProcess(args, 0, b"MXC_PROBE_OK", b"")
+
+    monkeypatch.setattr(module.mxc_request, "run_probe_for_platform", _fake_probe)
+    monkeypatch.setattr(module.mxc_request, "_run_executor", _fake_executor)
+    code = module.run_smoke(
+        pin_path=SHIPPED_PIN_PATH,
+        platform_id="windows-x64",
+        install_root=install_root,
+        out_path=tmp_path / "probe.out",
+        allow_unsupported=False,
+    )
+    assert code == module.EXIT_OK, capsys.readouterr().err
+    assert probes == ["probe", "execution"]
+    assert "execution_exit=0" in capsys.readouterr().out
+
+    def _missing_tier(_pin: dict[str, Any], _platform_id: str, _executor: str, _out_path: Path) -> dict[str, Any]:
+        return {"platform": "windows-x64"}
+
+    monkeypatch.setattr(module.mxc_request, "run_probe_for_platform", _missing_tier)
+    code = module.run_smoke(
+        pin_path=SHIPPED_PIN_PATH,
+        platform_id="windows-x64",
+        install_root=install_root,
+        out_path=tmp_path / "probe.out",
+        allow_unsupported=True,
+    )
+    assert code == module.EXIT_FAILED
+    assert "no usable tier" in capsys.readouterr().err
+
+    def _failing_executor(_executor: str, args: list[str]) -> Any:
+        return subprocess.CompletedProcess(args, 1, b"MXC_PROBE_OK", b"access denied")
+
+    monkeypatch.setattr(module.mxc_request, "run_probe_for_platform", _fake_probe)
+    monkeypatch.setattr(module.mxc_request, "_run_executor", _failing_executor)
+    code = module.run_smoke(
+        pin_path=SHIPPED_PIN_PATH,
+        platform_id="windows-x64",
+        install_root=install_root,
+        out_path=tmp_path / "probe.out",
+        allow_unsupported=False,
+    )
+    assert code == module.EXIT_FAILED
+    assert "execution probe failed" in capsys.readouterr().err
+
+    # A malformed Windows probe JSON (no tier) is rejected by the shared parser.
+    with pytest.raises(module.mxc_request.shared.ProbeError, match="missing the required 'tier'"):
+        module.mxc_request.shared.parse_windows_probe("wxc-exec.exe", 0, b'{"needsDaclAugmentation":false}', b"")
 
 
 def test_smoke_fails_closed_when_the_bundled_licence_is_missing(tmp_path: Path) -> None:
@@ -401,8 +481,15 @@ def test_linux_installer_stages_and_verifies_the_mxc_tree() -> None:
     assert "verify_bundle_mxc" in source
     assert 'verify_sums_in_dir "${mxc_dir}"' in source
     assert 'destination="${INSTALL_ROOT}/mxc"' in source
-    assert "install_mxc_tree" in source
-    assert '[[ -x "${destination}/${MXC_EXECUTOR_NAME}" ]]' in source
+    # FAR-3318 Major 6: the tree is staged + verified BEFORE `current` is
+    # swapped, published paired with the swap, and rolled back if the swap
+    # fails; the old post-swap installer order is gone.
+    assert "stage_mxc_tree()" in source
+    assert "publish_mxc_tree()" in source
+    assert "rollback_mxc_tree()" in source
+    layout = source[source.index('stage_mxc_tree "${target}"') :]
+    assert layout.index("stage_mxc_tree") < layout.index("publish_mxc_tree") < layout.index("mv -Tf")
+    assert "install_mxc_tree" not in source
     assert "mxc/LICENSE" in source
 
 
@@ -421,38 +508,122 @@ def test_macos_launcher_exports_the_install_root_and_bundle_stages_mxc() -> None
     assert "MXC_ARTIFACT_DIR=${6:-}" in script
     assert "scripts/mxc_bundle_stage.py" in script
     assert '--destination "${BUNDLE_ROOT}/mxc"' in script
-    assert '[[ -x "${BUNDLE_ROOT}/mxc/mxc-exec-mac" ]]' in script
-    assert '[[ -s "${BUNDLE_ROOT}/mxc/LICENSE" ]]' in script
     assert "mxc_bundle_contract_gate" in script
     assert 'bundle / "mxc" / "mxc-exec-mac"' in script
+    # The layout block no longer repeats the licence/executor checks owned by
+    # mxc_bundle_stage/mxc_gates, and the gate reuses mxc_gates' Mach-O parser.
+    layout = script[script.index("# BEGIN mxc_bundle_layout") : script.index("# END mxc_bundle_layout")]
+    assert "mxc/LICENSE" not in layout
+    assert '[[ -x "${BUNDLE_ROOT}/mxc/mxc-exec-mac" ]]' not in layout
+    assert '[[ -s "${BUNDLE_ROOT}/mxc/LICENSE" ]]' not in layout
+    gate = script[script.index("# BEGIN mxc_bundle_contract_gate") : script.index("# END mxc_bundle_contract_gate")]
+    assert "import mxc_gates" in gate
+    assert "mxc_gates.is_macho_file" in gate
+    assert "struct.unpack" not in gate
 
     installer = (REPO_ROOT / "scripts" / "macos" / "install.sh").read_text(encoding="utf-8")
     assert 'MXC_DIR="$APP/Contents/Resources/bundle/mxc"' in installer
     assert '"$MXC_DIR/mxc-exec-mac"' in installer
     assert '"$MXC_DIR/LICENSE"' in installer
+    assert 'codesign --verify --strict "$MXC_DIR/mxc-exec-mac"' in installer
+
+
+def test_macos_build_native_bundle_contract_gate_runs_and_rejects_an_elf_asset(tmp_path: Path) -> None:
+    """Execute the embedded mxc_bundle_contract_gate against a fake bundle."""
+    script = (REPO_ROOT / "scripts" / "macos" / "build-native-bundle.sh").read_text(encoding="utf-8")
+    gate = script[script.index("# BEGIN mxc_bundle_contract_gate") : script.index("# END mxc_bundle_contract_gate")]
+    python_code = gate.split("<<'PY'\n", 1)[1].rsplit("\nPY", 1)[0]
+    bundle = tmp_path / "bundle"
+    mxc_dir = bundle / "mxc"
+    mxc_dir.mkdir(parents=True)
+    macho = b"\xcf\xfa\xed\xfe\x0c\x00\x00\x01" + b"\x00" * 8
+    (mxc_dir / "mxc-exec-mac").write_bytes(macho)
+    (mxc_dir / "unix-test-proxy").write_bytes(macho)
+    (mxc_dir / "libmxc_ffi.dylib").write_bytes(macho)
+    (mxc_dir / "LICENSE").write_text("MIT License\n", encoding="utf-8")
+    build_info = {
+        "platform": "macos-arm64",
+        "executor": "mxc-exec-mac",
+        "assets": [{"name": name} for name in ("mxc-exec-mac", "unix-test-proxy", "libmxc_ffi.dylib")],
+    }
+    (mxc_dir / "build-info.json").write_text(json.dumps(build_info), encoding="utf-8")
+    if os.name != "win32":
+        for name in ("mxc-exec-mac", "unix-test-proxy"):
+            (mxc_dir / name).chmod(0o755)
+    driver = tmp_path / "mxc_gate_driver.py"
+    driver.write_text(python_code, encoding="utf-8")
+    env = {
+        **os.environ,
+        "FARNA_CONTROL_INSTALL_ROOT": str(bundle),
+        "PYTHONPATH": str(REPO_ROOT / "backend" / "src"),
+    }
+    env.pop("FARNA_CONTROL_MXC_EXECUTOR", None)
+    result = subprocess.run(  # noqa: S603 - fixed argv: this interpreter and a test-extracted gate
+        [sys.executable, str(driver), str(bundle), "FARNA_CONTROL_INSTALL_ROOT", str(SCRIPTS_DIR)],
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=120,
+        env=env,
+    )
+    assert result.returncode == 0, result.stderr
+    assert "MXC bundle contract:" in result.stdout
+
+    # A wrong-OS (ELF) asset must fail the gate before signing.
+    (mxc_dir / "libmxc_ffi.dylib").write_bytes(b"\x7fELF not a mach-o")
+    failed = subprocess.run(  # noqa: S603 - fixed argv: this interpreter and a test-extracted gate
+        [sys.executable, str(driver), str(bundle), "FARNA_CONTROL_INSTALL_ROOT", str(SCRIPTS_DIR)],
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=120,
+        env=env,
+    )
+    assert failed.returncode != 0
+    assert "is not a Mach-O file" in failed.stderr
 
 
 def test_windows_launcher_exports_the_install_root() -> None:
-    source = (REPO_ROOT / "scripts" / "windows" / "modulo-launcher.c").read_text(encoding="utf-8")
+    launcher_path = next((REPO_ROOT / "scripts" / "windows").glob("*-launcher.c"))
+    source = launcher_path.read_text(encoding="utf-8")
     assert 'L"FARNA_CONTROL_INSTALL_ROOT", bundle_root)' in source
     windows_payload = (REPO_ROOT / "scripts" / "windows" / "check_windows_bundle_payload.py").read_text(encoding="utf-8")
     assert "def _check_mxc" in windows_payload
-    assert "mxc/{executor} is missing" in windows_payload
-    assert "does not match its SHA256SUMS digest" in windows_payload
+    assert "mxc_gates.verify_platform_directory" in windows_payload
+    assert "MXC_REQUIRED_FILES" not in windows_payload
+    build_launcher = (REPO_ROOT / "scripts" / "windows" / "build-launcher.ps1").read_text(encoding="utf-8")
+    assert "Invoke-MxcStageVerifier" in build_launcher
+    assert "mxc_bundle_stage.py" in build_launcher
+    assert "winhttp-proxy-shim.exe" not in build_launcher
 
 
 def test_windows_installer_requires_and_signs_the_mxc_binaries() -> None:
-    iss = (REPO_ROOT / "deploy" / "windows" / "modulo.iss").read_text(encoding="utf-8")
-    for name in ("wxc-exec.exe", "wxc-host-prep.exe", "winhttp-proxy-shim.exe", "plm.exe", "LICENSE", "SHA256SUMS", "build-info.json"):
-        assert f'#ifexist BUNDLE_DIR + "\\mxc\\{name}"' in iss
+    iss_path = next((REPO_ROOT / "deploy" / "windows").glob("*.iss"))
+    iss = iss_path.read_text(encoding="utf-8")
+    # Minimal compile-time existence guard only; the full contract is the one
+    # shared verifier, never a repeated file list in the Inno script.
+    assert '#ifexist BUNDLE_DIR + "\\mxc\\build-info.json"' in iss
+    for name in ("wxc-exec.exe", "wxc-host-prep.exe", "winhttp-proxy-shim.exe", "plm.exe"):
+        assert f"mxc\\{name}" not in iss.split("[Setup]")[0]
 
     workflow = yaml.safe_load((REPO_ROOT / ".github" / "workflows" / "windows-installer.yml").read_text(encoding="utf-8"))
+    call_inputs = workflow.get("on", workflow.get(True))["workflow_call"]["inputs"]
+    assert "release_call" in call_inputs
+    for job_name in ("version-parity", "build"):
+        assert workflow["jobs"][job_name]["if"] == "${{ inputs.release_call == true }}"
+    for job_name in ("sign", "attest"):
+        assert "inputs.release_call == true" in workflow["jobs"][job_name]["if"]
+    release = yaml.safe_load((REPO_ROOT / ".github" / "workflows" / "release-unified.yml").read_text(encoding="utf-8"))
+    windows_call = next(job for job in release["jobs"].values() if isinstance(job, dict) and job.get("uses") == "./.github/workflows/windows-installer.yml")
+    assert windows_call["with"]["release_call"] is True
+
     build = workflow["jobs"]["build"]
     steps = build["steps"]
     names = [step.get("name") for step in steps]
     assert "Stage MXC executables for signing" in names
     assert "Sign MXC executor binaries with Azure Trusted Signing" in names
     assert "Install and verify the signed MXC executor binaries" in names
+    assert "Re-verify the signed Windows bundle contract" in names
     assert "Smoke the signed bundled MXC executor" in names
     sign_step = next(step for step in steps if step.get("name") == "Sign MXC executor binaries with Azure Trusted Signing")
     assert str(sign_step.get("uses", "")).startswith("Azure/trusted-signing-action@")
@@ -460,11 +631,19 @@ def test_windows_installer_requires_and_signs_the_mxc_binaries() -> None:
     install_step = next(step for step in steps if step.get("name") == "Install and verify the signed MXC executor binaries")
     assert "Get-AuthenticodeSignature" in install_step["run"]
     assert "Status -ne 'Valid'" in install_step["run"]
+    # Signed bytes change: manifests are refreshed from the signed tree and
+    # verified there, and the payload manifest is regenerated.
+    assert "refresh-after-sign" in install_step["run"]
+    assert "manifest.json" in install_step["run"]
+    assert "winhttp-proxy-shim.exe" not in install_step["run"]
     assert names.index("Stage MXC executables for signing") < names.index("Compile Windows installer")
+    assert names.index("Install and verify the signed MXC executor binaries") < names.index("Re-verify the signed Windows bundle contract") < names.index("Compile Windows installer")
     stage_step = next(step for step in steps if step.get("name") == "Stage native Windows payload")
     assert "-MxcSource (Join-Path $payload 'mxc')" in stage_step["run"]
     assert "payloadManifest.mxc" in stage_step["run"]
     assert "Validate the staged launcher and MXC bundle contract" in names
+    for step in steps:
+        assert "--allow-unsupported" not in str(step.get("run", ""))
 
 
 def test_bundle_workflows_call_the_reusable_mxc_build_and_shared_helpers() -> None:
@@ -487,12 +666,19 @@ def test_bundle_workflows_call_the_reusable_mxc_build_and_shared_helpers() -> No
     assert "mxc-${{ matrix.mxc_platform }}" in json.dumps(bundle_workflow)
     assert "find . -type f ! -path './SHA256SUMS'" in run_text
 
-    macos_workflow = yaml.safe_load((REPO_ROOT / ".github" / "workflows" / "macos-installer.yml").read_text(encoding="utf-8"))
+    macos_text = (REPO_ROOT / ".github" / "workflows" / "macos-installer.yml").read_text(encoding="utf-8")
+    macos_workflow = yaml.safe_load(macos_text)
     assert macos_workflow["jobs"]["mxc"]["uses"] == "./.github/workflows/mxc-build.yml"
     assert "mxc_platform" in macos_workflow["jobs"]["normalize-inputs"]["outputs"]
     macos_run = "\n".join(str(step.get("run", "")) for step in macos_workflow["jobs"]["build"]["steps"])
     assert "scripts/mxc_bundle_smoke.py" in macos_run
     assert "mxc-artefact/$MXC_PLATFORM" in macos_run
+    # FAR-3318: signed Mach-O bytes are refreshed after signing, then the app
+    # seal is re-applied (shallow) and verified deep-strict.
+    assert "scripts/mxc_gates.py refresh-after-sign" in macos_run
+    assert macos_run.index("app_codesign codesign_with_timestamp_retry") < macos_run.index("mxc_post_sign_refresh")
+    assert macos_run.index("mxc_post_sign_refresh") < macos_run.index("app_codesign_reseal")
+    assert macos_run.index("app_codesign_reseal") < macos_run.index("app_codesign_verify")
 
     windows_workflow = yaml.safe_load((REPO_ROOT / ".github" / "workflows" / "windows-artifacts.yml").read_text(encoding="utf-8"))
     assert windows_workflow["jobs"]["mxc"]["uses"] == "./.github/workflows/mxc-build.yml"
@@ -536,6 +722,253 @@ def test_macos_macho_inventory_selects_the_bundled_mxc_tree(tmp_path: Path) -> N
     listed = set(result.stdout.splitlines())
     assert f"{app.as_posix()}/Contents/Resources/bundle/mxc/mxc-exec-mac" in listed
     assert f"{app.as_posix()}/Contents/Resources/bundle/mxc/libmxc_ffi.dylib" in listed
+
+
+def test_staged_artefact_rejects_an_unlisted_extra_file(tmp_path: Path) -> None:
+    artefact = _stage_artefact(tmp_path, "linux-x64")
+    (artefact / "unlisted.bin").write_bytes(b"extra")
+    result = _run_script(
+        STAGE_SCRIPT,
+        "verify",
+        "--pin",
+        str(SHIPPED_PIN_PATH),
+        "--platform",
+        "linux-x64",
+        "--directory",
+        str(artefact),
+    )
+    assert result.returncode == 1
+    assert "unexpected file" in result.stderr
+    assert "unlisted.bin" in result.stderr
+
+
+def test_sha256sums_rejects_absolute_and_parent_traversal_paths(tmp_path: Path) -> None:
+    for unsafe in ("../escape", "/etc/passwd", "C:/windows/system32", "nested/../../escape"):
+        artefact = _stage_artefact(tmp_path / unsafe.replace("/", "_").replace(":", "_"), "linux-x64")
+        sums = artefact / "SHA256SUMS"
+        sums.write_text(sums.read_text(encoding="utf-8") + f"{'0' * 64}  {unsafe}\n", encoding="utf-8")
+        result = _run_script(
+            STAGE_SCRIPT,
+            "verify",
+            "--pin",
+            str(SHIPPED_PIN_PATH),
+            "--platform",
+            "linux-x64",
+            "--directory",
+            str(artefact),
+        )
+        assert result.returncode == 1, unsafe
+        assert "unsafe path" in result.stderr, unsafe
+
+
+def test_stage_records_the_true_build_source_commit_and_ref(tmp_path: Path) -> None:
+    platform = _platform("linux-x64")
+    release_dir = tmp_path / "release"
+    release_dir.mkdir()
+    for asset in platform["assets"]:
+        (release_dir / asset).write_bytes(b"\x7fELF fixture " + asset.encode())
+    provider_root = tmp_path / "target"
+    _provider_def(provider_root)
+    out_dir = tmp_path / "artefact"
+    result = _run_script(
+        GATES_SCRIPT,
+        "stage",
+        "--pin",
+        str(SHIPPED_PIN_PATH),
+        "--platform",
+        "linux-x64",
+        "--from",
+        str(release_dir),
+        "--source-root",
+        str(_source_root(tmp_path / "source")),
+        "--provider-def-root",
+        str(provider_root),
+        "--source-commit",
+        "a" * 40,
+        "--source-ref",
+        "refs/tags/bundle-v9.9.9",
+        "--out",
+        str(out_dir),
+    )
+    assert result.returncode == 0, result.stderr
+    manifest = json.loads((out_dir / "build-info.json").read_text(encoding="utf-8"))
+    assert manifest["build_source"] == {
+        "repository": "farnalabs/farna-control",
+        "commit": "a" * 40,
+        "ref": "refs/tags/bundle-v9.9.9",
+    }
+
+
+def test_refresh_after_sign_records_both_digest_sets_and_reverifies(tmp_path: Path) -> None:
+    platform = _platform("linux-x64")
+    artefact = _stage_artefact(tmp_path, "linux-x64")
+    manifest_before = json.loads((artefact / "build-info.json").read_text(encoding="utf-8"))
+    pre_sign = {record["name"]: record["sha256"] for record in manifest_before["assets"]}
+    executor = artefact / platform["executor"]
+    signed_bytes = executor.read_bytes() + b"SIGNED-BYTES"
+    executor.write_bytes(signed_bytes)
+
+    result = _run_script(
+        GATES_SCRIPT,
+        "refresh-after-sign",
+        "--pin",
+        str(SHIPPED_PIN_PATH),
+        "--platform",
+        "linux-x64",
+        "--directory",
+        str(artefact),
+        "--method",
+        "test-signing",
+    )
+    assert result.returncode == 0, result.stderr
+    assert "pre-sign" in result.stdout
+
+    manifest = json.loads((artefact / "build-info.json").read_text(encoding="utf-8"))
+    signing = manifest["signing"]
+    assert signing["method"] == "test-signing"
+    assert signing["post_sign_verified"] is True
+    assert signing["pre_sign_sha256"][platform["executor"]] == pre_sign[platform["executor"]]
+    assert signing["signed_sha256"][platform["executor"]] == hashlib.sha256(signed_bytes).hexdigest()
+    record = next(entry for entry in manifest["assets"] if entry["name"] == platform["executor"])
+    assert record["sha256"] == hashlib.sha256(signed_bytes).hexdigest()
+    assert record["pre_sign_sha256"] == pre_sign[platform["executor"]]
+    sums = (artefact / "SHA256SUMS").read_text(encoding="utf-8")
+    assert f"{hashlib.sha256(signed_bytes).hexdigest()}  {platform['executor']}" in sums
+    # The pre-sign gate evidence is preserved.
+    assert manifest["gates"] == manifest_before["gates"]
+
+    # The refreshed tree passes the ordinary verifier again.
+    verified = _run_script(
+        STAGE_SCRIPT,
+        "verify",
+        "--pin",
+        str(SHIPPED_PIN_PATH),
+        "--platform",
+        "linux-x64",
+        "--directory",
+        str(artefact),
+    )
+    assert verified.returncode == 0, verified.stderr
+
+
+def test_refresh_after_sign_refuses_a_pre_sign_manifest_mismatch(tmp_path: Path) -> None:
+    artefact = _stage_artefact(tmp_path, "linux-x64")
+    sums = artefact / "SHA256SUMS"
+    lines = sums.read_text(encoding="utf-8").splitlines()
+    lines[0] = f"{'f' * 64}  {lines[0].split('  ', 1)[1]}"
+    sums.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    result = _run_script(
+        GATES_SCRIPT,
+        "refresh-after-sign",
+        "--pin",
+        str(SHIPPED_PIN_PATH),
+        "--platform",
+        "linux-x64",
+        "--directory",
+        str(artefact),
+    )
+    assert result.returncode == 1
+    assert "does not match" in result.stderr
+
+
+def test_is_macho_file_accepts_thin_and_fat_headers_and_rejects_elf(tmp_path: Path) -> None:
+    loader = SourceFileLoader("mxc_gates_macho_test", str(GATES_SCRIPT))
+    gates = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
+    loader.exec_module(gates)
+    thin = tmp_path / "thin"
+    thin.write_bytes(b"\xcf\xfa\xed\xfe" + b"\x00" * 8)
+    fat = tmp_path / "fat"
+    fat.write_bytes(b"\xca\xfe\xba\xbe\x00\x00\x00\x02" + b"\x00" * 8)
+    elf = tmp_path / "elf"
+    elf.write_bytes(b"\x7fELF" + b"\x00" * 8)
+    bad_fat = tmp_path / "bad-fat"
+    bad_fat.write_bytes(b"\xca\xfe\xba\xbe\x00\x00\x00\x00")
+    assert gates.is_macho_file(thin) is True
+    assert gates.is_macho_file(fat) is True
+    assert gates.is_macho_file(elf) is False
+    assert gates.is_macho_file(bad_fat) is False
+
+
+def test_macos_bundle_layout_block_actually_stages_the_artefact(tmp_path: Path) -> None:
+    """Execute the embedded mxc_bundle_layout block (not just string-match it)."""
+    bash = _bash_executable()
+    if bash is None:
+        pytest.skip("bash is required to execute the macOS bundle layout block")
+    script = (REPO_ROOT / "scripts" / "macos" / "build-native-bundle.sh").read_text(encoding="utf-8")
+    layout = script[script.index("# BEGIN mxc_bundle_layout") : script.index("# END mxc_bundle_layout")]
+    artefact = _stage_artefact(tmp_path, "macos-arm64")
+    bundle_root = tmp_path / "bundle"
+    bundle_root.mkdir()
+    stub_bin = tmp_path / "stub-bin"
+    stub_bin.mkdir()
+    python_stub = stub_bin / "python3"
+    python_stub.write_text("#!/usr/bin/env bash\nexec " + _shlex_quote(Path(sys.executable).as_posix()) + ' "$@"\n', encoding="utf-8")
+    python_stub.chmod(0o755)
+    driver = tmp_path / "mxc_layout_driver.sh"
+    driver.write_text(
+        f"#!/usr/bin/env bash\nset -euo pipefail\nROOT_DIR={_shlex_quote(REPO_ROOT.as_posix())}\nBUNDLE_ROOT={_shlex_quote(bundle_root.as_posix())}\nMXC_ARTIFACT_DIR={_shlex_quote(artefact.as_posix())}\nMXC_PLATFORM=macos-arm64\n" + layout + "\n",
+        encoding="utf-8",
+    )
+    env = {**os.environ, "PATH": f"{stub_bin.as_posix()}:{os.environ.get('PATH', '')}"}
+    result = subprocess.run(  # noqa: S603 - fixed bash executable and a repository-owned script block
+        [bash, "--noprofile", "--norc", driver.as_posix()],
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=180,
+        env=env,
+    )
+    assert result.returncode == 0, result.stderr
+    staged = bundle_root / "mxc"
+    assert (staged / "mxc-exec-mac").is_file()
+    assert (staged / "LICENSE").is_file()
+    assert (staged / "SHA256SUMS").is_file()
+    assert (staged / "build-info.json").is_file()
+
+    # A missing artefact argument fails closed (exit 2) with an actionable error.
+    missing_driver = tmp_path / "mxc_layout_missing.sh"
+    missing_driver.write_text(
+        f"#!/usr/bin/env bash\nset -euo pipefail\nROOT_DIR={_shlex_quote(REPO_ROOT.as_posix())}\nBUNDLE_ROOT={_shlex_quote(bundle_root.as_posix())}\nMXC_ARTIFACT_DIR=''\nMXC_PLATFORM=macos-arm64\n" + layout + "\n",
+        encoding="utf-8",
+    )
+    missing = subprocess.run(  # noqa: S603 - fixed bash executable and a repository-owned script block
+        [bash, "--noprofile", "--norc", missing_driver.as_posix()],
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=60,
+        env=env,
+    )
+    assert missing.returncode == 2
+    assert "pinned MXC artefact directory is required" in missing.stderr
+
+
+def test_mxc_build_attestation_and_concurrency_are_safe_for_callers() -> None:
+    workflow_text = (REPO_ROOT / ".github" / "workflows" / "mxc-build.yml").read_text(encoding="utf-8")
+    workflow = yaml.safe_load(workflow_text)
+    concurrency = workflow["concurrency"]
+    assert "github.run_id" in concurrency["group"]
+    assert "inputs.platforms" in concurrency["group"]
+    assert concurrency["cancel-in-progress"] is False
+    # Provenance only when the checked-out commit is the run's source commit.
+    assert 'checked_out="$(git rev-parse HEAD)"' in workflow_text
+    assert 'if [ "${checked_out}" = "${GITHUB_SHA}" ]' in workflow_text
+    assert "steps.source.outputs.attest == 'true'" in workflow_text
+    assert "--source-commit" in workflow_text
+    assert "--source-ref" in workflow_text
+    build_start = workflow_text.index("\n  build:")
+    artefacts_start = workflow_text.index("\n  artefacts:", build_start)
+    build_job_text = workflow_text[build_start:artefacts_start]
+    attest_step = build_job_text[build_job_text.index("name: Attest build provenance for the built files") :]
+    assert "actions/attest-build-provenance@" in attest_step
+    assert "github.event_name != 'pull_request' && steps.source.outputs.attest == 'true'" in attest_step
+    assert "Record that build-provenance attestation was skipped" in build_job_text
+    artefacts_job_text = workflow_text[artefacts_start:]
+    verify_step = artefacts_job_text[artefacts_job_text.index("name: Verify build-provenance attestations for every artefact file") :]
+    assert "steps.source.outputs.attest == 'true'" in verify_step
+    assert "--signer-workflow" in verify_step
+    assert "--source-digest" in verify_step
+    assert "--source-ref" in verify_step
 
 
 def test_mxc_docs_record_the_bundle_integration_and_host_prep() -> None:

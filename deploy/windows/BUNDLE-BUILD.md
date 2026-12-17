@@ -183,21 +183,37 @@ exports `FARNA_CONTROL_INSTALL_ROOT=<bundle root>`, so the product resolver
 finds `<install_root>\mxc\wxc-exec.exe`; the installer copies the tree to
 `{app}\mxc\`.
 
-`Import-MxcPayload` (in `scripts/windows/build-launcher.ps1`) verifies the
-payload's `SHA256SUMS` before copying, so a missing or tampered executor fails
-staging closed. `scripts/windows/check_windows_bundle_payload.py` also checks
-the executor, companions, licence and digest manifest in the staged tree.
-`scripts/create-windows-launcher.ps1 -BundleRoot <staged>` validates the MXC
-layout alongside the launcher contract.
+`Import-MxcPayload` (in `scripts/windows/build-launcher.ps1`),
+`scripts/windows/check_windows_bundle_payload.py` and
+`scripts/create-windows-launcher.ps1 -BundleRoot <staged>` all delegate the MXC
+tree contract to the ONE shared verifier (`scripts/mxc_bundle_stage.py verify`
+-> `mxc_gates.verify_platform_directory` against `deploy/mxc/PIN.json`): asset
+names come from the pin/build-info, plus licence text, SHA256SUMS safe
+paths/digests, symlink rejection and no unlisted files. The Windows Inno Setup
+script keeps only a minimal compile-time existence guard (`mxc/build-info.json`).
 
 **Signing (release only, Azure Trusted Signing).** `windows-installer.yml`'
-build job signs `wxc-exec.exe`, `wxc-host-prep.exe`, `winhttp-proxy-shim.exe`
-and `plm.exe` with the existing Azure Trusted Signing account
-(`farnasigning` / `farna-public-trust`) BEFORE compiling the Inno installer,
-verifies each Authenticode signature with `Get-AuthenticodeSignature`, and runs
-the bundled MXC smoke against the signed tree. The existing `sign` job then
-signs the installer executable itself. Dry-run and payload validation builds do
-not sign.
+build job signs the `.exe` assets recorded in `mxc/build-info.json` (derived
+from the pin, not a hardcoded list) with the existing Azure Trusted Signing
+account/profile BEFORE compiling the Inno installer, verifies each Authenticode
+signature with `Get-AuthenticodeSignature`, then runs
+`scripts/mxc_gates.py refresh-after-sign` on the signed tree. That recomputes
+`mxc/SHA256SUMS` and `mxc/build-info.json` from the SIGNED bytes while keeping
+the pre-sign digests (`pre_sign_sha256`) and the pre-sign gate evidence, sets
+the `signing` block with `post_sign_verified: true` after re-running the full
+pin contract, and regenerates the payload `manifest.json` from the refreshed
+build-info (shipped in the staged bundle). The signed tree is then re-checked by
+the payload contract gate + MXC verifier and smoke-tested (resolver, probe JSON
+with `tier`, and a real sandboxed `cmd.exe` command; no unsupported downgrade).
+The existing `sign` job then signs the installer executable itself. Dry-run and
+payload validation builds do not sign; their payload manifest/digests describe
+the pre-sign bytes.
+
+The build is not byte-reproducible: `PIN.json` pins the upstream commit and
+toolchain, not fixed output digests. The trust anchor is the build's
+fail-closed gates and provenance attestation (when the checked-out commit
+matches the run's source commit) plus the digests recorded from the verified
+bytes, not an independent rebuild.
 
 **Elevated host prep (manual, one-time).** The `processcontainer` backend's
 Tier 3 fallback may need host-wide setup that requires an administrator token.

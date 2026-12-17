@@ -421,27 +421,77 @@ try {
     # where Windows resolves them from the application directory.
     [System.IO.File]::WriteAllText([System.IO.Path]::Combine($fxGarnet, 'GarnetServer.dll'), 'assembly')
     [System.IO.File]::WriteAllText([System.IO.Path]::Combine($fxGarnet, 'coreclr.dll'), 'runtime')
-    # FAR-3318: a pinned MXC Windows payload fixture (assets + LICENSE +
-    # SHA256SUMS + build-info.json). The staging function re-verifies SHA256SUMS.
+    # FAR-3318: a complete pinned MXC Windows payload fixture built from
+    # deploy/mxc/PIN.json (assets + provider_def + LICENSE + SHA256SUMS +
+    # build-info.json). The staging function verifies it with the ONE shared
+    # verifier (mxc_bundle_stage.py verify -> mxc_gates).
     $fxMxc = [System.IO.Path]::Combine($stagedFixtureDir, 'mxc-payload')
     New-Item -ItemType Directory -Path $fxMxc -Force | Out-Null
-    $mxcAssets = @('wxc-exec.exe', 'wxc-host-prep.exe', 'winhttp-proxy-shim.exe', 'plm.exe')
+    $mxcPinPath = [System.IO.Path]::Combine($repoRoot, 'deploy', 'mxc', 'PIN.json')
+    $mxcPin = Get-Content -LiteralPath $mxcPinPath -Raw | ConvertFrom-Json
+    $mxcPlatform = @($mxcPin.platforms | Where-Object { $_.id -eq 'windows-x64' })[0]
+    $mxcAssets = @($mxcPlatform.assets)
+    $mxcUtf8 = New-Object System.Text.UTF8Encoding($false)
     foreach ($mxcAsset in $mxcAssets) {
-        [System.IO.File]::WriteAllText([System.IO.Path]::Combine($fxMxc, $mxcAsset), "mxc-$mxcAsset")
+        [System.IO.File]::WriteAllText([System.IO.Path]::Combine($fxMxc, $mxcAsset), "mxc-$mxcAsset", $mxcUtf8)
     }
-    [System.IO.File]::WriteAllText([System.IO.Path]::Combine($fxMxc, 'LICENSE'), "MIT License Copyright (c) Microsoft Corporation.")
+    $mxcLicenceText = (($mxcPin.licence_text_must_contain -join "`n") + "`n")
+    [System.IO.File]::WriteAllText([System.IO.Path]::Combine($fxMxc, 'LICENSE'), $mxcLicenceText, $mxcUtf8)
+    $mxcProviderRel = 'provider-def/00/provider_def.rs'
+    $mxcProviderPath = [System.IO.Path]::Combine($fxMxc, 'provider-def', '00', 'provider_def.rs')
+    New-Item -ItemType Directory -Path (Split-Path -Parent $mxcProviderPath) -Force | Out-Null
+    $mxcProviderText = (($mxcPin.telemetry_posture.provider_def_must_contain -join "`n") + "`n")
+    [System.IO.File]::WriteAllText($mxcProviderPath, $mxcProviderText, $mxcUtf8)
+    $mxcAssetRecords = @()
+    foreach ($mxcAsset in $mxcAssets) {
+        $mxcAssetPath = [System.IO.Path]::Combine($fxMxc, $mxcAsset)
+        $mxcAssetRecords += [ordered]@{
+            name = $mxcAsset
+            size = (Get-Item -LiteralPath $mxcAssetPath).Length
+            sha256 = (Get-FileHash -Algorithm SHA256 -LiteralPath $mxcAssetPath).Hash.ToLowerInvariant()
+        }
+    }
+    $mxcLicencePath = [System.IO.Path]::Combine($fxMxc, 'LICENSE')
+    $mxcBuildInfo = [ordered]@{
+        schema = 1
+        platform = 'windows-x64'
+        executor = $mxcPlatform.executor
+        containment = $mxcPlatform.containment
+        runner = $mxcPlatform.runner
+        target = $mxcPlatform.target
+        mxc = [ordered]@{
+            tag = $mxcPin.tag
+            commit = $mxcPin.commit
+            source_url = $mxcPin.source_url
+            licence = $mxcPin.licence
+            rust_channel = $mxcPin.rust_channel
+        }
+        assets = $mxcAssetRecords
+        licence = [ordered]@{
+            spdx = $mxcPin.licence
+            file = 'LICENSE'
+            source_path = $mxcPin.licence_file
+            size = (Get-Item -LiteralPath $mxcLicencePath).Length
+            sha256 = (Get-FileHash -Algorithm SHA256 -LiteralPath $mxcLicencePath).Hash.ToLowerInvariant()
+        }
+        notices = @()
+        provider_defs = @(
+            [ordered]@{
+                file = $mxcProviderRel
+                source_path = $mxcProviderRel
+                size = (Get-Item -LiteralPath $mxcProviderPath).Length
+                sha256 = (Get-FileHash -Algorithm SHA256 -LiteralPath $mxcProviderPath).Hash.ToLowerInvariant()
+            }
+        )
+        gates = [ordered]@{ findings = 0 }
+    }
+    [System.IO.File]::WriteAllText([System.IO.Path]::Combine($fxMxc, 'build-info.json'), ($mxcBuildInfo | ConvertTo-Json -Depth 8), $mxcUtf8)
     $mxcSums = New-Object System.Collections.Generic.List[string]
-    foreach ($mxcAsset in ($mxcAssets + @('LICENSE'))) {
+    foreach ($mxcAsset in ($mxcAssets + @('LICENSE', $mxcProviderRel))) {
         $mxcHash = (Get-FileHash -Algorithm SHA256 -LiteralPath ([System.IO.Path]::Combine($fxMxc, $mxcAsset))).Hash.ToLowerInvariant()
         $mxcSums.Add("$mxcHash  $mxcAsset")
     }
-    [System.IO.File]::WriteAllText([System.IO.Path]::Combine($fxMxc, 'SHA256SUMS'), (($mxcSums -join "`n") + "`n"), (New-Object System.Text.UTF8Encoding($false)))
-    $mxcBuildInfo = @{
-        platform = 'windows-x64'
-        executor = 'wxc-exec.exe'
-        assets = @($mxcAssets | ForEach-Object { @{ name = $_ } })
-    } | ConvertTo-Json -Depth 5
-    [System.IO.File]::WriteAllText([System.IO.Path]::Combine($fxMxc, 'build-info.json'), $mxcBuildInfo, (New-Object System.Text.UTF8Encoding($false)))
+    [System.IO.File]::WriteAllText([System.IO.Path]::Combine($fxMxc, 'SHA256SUMS'), (($mxcSums -join "`n") + "`n"), $mxcUtf8)
     # Dot-sourced inside a child scope: the script sets Set-StrictMode, which
     # must not leak into the rest of this test.
     $stagingScript = [System.IO.Path]::Combine($repoRoot, 'scripts', 'windows', 'build-launcher.ps1')
@@ -457,7 +507,7 @@ try {
     # FAR-2556: the bundled payload must land in the one directory the launcher
     # resolves, with PostgreSQL's share\lib beside it and GarnetServer.exe under
     # its canonical name.
-    foreach ($payloadPath in @('bin\initdb.exe', 'bin\postgres.exe', 'bin\GarnetServer.exe', 'bin\GarnetServer.dll', 'bin\coreclr.dll', 'share\postgres.bki', 'lib\plpgsql.dll', 'mxc\wxc-exec.exe', 'mxc\wxc-host-prep.exe', 'mxc\winhttp-proxy-shim.exe', 'mxc\plm.exe', 'mxc\LICENSE', 'mxc\SHA256SUMS', 'mxc\build-info.json')) {
+    foreach ($payloadPath in @('bin\initdb.exe', 'bin\postgres.exe', 'bin\GarnetServer.exe', 'bin\GarnetServer.dll', 'bin\coreclr.dll', 'share\postgres.bki', 'lib\plpgsql.dll', 'mxc\wxc-exec.exe', 'mxc\wxc-host-prep.exe', 'mxc\winhttp-proxy-shim.exe', 'mxc\plm.exe', 'mxc\LICENSE', 'mxc\provider-def\00\provider_def.rs', 'mxc\SHA256SUMS', 'mxc\build-info.json')) {
         if (-not (Test-Path -LiteralPath ([System.IO.Path]::Combine($stagedContractBundle, $payloadPath)) -PathType Leaf)) {
             throw "Staging did not produce the launcher's runtime payload layout: missing $payloadPath"
         }
@@ -518,7 +568,7 @@ try {
         }
     } catch {
         $mxcTamperRejected = $true
-        if ("$_" -notmatch 'MXC payload integrity check FAILED') {
+        if ("$_" -notmatch 'does not match the manifest') {
             throw "Staging rejected a tampered MXC payload but the failure was not the digest check: $_"
         }
     }

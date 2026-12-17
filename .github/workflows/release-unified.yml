@@ -4417,6 +4417,7 @@ jobs:
       rc_tag: ${{ needs.release.outputs.rc_tag }}
       ref: ${{ needs.release.outputs.rc_tag }}
       mode: ${{ inputs.mode }}
+      release_call: true
     secrets: inherit
 
 

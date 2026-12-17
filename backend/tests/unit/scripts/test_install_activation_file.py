@@ -369,6 +369,45 @@ def test_upgrade_replaces_the_installed_mxc_executor_tree(tmp_path: Path) -> Non
     assert "Copyright (c) Microsoft Corporation." in (install_root / "mxc" / "LICENSE").read_text(encoding="utf-8")
 
 
+def test_a_failed_current_swap_rolls_back_the_new_mxc_tree(tmp_path: Path) -> None:
+    """FAR-3318 Major 6: publishing mxc and switching `current` roll back together."""
+    _require_openssl_3()
+    trust_key = Ed25519PrivateKey.generate()
+    env = _install_env(tmp_path)
+    script = _installer_with_test_trust_key(tmp_path, trust_key=trust_key)
+    install_root = _default_install_root(env)
+
+    first = _signed_release(tmp_path / "v1", trust_key=trust_key, version_num="1.2.3", executor_bytes=b"#!/bin/sh\necho v1\n")
+    result = _run_install(script, first, env, tmp_path)
+    assert result.returncode == 0, f"first install failed:\n{_diagnose(result)}"
+    assert (install_root / "mxc" / "lxc-exec").read_bytes() == b"#!/bin/sh\necho v1\n"
+
+    real_mv = shutil.which("mv")
+    assert real_mv is not None, "the installer needs mv on PATH"
+    shim_dir = tmp_path / "mv-shim"
+    shim_dir.mkdir()
+    mv_shim = shim_dir / "mv"
+    mv_shim.write_text(
+        f'#!/bin/sh\nfor last in "$@"; do :; done\ncase "$last" in\n  */current) echo "simulated current-swap failure" >&2; exit 1 ;;\nesac\nexec "{real_mv}" "$@"\n',
+        encoding="utf-8",
+    )
+    mv_shim.chmod(0o755)
+    failing_env = {**env, "PATH": f"{shim_dir}{os.pathsep}{env.get('PATH', '')}"}
+
+    second = _signed_release(tmp_path / "v2", trust_key=trust_key, version_num="1.2.4", executor_bytes=b"#!/bin/sh\necho v2\n")
+    result = _run_install(script, second, failing_env, tmp_path)
+    combined = result.stdout + result.stderr
+    assert result.returncode != 0
+    assert "could not switch the current symlink" in combined
+    # The previous `current` and the matching previous MXC tree both survive.
+    assert (install_root / "current").resolve() == (install_root / "versions" / "1.2.3").resolve()
+    assert (install_root / "mxc" / "lxc-exec").read_bytes() == b"#!/bin/sh\necho v1\n"
+    assert "Copyright (c) Microsoft Corporation." in (install_root / "mxc" / "LICENSE").read_text(encoding="utf-8")
+    assert not list(install_root.glob(".mxc.previous.*"))
+    assert not list(install_root.glob(".mxc.staging.*"))
+    assert not list(install_root.glob(".current.new.*"))
+
+
 def test_a_bundle_without_the_mxc_executor_is_refused_before_install(tmp_path: Path) -> None:
     """FAR-3318: a missing executor fails closed, before any install-root mutation."""
     _require_openssl_3()

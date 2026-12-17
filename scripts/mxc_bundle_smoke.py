@@ -11,16 +11,19 @@ proves:
 2. the bundled ``LICENSE`` is present;
 3. the executor answers the shared per-platform probe contract
    (``scripts/mxc_request.py`` / the product ``mxc_request`` module):
-   Windows ``--probe`` JSON, Linux ``--available-backends`` plus the trivial
-   ``--config`` execution probe, macOS the trivial ``--config`` execution probe.
+   Windows ``--probe`` JSON carrying a ``tier`` PLUS a real sandboxed
+   ``cmd.exe`` command executed through ``--config`` and asserted to exit 0
+   with the execution-probe marker, Linux ``--available-backends`` plus the
+   trivial ``--config`` execution probe, macOS the trivial ``--config``
+   execution probe.
 
-Where a runner genuinely cannot host the containment backend (for example a
-Linux runner without usable unprivileged user namespaces or bubblewrap), the
-run can be asked (``--allow-unsupported``) to classify that as an EXPLICIT
-``mxc_bundle_smoke=unsupported`` result (exit 3) instead of a silent pass. A
-missing/tampered/unresolvable bundled executor is always a failure (exit 1) and
-never classifies as unsupported. Without ``--allow-unsupported`` every probe
-failure is exit 1.
+The ONLY unsupported-host classification is a precise STRUCTURED signal: the
+Linux ``--available-backends`` JSON array parsed successfully but reports no
+usable ``bubblewrap`` backend (``mxc_request.shared.BackendUnsupportedError``).
+Executor stderr substrings never classify as unsupported. Even that structured
+case is an explicit ``mxc_bundle_smoke=unsupported`` result (exit 3) only when
+``--allow-unsupported`` is passed; a broken, unparsable, missing or tampered
+executor is always a failure (exit 1).
 
 Usage:
     python3 scripts/mxc_bundle_smoke.py --platform linux-x64 \\
@@ -35,9 +38,11 @@ Exit codes: 0 pass, 1 failure (missing/misresolved executor or failed probe),
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import sys
 import tempfile
+import uuid
 from pathlib import Path
 from typing import Any
 
@@ -58,39 +63,40 @@ EXIT_FAILED = 1
 EXIT_CANNOT_RUN = 2
 EXIT_UNSUPPORTED = 3
 
-_SYS_PLATFORM_BY_CONTAINMENT = {
-    "processcontainer": "win32",
-    "bubblewrap": "linux",
-    "seatbelt": "darwin",
-}
-
-# Known "this host cannot host the backend" probe signatures. These classify
-# ONLY host/backend unavailability; a missing/misresolved executor never gets
-# here, and a generic executor crash does not match.
-_UNSUPPORTED_PATTERNS: dict[str, tuple[str, ...]] = {
-    "bubblewrap": (
-        "no usable bubblewrap",
-        "bwrap:",
-        "bubblewrap:",
-        "user namespace",
-        "unprivileged user namespaces",
-        "apparmor",
-    ),
-    "processcontainer": (
-        "processcontainer",
-        "windows 11",
-        "24h2",
-        "26100",
-        "not supported on this",
-    ),
-    "seatbelt": (),
-}
+_SYS_PLATFORM_BY_CONTAINMENT = mxc_request.shared.SYS_PLATFORM_BY_CONTAINMENT
 
 
-def _looks_like_unsupported_backend(containment: str, message: str) -> bool:
-    lowered = message.lower()
-    patterns = _UNSUPPORTED_PATTERNS.get(containment, ())
-    return any(pattern in lowered for pattern in patterns)
+def _run_windows_execution_probe(executor: str) -> int:
+    """Actually execute a sandboxed Windows command through the shared builder.
+
+    Writes a trivial ``.cmd`` script into a fresh workspace, builds the same
+    processcontainer ``1.0.0`` request the product adapter sends, runs the
+    executor with ``--config`` and requires exit 0 with the execution-probe
+    marker. A broken or non-sandboxing executor fails here; no probe-JSON-only
+    pass is possible.
+    """
+    shared = mxc_request.shared
+    with tempfile.TemporaryDirectory(prefix="farna-control-mxc-bundle-windows-probe-") as probe_dir:
+        workspace = Path(probe_dir) / "workspace"
+        workspace.mkdir()
+        script_name = "MXC_BUNDLE_PROBE_OK.cmd"
+        (workspace / script_name).write_text(
+            "@echo off\r\n" + f"echo {shared.EXECUTION_PROBE_MARKER}\r\n",
+            encoding="utf-8",
+            newline="",
+        )
+        request = shared.build_request(
+            containment="processcontainer",
+            workspace_dir=str(workspace),
+            command=["cmd.exe", "/c", script_name],
+            container_id=f"farna-control-mxc-bundle-probe-{uuid.uuid4().hex[:8]}",
+            timeout_seconds=60,
+        )
+        config_path = Path(probe_dir) / "probe-request.json"
+        config_path.write_text(json.dumps(request), encoding="utf-8")
+        result = mxc_request._run_executor(executor, ["--config", str(config_path)])
+    shared.validate_execution_probe(executor, "windows", result.returncode, result.stdout, result.stderr)
+    return int(result.returncode)
 
 
 def resolve_bundled_executor(pin: dict[str, Any], platform: dict[str, Any], install_root: Path) -> str:
@@ -144,23 +150,31 @@ def run_smoke(
             probe_out = out_path
             probe_out.parent.mkdir(parents=True, exist_ok=True)
         summary = mxc_request.run_probe_for_platform(pin, platform_id, resolved, probe_out)
+        if containment == "processcontainer":
+            summary["execution_exit"] = _run_windows_execution_probe(resolved)
+    except mxc_request.shared.BackendUnsupportedError as error:
+        message = str(error)
+        if allow_unsupported and containment == "bubblewrap":
+            reason = " ".join(message.split())[:500]
+            print(f"mxc_bundle_smoke=unsupported platform={platform_id} containment={containment} reason={reason}")
+            print(f"::warning::mxc_bundle_smoke=unsupported platform={platform_id}: the executor reported no usable {containment} backend: {reason}", file=sys.stderr)
+            return EXIT_UNSUPPORTED
+        print(f"::error::bundled MXC probe failed for {resolved}: {message}", file=sys.stderr)
+        return EXIT_FAILED
     except mxc_gates.PinError as error:
         print(f"::error::bundled MXC smoke could not run: {error}", file=sys.stderr)
         return EXIT_CANNOT_RUN
     except ValueError as error:
-        message = str(error)
-        if allow_unsupported and _looks_like_unsupported_backend(containment, message):
-            reason = " ".join(message.split())[:500]
-            print(f"mxc_bundle_smoke=unsupported platform={platform_id} containment={containment} reason={reason}")
-            print(f"::warning::mxc_bundle_smoke=unsupported platform={platform_id}: this runner cannot host the {containment} backend: {reason}", file=sys.stderr)
-            return EXIT_UNSUPPORTED
-        print(f"::error::bundled MXC probe failed for {resolved}: {message}", file=sys.stderr)
+        print(f"::error::bundled MXC probe failed for {resolved}: {error}", file=sys.stderr)
         return EXIT_FAILED
     finally:
         if temporary_output is not None:
             temporary_output.cleanup()
 
-    tier = summary.get("tier", "unknown")
+    tier = summary.get("tier")
+    if not isinstance(tier, str) or not tier.strip():
+        print(f"::error::bundled MXC probe for {resolved} reported no usable tier ({tier!r})", file=sys.stderr)
+        return EXIT_FAILED
     detail = " ".join(f"{key}={value}" for key, value in sorted(summary.items()) if key != "capability_argv")
     print(f"mxc_bundle_smoke=pass platform={platform_id} containment={containment} tier={tier} ({detail})")
     return EXIT_OK
@@ -175,7 +189,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--allow-unsupported",
         action="store_true",
-        help="classify a host that genuinely cannot host the containment backend as an explicit unsupported result (exit 3) instead of a failure",
+        help="classify a structured executor capability response with no usable bubblewrap backend as an explicit unsupported result (exit 3) instead of a failure",
     )
     return parser
 

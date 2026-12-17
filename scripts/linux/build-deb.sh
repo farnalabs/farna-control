@@ -187,11 +187,12 @@ chmod 0755 "${PKGROOT}${WRAPPER_PATH}"
 # shipped file references.
 
 list_elf_files() {
-  # list_elf_files <dir> — NUL-separated regular files starting with the ELF
+  # list_elf_files <dir>... — NUL-separated regular files starting with the ELF
   # magic. One bundled-Python pass instead of a process per file: the bundle
   # holds tens of thousands of source/data files and a few hundred ELFs.
-  local dir="$1"
-  "${VERSIONED}/runtime/bin/python3" -I -c '
+  local dir
+  for dir in "$@"; do
+    "${VERSIONED}/runtime/bin/python3" -I -c '
 import os, sys
 ELF_MAGIC = bytes([0x7F, 0x45, 0x4C, 0x46])
 for root, _dirs, files in os.walk(sys.argv[1]):
@@ -207,6 +208,7 @@ for root, _dirs, files in os.walk(sys.argv[1]):
         except OSError:
             pass
 ' "${dir}"
+  done
 }
 
 info "computing runtime dependencies from shipped ELF files"
@@ -214,9 +216,14 @@ declare -A bundled_sonames=()
 declare -A needed_sonames=()
 glibc_floor="2.17"
 elf_count=0
+# Scan BOTH the versioned bundle tree AND the published
+# <install_root>/mxc/ tree the resolver reads (/opt/farna-control/mxc): the
+# MXC executor and its companion libraries are shipped ELF files too, so their
+# NEEDED sonames, bundled-soname set and glibc requirement belong in Depends.
+scan_roots=("${VERSIONED}" "${PKGROOT}${INSTALL_PREFIX}/mxc")
 while IFS= read -r -d '' file; do
   bundled_sonames["$(basename -- "${file}")"]=1
-done < <(find "${VERSIONED}" -name '*.so*' \( -type f -o -type l \) -print0)
+done < <(find "${scan_roots[@]}" -name '*.so*' \( -type f -o -type l \) -print0)
 while IFS= read -r -d '' file; do
   elf_count=$((elf_count + 1))
   while IFS= read -r soname; do
@@ -228,7 +235,7 @@ while IFS= read -r -d '' file; do
       glibc_floor="${glibc}"
     fi
   done < <(readelf -V -- "${file}" 2>/dev/null | grep -oE 'GLIBC_[0-9]+(\.[0-9]+)+' | sed 's/^GLIBC_//' | sort -Vu)
-done < <(list_elf_files "${VERSIONED}")
+done < <(list_elf_files "${scan_roots[@]}")
 [[ "${elf_count}" -gt 0 ]] || die "no ELF files found in the bundle"
 
 declare -A packages=()

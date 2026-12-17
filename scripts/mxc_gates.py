@@ -56,6 +56,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import os
 import re
 import shutil
 import sys
@@ -69,8 +70,14 @@ EXIT_CANNOT_RUN = 2
 DEFAULT_PIN = Path("deploy/mxc/PIN.json")
 
 _BUILD_INFO_NAME = "build-info.json"
+_WINDOWS_DRIVE_RE = re.compile(r"^[A-Za-z]:")
 
 COMMIT_RE = re.compile(r"^[0-9a-f]{40}$")
+
+#: Mach-O magic bytes accepted as a thin or fat (universal) header. Shared by
+#: the macOS bundle contract gate so the parser has one owner.
+_MACHO_THIN_MAGICS = frozenset({b"\xfe\xed\xfa\xce", b"\xfe\xed\xfa\xcf", b"\xce\xfa\xed\xfe", b"\xcf\xfa\xed\xfe"})
+_MACHO_FAT_MAGICS = frozenset({b"\xca\xfe\xba\xbe", b"\xca\xfe\xba\xbf"})
 
 #: The containment values the product adapter (FAR-3279) authors.
 SUPPORTED_CONTAINMENTS = ("processcontainer", "bubblewrap", "seatbelt")
@@ -369,6 +376,56 @@ def _sha256(path: Path) -> str:
     return digest.hexdigest()
 
 
+def safe_relative_path_problem(name: str) -> str | None:
+    """Why *name* is not a safe relative manifest path, or ``None`` when it is.
+
+    Rejects absolute paths (POSIX or Windows drive), backslashes, and empty,
+    ``.`` or ``..`` components so a checksum manifest cannot point outside the
+    directory it describes.
+    """
+    if not name or name != name.strip():
+        return "is empty or has surrounding whitespace"
+    if "\\" in name:
+        return "contains a backslash"
+    if name.startswith("/") or _WINDOWS_DRIVE_RE.match(name):
+        return "is an absolute path"
+    if any(component in {"", ".", ".."} for component in name.split("/")):
+        return "contains an empty, '.' or '..' path component"
+    return None
+
+
+def is_macho_header(header: bytes) -> bool:
+    """True when *header* (at least the first 4 bytes) starts a Mach-O file."""
+    magic = header[:4]
+    if magic in _MACHO_THIN_MAGICS:
+        return True
+    return magic in _MACHO_FAT_MAGICS and len(header) >= 8 and 0 < int.from_bytes(header[4:8], "big") < 20
+
+
+def is_macho_file(path: Path) -> bool:
+    """True when *path* carries a Mach-O header (thin or fat)."""
+    return is_macho_header(read_bytes(path)[:8])
+
+
+def _tree_entry_problems(root: Path) -> list[str]:
+    """Symlink and non-regular-entry violations anywhere under *root*.
+
+    Walks without following links so a symlinked directory cannot smuggle
+    files past the digest/endpoint/component gates. Must run BEFORE any
+    ``rglob`` scan of the tree.
+    """
+    failures: list[str] = []
+    if root.is_symlink():
+        return [f"{root}: symlinked artefact directory is not allowed"]
+    for current, dirs, files in os.walk(root, followlinks=False):
+        base = Path(current)
+        for name in sorted(dirs) + sorted(files):
+            entry = base / name
+            if entry.is_symlink():
+                failures.append(f"{entry}: symlink inside the MXC artefact tree is not allowed")
+    return failures
+
+
 def _normalise_whitespace(text: str) -> str:
     return " ".join(text.split())
 
@@ -646,14 +703,26 @@ def stage_platform(
     *,
     source_root: Path,
     provider_def_root: Path,
+    source_commit: str | None = None,
+    source_ref: str | None = None,
 ) -> dict[str, Any]:
-    """Apply the artefact gates, then copy the assets and their manifest."""
+    """Apply the artefact gates, then copy the assets and their manifest.
+
+    *source_commit* / *source_ref* record the farna-control checkout the
+    artefact was built from (the true build source, which may differ from the
+    triggering run's commit when a caller checks out another ref).
+    """
     if not from_dir.is_dir():
         raise PinError(f"build output directory {from_dir} does not exist")
     if not source_root.is_dir():
         raise PinError(f"pinned source root {source_root} does not exist")
     posture = pin["telemetry_posture"]
     failures: list[str] = []
+
+    # Reject symlinks before any recursive scan of the output or provider_def
+    # trees: a symlinked directory could smuggle files past the gates.
+    failures.extend(_tree_entry_problems(from_dir))
+    failures.extend(_tree_entry_problems(provider_def_root))
 
     # The component scan walks the output tree recursively (excluding cargo's
     # intermediate build/deps trees), not only its top level.
@@ -757,6 +826,12 @@ def stage_platform(
             "findings": 0,
         },
     }
+    if source_commit or source_ref:
+        manifest["build_source"] = {
+            "repository": "farnalabs/farna-control",
+            "commit": source_commit or "",
+            "ref": source_ref or "",
+        }
     (out_dir / _BUILD_INFO_NAME).write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8", newline="\n")
     return manifest
 
@@ -772,6 +847,8 @@ def cmd_stage(args: argparse.Namespace) -> int:
             Path(args.out),
             source_root=Path(args.source_root),
             provider_def_root=Path(args.provider_def_root),
+            source_commit=args.source_commit,
+            source_ref=args.source_ref,
         )
     except GateFailedError as failure:
         _emit(failure.failures, f"stage {args.platform}")
@@ -937,8 +1014,13 @@ def _verify_sums_line(sums_path: Path, directory: Path, line: str, sums_names: s
     if len(parts) != 2:
         return [f"{sums_path}: unparsable line {line!r}"]
     digest, name = parts
+    problem = safe_relative_path_problem(name)
+    if problem is not None:
+        return [f"{sums_path}: unsafe path {name!r} ({problem})"]
     sums_names.add(name)
     path = directory / name
+    if path.is_symlink():
+        return [f"{sums_path}: names a symlink {name!r}"]
     if not path.is_file():
         return [f"{sums_path}: names a missing file {name!r}"]
     if _sha256(path) != digest:
@@ -955,7 +1037,7 @@ def _expected_copied_names(pin: dict[str, Any], platform: dict[str, Any], manife
     return expected_copied
 
 
-def _verify_sha256sums(pin: dict[str, Any], platform: dict[str, Any], manifest: dict[str, Any], directory: Path) -> list[str]:
+def _verify_sha256sums(pin: dict[str, Any], platform: dict[str, Any], manifest: dict[str, Any], directory: Path) -> tuple[list[str], set[str]]:
     failures: list[str] = []
     sums_path = directory / "SHA256SUMS"
     sums_names: set[str] = set()
@@ -966,10 +1048,28 @@ def _verify_sha256sums(pin: dict[str, Any], platform: dict[str, Any], manifest: 
             failures.extend(_verify_sums_line(sums_path, directory, line, sums_names))
     expected_copied = _expected_copied_names(pin, platform, manifest)
     failures.extend(f"{sums_path}: does not cover {name!r}" for name in sorted(expected_copied - sums_names))
-    return failures
+    return failures, sums_names
+
+
+def _verify_no_extra_files(directory: Path, sums_names: set[str]) -> list[str]:
+    """Reject any file the checksum manifest does not account for.
+
+    A staged tree is copied wholesale, so an unexpected file would ship with
+    only the outer bundle checksum covering it; requiring SHA256SUMS to name
+    every shipped file except itself and build-info.json keeps the staged set
+    exactly the verified set.
+    """
+    expected = sums_names | {"SHA256SUMS", _BUILD_INFO_NAME}
+    actual = {path.relative_to(directory).as_posix() for path in directory.rglob("*") if path.is_file() or path.is_symlink()}
+    return [f"{directory}: unexpected file {name!r} is not covered by SHA256SUMS" for name in sorted(actual - expected)]
 
 
 def _verify_one_dir(pin: dict[str, Any], platform: dict[str, Any], directory: Path) -> list[str]:
+    if not directory.is_dir():
+        return [f"{directory}: artefact directory is missing"]
+    symlink_failures = _tree_entry_problems(directory)
+    if symlink_failures:
+        return symlink_failures
     manifest, load_failures = _load_manifest(directory)
     if manifest is None:
         return load_failures
@@ -988,18 +1088,150 @@ def _verify_one_dir(pin: dict[str, Any], platform: dict[str, Any], directory: Pa
 
     # Re-run the endpoint gate on the downloaded binary bytes.
     failures.extend(check_endpoint_strings(downloaded_assets, pin["telemetry_posture"]["forbidden_endpoint_strings"]))
-    failures.extend(_verify_sha256sums(pin, platform, manifest, directory))
+    sums_failures, sums_names = _verify_sha256sums(pin, platform, manifest, directory)
+    failures.extend(sums_failures)
+    failures.extend(_verify_no_extra_files(directory, sums_names))
     return failures
 
 
 def verify_platform_directory(pin: dict[str, Any], platform: dict[str, Any], directory: Path) -> list[str]:
     """Verify one staged/downloaded platform artefact directory against the pin.
 
-    Public entry point for the bundle staging helper; the same checks
-    ``verify-artefacts`` runs (manifest identity, asset sizes/digests, provider
-    definitions, licence, re-run component/endpoint gates, SHA256SUMS).
+    THE single verifier used by the bundle staging helper, the Windows payload
+    check and ``verify-artefacts``: manifest identity, asset sizes/digests,
+    provider definitions, licence, re-run component/endpoint gates, safe
+    SHA256SUMS paths, symlink rejection and no unlisted files.
     """
     return _verify_one_dir(pin, platform, directory)
+
+
+def refresh_platform_directory(
+    pin: dict[str, Any],
+    platform: dict[str, Any],
+    directory: Path,
+    *,
+    method: str,
+) -> dict[str, Any]:
+    """Refresh SHA256SUMS + build-info.json after code signing changed asset bytes.
+
+    Signing (macOS ``codesign``, Windows Azure Trusted Signing) mutates the
+    Mach-O / PE bytes AFTER staging generated the manifests, so the shipped
+    manifests must be recomputed from the signed bytes. This keeps the pre-sign
+    gate evidence and both digest sets: each asset record's ``sha256`` is the
+    signed digest and ``pre_sign_sha256`` the digest the gates verified before
+    signing; the top-level ``signing`` block records the method and both maps
+    and is flipped to ``post_sign_verified`` only after the full
+    :func:`verify_platform_directory` contract passes on the signed tree.
+
+    Raises :class:`GateFailedError` on any failure (nothing is written until
+    the pre-sign manifest and file set are proven self-consistent).
+    """
+    failures: list[str] = []
+    if not directory.is_dir():
+        raise PinError(f"artefact directory {directory} does not exist")
+    failures.extend(_tree_entry_problems(directory))
+    manifest, load_failures = _load_manifest(directory)
+    if manifest is None:
+        raise GateFailedError(load_failures)
+    manifest_path = directory / _BUILD_INFO_NAME
+    failures.extend(_verify_manifest_identity(pin, platform, manifest, manifest_path))
+    sums_path = directory / "SHA256SUMS"
+    if not sums_path.is_file():
+        raise GateFailedError([*failures, f"{directory}: SHA256SUMS is missing"])
+    prior_sums: dict[str, str] = {}
+    sums_order: list[str] = []
+    for line in sums_path.read_text(encoding="utf-8").splitlines():
+        if not line.strip():
+            continue
+        parts = line.split("  ", 1)
+        if len(parts) != 2:
+            failures.append(f"{sums_path}: unparsable line {line!r}")
+            continue
+        digest, name = parts
+        problem = safe_relative_path_problem(name)
+        if problem is not None:
+            failures.append(f"{sums_path}: unsafe path {name!r} ({problem})")
+            continue
+        prior_sums[name] = digest
+        sums_order.append(name)
+    recorded_assets = {record.get("name"): record for record in manifest.get("assets") or [] if isinstance(record, dict) and isinstance(record.get("name"), str)}
+    for asset in platform["assets"]:
+        record = recorded_assets.get(asset)
+        if record is None:
+            failures.append(f"{manifest_path}: no asset record for {asset!r}")
+            continue
+        if prior_sums.get(asset) != record.get("sha256"):
+            failures.append(f"{sums_path}: pre-sign digest for {asset!r} does not match the manifest record")
+    expected_files = set(sums_order) | set(platform["assets"]) | {"SHA256SUMS", _BUILD_INFO_NAME}
+    actual_files = {path.relative_to(directory).as_posix() for path in directory.rglob("*") if path.is_file() or path.is_symlink()}
+    failures.extend(f"{directory}: unexpected file {name!r} is not covered by SHA256SUMS" for name in sorted(actual_files - expected_files))
+    failures.extend(f"{directory}: expected file {name!r} is missing before signing refresh" for name in sorted(expected_files - actual_files))
+    if failures:
+        raise GateFailedError(failures)
+
+    signing = manifest.get("signing") if isinstance(manifest.get("signing"), dict) else {}
+    pre_sign: dict[str, str] = {}
+    signed: dict[str, str] = {}
+    for asset in platform["assets"]:
+        record = recorded_assets[asset]
+        path = directory / asset
+        actual = _sha256(path)
+        prior = record.get("pre_sign_sha256") if isinstance(record.get("pre_sign_sha256"), str) else record.get("sha256")
+        pre_sign[asset] = str(prior)
+        signed[asset] = actual
+        record["pre_sign_sha256"] = pre_sign[asset]
+        record["sha256"] = actual
+        record["size"] = path.stat().st_size
+    for line_name in sums_order:
+        digest = _sha256(directory / line_name)
+        if line_name in recorded_assets:
+            recorded_assets[line_name]["sha256"] = digest
+        licence = manifest.get("licence")
+        if isinstance(licence, dict) and licence.get("file") == line_name:
+            licence["sha256"] = digest
+            licence["size"] = (directory / line_name).stat().st_size
+        for key in ("notices", "provider_defs"):
+            for entry in manifest.get(key) or []:
+                if isinstance(entry, dict) and entry.get("file") == line_name:
+                    entry["sha256"] = digest
+                    entry["size"] = (directory / line_name).stat().st_size
+        prior_sums[line_name] = digest
+    sums = "".join(f"{prior_sums[name]}  {name}\n" for name in sums_order)
+    sums_path.write_text(sums, encoding="utf-8", newline="\n")
+    signing.update(
+        {
+            "method": method,
+            "signed_assets": list(platform["assets"]),
+            "pre_sign_sha256": pre_sign,
+            "signed_sha256": signed,
+            "post_sign_verified": False,
+        }
+    )
+    manifest["signing"] = signing
+    manifest_path.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8", newline="\n")
+
+    post_failures = _verify_one_dir(pin, platform, directory)
+    if post_failures:
+        raise GateFailedError(post_failures)
+    signing["post_sign_verified"] = True
+    manifest_path.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8", newline="\n")
+    return manifest
+
+
+def cmd_refresh_after_sign(args: argparse.Namespace) -> int:
+    pin = load_pin(Path(args.pin))
+    platform = platform_by_id(pin, args.platform)
+    directory = Path(args.directory)
+    try:
+        manifest = refresh_platform_directory(pin, platform, directory, method=args.method)
+    except GateFailedError as failure:
+        _emit(failure.failures, f"post-sign {args.platform}")
+        return EXIT_GATE_FAILED
+    signing = manifest["signing"]
+    print(f"post-sign manifests refreshed for {platform['id']} ({args.method}); verify contract passed on the signed tree")
+    for name in sorted(signing["pre_sign_sha256"]):
+        print(f"  {name}: pre-sign {signing['pre_sign_sha256'][name]} -> signed {signing['signed_sha256'][name]}")
+    return EXIT_OK
 
 
 def cmd_verify_artefacts(args: argparse.Namespace) -> int:
@@ -1146,6 +1378,8 @@ def build_parser() -> argparse.ArgumentParser:
     stage.add_argument("--source-root", required=True, help="checked-out pinned MXC source root (for LICENSE/NOTICE)")
     stage.add_argument("--provider-def-root", required=True, help="cargo target directory holding provider_def.rs")
     stage.add_argument("--out", required=True, help="artefact output directory")
+    stage.add_argument("--source-commit", default=None, help="farna-control commit the artefact was built from (recorded in build-info.json)")
+    stage.add_argument("--source-ref", default=None, help="farna-control git ref the artefact was built from (recorded in build-info.json)")
     stage.set_defaults(func=cmd_stage)
 
     verify = subparsers.add_parser(
@@ -1160,6 +1394,16 @@ def build_parser() -> argparse.ArgumentParser:
         help="whitespace/comma separated pin platform ids to verify (default: every platform in the pin)",
     )
     verify.set_defaults(func=cmd_verify_artefacts)
+
+    refresh = subparsers.add_parser(
+        "refresh-after-sign",
+        parents=[common],
+        help="refresh SHA256SUMS/build-info.json after signing changed asset bytes, then re-verify the signed tree",
+    )
+    refresh.add_argument("--platform", required=True, help="pin platform id whose artefact directory is being refreshed")
+    refresh.add_argument("--directory", required=True, help="the staged/downloaded artefact directory whose assets were signed")
+    refresh.add_argument("--method", default="code-signing", help="signing method recorded in build-info.json (e.g. macos-codesign, azure-trusted-signing)")
+    refresh.set_defaults(func=cmd_refresh_after_sign)
 
     attest = subparsers.add_parser(
         "attest-subjects",

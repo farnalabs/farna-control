@@ -29,6 +29,11 @@ on:
         description: "Build mode: dry-run, cut, recut, promote"
         type: string
         default: dry-run
+      release_call:
+        description: "True when called by the release workflow. A called workflow sees the CALLER's github.event_name, never 'workflow_call', so this explicit input is the reliable discriminator for the release-only jobs."
+        type: boolean
+        required: false
+        default: false
   pull_request:
     paths:
       - 'deploy/windows/**'
@@ -138,7 +143,7 @@ jobs:
 
   version-parity:
     name: Assert bundle versions match
-    if: ${{ github.event_name == 'workflow_call' }}
+    if: ${{ inputs.release_call == true }}
     runs-on: windows-latest
     timeout-minutes: 10
     steps:
@@ -156,7 +161,7 @@ jobs:
 
   build:
     name: Build Windows installer
-    if: ${{ github.event_name == 'workflow_call' }}
+    if: ${{ inputs.release_call == true }}
     needs: [version-parity, compile-check]
     runs-on: windows-latest
     timeout-minutes: 30
@@ -234,19 +239,20 @@ jobs:
           # {app}\mxc\ and re-checks its SHA256SUMS before the binaries are signed.
           Invoke-WindowsBundleStaging -StagePath $staged -PythonRoot (Join-Path $payload 'runtime/python') -BackendSource (Join-Path $payload 'backend/src') -SitePackagesSource (Join-Path $payload 'runtime/python/Lib/site-packages') -FrontendDistSource (Join-Path $payload 'frontend-dist') -LauncherPath (Join-Path $payload 'bin/modulo.exe') -Version $env:VERSION_NUM -PostgresSource $payload -MxcSource (Join-Path $payload 'mxc')
           if (-not (Test-Path -LiteralPath (Join-Path $staged 'modulo-runtime.json') -PathType Leaf)) { throw 'staged runtime marker is missing' }
-          if (-not (Test-Path -LiteralPath (Join-Path $staged 'bin/modulo.exe') -PathType Leaf)) { throw 'staged native launcher is missing' }
+          $launcherPath = Join-Path $staged 'bin/modulo.exe'
+          if (-not (Test-Path -LiteralPath $launcherPath -PathType Leaf)) { throw 'staged native launcher is missing' }
           if (-not (Test-Path -LiteralPath (Join-Path $staged 'bin/initdb.exe') -PathType Leaf)) { throw 'staged bundled PostgreSQL payload is missing: bin/initdb.exe' }
           if (-not (Test-Path -LiteralPath (Join-Path $staged 'share/postgres.bki') -PathType Leaf)) { throw 'staged bundled PostgreSQL payload is missing: share/postgres.bki' }
-          foreach ($mxcFile in @('mxc/wxc-exec.exe', 'mxc/wxc-host-prep.exe', 'mxc/winhttp-proxy-shim.exe', 'mxc/plm.exe', 'mxc/LICENSE', 'mxc/SHA256SUMS')) {
-            if (-not (Test-Path -LiteralPath (Join-Path $staged $mxcFile) -PathType Leaf)) { throw "staged MXC payload is missing: $mxcFile" }
-          }
+          # The MXC tree contract (executor, companions, licence, manifests) is
+          # verified by Invoke-WindowsBundleStaging -> mxc_bundle_stage.py verify.
           "BUNDLE_DIR=$staged" | Add-Content -Path $env:GITHUB_ENV
+          "LAUNCHER_PATH=$launcherPath" | Add-Content -Path $env:GITHUB_ENV
       - name: Validate the staged launcher and MXC bundle contract
         if: ${{ inputs.mode != 'dry-run' }}
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          & ./scripts/create-windows-launcher.ps1 -Version $env:VERSION_NUM -OutputPath (Join-Path $env:BUNDLE_DIR 'bin/modulo.exe') -BundleRoot $env:BUNDLE_DIR -RequireBinary
+          & ./scripts/create-windows-launcher.ps1 -Version $env:VERSION_NUM -OutputPath $env:LAUNCHER_PATH -BundleRoot $env:BUNDLE_DIR -RequireBinary
       - name: Stage MXC executables for signing
         if: ${{ inputs.mode != 'dry-run' }}
         shell: pwsh
@@ -255,7 +261,12 @@ jobs:
           $signDir = Join-Path $env:RUNNER_TEMP 'mxc-signing'
           if (Test-Path -LiteralPath $signDir) { Remove-Item -LiteralPath $signDir -Recurse -Force }
           New-Item -ItemType Directory -Force -Path $signDir | Out-Null
-          foreach ($name in @('wxc-exec.exe', 'wxc-host-prep.exe', 'winhttp-proxy-shim.exe', 'plm.exe')) {
+          # Asset names come from the artefact's build-info.json (which the pin
+          # gates verified), never a repeated literal list.
+          $mxcInfo = Get-Content -LiteralPath (Join-Path $env:BUNDLE_DIR 'mxc/build-info.json') -Raw | ConvertFrom-Json
+          $mxcExecutables = @($mxcInfo.assets | ForEach-Object { [string]$_.name } | Where-Object { $_ -like '*.exe' })
+          if ($mxcExecutables.Count -eq 0) { throw 'mxc/build-info.json records no .exe assets to sign' }
+          foreach ($name in $mxcExecutables) {
             Copy-Item -LiteralPath (Join-Path $env:BUNDLE_DIR "mxc\$name") -Destination (Join-Path $signDir $name) -Force
           }
       - name: Log in to Azure (OIDC)
@@ -282,15 +293,69 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           $signDir = Join-Path $env:RUNNER_TEMP 'mxc-signing'
-          foreach ($name in @('wxc-exec.exe', 'wxc-host-prep.exe', 'winhttp-proxy-shim.exe', 'plm.exe')) {
+          $mxcDir = Join-Path $env:BUNDLE_DIR 'mxc'
+          $mxcInfo = Get-Content -LiteralPath (Join-Path $mxcDir 'build-info.json') -Raw | ConvertFrom-Json
+          $mxcExecutables = @($mxcInfo.assets | ForEach-Object { [string]$_.name } | Where-Object { $_ -like '*.exe' })
+          if ($mxcExecutables.Count -eq 0) { throw 'mxc/build-info.json records no .exe assets to install' }
+          foreach ($name in $mxcExecutables) {
             $signed = Join-Path $signDir $name
             $sig = Get-AuthenticodeSignature -FilePath $signed
             if ($sig.Status -ne 'Valid' -or $null -eq $sig.SignerCertificate) {
               throw "MXC binary $name has no valid Authenticode signature after Azure Trusted Signing (status=$($sig.Status))"
             }
-            Copy-Item -LiteralPath $signed -Destination (Join-Path $env:BUNDLE_DIR "mxc\$name") -Force
+            Copy-Item -LiteralPath $signed -Destination (Join-Path $mxcDir $name) -Force
           }
-          Write-Output 'PASS: all four MXC Windows executables carry a valid Authenticode signature in the staged bundle.'
+          Write-Output "PASS: all $($mxcExecutables.Count) MXC Windows executables carry a valid Authenticode signature in the staged bundle."
+          # Signing changed the executable bytes: refresh mxc/SHA256SUMS and
+          # mxc/build-info.json from the SIGNED bytes (keeping the pre-sign
+          # digests and gate evidence) and re-run the full pin contract on the
+          # signed tree - a mismatch fails this step.
+          & python scripts/mxc_gates.py refresh-after-sign --pin deploy/mxc/PIN.json --platform windows-x64 --directory $mxcDir --method azure-trusted-signing
+          if ($LASTEXITCODE -ne 0) { throw "Post-sign MXC manifest refresh/verification failed (exit $LASTEXITCODE)" }
+          # Regenerate the Windows payload manifest from the refreshed signed
+          # build-info and ship it inside the staged bundle.
+          $mxcAfter = Get-Content -LiteralPath (Join-Path $mxcDir 'build-info.json') -Raw | ConvertFrom-Json
+          $manifestPath = Join-Path $env:BUNDLE_DIR 'manifest.json'
+          $payloadManifestPath = Join-Path $env:RUNNER_TEMP 'windows-native-payload\manifest.json'
+          if (-not (Test-Path -LiteralPath $manifestPath -PathType Leaf)) {
+            Copy-Item -LiteralPath $payloadManifestPath -Destination $manifestPath -Force
+          }
+          $payloadManifest = Get-Content -LiteralPath $manifestPath -Raw | ConvertFrom-Json
+          $mxcRecord = [ordered]@{ platform=$mxcAfter.platform; executor=$mxcAfter.executor; containment=$mxcAfter.containment; tag=$mxcAfter.mxc.tag; commit=$mxcAfter.mxc.commit; licence=$mxcAfter.licence; assets=$mxcAfter.assets; gates=$mxcAfter.gates; build_source=$mxcAfter.build_source; signing=$mxcAfter.signing }
+          if ($payloadManifest.PSObject.Properties.Name -contains 'mxc') {
+            $payloadManifest.mxc = $mxcRecord
+          } else {
+            $payloadManifest | Add-Member -NotePropertyName mxc -NotePropertyValue $mxcRecord
+          }
+          $payloadManifest | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath $manifestPath -Encoding utf8NoBOM
+          Copy-Item -LiteralPath $manifestPath -Destination $payloadManifestPath -Force
+          Write-Output 'PASS: post-sign mxc/SHA256SUMS, mxc/build-info.json and manifest.json refreshed and verified against the pin.'
+      - name: Re-verify the signed Windows bundle contract
+        if: ${{ inputs.mode != 'dry-run' }}
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $stage = $env:BUNDLE_DIR
+          $gateScript = Join-Path $PWD 'scripts/windows/check_windows_bundle_payload.py'
+          $gatePython = Join-Path $stage 'runtime/bin/python3.exe'
+          if (-not (Test-Path -LiteralPath $gatePython -PathType Leaf)) { throw "Signed bundle contract gate cannot run: $gatePython is missing" }
+          $savedPythonHome = $env:PYTHONHOME
+          $savedPythonPath = $env:PYTHONPATH
+          try {
+            $env:PYTHONHOME = Join-Path $stage 'runtime/python'
+            $env:PYTHONPATH = (@(
+              (Join-Path $stage 'backend/src'),
+              (Join-Path $stage 'runtime/python/Lib/site-packages'),
+              (Join-Path $stage 'runtime/Lib')
+            ) -join ';')
+            & $gatePython -B $gateScript --bundle $stage --pin (Join-Path $PWD 'deploy/mxc/PIN.json')
+            $gateExit = [int]$LASTEXITCODE
+          } finally {
+            $env:PYTHONHOME = $savedPythonHome
+            $env:PYTHONPATH = $savedPythonPath
+          }
+          if ($gateExit -ne 0) { throw "Signed bundle payload contract gate failed (exit $gateExit): the signed tree does not satisfy the payload/MXC contract." }
+          Write-Output 'PASS: the signed bundle satisfies the payload contract and the shared MXC verifier.'
       - name: Smoke the signed bundled MXC executor
         if: ${{ inputs.mode != 'dry-run' }}
         shell: pwsh
@@ -299,16 +364,13 @@ jobs:
           if (Get-Variable PSNativeCommandUseErrorActionPreference -ErrorAction SilentlyContinue) {
             $PSNativeCommandUseErrorActionPreference = $false
           }
-          & python scripts/mxc_bundle_smoke.py --pin deploy/mxc/PIN.json --platform windows-x64 --install-root $env:BUNDLE_DIR --out (Join-Path $env:RUNNER_TEMP 'mxc-bundle-smoke-probe.out') --allow-unsupported
+          # No unsupported downgrade: a real failure fails the job.
+          & python scripts/mxc_bundle_smoke.py --pin deploy/mxc/PIN.json --platform windows-x64 --install-root $env:BUNDLE_DIR --out (Join-Path $env:RUNNER_TEMP 'mxc-bundle-smoke-probe.out')
           $smokeExit = [int]$LASTEXITCODE
-          if ($smokeExit -eq 3) {
-            Write-Output '::warning::mxc_bundle_smoke=unsupported on this runner host (explicitly reported; the mxc-build windows-2025 smoke remains the hard capability gate)'
-            'mxc_bundle_smoke=unsupported platform=windows-x64 runner=${{ runner.os }}' | Add-Content -Path $env:GITHUB_STEP_SUMMARY
-          } elseif ($smokeExit -ne 0) {
+          if ($smokeExit -ne 0) {
             throw "Signed bundled MXC executor smoke failed (exit $smokeExit)"
-          } else {
-            Write-Output 'PASS: the signed bundled MXC executor resolved and passed the capability probe.'
           }
+          Write-Output 'PASS: the signed bundled MXC executor resolved and passed the capability + sandboxed-command probes.'
       - name: Compile Windows installer
         if: ${{ inputs.mode != 'dry-run' }}
         run: |
@@ -332,7 +394,7 @@ jobs:
   sign:
     name: Sign Windows installer (Azure Trusted Signing)
     needs: [build, compile-check]
-    if: ${{ github.event_name == 'workflow_call' && inputs.mode != 'dry-run' && needs.build.result == 'success' }}
+    if: ${{ inputs.release_call == true && inputs.mode != 'dry-run' && needs.build.result == 'success' }}
     runs-on: windows-latest
     timeout-minutes: 15
     permissions:
@@ -371,7 +433,7 @@ jobs:
   attest:
     name: Attest Windows installer
     needs: [build, sign]
-    if: ${{ github.event_name == 'workflow_call' && inputs.mode != 'dry-run' && needs.build.result == 'success' && needs.sign.result == 'success' }}
+    if: ${{ inputs.release_call == true && inputs.mode != 'dry-run' && needs.build.result == 'success' && needs.sign.result == 'success' }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:

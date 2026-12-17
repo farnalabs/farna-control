@@ -473,7 +473,8 @@ jobs:
           $mxcStaged = Join-Path $PWD 'mxc-staged'
           & uv run --project backend --no-sync --no-build python scripts/mxc_bundle_stage.py stage --pin deploy/mxc/PIN.json --platform windows-x64 --artifact-dir 'mxc-artefact/windows-x64' --destination $mxcStaged
           if ($LASTEXITCODE -ne 0) { throw "Pinned MXC payload staging/verification failed (exit $LASTEXITCODE)" }
-          if (-not (Test-Path -LiteralPath (Join-Path $mxcStaged 'wxc-exec.exe') -PathType Leaf)) { throw 'Staged MXC payload is missing wxc-exec.exe' }
+          # mxc_bundle_stage.py stage verified the whole pin contract (asset
+          # names from the pin, digests, licence, symlinks, no unlisted files).
           # Single canonical staging invocation: every bundled payload is copied here.
           # The Garnet publish directory (GarnetServer.exe plus its self-contained
           # .NET runtime and assemblies) replaces the old redis-server/redis-cli
@@ -573,16 +574,15 @@ jobs:
             $PSNativeCommandUseErrorActionPreference = $false
           }
           $stage = '${{ steps.stage.outputs.stage }}'
-          & python scripts/mxc_bundle_smoke.py --pin deploy/mxc/PIN.json --platform windows-x64 --install-root $stage --out (Join-Path $env:RUNNER_TEMP 'mxc-bundle-smoke-probe.out') --allow-unsupported
+          # No unsupported downgrade on Windows: the smoke must resolve the
+          # bundled executor, pass the --probe JSON contract (with tier) and
+          # execute a real sandboxed cmd.exe command. Any failure fails the job.
+          & python scripts/mxc_bundle_smoke.py --pin deploy/mxc/PIN.json --platform windows-x64 --install-root $stage --out (Join-Path $env:RUNNER_TEMP 'mxc-bundle-smoke-probe.out')
           $smokeExit = [int]$LASTEXITCODE
-          if ($smokeExit -eq 3) {
-            Write-Output '::warning::mxc_bundle_smoke=unsupported on this runner host (explicitly reported; the mxc-build windows-2025 smoke remains the hard capability gate)'
-            'mxc_bundle_smoke=unsupported platform=windows-x64 runner=${{ runner.os }}' | Add-Content -Path $env:GITHUB_STEP_SUMMARY
-          } elseif ($smokeExit -ne 0) {
+          if ($smokeExit -ne 0) {
             throw "Bundled MXC executor smoke failed (exit $smokeExit)"
-          } else {
-            Write-Output 'PASS: the bundled MXC executor resolved at <bundle>\mxc\wxc-exec.exe and passed the capability probe.'
           }
+          Write-Output 'PASS: the bundled MXC executor resolved at <bundle>\mxc\wxc-exec.exe and passed the capability + sandboxed-command probes.'
 
       - name: Verify staged binaries and launcher
         shell: pwsh
@@ -747,7 +747,7 @@ jobs:
             garnet = @{ version='${{ steps.pins.outputs.GARNET_VERSION }}'; provenance='source-built'; source_repo='${{ steps.pins.outputs.GARNET_SOURCE_REPO }}'; source_commit='${{ steps.pins.outputs.GARNET_SOURCE_COMMIT }}'; runtime_identifier='win-x64'; self_contained=$true; server_sha256='${{ steps.garnet.outputs.server_sha256 }}'; publish_sha256='${{ steps.garnet.outputs.publish_sha256 }}'; dotnet_sdk='${{ steps.garnet.outputs.dotnet_version }}' }
             python = @{ version='${{ steps.pins.outputs.PBS_CPYTHON_VERSION }}'; release='${{ steps.pins.outputs.PBS_RELEASE }}'; archive_sha256='${{ steps.downloads.outputs.python_sha256 }}' }
             postgres = @{ version='${{ steps.pins.outputs.PG_VERSION }}'; archive_sha256='${{ steps.downloads.outputs.postgres_sha256 }}' }
-            mxc = @{ platform=$mxcInfo.platform; executor=$mxcInfo.executor; containment=$mxcInfo.containment; tag=$mxcInfo.mxc.tag; commit=$mxcInfo.mxc.commit; licence=$mxcInfo.licence; assets=$mxcInfo.assets; gates=$mxcInfo.gates }
+            mxc = @{ platform=$mxcInfo.platform; executor=$mxcInfo.executor; containment=$mxcInfo.containment; tag=$mxcInfo.mxc.tag; commit=$mxcInfo.mxc.commit; licence=$mxcInfo.licence; assets=$mxcInfo.assets; gates=$mxcInfo.gates; build_source=$mxcInfo.build_source }
             generated_at = (Get-Date -AsUTC -Format 'yyyy-MM-ddTHH:mm:ssZ')
             generated_by = "github-actions-${{ github.run_id }}"
           }

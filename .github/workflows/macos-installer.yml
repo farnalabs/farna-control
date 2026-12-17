@@ -1531,6 +1531,23 @@ jobs:
           done
           # shellcheck disable=SC2016
           run_pre_smoke app_codesign codesign_with_timestamp_retry app_codesign --force --deep --options runtime --timestamp --sign "$SIGNING_IDENTITY" "$APP"
+          # FAR-3318: signing (including the deep app sign above) changed the
+          # bytes of every Mach-O under Contents/Resources/bundle/mxc. Refresh
+          # mxc/SHA256SUMS and mxc/build-info.json from the SIGNED bytes
+          # (keeping the pre-sign digests and gate evidence) and re-run the full
+          # pin contract on the signed tree. The refresh rewrites sealed bundle
+          # resources, so re-apply the app seal WITHOUT --deep (nested Mach-O
+          # signatures and their bytes stay exactly as refreshed) and then
+          # verify deep-strict. A mismatch fails this job.
+          MXC_SIGNED_DIR="$APP/Contents/Resources/bundle/mxc"
+          run_pre_smoke mxc_post_sign_refresh python3 scripts/mxc_gates.py refresh-after-sign \
+            --pin deploy/mxc/PIN.json \
+            --platform "$MXC_PLATFORM" \
+            --directory "$MXC_SIGNED_DIR" \
+            --method macos-codesign
+          tail -n 12 "$DATA/pre-smoke-mxc_post_sign_refresh.log"
+          # shellcheck disable=SC2016
+          run_pre_smoke app_codesign_reseal codesign_with_timestamp_retry app_codesign_reseal --force --options runtime --timestamp --sign "$SIGNING_IDENTITY" "$APP"
           # shellcheck disable=SC2016
           run_pre_smoke app_codesign_verify codesign --verify --deep --strict --verbose=2 "$APP"
           # FAR-2575: prove, before any notary round trip, that EVERY Mach-O

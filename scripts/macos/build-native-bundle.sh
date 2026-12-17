@@ -222,12 +222,14 @@ done
 # FAR-3318: stage the pinned MXC executor artefact into the bundle's mxc/
 # directory — the path the launcher's install root resolves
 # (<bundle>/mxc/mxc-exec-mac; see mxc_bundle_contract_gate below). The helper
-# re-runs the pin gates, rejects a missing/tampered/symlinked artefact, copies
-# the complete verified tree (assets, LICENSE, SHA256SUMS, build-info.json,
-# provider-def records) and sets the POSIX executable bits the download could
-# not preserve. This runs BEFORE the signing step; the workflow then signs
-# every Mach-O under Contents (macho-inventory discovers this tree) and the app
-# code signature seals it.
+# owns the whole contract: it re-runs the pin gates, rejects a
+# missing/tampered/symlinked artefact, requires the executor + MIT licence
+# (text checked by mxc_gates) and copies the complete verified tree (assets,
+# LICENSE, SHA256SUMS, build-info.json, provider-def records) with POSIX
+# executable bits. This runs BEFORE the signing step; the workflow then signs
+# every Mach-O under Contents (macho-inventory discovers this tree), refreshes
+# mxc/SHA256SUMS + build-info.json from the signed bytes, and re-seals the app
+# code signature over the refreshed manifests.
 if [[ -z "${MXC_ARTIFACT_DIR}" ]]; then
   echo "::error::the pinned MXC artefact directory is required as argument 6 (macOS platform ${MXC_PLATFORM})" >&2
   exit 2
@@ -237,14 +239,6 @@ python3 "${ROOT_DIR}/scripts/mxc_bundle_stage.py" stage \
   --platform "${MXC_PLATFORM}" \
   --artifact-dir "${MXC_ARTIFACT_DIR}" \
   --destination "${BUNDLE_ROOT}/mxc"
-[[ -x "${BUNDLE_ROOT}/mxc/mxc-exec-mac" ]] || {
-  echo "::error::staged MXC executor is missing or not executable: ${BUNDLE_ROOT}/mxc/mxc-exec-mac" >&2
-  exit 1
-}
-[[ -s "${BUNDLE_ROOT}/mxc/LICENSE" ]] || {
-  echo "::error::staged MXC licence is missing or empty: ${BUNDLE_ROOT}/mxc/LICENSE" >&2
-  exit 1
-}
 # END mxc_bundle_layout
 
 # Build and copy the real Vue/Vite distribution. The macOS workflow pins Node
@@ -579,7 +573,8 @@ PY
 # this bundle, and the staged <bundle>/mxc/mxc-exec-mac must be what the real
 # product resolver returns for that install root. Also prove every staged MXC
 # asset is a Mach-O file (a wrong-OS artefact must fail the build here, before
-# signing and notarization).
+# signing and notarization) using the ONE shared Mach-O header parser
+# (mxc_gates.is_macho_file); the licence check is owned by mxc_gates too.
 MXC_INSTALL_ROOT_ENV="$(sed -n 's/.*setenv("\([A-Za-z_][A-Za-z0-9_]*\)", bundle, 1).*/\1/p' "${BUILD_ROOT}/launcher.c")"
 if [[ -z "${MXC_INSTALL_ROOT_ENV}" ]]; then
   echo "::error::could not read the MXC install-root env contract from ${BUILD_ROOT}/launcher.c (no setenv(..., bundle, 1) export found)" >&2
@@ -587,12 +582,14 @@ if [[ -z "${MXC_INSTALL_ROOT_ENV}" ]]; then
 fi
 PYTHONPATH="${BUNDLE_ROOT}/backend/src:${BUNDLE_ROOT}/backend/.venv/lib/python3.12/site-packages" \
   env -u FARNA_CONTROL_MXC_EXECUTOR "${MXC_INSTALL_ROOT_ENV}=${BUNDLE_ROOT}" \
-  "${BUNDLE_ROOT}/backend/.venv/bin/python" -B - "${BUNDLE_ROOT}" "${MXC_INSTALL_ROOT_ENV}" <<'PY'
+  "${BUNDLE_ROOT}/backend/.venv/bin/python" -B - "${BUNDLE_ROOT}" "${MXC_INSTALL_ROOT_ENV}" "${ROOT_DIR}/scripts" <<'PY'
 import json
-import struct
 import sys
 from pathlib import Path
 
+sys.path.insert(0, sys.argv[3])
+
+import mxc_gates  # noqa: E402  (repo scripts dir on sys.path above)
 from farna.core.runtime_provider.process_sandbox import resolve_mxc_executor
 from farna.launcher.env_contract import INSTALL_ROOT_ENV, default_install_root
 
@@ -608,18 +605,11 @@ expected = bundle / "mxc" / "mxc-exec-mac"
 if resolved != str(expected):
     errors.append(f"the product resolver returned {resolved!r}, expected the bundled executor {str(expected)!r}")
 mxc_dir = bundle / "mxc"
-if not (mxc_dir / "LICENSE").is_file() or (mxc_dir / "LICENSE").stat().st_size == 0:
-    errors.append(f"MXC licence is missing or empty at {mxc_dir / 'LICENSE'}")
 build_info = json.loads((mxc_dir / "build-info.json").read_text(encoding="utf-8"))
-thin = {b"\xfe\xed\xfa\xce", b"\xfe\xed\xfa\xcf", b"\xce\xfa\xed\xfe", b"\xcf\xfa\xed\xfe"}
-fat = {b"\xca\xfe\xba\xbe", b"\xca\xfe\xba\xbf"}
 for record in build_info.get("assets", []):
     name = record["name"]
     path = mxc_dir / name
-    header = path.read_bytes()[:8]
-    magic = header[:4]
-    is_macho = magic in thin or (magic in fat and len(header) == 8 and 0 < struct.unpack(">I", header[4:8])[0] < 20)
-    if not is_macho:
+    if not mxc_gates.is_macho_file(path):
         errors.append(f"staged MXC asset {name} is not a Mach-O file")
 if errors:
     for error in errors:
