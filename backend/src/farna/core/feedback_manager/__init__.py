@@ -111,6 +111,7 @@ from farna.core.feedback_manager.status import (
     handler_type_label as _handler_type_label,
 )
 from farna.core.node_output_split import node_return
+from farna.credential_redaction import REDACTED_VALUE, scrub_credentials, scrub_text_credentials
 from farna.db.crud.run import create_run, get_run
 from farna.db.crud.run_node_outputs import read_run_blobs
 from farna.db.models.feedback_record import FeedbackRecord
@@ -284,13 +285,16 @@ class FeedbackManager:
     ) -> FeedbackRecord:
         stripped_reason = self._validate_feedback_inputs(rejection_reason, rejected_output, feedback_handler_type)
 
+        # OBS-02: both the rejected output (durable JSONB) and the human's
+        # rejection reason (durable text) are scrubbed before persistence.
+        scrubbed_output, _changed = scrub_credentials(rejected_output, sentinel=REDACTED_VALUE, scrub_keys=True)
         record = FeedbackRecord(
             organisation_id=self._org_id,
             run_id=run_id,
             review_id=review_id,
             account_id=account_id,
-            rejection_reason=stripped_reason,
-            rejected_output=rejected_output,
+            rejection_reason=scrub_text_credentials(stripped_reason) or "",
+            rejected_output=scrubbed_output,
             producing_node_id=coerce_uuid(producing_node_id),
             producing_agent_id=producing_agent_id,
             feedback_status="pending",
@@ -656,7 +660,10 @@ class FeedbackManager:
                 )
 
         outcome.state["produced_output"] = outcome.produced_output
-        record.correction_state = outcome.state
+        # OBS-02: correction_state is a durable JSONB sink carrying the produced
+        # output; scrub credentials before assigning it to the record.
+        scrubbed_state, _state_changed = scrub_credentials(outcome.state, sentinel=REDACTED_VALUE, scrub_keys=True)
+        record.correction_state = scrubbed_state
 
         outcome = await _apply_correction_violated_check(outcome=outcome, ctx=ctx)
 

@@ -26,10 +26,15 @@ from farna.capture.contract import CAPTURE_SCHEMA_VERSION, CaptureForbiddenField
 from farna.capture.redaction import CaptureScrubError, capture_tombstone_payload
 from farna.core.audit_logger import append_audit_event
 from farna.core.crypto import generate_keypair
+from farna.core.eval_engine.evidence_layer import append_evidence
 from farna.core.evidence_pack import AUDIT_EVENTS_FILE, build_evidence_pack, decode_ndjson, verify_evidence_pack
 from farna.core.evidence_pack.manifest import RUN_RECORD_FILE
 from farna.core.evidence_pack.run_record import build_run_record, encode_run_record
+from farna.core.feedback_manager import FeedbackManager
+from farna.core.guardrails.compensation import compensate_blocked_run
+from farna.core.hitl_manager import HITLManager
 from farna.core.model_backend_hub import ModelBackendHub
+from farna.core.pipeline_engine.classify import ClassificationResult, RunClassificationValue, persist_classification
 from farna.core.pipeline_engine.decorator import set_model_backend_hub
 from farna.core.pipeline_engine.event_store import RunEvent, RunEventStore
 from farna.core.pipeline_engine.executor import PipelineExecutor
@@ -41,6 +46,7 @@ from farna.db.crud.variant_group import upsert_batch_state
 from farna.db.models.account import Account
 from farna.db.models.audit_event import AuditEvent
 from farna.db.models.base import Base
+from farna.db.models.hitl_claim import HitlClaim
 from farna.db.models.observation_capture import ObservationCapture
 from farna.db.models.organisation import Organisation
 from farna.db.models.pipeline import Pipeline
@@ -559,8 +565,121 @@ async def test_real_postgres_seeded_credential_absent_from_every_durable_record_
         ]
     )
 
+    # Exercise a real HITL gate briefing and decision through HITLManager: both
+    # hitl_claims JSONB columns (context_json / gate_config_json and the
+    # persisted decision_payload with modified_output/notes/reason/answer) are
+    # durable credential sinks of the same class.
+    hitl_review_id = f"hitl_review_{uuid.uuid4().hex[:8]}"
+    hitl_manager = HITLManager()
+    async with factory() as session, session.begin():
+        await set_rls_org(session, org_id)
+        third = await create_run(
+            session,
+            org_id=org_id,
+            pipeline_id=pipeline_id,
+            snapshot_id=snapshot_id,
+            trigger_type="manual",
+            input_payload={"name": "World"},
+            account_id=account_id,
+        )
+        third_run_id = third.id
+        await update_run_status(session, third_run_id, "awaiting_human")
+        await hitl_manager.create_gate(
+            session,
+            run_id=third_run_id,
+            review_id=hitl_review_id,
+            pipeline_id=pipeline_id,
+            org_id=org_id,
+            context_json={
+                "description": f"brief using {_SEEDED_CREDENTIAL}",
+                "condition": None,
+                "trigger": "node",
+                "source_node_id": node_id,
+                "source_node_label": "Agent",
+                "artifacts": [{"node_id": node_id, "summary": f"did work with {_SEEDED_CREDENTIAL}"}],
+                "reason": f"because {_SEEDED_CREDENTIAL}",
+                "pipeline_name": "Real Run Credential Pipeline",
+                "subject": f"value with {_SEEDED_CREDENTIAL}",
+                "subject_parent": {"api_key": "opaque-api-secret", "note": f"use {_SEEDED_CREDENTIAL}"},
+                "subject_leaf_key": "api_key",
+                "consequences": None,
+                "response_contract": {"options": [{"id": "ok", "label": f"use {_SEEDED_CREDENTIAL}"}]},
+            },
+            gate_config_json={"label": f"Credential gate {_SEEDED_CREDENTIAL}", "human_only": True},
+        )
+        claimed = await hitl_manager.claim(
+            session,
+            run_id=third_run_id,
+            review_id=hitl_review_id,
+            org_id=org_id,
+            claimant_id=account_id,
+        )
+        claim_token = claimed.claim_token
+        assert claim_token is not None
+        modified_output = {
+            "summary": "human edit",
+            "api_key": "opaque-api-secret",
+            "note": f"used {_SEEDED_CREDENTIAL}",
+        }
+        await hitl_manager.approve_with_modification(
+            session,
+            run_id=third_run_id,
+            review_id=hitl_review_id,
+            org_id=org_id,
+            claim_token=claim_token,
+            actor_id=account_id,
+            modified_output=modified_output,
+            decision_payload={
+                "action": "approved",
+                "review_id": hitl_review_id,
+                "modified_output": dict(modified_output),
+                "notes": f"reviewed with {_SEEDED_CREDENTIAL}",
+                "reason": f"reason {_SEEDED_CREDENTIAL}",
+                "answer": {"kind": "choice", "option_id": "ship", "detail": _SEEDED_CREDENTIAL},
+            },
+        )
+        # Exercise the remaining durable sinks with credential-bearing content:
+        # guardrail compensation summary + classification record on the run,
+        # a feedback record (rejected output / reason), and an evidence fact.
+        await compensate_blocked_run(
+            session,
+            third,
+            guardrail_block=f"blocked with {_SEEDED_CREDENTIAL}",
+            blocking_eval_name="credential-test",
+            executed_nodes={},
+        )
+        await FeedbackManager(session, org_id).create_feedback_record(
+            run_id=third_run_id,
+            review_id=hitl_review_id,
+            account_id=account_id,
+            rejection_reason=f"rejected with {_SEEDED_CREDENTIAL}",
+            rejected_output={"api_key": "opaque-api-secret", "note": f"use {_SEEDED_CREDENTIAL}"},
+            producing_node_id=node_id,
+            feedback_handler_type="human",
+        )
+        credential_url = f"https://x-access-token:{_SEEDED_CREDENTIAL}@github.com/farnalabs/farna-control/pull/1"
+        await persist_classification(
+            session,
+            third,
+            ClassificationResult(
+                RunClassificationValue.delivered,
+                f"delivered with {_SEEDED_CREDENTIAL}",
+                delivered_pr_urls=(credential_url,),
+                pr_url_provenance=((credential_url, "declared"),),
+            ),
+        )
+        append_evidence(
+            session,
+            organisation_id=org_id,
+            key="node_has_work",
+            subject_type="run",
+            subject_id=str(third_run_id),
+            value={"api_key": "opaque-api-secret", "note": f"use {_SEEDED_CREDENTIAL}"},
+            producer_type="run",
+        )
+
     forbidden = [_SEEDED_CREDENTIAL, "opaque-api-secret"]
-    run_ids = [run_id, second_run_id]
+    run_ids = [run_id, second_run_id, third_run_id]
     async with db_engine.connect() as conn:
         first_run_rows = (
             await conn.execute(
@@ -580,9 +699,50 @@ async def test_real_postgres_seeded_credential_absent_from_every_durable_record_
                 {"oid": org_id},
             )
         ).scalar_one()
+        hitl_decided_rows = (
+            await conn.execute(
+                text("SELECT COUNT(*) FROM hitl_claims WHERE organisation_id = :oid AND decision IS NOT NULL"),
+                {"oid": org_id},
+            )
+        ).scalar_one()
+        feedback_rows = (
+            await conn.execute(
+                text("SELECT COUNT(*) FROM feedback_records WHERE organisation_id = :oid"),
+                {"oid": org_id},
+            )
+        ).scalar_one()
+        evidence_rows = (
+            await conn.execute(
+                text("SELECT COUNT(*) FROM evidence WHERE organisation_id = :oid"),
+                {"oid": org_id},
+            )
+        ).scalar_one()
+        third_run_sinks = (
+            await conn.execute(
+                text("SELECT COUNT(*) FROM runs WHERE id = :rid AND blocked_partial_summary IS NOT NULL AND run_classification IS NOT NULL"),
+                {"rid": third_run_id},
+            )
+        ).scalar_one()
     assert int(first_run_rows) > 0, "the real run must have written node outputs for the scan to be meaningful"
     assert int(recovery_rows) > 0, "node recovery must have written outputs/telemetry for the scan to be meaningful"
     assert int(batch_rows) > 0, "variant batch state must exist for the scan to be meaningful"
+    assert int(hitl_decided_rows) > 0, "a real HITL decision must exist for the scan to be meaningful"
+    assert int(feedback_rows) > 0, "a credential-bearing feedback record must exist for the scan to be meaningful"
+    assert int(evidence_rows) > 0, "a credential-bearing evidence row must exist for the scan to be meaningful"
+    assert int(third_run_sinks) > 0, "the blocked summary + classification sinks must exist for the scan to be meaningful"
+
+    async with factory() as session:
+        claimed_row = (await session.execute(select(HitlClaim).where(HitlClaim.run_id == third_run_id))).scalar_one()
+        assert claimed_row.decision == "approved"
+        persisted_decision = json.dumps(claimed_row.decision_payload, default=str)
+        persisted_context = json.dumps(claimed_row.context_json, default=str)
+        persisted_config = json.dumps(claimed_row.gate_config_json, default=str)
+        for surface in (persisted_decision, persisted_context, persisted_config):
+            for secret in forbidden:
+                assert secret not in surface
+        assert "<redacted>" in persisted_decision
+        assert "<redacted>" in persisted_context
+        assert "Credential gate" in persisted_config
 
     await _assert_secrets_absent_from_all_rows(
         db_engine,

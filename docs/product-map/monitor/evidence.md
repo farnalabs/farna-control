@@ -142,11 +142,13 @@ compatibility alias to the same view.
       <!-- behaviour: evidence-09 | tests: backend/tests/unit/core/test_capture_allowlist.py::test_capture_allowlist_rejects_raw_reasoning_memory_and_private_state_fields, backend/tests/unit/db/test_observation_capture.py::test_seeded_run_persists_only_allowlisted_configuration_capture -->
 - [x] Redaction runs before the durable writes of run input and error detail,
       node outputs and telemetry (including recovery markers), variant-batch
-      state, capture rows, audit, run-event and error-event payloads, eval
-      results and evidence files; a seeded credential and an opaque credential
-      under a credential key are absent from every durable record, operator view
-      and signed evidence output after a real run
-      <!-- behaviour: evidence-10 | tests: backend/tests/unit/db/test_observation_capture.py::test_redaction_runs_before_insert, backend/tests/unit/db/crud/test_run_node_outputs_repo.py::test_replace_scrubs_credentials_from_outputs_and_telemetry, backend/tests/integration/test_observation_capture.py::test_real_postgres_seeded_credential_is_absent_from_capture_audit_and_pack, backend/tests/integration/test_observation_capture.py::test_real_postgres_seeded_credential_absent_from_every_durable_record_after_real_run -->
+      state, HITL gate briefings and decision payloads, feedback records and
+      correction state, guardrail compensation summaries, run classification
+      records, evidence facts, capture rows, audit, run-event and error-event
+      payloads, eval results and evidence files; a seeded credential and an
+      opaque credential under a credential key are absent from every durable
+      record, operator view and signed evidence output after a real run
+      <!-- behaviour: evidence-10 | tests: backend/tests/unit/db/test_observation_capture.py::test_redaction_runs_before_insert, backend/tests/unit/db/crud/test_run_node_outputs_repo.py::test_replace_scrubs_credentials_from_outputs_and_telemetry, backend/tests/unit/hitl_manager/test_hitl_manager.py::test_approve_scrubs_credentials_from_persisted_decision_payload, backend/tests/unit/hitl_manager/test_hitl_manager.py::test_create_gate_scrubs_credentials_from_context_and_config, backend/tests/unit/core/feedback_manager/test_feedback_manager.py::test_scrubs_credentials_from_rejected_output_and_reason, backend/tests/unit/core/feedback_manager/test_feedback_manager.py::test_get_or_create_scrubs_rejected_output_and_reason, backend/tests/unit/test_guardrail_correction_e2e.py::test_e2e_correction_state_scrubs_credentials_before_persistence, backend/tests/unit/test_guardrail_compensation.py::test_compensate_blocked_run_scrubs_credentials_from_summary, backend/tests/unit/pipeline_engine/test_run_classification.py::test_persist_classification_scrubs_credentials_from_payload, backend/tests/unit/db/test_evidence_first_producer.py::test_append_evidence_scrubs_credentials_from_value, backend/tests/integration/test_observation_capture.py::test_real_postgres_seeded_credential_is_absent_from_capture_audit_and_pack, backend/tests/integration/test_observation_capture.py::test_real_postgres_seeded_credential_absent_from_every_durable_record_after_real_run -->
 - [x] A scrub failure writes only a tombstone capture payload and marks the
       capture degraded; the failed value is absent from the capture row
       <!-- behaviour: evidence-11 | tests: backend/tests/unit/db/test_observation_capture.py::test_scrub_failure_writes_tombstone_and_marks_capture_degraded, backend/tests/integration/test_observation_capture.py::test_real_postgres_scrub_failure_writes_tombstone_and_no_raw_row -->

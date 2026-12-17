@@ -272,6 +272,25 @@ async def test_append_evidence_refuses_unowned_namespace_without_landing(session
     assert not await _all_evidence(session)
 
 
+async def test_append_evidence_scrubs_credentials_from_value(session: AsyncSession) -> None:
+    """OBS-02: the single Evidence write path scrubs a credential-bearing
+    payload before the durable JSONB row is staged."""
+    seeded = "ghp_" + ("a" * 40)
+    row = append_evidence(
+        session,
+        organisation_id=_ORG,
+        key="node_has_work",
+        subject_type="run",
+        subject_id=str(uuid.uuid4()),
+        value={"api_key": "opaque-api-secret", "note": f"use {seeded}"},
+        producer_type="run",
+    )
+    assert seeded not in str(row.value)
+    assert "opaque-api-secret" not in str(row.value)
+    assert row.value["api_key"] == "[REDACTED]"
+    await session.rollback()
+
+
 # ---------------------------------------------------------------------------
 # (c) — a standing producer: every guardrail decision writes, nothing else does
 # ---------------------------------------------------------------------------
