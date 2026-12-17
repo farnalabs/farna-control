@@ -96,6 +96,7 @@ class TestResolveRequired:
             assert permission in PERMISSIONS
             assert resolve_required(permission) == "admin"
             assert permission != "system.config.manage"
+            assert is_delegable(permission) is False
             for role in ("viewer", "runner", "operator"):
                 with pytest.raises(PermissionDenied):
                     assert_org_role(role, "admin", permission)

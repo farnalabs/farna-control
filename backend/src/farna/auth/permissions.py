@@ -479,6 +479,13 @@ NON_DELEGABLE_PERMISSIONS: frozenset[str] = frozenset(
         # instance-scope (SYSTEM_ORG_ID sentinel partition) error reads —
         # system-admin only, so never delegable to a credential (FAR-1547).
         "errors.resolve_instance",
+        # FAR-3418: dedicated privileged configuration/secret gates. Both
+        # routes are JWT-only (rotation is strict system-admin; reveal is
+        # system-or-org-admin) and the previous broad ``system.config.manage``
+        # gate was non-delegable by prefix, so these dedicated keys must not
+        # become OAuth scopes or API-key grants in the ``admin.*`` namespace.
+        FERNET_ROTATION_PERMISSION,
+        SENSITIVE_REVEAL_PERMISSION,
     }
 )
 # Credential lifecycle (api_key.*, oauth.client.*) and system administration
