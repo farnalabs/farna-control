@@ -53,6 +53,7 @@ from farna.db.crud.run import (
     read_ci_failure_coalesce_key,
 )
 from farna.db.models.base import Base
+from farna.db.models.environment_profile import EnvironmentProfile
 from farna.db.models.eval import Eval
 from farna.db.models.journey import Journey
 from farna.db.models.observation_capture import ObservationCapture
@@ -595,6 +596,7 @@ class TestCiFailureInflightSuppression:
                 Team.__table__,
                 Run.__table__,
                 PipelineSnapshot.__table__,
+                EnvironmentProfile.__table__,
                 Journey.__table__,
                 VariantGroup.__table__,
                 Eval.__table__,
@@ -789,8 +791,27 @@ class TestCiFailureInflightSuppression:
         the REAL ``create_run`` (the storage seam) and then asks the predicate,
         so it fails if the stamp is dropped.
         """
+        from tests.helpers.run_binding import seed_bound_local_profile
+
         session.add(Organisation(id=ORG_ID, name="org", slug=f"org-{ORG_ID}"))
         session.add(Pipeline(id=PIPELINE_ID, organisation_id=ORG_ID, name="p", account_id=ORG_ID, visibility="org"))
+        await session.flush()
+        profile_id = await seed_bound_local_profile(session, org_id=ORG_ID)
+        session.add(
+            PipelineSnapshot(
+                id=SNAPSHOT_ID,
+                organisation_id=ORG_ID,
+                pipeline_id=PIPELINE_ID,
+                snapshot_version=1,
+                graph_json={"nodes": [], "edges": []},
+                connector_bindings_json=[],
+                schema_pins_json=[],
+                prompt_pins_json=[],
+                model_backend_pins_json=[],
+                run_context_defaults={},
+                environment_profile_id=profile_id,
+            )
+        )
         await session.commit()
 
         ci_key = "ci-failure:pr:777:sha:abc123"

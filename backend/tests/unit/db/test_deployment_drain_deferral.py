@@ -32,6 +32,7 @@ from farna.db.crud.run import (
     create_run,
 )
 from farna.db.models.base import Base
+from farna.db.models.environment_profile import EnvironmentProfile
 from farna.db.models.eval import Eval
 from farna.db.models.journey import Journey
 from farna.db.models.observation_capture import ObservationCapture
@@ -56,6 +57,7 @@ _TABLES = cast(
         Team.__table__,
         Run.__table__,
         PipelineSnapshot.__table__,
+        EnvironmentProfile.__table__,
         Journey.__table__,
         VariantGroup.__table__,
         Eval.__table__,
@@ -91,6 +93,9 @@ async def _seed(session: AsyncSession, graph: dict[str, Any] | None = None) -> N
     await session.flush()
     session.add(Pipeline(id=_PIPELINE, organisation_id=_ORG, name="pipeline", account_id=_ORG, visibility="org"))
     await session.flush()
+    from tests.helpers.run_binding import seed_bound_local_profile
+
+    profile_id = await seed_bound_local_profile(session, org_id=_ORG)
     session.add(
         PipelineSnapshot(
             id=_SNAPSHOT,
@@ -104,6 +109,7 @@ async def _seed(session: AsyncSession, graph: dict[str, Any] | None = None) -> N
             model_backend_pins_json=[],
             config_json={},
             run_context_defaults={},
+            environment_profile_id=profile_id,
         )
     )
     await session.flush()

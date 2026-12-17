@@ -1249,23 +1249,48 @@ async def rls_session(migrated_db_url: str, test_org: uuid.UUID) -> AsyncGenerat
 
 
 @pytest_asyncio.fixture(scope="session")
+async def test_environment_profile(
+    db_engine: AsyncEngine,
+    test_org: uuid.UUID,
+    test_user: uuid.UUID,
+) -> uuid.UUID:
+    """Committed runnable environment-profile binding in test_org."""
+    profile_id = uuid.uuid4()
+    async with db_engine.connect() as conn, conn.begin():
+        await conn.execute(
+            text(
+                "INSERT INTO environment_profiles (id, organisation_id, name, provider_type, config_json, capabilities_json, secret_refs_json, account_id) VALUES (:id, :oid, :name, 'local', '{}'::json, '[]'::json, '[]'::json, :uid)",
+            ),
+            {
+                "id": str(profile_id),
+                "oid": str(test_org),
+                "name": f"integration-local-{profile_id.hex[:8]}",
+                "uid": str(test_user),
+            },
+        )
+    return profile_id
+
+
+@pytest_asyncio.fixture(scope="session")
 async def test_pipeline(
     db_engine: AsyncEngine,
     test_org: uuid.UUID,
     test_user: uuid.UUID,
+    test_environment_profile: uuid.UUID,
 ) -> uuid.UUID:
     """Committed pipeline row in test_org."""
     pipeline_id = uuid.uuid4()
     async with db_engine.connect() as conn, conn.begin():
         await conn.execute(
             text(
-                "INSERT INTO pipelines (id, organisation_id, name, account_id, max_concurrent_runs, lock_wait_timeout_seconds, node_timeout_seconds, run_context_defaults, graph_nodes_json) VALUES (:id, :oid, :name, :uid, 10, 30, 300, '{}'::json, '[]'::json)",
+                "INSERT INTO pipelines (id, organisation_id, name, account_id, max_concurrent_runs, lock_wait_timeout_seconds, node_timeout_seconds, run_context_defaults, graph_nodes_json, environment_profile_id) VALUES (:id, :oid, :name, :uid, 10, 30, 300, '{}'::json, '[]'::json, :profile)",
             ),
             {
                 "id": str(pipeline_id),
                 "oid": str(test_org),
                 "name": "Integration Test Pipeline",
                 "uid": str(test_user),
+                "profile": str(test_environment_profile),
             },
         )
     return pipeline_id
@@ -1276,6 +1301,7 @@ async def test_snapshot(
     db_engine: AsyncEngine,
     test_org: uuid.UUID,
     test_pipeline: uuid.UUID,
+    test_environment_profile: uuid.UUID,
 ) -> uuid.UUID:
     """Committed pipeline_snapshot row in test_org."""
     snapshot_id = uuid.uuid4()
@@ -1285,11 +1311,16 @@ async def test_snapshot(
                 "INSERT INTO pipeline_snapshots (id, pipeline_id, organisation_id, "
                 "snapshot_version, graph_json, connector_bindings_json, "
                 "schema_pins_json, prompt_pins_json, model_backend_pins_json, "
-                "run_context_defaults, config_json) "
+                "run_context_defaults, config_json, environment_profile_id) "
                 "VALUES (:id, :pid, :oid, 1, '{}'::json, '[]'::json, "
-                "'[]'::json, '[]'::json, '[]'::json, '{}'::json, '{}'::json)",
+                "'[]'::json, '[]'::json, '[]'::json, '{}'::json, '{}'::json, :profile)",
             ),
-            {"id": str(snapshot_id), "pid": str(test_pipeline), "oid": str(test_org)},
+            {
+                "id": str(snapshot_id),
+                "pid": str(test_pipeline),
+                "oid": str(test_org),
+                "profile": str(test_environment_profile),
+            },
         )
     return snapshot_id
 

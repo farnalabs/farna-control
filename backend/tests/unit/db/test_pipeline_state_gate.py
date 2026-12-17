@@ -40,6 +40,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
 from farna.core.exceptions import PipelineNotRunnableError
 from farna.db.crud.run import _enforce_pipeline_state_gate, _pipeline_not_runnable_state, create_run
 from farna.db.models.base import Base
+from farna.db.models.environment_profile import EnvironmentProfile
 from farna.db.models.eval import Eval
 from farna.db.models.journey import Journey
 from farna.db.models.observation_capture import ObservationCapture
@@ -66,6 +67,7 @@ _TABLES: list[Table] = cast(
         Team.__table__,
         Run.__table__,
         PipelineSnapshot.__table__,
+        EnvironmentProfile.__table__,
         Journey.__table__,
         VariantGroup.__table__,
         Eval.__table__,
@@ -94,7 +96,26 @@ async def session(engine: AsyncEngine) -> AsyncGenerator[AsyncSession, None]:
 
 
 async def _seed_org(session: AsyncSession) -> None:
+    from tests.helpers.run_binding import seed_bound_local_profile
+
     session.add(Organisation(id=_ORG, name="test org", slug=f"test-{_ORG}"))
+    await session.flush()
+    profile_id = await seed_bound_local_profile(session, org_id=_ORG, account_id=_ORG)
+    session.add(
+        PipelineSnapshot(
+            id=_SNAPSHOT,
+            organisation_id=_ORG,
+            pipeline_id=_PIPELINE,
+            snapshot_version=1,
+            graph_json={"nodes": [], "edges": []},
+            connector_bindings_json=[],
+            schema_pins_json=[],
+            prompt_pins_json=[],
+            model_backend_pins_json=[],
+            run_context_defaults={},
+            environment_profile_id=profile_id,
+        )
+    )
     await session.flush()
 
 
@@ -328,3 +349,24 @@ class TestPipelineNotRunnableStateHelper:
         (TypeError) instead of silently reading a paused pipeline as runnable."""
         with pytest.raises(TypeError):
             _pipeline_not_runnable_state(archived_at=None, deleted_at=None)  # type: ignore[call-arg]
+
+
+async def test_create_run_rejects_a_capability_ineligible_bound_profile(session: AsyncSession, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The shared create_run mint gate runs capability validation, not only provider lookup."""
+    from farna.core.runtime_provider.hub import RuntimeProviderHub
+    from farna.ports import REFUSAL_PROBE_FAILED, BindingRefusedError
+
+    class _NoCapabilityProvider:
+        provider_id = "no-caps"
+
+    hub = RuntimeProviderHub()
+    hub.register("local", _NoCapabilityProvider())
+    monkeypatch.setattr("farna.core.runtime_provider.build_hub", lambda max_local_concurrency=2: hub)
+    await _seed_org(session)
+    await _seed_pipeline(session)
+
+    with pytest.raises(BindingRefusedError) as exc_info:
+        await _create(session)
+
+    assert exc_info.value.code == REFUSAL_PROBE_FAILED
+    assert await _run_count(session) == 0

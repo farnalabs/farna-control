@@ -23,12 +23,15 @@ async def _create_test_pipeline(
     user_id: uuid.UUID,
     graph: dict[str, Any],
 ) -> uuid.UUID:
+    from tests.helpers.run_binding import insert_local_profile
+
     pipeline_id = uuid.uuid4()
     snapshot_id = uuid.uuid4()
     async with db_engine.connect() as conn, conn.begin():
+        profile_id = await insert_local_profile(conn, org_id=org_id, account_id=user_id)
         await conn.execute(
             text(
-                "INSERT INTO pipelines (id, organisation_id, name, account_id, max_concurrent_runs, lock_wait_timeout_seconds, node_timeout_seconds, run_context_defaults, graph_nodes_json) VALUES (:id, :oid, :name, :uid, 10, 30, 300, '{}'::json, (:graph)::json)",
+                "INSERT INTO pipelines (id, organisation_id, name, account_id, max_concurrent_runs, lock_wait_timeout_seconds, node_timeout_seconds, run_context_defaults, graph_nodes_json, environment_profile_id) VALUES (:id, :oid, :name, :uid, 10, 30, 300, '{}'::json, (:graph)::json, :profile)",
             ),
             {
                 "id": str(pipeline_id),
@@ -36,6 +39,7 @@ async def _create_test_pipeline(
                 "name": f"FAR-2054 Test Pipeline {pipeline_id.hex[:8]}",
                 "uid": str(user_id),
                 "graph": json.dumps(graph),
+                "profile": str(profile_id),
             },
         )
         await conn.execute(
@@ -43,11 +47,11 @@ async def _create_test_pipeline(
                 "INSERT INTO pipeline_snapshots (id, pipeline_id, organisation_id, "
                 "snapshot_version, graph_json, connector_bindings_json, "
                 "schema_pins_json, prompt_pins_json, model_backend_pins_json, "
-                "run_context_defaults, config_json) "
+                "run_context_defaults, config_json, environment_profile_id) "
                 "VALUES (:id, :pid, :oid, 1, (:graph)::json, '[]'::json, "
-                "'[]'::json, '[]'::json, '[]'::json, '{}'::json, '{}'::json)",
+                "'[]'::json, '[]'::json, '[]'::json, '{}'::json, '{}'::json, :profile)",
             ),
-            {"id": str(snapshot_id), "pid": str(pipeline_id), "oid": str(org_id), "graph": json.dumps(graph)},
+            {"id": str(snapshot_id), "pid": str(pipeline_id), "oid": str(org_id), "graph": json.dumps(graph), "profile": str(profile_id)},
         )
     return pipeline_id, snapshot_id
 

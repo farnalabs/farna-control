@@ -20,8 +20,10 @@ from farna.api.dependencies import _get_engine, get_db_session, get_plan_context
 from farna.api.main import app
 from farna.auth.dependencies import get_current_user
 from farna.auth.jwt import AuthenticatedPrincipal, create_access_token
+from farna.composition_root.selection import EXECUTION_ENVIRONMENT_SLOT_REQUIREMENT
 from farna.core.trigger_engine import TriggerNotFoundError, verify_github_signature
 from farna.db.models.trigger_event import TriggerEvent
+from farna.ports import UnboundSlotError
 from farna.settings import Settings, get_settings
 from tests.unit.api.conftest import make_system_session_mock
 from tests.unit.api.mock_session import configure_mock_session, configure_rls_preamble
@@ -194,6 +196,24 @@ def test_receive_webhook_returns_202(client: TestClient) -> None:
     body = resp.json()
     assert body["status"] == "accepted"
     assert body["run_id"] == str(_RUN_ID)
+
+
+def test_receive_webhook_unbound_installation_slot_returns_409(client: TestClient) -> None:
+    error = UnboundSlotError(EXECUTION_ENVIRONMENT_SLOT_REQUIREMENT, cause="no provider")
+    with (
+        patch("farna.api.routes.webhooks._trigger_engine.handle_webhook", new_callable=AsyncMock, side_effect=error),
+        patch("farna.api.routes.webhooks.set_rls_org"),
+    ):
+        resp = client.post(
+            f"/api/v1/triggers/{_TRIGGER_ID}/webhook",
+            json={"event": "test"},
+            headers={"X-Farna-Control-Timestamp": "1700000000", "X-Farna-Control-Webhook-Secret": "test-hmac"},
+        )
+
+    assert resp.status_code == 409
+    detail = resp.json()["detail"]
+    assert error.slot in detail
+    assert error.requirement in detail
 
 
 def test_receive_webhook_records_error_event_on_dispatch_failure(client: TestClient) -> None:
@@ -1136,6 +1156,24 @@ def test_replay_webhook_returns_202(client: TestClient) -> None:
     body = resp.json()
     assert body["status"] == "accepted"
     assert body["run_id"] == str(_RUN_ID)
+
+
+def test_replay_webhook_unbound_installation_slot_returns_409(client: TestClient) -> None:
+    event_id = uuid.uuid4()
+    error = UnboundSlotError(EXECUTION_ENVIRONMENT_SLOT_REQUIREMENT, cause="no provider")
+    with (
+        patch("farna.api.routes.webhooks._trigger_engine.replay_event", new_callable=AsyncMock, side_effect=error),
+        patch("farna.api.routes.webhooks.set_rls_org"),
+    ):
+        resp = client.post(
+            f"/api/v1/triggers/{_TRIGGER_ID}/webhook/replay/{event_id}",
+            headers=_auth_headers("admin"),
+        )
+
+    assert resp.status_code == 409
+    detail = resp.json()["detail"]
+    assert error.slot in detail
+    assert error.requirement in detail
 
 
 def test_replay_webhook_not_found_returns_404(client: TestClient) -> None:

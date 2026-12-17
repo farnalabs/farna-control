@@ -17,6 +17,13 @@ import pytest
 from sqlalchemy.exc import InvalidRequestError
 
 from farna.core.feature_flags import (
+    ASSISTANT_CAPABILITY_CHAT,
+    ASSISTANT_CAPABILITY_EDIT,
+    ASSISTANT_CAPABILITY_TIER_CHAT_ONLY,
+    ASSISTANT_CAPABILITY_TIER_DISABLED,
+    ASSISTANT_CAPABILITY_TIER_FULL,
+    ASSISTANT_CAPABILITY_TIER_UI_READ,
+    ASSISTANT_CAPABILITY_UI_READ,
     FLAG_POSITION_AVAILABLE,
     FLAG_POSITION_OFF,
     FLAG_POSITION_ON,
@@ -25,8 +32,14 @@ from farna.core.feature_flags import (
     FeatureFlag,
     FeatureFlagRegistry,
     LicenseKeyTier,
+    assistant_capabilities_for_plan,
+    assistant_capability_enabled,
+    assistant_capability_list,
+    assistant_capability_tier_for_plan,
+    assistant_capability_tier_from_stored,
     catalog_instance_availability,
     coerce_org_override,
+    effective_assistant_capability_tier,
     effective_feature_flags,
     effective_flag_resolutions,
     feature_overrides_from_settings,
@@ -1095,3 +1108,266 @@ class TestOverrideDbLookupsPositions:
         assert coerce_org_override("on") is True
         assert coerce_org_override("off") is False
         assert coerce_org_override("sometimes") is None
+
+
+class TestAssistantCapabilityTiers:
+    """FAR-3443: system-wide assistant capability tiers and Alpha reconciliation."""
+
+    def test_tier_capability_catalogue_is_ordered_and_additive(self) -> None:
+        assert not assistant_capability_list(ASSISTANT_CAPABILITY_TIER_DISABLED)
+        assert assistant_capability_list(ASSISTANT_CAPABILITY_TIER_CHAT_ONLY) == [ASSISTANT_CAPABILITY_CHAT]
+        assert assistant_capability_list(ASSISTANT_CAPABILITY_TIER_UI_READ) == [
+            ASSISTANT_CAPABILITY_CHAT,
+            ASSISTANT_CAPABILITY_UI_READ,
+        ]
+        assert assistant_capability_list(ASSISTANT_CAPABILITY_TIER_FULL) == [
+            ASSISTANT_CAPABILITY_CHAT,
+            ASSISTANT_CAPABILITY_UI_READ,
+            ASSISTANT_CAPABILITY_EDIT,
+        ]
+        assert not assistant_capability_list("unknown")
+
+    def test_stored_tier_parser_accepts_valid_and_fails_closed_on_junk(self) -> None:
+        assert assistant_capability_tier_from_stored({"tier": "full"}) == "full"
+        assert assistant_capability_tier_from_stored({"tier": " UI_READ "}) == "ui_read"
+        assert assistant_capability_tier_from_stored("chat_only") == "chat_only"
+        assert assistant_capability_tier_from_stored({"tier": "bogus"}) == "disabled"
+        assert assistant_capability_tier_from_stored({}) == "disabled"
+        assert assistant_capability_tier_from_stored(None) == "disabled"
+        assert assistant_capability_tier_from_stored(123) == "disabled"
+
+    def test_effective_tier_is_disabled_while_alpha_hard_disabled(self) -> None:
+        assert effective_assistant_capability_tier("full") == "disabled"
+        assert effective_assistant_capability_tier(None) == "disabled"
+
+    def test_effective_tier_reads_stored_policy_after_hard_disable_lifted(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        import farna.core.feature_flags as ff
+
+        monkeypatch.setattr(ff, "HARD_DISABLED_FLAGS", frozenset())
+        assert effective_assistant_capability_tier("ui_read") == "ui_read"
+        assert effective_assistant_capability_tier("bogus") == "disabled"
+
+    def test_non_org_overridable_is_decoupled_from_hard_disabled(self) -> None:
+        import farna.core.feature_flags as ff
+
+        assert "assistant" in ff.NON_ORG_OVERRIDABLE_FLAGS
+        assert ff.NON_ORG_OVERRIDABLE_FLAGS is not ff.HARD_DISABLED_FLAGS
+
+    def test_plan_tier_uses_reported_tier_string(self) -> None:
+        class _Plan:
+            def assistant_capability_tier(self) -> str:
+                return "ui_read"
+
+            def feature_enabled(self, name: str) -> bool:
+                return True
+
+        plan = _Plan()
+        assert assistant_capability_tier_for_plan(plan) == "ui_read"
+        assert assistant_capabilities_for_plan(plan) == frozenset({ASSISTANT_CAPABILITY_CHAT, ASSISTANT_CAPABILITY_UI_READ})
+        assert assistant_capability_enabled(plan, ASSISTANT_CAPABILITY_EDIT) is False
+
+    def test_plan_tier_falls_back_to_feature_enabled_for_test_doubles(self) -> None:
+        mock_plan = MagicMock()
+        mock_plan.feature_enabled.return_value = True
+        assert assistant_capability_tier_for_plan(mock_plan) == "chat_only"
+        assert assistant_capability_enabled(mock_plan, ASSISTANT_CAPABILITY_CHAT) is True
+        assert assistant_capability_enabled(mock_plan, ASSISTANT_CAPABILITY_UI_READ) is False
+        assert assistant_capability_enabled(mock_plan, ASSISTANT_CAPABILITY_EDIT) is False
+
+        disabled_plan = MagicMock()
+        disabled_plan.feature_enabled.return_value = False
+        assert assistant_capability_tier_for_plan(disabled_plan) == "disabled"
+        assert assistant_capability_enabled(disabled_plan, ASSISTANT_CAPABILITY_CHAT) is False
+
+    def test_plan_tier_fallback_handles_raising_or_non_string_tier_and_missing_feature(self) -> None:
+        class _RaisingPlan:
+            def assistant_capability_tier(self) -> str:
+                raise RuntimeError("tier lookup failed")
+
+            def feature_enabled(self, name: str) -> bool:
+                return True
+
+        class _InvalidStringPlan:
+            def assistant_capability_tier(self) -> str:
+                return "bogus"
+
+            def feature_enabled(self, name: str) -> bool:
+                return True
+
+        class _BadTierPlan:
+            def assistant_capability_tier(self) -> object:
+                return object()
+
+            def feature_enabled(self, name: str) -> bool:
+                return False
+
+        class _FeatureRaisesPlan:
+            def feature_enabled(self, name: str) -> bool:
+                raise RuntimeError("feature lookup failed")
+
+        class _NoFeaturePlan:
+            pass
+
+        assert assistant_capability_tier_for_plan(_RaisingPlan()) == "disabled"
+        assert assistant_capability_tier_for_plan(_InvalidStringPlan()) == "disabled"
+        assert assistant_capability_tier_for_plan(_BadTierPlan()) == "disabled"
+        assert assistant_capability_tier_for_plan(_FeatureRaisesPlan()) == "disabled"
+        assert assistant_capability_tier_for_plan(_NoFeaturePlan()) == "disabled"
+
+    def test_synchronous_plan_contexts_default_assistant_tier_to_disabled(self) -> None:
+        assert CommunityTier().assistant_capability_tier() == "disabled"
+        assert LicenseKeyTier(_license(features=["assistant"])).assistant_capability_tier() == "disabled"
+        assert DbPlanContext(FeatureFlagRegistry()).assistant_capability_tier() == "disabled"
+
+    async def test_registry_loads_stored_tier_from_system_config(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        import farna.core.feature_flags as ff
+
+        monkeypatch.setattr(ff, "HARD_DISABLED_FLAGS", frozenset())
+
+        def _session_for(value: object) -> AsyncMock:
+            row = MagicMock()
+            row.value = value
+            result = MagicMock()
+            result.scalar_one_or_none.return_value = row
+            session = AsyncMock()
+            session.execute = AsyncMock(return_value=result)
+            return session
+
+        registry = FeatureFlagRegistry()
+        await registry._load_assistant_capability_tier(_session_for({"tier": "ui_read"}))
+        assert registry.assistant_capability_tier() == "ui_read"
+        assert registry.assistant_capability_enabled(ASSISTANT_CAPABILITY_UI_READ) is True
+        assert registry.assistant_capability_enabled(ASSISTANT_CAPABILITY_EDIT) is False
+
+        await registry._load_assistant_capability_tier(_session_for({"tier": "bogus"}))
+        assert registry.assistant_capability_tier() == "disabled"
+
+        no_row_session = AsyncMock()
+        result = MagicMock()
+        result.scalar_one_or_none.return_value = None
+        no_row_session.execute = AsyncMock(return_value=result)
+        await registry._load_assistant_capability_tier(no_row_session)
+        assert registry.assistant_capability_tier() == "disabled"
+
+    async def test_registry_load_from_db_reads_stored_assistant_policy(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        import farna.core.feature_flags as ff
+
+        monkeypatch.setattr(ff, "HARD_DISABLED_FLAGS", frozenset())
+        row = MagicMock()
+        row.value = {"tier": "ui_read"}
+        result = MagicMock()
+        result.scalar_one_or_none.return_value = row
+        session = MagicMock()
+        session.in_transaction = MagicMock(return_value=True)
+        session.execute = AsyncMock(return_value=result)
+        with (
+            patch("farna.db.crud.tier_catalog.list_tiers", new_callable=AsyncMock, return_value=[]),
+            patch("farna.db.crud.tier_catalog.list_feature_flags", new_callable=AsyncMock, return_value=[]),
+        ):
+            registry = FeatureFlagRegistry()
+            await registry.load_from_db(session)
+        assert registry.assistant_capability_tier() == "ui_read"
+
+    async def test_registry_policy_read_failure_fails_closed_to_disabled(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        import farna.core.feature_flags as ff
+
+        monkeypatch.setattr(ff, "HARD_DISABLED_FLAGS", frozenset())
+        registry = FeatureFlagRegistry()
+        session = AsyncMock()
+        session.execute = AsyncMock(side_effect=RuntimeError("db down"))
+        await registry._load_assistant_capability_tier(session)
+        assert registry.assistant_capability_tier() == "disabled"
+
+    async def test_registry_ignores_async_result_reader_double(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        import farna.core.feature_flags as ff
+
+        monkeypatch.setattr(ff, "HARD_DISABLED_FLAGS", frozenset())
+        registry = FeatureFlagRegistry()
+        async_result = AsyncMock()
+        session = AsyncMock()
+        session.execute = AsyncMock(return_value=async_result)
+        await registry._load_assistant_capability_tier(session)
+        assert registry.assistant_capability_tier() == "disabled"
+
+    def test_registry_hard_disable_wins_over_stored_tier(self) -> None:
+        registry = FeatureFlagRegistry()
+        registry._assistant_capability_tier = "full"
+        registry._refresh()
+        assert registry.get_flag("assistant") is not None
+        assert registry.get_flag("assistant").currently_active is False
+        assert registry.assistant_capability_tier() == "disabled"
+
+    def test_registry_policy_tier_is_the_switch_after_lift(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        import farna.core.feature_flags as ff
+
+        monkeypatch.setattr(ff, "HARD_DISABLED_FLAGS", frozenset())
+        monkeypatch.setattr(ff, "DEFAULT_OFF_FLAGS", frozenset())
+        registry = FeatureFlagRegistry()
+        registry._assistant_capability_tier = "full"
+        registry._refresh()
+        assistant = registry.get_flag("assistant")
+        assert assistant is not None
+        assert assistant.currently_active is True
+
+        registry._assistant_capability_tier = "chat_only"
+        registry._refresh()
+        assert assistant.currently_active is True
+        assert registry.assistant_capability_enabled(ASSISTANT_CAPABILITY_EDIT) is False
+
+        registry._assistant_capability_tier = "disabled"
+        registry._refresh()
+        assert assistant.currently_active is False
+
+    def test_license_key_tier_hard_disable_hides_assistant_from_all_lists(self) -> None:
+        tier = LicenseKeyTier(_license(features=["assistant"]))
+        assert tier.feature_enabled("assistant") is False
+        assert "assistant" not in {f.name for f in tier.list_enabled_features()}
+        assert {f.name: f.currently_active for f in tier.list_all_features()}["assistant"] is False
+
+    def test_license_key_tier_cannot_bypass_disabled_policy_tier(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        import farna.core.feature_flags as ff
+
+        monkeypatch.setattr(ff, "HARD_DISABLED_FLAGS", frozenset())
+        monkeypatch.setattr(ff, "DEFAULT_OFF_FLAGS", frozenset())
+        tier = LicenseKeyTier(_license(features=["assistant"]))
+        assert tier.feature_enabled("assistant") is False
+        assert "assistant" not in {f.name for f in tier.list_enabled_features()}
+        by_name = {f.name: f.currently_active for f in tier.list_all_features()}
+        assert by_name["assistant"] is False
+
+        tier._registry._assistant_capability_tier = "full"
+        tier._registry._refresh()
+        assert tier.feature_enabled("assistant") is True
+        assert "assistant" in {f.name for f in tier.list_enabled_features()}
+        by_name = {f.name: f.currently_active for f in tier.list_all_features()}
+        assert by_name["assistant"] is True
+
+    def test_effective_flag_resolutions_forces_assistant_inactive_without_chat_capability(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        import farna.core.feature_flags as ff
+
+        monkeypatch.setattr(ff, "HARD_DISABLED_FLAGS", frozenset())
+
+        class _PayloadPlan:
+            def __init__(self, tier: str) -> None:
+                self._tier = tier
+
+            def assistant_capability_tier(self) -> str:
+                return self._tier
+
+            def feature_enabled(self, name: str) -> bool:
+                return True
+
+            def list_all_features(self) -> list[FeatureFlag]:
+                return [FeatureFlag(name="assistant", description="Assistant", currently_active=True)]
+
+        disabled = {flag.name: resolution.active for flag, resolution in effective_flag_resolutions(_PayloadPlan("disabled"))}
+        assert disabled["assistant"] is False
+
+        enabled = {flag.name: resolution.active for flag, resolution in effective_flag_resolutions(_PayloadPlan("chat_only"))}
+        assert enabled["assistant"] is True

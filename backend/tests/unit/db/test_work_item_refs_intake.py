@@ -55,6 +55,7 @@ from farna.db.lifecycle_refs import (
     validate_ref_entry,
 )
 from farna.db.models.base import Base
+from farna.db.models.environment_profile import EnvironmentProfile
 from farna.db.models.eval import Eval
 from farna.db.models.journey import Journey
 from farna.db.models.observation_capture import ObservationCapture
@@ -80,6 +81,7 @@ _TABLES: list[Table] = cast(
         Team.__table__,
         Run.__table__,
         PipelineSnapshot.__table__,
+        EnvironmentProfile.__table__,
         Journey.__table__,
         VariantGroup.__table__,
         Eval.__table__,
@@ -116,9 +118,34 @@ def refs_events() -> list[tuple[str, dict[str, Any]]]:
     set_refs_counter_hook(None)
 
 
+async def _seed_bound_snapshot(session: AsyncSession) -> None:
+    from tests.helpers.run_binding import seed_bound_local_profile
+
+    if await session.get(PipelineSnapshot, _SNAPSHOT) is not None:
+        return
+    profile_id = await seed_bound_local_profile(session, org_id=_ORG, account_id=_ORG)
+    session.add(
+        PipelineSnapshot(
+            id=_SNAPSHOT,
+            organisation_id=_ORG,
+            pipeline_id=_PIPELINE,
+            snapshot_version=1,
+            graph_json={"nodes": [], "edges": []},
+            connector_bindings_json=[],
+            schema_pins_json=[],
+            prompt_pins_json=[],
+            model_backend_pins_json=[],
+            run_context_defaults={},
+            environment_profile_id=profile_id,
+        )
+    )
+    await session.flush()
+
+
 async def _seed_org(session: AsyncSession, org_id: uuid.UUID = _ORG) -> None:
     session.add(Organisation(id=org_id, name="test org", slug=f"test-{org_id}"))
     await session.flush()
+    await _seed_bound_snapshot(session)
 
 
 async def _seed_pipeline(
@@ -607,6 +634,7 @@ class TestAgentMintFlagHydration:
             )
         )
         await session.flush()
+        await _seed_bound_snapshot(session)
 
     async def test_flag_on_mints_agent_ref_with_agent_provenance(self, session: AsyncSession, refs_events: list) -> None:
         await self._seed_org_with_flag(session, flag=True)
