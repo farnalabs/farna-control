@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import subprocess
 import sys
+import zipfile
 from importlib.machinery import SourceFileLoader
 from importlib.util import module_from_spec, spec_from_loader
 from pathlib import Path
@@ -684,7 +686,8 @@ def test_windows_native_artifacts_payload_is_skipped_by_default(tmp_path: Path):
 def test_windows_native_artifacts_payload_missing_fails_when_included(tmp_path: Path, mode: str):
     """An included Windows package (FAR-2338 / FAR-2250) must fail closed with no payload."""
     repo = _make_dummy_repo(tmp_path)
-    checker = ReleasePreflightChecker(mode=mode, version="0.1.0", include_windows=True, repo_root=repo, env={})
+    env = {"CUT_SHA": "a" * 40}
+    checker = ReleasePreflightChecker(mode=mode, version="0.1.0", include_windows=True, repo_root=repo, env=env)
     res = checker.check_windows_native_artifacts()
     assert not res.passed
     assert "windows-native-artifacts.zip" in res.details
@@ -695,13 +698,349 @@ def test_windows_native_artifacts_payload_missing_fails_when_included(tmp_path: 
     assert "FAR-2250" in res.details
 
 
-def test_windows_native_artifacts_non_dry_run_passes_when_zip_exists(tmp_path: Path):
+def test_windows_native_artifacts_fails_closed_without_a_target_sha(tmp_path: Path):
+    """FAR-3126: the payload check must name the exact target commit, never skip it."""
+    repo = _make_dummy_repo(tmp_path)
+
+    def fake_run(cmd: list[str], **kwargs: object) -> tuple[int, str, str]:
+        return 1, "", "not a git repository"
+
+    checker = ReleasePreflightChecker(mode="cut", version="0.1.0", include_windows=True, repo_root=repo, env={}, run_cmd=fake_run)
+    res = checker.check_windows_native_artifacts()
+    assert not res.passed
+    assert "exact target commit SHA" in res.details
+
+
+def test_windows_native_artifacts_loose_zip_without_digest_fails_closed(tmp_path: Path):
+    """FAR-3126: a loose zip on disk is not provenance and cannot be accepted."""
     repo = _make_dummy_repo(tmp_path)
     (repo / "windows-native-artifacts.zip").write_bytes(b"dummy zip content")
-    checker = ReleasePreflightChecker(mode="cut", version="0.1.0", include_windows=True, repo_root=repo)
+    checker = ReleasePreflightChecker(mode="cut", version="0.1.0", include_windows=True, repo_root=repo, env={"CUT_SHA": "a" * 40})
+    res = checker.check_windows_native_artifacts()
+    assert not res.passed
+    assert "no expected digest was supplied" in res.details
+    assert "WINDOWS_PAYLOAD_SHA256" in res.details
+
+
+def test_windows_native_artifacts_local_zip_passes_only_with_matching_digest(tmp_path: Path):
+    """FAR-3126: a local payload passes only when its digest equals the expected digest."""
+    repo = _make_dummy_repo(tmp_path)
+    payload = b"dummy zip content"
+    (repo / "windows-native-artifacts.zip").write_bytes(payload)
+    digest = hashlib.sha256(payload).hexdigest()
+    env = {"CUT_SHA": "a" * 40, "WINDOWS_PAYLOAD_SHA256": f"sha256:{digest}"}
+    checker = ReleasePreflightChecker(mode="cut", version="0.1.0", include_windows=True, repo_root=repo, env=env)
     res = checker.check_windows_native_artifacts()
     assert res.passed
     assert "present locally" in res.details
+    assert digest in res.details
+
+
+def test_windows_native_artifacts_local_zip_digest_mismatch_fails_closed(tmp_path: Path):
+    repo = _make_dummy_repo(tmp_path)
+    (repo / "windows-native-artifacts.zip").write_bytes(b"dummy zip content")
+    env = {"CUT_SHA": "a" * 40, "WINDOWS_PAYLOAD_SHA256": "b" * 64}
+    checker = ReleasePreflightChecker(mode="cut", version="0.1.0", include_windows=True, repo_root=repo, env=env)
+    res = checker.check_windows_native_artifacts()
+    assert not res.passed
+    assert "digest mismatch" in res.details
+
+
+def test_windows_native_artifacts_matches_target_sha_and_artifact_digest_via_api(tmp_path: Path):
+    """FAR-3126: query windows-artifacts runs for the exact target SHA and read the artifact digest."""
+    repo = _make_dummy_repo(tmp_path)
+    target_sha = "1" * 40
+    artifact_digest = "c" * 64
+    calls: list[list[str]] = []
+
+    def fake_run(cmd: list[str], **kwargs: object) -> tuple[int, str, str]:
+        calls.append(list(cmd))
+        if cmd[:3] == ["gh", "run", "list"]:
+            assert "--commit" in cmd
+            assert cmd[cmd.index("--commit") + 1] == target_sha
+            return 0, json.dumps([{"databaseId": 4242, "headSha": target_sha, "status": "completed", "conclusion": "success"}]), ""
+        if cmd[:2] == ["gh", "api"]:
+            return 0, json.dumps({"artifacts": [{"name": "windows-native-artifacts", "expired": False, "digest": f"sha256:{artifact_digest}"}]}), ""
+        return 0, "", ""
+
+    env = {"CUT_SHA": target_sha, "GH_TOKEN": "token", "GITHUB_REPOSITORY": "farnalabs/farna-control"}
+    checker = ReleasePreflightChecker(mode="cut", version="0.1.0", include_windows=True, repo_root=repo, env=env, run_cmd=fake_run)
+    res = checker.check_windows_native_artifacts()
+    assert res.passed
+    assert target_sha[:7] in res.details
+    assert "4242" in res.details
+    assert artifact_digest in res.details
+    # The API digest is the wrapper artifact archive digest, so it is labelled as such.
+    assert "wrapper artifact archive sha256" in res.details
+
+
+def _write_wrapper_artifact(dest: Path, entries: dict[str, bytes]) -> None:
+    with zipfile.ZipFile(dest, "w") as archive:
+        for name, data in entries.items():
+            archive.writestr(name, data)
+
+
+def _windows_artifact_api_run(
+    target_sha: str,
+    wrapper_digest: str,
+    *,
+    artifact_id: int | None = 99,
+) -> object:
+    def fake_run(cmd: list[str], **kwargs: object) -> tuple[int, str, str]:
+        if cmd[:3] == ["gh", "run", "list"]:
+            return 0, json.dumps([{"databaseId": 4242, "headSha": target_sha, "status": "completed", "conclusion": "success"}]), ""
+        if cmd[:2] == ["gh", "api"]:
+            artifact: dict[str, object] = {"name": "windows-native-artifacts", "expired": False, "digest": f"sha256:{wrapper_digest}"}
+            if artifact_id is not None:
+                artifact["id"] = artifact_id
+            return 0, json.dumps({"artifacts": [artifact]}), ""
+        return 0, "", ""
+
+    return fake_run
+
+
+def test_windows_native_artifacts_api_path_verifies_the_inner_payload_digest(tmp_path: Path):
+    """FAR-3126: the expected digest is compared like-for-like against the inner payload zip.
+
+    The Actions artifacts API digest is the SHA-256 of the wrapper archive, so a
+    matching inner payload must pass even when the wrapper digest differs, and
+    the download must be of the artifact archive the API listed.
+    """
+    repo = _make_dummy_repo(tmp_path)
+    target_sha = "1" * 40
+    wrapper_digest = "d" * 64
+    inner_bytes = b"inner windows payload bytes"
+    inner_digest = hashlib.sha256(inner_bytes).hexdigest()
+    assert wrapper_digest != inner_digest
+    downloads: list[tuple[str, str]] = []
+
+    def fake_download(gh_repo: str, artifact_id: str, dest: Path, **kwargs: object) -> tuple[int, str, str]:
+        downloads.append((gh_repo, artifact_id))
+        _write_wrapper_artifact(dest, {"windows-native-artifacts.zip": inner_bytes})
+        return 0, "", ""
+
+    env = {
+        "CUT_SHA": target_sha,
+        "GH_TOKEN": "token",
+        "GITHUB_REPOSITORY": "farnalabs/farna-control",
+        "WINDOWS_PAYLOAD_SHA256": inner_digest,
+    }
+    checker = ReleasePreflightChecker(
+        mode="cut",
+        version="0.1.0",
+        include_windows=True,
+        repo_root=repo,
+        env=env,
+        run_cmd=_windows_artifact_api_run(target_sha, wrapper_digest),
+        download_artifact=fake_download,
+    )
+    res = checker.check_windows_native_artifacts()
+    assert res.passed
+    assert downloads == [("farnalabs/farna-control", "99")]
+    assert inner_digest in res.details
+    assert wrapper_digest in res.details
+    assert "matches expected WINDOWS_PAYLOAD_SHA256" in res.details
+    assert "wrapper artifact archive sha256" in res.details
+
+
+def test_windows_native_artifacts_ignores_run_for_a_different_sha(tmp_path: Path):
+    """FAR-3126: a successful run on another commit is not evidence for the target."""
+    repo = _make_dummy_repo(tmp_path)
+    target_sha = "1" * 40
+
+    def fake_run(cmd: list[str], **kwargs: object) -> tuple[int, str, str]:
+        if cmd[:3] == ["gh", "run", "list"]:
+            return 0, json.dumps([{"databaseId": 7, "headSha": "2" * 40, "status": "completed", "conclusion": "success"}]), ""
+        return 0, "", ""
+
+    env = {"CUT_SHA": target_sha, "GH_TOKEN": "token", "GITHUB_REPOSITORY": "farnalabs/farna-control"}
+    checker = ReleasePreflightChecker(mode="cut", version="0.1.0", include_windows=True, repo_root=repo, env=env, run_cmd=fake_run)
+    res = checker.check_windows_native_artifacts()
+    assert not res.passed
+    assert "missing" in res.details
+
+
+def test_windows_native_artifacts_rejects_artifact_digest_mismatch(tmp_path: Path):
+    """FAR-3126: a supplied expected digest must match the run's inner payload digest."""
+    repo = _make_dummy_repo(tmp_path)
+    target_sha = "1" * 40
+    inner_bytes = b"some other inner payload"
+    expected = "e" * 64
+    assert hashlib.sha256(inner_bytes).hexdigest() != expected
+
+    def fake_download(gh_repo: str, artifact_id: str, dest: Path, **kwargs: object) -> tuple[int, str, str]:
+        _write_wrapper_artifact(dest, {"windows-native-artifacts.zip": inner_bytes})
+        return 0, "", ""
+
+    env = {
+        "CUT_SHA": target_sha,
+        "GH_TOKEN": "token",
+        "GITHUB_REPOSITORY": "farnalabs/farna-control",
+        "WINDOWS_PAYLOAD_SHA256": expected,
+    }
+    checker = ReleasePreflightChecker(
+        mode="cut",
+        version="0.1.0",
+        include_windows=True,
+        repo_root=repo,
+        env=env,
+        run_cmd=_windows_artifact_api_run(target_sha, "d" * 64),
+        download_artifact=fake_download,
+    )
+    res = checker.check_windows_native_artifacts()
+    assert not res.passed
+    assert "does not match expected" in res.details
+
+
+def test_windows_native_artifacts_fails_closed_when_artifact_download_errors(tmp_path: Path):
+    """FAR-3126: a failed artifact download is a hard failure, never a pass."""
+    repo = _make_dummy_repo(tmp_path)
+    target_sha = "1" * 40
+
+    def fake_download(gh_repo: str, artifact_id: str, dest: Path, **kwargs: object) -> tuple[int, str, str]:
+        return 1, "", "HTTP 500: archive unavailable"
+
+    env = {
+        "CUT_SHA": target_sha,
+        "GH_TOKEN": "token",
+        "GITHUB_REPOSITORY": "farnalabs/farna-control",
+        "WINDOWS_PAYLOAD_SHA256": "e" * 64,
+    }
+    checker = ReleasePreflightChecker(
+        mode="cut",
+        version="0.1.0",
+        include_windows=True,
+        repo_root=repo,
+        env=env,
+        run_cmd=_windows_artifact_api_run(target_sha, "d" * 64),
+        download_artifact=fake_download,
+    )
+    res = checker.check_windows_native_artifacts()
+    assert not res.passed
+    assert "Could not download windows-artifacts.yml run 4242 artifact" in res.details
+    assert "HTTP 500: archive unavailable" in res.details
+
+
+@pytest.mark.parametrize(
+    ("entries", "expected_fragment"),
+    [
+        ({"unexpected-name.zip": b"inner"}, "expected inner 'windows-native-artifacts.zip'"),
+        ({"windows-native-artifacts.zip": b"a", "extra.txt": b"b"}, "expected a single inner 'windows-native-artifacts.zip'"),
+    ],
+)
+def test_windows_native_artifacts_fails_closed_on_unexpected_artifact_layout(tmp_path: Path, entries: dict[str, bytes], expected_fragment: str):
+    """FAR-3126: an artifact archive that is not a single inner payload zip fails closed."""
+    repo = _make_dummy_repo(tmp_path)
+    target_sha = "1" * 40
+
+    def fake_download(gh_repo: str, artifact_id: str, dest: Path, **kwargs: object) -> tuple[int, str, str]:
+        _write_wrapper_artifact(dest, entries)
+        return 0, "", ""
+
+    env = {
+        "CUT_SHA": target_sha,
+        "GH_TOKEN": "token",
+        "GITHUB_REPOSITORY": "farnalabs/farna-control",
+        "WINDOWS_PAYLOAD_SHA256": "e" * 64,
+    }
+    checker = ReleasePreflightChecker(
+        mode="cut",
+        version="0.1.0",
+        include_windows=True,
+        repo_root=repo,
+        env=env,
+        run_cmd=_windows_artifact_api_run(target_sha, "d" * 64),
+        download_artifact=fake_download,
+    )
+    res = checker.check_windows_native_artifacts()
+    assert not res.passed
+    assert expected_fragment in res.details
+
+
+def test_windows_native_artifacts_fails_closed_when_downloaded_archive_is_not_a_zip(tmp_path: Path):
+    """FAR-3126: a corrupt downloaded archive fails closed, never as a digest mismatch."""
+    repo = _make_dummy_repo(tmp_path)
+    target_sha = "1" * 40
+
+    def fake_download(gh_repo: str, artifact_id: str, dest: Path, **kwargs: object) -> tuple[int, str, str]:
+        dest.write_bytes(b"not a zip archive")
+        return 0, "", ""
+
+    env = {
+        "CUT_SHA": target_sha,
+        "GH_TOKEN": "token",
+        "GITHUB_REPOSITORY": "farnalabs/farna-control",
+        "WINDOWS_PAYLOAD_SHA256": "e" * 64,
+    }
+    checker = ReleasePreflightChecker(
+        mode="cut",
+        version="0.1.0",
+        include_windows=True,
+        repo_root=repo,
+        env=env,
+        run_cmd=_windows_artifact_api_run(target_sha, "d" * 64),
+        download_artifact=fake_download,
+    )
+    res = checker.check_windows_native_artifacts()
+    assert not res.passed
+    assert "Could not read the downloaded windows-artifacts.yml run 4242 artifact archive" in res.details
+
+
+def test_windows_native_artifacts_fails_closed_when_artifact_has_no_id(tmp_path: Path):
+    """FAR-3126: without an artifact id the payload cannot be downloaded and verified."""
+    repo = _make_dummy_repo(tmp_path)
+    target_sha = "1" * 40
+
+    env = {
+        "CUT_SHA": target_sha,
+        "GH_TOKEN": "token",
+        "GITHUB_REPOSITORY": "farnalabs/farna-control",
+        "WINDOWS_PAYLOAD_SHA256": "e" * 64,
+    }
+    checker = ReleasePreflightChecker(
+        mode="cut",
+        version="0.1.0",
+        include_windows=True,
+        repo_root=repo,
+        env=env,
+        run_cmd=_windows_artifact_api_run(target_sha, "d" * 64, artifact_id=None),
+    )
+    res = checker.check_windows_native_artifacts()
+    assert not res.passed
+    assert "has no artifact id" in res.details
+
+
+def test_windows_native_artifacts_reports_missing_artifact_from_api(tmp_path: Path):
+    """FAR-3126: a successful run with no live payload artifact fails closed."""
+    repo = _make_dummy_repo(tmp_path)
+    target_sha = "1" * 40
+
+    def fake_run(cmd: list[str], **kwargs: object) -> tuple[int, str, str]:
+        if cmd[:3] == ["gh", "run", "list"]:
+            return 0, json.dumps([{"databaseId": 13, "headSha": target_sha, "status": "completed", "conclusion": "success"}]), ""
+        if cmd[:2] == ["gh", "api"]:
+            return 0, json.dumps({"artifacts": []}), ""
+        return 0, "", ""
+
+    env = {"CUT_SHA": target_sha, "GH_TOKEN": "token", "GITHUB_REPOSITORY": "farnalabs/farna-control"}
+    checker = ReleasePreflightChecker(mode="cut", version="0.1.0", include_windows=True, repo_root=repo, env=env, run_cmd=fake_run)
+    res = checker.check_windows_native_artifacts()
+    assert not res.passed
+    assert "no live 'windows-native-artifacts' artifact" in res.details
+
+
+def test_windows_native_artifacts_fails_closed_when_api_query_errors(tmp_path: Path):
+    """FAR-3126: an Actions API failure is a hard failure, never evidence of absence."""
+    repo = _make_dummy_repo(tmp_path)
+
+    def fake_run(cmd: list[str], **kwargs: object) -> tuple[int, str, str]:
+        return 1, "", "HTTP 500: internal error"
+
+    env = {"CUT_SHA": "1" * 40, "GH_TOKEN": "token", "GITHUB_REPOSITORY": "farnalabs/farna-control"}
+    checker = ReleasePreflightChecker(mode="cut", version="0.1.0", include_windows=True, repo_root=repo, env=env, run_cmd=fake_run)
+    res = checker.check_windows_native_artifacts()
+    assert not res.passed
+    assert "Could not query windows-artifacts.yml runs" in res.details
 
 
 # -----------------------------------------------------------------------------

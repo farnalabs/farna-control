@@ -5949,7 +5949,13 @@ def test_windows_installer_sign_job_reuses_the_azure_trusted_signing_contract() 
 
     download = _step_by_name(sign, "Download unsigned Windows installer")
     assert download["with"]["name"] == "windows-installer-unsigned-${{ inputs.version }}"
+    assert download["with"]["path"] == r"${{ runner.temp }}\native-installer"
     assert names.index("Download unsigned Windows installer") < names.index("Sign with Azure Trusted Signing")
+
+    manifest_download = _step_by_name(sign, "Download installer provenance manifest")
+    assert manifest_download["with"]["name"] == "windows-installer-manifest-${{ inputs.version }}"
+    assert manifest_download["with"]["path"] == r"${{ runner.temp }}\installer-manifest"
+    assert names.index("Download installer provenance manifest") < names.index("Sign with Azure Trusted Signing")
 
     login = _step_by_name(sign, "Log in to Azure (OIDC)")
     assert login["uses"].startswith("azure/login@")
@@ -5964,22 +5970,40 @@ def test_windows_installer_sign_job_reuses_the_azure_trusted_signing_contract() 
     assert signing["with"]["signing-account-name"] == "farnasigning"
     assert signing["with"]["certificate-profile-name"] == "farna-public-trust"
     assert signing["with"]["files-folder"] == r"${{ runner.temp }}\\native-installer"
+    # FAR-3126: the signing folder holds only the installer executable, so the
+    # signing parameters stay identical to the verifier and canary workflows.
+    assert "files-folder-filter" not in signing["with"]
+    for sibling in ("verifier-binaries.yml", "signing-canary.yml"):
+        document = yaml.safe_load((REPO_ROOT / ".github" / "workflows" / sibling).read_text(encoding="utf-8"))
+        sibling_steps = [step for job in document["jobs"].values() for step in (job.get("steps") or [])]
+        sibling_sign = next(step for step in sibling_steps if str(step.get("uses", "")).startswith("Azure/trusted-signing-action@"))
+        assert signing["with"].keys() == sibling_sign["with"].keys()
 
-    upload = _step_by_name(sign, "Upload signed Windows installer")
-    assert upload["with"]["name"] == "windows-installer-signed-${{ inputs.version }}"
+    # FAR-3126: the signing job is the job that produces the final artifact, so
+    # it mints the attestation and uploads the release-named artifact.
+    upload = _step_by_name(sign, "Upload attested Windows installer")
+    assert upload["with"]["name"] == "windows-installer-${{ inputs.version }}"
 
 
 def test_windows_installer_attests_and_publishes_the_versioned_installer() -> None:
-    """The attested artefact name is what the release manifest downloads."""
-    attest = _windows_installer_job("attest")
-    steps = cast(list[dict[str, Any]], attest["steps"])
+    """FAR-3126: the sign job attests and publishes the release-named artifact."""
+    workflow = yaml.safe_load((REPO_ROOT / ".github" / "workflows" / "windows-installer.yml").read_text(encoding="utf-8"))
+    assert "attest" not in workflow["jobs"]
+    sign = _windows_installer_job("sign")
+    steps = cast(list[dict[str, Any]], sign["steps"])
+    assert sign["permissions"]["attestations"] == "write"
+    assert sign["permissions"]["id-token"] == "write"
 
-    assert _step_by_name(attest, "Download signed Windows installer")["with"]["name"] == ("windows-installer-signed-${{ inputs.version }}")
     attest_step = next(step for step in steps if str(step.get("uses", "")).startswith("actions/attest-build-provenance@"))
-    assert attest_step["with"]["subject-path"] == "release-artefacts/farna-control-*-windows-amd64.exe"
+    assert attest_step["with"]["subject-path"] == "${{ runner.temp }}/native-installer/farna-control-*-windows-amd64.exe"
 
-    upload = _step_by_name(attest, "Upload attested Windows installer")
+    digest_script = cast(str, _step_by_name(sign, "Verify signed installer and record its digest")["run"])
+    assert "Join-Path (Join-Path $env:RUNNER_TEMP 'installer-manifest') 'windows-installer-manifest.json'" in digest_script
+    assert "Join-Path $output 'windows-installer-manifest.json'" in digest_script
+
+    upload = _step_by_name(sign, "Upload attested Windows installer")
     assert upload["with"]["name"] == "windows-installer-${{ inputs.version }}"
+    assert upload["with"]["path"] == r"${{ runner.temp }}\native-installer"
 
 
 def test_windows_installer_dry_run_skips_payload_build_and_publication() -> None:
@@ -5993,8 +6017,10 @@ def test_windows_installer_dry_run_skips_payload_build_and_publication() -> None
     assert dry_run["if"] == "${{ inputs.mode == 'dry-run' }}"
     assert "test-windows-installer.ps1 -RequireIscc" in cast(str, dry_run["run"])
 
-    for job_id in ("sign", "attest"):
-        assert "inputs.mode != 'dry-run'" in cast(dict[str, Any], _windows_installer_job(job_id))["if"]
+    sign = _windows_installer_job("sign")
+    assert "inputs.mode != 'dry-run'" in cast(str, sign["if"])
+    workflow = yaml.safe_load((REPO_ROOT / ".github" / "workflows" / "windows-installer.yml").read_text(encoding="utf-8"))
+    assert "attest" not in workflow["jobs"]
 
 
 def test_release_builds_the_windows_payload_before_the_installer() -> None:
