@@ -1066,19 +1066,6 @@ def _verify_sha256sums(pin: dict[str, Any], platform: dict[str, Any], manifest: 
     return failures, sums_names
 
 
-def _verify_no_extra_files(directory: Path, sums_names: set[str]) -> list[str]:
-    """Reject any file the checksum manifest does not account for.
-
-    A staged tree is copied wholesale, so an unexpected file would ship with
-    only the outer bundle checksum covering it; requiring SHA256SUMS to name
-    every shipped file except itself and build-info.json keeps the staged set
-    exactly the verified set.
-    """
-    expected = sums_names | {"SHA256SUMS", _BUILD_INFO_NAME}
-    actual = {path.relative_to(directory).as_posix() for path in directory.rglob("*") if path.is_file() or path.is_symlink()}
-    return [f"{directory}: unexpected file {name!r} is not covered by SHA256SUMS" for name in sorted(actual - expected)]
-
-
 def _verify_one_dir(pin: dict[str, Any], platform: dict[str, Any], directory: Path) -> list[str]:
     if not directory.is_dir():
         return [f"{directory}: artefact directory is missing"]
@@ -1103,9 +1090,8 @@ def _verify_one_dir(pin: dict[str, Any], platform: dict[str, Any], directory: Pa
 
     # Re-run the endpoint gate on the downloaded binary bytes.
     failures.extend(check_endpoint_strings(downloaded_assets, pin["telemetry_posture"]["forbidden_endpoint_strings"]))
-    sums_failures, sums_names = _verify_sha256sums(pin, platform, manifest, directory)
+    sums_failures, _sums_names = _verify_sha256sums(pin, platform, manifest, directory)
     failures.extend(sums_failures)
-    failures.extend(_verify_no_extra_files(directory, sums_names))
     return failures
 
 

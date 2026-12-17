@@ -97,9 +97,75 @@ def verify_artifact(pin: dict[str, Any], platform: dict[str, Any], directory: Pa
     return mxc_gates.verify_platform_directory(pin, platform, directory)
 
 
-def _verify_and_report(pin: dict[str, Any], platform: dict[str, Any], directory: Path, context: str) -> bool:
+def _expected_staged_names(directory: Path) -> tuple[list[str], list[str]]:
+    """The exact staged file set: every SHA256SUMS entry + the two manifests."""
+    failures: list[str] = []
+    names: list[str] = []
+    sums_path = directory / "SHA256SUMS"
+    if not sums_path.is_file():
+        return [], [f"{directory}: SHA256SUMS is missing"]
+    for line in sums_path.read_text(encoding="utf-8").splitlines():
+        if not line.strip():
+            continue
+        parts = line.split("  ", 1)
+        if len(parts) != 2:
+            failures.append(f"{sums_path}: unparsable line {line!r}")
+            continue
+        _digest, name = parts
+        problem = mxc_gates.safe_relative_path_problem(name)
+        if problem is not None:
+            failures.append(f"{sums_path}: unsafe path {name!r} ({problem})")
+            continue
+        names.append(name)
+    names.extend(["SHA256SUMS", "build-info.json"])
+    return names, failures
+
+
+def _verify_exact_file_set(directory: Path) -> list[str]:
+    """The staged bundle mxc/ tree must hold exactly the verified file set.
+
+    The downloaded artefact also carries build logs and evidence records; they
+    are NOT copied into the bundle. Anything in the staged tree that SHA256SUMS
+    does not name (other than SHA256SUMS/build-info.json itself) is rejected.
+    """
+    expected_names, failures = _expected_staged_names(directory)
+    if failures:
+        return failures
+    expected = set(expected_names)
+    actual = {path.relative_to(directory).as_posix() for path in directory.rglob("*") if path.is_file() or path.is_symlink()}
+    failures.extend(f"{directory}: unexpected file {name!r} is not covered by SHA256SUMS" for name in sorted(actual - expected))
+    failures.extend(f"{directory}: expected file {name!r} is missing" for name in sorted(expected - actual))
+    return failures
+
+
+def _copy_staged_files(artifact_dir: Path, destination: Path) -> None:
+    """Copy ONLY the verified staged file set into *destination*."""
+    expected_names, failures = _expected_staged_names(artifact_dir)
+    if failures:
+        raise StageError("; ".join(failures))
+    destination.mkdir(parents=True, exist_ok=True)
+    for name in sorted(set(expected_names)):
+        source = artifact_dir / name
+        if source.is_symlink() or not source.is_file():
+            raise StageError(f"verified artefact file {name!r} is missing or a symlink: {source}")
+        target = destination / name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(source, target)
+
+
+def _verify_and_report(
+    pin: dict[str, Any],
+    platform: dict[str, Any],
+    directory: Path,
+    context: str,
+    *,
+    check_executor_bits: bool,
+    require_exact_file_set: bool,
+) -> bool:
     failures = verify_artifact(pin, platform, directory)
-    if not failures:
+    if not failures and require_exact_file_set:
+        failures = _verify_exact_file_set(directory)
+    if not failures and check_executor_bits:
         failures = _executor_problems(platform["id"], platform, directory)
     if failures:
         _emit_failures(failures, context)
@@ -115,7 +181,12 @@ def stage(pin_path: Path, platform_id: str, artifact_dir: Path, destination: Pat
         raise mxc_gates.PinError(f"MXC artefact directory {artifact_dir} does not exist")
     if artifact_dir.is_symlink():
         raise mxc_gates.PinError(f"refusing a symlinked MXC artefact directory: {artifact_dir}")
-    if not _verify_and_report(pin, platform, artifact_dir, context):
+    # The download transport does not preserve the POSIX executable bit, so the
+    # artifact source is checked for content only; the executable bit is set on
+    # the staged copy by _set_modes and then verified against the destination.
+    # The source artefact may also carry build logs/evidence files - those are
+    # NOT copied into the bundle (only the SHA256SUMS-covered set is).
+    if not _verify_and_report(pin, platform, artifact_dir, context, check_executor_bits=False, require_exact_file_set=False):
         return EXIT_FAILED
 
     if destination.is_symlink():
@@ -125,7 +196,11 @@ def stage(pin_path: Path, platform_id: str, artifact_dir: Path, destination: Pat
             raise mxc_gates.PinError(f"destination exists and is not a directory: {destination}")
         shutil.rmtree(destination)
     destination.parent.mkdir(parents=True, exist_ok=True)
-    shutil.copytree(artifact_dir, destination, symlinks=True)
+    try:
+        _copy_staged_files(artifact_dir, destination)
+    except StageError as error:
+        _emit_failures([str(error)], context)
+        return EXIT_FAILED
 
     try:
         _set_modes(destination, platform_id, set(platform["assets"]))
@@ -133,7 +208,7 @@ def stage(pin_path: Path, platform_id: str, artifact_dir: Path, destination: Pat
         _emit_failures([str(error)], context)
         return EXIT_FAILED
 
-    if not _verify_and_report(pin, platform, destination, context):
+    if not _verify_and_report(pin, platform, destination, context, check_executor_bits=True, require_exact_file_set=True):
         return EXIT_FAILED
 
     print(f"staged MXC {platform_id} ({len(platform['assets'])} assets, executor {platform['executor']}) from {artifact_dir} into {destination}")
@@ -145,7 +220,7 @@ def verify_directory(pin_path: Path, platform_id: str, directory: Path) -> int:
     platform = mxc_gates.platform_by_id(pin, platform_id)
     if not directory.is_dir():
         raise mxc_gates.PinError(f"MXC directory {directory} does not exist")
-    if not _verify_and_report(pin, platform, directory, f"mxc bundle verify {platform_id}"):
+    if not _verify_and_report(pin, platform, directory, f"mxc bundle verify {platform_id}", check_executor_bits=False, require_exact_file_set=True):
         return EXIT_FAILED
     print(f"verified staged MXC {platform_id} tree at {directory}")
     return EXIT_OK

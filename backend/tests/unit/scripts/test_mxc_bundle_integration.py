@@ -761,6 +761,40 @@ def test_sha256sums_rejects_absolute_and_parent_traversal_paths(tmp_path: Path) 
         assert "unsafe path" in result.stderr, unsafe
 
 
+def test_stage_copies_only_the_verified_file_set_and_drops_evidence_logs(tmp_path: Path) -> None:
+    artefact = _stage_artefact(tmp_path, "linux-x64")
+    (artefact / "build.log").write_text("cargo build log\n", encoding="utf-8")
+    (artefact / "runner.txt").write_text("runner image\n", encoding="utf-8")
+    destination = tmp_path / "bundle" / "mxc"
+    result = _run_script(
+        STAGE_SCRIPT,
+        "stage",
+        "--pin",
+        str(SHIPPED_PIN_PATH),
+        "--platform",
+        "linux-x64",
+        "--artifact-dir",
+        str(artefact),
+        "--destination",
+        str(destination),
+    )
+    assert result.returncode == 0, result.stderr
+    assert (destination / "lxc-exec").is_file()
+    assert not (destination / "build.log").exists()
+    assert not (destination / "runner.txt").exists()
+    verified = _run_script(
+        STAGE_SCRIPT,
+        "verify",
+        "--pin",
+        str(SHIPPED_PIN_PATH),
+        "--platform",
+        "linux-x64",
+        "--directory",
+        str(destination),
+    )
+    assert verified.returncode == 0, verified.stderr
+
+
 def test_stage_tolerates_cargo_symlinks_outside_the_scanned_artefact(tmp_path: Path) -> None:
     """macOS cargo leaves .dSYM symlinks in the target tree; staging must not fail."""
     platform = _platform("linux-x64")
