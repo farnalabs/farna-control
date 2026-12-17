@@ -99,7 +99,7 @@ def _run_windows_execution_probe(executor: str) -> int:
     return int(result.returncode)
 
 
-def resolve_bundled_executor(pin: dict[str, Any], platform: dict[str, Any], install_root: Path) -> str:
+def resolve_bundled_executor(platform: dict[str, Any], install_root: Path) -> str:
     """Resolve the executor through the product resolver, pinned to the bundle."""
     containment = mxc_gates.platform_containment(platform)
     sys_platform = _SYS_PLATFORM_BY_CONTAINMENT[containment]
@@ -166,7 +166,7 @@ def run_smoke(
         return EXIT_FAILED
 
     try:
-        resolved = resolve_bundled_executor(pin, platform, install_root)
+        resolved = resolve_bundled_executor(platform, install_root)
     except process_sandbox.SandboxExecutorUnavailableError as error:
         print(f"::error::bundled MXC executor resolution failed: {error}", file=sys.stderr)
         return EXIT_FAILED

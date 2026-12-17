@@ -347,7 +347,7 @@ def test_smoke_rejects_a_resolver_fallback_to_path(tmp_path: Path, monkeypatch: 
         lambda **kwargs: str(tmp_path / "somewhere-else" / platform["executor"]),
     )
     with pytest.raises(process_sandbox.SandboxExecutorUnavailableError):
-        module.resolve_bundled_executor(SHIPPED_PIN, platform, install_root)
+        module.resolve_bundled_executor(platform, install_root)
 
 
 def _seed_smoke_root(tmp_path: Path, platform_id: str) -> tuple[Any, Path, Path]:
@@ -366,7 +366,7 @@ def _seed_smoke_root(tmp_path: Path, platform_id: str) -> tuple[Any, Path, Path]
 
 def test_smoke_classifies_an_unsupported_host_only_when_allowed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
     module, install_root, executor = _seed_smoke_root(tmp_path, "linux-x64")
-    monkeypatch.setattr(module, "resolve_bundled_executor", lambda pin, entry, root: str(executor))
+    monkeypatch.setattr(module, "resolve_bundled_executor", lambda entry, root: str(executor))
     structured = module.mxc_request.shared.BackendUnsupportedError("The OS-sandbox executor 'x' reported no usable bubblewrap containment backend (available: ['lxc']).")
     monkeypatch.setattr(module.mxc_request, "run_probe_for_platform", lambda *args, **kwargs: (_ for _ in ()).throw(structured))
 
@@ -407,7 +407,7 @@ def test_smoke_classifies_an_unsupported_host_only_when_allowed(tmp_path: Path, 
 
 def test_smoke_windows_requires_tier_and_runs_a_sandboxed_command(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
     module, install_root, executor = _seed_smoke_root(tmp_path, "windows-x64")
-    monkeypatch.setattr(module, "resolve_bundled_executor", lambda pin, entry, root: str(executor))
+    monkeypatch.setattr(module, "resolve_bundled_executor", lambda entry, root: str(executor))
     probes: list[str] = []
 
     def _fake_probe(_pin: dict[str, Any], _platform_id: str, _executor: str, _out_path: Path) -> dict[str, Any]:
