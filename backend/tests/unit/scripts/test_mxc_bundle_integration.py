@@ -126,7 +126,7 @@ def test_staged_layout_equals_the_product_resolver_path(tmp_path: Path, monkeypa
     assert (mxc_dir / "LICENSE").is_file()
     assert (mxc_dir / "SHA256SUMS").is_file()
     assert (mxc_dir / "build-info.json").is_file()
-    if sys.platform != "win32":
+    if platform_id.startswith(("linux-", "macos-")) and sys.platform != "win32":
         assert executor_path.stat().st_mode & stat.S_IXUSR
 
     monkeypatch.delenv("FARNA_CONTROL_MXC_EXECUTOR", raising=False)
