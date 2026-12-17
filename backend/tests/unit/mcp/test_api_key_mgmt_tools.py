@@ -618,6 +618,28 @@ class TestRevokeApiKey(AuthContext):
         assert result == {"id": str(_KEY_ID), "revoked": True}
         assert key.revoked_at is not None
 
+    async def test_revoke_allows_admin_override_for_non_owner_user_scoped_key(self) -> None:
+        """An admin caller (`api_key.manage_any`) may revoke another user's key.
+
+        Pins the `_ctx_role_val() -> actor_role` pass-through: without it the
+        non-owner call fails closed as an absent actor role.
+        """
+        from farna.api.mcp_server import _ctx_role, revoke_api_key
+
+        key = _make_key(scope="user", account_id=uuid.uuid4(), revoked_at=None)
+        session = _make_revoke_session(key)
+        session.flush = AsyncMock()
+        _ctx_role.set("admin")
+        with (
+            patch("farna.api.mcp_server.validate_current_auth", return_value=True),
+            patch("farna.api.mcp_server._session") as mock_session,
+            patch("farna.core.audit_logger.append_audit_event", new=AsyncMock()),
+        ):
+            mock_session.return_value = make_session_context(session)
+            result = await revoke_api_key(str(_KEY_ID))
+        assert result == {"id": str(_KEY_ID), "revoked": True}
+        assert key.revoked_at is not None
+
     async def test_revoke_scoped_to_caller_org(self) -> None:
         from farna.api.mcp_server import revoke_api_key
 

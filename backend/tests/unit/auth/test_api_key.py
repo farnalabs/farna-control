@@ -584,6 +584,70 @@ async def test_partial_actor_context_fails_closed(method: str) -> None:
     session.flush.assert_not_awaited()
 
 
+@pytest.mark.parametrize("method", ["update", "revoke"])
+@pytest.mark.asyncio
+async def test_absent_actor_context_fails_closed_for_user_scoped_key(method: str) -> None:
+    """Omitting both actor arguments must not skip the owner guard (fail closed)."""
+    key = MagicMock()
+    key.scope = "user"
+    key.account_id = uuid.uuid4()
+    key.revoked_at = None
+    key.name = "Original"
+    key.role = "operator"
+    result = MagicMock()
+    result.scalar_one_or_none.return_value = key
+    session = AsyncMock()
+    session.execute = AsyncMock(return_value=result)
+    session.flush = AsyncMock()
+    call = update_api_key if method == "update" else revoke_api_key
+    with pytest.raises(ApiKeyOwnerAuthorizationError):
+        await call(session, uuid.uuid4(), uuid.uuid4())
+    assert key.revoked_at is None
+    assert key.name == "Original"
+    session.flush.assert_not_awaited()
+
+
+def test_enforce_api_key_owner_authorization_absent_actor_never_matches_null_owner() -> None:
+    """A null owner and absent actor identity are not an owner match."""
+    key = MagicMock()
+    key.scope = "user"
+    key.account_id = None
+    with pytest.raises(ApiKeyOwnerAuthorizationError):
+        enforce_api_key_owner_authorization(
+            key,
+            actor_account_id=None,
+            actor_role=None,
+        )
+
+
+@pytest.mark.parametrize(
+    ("actor_account_id_kind", "actor_role"),
+    [
+        ("owner", None),
+        ("owner", "superuser"),
+        ("other", ""),
+        ("none", "admin"),
+    ],
+    ids=["owner-missing-role", "owner-unknown-role", "other-empty-role", "missing-account-admin-role"],
+)
+def test_enforce_api_key_owner_authorization_requires_complete_actor_context(
+    actor_account_id_kind: str,
+    actor_role: str | None,
+) -> None:
+    """Absent, partial, or unknown actor context fails closed even for the owner."""
+    owner_id = uuid.uuid4()
+    key = MagicMock()
+    key.scope = "user"
+    key.account_id = owner_id
+    actor_account_id = owner_id if actor_account_id_kind == "owner" else (uuid.uuid4() if actor_account_id_kind == "other" else None)
+    with pytest.raises(ApiKeyOwnerAuthorizationError):
+        enforce_api_key_owner_authorization(
+            key,
+            actor_account_id=actor_account_id,
+            actor_role=actor_role,
+        )
+
+
 # ---------------------------------------------------------------------------
 # update_api_key
 # ---------------------------------------------------------------------------
@@ -1260,11 +1324,13 @@ async def test_update_api_key_team_id_unset_leaves_scope_unchanged() -> None:
 async def test_update_api_key_clear_team_id_allowed_for_admin_role_key() -> None:
     """Clearing the team scope is valid for a user-scoped admin-role key — the
     admin-role restriction applies to team-SCOPED keys only."""
+    owner_id = uuid.uuid4()
     key = MagicMock(spec=OrgApiKey)
     key.id = uuid.uuid4()
     key.name = "Original"
     key.role = "admin"
     key.scope = "user"
+    key.account_id = owner_id
     key.team_id = uuid.uuid4()
 
     result = MagicMock()
@@ -1274,7 +1340,14 @@ async def test_update_api_key_clear_team_id_allowed_for_admin_role_key() -> None
     session.execute = AsyncMock(return_value=result)
     session.flush = AsyncMock()
 
-    updated = await update_api_key(session, key.id, uuid.uuid4(), team_id=None)
+    updated = await update_api_key(
+        session,
+        key.id,
+        uuid.uuid4(),
+        actor_account_id=owner_id,
+        actor_role="operator",
+        team_id=None,
+    )
     assert updated is not None
     assert updated.team_id is None
 
