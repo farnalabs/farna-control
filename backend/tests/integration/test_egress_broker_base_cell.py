@@ -109,8 +109,10 @@ async def test_live_base_cell_carries_broker_token_and_no_provider_credential() 
         assert broker_token in live_environment
         assert "OPENCODE_API_KEY=" not in live_environment
         assert _PROVIDER_SECRET not in live_environment
-        assert _PROVIDER_SECRET not in live_mounts
-        assert snapshot.get("Mounts") is not None
+        assert "docker.sock" not in live_mounts
+        mounts = snapshot.get("Mounts") or []
+        assert all(_PROVIDER_SECRET not in str(mount) for mount in mounts)
+        assert all("docker.sock" not in str(mount) for mount in mounts)
 
         job_files = {
             "/home/user/prompt.md": "Do the task",
@@ -122,6 +124,11 @@ async def test_live_base_cell_carries_broker_token_and_no_provider_credential() 
             await _write_file_via_exec(provider, ref, path, content)
         mounted_files = {path: await _read_file(provider, ref, path) for path in job_files}
         assert mounted_files == job_files
+        live_config = json.loads(mounted_files["/home/user/.config/opencode/opencode.json"])
+        live_options = live_config["provider"]["opencode-go"]["options"]
+        assert live_options["apiKey"] == broker_token
+        assert live_options["baseURL"].endswith("/OPENCODE_API_KEY/v1")
+        assert _PROVIDER_SECRET not in mounted_files["/home/user/.config/opencode/opencode.json"]
         snapshot_findings = inspect_container_snapshot_for_provider_credentials(
             snapshot,
             files=mounted_files,
@@ -149,6 +156,13 @@ async def test_live_base_cell_carries_broker_token_and_no_provider_credential() 
         with pytest.raises(ProviderCredentialLeakError, match="files"):
             assert_no_provider_credentials_in_container(
                 files={seeded_path: seeded_content},
+                secret_values=[_PROVIDER_SECRET],
+            )
+        with pytest.raises(ProviderCredentialLeakError, match="files"):
+            assert_no_provider_credentials_in_container(
+                environment=container_env,
+                files={seeded_path: seeded_content},
+                configuration={"mounts": mounts},
                 secret_values=[_PROVIDER_SECRET],
             )
     finally:
