@@ -5949,7 +5949,13 @@ def test_windows_installer_sign_job_reuses_the_azure_trusted_signing_contract() 
 
     download = _step_by_name(sign, "Download unsigned Windows installer")
     assert download["with"]["name"] == "windows-installer-unsigned-${{ inputs.version }}"
+    assert download["with"]["path"] == r"${{ runner.temp }}\native-installer"
     assert names.index("Download unsigned Windows installer") < names.index("Sign with Azure Trusted Signing")
+
+    manifest_download = _step_by_name(sign, "Download installer provenance manifest")
+    assert manifest_download["with"]["name"] == "windows-installer-manifest-${{ inputs.version }}"
+    assert manifest_download["with"]["path"] == r"${{ runner.temp }}\installer-manifest"
+    assert names.index("Download installer provenance manifest") < names.index("Sign with Azure Trusted Signing")
 
     login = _step_by_name(sign, "Log in to Azure (OIDC)")
     assert login["uses"].startswith("azure/login@")
@@ -5964,7 +5970,14 @@ def test_windows_installer_sign_job_reuses_the_azure_trusted_signing_contract() 
     assert signing["with"]["signing-account-name"] == "farnasigning"
     assert signing["with"]["certificate-profile-name"] == "farna-public-trust"
     assert signing["with"]["files-folder"] == r"${{ runner.temp }}\\native-installer"
-    assert signing["with"]["files-folder-filter"] == "exe"
+    # FAR-3126: the signing folder holds only the installer executable, so the
+    # signing parameters stay identical to the verifier and canary workflows.
+    assert "files-folder-filter" not in signing["with"]
+    for sibling in ("verifier-binaries.yml", "signing-canary.yml"):
+        document = yaml.safe_load((REPO_ROOT / ".github" / "workflows" / sibling).read_text(encoding="utf-8"))
+        sibling_steps = [step for job in document["jobs"].values() for step in (job.get("steps") or [])]
+        sibling_sign = next(step for step in sibling_steps if str(step.get("uses", "")).startswith("Azure/trusted-signing-action@"))
+        assert signing["with"].keys() == sibling_sign["with"].keys()
 
     # FAR-3126: the signing job is the job that produces the final artifact, so
     # it mints the attestation and uploads the release-named artifact.
@@ -5983,6 +5996,10 @@ def test_windows_installer_attests_and_publishes_the_versioned_installer() -> No
 
     attest_step = next(step for step in steps if str(step.get("uses", "")).startswith("actions/attest-build-provenance@"))
     assert attest_step["with"]["subject-path"] == "${{ runner.temp }}/native-installer/farna-control-*-windows-amd64.exe"
+
+    digest_script = cast(str, _step_by_name(sign, "Verify signed installer and record its digest")["run"])
+    assert "Join-Path (Join-Path $env:RUNNER_TEMP 'installer-manifest') 'windows-installer-manifest.json'" in digest_script
+    assert "Join-Path $output 'windows-installer-manifest.json'" in digest_script
 
     upload = _step_by_name(sign, "Upload attested Windows installer")
     assert upload["with"]["name"] == "windows-installer-${{ inputs.version }}"

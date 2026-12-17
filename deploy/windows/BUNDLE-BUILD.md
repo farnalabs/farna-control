@@ -248,16 +248,21 @@ Inside `windows-installer.yml`:
    compiles `modulo.iss` with
    `ISCC /DVERSION_NUM=<version> /DBUNDLE_ARCH=amd64 /DBUNDLE_DIR=<staged>`,
    writes `windows-installer-manifest.json` (release identity fields, attested
-   payload digest, payload manifest digests/toolchain, installer toolchain) and
-   uploads `windows-installer-unsigned-<version>`.
-2. Job `sign` downloads that artefact, signs the installer with the existing Azure
+   payload digest, payload manifest digests/toolchain, installer toolchain) to
+   its own `installer-manifest` directory, so the `native-installer` signing
+   folder holds only the compiled executable, and uploads
+   `windows-installer-unsigned-<version>` (the installer) and
+   `windows-installer-manifest-<version>` (the manifest) as separate artefacts.
+2. Job `sign` downloads both artefacts, signs the installer with the existing Azure
    Trusted Signing flow (`azure/login` OIDC with `AZURE_CLIENT_ID`,
    `AZURE_TENANT_ID`, `AZURE_SUBSCRIPTION_ID`, then
    `Azure/trusted-signing-action` against the `farnasigning` account and the
-   `farna-public-trust` certificate profile), rewrites the manifest with the
-   signed installer's SHA-256 and an Authenticode signature record, attests the
-   signed installer with `actions/attest-build-provenance`, and uploads the
-   public `windows-installer-<version>` artefact the release manifest consumes.
+   `farna-public-trust` certificate profile, using the same parameters as the
+   verifier and canary workflows with no `files-folder-filter`), rewrites the
+   manifest with the signed installer's SHA-256 and an Authenticode signature
+   record and places it beside the signed installer, attests the signed
+   installer with `actions/attest-build-provenance`, and uploads the public
+   `windows-installer-<version>` artefact the release manifest consumes.
    No secret value is ever printed. There is no separate download-and-attest
    job.
 

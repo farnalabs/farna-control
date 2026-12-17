@@ -236,9 +236,12 @@ jobs:
             throw 'compiled Windows installer is missing'
           }
       # FAR-3126: the payload manifest (with its native digests and toolchain)
-      # plus the installer toolchain are written beside the installer and travel
-      # in the unsigned/signed artifact to the sign job, which adds the signed
-      # installer digest before attesting and publishing the final artifact.
+      # plus the installer toolchain are written to a separate directory so the
+      # signing folder holds only the installer executable (the signing step's
+      # parameters stay identical to the verifier/canary workflows). The
+      # manifest travels as its own artifact to the sign job, which adds the
+      # signed installer digest before attesting and publishing the final
+      # artifact.
       - name: Write installer provenance manifest
         if: ${{ inputs.mode != 'dry-run' }}
         run: |
@@ -324,7 +327,9 @@ jobs:
               pnpm = $payloadToolchain.pnpm
             }
           }
-          $manifestPath = Join-Path (Join-Path $env:RUNNER_TEMP 'native-installer') 'windows-installer-manifest.json'
+          $manifestDir = Join-Path $env:RUNNER_TEMP 'installer-manifest'
+          New-Item -ItemType Directory -Force -Path $manifestDir | Out-Null
+          $manifestPath = Join-Path $manifestDir 'windows-installer-manifest.json'
           $manifest | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath $manifestPath -Encoding utf8NoBOM
       - name: Upload unsigned Windows installer
         if: ${{ inputs.mode != 'dry-run' }}
@@ -332,6 +337,14 @@ jobs:
         with:
           name: windows-installer-unsigned-${{ inputs.version }}
           path: ${{ runner.temp }}\native-installer
+          if-no-files-found: error
+          retention-days: 30
+      - name: Upload installer provenance manifest
+        if: ${{ inputs.mode != 'dry-run' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows-installer-manifest-${{ inputs.version }}
+          path: ${{ runner.temp }}\installer-manifest
           if-no-files-found: error
           retention-days: 30
 
@@ -356,6 +369,11 @@ jobs:
         with:
           name: windows-installer-unsigned-${{ inputs.version }}
           path: ${{ runner.temp }}\native-installer
+      - name: Download installer provenance manifest
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: windows-installer-manifest-${{ inputs.version }}
+          path: ${{ runner.temp }}\installer-manifest
       - name: Log in to Azure (OIDC)
         uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0
         with:
@@ -369,9 +387,6 @@ jobs:
           signing-account-name: farnasigning
           certificate-profile-name: farna-public-trust
           files-folder: ${{ runner.temp }}\\native-installer
-          # Only the installer executable is signed; the provenance manifest
-          # travels beside it in the artifact.
-          files-folder-filter: exe
           file-digest: SHA256
           timestamp-rfc3161: http://timestamp.acs.microsoft.com
           timestamp-digest: SHA256
@@ -382,9 +397,9 @@ jobs:
           $exe = Join-Path $output "farna-control-$env:VERSION_NUM-windows-amd64.exe"
           if (-not (Test-Path -LiteralPath $exe -PathType Leaf)) { throw "Signed Windows installer is missing: $exe" }
           if ((Get-Item -LiteralPath $exe).Length -le 0) { throw "Signed Windows installer is empty: $exe" }
-          $manifestPath = Join-Path $output 'windows-installer-manifest.json'
-          if (-not (Test-Path -LiteralPath $manifestPath -PathType Leaf)) { throw "Installer provenance manifest is missing: $manifestPath" }
-          $manifest = Get-Content -LiteralPath $manifestPath -Raw | ConvertFrom-Json
+          $manifestSource = Join-Path (Join-Path $env:RUNNER_TEMP 'installer-manifest') 'windows-installer-manifest.json'
+          if (-not (Test-Path -LiteralPath $manifestSource -PathType Leaf)) { throw "Installer provenance manifest is missing: $manifestSource" }
+          $manifest = Get-Content -LiteralPath $manifestSource -Raw | ConvertFrom-Json
           $sha256 = (Get-FileHash -Algorithm SHA256 -LiteralPath $exe).Hash.ToLowerInvariant()
           if ($sha256 -notmatch '^[a-f0-9]{64}$') { throw "Signed Windows installer SHA-256 is malformed: '$sha256'" }
           $installerInfo = [ordered]@{ filename = (Split-Path -Leaf $exe); sha256 = $sha256; signed = $true }
@@ -393,6 +408,9 @@ jobs:
           # FAR-3124: the installer is signed by Azure Trusted Signing in this job.
           $signatureInfo = [ordered]@{ kind = 'authenticode' }
           $manifest | Add-Member -NotePropertyName signature -NotePropertyValue $signatureInfo -Force
+          # The signing folder holds only the installer executable; the updated
+          # manifest is placed beside the signed installer for the final artifact.
+          $manifestPath = Join-Path $output 'windows-installer-manifest.json'
           $manifest | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath $manifestPath -Encoding utf8NoBOM
           Write-Output "Signed installer: $(Split-Path -Leaf $exe) sha256=$sha256"
       - name: Attest the signed Windows installer

@@ -1169,7 +1169,7 @@ def test_release_unified_passes_the_payload_digest_to_the_installer(release_work
     assert "windows-native-artifacts" in workflow["jobs"]["windows-installer"]["needs"]
 
 
-def test_installer_attestation_is_minted_in_the_signing_job(installer_workflow_source: str) -> None:
+def test_installer_attestation_is_minted_in_the_signing_job(installer_workflow_source: str, repo_root: Path) -> None:
     """FAR-3126: no separate download-and-attest job; the signer attests and publishes."""
     workflow = yaml.safe_load(installer_workflow_source)
     assert "attest" not in workflow["jobs"]
@@ -1182,7 +1182,25 @@ def test_installer_attestation_is_minted_in_the_signing_job(installer_workflow_s
     assert names.index("Sign with Azure Trusted Signing") < names.index("Verify signed installer and record its digest")
 
     signing = next(step for step in steps if step.get("name") == "Sign with Azure Trusted Signing")
-    assert signing["with"]["files-folder-filter"] == "exe"
+    # FAR-3126: the signing folder holds only the installer executable, so the
+    # azure/trusted-signing-action parameters stay identical to the verifier and
+    # canary workflows (no files-folder-filter).
+    assert "files-folder-filter" not in signing["with"]
+    assert signing["with"]["files-folder"] == r"${{ runner.temp }}\\native-installer"
+    for product_workflow in ("verifier-binaries.yml", "signing-canary.yml"):
+        document = yaml.safe_load((repo_root / ".github" / "workflows" / product_workflow).read_text(encoding="utf-8"))
+        product_steps = [step for job in document["jobs"].values() for step in (job.get("steps") or [])]
+        product_sign = next(step for step in product_steps if str(step.get("uses", "")).startswith("Azure/trusted-signing-action@"))
+        assert "files-folder-filter" not in product_sign["with"]
+        assert signing["with"].keys() == product_sign["with"].keys()
+
+    downloads = [step for step in steps if str(step.get("uses", "")).startswith("actions/download-artifact@")]
+    unsigned = [step for step in downloads if step["with"]["name"] == "windows-installer-unsigned-${{ inputs.version }}"]
+    manifest_downloads = [step for step in downloads if step["with"]["name"] == "windows-installer-manifest-${{ inputs.version }}"]
+    assert len(unsigned) == 1
+    assert unsigned[0]["with"]["path"] == r"${{ runner.temp }}\native-installer"
+    assert len(manifest_downloads) == 1
+    assert manifest_downloads[0]["with"]["path"] == r"${{ runner.temp }}\installer-manifest"
 
     digest_step = next(step for step in steps if step.get("name") == "Verify signed installer and record its digest")
     assert "Add-Member -NotePropertyName installer" in digest_step["run"]
@@ -1191,6 +1209,8 @@ def test_installer_attestation_is_minted_in_the_signing_job(installer_workflow_s
     assert "kind = 'authenticode'" in digest_step["run"]
     assert "signed = $true" in digest_step["run"]
     assert "Get-FileHash -Algorithm SHA256" in digest_step["run"]
+    assert "Join-Path (Join-Path $env:RUNNER_TEMP 'installer-manifest') 'windows-installer-manifest.json'" in digest_step["run"]
+    assert "Join-Path $output 'windows-installer-manifest.json'" in digest_step["run"]
 
     attest_step = next(step for step in steps if str(step.get("uses", "")).startswith("actions/attest-build-provenance@"))
     assert attest_step["with"]["subject-path"] == "${{ runner.temp }}/native-installer/farna-control-*-windows-amd64.exe"
@@ -1224,6 +1244,16 @@ def test_installer_provenance_manifest_carries_payload_and_toolchain(installer_w
         "image_version = $imageVersion",
     ):
         assert expected in script, expected
+    # FAR-3126: the manifest is written to its own directory, outside the folder
+    # the signing step signs, and uploaded as a separate artifact.
+    assert "Join-Path $env:RUNNER_TEMP 'installer-manifest'" in script
+    assert "$manifestPath = Join-Path $manifestDir 'windows-installer-manifest.json'" in script
+    unsigned_upload = next(step for step in build_steps if step.get("name") == "Upload unsigned Windows installer")
+    assert unsigned_upload["with"]["path"] == r"${{ runner.temp }}\native-installer"
+    manifest_upload = next(step for step in build_steps if step.get("name") == "Upload installer provenance manifest")
+    assert manifest_upload["with"]["name"] == "windows-installer-manifest-${{ inputs.version }}"
+    assert manifest_upload["with"]["path"] == r"${{ runner.temp }}\installer-manifest"
+    assert manifest_upload["with"]["if-no-files-found"] == "error"
 
 
 def test_installer_manifest_records_release_identity_fields(installer_workflow_source: str) -> None:
