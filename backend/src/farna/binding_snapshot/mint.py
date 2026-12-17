@@ -37,16 +37,16 @@ async def _select_run_slot_rows(session: AsyncSession, *, org_id: uuid.UUID, run
     return rows
 
 
-def _variant_model_backend_ids(variant_config_snapshot: Any) -> tuple[str, ...]:
+def _variant_model_backend_ids(variant_config_snapshot: Any) -> list[str]:
     if not isinstance(variant_config_snapshot, Mapping):
-        return ()
+        return []
     overrides = variant_config_snapshot.get("_run_overrides")
     if not isinstance(overrides, Mapping):
-        return ()
+        return []
     raw = overrides.get("model_backend_id")
     if isinstance(raw, str) and raw.strip():
-        return (raw.strip(),)
-    return ()
+        return [raw.strip()]
+    return []
 
 
 def _backend_id_candidates(  # NOSONAR S3776 - one candidate-id collection step over graph, pins and fallback chains
@@ -398,7 +398,12 @@ async def _load_conformance_connector_surfaces(
             surfaces.append({"connector_instance_id": str(connector_id), "present": False})
             continue
         raw_ops = getattr(row, "allowed_operations", None)
-        allowed_operations = list(raw_ops) if isinstance(raw_ops, list) else raw_ops if raw_ops is None else str(raw_ops)
+        if isinstance(raw_ops, list):
+            allowed_operations: Any = list(raw_ops)
+        elif raw_ops is None:
+            allowed_operations = None
+        else:
+            allowed_operations = str(raw_ops)
         surfaces.append(
             {
                 "connector_instance_id": str(connector_id),
