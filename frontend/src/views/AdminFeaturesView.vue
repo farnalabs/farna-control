@@ -281,14 +281,17 @@ import PageHeader from '../components/shared/PageHeader.vue'
 import SearchInput from '../components/ui/SearchInput.vue'
 import ToggleSwitch from '../components/shared/ToggleSwitch.vue'
 import { useCurrentUser } from '../composables/useCurrentUser'
+import {
+  computeFeatureState,
+  validFlagPosition,
+  type FeatureState,
+  type FlagPositionValue,
+} from '../composables/featureEnablement'
 import { api } from '../lib/api/client'
 import type { components } from '../lib/api/schema'
 import { formatApiError } from '../lib/api/formatError'
 import { withTimeout } from '../lib/asyncUtils'
 import { usePlanStore } from '../stores/planStore'
-
-type FlagPositionValue = 'off' | 'available' | 'on'
-type FeatureState = 'on' | 'available' | 'off' | 'not_available' | 'not_licensed'
 
 interface PlanFlag {
   name: string
@@ -481,35 +484,15 @@ function assistantTierOptionLabel(value: string): string {
   const label = assistantTierLabel(value)
   return descriptionKey ? `${label}: ${t(descriptionKey)}` : label
 }
-
-function validPosition(value: unknown): FlagPositionValue | null {
-  if (value === 'off' || value === 'available' || value === 'on') return value
-  return null
-}
-
 function resolvePosition(flag: PlanFlag, orgItem: OrgFeatureFlagItem | undefined): FlagPositionValue | null {
-  const fromPlan = validPosition(flag.organisation_position)
+  const fromPlan = validFlagPosition(flag.organisation_position)
   if (fromPlan) return fromPlan
-  const fromOrg = validPosition(orgItem?.position)
+  const fromOrg = validFlagPosition(orgItem?.position)
   if (fromOrg) return fromOrg
   if (orgItem?.overridden === true && typeof orgItem.enabled === 'boolean') {
     return orgItem.enabled ? 'on' : 'off'
   }
   return null
-}
-
-function computeState(
-  flag: PlanFlag,
-  planEntitlements: PlanEntitlement[],
-  position: FlagPositionValue | null,
-): FeatureState {
-  const entitlement = planEntitlements.find((item) => Array.isArray(item.flags) && item.flags.includes(flag.name))
-  if (entitlement && !entitlement.granted) return 'not_licensed'
-  if (flag.source === 'instance' && !flag.currently_active) return 'not_available'
-  if (position === 'off') return 'off'
-  if (position === 'available') return 'available'
-  if (position === 'on') return 'on'
-  return flag.currently_active ? 'on' : 'off'
 }
 
 function humanizeGroupLabel(label: string): string {
@@ -538,7 +521,7 @@ const rows = computed<FeatureRow[]>(() =>
   planFlags.value.map((flag) => {
     const orgItem = orgFlagsByName.value[flag.name]
     const position = resolvePosition(flag, orgItem)
-    const state = computeState(flag, entitlements.value, position)
+    const state = computeFeatureState(flag, entitlements.value, position)
     const higherLayerBlocks = state === 'not_licensed' || state === 'not_available'
     const orgListAllows = orgListState.value === 'known' ? Boolean(orgItem) : orgListState.value === 'unknown'
     return {
@@ -645,7 +628,7 @@ async function loadFeatures(): Promise<void> {
 
 async function onPositionChange(row: FeatureRow, event: Event): Promise<void> {
   const select = event.target as HTMLSelectElement
-  const next = validPosition(select.value)
+  const next = validFlagPosition(select.value)
   if (!next) {
     select.value = selectedPosition(row)
     return
@@ -671,7 +654,7 @@ async function onPositionChange(row: FeatureRow, event: Event): Promise<void> {
       return
     }
     const updated = resp.data as OrgFeatureFlagItem | undefined
-    const applied = validPosition(updated?.position) ?? next
+    const applied = validFlagPosition(updated?.position) ?? next
     row.flag.organisation_position = applied
     row.flag.currently_active = applied !== 'off'
     row.flag.source = 'organisation'
