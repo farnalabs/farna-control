@@ -46,6 +46,12 @@ async def _read_file(provider: DockerRuntimeProvider, ref: str, path: str) -> st
     return result.stdout
 
 
+async def _read_command(provider: DockerRuntimeProvider, ref: str, command: list[str]) -> str:
+    result = await provider.exec_command(ref, command)
+    assert result.exit_code == 0, result.stderr
+    return result.stdout
+
+
 async def test_live_base_cell_carries_broker_token_and_no_provider_credential() -> None:
     """Inspect the real container config (Env) and mounted job files for a leak."""
     reset_default_egress_broker()
@@ -94,6 +100,17 @@ async def test_live_base_cell_carries_broker_token_and_no_provider_credential() 
         assert container_env["SAFE_VAR"] == "value"
         assert "OPENCODE_API_KEY" not in container_env
         assert _PROVIDER_SECRET not in str(snapshot)
+
+        # Read the live base cell, not only Docker's create response. This
+        # checks the process environment and mount table visible from inside
+        # the running job, where an accidental host-side injection would land.
+        live_environment = await _read_command(provider, ref, ["sh", "-c", "tr '\\0' '\\n' < /proc/1/environ"])
+        live_mounts = await _read_command(provider, ref, ["cat", "/proc/self/mountinfo"])
+        assert broker_token in live_environment
+        assert "OPENCODE_API_KEY=" not in live_environment
+        assert _PROVIDER_SECRET not in live_environment
+        assert _PROVIDER_SECRET not in live_mounts
+        assert snapshot.get("Mounts") is not None
 
         job_files = {
             "/home/user/prompt.md": "Do the task",
