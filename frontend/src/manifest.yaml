@@ -27,6 +27,27 @@ x-admin-viewer: &admin_viewer
     required_permissions:
 
 routes:
+    /settings/features:
+        name: settings-features
+        breadcrumb: Features
+        parent: /
+        product_map: [feat-org]
+        sidebar_group:
+        sidebar_order:
+        type: page
+        <<: *community
+        deprecated: false
+        elements:
+          - personal-features-page
+          - personal-features-header
+          - personal-features-account-note
+          - personal-features-demo-note
+          - personal-features-search
+          - personal-features-loading
+          - personal-features-empty
+          - personal-features-groups
+          - personal-feature-row
+
     /:
         name: dashboard
         breadcrumb: Dashboard
@@ -1230,6 +1251,34 @@ routes:
         exact: true
 
 elements:
+    /settings/features:
+      - testid: personal-features-page
+        type: element
+        dynamic_testid: false
+      - testid: personal-features-header
+        type: element
+        dynamic_testid: false
+      - testid: personal-features-account-note
+        type: element
+        dynamic_testid: false
+      - testid: personal-features-demo-note
+        type: element
+        dynamic_testid: false
+      - testid: personal-features-search
+        type: element
+        dynamic_testid: false
+      - testid: personal-features-loading
+        type: element
+        dynamic_testid: false
+      - testid: personal-features-empty
+        type: element
+        dynamic_testid: false
+      - testid: personal-features-groups
+        type: element
+        dynamic_testid: false
+      - testid: personal-feature-row
+        type: element
+        dynamic_testid: false
     /:
       - testid: dashboard-title
         type: element
