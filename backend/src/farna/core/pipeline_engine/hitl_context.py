@@ -687,6 +687,24 @@ def _condition_evidence(frame: ReviewFrame, actor: ActorFrame) -> HitlReviewCond
     }
 
 
+def _scrub_serialized_subject(raw: str) -> str:
+    """Best-effort structured scrub for a pre-serialised subject string.
+
+    The subject was resolved from node output/run state and serialised by the
+    caller; if it parses as a JSON container, credential-named keys inside it
+    must be scrubbed too (value-pattern sanitisation alone would miss an opaque
+    credential under ``api_key``). Non-JSON strings are returned unchanged.
+    """
+    try:
+        parsed = json.loads(raw)
+    except (TypeError, ValueError):
+        return raw
+    if not isinstance(parsed, (dict, list)):
+        return raw
+    scrubbed, changed = scrub_credentials(parsed, sentinel="<redacted>", scrub_keys=True)
+    return serialize_value(scrubbed) if changed else raw
+
+
 def _bound_subject(actor: ActorFrame) -> str | None:
     """The bounded, redacted subject (FAR-859).
 
@@ -695,7 +713,7 @@ def _bound_subject(actor: ActorFrame) -> str | None:
     """
     if actor.subject is None:
         return None
-    return _bound_text(sanitize_error_text(actor.subject))
+    return _bound_text(sanitize_error_text(_scrub_serialized_subject(actor.subject)))
 
 
 def _bound_subject_parent(actor: ActorFrame) -> tuple[dict[str, Any] | None, str | None]:

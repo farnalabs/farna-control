@@ -582,6 +582,17 @@ class TestStructuredCredentialRedaction:
         assert "opaque-access-token" not in summary
         assert "keep" in summary
 
+    async def test_subject_serialized_container_scrubs_credential_named_keys(self):
+        graph = _hitl_node_graph({"description": "Approve the deploy."})
+        context = await _build(
+            graph,
+            subject='{"api_key": "opaque-api-secret", "body": "ship it"}',
+        )
+        assert context is not None
+        assert context["subject"] is not None
+        assert "opaque-api-secret" not in context["subject"]
+        assert "<redacted>" in context["subject"]
+
     async def test_subject_parent_scrubs_credential_named_keys(self):
         graph = _hitl_node_graph({"description": "Approve the deploy."})
         context = await _build(

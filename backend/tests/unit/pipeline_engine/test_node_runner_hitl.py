@@ -10,6 +10,7 @@ from langgraph.errors import GraphInterrupt
 
 from farna.core.eval_engine import EvalBlockedError, EvalDefinition, EvalType
 from farna.core.pipeline_engine.hitl_context import TRUNCATION_MARKER
+from farna.core.pipeline_engine.node_hitl import _resolve_hitl_subject
 from farna.core.pipeline_engine.node_runner import (
     _build_hitl_review_artifact,
     _evaluate_eval_condition,
@@ -2020,3 +2021,17 @@ class TestResolveSubjectParentAndKey:
     def test_invalid_jmespath_prefix_is_unresolvable(self) -> None:
         state = {"node": {"output": {"comment": "hi"}}}
         assert _resolve_subject_parent_and_key("node.output[.comment", state) == (None, None)
+
+
+def test_resolve_hitl_subject_scrubs_credentials_before_interrupt_payload() -> None:
+    """OBS-02: the subject and subject_parent placed in the checkpointed
+    interrupt payload are scrubbed (value-shaped and key-named credentials)."""
+    seeded = "ghp_" + ("a" * 40)
+    state = {"node": {"output": {"api_key": "opaque-api-secret", "body": f"ship {seeded}"}}}
+    subject, parent, leaf_key = _resolve_hitl_subject("node.output", state, "hitl_review_x")
+    assert subject is not None
+    assert seeded not in subject
+    assert "opaque-api-secret" not in subject
+    assert parent is not None
+    assert "opaque-api-secret" not in str(parent)
+    assert leaf_key == "output"

@@ -1284,8 +1284,15 @@ def _resolve_hitl_subject(subject_path: str | None, state: dict[str, Any], revie
         compiled_subject = compile_jmespath(subject_path)
         subject_value = compiled_subject.search(state)
         if subject_value is not None:
-            resolved_subject = serialize_value(subject_value)
-            resolved_subject_parent, resolved_subject_leaf_key = _resolve_subject_parent_and_key(subject_path, state)
+            # The interrupt payload is checkpointed durably, so scrub the
+            # structured subject (key-named and secret-shaped values) BEFORE
+            # serialising and persisting it (OBS-02).
+            scrubbed_subject, _changed = scrub_credentials(subject_value, sentinel="<redacted>", scrub_keys=True)
+            resolved_subject = serialize_value(scrubbed_subject)
+            raw_parent, resolved_subject_leaf_key = _resolve_subject_parent_and_key(subject_path, state)
+            if raw_parent is not None:
+                scrubbed_parent, _parent_changed = scrub_credentials(raw_parent, sentinel="<redacted>", scrub_keys=True)
+                resolved_subject_parent = scrubbed_parent
     except Exception:
         _log.debug(
             "hitl_review.subject_path_resolution_failed",
