@@ -461,6 +461,7 @@ class TestRevealEndpoint:
             json={"resource_type": "sso_provider", "resource_id": str(uuid.uuid4())},
         )
         assert resp.status_code == 403
+        assert "admin.sensitive.manage" in resp.json()["detail"]
         app.dependency_overrides[get_current_user] = lambda: AuthenticatedPrincipal(username="admin", organisation_id=_ORG_ID, account_id=_USER_ID, org_role="admin")
 
     def _setup_session_execute(self, return_value: MagicMock | None) -> None:

@@ -57,6 +57,11 @@ SYSTEM_MAPS_ACCESS_PERMISSION = "system_maps_access"
 SYSTEM_MAPS_READ_PERMISSION = "system_maps.read"
 # Shared by every route module that gates "using the assistant".
 ASSISTANT_USE_PERMISSION = "assistant.use"
+# Dedicated gates for privileged configuration and secret access. These keys are
+# intentionally separate from the broad system configuration permission so a
+# grant for one privileged surface cannot imply access to another.
+FERNET_ROTATION_PERMISSION = "admin.rotation.manage"
+SENSITIVE_REVEAL_PERMISSION = "admin.sensitive.manage"
 
 PERMISSIONS: dict[str, str] = {
     # pipelines
