@@ -1296,8 +1296,13 @@ def test_macos_bundle_layout_binaries_resolve_at_the_launcher_exported_directory
     if os.name != "nt":
         entry_module._verify_bundled_binaries(exported)
 
+    # This fixture is the POSIX/macOS bundle layout even when the test runs on
+    # Windows, so use the existing platform-specific owner rather than the
+    # host-selected REQUIRED_BUNDLED_BINARIES tuple (which includes GarnetServer
+    # on Windows).
+    required_bundled_binaries = entry_module.POSIX_REQUIRED_BUNDLED_BINARIES
     symlinked = 0
-    for name in entry_module.POSIX_REQUIRED_BUNDLED_BINARIES:
+    for name in required_bundled_binaries:
         binary = exported / name
         assert binary.exists(), name
         if not binary.is_symlink():
@@ -1310,7 +1315,7 @@ def test_macos_bundle_layout_binaries_resolve_at_the_launcher_exported_directory
     # POSIX creates the real relative symlinks the bundle ships; Windows may
     # materialise the same layout as copies, so only assert the shape there.
     if os.name != "nt":
-        assert symlinked == len(entry_module.POSIX_REQUIRED_BUNDLED_BINARIES)
+        assert symlinked == len(required_bundled_binaries)
 
 
 @pytest.mark.skipif(os.name == "nt", reason="the macOS build-gate subprocess resolves POSIX bundled names; CI runs it on Linux and macOS")
