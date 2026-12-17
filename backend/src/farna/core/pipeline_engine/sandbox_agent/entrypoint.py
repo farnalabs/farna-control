@@ -127,7 +127,7 @@ _ROUTE_HUB_CLOSE_TIMEOUT = 30.0
 def _translate_provider_dispatch_error(
     exc: BaseException,
 ) -> SandboxRateLimitedError | SandboxQueueTimeoutError | None:
-    """R4 T8/T9: map typed provider failures onto the EXISTING taxonomy.
+    """FAR-1050 R4 T8/T9: map typed provider failures onto the EXISTING taxonomy.
 
     Additive translation ONLY — no re-parenting (ADR 040): the provider's
     ``RateLimitedError`` / ``ProvisionTimeoutError`` are not made subclasses
@@ -150,7 +150,7 @@ def _translate_provider_dispatch_error(
 
 
 def _uncancel_current_task() -> None:
-    """Clear one pending cancellation on the CURRENT task .
+    """Clear one pending cancellation on the CURRENT task (fix for FAR-228).
 
     ``uncancel()`` is a ``Task`` method, never a module-level function —
     ``asyncio.uncancel()`` raises ``AttributeError``. Must be called from
@@ -165,7 +165,7 @@ def _uncancel_current_task() -> None:
 class _BoundedFinalDrain:
     """Serialise the post-cancel final drains so a slow drain is never doubled.
 
-     round-3 M3: the cancel path wraps a SHIELDED
+    FAR-1914 round-3 M3: the cancel path wraps a SHIELDED
     ``drain_sandbox_log`` in ``wait_for(...)``. When the read is slow the outer
     wait expires while the shielded drain keeps running; the post-cancel grace
     look then started a SECOND drain over the same ``_drain_offset``, so the
@@ -205,8 +205,8 @@ class _BoundedFinalDrain:
         try:
             await asyncio.wait_for(asyncio.shield(task), timeout=self._timeout)
         # Nested cancellation here is deliberate — idempotency-gate cleanup must
-        # not re-raise early or the delivery-done marker is skipped (
-        # fix); the original cancellation re-raises.
+        # not re-raise early or the delivery-done marker is skipped (fix for
+        # FAR-228); the original cancellation re-raises.
         except asyncio.CancelledError:  # NOSONAR
             _uncancel_current_task()
         except TimeoutError:
@@ -328,7 +328,7 @@ async def _run_conformance_gate(
     agent_id: uuid.UUID | None = None,
     node_def: dict[str, Any] | None = None,
 ) -> bool:
-    """mid-run capability re-check at node start (block -> HITL).
+    """FAR-215 mid-run capability re-check at node start (block -> HITL).
 
     On a conformance block this raises a LangGraph ``interrupt()`` (after
     stamping the per-node ``_conformance_blocked_node`` marker and writing the
@@ -346,14 +346,14 @@ async def _run_conformance_gate(
     instance ids and agent id come from the node definition. *node_def*, when
     provided, is forwarded to the live-manifest reader so a ``sandbox_agent``
     node's mechanically-derived sandbox capability surface (egress certification;
-    write/git-credential unknown until PR B —  PR A) is included in the
+    write/git-credential unknown until PR B — FAR-212 PR A) is included in the
     conformance manifest.
 
     Behaviour:
       - On resume of THIS node's conformance block (``state`` carries the
         ``_conformance_blocked_node`` marker set before the interrupt) the
         human decision is routed — and only when the decision is STAMPED for
-        this block (: its ``review_id`` matches the blocked node id or
+        this block (see FAR-541: its ``review_id`` matches the blocked node id or
         the block's guardrail gate id; ``_hitl_decision`` alone is NEVER
         trusted to skip the check): ``approved`` (or ``deliver_manual``) is
         the documented human override -> the markers are cleared and the node
@@ -425,7 +425,7 @@ async def _run_conformance_gate(
 def _handle_conformance_resume(state: dict[str, Any], node_id: str) -> bool:
     """Route a human's decision after a conformance block (True: fail closed).
 
-    : ``_hitl_decision`` alone is NEVER trusted — the decision must be
+    FAR-541: ``_hitl_decision`` alone is NEVER trusted — the decision must be
     STAMPED for THIS block (its ``review_id`` matches the blocked node id or the
     block's own guardrail gate id, stamped in state as
     ``_conformance_blocked_gate``). ``_hitl_decision`` persists in state for
@@ -436,14 +436,14 @@ def _handle_conformance_resume(state: dict[str, Any], node_id: str) -> bool:
     warning; gate ids only, never payload content). When the re-interrupt's
     resume value replays in the same execution pass (the human has since
     decided), that value is re-checked instead of falling through — see
-    :func:`_recheck_after_conformance_interrupt` ( iteration 4, F-6).
+    :func:`_recheck_after_conformance_interrupt` (see FAR-541 iteration 4, F-6).
 
     On a STAMPED ``rejected`` the run FAILS CLOSED: the capability the block
     protected is still unavailable, so the node must NOT execute.
     ``GuardrailBlockedError`` is mapped by the executor to terminal
     ``eval_failed``/``eval_blocked`` (never a resume).
 
-    The override action is restricted to a recognized allowlist (
+    The override action is restricted to a recognized allowlist (see FAR-541
     iteration 3, fail-closed on garbage):
 
     * ``approved`` / ``deliver_manual`` — the documented human override (the
@@ -451,7 +451,7 @@ def _handle_conformance_resume(state: dict[str, Any], node_id: str) -> bool:
       replay of this node re-runs the real check) and normal execution
       continues.
     * ``skip`` / ``replay`` — the operator break-glass stamped by the
-      recover-node route (routes/runs.py): the pre- semantics kept — a
+      recover-node route (routes/runs.py): the pre-FAR-541 semantics kept — a
       stamped skip/replay clears the block so the node re-runs.
     * Anything else (a missing action, ``manual_output``, garbage) does NOT
       clear the block — warn + re-interrupt (``conformance.unknown_override_ignored``).
@@ -486,7 +486,7 @@ def _handle_conformance_resume(state: dict[str, Any], node_id: str) -> bool:
             "capability conformance gate was rejected by the human reviewer; the run fails closed",
         )
     if action not in ("approved", "deliver_manual", "skip", "replay"):
-        #  iteration 3: only recognized override actions clear the
+        # FAR-541 iteration 3: only recognized override actions clear the
         # block. Anything else (including a ``manual_output`` decision meant
         # for a manual node, or garbage) fails closed — warn + re-interrupt.
         _log.warning(
@@ -514,7 +514,7 @@ def _recheck_after_conformance_interrupt(state: dict[str, Any], node_id: str, re
     graph resumed within this execution pass and the value is the human's
     decision — falling through to ``True`` here would terminalize the run
     (``GuardrailBlockedError``) while the block is still standing, silently
-    discarding the decision the human just committed ( iteration 4,
+    discarding the decision the human just committed (see FAR-541 iteration 4,
     F-6). Mirror the gate node's recursive re-entry
     (``return await _hitl_review({**state, "_hitl_decision": decision})``): feed
     the replayed value back through :func:`_handle_conformance_resume` — the
@@ -550,7 +550,7 @@ async def _handle_conformance_block(
     # Stamp the per-node marker so the resume path can tell THIS node's
     # conformance block apart from any other gate's resume decision
     # (``_hitl_decision`` persists in state for the rest of the run).
-    # : the block's own gate id is stamped alongside so the resume
+    # FAR-541: the block's own gate id is stamped alongside so the resume
     # path can verify the decision was made for THIS block (the HITL API
     # stamps the decision with the claim row's gate id — the guardrail gate
     # id the interrupt was created with).
@@ -622,7 +622,7 @@ def _resolve_node_run_overrides(
 ) -> tuple[str | None, str]:
     """Apply the run's frozen variant overrides on top of the snapshot-embedded node_def.
 
-    /342: ``_run_overrides`` (seeded by the executor from the run's
+    FAR-332/342: ``_run_overrides`` (seeded by the executor from the run's
     frozen variant config) may override the model backend id and the per-agent
     prompt version. The override is namespaced under the reserved TOP-LEVEL
     ``_run_overrides`` key — never read from ``run_context["input"]``. Returns
@@ -650,12 +650,12 @@ def _render_agent_prompt(
     node_def: dict[str, Any],
     work_item_refs: list[dict[str, Any]] | None = None,
 ) -> tuple[str, str | None]:
-    """Render the node's prompt template (/342 overrides applied inbound).
+    """Render the node's prompt template (with FAR-332/342 overrides applied inbound).
 
     Injects the state, run_context, input, and any resolved parameters into a
     sandboxed Jinja environment, then appends the LLM-routing prompt when the
     node is an ``llm`` routing node. When *work_item_refs* is not ``None`` (the
-    node declared the ``work_item_refs`` input property —  slice 2b),
+    node declared the ``work_item_refs`` input property — FAR-794 slice 2b),
     the run's create-time refs are additionally exposed to the template as a
     ``work_item_refs`` top-level variable (read-only data; the template CAN
     bind ``{{ work_item_refs }}`` but nothing here lets a caller-governed
@@ -669,7 +669,7 @@ def _render_agent_prompt(
     # with a typed error rather than dying in Jinja or silently skipping.
     guard_resolved_parameters(node_def)
     env = sandbox_jinja_environment()
-    #  / : context_scope — the agent's run_context VIEW (the keys
+    # FAR-418 / FAR-436: context_scope — the agent's run_context VIEW (the keys
     # fed to the prompt template) is allowlist-gated to the node's need-to-know
     # set. Internal control keys are always preserved by filter_run_context_scope
     # (_CONTEXT_ALWAYS_KEPT). Absent scope = legacy (full run_context view).
@@ -701,7 +701,7 @@ def _registry_gated_stub(
     node_id: str,
     agent_id: uuid.UUID | None,
 ) -> dict[str, Any] | None:
-    """registry-execution gate (ADR 032 D2): the block stub.
+    """FAR-764 registry-execution gate (ADR 032 D2): the block stub.
 
     registry-sourced agents that have not been granted by the operator are
     restricted to read-only / no-tool scope. The gated agent set is seeded
@@ -727,7 +727,7 @@ def _registry_gated_stub(
 
 
 def _missing_backend_stub(*, node_id: str, agent_id: uuid.UUID | None) -> dict[str, Any]:
-    """: no ``model_backend_id`` - raise (agent node) or stub (plain).
+    """FAR-1115: no ``model_backend_id`` - raise (agent node) or stub (plain).
 
     An agent node (model-backed by intent) whose agent resolves to no
     model_backend_id is a misconfiguration - not a legitimate stub. Surface a
@@ -748,10 +748,10 @@ async def _dispatch_node(
     agent_id: uuid.UUID | None,
     max_input_length: int | None,
 ) -> tuple[dict[str, Any] | None, str, str, Any]:
-    """Node-start gates and stub dispatch ( /  / ).
+    """Node-start gates and stub dispatch (see FAR-215 / FAR-764 / FAR-1115).
 
     Runs the mid-run conformance gate, the registry-execution gate and the
-    missing-model-backend branch, resolving the /342 run overrides on
+    missing-model-backend branch, resolving the FAR-332/342 run overrides on
     the way.  Returns ``(stub, model_backend_id_str, prompt_template,
     raw_input)``:
 
@@ -763,16 +763,16 @@ async def _dispatch_node(
       value the original inline body captured before truncating).
 
     Raises :class:`NodeMissingModelBackendError` when an agent node's agent
-    resolves to no model backend  - a misconfiguration, never a
+    resolves to no model backend (see FAR-1115) - a misconfiguration, never a
     silent stub.
     """
-    # : mid-run capability re-check at node start. If a bound
+    # FAR-215: mid-run capability re-check at node start. If a bound
     # block-action guardrail's conformance claim is absent/unknown against
     # the live manifest, the node is blocked and routed to HITL - the gate
     # raises a LangGraph interrupt, so control never reaches the node body.
     await _run_conformance_gate(state, node_id=node_id, agent_id=agent_id)
 
-    # : registry execution gate (ADR 032 D2) - one-line stub branch.
+    # FAR-764: registry execution gate (ADR 032 D2) - one-line stub branch.
     gated_stub = _registry_gated_stub(state, node_id=node_id, agent_id=agent_id)
     if gated_stub is not None:
         return gated_stub, "", "", ""
@@ -792,7 +792,7 @@ async def _dispatch_node(
     prompt_template = node_def.get("prompt_template") or ""
     model_backend_id_str = node_def.get("model_backend_id")
 
-    # : a model_backend_id run_context override (fired by the variant
+    # FAR-332: a model_backend_id run_context override (fired by the variant
     # comparison / A/B test views) takes precedence over the snapshot-embedded
     # node_def backend, so every variant can run on a different model backend.
     # The override is namespaced under the reserved TOP-LEVEL ``_run_overrides``
@@ -801,7 +801,7 @@ async def _dispatch_node(
     # ``model_backend_id`` (or a crafted ``_run_overrides``) in user-supplied
     # input is DATA and could silently reroute model routing.
     #
-    # : a prompt_templates override (resolved from the variant's
+    # FAR-342: a prompt_templates override (resolved from the variant's
     # prompt_version picker at run creation) likewise takes precedence over
     # the snapshot-embedded node_def prompt, so every variant renders with
     # its own prompt version. The override is a PER-AGENT map, so each node
@@ -810,7 +810,7 @@ async def _dispatch_node(
     # absent from the map, fall back to the node_def prompt. Because the
     # executor only ever seeds this from ``variant_config_snapshot``, a NORMAL
     # run that carries ``_run_overrides`` as caller input never reaches this
-    # boundary ( injection surface closed).
+    # boundary (injection surface closed by FAR-342).
     model_backend_id_str, prompt_template = _resolve_node_run_overrides(
         run_context,
         agent_id,
@@ -820,7 +820,7 @@ async def _dispatch_node(
 
     # If no model_backend_id, fall back to stub behavior
     # (connector_binding nodes, manual nodes routed through wrong path, etc.).
-    #  lives in ``_missing_backend_stub``: raise for a misconfigured
+    # FAR-1115 lives in ``_missing_backend_stub``: raise for a misconfigured
     # agent node, byte-identical stub otherwise.
     if not model_backend_id_str:
         return _missing_backend_stub(node_id=node_id, agent_id=agent_id), "", "", ""
@@ -840,7 +840,7 @@ def _script_enforcement_requires_remote(
 
 
 def _resolved_e2b_key_for_enforcement() -> str | None:
-    """Resolved remote E2B credential (, ).
+    """Resolved remote E2B credential (see FAR-1159, FAR-1171).
 
     Serves BOTH the script-enforcement refusal AND the E2B
     ``AsyncSandbox.create`` credential: resolves ``FARNA_CONTROL_E2B_API_KEY``
@@ -871,7 +871,7 @@ def _run_identity_strs(state: dict[str, Any]) -> tuple[str, str, str]:
 
 
 async def _resolve_sandbox_git_content_config(config: _SandboxNodeConfig) -> _SandboxNodeConfig:
-    """: replace whole-field git content refs with their pinned content.
+    """FAR-220: replace whole-field git content refs with their pinned content.
 
     Runs at the agent_command rendering point BEFORE dispatch, so every
     provider path (Bundled Runner, legacy E2B) receives resolved fields:
@@ -946,11 +946,11 @@ async def _retain_cancellation_evidence(  # NOSONAR S3776 - one cancellation-evi
     drained_chunks: list[str],
     _resolved_provider: str,
 ) -> None:
-    """/ : retain delivery + triage evidence before a cancellation
+    """FAR-228 / FAR-704: retain delivery + triage evidence before a cancellation
     re-raises.
 
     Extracted verbatim from ``_sandbox_agent_impl``'s ``except
-    asyncio.CancelledError`` arm ( hardening wave 4): that arm was the
+    asyncio.CancelledError`` arm (see FAR-310 hardening wave 4): that arm was the
     largest ``except`` body in the file. It reads the per-dispatch state from
     ``_state`` — the same fields the arm refreshed from it — so a phase that
     raised part-way through still contributes exactly what its former locals
@@ -969,7 +969,7 @@ async def _retain_cancellation_evidence(  # NOSONAR S3776 - one cancellation-evi
     stall_reason = _state.stall_reason
     attempt_key = _state.attempt_key
     _stdout_cap = stdout_cap
-    #  (THE INCIDENT FIX): before re-raising, retain delivery
+    # FAR-228 (THE INCIDENT FIX): before re-raising, retain delivery
     # evidence. Run 9559's attempt 1 was cancelled AFTER the email was
     # sent but no marker was retained, so attempt 2 re-sent it. The
     # cancellation may land between the last 5s drain tick and the
@@ -977,7 +977,7 @@ async def _retain_cancellation_evidence(  # NOSONAR S3776 - one cancellation-evi
     # persist a delivery_done marker when the sentinel is a full-line
     # match in the drained tail.
     if _drain_fn is not None and sandbox is not None:
-        #  round-3 M3: ONE sequencer for both looks. A slow
+        # FAR-1914 round-3 M3: ONE sequencer for both looks. A slow
         # shielded drain must never be re-started by the grace look (that
         # duplicated bytes and their step_finish costs on the same
         # _drain_offset); the second look joins the in-flight task instead.
@@ -988,7 +988,7 @@ async def _retain_cancellation_evidence(  # NOSONAR S3776 - one cancellation-evi
         )
 
         await _final_drain.run_once()
-        #  B2: one bounded second look. A delivered-then-killed run
+        # FAR-1914 B2: one bounded second look. A delivered-then-killed run
         # can flush its `gh pr create` line just after the cancellation
         # lands; without this grace the marker is built from a tail that
         # predates the delivery and the run reads as a bare failure.
@@ -1000,15 +1000,15 @@ async def _retain_cancellation_evidence(  # NOSONAR S3776 - one cancellation-evi
             # Join the in-flight drain (or start a fresh look once it has
             # completed) — never a second concurrent drain.
             await _final_drain.run_once()
-    # : retain cancellation TRIAGE evidence whenever a sandbox
+    # FAR-704: retain cancellation TRIAGE evidence whenever a sandbox
     # existed. The absolute node-deadline watchdog (pipeline_execution)
     # cancels this dispatch before output.json is ever read, so no node
     # envelope reaches run_node_outputs — without this marker the run
     # detail carries nodes:[] and Mode 2 (healthy agent killed at E2B
     # endAt) vs Mode 3 (provider op-timeout) cannot be told apart
     # post-hoc. The marker is the dedicated attempt_key-keyed retention
-    # store ; it NEVER rides outputs_json / node_telemetry_json
-    # (the Agent Return Contract columns). The  delivery_done
+    # store (see FAR-188); it NEVER rides outputs_json / node_telemetry_json
+    # (the Agent Return Contract columns). The FAR-228 delivery_done
     # stamp rides the SAME marker when the sentinel was drained (the
     # marker merge is monotone — a later retry never unsets it).
     if sandbox is not None:
@@ -1016,7 +1016,7 @@ async def _retain_cancellation_evidence(  # NOSONAR S3776 - one cancellation-evi
         # The E2B kill reason only lives in the sandbox logs, and the
         # logs endpoint only serves live sandboxes — fetch the tail
         # BEFORE the finally-block kill, while the sandbox may still be
-        # alive ( observability, mirrored here). Guarded +
+        # alive (see FAR-97/FAR-197 observability, mirrored here). Guarded +
         # bounded + cancel-safe: a nested cancel or any error degrades
         # to an empty tail, never blocks the marker write or the
         # original cancellation's re-raise.
@@ -1045,7 +1045,7 @@ async def _retain_cancellation_evidence(  # NOSONAR S3776 - one cancellation-evi
             )
         _cancel_sentinel_hit = bool(delivery_sentinel and _source_contains_delivery_sentinel(_drained_tail, delivery_sentinel))
         _cancel_pr_url = _extract_pr_url(_drained_tail)
-        #  B2 / C1: the PR url is EVIDENCE, never a gate. Only the
+        # FAR-1914 B2 / C1: the PR url is EVIDENCE, never a gate. Only the
         # configured full-line sentinel may set ``delivery_done`` — the
         # idempotency gate suppresses a retry on that field alone, so
         # arming it from ANY url in the tail (a ``gh pr list --json url``
@@ -1058,7 +1058,7 @@ async def _retain_cancellation_evidence(  # NOSONAR S3776 - one cancellation-evi
         elif _cancel_pr_url:
             _cancel_summary = "Sandbox agent cancelled after a PR url was observed — pr_url retained as non-gating evidence"
         else:
-            _cancel_summary = "Sandbox agent cancelled — triage evidence retained "
+            _cancel_summary = "Sandbox agent cancelled — triage evidence retained (FAR-704)"
         _cancel_marker: dict[str, Any] = {
             "_modulo_marker": True,
             "status": "failed",
@@ -1071,7 +1071,7 @@ async def _retain_cancellation_evidence(  # NOSONAR S3776 - one cancellation-evi
             "stderr_length": 0,
             "attempt_key": attempt_key,
             "node_id": node_id,
-            #  triage surface: the run detail API projects markers
+            # FAR-704 triage surface: the run detail API projects markers
             # carrying this flag into RunResponse.deadline_triage.
             "deadline_triage": True,
             "no_output_reason": sanitize_error_text(_cancel_no_output_reason),
@@ -1085,7 +1085,7 @@ async def _retain_cancellation_evidence(  # NOSONAR S3776 - one cancellation-evi
                 run_id=run_id,
                 org_id=org_id,
                 node_id=node_id,
-                # : the kill's evidence is stored under its OWN key,
+                # FAR-2082: the kill's evidence is stored under its OWN key,
                 # never the node's normal attempt key — a kill that produced
                 # nothing must not look like work by row existence, and it
                 # must not overwrite the attempt's real marker. The marker
@@ -1096,7 +1096,7 @@ async def _retain_cancellation_evidence(  # NOSONAR S3776 - one cancellation-evi
             )
         # Nested cancellation here is deliberate — idempotency-gate cleanup
         # must not re-raise early or the delivery-done marker is skipped
-        # ( fix); the caller re-raises the original cancellation.
+        # (fix for FAR-228); the caller re-raises the original cancellation.
         except asyncio.CancelledError:  # NOSONAR
             _uncancel_current_task()
         except Exception:
@@ -1106,12 +1106,12 @@ async def _retain_cancellation_evidence(  # NOSONAR S3776 - one cancellation-evi
             )
 
 
-async def _sandbox_agent_impl(  # NOSONAR S3776 - sandbox root dispatch; delegates to extracted helpers
+async def _sandbox_agent_impl(  # NOSONAR S3776 - sandbox root dispatch; delegates to extracted helpers — FAR-310
     state: dict[str, Any],
     *,
     config: _SandboxNodeConfig,
 ) -> dict[str, Any]:
-    # : resolve git-sourced content refs BEFORE the config is
+    # FAR-220: resolve git-sourced content refs BEFORE the config is
     # destructured / dispatched (covers both the Bundled Runner early-return
     # path and the legacy E2B render path below).
     config = await _resolve_sandbox_git_content_config(config)
@@ -1149,7 +1149,7 @@ async def _sandbox_agent_impl(  # NOSONAR S3776 - sandbox root dispatch; delegat
     schema_id = config.schema_id
     schema_version = config.schema_version
 
-    # : resolve schema_validator_mode from the effective-setting store
+    # FAR-899: resolve schema_validator_mode from the effective-setting store
     # (org.settings_json → system_config → env var → "lenient") instead of
     # reading the env var directly.  FIX E: single helper replaces 3
     # copy-pasted blocks.
@@ -1159,18 +1159,18 @@ async def _sandbox_agent_impl(  # NOSONAR S3776 - sandbox root dispatch; delegat
         node_id=node_id,
     )
 
-    # : the sandbox watchdog + artifact writer are created during
+    # FAR-582: the sandbox watchdog + artifact writer are created during
     # provisioning (after the sandbox is created). Bind them up-front so the
     # terminal/exception paths that finalize artifacts can never hit
     # UnboundLocalError when provisioning fails before they are assigned.
     _artifact_writer: "ArtifactWriter | None" = None  # noqa: UP037 — quotes needed: no `from __future__ import annotations`
-    # : streaming artifact writer for incremental stdout capture during
+    # FAR-844: streaming artifact writer for incremental stdout capture during
     # drain. Pre-bound so terminal/exception paths can safely check it.
     _streaming_writer_instance: "StreamingArtifactWriter | None" = None  # noqa: UP037
 
-    # : effective stdout/stderr retention cap for this node. "tail"
+    # FAR-792: effective stdout/stderr retention cap for this node. "tail"
     # (legacy default) keeps the 512KB bound; "full" honours stdout_max_bytes
-    # (or the 5MB default). : the org-level ceiling
+    # (or the 5MB default). FAR-811: the org-level ceiling
     # (system_config.sandbox_stdout_retention_max_bytes) hard-clamps the node's
     # cap so no node can request an unbounded cap. The same cap drives the
     # stored artifact slices, the retention markers and the watchdog drain
@@ -1191,42 +1191,42 @@ async def _sandbox_agent_impl(  # NOSONAR S3776 - sandbox root dispatch; delegat
 
     from opentelemetry import trace as _otel_trace
 
-    # : the loop-interception, runner-binding and runtime-provider
+    # FAR-310: the loop-interception, runner-binding and runtime-provider
     # names are now imported (lazily, unchanged) inside the phase coroutines
     # that use them, so a dispatch that never reaches a phase does not import
     # them either. ``_otel_trace`` stays here — the failure handler below
     # records the sandbox.agent.output span event.
 
-    # : mid-run capability re-check at node start (block -> HITL).
+    # FAR-215: mid-run capability re-check at node start (block -> HITL).
     # The gate raises a LangGraph interrupt on block; control only reaches
     # the sandbox body when the node may proceed. node_def is forwarded so
     # the sandbox capability surface (egress certification; write/git-credential
-    # unknown until PR B —  PR A) is mechanically derived into the
+    # unknown until PR B — FAR-212 PR A) is mechanically derived into the
     # conformance manifest.
     agent_id = _parse_uuid_opt(node_def.get("agent_id"))
     await _run_conformance_gate(state, node_id=node_id, agent_id=agent_id, node_def=node_def)
 
-    # D8 : the provider tier attribution for the dispatch marker.
+    # D8 (see FAR-594): the provider tier attribution for the dispatch marker.
     # Default = the legacy E2B route ("e2b" or the historical "none" default);
-    # a bound profile's declared provider_type overwrites it below ,
+    # a bound profile's declared provider_type overwrites it below (see FAR-1051),
     # so a Kubernetes dispatch is attributed to "kubernetes" instead of being
     # silently counted as E2B. The attribution is unconditional rather than a
     # conditional fallback, so a future provider branch that forgets to set
-    # the variable would produce a type error, not a silent default .
+    # the variable would produce a type error, not a silent default (see FAR-995).
     # Import is local to match this file's lazy-import convention for
     # runner_capacity.
     from farna.core.runner_capacity import RUNNER_PROVIDER_E2B
 
     _resolved_provider: str = RUNNER_PROVIDER_E2B
 
-    # : the profile's canonical network policy is only available when a
+    # FAR-1085: the profile's canonical network policy is only available when a
     # dispatch route was resolved (i.e. a DB-backed dispatch). Session-factory-
     # less invocations take the legacy E2B path with no bound profile, so the
     # policy stays unset and the canonical resolver falls through to the tier
     # default.
     _profile_net_policy: str | None = None
 
-    # D4 dispatch adapter : branch on the PIPELINE-LEVEL bound
+    # D4 dispatch adapter (see FAR-590): branch on the PIPELINE-LEVEL bound
     # profile's provider_type (the validated, same-org-enforced
     # PipelineSnapshot.environment_profile_id — consumed at dispatch).
     #  - runner_docker -> the Bundled Runner path (hub-resolved Docker
@@ -1240,22 +1240,22 @@ async def _sandbox_agent_impl(  # NOSONAR S3776 - sandbox root dispatch; delegat
     #    conformance-context-only binding never silently activates).
     #  - e2b -> the legacy E2B path below, with a LOUD dispatch-time timeout
     #    validation (GraphValidator parity, no silent clamp).
-    #  - kubernetes  -> the provider-mediated path below with the
+    #  - kubernetes (see FAR-1051) -> the provider-mediated path below with the
     #    hub-resolved Kubernetes provider; an unregistered provider raises the
     #    typed ProviderNotConfiguredError naming FARNA_CONTROL_KUBERNETES_ENABLED
     #    (no silent fallback to E2B or local).
     #  - none -> the historical E2B default route, unchanged.
-    #  : BEFORE any of those branches, a bound TEAM-PRIVATE profile
+    #  FAR-1598: BEFORE any of those branches, a bound TEAM-PRIVATE profile
     #  is re-validated against the pipeline's effective owner team with the
-    #  shared  predicate — a drifted/forged cross-team binding raises
+    #  shared FAR-1558 predicate — a drifted/forged cross-team binding raises
     #  the typed dispatch-unbound error (named environment_profile_team_mismatch)
     #  and selects NO provider, never a silent fallback.
     #
-    # : the route below may carry a HUB-RESOLVED provider
+    # FAR-1051: the route below may carry a HUB-RESOLVED provider
     # (kubernetes, or the OS-sandboxed local provider). Pre-bound at function
     # scope — BEFORE route resolution assigns them — so the provisioning site
     # and the finally-block teardown reference them directly on every path
-    # ( pre-bind pattern). The runner_docker route returns above, and
+    # (see FAR-1315 pre-bind pattern). The runner_docker route returns above, and
     # the e2b/none routes carry no provider, so only a hub-resolved
     # (kubernetes or local) route populates them.
     # Disposal: the dispatch's finally acloses the hub. On the pre-try
@@ -1264,7 +1264,7 @@ async def _sandbox_agent_impl(  # NOSONAR S3776 - sandbox root dispatch; delegat
     # so nothing external is left open there.
     _route_provider: RuntimeProvider | None = None
     _route_hub: Any = None
-    #  review: a kubernetes-bound profile's declared image_ref is the
+    # FAR-1051 review: a kubernetes-bound profile's declared image_ref is the
     # authoritative pod image, exactly as the bundled-runner mapper
     # (runner_dispatch._workspace_spec_for_dispatch) treats it. Pre-bound so the
     # legacy / non-kubernetes paths keep using the node's E2B template_id.
@@ -1273,7 +1273,7 @@ async def _sandbox_agent_impl(  # NOSONAR S3776 - sandbox root dispatch; delegat
         from farna.core.bundled_runner.runner_dispatch import validate_e2b_dispatch_timeout
         from farna.settings import get_settings
 
-        # : the ctx -> route seam (profile id AND pipeline id both
+        # FAR-1598: the ctx -> route seam (profile id AND pipeline id both
         # read from the executor-frozen conformance ctx) — the backstop inside
         # route resolution refuses a drifted team-mismatched binding here,
         # before any provider is selected.
@@ -1292,7 +1292,7 @@ async def _sandbox_agent_impl(  # NOSONAR S3776 - sandbox root dispatch; delegat
         if _route.provider_type == "runner_docker":
             from farna.core.bundled_runner.runner_dispatch import run_bundled_runner_node
 
-            # : thread the resolved mode into the Bundled Runner path so
+            # FAR-899: thread the resolved mode into the Bundled Runner path so
             # its output-schema gate honours the operator toggle (the config is
             # frozen, so replace rather than mutate).
             return await run_bundled_runner_node(
@@ -1301,7 +1301,7 @@ async def _sandbox_agent_impl(  # NOSONAR S3776 - sandbox root dispatch; delegat
                 _route,
             )
         if _route.profile is not None:
-            # : the bound profile's declared provider type drives BOTH
+            # FAR-1051: the bound profile's declared provider type drives BOTH
             # the marker attribution and the create / isolation / file-IO
             # provider resolution below. Only "e2b", "kubernetes" and the
             # OS-sandboxed "local" route can reach this point ("runner_docker"
@@ -1309,7 +1309,7 @@ async def _sandbox_agent_impl(  # NOSONAR S3776 - sandbox root dispatch; delegat
             # resolution), so the value doubles as the egress tier name (all
             # three are registered in _TIER_ENFORCEMENT).
             _resolved_provider = str(_route.provider_type)
-            # : the route resolved — and fail-loud VALIDATED — the
+            # FAR-1051: the route resolved — and fail-loud VALIDATED — the
             # profile's provider through its hub (kubernetes). Reuse THAT
             # instance as this dispatch's provider: one client for the whole
             # dispatch instead of a second hub build at provisioning time
@@ -1317,14 +1317,14 @@ async def _sandbox_agent_impl(  # NOSONAR S3776 - sandbox root dispatch; delegat
             # The route hub is aclosed in the finally below.
             _route_provider = _route.provider
             _route_hub = _route.hub
-            #  review: a kubernetes route carries the bound profile's
+            # FAR-1051 review: a kubernetes route carries the bound profile's
             # declared image_ref (None on every other route), so one profile
             # resolves the SAME pod image on both dispatch arms. Read
             # branchlessly here; the template_id fallback lives at the spec
             # build below.
             _route_image_ref = _route.image_ref_override
 
-    # : enforce the air-gap substrate boundary at the sandbox dispatch
+    # FAR-1784: enforce the air-gap substrate boundary at the sandbox dispatch
     # path. The legacy E2B route (``_resolved_provider`` is the E2B default —
     # selected for the historical "none" default route, i.e. a sandbox node with
     # NO bound profile, and for the session-factory-less direct-dispatch path;
@@ -1373,13 +1373,13 @@ async def _sandbox_agent_impl(  # NOSONAR S3776 - sandbox root dispatch; delegat
     # sandbox for a run a successor owns.
     claim_lease: str | None = state.get("_claim_lease")
     dispatch_marker_set = False
-    #  Phase 2 fencing lease: True once the script-mode fencing lease
+    # FAR-296 Phase 2 fencing lease: True once the script-mode fencing lease
     # is persisted IMMEDIATELY BEFORE ``sandbox.commands.run`` — i.e. the
     # script PROCESS has started (execution claimed). Gates the stage-split:
     # a fault with ``_script_lease_claimed`` True is POST-CLAIM (terminal,
     # never retryable); before it the fault is PRE-CLAIM (retryable).
     _script_lease_claimed = False
-    #  Phase 3b-3: platform-side resource-cap killer state lives on
+    # FAR-296 Phase 3b-3: platform-side resource-cap killer state lives on
     # the per-run _SandboxWatchdog instance (never LangGraph state):
     # ``_budget_check_ticks`` counts watchdog.tick invocations to pace the
     # get_metrics() poll; ``_budget_killed`` flips True the instant the killer
@@ -1400,7 +1400,7 @@ async def _sandbox_agent_impl(  # NOSONAR S3776 - sandbox root dispatch; delegat
     agent_stdout: str = ""
     agent_stderr: str = ""
     output_json: Any = None
-    # : the captured streams and the agent-reported pr_url are bound
+    # FAR-1315: the captured streams and the agent-reported pr_url are bound
     # inside the try; pre-bind at function scope (same pattern as the vars
     # above) so the finally-block settle REFERENCES them directly instead of
     # probing ``locals()`` by string name — an unbound value is simply "" /
@@ -1408,32 +1408,32 @@ async def _sandbox_agent_impl(  # NOSONAR S3776 - sandbox root dispatch; delegat
     agent_stdout_raw: str = ""
     agent_stderr_raw: str = ""
     pr_url: str = ""
-    # : the cancellation-retention handler below runs whenever a
+    # FAR-228: the cancellation-retention handler below runs whenever a
     # CancelledError escapes — including during provisioning, BEFORE the
     # inner drain closure is ever defined. Pre-bind at function scope so
     # the handler's guard (`_drain_fn is not None`) short-circuits safely
     # instead of raising UnboundLocalError that replaces the cancellation.
     _drain_fn: Any = None
     _drained_chunks: list[str] = []
-    # : the idle-watchdog stall reason (published on ``_state`` by the
+    # FAR-704: the idle-watchdog stall reason (published on ``_state`` by the
     # exec phase) is read by ``_retain_cancellation_evidence`` — the extracted
     # cancellation handler — so a stall kill's no_output_reason carries it.
     # No local pre-bind is needed here any more: the helper reads it from
     # ``_state``, whose ``stall_reason`` field defaults to None.
-    # : the local loop-interception callback server, started when the
+    # FAR-211: the local loop-interception callback server, started when the
     # node's loop_intercept config is enabled AND the pipeline has bound
     # guardrails. Pre-bound at function scope so the finally-block teardown
     # short-circuits safely (None) when the bridge was never started. The
     # concrete type is imported lazily by the exec phase, hence ``Any``.
     _bridge_server: Any = None
-    #  (MAJOR 2b): the one-PR guard's INSTALL STATUS as reported by
+    # FAR-1315 (MAJOR 2b): the one-PR guard's INSTALL STATUS as reported by
     # apply_isolation. Pre-bound at function scope so the finally-block
     # settle references it directly (None there means "no live install
     # known"), which keeps a receipt probe from being read as a
     # definitive "confirmed no create".
     _gh_guard_install_status: str | None = None
 
-    #  guard A (early skipped-return / fallback): when THIS node has
+    # FAR-228 guard A (early skipped-return / fallback): when THIS node has
     # ALREADY delivered (a prior attempt's marker for this node carries
     # delivery_done=True), return the SKIPPED ENVELOPE without provisioning a
     # sandbox. The marker lookup is per-node (run_id + node_id in the
@@ -1478,7 +1478,7 @@ async def _sandbox_agent_impl(  # NOSONAR S3776 - sandbox root dispatch; delegat
     # ``_dc_replace`` immediately after that acquire, which reproduces the old
     # closure's late binding for the two store helpers.
 
-    #  hardening wave 2: the dispatch phases below run as separate
+    # FAR-310 hardening wave 2: the dispatch phases below run as separate
     # coroutines and share this mutable state instead of closing over locals.
     # ``_exec_ctx`` is not known yet — the fenced acquire inside phase A
     # produces it (with ``attempt_key``), which reproduces the former closure's
@@ -1602,8 +1602,8 @@ async def _sandbox_agent_impl(  # NOSONAR S3776 - sandbox root dispatch; delegat
         )
 
     except asyncio.CancelledError:
-        #  (hardening wave 4): the arm's body — one bounded final drain
-        # plus the  triage marker write — is now
+        # FAR-310 (hardening wave 4): the arm's body — one bounded final drain
+        # plus the FAR-704 triage marker write — is now
         # ``_retain_cancellation_evidence``. It reads the per-dispatch state
         # from ``_state`` itself, so it observes exactly what the former local
         # refresh left behind; the original cancellation re-raises here, after
@@ -1625,13 +1625,13 @@ async def _sandbox_agent_impl(  # NOSONAR S3776 - sandbox root dispatch; delegat
         # executor — they must NOT be swallowed into a failed-node output
         # dict (a superseded dispatch must never look like a completed/failed
         # node, and a retryable infra failure must reach the retry path).
-        #  Phase 2: the TERMINAL ScriptModeError subclasses (post-claim
+        # FAR-296 Phase 2: the TERMINAL ScriptModeError subclasses (post-claim
         # script-mode faults) also propagate so the executor maps them to the
         # never-retryable ``script.*`` codes — never to a silent failed-node
         # output dict that would let the run land 'complete'.
         raise
     except Exception as _exc:
-        # : refresh this arm's locals from ``_state`` (see the
+        # FAR-310: refresh this arm's locals from ``_state`` (see the
         # CancelledError arm) so a phase that failed part-way through still
         # contributes its captured evidence to the failure envelope below.
         sandbox = _state.sandbox
@@ -1653,7 +1653,7 @@ async def _sandbox_agent_impl(  # NOSONAR S3776 - sandbox root dispatch; delegat
             raise _translated from _exc
         elapsed = time.monotonic() - start_time
         _exc_type = type(_exc).__name__
-        #  R4/T9: the dispatch never holds an SDK exception —
+        # FAR-1050 R4/T9: the dispatch never holds an SDK exception —
         # provider failures arrive as typed ``RuntimeProviderError``
         # members (or a provider-wrapped RuntimeError), so the SDK
         # isinstance probe stays off and the message is the provider's own.
@@ -1684,7 +1684,7 @@ async def _sandbox_agent_impl(  # NOSONAR S3776 - sandbox root dispatch; delegat
         _exc_output_json = output_json
         # Best-effort sandbox trace on the generic-exception path too — the
         # sandbox may already be dead, in which case the helper returns "".
-        # : this is a DIAGNOSTIC fetch, not an enforcement seam — it
+        # FAR-2977: this is a DIAGNOSTIC fetch, not an enforcement seam — it
         # must degrade an air-gap refusal to "" rather than raise while another
         # exception is being handled (which would mask the original dispatch
         # failure with the refusal). ``_read_diagnostic_log_tail_via_provider``
@@ -1692,7 +1692,7 @@ async def _sandbox_agent_impl(  # NOSONAR S3776 - sandbox root dispatch; delegat
         # are therefore preserved.
         _exc_log_tail = await _provider_seams._read_diagnostic_log_tail_via_provider(_sandbox_id, max_bytes=6000, provider_type=_resolved_provider, borrowed_provider=_dispatch_provider)
         _cost_estimate_usd = _compute_sandbox_cost(elapsed, _exc_output_json)
-        # : finalize artifacts before returning on exception path.
+        # FAR-582: finalize artifacts before returning on exception path.
         await _finalize_artifact_writer(
             _artifact_writer,
             session_factory=session_factory,
@@ -1701,7 +1701,7 @@ async def _sandbox_agent_impl(  # NOSONAR S3776 - sandbox root dispatch; delegat
             node_id=node_id,
             attempt_key=attempt_key,
         )
-        # : emit the same stdout_artifact pointer on the exception path.
+        # FAR-811: emit the same stdout_artifact pointer on the exception path.
         # The exception may fire before the drain populates agent_stdout_raw,
         # so the pointer is only written when pre-exception stdout was captured
         # AND exceeded the cap. ``agent_stdout_raw`` is pre-bound at function
@@ -1709,7 +1709,7 @@ async def _sandbox_agent_impl(  # NOSONAR S3776 - sandbox root dispatch; delegat
         # pre-bound to 0, so the length check short-circuits on its own.
         _exc_stdout_artifact: dict[str, Any] | None = None
         if _stdout_len > _stdout_cap:
-            # : prefer the streaming writer's pointer.
+            # FAR-844: prefer the streaming writer's pointer.
             if _streaming_writer_instance is not None and not _streaming_writer_instance.finalized:
                 try:
                     _ptr = _streaming_writer_instance.finalize()
@@ -1737,7 +1737,7 @@ async def _sandbox_agent_impl(  # NOSONAR S3776 - sandbox root dispatch; delegat
                     node_cap=_stdout_cap,
                     redacted_stdout=_redact_raw_output(agent_stdout_raw),
                 )
-        # : stderr parity on the exception path — mirror the stdout
+        # FAR-879: stderr parity on the exception path — mirror the stdout
         # artifact logic above. ``agent_stderr_raw`` is pre-bound at function
         # scope and ``_stderr_len`` starts at 0, so the length check alone
         # short-circuits when the drain never ran.
@@ -1774,7 +1774,7 @@ async def _sandbox_agent_impl(  # NOSONAR S3776 - sandbox root dispatch; delegat
                 sandbox_log_tail=_exc_log_tail,
                 modulo_synthetic_failure=True,
             ),
-            # : stop hiding error_type/error_message. The node-failure
+            # FAR-511: stop hiding error_type/error_message. The node-failure
             # envelope now carries the provider error (e.g. the e2b 400 detail)
             # instead of masking it as a bare "Sandbox agent execution failed".
             exclude_from_output=frozenset(),
@@ -1783,7 +1783,7 @@ async def _sandbox_agent_impl(  # NOSONAR S3776 - sandbox root dispatch; delegat
             sandbox_mode=sandbox_mode,
         )
     finally:
-        # : refresh this finally's locals from ``_state`` so teardown
+        # FAR-310: refresh this finally's locals from ``_state`` so teardown
         # observes every value a phase assigned, whichever path got here.
         sandbox = _state.sandbox
         _sandbox_id = _state.sandbox_id
@@ -1799,7 +1799,7 @@ async def _sandbox_agent_impl(  # NOSONAR S3776 - sandbox root dispatch; delegat
         _gh_guard_install_status = _state.gh_guard_install_status
         _bridge_server = _state.bridge_server
         _streaming_writer_instance = _state.streaming_writer_instance
-        # : settle this node's run-scoped one-PR guard slot. Runs ONLY
+        # FAR-1315: settle this node's run-scoped one-PR guard slot. Runs ONLY
         # for flagged nodes (the flag is bound before the try), is exception-
         # safe (never masks teardown), and reads the captured streams /
         # ``pr_url`` / install status from the function-scope pre-binds above
@@ -1857,7 +1857,7 @@ async def _sandbox_agent_impl(  # NOSONAR S3776 - sandbox root dispatch; delegat
                         )
                     # Cancellation is RECORDED, not re-raised here: the dispatch
                     # re-raises it only after the sandbox kill / provider close /
-                    # marker clear below run ( re-gate MAJOR 1).
+                    # marker clear below run (see FAR-1315 re-gate MAJOR 1).
                     except asyncio.CancelledError as _cancel_exc:  # NOSONAR S7497
                         _claim_receipt = None
                         _gh_settle_cancelled = _cancel_exc
@@ -1874,7 +1874,7 @@ async def _sandbox_agent_impl(  # NOSONAR S3776 - sandbox root dispatch; delegat
                     agent_stderr,
                     pr_url=pr_url or (_output_json.get("pr_url") if isinstance(_output_json, dict) else None),
                     claim_receipt=_claim_receipt,
-                    #  (MAJOR 2b): only a LIVE install makes a
+                    # FAR-1315 (MAJOR 2b): only a LIVE install makes a
                     # definitive receipt=False mean "confirmed no create".
                     guard_install_status=_gh_guard_install_status,
                 )
@@ -1885,7 +1885,7 @@ async def _sandbox_agent_impl(  # NOSONAR S3776 - sandbox root dispatch; delegat
                     _gh_settle_cancelled = _cancel_exc
             except Exception:
                 _log.debug("sandbox_agent.gh_guard_settle_failed", exc_info=True)
-        # : stop the loop-interception callback server. Best-effort
+        # FAR-211: stop the loop-interception callback server. Best-effort
         # (shielded + bounded) — a teardown failure must not mask the
         # sandbox kill or the marker clear below.
         if _bridge_server is not None:
@@ -1905,7 +1905,7 @@ async def _sandbox_agent_impl(  # NOSONAR S3776 - sandbox root dispatch; delegat
                     "sandbox_agent.loop_intercept_teardown_failed",
                     extra={"node_id": node_id, "run_id": run_id},
                 )
-        # : clean up the streaming writer if it was never finalized
+        # FAR-844: clean up the streaming writer if it was never finalized
         # (e.g. on exception or cancellation). Best-effort removal of the
         # orphaned raw .tmp file.
         if _streaming_writer_instance is not None and not _streaming_writer_instance.finalized:
@@ -1918,7 +1918,7 @@ async def _sandbox_agent_impl(  # NOSONAR S3776 - sandbox root dispatch; delegat
                 )
         if sandbox is not None:
             try:
-                #  R6: ``sandbox`` is only ever created as a
+                # FAR-1050 R6: ``sandbox`` is only ever created as a
                 # ``_ProviderMediatedHandle`` (the direct E2B path was retired),
                 # so the dispatch provider and its by-ref id are always present
                 # here; the former ``sandbox.kill`` fallback branch was
@@ -1945,7 +1945,7 @@ async def _sandbox_agent_impl(  # NOSONAR S3776 - sandbox root dispatch; delegat
                     extra={"node_id": node_id},
                 )
         if _dispatch_provider is not None:
-            #  R4: dispose the per-dispatch provider exactly as the
+            # FAR-1050 R4: dispose the per-dispatch provider exactly as the
             # Docker route disposes its per-dispatch hub — bounded,
             # best-effort, and after the kill so ``close()`` normally finds an
             # empty workspace map (no second API round trip).
@@ -1961,7 +1961,7 @@ async def _sandbox_agent_impl(  # NOSONAR S3776 - sandbox root dispatch; delegat
                     extra={"node_id": node_id, "run_id": run_id},
                 )
         if _route_hub is not None:
-            # : dispose the ROUTE's hub (its registrations beyond the
+            # FAR-1051: dispose the ROUTE's hub (its registrations beyond the
             # provider used above hold no client until used, so this is the
             # ADR 029 bookkeeping pass — and a second, idempotent close() of
             # the provider itself, which only tears down state it still
@@ -1992,7 +1992,7 @@ async def _sandbox_agent_impl(  # NOSONAR S3776 - sandbox root dispatch; delegat
                     "sandbox_agent.dispatch_marker_clear_failed",
                     extra={"node_id": node_id, "run_id": run_id},
                 )
-        #  (re-gate MAJOR 1): every teardown step above has now run —
+        # FAR-1315 (re-gate MAJOR 1): every teardown step above has now run —
         # deliver the FIRST cancellation that landed during the receipt harvest
         # or any teardown step, so the caller still sees a cancelled task rather
         # than a swallowed one.
@@ -2012,7 +2012,7 @@ def _cancel_triage_attempt_key(run_id: str, node_id: str, attempt_key: str | Non
     lands on the ``__unknown__`` bookkeeping sentinel) and unique per
     ``(node, attempt)`` so two cancelled nodes never share a key.
 
-    : the attempt suffix is read through the ONE shared parser
+    FAR-2084: the attempt suffix is read through the ONE shared parser
     (``run_node_outputs.marker_attempt_suffix``), never an inline ``rsplit``, so
     every attempt-identity shape the writer produces (numeric claim count, the
     fail-open hex / ``claim-unknown`` suffixes, ``fallback``, the ``agent`` /
@@ -2038,7 +2038,7 @@ async def _sandbox_cancel_retention_persist(
     attempt_key: str | None,
     marker: dict[str, Any],
 ) -> None:
-    """Best-effort persist of a cancellation-retention marker .
+    """Best-effort persist of a cancellation-retention marker (see FAR-228).
 
     Runs inside a caught ``asyncio.CancelledError``. Shield + uncancel: awaiting
     a DB write inside a caught CancelledError must not be re-cancelled or
@@ -2089,7 +2089,7 @@ def _coerce_stdout_retention_mode(raw: Any) -> str:
 
     Anything other than the two recognised modes falls back to the legacy
     ``"tail"`` behaviour (512KB cap) so a smuggled value can never silently
-    raise the retention cap .
+    raise the retention cap (see FAR-792).
     """
     return raw if raw in _STDOUT_RETENTION_MODES else "tail"
 
@@ -2112,7 +2112,7 @@ def _coerce_stdout_max_bytes(raw: Any) -> int | None:
 
 
 def _coerce_org_stdout_ceiling(raw: Any) -> int | None:
-    """Coerce the org-level stdout retention ceiling  to a positive int or None.
+    """Coerce the org-level stdout retention ceiling (see FAR-811) to a positive int or None.
 
     Stricter than ``_coerce_stdout_max_bytes``: only genuine scalar DB values
     (int/float/str) are accepted. Non-scalar values - including the
@@ -2138,13 +2138,13 @@ def _resolve_stdout_cap(
     stdout_max_bytes: int | None,
     org_ceiling: int | None = None,
 ) -> int:
-    """Resolve the effective stdout/stderr retention cap for a run .
+    """Resolve the effective stdout/stderr retention cap for a run (see FAR-792).
 
     ``"tail"`` keeps the legacy bounded 512KB artifact cap
     (``_MAX_ARTIFACT_LOG``). ``"full"`` retains up to ``stdout_max_bytes`` when
     set, defaulting to ``_FULL_MODE_DEFAULT_MAX_BYTES`` when absent.
 
-    ``org_ceiling``  is the org-level hard ceiling from
+    ``org_ceiling`` (see FAR-811) is the org-level hard ceiling from
     ``system_config.sandbox_stdout_retention_max_bytes``; the resolved cap is
     clamped to it when set, so a node can never request an unbounded cap.
     """
@@ -2162,7 +2162,7 @@ def _resolve_stdout_cap(
 async def _read_org_stdout_retention_ceiling(
     session_factory: Callable[..., Any] | None,
 ) -> int | None:
-    """Read the org-level sandbox stdout retention ceiling .
+    """Read the org-level sandbox stdout retention ceiling (see FAR-811).
 
     Returns the integer ceiling stored under ``system_config`` key
     ``sandbox_stdout_retention_max_bytes``, or ``None`` when unset.  A missing
@@ -2202,7 +2202,7 @@ def _resolve_stdout_retention(
     node_def: dict[str, Any],
     pipeline_stdout_retention_config: dict[str, Any] | None,
 ) -> tuple[str, int | None]:
-    """Resolve ``(stdout_retention_mode, stdout_max_bytes)`` ( / ).
+    """Resolve ``(stdout_retention_mode, stdout_max_bytes)`` (see FAR-792 / FAR-811).
 
     Precedence: an explicit node mode wins on BOTH fields; a node that set only
     ``stdout_max_bytes`` keeps its explicit max_bytes while the mode inherits
@@ -2262,13 +2262,13 @@ def _build_sandbox_node_config(
     sandbox_mode, agent_command, _sandbox_mode_config = _validate_sandbox_mode_config(node_def)
     agent_prompt_template: str = str(_sandbox_mode_config.get("agent_prompt") or "")  # nosemgrep: agent-prompt-empty-default - false positive: llm mode validates a non-empty agent_prompt (sandbox_mode.py); script mode never renders it
     template_id: str = node_def.get("template_id", "opencode")
-    #  Phase 3: egress control + resource-limit config surface. The
+    # FAR-296 Phase 3: egress control + resource-limit config surface. The
     # shared validators (sandbox_mode) have already rejected any unknown
     # egress_policy / resource_limits keys at save-time AND here at run-time.
     egress_policy: str | None = node_def.get("egress_policy")
     egress_allowlist: list[dict[str, Any]] | None = node_def.get("egress_allowlist")
     resource_limits: dict[str, Any] | None = node_def.get("resource_limits")
-    #  PR B: read-only-workspace + git-credential scope surface. The
+    # FAR-212 PR B: read-only-workspace + git-credential scope surface. The
     # shared validators (sandbox_mode) have already rejected any invalid
     # read_only / git_credentials keys at save-time (Pydantic, GraphValidator,
     # MCP) AND here at run-time; the values are read defensively so a smuggled
@@ -2279,12 +2279,12 @@ def _build_sandbox_node_config(
     read_only: bool = node_def.get("read_only") is True
     git_credentials: str | None = node_def.get("git_credentials")
     git_credentials = git_credentials if git_credentials in ("scoped", "unscoped", "none") else None
-    #  Phase 4a: wall-clock spend budget (seconds). When set, the sandbox
+    # FAR-296 Phase 4a: wall-clock spend budget (seconds). When set, the sandbox
     # is killed once the wall-clock elapsed time exceeds this budget — a tighter
     # spend bound than the node timeout. Validated (positive int) at save-time
     # and here; a None value disables the wall-clock killer.
     wallclock_budget_seconds: int | None = node_def.get("wallclock_budget_seconds")
-    #  Phase 3: script mode that REQUIRES enforcement (egress denial,
+    # FAR-296 Phase 3: script mode that REQUIRES enforcement (egress denial,
     # resource limits, read-only workspace, or git-credential scope) requires a
     # REMOTE E2B provider (the E2B API key) because local providers have no
     # egress/resource/enforcement point — deny_all / selected (allowlist) /
@@ -2313,10 +2313,10 @@ def _build_sandbox_node_config(
     stall_timeout_override: Any = node_def.get("stall_timeout_seconds")
     context_files: dict[str, str] = node_def.get("context_files") or {}
 
-    # : opt-in stall detectors layered on the default heartbeat. Each
+    # FAR-306: opt-in stall detectors layered on the default heartbeat. Each
     # detector is a separate liveness channel; the idle watchdog fires only when
     # ALL *enabled* channels are silent for stall_timeout_seconds. Defaults keep
-    # the heartbeat ON and every opt-in detector OFF. : probe-success
+    # the heartbeat ON and every opt-in detector OFF. FAR-1088: probe-success
     # liveness moved off `heartbeat` onto its own `connection` channel (which
     # counts only until the run's first real output), so output silence is a
     # genuine stall signal again.
@@ -2325,11 +2325,11 @@ def _build_sandbox_node_config(
     watch_log_path = watch_log_path if isinstance(watch_log_path, str) and watch_log_path else None
     stdout_percentage_delta: float | None = _coerce_stdout_percentage_delta(node_def.get("stdout_percentage_delta"))
     watch_globs: list[str] = _filter_watch_globs(node_def.get("watch_globs"))
-    # : per-node stdout/stderr retention. ``stdout_retention_mode`` is
+    # FAR-792: per-node stdout/stderr retention. ``stdout_retention_mode`` is
     # "tail" (legacy 512KB cap) by default; "full" raises the cap to
     # ``stdout_max_bytes`` (or the 5MB default). Coercers fall back silently to
     # the safe legacy defaults on any malformed value.
-    # : pipeline-level default (node > pipeline > org ceiling).  When the
+    # FAR-811: pipeline-level default (node > pipeline > org ceiling).  When the
     # node did NOT explicitly set stdout_retention_mode (raw key absent from
     # node_def), the pipeline default's mode/max_bytes are inherited.  Node-
     # explicit settings always win — including a node that sets ONLY
@@ -2337,20 +2337,20 @@ def _build_sandbox_node_config(
     # win, while the mode is inherited from the pipeline default (or the legacy
     # "tail" default when there is no pipeline default).
     stdout_retention_mode, stdout_max_bytes = _resolve_stdout_retention(node_def, pipeline_stdout_retention_config)
-    # : the opt-in delivery sentinel (full-line marker in sandbox output
+    # FAR-228: the opt-in delivery sentinel (full-line marker in sandbox output
     # that proves the side effect — e.g. an email — was sent). The idempotency
     # gate keys its marker lookup per node (run_id + node_id), so any graph
     # shape can carry a sentinel node.
     delivery_sentinel: str | None = node_def.get("delivery_sentinel")
     delivery_sentinel = delivery_sentinel if isinstance(delivery_sentinel, str) and delivery_sentinel else None
 
-    # : the explicit one-PR-per-run guard flag. Strict ``is True`` so a
+    # FAR-1273: the explicit one-PR-per-run guard flag. Strict ``is True`` so a
     # malformed import value (e.g. the string "true") never arms an
     # enforcement-adjacent guard — the Pydantic model already validates the
     # type on the write path; this is the run-time belt-and-braces.
     single_pr_per_run: bool = node_def.get("single_pr_per_run") is True
 
-    # : agent-loop interior tool-call interception (ADR 044 amendment).
+    # FAR-211: agent-loop interior tool-call interception (ADR 044 amendment).
     # When the node carries a ``loop_intercept`` config, a Modulo-hosted bridge
     # runs INSIDE the sandbox alongside the agent: tool calls are reported to
     # the Modulo side BEFORE execution and tool results BEFORE they re-enter
@@ -2430,12 +2430,12 @@ def make_sandbox_agent_fn(
       - timeout_seconds: int —  max wall-clock time (default 1200)
       - stall_timeout_seconds: float —  max seconds of agent output silence
         before the idle watchdog treats the command as stalled (default 600;
-         — the connection-liveness fallback only extends a node that
+        FAR-1088 — the connection-liveness fallback only extends a node that
         has produced no output at all, see _StallDetector)
       - context_files: dict[str, str] —  optional files to write into the sandbox
         keyed by path
       - loop_intercept: dict | None —  optional agent-loop interior tool-call
-        interception config ( / ADR 044 amendment). When enabled AND the
+        interception config (see FAR-211 / ADR 044 amendment). When enabled AND the
         pipeline has bound guardrails, a Modulo-hosted bridge runs inside the
         sandbox: tool calls are evaluated against the SAME bound guardrails as
         the T1 ingestion edge before execution and before results re-enter the
@@ -2457,7 +2457,7 @@ def make_sandbox_agent_fn(
     provided), so secret rotation takes effect on the next run and secrets
     never enter the compiled graph. There is NO process-environment fallback
     (anti-exfiltration). An unresolved reference is OMITTED from the sandbox
-    envs with a warning  — never resolved to an empty string, which
+    envs with a warning (see FAR-480) — never resolved to an empty string, which
     would clobber the system-injected default (e.g. the host GITHUB_TOKEN) and
     silently break the sandbox credential.
     """
@@ -2474,7 +2474,7 @@ def make_sandbox_agent_fn(
         role="sandbox_agent",
     )
     async def _sandbox_agent(state: dict[str, Any]) -> dict[str, Any]:
-        # : registry execution gate — registry-sourced sandbox agents
+        # FAR-764: registry execution gate — registry-sourced sandbox agents
         # that have not been granted are blocked from executing.
         agent_id_raw = node_def.get("agent_id")
         gated = state.get("_registry_gated_agents") or set()
