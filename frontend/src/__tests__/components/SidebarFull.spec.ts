@@ -66,4 +66,16 @@ describe('SidebarFull header', () => {
     expect(link.element.parentElement?.textContent).toContain('a@example.com')
     expect(wrapper.find('[data-testid="sidebar-rail-features-link"]').exists()).toBe(false)
   })
+
+  it('gives both identity links a 24px target and separates Features from the email link', () => {
+    const wrapper = mountFull()
+    const link = wrapper.get('[data-testid="sidebar-full-features-link"]')
+    expect(link.classes()).toContain('min-h-6')
+    expect(link.classes()).toContain('min-w-6')
+    expect(link.classes()).toContain('mt-2')
+    const identityLinks = link.element.parentElement?.querySelectorAll('a') ?? []
+    expect(identityLinks.length).toBe(2)
+    expect(identityLinks[0]?.className).toContain('min-h-6')
+    expect(identityLinks[0]?.className).toContain('min-w-6')
+  })
 })

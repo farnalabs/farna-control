@@ -280,6 +280,19 @@ describe('SidebarRail touch targets', () => {
       expect(link.attributes('aria-label')).toBe('Features')
       expect(wrapper.find('[data-testid="sidebar-full-features-link"]').exists()).toBe(false)
     })
+
+    it('keeps the rail Features link at least 24px in both sizes', () => {
+      const def = mountRail().get('[data-testid="sidebar-rail-features-link"]')
+      expect(def.classes()).toContain('min-h-6')
+      expect(def.classes()).toContain('min-w-6')
+      expect(def.classes()).toContain('h-10')
+      expect(def.classes()).toContain('w-10')
+      const touch = mountRail('touch').get('[data-testid="sidebar-rail-features-link"]')
+      expect(touch.classes()).toContain('min-h-6')
+      expect(touch.classes()).toContain('min-w-6')
+      expect(touch.classes()).toContain('h-11')
+      expect(touch.classes()).toContain('w-11')
+    })
   })
 
   describe('AppSidebar wiring', () => {
