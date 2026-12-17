@@ -648,9 +648,19 @@ jobs:
               # the workflow bot are accepted as recorded failure fingerprints.
               # A comment-read failure is a guard INPUT failure, not a failure of
               # the train: fail open with a loud warning (revalidation is the safe default).
+              # gh 2.76 rejects `--slurp` combined with `--jq`/`--template`, so
+              # pagination and filtering are separate steps and the error is surfaced.
               COMMENTS_PATH="/tmp/train_fingerprint_comments_${NUM}.json"
-              if ! gh api --paginate --slurp "repos/$REPO/issues/$NUM/comments?per_page=100" --jq '[.[][] | select(.user.login == "github-actions[bot]") | {body: .body, created_at: .created_at}]' > "$COMMENTS_PATH" 2>/dev/null; then
-                echo "::warning::Could not read recorded failure-fingerprint comments for PR #$NUM; allowing revalidation (fail open for liveness)."
+              COMMENTS_RAW="/tmp/train_fingerprint_comments_${NUM}.raw.json"
+              COMMENTS_ERR="/tmp/train_fingerprint_comments_${NUM}.err"
+              if ! gh api --paginate --slurp "repos/$REPO/issues/$NUM/comments?per_page=100" > "$COMMENTS_RAW" 2> "$COMMENTS_ERR"; then
+                COMMENTS_REASON=$(head -c 300 "$COMMENTS_ERR" 2>/dev/null | tr '\n\r' '  ' || true)
+                echo "::warning::Could not read recorded failure-fingerprint comments for PR #$NUM; allowing revalidation (fail open for liveness): ${COMMENTS_REASON:-gh api failed without an error message}"
+                exit 0
+              fi
+              if ! jq -e '[.[][] | select(.user.login == "github-actions[bot]") | {body: .body, created_at: .created_at}]' "$COMMENTS_RAW" > "$COMMENTS_PATH" 2> "$COMMENTS_ERR"; then
+                COMMENTS_REASON=$(head -c 300 "$COMMENTS_ERR" 2>/dev/null | tr '\n\r' '  ' || true)
+                echo "::warning::Could not parse recorded failure-fingerprint comments for PR #$NUM; allowing revalidation (fail open for liveness): ${COMMENTS_REASON:-response was not a JSON array of comment pages}"
                 exit 0
               fi
               jq -s '.[0] + .[1]' /tmp/train_fingerprint_comments.json "$COMMENTS_PATH" > /tmp/train_fingerprint_comments.next.json
@@ -1333,6 +1343,10 @@ jobs:
           # `null` (unknown), never as `[]`: the triage helper fails closed to
           # the conservative whole-batch/no-blame/no-repair path on an unknown
           # entry, while a genuine `[]` empty PR files array is preserved.
+          # `gh api --paginate --slurp` returns an array of pages (each page an
+          # array of file objects); gh 2.76 rejects `--slurp` combined with
+          # `--jq`/`--template`, so pagination and flattening are separate steps
+          # and the captured error reason is surfaced in a warning (FAR-3467).
           # merge-train-pr-files-fetch:start
           TRAIN_TMPDIR="${TRAIN_TMPDIR:-/tmp}"
           PR_FILES_MAP="${TRAIN_TMPDIR}/train_pr_files.json"
@@ -1341,8 +1355,16 @@ jobs:
             for NUM in "${ADMITTED_ARR[@]}"; do
               FILES_PATH="${TRAIN_TMPDIR}/train_pr_files_${NUM}.json"
               FILES_NEXT="${TRAIN_TMPDIR}/train_pr_files.next.json"
-              if ! gh api --paginate --slurp "repos/$REPO/pulls/$NUM/files?per_page=100" --jq '[.[][] | .filename]' > "$FILES_PATH" 2>/dev/null \
-                 || ! jq -e 'type == "array" and all(.[]; type == "string")' "$FILES_PATH" > /dev/null 2>&1; then
+              FILES_RAW="${TRAIN_TMPDIR}/train_pr_files_${NUM}.raw.json"
+              FILES_ERR="${TRAIN_TMPDIR}/train_pr_files_${NUM}.err"
+              if ! gh api --paginate --slurp "repos/$REPO/pulls/$NUM/files?per_page=100" > "$FILES_RAW" 2> "$FILES_ERR"; then
+                FETCH_REASON=$(head -c 300 "$FILES_ERR" 2>/dev/null | tr '\n\r' '  ' || true)
+                echo "::warning::Could not fetch changed files for PR #${NUM}; treating its changed-file list as unknown: ${FETCH_REASON:-gh api failed without an error message}"
+                printf 'null\n' > "$FILES_PATH"
+              elif ! jq -c '[.[][] | .filename]' "$FILES_RAW" > "$FILES_PATH" 2> "$FILES_ERR" \
+                 || ! jq -e 'type == "array" and all(.[]; type == "string")' "$FILES_PATH" > /dev/null 2> "$FILES_ERR"; then
+                FETCH_REASON=$(head -c 300 "$FILES_ERR" 2>/dev/null | tr '\n\r' '  ' || true)
+                echo "::warning::Could not parse changed files for PR #${NUM}; treating its changed-file list as unknown: ${FETCH_REASON:-response was not a JSON array of filename strings}"
                 printf 'null\n' > "$FILES_PATH"
               fi
               if ! jq --arg num "$NUM" --slurpfile files "$FILES_PATH" '.[$num] = $files[0]' "$PR_FILES_MAP" > "$FILES_NEXT" 2>/dev/null; then
