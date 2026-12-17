@@ -166,6 +166,23 @@ SAMPLED_ROUTES: tuple[dict[str, Any], ...] = (
     },
     {"path": "/api/v1/me/settings", "method": "get", "operation_id": "get_user_settings_api_v1_me_settings_get"},
     {
+        # The caller's own sidebar feature-visibility preferences: a fresh
+        # account has none, so the live read is the empty map.
+        "path": "/api/v1/me/feature-visibility",
+        "method": "get",
+        "operation_id": "get_feature_visibility_api_v1_me_feature_visibility_get",
+    },
+    {
+        # The write sample sets one preference on the fresh write_org account
+        # and echoes the stored map.
+        "path": "/api/v1/me/feature-visibility/{flag_name}",
+        "request_path": "/api/v1/me/feature-visibility/webhook_notification_log",
+        "method": "put",
+        "operation_id": "update_feature_visibility_api_v1_me_feature_visibility__flag_name__put",
+        "request_json": {"value": "hide"},
+        "expected_status": 200,
+    },
+    {
         # FAR-3283 added ``get_first_run_readiness``. A fresh org answers 200
         # with an honest not-ready readiness body, so the live case needs no
         # seeding beyond the shared admin principal.
@@ -1105,6 +1122,15 @@ CONTRACT_SAMPLED_ROUTES: tuple[dict[str, str], ...] = (
         "method": "get",
         "operation_id": "plan_bootstrap_api_v1_plan_get",
     },
+    {
+        # FAR-3440 changed ``stream_chat`` (removed UI navigation tooling and the
+        # ``exclude_navigation_tools`` request flag). The route streams SSE through
+        # a free-form ``unknown`` 200 response, so a live call is not a JSON
+        # sample; pin its contract deterministically instead.
+        "path": "/api/v1/assistant/sessions/{session_id}/stream",
+        "method": "post",
+        "operation_id": "stream_chat_api_v1_assistant_sessions__session_id__stream_post",
+    },
 )
 
 #: REFUSAL samples: routes that carry NO success JSON body - they always refuse
@@ -1310,6 +1336,8 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
         "is_system_admin": False,
         "must_change_password": False,
     },
+    "/api/v1/me/feature-visibility": {"preferences": {}},
+    "/api/v1/me/feature-visibility/{flag_name}": {"preferences": {"webhook_notification_log": "hide"}},
     "/api/v1/auth/me": {
         "id": "00000000-0000-0000-0000-000000000003",
         "email": "someone@example.com",
@@ -2366,6 +2394,9 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
             }
         ],
     },
+    # FAR-3440 contract-only sample for the changed ``stream_chat`` handler; the
+    # SSE route's 200 body is free-form ``unknown``, so the minimal payload pins it.
+    "/api/v1/assistant/sessions/{session_id}/stream": {},
 }
 
 

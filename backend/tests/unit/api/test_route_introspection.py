@@ -101,6 +101,7 @@ EXEMPT: dict[tuple[str, str], str] = {
     ("PUT", "/api/v1/me/settings"): "self-profile (get_current_user)",
     ("PUT", "/api/v1/me/password"): "self-profile (get_current_user)",
     ("PUT", "/api/v1/me/hitl-email-preferences"): "self-profile (get_current_tenant_user)",
+    ("PUT", "/api/v1/me/feature-visibility/{flag_name}"): "self-profile (get_current_tenant_user)",
     # Libraries: creation-only + user content (ADR creation-only rule).
     ("POST", "/api/v1/libraries/{primitive_id}/ratings"): "user content",
     ("POST", "/api/v1/libraries/{primitive_id}/ratings/abuse"): "user content",

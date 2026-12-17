@@ -1,19 +1,16 @@
-Feature: Assistant manifest lookup
-  The Assistant resolves read-only manifest tool calls emitted by the LLM
-  against the app manifest. There is no browser automation, permission
-  prompt, or command round-trip to the frontend, and no tool claims to move
-  the user's browser.
+Feature: Assistant tool surface has no UI navigation or interaction
+  The Assistant has no browser automation, permission prompt, or UI-driving
+  capability. It advertises only MCP tool definitions, and a model call for a
+  removed navigation or browser-driving tool fails fast instead of executing.
 
-  Scenario: Assistant only advertises the read-only manifest tool
+  Scenario: Assistant advertises no navigation or UI-driving tools
     When the assistant builds its navigation tool definitions
-    Then the navigation tool list is exactly "get_manifest"
+    Then no navigation or UI-driving tools are advertised
 
-  Scenario: Assistant resolves a get_manifest tool call for one route
+  Scenario: A get_manifest tool call is refused
     When the LLM emits a "get_manifest" tool call with path "/admin/pipelines"
-    Then the backend yields a tool_call event for the navigation tool
-    And the navigation result carries the route details
+    Then the backend refuses the tool call for "get_manifest"
 
-  Scenario: Assistant resolves a get_manifest tool call for the whole app
-    When the LLM emits a "get_manifest" tool call with no path
-    Then the backend yields a tool_call event for the navigation tool
-    And the navigation result carries the full manifest
+  Scenario: A browser-driving tool call is refused
+    When the LLM emits a "click" tool call with no path
+    Then the backend refuses the tool call for "click"
