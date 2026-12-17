@@ -12,11 +12,13 @@ import pytest
 from farna.auth.api_key import (
     _UNSET,
     ApiKeyInvalidError,
+    ApiKeyOwnerAuthorizationError,
     ApiKeyScopeError,
     _hash_key,
     _serialize_key,
     _serialize_key_with_account,
     create_api_key,
+    enforce_api_key_owner_authorization,
     generate_api_key,
     list_api_keys,
     mint_run_api_key,
@@ -450,6 +452,43 @@ async def test_list_api_keys_orders_by_created_desc() -> None:
     compiled = str(stmt)
     assert "created_at" in compiled
     assert "DESC" in compiled.upper()
+
+
+# ---------------------------------------------------------------------------
+# user-scoped owner authorization
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("scope", "owner_matches", "actor_role", "allowed"),
+    [
+        ("user", True, "runner", True),
+        ("user", True, "operator", True),
+        ("user", True, "admin", True),
+        ("user", False, "runner", False),
+        ("user", False, "operator", False),
+        ("user", False, "admin", True),
+        ("org", False, "runner", True),
+        ("org", False, "operator", True),
+        ("org", False, "admin", True),
+    ],
+    ids=["user-owner-runner", "user-owner-operator", "user-owner-admin", "user-other-runner", "user-other-operator", "user-other-admin", "org-runner", "org-operator", "org-admin"],
+)
+def test_enforce_api_key_owner_authorization_matrix(
+    scope: str,
+    owner_matches: bool,
+    actor_role: str,
+    allowed: bool,
+) -> None:
+    key = MagicMock()
+    key.scope = scope
+    key.account_id = uuid.UUID("00000000-0000-0000-0000-000000000002") if owner_matches else uuid.uuid4()
+    actor_id = uuid.UUID("00000000-0000-0000-0000-000000000002")
+    if allowed:
+        assert enforce_api_key_owner_authorization(key, actor_account_id=actor_id, actor_role=actor_role) is None
+    else:
+        with pytest.raises(ApiKeyOwnerAuthorizationError):
+            enforce_api_key_owner_authorization(key, actor_account_id=actor_id, actor_role=actor_role)
 
 
 # ---------------------------------------------------------------------------

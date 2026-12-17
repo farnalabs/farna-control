@@ -12,7 +12,7 @@ from sqlalchemy.exc import IntegrityError
 
 from farna.api.dependencies import _get_engine, get_db_session, get_plan_context
 from farna.api.main import app
-from farna.auth.api_key import _UNSET, ApiKeyScopeError
+from farna.auth.api_key import _UNSET, ApiKeyOwnerAuthorizationError, ApiKeyScopeError
 from farna.auth.dependencies import get_current_user
 from farna.auth.jwt import AuthenticatedPrincipal
 from farna.core.audit_coverage import audit_session
@@ -433,6 +433,21 @@ def test_list_api_keys_runner_gets_403(runner_client: TestClient) -> None:
 # ---------------------------------------------------------------------------
 # PUT /api/v1/api-keys/{id}
 # ---------------------------------------------------------------------------
+
+
+def test_update_user_scoped_key_denies_different_non_admin_owner(client: TestClient) -> None:
+    with (
+        patch(
+            "farna.api.routes.api_keys.update_api_key",
+            side_effect=ApiKeyOwnerAuthorizationError("Only the user-scoped API key owner or an admin can manage this key"),
+        ) as update,
+        patch("farna.api.routes.api_keys.set_rls_org"),
+        patch("farna.api.routes.api_keys.set_rls_user_context"),
+    ):
+        resp = client.put(f"/api/v1/api-keys/{_KEY_ID}", json={"name": "blocked"})
+    assert resp.status_code == 403
+    assert "owner" in resp.json()["detail"]
+    update.assert_awaited_once()
 
 
 def test_update_api_key_returns_200(client: TestClient) -> None:

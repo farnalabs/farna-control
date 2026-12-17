@@ -68,6 +68,10 @@ class ApiKeyScopeError(ValueError):
     """Raised when a mint or update payload carries an invalid key scope."""
 
 
+class ApiKeyOwnerAuthorizationError(PermissionError):
+    """Raised when a user-scoped key is managed by a non-owner non-admin."""
+
+
 class ApiKeyTtlError(ValueError):
     """Raised when a mint or update payload's expiry exceeds a key class's TTL ceiling.
 
@@ -570,10 +574,31 @@ async def validate_api_key(
     raise ApiKeyInvalidError
 
 
+def enforce_api_key_owner_authorization(
+    key: OrgApiKey,
+    *,
+    actor_account_id: uuid.UUID,
+    actor_role: str,
+) -> None:
+    """Allow user-key lifecycle changes only to the owner or an admin.
+
+    Org-scoped and service-owned keys retain their existing management semantics.
+    The guard is intentionally pure and runs after the key lookup but before any
+    mutation, so callers can share it across REST lifecycle operations without
+    changing the established service-account path.
+    """
+    key_scope = getattr(key, "scope", None)
+    if key_scope == KEY_SCOPE_USER and actor_role != "admin" and key.account_id != actor_account_id:
+        raise ApiKeyOwnerAuthorizationError("Only the user-scoped API key owner or an admin can manage this key")
+
+
 async def revoke_api_key(
     session: AsyncSession,
     key_id: uuid.UUID,
     org_id: uuid.UUID,
+    *,
+    actor_account_id: uuid.UUID | None = None,
+    actor_role: str | None = None,
 ) -> OrgApiKey | None:
     """Revoke an API key. Returns the revoked key ROW, or None if not found.
 
@@ -597,6 +622,12 @@ async def revoke_api_key(
     if key is None:
         _log.info("api_key.revoke_not_found", extra={"key_id": str(key_id), "org_id": str(org_id)})
         return None
+    if actor_account_id is not None and actor_role is not None:
+        enforce_api_key_owner_authorization(
+            key,
+            actor_account_id=actor_account_id,
+            actor_role=actor_role,
+        )
     key.revoked_at = datetime.now(UTC)
     await session.flush()
     _log.info("api_key.revoked", extra={"key_id": str(key.id)})
@@ -703,6 +734,8 @@ async def update_api_key(
     key_id: uuid.UUID,
     org_id: uuid.UUID,
     *,
+    actor_account_id: uuid.UUID | None = None,
+    actor_role: str | None = None,
     name: str | None = None,
     role: str | None = None,
     team_id: uuid.UUID | object | None = _UNSET,
@@ -733,6 +766,12 @@ async def update_api_key(
     if key is None:
         _log.info("api_key.update_not_found", extra={"key_id": str(key_id), "org_id": str(org_id)})
         return None
+    if actor_account_id is not None and actor_role is not None:
+        enforce_api_key_owner_authorization(
+            key,
+            actor_account_id=actor_account_id,
+            actor_role=actor_role,
+        )
     if expires_at is not None:
         # FAR-1478 / ADR 058: the 365-day service ceiling applies to EXTENSION
         # as well as mint — otherwise any runner/operator (api_key.revoke

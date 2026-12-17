@@ -103,6 +103,8 @@ clients.
       membership management, and feature gating by role
       (`backend/tests/bdd/features/auth/rbac.feature`)
       <!-- behaviour: auth-13 | tests: backend/tests/bdd/features/auth/rbac.feature -->
+- [x] User-scoped API-key lifecycle management is owner-bound: the key owner may update or revoke their own key, an admin may manage any user-scoped key, and a different non-admin owner receives 403 before mutation; org-scoped and service-account key behaviour remains unchanged (`backend/src/farna/auth/api_key.py`, `backend/src/farna/api/routes/api_keys.py`)
+      <!-- behaviour: auth-15 | tests: backend/tests/unit/auth/test_api_key.py::test_enforce_api_key_owner_authorization_matrix, backend/tests/unit/auth/test_api_key_scope.py::TestUserScopedOwnerAuthorization::test_owner_guard_matrix, backend/tests/unit/api/test_api_keys_endpoint.py::test_update_user_scoped_key_denies_different_non_admin_owner -->
 - [x] Access revocation is immediate (ADR 047): every tenant-scoped request
       re-reads the account's LIVE org role from `org_memberships` (deactivated
       rows excluded; INNER JOIN requires `accounts.active IS TRUE`) on each

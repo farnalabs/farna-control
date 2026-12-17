@@ -36,6 +36,7 @@ asserts the proxy-ignore guard must clear ``SSRF_TRUST_PROXY`` explicitly.
 """
 
 import base64
+import hashlib
 import json
 import uuid
 from collections.abc import AsyncGenerator
@@ -319,6 +320,23 @@ async def _get_membership_role(engine: AsyncEngine, email: str, org_id: uuid.UUI
     return str(row["role"]) if row else None
 
 
+async def _create_user_scoped_key(engine: AsyncEngine, *, org_id: uuid.UUID, account_id: uuid.UUID) -> uuid.UUID:
+    key_id = uuid.uuid4()
+    async with engine.begin() as conn:
+        await conn.execute(
+            text("INSERT INTO org_api_keys (id, organisation_id, name, lookup_prefix, hashed_secret, role, scope, account_id, expires_at) VALUES (:id, :oid, 'OIDC-owned key', :prefix, :hashed, 'operator', 'user', :aid, :expires)"),
+            {
+                "id": str(key_id),
+                "oid": str(org_id),
+                "prefix": key_id.hex[:8],
+                "hashed": hashlib.sha256(f"oidc-{key_id}".encode()).hexdigest(),
+                "aid": str(account_id),
+                "expires": datetime.now(UTC) + timedelta(days=30),
+            },
+        )
+    return key_id
+
+
 async def _get_invitation_state(engine: AsyncEngine, inv_id: uuid.UUID) -> dict[str, Any] | None:
     async with engine.connect() as conn:
         row = (
@@ -470,7 +488,12 @@ class _World:
         self.stub = _StubIdP(issuer=self.issuer, discovery_url=self.discovery_url, id_token="")
 
 
-async def _seed_provider(db_engine: AsyncEngine, *, allowed_domains: list[str] | None) -> _World:
+async def _seed_provider(
+    db_engine: AsyncEngine,
+    *,
+    allowed_domains: list[str] | None,
+    default_role: str = "viewer",
+) -> _World:
     """Create org + provider row + stub; returns the bundle for the test."""
     suffix = uuid.uuid4().hex[:10]
     org_id = await _create_org(db_engine)
@@ -485,7 +508,7 @@ async def _seed_provider(db_engine: AsyncEngine, *, allowed_domains: list[str] |
         discovery_url=discovery_url,
         client_id=client_id,
         allowed_domains=allowed_domains or [],
-        default_role="viewer",
+        default_role=default_role,
     )
     return _World(
         org_id=org_id,
@@ -614,6 +637,49 @@ async def test_oidc_callback_success_provisions_and_redirects_to_frontend_url(
     assert account_id is not None, "SSO identity must be provisioned into accounts"
     role = await _get_membership_role(db_engine, email, world.org_id)
     assert role == "viewer"
+
+
+async def test_oidc_sign_in_issued_jwt_enforces_user_key_owner_gate(
+    db_engine: AsyncEngine,
+    app_engine: AsyncEngine,
+    oidc_app,
+) -> None:
+    """The JWT issued by OIDC can manage only a user-scoped key it owns.
+
+    The callback provisions a viewer, so attempting to revoke another owner's
+    key reaches the lifecycle route and is denied by the owner guard before the
+    key row is changed.
+    """
+    world = await _seed_provider(db_engine, allowed_domains=[_ALLOWLISTED_DOMAIN], default_role="operator")
+    email = f"owner-gate-{world.org_id.hex[:8]}@{_ALLOWLISTED_DOMAIN}"
+    id_token = _make_id_token(sub=world.client_id, email=email, issuer=world.issuer, audience=world.client_id, nonce=_FLOW_NONCE)
+    client = await oidc_app()
+    try:
+        with _idp_stubbed(world, id_token):
+            state = _bind_browser(client, world.provider_id)
+            sign_in = await client.get(
+                _callback_url(world.provider_id),
+                params={"code": "authorization-code-OWNER-GATE", "state": state},
+            )
+    finally:
+        await client.aclose()
+
+    access_token = _fragment_params(sign_in.headers["location"])["access_token"]
+    account_id = await _get_account_id(db_engine, email)
+    assert account_id is not None
+    owner_id = await _create_inviter(db_engine, world.org_id)
+    key_id = await _create_user_scoped_key(db_engine, org_id=world.org_id, account_id=owner_id)
+
+    client = await oidc_app()
+    try:
+        resp = await client.delete(f"/api/v1/api-keys/{key_id}", headers={"Authorization": f"Bearer {access_token}"})
+    finally:
+        await client.aclose()
+
+    assert resp.status_code == 403, resp.text
+    async with db_engine.connect() as conn:
+        revoked_at = await conn.execute(text("SELECT revoked_at FROM org_api_keys WHERE id = :id"), {"id": str(key_id)})
+    assert revoked_at.scalar_one() is None
 
 
 async def test_oidc_callback_redirect_base_falls_back_to_public_url_when_frontend_unset(

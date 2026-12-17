@@ -24,8 +24,10 @@ import pytest
 
 from farna.auth.api_key import (
     KEY_SCOPES,
+    ApiKeyOwnerAuthorizationError,
     ApiKeyScopeError,
     create_api_key,
+    enforce_api_key_owner_authorization,
     mint_run_api_key,
     validate_api_key,
 )
@@ -257,6 +259,49 @@ class TestScopeColumnModel:
 
         found = await validate_api_key(session, token, uuid.uuid4())
         assert found is key
+
+
+class TestUserScopedOwnerAuthorization:
+    @pytest.mark.parametrize(
+        ("scope", "owner_matches", "actor_role", "allowed"),
+        [
+            ("user", True, "runner", True),
+            ("user", True, "operator", True),
+            ("user", True, "admin", True),
+            ("user", False, "runner", False),
+            ("user", False, "operator", False),
+            ("user", False, "admin", True),
+            ("org", False, "runner", True),
+            ("org", False, "operator", True),
+            ("org", False, "admin", True),
+        ],
+        ids=["user-owner-runner", "user-owner-operator", "user-owner-admin", "user-other-runner", "user-other-operator", "user-other-admin", "org-runner", "org-operator", "org-admin"],
+    )
+    def test_owner_guard_matrix(
+        self,
+        scope: str,
+        owner_matches: bool,
+        actor_role: str,
+        allowed: bool,
+    ) -> None:
+        key = MagicMock()
+        key.scope = scope
+        key.account_id = _ACCOUNT_ID if owner_matches else uuid.uuid4()
+        actor_id = _ACCOUNT_ID
+        if allowed:
+            result = enforce_api_key_owner_authorization(
+                key,
+                actor_account_id=actor_id,
+                actor_role=actor_role,
+            )
+            assert result is None
+        else:
+            with pytest.raises(ApiKeyOwnerAuthorizationError):
+                enforce_api_key_owner_authorization(
+                    key,
+                    actor_account_id=actor_id,
+                    actor_role=actor_role,
+                )
 
 
 class TestScopeCoexistsWithPrincipalKind:
