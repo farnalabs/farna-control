@@ -34,6 +34,34 @@ on:
         type: boolean
         required: false
         default: false
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Installer version in X.Y.Z form (validation/rehearsal only; nothing is published)"
+        type: string
+        required: true
+      rc_tag:
+        description: "Release-candidate tag label for this validation run"
+        type: string
+        required: false
+        default: manual
+      ref:
+        description: "Git ref to validate; blank uses the dispatch ref"
+        type: string
+        required: false
+        default: ""
+      mode:
+        description: "Manual dispatch mode"
+        type: choice
+        required: true
+        default: dry-run
+        options:
+          - dry-run
+      rehearse_native_bundle:
+        description: "Run the unsigned native Windows bundle rehearsal: build the native payload in this run, stage and verify the MXC bundle, pre-sign-check the executables and smoke the staged bundle without signing secrets"
+        type: boolean
+        required: true
+        default: false
   pull_request:
     paths:
       - 'deploy/windows/**'
@@ -54,6 +82,23 @@ permissions:
   contents: read
 
 jobs:
+  native-artifacts-rehearsal:
+    # A direct workflow_dispatch rehearsal builds the native Windows payload in
+    # THIS run (the same reusable workflow release-unified calls) so the build
+    # job can execute the MXC stage/verify/pre-sign/smoke contract on the
+    # branch without signing secrets. Release calls never use this job.
+    name: Build native Windows payload (dispatch rehearsal)
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.rehearse_native_bundle == true }}
+    permissions:
+      contents: read
+      actions: read
+      id-token: write
+      attestations: write
+    uses: ./.github/workflows/windows-artifacts.yml
+    with:
+      ref: ${{ inputs.ref || github.ref }}
+      require_runner_image_pin: false
+
   compile-check:
     name: Compile installer (Inno Setup)
     runs-on: windows-latest
@@ -161,8 +206,8 @@ jobs:
 
   build:
     name: Build Windows installer
-    if: ${{ inputs.release_call == true }}
-    needs: [version-parity, compile-check]
+    needs: [version-parity, compile-check, native-artifacts-rehearsal]
+    if: ${{ always() && ((inputs.release_call == true && needs.version-parity.result == 'success') || (github.event_name == 'workflow_dispatch' && inputs.rehearse_native_bundle == true && needs.native-artifacts-rehearsal.result == 'success')) && needs.compile-check.result == 'success' }}
     runs-on: windows-latest
     timeout-minutes: 30
     permissions:
@@ -170,10 +215,11 @@ jobs:
       id-token: write
     env:
       VERSION_NUM: ${{ inputs.version }}
+      REHEARSE_NATIVE_BUNDLE: ${{ github.event_name == 'workflow_dispatch' && inputs.rehearse_native_bundle == true && 'true' || 'false' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ inputs.ref }}
+          ref: ${{ inputs.ref || github.ref }}
           persist-credentials: false
       - name: Install Inno Setup
         run: |
@@ -208,13 +254,13 @@ jobs:
           Installer contract compiled successfully. Native release payload download, signing, attestation, and publication were skipped.
           '@ | Add-Content -Path $env:GITHUB_STEP_SUMMARY
       - name: Download native Windows payload
-        if: ${{ inputs.mode != 'dry-run' }}
+        if: ${{ inputs.mode != 'dry-run' || env.REHEARSE_NATIVE_BUNDLE == 'true' }}
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: windows-native-artifacts
           path: ${{ runner.temp }}\windows-native-artifacts
       - name: Stage native Windows payload
-        if: ${{ inputs.mode != 'dry-run' }}
+        if: ${{ inputs.mode != 'dry-run' || env.REHEARSE_NATIVE_BUNDLE == 'true' }}
         run: |
           $ErrorActionPreference = 'Stop'
           $archive = Join-Path $env:RUNNER_TEMP 'windows-native-artifacts\windows-native-artifacts.zip'
@@ -248,26 +294,38 @@ jobs:
           "BUNDLE_DIR=$staged" | Add-Content -Path $env:GITHUB_ENV
           "LAUNCHER_PATH=$launcherPath" | Add-Content -Path $env:GITHUB_ENV
       - name: Validate the staged launcher and MXC bundle contract
-        if: ${{ inputs.mode != 'dry-run' }}
+        if: ${{ inputs.mode != 'dry-run' || env.REHEARSE_NATIVE_BUNDLE == 'true' }}
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
           & ./scripts/create-windows-launcher.ps1 -Version $env:VERSION_NUM -OutputPath $env:LAUNCHER_PATH -BundleRoot $env:BUNDLE_DIR -RequireBinary
       - name: Stage MXC executables for signing
-        if: ${{ inputs.mode != 'dry-run' }}
+        if: ${{ inputs.mode != 'dry-run' || env.REHEARSE_NATIVE_BUNDLE == 'true' }}
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
           $signDir = Join-Path $env:RUNNER_TEMP 'mxc-signing'
           if (Test-Path -LiteralPath $signDir) { Remove-Item -LiteralPath $signDir -Recurse -Force }
           New-Item -ItemType Directory -Force -Path $signDir | Out-Null
-          # Asset names come from the artefact's build-info.json (which the pin
-          # gates verified), never a repeated literal list.
+          # Asset names and their pre-sign digests come from the artefact's
+          # build-info.json (which the pin gates verified), never a repeated
+          # literal list.
           $mxcInfo = Get-Content -LiteralPath (Join-Path $env:BUNDLE_DIR 'mxc/build-info.json') -Raw | ConvertFrom-Json
-          $mxcExecutables = @($mxcInfo.assets | ForEach-Object { [string]$_.name } | Where-Object { $_ -like '*.exe' })
-          if ($mxcExecutables.Count -eq 0) { throw 'mxc/build-info.json records no .exe assets to sign' }
-          foreach ($name in $mxcExecutables) {
-            Copy-Item -LiteralPath (Join-Path $env:BUNDLE_DIR "mxc\$name") -Destination (Join-Path $signDir $name) -Force
+          $mxcAssets = @($mxcInfo.assets | Where-Object { [string]$_.name -like '*.exe' })
+          if ($mxcAssets.Count -eq 0) { throw 'mxc/build-info.json records no .exe assets to sign' }
+          foreach ($asset in $mxcAssets) {
+            $name = [string]$asset.name
+            $expected = [string]$asset.sha256
+            if ([string]::IsNullOrWhiteSpace($expected)) { throw "mxc/build-info.json records no pre-sign sha256 for ${name}" }
+            $target = Join-Path $signDir $name
+            Copy-Item -LiteralPath (Join-Path $env:BUNDLE_DIR "mxc\$name") -Destination $target -Force
+            # FAR-3318 Major 1: verify each COPIED-OUT binary's SHA-256 against
+            # the pre-sign manifest BEFORE the signer sees it. A binary that
+            # changed after staging is refused here rather than signed.
+            $actual = (Get-FileHash -Algorithm SHA256 -LiteralPath $target).Hash.ToLowerInvariant()
+            if ($actual -ne $expected.ToLowerInvariant()) {
+              throw "MXC binary ${name} sha256 ${actual} does not match the pre-sign manifest ${expected}; refusing to hand it to the signer"
+            }
           }
       - name: Log in to Azure (OIDC)
         if: ${{ inputs.mode != 'dry-run' }}
@@ -306,11 +364,15 @@ jobs:
             Copy-Item -LiteralPath $signed -Destination (Join-Path $mxcDir $name) -Force
           }
           Write-Output "PASS: all $($mxcExecutables.Count) MXC Windows executables carry a valid Authenticode signature in the staged bundle."
+          # FAR-3318 Major 1: pass the VERIFIED signed-asset set explicitly.
+          # Refresh refuses any changed file that is not in this list and
+          # re-verifies each listed asset's Authenticode signature itself.
+          $signedAssets = ($mxcExecutables -join ',')
           # Signing changed the executable bytes: refresh mxc/SHA256SUMS and
           # mxc/build-info.json from the SIGNED bytes (keeping the pre-sign
           # digests and gate evidence) and re-run the full pin contract on the
           # signed tree - a mismatch fails this step.
-          & python scripts/mxc_gates.py refresh-after-sign --pin deploy/mxc/PIN.json --platform windows-x64 --directory $mxcDir --method azure-trusted-signing
+          & python scripts/mxc_gates.py refresh-after-sign --pin deploy/mxc/PIN.json --platform windows-x64 --directory $mxcDir --method azure-trusted-signing --signed-assets $signedAssets
           if ($LASTEXITCODE -ne 0) { throw "Post-sign MXC manifest refresh/verification failed (exit $LASTEXITCODE)" }
           # Regenerate the Windows payload manifest from the refreshed signed
           # build-info and ship it inside the staged bundle.
@@ -331,7 +393,7 @@ jobs:
           Copy-Item -LiteralPath $manifestPath -Destination $payloadManifestPath -Force
           Write-Output 'PASS: post-sign mxc/SHA256SUMS, mxc/build-info.json and manifest.json refreshed and verified against the pin.'
       - name: Re-verify the signed Windows bundle contract
-        if: ${{ inputs.mode != 'dry-run' }}
+        if: ${{ inputs.mode != 'dry-run' || env.REHEARSE_NATIVE_BUNDLE == 'true' }}
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
@@ -357,7 +419,7 @@ jobs:
           if ($gateExit -ne 0) { throw "Signed bundle payload contract gate failed (exit $gateExit): the signed tree does not satisfy the payload/MXC contract." }
           Write-Output 'PASS: the signed bundle satisfies the payload contract and the shared MXC verifier.'
       - name: Smoke the signed bundled MXC executor
-        if: ${{ inputs.mode != 'dry-run' }}
+        if: ${{ inputs.mode != 'dry-run' || env.REHEARSE_NATIVE_BUNDLE == 'true' }}
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Continue'

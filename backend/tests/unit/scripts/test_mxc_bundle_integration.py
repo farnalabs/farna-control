@@ -612,10 +612,26 @@ def test_windows_installer_requires_and_signs_the_mxc_binaries() -> None:
         assert f"mxc\\{name}" not in iss.split("[Setup]")[0]
 
     workflow = yaml.safe_load((REPO_ROOT / ".github" / "workflows" / "windows-installer.yml").read_text(encoding="utf-8"))
-    call_inputs = workflow.get("on", workflow.get(True))["workflow_call"]["inputs"]
+    workflow_any: dict[Any, Any] = workflow
+    triggers = workflow_any.get("on", workflow_any.get(True))
+    call_inputs = triggers["workflow_call"]["inputs"]
     assert "release_call" in call_inputs
-    for job_name in ("version-parity", "build"):
-        assert workflow["jobs"][job_name]["if"] == "${{ inputs.release_call == true }}"
+    dispatch = triggers["workflow_dispatch"]["inputs"]
+    assert {"version", "rc_tag", "ref", "mode", "rehearse_native_bundle"} <= set(dispatch)
+    assert dispatch["rehearse_native_bundle"]["default"] is False
+    assert workflow["jobs"]["version-parity"]["if"] == "${{ inputs.release_call == true }}"
+    build_if = str(workflow["jobs"]["build"]["if"])
+    # The release gate still requires release_call AND the version-parity proof;
+    # the only other way into build is the explicit unsigned dispatch rehearsal.
+    assert "inputs.release_call == true" in build_if
+    assert "needs.version-parity.result == 'success'" in build_if
+    assert "github.event_name == 'workflow_dispatch' && inputs.rehearse_native_bundle == true" in build_if
+    assert "needs.native-artifacts-rehearsal.result == 'success'" in build_if
+    assert "needs.compile-check.result == 'success'" in build_if
+    rehearsal = workflow["jobs"]["native-artifacts-rehearsal"]
+    assert rehearsal["uses"] == "./.github/workflows/windows-artifacts.yml"
+    assert "github.event_name == 'workflow_dispatch' && inputs.rehearse_native_bundle == true" in str(rehearsal["if"])
+    assert rehearsal["with"]["require_runner_image_pin"] is False
     for job_name in ("sign", "attest"):
         assert "inputs.release_call == true" in workflow["jobs"][job_name]["if"]
     release = yaml.safe_load((REPO_ROOT / ".github" / "workflows" / "release-unified.yml").read_text(encoding="utf-8"))
@@ -630,6 +646,14 @@ def test_windows_installer_requires_and_signs_the_mxc_binaries() -> None:
     assert "Install and verify the signed MXC executor binaries" in names
     assert "Re-verify the signed Windows bundle contract" in names
     assert "Smoke the signed bundled MXC executor" in names
+    stage_for_signing = next(step for step in steps if step.get("name") == "Stage MXC executables for signing")
+    # Major 1: each copied-out binary's SHA-256 is verified against the pre-sign
+    # manifest BEFORE it is handed to the signer.
+    assert "Get-FileHash -Algorithm SHA256" in stage_for_signing["run"]
+    assert "Get-FileHash -Algorithm SHA256 -LiteralPath $target" in stage_for_signing["run"]
+    assert "does not match the pre-sign manifest" in stage_for_signing["run"]
+    assert "refusing to hand it to the signer" in stage_for_signing["run"]
+    assert names.index("Stage MXC executables for signing") < names.index("Sign MXC executor binaries with Azure Trusted Signing")
     sign_step = next(step for step in steps if step.get("name") == "Sign MXC executor binaries with Azure Trusted Signing")
     assert str(sign_step.get("uses", "")).startswith("Azure/trusted-signing-action@")
     assert sign_step["with"]["files-folder"] == r"${{ runner.temp }}\\mxc-signing"
@@ -637,8 +661,11 @@ def test_windows_installer_requires_and_signs_the_mxc_binaries() -> None:
     assert "Get-AuthenticodeSignature" in install_step["run"]
     assert "Status -ne 'Valid'" in install_step["run"]
     # Signed bytes change: manifests are refreshed from the signed tree and
-    # verified there, and the payload manifest is regenerated.
+    # verified there, the verified signed-asset set is passed explicitly, and
+    # the payload manifest is regenerated.
     assert "refresh-after-sign" in install_step["run"]
+    assert "--signed-assets $signedAssets" in install_step["run"]
+    assert "$signedAssets = ($mxcExecutables -join ',')" in install_step["run"]
     assert "manifest.json" in install_step["run"]
     assert "winhttp-proxy-shim.exe" not in install_step["run"]
     assert names.index("Stage MXC executables for signing") < names.index("Compile Windows installer")
@@ -647,6 +674,14 @@ def test_windows_installer_requires_and_signs_the_mxc_binaries() -> None:
     assert "-MxcSource (Join-Path $payload 'mxc')" in stage_step["run"]
     assert "payloadManifest.mxc" in stage_step["run"]
     assert "Validate the staged launcher and MXC bundle contract" in names
+    # The dispatch rehearsal runs the staging/verify/smoke steps; signing-only
+    # steps stay gated on a real (non-dry-run) build.
+    for name in ("Download native Windows payload", "Stage native Windows payload", "Validate the staged launcher and MXC bundle contract", "Stage MXC executables for signing", "Re-verify the signed Windows bundle contract", "Smoke the signed bundled MXC executor"):
+        step_if = next(step for step in steps if step.get("name") == name)["if"]
+        assert step_if == "${{ inputs.mode != 'dry-run' || env.REHEARSE_NATIVE_BUNDLE == 'true' }}", name
+    for name in ("Install and verify the signed MXC executor binaries", "Compile Windows installer"):
+        step_if = next(step for step in steps if step.get("name") == name)["if"]
+        assert step_if == "${{ inputs.mode != 'dry-run' }}", name
     for step in steps:
         assert "--allow-unsupported" not in str(step.get("run", ""))
 
@@ -675,15 +710,34 @@ def test_bundle_workflows_call_the_reusable_mxc_build_and_shared_helpers() -> No
     macos_workflow = yaml.safe_load(macos_text)
     assert macos_workflow["jobs"]["mxc"]["uses"] == "./.github/workflows/mxc-build.yml"
     assert "mxc_platform" in macos_workflow["jobs"]["normalize-inputs"]["outputs"]
-    macos_run = "\n".join(str(step.get("run", "")) for step in macos_workflow["jobs"]["build"]["steps"])
+    macos_build_steps = macos_workflow["jobs"]["build"]["steps"]
+    build_tools_step = next(step for step in macos_build_steps if step.get("name") == "Install build tools")
+    # Major 2: the contract-only dry-run runs shellcheck in "Validate workflow
+    # contract" (run 49947585106 died `shellcheck: command not found`), so the
+    # tool-install step must not be gated on the native build.
+    assert "if" not in build_tools_step or not str(build_tools_step["if"]).strip()
+    macos_step_names = [step.get("name") for step in macos_build_steps]
+    assert macos_step_names.index("Install build tools") < macos_step_names.index("Validate workflow contract")
+    assert "shellcheck scripts/macos/build-native-bundle.sh" in next(step["run"] for step in macos_build_steps if step.get("name") == "Validate workflow contract")
+    macos_run = "\n".join(str(step.get("run", "")) for step in macos_build_steps)
     assert "scripts/mxc_bundle_smoke.py" in macos_run
     assert "mxc-artefact/$MXC_PLATFORM" in macos_run
-    # FAR-3318: signed Mach-O bytes are refreshed after signing, then the app
-    # seal is re-applied (shallow) and verified deep-strict.
-    assert "scripts/mxc_gates.py refresh-after-sign" in macos_run
-    assert macos_run.index("app_codesign codesign_with_timestamp_retry") < macos_run.index("mxc_post_sign_refresh")
-    assert macos_run.index("mxc_post_sign_refresh") < macos_run.index("app_codesign_reseal")
-    assert macos_run.index("app_codesign_reseal") < macos_run.index("app_codesign_verify")
+    # FAR-3318 Major 1: the pre-sign manifest is verified BEFORE any binary is
+    # handed to codesign; each signed MXC asset is verified with
+    # `codesign --verify --strict`, the verified unit list is passed explicitly
+    # to refresh, and only then are the manifests refreshed and the app resealed.
+    signing_run = next(str(step.get("run", "")) for step in macos_build_steps if step.get("name") == "Sign, notarize and smoke-test native installer")
+    assert "run_pre_smoke mxc_pre_sign_verify python3 scripts/mxc_bundle_stage.py verify" in signing_run
+    assert signing_run.index("mxc_pre_sign_verify") < signing_run.index("run_pre_smoke nested_binary_discovery")
+    assert signing_run.index("mxc_pre_sign_verify") < signing_run.index("nested_binary_${binary_index}")
+    assert "MXC_SIGNED_ASSETS=" in signing_run
+    assert 'codesign --verify --strict --verbose=2 "$MXC_SIGNED_DIR/$mxc_asset"' in signing_run
+    assert signing_run.index("mxc_signed_verify_") < signing_run.index("mxc_post_sign_refresh")
+    assert '--signed-assets "$MXC_SIGNED_ASSETS"' in signing_run
+    assert "scripts/mxc_gates.py refresh-after-sign" in signing_run
+    assert signing_run.index("app_codesign codesign_with_timestamp_retry") < signing_run.index("mxc_post_sign_refresh")
+    assert signing_run.index("mxc_post_sign_refresh") < signing_run.index("app_codesign_reseal")
+    assert signing_run.index("app_codesign_reseal") < signing_run.index("app_codesign_verify")
 
     windows_workflow = yaml.safe_load((REPO_ROOT / ".github" / "workflows" / "windows-artifacts.yml").read_text(encoding="utf-8"))
     assert windows_workflow["jobs"]["mxc"]["uses"] == "./.github/workflows/mxc-build.yml"
@@ -880,8 +934,18 @@ def test_stage_records_the_true_build_source_commit_and_ref(tmp_path: Path) -> N
     }
 
 
+def _load_gates_module() -> Any:
+    loader = SourceFileLoader("mxc_gates_refresh_test_module", str(GATES_SCRIPT))
+    module = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
+    loader.exec_module(module)
+    return module
+
+
 def test_refresh_after_sign_records_both_digest_sets_and_reverifies(tmp_path: Path) -> None:
-    platform = _platform("linux-x64")
+    """A legitimate signing transformation (bytes change + proof via the seam) refreshes."""
+    gates = _load_gates_module()
+    pin = gates.load_pin(SHIPPED_PIN_PATH)
+    platform = gates.platform_by_id(pin, "linux-x64")
     artefact = _stage_artefact(tmp_path, "linux-x64")
     manifest_before = json.loads((artefact / "build-info.json").read_text(encoding="utf-8"))
     pre_sign = {record["name"]: record["sha256"] for record in manifest_before["assets"]}
@@ -889,24 +953,24 @@ def test_refresh_after_sign_records_both_digest_sets_and_reverifies(tmp_path: Pa
     signed_bytes = executor.read_bytes() + b"SIGNED-BYTES"
     executor.write_bytes(signed_bytes)
 
-    result = _run_script(
-        GATES_SCRIPT,
-        "refresh-after-sign",
-        "--pin",
-        str(SHIPPED_PIN_PATH),
-        "--platform",
-        "linux-x64",
-        "--directory",
-        str(artefact),
-        "--method",
-        "test-signing",
-    )
-    assert result.returncode == 0, result.stderr
-    assert "pre-sign" in result.stdout
+    proof_calls: list[tuple[str, str]] = []
 
-    manifest = json.loads((artefact / "build-info.json").read_text(encoding="utf-8"))
+    def simulated_signing_proof(path: Path, method: str) -> list[str]:
+        proof_calls.append((path.name, method))
+        return []
+
+    manifest = gates.refresh_platform_directory(
+        pin,
+        platform,
+        artefact,
+        method="macos-codesign",
+        signed_assets=[platform["executor"]],
+        proof_verifier=simulated_signing_proof,
+    )
+    assert proof_calls == [(platform["executor"], "macos-codesign")]
     signing = manifest["signing"]
-    assert signing["method"] == "test-signing"
+    assert signing["method"] == "macos-codesign"
+    assert signing["signed_assets"] == [platform["executor"]]
     assert signing["post_sign_verified"] is True
     assert signing["pre_sign_sha256"][platform["executor"]] == pre_sign[platform["executor"]]
     assert signing["signed_sha256"][platform["executor"]] == hashlib.sha256(signed_bytes).hexdigest()
@@ -915,6 +979,12 @@ def test_refresh_after_sign_records_both_digest_sets_and_reverifies(tmp_path: Pa
     assert record["pre_sign_sha256"] == pre_sign[platform["executor"]]
     sums = (artefact / "SHA256SUMS").read_text(encoding="utf-8")
     assert f"{hashlib.sha256(signed_bytes).hexdigest()}  {platform['executor']}" in sums
+    # Non-signed assets kept their pre-sign digest and are not claimed as signed.
+    other = next(name for name in platform["assets"] if name != platform["executor"])
+    other_record = next(entry for entry in manifest["assets"] if entry["name"] == other)
+    assert other_record["sha256"] == pre_sign[other]
+    assert other_record["pre_sign_sha256"] == pre_sign[other]
+    assert other not in signing["signed_assets"]
     # The pre-sign gate evidence is preserved.
     assert manifest["gates"] == manifest_before["gates"]
 
@@ -947,9 +1017,144 @@ def test_refresh_after_sign_refuses_a_pre_sign_manifest_mismatch(tmp_path: Path)
         "linux-x64",
         "--directory",
         str(artefact),
+        "--signed-assets",
+        "lxc-exec",
     )
     assert result.returncode == 1
     assert "does not match" in result.stderr
+
+
+def test_refresh_after_sign_refuses_a_changed_non_signed_file(tmp_path: Path) -> None:
+    """Tampering a non-signed file (LICENSE) after staging must FAIL, never be re-digested."""
+    artefact = _stage_artefact(tmp_path, "linux-x64")
+    executor = artefact / "lxc-exec"
+    executor.write_bytes(executor.read_bytes() + b"SIGNED-BYTES")
+    licence = artefact / "LICENSE"
+    licence.write_bytes(licence.read_bytes() + b"tampered")
+    sums_before = (artefact / "SHA256SUMS").read_text(encoding="utf-8")
+    info_before = (artefact / "build-info.json").read_text(encoding="utf-8")
+
+    result = _run_script(
+        GATES_SCRIPT,
+        "refresh-after-sign",
+        "--pin",
+        str(SHIPPED_PIN_PATH),
+        "--platform",
+        "linux-x64",
+        "--directory",
+        str(artefact),
+        "--method",
+        "macos-codesign",
+        "--signed-assets",
+        "lxc-exec",
+    )
+    assert result.returncode == 1
+    assert "LICENSE" in result.stderr
+    assert "not a declared signed asset" in result.stderr
+    # Nothing was rewritten: the tampered digest was not laundered into either manifest.
+    assert (artefact / "SHA256SUMS").read_text(encoding="utf-8") == sums_before
+    assert (artefact / "build-info.json").read_text(encoding="utf-8") == info_before
+
+
+def test_refresh_after_sign_refuses_a_changed_signed_asset_without_proof(tmp_path: Path) -> None:
+    """Changing a declared signed asset without a valid signature proof fails."""
+    artefact = _stage_artefact(tmp_path, "windows-x64")
+    executor = artefact / "wxc-exec.exe"
+    executor.write_bytes(executor.read_bytes() + b"UNSIGNED-TAMPER")
+    result = _run_script(
+        GATES_SCRIPT,
+        "refresh-after-sign",
+        "--pin",
+        str(SHIPPED_PIN_PATH),
+        "--platform",
+        "windows-x64",
+        "--directory",
+        str(artefact),
+        "--method",
+        "azure-trusted-signing",
+        "--signed-assets",
+        "wxc-exec.exe",
+    )
+    assert result.returncode == 1
+    assert "wxc-exec.exe" in result.stderr
+    assert "signature" in result.stderr.lower()
+
+
+def test_refresh_after_sign_refuses_an_unknown_signing_method(tmp_path: Path) -> None:
+    """A signing method with no verifier fails closed instead of trusting the claim."""
+    artefact = _stage_artefact(tmp_path, "linux-x64")
+    executor = artefact / "lxc-exec"
+    executor.write_bytes(executor.read_bytes() + b"UNCHANGED-PROOF-CLAIM")
+    result = _run_script(
+        GATES_SCRIPT,
+        "refresh-after-sign",
+        "--pin",
+        str(SHIPPED_PIN_PATH),
+        "--platform",
+        "linux-x64",
+        "--directory",
+        str(artefact),
+        "--method",
+        "test-signing",
+        "--signed-assets",
+        "lxc-exec",
+    )
+    assert result.returncode == 1
+    assert "no signature verifier" in result.stderr
+
+
+def test_refresh_after_sign_refuses_a_rejected_proof_without_rewriting(tmp_path: Path) -> None:
+    """A rejected proof leaves both manifests byte-identical (no rewrite happened)."""
+    gates = _load_gates_module()
+    pin = gates.load_pin(SHIPPED_PIN_PATH)
+    platform = gates.platform_by_id(pin, "linux-x64")
+    artefact = _stage_artefact(tmp_path, "linux-x64")
+    executor = artefact / platform["executor"]
+    executor.write_bytes(executor.read_bytes() + b"TAMPERED")
+    sums_before = (artefact / "SHA256SUMS").read_bytes()
+    info_before = (artefact / "build-info.json").read_bytes()
+
+    def reject(path: Path, method: str) -> list[str]:
+        return [f"{path}: simulated signature proof rejected for {method}"]
+
+    with pytest.raises(gates.GateFailedError) as failure:
+        gates.refresh_platform_directory(
+            pin,
+            platform,
+            artefact,
+            method="macos-codesign",
+            signed_assets=[platform["executor"]],
+            proof_verifier=reject,
+        )
+    assert "simulated signature proof rejected" in str(failure.value)
+    assert (artefact / "SHA256SUMS").read_bytes() == sums_before
+    assert (artefact / "build-info.json").read_bytes() == info_before
+
+
+def test_refresh_after_sign_refuses_a_tampered_manifest_digest(tmp_path: Path) -> None:
+    """A manifest asset digest that no longer matches SHA256SUMS is a pre-sign mismatch."""
+    artefact = _stage_artefact(tmp_path, "linux-x64")
+    manifest_path = artefact / "build-info.json"
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    record = next(entry for entry in manifest["assets"] if entry["name"] == "lxc-exec")
+    record["sha256"] = "0" * 64
+    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+    result = _run_script(
+        GATES_SCRIPT,
+        "refresh-after-sign",
+        "--pin",
+        str(SHIPPED_PIN_PATH),
+        "--platform",
+        "linux-x64",
+        "--directory",
+        str(artefact),
+        "--method",
+        "macos-codesign",
+        "--signed-assets",
+        "lxc-exec",
+    )
+    assert result.returncode == 1
+    assert "does not match the manifest record" in result.stderr
 
 
 def test_is_macho_file_accepts_thin_and_fat_headers_and_rejects_elf(tmp_path: Path) -> None:

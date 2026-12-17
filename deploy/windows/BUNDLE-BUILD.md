@@ -195,13 +195,19 @@ script keeps only a minimal compile-time existence guard (`mxc/build-info.json`)
 **Signing (release only, Azure Trusted Signing).** `windows-installer.yml`'
 build job signs the `.exe` assets recorded in `mxc/build-info.json` (derived
 from the pin, not a hardcoded list) with the existing Azure Trusted Signing
-account/profile BEFORE compiling the Inno installer, verifies each Authenticode
-signature with `Get-AuthenticodeSignature`, then runs
-`scripts/mxc_gates.py refresh-after-sign` on the signed tree. That recomputes
-`mxc/SHA256SUMS` and `mxc/build-info.json` from the SIGNED bytes while keeping
-the pre-sign digests (`pre_sign_sha256`) and the pre-sign gate evidence, sets
-the `signing` block with `post_sign_verified: true` after re-running the full
-pin contract, and regenerates the payload `manifest.json` from the refreshed
+account/profile BEFORE compiling the Inno installer. The staging step verifies
+each copied-out binary's SHA-256 against the pre-sign manifest and refuses to
+hand a mismatching binary to the signer. After signing it verifies each
+Authenticode signature with `Get-AuthenticodeSignature`, then runs
+`scripts/mxc_gates.py refresh-after-sign --signed-assets <the verified signed
+assets>` on the signed tree. Refresh hashes every on-disk file against the
+prior manifest first (a changed non-signed file fails), re-verifies each
+declared signed asset's Authenticode signature, recomputes `mxc/SHA256SUMS` and
+`mxc/build-info.json` from the SIGNED bytes while keeping
+the pre-sign digests (`pre_sign_sha256`) and the pre-sign gate evidence, records
+the explicit `signed_assets` and both digest sets in the `signing` block with
+`post_sign_verified: true` after re-running the full pin contract, and
+regenerates the payload `manifest.json` from the refreshed
 build-info (shipped in the staged bundle). The signed tree is then re-checked by
 the payload contract gate + MXC verifier and smoke-tested (resolver, probe JSON
 with `tier`, and a real sandboxed `cmd.exe` command; no unsupported downgrade).

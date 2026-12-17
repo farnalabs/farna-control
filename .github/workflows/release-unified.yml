@@ -4404,11 +4404,14 @@ jobs:
     # FAR-2745 (M3): a resume never builds - see windows-native-artifacts.
     if: (inputs.mode == 'cut' || inputs.mode == 'recut') && inputs.include_windows && inputs.resume != true
     # The reusable workflow declares OIDC and attestation permissions for its
-    # non-dry-run signing/attestation jobs. Permissions cannot be elevated
+    # non-dry-run signing/attestation jobs, and actions: read for its
+    # native-artifacts-rehearsal job (which calls windows-artifacts.yml, whose
+    # mxc-build job reads actions). Permissions cannot be elevated
     # across a reusable-workflow boundary, so grant the caller the maximum
     # permissions the called workflow can request.
     permissions:
       contents: read
+      actions: read
       id-token: write
       attestations: write
     uses: ./.github/workflows/windows-installer.yml

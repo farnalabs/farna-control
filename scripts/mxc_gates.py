@@ -59,7 +59,9 @@ import json
 import os
 import re
 import shutil
+import subprocess
 import sys
+from collections.abc import Callable, Iterable
 from pathlib import Path
 from typing import Any
 
@@ -934,7 +936,7 @@ def _verify_manifest_files(manifest: dict[str, Any], manifest_path: Path, pin: d
     if not isinstance(entries, list):
         failures.append(f"{manifest_path}: no notices list")
         entries = []
-    recorded = {entry.get("file"): entry for entry in entries if isinstance(entry, dict)}
+    recorded = {str(entry.get("file")): entry for entry in entries if isinstance(entry, dict) and isinstance(entry.get("file"), str)}
     for notice in pin["notice_files"]:
         failures.extend(_verify_notice(notice, recorded, manifest_path, directory))
     extra = sorted(set(recorded) - {Path(notice).name for notice in pin["notice_files"]})
@@ -1106,36 +1108,187 @@ def verify_platform_directory(pin: dict[str, Any], platform: dict[str, Any], dir
     return _verify_one_dir(pin, platform, directory)
 
 
+# --------------------------------------------------------------------------
+# post-sign proof and refresh
+# --------------------------------------------------------------------------
+
+#: The signing methods whose signatures this gate can actually verify. A method
+#: with no verifier fails closed: an unverifiable claim that a binary was signed
+#: is exactly what would launder tampered bytes into the refreshed manifest.
+_SIGNING_METHOD_PROOF: dict[str, str] = {
+    "azure-trusted-signing": "authenticode",
+    "windows-authenticode": "authenticode",
+    "macos-codesign": "codesign",
+}
+
+
+def _verify_authenticode_signature(path: Path) -> list[str]:
+    """Require a valid Authenticode signature on *path* via Get-AuthenticodeSignature."""
+    shell = shutil.which("powershell") or shutil.which("pwsh")
+    if shell is None:
+        return [f"{path}: no valid signature proof: PowerShell (Get-AuthenticodeSignature) is not available"]
+    script = "$sig = Get-AuthenticodeSignature -LiteralPath $env:MXC_VERIFY_SIGNATURE_PATH; if ($sig.Status -ne 'Valid' -or $null -eq $sig.SignerCertificate) { [Console]::Error.WriteLine('Authenticode status=' + $sig.Status); exit 1 }"
+    try:
+        result = subprocess.run(
+            [shell, "-NoProfile", "-NonInteractive", "-Command", script],
+            capture_output=True,
+            text=True,
+            timeout=120,
+            check=False,
+            env={**os.environ, "MXC_VERIFY_SIGNATURE_PATH": str(path)},
+        )
+    except (OSError, subprocess.TimeoutExpired) as error:
+        return [f"{path}: Authenticode signature verification could not run: {error}"]
+    if result.returncode != 0:
+        detail = " ".join((result.stderr or result.stdout or "").split())[:300]
+        return [f"{path}: no valid Authenticode signature (verifier exit {result.returncode}: {detail or 'no detail'})"]
+    return []
+
+
+def _verify_codesign_signature(path: Path) -> list[str]:
+    """Require a valid codesign signature on *path* via ``codesign --verify --strict``."""
+    codesign = shutil.which("codesign")
+    if codesign is None:
+        return [f"{path}: no valid signature proof: codesign is not available"]
+    try:
+        result = subprocess.run(
+            [codesign, "--verify", "--strict", "--verbose=2", str(path)],
+            capture_output=True,
+            text=True,
+            timeout=120,
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired) as error:
+        return [f"{path}: codesign signature verification could not run: {error}"]
+    if result.returncode != 0:
+        detail = " ".join((result.stderr or result.stdout or "").split())[:300]
+        return [f"{path}: no valid codesign signature (codesign --verify --strict exit {result.returncode}: {detail or 'no detail'})"]
+    return []
+
+
+def verify_signed_asset_proof(path: Path, method: str) -> list[str]:
+    """Return why *path* lacks a valid signature for *method* ([] means proven).
+
+    The production path runs the real platform verifier. Tests simulate a
+    legitimate signing operation by injecting a proof verifier through
+    :func:`refresh_platform_directory`'s ``proof_verifier`` seam; an unknown
+    signing method or a missing verifier fails closed and never passes.
+    """
+    kind = _SIGNING_METHOD_PROOF.get(method)
+    if kind == "authenticode":
+        return _verify_authenticode_signature(path)
+    if kind == "codesign":
+        return _verify_codesign_signature(path)
+    return [f"{path}: signing method {method!r} has no signature verifier, so a signed asset cannot be proven"]
+
+
+def _manifest_file_digests(manifest: dict[str, Any], manifest_path: Path) -> tuple[dict[str, str], list[str]]:
+    """Every file digest the prior manifest records, keyed by relative name."""
+    failures: list[str] = []
+    records: dict[str, str] = {}
+
+    def record_file(name: Any, digest: Any, label: str) -> None:
+        if not isinstance(name, str) or not name:
+            failures.append(f"{manifest_path}: {label} has no file name")
+            return
+        if not isinstance(digest, str) or not digest:
+            failures.append(f"{manifest_path}: {label} for {name!r} has no sha256 digest")
+            return
+        if name in records and records[name] != digest:
+            failures.append(f"{manifest_path}: conflicting sha256 records for {name!r}")
+            return
+        records[name] = digest
+
+    for entry in manifest.get("assets") or []:
+        if isinstance(entry, dict):
+            record_file(entry.get("name"), entry.get("sha256"), "asset record")
+        else:
+            failures.append(f"{manifest_path}: malformed asset record {entry!r}")
+    licence = manifest.get("licence")
+    if isinstance(licence, dict):
+        record_file(licence.get("file"), licence.get("sha256"), "licence record")
+    else:
+        failures.append(f"{manifest_path}: no licence record")
+    for key in ("notices", "provider_defs"):
+        entries = manifest.get(key)
+        if not isinstance(entries, list):
+            failures.append(f"{manifest_path}: no {key} list")
+            continue
+        for entry in entries:
+            if isinstance(entry, dict):
+                record_file(entry.get("file"), entry.get("sha256"), f"{key} record")
+            else:
+                failures.append(f"{manifest_path}: malformed {key} entry {entry!r}")
+    return records, failures
+
+
+def _refresh_expected_files(pin: dict[str, Any], platform: dict[str, Any], manifest: dict[str, Any]) -> set[str]:
+    """The exact file set a staged (or refreshed) MXC artefact directory holds."""
+    names = set(platform["assets"]) | {"LICENSE", "SHA256SUMS", _BUILD_INFO_NAME}
+    names.update(Path(notice).name for notice in pin["notice_files"])
+    for entry in manifest.get("provider_defs") or []:
+        if isinstance(entry, dict) and isinstance(entry.get("file"), str) and entry["file"]:
+            names.add(entry["file"])
+    return names
+
+
+def _split_asset_names(value: str) -> list[str]:
+    return [token for token in value.replace(",", " ").split() if token]
+
+
 def refresh_platform_directory(
     pin: dict[str, Any],
     platform: dict[str, Any],
     directory: Path,
     *,
     method: str,
+    signed_assets: Iterable[str],
+    proof_verifier: Callable[[Path, str], list[str]] | None = None,
 ) -> dict[str, Any]:
     """Refresh SHA256SUMS + build-info.json after code signing changed asset bytes.
 
-    Signing (macOS ``codesign``, Windows Azure Trusted Signing) mutates the
-    Mach-O / PE bytes AFTER staging generated the manifests, so the shipped
-    manifests must be recomputed from the signed bytes. This keeps the pre-sign
-    gate evidence and both digest sets: each asset record's ``sha256`` is the
-    signed digest and ``pre_sign_sha256`` the digest the gates verified before
-    signing; the top-level ``signing`` block records the method and both maps
-    and is flipped to ``post_sign_verified`` only after the full
-    :func:`verify_platform_directory` contract passes on the signed tree.
+    Laundering-by-rewrite is impossible: every on-disk file is hashed against
+    the prior manifest BEFORE anything is rewritten, and any file that is not a
+    declared signed asset must still match it exactly (so a changed non-signed
+    asset fails). Each declared signed asset must carry a valid signature for
+    *method*, proven through *proof_verifier* (default
+    :func:`verify_signed_asset_proof`: Windows Authenticode via
+    Get-AuthenticodeSignature, macOS ``codesign --verify --strict``) - the proof
+    is what binds a byte change to an actual signing operation. ``signed_assets``
+    is the explicit list of assets the caller signed and must be a subset of the
+    pin's platform assets; every other changed file is refused.
 
-    Raises :class:`GateFailedError` on any failure (nothing is written until
-    the pre-sign manifest and file set are proven self-consistent).
+    Both digest sets are recorded: each asset record carries ``sha256`` (the
+    post-sign digest) and ``pre_sign_sha256`` (from the verified prior manifest),
+    and the top-level ``signing`` block records the method, the explicit
+    ``signed_assets``, both digest maps, and ``post_sign_verified`` (flipped to
+    true only after :func:`verify_platform_directory` and the exact-file-set
+    check pass on the refreshed tree).
+
+    Raises :class:`GateFailedError` on any failure; nothing is written until
+    the prior manifest, file set and signature proofs are all verified.
     """
-    failures: list[str] = []
     if not directory.is_dir():
         raise PinError(f"artefact directory {directory} does not exist")
+    failures: list[str] = []
     failures.extend(_tree_entry_problems(directory))
     manifest, load_failures = _load_manifest(directory)
     if manifest is None:
-        raise GateFailedError(load_failures)
+        raise GateFailedError([*failures, *load_failures])
     manifest_path = directory / _BUILD_INFO_NAME
     failures.extend(_verify_manifest_identity(pin, platform, manifest, manifest_path))
+
+    signed = list(dict.fromkeys(signed_assets))
+    known_assets = set(platform["assets"])
+    if not signed:
+        failures.append("no signed assets were declared: refresh-after-sign requires the explicit list of assets that were signed")
+    unknown_signed = sorted(set(signed) - known_assets)
+    if unknown_signed:
+        failures.append(f"signed asset list names {', '.join(unknown_signed)}, which is not a pin asset for {platform['id']} (only pinned platform assets can be refreshed as signed)")
+
+    manifest_digests, record_failures = _manifest_file_digests(manifest, manifest_path)
+    failures.extend(record_failures)
+
     sums_path = directory / "SHA256SUMS"
     if not sums_path.is_file():
         raise GateFailedError([*failures, f"{directory}: SHA256SUMS is missing"])
@@ -1153,9 +1306,21 @@ def refresh_platform_directory(
         if problem is not None:
             failures.append(f"{sums_path}: unsafe path {name!r} ({problem})")
             continue
+        if name in prior_sums:
+            failures.append(f"{sums_path}: duplicate entry for {name!r}")
+            continue
         prior_sums[name] = digest
         sums_order.append(name)
-    recorded_assets = {record.get("name"): record for record in manifest.get("assets") or [] if isinstance(record, dict) and isinstance(record.get("name"), str)}
+
+    expected_files = _refresh_expected_files(pin, platform, manifest)
+    expected_sums_names = expected_files - {_BUILD_INFO_NAME, "SHA256SUMS"}
+    actual_files = {path.relative_to(directory).as_posix() for path in directory.rglob("*") if path.is_file() or path.is_symlink()}
+    failures.extend(f"{directory}: unexpected file {name!r} is not covered by SHA256SUMS" for name in sorted(actual_files - expected_files))
+    failures.extend(f"{directory}: expected file {name!r} is missing before signing refresh" for name in sorted(expected_files - actual_files))
+    failures.extend(f"{sums_path}: unexpected SHA256SUMS entry {name!r}" for name in sorted(set(sums_order) - expected_sums_names))
+    failures.extend(f"{sums_path}: does not cover {name!r}" for name in sorted(expected_sums_names - set(sums_order)))
+
+    recorded_assets = {entry.get("name"): entry for entry in manifest.get("assets") or [] if isinstance(entry, dict) and isinstance(entry.get("name"), str)}
     for asset in platform["assets"]:
         record = recorded_assets.get(asset)
         if record is None:
@@ -1163,48 +1328,74 @@ def refresh_platform_directory(
             continue
         if prior_sums.get(asset) != record.get("sha256"):
             failures.append(f"{sums_path}: pre-sign digest for {asset!r} does not match the manifest record")
-    expected_files = set(sums_order) | set(platform["assets"]) | {"SHA256SUMS", _BUILD_INFO_NAME}
-    actual_files = {path.relative_to(directory).as_posix() for path in directory.rglob("*") if path.is_file() or path.is_symlink()}
-    failures.extend(f"{directory}: unexpected file {name!r} is not covered by SHA256SUMS" for name in sorted(actual_files - expected_files))
-    failures.extend(f"{directory}: expected file {name!r} is missing before signing refresh" for name in sorted(expected_files - actual_files))
+
+    for name in sorted(expected_sums_names):
+        recorded = manifest_digests.get(name)
+        if recorded is None:
+            failures.append(f"{manifest_path}: no digest record for {name!r}; the prior manifest cannot vouch for it")
+            continue
+        if prior_sums.get(name) != recorded:
+            failures.append(f"{sums_path}: pre-sign digest for {name!r} does not match the manifest record")
+            continue
+        path = directory / name
+        if path.is_symlink() or not path.is_file():
+            failures.append(f"{directory}: expected file {name!r} is missing or not a regular file")
+            continue
+        actual = _sha256(path)
+        if name in signed:
+            # A declared signed asset legitimately changes bytes at signing;
+            # the proof verifier below must substantiate it before any rewrite.
+            continue
+        if actual != recorded:
+            failures.append(f"{path}: changed on disk after staging (sha256 {actual}) and is not a declared signed asset (prior manifest {recorded})")
+
     if failures:
         raise GateFailedError(failures)
 
-    signing = manifest.get("signing") if isinstance(manifest.get("signing"), dict) else {}
+    proof = proof_verifier if proof_verifier is not None else verify_signed_asset_proof
+    proof_failures: list[str] = []
+    for asset in signed:
+        proof_failures.extend(proof(directory / asset, method))
+    if proof_failures:
+        raise GateFailedError(proof_failures)
+
+    existing_signing = manifest.get("signing")
+    signing = existing_signing if isinstance(existing_signing, dict) else {}
     pre_sign: dict[str, str] = {}
-    signed: dict[str, str] = {}
+    signed_digests: dict[str, str] = {}
     for asset in platform["assets"]:
         record = recorded_assets[asset]
         path = directory / asset
         actual = _sha256(path)
         prior = record.get("pre_sign_sha256") if isinstance(record.get("pre_sign_sha256"), str) else record.get("sha256")
         pre_sign[asset] = str(prior)
-        signed[asset] = actual
+        signed_digests[asset] = actual
         record["pre_sign_sha256"] = pre_sign[asset]
         record["sha256"] = actual
         record["size"] = path.stat().st_size
-    for line_name in sums_order:
-        digest = _sha256(directory / line_name)
-        if line_name in recorded_assets:
-            recorded_assets[line_name]["sha256"] = digest
+    updated_sums: dict[str, str] = {}
+    for name in sums_order:
+        digest = _sha256(directory / name)
+        updated_sums[name] = digest
+        if name in recorded_assets:
+            recorded_assets[name]["sha256"] = digest
         licence = manifest.get("licence")
-        if isinstance(licence, dict) and licence.get("file") == line_name:
+        if isinstance(licence, dict) and licence.get("file") == name:
             licence["sha256"] = digest
-            licence["size"] = (directory / line_name).stat().st_size
+            licence["size"] = (directory / name).stat().st_size
         for key in ("notices", "provider_defs"):
             for entry in manifest.get(key) or []:
-                if isinstance(entry, dict) and entry.get("file") == line_name:
+                if isinstance(entry, dict) and entry.get("file") == name:
                     entry["sha256"] = digest
-                    entry["size"] = (directory / line_name).stat().st_size
-        prior_sums[line_name] = digest
-    sums = "".join(f"{prior_sums[name]}  {name}\n" for name in sums_order)
+                    entry["size"] = (directory / name).stat().st_size
+    sums = "".join(f"{updated_sums[name]}  {name}\n" for name in sums_order)
     sums_path.write_text(sums, encoding="utf-8", newline="\n")
     signing.update(
         {
             "method": method,
-            "signed_assets": list(platform["assets"]),
+            "signed_assets": signed,
             "pre_sign_sha256": pre_sign,
-            "signed_sha256": signed,
+            "signed_sha256": signed_digests,
             "post_sign_verified": False,
         }
     )
@@ -1212,6 +1403,9 @@ def refresh_platform_directory(
     manifest_path.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8", newline="\n")
 
     post_failures = _verify_one_dir(pin, platform, directory)
+    refreshed_files = {path.relative_to(directory).as_posix() for path in directory.rglob("*") if path.is_file() or path.is_symlink()}
+    post_failures.extend(f"{directory}: unexpected file {name!r} after signing refresh" for name in sorted(refreshed_files - expected_files))
+    post_failures.extend(f"{directory}: expected file {name!r} is missing after signing refresh" for name in sorted(expected_files - refreshed_files))
     if post_failures:
         raise GateFailedError(post_failures)
     signing["post_sign_verified"] = True
@@ -1223,14 +1417,21 @@ def cmd_refresh_after_sign(args: argparse.Namespace) -> int:
     pin = load_pin(Path(args.pin))
     platform = platform_by_id(pin, args.platform)
     directory = Path(args.directory)
+    signed_assets = _split_asset_names(args.signed_assets)
     try:
-        manifest = refresh_platform_directory(pin, platform, directory, method=args.method)
+        manifest = refresh_platform_directory(
+            pin,
+            platform,
+            directory,
+            method=args.method,
+            signed_assets=signed_assets,
+        )
     except GateFailedError as failure:
         _emit(failure.failures, f"post-sign {args.platform}")
         return EXIT_GATE_FAILED
     signing = manifest["signing"]
-    print(f"post-sign manifests refreshed for {platform['id']} ({args.method}); verify contract passed on the signed tree")
-    for name in sorted(signing["pre_sign_sha256"]):
+    print(f"post-sign manifests refreshed for {platform['id']} ({args.method}); proved signed assets: {', '.join(signing['signed_assets'])}")
+    for name in sorted(str(key) for key in signing["pre_sign_sha256"]):
         print(f"  {name}: pre-sign {signing['pre_sign_sha256'][name]} -> signed {signing['signed_sha256'][name]}")
     return EXIT_OK
 
@@ -1399,11 +1600,16 @@ def build_parser() -> argparse.ArgumentParser:
     refresh = subparsers.add_parser(
         "refresh-after-sign",
         parents=[common],
-        help="refresh SHA256SUMS/build-info.json after signing changed asset bytes, then re-verify the signed tree",
+        help="refresh SHA256SUMS/build-info.json after signing changed the explicitly signed assets, then re-verify the signed tree",
     )
     refresh.add_argument("--platform", required=True, help="pin platform id whose artefact directory is being refreshed")
     refresh.add_argument("--directory", required=True, help="the staged/downloaded artefact directory whose assets were signed")
-    refresh.add_argument("--method", default="code-signing", help="signing method recorded in build-info.json (e.g. macos-codesign, azure-trusted-signing)")
+    refresh.add_argument("--method", default="code-signing", help="signing method recorded in build-info.json (supported: azure-trusted-signing / windows-authenticode, macos-codesign)")
+    refresh.add_argument(
+        "--signed-assets",
+        required=True,
+        help="comma/whitespace separated pin asset names that were signed; every other on-disk file must be byte-identical to the prior manifest (an empty list is refused)",
+    )
     refresh.set_defaults(func=cmd_refresh_after_sign)
 
     attest = subparsers.add_parser(

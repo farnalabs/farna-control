@@ -5921,7 +5921,7 @@ def test_windows_installer_build_consumes_the_native_payload_and_stages_with_ver
     download = _step_by_name(build, "Download native Windows payload")
     assert download["uses"].startswith("actions/download-artifact@")
     assert download["with"]["name"] == "windows-native-artifacts"
-    assert download["if"] == "${{ inputs.mode != 'dry-run' }}"
+    assert download["if"] == "${{ inputs.mode != 'dry-run' || env.REHEARSE_NATIVE_BUNDLE == 'true' }}"
 
     stage = _step_by_name(build, "Stage native Windows payload")
     stage_script = cast(str, stage["run"])
@@ -5986,8 +5986,11 @@ def test_windows_installer_dry_run_skips_payload_build_and_publication() -> None
     """Dry-run keeps its contract-only rehearsal and publishes nothing."""
 
     build = _windows_installer_job("build")
-    for name in ("Download native Windows payload", "Stage native Windows payload", "Compile Windows installer"):
-        assert _step_by_name(build, name)["if"] == "${{ inputs.mode != 'dry-run' }}"
+    # Download/Stage run for a release build OR the explicit dispatch rehearsal
+    # (REHEARSE_NATIVE_BUNDLE); the installer compile stays release-only.
+    for name in ("Download native Windows payload", "Stage native Windows payload"):
+        assert _step_by_name(build, name)["if"] == "${{ inputs.mode != 'dry-run' || env.REHEARSE_NATIVE_BUNDLE == 'true' }}"
+    assert _step_by_name(build, "Compile Windows installer")["if"] == "${{ inputs.mode != 'dry-run' }}"
 
     dry_run = _step_by_name(build, "Dry-run contract summary")
     assert dry_run["if"] == "${{ inputs.mode == 'dry-run' }}"
