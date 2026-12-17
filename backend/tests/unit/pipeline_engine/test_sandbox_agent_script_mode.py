@@ -1375,7 +1375,7 @@ async def test_e2b_rate_limit_retry_is_cancellable():
 
     with (
         patch("e2b.AsyncSandbox.create", new=create),
-        patch("farna.core.pipeline_engine.node_runner.asyncio.sleep", side_effect=_cancelling_sleep),
+        patch("farna.core.pipeline_engine.sandbox_agent.entrypoint.asyncio.sleep", side_effect=_cancelling_sleep),
         pytest.raises(asyncio.CancelledError),
     ):
         await fn(_run_state())

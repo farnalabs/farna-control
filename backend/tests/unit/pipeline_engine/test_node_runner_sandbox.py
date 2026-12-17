@@ -194,7 +194,7 @@ async def test_sandbox_agent_passes_node_def_to_conformance_gate(monkeypatch):
     fn = make_sandbox_agent_fn(node_def)
 
     gate = AsyncMock(return_value=False)
-    monkeypatch.setattr(nr, "_run_conformance_gate", gate)
+    monkeypatch.setitem(nr._sandbox_agent_impl.__globals__, "_run_conformance_gate", gate)
     sandbox = _make_sandbox_mock()
 
     with patch("e2b.AsyncSandbox.create", new=AsyncMock(return_value=sandbox)):
@@ -3899,7 +3899,7 @@ async def test_air_gap_on_allows_runner_docker_substrate(enable_air_gap: None, m
     def _session_factory() -> _ProfileSessionCM:
         return _ProfileSessionCM(profile)
 
-    monkeypatch.setattr(nr, "_run_conformance_gate", AsyncMock(return_value=False))
+    monkeypatch.setitem(nr._sandbox_agent_impl.__globals__, "_run_conformance_gate", AsyncMock(return_value=False))
     monkeypatch.setattr(nr, "_resolve_schema_validator_mode", AsyncMock(return_value="lenient"))
     monkeypatch.setattr(nr, "_read_org_stdout_retention_ceiling", AsyncMock(return_value=None))
 

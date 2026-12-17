@@ -147,7 +147,7 @@ async def test_sandbox_impl_resolves_git_content_before_dispatch(monkeypatch: py
         recorded["config"] = config
         raise _SentinelError
 
-    monkeypatch.setattr(nr, "_resolve_sandbox_git_content_config", _recorder)
+    monkeypatch.setitem(nr._sandbox_agent_impl.__globals__, "_resolve_sandbox_git_content_config", _recorder)
     config = _llm_config(agent_prompt=_PINNED_PROMPT)
     with pytest.raises(_SentinelError):
         await nr._sandbox_agent_impl({}, config=config)
