@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Mapping, Sequence
-from typing import Any, overload
+from typing import Any
 
 SENSITIVE_VALUE_MASK = "\u2022\u2022\u2022\u2022\u2022\u2022"
 REDACTED_VALUE = "[REDACTED]"
@@ -279,14 +279,6 @@ def mask_secret_values_in_text(text: str) -> str:
     # marker and must not persist -- run AFTER the full-block pattern so a
     # complete private key block is masked in full, not only its header.
     return _PRIVATE_KEY_HEADER_PATTERN.sub(SENSITIVE_VALUE_MASK, masked)
-
-
-@overload
-def scrub_text_credentials(text: str) -> str: ...
-
-
-@overload
-def scrub_text_credentials(text: None) -> None: ...
 
 
 def scrub_text_credentials(text: str | None) -> str | None:

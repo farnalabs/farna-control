@@ -12,6 +12,7 @@ from farna.credential_redaction import (
     is_sensitive_field_name,
     is_sensitive_key,
     scrub_credentials,
+    scrub_text_credentials,
 )
 
 _SEEDED_CREDENTIAL = "ghp_" + ("a" * 40)
@@ -282,3 +283,17 @@ def test_credential_metadata_camelcase_keys_are_not_scrubbed() -> None:
 
     assert changed is False
     assert scrubbed is payload
+
+
+def test_scrub_text_credentials_handles_none_and_non_string() -> None:
+    from typing import cast
+
+    assert scrub_text_credentials(None) is None
+    assert scrub_text_credentials(cast(Any, 12345)) == "12345"
+
+
+def test_scrub_text_credentials_masks_secret_values() -> None:
+    seeded = "ghp_" + ("a" * 40)
+    scrubbed = scrub_text_credentials(f"failed with {seeded}")
+    assert scrubbed is not None
+    assert seeded not in scrubbed

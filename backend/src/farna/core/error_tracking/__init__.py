@@ -153,9 +153,7 @@ async def _create_signal_event(
     environment: str | None,
 ) -> ErrorEvent:
     """Persist one per-signal ErrorEvent (the new signal writer)."""
-    scrubbed_context: dict[str, Any] | None = None
-    if context_json is not None:
-        scrubbed_context, _changed = scrub_credentials(context_json, sentinel=REDACTED_VALUE, scrub_keys=True)
+    scrubbed_context, _changed = scrub_credentials(context_json, sentinel=REDACTED_VALUE, scrub_keys=True)
     event = ErrorEvent(
         organisation_id=org_id,
         fingerprint=fingerprint,

@@ -436,7 +436,7 @@ def _case_result_row(
         judge_result_json=_scrub_optional_json(_discovery_result_json(result) or (verdict.to_json() if verdict is not None else None)),
         judge_confidence_kind=(verdict.confidence_kind.value if verdict is not None and not is_error else None),
         error_code=(verdict.error_code.value if verdict is not None and verdict.error_code is not None else None),
-        detail=scrub_text_credentials(result.detail or "")[:2000],
+        detail=(scrub_text_credentials(result.detail or "") or "")[:2000],
         observed=True,
         eval_definition_version=eval_definition_version,
     )
@@ -952,7 +952,7 @@ async def _fail_run(session: AsyncSession, run: SuiteRun, detail: str) -> None:
     broken sink (transient DB error, missing table) rolls back only the sink and
     can never roll back the terminal ``failed`` transition below it.
     """
-    run.error_detail = scrub_text_credentials(detail)[:2000]
+    run.error_detail = (scrub_text_credentials(detail) or "")[:2000]
     try:
         if run.state == SuiteRunState.PENDING.value:
             # A fresh re-read after a rolled-back transaction is PENDING again;

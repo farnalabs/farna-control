@@ -2035,3 +2035,9 @@ def test_resolve_hitl_subject_scrubs_credentials_before_interrupt_payload() -> N
     assert parent is not None
     assert "opaque-api-secret" not in str(parent)
     assert leaf_key == "output"
+
+    leaf_subject, leaf_parent, leaf_key = _resolve_hitl_subject("leaf", {"leaf": "hello"}, "hitl_review_y")
+    assert leaf_subject is not None
+    assert "hello" in leaf_subject
+    assert leaf_parent is None
+    assert leaf_key is None

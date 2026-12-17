@@ -386,7 +386,7 @@ async def _persist_eval_outcome(
                 judge_result_json=judge_result_json,
                 judge_confidence_kind=(verdict.confidence_kind.value if verdict is not None else None),
                 error_code=(verdict.error_code.value if verdict is not None and verdict.error_code is not None else None),
-                detail=scrub_text_credentials(eval_result.detail),
+                detail=scrub_text_credentials(eval_result.detail) or "",
             )
             session.add(eval_result_row)
             await session.flush()
