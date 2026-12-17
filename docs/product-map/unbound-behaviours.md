@@ -10,7 +10,7 @@ the stale-entry check until the entry is removed from the baseline.
 A behaviour whose intended test genuinely does not exist is a real coverage gap, not a
 paperwork gap. Write the test and bind it; do not delete the behaviour.
 
-Bound today: 758 of 975 ticked behaviours (368 node, 155 feature, 235 module strength).
+Bound today: 759 of 976 ticked behaviours (369 node, 155 feature, 235 module strength).
 Weak bindings (module-only): 235. This count is ratcheted shrink-only in the baseline.
 
 ## docs/product-map/admin/product-analytics.md
@@ -630,7 +630,7 @@ Every clean binding is one of three strengths:
 - `feature` - a registered BDD feature file whose scenarios execute; scenario-level proof.
 - `module` - the test module as a whole; the weak form, tolerated while backfilling.
 
-Node: 368  Feature: 155  Module (weak): 235
+Node: 369  Feature: 155  Module (weak): 235
 
 ### Weak (module-only) bindings
 

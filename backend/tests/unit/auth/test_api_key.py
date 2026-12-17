@@ -491,6 +491,58 @@ def test_enforce_api_key_owner_authorization_matrix(
             enforce_api_key_owner_authorization(key, actor_account_id=actor_id, actor_role=actor_role)
 
 
+@pytest.mark.asyncio
+async def test_update_api_key_denies_other_owner_before_mutation() -> None:
+    actor_id = uuid.uuid4()
+    key = MagicMock()
+    key.scope = "user"
+    key.account_id = uuid.uuid4()
+    key.name = "Original"
+    key.role = "operator"
+    result = MagicMock()
+    result.scalar_one_or_none.return_value = key
+    session = AsyncMock()
+    session.execute = AsyncMock(return_value=result)
+    session.flush = AsyncMock()
+
+    with pytest.raises(ApiKeyOwnerAuthorizationError):
+        await update_api_key(
+            session,
+            uuid.uuid4(),
+            uuid.uuid4(),
+            actor_account_id=actor_id,
+            actor_role="operator",
+            name="Blocked",
+        )
+    assert key.name == "Original"
+    session.flush.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_revoke_api_key_denies_other_owner_before_mutation() -> None:
+    actor_id = uuid.uuid4()
+    key = MagicMock()
+    key.scope = "user"
+    key.account_id = uuid.uuid4()
+    key.revoked_at = None
+    result = MagicMock()
+    result.scalar_one_or_none.return_value = key
+    session = AsyncMock()
+    session.execute = AsyncMock(return_value=result)
+    session.flush = AsyncMock()
+
+    with pytest.raises(ApiKeyOwnerAuthorizationError):
+        await revoke_api_key(
+            session,
+            uuid.uuid4(),
+            uuid.uuid4(),
+            actor_account_id=actor_id,
+            actor_role="operator",
+        )
+    assert key.revoked_at is None
+    session.flush.assert_not_awaited()
+
+
 # ---------------------------------------------------------------------------
 # update_api_key
 # ---------------------------------------------------------------------------

@@ -14,7 +14,7 @@ from sqlalchemy.exc import InvalidRequestError, SQLAlchemyError
 
 from farna.api.db_error_handling import MSG_SESSION_CONTRACT
 from tests.unit.api.mock_session import configure_mock_session, make_session_scope
-from tests.unit.mcp.helpers import ORG_ID, AuthContext, make_session_context
+from tests.unit.mcp.helpers import ORG_ID, USER_ID, AuthContext, make_session_context
 
 _NOW = datetime(2025, 1, 1, tzinfo=UTC)
 _KEY_ID = uuid.UUID("00000000-0000-0000-0000-00000000000a")
@@ -583,6 +583,40 @@ class TestRevokeApiKey(AuthContext):
             mock_session.return_value = make_session_context(_make_revoke_session(None))
             result = await revoke_api_key(str(_KEY_ID))
         assert result["error"] == "not_found"
+
+    async def test_revoke_denies_non_owner_user_scoped_key(self) -> None:
+        from farna.api.mcp_server import revoke_api_key
+
+        key = _make_key(scope="user", account_id=uuid.uuid4(), revoked_at=None)
+        session = _make_revoke_session(key)
+        session.flush = AsyncMock()
+        with (
+            patch("farna.api.mcp_server.validate_current_auth", return_value=True),
+            patch("farna.api.mcp_server._session") as mock_session,
+            patch("farna.core.audit_logger.append_audit_event", new=AsyncMock()) as audit,
+        ):
+            mock_session.return_value = make_session_context(session)
+            result = await revoke_api_key(str(_KEY_ID))
+        assert result["error"] == "insufficient_scope"
+        assert "owner" in result["detail"]
+        assert key.revoked_at is None
+        audit.assert_not_awaited()
+
+    async def test_revoke_allows_owner_user_scoped_key(self) -> None:
+        from farna.api.mcp_server import revoke_api_key
+
+        key = _make_key(scope="user", account_id=USER_ID, revoked_at=None)
+        session = _make_revoke_session(key)
+        session.flush = AsyncMock()
+        with (
+            patch("farna.api.mcp_server.validate_current_auth", return_value=True),
+            patch("farna.api.mcp_server._session") as mock_session,
+            patch("farna.core.audit_logger.append_audit_event", new=AsyncMock()),
+        ):
+            mock_session.return_value = make_session_context(session)
+            result = await revoke_api_key(str(_KEY_ID))
+        assert result == {"id": str(_KEY_ID), "revoked": True}
+        assert key.revoked_at is not None
 
     async def test_revoke_scoped_to_caller_org(self) -> None:
         from farna.api.mcp_server import revoke_api_key

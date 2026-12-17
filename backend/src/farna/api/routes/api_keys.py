@@ -825,7 +825,7 @@ async def update_api_key_endpoint(
     key_id: uuid.UUID,
     req: ApiKeyUpdate,
     session: AsyncSession = Depends(get_db_session),
-    principal: TenantPrincipal = require_permission("api_key.revoke"),
+    principal: TenantPrincipal = require_permission("api_key.update"),
     settings: Settings = Depends(get_settings),
 ) -> ApiKeyUpdatedResponse:
     _validate_update_payload(req)

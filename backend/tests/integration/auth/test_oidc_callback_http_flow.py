@@ -646,9 +646,9 @@ async def test_oidc_sign_in_issued_jwt_enforces_user_key_owner_gate(
 ) -> None:
     """The JWT issued by OIDC can manage only a user-scoped key it owns.
 
-    The callback provisions a viewer, so attempting to revoke another owner's
-    key reaches the lifecycle route and is denied by the owner guard before the
-    key row is changed.
+    The callback provisions an operator; that SSO identity may update and
+    revoke a user-scoped key owned by its provisioned account, while another
+    owner's user-scoped key is denied by the owner guard before any mutation.
     """
     world = await _seed_provider(db_engine, allowed_domains=[_ALLOWLISTED_DOMAIN], default_role="operator")
     email = f"owner-gate-{world.org_id.hex[:8]}@{_ALLOWLISTED_DOMAIN}"
@@ -667,19 +667,42 @@ async def test_oidc_sign_in_issued_jwt_enforces_user_key_owner_gate(
     access_token = _fragment_params(sign_in.headers["location"])["access_token"]
     account_id = await _get_account_id(db_engine, email)
     assert account_id is not None
-    owner_id = await _create_inviter(db_engine, world.org_id)
-    key_id = await _create_user_scoped_key(db_engine, org_id=world.org_id, account_id=owner_id)
+    other_owner_id = await _create_inviter(db_engine, world.org_id)
+    other_key_id = await _create_user_scoped_key(db_engine, org_id=world.org_id, account_id=other_owner_id)
+    own_key_id = await _create_user_scoped_key(db_engine, org_id=world.org_id, account_id=account_id)
 
     client = await oidc_app()
     try:
-        resp = await client.delete(f"/api/v1/api-keys/{key_id}", headers={"Authorization": f"Bearer {access_token}"})
+        denied = await client.delete(f"/api/v1/api-keys/{other_key_id}", headers={"Authorization": f"Bearer {access_token}"})
+        renamed = await client.put(
+            f"/api/v1/api-keys/{own_key_id}",
+            json={"name": "Renamed by SSO owner"},
+            headers={"Authorization": f"Bearer {access_token}"},
+        )
+        revoked = await client.delete(f"/api/v1/api-keys/{own_key_id}", headers={"Authorization": f"Bearer {access_token}"})
     finally:
         await client.aclose()
 
-    assert resp.status_code == 403, resp.text
+    assert denied.status_code == 403, denied.text
+    assert "owner" in denied.json()["detail"]
+    assert renamed.status_code == 200, renamed.text
+    assert renamed.json()["name"] == "Renamed by SSO owner"
+    assert revoked.status_code == 200, revoked.text
     async with db_engine.connect() as conn:
-        revoked_at = await conn.execute(text("SELECT revoked_at FROM org_api_keys WHERE id = :id"), {"id": str(key_id)})
-    assert revoked_at.scalar_one() is None
+        other_revoked = await conn.execute(text("SELECT revoked_at FROM org_api_keys WHERE id = :id"), {"id": str(other_key_id)})
+        own = (
+            (
+                await conn.execute(
+                    text("SELECT name, revoked_at FROM org_api_keys WHERE id = :id"),
+                    {"id": str(own_key_id)},
+                )
+            )
+            .mappings()
+            .one()
+        )
+    assert other_revoked.scalar_one() is None
+    assert own["name"] == "Renamed by SSO owner"
+    assert own["revoked_at"] is not None
 
 
 async def test_oidc_callback_redirect_base_falls_back_to_public_url_when_frontend_unset(
