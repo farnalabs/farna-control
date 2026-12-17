@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { flushPromises } from '@vue/test-utils'
 import { nextTick, reactive } from 'vue'
-import { useRoute } from 'vue-router'
+import { useRoute, type RouteLocationNormalizedLoaded } from 'vue-router'
 
 // FAR-1812 — read-only historic version view + version indicator chip.
 //
@@ -10,10 +10,10 @@ import { useRoute } from 'vue-router'
 // loadCatalog / ...) runs exactly as in the browser, and the snapshot-detail
 // fetch that drives viewing mode is observed end to end.
 
-const apiGetMock = vi.hoisted(() => vi.fn())
-const apiPostMock = vi.hoisted(() => vi.fn())
-const apiPatchMock = vi.hoisted(() => vi.fn())
-const apiPutMock = vi.hoisted(() => vi.fn())
+const apiGetMock = vi.hoisted(() => vi.fn<ApiCall>())
+const apiPostMock = vi.hoisted(() => vi.fn<ApiCall>())
+const apiPatchMock = vi.hoisted(() => vi.fn<ApiCall>())
+const apiPutMock = vi.hoisted(() => vi.fn<ApiCall>())
 
 vi.mock('../lib/api/client', async () =>
   (await import('./helpers/pipelineEditorViewApi')).apiClientMock({
@@ -28,8 +28,194 @@ vi.mock('../composables/useApi', async () =>
   (await import('./helpers/pipelineEditorViewApi')).useApiMock(),
 )
 
-import { useApiFns } from './helpers/pipelineEditorViewApi'
+import { useApiFns, type ApiCall, type ApiResponse } from './helpers/pipelineEditorViewApi'
 import { mountPipelineEditor, pipelineEditorRouter } from './helpers/pipelineEditorViewHarness'
+import type { CanvasFlowEdge, CanvasNodeProjection } from '../types/pipeline-graph-projection'
+import type { SnapshotDiffPayload } from '../lib/pipelineSnapshotDiff'
+import type { components } from '../lib/api/schema'
+import { defaultEdgeForm } from '../views/pipelineEditorConstants'
+import type {
+  CanvasEdgeClickEvent,
+  CanvasNodeClickEvent,
+  EditorEdge,
+  EditorNode,
+  SnapshotRecord,
+} from '../views/pipelineEditorTypes'
+
+// ---------------------------------------------------------------------------
+// Shared types for the typed-client spies and the mounted view.
+// ---------------------------------------------------------------------------
+
+/** Query params the snapshot list endpoints accept. */
+interface SnapshotQuery {
+  page?: number
+  page_size?: number
+  exclude_created_kind?: string[]
+  exclude_drafts?: boolean
+}
+
+/** The request init the mocked client handlers receive. */
+interface ApiRequestInit {
+  params?: {
+    path?: Record<string, string>
+    query?: SnapshotQuery
+  }
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null
+}
+
+function isApiRequestInit(value: unknown): value is ApiRequestInit {
+  if (!isRecord(value)) return false
+  const params = 'params' in value ? value.params : undefined
+  return params === undefined || isRecord(params)
+}
+
+/** Narrow a recorded request init; a handler called without one reads as `{}`. */
+function requestInit(init: unknown): ApiRequestInit {
+  return isApiRequestInit(init) ? init : {}
+}
+
+type SnapshotDetail = components['schemas']['SnapshotDetailResponse']
+
+/**
+ * A snapshot row as a mock serves it. The full generated `SnapshotResponse`
+ * fixture satisfies it; the hand-built rollback/placeholder rows seed only the
+ * fields the list endpoint and the version-chip filter read.
+ */
+interface SnapshotRowFixture {
+  id: string
+  snapshot_version: number
+  created_kind: string
+  version_kind: string
+  draft: boolean
+  tag: string | null
+  notes?: string | null
+  created_by?: string | null
+  pipeline_id?: string
+  created_at?: string | null
+  channel?: string
+}
+
+/**
+ * A historic graph edge. Historically persisted edges can carry the
+ * credential-bearing fields (they are stripped on the way out, FAR-2456); the
+ * generated edge schema does not model them, so the spec keeps an open tail to
+ * read their absence.
+ */
+type HistoricEdgeFixture = EditorEdge & { [field: string]: unknown }
+
+type VersionLookupStatus = 'idle' | 'loading' | 'found' | 'absent' | 'failed'
+
+/**
+ * The view's setup bindings, declared for the specs.
+ *
+ * `PipelineEditorView` is a `<script setup>` component that calls
+ * `defineExpose`, so the generated instance type carries only the exposed
+ * helpers while `wrapper.vm` really is the whole setup proxy. These specs drive
+ * that proxy directly, so the bindings they touch are declared here and
+ * `editorVm` checks the instance carries them before handing it back.
+ */
+interface HistoricEditorVm {
+  // route-derived view state
+  isViewing: boolean
+  versionMissing: boolean
+  versionLookupStatus: VersionLookupStatus
+  resolvedSnapshotId: string | null
+  pageError: string | null
+  selectedNodeData: EditorNode | null
+  isGraphDirty: boolean
+  showVersionTimeline: boolean
+  unsavedConfirmVisible: boolean
+  linkCopied: boolean
+  // graph state
+  rawNodes: EditorNode[]
+  rawEdges: EditorEdge[]
+  flowNodes: CanvasNodeProjection[]
+  flowEdges: CanvasFlowEdge[]
+  viewRawNodes: EditorNode[]
+  viewRawEdges: HistoricEdgeFixture[]
+  viewFlowNodes: CanvasNodeProjection[]
+  viewFlowEdges: CanvasFlowEdge[]
+  displayNodes: CanvasNodeProjection[]
+  displayEdges: CanvasFlowEdge[]
+  inspectSourceNodes: EditorNode[]
+  inspectSourceEdges: HistoricEdgeFixture[]
+  snapshots: SnapshotRecord[]
+  edgeForm: typeof defaultEdgeForm
+  // historic view
+  viewSnapshot: SnapshotDetail | null
+  versionChipSnapshot: SnapshotRecord | null
+  // restore dialog state
+  showRestoreConfirm: boolean
+  restoreNotice: string | null
+  restoreError: string | null
+  restoreDiff: SnapshotDiffPayload
+  restoreTargetId: string | null
+  restoreTargetVersion: number | null
+  // loaders and actions
+  loadCatalog: () => Promise<void>
+  loadCurrentVersionSnapshot: () => Promise<void>
+  loadRestoreDiff: () => Promise<void>
+  resolveVersionAlias: () => Promise<void>
+  saveGraph: () => Promise<void>
+  saveEdgeConfig: () => Promise<void>
+  syncNodeToFlow: () => void
+  syncNodePositionsFromFlow: () => void
+  arrangeGraph: () => void
+  undoArrangeGraph: () => void
+  onNodeDragStop: () => void
+  onNodeClick: (event: CanvasNodeClickEvent) => void
+  onEdgeClick: (event: CanvasEdgeClickEvent) => void
+  addNode: (nodeType?: 'agent' | 'router' | 'hitl' | 'connector') => void
+  handleSaveAsComposite: () => Promise<void>
+  convertToAgent: () => Promise<void>
+  triggerRun: () => Promise<void>
+  viewLatest: () => void
+  requestViewSnapshot: (snapshotId: string) => Promise<void>
+  resolveUnsavedConfirm: (proceed: boolean) => void
+  openRestoreConfirm: (snapshotId?: string, snapshotVersion?: number) => Promise<void>
+  confirmRestore: () => Promise<void>
+  setRestoreNotice: (message: string) => void
+  restoreSuccessNotice: (restored: number | null, created: number | null) => string
+  historicShareLink: () => string
+  copyHistoricLink: () => Promise<void>
+}
+
+function isHistoricEditorVm(value: unknown): value is HistoricEditorVm {
+  if (!isRecord(value)) return false
+  return (
+    'isViewing' in value &&
+    'rawNodes' in value &&
+    'viewFlowNodes' in value &&
+    typeof value.confirmRestore === 'function' &&
+    typeof value.onNodeClick === 'function'
+  )
+}
+
+/** The mounted component instance, typed as the bindings these specs drive. */
+function editorVm(wrapper: { vm: unknown }): HistoricEditorVm {
+  const vm = wrapper.vm
+  if (!isHistoricEditorVm(vm)) {
+    throw new Error('mounted instance does not expose the PipelineEditorView bindings')
+  }
+  return vm
+}
+
+/**
+ * Write a raw payload onto a setup binding. The `displayNodes` / `displayEdges`
+ * setters receive unvalidated server payloads at runtime, so the malformed-input
+ * specs drive them through the instance proxy with data the compiled binding
+ * type deliberately cannot express.
+ */
+function assignBinding(
+  vm: HistoricEditorVm,
+  key: 'displayNodes' | 'displayEdges',
+  value: unknown,
+): void {
+  Reflect.set(vm, key, value)
+}
 
 const LIVE_NODE_ID = 'node-live'
 const FROZEN_NODE_ID = 'node-frozen'
@@ -68,7 +254,7 @@ const FROZEN_GRAPH = {
   edges: [],
 }
 
-const SNAPSHOT_LIST = [
+const SNAPSHOT_LIST: SnapshotRecord[] = [
   {
     id: 'snap-9',
     pipeline_id: 'test-pipeline-id',
@@ -128,16 +314,23 @@ const router = pipelineEditorRouter
 // the query object re-evaluates the mode computeds — mirroring real in-app
 // navigation (View latest / the timeline's View action) rather than only
 // testing cold deep-link entry.
-const sharedRoute = reactive<Record<string, any>>({
-  params: {} as Record<string, string>,
+const sharedRoute = reactive<RouteLocationNormalizedLoaded>({
+  name: undefined,
   path: '',
-  query: {} as Record<string, string>,
+  fullPath: '',
+  params: {},
+  query: {},
+  hash: '',
+  matched: [],
+  meta: {},
+  redirectedFrom: undefined,
 })
 
-function seedRoute(query: Record<string, string>) {
-  ;(useRoute as unknown as { mockImplementation: (fn: () => unknown) => void }).mockImplementation(
-    () => sharedRoute,
-  )
+/** The query a spec seeds the route with (one value, or a repeated key). */
+type SeedQuery = Record<string, string | string[]>
+
+function seedRoute(query: SeedQuery) {
+  vi.mocked(useRoute).mockReturnValue(sharedRoute)
   sharedRoute.params = { id: 'test-pipeline-id' }
   sharedRoute.path = '/pipelines/test-pipeline-id/editor'
   sharedRoute.query = { ...query }
@@ -157,13 +350,8 @@ type TestGraph = { nodes: Array<Record<string, unknown>>; edges: unknown[] }
  * answer a different question and would keep passing after the chip regressed
  * to an unfiltered first page, so both filters are honoured here.
  */
-function serveSnapshotPage(rows: Array<Record<string, any>>, init?: any) {
-  const query = (init?.params?.query ?? {}) as {
-    page?: number
-    page_size?: number
-    exclude_created_kind?: string[]
-    exclude_drafts?: boolean
-  }
+function serveSnapshotPage(rows: readonly SnapshotRowFixture[], init?: unknown) {
+  const query = requestInit(init).params?.query ?? {}
   const excluded = new Set(query.exclude_created_kind ?? [])
   let matching = Array.from(excluded).length === 0 ? rows : rows.filter((row) => !excluded.has(row.created_kind))
   if (query.exclude_drafts === true) matching = matching.filter((row) => row.draft !== true)
@@ -179,8 +367,8 @@ function serveSnapshotPage(rows: Array<Record<string, any>>, init?: any) {
 }
 
 /** True when `init` is the chip's server-filtered version query. */
-function isVersionChipQuery(init?: any): boolean {
-  return Array.isArray(init?.params?.query?.exclude_created_kind)
+function isVersionChipQuery(init?: unknown): boolean {
+  return Array.isArray(requestInit(init).params?.query?.exclude_created_kind)
 }
 
 // Every payload is CLONED: the editor holds the response objects by
@@ -189,7 +377,7 @@ function isVersionChipQuery(init?: any): boolean {
 function seedApi(opts: { liveGraph?: TestGraph; frozenGraph?: TestGraph } = {}) {
   const liveGraph = opts.liveGraph ?? LIVE_GRAPH
   const frozenGraph = opts.frozenGraph ?? FROZEN_GRAPH
-  apiGetMock.mockImplementation((url: string, init?: any) => {
+  apiGetMock.mockImplementation((url, init) => {
     if (url.includes('/snapshots/{snapshot_id}')) {
       return Promise.resolve({
         data: { ...structuredClone(SNAPSHOT_DETAIL), graph_json: structuredClone(frozenGraph) },
@@ -242,9 +430,9 @@ function seedPagedSnapshots(versions: number[], opts: { drop?: number[] } = {}) 
       draft: false,
       channel: 'none',
     }))
-  apiGetMock.mockImplementation((url: string, init?: any) => {
+  apiGetMock.mockImplementation((url, init) => {
     if (url.includes('/snapshots/{snapshot_id}')) {
-      const id = init?.params?.path?.snapshot_id
+      const id = requestInit(init).params?.path?.snapshot_id
       const row = rows.find((r) => r.id === id)
       if (!row) {
         return Promise.resolve({
@@ -286,7 +474,7 @@ function seedPagedSnapshots(versions: number[], opts: { drop?: number[] } = {}) 
  * whatever the run count. (FAR-1816/1817 narrowed this; FAR-1895 closes it.)
  */
 function seedRunHeavySnapshots(runCount: number) {
-  const rows: Array<Record<string, unknown>> = []
+  const rows: SnapshotRowFixture[] = []
   for (let v = runCount + 1; v > 1; v -= 1) {
     rows.push({
       id: `snap-run-v${v}`,
@@ -315,7 +503,7 @@ function seedRunHeavySnapshots(runCount: number) {
     draft: false,
     channel: 'none',
   })
-  apiGetMock.mockImplementation((url: string, init?: any) => {
+  apiGetMock.mockImplementation((url, init) => {
     if (url.endsWith('/snapshots')) {
       return Promise.resolve(serveSnapshotPage(rows, init))
     }
@@ -332,7 +520,7 @@ function seedRunHeavySnapshots(runCount: number) {
 }
 
 async function mountEditor(
-  query: Record<string, string> = {},
+  query: SeedQuery = {},
   afterSeed?: () => void,
   features: Record<string, boolean> = { pipeline_delete: true },
 ) {
@@ -382,7 +570,7 @@ describe('PipelineEditorView — historic version view (FAR-1812)', () => {
 
   it('stays a full editor in latest mode (no version query)', async () => {
     const wrapper = await mountEditor()
-    const vm = wrapper.vm as any
+    const vm = editorVm(wrapper)
 
     expect(vm.isViewing).toBe(false)
     expect(vm.versionMissing).toBe(false)
@@ -396,13 +584,13 @@ describe('PipelineEditorView — historic version view (FAR-1812)', () => {
     expect(chip.exists()).toBe(true)
     expect(chip.text()).toBe('v9')
     // Latest mode renders the live graph, not the snapshot's.
-    expect(vm.rawNodes.map((n: any) => n.id)).toEqual([LIVE_NODE_ID])
+    expect(vm.rawNodes.map((n) => n.id)).toEqual([LIVE_NODE_ID])
     wrapper.unmount()
   })
 
   it('renders the frozen snapshot graph while the editable state keeps the LIVE graph', async () => {
     const wrapper = await mountEditor({ snapshot: 'snap-4' })
-    const vm = wrapper.vm as any
+    const vm = editorVm(wrapper)
 
     expect(vm.isViewing).toBe(true)
     expect(vm.versionMissing).toBe(false)
@@ -415,9 +603,9 @@ describe('PipelineEditorView — historic version view (FAR-1812)', () => {
     expect(banner.find('[data-testid="pipeline-editor-historic-view-latest"]').exists()).toBe(true)
     expect(banner.find('[data-testid="pipeline-editor-historic-copy-link"]').exists()).toBe(true)
     // THE hazard: the editable refs are untouched by the snapshot.
-    expect(vm.rawNodes.map((n: any) => n.id)).toEqual([LIVE_NODE_ID])
-    expect(vm.viewFlowNodes.map((n: any) => n.id)).toEqual([FROZEN_NODE_ID])
-    expect(vm.displayNodes.map((n: any) => n.id)).toEqual([FROZEN_NODE_ID])
+    expect(vm.rawNodes.map((n) => n.id)).toEqual([LIVE_NODE_ID])
+    expect(vm.viewFlowNodes.map((n) => n.id)).toEqual([FROZEN_NODE_ID])
+    expect(vm.displayNodes.map((n) => n.id)).toEqual([FROZEN_NODE_ID])
     // Chip reads the VIEWED version, not the newest one.
     expect(wrapper.find('[data-testid="pipeline-editor-version-chip"]').text()).toBe('v4')
     wrapper.unmount()
@@ -451,7 +639,7 @@ describe('PipelineEditorView — historic version view (FAR-1812)', () => {
     // remove, Save → PUT /agents/{id}/bindings) must be ABSENT too — it
     // mutates the LIVE agent, and its data is the live agent's rows, which
     // the snapshot does not freeze. Open the node to mount the inspector.
-    ;(wrapper.vm as any).onNodeClick({ node: { id: SANDBOX_NODE_ID } })
+    editorVm(wrapper).onNodeClick({ node: { id: SANDBOX_NODE_ID } })
     await nextTick()
     for (const testid of [
       'pipeline-editor-runner-bindings',
@@ -476,7 +664,7 @@ describe('PipelineEditorView — historic version view (FAR-1812)', () => {
     // panel — proving the view-mode absence above is the v-if, not a fixture
     // that never rendered the surface in the first place.
     const latest = await mountEditor({}, () => seedApi({ liveGraph: SANDBOX_GRAPH }))
-    ;(latest.vm as any).onNodeClick({ node: { id: SANDBOX_NODE_ID } })
+    editorVm(latest).onNodeClick({ node: { id: SANDBOX_NODE_ID } })
     await nextTick()
     expect(latest.find('[data-testid="pipeline-editor-runner-bindings"]').exists()).toBe(true)
     expect(latest.find('[data-testid="pipeline-editor-runner-binding-save"]').exists()).toBe(true)
@@ -485,7 +673,7 @@ describe('PipelineEditorView — historic version view (FAR-1812)', () => {
 
   it('renders the inspector read-only while viewing and editable in latest mode', async () => {
     const wrapper = await mountEditor({ snapshot: 'snap-4' })
-    const vm = wrapper.vm as any
+    const vm = editorVm(wrapper)
 
     vm.onNodeClick({ node: { id: FROZEN_NODE_ID } })
     await nextTick()
@@ -499,7 +687,7 @@ describe('PipelineEditorView — historic version view (FAR-1812)', () => {
     wrapper.unmount()
 
     const latest = await mountEditor()
-    const latestVm = latest.vm as any
+    const latestVm = editorVm(latest)
     latestVm.onNodeClick({ node: { id: LIVE_NODE_ID } })
     await nextTick()
     expect(
@@ -512,31 +700,31 @@ describe('PipelineEditorView — historic version view (FAR-1812)', () => {
 
   it('makes saveGraph a no-op while viewing — the live graph can never be clobbered', async () => {
     const wrapper = await mountEditor({ snapshot: 'snap-4' })
-    const vm = wrapper.vm as any
+    const vm = editorVm(wrapper)
 
     await vm.saveGraph()
     await vm.saveEdgeConfig()
     expect(apiPatchMock).not.toHaveBeenCalled()
     // Still the live graph, still un-hydrated.
-    expect(vm.rawNodes.map((n: any) => n.id)).toEqual([LIVE_NODE_ID])
+    expect(vm.rawNodes.map((n) => n.id)).toEqual([LIVE_NODE_ID])
 
     // FAR-2410: the layout actions are inert while viewing — no frozen or
     // live position can be mutated by Arrange, drag-stop or undo.
-    const frozenPositions = JSON.stringify(vm.viewFlowNodes.map((node: any) => node.position))
-    const livePositions = JSON.stringify(vm.rawNodes.map((node: any) => node.position))
+    const frozenPositions = JSON.stringify(vm.viewFlowNodes.map((node) => node.position))
+    const livePositions = JSON.stringify(vm.rawNodes.map((node) => node.position))
     vm.arrangeGraph()
     vm.onNodeDragStop()
     vm.syncNodePositionsFromFlow()
     vm.undoArrangeGraph()
-    expect(JSON.stringify(vm.viewFlowNodes.map((node: any) => node.position))).toBe(frozenPositions)
-    expect(JSON.stringify(vm.rawNodes.map((node: any) => node.position))).toBe(livePositions)
+    expect(JSON.stringify(vm.viewFlowNodes.map((node) => node.position))).toBe(frozenPositions)
+    expect(JSON.stringify(vm.rawNodes.map((node) => node.position))).toBe(livePositions)
     wrapper.unmount()
   })
 
   it('shows the graceful miss for an unknown snapshot (404) with a link to the latest editor', async () => {
     seedRoute({ snapshot: 'snap-deleted' })
     seedApi()
-    apiGetMock.mockImplementation((url: string, init?: any) => {
+    apiGetMock.mockImplementation((url, init) => {
       if (url.includes('/snapshots/{snapshot_id}')) {
         return Promise.resolve({
           data: undefined,
@@ -567,7 +755,7 @@ describe('PipelineEditorView — historic version view (FAR-1812)', () => {
     expect(wrapper.find('[data-testid="pipeline-editor-toolbar"]').exists()).toBe(false)
     expect(wrapper.text()).not.toContain('Snapshot not found')
 
-    ;(wrapper.vm as any).viewLatest()
+    editorVm(wrapper).viewLatest()
     expect(router.push).toHaveBeenCalledWith({
       path: '/pipelines/test-pipeline-id/editor',
       query: {},
@@ -577,7 +765,7 @@ describe('PipelineEditorView — historic version view (FAR-1812)', () => {
 
   it('resolves the ?version= alias client-side against the snapshot list', async () => {
     const wrapper = await mountEditor({ version: '4' })
-    const vm = wrapper.vm as any
+    const vm = editorVm(wrapper)
 
     expect(vm.isViewing).toBe(true)
     expect(wrapper.find('[data-testid="pipeline-editor-historic-banner"]').text()).toContain('Viewing v4')
@@ -586,7 +774,7 @@ describe('PipelineEditorView — historic version view (FAR-1812)', () => {
 
   it('treats a version alias with no match as the graceful miss', async () => {
     const wrapper = await mountEditor({ version: '999' })
-    const vm = wrapper.vm as any
+    const vm = editorVm(wrapper)
 
     expect(vm.isViewing).toBe(false)
     expect(vm.versionMissing).toBe(true)
@@ -599,7 +787,7 @@ describe('PipelineEditorView — historic version view (FAR-1812)', () => {
     // v45…v26 — v3 EXISTS but is not on the page the old page-1-only
     // resolver searched, so it falsely reported "no longer available".
     const wrapper = await mountEditor({ version: '3' }, () => seedPagedSnapshots(versionRange(45)))
-    const vm = wrapper.vm as any
+    const vm = editorVm(wrapper)
 
     expect(vm.isViewing).toBe(true)
     expect(vm.versionMissing).toBe(false)
@@ -613,7 +801,7 @@ describe('PipelineEditorView — historic version view (FAR-1812)', () => {
     // search pages to it (<= log2(pageCount) probes, hard-capped) instead of
     // reporting it missing.
     const wrapper = await mountEditor({ version: '42' }, () => seedPagedSnapshots(versionRange(250)))
-    const vm = wrapper.vm as any
+    const vm = editorVm(wrapper)
 
     expect(vm.isViewing).toBe(true)
     expect(vm.versionMissing).toBe(false)
@@ -641,16 +829,16 @@ describe('PipelineEditorView — historic version view (FAR-1812)', () => {
     expect(wrapper.find('[data-testid="pipeline-editor-version-chip-error"]').exists()).toBe(false)
 
     // Prove the chip resolved through the FILTERED query, not a lucky page.
-    const chipQuery = apiGetMock.mock.calls.find((call: any[]) => {
-      const [url, init] = call as [string, any]
-      return String(url).endsWith('/snapshots') && isVersionChipQuery(init)
-    })
+    const chipQuery = apiGetMock.mock.calls.find(
+      ([url, init]) => String(url).endsWith('/snapshots') && isVersionChipQuery(init),
+    )
     expect(chipQuery).toBeDefined()
-    expect(chipQuery?.[1]?.params?.query?.exclude_created_kind).toEqual(['run'])
-    expect(chipQuery?.[1]?.params?.query?.exclude_drafts).toBe(true)
+    const chipQueryParams = requestInit(chipQuery?.[1]).params?.query
+    expect(chipQueryParams?.exclude_created_kind).toEqual(['run'])
+    expect(chipQueryParams?.exclude_drafts).toBe(true)
     // At least 2 rows, so the version-0 post-filter can never consume the only
     // candidate (F).
-    expect(chipQuery?.[1]?.params?.query?.page_size).toBeGreaterThanOrEqual(2)
+    expect(chipQueryParams?.page_size).toBeGreaterThanOrEqual(2)
     wrapper.unmount()
   })
 
@@ -686,7 +874,7 @@ describe('PipelineEditorView — historic version view (FAR-1812)', () => {
     // the substantive version — the chip must still show it.
     seedRoute({})
     seedApi()
-    apiGetMock.mockImplementation((url: string, init?: any) => {
+    apiGetMock.mockImplementation((url, init) => {
       if (url.endsWith('/snapshots')) {
         if (isVersionChipQuery(init)) {
           return Promise.resolve({ data: undefined, error: { detail: 'version query unavailable' } })
@@ -715,7 +903,7 @@ describe('PipelineEditorView — historic version view (FAR-1812)', () => {
     expect(error.attributes('title')).toContain('version query unavailable')
 
     // The retry re-issues the filtered request (and can recover).
-    apiGetMock.mockImplementation((url: string, init?: any) => {
+    apiGetMock.mockImplementation((url, init) => {
       if (url.endsWith('/snapshots')) return Promise.resolve(serveSnapshotPage(SNAPSHOT_LIST, init))
       if (url.includes('/pipelines/{pipeline_id}/graph')) {
         return Promise.resolve({ data: structuredClone(LIVE_GRAPH), error: undefined })
@@ -743,9 +931,9 @@ describe('PipelineEditorView — historic version view (FAR-1812)', () => {
     seedRoute({})
     seedApi()
     let failChipQuery = false
-    const catalogRows = (rows: Array<Record<string, any>>) =>
+    const catalogRows = (rows: SnapshotRowFixture[]): SnapshotRowFixture[] =>
       rows.map((row) => ({ channel: 'none', notes: null, created_by: 'acct-0123456789abcdef', ...row }))
-    apiGetMock.mockImplementation((url: string, init?: any) => {
+    apiGetMock.mockImplementation((url, init) => {
       if (url.endsWith('/snapshots')) {
         if (isVersionChipQuery(init)) {
           if (failChipQuery) {
@@ -775,7 +963,7 @@ describe('PipelineEditorView — historic version view (FAR-1812)', () => {
     const wrapper = mountPipelineEditor()
     await flushPromises()
     await nextTick()
-    const vm = wrapper.vm as any
+    const vm = editorVm(wrapper)
     // 1) The successful first resolve labels the chip v9.
     expect(wrapper.find('[data-testid="pipeline-editor-version-chip"]').text()).toBe('v9')
 
@@ -797,13 +985,13 @@ describe('PipelineEditorView — historic version view (FAR-1812)', () => {
 
   it('ignores a stale in-flight version-chip response (FAR-1895, finding E)', async () => {
     const wrapper = await mountEditor()
-    const vm = wrapper.vm as any
+    const vm = editorVm(wrapper)
     // The mount load already resolved the chip once (v9). Now a slow first
     // filtered request and a fast second one race: the stale (older) result
     // must NOT overwrite the newer one.
-    let resolveStale: (value: unknown) => void = () => {}
+    let resolveStale: (value: ApiResponse) => void = () => {}
     let filteredCalls = 0
-    apiGetMock.mockImplementation((url: string, init?: any) => {
+    apiGetMock.mockImplementation((url, init) => {
       if (url.endsWith('/snapshots')) {
         if (isVersionChipQuery(init)) {
           filteredCalls += 1
@@ -851,10 +1039,10 @@ describe('PipelineEditorView — historic version view (FAR-1812)', () => {
     // must be dropped: otherwise it would blank `currentVersionSnapshots` and
     // surface a bogus "version unavailable" error over a perfectly good chip.
     const wrapper = await mountEditor()
-    const vm = wrapper.vm as any
+    const vm = editorVm(wrapper)
     let rejectStale: (reason: unknown) => void = () => {}
     let filteredCalls = 0
-    apiGetMock.mockImplementation((url: string, init?: any) => {
+    apiGetMock.mockImplementation((url, init) => {
       if (url.endsWith('/snapshots')) {
         if (isVersionChipQuery(init)) {
           filteredCalls += 1
@@ -916,10 +1104,10 @@ describe('PipelineEditorView — historic version view (FAR-1812)', () => {
       { id: 'snap-run-2', snapshot_version: 2, tag: null, draft: false, created_kind: 'run', version_kind: 'run', channel: 'none' },
       { id: 'snap-run-1', snapshot_version: 1, tag: null, draft: false, created_kind: 'run', version_kind: 'run', channel: 'none' },
     ]
-    apiGetMock.mockImplementation((url: string, init?: any) => {
+    apiGetMock.mockImplementation((url, init) => {
       if (url.endsWith('/snapshots')) {
         if (isVersionChipQuery(init)) {
-          const pageSize = init?.params?.query?.page_size ?? 20
+          const pageSize = requestInit(init).params?.query?.page_size ?? 20
           return Promise.resolve({ data: { items: [placeholder, real].slice(0, pageSize) }, error: undefined })
         }
         return Promise.resolve({ data: { items: onlyRuns }, error: undefined })
@@ -952,7 +1140,7 @@ describe('PipelineEditorView — historic version view (FAR-1812)', () => {
     // reject into the catch arm and blank the chip on a pipeline that plainly
     // has a version.
     const wrapper = await mountEditor({}, () => {
-      apiGetMock.mockImplementation((url: string, init?: any) => {
+      apiGetMock.mockImplementation((url, init) => {
         if (url.endsWith('/snapshots')) {
           if (isVersionChipQuery(init)) return Promise.resolve({ data: {}, error: undefined })
           return Promise.resolve(serveSnapshotPage(SNAPSHOT_LIST, init))
@@ -985,7 +1173,7 @@ describe('PipelineEditorView — historic version view (FAR-1812)', () => {
       { version: '42' },
       () => seedPagedSnapshots(versionRange(250), { drop: [42] }),
     )
-    const vm = wrapper.vm as any
+    const vm = editorVm(wrapper)
 
     expect(vm.isViewing).toBe(false)
     expect(vm.versionMissing).toBe(true)
@@ -995,7 +1183,7 @@ describe('PipelineEditorView — historic version view (FAR-1812)', () => {
 
   it('lets ?snapshot= win when both query params are present', async () => {
     const wrapper = await mountEditor({ snapshot: 'snap-4', version: '999' })
-    const vm = wrapper.vm as any
+    const vm = editorVm(wrapper)
 
     expect(vm.isViewing).toBe(true)
     expect(wrapper.find('[data-testid="pipeline-editor-historic-banner"]').text()).toContain('Viewing v4')
@@ -1018,7 +1206,7 @@ describe('PipelineEditorView — historic version view (FAR-1812)', () => {
 
   it('opens the shared restore dialog with the old-vs-latest diff summary and confirms the rollback', async () => {
     const wrapper = await mountEditor({ snapshot: 'snap-4' })
-    const vm = wrapper.vm as any
+    const vm = editorVm(wrapper)
     mockRestoreEndpoints({
       diff: {
         nodes_added: [{ id: 'frozen-1' }, { id: 'frozen-2' }],
@@ -1079,7 +1267,7 @@ describe('PipelineEditorView — historic version view (FAR-1812)', () => {
 
   it('closing the dialog without confirming posts no rollback and shows no notice', async () => {
     const wrapper = await mountEditor({ snapshot: 'snap-4' })
-    const vm = wrapper.vm as any
+    const vm = editorVm(wrapper)
     mockRestoreEndpoints({ diff: { nodes_added: [], nodes_removed: [], semantic: {} } })
 
     await wrapper.find('[data-testid="pipeline-editor-historic-restore"]').trigger('click')
@@ -1096,7 +1284,7 @@ describe('PipelineEditorView — historic version view (FAR-1812)', () => {
 
   it('opens the shared restore dialog from the timeline restore action (FAR-1816)', async () => {
     const wrapper = await mountEditor()
-    const vm = wrapper.vm as any
+    const vm = editorVm(wrapper)
     mockRestoreEndpoints({ diff: { nodes_added: [], nodes_removed: [], semantic: {} } })
 
     await wrapper.find('[data-testid="pipeline-editor-version-timeline"]').trigger('click')
@@ -1119,7 +1307,7 @@ describe('PipelineEditorView — historic version view (FAR-1812)', () => {
 
   it('still confirms the restore when the diff summary cannot be loaded, showing generic copy and a retry', async () => {
     const wrapper = await mountEditor({ snapshot: 'snap-4' })
-    const vm = wrapper.vm as any
+    const vm = editorVm(wrapper)
     mockRestoreEndpoints({ diffError: { detail: 'diff unavailable' }, rollback: { snapshot_version: 11 } })
 
     await wrapper.find('[data-testid="pipeline-editor-historic-restore"]').trigger('click')
@@ -1139,7 +1327,7 @@ describe('PipelineEditorView — historic version view (FAR-1812)', () => {
 
   it('surfaces a HITL-gate weakening refusal as human copy, never the raw server string', async () => {
     const wrapper = await mountEditor({ snapshot: 'snap-4' })
-    const vm = wrapper.vm as any
+    const vm = editorVm(wrapper)
     mockRestoreEndpoints({
       rollbackError: { detail: 'Gate weakening denied (legacy-snapshot-ambiguous). Affected edges: a→b' },
     })
@@ -1159,7 +1347,7 @@ describe('PipelineEditorView — historic version view (FAR-1812)', () => {
 
   it('surfaces a connector-team mismatch refusal as human copy', async () => {
     const wrapper = await mountEditor({ snapshot: 'snap-4' })
-    const vm = wrapper.vm as any
+    const vm = editorVm(wrapper)
     mockRestoreEndpoints({
       rollbackError: {
         detail: "connector_team_mismatch: connector 'gh' (id=abc) is team-private (owner team t1) but pipeline is owned by team t2",
@@ -1178,7 +1366,7 @@ describe('PipelineEditorView — historic version view (FAR-1812)', () => {
 
   it('surfaces a guardrail-binding strip refusal as human copy', async () => {
     const wrapper = await mountEditor({ snapshot: 'snap-4' })
-    const vm = wrapper.vm as any
+    const vm = editorVm(wrapper)
     mockRestoreEndpoints({
       rollbackError: {
         detail: 'Non-admin cannot strip a guardrail binding: removing node(s) n1 would drop a node-bound guardrail.',
@@ -1196,7 +1384,7 @@ describe('PipelineEditorView — historic version view (FAR-1812)', () => {
 
   it('warns before navigating to a historic version when the live graph is dirty', async () => {
     const wrapper = await mountEditor()
-    const vm = wrapper.vm as any
+    const vm = editorVm(wrapper)
     expect(vm.isGraphDirty).toBe(false)
 
     // Simulate an unsaved edit on the live graph.
@@ -1211,7 +1399,7 @@ describe('PipelineEditorView — historic version view (FAR-1812)', () => {
     vm.resolveUnsavedConfirm(false)
     await declined
     expect(router.push).not.toHaveBeenCalled()
-    expect(vm.rawNodes.some((n: any) => n.id === 'node-edited')).toBe(true)
+    expect(vm.rawNodes.some((n) => n.id === 'node-edited')).toBe(true)
 
     // Confirm: navigation proceeds to the canonical deep link.
     const accepted = vm.requestViewSnapshot('snap-4')
@@ -1228,7 +1416,7 @@ describe('PipelineEditorView — historic version view (FAR-1812)', () => {
 
   it('warns before RESTORING when the live graph has unsaved edits (reuses the guard)', async () => {
     const wrapper = await mountEditor()
-    const vm = wrapper.vm as any
+    const vm = editorVm(wrapper)
     mockRestoreEndpoints({ diff: { nodes_added: [], nodes_removed: [], semantic: {} } })
 
     // An unsaved live edit.
@@ -1259,7 +1447,7 @@ describe('PipelineEditorView — historic version view (FAR-1812)', () => {
 
   it('names the restored version without emitting an empty "Created v." (minor guard)', async () => {
     const wrapper = await mountEditor({ snapshot: 'snap-4' })
-    const vm = wrapper.vm as any
+    const vm = editorVm(wrapper)
     // The rollback response lacks snapshot_version.
     mockRestoreEndpoints({ diff: { nodes_added: [], nodes_removed: [], semantic: {} }, rollback: {} })
 
@@ -1275,7 +1463,7 @@ describe('PipelineEditorView — historic version view (FAR-1812)', () => {
 
   it('opens the version chip popover with the snapshot metadata', async () => {
     const wrapper = await mountEditor()
-    const vm = wrapper.vm as any
+    const vm = editorVm(wrapper)
 
     const chip = wrapper.find('[data-testid="pipeline-editor-version-chip"]')
     expect(chip.attributes('aria-label')).toContain('Version 9')
@@ -1301,7 +1489,7 @@ describe('PipelineEditorView — historic version view (FAR-1812)', () => {
 
   it('flips into and out of viewing mode as the route query changes (in-app navigation)', async () => {
     const wrapper = await mountEditor()
-    const vm = wrapper.vm as any
+    const vm = editorVm(wrapper)
     expect(vm.isViewing).toBe(false)
 
     // A node selected in the live graph must not survive the transition — the
@@ -1329,13 +1517,13 @@ describe('PipelineEditorView — historic version view (FAR-1812)', () => {
     expect(wrapper.find('[data-testid="pipeline-editor-historic-banner"]').exists()).toBe(false)
     expect(wrapper.find('[data-testid="pipeline-editor-save"]').exists()).toBe(true)
     // The editable state still holds the LIVE graph through both transitions.
-    expect(vm.rawNodes.map((n: any) => n.id)).toEqual([LIVE_NODE_ID])
+    expect(vm.rawNodes.map((n) => n.id)).toEqual([LIVE_NODE_ID])
     wrapper.unmount()
   })
 
   it('copies the canonical ?snapshot= link for the viewed version', async () => {
     const wrapper = await mountEditor({ version: '4' })
-    const vm = wrapper.vm as any
+    const vm = editorVm(wrapper)
     expect(vm.isViewing).toBe(true)
 
     const writeText = vi.fn().mockResolvedValue(undefined)
@@ -1391,13 +1579,13 @@ const EDGE_GRAPH = {
 
 /** A detail/snapshot-list override injected via the `afterSeed` hook. */
 function seedApiWith(overrides: {
-  detail?: (init?: any) => unknown
-  snapshots?: (init?: any) => unknown
+  detail?: (init?: ApiRequestInit) => Promise<ApiResponse>
+  snapshots?: (init?: ApiRequestInit) => Promise<ApiResponse>
   graph?: TestGraph
 } = {}) {
-  apiGetMock.mockImplementation((url: string, init?: any) => {
+  apiGetMock.mockImplementation((url, init) => {
     if (url.includes('/snapshots/{snapshot_id}')) {
-      if (overrides.detail) return overrides.detail(init)
+      if (overrides.detail) return overrides.detail(requestInit(init))
       return Promise.resolve({
         data: { ...structuredClone(SNAPSHOT_DETAIL), graph_json: structuredClone(FROZEN_GRAPH) },
         error: undefined,
@@ -1405,7 +1593,7 @@ function seedApiWith(overrides: {
       })
     }
     if (url.endsWith('/snapshots')) {
-      if (overrides.snapshots) return overrides.snapshots(init)
+      if (overrides.snapshots) return overrides.snapshots(requestInit(init))
       return Promise.resolve(serveSnapshotPage(SNAPSHOT_LIST, init))
     }
     if (url.includes('/pipelines/{pipeline_id}/graph')) {
@@ -1440,7 +1628,7 @@ describe('PipelineEditorView — FAR-1812 defensive arms', () => {
 
   it('keeps every write entry point a no-op while a historic version is shown', async () => {
     const wrapper = await mountEditor({ snapshot: 'snap-4' })
-    const vm = wrapper.vm as any
+    const vm = editorVm(wrapper)
 
     vm.syncNodeToFlow()
     vm.addNode('agent')
@@ -1450,13 +1638,13 @@ describe('PipelineEditorView — FAR-1812 defensive arms', () => {
 
     expect(apiPostMock).not.toHaveBeenCalled()
     expect(apiPatchMock).not.toHaveBeenCalled()
-    expect(vm.rawNodes.map((n: any) => n.id)).toEqual([LIVE_NODE_ID])
+    expect(vm.rawNodes.map((n) => n.id)).toEqual([LIVE_NODE_ID])
     wrapper.unmount()
   })
 
   it('renders the capability-scope and parameter-set authoring surfaces in latest mode', async () => {
     const wrapper = await mountEditor({}, () => seedApi({ liveGraph: AGENT_GRAPH }))
-    const vm = wrapper.vm as any
+    const vm = editorVm(wrapper)
 
     vm.onNodeClick({ node: { id: AGENT_NODE_ID } })
     await nextTick()
@@ -1479,7 +1667,7 @@ describe('PipelineEditorView — FAR-1812 defensive arms', () => {
           }),
       }),
     )
-    const vm = wrapper.vm as any
+    const vm = editorVm(wrapper)
     expect(vm.isViewing).toBe(true)
     vm.onNodeClick({ node: { id: AGENT_NODE_ID } })
     await nextTick()
@@ -1496,7 +1684,7 @@ describe('PipelineEditorView — FAR-1812 defensive arms', () => {
 
   it('shows the save-edge action only when an edge is selected in latest mode', async () => {
     const wrapper = await mountEditor({}, () => seedApi({ liveGraph: EDGE_GRAPH }))
-    const vm = wrapper.vm as any
+    const vm = editorVm(wrapper)
     expect(wrapper.find('[data-testid="pipeline-editor-save-edge"]').exists()).toBe(false)
 
     vm.onEdgeClick({ edge: { id: 'edge-1' } })
@@ -1537,7 +1725,7 @@ describe('PipelineEditorView — FAR-1812 defensive arms', () => {
 
   it('resets the copied label after the reset window and clears the prior timer', async () => {
     const wrapper = await mountEditor({ snapshot: 'snap-4' })
-    const vm = wrapper.vm as any
+    const vm = editorVm(wrapper)
     Object.defineProperty(navigator, 'clipboard', {
       value: { writeText: vi.fn().mockResolvedValue(undefined) },
       configurable: true,
@@ -1560,7 +1748,7 @@ describe('PipelineEditorView — FAR-1812 defensive arms', () => {
 
   it('builds the share link without a snapshot id when none is resolved', async () => {
     const wrapper = await mountEditor()
-    const vm = wrapper.vm as any
+    const vm = editorVm(wrapper)
     const link = vm.historicShareLink()
     expect(link).not.toContain('?')
     expect(link).toContain('/editor')
@@ -1569,7 +1757,7 @@ describe('PipelineEditorView — FAR-1812 defensive arms', () => {
 
   it('resolves a pending unsaved-changes prompt to "decline" on unmount', async () => {
     const wrapper = await mountEditor()
-    const vm = wrapper.vm as any
+    const vm = editorVm(wrapper)
     vm.rawNodes.push({ id: 'node-edited', node_type: 'agent', label: 'Edited' })
     await nextTick()
     expect(vm.isGraphDirty).toBe(true)
@@ -1584,21 +1772,21 @@ describe('PipelineEditorView — FAR-1812 defensive arms', () => {
 
   it('routes the display nodes/edges v-model setters to the frozen refs while viewing', async () => {
     const wrapper = await mountEditor({ snapshot: 'snap-4' })
-    const vm = wrapper.vm as any
+    const vm = editorVm(wrapper)
 
-    vm.displayNodes = [{ id: 'frozen-node' }]
-    vm.displayEdges = [{ id: 'frozen-edge' }]
+    assignBinding(vm, 'displayNodes', [{ id: 'frozen-node' }])
+    assignBinding(vm, 'displayEdges', [{ id: 'frozen-edge' }])
     expect(vm.viewFlowNodes).toEqual([{ id: 'frozen-node' }])
     expect(vm.viewFlowEdges).toEqual([{ id: 'frozen-edge' }])
     // Reading the inspector sources while viewing must take the frozen arm.
-    expect(vm.inspectSourceNodes.map((n: any) => n.id)).toEqual([FROZEN_NODE_ID])
+    expect(vm.inspectSourceNodes.map((n) => n.id)).toEqual([FROZEN_NODE_ID])
     expect(vm.inspectSourceEdges).toEqual([])
     wrapper.unmount()
 
     const latest = await mountEditor()
-    const latestVm = latest.vm as any
-    latestVm.displayNodes = [{ id: 'live-node' }]
-    latestVm.displayEdges = [{ id: 'live-edge' }]
+    const latestVm = editorVm(latest)
+    assignBinding(latestVm, 'displayNodes', [{ id: 'live-node' }])
+    assignBinding(latestVm, 'displayEdges', [{ id: 'live-edge' }])
     expect(latestVm.flowNodes).toEqual([{ id: 'live-node' }])
     expect(latestVm.flowEdges).toEqual([{ id: 'live-edge' }])
     latest.unmount()
@@ -1606,15 +1794,15 @@ describe('PipelineEditorView — FAR-1812 defensive arms', () => {
 
   it('treats a malformed ?version= alias as the graceful miss', async () => {
     const wrapper = await mountEditor({ version: 'abc' })
-    const vm = wrapper.vm as any
+    const vm = editorVm(wrapper)
     expect(vm.versionMissing).toBe(true)
     expect(wrapper.find('[data-testid="pipeline-editor-version-missing"]').exists()).toBe(true)
     wrapper.unmount()
   })
 
   it('accepts an array-valued query param and strips both version params (keeping others)', async () => {
-    const wrapper = await mountEditor({ snapshot: ['snap-4'] as unknown as string })
-    const vm = wrapper.vm as any
+    const wrapper = await mountEditor({ snapshot: ['snap-4'] })
+    const vm = editorVm(wrapper)
     expect(vm.isViewing).toBe(true)
     wrapper.unmount()
 
@@ -1652,7 +1840,7 @@ describe('PipelineEditorView — FAR-1812 defensive arms', () => {
 
   it('reports the graceful miss when the pipeline has no snapshots at all', async () => {
     const wrapper = await mountEditor({ version: '5' }, () => seedPagedSnapshots([]))
-    const vm = wrapper.vm as any
+    const vm = editorVm(wrapper)
     expect(vm.versionMissing).toBe(true)
     expect(wrapper.find('[data-testid="pipeline-editor-version-missing"]').exists()).toBe(true)
     wrapper.unmount()
@@ -1663,7 +1851,7 @@ describe('PipelineEditorView — FAR-1812 defensive arms', () => {
       { version: '15' },
       () => seedPagedSnapshots(versionRange(30), { drop: [15] }),
     )
-    const vm = wrapper.vm as any
+    const vm = editorVm(wrapper)
     expect(vm.versionMissing).toBe(true)
     wrapper.unmount()
   })
@@ -1673,7 +1861,7 @@ describe('PipelineEditorView — FAR-1812 defensive arms', () => {
       { version: '895' },
       () => seedPagedSnapshots(versionRange(1000), { drop: [895] }),
     )
-    const vm = wrapper.vm as any
+    const vm = editorVm(wrapper)
     // v895 was admin-deleted: the search must terminate on the graceful miss,
     // never a false hit.
     expect(vm.isViewing).toBe(false)
@@ -1685,7 +1873,7 @@ describe('PipelineEditorView — FAR-1812 defensive arms', () => {
     const wrapper = await mountEditor({ version: '5' }, () =>
       seedApiWith({ snapshots: () => Promise.resolve({ data: { total: 1 }, error: undefined }) }),
     )
-    const vm = wrapper.vm as any
+    const vm = editorVm(wrapper)
     expect(vm.versionMissing).toBe(true)
     wrapper.unmount()
   })
@@ -1696,7 +1884,7 @@ describe('PipelineEditorView — FAR-1812 defensive arms', () => {
     // length), never to NaN bounds that the bounded search would act on.
     const wrapper = await mountEditor({ version: '5' }, () =>
       seedApiWith({
-        snapshots: (init?: any) => {
+        snapshots: (init) => {
           if (init?.params?.query?.page !== undefined) {
             return Promise.resolve({ data: {}, error: undefined })
           }
@@ -1704,7 +1892,7 @@ describe('PipelineEditorView — FAR-1812 defensive arms', () => {
         },
       }),
     )
-    const vm = wrapper.vm as any
+    const vm = editorVm(wrapper)
     expect(vm.versionMissing).toBe(true)
     wrapper.unmount()
   })
@@ -1715,7 +1903,7 @@ describe('PipelineEditorView — FAR-1812 defensive arms', () => {
         snapshots: () => Promise.resolve({ data: undefined, error: { detail: 'list down' } }),
       }),
     )
-    const vm = wrapper.vm as any
+    const vm = editorVm(wrapper)
     // A failed search is NOT the graceful miss — otherwise "no longer
     // available" would be a lie.
     expect(vm.versionMissing).toBe(false)
@@ -1727,7 +1915,7 @@ describe('PipelineEditorView — FAR-1812 defensive arms', () => {
   it('abandons a bounded search whose pages are empty (probe budget)', async () => {
     const wrapper = await mountEditor({ version: '5' }, () =>
       seedApiWith({
-        snapshots: (init?: any) => {
+        snapshots: (init) => {
           const page = init?.params?.query?.page ?? 1
           if (page === 1) {
             return Promise.resolve({
@@ -1739,7 +1927,7 @@ describe('PipelineEditorView — FAR-1812 defensive arms', () => {
         },
       }),
     )
-    const vm = wrapper.vm as any
+    const vm = editorVm(wrapper)
     // The search refuses to guess "missing": an exhausted budget is a load error.
     expect(vm.versionMissing).toBe(false)
     wrapper.unmount()
@@ -1748,7 +1936,7 @@ describe('PipelineEditorView — FAR-1812 defensive arms', () => {
   it('abandons a bounded search that keeps landing below the target (probe budget)', async () => {
     const wrapper = await mountEditor({ version: '5' }, () =>
       seedApiWith({
-        snapshots: (init?: any) => {
+        snapshots: (init) => {
           const page = init?.params?.query?.page ?? 1
           if (page === 1) {
             return Promise.resolve({
@@ -1763,7 +1951,7 @@ describe('PipelineEditorView — FAR-1812 defensive arms', () => {
         },
       }),
     )
-    const vm = wrapper.vm as any
+    const vm = editorVm(wrapper)
     expect(vm.versionMissing).toBe(false)
     wrapper.unmount()
   })
@@ -1775,7 +1963,7 @@ describe('PipelineEditorView — FAR-1812 defensive arms', () => {
     // spinning or guessing a later page.
     const wrapper = await mountEditor({ version: '1' }, () =>
       seedApiWith({
-        snapshots: (init?: any) => {
+        snapshots: (init) => {
           const page = init?.params?.query?.page
           if (page === undefined) return Promise.resolve(serveSnapshotPage(SNAPSHOT_LIST, init))
           if (page === 1) {
@@ -1797,7 +1985,7 @@ describe('PipelineEditorView — FAR-1812 defensive arms', () => {
         },
       }),
     )
-    const vm = wrapper.vm as any
+    const vm = editorVm(wrapper)
     expect(vm.isViewing).toBe(false)
     expect(vm.versionMissing).toBe(true)
     wrapper.unmount()
@@ -1805,12 +1993,12 @@ describe('PipelineEditorView — FAR-1812 defensive arms', () => {
 
   it('ignores a stale in-flight alias success so it cannot clobber a newer resolution', async () => {
     const wrapper = await mountEditor({ version: '5' })
-    const vm = wrapper.vm as any
-    let resolveStale: (value: unknown) => void = () => {}
+    const vm = editorVm(wrapper)
+    let resolveStale: (value: ApiResponse) => void = () => {}
     let aliasCalls = 0
-    apiGetMock.mockImplementation((url: string, init?: any) => {
+    apiGetMock.mockImplementation((url, init) => {
       if (url.endsWith('/snapshots')) {
-        if (init?.params?.query?.page !== undefined) {
+        if (requestInit(init).params?.query?.page !== undefined) {
           aliasCalls += 1
           if (aliasCalls === 1) return new Promise((resolve) => { resolveStale = resolve })
           return Promise.resolve({
@@ -1854,12 +2042,12 @@ describe('PipelineEditorView — FAR-1812 defensive arms', () => {
 
   it('ignores a stale in-flight alias failure so it cannot clobber a newer resolution', async () => {
     const wrapper = await mountEditor({ version: '5' })
-    const vm = wrapper.vm as any
+    const vm = editorVm(wrapper)
     let rejectStale: (reason?: unknown) => void = () => {}
     let aliasCalls = 0
-    apiGetMock.mockImplementation((url: string, init?: any) => {
+    apiGetMock.mockImplementation((url, init) => {
       if (url.endsWith('/snapshots')) {
-        if (init?.params?.query?.page !== undefined) {
+        if (requestInit(init).params?.query?.page !== undefined) {
           aliasCalls += 1
           if (aliasCalls === 1) return new Promise((_resolve, reject) => { rejectStale = reject })
           return Promise.resolve({
@@ -1903,7 +2091,7 @@ describe('PipelineEditorView — FAR-1812 defensive arms', () => {
           Promise.resolve({ data: undefined, error: { detail: 'detail down' }, response: { status: 500 } }),
       }),
     )
-    const vm = wrapper.vm as any
+    const vm = editorVm(wrapper)
     expect(vm.isViewing).toBe(false)
     expect(vm.versionMissing).toBe(false)
     expect(wrapper.text()).toContain('detail down')
@@ -1916,7 +2104,7 @@ describe('PipelineEditorView — FAR-1812 defensive arms', () => {
         detail: () => Promise.resolve({ data: undefined, error: undefined, response: { status: 200 } }),
       }),
     )
-    const vm = wrapper.vm as any
+    const vm = editorVm(wrapper)
     expect(vm.versionMissing).toBe(true)
     wrapper.unmount()
   })
@@ -1932,7 +2120,7 @@ describe('PipelineEditorView — FAR-1812 defensive arms', () => {
           }),
       }),
     )
-    const vm = wrapper.vm as any
+    const vm = editorVm(wrapper)
     expect(vm.versionMissing).toBe(true)
     wrapper.unmount()
   })
@@ -1948,7 +2136,7 @@ describe('PipelineEditorView — FAR-1812 defensive arms', () => {
           }),
       }),
     )
-    const vm = wrapper.vm as any
+    const vm = editorVm(wrapper)
     expect(vm.isViewing).toBe(true)
     expect(vm.viewRawNodes).toEqual([])
     expect(vm.viewRawEdges).toEqual([])
@@ -1956,9 +2144,9 @@ describe('PipelineEditorView — FAR-1812 defensive arms', () => {
   })
 
   it('ignores a snapshot-detail response superseded by newer navigation', async () => {
-    const gate = deferred<any>()
+    const gate = deferred<ApiResponse>()
     const wrapper = await mountEditor({}, () => seedApiWith({ detail: () => gate.promise }))
-    const vm = wrapper.vm as any
+    const vm = editorVm(wrapper)
 
     sharedRoute.query = { snapshot: 'snap-4' }
     await flushPromises()
@@ -1985,7 +2173,7 @@ describe('PipelineEditorView — FAR-1812 defensive arms', () => {
     const wrapper = await mountEditor({ snapshot: 'snap-4' }, () =>
       seedApiWith({ detail: () => Promise.reject(new Error('socket down')) }),
     )
-    const vm = wrapper.vm as any
+    const vm = editorVm(wrapper)
     expect(vm.isViewing).toBe(false)
     expect(vm.versionMissing).toBe(false)
     wrapper.unmount()
@@ -2062,7 +2250,7 @@ describe('PipelineEditorView — FAR-1812 defensive arms', () => {
 
   it('states when there is no current version to compare against, with a retry (C2)', async () => {
     const wrapper = await mountEditor({ snapshot: 'snap-4' })
-    const vm = wrapper.vm as any
+    const vm = editorVm(wrapper)
     // Host list unloaded/empty: no baseline snapshot exists to diff against.
     vm.snapshots = []
     await vm.openRestoreConfirm()
@@ -2091,7 +2279,7 @@ describe('PipelineEditorView — FAR-1812 defensive arms', () => {
       },
     ]
     const wrapper = await mountEditor({}, () => seedApiWith({ snapshots: () => Promise.resolve({ data: { items: runNewest }, error: undefined }) }))
-    const vm = wrapper.vm as any
+    const vm = editorVm(wrapper)
     expect(vm.versionChipSnapshot?.id).toBe('snap-4')
     expect(wrapper.find('[data-testid="pipeline-editor-version-chip"]').text()).toContain('v4')
     wrapper.unmount()
@@ -2099,7 +2287,7 @@ describe('PipelineEditorView — FAR-1812 defensive arms', () => {
 
   it('surfaces a rollback error returned by the endpoint inside the dialog', async () => {
     const wrapper = await mountEditor({ snapshot: 'snap-4' })
-    const vm = wrapper.vm as any
+    const vm = editorVm(wrapper)
     mockRestoreEndpoints({ rollbackError: { detail: 'rollback-refused' } })
 
     await wrapper.find('[data-testid="pipeline-editor-historic-restore"]').trigger('click')
@@ -2118,7 +2306,7 @@ describe('PipelineEditorView — FAR-1812 defensive arms', () => {
 
   it('surfaces a thrown rollback request inside the dialog', async () => {
     const wrapper = await mountEditor({ snapshot: 'snap-4' })
-    const vm = wrapper.vm as any
+    const vm = editorVm(wrapper)
     mockRestoreEndpoints({ rollbackThrows: new Error('socket down') })
 
     await wrapper.find('[data-testid="pipeline-editor-historic-restore"]').trigger('click')
@@ -2134,7 +2322,7 @@ describe('PipelineEditorView — FAR-1812 defensive arms', () => {
 
   it('does nothing when restore is confirmed with no resolved snapshot', async () => {
     const wrapper = await mountEditor()
-    const vm = wrapper.vm as any
+    const vm = editorVm(wrapper)
     await vm.confirmRestore()
     expect(apiPostMock).not.toHaveBeenCalled()
     wrapper.unmount()
@@ -2142,7 +2330,7 @@ describe('PipelineEditorView — FAR-1812 defensive arms', () => {
 
   it('renders the restore dialog body with an empty version when the snapshot vanishes', async () => {
     const wrapper = await mountEditor({ snapshot: 'snap-4' })
-    const vm = wrapper.vm as any
+    const vm = editorVm(wrapper)
     vm.openRestoreConfirm()
     await nextTick()
 
@@ -2165,7 +2353,7 @@ describe('PipelineEditorView — restore helpers and change-summary edge states'
 
   it('builds every restore-success notice variant without emitting an empty version', async () => {
     const wrapper = await mountEditor()
-    const vm = wrapper.vm as any
+    const vm = editorVm(wrapper)
     expect(vm.restoreSuccessNotice(4, 10)).toBe('Restored v4. Created v10.')
     expect(vm.restoreSuccessNotice(4, null)).toBe('Restored v4.')
     expect(vm.restoreSuccessNotice(null, 10)).toBe('Restored. Created v10.')
@@ -2175,7 +2363,7 @@ describe('PipelineEditorView — restore helpers and change-summary edge states'
 
   it('clears the restore notice after the display window and replaces a prior timer', async () => {
     const wrapper = await mountEditor()
-    const vm = wrapper.vm as any
+    const vm = editorVm(wrapper)
     vi.useFakeTimers()
     try {
       vm.setRestoreNotice('first')
@@ -2224,7 +2412,7 @@ describe('PipelineEditorView — restore helpers and change-summary edge states'
 
   it('opens the restore dialog in latest mode with no version to name the intro by', async () => {
     const wrapper = await mountEditor()
-    const vm = wrapper.vm as any
+    const vm = editorVm(wrapper)
     mockRestoreEndpoints({ diff: { nodes_added: [], nodes_removed: [], semantic: {} } })
     await vm.openRestoreConfirm()
     await flushPromises()
@@ -2248,7 +2436,7 @@ describe('PipelineEditorView — restore helpers and change-summary edge states'
 
   it('renders the unavailable fallback when the change-summary body is empty', async () => {
     const wrapper = await mountEditor({ snapshot: 'snap-4' })
-    const vm = wrapper.vm as any
+    const vm = editorVm(wrapper)
     apiPostMock.mockImplementation((url: string) => {
       if (url.includes('/snapshots/diff')) return Promise.resolve({ data: null, error: undefined })
       return Promise.resolve({ data: { snapshot_version: 10 }, error: undefined })
@@ -2263,8 +2451,8 @@ describe('PipelineEditorView — restore helpers and change-summary edge states'
 
   it('applies only the newest change-summary response (M6)', async () => {
     const wrapper = await mountEditor({ snapshot: 'snap-4' })
-    const vm = wrapper.vm as any
-    const first = deferred<any>()
+    const vm = editorVm(wrapper)
+    const first = deferred<ApiResponse>()
     let call = 0
     apiPostMock.mockImplementation((url: string) => {
       if (url.includes('/snapshots/diff')) {
@@ -2287,8 +2475,8 @@ describe('PipelineEditorView — restore helpers and change-summary edge states'
 
   it('ignores a stale change-summary request that throws (M6)', async () => {
     const wrapper = await mountEditor({ snapshot: 'snap-4' })
-    const vm = wrapper.vm as any
-    const first = deferred<any>()
+    const vm = editorVm(wrapper)
+    const first = deferred<ApiResponse>()
     let call = 0
     apiPostMock.mockImplementation((url: string) => {
       if (url.includes('/snapshots/diff')) {
@@ -2311,7 +2499,7 @@ describe('PipelineEditorView — restore helpers and change-summary edge states'
 
   it('falls back to the viewed version when restore is opened without explicit version args', async () => {
     const wrapper = await mountEditor({ snapshot: 'snap-4' })
-    const vm = wrapper.vm as any
+    const vm = editorVm(wrapper)
     mockRestoreEndpoints({ diff: { nodes_added: [], nodes_removed: [], semantic: {} } })
     await vm.openRestoreConfirm()
     await flushPromises()
@@ -2322,7 +2510,7 @@ describe('PipelineEditorView — restore helpers and change-summary edge states'
 
   it('confirms a restore using the viewed version when the target version is unset', async () => {
     const wrapper = await mountEditor({ snapshot: 'snap-4' })
-    const vm = wrapper.vm as any
+    const vm = editorVm(wrapper)
     mockRestoreEndpoints({
       diff: { nodes_added: [], nodes_removed: [], semantic: {} },
       rollback: { snapshot_version: 10 },
@@ -2338,7 +2526,7 @@ describe('PipelineEditorView — restore helpers and change-summary edge states'
 
   it('confirms a restore when neither a target version nor a viewed snapshot is known', async () => {
     const wrapper = await mountEditor()
-    const vm = wrapper.vm as any
+    const vm = editorVm(wrapper)
     apiPostMock.mockImplementation((url: string) => {
       if (url.includes('/snapshots/diff')) return Promise.resolve({ data: {}, error: undefined })
       return Promise.resolve({ data: { snapshot_version: 10 }, error: undefined })
@@ -2381,7 +2569,7 @@ describe('PipelineEditorView — restore helpers and change-summary edge states'
     const wrapper = await mountEditor({ snapshot: 'snap-4' }, () =>
       seedApi({ frozenGraph: frozenWithSecrets }),
     )
-    const vm = wrapper.vm as any
+    const vm = editorVm(wrapper)
     expect(vm.isViewing).toBe(true)
 
     const rawNode = vm.inspectSourceNodes[0]
@@ -2400,25 +2588,25 @@ describe('PipelineEditorView — restore helpers and change-summary edge states'
 
   it('tolerates malformed historic nodes/edges and strips secrets nested in node data', async () => {
     const wrapper = await mountEditor({ snapshot: 'snap-4' })
-    const vm = wrapper.vm as any
+    const vm = editorVm(wrapper)
 
-    vm.displayNodes = [
+    assignBinding(vm, 'displayNodes', [
       null,
       'not-a-node',
       { id: 'plain' },
       { id: 'with-data', env_vars: { A: '1' }, data: { env_vars: { B: '2' }, keep: true } },
-    ]
+    ])
     expect(vm.viewFlowNodes[0]).toBeNull()
     expect(vm.viewFlowNodes[1]).toBe('not-a-node')
     expect(vm.viewFlowNodes[2]).toEqual({ id: 'plain' })
     expect(vm.viewFlowNodes[3]).toEqual({ id: 'with-data', data: { keep: true } })
 
-    vm.displayEdges = [
+    assignBinding(vm, 'displayEdges', [
       null,
       'not-an-edge',
       { id: 'e-plain' },
       { id: 'e-data', parameter_overrides: { x: 1 }, data: { context_files: { c: 'd' }, keep: true } },
-    ]
+    ])
     expect(vm.viewFlowEdges[0]).toBeNull()
     expect(vm.viewFlowEdges[1]).toBe('not-an-edge')
     expect(vm.viewFlowEdges[2]).toEqual({ id: 'e-plain' })
