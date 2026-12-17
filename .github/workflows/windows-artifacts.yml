@@ -377,7 +377,7 @@ jobs:
         with:
           # FAR-3126: pin the toolchain (uv version + the repo's .python-version)
           # and record the resolved versions in the attested payload manifest.
-          version: 0.13.16
+          version: 0.13.17
           python-version: '3.12.4'
           enable-cache: true
       - name: Install locked backend dependencies
