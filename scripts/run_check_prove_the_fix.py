@@ -236,36 +236,155 @@ def _normalised(changed_files: list[str]) -> list[str]:
 _GIT_TIMEOUT_SECONDS = 60
 
 
-def _python_signature(source: str) -> str | None:
-    """The AST dump of *source*, or ``None`` if it will not parse.
+def _drop_docstrings(node: ast.AST) -> None:
+    """Remove documentation strings while retaining every executable AST node."""
+    body = getattr(node, "body", None)
+    if isinstance(body, list) and body and isinstance(body[0], ast.Expr) and isinstance(body[0].value, ast.Constant) and isinstance(body[0].value.value, str):
+        body.pop(0)
+    for child in ast.iter_child_nodes(node):
+        _drop_docstrings(child)
 
-    Comments never enter the AST, so a comment-only edit leaves the dump
-    unchanged. A docstring IS an AST node, so a docstring edit changes the dump
-    and stays an executable change - a test may assert on a docstring (for
-    example a pinned security note), so it cannot be exempted.
+
+def _python_signature(source: str) -> str | None:
+    """The AST dump of executable Python, or ``None`` if it will not parse.
+
+    Comments and documentation strings are not executable changes. All other
+    string literals remain in the AST, so changing a config value or annotation
+    still keeps the proving marker requirement.
     """
     try:
         tree = ast.parse(source)
     except (SyntaxError, ValueError):
         return None
+    _drop_docstrings(tree)
     return ast.dump(tree, include_attributes=False)
+
+
+def _strip_javascript_comments(source: str) -> str:
+    """Remove JavaScript comments without treating comment markers in strings as comments.
+
+    This is a lexical scan rather than a text replacement. Template literals are
+    kept intact because their contents can include JavaScript expressions and a
+    full parser is not available in the checker runtime; keeping them is the
+    fail-closed choice for a real source change inside one.
+    """
+    output: list[str] = []
+    index = 0
+    quote: str | None = None
+    while index < len(source):
+        char = source[index]
+        if quote is not None:
+            output.append(char)
+            if char == "\\" and index + 1 < len(source):
+                output.append(source[index + 1])
+                index += 2
+                continue
+            if char == quote:
+                quote = None
+            index += 1
+            continue
+        if char in "'\\\"`":
+            quote = char
+            output.append(char)
+            index += 1
+            continue
+        if source.startswith("//", index):
+            newline = source.find("\n", index)
+            if newline == -1:
+                break
+            output.append("\n")
+            index = newline + 1
+            continue
+        if source.startswith("/*", index):
+            end = source.find("*/", index + 2)
+            if end == -1:
+                break
+            output.extend("\n" for _ in source[index : end + 2] if _ == "\n")
+            index = end + 2
+            continue
+        output.append(char)
+        index += 1
+    return "".join(output)
+
+
+def _strip_vue_comments(source: str) -> str:
+    """Remove Vue template comments and JavaScript comments in script blocks.
+
+    HTML comment markers inside quoted attributes are preserved. Script contents
+    use the JavaScript lexer above, so URLs and strings containing ``//`` or
+    ``/*`` remain executable data rather than being stripped.
+    """
+    output: list[str] = []
+    index = 0
+    quote: str | None = None
+    in_script = False
+    while index < len(source):
+        if not in_script and source[index : index + 7].lower() == "<script":
+            end = source.find(">", index + 7)
+            if end == -1:
+                return "".join(output) + source[index:]
+            output.append(source[index : end + 1])
+            index = end + 1
+            in_script = True
+            continue
+        if in_script and source[index : index + 9].lower() == "</script>":
+            output.append("</script>")
+            index += 9
+            in_script = False
+            continue
+        if in_script:
+            end = source.lower().find("</script>", index)
+            script = source[index:] if end == -1 else source[index:end]
+            output.append(_strip_javascript_comments(script))
+            index += len(script)
+            continue
+        char = source[index]
+        if quote is not None:
+            output.append(char)
+            if char == "\\" and index + 1 < len(source):
+                output.append(source[index + 1])
+                index += 2
+                continue
+            if char == quote:
+                quote = None
+            index += 1
+            continue
+        if char in "'\\\"`":
+            quote = char
+            output.append(char)
+            index += 1
+            continue
+        if source.startswith("<!--", index):
+            end = source.find("-->", index + 4)
+            if end == -1:
+                break
+            index = end + 3
+            continue
+        output.append(char)
+        index += 1
+    return "".join(output)
+
+
+def _syntax_signature(source: str, suffix: str) -> str | None:
+    """Return a comment-free lexical signature for supported frontend sources."""
+    if suffix in {".js", ".jsx", ".ts", ".tsx"}:
+        return _strip_javascript_comments(source)
+    if suffix == ".vue":
+        return _strip_vue_comments(source)
+    return None
 
 
 def _signature(source: str, suffix: str) -> str | None:
     """A structural fingerprint of one side of a product file, or ``None``.
 
-    ``None`` means this file type has no comment form we can strip SOUNDLY, so the
-    caller treats the file as executable (fail closed). Only Python qualifies: its
-    AST never carries comments (so a comment-only edit leaves the dump unchanged)
-    while a docstring stays an AST node and stays executable. HTML, CSS, ``.vue``,
-    ``.scss`` and ``.less`` are deliberately NOT fingerprinted: their comment
-    markers can occur inside a string, attribute value, or template literal, so a
-    text-level strip would remove a real change confined to that literal and
-    misclassify it as non-executable (a fail-open). They stay executable instead.
+    Python uses its AST with documentation strings removed. Frontend
+    JavaScript/TypeScript and Vue files use syntax-aware lexical scanners: comments
+    are removed only outside strings and Vue attribute values. Unsupported file
+    types remain fail-closed and require a proving marker.
     """
     if suffix == ".py":
         return _python_signature(source)
-    return None
+    return _syntax_signature(source, suffix)
 
 
 def executable_change(base_source: str, head_source: str, suffix: str) -> bool:

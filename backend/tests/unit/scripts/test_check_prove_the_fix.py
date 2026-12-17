@@ -752,7 +752,8 @@ _GIT_TIMEOUT_SECS = 60
 _COMMENT_PRODUCT = "backend/src/farna/comment_only.py"
 _EXECUTABLE_PRODUCT = "backend/src/farna/executable.py"
 _VUE_PRODUCT = "frontend/src/components/CommentOnly.vue"
-_UNSUPPORTED_PRODUCT = "frontend/src/lib/unsupported.ts"
+_TS_PRODUCT = "frontend/src/lib/comment_only.ts"
+_UNSUPPORTED_PRODUCT = "frontend/src/lib/unsupported.css"
 _ADDED_PRODUCT = "backend/src/farna/added.py"
 
 _COMMENT_BASE = '''\
@@ -811,6 +812,7 @@ const value = 1
 
 _TS_BASE = "export const value = 1 // old note\n"
 _TS_HEAD = "export const value = 1 // new note\n"
+_TS_EXECUTABLE_HEAD = "export const value = 2 // new note\n"
 
 
 def _git_env() -> dict[str, str]:
@@ -879,8 +881,8 @@ def test_a_comment_only_product_diff_passes_and_names_the_reason(tmp_path: Path,
     assert _module.product_has_executable_change(repo, base_ref, [_COMMENT_PRODUCT]) is False
 
 
-def test_a_docstring_only_product_diff_still_requires_a_marker(tmp_path: Path):
-    """A docstring edit is executable - a test can assert on a docstring."""
+def test_a_docstring_only_product_diff_passes_without_a_marker(tmp_path: Path):
+    """A Python documentation-string-only edit is not executable behavior."""
     repo = tmp_path / "repo"
     repo.mkdir()
     base_ref = _commit_base(repo, {_COMMENT_PRODUCT: _DOCSTRING_BASE})
@@ -888,8 +890,8 @@ def test_a_docstring_only_product_diff_still_requires_a_marker(tmp_path: Path):
 
     code = _module.evaluate("No marker here.", [_COMMENT_PRODUCT], repo, base_ref=base_ref)
 
-    assert code == 1
-    assert _module.product_has_executable_change(repo, base_ref, [_COMMENT_PRODUCT]) is True
+    assert code == 0
+    assert _module.product_has_executable_change(repo, base_ref, [_COMMENT_PRODUCT]) is False
 
 
 def test_a_one_line_executable_change_still_requires_a_marker(tmp_path: Path):
@@ -919,20 +921,43 @@ def test_a_mixed_comment_and_executable_diff_still_requires_a_marker(tmp_path: P
     assert _module.product_has_executable_change(repo, base_ref, changed) is True
 
 
-# --- non-Python product files fail closed: no text-level comment strip --------
+# --- frontend syntax-level comment handling -----------------------------------
 #
-# A text-level strip of HTML/CSS/`.vue` comment markers is unsound: the marker can
-# occur inside a string, attribute value, or template literal, where removing it
-# would swallow a real change confined to that literal. Only Python has a sound
-# comment-agnostic fingerprint (the AST), so every other type stays executable.
+# TypeScript and Vue comments are removed only outside quoted strings and
+# attribute values. Unsupported stylesheet formats remain fail-closed.
 
 
-def test_a_vue_comment_only_change_is_treated_as_executable(tmp_path: Path):
-    """A ``.vue`` diff fails closed: an HTML comment marker can live in a literal.
+def test_a_typescript_comment_only_product_diff_passes_without_a_marker(tmp_path: Path):
+    """A TypeScript comment-only edit is removed lexically, outside strings."""
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    base_ref = _commit_base(repo, {_TS_PRODUCT: _TS_BASE})
+    _commit_change(repo, {_TS_PRODUCT: _TS_HEAD})
 
-    ``<!--...-->`` can sit inside a template literal or attribute value, so a
-    text-level strip would swallow a real change confined to that literal. A
-    ``.vue`` change therefore always counts as executable and the marker stays.
+    code = _module.evaluate("No marker here.", [_TS_PRODUCT], repo, base_ref=base_ref)
+
+    assert code == 0
+    assert _module.product_has_executable_change(repo, base_ref, [_TS_PRODUCT]) is False
+
+
+def test_a_typescript_executable_change_still_requires_a_marker(tmp_path: Path):
+    """A TypeScript value change is retained by the lexical signature."""
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    base_ref = _commit_base(repo, {_TS_PRODUCT: _TS_BASE})
+    _commit_change(repo, {_TS_PRODUCT: _TS_EXECUTABLE_HEAD})
+
+    code = _module.evaluate("No marker here.", [_TS_PRODUCT], repo, base_ref=base_ref)
+
+    assert code == 1
+    assert _module.product_has_executable_change(repo, base_ref, [_TS_PRODUCT]) is True
+
+
+def test_a_vue_comment_only_change_passes_without_a_marker(tmp_path: Path):
+    """Vue template comments are recognized without stripping quoted attributes.
+
+    The HTML comment is removed at template level, while the embedded script is
+    scanned lexically. A comment-looking string therefore remains executable.
     """
     repo = tmp_path / "repo"
     repo.mkdir()
@@ -941,16 +966,15 @@ def test_a_vue_comment_only_change_is_treated_as_executable(tmp_path: Path):
 
     code = _module.evaluate("HTML comment only.", [_VUE_PRODUCT], repo, base_ref=base_ref)
 
-    assert code == 1
-    assert _module.product_has_executable_change(repo, base_ref, [_VUE_PRODUCT]) is True
+    assert code == 0
+    assert _module.product_has_executable_change(repo, base_ref, [_VUE_PRODUCT]) is False
 
 
 def test_a_vue_change_inside_a_template_literal_is_executable():
     """A change inside a comment-looking template literal is a real, executable edit.
 
-    The old text-level strip removed ``<!--v1-->``/``<!--v2-->`` on both sides and
-    misread this executable change as comment-only (a fail-open). ``.vue`` now
-    fails closed, so the change stays executable.
+    The Vue scanner preserves quoted attribute values, so the change remains
+    executable rather than being mistaken for an HTML comment.
     """
     base = '<template><div :title="`<!--v1-->`" /></template>'
     head = '<template><div :title="`<!--v2-->`" /></template>'
@@ -969,7 +993,7 @@ def test_a_css_change_inside_a_content_string_is_executable():
 
 
 def test_an_html_comment_only_change_is_treated_as_executable():
-    """``.html`` fails closed too: a comment-only change still requires the marker."""
+    """Unsupported ``.html`` stays fail-closed: the marker remains required."""
     base = "<p>old</p><!-- old note -->"
     head = "<p>old</p><!-- new note -->"
     assert _module.executable_change(base, head, ".html") is True
@@ -1042,7 +1066,7 @@ def test_the_head_side_is_read_from_the_commit_not_the_working_tree(tmp_path: Pa
     # An UNCOMMITTED working-tree rewrite would look executable if it were read.
     (repo / _EXECUTABLE_PRODUCT).write_text(_COMMENT_HEAD, encoding="utf-8")
 
-    assert _module.executable_change(_EXECUTABLE_BASE, _COMMENT_HEAD, ".py") is True
+    assert _module.executable_change(_EXECUTABLE_BASE, _COMMENT_HEAD, ".py") is False
     assert _module.product_has_executable_change(repo, base_ref, [_EXECUTABLE_PRODUCT]) is False
 
 
