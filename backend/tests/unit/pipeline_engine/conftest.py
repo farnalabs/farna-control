@@ -33,7 +33,7 @@ from farna.core.runtime_provider import (
 
 
 @pytest.fixture(autouse=True)
-def _binding_snapshot_for_mocked_sessions(monkeypatch: pytest.MonkeyPatch) -> None:
+def _binding_snapshot_for_mocked_sessions(monkeypatch: pytest.MonkeyPatch) -> Any:
     """Provide a frozen snapshot to executor tests that drive mocked sessions.
 
     The executor now loads the run's immutable binding snapshot before

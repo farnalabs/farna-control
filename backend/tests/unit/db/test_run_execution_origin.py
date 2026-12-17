@@ -24,6 +24,7 @@ from sqlalchemy import Table, select
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker, create_async_engine
 
 from farna.db.crud.run import create_run, graph_contains_dispatch
+from farna.db.models.account import Account
 from farna.db.models.base import Base
 from farna.db.models.connector_instance import ConnectorInstance
 from farna.db.models.environment_profile import EnvironmentProfile
@@ -64,6 +65,7 @@ _TABLES: list[Table] = cast(
         Run.__table__,
         PipelineSnapshot.__table__,
         ConnectorInstance.__table__,
+        Account.__table__,
         EnvironmentProfile.__table__,
         Journey.__table__,
         VariantGroup.__table__,
@@ -307,7 +309,7 @@ class TestCreateRunExecutionOrigin:
 
         await _seed_org(session)
 
-        origin, _payload = await _read_snapshot_capture_source(
+        origin, _payload, _graph, _environment_profile_id, _model_backend_pins = await _read_snapshot_capture_source(
             session,
             snapshot_id=uuid.uuid4(),
             pipeline_id=_PIPELINE,

@@ -20,9 +20,17 @@ from farna.binding_snapshot import (
 from farna.core.bundled_runner import runner_dispatch
 from farna.core.bundled_runner.runner_dispatch import SandboxDispatchUnboundError, resolve_sandbox_dispatch_route
 from farna.core.pipeline_engine import node_runner
+from farna.core.runtime_provider.hub import RuntimeProviderHub
+from tests.unit.pipeline_engine.conftest import FakeDispatchProvider
 
 _ORG = uuid.uuid4()
 _PROFILE_ID = uuid.uuid4()
+
+
+def _install_e2b_provider(monkeypatch: pytest.MonkeyPatch) -> None:
+    hub = RuntimeProviderHub()
+    hub.register("e2b", FakeDispatchProvider())
+    monkeypatch.setattr(runner_dispatch, "build_hub", lambda **_kwargs: hub)
 
 
 def _frozen_profile() -> FrozenEnvironmentProfile:
@@ -50,6 +58,8 @@ def _snapshots(profile: Any | None = None) -> tuple[Any, ...]:
 
 @pytest.mark.asyncio
 async def test_resolve_route_uses_frozen_profile_without_loading_live_profile(monkeypatch: pytest.MonkeyPatch) -> None:
+    _install_e2b_provider(monkeypatch)
+
     async def _live_loader(*_args: Any, **_kwargs: Any) -> Any:
         raise AssertionError("live environment profile must not be loaded when a frozen profile is supplied")
 
@@ -68,6 +78,8 @@ async def test_resolve_route_uses_frozen_profile_without_loading_live_profile(mo
 
 @pytest.mark.asyncio
 async def test_production_seam_resolves_route_from_run_binding_snapshot(monkeypatch: pytest.MonkeyPatch) -> None:
+    _install_e2b_provider(monkeypatch)
+
     async def _live_loader(*_args: Any, **_kwargs: Any) -> Any:
         raise AssertionError("live environment profile must not be loaded for a run with a frozen snapshot")
 
@@ -96,6 +108,8 @@ async def test_production_seam_resolves_route_from_run_binding_snapshot(monkeypa
 
 @pytest.mark.asyncio
 async def test_resumed_snapshot_with_changed_live_profile_keeps_frozen_provider(monkeypatch: pytest.MonkeyPatch) -> None:
+    _install_e2b_provider(monkeypatch)
+
     async def _live_loader(*_args: Any, **_kwargs: Any) -> Any:
         raise AssertionError("live environment profile must not be loaded after pause/resume")
 

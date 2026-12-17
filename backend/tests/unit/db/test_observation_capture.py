@@ -54,7 +54,6 @@ _TABLES: list[Table] = cast(
         SystemConfig.__table__,
         ObservationCapture.__table__,
         RunBindingSnapshot.__table__,
-        EnvironmentProfile.__table__,
     ],
 )
 
@@ -83,16 +82,6 @@ async def _seed(session: AsyncSession, *, graph_json: dict[str, Any]) -> None:
     session.add(Account(id=_ACCOUNT, email="capture@example.com", display_name="capture"))
     session.add(Pipeline(id=_PIPELINE, organisation_id=_ORG, name="capture-pipeline", account_id=_ACCOUNT, visibility="org"))
     await seed_bound_local_profile(session, org_id=_ORG, account_id=_ACCOUNT, profile_id=_ENV_PROFILE)
-    session.add(
-        EnvironmentProfile(
-            id=_ENV_PROFILE,
-            organisation_id=_ORG,
-            name="capture-profile",
-            provider_type="e2b",
-            account_id=_ACCOUNT,
-            visibility="org",
-        )
-    )
     session.add(
         PipelineSnapshot(
             id=_SNAPSHOT,

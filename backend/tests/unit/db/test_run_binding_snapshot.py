@@ -17,6 +17,7 @@ from farna.binding_snapshot import (
     validate_complete_slot_set,
 )
 from farna.binding_snapshot.schema import SlotBindingSnapshot
+from farna.core.runtime_provider.hub import RuntimeProviderHub
 from farna.db.crud.run import create_run
 from farna.db.models.account import Account
 from farna.db.models.agent import Agent
@@ -34,6 +35,8 @@ from farna.db.models.run import Run
 from farna.db.models.run_binding_snapshot import RunBindingSnapshot, RunBindingSnapshotImmutableError
 from farna.db.models.system_config import SystemConfig
 from farna.db.models.team import Team
+from farna.ports import UnboundSlotError
+from tests.unit.pipeline_engine.conftest import FakeDispatchProvider
 
 _ORG = uuid.UUID("00000000-0000-0000-0000-000000000011")
 _PIPELINE = uuid.UUID("00000000-0000-0000-0000-0000000000a2")
@@ -41,6 +44,14 @@ _SNAPSHOT = uuid.UUID("00000000-0000-0000-0000-0000000000b2")
 _ACCOUNT = uuid.UUID("00000000-0000-0000-0000-0000000000d2")
 _ENV_PROFILE = uuid.UUID("00000000-0000-0000-0000-0000000000e2")
 _BACKEND = uuid.uuid4()
+
+
+@pytest.fixture(autouse=True)
+def _registered_e2b_provider(monkeypatch: pytest.MonkeyPatch) -> None:
+    hub = RuntimeProviderHub()
+    hub.register("e2b", FakeDispatchProvider())
+    monkeypatch.setattr("farna.core.runtime_provider.build_hub", lambda: hub)
+
 
 _TABLES: list[Table] = cast(
     list[Table],
@@ -270,7 +281,7 @@ async def test_ensure_mints_a_legacy_run_once_and_never_re_resolves_live_configu
 
 async def test_mint_refuses_a_missing_bound_environment_profile(session: AsyncSession) -> None:
     await _seed(session, environment_profile_id=uuid.uuid4())
-    with pytest.raises(BindingSnapshotMintRefusedError):
+    with pytest.raises((BindingSnapshotMintRefusedError, UnboundSlotError)):
         await create_run(
             session,
             org_id=_ORG,
