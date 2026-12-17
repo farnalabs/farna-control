@@ -750,7 +750,7 @@ async def _emit_assistant_capability_audit(
     )
 
 
-async def _require_system_admin_any_credential(
+def _require_system_admin_any_credential(
     principal: TenantPrincipal = Depends(get_current_tenant_user_or_api_key),
 ) -> TenantPrincipal:
     if not principal.is_system_admin:

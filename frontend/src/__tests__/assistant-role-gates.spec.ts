@@ -275,6 +275,38 @@ describe('assistant capability composable', () => {
     expect(capabilities.canEdit.value).toBe(false)
     expect(capabilities.error.value).toContain('offline')
   })
+
+  it('fails closed when the capabilities endpoint returns no data without an error', async () => {
+    const { useAssistantCapabilities } = await import('../composables/useAssistantPermissions')
+    apiMocks.GET.mockImplementation(() => Promise.resolve({ data: null, error: undefined }))
+
+    const capabilities = useAssistantCapabilities()
+    await flushPromises()
+
+    expect(capabilities.tier.value).toBe('disabled')
+    expect(capabilities.capabilities.value).toEqual([])
+    expect(capabilities.canReadUi.value).toBe(false)
+    expect(capabilities.canEdit.value).toBe(false)
+    expect(capabilities.error.value).toBeNull()
+  })
+
+  it('falls back to disabled defaults for malformed capability fields', async () => {
+    const { useAssistantCapabilities } = await import('../composables/useAssistantPermissions')
+    apiMocks.GET.mockImplementation(() =>
+      Promise.resolve({
+        data: { tier: 42, enabled: false, capabilities: 'not-an-array', ui_read: false, edits: false },
+        error: undefined,
+      }),
+    )
+
+    const capabilities = useAssistantCapabilities()
+    await flushPromises()
+
+    expect(capabilities.tier.value).toBe('disabled')
+    expect(capabilities.capabilities.value).toEqual([])
+    expect(capabilities.canReadUi.value).toBe(false)
+    expect(capabilities.canEdit.value).toBe(false)
+  })
 })
 
 

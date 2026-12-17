@@ -550,3 +550,48 @@ describe('AdminAssistantView branches — inactive skill toggle', () => {
     wrapper.unmount()
   })
 })
+
+// ── model-backends payload branches ─────────────────────────────────────
+describe('AdminAssistantView branches — model-backends payload shape', () => {
+  it('treats a missing model-backends payload as an empty backend list', async () => {
+    const { api } = await import('../lib/api/client')
+    vi.mocked(api.GET).mockImplementation((path: string) => {
+      if (path === '/api/v1/admin/assistant/config') {
+        return Promise.resolve({ data: mockAssistantConfig, error: undefined })
+      }
+      if (path === '/api/v1/admin/assistant/available-providers') {
+        return Promise.resolve({ data: mockAvailableProviders, error: undefined })
+      }
+      if (path === '/api/v1/admin/assistant/context-sources') {
+        return Promise.resolve({ data: {}, error: undefined })
+      }
+      if (path === '/api/v1/admin/assistant/skills') {
+        return Promise.resolve({ data: [], error: undefined })
+      }
+      if (path.includes('/api/v1/admin/users') || path.includes('/api/v1/admin/teams')) {
+        return Promise.resolve({ data: { items: [] }, error: undefined })
+      }
+      if (path === '/api/v1/model-backends') {
+        return Promise.resolve({ data: null, error: undefined })
+      }
+      return Promise.resolve({ data: null, error: undefined })
+    })
+    const wrapper = await mountAssistantRaw()
+    await flushPromises()
+
+    expect(wrapper.find('[data-testid="assistant-providers"]').exists()).toBe(true)
+    const backendSelect = wrapper.findAllComponents({ name: 'Select' }).find((c) => c.attributes('data-testid') === 'assistant-model-backend')
+    expect(backendSelect?.props('options')).toEqual([{ value: '', label: 'Use the first configured model backend' }])
+    wrapper.unmount()
+  })
+
+  it('falls back to the backend id when display_name and name are missing', async () => {
+    const wrapper = await mountAssistant({
+      backends: [{ id: 'backend-id-only', provider: 'anthropic', has_credentials: true }],
+    })
+
+    const select = wrapper.findAllComponents({ name: 'Select' }).find((c) => c.attributes('data-testid') === 'assistant-model-backend')
+    expect(select?.props('options')).toContainEqual({ value: 'backend-id-only', label: 'backend-id-only' })
+    wrapper.unmount()
+  })
+})

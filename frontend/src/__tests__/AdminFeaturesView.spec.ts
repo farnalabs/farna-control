@@ -1001,9 +1001,10 @@ describe('AdminFeaturesView assistant capability', () => {
     await select.setValue('ui_read')
     await flushPromises()
     ;(select.element as HTMLSelectElement).value = 'full'
-    await select.trigger('change')
+    select.element.dispatchEvent(new Event('change'))
     await flushPromises()
     expect(putMock).toHaveBeenCalledTimes(1)
+    expect((select.element as HTMLSelectElement).value).toBe('disabled')
 
     resolvePut({ data: { ...assistantCapabilityPayload, stored_tier: 'ui_read', effective_tier: 'ui_read', hard_disabled: false }, error: undefined })
     await flushPromises()
@@ -1024,6 +1025,68 @@ describe('AdminFeaturesView assistant capability', () => {
 
     expect(wrapper.find('[data-testid="assistant-capability-load-error"]').text()).toContain('capability unreachable')
     expect(wrapper.find('[data-testid="assistant-capability-select"]').exists()).toBe(false)
+    wrapper.unmount()
+  })
+
+  it('treats a missing capability response as no tiers and stays on disabled', async () => {
+    const wrapper = await mountView({ assistantCapability: { data: null, error: undefined } })
+
+    const select = wrapper.find('[data-testid="assistant-capability-select"]')
+    expect(select.exists()).toBe(true)
+    expect(select.findAll('option')).toHaveLength(0)
+    expect((select.element as HTMLSelectElement).value).toBe('')
+    wrapper.unmount()
+  })
+
+  it('normalises a malformed capability payload to disabled defaults', async () => {
+    const wrapper = await mountView({
+      assistantCapability: {
+        data: { stored_tier: 7, effective_tier: 9, hard_disabled: false, capabilities: [], tiers: 'nope' },
+        error: undefined,
+      },
+    })
+
+    const select = wrapper.find('[data-testid="assistant-capability-select"]')
+    expect(select.findAll('option')).toHaveLength(0)
+    expect((select.element as HTMLSelectElement).value).toBe('')
+    wrapper.unmount()
+  })
+
+  it('renders unknown tier values with their raw value as the label', async () => {
+    const wrapper = await mountView({
+      assistantCapability: {
+        data: {
+          ...assistantCapabilityPayload,
+          hard_disabled: false,
+          tiers: [{ value: 'mystery', capabilities: [] }, { value: 'disabled', capabilities: [] }],
+        },
+        error: undefined,
+      },
+    })
+
+    const options = wrapper.find('[data-testid="assistant-capability-select"]').findAll('option')
+    expect(options.map((option) => [option.attributes('value'), option.text()])).toEqual([
+      ['mystery', 'mystery'],
+      ['disabled', 'Disabled: The assistant is off system-wide'],
+    ])
+    wrapper.unmount()
+  })
+
+  it('keeps the saved message when the save response carries no body', async () => {
+    const wrapper = await mountView({
+      assistantCapability: {
+        data: { ...assistantCapabilityPayload, hard_disabled: false },
+        error: undefined,
+      },
+      put: { data: undefined, error: undefined },
+    })
+
+    const select = wrapper.find('[data-testid="assistant-capability-select"]')
+    await select.setValue('full')
+    await flushPromises()
+
+    expect(wrapper.find('[data-testid="assistant-capability-save-status"]').text()).toContain('Assistant access saved.')
+    expect((select.element as HTMLSelectElement).value).toBe('disabled')
     wrapper.unmount()
   })
 })
