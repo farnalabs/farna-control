@@ -444,6 +444,9 @@ def check_provider_def_files(paths: list[Path], posture: dict[str, Any]) -> list
         failures.append("no generated provider_def.rs was found - the mxc-sdk build script did not run, so the telemetry posture is unproven")
         return failures
     for path in paths:
+        if path.is_symlink():
+            failures.append(f"{path}: provider_def.rs is a symlink, which is not allowed")
+            continue
         text = read_bytes(path).decode("utf-8", errors="replace")
         failures.extend(f"{path}: missing required line {needle!r}" for needle in must_contain if needle not in text)
         failures.extend(f"{path}: contains forbidden line {needle!r}" for needle in must_not_contain if needle in text)
@@ -457,10 +460,20 @@ def find_provider_defs(target_root: Path) -> list[Path]:
     ``provider_def.rs``, and a crate-path filter would silently skip one built
     under a renamed or moved build directory. Every match is gated; an empty
     result is handled as a failure by :func:`check_provider_def_files`.
+
+    Uses a no-follow walk and prunes symlinked directories so a cargo target's
+    macOS ``.dSYM`` symlink litter cannot escape the tree or be misread as
+    artefact content; a symlinked ``provider_def.rs`` itself is rejected by
+    :func:`check_provider_def_files`.
     """
     if not target_root.is_dir():
         raise PinError(f"cargo target directory {target_root} does not exist")
-    return sorted(target_root.rglob("provider_def.rs"))
+    found: list[Path] = []
+    for current, dirs, files in os.walk(target_root, followlinks=False):
+        base = Path(current)
+        dirs[:] = sorted(name for name in dirs if not (base / name).is_symlink())
+        found.extend(base / name for name in sorted(files) if name == "provider_def.rs")
+    return sorted(found)
 
 
 def check_endpoint_strings(files: list[Path], needles: list[str]) -> list[str]:
@@ -480,13 +493,16 @@ def check_endpoint_strings(files: list[Path], needles: list[str]) -> list[str]:
 def output_component_entries(root: Path) -> list[str]:
     """Every output entry under ``root``, recursing except cargo intermediate trees."""
     entries: list[str] = []
-    for child in sorted(root.iterdir()):
-        entries.append(child.name)
-        if not child.is_dir():
-            continue
-        if child.name in _CARGO_INTERMEDIATE_DIRS:
-            continue
-        entries.extend(path.relative_to(root).as_posix() for path in child.rglob("*"))
+    for current, dirs, files in os.walk(root, followlinks=False):
+        base = Path(current)
+        if base == root:
+            dirs[:] = [name for name in dirs if name not in _CARGO_INTERMEDIATE_DIRS]
+        else:
+            # Symlinked directories are recorded as entries below but never
+            # traversed, so the component scan cannot escape the build root.
+            dirs[:] = [name for name in dirs if not (base / name).is_symlink()]
+        entries.extend((base / name).relative_to(root).as_posix() for name in sorted(dirs))
+        entries.extend((base / name).relative_to(root).as_posix() for name in sorted(files))
     return sorted(set(entries))
 
 
@@ -656,6 +672,9 @@ def _collect_asset_paths(platform: dict[str, Any], from_dir: Path) -> tuple[list
     failures: list[str] = []
     for asset in platform["assets"]:
         path = from_dir / asset
+        if path.is_symlink():
+            failures.append(f"expected asset {asset!r} is a symlink in {from_dir} (platform {platform['id']}), which is not allowed")
+            continue
         if not path.is_file():
             failures.append(f"expected asset {asset!r} is missing from {from_dir} (platform {platform['id']})")
             continue
@@ -719,13 +738,9 @@ def stage_platform(
     posture = pin["telemetry_posture"]
     failures: list[str] = []
 
-    # Reject symlinks before any recursive scan of the output or provider_def
-    # trees: a symlinked directory could smuggle files past the gates.
-    failures.extend(_tree_entry_problems(from_dir))
-    failures.extend(_tree_entry_problems(provider_def_root))
-
     # The component scan walks the output tree recursively (excluding cargo's
-    # intermediate build/deps trees), not only its top level.
+    # intermediate build/deps trees), not only its top level; it never follows
+    # symlinked directories, and asset/provider_def symlinks are rejected below.
     entries = output_component_entries(from_dir)
     failures.extend(check_component_names(entries, posture["forbidden_component_substrings"]))
 

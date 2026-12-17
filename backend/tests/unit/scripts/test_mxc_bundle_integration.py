@@ -761,6 +761,48 @@ def test_sha256sums_rejects_absolute_and_parent_traversal_paths(tmp_path: Path) 
         assert "unsafe path" in result.stderr, unsafe
 
 
+def test_stage_tolerates_cargo_symlinks_outside_the_scanned_artefact(tmp_path: Path) -> None:
+    """macOS cargo leaves .dSYM symlinks in the target tree; staging must not fail."""
+    platform = _platform("linux-x64")
+    release_dir = tmp_path / "release"
+    release_dir.mkdir()
+    for asset in platform["assets"]:
+        (release_dir / asset).write_bytes(b"\x7fELF fixture " + asset.encode())
+    provider_root = tmp_path / "target"
+    _provider_def(provider_root)
+    target_dir = tmp_path / "elsewhere"
+    target_dir.mkdir()
+    link_paths = [
+        provider_root / "x86_64-unknown-linux-gnu" / "release" / "lib.dylib.dSYM" / "link",
+        release_dir / "build" / "crate-out" / "symlink",
+    ]
+    for link in link_paths:
+        link.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            link.symlink_to(target_dir, target_is_directory=True)
+        except OSError:
+            pytest.skip("this host cannot create directory symlinks")
+    out_dir = tmp_path / "artefact"
+    result = _run_script(
+        GATES_SCRIPT,
+        "stage",
+        "--pin",
+        str(SHIPPED_PIN_PATH),
+        "--platform",
+        "linux-x64",
+        "--from",
+        str(release_dir),
+        "--source-root",
+        str(_source_root(tmp_path / "source")),
+        "--provider-def-root",
+        str(provider_root),
+        "--out",
+        str(out_dir),
+    )
+    assert result.returncode == 0, result.stderr
+    assert (out_dir / platform["executor"]).is_file()
+
+
 def test_stage_records_the_true_build_source_commit_and_ref(tmp_path: Path) -> None:
     platform = _platform("linux-x64")
     release_dir = tmp_path / "release"
