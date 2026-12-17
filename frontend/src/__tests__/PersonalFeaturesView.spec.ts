@@ -3,6 +3,7 @@ import { flushPromises, mount } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 import PersonalFeaturesView from '../views/PersonalFeaturesView.vue'
 import { useFeatureVisibilityStore } from '../stores/featureVisibility'
+import { usePlanStore } from '../stores/planStore'
 
 const apiGet = vi.hoisted(() => vi.fn())
 const apiPut = vi.hoisted(() => vi.fn())
@@ -11,6 +12,10 @@ const revealFixtures = vi.hoisted(() => ({
   featureRevealMap: {
     pipelines_feature: [{ groupKey: 'components.SidebarNav.group_pipelines', groupLabel: 'PIPELINES', itemLabel: 'Pipelines', isSidebarItem: true, groupOrder: 1, sidebarOrder: 10 }],
     runs_feature: [{ groupKey: 'components.SidebarNav.group_runs', groupLabel: 'RUNS', itemLabel: 'Runs', isSidebarItem: true, groupOrder: 3, sidebarOrder: 10 }],
+    orphan_feature: [
+      { groupLabel: 'Mixed label', itemLabel: 'Mixed item', isSidebarItem: false, groupOrder: 0, sidebarOrder: 0 },
+      { itemLabel: 'Bare item', isSidebarItem: false, groupOrder: 0, sidebarOrder: 0 },
+    ],
   },
 }))
 
@@ -56,11 +61,13 @@ function resetApi(preferences: Record<string, string> = {}) {
   })
 }
 
-async function mountView(preferences: Record<string, string> = {}) {
+async function mountView(preferences: Record<string, string> = {}, rejectPlan = false) {
   resetApi(preferences)
-  setActivePinia(createPinia())
   const pinia = createPinia()
   setActivePinia(pinia)
+  if (rejectPlan) {
+    vi.spyOn(usePlanStore(), 'fetchPlan').mockRejectedValueOnce(new Error('plan load failed'))
+  }
   const wrapper = mount(PersonalFeaturesView, { global: { plugins: [pinia] } })
   for (let i = 0; i < 8; i += 1) await flushPromises()
   return wrapper
@@ -164,6 +171,30 @@ describe('PersonalFeaturesView', () => {
     await flushPromises()
     expect(useFeatureVisibilityStore().preferenceFor('pipelines_feature')).toBe('none')
     expect(wrapper.text()).toContain('Could not save your preference for pipelines_feature.')
+  })
+
+  it('keeps the explicit preference and displays an error when reset fails', async () => {
+    const wrapper = await mountView({ pipelines_feature: 'hide' })
+    apiPut.mockRejectedValueOnce(new Error('reset failed'))
+    await wrapper.get('[data-testid="personal-feature-reset-pipelines_feature"]').trigger('click')
+    await flushPromises()
+    expect(useFeatureVisibilityStore().preferenceFor('pipelines_feature')).toBe('hide')
+    expect(wrapper.find('[data-testid="personal-feature-reset-pipelines_feature"]').exists()).toBe(true)
+    expect(wrapper.text()).toContain('Could not save your preference for pipelines_feature.')
+  })
+
+  it('shows the empty state when the search matches no feature', async () => {
+    const wrapper = await mountView()
+    await wrapper.get('[data-testid="personal-features-search"]').setValue('no-such-feature')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="personal-features-empty"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="personal-features-groups"]').exists()).toBe(false)
+  })
+
+  it('renders the load error when the plan request rejects', async () => {
+    const wrapper = await mountView({}, true)
+    expect(wrapper.get('[role="alert"]').text()).toContain('plan load failed')
+    expect(wrapper.find('[data-testid="personal-features-empty"]').exists()).toBe(true)
   })
 
   it('uses the identity-block entry point route', async () => {

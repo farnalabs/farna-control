@@ -109,6 +109,7 @@ interface FeatureRow {
 interface FeatureGroup {
   key: string
   label: string
+  order: number
   rows: FeatureRow[]
 }
 
@@ -183,23 +184,15 @@ const groupedRows = computed<FeatureGroup[]>(() => {
   const finalKey = 'no-sidebar-item'
   for (const row of rows.value) {
     const descriptor = row.reveal.find((item) => item.isSidebarItem) ?? row.reveal[0]
-    const key = descriptor?.groupKey ?? finalKey
-    const label = descriptor?.groupKey ? humanize(t(descriptor.groupKey)) : finalKey
-    const group = groups.get(key) ?? { key, label, rows: [] }
+    const groupKey = descriptor?.groupKey
+    const key = groupKey ?? finalKey
+    const label = groupKey ? humanize(t(groupKey)) : t('views.PersonalFeaturesView.no_sidebar_group')
+    const order = groupKey ? descriptor.groupOrder : Number.POSITIVE_INFINITY
+    const group = groups.get(key) ?? { key, label, order, rows: [] }
     group.rows.push(row)
     groups.set(key, group)
   }
-  const ordered = [...groups.values()].sort((a, b) => {
-    const aOrder = a.rows[0]?.reveal.find((item) => item.isSidebarItem)?.groupOrder ?? Number.MAX_SAFE_INTEGER
-    const bOrder = b.rows[0]?.reveal.find((item) => item.isSidebarItem)?.groupOrder ?? Number.MAX_SAFE_INTEGER
-    if (aOrder !== bOrder) return aOrder - bOrder
-    if (a.key === finalKey) return 1
-    if (b.key === finalKey) return -1
-    return 0
-  })
-  const final = ordered.find((group) => group.key === finalKey)
-  if (final) final.label = t('views.PersonalFeaturesView.no_sidebar_group')
-  return ordered
+  return [...groups.values()].sort((a, b) => a.order - b.order)
 })
 
 const visibleGroups = computed(() => {
