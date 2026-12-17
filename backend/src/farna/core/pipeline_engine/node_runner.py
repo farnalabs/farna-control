@@ -47,18 +47,13 @@ import time as time  # noqa: PLC0414 - compatibility re-export for legacy test s
 import uuid
 from collections.abc import Callable
 from contextlib import suppress
-from typing import TYPE_CHECKING, Any, NoReturn, cast
+from typing import Any, NoReturn, cast
 
 from langchain_core.messages import HumanMessage
 from langgraph.types import interrupt
 
 from farna.connectors.base import DEFAULT_ON_UNKNOWN, ON_UNKNOWN_MODES, connector_binding_operation
 from farna.core import air_gap
-
-if TYPE_CHECKING:
-    pass
-
-
 from farna.core.capability_scope import filter_run_context_scope
 from farna.core.pipeline_engine.ancestor_refs import collect_injected_refs
 from farna.core.pipeline_engine.decorator import cancellable_node
