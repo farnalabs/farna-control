@@ -29,6 +29,11 @@ on:
         description: "Build mode: dry-run, cut, recut, promote"
         type: string
         default: dry-run
+      release_call:
+        description: "True when called by the release workflow. A called workflow sees the caller event, so this explicit input is the release-only discriminator."
+        type: boolean
+        required: false
+        default: false
       # FAR-3126: the exact SHA-256 of windows-native-artifacts.zip as built by
       # windows-artifacts.yml (needs.windows-native-artifacts.outputs.payload_sha256).
       # Required for every non-dry-run build: the build job fails closed if the
@@ -39,6 +44,34 @@ on:
         type: string
         required: false
         default: ""
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Installer version in X.Y.Z form (validation/rehearsal only; nothing is published)"
+        type: string
+        required: true
+      rc_tag:
+        description: "Release-candidate tag label for this validation run"
+        type: string
+        required: false
+        default: manual
+      ref:
+        description: "Git ref to validate; blank uses the dispatch ref"
+        type: string
+        required: false
+        default: ""
+      mode:
+        description: "Manual dispatch mode"
+        type: choice
+        required: true
+        default: dry-run
+        options:
+          - dry-run
+      rehearse_native_bundle:
+        description: "Run the unsigned native Windows bundle rehearsal without signing secrets"
+        type: boolean
+        required: true
+        default: false
   pull_request:
     paths:
       - 'deploy/windows/**'
@@ -59,6 +92,19 @@ permissions:
   contents: read
 
 jobs:
+  native-artifacts-rehearsal:
+    name: Build native Windows payload (dispatch rehearsal)
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.rehearse_native_bundle == true }}
+    permissions:
+      contents: read
+      actions: read
+      id-token: write
+      attestations: write
+    uses: ./.github/workflows/windows-artifacts.yml
+    with:
+      ref: ${{ inputs.ref || github.ref }}
+      require_runner_image_pin: false
+
   compile-check:
     name: Compile installer (Inno Setup)
     runs-on: windows-2025
@@ -116,7 +162,7 @@ jobs:
 
   version-parity:
     name: Assert bundle versions match
-    if: ${{ github.event_name == 'workflow_call' }}
+    if: ${{ inputs.release_call == true }}
     runs-on: windows-2025
     timeout-minutes: 10
     steps:
@@ -134,8 +180,8 @@ jobs:
 
   build:
     name: Build Windows installer
-    if: ${{ github.event_name == 'workflow_call' }}
-    needs: [version-parity, compile-check]
+    needs: [version-parity, compile-check, native-artifacts-rehearsal]
+    if: ${{ always() && ((inputs.release_call == true && needs.version-parity.result == 'success') || (github.event_name == 'workflow_dispatch' && inputs.rehearse_native_bundle == true && needs.native-artifacts-rehearsal.result == 'success')) && needs.compile-check.result == 'success' }}
     runs-on: windows-2025
     timeout-minutes: 30
     # attestations: read lets the build job verify the payload's build-provenance
@@ -143,8 +189,10 @@ jobs:
     permissions:
       contents: read
       attestations: read
+      id-token: write
     env:
       VERSION_NUM: ${{ inputs.version }}
+      REHEARSE_NATIVE_BUNDLE: ${{ github.event_name == 'workflow_dispatch' && inputs.rehearse_native_bundle == true && 'true' || 'false' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -171,7 +219,7 @@ jobs:
           Installer contract compiled successfully. Native release payload download, signing, attestation, and publication were skipped.
           '@ | Add-Content -Path $env:GITHUB_STEP_SUMMARY
       - name: Download native Windows payload
-        if: ${{ inputs.mode != 'dry-run' }}
+        if: ${{ inputs.mode != 'dry-run' || env.REHEARSE_NATIVE_BUNDLE == 'true' }}
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: windows-native-artifacts
@@ -195,7 +243,7 @@ jobs:
           $actual = Assert-WindowsPayloadVerified -ArchivePath $archive -ExpectedSha256 "$env:PAYLOAD_SHA256" -Repository '${{ github.repository }}'
           "VERIFIED_PAYLOAD_SHA256=$actual" | Add-Content -Path $env:GITHUB_ENV
       - name: Stage native Windows payload
-        if: ${{ inputs.mode != 'dry-run' }}
+        if: ${{ inputs.mode != 'dry-run' || env.REHEARSE_NATIVE_BUNDLE == 'true' }}
         run: |
           $ErrorActionPreference = 'Stop'
           $archive = Join-Path $env:RUNNER_TEMP 'windows-native-artifacts\windows-native-artifacts.zip'
@@ -212,9 +260,12 @@ jobs:
           # replaces the old pg\ and redis\ copies: the bundled executables now
           # live in bin\ next to the launcher, where farna.launcher.entry resolves
           # them, and PostgreSQL finds share\ and lib\ beside bin\.
-          Invoke-WindowsBundleStaging -StagePath $staged -PythonRoot (Join-Path $payload 'runtime/python') -BackendSource (Join-Path $payload 'backend/src') -SitePackagesSource (Join-Path $payload 'runtime/python/Lib/site-packages') -FrontendDistSource (Join-Path $payload 'frontend-dist') -LauncherPath (Join-Path $payload 'bin/modulo.exe') -Version $env:VERSION_NUM -PostgresSource $payload
+          $payloadManifest = Get-Content -LiteralPath (Join-Path $payload 'manifest.json') -Raw | ConvertFrom-Json
+          if ($null -eq $payloadManifest.mxc -or $payloadManifest.mxc.platform -ne 'windows-x64') { throw 'payload manifest has no verified windows-x64 MXC record' }
+          Invoke-WindowsBundleStaging -StagePath $staged -PythonRoot (Join-Path $payload 'runtime/python') -BackendSource (Join-Path $payload 'backend/src') -SitePackagesSource (Join-Path $payload 'runtime/python/Lib/site-packages') -FrontendDistSource (Join-Path $payload 'frontend-dist') -LauncherPath (Join-Path $payload 'bin/modulo.exe') -Version $env:VERSION_NUM -PostgresSource $payload -MxcSource (Join-Path $payload 'mxc')
           $runtimeMarkerRel = 'modulo-runtime.json'
           $launcherRel = 'bin/modulo.exe'
+
           if (-not (Test-Path -LiteralPath (Join-Path $staged $runtimeMarkerRel) -PathType Leaf)) { throw 'staged runtime marker is missing' }
           if (-not (Test-Path -LiteralPath (Join-Path $staged $launcherRel) -PathType Leaf)) { throw 'staged native launcher is missing' }
           if (-not (Test-Path -LiteralPath (Join-Path $staged 'bin/initdb.exe') -PathType Leaf)) { throw 'staged bundled PostgreSQL payload is missing: bin/initdb.exe' }
@@ -224,6 +275,87 @@ jobs:
           # into program_files, so it hashes the same paths staged here.
           "STAGED_RUNTIME_MARKER_REL=$runtimeMarkerRel" | Add-Content -Path $env:GITHUB_ENV
           "STAGED_LAUNCHER_REL=$launcherRel" | Add-Content -Path $env:GITHUB_ENV
+      - name: Validate the staged launcher and MXC bundle contract
+        if: ${{ inputs.mode != 'dry-run' || env.REHEARSE_NATIVE_BUNDLE == 'true' }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          & ./scripts/create-windows-launcher.ps1 -Version $env:VERSION_NUM -OutputPath (Join-Path $env:BUNDLE_DIR 'bin/modulo.exe') -BundleRoot $env:BUNDLE_DIR -RequireBinary
+      - name: Stage MXC executables for signing
+        if: ${{ inputs.mode != 'dry-run' || env.REHEARSE_NATIVE_BUNDLE == 'true' }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $signDir = Join-Path $env:RUNNER_TEMP 'mxc-signing'
+          if (Test-Path -LiteralPath $signDir) { Remove-Item -LiteralPath $signDir -Recurse -Force }
+          New-Item -ItemType Directory -Force -Path $signDir | Out-Null
+          $mxcInfo = Get-Content -LiteralPath (Join-Path $env:BUNDLE_DIR 'mxc/build-info.json') -Raw | ConvertFrom-Json
+          $mxcAssets = @($mxcInfo.assets | Where-Object { [string]$_.name -like '*.exe' })
+          if ($mxcAssets.Count -ne 4) { throw "mxc/build-info.json must record exactly four MXC executables, found $($mxcAssets.Count)" }
+          foreach ($asset in $mxcAssets) {
+            $name = [string]$asset.name
+            $expected = [string]$asset.sha256
+            if ([string]::IsNullOrWhiteSpace($expected)) { throw "mxc/build-info.json records no pre-sign sha256 for $name" }
+            $target = Join-Path $signDir $name
+            Copy-Item -LiteralPath (Join-Path $env:BUNDLE_DIR "mxc\$name") -Destination $target -Force
+            $actual = (Get-FileHash -Algorithm SHA256 -LiteralPath $target).Hash.ToLowerInvariant()
+            if ($actual -ne $expected.ToLowerInvariant()) { throw "MXC binary $name sha256 $actual does not match the pre-sign manifest $expected; refusing to hand it to the signer" }
+          }
+      - name: Log in to Azure (OIDC)
+        if: ${{ inputs.mode != 'dry-run' }}
+        uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+      - name: Sign MXC executor binaries with Azure Trusted Signing
+        if: ${{ inputs.mode != 'dry-run' }}
+        uses: Azure/trusted-signing-action@c7ab2a863ab5f9a846ddb8265964877ef296ee82 # v2.0.0
+        with:
+          endpoint: https://eus.codesigning.azure.net/
+          signing-account-name: farnasigning
+          certificate-profile-name: farna-public-trust
+          files-folder: ${{ runner.temp }}\\mxc-signing
+          file-digest: SHA256
+          timestamp-rfc3161: http://timestamp.acs.microsoft.com
+          timestamp-digest: SHA256
+      - name: Install and verify the signed MXC executor binaries
+        if: ${{ inputs.mode != 'dry-run' }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $signDir = Join-Path $env:RUNNER_TEMP 'mxc-signing'
+          $mxcDir = Join-Path $env:BUNDLE_DIR 'mxc'
+          $mxcInfo = Get-Content -LiteralPath (Join-Path $mxcDir 'build-info.json') -Raw | ConvertFrom-Json
+          $mxcExecutables = @($mxcInfo.assets | ForEach-Object { [string]$_.name } | Where-Object { $_ -like '*.exe' })
+          if ($mxcExecutables.Count -ne 4) { throw "mxc/build-info.json must record exactly four MXC executables, found $($mxcExecutables.Count)" }
+          foreach ($name in $mxcExecutables) {
+            $signed = Join-Path $signDir $name
+            $sig = Get-AuthenticodeSignature -FilePath $signed
+            if ($sig.Status -ne 'Valid' -or $null -eq $sig.SignerCertificate) { throw "MXC binary $name has no valid Authenticode signature after Azure Trusted Signing (status=$($sig.Status))" }
+            Copy-Item -LiteralPath $signed -Destination (Join-Path $mxcDir $name) -Force
+          }
+          $signedAssets = ($mxcExecutables -join ',')
+          & python scripts/mxc_gates.py refresh-after-sign --pin deploy/mxc/PIN.json --platform windows-x64 --directory $mxcDir --method azure-trusted-signing --signed-assets $signedAssets
+          if ($LASTEXITCODE -ne 0) { throw "Post-sign MXC manifest refresh/verification failed (exit $LASTEXITCODE)" }
+          $manifestPath = Join-Path $env:BUNDLE_DIR 'manifest.json'
+          $payloadManifest = Get-Content -LiteralPath $manifestPath -Raw | ConvertFrom-Json
+          $mxcAfter = Get-Content -LiteralPath (Join-Path $mxcDir 'build-info.json') -Raw | ConvertFrom-Json
+          $payloadManifest | Add-Member -NotePropertyName mxc -NotePropertyValue ([ordered]@{ platform=$mxcAfter.platform; executor=$mxcAfter.executor; containment=$mxcAfter.containment; tag=$mxcAfter.mxc.tag; commit=$mxcAfter.mxc.commit; licence=$mxcAfter.licence; assets=$mxcAfter.assets; gates=$mxcAfter.gates; build_source=$mxcAfter.build_source; signing=$mxcAfter.signing }) -Force
+          $payloadManifest | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath $manifestPath -Encoding utf8NoBOM
+          Copy-Item -LiteralPath $manifestPath -Destination (Join-Path $env:RUNNER_TEMP 'windows-native-payload\manifest.json') -Force
+      - name: Re-verify the signed Windows bundle contract
+        if: ${{ inputs.mode != 'dry-run' || env.REHEARSE_NATIVE_BUNDLE == 'true' }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $stage = $env:BUNDLE_DIR
+          $gatePython = Join-Path $stage 'runtime/bin/python3.exe'
+          if (-not (Test-Path -LiteralPath $gatePython -PathType Leaf)) { throw "Signed bundle contract gate cannot run: $gatePython is missing" }
+          & $gatePython -B (Join-Path $PWD 'scripts/windows/check_windows_bundle_payload.py') --bundle $stage --pin (Join-Path $PWD 'deploy/mxc/PIN.json')
+          if ($LASTEXITCODE -ne 0) { throw "Signed bundle payload contract gate failed (exit $LASTEXITCODE)" }
+      - name: Smoke the signed bundled MXC executor
+        if: ${{ inputs.mode != 'dry-run' || env.REHEARSE_NATIVE_BUNDLE == 'true' }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          & python scripts/mxc_bundle_smoke.py --pin deploy/mxc/PIN.json --platform windows-x64 --install-root $env:BUNDLE_DIR --out (Join-Path $env:RUNNER_TEMP 'mxc-bundle-smoke-probe.out')
+          if ($LASTEXITCODE -ne 0) { throw "Signed bundled MXC executor smoke failed (exit $LASTEXITCODE)" }
       - name: Compile Windows installer
         if: ${{ inputs.mode != 'dry-run' }}
         run: |
@@ -351,7 +483,7 @@ jobs:
   sign:
     name: Sign Windows installer (Azure Trusted Signing)
     needs: [build, compile-check]
-    if: ${{ github.event_name == 'workflow_call' && inputs.mode != 'dry-run' && needs.build.result == 'success' }}
+    if: ${{ inputs.release_call == true && inputs.mode != 'dry-run' && needs.build.result == 'success' }}
     runs-on: windows-2025
     timeout-minutes: 15
     # FAR-3126: the job that produces the final signed installer (not a separate

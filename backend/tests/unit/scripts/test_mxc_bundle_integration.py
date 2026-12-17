@@ -632,8 +632,7 @@ def test_windows_installer_requires_and_signs_the_mxc_binaries() -> None:
     assert rehearsal["uses"] == "./.github/workflows/windows-artifacts.yml"
     assert "github.event_name == 'workflow_dispatch' && inputs.rehearse_native_bundle == true" in str(rehearsal["if"])
     assert rehearsal["with"]["require_runner_image_pin"] is False
-    for job_name in ("sign", "attest"):
-        assert "inputs.release_call == true" in workflow["jobs"][job_name]["if"]
+    assert "inputs.release_call == true" in workflow["jobs"]["sign"]["if"]
     release = yaml.safe_load((REPO_ROOT / ".github" / "workflows" / "release-unified.yml").read_text(encoding="utf-8"))
     windows_call = next(job for job in release["jobs"].values() if isinstance(job, dict) and job.get("uses") == "./.github/workflows/windows-installer.yml")
     assert windows_call["with"]["release_call"] is True

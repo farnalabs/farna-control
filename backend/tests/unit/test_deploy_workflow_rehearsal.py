@@ -5922,6 +5922,10 @@ def test_windows_installer_build_consumes_the_native_payload_and_stages_with_ver
     assert download["uses"].startswith("actions/download-artifact@")
     assert download["with"]["name"] == "windows-native-artifacts"
     assert download["if"] == "${{ inputs.mode != 'dry-run' || env.REHEARSE_NATIVE_BUNDLE == 'true' }}"
+    triggers = yaml.safe_load((REPO_ROOT / ".github" / "workflows" / "windows-installer.yml").read_text(encoding="utf-8"))
+    triggers = triggers.get("on", triggers.get(True))
+    assert triggers["workflow_call"]["inputs"]["release_call"]["type"] == "boolean"
+    assert triggers["workflow_call"]["inputs"]["release_call"]["default"] is False
 
     stage = _step_by_name(build, "Stage native Windows payload")
     stage_script = cast(str, stage["run"])
@@ -6015,6 +6019,11 @@ def test_windows_installer_dry_run_skips_payload_build_and_publication() -> None
     for name in ("Download native Windows payload", "Stage native Windows payload"):
         assert _step_by_name(build, name)["if"] == "${{ inputs.mode != 'dry-run' || env.REHEARSE_NATIVE_BUNDLE == 'true' }}"
     assert _step_by_name(build, "Compile Windows installer")["if"] == "${{ inputs.mode != 'dry-run' }}"
+    assert _windows_installer_job("version-parity")["if"] == "${{ inputs.release_call == true }}"
+    build_condition = str(build["if"])
+    assert "inputs.release_call == true" in build_condition
+    assert "inputs.rehearse_native_bundle == true" in build_condition
+    assert _windows_installer_job("native-artifacts-rehearsal")["uses"] == "./.github/workflows/windows-artifacts.yml"
 
     dry_run = _step_by_name(build, "Dry-run contract summary")
     assert dry_run["if"] == "${{ inputs.mode == 'dry-run' }}"
