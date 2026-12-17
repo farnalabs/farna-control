@@ -279,7 +279,7 @@ jobs:
         if: ${{ inputs.mode != 'dry-run' || env.REHEARSE_NATIVE_BUNDLE == 'true' }}
         run: |
           $ErrorActionPreference = 'Stop'
-          & ./scripts/create-windows-launcher.ps1 -Version $env:VERSION_NUM -OutputPath (Join-Path $env:BUNDLE_DIR 'bin/modulo.exe') -BundleRoot $env:BUNDLE_DIR -RequireBinary
+          & ./scripts/create-windows-launcher.ps1 -Version $env:VERSION_NUM -OutputPath (Join-Path $env:BUNDLE_DIR $env:STAGED_LAUNCHER_REL) -BundleRoot $env:BUNDLE_DIR -RequireBinary
       - name: Stage MXC executables for signing
         if: ${{ inputs.mode != 'dry-run' || env.REHEARSE_NATIVE_BUNDLE == 'true' }}
         run: |
