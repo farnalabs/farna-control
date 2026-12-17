@@ -16,9 +16,13 @@ attempt. States and exit codes:
   PUBLISHED  exit 0  version present. The published filenames print to stdout,
                      one per line, so the caller can compare them to its build.
   ABSENT     exit 1  both endpoints cleanly report the version absent on the
-                     final attempt.
-  UNKNOWN    exit 2  a network error or 5xx prevented a conclusive answer.
-                     This fails closed: an unknown state is never absence.
+                     final attempt. The explicit marker line ``ABSENT`` prints
+                     to stdout so a caller can tell a conclusive absence from a
+                     crash that merely exited non-zero.
+  UNKNOWN    exit 2  a network error or 5xx prevented a conclusive answer, or
+                     the helper hit an unexpected error. This fails closed: an
+                     unknown state is never absence, and an unexpected helper
+                     crash maps here too, never to exit 1 (ABSENT).
 
 Standard library only.
 """
@@ -46,6 +50,10 @@ DEFAULT_TIMEOUT_SECONDS = 15.0
 #: exponential curve blowing past the workflow's step budget.
 MAX_BACKOFF_MULTIPLIER = 4
 USER_AGENT = "farna-pypi-publication-state/1.0"
+#: Printed on stdout for a conclusive ABSENT verdict (exit 1). Callers must
+#: require this exact marker before treating exit 1 as absent, so a crash or
+#: unrelated non-zero exit can never be misread as "not published".
+ABSENT_MARKER = "ABSENT"
 
 #: The simple index renders one anchor per distribution file. The anchor text is
 #: normally the filename; the href path's basename is a fallback in case the
@@ -276,13 +284,20 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     if args.attempts < 1:
         parser.error("--attempts must be at least 1")
-    result = determine_state(
-        args.package,
-        args.version,
-        attempts=args.attempts,
-        delay_seconds=args.delay_seconds,
-        timeout=args.timeout_seconds,
-    )
+    try:
+        result = determine_state(
+            args.package,
+            args.version,
+            attempts=args.attempts,
+            delay_seconds=args.delay_seconds,
+            timeout=args.timeout_seconds,
+        )
+    except Exception as exc:
+        print(
+            f"{args.package} {args.version}: pypi_publication_state failed unexpectedly ({type(exc).__name__}: {exc}); reporting UNKNOWN (exit {_EXIT_CODES['UNKNOWN']}) so the failure is never read as ABSENT.",
+            file=sys.stderr,
+        )
+        return _EXIT_CODES["UNKNOWN"]
     if args.as_json:
         json.dump(
             {
@@ -302,6 +317,8 @@ def main(argv: list[str] | None = None) -> int:
         for filename in result.files:
             print(filename)
     if result.state == "ABSENT":
+        if not args.as_json:
+            print(ABSENT_MARKER)
         print(
             f"{args.package} {args.version} is ABSENT from both the JSON API and the simple index after {result.attempts} attempt(s).",
             file=sys.stderr,
