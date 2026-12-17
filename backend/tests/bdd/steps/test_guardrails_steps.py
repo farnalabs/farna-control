@@ -220,6 +220,7 @@ def conformance_state(state: str, ctx: dict[str, Any]) -> None:
 _ORG_ID = uuid.UUID("00000000-0000-0000-0000-000000000001")
 _PIPELINE_ID = uuid.UUID("00000000-0000-0000-0000-0000000000a1")
 _SNAPSHOT_ID = uuid.UUID("00000000-0000-0000-0000-0000000000b1")
+_PROFILE_ID = uuid.UUID("00000000-0000-0000-0000-0000000000e1")
 _ACCOUNT_ID = uuid.UUID("00000000-0000-0000-0000-0000000000d1")
 _ACTOR_ID = uuid.UUID("00000000-0000-0000-0000-0000000000d2")
 
@@ -300,7 +301,21 @@ def bdd_bound_guardrail(name: str, pattern: str, field: str, ctx: dict[str, Any]
         session = maker()
         session.add(Organisation(id=_ORG_ID, name="test org", slug="test-org"))
         session.add(Account(id=_ACCOUNT_ID, email="admin@example.com", display_name="admin"))
-        session.add(Pipeline(id=_PIPELINE_ID, organisation_id=_ORG_ID, name="pipeline", account_id=_ACCOUNT_ID, visibility="org"))
+        session.add(
+            EnvironmentProfile(
+                id=_PROFILE_ID,
+                organisation_id=_ORG_ID,
+                name="bdd-bound-local",
+                provider_type="local",
+                account_id=_ACCOUNT_ID,
+                capabilities_json=[],
+                config_json={},
+                network_policy="none",
+                secret_refs_json=[],
+                visibility="org",
+            )
+        )
+        session.add(Pipeline(id=_PIPELINE_ID, organisation_id=_ORG_ID, name="pipeline", account_id=_ACCOUNT_ID, visibility="org", environment_profile_id=_PROFILE_ID))
         session.add(
             PipelineSnapshot(
                 id=_SNAPSHOT_ID,
@@ -314,6 +329,7 @@ def bdd_bound_guardrail(name: str, pattern: str, field: str, ctx: dict[str, Any]
                 model_backend_pins_json=[],
                 guardrail_pins_json=None,
                 run_context_defaults={},
+                environment_profile_id=_PROFILE_ID,
             )
         )
         check_def = Check(

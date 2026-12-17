@@ -85,6 +85,7 @@ from farna.core.runtime_provider import (
 )
 from farna.core.runtime_provider.hub import RuntimeProviderHub
 from farna.core.workspace_labels import EGRESS_POSTURE, NODE_ID, ORG_ID, RUN_ID, stamp
+from farna.ports import UnboundSlotError
 from farna.settings import MAX_NODE_TIMEOUT_SECONDS
 from farna.util import validate_workspace_network
 from farna.util.sandbox_render import TemplateRenderError, render_template
@@ -374,25 +375,38 @@ def _assert_kubernetes_image_ref(profile: Any) -> None:
     )
 
 
-def _build_dispatch_hub_provider(profile: Any) -> tuple[Any, Any]:
-    """Build a fresh hub (concurrency-wired) and resolve *profile* to a provider.
+async def _build_dispatch_hub_provider(profile: Any) -> tuple[Any, Any]:
+    """Build a fresh hub (concurrency-wired) and select *profile* through the composition root.
 
-    A provider/resolve failure surfaces as the typed
-    :class:`SandboxDispatchUnboundError` (never a bare provider error).
+    Binding selection is owned by the composition root: an unbound required
+    execution-environment slot fails closed as :class:`UnboundSlotError`
+    naming the slot and requirement, which this dispatch seam surfaces as the
+    typed :class:`SandboxDispatchUnboundError` (never a silent fallback).
+    The fresh hub is disposed before raising so a refused dispatch leaks no
+    provider client.
     """
-    try:
-        from farna.core.runtime_config.key_bridge import override_int_or
-        from farna.settings import get_settings
+    from farna.composition_root.selection import select_execution_environment_provider
+    from farna.core.runtime_config.key_bridge import override_int_or
+    from farna.settings import get_settings
 
-        settings = get_settings()
-        # FAR-1135: FARNA_CONTROL_MAX_LOCAL_CONCURRENCY is hot-reloadable.
-        concurrency = override_int_or(
-            "FARNA_CONTROL_MAX_LOCAL_CONCURRENCY",
-            int(getattr(settings, "max_local_concurrency", 2) or 2),
-        )
+    settings = get_settings()
+    # FAR-1135: FARNA_CONTROL_MAX_LOCAL_CONCURRENCY is hot-reloadable.
+    concurrency = override_int_or(
+        "FARNA_CONTROL_MAX_LOCAL_CONCURRENCY",
+        int(getattr(settings, "max_local_concurrency", 2) or 2),
+    )
+    try:
         hub = build_hub(max_local_concurrency=concurrency)
-        provider = hub.resolve(profile)
     except ProviderNotConfiguredError as exc:
+        raise SandboxDispatchUnboundError(str(exc)) from exc
+    try:
+        provider = select_execution_environment_provider(
+            profile,
+            hub=hub,
+            unbound_error_types=(ProviderNotConfiguredError,),
+        )
+    except (UnboundSlotError, ProviderNotConfiguredError) as exc:
+        await hub.aclose()
         raise SandboxDispatchUnboundError(str(exc)) from exc
     return hub, provider
 
@@ -454,7 +468,7 @@ async def _resolve_local_dispatch_route(profile: Any) -> RunnerDispatchRoute:
             "needs_dacl_augmentation": info.needs_dacl_augmentation,
         },
     )
-    hub, provider = _build_dispatch_hub_provider(profile)
+    hub, provider = await _build_dispatch_hub_provider(profile)
     return RunnerDispatchRoute(
         provider_type="local",
         profile=profile,
@@ -529,7 +543,13 @@ async def resolve_sandbox_dispatch_route(
         raise AirGapSubstrateRefusedError(provider_type)
     validate_persistence_for_provider(profile)
     if provider_type == "e2b":
-        return RunnerDispatchRoute(provider_type="e2b", profile=profile)
+        hub, provider = await _build_dispatch_hub_provider(profile)
+        return RunnerDispatchRoute(
+            provider_type="e2b",
+            profile=profile,
+            provider=provider,
+            hub=hub,
+        )
     if provider_type == "local":
         # A Docker-less native install dispatches on an OS-sandboxed
         # local runner. Guarded: requires an explicit sandbox setting and a
@@ -546,7 +566,7 @@ async def resolve_sandbox_dispatch_route(
         # bumps the real digest); surface it explicitly rather than silently
         # breaking the dispatch. See docs/security/bundled-runner-operator-guide.md.
         _assert_bundled_runner_image_provisionable(profile)
-        hub, provider = _build_dispatch_hub_provider(profile)
+        hub, provider = await _build_dispatch_hub_provider(profile)
         return RunnerDispatchRoute(
             provider_type="runner_docker",
             profile=profile,
@@ -555,18 +575,19 @@ async def resolve_sandbox_dispatch_route(
         )
     if provider_type == "kubernetes":
         # FAR-1051: mirrors the runner_docker branch's hub resolution EXACTLY
-        # (fresh hub -> hub.resolve(profile) -> typed config error on failure),
-        # because route resolution is where an unregistered provider must fail
-        # LOUD — with the remediation env var — rather than deep inside
-        # node_runner's provisioning path. Deliberately NOT mirrored from
+        # (fresh hub -> composition-root binding selection -> typed config
+        # error on failure), because route resolution is where an unregistered
+        # provider must fail LOUD — naming the unbound execution-environment
+        # slot and requirement plus the remediation env var — rather than deep
+        # inside node_runner's provisioning path. Deliberately NOT mirrored from
         # docker: no placeholder-digest check (that pins the Bundled Runner's
         # own image ref), and no E2B timeout validation (Kubernetes
         # provisioning is provider-managed, ADR 029).
         #
-        # Error family: ``UnknownProviderTypeError`` subclasses
-        # ``ProviderNotConfiguredError``, so this one handler maps BOTH to the
-        # typed dispatch-unbound error; the ADR 040 new-family errors
-        # (``RateLimitedError`` and friends, ``RuntimeProviderError``) are not
+        # Error family: selection wraps the hub's ProviderNotConfiguredError /
+        # UnknownProviderTypeError into UnboundSlotError, and this handler maps
+        # that to the typed dispatch-unbound error; the ADR 040 new-family
+        # errors (RateLimitedError and friends, RuntimeProviderError) are not
         # caught and propagate unwrapped (error-family site map A).
         #
         # FAR-1051 review: the Kubernetes tier requires an explicit pod image.
@@ -580,7 +601,7 @@ async def resolve_sandbox_dispatch_route(
         # The returned provider + hub are consumed by ``node_runner``: the
         # provider becomes the dispatch's provider (one client per dispatch)
         # and the hub is aclosed in the dispatch's finally.
-        hub, provider = _build_dispatch_hub_provider(profile)
+        hub, provider = await _build_dispatch_hub_provider(profile)
         return RunnerDispatchRoute(
             provider_type="kubernetes",
             profile=profile,

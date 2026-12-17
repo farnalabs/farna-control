@@ -229,6 +229,13 @@ ignore_imports =
     # run-creation chokepoint) only invokes it. Same narrow cross-boundary
     # category as the FAR-208 guardrail seam above.
     farna.db.crud.run -> farna.core.guardrails.coverage
+    # FAR-3381: create_run's shared run-creation mint gate delegates the
+    # installation's execution-environment binding validation to the
+    # composition root's adapter-free validation module (hub selection through
+    # composition_root.selection + the capability decision in core.controller).
+    # The DB layer only invokes the gate; binding selection and assembly remain
+    # in farna.composition_root and no concrete adapter is imported by db.
+    farna.db.crud.run -> farna.composition_root.binding_validation
     # FAR-220: the prompt-rollback restore write re-uses the shared Agent save
     # gate (validate_agent_git_content_values) so a legacy history entry
     # carrying an unpinned git content ref cannot re-poison a clean Agent row.

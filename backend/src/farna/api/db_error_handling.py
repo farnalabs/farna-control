@@ -20,6 +20,7 @@ from farna.core.exceptions import DeploymentDrainError, OrgDeletedError, Pipelin
 from farna.db.capacity import StorageExhaustedError
 from farna.db.crud.pipeline import ManualNodeOutputSchemaError
 from farna.db.sqlstates import LOCK_NOT_AVAILABLE_SQLSTATE, sqlstate_of
+from farna.ports import BindingRefusedError, UnboundSlotError, binding_refusal_message
 
 _log = logging.getLogger(__name__)
 _P = ParamSpec("_P")
@@ -275,6 +276,24 @@ def _handle_triggers_paused(exc: TriggersPausedError, log_prefix: str) -> NoRetu
     ) from None
 
 
+def mint_refusal_http(exc: UnboundSlotError | BindingRefusedError) -> HTTPException:
+    """Build the fail-closed 409 response for a run-creation binding refusal."""
+    detail = binding_refusal_message(exc.decision) if isinstance(exc, BindingRefusedError) else str(exc)
+    return HTTPException(status_code=status.HTTP_409_CONFLICT, detail=detail)
+
+
+def _handle_unbound_slot(exc: UnboundSlotError, log_prefix: str) -> NoReturn:
+    """Map an unbound required installation slot refused at mint to 409."""
+    _log.warning("%s.unbound_slot slot=%s", log_prefix, exc.slot)
+    raise mint_refusal_http(exc) from None
+
+
+def _handle_binding_refused(exc: BindingRefusedError, log_prefix: str) -> NoReturn:
+    """Map an ineligible installation binding refused at mint to 409."""
+    _log.warning("%s.binding_refused code=%s", log_prefix, exc.code)
+    raise mint_refusal_http(exc) from None
+
+
 def _handle_org_deleted(exc: OrgDeletedError, log_prefix: str) -> NoReturn:
     """Map the soft-deleted / missing-org guard to 409 / 404 (FAR-1589).
 
@@ -336,6 +355,8 @@ _EXCEPTION_HANDLERS: tuple[tuple[type[BaseException], _ExcHandler], ...] = (
     (ManualNodeOutputSchemaError, _handle_manual_node_output_schema_error),
     (StorageExhaustedError, _reraise),
     (HTTPException, _reraise),
+    (UnboundSlotError, _handle_unbound_slot),
+    (BindingRefusedError, _handle_binding_refused),
     (PipelineNotRunnableError, _handle_pipeline_not_runnable),
     (DeploymentDrainError, _handle_deployment_drain),
     (TriggersPausedError, _handle_triggers_paused),

@@ -2346,7 +2346,12 @@ class TestTriggerPipelinePaths(_AuthContext):
         assert err is not None
         assert err["error"] == "snapshot_failed"
 
-    async def test_create_manual_run_empty_graph(self) -> None:
+    async def test_create_manual_run_empty_graph_propagates_refusal(self) -> None:
+        """FAR-3381: an empty graph is refused after the snapshot row exists,
+        so the refusal must escape the session body (rollback) rather than
+        return an error dict that commits the snapshot."""
+        from farna.api.mcp_tools.runs import _EmptyPipelineGraphError
+
         pipeline = MagicMock()
         pipeline.owner_team_id = None
         snapshot = MagicMock()
@@ -2357,10 +2362,71 @@ class TestTriggerPipelinePaths(_AuthContext):
                 "farna.db.crud.pipeline_snapshot.create_snapshot_from_live_graph",
                 new=AsyncMock(return_value=snapshot),
             ),
+            pytest.raises(_EmptyPipelineGraphError) as exc_info,
         ):
-            _run_id, _thread_id, err = await _create_manual_run(_mock_session(), _ORG_ID, uuid.uuid4(), str(uuid.uuid4()), {})
-        assert err is not None
-        assert err["error"] == "validation_failed"
+            await _create_manual_run(_mock_session(), _ORG_ID, uuid.uuid4(), str(uuid.uuid4()), {})
+        assert "no nodes" in str(exc_info.value)
+
+    async def test_create_manual_run_unbound_slot_propagates_refusal(self) -> None:
+        """FAR-3381: the refusal escapes _create_manual_run so the enclosing
+        _session transaction unwinds and the snapshot rolls back with it."""
+        from farna.composition_root.selection import EXECUTION_ENVIRONMENT_SLOT_REQUIREMENT
+        from farna.ports import UnboundSlotError
+
+        pipeline = MagicMock()
+        pipeline.owner_team_id = None
+        snapshot = MagicMock()
+        snapshot.graph_json = {"nodes": [{"id": "n1"}]}
+        snapshot.environment_profile_id = uuid.uuid4()
+        error = UnboundSlotError(EXECUTION_ENVIRONMENT_SLOT_REQUIREMENT, cause="no provider")
+        with (
+            patch.object(ms, "get_pipeline", new=AsyncMock(return_value=pipeline)),
+            patch(
+                "farna.db.crud.pipeline_snapshot.create_snapshot_from_live_graph",
+                new=AsyncMock(return_value=snapshot),
+            ),
+            patch(
+                "farna.db.crud.run.create_run",
+                new=AsyncMock(side_effect=error),
+            ),
+            pytest.raises(UnboundSlotError) as exc_info,
+        ):
+            await _create_manual_run(_mock_session(), _ORG_ID, uuid.uuid4(), str(uuid.uuid4()), {})
+        assert EXECUTION_ENVIRONMENT_SLOT_REQUIREMENT.requirement in str(exc_info.value)
+
+    async def test_create_manual_run_binding_refusal_propagates_refusal(self) -> None:
+        """FAR-3381: same for BindingRefusedError — no error-dict return inside
+        the transaction (which would commit the snapshot)."""
+        from farna.ports import BindingDecision, BindingRefusedError
+
+        pipeline = MagicMock()
+        pipeline.owner_team_id = None
+        snapshot = MagicMock()
+        snapshot.graph_json = {"nodes": [{"id": "n1"}]}
+        snapshot.environment_profile_id = uuid.uuid4()
+        decision = BindingDecision(
+            port="execution_environment",
+            eligible=False,
+            refusal_code="missing_required_capability",
+            missing_required=("workspace.exec",),
+            capability_deltas=(),
+            available_capabilities=frozenset(),
+        )
+        error = BindingRefusedError(decision, adapter_identity="adapter")
+        with (
+            patch.object(ms, "get_pipeline", new=AsyncMock(return_value=pipeline)),
+            patch(
+                "farna.db.crud.pipeline_snapshot.create_snapshot_from_live_graph",
+                new=AsyncMock(return_value=snapshot),
+            ),
+            patch(
+                "farna.db.crud.run.create_run",
+                new=AsyncMock(side_effect=error),
+            ),
+            pytest.raises(BindingRefusedError) as exc_info,
+        ):
+            await _create_manual_run(_mock_session(), _ORG_ID, uuid.uuid4(), str(uuid.uuid4()), {})
+        assert "workspace.exec" in str(exc_info.value)
 
     async def test_impl_invalid_pipeline_id(self) -> None:
         with patch.object(ms, "validate_current_auth", new=AsyncMock(return_value=True)):
@@ -2435,6 +2501,46 @@ class TestTriggerPipelinePaths(_AuthContext):
         with patch.object(ms, "_trigger_pipeline_impl", side_effect=StorageExhaustedError("full")):
             result = await ms.trigger_pipeline(pipeline_id=str(uuid.uuid4()))
         assert result["error"] == "storage_exhausted"
+
+    async def test_empty_graph_refusal_mapping(self) -> None:
+        """FAR-3381: the post-snapshot empty-graph refusal is caught at the
+        tool level so the snapshot rolls back, while keeping the envelope."""
+        from farna.api.mcp_tools.runs import _EmptyPipelineGraphError
+
+        pipeline_id = str(uuid.uuid4())
+        with patch.object(ms, "_trigger_pipeline_impl", side_effect=_EmptyPipelineGraphError(pipeline_id)):
+            result = await ms.trigger_pipeline(pipeline_id=pipeline_id)
+        assert result["error"] == "validation_failed"
+        assert "no nodes" in result["detail"]
+
+    async def test_unbound_slot_error_mapping(self) -> None:
+        """FAR-3381: binding refusals are caught at the tool level (like
+        PipelineNotRunnableError) so the _session transaction unwinds."""
+        from farna.composition_root.selection import EXECUTION_ENVIRONMENT_SLOT_REQUIREMENT
+        from farna.ports import UnboundSlotError
+
+        error = UnboundSlotError(EXECUTION_ENVIRONMENT_SLOT_REQUIREMENT, cause="no provider")
+        with patch.object(ms, "_trigger_pipeline_impl", side_effect=error):
+            result = await ms.trigger_pipeline(pipeline_id=str(uuid.uuid4()))
+        assert result["error"] == "binding_unbound"
+        assert EXECUTION_ENVIRONMENT_SLOT_REQUIREMENT.requirement in result["detail"]
+
+    async def test_binding_refused_error_mapping(self) -> None:
+        from farna.ports import BindingDecision, BindingRefusedError
+
+        decision = BindingDecision(
+            port="execution_environment",
+            eligible=False,
+            refusal_code="missing_required_capability",
+            missing_required=("workspace.exec",),
+            capability_deltas=(),
+            available_capabilities=frozenset(),
+        )
+        error = BindingRefusedError(decision, adapter_identity="adapter")
+        with patch.object(ms, "_trigger_pipeline_impl", side_effect=error):
+            result = await ms.trigger_pipeline(pipeline_id=str(uuid.uuid4()))
+        assert result["error"] == "binding_refused"
+        assert "workspace.exec" in result["detail"]
 
     async def test_migration_required_mapping(self) -> None:
         with patch.object(ms, "_trigger_pipeline_impl", side_effect=ProgrammingError("s", {}, Exception())):

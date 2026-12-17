@@ -25,7 +25,7 @@ from sqlalchemy.exc import IntegrityError, ProgrammingError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from farna.api.constants import MSG_DATABASE_ERROR_OCCURRED_PLEASE, MSG_RUN_NOT_FOUND
-from farna.api.db_error_handling import handle_db_errors, raise_session_contract_error
+from farna.api.db_error_handling import handle_db_errors, mint_refusal_http, raise_session_contract_error
 from farna.api.dependencies import get_db_session, require_permission
 from farna.api.pagination_params import validate_page
 from farna.api.routes.checks import _PERMISSION_GATE_CREATE, _require_gate_action_permission
@@ -53,6 +53,7 @@ from farna.db.models.pipeline import Pipeline
 from farna.db.models.pipeline_snapshot import PipelineSnapshot
 from farna.db.models.run import Run
 from farna.db.rls import set_rls_org, set_rls_user_context
+from farna.ports import BindingRefusedError, UnboundSlotError
 
 _CODE_FEEDBACK_CREATE_FEEDBACK = "feedback.create_feedback"
 _CODE_FEEDBACK_AUDIT_APPEND_FAILED = "feedback.audit_append_failed"
@@ -234,6 +235,8 @@ async def create_feedback(
             exc.state,
         )
         raise pipeline_not_runnable_http(exc) from None
+    except (UnboundSlotError, BindingRefusedError) as exc:
+        raise mint_refusal_http(exc) from None
     except HTTPException:
         raise
     except Exception as exc:
@@ -1050,6 +1053,8 @@ async def _spawn_correction_run(
             exc.state,
         )
         raise pipeline_not_runnable_http(exc) from None
+    except (UnboundSlotError, BindingRefusedError) as exc:
+        raise mint_refusal_http(exc) from None
     return str(new_run_id), "correcting"
 
 

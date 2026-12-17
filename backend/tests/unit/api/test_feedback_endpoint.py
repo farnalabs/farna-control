@@ -18,11 +18,13 @@ from farna.api.routes.feedback import (
 )
 from farna.auth.dependencies import get_current_tenant_user, get_current_user
 from farna.auth.jwt import AuthenticatedPrincipal, TenantPrincipal
+from farna.composition_root.selection import EXECUTION_ENVIRONMENT_SLOT_REQUIREMENT
 from farna.core.feedback_manager.exceptions import (
     ConcurrentModificationError,
     InvalidTransitionError,
 )
 from farna.db.models.feedback_record import FeedbackRecord
+from farna.ports import UnboundSlotError
 from farna.settings import Settings, get_settings
 from tests.unit.api.mock_session import configure_mock_session
 
@@ -136,6 +138,28 @@ class TestCreateFeedback:
         body = resp.json()
         assert body["feedback_status"] == "pending"
         assert body["review_id"] == "gate-1"
+
+    def test_creates_feedback_unbound_slot_returns_409_naming_slot_and_requirement(self, client: TestClient) -> None:
+        error = UnboundSlotError(EXECUTION_ENVIRONMENT_SLOT_REQUIREMENT, cause="no provider")
+        with (
+            patch("farna.api.routes.feedback.set_rls_org"),
+            patch("farna.api.routes.feedback.FeedbackManager.create_feedback_record", new_callable=AsyncMock, side_effect=error),
+        ):
+            resp = client.post(
+                f"/api/v1/runs/{_RUN_ID}/feedback",
+                json={
+                    "review_id": "gate-1",
+                    "rejection_reason": "Wrong output",
+                    "rejected_output": {"result": "bad"},
+                    "producing_node_id": "node-b",
+                    "feedback_handler_type": "human",
+                },
+            )
+
+        assert resp.status_code == 409
+        detail = resp.json()["detail"]
+        assert error.slot in detail
+        assert error.requirement in detail
 
     def test_creates_feedback_emits_feedback_created_audit(self, client: TestClient) -> None:
         mock_record = _make_mock_record()
@@ -1914,3 +1938,21 @@ class TestFar1729CheckSuiteLoaderSourcePin:
         stale = [s for s in defs_reads if "check_definitions" in s]
         assert not stale, f"_load_check_suite must not read the frozen table: {stale}"
         assert all("FROM checks" in s for s in defs_reads), f"loader must read checks: {defs_reads}"
+
+
+def test_create_correction_run_unbound_slot_returns_409_naming_slot_and_requirement(client: TestClient) -> None:
+    error = UnboundSlotError(EXECUTION_ENVIRONMENT_SLOT_REQUIREMENT, cause="no provider")
+    with (
+        patch("farna.api.routes.feedback.set_rls_org"),
+        patch("farna.api.routes.feedback.FeedbackManager.get_feedback_record", return_value=_make_mock_record(feedback_status="pending")),
+        patch("farna.api.routes.feedback.FeedbackManager.spawn_correction_run", new_callable=AsyncMock, side_effect=error),
+    ):
+        resp = client.post(
+            f"/api/v1/feedback/inbox/{_RECORD_ID}/review",
+            json={"action": "create_correction_run"},
+        )
+
+    assert resp.status_code == 409
+    detail = resp.json()["detail"]
+    assert error.slot in detail
+    assert error.requirement in detail

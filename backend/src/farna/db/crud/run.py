@@ -16,6 +16,7 @@ from dataclasses import dataclass, fields
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from operator import attrgetter
+from types import SimpleNamespace
 from typing import Any, TypedDict, TypeGuard, Unpack
 
 from sqlalchemy import Date, and_, bindparam, case, cast, delete, func, or_, select, text, update
@@ -2643,7 +2644,31 @@ async def _enforce_run_creation_gates(
         trigger_id=trigger_id,
         trigger_type=trigger_type,
     )
+    await _enforce_installation_binding_gate(session, snapshot_id)
     return guardrails_kill_switch, admission_deferred
+
+
+async def _enforce_installation_binding_gate(
+    session: AsyncSession,
+    snapshot_id: uuid.UUID,
+) -> None:
+    """Reject an unbound required installation slot at the shared run-creation mint.
+
+    Every run-creation origin converges on ``create_run``, so this single gate
+    mints the frozen snapshot's execution-environment binding through the
+    composition root before any run row is inserted and before any job can
+    start. A snapshot with no bound profile, missing profile row or unresolvable
+    provider fails closed with :class:`UnboundSlotError` naming the required
+    slot and requirement; a capability-ineligible bound provider fails with
+    :class:`BindingRefusedError`.
+    """
+    from farna.composition_root.binding_validation import validate_snapshot_installation_bindings
+
+    bound_profile_id = (await session.execute(select(PipelineSnapshot.environment_profile_id).where(PipelineSnapshot.id == snapshot_id))).scalar_one_or_none()
+    await validate_snapshot_installation_bindings(
+        session,
+        SimpleNamespace(environment_profile_id=bound_profile_id),
+    )
 
 
 async def _run_ingestion_guardrails(

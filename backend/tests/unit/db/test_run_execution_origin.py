@@ -26,6 +26,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
 from farna.db.crud.run import create_run, graph_contains_dispatch
 from farna.db.models.base import Base
 from farna.db.models.check import Check
+from farna.db.models.environment_profile import EnvironmentProfile
 from farna.db.models.journey import Journey
 from farna.db.models.observation_capture import ObservationCapture
 from farna.db.models.organisation import Organisation
@@ -60,6 +61,7 @@ _TABLES: list[Table] = cast(
         Team.__table__,
         Run.__table__,
         PipelineSnapshot.__table__,
+        EnvironmentProfile.__table__,
         Journey.__table__,
         VariantGroup.__table__,
         Check.__table__,
@@ -92,6 +94,9 @@ async def _seed_org(session: AsyncSession) -> None:
 
 
 async def _seed_snapshot(session: AsyncSession, snapshot_id: uuid.UUID, graph_json: dict[str, object], *, version: int = 1) -> None:
+    from tests.helpers.run_binding import seed_bound_local_profile
+
+    profile_id = await seed_bound_local_profile(session, org_id=_ORG, account_id=_ORG)
     session.add(
         PipelineSnapshot(
             id=snapshot_id,
@@ -103,6 +108,7 @@ async def _seed_snapshot(session: AsyncSession, snapshot_id: uuid.UUID, graph_js
             schema_pins_json=[],
             prompt_pins_json=[],
             model_backend_pins_json=[],
+            environment_profile_id=profile_id,
         )
     )
     await session.flush()
@@ -293,11 +299,31 @@ class TestCreateRunExecutionOrigin:
 
     async def test_missing_snapshot_row_leaves_origin_null(self, session: AsyncSession) -> None:
         """Fail-safe: an unreadable graph is never claimed as dispatched."""
+        from farna.db.crud.run import _read_snapshot_capture_source
+
         await _seed_org(session)
 
-        run = await _create_run(session, snapshot_id=uuid.uuid4())
+        origin, _payload = await _read_snapshot_capture_source(
+            session,
+            snapshot_id=uuid.uuid4(),
+            pipeline_id=_PIPELINE,
+            trigger_type="manual",
+        )
 
-        assert run.execution_origin is None
+        assert origin is None
+
+    async def test_missing_snapshot_row_fails_closed_at_the_mint_gate(self, session: AsyncSession) -> None:
+        """A run whose snapshot has no bound installation slot is refused at mint."""
+        from farna.ports import UnboundSlotError
+
+        await _seed_org(session)
+
+        with pytest.raises(UnboundSlotError) as excinfo:
+            await _create_run(session, snapshot_id=uuid.uuid4())
+
+        error = excinfo.value
+        assert error.slot == "execution_environment"
+        assert "workspace.create" in error.requirement
 
     async def test_dispatched_origin_is_persisted(self, session: AsyncSession) -> None:
         await _seed_org(session)

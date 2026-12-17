@@ -33,7 +33,7 @@ from farna.api.constants import (
     MSG_INTERNAL_SERVER_ERROR,
     MSG_TRIGGER_NOT_FOUND,
 )
-from farna.api.db_error_handling import handle_db_errors, raise_session_contract_error
+from farna.api.db_error_handling import handle_db_errors, mint_refusal_http, raise_session_contract_error
 from farna.api.db_error_reporting import log_service_unavailable
 from farna.api.dependencies import (
     _get_engine,
@@ -104,6 +104,7 @@ from farna.db.models.trigger_event import TriggerEvent
 from farna.db.models.webhook import WebhookPayload
 from farna.db.rls import set_rls_execution_context, set_rls_org, set_rls_user_context
 from farna.db.settings_resolver import ensure_triggers_resumable
+from farna.ports import BindingRefusedError, UnboundSlotError
 from farna.settings import get_settings
 from farna.version import get_version
 
@@ -1602,6 +1603,8 @@ async def receive_webhook(
             raw_body=raw_body,
             raw_payload=raw_payload,
         )
+    except (UnboundSlotError, BindingRefusedError) as exc:
+        raise mint_refusal_http(exc) from None
     except Exception as exc:
         await _raise_unexpected_delivery_error(
             exc,
@@ -1961,6 +1964,8 @@ async def _run_tracker_intake(
             detail="Pipeline busy - delivery not accepted; retry",
             headers={"Retry-After": "5"},
         ) from exc
+    except (UnboundSlotError, BindingRefusedError) as exc:
+        raise mint_refusal_http(exc) from None
     except Exception as exc:
         await _handle_tracker_unexpected_error(
             exc,
@@ -2189,6 +2194,8 @@ async def replay_webhook(
         )
     except (ConcurrentRunLimitError, PipelineRateLimitError) as exc:
         await _raise_replay_refusal(exc, trigger_id=trigger_id, state=state, event_id=event_id)
+    except (UnboundSlotError, BindingRefusedError) as exc:
+        raise mint_refusal_http(exc) from None
     except Exception as exc:
         await _raise_unexpected_delivery_error(
             exc,

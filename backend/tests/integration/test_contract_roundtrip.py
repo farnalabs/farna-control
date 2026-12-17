@@ -521,6 +521,16 @@ CONTRACT_SAMPLED_ROUTES: tuple[dict[str, str], ...] = (
         "operation_id": "test_trigger_api_v1_triggers__trigger_id__test_post",
     },
     {
+        "path": "/api/v1/triggers/{trigger_id}/slack",
+        "method": "post",
+        "operation_id": "receive_slack_event_api_v1_triggers__trigger_id__slack_post",
+    },
+    {
+        "path": "/api/v1/triggers/{trigger_id}/webhook/replay/{event_id}",
+        "method": "post",
+        "operation_id": "replay_webhook_api_v1_triggers__trigger_id__webhook_replay__event_id__post",
+    },
+    {
         # FAR-2800 changed ``get_system_map_overview_endpoint`` (a 400 -> 422
         # on mutually exclusive revision_id/at). The live case needs a
         # published system map with a revision, which a fixed-sample harness
@@ -757,6 +767,49 @@ CONTRACT_SAMPLED_ROUTES: tuple[dict[str, str], ...] = (
         "path": "/api/v1/me/assistant/context-sources/{source_key}",
         "method": "put",
         "operation_id": "set_user_context_source_api_v1_me_assistant_context_sources__source_key__put",
+    },
+    {
+        # FAR-3443 added the system model backend binding to the assistant
+        # configuration. A live call needs a system-admin principal and seeded
+        # org config, so the success wire shape is pinned deterministically
+        # against ``AssistantConfigResponse``.
+        "path": "/api/v1/admin/assistant/config",
+        "method": "get",
+        "operation_id": "get_assistant_config_api_v1_admin_assistant_config_get",
+    },
+    {
+        # Same FAR-3443 binding on the admin config write route.
+        "path": "/api/v1/admin/assistant/config",
+        "method": "put",
+        "operation_id": "update_assistant_config_api_v1_admin_assistant_config_put",
+    },
+    {
+        # FAR-3443 added the system-wide assistant capability tier policy.
+        "path": "/api/v1/admin/feature-flags/assistant-capability",
+        "method": "get",
+        "operation_id": "get_assistant_capability_api_v1_admin_feature_flags_assistant_capability_get",
+    },
+    {
+        # Same FAR-3443 policy on the write route.
+        "path": "/api/v1/admin/feature-flags/assistant-capability",
+        "method": "put",
+        "operation_id": "set_assistant_capability_api_v1_admin_feature_flags_assistant_capability_put",
+    },
+    {
+        # FAR-3443 added the client-facing effective capability read.
+        "path": "/api/v1/me/assistant/capabilities",
+        "method": "get",
+        "operation_id": "get_assistant_capabilities_api_v1_me_assistant_capabilities_get",
+    },
+    {
+        # FAR-3443 resolved the capability tier inside ``stream_chat`` and
+        # FAR-3440 removed the UI navigation tooling and the
+        # ``exclude_navigation_tools`` request flag. A live call needs a seeded
+        # owned session and the fake stream model, so the response is pinned
+        # deterministically here.
+        "path": "/api/v1/assistant/sessions/{session_id}/stream",
+        "method": "post",
+        "operation_id": "stream_chat_api_v1_assistant_sessions__session_id__stream_post",
     },
     {
         # FAR-3038 added the first-run setup status read. It is DB-backed (the
@@ -1295,6 +1348,8 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
     # every required wire key; a created pipeline has no graph yet and the two
     # node conversions return the graph they just rewrote, so empty lists are
     # the honest minimal ``PipelineGraphResponse``.
+    "/api/v1/triggers/{trigger_id}/slack": {"run_id": "00000000-0000-0000-0000-000000000030", "status": "accepted"},
+    "/api/v1/triggers/{trigger_id}/webhook/replay/{event_id}": {"run_id": "00000000-0000-0000-0000-000000000030", "status": "accepted"},
     "/api/v1/pipelines": {
         "id": "00000000-0000-0000-0000-000000000030",
         "organisation_id": "00000000-0000-0000-0000-000000000001",
@@ -2221,6 +2276,64 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
             "is_overridden": True,
         }
     ],
+    # FAR-3443 assistant capability and model backend configuration samples.
+    "/api/v1/admin/assistant/config": {
+        "system_prompt": "You are Assistant.",
+        "additional_guidance": None,
+        "access_list": {"user_ids": [], "team_ids": [], "org_roles": ["admin"]},
+        "default_provider": "anthropic",
+        "default_model": "claude-sonnet-4-20250514",
+        "default_context_window": 200000,
+        "allowed_providers": ["anthropic"],
+        "allowed_models": ["claude-sonnet-4-20250514"],
+        "model_backend_id": None,
+    },
+    "put /api/v1/admin/assistant/config": {
+        "system_prompt": "You are Assistant.",
+        "additional_guidance": None,
+        "access_list": {"user_ids": [], "team_ids": [], "org_roles": ["admin"]},
+        "default_provider": "anthropic",
+        "default_model": "claude-sonnet-4-20250514",
+        "default_context_window": 200000,
+        "allowed_providers": ["anthropic"],
+        "allowed_models": ["claude-sonnet-4-20250514"],
+        "model_backend_id": None,
+    },
+    "/api/v1/admin/feature-flags/assistant-capability": {
+        "stored_tier": "disabled",
+        "effective_tier": "disabled",
+        "hard_disabled": True,
+        "capabilities": [],
+        "tiers": [
+            {"value": "disabled", "capabilities": []},
+            {"value": "chat_only", "capabilities": ["chat"]},
+            {"value": "ui_read", "capabilities": ["chat", "ui_read"]},
+            {"value": "full", "capabilities": ["chat", "ui_read", "edit"]},
+        ],
+    },
+    "put /api/v1/admin/feature-flags/assistant-capability": {
+        "stored_tier": "disabled",
+        "effective_tier": "disabled",
+        "hard_disabled": True,
+        "capabilities": [],
+        "tiers": [
+            {"value": "disabled", "capabilities": []},
+            {"value": "chat_only", "capabilities": ["chat"]},
+            {"value": "ui_read", "capabilities": ["chat", "ui_read"]},
+            {"value": "full", "capabilities": ["chat", "ui_read", "edit"]},
+        ],
+    },
+    "/api/v1/me/assistant/capabilities": {
+        "tier": "disabled",
+        "enabled": False,
+        "capabilities": [],
+        "ui_read": False,
+        "edits": False,
+    },
+    "/api/v1/assistant/sessions/{session_id}/stream": {
+        "event": "done",
+        "data": {"message_id": "00000000-0000-0000-0000-0000000000f1"},
+    },
     # The FERNET_KEY canonicalisation fix changed ``rotate_key``; its 202 body
     # is ``RotateKeyResponse``. A live call would start a real cross-org
     # re-encryption, so the wire shape is pinned deterministically here.
@@ -2696,9 +2809,6 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
         "created_at": "2026-01-02T03:04:05Z",
         "updated_at": "2026-01-02T03:04:05Z",
     },
-    # FAR-3440 contract-only sample for the changed ``stream_chat`` handler; the
-    # SSE route's 200 body is free-form ``unknown``, so the minimal payload pins it.
-    "/api/v1/assistant/sessions/{session_id}/stream": {},
 }
 
 
@@ -2780,13 +2890,16 @@ async def rerun_source_run(
     org_id, account_id = write_org
     pipeline_id = uuid.uuid4()
     async with db_engine.connect() as conn, conn.begin():
+        from tests.helpers.run_binding import insert_local_profile
+
+        profile_id = await insert_local_profile(conn, org_id=org_id, account_id=account_id)
         await conn.execute(
             text(
                 "INSERT INTO pipelines (id, organisation_id, name, account_id, "
                 "max_concurrent_runs, lock_wait_timeout_seconds, node_timeout_seconds, "
-                "run_context_defaults, graph_nodes_json, default_autonomy_level, visibility) "
+                "run_context_defaults, graph_nodes_json, default_autonomy_level, visibility, environment_profile_id) "
                 "VALUES (:id, :oid, :name, :uid, 50, 120, 300, "
-                "'{}'::json, (:graph)::json, 'manual_approval', 'org')",
+                "'{}'::json, (:graph)::json, 'manual_approval', 'org', :profile)",
             ),
             {
                 "id": str(pipeline_id),
@@ -2794,6 +2907,7 @@ async def rerun_source_run(
                 "name": f"contract-rerun-{pipeline_id.hex[:8]}",
                 "uid": str(account_id),
                 "graph": json.dumps(_MINIMAL_GRAPH_NODES),
+                "profile": str(profile_id),
             },
         )
 
@@ -4215,13 +4329,16 @@ async def _seed_webhook_trigger(
     pipeline_id = uuid.uuid4()
     trigger_id = uuid.uuid4()
     async with db_engine.connect() as conn, conn.begin():
+        from tests.helpers.run_binding import insert_local_profile
+
+        profile_id = await insert_local_profile(conn, org_id=org_id, account_id=account_id)
         await conn.execute(
             text(
                 "INSERT INTO pipelines (id, organisation_id, name, account_id, "
                 "max_concurrent_runs, lock_wait_timeout_seconds, node_timeout_seconds, "
-                "run_context_defaults, graph_nodes_json, default_autonomy_level, visibility) "
+                "run_context_defaults, graph_nodes_json, default_autonomy_level, visibility, environment_profile_id) "
                 "VALUES (:id, :oid, :name, :uid, 50, 120, 300, "
-                "'{}'::json, (:graph)::json, 'manual_approval', 'org')",
+                "'{}'::json, (:graph)::json, 'manual_approval', 'org', :profile)",
             ),
             {
                 "id": str(pipeline_id),
@@ -4229,6 +4346,7 @@ async def _seed_webhook_trigger(
                 "name": f"contract-webhook-{pipeline_id.hex[:8]}",
                 "uid": str(account_id),
                 "graph": json.dumps(_MINIMAL_GRAPH_NODES),
+                "profile": str(profile_id),
             },
         )
         await conn.execute(
@@ -4265,13 +4383,16 @@ async def _seed_run_start(
     pipeline_id = uuid.uuid4()
     name = f"contract-run-start-{pipeline_id.hex[:8]}"
     async with db_engine.connect() as conn, conn.begin():
+        from tests.helpers.run_binding import insert_local_profile
+
+        profile_id = await insert_local_profile(conn, org_id=org_id, account_id=account_id)
         await conn.execute(
             text(
                 "INSERT INTO pipelines (id, organisation_id, name, account_id, "
                 "max_concurrent_runs, lock_wait_timeout_seconds, node_timeout_seconds, "
-                "run_context_defaults, graph_nodes_json, default_autonomy_level, visibility) "
+                "run_context_defaults, graph_nodes_json, default_autonomy_level, visibility, environment_profile_id) "
                 "VALUES (:id, :oid, :name, :uid, 50, 120, 300, "
-                "'{}'::json, (:graph)::json, 'manual_approval', 'org')",
+                "'{}'::json, (:graph)::json, 'manual_approval', 'org', :profile)",
             ),
             {
                 "id": str(pipeline_id),
@@ -4279,6 +4400,7 @@ async def _seed_run_start(
                 "name": name,
                 "uid": str(account_id),
                 "graph": json.dumps([{"id": _RUN_START_NODE_ID, "node_type": "manual", "position": {"x": 0, "y": 0}}]),
+                "profile": str(profile_id),
             },
         )
 

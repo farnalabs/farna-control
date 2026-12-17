@@ -26,9 +26,11 @@ from sqlalchemy.exc import OperationalError, ProgrammingError, SQLAlchemyError
 from sqlalchemy.exc import TimeoutError as SATimeoutError
 from sqlalchemy.pool import QueuePool
 
+from farna.composition_root.selection import EXECUTION_ENVIRONMENT_SLOT_REQUIREMENT
 from farna.core import cron_helpers as ch
 from farna.db.models.check_suite_run import CheckSuiteRun
 from farna.db.sqlstates import sqlstate_of
+from farna.ports import UnboundSlotError
 from tests.unit.cron_helpers._helpers import (
     _Begin as _MockBegin,
 )
@@ -2013,6 +2015,33 @@ class TestFireCronTrigger:
         assert "next_fire_at" not in compiled
 
     @pytest.mark.asyncio
+    async def test_create_run_unbound_slot_rejects_naming_slot_and_requirement(self) -> None:
+        trigger = _make_trigger(config_json={"input_template": {}})
+        session = _MockSession([_lock_result(True), _trigger_result(trigger), MagicMock()])
+        factory = MagicMock(return_value=session)
+        error = UnboundSlotError(EXECUTION_ENVIRONMENT_SLOT_REQUIREMENT, cause="no provider")
+
+        with (
+            patch.object(ch, "_open_factory", return_value=factory),
+            patch.object(ch, "_set_rls_org", new_callable=AsyncMock),
+            patch.object(ch, "_count_active_runs", new_callable=AsyncMock, return_value=0),
+            patch.object(ch, "_log_event", new_callable=AsyncMock) as log_event,
+            patch("farna.db.crud.run.create_run", new_callable=AsyncMock, side_effect=error),
+            pytest.raises(UnboundSlotError) as exc_info,
+        ):
+            await ch.fire_cron_trigger(
+                trigger_id=trigger.id,
+                org_id=ORG,
+                pipeline_id=trigger.pipeline_id,
+                cron_expression="* * * * *",
+                snapshot_id=uuid.uuid4(),
+            )
+
+        assert exc_info.value.slot == EXECUTION_ENVIRONMENT_SLOT_REQUIREMENT.slot
+        assert exc_info.value.requirement == EXECUTION_ENVIRONMENT_SLOT_REQUIREMENT.requirement
+        log_event.assert_not_awaited()
+
+    @pytest.mark.asyncio
     async def test_skips_when_trigger_busy(self) -> None:
         trigger = _make_trigger()
         session = _MockSession([_lock_result(False)])
@@ -2330,6 +2359,44 @@ class TestFirePollingTrigger:
         compiled = str(final_stmt.compile())
         assert "last_fired_at" in compiled
         assert "next_fire_at" not in compiled
+
+    @pytest.mark.asyncio
+    async def test_polling_create_run_unbound_slot_rejects_naming_slot_and_requirement(self) -> None:
+        trigger = _make_trigger(config_json={"snapshot_id": str(uuid.uuid4())})
+        connector_instance = SimpleNamespace(id=uuid.uuid4(), connector_type_id="github", config_json={})
+        connector = MagicMock()
+        connector.query = AsyncMock(return_value=SimpleNamespace(records=[{"id": 1}], total=1))
+        backend = MagicMock()
+        backend.get_secret = AsyncMock(return_value=json.dumps({"token": "x"}))
+        error = UnboundSlotError(EXECUTION_ENVIRONMENT_SLOT_REQUIREMENT, cause="no provider")
+
+        with (
+            _tick_scope(self._session_results(trigger, connector_instance), redis=False) as (
+                _session,
+                _redis_client,
+            ),
+            patch.object(ch, "_set_rls_org", new_callable=AsyncMock),
+            patch.object(ch, "_count_active_runs", new_callable=AsyncMock, return_value=0),
+            patch.object(ch, "get_settings", return_value=_settings()),
+            patch("farna.core.secrets_backend.create_secrets_backend", return_value=backend),
+            patch("farna.core.trigger_engine.polling._build_polling_connector", return_value=connector),
+            patch("farna.core.trigger_engine.polling.evaluate_condition", return_value=True),
+            patch.object(ch, "_log_poll_event", new_callable=AsyncMock) as log_poll,
+            patch("farna.db.crud.run.create_run", new_callable=AsyncMock, side_effect=error),
+            pytest.raises(UnboundSlotError) as exc_info,
+        ):
+            await ch.fire_polling_trigger(
+                trigger_id=trigger.id,
+                org_id=ORG,
+                pipeline_id=trigger.pipeline_id,
+                connector_instance_id=connector_instance.id,
+                poll_query="issues",
+                condition_expression=None,
+            )
+
+        assert exc_info.value.slot == EXECUTION_ENVIRONMENT_SLOT_REQUIREMENT.slot
+        assert exc_info.value.requirement == EXECUTION_ENVIRONMENT_SLOT_REQUIREMENT.requirement
+        log_poll.assert_not_awaited()
 
     @pytest.mark.asyncio
     async def test_skips_when_concurrency_limit_reached(self) -> None:
@@ -2687,7 +2754,10 @@ class TestCreateRunPauseClassification:
 
         run_number_result = _mock_result(scalar_one=0)
         session = _MockSession([run_number_result])
-        with patch("farna.db.settings_resolver.org_is_paused", new_callable=AsyncMock, return_value=True):
+        with (
+            patch("farna.db.settings_resolver.org_is_paused", new_callable=AsyncMock, return_value=True),
+            patch("farna.composition_root.binding_validation.validate_snapshot_installation_bindings", new_callable=AsyncMock),
+        ):
             if pause_eligible:
                 with pytest.raises(TriggersPausedError):
                     await create_run(
@@ -2719,7 +2789,10 @@ class TestCreateRunPauseClassification:
 
         run_number_result = _mock_result(scalar_one=0)
         session = _MockSession([run_number_result])
-        with patch("farna.db.settings_resolver.org_is_paused", new_callable=AsyncMock, return_value=True):
+        with (
+            patch("farna.db.settings_resolver.org_is_paused", new_callable=AsyncMock, return_value=True),
+            patch("farna.composition_root.binding_validation.validate_snapshot_installation_bindings", new_callable=AsyncMock),
+        ):
             run = await create_run(
                 session,
                 org_id=ORG,

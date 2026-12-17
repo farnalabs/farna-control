@@ -216,6 +216,9 @@ async def _seed(session: AsyncSession) -> None:
     await session.flush()
     session.add(Pipeline(id=_PIPELINE, organisation_id=_ORG, name="pipeline", account_id=_ACCOUNT, visibility="org"))
     await session.flush()
+    from tests.helpers.run_binding import seed_bound_local_profile
+
+    profile_id = await seed_bound_local_profile(session, org_id=_ORG, account_id=_ACCOUNT)
     session.add(
         PipelineSnapshot(
             id=_SNAPSHOT,
@@ -229,6 +232,7 @@ async def _seed(session: AsyncSession) -> None:
             model_backend_pins_json=[],
             guardrail_pins_json=None,
             run_context_defaults={},
+            environment_profile_id=profile_id,
         )
     )
     config = {

@@ -637,3 +637,13 @@ class TestReFireBatchHandler:
         http_exc = await self._refusal_from_re_fire(TriggersPausedError(org_id=org_id, trigger_type="manual"))
         assert http_exc.status_code == 409
         assert http_exc.detail == f"Cannot create run: triggers are paused for organisation {org_id}"
+
+    async def test_unbound_slot_refusal_returns_409(self) -> None:
+        from farna.composition_root.selection import EXECUTION_ENVIRONMENT_SLOT_REQUIREMENT
+        from farna.ports import UnboundSlotError
+
+        error = UnboundSlotError(EXECUTION_ENVIRONMENT_SLOT_REQUIREMENT, cause="no provider")
+        http_exc = await self._refusal_from_re_fire(error)
+        assert http_exc.status_code == 409
+        assert error.slot in http_exc.detail
+        assert error.requirement in http_exc.detail

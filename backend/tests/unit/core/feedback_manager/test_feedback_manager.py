@@ -7,6 +7,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
+from farna.composition_root.selection import EXECUTION_ENVIRONMENT_SLOT_REQUIREMENT
 from farna.core.feedback_manager import (
     ConcurrentModificationError,
     FeedbackManager,
@@ -17,6 +18,7 @@ from farna.core.feedback_manager import (
 )
 from farna.db.crud.run_node_outputs import RunBlobs
 from farna.db.models.feedback_record import FeedbackRecord
+from farna.ports import UnboundSlotError
 
 _ORG_ID = uuid.UUID("00000000-0000-0000-0000-000000000001")
 _USER_ID = uuid.UUID("00000000-0000-0000-0000-000000000002")
@@ -895,6 +897,28 @@ class TestSpawnCorrectionRun:
         assert "_feedback_correction" not in _call_kwargs["input_payload"]
 
         _mock_link.assert_called_once_with(sample_record.id, new_run.id)
+
+    async def test_spawn_correction_run_unbound_slot_propagates_named_refusal(
+        self,
+        mock_session: AsyncMock,
+        mgr: FeedbackManager,
+        sample_record: FeedbackRecord,
+        original_run: MagicMock,
+    ) -> None:
+        sample_record.run_id = original_run.id
+        error = UnboundSlotError(EXECUTION_ENVIRONMENT_SLOT_REQUIREMENT, cause="no provider")
+        with (
+            patch.object(mgr, "get_feedback_record", return_value=sample_record),
+            patch("farna.core.feedback_manager.get_run", return_value=original_run),
+            patch("farna.core.feedback_manager.create_run", new_callable=AsyncMock, side_effect=error),
+            patch.object(mgr, "link_correction_run", AsyncMock()) as mock_link,
+            pytest.raises(UnboundSlotError) as exc_info,
+        ):
+            await mgr.spawn_correction_run(sample_record.id)
+
+        assert exc_info.value.slot == EXECUTION_ENVIRONMENT_SLOT_REQUIREMENT.slot
+        assert exc_info.value.requirement == EXECUTION_ENVIRONMENT_SLOT_REQUIREMENT.requirement
+        mock_link.assert_not_awaited()
 
     async def test_merges_run_context_overrides(
         self,
