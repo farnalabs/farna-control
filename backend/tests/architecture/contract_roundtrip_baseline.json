@@ -315,7 +315,6 @@
     "post /api/v1/api-keys",
     "post /api/v1/assistant/sessions",
     "post /api/v1/assistant/sessions/{session_id}/messages",
-    "post /api/v1/assistant/sessions/{session_id}/stream",
     "post /api/v1/auth/accept-invite",
     "post /api/v1/auth/demo",
     "post /api/v1/auth/login",

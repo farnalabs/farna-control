@@ -166,6 +166,12 @@
 
     <div v-if="!isLive" class="space-y-2" data-testid="first-run-wizard-next-steps">
       <h3 class="text-sm font-semibold">{{ $t('components.onboarding.FirstRunWizard.next_steps_title') }}</h3>
+      <RunnerPrerequisiteGate
+        :runner-readiness="runnerReadiness ?? null"
+        :rechecking="runnerRechecking ?? false"
+        @recheck="emit('recheck-runner')"
+        @navigate="emit('navigate')"
+      />
       <div class="grid gap-2 sm:grid-cols-2">
         <router-link
           v-if="runId"
@@ -221,6 +227,7 @@ import Button from '../ui/Button.vue'
 import DataCard from '../ui/DataCard.vue'
 import Notice from '../shared/Notice.vue'
 import RunEvidencePackExport from '../runs/RunEvidencePackExport.vue'
+import RunnerPrerequisiteGate from './RunnerPrerequisiteGate.vue'
 import { formatAuditTime, useFirstRunOutcome } from '../../composables/useFirstRunOutcome'
 import type { FirstRunPhase } from '../../composables/useFirstRun'
 
@@ -245,6 +252,8 @@ const props = defineProps<{
   pipelineId: string | null
   pipelineName: string | null
   modelBackendName: string | null
+  runnerReadiness?: components['schemas']['RunnerReadiness'] | null
+  runnerRechecking?: boolean
 }>()
 
 const emit = defineEmits<{
@@ -252,6 +261,7 @@ const emit = defineEmits<{
   (e: 'retry-audit'): void
   (e: 'retry-checks'): void
   (e: 'navigate'): void
+  (e: 'recheck-runner'): void
 }>()
 
 const { t } = useI18n()

@@ -1,4 +1,4 @@
-"""BDD step definitions: Assistant chat — sessions, messages, skills, config, and navigation."""
+"""BDD step definitions: Assistant chat - sessions, messages, skills, config, and tool surface."""
 
 import asyncio
 import json
@@ -1669,12 +1669,13 @@ def user_belongs_to_team(team_id: str, ctx) -> None:
 
 
 def _run_navigation_engine(ctx: dict, tool_calls: list[dict[str, Any]]) -> dict[str, Any]:
-    """Drive the REAL ``_stream_tool_events`` navigation path.
+    """Drive the REAL ``_stream_tool_events`` path with the emitted tool calls.
 
-    Navigation tool calls are resolved locally against the app manifest. The
-    function under test is the same one the SSE stream loop uses, so the
+    The function under test is the same one the SSE stream loop uses, so the
     scenario asserts production behaviour rather than a reimplementation.
     """
+    from fastapi import HTTPException
+
     from farna.api.routes import assistant as assistant_routes
     from farna.auth.jwt import TenantPrincipal
 
@@ -1697,7 +1698,11 @@ def _run_navigation_engine(ctx: dict, tool_calls: list[dict[str, Any]]) -> dict[
     async def _run() -> list[str]:
         return [event async for event in assistant_routes._stream_tool_events(tool_calls, stream_ctx, tool_results)]
 
-    harness = {"tool_calls": tool_calls, "events": asyncio.run(_run()), "tool_results": tool_results}
+    harness: dict[str, Any] = {"tool_calls": tool_calls, "events": [], "tool_results": tool_results, "error": None}
+    try:
+        harness["events"] = asyncio.run(_run())
+    except HTTPException as exc:
+        harness["error"] = exc
     ctx["nav_engine"] = harness
     return harness
 
@@ -1706,12 +1711,18 @@ def _run_navigation_engine(ctx: dict, tool_calls: list[dict[str, Any]]) -> dict[
 def build_navigation_tool_definitions(ctx) -> None:
     from farna.api.routes import assistant as assistant_routes
 
-    ctx["nav_tool_names"] = sorted(assistant_routes.NAV_TOOL_NAMES)
+    with patch.object(assistant_routes, "get_mcp_tool_definitions", return_value=[]):
+        tools = assistant_routes._get_all_tool_definitions()
+    ctx["advertised_tool_names"] = sorted(tool["function"]["name"] for tool in tools)
 
 
-@then(parsers.parse('the navigation tool list is exactly "{expected}"'))
-def navigation_tool_list_is_exactly(ctx, expected: str) -> None:
-    assert ctx["nav_tool_names"] == [expected]
+@then("no navigation or UI-driving tools are advertised")
+def no_navigation_tools_are_advertised(ctx) -> None:
+    from farna.api.routes import assistant as assistant_routes
+
+    names = ctx["advertised_tool_names"]
+    assert not names
+    assert not set(names) & assistant_routes.REMOVED_TOOL_NAMES
 
 
 @when(parsers.parse('the LLM emits a "{tool_name}" tool call with path "{path}"'))
@@ -1728,31 +1739,13 @@ def llm_emits_navigation_call_without_path(tool_name: str, ctx) -> None:
     _run_navigation_engine(ctx, [tool_call])
 
 
-@then("the backend yields a tool_call event for the navigation tool")
-def backend_yields_navigation_tool_call(ctx) -> None:
+@then(parsers.parse('the backend refuses the tool call for "{tool_name}"'))
+def backend_refuses_tool_call(ctx, tool_name: str) -> None:
     harness = ctx["nav_engine"]
-    events = [_sse_payload(event) for event in harness["events"] if "event: tool_call" in event]
-    assert len(events) == 1, f"expected one tool_call event, got {events}"
-    assert events[0]["success"] is True
-    assert events[0]["tool_name"] == ctx["emitted_tool_name"]
-
-
-@then("the navigation result carries the route details")
-def navigation_result_carries_route(ctx) -> None:
-    harness = ctx["nav_engine"]
-    results = harness["tool_results"]
-    assert len(results) == 1
-    result = results[0]["result"]
-    assert "route" in result
-    assert "elements" in result
-
-
-@then("the navigation result carries the full manifest")
-def navigation_result_carries_full_manifest(ctx) -> None:
-    harness = ctx["nav_engine"]
-    results = harness["tool_results"]
-    assert len(results) == 1
-    result = results[0]["result"]
-    assert "routes" in result
-    assert "elements" in result
-    assert "sidebar_groups" in result
+    error = harness["error"]
+    assert error is not None
+    assert error.status_code == 400
+    assert "not available" in str(error.detail)
+    assert tool_name in str(error.detail)
+    assert not harness["events"]
+    assert not harness["tool_results"]

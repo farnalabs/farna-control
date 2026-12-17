@@ -128,7 +128,6 @@
     "frontend/src/views/AdminOrgSettingsView.vue": 4,
     "frontend/src/views/AdminPluginsView.vue": 1,
     "frontend/src/views/AnalyticsView.vue": 1,
-    "frontend/src/views/AssistantOnlyView.vue": 2,
     "frontend/src/views/ComplianceEvidenceIndexView.vue": 1,
     "frontend/src/views/CopyPipelineWizard.vue": 1,
     "frontend/src/views/DashboardView.vue": 1,

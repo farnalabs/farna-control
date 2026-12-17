@@ -432,6 +432,7 @@ OWNED_PAGES = {
         "frontend/src/components/onboarding/FirstRunWizardModal.vue",
         "frontend/src/components/onboarding/FirstRunWizardActionScreen.vue",
         "frontend/src/components/onboarding/FirstRunWizardResultScreen.vue",
+        "frontend/src/components/onboarding/RunnerPrerequisiteGate.vue",
         "frontend/src/components/DashboardNotificationsPanel.vue",
         "frontend/src/components/dashboard/DashboardSystemOverview.vue",
     ),

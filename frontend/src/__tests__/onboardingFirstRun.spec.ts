@@ -178,6 +178,32 @@ describe('useFirstRunOnboardingStore - auto-open decision', () => {
     await store.load(true)
     expect(getMock).toHaveBeenCalledTimes(2)
   })
+
+  it('exposes the runner readiness slice and re-checks it through a forced load', async () => {
+    getMock.mockResolvedValueOnce({
+      data: readiness({
+        runner_readiness: { state: 'unknown', runner: null, reason: null, fix: null, required_for_first_run: false },
+      }),
+      error: undefined,
+    })
+    const store = useFirstRunOnboardingStore()
+    expect(store.runnerReadiness).toBeNull()
+
+    await store.load()
+    expect(store.runnerReadiness?.state).toBe('unknown')
+
+    getMock.mockResolvedValueOnce({
+      data: readiness({
+        runner_readiness: { state: 'ready', runner: 'bundled-runner', reason: null, fix: null, required_for_first_run: false },
+      }),
+      error: undefined,
+    })
+    await store.recheckRunner()
+
+    expect(getMock).toHaveBeenCalledTimes(2)
+    expect(store.runnerReadiness?.state).toBe('ready')
+    expect(store.runnerReadiness?.runner).toBe('bundled-runner')
+  })
 })
 
 describe('useFirstRunOnboardingStore - dismissal', () => {
