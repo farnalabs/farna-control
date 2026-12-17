@@ -7,6 +7,7 @@ import { isDemoSession } from '../lib/api/auth'
 import { useCurrentUser } from '../composables/useCurrentUser'
 
 type FirstRunReadiness = components['schemas']['FirstRunReadiness']
+type RunnerReadiness = components['schemas']['RunnerReadiness']
 
 export const useFirstRunOnboardingStore = defineStore('onboardingFirstRun', () => {
   const { isOperator } = useCurrentUser()
@@ -22,6 +23,10 @@ export const useFirstRunOnboardingStore = defineStore('onboardingFirstRun', () =
 
   let loadPromise: Promise<void> | null = null
   let autoOpened = false
+
+  const runnerReadiness = computed<RunnerReadiness | null>(
+    () => readiness.value?.runner_readiness ?? null,
+  )
 
   const wizardDismissed = computed(
     () => dismissedLocally.value || readiness.value?.dismissed === true,
@@ -101,6 +106,10 @@ export const useFirstRunOnboardingStore = defineStore('onboardingFirstRun', () =
     }
   }
 
+  async function recheckRunner(): Promise<void> {
+    await load(true)
+  }
+
   function close(): void {
     if (dismissing.value) return
     open.value = false
@@ -108,6 +117,7 @@ export const useFirstRunOnboardingStore = defineStore('onboardingFirstRun', () =
 
   return {
     readiness,
+    runnerReadiness,
     loaded,
     loading,
     loadError,
@@ -117,6 +127,7 @@ export const useFirstRunOnboardingStore = defineStore('onboardingFirstRun', () =
     shouldShowWizard,
     suppressesBanner,
     load,
+    recheckRunner,
     dismiss,
     close,
   }

@@ -130,9 +130,6 @@ describe('assistant-only page', () => {
       global: {
         stubs: {
           AssistantChat: true,
-          AssistantSkillManager: true,
-          AssistantContextSources: true,
-          AssistantSessionDrawer: true,
         },
       },
     })
@@ -143,7 +140,7 @@ describe('assistant-only page', () => {
     await mountPage()
 
     expect(wrapper!.find('[data-testid="assistant-only-unavailable"]').text()).toContain('runner role')
-    expect(has('assistant-only-new-tab')).toBe(false)
+    expect(has('assistant-only-new-conversation')).toBe(false)
     expect(apiMocks.GET).not.toHaveBeenCalled()
     expect(apiMocks.POST).not.toHaveBeenCalled()
   })
@@ -153,7 +150,7 @@ describe('assistant-only page', () => {
     await mountPage()
 
     expect(has('assistant-only-unavailable')).toBe(false)
-    expect(has('assistant-only-new-tab')).toBe(true)
+    expect(has('assistant-only-new-conversation')).toBe(true)
   })
 })
 

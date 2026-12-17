@@ -48,207 +48,51 @@
     </template>
 
     <template v-else>
-      <div class="flex items-center gap-1.5 overflow-x-auto border-b px-3 py-1.5">
-        <StateTabs
-          :ariaLabel="$t('components.assistant.AssistantOnlyView.sessions_tab')"
-          :model-value="activeSessionTabKey"
-          :panel-id="panelsVisible ? 'assistant-only-panel-chat' : undefined"
-          :tabs="sessionTabItems"
-          data-testid="assistant-only-tab-bar"
-          id-prefix="assistant-only-tab-button"
-          size="compact"
-          testid-prefix="assistant-only-tab"
-          @update:model-value="onSessionTabSelected"
-        >
-          <template #tab="{ tab }">
-            <span class="max-w-[180px] truncate">{{ tab.label }}</span>
-            <span
-              v-if="showLiveDot(tab.id)"
-              class="assistant-live-dot"
-              :title="$t('components.assistant.AssistantOnlyView.live')"
-              :aria-label="$t('components.assistant.AssistantOnlyView.live')"
-            />
-          </template>
-          <template #tab-trailing="{ tab }">
-            <button
-              type="button"
-              class="assistant-only-tab-close"
-              :data-testid="`assistant-only-tab-close-${tab.id}`"
-              :aria-label="$t('components.assistant.AssistantOnlyView.close_tab')"
-              :title="$t('components.assistant.AssistantOnlyView.close_tab')"
-              @click="closeTabById(tab.id)"
-            >
-              <X class="h-3 w-3" aria-hidden="true" />
-            </button>
-          </template>
-        </StateTabs>
-        <button
-          type="button"
-          class="assistant-only-new-tab"
-          data-testid="assistant-only-new-tab"
-          :title="$t('components.assistant.AssistantOnlyView.new_tab')"
-          :aria-label="$t('components.assistant.AssistantOnlyView.new_tab')"
-          @click="startNew"
-        >
-          <Plus class="h-3.5 w-3.5" aria-hidden="true" />
-        </button>
-      </div>
-
-      <StateTabs
-        :ariaLabel="$t('components.assistant.AssistantOnlyView.sub_tabs_label')"
-        :model-value="subTab"
-        :panel-id-prefix="panelsVisible ? 'assistant-only-panel' : undefined"
-        :tabs="subTabItems"
-        class="border-b px-3"
-        data-testid="assistant-only-subtab-bar"
-        id-prefix="assistant-only-subtab"
-        size="compact"
-        testid-prefix="assistant-only-subtab"
-        @update:model-value="onSubTabSelected"
-      />
-
       <div
-        v-if="tabsStore.tabs.length === 0"
+        v-if="!store.activeSessionId"
         class="flex flex-1 items-center justify-center p-8"
         data-testid="assistant-only-empty"
       >
         <EmptyState
-          :title="$t('components.assistant.AssistantOnlyView.no_tabs_yet')"
+          :title="$t('components.assistant.AssistantOnlyView.no_conversation_yet')"
           :description="$t('components.assistant.AssistantOnlyView.start_new')"
         >
-          <Button size="sm" @click="startNew">{{ $t('components.assistant.AssistantOnlyView.start_new') }}</Button>
+          <Button size="sm" data-testid="assistant-only-new-conversation" @click="startNew">
+            {{ $t('components.assistant.AssistantOnlyView.new_conversation') }}
+          </Button>
         </EmptyState>
       </div>
 
-      <div
-        v-else-if="!store.activeSessionId"
-        class="flex flex-1 items-center justify-center p-8"
-        data-testid="assistant-only-no-active"
-      >
-        <EmptyState :title="$t('components.assistant.AssistantOnlyView.select_tab_or_new')">
-          <Button size="sm" @click="startNew">{{ $t('components.assistant.AssistantOnlyView.start_new') }}</Button>
-        </EmptyState>
-      </div>
-
-      <div v-else class="flex flex-1 overflow-hidden" data-testid="assistant-only-chat">
-        <div class="flex flex-1 flex-col overflow-hidden">
-          <div
-            v-show="subTab === 'chat'"
-            id="assistant-only-panel-chat"
-            role="tabpanel"
-            :aria-labelledby="activeSessionTabId"
-            class="flex flex-1 flex-col overflow-hidden"
-          >
-            <AssistantChat ref="chatRef" assistantOnly class="flex-1" />
-          </div>
-          <div
-            v-show="subTab === 'skills'"
-            id="assistant-only-panel-skills"
-            role="tabpanel"
-            aria-labelledby="assistant-only-subtab-skills"
-            class="flex flex-1 overflow-hidden"
-          >
-            <AssistantSkillManager />
-          </div>
-          <div
-            v-show="subTab === 'sources'"
-            id="assistant-only-panel-sources"
-            role="tabpanel"
-            aria-labelledby="assistant-only-subtab-sources"
-            class="flex flex-1 overflow-hidden"
-          >
-            <AssistantContextSources />
-          </div>
-          <div
-            v-show="subTab === 'sessions'"
-            id="assistant-only-panel-sessions"
-            role="tabpanel"
-            aria-labelledby="assistant-only-subtab-sessions"
-            class="flex flex-1 overflow-hidden"
-          >
-            <AssistantSessionDrawer @select-session="onSessionSelected" />
-          </div>
+      <div v-else class="flex flex-1 flex-col overflow-hidden" data-testid="assistant-only-chat">
+        <div class="flex items-center justify-end border-b px-3 py-1.5">
+          <Button size="sm" variant="secondary" data-testid="assistant-only-new-conversation" @click="startNew">
+            {{ $t('components.assistant.AssistantOnlyView.new_conversation') }}
+          </Button>
         </div>
+        <AssistantChat ref="chatRef" assistantOnly class="flex-1 overflow-hidden" />
       </div>
     </template>
   </div>
 </template>
 
 <script setup lang="ts">
-import { ref, computed, onMounted, watch } from 'vue'
+import { ref, computed, onMounted } from 'vue'
 import { useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import Button from '../components/ui/Button.vue'
-import { ArrowLeft, Plus, X } from '@lucide/vue'
-import { shortId } from '@/utils/format'
+import { ArrowLeft } from '@lucide/vue'
 import { useAssistantStore } from '@/composables/useAssistantStore'
-import { useAssistantTabsStore, type AssistantTab } from '@/composables/useAssistantTabsStore'
 import { usePlanStore } from '@/stores/planStore'
 import { useAssistantPermissions } from '@/composables/useAssistantPermissions'
-import StateTabs, { type StateTab } from '@/components/shared/StateTabs.vue'
 import AssistantChat from '@/components/assistant/AssistantChat.vue'
-import AssistantSkillManager from '@/components/assistant/AssistantSkillManager.vue'
-import AssistantContextSources from '@/components/assistant/AssistantContextSources.vue'
-import AssistantSessionDrawer from '@/components/assistant/AssistantSessionDrawer.vue'
 import EmptyState from '@/components/shared/EmptyState.vue'
 
 const router = useRouter()
 const { t } = useI18n()
 const store = useAssistantStore()
-const tabsStore = useAssistantTabsStore()
 const planStore = usePlanStore()
 const { canUseAssistant } = useAssistantPermissions()
 const chatRef = ref<InstanceType<typeof AssistantChat> | null>(null)
-
-type SubTabKey = 'chat' | 'skills' | 'sources' | 'sessions'
-const subTab = ref<SubTabKey>('chat')
-
-const subTabItems = computed<StateTab[]>(() => [
-  { id: 'chat', label: t('components.assistant.AssistantOnlyView.chat_tab') },
-  { id: 'skills', label: t('components.assistant.AssistantOnlyView.skills_tab') },
-  { id: 'sources', label: t('components.assistant.AssistantOnlyView.sources_tab') },
-  { id: 'sessions', label: t('components.assistant.AssistantOnlyView.sessions_tab') },
-])
-
-const SUB_TAB_KEYS: readonly SubTabKey[] = ['chat', 'skills', 'sources', 'sessions']
-
-/** Only the declared sub-tabs are selectable, whatever a caller sends. */
-function onSubTabSelected(id: string) {
-  const next = SUB_TAB_KEYS.find((key) => key === id)
-  if (next) subTab.value = next
-}
-
-/** One tab per open assistant session; the id is the tab id the store owns. */
-const sessionTabItems = computed<StateTab[]>(() =>
-  tabsStore.tabs.map((tab) => {
-    const title = sessionTitle(tab.sessionId)
-    return { id: tab.tabId, label: title, title }
-  }),
-)
-
-/** The open tab that fronts the active session (none when no tab is active). */
-const activeSessionTabKey = computed(
-  () => tabsStore.tabs.find((tab) => tab.sessionId === store.activeSessionId)?.tabId ?? '',
-)
-
-const activeSessionTabId = computed(() => {
-  const active = tabsStore.tabs.find(t => t.sessionId === store.activeSessionId)
-  return active ? `assistant-only-tab-button-${active.tabId}` : 'assistant-only-subtab-chat'
-})
-
-// The tabpanels (#assistant-only-panel-*) only render when there is at least one tab
-// AND an active session; omit aria-controls when the controlled panel is absent.
-const panelsVisible = computed(() => tabsStore.tabs.length > 0 && Boolean(store.activeSessionId))
-
-function showLiveDot(tabId: string): boolean {
-  const tab = tabsStore.tabs.find((candidate) => candidate.tabId === tabId)
-  return Boolean(tab && tab.sessionId === store.activeSessionId && store.isStreaming)
-}
-
-function onSessionTabSelected(tabId: string) {
-  const tab = tabsStore.tabs.find((candidate) => candidate.tabId === tabId)
-  if (tab) selectTab(tab)
-}
 
 const assistantUnavailable = computed(() => !canUseAssistant.value || !planStore.devMode)
 
@@ -258,61 +102,14 @@ const unavailableDescription = computed(() =>
     : t('components.assistant.AssistantOnlyView.assistant_role_required_desc'),
 )
 
-function sessionTitle(sessionId: string): string {
-  const session = store.sessions.find(s => s.id === sessionId)
-  if (!session) return '...'
-  if (session.name) return session.name
-  return session.session_number ? `Session #${session.session_number}` : shortId(session.id)
-}
-
 function returnHome() {
   router.push('/')
 }
 
 async function startNew() {
   chatRef.value?.disconnect()
-  await tabsStore.addTab()
-  subTab.value = 'chat'
+  await store.createSession()
 }
-
-function selectTab(tab: AssistantTab) {
-  if (tab.sessionId === store.activeSessionId) {
-    subTab.value = 'chat'
-    return
-  }
-  chatRef.value?.disconnect()
-  tabsStore.resumeTab(tab.sessionId)
-  subTab.value = 'chat'
-}
-
-function closeTab(tab: AssistantTab) {
-  chatRef.value?.disconnect()
-  tabsStore.closeTab(tab.tabId)
-}
-
-function closeTabById(tabId: string) {
-  const tab = tabsStore.tabs.find((candidate) => candidate.tabId === tabId)
-  if (tab) closeTab(tab)
-}
-
-function onSessionSelected() {
-  if (store.activeSessionId) {
-    chatRef.value?.disconnect()
-    tabsStore.resumeTab(store.activeSessionId)
-    subTab.value = 'chat'
-  }
-}
-
-watch(
-  () => store.activeSessionId,
-  (id) => {
-    if (!id) return
-    const live = store.sessions.some(s => s.id === id)
-    if (live && !tabsStore.tabs.some(t => t.sessionId === id)) {
-      tabsStore.resumeTab(id)
-    }
-  },
-)
 
 onMounted(async () => {
   if (!canUseAssistant.value) return
@@ -320,52 +117,11 @@ onMounted(async () => {
     await planStore.fetchPlan().catch(() => {})
   }
   await store.fetchSessions()
-  tabsStore.reconcile()
-  if (store.activeSessionId) {
+  if (store.activeSessionId && store.sessions.some(s => s.id === store.activeSessionId)) {
     await store.loadSession(store.activeSessionId)
+  } else if (store.activeSessionId) {
+    store.activeSessionId = null
+    store.messages = []
   }
 })
 </script>
-
-<style scoped>
-@reference "../style.css";
-.assistant-only-tab-close {
-  @apply flex items-center justify-center rounded p-0.5 transition-colors shrink-0 border-0 bg-transparent;
-  color: hsl(var(--muted-foreground));
-}
-.assistant-only-tab-close:hover {
-  color: hsl(var(--foreground));
-  background-color: hsl(var(--accent));
-}
-.assistant-live-dot {
-  width: 7px;
-  height: 7px;
-  border-radius: 50%;
-  background-color: hsl(var(--primary));
-  animation: assistant-live-pulse 1.5s ease-in-out infinite;
-}
-@media (prefers-reduced-motion: reduce) {
-  .assistant-live-dot {
-    animation: none;
-  }
-}
-@keyframes assistant-live-pulse {
-  0%,
-  100% {
-    opacity: 1;
-    transform: scale(1);
-  }
-  50% {
-    opacity: 0.4;
-    transform: scale(0.75);
-  }
-}
-.assistant-only-new-tab {
-  @apply flex items-center justify-center rounded-md p-1.5 transition-colors shrink-0;
-  color: hsl(var(--muted-foreground));
-}
-.assistant-only-new-tab:hover {
-  color: hsl(var(--foreground));
-  background-color: hsl(var(--accent));
-}
-</style>

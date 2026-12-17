@@ -8025,6 +8025,53 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/me/feature-visibility": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Feature Visibility
+         * @description Return the caller's own sidebar feature-visibility preferences (absent = inherit).
+         */
+        get: operations["get_feature_visibility_api_v1_me_feature_visibility_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/me/feature-visibility/{flag_name}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Update Feature Visibility
+         * @description Persist one sidebar feature-visibility preference for the caller's own account.
+         *
+         *     The preference is recorded even when the feature is currently off,
+         *     unavailable, disallowed or not licensed for the organisation: the personal
+         *     layer never changes whether a feature is allowed, so a stored preference is
+         *     simply remembered and stays inert until the feature becomes available. Use
+         *     ``inherit`` to clear the entry and return to the organisation default. An
+         *     unknown flag name returns 404.
+         */
+        put: operations["update_feature_visibility_api_v1_me_feature_visibility__flag_name__put"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/me/password": {
         parameters: {
             query?: never;
@@ -16540,6 +16587,35 @@ export interface components {
             /** Active */
             active: boolean;
         };
+        /**
+         * FeatureVisibilityResponse
+         * @description Canonical view of the caller's own sidebar feature-visibility preferences.
+         *
+         *     Only valid stored entries are returned; an absent entry means inherit (the
+         *     client falls back to the organisation default). This is a personal
+         *     preference only: it never changes whether a feature is allowed, only
+         *     whether it appears in the person's sidebar.
+         */
+        FeatureVisibilityResponse: {
+            /** Preferences */
+            preferences?: {
+                [key: string]: string;
+            };
+        };
+        /**
+         * FeatureVisibilityUpdate
+         * @description PUT body for one feature-visibility preference.
+         *
+         *     ``hide`` and ``show`` are the two explicit states; ``inherit`` clears the
+         *     stored entry so the organisation default applies again.
+         */
+        FeatureVisibilityUpdate: {
+            /**
+             * Value
+             * @enum {string}
+             */
+            value: "hide" | "show" | "inherit";
+        };
         /** FeedbackCreatedResponse */
         FeedbackCreatedResponse: {
             /** Id */
@@ -24010,12 +24086,6 @@ export interface components {
              * @description System prompt override.
              */
             system_prompt?: string | null;
-            /**
-             * Exclude Navigation Tools
-             * @description Exclude navigation tools (assistant-only mode).
-             * @default false
-             */
-            exclude_navigation_tools: boolean;
         };
         /** StripeWebhookResponse */
         StripeWebhookResponse: {
@@ -42374,6 +42444,74 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HitlEmailPreferenceResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProblemDetail"];
+                };
+            };
+        };
+    };
+    get_feature_visibility_api_v1_me_feature_visibility_get: {
+        parameters: {
+            query?: {
+                _fresh?: boolean;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FeatureVisibilityResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProblemDetail"];
+                };
+            };
+        };
+    };
+    update_feature_visibility_api_v1_me_feature_visibility__flag_name__put: {
+        parameters: {
+            query?: {
+                _fresh?: boolean;
+            };
+            header?: never;
+            path: {
+                flag_name: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["FeatureVisibilityUpdate"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FeatureVisibilityResponse"];
                 };
             };
             /** @description Validation Error */
