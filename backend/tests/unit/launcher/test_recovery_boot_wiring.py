@@ -143,7 +143,7 @@ def test_a1_before_dump_the_upgrade_has_mutated_nothing() -> None:
     swap = source.index("atomic_symlink_swap(")
     marker = source.index("write_upgrade_marker(")
     boot = source.index("boot_runner(")
-    assert preflight < stop < move < swap < marker < boot
+    assert preflight < marker < stop < move < swap < boot
     assert "_run_upgrade_preflight" in source
 
 
@@ -231,6 +231,21 @@ def test_upgrade_marker_is_written_before_boot_with_the_decision_keys(tmp_path: 
     assert m.MARKER_FILENAME == "upgrade.json"
     assert supervisor_module.read_upgrade_marker(marker_path) == marker
     assert supervisor_module.UPGRADE_MARKER_FILENAME == m.MARKER_FILENAME
+
+
+def test_upgrade_marker_transitions_from_intent_to_committed_to_acknowledged(tmp_path: Path) -> None:
+    marker_path = upgrade.write_upgrade_marker(
+        tmp_path,
+        previous_version="1.0.0",
+        version="2.0.0",
+        pre_upgrade_snapshot=tmp_path / "snapshot",
+        upgraded_at=1234567890.0,
+    )
+    assert json.loads(marker_path.read_text(encoding="utf-8"))["state"] == "intent"
+    upgrade.update_upgrade_marker(tmp_path, state="committed")
+    assert json.loads(marker_path.read_text(encoding="utf-8"))["state"] == "committed"
+    upgrade.acknowledge_upgrade_failure(tmp_path)
+    assert json.loads(marker_path.read_text(encoding="utf-8"))["state"] == "acknowledged"
 
 
 def test_restore_guidance_is_still_emitted_on_a_failed_boot(tmp_path: Path) -> None:

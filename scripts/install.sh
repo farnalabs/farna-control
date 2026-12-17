@@ -1180,13 +1180,6 @@ apply_legacy_install_migration
 # this installer) boots its data dir as-is; `current` is created fresh over
 # an empty versions/ tree, so the swap below is inert in that case.
 
-# newest pre-upgrade snapshot in the data dir (mtime order), for the
-# --skip-backup path: the operator must KNOW which snapshot is authoritative.
-newest_pre_upgrade_snapshot() {
-  # shellcheck disable=SC2012  # ls -1dt IS the newest-first mtime primitive; find has no portable mtime sort.
-  ls -1dt "${DATA_DIR}"/pre-upgrade-dump-* 2>/dev/null | head -n 1
-}
-
 stage "pre-upgrade backup"
 UPGRADE_SNAPSHOT_PATH=""
 UPGRADE_SNAPSHOT_NOT_NEEDED=0
@@ -1194,13 +1187,15 @@ if [[ -f "${DATA_DIR}/state.json" ]]; then
   if [[ -f "${INSTALL_ROOT}/current/runtime/bin/python3" ]]; then
     if [[ "${SKIP_BACKUP}" -eq 1 ]]; then
       printf 'WARNING: --skip-backup: installing WITHOUT creating a new pre-upgrade snapshot.\nYou (the operator) passed the loud explicit flag: confirm a verified snapshot already\nexists in %s and that the bundled stack is stopped (a stopped stack cannot be dumped;\nthe previous installer run printed its snapshot path and left it in the data dir).\n' "${DATA_DIR}" >&2
-      newest_snapshot="$(newest_pre_upgrade_snapshot)"
-      if [[ -n "${newest_snapshot}" ]]; then
-        UPGRADE_SNAPSHOT_PATH="${newest_snapshot}"
-        info "Newest pre-upgrade snapshot found in ${DATA_DIR}: ${UPGRADE_SNAPSHOT_PATH}"
+      if snapshot_path="$(PYTHONPATH="${helper_pythonpath:-${INSTALL_ROOT}/current/backend/src}" \
+          "${INSTALL_ROOT}/current/runtime/bin/python3" -c \
+          'import sys; from pathlib import Path; from farna.launcher.upgrade import _require_existing_snapshot; print(_require_existing_snapshot(Path(sys.argv[1])))' \
+          "${DATA_DIR}" 2>/dev/null)"; then
+        UPGRADE_SNAPSHOT_PATH="${snapshot_path}"
+        info "Verified pre-upgrade snapshot found in ${DATA_DIR}: ${UPGRADE_SNAPSHOT_PATH}"
         info "Restore later with: farna-control restore ${UPGRADE_SNAPSHOT_PATH} --data-dir ${DATA_DIR} --yes"
       else
-        info "No pre-upgrade snapshot directory found in ${DATA_DIR} — verify manually that a snapshot exists before continuing."
+        die "--skip-backup refused: no verified pre-upgrade snapshot of the current schema exists in ${DATA_DIR}; run the installer once with the stack live so the shared integrity check can verify it"
       fi
     else
       run_pre_upgrade_dump

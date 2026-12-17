@@ -340,8 +340,9 @@ def _redacted_settings_dump(settings: Any) -> dict[str, str]:
     hidden=True,
     help="Bundled-binaries dir override (packaging seam).",
 )
+@click.option("--check-upgrade-marker", is_flag=True, hidden=True)
 @click.pass_context
-def start(ctx: click.Context, data_dir: Path | None, detach: bool, clear_degraded: bool, bin_dir: Path | None) -> None:
+def start(ctx: click.Context, data_dir: Path | None, detach: bool, clear_degraded: bool, bin_dir: Path | None, check_upgrade_marker: bool) -> None:
     """Boot the single-install stack: bundled Postgres/Redis, SAQ, and the API."""
     _scrub_for_launcher_command()
     import contextlib
@@ -363,6 +364,11 @@ def start(ctx: click.Context, data_dir: Path | None, detach: bool, clear_degrade
     # THIS data dir's launcher already runs: that case is the lock's to refuse,
     # and the port is then legitimately held by our own worker.
     resolved_dir = _resolve_data_dir(data_dir)
+    if check_upgrade_marker:
+        from farna.launcher.entry import _assert_upgrade_marker_allows_start
+
+        _assert_upgrade_marker_allows_start(resolved_dir)
+        ctx.exit(0)
     if _data_dir_has_install_state(resolved_dir) and not launcher_is_running(resolved_dir):
         held = system_port_held()
         if held is not None:
@@ -923,6 +929,22 @@ def service_status(data_dir: Path | None) -> None:
         else:
             holder = launcher.get("launcher") or {}
             click.echo(f"launcher: alive={str(bool(holder.get('alive'))).lower()} pid={holder.get('pid')} initialized={str(bool(launcher.get('initialized'))).lower()}")
+
+
+@cli.command("acknowledge-upgrade-failure")
+@click.option(
+    "--data-dir",
+    type=click.Path(file_okay=False, path_type=Path),
+    default=None,
+    help="Data dir override (default: the per-OS launcher root).",
+)
+def acknowledge_upgrade_failure_cmd(data_dir: Path | None) -> None:
+    """Acknowledge a failed native upgrade after reviewing its recovery state."""
+    _scrub_for_launcher_command()
+    from farna.launcher import upgrade as upgrade_module
+
+    path = upgrade_module.acknowledge_upgrade_failure(_resolve_data_dir(data_dir))
+    click.echo(f"upgrade failure acknowledged ({path}) — `farna-control start` can resume")
 
 
 @cli.command("clear-degraded")

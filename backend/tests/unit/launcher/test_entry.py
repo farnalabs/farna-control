@@ -27,7 +27,7 @@ import farna.launcher.entry as entry_module
 import farna.launcher.platform as platform_module
 import farna.launcher.secrets_file as secrets_file_module
 import farna.settings as settings_module
-from farna.launcher.entry import BootError, default_data_dir, resolve_bin_dir, run_start
+from farna.launcher.entry import BootError, _assert_upgrade_marker_allows_start, default_data_dir, resolve_bin_dir, run_start
 from farna.launcher.env_safety import AmbientEnvironmentError
 from farna.launcher.supervisor import DataDirLockError
 from tests.unit.launcher.test_launcher_shared import bypass_platform_seams, launcher_state_reset
@@ -513,7 +513,7 @@ def _install_degrade_mocks(monkeypatch: pytest.MonkeyPatch) -> None:
         def wait(self, timeout: float | None = None) -> int:
             return 7
 
-    monkeypatch.setattr(supervisor_mod, "_default_spawner", lambda argv, env: DyingProc())
+    monkeypatch.setattr(supervisor_mod, "_default_spawner", lambda argv, env, cwd=None: DyingProc())
 
     def fake_initdb(pgdata: Path, *, password: str, bin_dir: Path | None = None, **kwargs: object) -> Path:
         pgdata.mkdir(parents=True, exist_ok=True)
@@ -583,6 +583,40 @@ def test_degraded_boot_exits_nonzero_with_status_hint(monkeypatch: pytest.Monkey
     unit = render_unit(Path("modulo"))
     assert f"SuccessExitStatus={policy_module.DEGRADED_EXIT_CODE}" in unit
     assert UNIT_FILENAME == "farna-control.service"
+
+
+def test_uncommitted_upgrade_marker_falls_back_once_and_refuses_again(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    install_root = tmp_path / "install"
+    previous = install_root / "versions" / "1.0.0"
+    current = install_root / "current"
+    previous.mkdir(parents=True)
+    current.symlink_to("versions/2.0.0")
+    data_dir = tmp_path / "data"
+    data_dir.mkdir()
+    marker = data_dir / "upgrade.json"
+    marker.write_text(
+        '{"state":"intent","previous_version":"1.0.0","target_version":"2.0.0","fallback_used":false}',
+        encoding="utf-8",
+    )
+    monkeypatch.setattr("farna.launcher.upgrade.default_install_root", lambda: install_root)
+    _assert_upgrade_marker_allows_start(data_dir)
+    assert current.resolve() == previous.resolve()
+    payload = marker.read_text(encoding="utf-8")
+    assert '"state": "fallback"' in payload
+    with pytest.raises(BootError, match="already ran once"):
+        _assert_upgrade_marker_allows_start(data_dir)
+
+
+def test_orchestrated_uncommitted_upgrade_refuses_without_fallback(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    data_dir = tmp_path / "data"
+    data_dir.mkdir()
+    (data_dir / "upgrade.json").write_text(
+        '{"state":"intent","previous_version":"1.0.0","target_version":"2.0.0","fallback_used":false}',
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("FARNA_CONTROL_ORCHESTRATOR", "true")
+    with pytest.raises(BootError, match="refusing orchestrated start"):
+        _assert_upgrade_marker_allows_start(data_dir)
 
 
 def test_degrade_within_the_upgrade_window_persists_post_upgrade_context(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
@@ -814,7 +848,7 @@ def test_verify_bundled_binaries_names_the_missing_ones(tmp_path: Path) -> None:
 def test_verify_bundled_binaries_passes_when_all_present(tmp_path: Path) -> None:
     from farna.launcher.initdb import _binary
 
-    for name in ("initdb", "postgres", "pg_isready", "redis-server", "redis-cli"):
+    for name in ("initdb", "postgres", "pg_isready", "redis-server", "redis-cli", "GarnetServer"):
         Path(_binary(tmp_path, name)).write_text("", encoding="utf-8")
     assert entry_module._verify_bundled_binaries(tmp_path) is None
 

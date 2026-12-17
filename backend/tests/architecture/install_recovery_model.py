@@ -116,6 +116,8 @@ MARKER_KEYS: Final[frozenset[str]] = frozenset(
         "previous_version",
         "target_version",
         "pre_upgrade_snapshot",
+        "state",
+        "fallback_used",
     }
 )
 

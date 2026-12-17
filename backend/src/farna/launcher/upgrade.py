@@ -150,6 +150,7 @@ __all__ = [
     "snapshot_dir_lock",
     "sweep_upgrade_caches",
     "take_upgrade_snapshot",
+    "update_upgrade_marker",
     "verify_dump_complete",
     "write_upgrade_marker",
 ]
@@ -1415,6 +1416,10 @@ def main(argv: list[str] | None = None) -> int:
 
 UPGRADE_MARKER_FILENAME = "upgrade.json"
 UPGRADE_MARKER_SCHEMA_VERSION = 1
+UPGRADE_MARKER_INTENT = "intent"
+UPGRADE_MARKER_COMMITTED = "committed"
+UPGRADE_MARKER_FALLBACK = "fallback"
+UPGRADE_MARKER_ACKNOWLEDGED = "acknowledged"
 _RETAINED_VERSIONS = 2
 _CACHE_PREFIXES = (".staging-", ".downloads-", ".current.new.")
 _DEFAULT_BOOT_TIMEOUT = 600.0
@@ -1541,23 +1546,50 @@ def write_upgrade_marker(
     version: str,
     pre_upgrade_snapshot: Path | None,
     upgraded_at: float,
+    state: str = UPGRADE_MARKER_INTENT,
+    fallback_used: bool = False,
 ) -> Path:
-    """Write upgrade.json BEFORE the new bundle boots (FAR-674 seam writer).
+    """Write the durable upgrade state marker before or after the boot gate.
 
-    The entry's degraded-context provider opens this marker when a degrade
-    lands within ``policy.UPGRADE_DEGRADED_WINDOW_SECONDS`` of
-    ``upgraded_at`` - recorded at the marker write, before any boot.
+    The intent marker is fsynced before the stack is stopped. A healthy boot
+    changes it to ``committed``; an uncommitted native boot changes it to
+    ``fallback`` exactly once. This file is the hand-off to both systemd and
+    orchestrators, so a missing or incomplete transition fails closed.
     """
+    if state not in {UPGRADE_MARKER_INTENT, UPGRADE_MARKER_COMMITTED, UPGRADE_MARKER_FALLBACK, UPGRADE_MARKER_ACKNOWLEDGED}:
+        raise UpgradeError(f"invalid upgrade marker state: {state!r}")
     marker_path = data_dir / UPGRADE_MARKER_FILENAME
     payload = {
         "schema_version": UPGRADE_MARKER_SCHEMA_VERSION,
+        "state": state,
         "upgraded_at": upgraded_at,
         "previous_version": previous_version,
         "target_version": version,
         "pre_upgrade_snapshot": str(pre_upgrade_snapshot) if pre_upgrade_snapshot is not None else None,
+        "fallback_used": fallback_used,
     }
     _write_private_json(marker_path, payload)
     return marker_path
+
+
+def update_upgrade_marker(data_dir: Path, *, state: str, fallback_used: bool | None = None) -> Path:
+    """Update an existing marker without losing its recovery provenance."""
+    marker_path = data_dir / UPGRADE_MARKER_FILENAME
+    from farna.launcher.supervisor import read_upgrade_marker
+
+    marker = read_upgrade_marker(marker_path)
+    if marker is None:
+        raise UpgradeError(f"cannot update missing upgrade marker: {marker_path}")
+    marker["state"] = state
+    if fallback_used is not None:
+        marker["fallback_used"] = fallback_used
+    _write_private_json(marker_path, marker)
+    return marker_path
+
+
+def acknowledge_upgrade_failure(data_dir: Path) -> Path:
+    """Explicitly clear the one-shot fallback refusal after operator review."""
+    return update_upgrade_marker(data_dir, state=UPGRADE_MARKER_ACKNOWLEDGED)
 
 
 def restore_guidance(
@@ -3119,6 +3151,16 @@ def perform_upgrade(
         )
 
         # -- The DESTRUCTIVE phase (stages 4-8) ---------------------------
+        # Intent is durable before the stop so a crash cannot make current look
+        # authoritative on the next boot.
+        marker_path = write_upgrade_marker(
+            data_dir,
+            previous_version=previous_version,
+            version=version,
+            pre_upgrade_snapshot=snapshot_dir,
+            upgraded_at=now(),
+        )
+        _log.info("upgrade.marker_intent_written path=%s state=%s", marker_path, UPGRADE_MARKER_INTENT)
         stop_running_stack(data_dir)
         try:
             no_live_process_inside(reserve_target)
@@ -3128,14 +3170,7 @@ def perform_upgrade(
         except UpgradeError:
             _restart_unit_best_effort(why="post-stop abort: restoring the stopped service")
             raise
-        marker_path = write_upgrade_marker(
-            data_dir,
-            previous_version=previous_version,
-            version=version,
-            pre_upgrade_snapshot=snapshot_dir,
-            upgraded_at=now(),
-        )
-        _log.info("upgrade.marker_written path=%s", marker_path)
+        _log.info("upgrade.marker_written path=%s state=%s", marker_path, UPGRADE_MARKER_INTENT)
         boot_runner = boot or run_boot
         prior_link_target = prior_dir.name if prior_dir is not None else None
         try:
@@ -3151,6 +3186,8 @@ def perform_upgrade(
                     prior_link_target=prior_link_target,
                 )
             ) from exc
+        update_upgrade_marker(data_dir, state=UPGRADE_MARKER_COMMITTED, fallback_used=False)
+        _log.info("upgrade.marker_committed path=%s state=%s", marker_path, UPGRADE_MARKER_COMMITTED)
         _restart_unit_best_effort(why="healthy post-upgrade boot gate passed: restoring the service")
         pruned = prune_versions(install_root, current_target=reserve_target)
         pruned += sweep_upgrade_caches(install_root)

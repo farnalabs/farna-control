@@ -399,6 +399,41 @@ def _shutdown_supervisor_after_boot_error(supervisor: Any) -> None:
         _log.exception("supervisor.shutdown_failed during boot error handling")
 
 
+def _assert_upgrade_marker_allows_start(data_dir: Path) -> None:
+    """Refuse or recover an interrupted upgrade before spawning children."""
+    from farna.launcher.supervisor import read_upgrade_marker
+
+    marker_path = data_dir / "upgrade.json"
+    marker = read_upgrade_marker(marker_path)
+    if not isinstance(marker, dict):
+        return
+    if "state" not in marker and "fallback_used" not in marker:
+        return
+    state = marker.get("state", "intent")
+    if state in {"committed", "acknowledged"}:
+        return
+    if os.environ.get("FARNA_CONTROL_ORCHESTRATOR", "").lower() in {"1", "true", "yes"}:
+        raise BootError(f"upgrade recovery state is {state!r} in {marker_path}; refusing orchestrated start. The orchestrator owns rollback; the product will not restore or roll back automatically.")
+    if state == "fallback" or marker.get("fallback_used") is True:
+        raise BootError(f"upgrade recovery state is {state!r} in {marker_path}; refusing native start. A previous release already ran once; acknowledge the failed upgrade before retrying.")
+    previous_version = marker.get("previous_version")
+    if not isinstance(previous_version, str) or not previous_version:
+        raise BootError(f"upgrade recovery marker {marker_path} has no previous release; refusing native start")
+    from farna.launcher.upgrade import UPGRADE_MARKER_FALLBACK, _write_private_json, default_install_root
+
+    install_root = default_install_root()
+    previous_link = install_root / "versions" / previous_version
+    if not previous_link.is_dir():
+        raise BootError(f"upgrade recovery marker names missing previous release {previous_version!r}; refusing native start")
+    current = install_root / "current"
+    current.unlink(missing_ok=True)
+    current.symlink_to(f"versions/{previous_version}")
+    marker["state"] = UPGRADE_MARKER_FALLBACK
+    marker["fallback_used"] = True
+    _write_private_json(marker_path, marker)
+    _log.error("launcher.upgrade_fallback_once previous_version=%s marker=%s", previous_version, marker_path)
+
+
 def _assert_not_degraded(data_dir: Path, degraded_path: Path, clear_degraded: bool) -> None:
     """Terminal-degraded gate (FAR-674): clear on request, else refuse to start.
 
@@ -514,6 +549,7 @@ def _run_foreground(
     try:
         try:
             _assert_not_degraded(data_dir, degraded_path, clear_degraded)
+            _assert_upgrade_marker_allows_start(data_dir)
             env_safety.assert_no_ambient_service_urls(data_dir)
             _verify_bundled_binaries(effective_bin_dir)
             secrets = secrets_file.load_or_create(data_dir / SECRETS_FILENAME)
