@@ -317,8 +317,9 @@ curl -s -o /dev/null -w '%{http_code}\n' 'https://<your-domain>/install.sh?versi
       section). Its post-install stage records the Beta limitation without
       offering it as a tickable task or aborting, and architecture identifiers use
       the non-deprecated, 6.3-gated form. The workflow compiles the installer on a
-      preinstalled Inno Setup or a Chocolatey fallback, signs it with Azure
-      Trusted Signing, and attests the build provenance
+      pinned Inno Setup 6.7.3 after verifying the installer's SHA-256 (silent
+      install, no preinstalled/Chocolatey compiler), signs it with Azure
+      Trusted Signing, and attests the final signed installer in the signing job
       (`deploy/windows/modulo.iss`, `deploy/windows/INSTALLER-INFO.txt`,
       `.github/workflows/windows-installer.yml`;
       `test_windows_installer_service.py::test_the_installer_never_invokes_sc_exe`,
@@ -634,3 +635,20 @@ install, while the `.deb` postinst prints the equivalent
   four build/release workflows, `docs/system-requirements.md` and
   `docs/upgrade-process.md`, then cited the contract tests that pin them. No
   product code changed in this pass.
+
+## Recovery state machine model (verification)
+
+The native upgrade and rollback recovery protocol is modelled in
+`docs/architecture/install-upgrade-recovery-model.md` and checked by
+`backend/tests/architecture/test_install_upgrade_recovery_model.py` with the
+conformance pins in
+`backend/tests/unit/launcher/test_recovery_boot_wiring.py`. The native path is
+the one that can fall back to the previous release after an uncommitted swap:
+by decision the native fallback is recorded in the marker and status, runs the
+previous release exactly once, and blocks the next upgrade until the failure is
+acknowledged, while an orchestrator (containers run an image, not the symlink)
+refuses legibly instead (property S6 and the native fallback decision). A
+completed restore pins the restored schema as a migration ceiling, cleared only
+by an explicit forward upgrade command. The uncommitted-marker fallback and pin
+behaviour themselves land in separate behaviour deliveries; this pass is the
+model and its pins only.

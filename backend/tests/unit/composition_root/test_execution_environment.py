@@ -12,7 +12,7 @@ from farna.adapters.execution_environment import (
     EXECUTION_ENVIRONMENT_PORT,
     RuntimeProviderAdapter,
 )
-from farna.composition_root import (
+from farna.composition_root.execution_environment import (
     build_execution_environment_adapter,
     execution_environment_capability_manifest,
     execution_environment_refusal_message,
@@ -89,6 +89,35 @@ def test_build_adapter_uses_provider_identity() -> None:
     assert adapter.adapter_identity == "bare-test-provider"
     assert adapter.manifest().contract_version == EXECUTION_ENVIRONMENT_CONTRACT_VERSION
     assert adapter.manifest().adapter_identity == "bare-test-provider"
+
+
+@pytest.mark.asyncio
+async def test_adapter_forwards_workspace_operations_to_the_bound_provider() -> None:
+    class _Provider(_BareProvider):
+        def __init__(self) -> None:
+            self.calls: list[tuple[Any, ...]] = []
+
+        async def create_workspace(self, spec: Any) -> str:
+            self.calls.append(("create", spec))
+            return "ws-forwarded"
+
+        async def exec_command(self, provider_ref: str, command: list[str], **kwargs: Any) -> Any:
+            self.calls.append(("exec", provider_ref, command, kwargs))
+            return "exec-result"
+
+        async def destroy_workspace(self, provider_ref: str) -> None:
+            self.calls.append(("destroy", provider_ref))
+
+    provider = _Provider()
+    adapter = RuntimeProviderAdapter(cast("RuntimeProvider", provider), adapter_identity="forwarding-provider")
+    assert await adapter.create_workspace({"spec": 1}) == "ws-forwarded"
+    assert await adapter.exec_command("ws-forwarded", ["echo", "hi"], cmd_timeout=30) == "exec-result"
+    await adapter.destroy_workspace("ws-forwarded")
+    assert provider.calls == [
+        ("create", {"spec": 1}),
+        ("exec", "ws-forwarded", ["echo", "hi"], {"cmd_timeout": 30}),
+        ("destroy", "ws-forwarded"),
+    ]
 
 
 def test_build_adapter_falls_back_to_class_name() -> None:

@@ -474,6 +474,7 @@ class TestNodeEnforcementPersistence:
         persist_side_effect: Exception | None = None,
     ) -> tuple[dict[str, Any], AsyncMock]:
         import farna.core.pipeline_engine.node_runner as nr
+        from farna.core.pipeline_engine.sandbox_agent import interpretation as sandbox_interpretation
 
         node_id = str(uuid.uuid4())
         backend_id = uuid.uuid4()
@@ -499,7 +500,7 @@ class TestNodeEnforcementPersistence:
             "get_conformance_ctx",
             lambda: (lambda: _FakeSessionCtx(), str(uuid.uuid4()), None, None),
         )
-        monkeypatch.setattr(nr, "set_rls_org", AsyncMock())
+        monkeypatch.setattr(sandbox_interpretation, "set_rls_org", AsyncMock())
         persist = AsyncMock(side_effect=persist_side_effect)
         monkeypatch.setattr(
             "farna.db.crud.run_node_outputs.persist_schema_enforcement_record",

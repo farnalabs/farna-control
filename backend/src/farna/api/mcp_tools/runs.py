@@ -90,6 +90,7 @@ from farna.db.crud.run import WorkItemRefsRequiredError
 from farna.db.crud.run_node_outputs import RunBlobs
 from farna.db.models.run import CANCEL_REASON_AGENT_REQUESTED, HITL_ACTIONABLE_RUN_STATUSES, TERMINAL_STATUSES, Run
 from farna.db.sqlstates import LOCK_NOT_AVAILABLE_SQLSTATE, sqlstate_of
+from farna.ports import BindingRefusedError, UnboundSlotError
 
 
 def _mcp_run_item(r: Any, child_rollup: dict[Any, tuple[Any, int]]) -> dict[str, Any]:
@@ -198,6 +199,19 @@ def _trigger_pipeline_validate_id(pipeline_id: str) -> tuple[uuid.UUID | None, d
     return _parse_uuid_param(pipeline_id, "pipeline_id")
 
 
+class _EmptyPipelineGraphError(RuntimeError):
+    """Internal refusal: the live graph froze to an empty node set.
+
+    Raised after the snapshot is created so it propagates out of the enclosing
+    ``_session`` transaction (rolling the snapshot back) and is answered at the
+    tool level with the structured ``validation_failed`` envelope.
+    """
+
+    def __init__(self, pipeline_id: str) -> None:
+        self.pipeline_id = pipeline_id
+        super().__init__(f"Pipeline {pipeline_id} graph has no nodes — cannot trigger run")
+
+
 async def _create_manual_run(
     s: AsyncSession,
     org_id: uuid.UUID,
@@ -221,14 +235,17 @@ async def _create_manual_run(
     if snapshot is None:
         return None, None, {"error": "snapshot_failed", "pipeline_id": pipeline_id}
     if not snapshot.graph_json or not snapshot.graph_json.get("nodes"):
-        return (
-            None,
-            None,
-            {
-                "error": "validation_failed",
-                "detail": "Pipeline graph has no nodes — cannot trigger run",
-            },
-        )
+        # FAR-3381: the snapshot row is already created; raise rather than
+        # returning an error dict so the enclosing _session transaction unwinds
+        # and the snapshot (plus its schema-pin rows) rolls back.
+        raise _EmptyPipelineGraphError(pipeline_id)
+    # FAR-3381: a mint refusal (UnboundSlotError / BindingRefusedError) is
+    # deliberately NOT caught here — it propagates to the tool-level arms in
+    # ``trigger_pipeline`` exactly like PipelineNotRunnableError, so the
+    # enclosing ``_session`` transaction unwinds and the snapshot (plus its
+    # schema-pin rows) created above rolls back with the refusal. Returning an
+    # error dict here would commit an orphan snapshot and advance the
+    # snapshot version for a refused trigger.
     run = await create_run(
         s,
         org_id=org_id,
@@ -361,6 +378,20 @@ async def trigger_pipeline(
     except StorageExhaustedError as exc:
         _log.warning("trigger_pipeline refused — storage exhausted (FAR-426)")
         return {"error": "storage_exhausted", "detail": str(exc)}
+    except _EmptyPipelineGraphError:
+        _log.warning("trigger_pipeline refused — pipeline graph has no nodes pipeline=%s", pipeline_id)
+        return {"error": "validation_failed", "detail": "Pipeline graph has no nodes — cannot trigger run"}
+    except UnboundSlotError as exc:
+        # FAR-3381: caught at the tool level (like PipelineNotRunnableError) so
+        # the transaction unwinds and the snapshot created above rolls back
+        # with the refusal — a refused trigger never leaves a dangling snapshot.
+        _log.warning("trigger_pipeline refused — binding unbound slot=%s", getattr(exc, "slot", "unknown"))
+        return {"error": "binding_unbound", "detail": str(exc)}
+    except BindingRefusedError as exc:
+        from farna.composition_root.execution_environment import execution_environment_refusal_message
+
+        _log.warning("trigger_pipeline refused — binding refused code=%s", getattr(exc, "code", "unknown"))
+        return {"error": "binding_refused", "detail": execution_environment_refusal_message(exc.decision)}
     except ProgrammingError:
         _log.exception("trigger_pipeline failed")
         return {"error": "migration_required", "detail": _MSG_DB_MIGRATION_REQUIRED}

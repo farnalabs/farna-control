@@ -3529,7 +3529,7 @@ async def test_exception_path_over_cap_stdout_written_to_artifact_store_with_poi
         patch("e2b.AsyncSandbox.create", new=AsyncMock(return_value=sandbox)),
         patch("farna.core.artifacts.store.get_store", return_value=store),
         patch(
-            "farna.core.pipeline_engine.node_runner._compute_sandbox_cost",
+            "farna.core.pipeline_engine.sandbox_agent.interpretation._compute_sandbox_cost",
             side_effect=_raise_once_then_compute(_compute_sandbox_cost, RuntimeError("boom after capture")),
         ),
         patch(
@@ -3578,7 +3578,7 @@ async def test_exception_path_under_cap_stdout_stays_inline_no_artifact(tmp_path
         patch("e2b.AsyncSandbox.create", new=AsyncMock(return_value=sandbox)),
         patch("farna.core.artifacts.store.get_store", return_value=store),
         patch(
-            "farna.core.pipeline_engine.node_runner._compute_sandbox_cost",
+            "farna.core.pipeline_engine.sandbox_agent.interpretation._compute_sandbox_cost",
             side_effect=_raise_once_then_compute(_compute_sandbox_cost, RuntimeError("boom after capture")),
         ),
         patch(

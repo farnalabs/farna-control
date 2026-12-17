@@ -424,3 +424,29 @@ class TestAssistantConfigServiceCheckAccess:
             pytest.raises(asyncio.CancelledError),
         ):
             await service.check_access(org_id, user_id, "admin", [])
+
+
+class TestAssistantConfigModelBackend:
+    """FAR-3443: optional system-wide model backend selection."""
+
+    def test_model_backend_id_defaults_to_none(self) -> None:
+        assert AssistantConfig().model_backend_id is None
+
+    async def test_stored_model_backend_id_is_parsed_as_uuid(self, mock_session: AsyncMock, org_id: uuid.UUID) -> None:
+        backend_id = uuid.uuid4()
+        _stored_config(mock_session, {"model_backend_id": str(backend_id)})
+        config = await AssistantConfigService(mock_session).get_config(org_id)
+        assert config.model_backend_id == backend_id
+
+    async def test_update_config_persists_model_backend_id_as_string(
+        self,
+        mock_session: AsyncMock,
+        org_id: uuid.UUID,
+    ) -> None:
+        backend_id = uuid.uuid4()
+        with patch("farna.core.assistant.config_service.update_config", new_callable=AsyncMock) as mock_set:
+            await AssistantConfigService(mock_session).update_config(
+                org_id,
+                AssistantConfig(model_backend_id=backend_id),
+            )
+        assert mock_set.await_args.kwargs["value"]["model_backend_id"] == str(backend_id)

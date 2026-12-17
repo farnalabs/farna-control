@@ -15,9 +15,11 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
+from farna.composition_root.selection import EXECUTION_ENVIRONMENT_SLOT_REQUIREMENT
 from farna.core import cron_helpers
 from farna.core.exceptions import TriggersPausedError
 from farna.core.trigger_engine.work_selector import WorkSelectorConfig
+from farna.ports import UnboundSlotError
 
 _ORG_ID = uuid.UUID("00000000-0000-0000-0000-0000000000c1")
 _PIPELINE_ID = uuid.UUID("00000000-0000-0000-0000-0000000000c2")
@@ -371,3 +373,19 @@ class TestMalformedSelectorStampsLastFiredAt:
         log_event.assert_awaited_once()
         advance.assert_awaited_once()
         assert advance.await_args.kwargs["advance_next_fire_at"] is False
+
+
+async def test_work_selector_create_run_unbound_slot_rejects_naming_slot_and_requirement() -> None:
+    error = UnboundSlotError(EXECUTION_ENVIRONMENT_SLOT_REQUIREMENT, cause="no provider")
+    create_run = AsyncMock(side_effect=error)
+    with pytest.raises(UnboundSlotError) as exc_info:
+        await _call(
+            in_progress=0,
+            selector=_selector(wip_limit=3),
+            records=_records(1),
+            create_run=create_run,
+        )
+
+    assert exc_info.value.slot == EXECUTION_ENVIRONMENT_SLOT_REQUIREMENT.slot
+    assert exc_info.value.requirement == EXECUTION_ENVIRONMENT_SLOT_REQUIREMENT.requirement
+    create_run.assert_awaited_once()
