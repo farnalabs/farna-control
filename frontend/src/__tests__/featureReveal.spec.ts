@@ -36,6 +36,6 @@ describe('featureReveal', () => {
     expect(map.flag_a[0]).toMatchObject({ groupId: 'early', groupKey: 'groups.early', groupLabel: 'EARLY', isSidebarItem: true, groupOrder: 1, sidebarOrder: 10 })
     expect(map.flag_a[2]).toMatchObject({ groupId: 'late', groupKey: 'groups.late', itemLabel: 'late', groupOrder: 2, sidebarOrder: 5 })
     expect(map.flag_a[3]).toMatchObject({ groupId: 'plain', groupKey: undefined, groupLabel: 'Plain group', itemLabel: 'Plain page', isSidebarItem: true, groupOrder: 3, sidebarOrder: 1 })
-    expect(map.flag_a[4]).toMatchObject({ groupId: 'assistant', groupKey: undefined, groupLabel: 'assistant', isSidebarItem: false, groupOrder: Number.MAX_SAFE_INTEGER, sidebarOrder: Number.MAX_SAFE_INTEGER })
+    expect(map.flag_a[4]).toMatchObject({ groupId: undefined, groupKey: undefined, groupLabel: 'assistant', isSidebarItem: false, groupOrder: Number.MAX_SAFE_INTEGER, sidebarOrder: Number.MAX_SAFE_INTEGER })
   })
 })

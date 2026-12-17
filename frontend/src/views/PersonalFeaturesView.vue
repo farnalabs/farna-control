@@ -78,7 +78,7 @@
                   <span v-else-if="isDemo && row.demoDisabled" class="text-xs font-medium text-muted-foreground" :data-testid="`personal-feature-status-${row.flagName}`">
                     {{ $t('views.PersonalFeaturesView.demo_disabled') }}
                   </span>
-                  <span v-else class="text-xs text-muted-foreground" :data-testid="`personal-feature-status-${row.flagName}`">
+                  <span v-else-if="row.status" class="text-xs text-muted-foreground" :data-testid="`personal-feature-status-${row.flagName}`">
                     {{ row.status }}<span v-if="row.explicitPreference"> {{ $t('views.PersonalFeaturesView.preference_remembered') }}</span>
                   </span>
                   <span class="text-xs text-muted-foreground" :data-testid="`personal-feature-caption-${row.flagName}`">{{ row.caption }}</span>
@@ -157,14 +157,14 @@ function featureLabel(flagName: string, reveal: FeatureRevealDescriptor[]): stri
 }
 
 function groupMeta(descriptor: FeatureRevealDescriptor | undefined): { key: string; label: string; order: number } {
-  const groupId = descriptor?.groupId
-  if (!groupId) {
+  if (!descriptor?.isSidebarItem) {
     return {
       key: FINAL_GROUP_KEY,
       label: t('views.PersonalFeaturesView.no_sidebar_group'),
       order: Number.POSITIVE_INFINITY,
     }
   }
+  const groupId = descriptor.groupId as string
   const label = descriptor.groupKey ? humanize(t(descriptor.groupKey)) : humanize(descriptor.groupLabel ?? groupId)
   return { key: groupId, label, order: descriptor.groupOrder }
 }
@@ -180,10 +180,10 @@ function revealLabel(descriptors: FeatureRevealDescriptor[]): string {
     .join(', ')
 }
 
-function captionFor(state: FeatureState, preference: string): string {
+function captionFor(state: FeatureState, preference: string, demo: boolean): string {
   if (state === 'on' && preference === 'none') return t('views.PersonalFeaturesView.caption_on_default')
-  if (state === 'on' && preference === 'hide') return t('views.PersonalFeaturesView.caption_hidden')
-  if (state === 'available' && preference === 'none') return t('views.PersonalFeaturesView.caption_available_default')
+  if (state === 'on' && preference === 'hide') return demo ? '' : t('views.PersonalFeaturesView.caption_hidden')
+  if (state === 'available' && preference === 'none') return demo ? '' : t('views.PersonalFeaturesView.caption_available_default')
   if (state === 'available' && preference === 'show') return t('views.PersonalFeaturesView.caption_available_shown')
   return ''
 }
@@ -201,7 +201,7 @@ const rows = computed<FeatureRow[]>(() => {
     const preference = visibilityStore.preferenceFor(flagName)
     const reveal = featureRevealMap[flagName] ?? []
     const effectiveVisible = isFeatureVisibleInSidebar(state, preference)
-    const toggleVisible = isFeatureAllowed(state)
+    const allowed = isFeatureAllowed(state)
     return {
       name: featureLabel(flagName, reveal),
       flagName,
@@ -209,10 +209,10 @@ const rows = computed<FeatureRow[]>(() => {
       state,
       effectiveVisible,
       explicitPreference: preference !== 'none',
-      toggleVisible,
+      toggleVisible: allowed,
       demoDisabled: state === 'off',
-      status: unavailableStatus(state),
-      caption: captionFor(state, preference),
+      status: isDemo.value && allowed ? '' : unavailableStatus(state),
+      caption: captionFor(state, preference, isDemo.value),
       reveal,
     }
   })
@@ -267,8 +267,12 @@ async function loadFeatures(): Promise<void> {
   loading.value = true
   loadError.value = null
   try {
-    await Promise.all([planStore.fetchPlan(), visibilityStore.fetchPreferences()])
+    const preferencesRequest = visibilityStore.source === 'unavailable'
+      ? visibilityStore.refetchPreferences()
+      : visibilityStore.fetchPreferences()
+    await Promise.all([planStore.fetchPlan(), preferencesRequest])
     if (planStore.error) loadError.value = planStore.error
+    else if (visibilityStore.source === 'unavailable') loadError.value = t('views.PersonalFeaturesView.preferences_load_failed')
   } catch (error) {
     loadError.value = formatApiError(error)
   } finally {

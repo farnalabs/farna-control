@@ -39,12 +39,13 @@ export function buildFeatureRevealMap(): Record<string, FeatureRevealDescriptor[
     if (!entry?.feature_flag) continue
     const groupId = entry.sidebar_group ?? undefined
     const group = groupId ? manifestDocument.sidebar_groups?.[groupId] : undefined
+    const isSidebarItem = Boolean(groupId && entry.type !== 'detail_page')
     const descriptor: FeatureRevealDescriptor = {
-      groupId,
+      groupId: isSidebarItem ? groupId : undefined,
       groupKey: group?.labelKey,
       groupLabel: group?.label ?? groupId,
       itemLabel: entry.breadcrumb || entry.name || path,
-      isSidebarItem: Boolean(groupId && entry.type !== 'detail_page'),
+      isSidebarItem,
       groupOrder: group?.order ?? Number.MAX_SAFE_INTEGER,
       sidebarOrder: entry.sidebar_order ?? Number.MAX_SAFE_INTEGER,
     }

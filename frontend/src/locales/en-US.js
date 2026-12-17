@@ -2695,6 +2695,7 @@ export default {
       "loading": "Loading features…",
       "empty_title": "No features found",
       "empty": "No features match your search.",
+      "preferences_load_failed": "Could not load your feature preferences. Retry to load them.",
       "no_sidebar_group": "Does not add a sidebar item",
       "toggle_for": "Show {name} in your sidebar",
       "reset": "Reset to default",

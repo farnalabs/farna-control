@@ -15,7 +15,7 @@ const revealFixtures = vi.hoisted(() => ({
     bare_feature: [{ groupId: 'bare', itemLabel: 'Bare group feature', isSidebarItem: true, groupOrder: 4, sidebarOrder: 10 }],
     runs_feature: [{ groupId: 'runs', groupKey: 'components.SidebarNav.group_runs', groupLabel: 'RUNS', itemLabel: 'Runs', isSidebarItem: true, groupOrder: 3, sidebarOrder: 10 }],
     orphan_feature: [
-      { groupLabel: 'Mixed label', itemLabel: 'Mixed item', isSidebarItem: false, groupOrder: 0, sidebarOrder: 0 },
+      { groupId: 'orphan-group', groupLabel: 'Mixed label', itemLabel: 'Mixed item', isSidebarItem: false, groupOrder: 0, sidebarOrder: 0 },
       { itemLabel: 'Bare item', isSidebarItem: false, groupOrder: 0, sidebarOrder: 0 },
     ],
   },
@@ -51,7 +51,7 @@ const planPayload = {
   ],
 }
 
-type LoadFailure = 'reject' | 'error' | null
+type LoadFailure = 'reject' | 'error' | 'preferences' | null
 
 function resetApi(preferences: Record<string, string> = {}, loadFailure: LoadFailure = null) {
   apiGet.mockImplementation((path: string) => {
@@ -59,7 +59,10 @@ function resetApi(preferences: Record<string, string> = {}, loadFailure: LoadFai
       if (loadFailure === 'error') return Promise.resolve({ data: undefined, error: { detail: 'plan unavailable' } })
       return Promise.resolve({ data: planPayload, error: undefined })
     }
-    if (path === '/api/v1/me/feature-visibility') return Promise.resolve({ data: { preferences }, error: undefined })
+    if (path === '/api/v1/me/feature-visibility') {
+      if (loadFailure === 'preferences') return Promise.resolve({ data: undefined, error: { detail: 'visibility unavailable' } })
+      return Promise.resolve({ data: { preferences }, error: undefined })
+    }
     return Promise.resolve({ data: undefined, error: undefined })
   })
   apiPut.mockImplementation((_path: string, options: { body: { value: string }; params: { path: { flag_name: string } } }) => {
@@ -174,8 +177,22 @@ describe('PersonalFeaturesView', () => {
     const wrapper = await mountView()
     expect(wrapper.text()).toContain('In your own instance, you choose which of these are in your sidebar.')
     expect(wrapper.text()).toContain('Turned off in this demo')
+    expect(wrapper.text()).not.toContain('Turned off for your organisation.')
+    expect(wrapper.text()).not.toContain('Your organisation turned this off')
+    expect(wrapper.text()).not.toContain('Turn it on to add it.')
+    expect(wrapper.text()).not.toContain('Reset to have it back.')
     expect(wrapper.find('[data-testid^="personal-feature-toggle-"]').exists()).toBe(false)
     expect(wrapper.find('[data-testid^="personal-feature-reset-"]').exists()).toBe(false)
+  })
+
+  it('suppresses control-referencing demo captions while keeping safe captions', async () => {
+    demoSession.value = true
+    const wrapper = await mountView({ pipelines_feature: 'hide', runs_feature: 'show' })
+    expect(row(wrapper, 'Runs').text()).toContain('On. Your organisation leaves this off by default.')
+    expect(row(wrapper, 'Pipelines').text()).not.toContain('Reset to have it back.')
+    expect(wrapper.text()).not.toContain('Turn it on to add it.')
+    expect(wrapper.find('[data-testid="personal-feature-status-pipelines_feature"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="personal-feature-status-runs_feature"]').exists()).toBe(false)
   })
 
   it('shows toggles only for allowed rows', async () => {
@@ -241,6 +258,23 @@ describe('PersonalFeaturesView', () => {
     expect(wrapper.find('[data-testid="personal-features-load-error"]').exists()).toBe(true)
     expect(wrapper.find('[data-testid="personal-features-empty"]').exists()).toBe(false)
     expect(wrapper.get('[role="alert"]').text()).toContain('plan unavailable')
+  })
+
+  it('surfaces a failed preferences read and retries it through refetchPreferences', async () => {
+    const wrapper = await mountView({}, 'preferences')
+    expect(wrapper.find('[data-testid="personal-features-load-error"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="personal-features-empty"]').exists()).toBe(false)
+    expect(wrapper.get('[role="alert"]').text()).toContain('Could not load your feature preferences.')
+    expect(useFeatureVisibilityStore().source).toBe('unavailable')
+
+    resetApi({ pipelines_feature: 'hide' })
+    const refetchSpy = vi.spyOn(useFeatureVisibilityStore(), 'refetchPreferences')
+    await wrapper.get('[data-testid="personal-features-retry"]').trigger('click')
+    for (let i = 0; i < 8; i += 1) await flushPromises()
+    expect(refetchSpy).toHaveBeenCalled()
+    expect(wrapper.find('[data-testid="personal-features-load-error"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="personal-feature-reset-pipelines_feature"]').exists()).toBe(true)
+    expect(useFeatureVisibilityStore().preferenceFor('pipelines_feature')).toBe('hide')
   })
 
   it('retries both the plan and preferences fetches from the load error', async () => {
