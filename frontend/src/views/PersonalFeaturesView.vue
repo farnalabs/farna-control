@@ -192,7 +192,10 @@ const groupedRows = computed<FeatureGroup[]>(() => {
   const ordered = [...groups.values()].sort((a, b) => {
     const aOrder = a.rows[0]?.reveal.find((item) => item.isSidebarItem)?.groupOrder ?? Number.MAX_SAFE_INTEGER
     const bOrder = b.rows[0]?.reveal.find((item) => item.isSidebarItem)?.groupOrder ?? Number.MAX_SAFE_INTEGER
-    return aOrder - bOrder || (a.key === finalKey ? 1 : b.key === finalKey ? -1 : 0)
+    if (aOrder !== bOrder) return aOrder - bOrder
+    if (a.key === finalKey) return 1
+    if (b.key === finalKey) return -1
+    return 0
   })
   const final = ordered.find((group) => group.key === finalKey)
   if (final) final.label = t('views.PersonalFeaturesView.no_sidebar_group')
