@@ -9,6 +9,7 @@ for both the model endpoint and the execution-environment binding.
 from __future__ import annotations
 
 import json
+import os
 import uuid
 from typing import Any
 
@@ -199,23 +200,41 @@ async def _create_minted_run(
     snapshot_id: uuid.UUID,
     *,
     input_payload: dict[str, Any],
+    provider_type: str | None = None,
 ) -> uuid.UUID:
-    factory = async_sessionmaker(engine, expire_on_commit=False)
-    async with factory() as session, session.begin():
-        await set_rls_org(session, org_id)
-        from farna.db.rls import set_rls_execution_context
+    previous_e2b_key = os.environ.get("FARNA_CONTROL_E2B_API_KEY")
+    previous_docker_host = os.environ.get("FARNA_CONTROL_DOCKER_HOST")
+    if provider_type == "e2b":
+        os.environ["FARNA_CONTROL_E2B_API_KEY"] = "integration-e2b-key"
+    elif provider_type == "local_docker":
+        os.environ["FARNA_CONTROL_DOCKER_HOST"] = "unix:///var/run/docker.sock"
+    try:
+        factory = async_sessionmaker(engine, expire_on_commit=False)
+        async with factory() as session, session.begin():
+            await set_rls_org(session, org_id)
+            from farna.db.rls import set_rls_execution_context
 
-        await set_rls_execution_context(session)
-        run = await create_run(
-            session,
-            org_id=org_id,
-            pipeline_id=pipeline_id,
-            snapshot_id=snapshot_id,
-            trigger_type="manual",
-            input_payload=input_payload,
-            account_id=account_id,
-        )
-        return run.id
+            await set_rls_execution_context(session)
+            run = await create_run(
+                session,
+                org_id=org_id,
+                pipeline_id=pipeline_id,
+                snapshot_id=snapshot_id,
+                trigger_type="manual",
+                input_payload=input_payload,
+                account_id=account_id,
+            )
+            assert isinstance(run.id, uuid.UUID)
+            return run.id
+    finally:
+        if previous_e2b_key is None:
+            os.environ.pop("FARNA_CONTROL_E2B_API_KEY", None)
+        else:
+            os.environ["FARNA_CONTROL_E2B_API_KEY"] = previous_e2b_key
+        if previous_docker_host is None:
+            os.environ.pop("FARNA_CONTROL_DOCKER_HOST", None)
+        else:
+            os.environ["FARNA_CONTROL_DOCKER_HOST"] = previous_docker_host
 
 
 async def _cleanup(
@@ -277,6 +296,7 @@ async def test_base_cell_run_snapshots_every_slot_and_rejects_update(db_engine: 
             pipeline_id,
             snapshot_id,
             input_payload={},
+            provider_type="e2b",
         )
         factory = async_sessionmaker(db_engine, expire_on_commit=False)
         async with factory() as session, session.begin():
@@ -501,6 +521,7 @@ async def test_paused_run_resume_sandbox_dispatch_uses_frozen_profile_after_live
         pipeline_id,
         snapshot_id,
         input_payload={},
+        provider_type="local_docker",
     )
     try:
         async with db_engine.begin() as conn:
@@ -567,6 +588,7 @@ async def test_paused_run_conformance_uses_frozen_snapshot_after_live_profile_ch
         pipeline_id,
         snapshot_id,
         input_payload={},
+        provider_type="e2b",
     )
 
     def _guardrail(name: str, capabilities: list[str]) -> EvalDefinition:
