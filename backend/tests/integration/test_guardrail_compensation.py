@@ -118,9 +118,12 @@ async def comp_rig(
         ]
     }
     async with db_engine.connect() as conn, conn.begin():
+        from tests.helpers.run_binding import insert_local_profile
+
+        profile_id = await insert_local_profile(conn, org_id=test_org, account_id=test_user)
         await conn.execute(
             text(
-                "INSERT INTO pipelines (id, organisation_id, name, account_id, max_concurrent_runs, lock_wait_timeout_seconds, node_timeout_seconds, run_context_defaults, graph_nodes_json) VALUES (:id, :oid, :name, :uid, 10, 30, 300, '{}'::json, (:graph)::json)",
+                "INSERT INTO pipelines (id, organisation_id, name, account_id, max_concurrent_runs, lock_wait_timeout_seconds, node_timeout_seconds, run_context_defaults, graph_nodes_json, environment_profile_id) VALUES (:id, :oid, :name, :uid, 10, 30, 300, '{}'::json, (:graph)::json, :profile)",
             ),
             {
                 "id": str(pipeline_id),
@@ -128,6 +131,7 @@ async def comp_rig(
                 "name": f"FAR-213 Compensation Pipeline {pipeline_id.hex[:8]}",
                 "uid": str(test_user),
                 "graph": json.dumps(graph),
+                "profile": str(profile_id),
             },
         )
         await conn.execute(
@@ -135,11 +139,11 @@ async def comp_rig(
                 "INSERT INTO pipeline_snapshots (id, pipeline_id, organisation_id, "
                 "snapshot_version, graph_json, connector_bindings_json, "
                 "schema_pins_json, prompt_pins_json, model_backend_pins_json, "
-                "run_context_defaults, config_json) "
+                "run_context_defaults, config_json, environment_profile_id) "
                 "VALUES (:id, :pid, :oid, 1, (:graph)::json, '[]'::json, "
-                "'[]'::json, '[]'::json, '[]'::json, '{}'::json, '{}'::json)",
+                "'[]'::json, '[]'::json, '[]'::json, '{}'::json, '{}'::json, :profile)",
             ),
-            {"id": str(snapshot_id), "pid": str(pipeline_id), "oid": str(test_org), "graph": json.dumps(graph)},
+            {"id": str(snapshot_id), "pid": str(pipeline_id), "oid": str(test_org), "graph": json.dumps(graph), "profile": str(profile_id)},
         )
         guardrail_cfg = {
             "action": "block",
@@ -626,9 +630,15 @@ async def terminal_verdict_rig(
     }
     defaults = {"terminal_verdict": {"node_id": _VERDICT_NODE_ID}}
     async with db_engine.connect() as conn, conn.begin():
+        from tests.helpers.run_binding import insert_local_profile
+
+        profile_id = await insert_local_profile(conn, org_id=test_org, account_id=test_user)
         await conn.execute(
             text(
-                "INSERT INTO pipelines (id, organisation_id, name, account_id, max_concurrent_runs, lock_wait_timeout_seconds, node_timeout_seconds, run_context_defaults, graph_nodes_json) VALUES (:id, :oid, :name, :uid, 10, 30, 300, (:defaults)::json, (:graph)::json)",
+                "INSERT INTO pipelines (id, organisation_id, name, account_id, max_concurrent_runs, "
+                "lock_wait_timeout_seconds, node_timeout_seconds, run_context_defaults, graph_nodes_json, "
+                "environment_profile_id) VALUES (:id, :oid, :name, :uid, 10, 30, 300, "
+                "(:defaults)::json, (:graph)::json, :profile)",
             ),
             {
                 "id": str(pipeline_id),
@@ -637,6 +647,7 @@ async def terminal_verdict_rig(
                 "uid": str(test_user),
                 "graph": json.dumps(graph),
                 "defaults": json.dumps(defaults),
+                "profile": str(profile_id),
             },
         )
         await conn.execute(
@@ -644,9 +655,9 @@ async def terminal_verdict_rig(
                 "INSERT INTO pipeline_snapshots (id, pipeline_id, organisation_id, "
                 "snapshot_version, graph_json, connector_bindings_json, "
                 "schema_pins_json, prompt_pins_json, model_backend_pins_json, "
-                "run_context_defaults, config_json) "
+                "run_context_defaults, config_json, environment_profile_id) "
                 "VALUES (:id, :pid, :oid, 1, (:graph)::json, '[]'::json, "
-                "'[]'::json, '[]'::json, '[]'::json, (:defaults)::json, '{}'::json)",
+                "'[]'::json, '[]'::json, '[]'::json, (:defaults)::json, '{}'::json, :profile)",
             ),
             {
                 "id": str(snapshot_id),
@@ -654,6 +665,7 @@ async def terminal_verdict_rig(
                 "oid": str(test_org),
                 "graph": json.dumps(graph),
                 "defaults": json.dumps(defaults),
+                "profile": str(profile_id),
             },
         )
     return {

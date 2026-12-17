@@ -33,6 +33,7 @@ from fastapi import HTTPException, status
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from farna.api.db_error_handling import mint_refusal_http
 from farna.api.team_scope import enforce_principal_team_scope, evaluate_team_gate
 from farna.auth.jwt import TenantPrincipal
 from farna.core.trigger_engine import TriggerEngine
@@ -43,6 +44,7 @@ from farna.db.models.agent import Agent
 from farna.db.models.pipeline import Pipeline
 from farna.db.models.pipeline_snapshot import PipelineSnapshot
 from farna.db.models.run import TERMINAL_STATUSES, Run
+from farna.ports import BindingRefusedError, UnboundSlotError
 
 
 @dataclass(frozen=True)
@@ -181,23 +183,26 @@ async def create_manual_run(
         )
     await _validate_run_input_basics(session, snapshot.graph_json, command.input_payload)
     rate_limit_key = await _enforce_trigger_rate_limit(session, pipeline, command.input_payload)
-    run = await create_run(
-        session,
-        org_id=principal.organisation_id,
-        pipeline_id=pipeline.id,
-        snapshot_id=snapshot.id,
-        trigger_type="manual",
-        input_payload=command.input_payload,
-        rate_limit_key=rate_limit_key,
-        # FAR-794 slice 2a: caller-supplied refs; provenance is engine-assigned
-        # (caller) inside create_run — the wire source is never trusted.
-        work_item_refs=command.work_item_refs,
-        # FAR-620 run attribution: the CALLER's account (the account of the
-        # authenticating credential, NOT the human operator behind it). This
-        # enables the reject→correction guardrail dispatch for manually
-        # triggered runs and closes the MCP/REST stamping asymmetry.
-        account_id=principal.account_id,
-    )
+    try:
+        run = await create_run(
+            session,
+            org_id=principal.organisation_id,
+            pipeline_id=pipeline.id,
+            snapshot_id=snapshot.id,
+            trigger_type="manual",
+            input_payload=command.input_payload,
+            rate_limit_key=rate_limit_key,
+            # FAR-794 slice 2a: caller-supplied refs; provenance is engine-assigned
+            # (caller) inside create_run — the wire source is never trusted.
+            work_item_refs=command.work_item_refs,
+            # FAR-620 run attribution: the CALLER's account (the account of the
+            # authenticating credential, NOT the human operator behind it). This
+            # enables the reject→correction guardrail dispatch for manually
+            # triggered runs and closes the MCP/REST stamping asymmetry.
+            account_id=principal.account_id,
+        )
+    except (UnboundSlotError, BindingRefusedError) as exc:
+        raise mint_refusal_http(exc) from exc
     # Attach the already-loaded pipeline so _build_run_response can read
     # run.pipeline.name without a lazy load. Otherwise the relationship is
     # lazy-loaded after the transaction has committed, which raises
@@ -296,20 +301,23 @@ async def create_rerun_run(
 
     await _validate_run_input_basics(session, snapshot.graph_json, copied_payload)
 
-    run = await create_run(
-        session,
-        org_id=principal.organisation_id,
-        pipeline_id=pipeline.id,
-        snapshot_id=source_run.snapshot_id,
-        trigger_type="rerun",
-        input_payload=copied_payload,
-        # FAR-620 attribution: the rerun belongs to the CALLER's account.
-        account_id=principal.account_id,
-        parent_run_id=source_run.id,
-        # No rate_limit_key — the rerun bypasses the pipeline trigger rate
-        # limit (see docstring). No trigger_id — operator-initiated, not
-        # trigger-initiated, so the org pause gate treats it as exempt.
-    )
+    try:
+        run = await create_run(
+            session,
+            org_id=principal.organisation_id,
+            pipeline_id=pipeline.id,
+            snapshot_id=source_run.snapshot_id,
+            trigger_type="rerun",
+            input_payload=copied_payload,
+            # FAR-620 attribution: the rerun belongs to the CALLER's account.
+            account_id=principal.account_id,
+            parent_run_id=source_run.id,
+            # No rate_limit_key — the rerun bypasses the pipeline trigger rate
+            # limit (see docstring). No trigger_id — operator-initiated, not
+            # trigger-initiated, so the org pause gate treats it as exempt.
+        )
+    except (UnboundSlotError, BindingRefusedError) as exc:
+        raise mint_refusal_http(exc) from exc
     # Attach the already-loaded pipeline so _build_run_response can read
     # run.pipeline.name without a lazy load (same autobegin rationale as the
     # manual trigger path).

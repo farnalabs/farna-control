@@ -23,6 +23,7 @@ from farna.auth.dependencies import get_current_tenant_user
 from farna.auth.jwt import TenantPrincipal
 from farna.core.audit_coverage import audited
 from farna.db.models.assistant_skill import AssistantSkill
+from farna.db.models.model_backend import ModelBackend
 from farna.db.models.system_config import SystemConfig
 from farna.db.rls import set_rls_org
 
@@ -81,6 +82,10 @@ router = APIRouter(prefix="/api/v1/admin/assistant", tags=["admin-assistant"])
 # ── Config models ──────────────────────────────────────────────────────
 
 
+# NOTE: the access list is stored configuration only. Enforcing the saved
+# access list on assistant routes is tracked separately as FAR-3013 and is
+# deliberately not duplicated here; capability tiers are a separate
+# system-wide control.
 class AccessList(BaseModel):
     user_ids: list[str] = Field(default_factory=list)
     team_ids: list[str] = Field(default_factory=list)
@@ -104,6 +109,7 @@ class AssistantConfigResponse(BaseModel):
     default_context_window: int = 200000
     allowed_providers: list[str] = Field(default_factory=lambda: ["anthropic", "openai", "gemini", "deepseek", "groq"])
     allowed_models: list[str] = Field(default_factory=list)
+    model_backend_id: str | None = None
 
 
 class AssistantConfigUpdate(BaseModel):
@@ -115,6 +121,7 @@ class AssistantConfigUpdate(BaseModel):
     default_context_window: int | None = None
     allowed_providers: list[str] | None = None
     allowed_models: list[str] | None = None
+    model_backend_id: str | None = None
 
 
 class AvailableProviderInfo(BaseModel):
@@ -186,6 +193,7 @@ async def get_assistant_config(
             default_context_window=value.get("default_context_window", 200000),
             allowed_providers=value.get("allowed_providers", ["anthropic", "openai", "gemini", "deepseek", "groq"]),
             allowed_models=value.get("allowed_models", []),
+            model_backend_id=value.get("model_backend_id"),
         )
     except ProgrammingError:
         logger.exception(_CODE_ADMIN_ASSISTANT_GET_ASSISTANT_CONFIG)
@@ -267,6 +275,9 @@ async def _apply_assistant_config_patch(
         current["allowed_providers"] = req.allowed_providers
     if req.allowed_models is not None:
         current["allowed_models"] = req.allowed_models
+    if req.model_backend_id is not None:
+        # Empty string clears the selection; a validated UUID is stored as text.
+        current["model_backend_id"] = req.model_backend_id.strip() or None
     entry.updated_by = principal.account_id
     entry.value = current
     await session.flush()
@@ -284,6 +295,7 @@ def _assistant_config_response(current: dict[str, Any]) -> AssistantConfigRespon
         default_context_window=current.get("default_context_window", 200000),
         allowed_providers=current.get("allowed_providers", ["anthropic", "openai", "gemini", "deepseek", "groq"]),
         allowed_models=current.get("allowed_models", []),
+        model_backend_id=current.get("model_backend_id"),
     )
 
 
@@ -306,8 +318,34 @@ async def update_assistant_config(
                 status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
                 detail=f"Unsupported providers: {invalid}. Supported: {sorted(SUPPORTED_PROVIDERS)}",
             )
+    parsed_model_backend_id: uuid.UUID | None = None
+    if req.model_backend_id is not None and req.model_backend_id.strip():
+        try:
+            parsed_model_backend_id = uuid.UUID(req.model_backend_id.strip())
+        except (ValueError, TypeError):
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                detail="model_backend_id must be a valid UUID",
+            ) from None
     try:
         async with session.begin():
+            if parsed_model_backend_id is not None:
+                # FAR-3443: the system model backend must exist in the caller's
+                # organisation. Only queried when supplied so unrelated config
+                # saves never issue an extra statement. ModelBackend is
+                # org-scoped RLS, so establish the tenant scope first.
+                await set_rls_org(session, principal.organisation_id)
+                backend_result = await session.execute(
+                    select(ModelBackend).where(
+                        ModelBackend.id == parsed_model_backend_id,
+                        ModelBackend.organisation_id == principal.organisation_id,
+                    )
+                )
+                if backend_result.scalar_one_or_none() is None:
+                    raise HTTPException(
+                        status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                        detail="Model backend not found in this organisation",
+                    )
             current = await _apply_assistant_config_patch(session, req, principal)
 
         return _assistant_config_response(current)

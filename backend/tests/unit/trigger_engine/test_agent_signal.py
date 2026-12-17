@@ -7,9 +7,11 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
+from farna.composition_root.selection import EXECUTION_ENVIRONMENT_SLOT_REQUIREMENT
 from farna.core.exceptions import PIPELINE_NOT_RUNNABLE_SKIP_REASON, PipelineNotRunnableError, TriggersPausedError
 from farna.core.trigger_engine.agent_signal import _log_signal_event, fire_agent_signal
 from farna.db.settings_resolver import PAUSE_SKIP_REASON
+from farna.ports import UnboundSlotError
 
 
 def _make_trigger(
@@ -446,6 +448,35 @@ class TestFireAgentSignal:
         assert results[0]["status"] == "error"
         assert results[0]["reason"] == "create_run_failed"
         assert any(getattr(c[0][0], "validation_result", None) == "validation_failed" for c in mock_session.add.call_args_list)
+
+    async def test_create_run_unbound_slot_propagates_named_refusal(
+        self,
+        mock_session: MagicMock,
+        mock_create_run: AsyncMock,
+    ) -> None:
+        org_id = uuid.uuid4()
+        source_pipeline_id = uuid.uuid4()
+        trigger = _make_trigger(
+            org_id=org_id,
+            source_pipeline_id=source_pipeline_id,
+            source_node_id="my-node",
+        )
+        _setup_session(mock_session, [trigger], snapshot_id=uuid.uuid4())
+        error = UnboundSlotError(EXECUTION_ENVIRONMENT_SLOT_REQUIREMENT, cause="no provider")
+        mock_create_run.side_effect = error
+
+        with pytest.raises(UnboundSlotError) as exc_info:
+            await fire_agent_signal(
+                mock_session,
+                org_id=org_id,
+                source_run_id=uuid.uuid4(),
+                source_pipeline_id=source_pipeline_id,
+                completed_node_id="my-node",
+            )
+
+        assert exc_info.value.slot == EXECUTION_ENVIRONMENT_SLOT_REQUIREMENT.slot
+        assert exc_info.value.requirement == EXECUTION_ENVIRONMENT_SLOT_REQUIREMENT.requirement
+        assert not [c for c in mock_session.add.call_args_list if getattr(c.args[0], "validation_result", None) == "validation_failed"]
 
     async def test_create_run_cancelled_error_propagates(
         self,

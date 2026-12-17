@@ -59,19 +59,25 @@ async def _insert_test_snapshot(
 ) -> uuid.UUID:
     snapshot_id = uuid.uuid4()
     async with db_engine.connect() as conn, conn.begin():
+        profile_id = (await conn.execute(text("SELECT environment_profile_id FROM pipelines WHERE id = :pid"), {"pid": str(pipeline_id)})).scalar_one_or_none()
+        if profile_id is None:
+            from tests.helpers.run_binding import insert_local_profile
+
+            profile_id = await insert_local_profile(conn, org_id=org_id, account_id=org_id)
         await conn.execute(
             text(
                 "INSERT INTO pipeline_snapshots (id, pipeline_id, organisation_id, "
                 "snapshot_version, graph_json, connector_bindings_json, schema_pins_json, "
-                "prompt_pins_json, model_backend_pins_json, run_context_defaults, config_json) "
+                "prompt_pins_json, model_backend_pins_json, run_context_defaults, config_json, environment_profile_id) "
                 "VALUES (:id, :pid, :oid, :ver, '{}'::json, '[]'::json, "
-                "'[]'::json, '[]'::json, '[]'::json, '{}'::json, '{}'::json)",
+                "'[]'::json, '[]'::json, '[]'::json, '{}'::json, '{}'::json, :profile)",
             ),
             {
                 "id": str(snapshot_id),
                 "pid": str(pipeline_id),
                 "oid": str(org_id),
                 "ver": snapshot_version,
+                "profile": str(profile_id),
             },
         )
     return snapshot_id
@@ -145,11 +151,14 @@ async def _create_test_pipeline(db_engine: AsyncEngine, org_id: uuid.UUID, test_
     # (the raw-SQL insert here commits; rls_session rollbacks don't cover it).
     pipeline_name = f"variant-test-pipeline-{uuid.uuid4().hex[:10]}"
     async with db_engine.connect() as conn, conn.begin():
+        from tests.helpers.run_binding import insert_local_profile
+
+        profile_id = await insert_local_profile(conn, org_id=org_id, account_id=test_user)
         await conn.execute(
             text(
-                "INSERT INTO pipelines (id, organisation_id, name, account_id, run_context_defaults, graph_nodes_json) VALUES (:id, :org_id, :name, :uid, '{}'::json, '[]'::json)",
+                "INSERT INTO pipelines (id, organisation_id, name, account_id, run_context_defaults, graph_nodes_json, environment_profile_id) VALUES (:id, :org_id, :name, :uid, '{}'::json, '[]'::json, :profile)",
             ),
-            {"id": str(pipeline_id), "org_id": str(org_id), "name": pipeline_name, "uid": str(test_user)},
+            {"id": str(pipeline_id), "org_id": str(org_id), "name": pipeline_name, "uid": str(test_user), "profile": str(profile_id)},
         )
     return pipeline_id
 
