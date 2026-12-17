@@ -132,6 +132,11 @@ def test_staged_layout_equals_the_product_resolver_path(tmp_path: Path, monkeypa
     monkeypatch.delenv("FARNA_CONTROL_MXC_EXECUTOR", raising=False)
     from farna.core.runtime_provider.process_sandbox import resolve_mxc_executor
 
+    # Windows has no POSIX executable bit; on a POSIX test host the product
+    # resolver's host-level os.access(X_OK) check still needs the simulated
+    # windows-x64 file executable.
+    if os.name == "posix" and platform["containment"] == "processcontainer":
+        executor_path.chmod(0o755)
     resolved = resolve_mxc_executor(install_root=str(bundle_root), platform=_SYS_PLATFORM[platform["containment"]])
     assert resolved is not None
     assert Path(resolved).resolve() == executor_path.resolve()
