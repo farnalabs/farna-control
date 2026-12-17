@@ -272,6 +272,16 @@ describe('SidebarRail touch targets', () => {
     })
   })
 
+  describe('Features entry point', () => {
+    it('renders the rail Features link with a distinct test id', () => {
+      const wrapper = mountRail()
+      const link = wrapper.get('[data-testid="sidebar-rail-features-link"]')
+      expect(link.attributes('href')).toBe('/settings/features')
+      expect(link.attributes('aria-label')).toBe('Features')
+      expect(wrapper.find('[data-testid="sidebar-full-features-link"]').exists()).toBe(false)
+    })
+  })
+
   describe('AppSidebar wiring', () => {
     it('passes touch sizing to the rail on the MOBILE rail path (flag ON)', async () => {
       const wrapper = mountSidebar({})

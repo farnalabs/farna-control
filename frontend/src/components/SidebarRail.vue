@@ -40,8 +40,8 @@
       to="/settings/features"
       class="flex items-center justify-center rounded-md text-muted-foreground hover:text-foreground hover:bg-muted transition-colors"
       :class="size === 'touch' ? 'h-11 w-11' : 'h-10 w-10'"
-      :aria-label="$t('components.SidebarFull.features')"
-      data-testid="sidebar-features-link"
+      :aria-label="$t('components.AppLayout.features')"
+      data-testid="sidebar-rail-features-link"
     >
       <Settings2 class="h-[18px] w-[18px]" aria-hidden="true" />
     </router-link>

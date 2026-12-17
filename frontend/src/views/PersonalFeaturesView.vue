@@ -16,64 +16,79 @@
     <div class="mt-6">
       <SearchInput
         v-model="searchQuery"
-        :label="$t('views.PersonalFeaturesView.search_label')"
+        :aria-label="$t('views.PersonalFeaturesView.search_label')"
         :placeholder="$t('views.PersonalFeaturesView.search_placeholder')"
         data-testid="personal-features-search"
       />
     </div>
 
-    <p v-if="loadError" class="mt-4 text-sm text-destructive" role="alert" aria-live="assertive">{{ loadError }}</p>
     <p v-if="saveError" class="mt-4 text-sm text-destructive" role="alert" aria-live="assertive">{{ saveError }}</p>
     <p v-if="saveMessage" class="mt-4 text-sm text-muted-foreground" aria-live="polite">{{ saveMessage }}</p>
 
-    <div v-if="loading" class="mt-6 text-sm text-muted-foreground" data-testid="personal-features-loading">
-      {{ $t('views.PersonalFeaturesView.loading') }}
+    <div v-if="loading" class="mt-6 space-y-3" data-testid="personal-features-loading" aria-busy="true">
+      <p class="sr-only">{{ $t('views.PersonalFeaturesView.loading') }}</p>
+      <CardSkeleton v-for="i in 5" :key="i" :lines="3" />
     </div>
-    <div v-else-if="visibleGroups.length === 0" class="mt-6 text-sm text-muted-foreground" data-testid="personal-features-empty">
-      {{ $t('views.PersonalFeaturesView.empty') }}
-    </div>
-    <div v-else class="mt-6 space-y-8" data-testid="personal-features-groups">
-      <section v-for="group in visibleGroups" :key="group.key" :data-testid="`personal-features-group-${group.key}`">
-        <h2 class="text-sm font-semibold uppercase tracking-wide text-muted-foreground">{{ group.label }}</h2>
-        <ul class="mt-3 space-y-3">
-          <BaseCard v-for="row in group.rows" :key="row.name" as="li" data-testid="personal-feature-row">
-            <div class="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
-              <div class="min-w-0 flex-1">
-                <h3 class="text-base font-medium">{{ row.name }}</h3>
-                <p class="mt-1 text-sm text-muted-foreground">{{ row.description }}</p>
+
+    <ErrorAlert
+      v-else-if="loadError"
+      class="mt-6"
+      :message="loadError"
+      :on-retry="loadFeatures"
+      retry-test-id="personal-features-retry"
+      data-testid="personal-features-load-error"
+    />
+
+    <template v-else>
+      <div v-if="visibleGroups.length === 0" class="mt-6" data-testid="personal-features-empty">
+        <EmptyState
+          :title="$t('views.PersonalFeaturesView.empty_title')"
+          :description="$t('views.PersonalFeaturesView.empty')"
+        />
+      </div>
+      <div v-else class="mt-6 space-y-8" data-testid="personal-features-groups">
+        <section v-for="group in visibleGroups" :key="group.key" :data-testid="`personal-features-group-${group.key}`">
+          <h2 class="text-sm font-semibold uppercase tracking-wide text-muted-foreground">{{ group.label }}</h2>
+          <ul class="mt-3 space-y-3">
+            <BaseCard v-for="row in group.rows" :key="row.name" as="li" data-testid="personal-feature-row">
+              <div class="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+                <div class="min-w-0 flex-1">
+                  <h3 class="text-base font-medium">{{ row.name }}</h3>
+                  <p class="mt-1 text-sm text-muted-foreground">{{ row.description }}</p>
+                </div>
+                <div class="flex shrink-0 flex-col items-start gap-2 sm:items-end">
+                  <template v-if="!isDemo && row.toggleVisible">
+                    <ToggleSwitch
+                      :checked="row.effectiveVisible"
+                      :disabled="savingFlag === row.flagName"
+                      :toggling="savingFlag === row.flagName"
+                      :label="$t('views.PersonalFeaturesView.toggle_for', { name: row.name })"
+                      :data-testid="`personal-feature-toggle-${row.flagName}`"
+                      @toggle="(next: boolean) => toggleRow(row, next)"
+                    />
+                    <Button
+                      v-if="row.explicitPreference"
+                      variant="link"
+                      size="sm"
+                      :label="$t('views.PersonalFeaturesView.reset')"
+                      :data-testid="`personal-feature-reset-${row.flagName}`"
+                      @click="resetRow(row)"
+                    />
+                  </template>
+                  <span v-else-if="isDemo && row.demoDisabled" class="text-xs font-medium text-muted-foreground" :data-testid="`personal-feature-status-${row.flagName}`">
+                    {{ $t('views.PersonalFeaturesView.demo_disabled') }}
+                  </span>
+                  <span v-else class="text-xs text-muted-foreground" :data-testid="`personal-feature-status-${row.flagName}`">
+                    {{ row.status }}<span v-if="row.explicitPreference"> {{ $t('views.PersonalFeaturesView.preference_remembered') }}</span>
+                  </span>
+                  <span class="text-xs text-muted-foreground" :data-testid="`personal-feature-caption-${row.flagName}`">{{ row.caption }}</span>
+                </div>
               </div>
-              <div class="flex shrink-0 flex-col items-start gap-2 sm:items-end">
-                <template v-if="!isDemo && row.toggleVisible">
-                  <ToggleSwitch
-                    :checked="row.effectiveVisible"
-                    :disabled="savingFlag === row.flagName"
-                    :toggling="savingFlag === row.flagName"
-                    :label="$t('views.PersonalFeaturesView.toggle_for', { name: row.name })"
-                    :data-testid="`personal-feature-toggle-${row.flagName}`"
-                    @toggle="(next: boolean) => toggleRow(row, next)"
-                  />
-                  <Button
-                    v-if="row.explicitPreference"
-                    variant="link"
-                    size="sm"
-                    :label="$t('views.PersonalFeaturesView.reset')"
-                    :data-testid="`personal-feature-reset-${row.flagName}`"
-                    @click="resetRow(row)"
-                  />
-                </template>
-                <span v-else-if="isDemo && row.demoDisabled" class="text-xs font-medium text-muted-foreground" :data-testid="`personal-feature-status-${row.flagName}`">
-                  {{ $t('views.PersonalFeaturesView.demo_disabled') }}
-                </span>
-                <span v-else class="text-xs text-muted-foreground" :data-testid="`personal-feature-status-${row.flagName}`">
-                  {{ row.status }}<span v-if="row.explicitPreference"> {{ $t('views.PersonalFeaturesView.preference_remembered') }}</span>
-                </span>
-                <span class="text-xs text-muted-foreground" :data-testid="`personal-feature-caption-${row.flagName}`">{{ row.caption }}</span>
-              </div>
-            </div>
-          </BaseCard>
-        </ul>
-      </section>
-    </div>
+            </BaseCard>
+          </ul>
+        </section>
+      </div>
+    </template>
   </div>
 </template>
 
@@ -82,13 +97,16 @@ import { computed, onMounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import BaseCard from '../components/ui/BaseCard.vue'
 import Button from '../components/ui/Button.vue'
+import CardSkeleton from '../components/ui/CardSkeleton.vue'
+import EmptyState from '../components/shared/EmptyState.vue'
+import ErrorAlert from '../components/shared/ErrorAlert.vue'
 import PageHeader from '../components/shared/PageHeader.vue'
 import SearchInput from '../components/ui/SearchInput.vue'
 import ToggleSwitch from '../components/shared/ToggleSwitch.vue'
 import { isDemoSession } from '../lib/api/client'
 import { formatApiError } from '../lib/api/formatError'
 import { featureRevealMap, type FeatureRevealDescriptor } from '../composables/featureReveal'
-import { isFeatureAllowed, type FeatureState } from '../composables/featureEnablement'
+import { isFeatureAllowed, isFeatureVisibleInSidebar, type FeatureState } from '../composables/featureEnablement'
 import { useFeatureVisibilityStore } from '../stores/featureVisibility'
 import { usePlanStore } from '../stores/planStore'
 
@@ -124,10 +142,31 @@ const saveMessage = ref<string | null>(null)
 const savingFlag = ref<string | null>(null)
 const isDemo = computed(() => isDemoSession())
 
+const FINAL_GROUP_KEY = 'no-sidebar-item'
+
 function humanize(value: string): string {
-  const trimmed = value.trim()
-  if (!trimmed) return ''
-  return trimmed === trimmed.toUpperCase() ? trimmed.charAt(0) + trimmed.slice(1).toLowerCase() : trimmed
+  const normalized = value.trim().replace(/[_-]+/g, ' ')
+  if (!normalized) return ''
+  const cased = normalized === normalized.toUpperCase() ? normalized.toLowerCase() : normalized
+  return cased.charAt(0).toUpperCase() + cased.slice(1)
+}
+
+function featureLabel(flagName: string, reveal: FeatureRevealDescriptor[]): string {
+  const descriptor = reveal.find((item) => item.isSidebarItem) ?? reveal[0]
+  return descriptor?.itemLabel ?? humanize(flagName)
+}
+
+function groupMeta(descriptor: FeatureRevealDescriptor | undefined): { key: string; label: string; order: number } {
+  const groupId = descriptor?.groupId
+  if (!groupId) {
+    return {
+      key: FINAL_GROUP_KEY,
+      label: t('views.PersonalFeaturesView.no_sidebar_group'),
+      order: Number.POSITIVE_INFINITY,
+    }
+  }
+  const label = descriptor.groupKey ? humanize(t(descriptor.groupKey)) : humanize(descriptor.groupLabel ?? groupId)
+  return { key: groupId, label, order: descriptor.groupOrder }
 }
 
 function revealLabel(descriptors: FeatureRevealDescriptor[]): string {
@@ -161,12 +200,12 @@ const rows = computed<FeatureRow[]>(() => {
     const state = planStore.featureState(flagName)
     const preference = visibilityStore.preferenceFor(flagName)
     const reveal = featureRevealMap[flagName] ?? []
-    const effectiveVisible = isFeatureAllowed(state) && (preference === 'show' || (preference === 'none' && state === 'on'))
+    const effectiveVisible = isFeatureVisibleInSidebar(state, preference)
     const toggleVisible = isFeatureAllowed(state)
     return {
-      name: flagName,
+      name: featureLabel(flagName, reveal),
       flagName,
-      description: t(`features.${flagName}.description`, flagName),
+      description: planStore.featureDescriptions[flagName],
       state,
       effectiveVisible,
       explicitPreference: preference !== 'none',
@@ -181,16 +220,12 @@ const rows = computed<FeatureRow[]>(() => {
 
 const groupedRows = computed<FeatureGroup[]>(() => {
   const groups = new Map<string, FeatureGroup>()
-  const finalKey = 'no-sidebar-item'
   for (const row of rows.value) {
     const descriptor = row.reveal.find((item) => item.isSidebarItem) ?? row.reveal[0]
-    const groupKey = descriptor?.groupKey
-    const key = groupKey ?? finalKey
-    const label = groupKey ? humanize(t(groupKey)) : t('views.PersonalFeaturesView.no_sidebar_group')
-    const order = groupKey ? descriptor.groupOrder : Number.POSITIVE_INFINITY
-    const group = groups.get(key) ?? { key, label, order, rows: [] }
+    const meta = groupMeta(descriptor)
+    const group = groups.get(meta.key) ?? { key: meta.key, label: meta.label, order: meta.order, rows: [] }
     group.rows.push(row)
-    groups.set(key, group)
+    groups.set(meta.key, group)
   }
   return [...groups.values()].sort((a, b) => a.order - b.order)
 })
@@ -228,13 +263,18 @@ async function resetRow(row: FeatureRow): Promise<void> {
   saveMessage.value = t('views.PersonalFeaturesView.reset_success', { name: row.name })
 }
 
-onMounted(async () => {
+async function loadFeatures(): Promise<void> {
+  loading.value = true
+  loadError.value = null
   try {
     await Promise.all([planStore.fetchPlan(), visibilityStore.fetchPreferences()])
+    if (planStore.error) loadError.value = planStore.error
   } catch (error) {
     loadError.value = formatApiError(error)
   } finally {
     loading.value = false
   }
-})
+}
+
+onMounted(loadFeatures)
 </script>

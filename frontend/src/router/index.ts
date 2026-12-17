@@ -246,17 +246,16 @@ const router = createRouter({
       props: true,
       meta: { breadcrumb: 'Collection', parent: 'library' },
     },
-     {
-       path: '/settings/features',
-       name: 'settings-features',
-       component: PersonalFeaturesView,
-     },
-     {
-       path: '/settings/notifications',
-       name: 'settings-notifications',
-       component: SettingsNotificationsView,
-     },
-
+    {
+      path: '/settings/features',
+      name: 'settings-features',
+      component: PersonalFeaturesView,
+    },
+    {
+      path: '/settings/notifications',
+      name: 'settings-notifications',
+      component: SettingsNotificationsView,
+    },
     {
       path: '/settings/email',
       name: 'settings-email',

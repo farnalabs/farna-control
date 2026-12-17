@@ -44,6 +44,7 @@ routes:
           - personal-features-demo-note
           - personal-features-search
           - personal-features-loading
+          - personal-features-load-error
           - personal-features-empty
           - personal-features-groups
           - personal-feature-row
@@ -1268,6 +1269,9 @@ elements:
         type: element
         dynamic_testid: false
       - testid: personal-features-loading
+        type: element
+        dynamic_testid: false
+      - testid: personal-features-load-error
         type: element
         dynamic_testid: false
       - testid: personal-features-empty

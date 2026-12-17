@@ -50,9 +50,9 @@
         <router-link
           to="/settings/features"
           class="mt-0.5 block text-xs text-muted-foreground hover:text-foreground transition-colors"
-          data-testid="sidebar-features-link"
+          data-testid="sidebar-full-features-link"
         >
-          {{ $t('components.SidebarFull.features') }}
+          {{ $t('components.AppLayout.features') }}
         </router-link>
       </div>
     </div>

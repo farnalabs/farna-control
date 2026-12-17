@@ -1,6 +1,7 @@
 import manifest from '@/manifest.yaml'
 
 export interface FeatureRevealDescriptor {
+  groupId?: string
   groupKey?: string
   groupLabel?: string
   itemLabel: string
@@ -39,6 +40,7 @@ export function buildFeatureRevealMap(): Record<string, FeatureRevealDescriptor[
     const groupId = entry.sidebar_group ?? undefined
     const group = groupId ? manifestDocument.sidebar_groups?.[groupId] : undefined
     const descriptor: FeatureRevealDescriptor = {
+      groupId,
       groupKey: group?.labelKey,
       groupLabel: group?.label ?? groupId,
       itemLabel: entry.breadcrumb || entry.name || path,

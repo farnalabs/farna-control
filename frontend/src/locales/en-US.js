@@ -2693,6 +2693,7 @@ export default {
       "search_label": "Search features",
       "search_placeholder": "Search features",
       "loading": "Loading features…",
+      "empty_title": "No features found",
       "empty": "No features match your search.",
       "no_sidebar_group": "Does not add a sidebar item",
       "toggle_for": "Show {name} in your sidebar",
