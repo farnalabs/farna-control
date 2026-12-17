@@ -30,7 +30,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 from fastapi.testclient import TestClient
 
-from farna.api.dependencies import _get_engine, get_db_session, get_plan_context
+from farna.api.dependencies import _get_engine, get_db_session, get_plan_context, get_plan_context_any_credential
 from farna.api.main import app
 from farna.api.routes import assistant as assistant_routes
 from farna.auth.jwt import CLIENT_KIND_BROWSER, TenantPrincipal, create_access_token
@@ -105,6 +105,7 @@ def db() -> Generator[AsyncMock, None, None]:
     # The REAL community plan context: ``assistant`` ships default-OFF, so
     # ``feature_enabled("assistant")`` is False and the router gate must reject.
     app.dependency_overrides[get_plan_context] = lambda: CommunityTier()
+    app.dependency_overrides[get_plan_context_any_credential] = lambda: CommunityTier()
     with (
         patch("farna.api.routes.assistant.set_rls_org", new_callable=AsyncMock),
         patch("farna.api.routes.assistant.set_rls_user_context", new_callable=AsyncMock),
@@ -118,6 +119,7 @@ def db() -> Generator[AsyncMock, None, None]:
 def _use_plan(plan: Any) -> None:
     """Point the plan-context dependency at ``plan`` for the next request."""
     app.dependency_overrides[get_plan_context] = lambda: plan
+    app.dependency_overrides[get_plan_context_any_credential] = lambda: plan
 
 
 def _request(role: str, method: str, path: str, body: dict[str, Any] | None = None) -> Any:
@@ -496,10 +498,7 @@ def test_build_stream_tools_param_ui_read_omits_mcp_tools_only() -> None:
         patch("farna.api.routes.assistant.get_mcp_tool_definitions", return_value=mcp_tools),
     ):
         result = asyncio.run(assistant_routes._build_stream_tools_param(backend, ctx))
-    assert result is not None
-    names = [tool["function"]["name"] for tool in result]
-    assert "get_manifest" in names
-    assert "mcp_tool" not in names
+    assert result == []
 
 
 def test_build_stream_system_prompt_ignores_page_context_below_ui_read() -> None:
@@ -541,24 +540,23 @@ def test_build_stream_system_prompt_passes_page_context_at_ui_read() -> None:
 
 
 def test_stream_tool_events_denies_navigation_and_mcp_below_tiers() -> None:
+    from fastapi import HTTPException
+
     ctx = _capability_ctx(frozenset({"chat"}))
-    tool_calls = [
-        {"id": "n1", "name": "get_manifest", "args": {"path": "/a"}},
-        {"id": "m1", "name": "search", "args": {}},
-    ]
     results: list[dict[str, Any]] = []
-    manifest = {"routes": {"/a": {"name": "A"}}, "elements": {}, "sidebar_groups": {}}
     with (
-        patch("farna.core.manifest.get_manifest", return_value=manifest),
         patch("farna.api.routes.assistant._call_mcp_tool", new_callable=AsyncMock) as call_mcp,
     ):
-        events = _collect(assistant_routes._stream_tool_events(tool_calls, ctx, results))
-    assert len(events) == 2
-    assert len(results) == 2
-    assert all(result["success"] is False for result in results)
-    assert "UI reading" in results[0]["error"]
-    assert "edits" in results[1]["error"]
+        events = _collect(assistant_routes._stream_tool_events([{"id": "m1", "name": "search", "args": {}}], ctx, results))
+    assert len(events) == 1
+    assert len(results) == 1
+    assert results[0]["success"] is False
+    assert "edits" in results[0]["error"]
     call_mcp.assert_not_awaited()
+
+    with pytest.raises(HTTPException) as exc_info:
+        _collect(assistant_routes._stream_tool_events([{"id": "n1", "name": "get_manifest", "args": {"path": "/a"}}], ctx, results))
+    assert exc_info.value.status_code == 400
 
 
 def test_stream_context_capabilities_default_to_empty_and_accept_explicit() -> None:
@@ -583,14 +581,11 @@ def test_build_stream_tools_param_empty_capabilities_omits_all_tools() -> None:
 
 def test_stream_tool_events_denies_all_calls_when_capabilities_empty() -> None:
     ctx = _capability_ctx(None)
-    tool_calls = [
-        {"id": "n1", "name": "get_manifest", "args": {"path": "/a"}},
-        {"id": "m1", "name": "search", "args": {}},
-    ]
+    tool_calls = [{"id": "m1", "name": "search", "args": {}}]
     results: list[dict[str, Any]] = []
     with patch("farna.api.routes.assistant._call_mcp_tool", new_callable=AsyncMock) as call_mcp:
         events = _collect(assistant_routes._stream_tool_events(tool_calls, ctx, results))
-    assert len(events) == 2
+    assert len(events) == 1
     assert all(result["success"] is False for result in results)
     call_mcp.assert_not_awaited()
 

@@ -792,9 +792,11 @@ CONTRACT_SAMPLED_ROUTES: tuple[dict[str, str], ...] = (
         "operation_id": "get_assistant_capabilities_api_v1_me_assistant_capabilities_get",
     },
     {
-        # FAR-3443 resolved the capability tier inside ``stream_chat``. A live
-        # call needs a seeded owned session and the fake stream model, so the
-        # response is pinned deterministically here.
+        # FAR-3443 resolved the capability tier inside ``stream_chat`` and
+        # FAR-3440 removed the UI navigation tooling and the
+        # ``exclude_navigation_tools`` request flag. A live call needs a seeded
+        # owned session and the fake stream model, so the response is pinned
+        # deterministically here.
         "path": "/api/v1/assistant/sessions/{session_id}/stream",
         "method": "post",
         "operation_id": "stream_chat_api_v1_assistant_sessions__session_id__stream_post",

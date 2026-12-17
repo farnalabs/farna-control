@@ -13,7 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from farna.api.constants import MSG_THIS_FEATURE_NOT_AVAILABLE
 from farna.api.db_error_handling import handle_db_errors
-from farna.api.dependencies import get_db_session, get_plan_context, require_feature, require_permission
+from farna.api.dependencies import get_db_session, get_plan_context_any_credential, require_feature, require_permission
 from farna.api.permission_router import permission_gated_router
 from farna.api.routes.admin_assistant import (
     SkillCreate,
@@ -489,7 +489,7 @@ class AssistantCapabilitiesResponse(BaseModel):
 @router.get("/me/assistant/capabilities")
 @handle_db_errors("me.get_assistant_capabilities")
 async def get_assistant_capabilities(
-    plan_ctx: PlanContext = Depends(get_plan_context),
+    plan_ctx: PlanContext = Depends(get_plan_context_any_credential),
 ) -> AssistantCapabilitiesResponse:
     """Return the effective assistant capability tier and derived booleans."""
     tier = assistant_capability_tier_for_plan(plan_ctx)

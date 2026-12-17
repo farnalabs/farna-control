@@ -34,6 +34,7 @@ from farna.api.dependencies import (
     resolve_audit_principal,
 )
 from farna.api.routes._org_settings import apply_org_settings_patch_or_404
+from farna.auth.dependencies import get_current_tenant_user_or_api_key
 from farna.auth.jwt import AuthenticatedPrincipal, TenantPrincipal
 from farna.core.audit_coverage import audited
 from farna.core.audit_logger import append_audit_event_isolated
@@ -749,13 +750,24 @@ async def _emit_assistant_capability_audit(
     )
 
 
+async def _require_system_admin_any_credential(
+    principal: TenantPrincipal = Depends(get_current_tenant_user_or_api_key),
+) -> TenantPrincipal:
+    if not principal.is_system_admin:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=f"Permission '{PERM_SYSTEM_CONFIG_MANAGE}' requires system admin role",
+        )
+    return principal
+
+
 # FAR-3443: static routes registered BEFORE ``/{flag_name}`` so the dynamic
 # flag-name route cannot swallow ``assistant-capability``.
 @router.get("/assistant-capability")
 @handle_db_errors("admin.feature_flags.get_assistant_capability")
 async def get_assistant_capability(
     session: AsyncSession = Depends(get_db_session),
-    current_user: AuthenticatedPrincipal = require_system_permission(PERM_SYSTEM_CONFIG_MANAGE),  # type: ignore[assignment]
+    current_user: TenantPrincipal = Depends(_require_system_admin_any_credential),
 ) -> AssistantCapabilityResponse:
     """Return the system-wide assistant capability policy and full tier catalogue."""
     stored_tier = await _read_stored_assistant_tier(session)
