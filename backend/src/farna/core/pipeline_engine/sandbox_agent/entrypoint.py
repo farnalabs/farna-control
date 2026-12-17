@@ -1,9 +1,9 @@
 """Sandbox agent entrypoint/orchestration cluster moved from ``node_runner``.
 
 This module holds the sandbox agent entrypoint and orchestration helpers moved
-from :mod:`farna.core.pipeline_engine.node_runner` (the sandbox-agent entrypoint extraction). The move is
-behaviour-preserving; ``node_runner`` explicitly re-exports the moved names for
-backward compatibility and test seams.
+from :mod:`farna.core.pipeline_engine.node_runner` (the sandbox-agent entrypoint
+extraction). The move is behaviour-preserving; ``node_runner`` re-exports the
+moved names for backward compatibility.
 
 Dependency direction is intentionally one-way: this module imports only core
 boundaries and sibling pipeline-engine modules, never ``node_runner``.
@@ -373,7 +373,7 @@ async def _run_conformance_gate(
     An audit event is appended for the block before the interrupt. The audit
     write is best-effort (failure-isolated) and never carries raw payloads.
     """
-    ctx = _legacy_node_runner_seam("get_conformance_ctx", get_conformance_ctx)()
+    ctx = get_conformance_ctx()
     if ctx is None:
         return False
     session_factory, org_id_raw, environment_profile_id, pipeline_id_raw, *rest = ctx
@@ -410,7 +410,7 @@ async def _run_conformance_gate(
         return await _handle_conformance_block(session_factory, state, node_id, org_uuid, result)
     if result.warned:
         # Advisory (warn/observe) guardrails never block — log + audit only.
-        await _legacy_node_runner_seam("_append_conformance_audit", _append_conformance_audit)(
+        await _append_conformance_audit(
             session_factory,
             org_id=org_uuid,
             run_id=state.get("_run_id"),
@@ -469,7 +469,7 @@ def _handle_conformance_resume(state: dict[str, Any], node_id: str) -> bool:
         # Fail closed: the block STANDS — re-interrupt so the run keeps waiting
         # for a decision stamped for THIS block (a foreign decision never
         # clears a guardrail block).
-        replay = _legacy_node_runner_seam("interrupt", interrupt)(
+        replay = interrupt(
             {
                 "review_id": blocked_gate or node_id,
                 "node_id": node_id,
@@ -493,7 +493,7 @@ def _handle_conformance_resume(state: dict[str, Any], node_id: str) -> bool:
             "conformance.unknown_override_ignored",
             extra={"node_id": node_id, "decision_review_id": stamped_gate, "action": action},
         )
-        replay = _legacy_node_runner_seam("interrupt", interrupt)(
+        replay = interrupt(
             {
                 "review_id": blocked_gate or node_id,
                 "node_id": node_id,
@@ -538,7 +538,7 @@ async def _handle_conformance_block(
     result: Any,
 ) -> bool:
     """Audit + stamp the per-node block marker, then raise the HITL interrupt."""
-    await _legacy_node_runner_seam("_append_conformance_audit", _append_conformance_audit)(
+    await _append_conformance_audit(
         session_factory,
         org_id=org_uuid,
         run_id=state.get("_run_id"),
@@ -558,7 +558,7 @@ async def _handle_conformance_block(
     # (same pattern as ``_hitl_review`` / ``_manual_node``).
     state["_conformance_blocked_node"] = node_id
     state["_conformance_blocked_gate"] = str(result.review_id)
-    _legacy_node_runner_seam("interrupt", interrupt)(
+    interrupt(
         {
             "review_id": result.review_id,
             "reason": result.detail,
@@ -934,19 +934,6 @@ async def _resolve_sandbox_git_content_config(config: _SandboxNodeConfig) -> _Sa
     )
 
 
-def _legacy_node_runner_seam(name: str, default: Any) -> Any:
-    """Resolve a legacy ``node_runner`` test seam after the extraction.
-
-    ``node_runner`` re-exports these names for compatibility, and existing
-    callers/tests patch those re-exports.  The implementation now lives here,
-    so look up a patched compatibility binding at call time without importing
-    ``node_runner`` during module initialisation (which would create a cycle).
-    """
-    from farna.core.pipeline_engine import node_runner
-
-    return getattr(node_runner, name, default)
-
-
 async def _retain_cancellation_evidence(  # NOSONAR S3776 - one cancellation-evidence step; the deliberate nested CancelledError handlers + uncancel calls are a single documented contract
     _state: _SandboxDispatchState,
     *,
@@ -994,12 +981,9 @@ async def _retain_cancellation_evidence(  # NOSONAR S3776 - one cancellation-evi
         # shielded drain must never be re-started by the grace look (that
         # duplicated bytes and their step_finish costs on the same
         # _drain_offset); the second look joins the in-flight task instead.
-        _final_drain = _legacy_node_runner_seam("_BoundedFinalDrain", _BoundedFinalDrain)(
+        _final_drain = _BoundedFinalDrain(
             _drain_fn,
-            timeout=_legacy_node_runner_seam(
-                "_IDEMPOTENCY_GATE_CANCEL_PERSIST_TIMEOUT",
-                _IDEMPOTENCY_GATE_CANCEL_PERSIST_TIMEOUT,
-            ),
+            timeout=_IDEMPOTENCY_GATE_CANCEL_PERSIST_TIMEOUT,
             log_context={"node_id": node_id, "run_id": run_id},
         )
 
@@ -1047,10 +1031,7 @@ async def _retain_cancellation_evidence(  # NOSONAR S3776 - one cancellation-evi
                         borrowed_provider=_dispatch_provider,
                     )
                 ),
-                timeout=_legacy_node_runner_seam(
-                    "_IDEMPOTENCY_GATE_CANCEL_PERSIST_TIMEOUT",
-                    _IDEMPOTENCY_GATE_CANCEL_PERSIST_TIMEOUT,
-                ),
+                timeout=_IDEMPOTENCY_GATE_CANCEL_PERSIST_TIMEOUT,
             )
         # Nested cancellation is deliberate — the triage marker must
         # still be written; the caller re-raises the original
@@ -1099,10 +1080,7 @@ async def _retain_cancellation_evidence(  # NOSONAR S3776 - one cancellation-evi
         if _cancel_sentinel_hit:
             _cancel_marker["delivery_done"] = True
         try:
-            await _legacy_node_runner_seam(
-                "_sandbox_cancel_retention_persist",
-                _sandbox_cancel_retention_persist,
-            )(
+            await _sandbox_cancel_retention_persist(
                 session_factory=session_factory,
                 run_id=run_id,
                 org_id=org_id,
@@ -1113,10 +1091,7 @@ async def _retain_cancellation_evidence(  # NOSONAR S3776 - one cancellation-evi
                 # must not overwrite the attempt's real marker. The marker
                 # payload keeps the real attempt_key/node_id (evidence
                 # attribution); only the ROW identity moves.
-                attempt_key=_legacy_node_runner_seam(
-                    "_cancel_triage_attempt_key",
-                    _cancel_triage_attempt_key,
-                )(run_id, node_id, attempt_key),
+                attempt_key=_cancel_triage_attempt_key(run_id, node_id, attempt_key),
                 marker=_cancel_marker,
             )
         # Nested cancellation here is deliberate — idempotency-gate cleanup

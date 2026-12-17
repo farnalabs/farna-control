@@ -47,6 +47,7 @@ from farna.core.bundled_runner.runner_dispatch import (
 )
 from farna.core.pipeline_engine import node_runner
 from farna.core.pipeline_engine.node_runner import SandboxTierRefusedError
+from farna.core.pipeline_engine.sandbox_agent import entrypoint as sandbox_entrypoint
 from farna.core.runtime_config.store import RuntimeConfigStore, get_runtime_config_store
 from farna.db.crud.pipeline_snapshot import create_snapshot_from_live_graph
 from farna.util import WorkspaceNetworkValidationError
@@ -1249,8 +1250,8 @@ async def test_sandbox_impl_runner_docker_validates_profile_timeout_cap(monkeypa
     fake_hub = MagicMock()
     fake_hub.resolve.return_value = MagicMock()
     monkeypatch.setattr("farna.core.bundled_runner.runner_dispatch.build_hub", lambda **_: fake_hub)
-    monkeypatch.setattr(node_runner, "_run_conformance_gate", AsyncMock())
-    monkeypatch.setattr(node_runner, "_resolve_schema_validator_mode", AsyncMock(return_value="lenient"))
+    monkeypatch.setattr(sandbox_entrypoint, "_run_conformance_gate", AsyncMock())
+    monkeypatch.setattr(sandbox_entrypoint, "_resolve_schema_validator_mode", AsyncMock(return_value="lenient"))
 
     try:
         with pytest.raises(SandboxDispatchTimeoutValidationError, match="301"):
@@ -1388,10 +1389,10 @@ async def test_air_gap_on_refuses_legacy_e2b_sandbox_impl_without_bound_profile(
     profile -> the historical "none" default route) must be refused by the node
     guard before any provider or sandbox is created."""
     node_runner._conformance_ctx_cv.set(None)
-    monkeypatch.setattr(node_runner, "_run_conformance_gate", AsyncMock())
-    monkeypatch.setattr(node_runner, "_resolve_schema_validator_mode", AsyncMock(return_value="lenient"))
+    monkeypatch.setattr(sandbox_entrypoint, "_run_conformance_gate", AsyncMock())
+    monkeypatch.setattr(sandbox_entrypoint, "_resolve_schema_validator_mode", AsyncMock(return_value="lenient"))
     provision = AsyncMock()
-    monkeypatch.setattr(node_runner, "_sandbox_provision_and_materialise", provision)
+    monkeypatch.setattr(sandbox_entrypoint, "_sandbox_provision_and_materialise", provision)
 
     config = _bare_sandbox_config(_session_factory_returning(None))
 
