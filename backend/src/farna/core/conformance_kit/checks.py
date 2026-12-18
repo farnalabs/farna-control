@@ -29,7 +29,7 @@ from farna.core.conformance_kit.contracts import (
     contract_reference_envelope,
 )
 from farna.core.conformance_kit.errors import ConformanceKitComponentError
-from farna.core.secret_patterns import CONNECTION_STRING_PATTERN, SENSITIVE_VALUE_MASK, mask_secret_values_in_text
+from farna.core.secret_patterns import SENSITIVE_VALUE_MASK, mask_secret_values_in_text
 
 
 def canonical_diff(expected: Any, actual: Any, path: str = "") -> tuple[str, ...]:
@@ -344,6 +344,10 @@ def _iter_string_fields(value: Any, path: str) -> Iterable[tuple[str, str]]:
 
 
 _BEARER_MENTION_PATTERN = re.compile(r"(?i)Bearer\s+([^\s\"'}]+)")
+_REDACTION_PLACEHOLDER_PATTERN = re.compile(
+    "|".join(re.escape(marker) for marker in GOVERNANCE_REDACTION_MARKERS),
+    re.IGNORECASE,
+)
 _BEARER_LIKE_TOKEN_MIN_LENGTH = 16
 
 
@@ -364,21 +368,14 @@ def _is_benign_bearer_token(token: str) -> bool:
 
 
 def _strip_benign_redaction_placeholders(text: str) -> str:
-    """Remove already-redacted or prose Bearer and connection-string placeholders."""
+    """Blank already-redacted placeholders and prose Bearer mentions before pattern detection."""
 
     def _bearer(match: re.Match[str]) -> str:
         return "BearerX" if _is_benign_bearer_token(match.group(1)) else match.group(0)
 
     scrubbed = _BEARER_MENTION_PATTERN.sub(_bearer, text)
-    if "://" not in scrubbed or "@" not in scrubbed:
-        return scrubbed
-
-    def _connection(match: re.Match[str]) -> str:
-        if _is_redaction_placeholder(match.group(2)):
-            return f"{match.group(1)}{match.group(3)}"
-        return match.group(0)
-
-    return CONNECTION_STRING_PATTERN.sub(_connection, scrubbed)
+    scrubbed = _REDACTION_PLACEHOLDER_PATTERN.sub("", scrubbed)
+    return scrubbed.replace(SENSITIVE_VALUE_MASK, "")
 
 
 def _redaction_payload(adapter: AdapterUnderTest) -> dict[str, Any]:
