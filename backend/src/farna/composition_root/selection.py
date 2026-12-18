@@ -77,11 +77,16 @@ def select_default_execution_environment_provider(hub: Any) -> Any:
 
     The default route is the hub's registered ``e2b`` provider — the same
     registered-e2b lookup the legacy dispatch path performs when a profile
-    declares no provider type. Fails closed with :class:`UnboundSlotError`
-    naming the unbound required slot and requirement when that provider is
-    not configured on *hub* (no ``FARNA_CONTROL_E2B_API_KEY`` / hub build
-    failure); it never falls back to another registered provider such as
-    ``local``.
+    declares no provider type. This function performs only the lookup on
+    *hub*; building the hub and mapping a hub build failure to
+    :class:`UnboundSlotError` belong to
+    :func:`farna.composition_root.binding_validation.resolve_provider_hub`.
+    When the ``e2b`` provider is not registered on *hub* (``build_hub``
+    registers it when ``get_e2b_api_key`` resolves a key from the
+    ``FARNA_CONTROL_E2B_API_KEY`` environment variable or the runtime
+    configuration override) it fails closed with :class:`UnboundSlotError`
+    naming the unbound required slot and requirement; it never falls back to
+    another registered provider such as ``local``.
     """
     provider = select_registered_execution_environment_provider(
         hub,
@@ -90,7 +95,7 @@ def select_default_execution_environment_provider(hub: Any) -> Any:
     if provider is None:
         raise UnboundSlotError(
             EXECUTION_ENVIRONMENT_SLOT_REQUIREMENT,
-            cause=(f"no execution-environment binding profile is selected and the default '{DEFAULT_EXECUTION_ENVIRONMENT_PROVIDER}' execution-environment provider is not configured (set FARNA_CONTROL_E2B_API_KEY and restart)"),
+            cause=(f"no execution-environment binding profile is selected and the default '{DEFAULT_EXECUTION_ENVIRONMENT_PROVIDER}' execution-environment provider is not configured (set FARNA_CONTROL_E2B_API_KEY via the environment or runtime configuration)"),
         )
     return provider
 
