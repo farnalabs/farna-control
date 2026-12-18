@@ -247,7 +247,7 @@ def _cli_preflight_plan(args: argparse.Namespace) -> int:
         out_path = Path(args.out)
         out_path.parent.mkdir(parents=True, exist_ok=True)
         out_path.write_text(text + "\n", encoding="utf-8")
-    _append_github_output(
+    te.append_github_output(
         args.github_output,
         [
             ("preflight_required", "true" if plan["required"] else "false"),
@@ -258,13 +258,6 @@ def _cli_preflight_plan(args: argparse.Namespace) -> int:
     )
     print(json.dumps({"required": plan["required"], "selection": plan["selection"], "cached_outcome": plan["cached_outcome"]}, sort_keys=True))
     return 0
-
-
-def _append_github_output(path: str, pairs: Sequence[tuple[str, str]]) -> None:
-    if not path:
-        return
-    with Path(path).open("a", encoding="utf-8") as handle:
-        handle.writelines(f"{key}={value}\n" for key, value in pairs)
 
 
 def _cli_compute(args: argparse.Namespace) -> int:
@@ -280,7 +273,7 @@ def _cli_compute(args: argparse.Namespace) -> int:
     out_path = Path(args.out)
     out_path.parent.mkdir(parents=True, exist_ok=True)
     out_path.write_text(text + "\n", encoding="utf-8")
-    _append_github_output(
+    te.append_github_output(
         args.github_output,
         [
             ("inputs_fingerprint", payload["inputs_fingerprint"]),
@@ -298,7 +291,7 @@ def _cli_guard(args: argparse.Namespace) -> int:
         ttl_minutes=args.ttl_minutes,
         now_epoch=args.now,
     )
-    _append_github_output(
+    te.append_github_output(
         args.github_output,
         [("blocked", "true" if result["blocked"] else "false"), ("reason", str(result["reason"]))],
     )

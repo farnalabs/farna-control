@@ -421,7 +421,7 @@ def _run_fetch_block_process(tmp_path: Path, modes: dict[str, str], outputs: dic
     train_dir = tmp_path / "train"
     train_dir.mkdir()
     admitted = " ".join(sorted(modes))
-    script = f"set -euo pipefail\nBLOCKED=false\nPREFLIGHT_FAST_FAIL=false\nREPO=owner/repo\nADMITTED_ARR=({admitted})\n" + _workflow_pr_files_fetch_block()
+    script = f"set -euo pipefail\nBLOCKED=false\nREPO=owner/repo\nADMITTED_ARR=({admitted})\n" + _workflow_pr_files_fetch_block()
     env = os.environ.copy()
     env["PATH"] = f"{fake_bin}:{env['PATH']}"
     env["TRAIN_TMPDIR"] = str(train_dir)

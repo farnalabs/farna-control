@@ -606,6 +606,22 @@ def test_failure_and_preflight_record_clis_render_durable_comments(capsys: pytes
     assert "Outcome: failed" in preflight_out
 
 
+def test_workflow_preflight_decision_artifact_matches_merge_queue_download() -> None:
+    validate_steps = _steps(_job("merge-validate.yml", "preflight"))
+    upload = next(step for step in validate_steps if str(step.get("uses") or "").startswith("actions/upload-artifact@") and (step.get("with") or {}).get("name") == "train-preflight-decision")
+    upload_path = str((upload.get("with") or {}).get("path") or "")
+    uploaded_name = Path(upload_path).name
+    assert uploaded_name
+    decide = next(step for step in validate_steps if step.get("id") == "decide")
+    assert f'--out "${{RUNNER_TEMP}}/preflight/{uploaded_name}"' in str(decide.get("run") or "")
+
+    queue_steps = _steps(_job("merge-queue.yml", "merge"))
+    download = next(step for step in queue_steps if str(step.get("name") or "").startswith("Download preflight decision"))
+    download_run = str(download.get("run") or "")
+    assert f"/tmp/train-preflight-decision/{uploaded_name}" in download_run
+    assert f"/tmp/train-preflight-decision/train-preflight-decision/{uploaded_name}" in download_run
+
+
 def test_workflow_validate_preflight_outputs_are_wired() -> None:
     validate_workflow = _workflow("merge-validate.yml")
     on_block = validate_workflow.get("on") or validate_workflow.get(True) or {}

@@ -1020,7 +1020,7 @@ jobs:
           mkdir -p /tmp/train-preflight-decision
           rm -f /tmp/train_preflight_decision.json
           if gh run download "$RUN_ID" --repo "$REPO" --name train-preflight-decision --dir /tmp/train-preflight-decision > /dev/null 2>&1; then
-            for cand in /tmp/train-preflight-decision/preflight_decision.json /tmp/train-preflight-decision/train-preflight-decision/preflight_decision.json; do
+            for cand in /tmp/train-preflight-decision/decision.json /tmp/train-preflight-decision/train-preflight-decision/decision.json; do
               if [ -f "$cand" ]; then
                 cp "$cand" /tmp/train_preflight_decision.json
                 break
@@ -1526,7 +1526,7 @@ jobs:
           TRAIN_TMPDIR="${TRAIN_TMPDIR:-/tmp}"
           PR_FILES_MAP="${TRAIN_TMPDIR}/train_pr_files.json"
           echo '{}' > "$PR_FILES_MAP"
-          if [ "$BLOCKED" != "true" ] && [ "$PREFLIGHT_FAST_FAIL" != "true" ]; then
+          if [ "$BLOCKED" != "true" ] && [ "${PREFLIGHT_FAST_FAIL:-false}" != "true" ]; then
             for NUM in "${ADMITTED_ARR[@]}"; do
               FILES_PATH="${TRAIN_TMPDIR}/train_pr_files_${NUM}.json"
               FILES_NEXT="${TRAIN_TMPDIR}/train_pr_files.next.json"

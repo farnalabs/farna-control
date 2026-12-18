@@ -116,6 +116,14 @@ _SAFE_PATH_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/\-]*$")
 _WORKSPACE_MARKER_RE = re.compile(r"/(?=(?:backend|frontend|scripts|\.github)/)")
 
 
+def append_github_output(path: Path | str | None, pairs: Sequence[tuple[str, str]]) -> None:
+    """Append ``key=value`` lines to a GitHub Actions output file, if given."""
+    if not path:
+        return
+    with Path(path).open("a", encoding="utf-8") as handle:
+        handle.writelines(f"{key}={value}\n" for key, value in pairs)
+
+
 def _round_seconds(value: Any) -> float:
     """Return a bounded, non-negative number of seconds rounded to 3 places."""
     try:

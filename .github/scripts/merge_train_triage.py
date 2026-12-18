@@ -355,13 +355,6 @@ def _parse_admitted(raw: str) -> list[int]:
     return [int(token) for token in str(raw or "").replace(",", " ").split() if token.isdigit()]
 
 
-def _append_github_output(path: Path | None, pairs: Sequence[tuple[str, str]]) -> None:
-    if path is None:
-        return
-    with path.open("a", encoding="utf-8") as handle:
-        handle.writelines(f"{key}={value}\n" for key, value in pairs)
-
-
 def normalise_selection(raw: str | Sequence[str] | None, *, max_tests: int = MAX_PREFLIGHT_TESTS) -> list[str]:
     """Validate and bound a targeted-preflight test selection.
 
@@ -681,7 +674,7 @@ def _preflight_plan_mode(args: argparse.Namespace, bases: Sequence[Path]) -> int
         out_path.parent.mkdir(parents=True, exist_ok=True)
         out_path.write_text(text + "\n", encoding="utf-8")
     output_path = resolve_within(args.github_output, bases) if args.github_output else None
-    _append_github_output(
+    te.append_github_output(
         output_path,
         [
             ("backend_count", str(len(plan["backend"]))),
@@ -716,7 +709,7 @@ def _preflight_decide_mode(args: argparse.Namespace, bases: Sequence[Path]) -> i
         out_path.parent.mkdir(parents=True, exist_ok=True)
         out_path.write_text(text + "\n", encoding="utf-8")
     output_path = resolve_within(args.github_output, bases) if args.github_output else None
-    _append_github_output(
+    te.append_github_output(
         output_path,
         [
             ("outcome", decision["outcome"]),
