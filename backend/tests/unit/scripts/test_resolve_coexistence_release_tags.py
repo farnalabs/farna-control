@@ -151,7 +151,7 @@ def test_main_resolves_rc_pair_and_writes_github_output(tmp_path: Path, monkeypa
     captured = capsys.readouterr()
     assert "previous published release: v0.4.9" in captured.out
     assert "release candidate / next target: v0.4.10-rc2" in captured.out
-    assert captured.err == ""
+    assert not captured.err
 
 
 def test_main_weekly_shape_writes_head_as_effective_to(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
