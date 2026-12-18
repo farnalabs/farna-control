@@ -8,38 +8,101 @@
 # binary must pass the same five smoke checks on its own platform: --help,
 # --self-check digest, --expect-digest match/mismatch, the frozen golden
 # fixtures (valid=0, tampered=1, outcome_not_verified=4), and running from an
-# empty temporary directory away from the source tree.
+# empty temporary directory away from the source tree. The smoke runs AFTER
+# signing, so a signed binary that fails to launch fails the job.
 #
-# Code-signing (Windows) and notarisation (macOS) are NOT part of this workflow
-# yet: the signing credentials are a human-owned step recorded on FAR-3262, and
-# the binaries upload unsigned until those credentials exist.
+# This workflow is a REUSABLE workflow only (workflow_call); it declares no
+# pull_request trigger and holds the signing steps.
+#
+# Signing credentials (FAR-3448): the verifier release REUSES the repository's
+# EXISTING release signing credentials - no new credentials are needed. They are
+# repository secrets, the same names the product release workflows read:
+#   * Windows: Azure Trusted Signing via OIDC federation, using the repository
+#     secrets AZURE_CLIENT_ID, AZURE_TENANT_ID and AZURE_SUBSCRIPTION_ID. The
+#     Azure/trusted-signing-action call mirrors signing-canary.yml and
+#     windows-installer.yml (endpoint https://eus.codesigning.azure.net/,
+#     signing account farnasigning, certificate profile farna-public-trust).
+#   * macOS: Developer ID certificate secrets MACOS_DEVELOPER_ID_CERTIFICATE_P12
+#     and MACOS_DEVELOPER_ID_CERTIFICATE_PASSWORD, plus the notary API key
+#     secrets MACOS_NOTARY_API_KEY_P8, MACOS_NOTARY_KEY_ID and
+#     MACOS_NOTARY_ISSUER_ID (the same names and steps macos-installer.yml
+#     uses).
+# MINISIGN_SECRET_KEY is read directly by verifier-release.yml's release job and
+# remains repository-scoped today, like the product release workflows.
+#
+# Approval gate and OIDC subject (FAR-3262 / FAR-3448): verifier-release.yml runs
+# a lightweight `approve` job bound to the `verifier-release` GitHub Environment,
+# which the verifier release REQUIRES an operator to create RESTRICTED TO THE
+# `main` BRANCH with REQUIRED REVIEWERS (mandatory: a release pauses for human
+# approval before the build and release jobs start). That environment is the
+# release APPROVAL GATE, not a secret boundary: the signing credentials are
+# repository secrets shared with the product release workflows today, and moving
+# shared secrets into a protected environment for every release workflow is
+# tracked under FAR-3432. Because those credentials are repository-scoped, a
+# same-repo pull_request workflow that edits a workflow file can read repository
+# secrets; fork pull requests receive none. This reusable workflow is deliberately
+# NOT bound to a GitHub Environment: its signing job runs with the caller's
+# main-branch OIDC subject (repo:farnalabs/farna-control:ref:refs/heads/main),
+# which is the subject the existing Azure federated credential matches - putting
+# the job in an environment would change the OIDC subject to
+# repo:farnalabs/farna-control:environment:<name> and break the Azure login.
+#
+# Code signing: the Windows binary is Authenticode signed with Azure Trusted
+# Signing and the macOS binaries are Developer ID signed and notarized with the
+# notary API key. Each signing step is gated on its platform's secret group:
+# when the WHOLE group is empty it FAILS loudly if require_signing is true (the
+# verifier-release caller), and emits a loud ::warning:: and continues unsigned
+# if require_signing is false (PR CI); when part of the group is present but the
+# group is incomplete it FAILS loudly in both modes; when the group is complete
+# it signs, VERIFIES the signature and fails the job on any signing or
+# verification error.
 name: "Verifier binaries"
 
 on:
-  workflow_dispatch:
-  pull_request:
-    paths:
-      - "scripts/verify_evidence_pack.py"
-      - "scripts/build_verifier_binary.py"
-      - "scripts/farna-verifier.spec"
-      - "backend/tests/fixtures/evidence_packs/**"
-      - ".github/workflows/verifier-binaries.yml"
-  push:
-    branches:
-      - main
-    paths:
-      - "scripts/verify_evidence_pack.py"
-      - "scripts/build_verifier_binary.py"
-      - "scripts/farna-verifier.spec"
-      - "backend/tests/fixtures/evidence_packs/**"
-      - ".github/workflows/verifier-binaries.yml"
+  workflow_call:
+    inputs:
+      ref:
+        description: "Immutable commit ref to build. Required: the caller supplies it explicitly (verifier-ci.yml passes the triggering ref; verifier-release.yml passes the commit SHA that verify-version resolved from refs/tags/verifier-v<version> and proved reachable from origin/main)."
+        required: true
+        type: string
+      require_signing:
+        description: "When true (verifier-release.yml), an all-empty platform signing credential group is a hard failure instead of a warning. When false (verifier-ci.yml), an all-empty group emits a loud warning and continues unsigned so the build gate stays usable without secrets. A half-configured group always fails. The caller supplies the signing credentials as repository secrets (FAR-3448); the release's approval gate is a separate job in verifier-release.yml, never an environment on this reusable workflow."
+        required: true
+        type: boolean
+    secrets:
+      AZURE_CLIENT_ID:
+        description: "Azure AD application (client) ID for Azure Trusted Signing OIDC login. Repository secret shared with the product release workflows (no new credential)."
+        required: false
+      AZURE_TENANT_ID:
+        description: "Azure AD tenant ID for Azure Trusted Signing OIDC login. Repository secret shared with the product release workflows (no new credential)."
+        required: false
+      AZURE_SUBSCRIPTION_ID:
+        description: "Azure subscription ID for Azure Trusted Signing OIDC login. Repository secret shared with the product release workflows (no new credential)."
+        required: false
+      MACOS_DEVELOPER_ID_CERTIFICATE_P12:
+        description: "Base64-encoded Developer ID Application P12 for the macOS verifier binaries. Repository secret shared with the product release workflows (no new credential)."
+        required: false
+      MACOS_DEVELOPER_ID_CERTIFICATE_PASSWORD:
+        description: "Password for MACOS_DEVELOPER_ID_CERTIFICATE_P12. Repository secret shared with the product release workflows (no new credential)."
+        required: false
+      MACOS_NOTARY_API_KEY_P8:
+        description: "Base64-encoded Apple notary API key (.p8) for notarytool. Repository secret shared with the product release workflows (no new credential)."
+        required: false
+      MACOS_NOTARY_KEY_ID:
+        description: "Apple notary API key id for notarytool --key-id. Repository secret shared with the product release workflows (no new credential)."
+        required: false
+      MACOS_NOTARY_ISSUER_ID:
+        description: "Apple notary API key issuer id for notarytool --issuer. Repository secret shared with the product release workflows (no new credential)."
+        required: false
 
-permissions:
-  contents: read
-
-concurrency:
-  group: verifier-binaries-${{ github.ref }}
-  cancel-in-progress: true
+# No `permissions:` block here or on the job: a called workflow that declares
+# none runs with the permissions the caller grants. verifier-release.yml grants
+# contents: read + id-token: write on the call (needed by Azure Trusted Signing
+# OIDC login); verifier-ci.yml grants contents: read only, so PR CI has no OIDC
+# token and its Azure login/signing steps (already gated on the signing secret
+# group, which is empty there) never run. Declaring the permission here would
+# make actionlint require every caller to grant it and would make the
+# no-id-token caller invalid.
 
 env:
   # Bump deliberately together with the pinned versions used by the build.
@@ -54,7 +117,23 @@ jobs:
   build-and-smoke:
     name: Build and smoke ${{ matrix.os_name }} ${{ matrix.arch }}
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 30
+    # NO `environment:` on purpose. The release approval gate is the lightweight
+    # `approve` job in verifier-release.yml (bound to the `verifier-release`
+    # GitHub Environment), not this reusable workflow: a job bound to an
+    # environment mints an OIDC subject of
+    # repo:farnalabs/farna-control:environment:<name>, while the existing Azure
+    # federated credential is bound to the product signing jobs' main-branch
+    # subject repo:farnalabs/farna-control:ref:refs/heads/main. Keeping this job
+    # environment-free preserves that subject. The signing credentials are
+    # repository secrets shared with the product release workflows (FAR-3448).
+    # No job-level permissions either: the job inherits what the caller grants.
+    # The release caller grants id-token: write for Azure OIDC federation; the
+    # CI caller grants only contents: read, and the Windows login/signing steps
+    # (gated on the signing secret group, which CI leaves empty) never run.
+    # Per-matrix timeout: macOS carries notarytool --wait (90m) plus a 45m
+    # notarytool info poll budget (FAR-2577-style) and needs 180m with margin;
+    # the other platforms finish well within 60m.
+    timeout-minutes: ${{ matrix.timeout_minutes }}
     strategy:
       fail-fast: false
       matrix:
@@ -62,18 +141,23 @@ jobs:
           - runner: ubuntu-24.04
             os_name: linux
             arch: x86_64
+            timeout_minutes: 60
           - runner: ubuntu-24.04-arm
             os_name: linux
             arch: arm64
+            timeout_minutes: 60
           - runner: macos-14
             os_name: macos
             arch: arm64
+            timeout_minutes: 180
           - runner: macos-15-intel
             os_name: macos
             arch: x64
+            timeout_minutes: 180
           - runner: windows-latest
             os_name: windows
             arch: x64
+            timeout_minutes: 60
     env:
       ASSET_OS: ${{ matrix.os_name }}
       ASSET_ARCH: ${{ matrix.arch }}
@@ -81,6 +165,9 @@ jobs:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          # Required workflow_call input: there is no implicit fallback to the
+          # caller's sha, so a release call must pass the tag ref explicitly.
+          ref: ${{ inputs.ref }}
           persist-credentials: false
 
       - name: Set up Python 3.12
@@ -106,17 +193,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          version="$(python - <<'PY'
-          import re
-          from pathlib import Path
-
-          text = Path("scripts/verify_evidence_pack.py").read_text(encoding="utf-8")
-          match = re.search(r'^TOOL_VERSION = "([^"]+)"', text, re.MULTILINE)
-          if match is None:
-              raise SystemExit("TOOL_VERSION not found in scripts/verify_evidence_pack.py")
-          print(match.group(1))
-          PY
-          )"
+          version="$(python scripts/build_verifier_binary.py --print-version)"
           echo "VERIFIER_VERSION=${version}" >> "$GITHUB_ENV"
           echo "version=${version}" >> "$GITHUB_OUTPUT"
           echo "Verifier version: ${version}"
@@ -127,22 +204,387 @@ jobs:
           set -euo pipefail
           python scripts/build_verifier_binary.py --output-dir dist/verifier
 
-      - name: Locate the built executable
+      - name: Locate and name the built executable
         shell: bash
         run: |
           set -euo pipefail
-          if [ "${ASSET_OS}" = "windows" ]; then
-            binary="dist/verifier/farna-verifier.exe"
-          else
-            binary="dist/verifier/farna-verifier"
-          fi
-          test -s "$binary"
-          asset="farna-verifier-${VERIFIER_VERSION}-${ASSET_OS}-${ASSET_ARCH}"
+          # Both names are derived from the build helper, never re-implemented
+          # in shell, so the release naming rule has one source of truth.
+          built_name="$(python scripts/build_verifier_binary.py --print-binary-name "${ASSET_OS}")"
+          built="dist/verifier/${built_name}"
+          test -s "$built"
+          asset="$(python scripts/build_verifier_binary.py --print-asset-name "${ASSET_OS}" "${ASSET_ARCH}")"
+          mkdir -p dist/release
+          mv -- "$built" "dist/release/${asset}"
+          test -s "dist/release/${asset}"
           {
-            echo "BINARY_PATH=${binary}"
+            echo "BINARY_PATH=dist/release/${asset}"
             echo "ASSET_NAME=${asset}"
           } >> "$GITHUB_ENV"
-          echo "Binary: ${binary} (${asset})"
+          echo "Binary: dist/release/${asset} (${asset})"
+
+      # FAR-3448: Windows Authenticode signing reuses the repository's existing
+      # Azure Trusted Signing credentials (the same mechanism and parameter set
+      # signing-canary.yml and windows-installer.yml use). The group is gated as
+      # a group: all three empty => fail loudly when require_signing is true
+      # (verifier-release), or loud warning and unsigned when require_signing is
+      # false (PR CI); partially configured => fail loudly in both modes; all
+      # three present => log in via OIDC, sign the final one-file executable with
+      # Azure/trusted-signing-action, verify the Authenticode signature, and fail
+      # the job on any signing or verification error.
+      - name: Gate the Windows signing credentials
+        id: windows-signing-gate
+        if: matrix.os_name == 'windows'
+        shell: pwsh
+        env:
+          AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+          AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+          AZURE_SUBSCRIPTION_ID: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+          REQUIRE_SIGNING: ${{ inputs.require_signing }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $required = @('AZURE_CLIENT_ID', 'AZURE_TENANT_ID', 'AZURE_SUBSCRIPTION_ID')
+          $present = @()
+          $missing = @()
+          foreach ($name in $required) {
+            $value = [Environment]::GetEnvironmentVariable($name)
+            if ([string]::IsNullOrWhiteSpace($value)) { $missing += $name } else { $present += $name }
+          }
+          if ($present.Count -eq 0) {
+            if ($env:REQUIRE_SIGNING -eq 'true') {
+              Write-Host "::error::the Windows Azure Trusted Signing credential group (AZURE_CLIENT_ID, AZURE_TENANT_ID, AZURE_SUBSCRIPTION_ID) is not configured but require_signing is true; refusing to publish an unsigned verifier release binary."
+              exit 1
+            }
+            Write-Host "::warning::the Windows Azure Trusted Signing credential group (AZURE_CLIENT_ID, AZURE_TENANT_ID, AZURE_SUBSCRIPTION_ID) is not configured; require_signing is false so the Windows verifier binary is published UNSIGNED."
+            Add-Content -Path $env:GITHUB_OUTPUT -Value 'sign=false'
+            exit 0
+          }
+          if ($missing.Count -gt 0) {
+            Write-Host "::error::the Windows Azure Trusted Signing credential group is incomplete (missing: $($missing -join ', ')); refusing a half-configured credential rather than publishing unsigned or signing with a partial credential."
+            exit 1
+          }
+          Add-Content -Path $env:GITHUB_OUTPUT -Value 'sign=true'
+          Write-Host 'The Windows Azure Trusted Signing credential group is complete; the binary will be signed.'
+
+      - name: Log in to Azure (OIDC)
+        if: matrix.os_name == 'windows' && steps.windows-signing-gate.outputs.sign == 'true'
+        uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+
+      - name: Sign the Windows binary with Azure Trusted Signing
+        if: matrix.os_name == 'windows' && steps.windows-signing-gate.outputs.sign == 'true'
+        uses: Azure/trusted-signing-action@c7ab2a863ab5f9a846ddb8265964877ef296ee82 # v2.0.0
+        with:
+          endpoint: https://eus.codesigning.azure.net/
+          signing-account-name: farnasigning
+          certificate-profile-name: farna-public-trust
+          files-folder: dist/release
+          file-digest: SHA256
+          timestamp-rfc3161: http://timestamp.acs.microsoft.com
+          timestamp-digest: SHA256
+
+      - name: Verify the Windows Authenticode signature
+        if: matrix.os_name == 'windows' && steps.windows-signing-gate.outputs.sign == 'true'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $binary = (Resolve-Path -LiteralPath $env:BINARY_PATH).Path
+          if (-not (Test-Path -LiteralPath $binary -PathType Leaf)) {
+            throw "built Windows verifier binary not found at $binary"
+          }
+          $signature = Get-AuthenticodeSignature -LiteralPath $binary
+          if (-not $signature.SignerCertificate) {
+            throw "Get-AuthenticodeSignature reports no signer certificate (status $($signature.Status)) for $binary"
+          }
+          if ($signature.Status -ne 'Valid') {
+            throw "Get-AuthenticodeSignature reports $($signature.Status) for $binary"
+          }
+          Write-Host "Windows verifier binary signed with Azure Trusted Signing and verified (Authenticode status $($signature.Status), signer $($signature.SignerCertificate.Subject))."
+
+      # FAR-3448: macOS Developer ID signing and notarization reuses the
+      # repository's existing credentials and mechanism (the same names and
+      # steps macos-installer.yml uses): the Developer ID certificate secrets
+      # MACOS_DEVELOPER_ID_CERTIFICATE_P12 and
+      # MACOS_DEVELOPER_ID_CERTIFICATE_PASSWORD, plus the notary API key secrets
+      # MACOS_NOTARY_API_KEY_P8, MACOS_NOTARY_KEY_ID and MACOS_NOTARY_ISSUER_ID.
+      # The group is gated as a group: all five empty => fail loudly when
+      # require_signing is true (verifier-release), or loud warning and
+      # unsigned/un-notarized when require_signing is false (PR CI); any present
+      # with the rest empty => fail loudly in both modes; all present => sign,
+      # verify and notarize with the notary API key (status must be Accepted) or
+      # fail the job on any signing or verification error.
+      #
+      # Notarization budget (FAR-3448, mirroring macos-installer.yml): submit
+      # with `--wait --timeout 90m`; a --wait timeout is PENDING, so poll
+      # `notarytool info` for up to 45 minutes (2700s) and require Accepted.
+      # The macOS matrix legs carry timeout_minutes: 180 to fit that budget
+      # (90m wait + 45m poll + build/sign/smoke headroom).
+      #
+      # Credential handling: the P12 and notary API key bytes are decoded from
+      # environment variables inside a Python process, never placed on a command
+      # line. Two tools still accept material as an argument, so a minimised
+      # residual exposure remains on this ephemeral runner: `security import -P`
+      # takes the P12 passphrase and `xcrun notarytool submit --key` takes the
+      # notary key file path. The temporary keychain, P12 and notary key are
+      # deleted on exit (including failure).
+      #
+      # Entitlements: a PyInstaller one-file executable unpacks its collected
+      # libraries to a temporary directory and loads them at run time; the
+      # hardened runtime refuses that unless library validation is disabled, so
+      # the binary is signed with the minimal
+      # com.apple.security.cs.disable-library-validation entitlement.
+      #
+      # Stapling is deliberately not attempted on the bare Mach-O executable:
+      # Apple's stapler attaches tickets only to bundle formats (.app, .pkg,
+      # .dmg, .kext), never to a standalone executable; Gatekeeper validates the
+      # notarization ticket online on first run.
+      - name: Sign and notarize the macOS binary and verify signature and notarization
+        if: matrix.os_name == 'macos'
+        shell: bash
+        env:
+          MACOS_DEVELOPER_ID_CERTIFICATE_P12: ${{ secrets.MACOS_DEVELOPER_ID_CERTIFICATE_P12 }}
+          MACOS_DEVELOPER_ID_CERTIFICATE_PASSWORD: ${{ secrets.MACOS_DEVELOPER_ID_CERTIFICATE_PASSWORD }}
+          MACOS_NOTARY_API_KEY_P8: ${{ secrets.MACOS_NOTARY_API_KEY_P8 }}
+          MACOS_NOTARY_KEY_ID: ${{ secrets.MACOS_NOTARY_KEY_ID }}
+          MACOS_NOTARY_ISSUER_ID: ${{ secrets.MACOS_NOTARY_ISSUER_ID }}
+          REQUIRE_SIGNING: ${{ inputs.require_signing }}
+        run: |
+          set -euo pipefail
+          macos_secrets=(MACOS_DEVELOPER_ID_CERTIFICATE_P12 MACOS_DEVELOPER_ID_CERTIFICATE_PASSWORD MACOS_NOTARY_API_KEY_P8 MACOS_NOTARY_KEY_ID MACOS_NOTARY_ISSUER_ID)
+          has_any=0
+          for name in "${macos_secrets[@]}"; do
+            if [ -n "${!name:-}" ]; then has_any=1; fi
+          done
+          if [ "$has_any" -eq 0 ]; then
+            if [ "${REQUIRE_SIGNING}" = "true" ]; then
+              echo "::error::the macOS signing credential group (MACOS_DEVELOPER_ID_CERTIFICATE_P12, MACOS_DEVELOPER_ID_CERTIFICATE_PASSWORD, MACOS_NOTARY_API_KEY_P8, MACOS_NOTARY_KEY_ID, MACOS_NOTARY_ISSUER_ID) is not configured but require_signing is true; refusing to publish an unsigned verifier release binary."
+              exit 1
+            fi
+            echo "::warning::the macOS signing credential group (MACOS_DEVELOPER_ID_CERTIFICATE_P12, MACOS_DEVELOPER_ID_CERTIFICATE_PASSWORD, MACOS_NOTARY_API_KEY_P8, MACOS_NOTARY_KEY_ID, MACOS_NOTARY_ISSUER_ID) is not configured; require_signing is false so the macOS verifier binary is published UNSIGNED and NOT NOTARIZED."
+            exit 0
+          fi
+          for name in "${macos_secrets[@]}"; do
+            if [ -z "${!name:-}" ]; then
+              echo "::error::the macOS signing credential group is incomplete (${name} is empty); refusing a half-configured credential rather than publishing unsigned or signing with a partial credential."
+              exit 1
+            fi
+          done
+          binary="$(pwd)/${BINARY_PATH}"
+          test -s "$binary"
+          work_dir="$(mktemp -d "${RUNNER_TEMP}/farna-verifier-sign.XXXXXX")"
+          keychain="${work_dir}/signing.keychain-db"
+          keychain_password="$(python3 -c 'import secrets; print(secrets.token_urlsafe(32))')"
+          entitlements="${work_dir}/entitlements.plist"
+          # Required because a PyInstaller one-file bundle unpacks its collected
+          # libraries and loads them at run time; the hardened runtime blocks
+          # that without com.apple.security.cs.disable-library-validation.
+          cat > "$entitlements" <<'PLIST'
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0">
+          <dict>
+            <key>com.apple.security.cs.disable-library-validation</key>
+            <true/>
+          </dict>
+          </plist>
+          PLIST
+          cleanup() {
+            security delete-keychain "$keychain" >/dev/null 2>&1 || true
+            rm -rf "$work_dir"
+          }
+          trap cleanup EXIT
+          p12="${work_dir}/developer-id.p12"
+          notary_key="${work_dir}/notary-api-key.p8"
+          python3 - "$p12" "$notary_key" <<'PY'
+          import base64
+          import os
+          import pathlib
+          import sys
+
+          pathlib.Path(sys.argv[1]).write_bytes(base64.b64decode(os.environ["MACOS_DEVELOPER_ID_CERTIFICATE_P12"]))
+          pathlib.Path(sys.argv[2]).write_bytes(base64.b64decode(os.environ["MACOS_NOTARY_API_KEY_P8"]))
+          PY
+          chmod 600 "$notary_key"
+          security create-keychain -p "$keychain_password" "$keychain"
+          security set-keychain-settings -lut 21600 "$keychain"
+          security unlock-keychain -p "$keychain_password" "$keychain"
+          # Add the temporary keychain to the user search list so codesign can
+          # resolve the imported identity, and also pass --keychain explicitly.
+          existing_keychains="$(security list-keychains -d user | tr -d '"')"
+          # shellcheck disable=SC2086 # keychain paths are newline-listed paths without spaces
+          security list-keychains -d user -s "$keychain" $existing_keychains
+          security import "$p12" -P "$MACOS_DEVELOPER_ID_CERTIFICATE_PASSWORD" -A -t cert -f pkcs12 -k "$keychain"
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$keychain_password" "$keychain" >/dev/null
+          rm -f "$p12"
+          identity="$(security find-identity -v -p codesigning "$keychain" | sed -n 's/^[[:space:]]*[0-9]*) [0-9A-F]* "\(Developer ID Application: .*\)"$/\1/p' | head -n 1)"
+          if [ -z "$identity" ]; then
+            echo "::error::the imported macOS signing keychain carries no Developer ID Application identity; refusing to publish an unsigned binary."
+            exit 1
+          fi
+          codesign --force --timestamp --options runtime --entitlements "$entitlements" --keychain "$keychain" --sign "$identity" "$binary"
+          codesign --verify --strict --verbose=2 "$binary"
+          codesign_details="${work_dir}/codesign-details.txt"
+          codesign -dvv "$binary" > "$codesign_details" 2>&1
+          cat "$codesign_details"
+          grep -q '^Authority=Developer ID Application: ' "$codesign_details" || { echo "::error::codesign did not report a Developer ID Application authority"; exit 1; }
+          grep -q 'flags=.*runtime' "$codesign_details" || { echo "::error::codesign did not enable the hardened runtime"; exit 1; }
+          grep -q '^Timestamp=' "$codesign_details" || { echo "::error::codesign signature carries no secure timestamp"; exit 1; }
+          signed_entitlements="$(codesign -d --entitlements :- "$binary" 2>/dev/null || true)"
+          printf '%s' "$signed_entitlements" | grep -q 'disable-library-validation' || { echo "::error::the signed binary does not carry the disable-library-validation entitlement"; exit 1; }
+          archive="${work_dir}/$(basename "$binary").zip"
+          ditto -c -k "$binary" "$archive"
+          submission="${work_dir}/notarytool.json"
+          submission_stderr="${work_dir}/notarytool.stderr"
+          info_json="${work_dir}/notarytool-info.json"
+          info_stderr="${work_dir}/notarytool-info.stderr"
+          # Mirror macos-installer.yml's notarization budget: --wait with a 90m
+          # timeout, and a --wait timeout is PENDING (not a verdict and not an
+          # unknown failure) - read the submission id and poll notarytool info
+          # for up to 45 minutes (2700s). Anything other than Accepted after
+          # the budget fails this job: unlike the DMG there is no separate
+          # staple-retry publisher for the bare verifier executable.
+          NOTARY_POLL_BUDGET=2700
+          NOTARY_POLL_INTERVAL=60
+          normalise_notary_json() {
+            local source="$1"
+            local destination="$2"
+            python3 - "$source" "$destination" <<'PY'
+          import json
+          import sys
+          from pathlib import Path
+
+          source, destination = sys.argv[1], sys.argv[2]
+          raw = Path(source).read_text(encoding="utf-8", errors="replace")
+          payload = None
+          try:
+              payload = json.loads(raw)
+          except ValueError:
+              decoder = json.JSONDecoder()
+              position = 0
+              while True:
+                  position = raw.find("{", position)
+                  if position < 0:
+                      break
+                  try:
+                      candidate, end = decoder.raw_decode(raw, position)
+                  except ValueError:
+                      position += 1
+                      continue
+                  payload = candidate
+                  position = end
+          if not isinstance(payload, dict):
+              raise SystemExit(1)
+          lines = [
+              "id=" + " ".join(str(payload.get("id") or "").split()),
+              "status=" + " ".join(str(payload.get("status") or "").split()),
+              "message=" + " ".join(str(payload.get("message") or "").split()),
+          ]
+          Path(destination).write_text("\n".join(lines) + "\n", encoding="utf-8")
+          PY
+          }
+          read_notary_field() {
+            local env_file="$1"
+            local field="$2"
+            sed -n "s/^${field}=//p" "$env_file" | head -n 1
+          }
+          submit_env="${work_dir}/notarytool-submit.env"
+          set +e
+          xcrun notarytool submit "$archive" \
+            --key "$notary_key" \
+            --key-id "$MACOS_NOTARY_KEY_ID" \
+            --issuer "$MACOS_NOTARY_ISSUER_ID" \
+            --wait --timeout 90m --output-format json \
+            > "$submission" 2> "$submission_stderr"
+          submit_exit=$?
+          set -e
+          printf 'notary: submit command_exit=%d\n' "$submit_exit"
+          if [ -s "$submission_stderr" ]; then
+            echo "notary submit stderr:"
+            head -n 40 "$submission_stderr" || true
+          fi
+          # notarytool can report a --wait timeout as JSON on stderr with an
+          # empty stdout, so stderr is the second place a result can be.
+          if normalise_notary_json "$submission" "$submit_env" 2>/dev/null; then
+            :
+          elif [ -s "$submission_stderr" ] && normalise_notary_json "$submission_stderr" "$submit_env" 2>/dev/null; then
+            echo "notary: the structured submit result was read from stderr"
+          else
+            echo "::error::notarytool submit produced no parseable JSON result (command_exit=${submit_exit}); refusing to publish an un-notarized verifier binary."
+            exit 1
+          fi
+          submission_id="$(read_notary_field "$submit_env" id)"
+          status="$(read_notary_field "$submit_env" status)"
+          message="$(read_notary_field "$submit_env" message)"
+          printf 'notary: submission_id=%s status=%s\n' "${submission_id:-<none>}" "${status:-<none>}"
+          if [ -n "$message" ]; then
+            printf 'notary: message=%s\n' "$message"
+          fi
+          wait_timed_out() {
+            [ "$submit_exit" -eq 124 ] && return 0
+            case "$message" in
+              *"Timeout of"*"reached before processing completed"*) return 0 ;;
+              *) return 1 ;;
+            esac
+          }
+          info_env="${work_dir}/notarytool-info.env"
+          poll_submission() {
+            local deadline remaining nap polled
+            deadline=$(( $(date -u +%s) + NOTARY_POLL_BUDGET ))
+            while [ -z "$status" ] || [ "$status" = "In Progress" ]; do
+              remaining=$(( deadline - $(date -u +%s) ))
+              if [ "$remaining" -le 0 ]; then
+                return 0
+              fi
+              nap="$NOTARY_POLL_INTERVAL"
+              if [ "$nap" -gt "$remaining" ]; then
+                nap="$remaining"
+              fi
+              sleep "$nap"
+              set +e
+              xcrun notarytool info "$submission_id" \
+                --key "$notary_key" \
+                --key-id "$MACOS_NOTARY_KEY_ID" \
+                --issuer "$MACOS_NOTARY_ISSUER_ID" \
+                --output-format json > "$info_json" 2> "$info_stderr"
+              info_exit=$?
+              set -e
+              polled=""
+              if normalise_notary_json "$info_json" "$info_env" >/dev/null 2>&1 ||
+                normalise_notary_json "$info_stderr" "$info_env" >/dev/null 2>&1; then
+                polled="$(read_notary_field "$info_env" status)"
+              fi
+              printf 'notary: info poll command_exit=%d status=%s\n' "$info_exit" "${polled:-<none>}"
+              if [ "$info_exit" -eq 0 ] && [ -n "$polled" ]; then
+                status="$polled"
+                message="$(read_notary_field "$info_env" message)"
+              fi
+            done
+          }
+          if [ "$submit_exit" -ne 0 ]; then
+            if wait_timed_out && [ -n "$submission_id" ]; then
+              if [ -z "$status" ] || [ "$status" = "In Progress" ]; then
+                status="In Progress"
+              fi
+              echo "notary: notarytool --wait timed out with submission ${submission_id} still processing; polling notarytool info for up to ${NOTARY_POLL_BUDGET}s"
+              poll_submission
+            else
+              echo "::error::notarytool submit exited ${submit_exit} (status=${status:-unknown}); refusing to publish an un-notarized verifier binary."
+              exit 1
+            fi
+          fi
+          if [ -z "$status" ] || [ "$status" = "In Progress" ]; then
+            echo "::error::notarytool did not accept the macOS verifier binary within the 90m wait and ${NOTARY_POLL_BUDGET}s poll budget: status=${status:-unknown} id=${submission_id:-<none>}"
+            exit 1
+          fi
+          if [ "$status" != "Accepted" ]; then
+            echo "::error::notarytool did not accept the macOS verifier binary: status=${status} id=${submission_id:-<none>}"
+            exit 1
+          fi
+          echo "notarytool submission ${submission_id} accepted"
+          echo "macOS verifier binary signed (Developer ID Application, hardened runtime, secure timestamp) and notarized (notarytool Accepted)."
 
       - name: Run the five golden-fixture smoke checks
         shell: bash
@@ -247,15 +689,15 @@ jobs:
           asset = os.environ["ASSET_NAME"]
           digest = hashlib.sha256(binary.read_bytes()).hexdigest()
           checksum_file = binary.parent / f"{asset}.sha256"
-          checksum_file.write_text(f"{digest}  {binary.name}\n", encoding="utf-8")
+          checksum_file.write_text(f"{digest}  {asset}\n", encoding="utf-8")
           print(f"{asset}: {binary.stat().st_size} bytes sha256={digest}")
           PY
-          ls -l dist/verifier
+          ls -l dist/release
 
       - name: Upload the verifier binary and checksum
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: farna-verifier-${{ steps.version.outputs.version }}-${{ matrix.os_name }}-${{ matrix.arch }}
-          path: dist/verifier/*
+          path: dist/release/*
           if-no-files-found: error
           retention-days: 14

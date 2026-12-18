@@ -1889,6 +1889,7 @@ class PermissionsResponse(BaseModel):
 #: test until this set is updated.
 _SYSTEM_ONLY_PERMISSIONS: frozenset[str] = frozenset(
     {
+        "admin.rotation.manage",
         "errors.resolve_instance",
         "system.config.manage",
         "system.org.manage",

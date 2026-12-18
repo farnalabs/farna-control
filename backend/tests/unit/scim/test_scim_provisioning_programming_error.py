@@ -62,7 +62,7 @@ _SCIM_ROUTES: list[tuple[str, str, str, str | None, object]] = [
     ("patch_user", "PATCH", "/scim/v2/Users/{id}", "farna.api.routes.scim.scim_get_user", PATCH_USER_BODY),
     ("delete_user", "DELETE", "/scim/v2/Users/{id}", "farna.api.routes.scim.scim_delete_user_by_id", None),
     ("list_groups", "GET", "/scim/v2/Groups", "farna.api.routes.scim.scim_list_groups", None),
-    ("create_group", "POST", "/scim/v2/Groups", "farna.db.crud.team.get_team_by_name", GROUP_CREATE_BODY),
+    ("create_group", "POST", "/scim/v2/Groups", "farna.api.routes.scim.get_team_by_name", GROUP_CREATE_BODY),
     ("get_group", "GET", "/scim/v2/Groups/{id}", "farna.api.routes.scim.scim_get_group", None),
     ("replace_group", "PUT", "/scim/v2/Groups/{id}", "farna.api.routes.scim.scim_get_group", GROUP_CREATE_BODY),
     ("patch_group", "PATCH", "/scim/v2/Groups/{id}", "farna.api.routes.scim.scim_get_group", PATCH_USER_BODY),

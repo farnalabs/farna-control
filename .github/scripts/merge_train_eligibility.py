@@ -75,7 +75,7 @@ PASSING = frozenset({"SUCCESS", "NEUTRAL", "SKIPPED"})
 
 #: Labels that hold a PR out of the train (a human is driving it, or the Branch
 #: Fixer could not resolve it).
-HELD_LABELS = frozenset({"manual-delivery", "modulo-cannot-fix"})
+HELD_LABELS = frozenset({"manual-delivery", "cant-autofix"})
 
 #: A hotfix is not a merge-train candidate (admission skips it); excluding it
 #: here too stops a hotfix-only PR from launching a train that admits nothing.

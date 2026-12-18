@@ -141,6 +141,19 @@ async def _membership_deactivated(engine: AsyncEngine, org_id: uuid.UUID, accoun
     return None if row is None else bool(row[0])
 
 
+async def _membership_role(engine: AsyncEngine, org_id: uuid.UUID, account_id: uuid.UUID) -> str | None:
+    async with engine.connect() as conn:
+        row = (
+            await conn.execute(
+                text(
+                    "SELECT role FROM org_memberships WHERE account_id = :aid AND organisation_id = :oid",
+                ),
+                {"aid": str(account_id), "oid": str(org_id)},
+            )
+        ).first()
+    return None if row is None else str(row[0])
+
+
 async def _audit_events(
     engine: AsyncEngine,
     org_id: uuid.UUID,
@@ -739,6 +752,51 @@ async def test_user_create_is_idempotent_on_external_id(
     assert recreated.status_code == 201, recreated.text
     assert recreated.json()["id"] == first.json()["id"]
     assert recreated.json()["active"] is True
+    assert await _membership_deactivated(db_engine, scim_seed.org_id, uuid.UUID(first.json()["id"])) is False
+    assert await _count_rows_with_external_id(db_engine, "org_memberships", scim_seed.org_id, external_id) == 1
+
+
+async def test_recreate_with_external_id_and_new_user_name_revives_membership(
+    scim_client: AsyncClient,
+    scim_seed: ScimSeed,
+    db_engine: AsyncEngine,
+) -> None:
+    """Re-posting a tombstoned externalId under a new userName revives the same membership."""
+    external_id = _unique_external_id("revive-rename")
+    original_email = _unique_email("revive-old")
+    created = await scim_client.post(
+        "/scim/v2/Users",
+        json=_user_body(original_email, external_id=external_id),
+        headers=scim_headers(),
+    )
+    assert created.status_code == 201, created.text
+    user_id = created.json()["id"]
+
+    async with db_engine.begin() as conn:
+        await conn.execute(
+            text("UPDATE org_memberships SET role = 'operator' WHERE organisation_id = :oid AND account_id = :aid"),
+            {"oid": str(scim_seed.org_id), "aid": user_id},
+        )
+
+    deleted = await scim_client.delete(f"/scim/v2/Users/{user_id}", headers=scim_headers())
+    assert deleted.status_code == 204, deleted.text
+    assert await _membership_deactivated(db_engine, scim_seed.org_id, uuid.UUID(user_id)) is True
+
+    new_email = _unique_email("revive-new")
+    recreated = await scim_client.post(
+        "/scim/v2/Users",
+        json=_user_body(new_email, external_id=external_id),
+        headers=scim_headers(),
+    )
+    assert recreated.status_code == 201, recreated.text
+    assert recreated.json()["id"] == user_id
+    assert recreated.json()["userName"] == new_email
+    assert recreated.json()["externalId"] == external_id
+    assert recreated.json()["active"] is True
+    assert await _membership_deactivated(db_engine, scim_seed.org_id, uuid.UUID(user_id)) is False
+    assert await _membership_role(db_engine, scim_seed.org_id, uuid.UUID(user_id)) == "operator"
+    assert await _account_email(db_engine, uuid.UUID(user_id)) == new_email
+    assert await _count_rows_with_external_id(db_engine, "org_memberships", scim_seed.org_id, external_id) == 1
 
 
 async def test_group_external_id_persists_is_idempotent_filtered_and_patchable(

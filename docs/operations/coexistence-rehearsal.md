@@ -41,15 +41,15 @@ The harness:
 | Id | Assertion | Expected |
 |---|---|---|
 | A-from-serves | FROM serves reads (GET pipeline) and writes (POST schema) against the new schema, through real endpoints. | pass |
-| A-from-readiness | FROM's readiness body is internally consistent with its own checks (a database ahead of the image is expected to report `migrations: degraded`, not to crash). | pass |
+| A-from-readiness | FROM's readiness body is internally consistent with its own checks (a database ahead of the image is expected to report the `schema_alignment` sub-check degraded with the release distance, never unavailable, not to crash). | pass |
 | B-handover | A run FROM started and left parked is handed over and completed by TO, with exactly one review (no duplicate side effect). | pass |
 | B-queue-shared | The FROM runs worker is frozen (`SIGSTOP`, proven by `/proc/<pid>/stat` state `T`); a run enqueued by FROM is then drained by TO on the shared Redis queue, exactly once. | pass |
-| C-events-across-reconnect | A client that read run events from FROM, disconnected, then reconnected to TO receives the run's events across the gap. | **fail (today)** |
+| C-events-across-reconnect | A client that read run events from FROM, disconnected, then reconnected to TO receives the run's events across the gap. | pass |
 | D-seeded-data | The seeded organisation, pipeline, completed run and API key survive the migration and are correct through both releases, plus an application-independent probe row. | pass |
 
 Exit status is 0 when every assertion matches its expectation and 1 otherwise.
-C's expected-red status is part of the matrix, so a green scheduled run does not
-mean C passed — read `matrix.json`.
+Every assertion now expects pass; an HTTP error (including a 500) or an empty
+replay fails assertion C.
 
 ## Commands
 
@@ -67,7 +67,8 @@ python3 scripts/verify_compose_coexistence.py \
 the checkout and tags it `ghcr.io/farnalabs/farna-control:coexistence-head`.
 Pass `--to-tag <published>` (or `--to-image <ref>`) with `--no-build` to rehearse
 two already-published releases instead — faster, and it is how the baseline below
-was recorded.
+was recorded. That baseline predates FAR-3134; the durable replay shipped since,
+so assertion C is now expected to pass.
 
 The harness always tears its Compose project down (`docker compose down
 --volumes --remove-orphans`) in a `finally` block, and it generates its secrets
@@ -113,10 +114,13 @@ Supporting evidence recorded by the run:
 
 - Database before migration `0373_licence_gate`; TO image head
   `0375_eval_collection_pins`; database after migration `0375_eval_collection_pins`.
-- FROM readiness after migration: HTTP 200, aggregate `degraded`; the only
-  degraded checks are `migrations` (image revision lag, expected for a database
-  ahead of the image) and `break_glass` (advisory when no break-glass secrets are
-  configured). No check is `unavailable`, so readiness stays HTTP 200.
+- FROM readiness after migration (recorded on the pre-ADR-072 0.3.335 image,
+  where revision lag surfaced on the `migrations` check): HTTP 200, aggregate
+  `degraded`; the only degraded checks are `migrations` and `break_glass`
+  (advisory when no break-glass secrets are configured). Current ADR-072 images
+  report the skew on the `schema_alignment` sub-check with the direction and
+  release distance instead. No check is `unavailable`, so readiness stays HTTP
+  200.
 - Seeded state: the completed run is still `complete` through both releases, the
   pipeline keeps its `organisation_id`, the pre-migration API key still
   authenticates (`GET /api/v1/pipelines` → 200), and the probe row still reads
@@ -128,7 +132,8 @@ Supporting evidence recorded by the run:
 ## Ranked blockers (the delivery order for the rest of the HA work)
 
 1. **Run events do not cross a process or release boundary (assertion C, the top
-   blocker).**
+   blocker; resolved by FAR-3134 — replay now reads the durable `run_events` log,
+   see [`run-event-continuity.md`](run-event-continuity.md)).**
    - `backend/src/farna/core/pipeline_engine/event_broker.py`: `BrokerRegistry`
      is a module-level singleton per process, and each `RunEventBroker` buffers
      its replay ring in a process-local `deque(maxlen=100)`. `configure_registry`
@@ -144,14 +149,19 @@ Supporting evidence recorded by the run:
      necessarily moves clients between instances, so zero downtime cannot be
      claimed until run events are shared (Redis relay wired, or the ring/state
      persisted and replayable across processes).
-2. **There is no decided readiness skew policy for a database ahead of the image
-   (assertion A).** FROM keeps serving and stays HTTP 200, but reports
-   `migrations: degraded` (`backend/src/farna/api/routes/health.py::_migration_image_lag_detail`).
-   Meanwhile a *restarted* FROM instance is refused outright at startup by
-   `backend/src/farna/db/alignment.py` (exit `78`). So "the old release can serve
-   the new schema" is true only for an instance that is already running; the skew
-   policy for readiness during the window is blocked on the skew ADR ticket
-   named in FAR-3129. Until then a rolling upgrade cannot gate readiness on a
+2. **The readiness skew policy for a database ahead of the image is decided in
+   ADR 072 (assertion A).** FROM keeps serving and stays HTTP 200, reporting the
+   `schema_alignment` sub-check degraded with the direction and release distance
+   (`backend/src/farna/api/routes/health.py::_check_schema_alignment`); the
+   `migrations` sub-check keeps its own at-head/pending question and no longer
+   reports revision lag. Skew is
+   degraded-only and never escalates readiness to unavailable; only a genuine
+   read failure or a missing release identity advances the grace-tier counter. A
+   *restarted* FROM instance no longer refuses at startup:
+   `backend/src/farna/db/alignment.py` is a reporter that exits 0 on readable
+   skew, and the entrypoints skip `alembic upgrade heads` when the database is
+   ahead (ADR 072 Decisions 1/3). The old release therefore both stays ready and
+   restarts onto the new schema, so a rolling upgrade can gate readiness on a
    skew-tolerant signal.
 3. **Run takeover latency: measured, and the slow path is not the one first
    suspected (FAR-3149).** The single `B-queue-shared` observation (~3.5s on one
@@ -256,8 +266,9 @@ cluster/install/port-forward plumbing is the new work.
 from the newest stable `v*` tag (or an input), building the current checkout as
 TO, and uploading `matrix.json`/`report.txt`/the transcript/the `pg_dump` as an
 artifact. It is deliberately **not** a required per-PR check: it needs Docker,
-builds the all-in-one image, and takes several minutes. A green run means the
-expectation set held (C is still expected red); read the matrix, not the colour.
+builds the all-in-one image, and takes several minutes. A green run means every
+assertion met its expectation, including C replaying events across the release
+gap; read the matrix for the per-assertion detail.
 
 ## Caveats
 

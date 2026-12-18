@@ -11,6 +11,7 @@ from sqlalchemy.exc import ProgrammingError, SQLAlchemyError
 
 from farna.api.dependencies import _get_engine, get_db_session, get_plan_context
 from farna.api.main import app
+from farna.api.routes.composite_templates import CompositeTemplateResponse
 from farna.auth.dependencies import (
     get_current_tenant_user,
     get_current_tenant_user_or_api_key,
@@ -353,6 +354,151 @@ class TestUpdateCompositeTemplate:
         ):
             resp = client.patch(f"/api/v1/composite-templates/{uuid.uuid4()}", json={"name": "x"})
         assert resp.status_code == 404
+
+
+class _ExpiredCompositeTemplate:
+    """ORM-row stand-in whose DB-computed ``updated_at`` is expired until refreshed.
+
+    ``CompositeTemplate.updated_at`` uses ``onupdate=func.current_timestamp()``
+    (``db/models/base.py``), so a real UPDATE's flush expires it. Reading it
+    after the PATCH transaction commits makes Pydantic's attribute extraction
+    treat the field as unloaded (``AttributeError`` -> ValidationError), which
+    ``handle_db_errors`` maps to 422 "Data validation failed." after the write
+    has already committed (FAR-3436). ``session.refresh`` inside the
+    transaction marks the row refreshed and loads the DB-computed value.
+    """
+
+    def __init__(self) -> None:
+        self.id = _TEMPLATE_ID
+        self.organisation_id = _ORG_ID
+        self.name = "Changeable"
+        self.description = None
+        self.sub_pipeline_graph_json: dict[str, object] = {"nodes": [], "edges": []}
+        self.parameter_ports_json: list[dict[str, object]] = []
+        self.input_schema_id = None
+        self.output_schema_id = None
+        self.parameter_schema_id = None
+        self.version = "1.0.0"
+        self.account_id = _USER_ID
+        self.created_at = _NOW
+        self._updated_at = _NOW
+        self._refreshed = False
+
+    @property
+    def updated_at(self) -> datetime:
+        if not self._refreshed:
+            raise AttributeError("updated_at")
+        return self._updated_at
+
+    @updated_at.setter
+    def updated_at(self, value: datetime) -> None:
+        self._updated_at = value
+
+
+@pytest.fixture
+def session_client() -> Generator[tuple[TestClient, AsyncMock], None, None]:
+    """A client bound to an inspectable mock session (for refresh assertions)."""
+    mock_session = _make_mock_session()
+
+    async def override_session() -> AsyncGenerator[AsyncMock, None]:
+        yield mock_session
+
+    app.dependency_overrides[get_settings] = _make_settings
+    app.dependency_overrides[get_db_session] = override_session
+    app.dependency_overrides[_get_engine] = lambda: MagicMock()
+    app.dependency_overrides[get_current_user] = lambda: AuthenticatedPrincipal(
+        username="testuser",
+        organisation_id=_ORG_ID,
+        account_id=_USER_ID,
+        org_role="admin",
+    )
+    app.dependency_overrides[get_current_tenant_user] = lambda: TenantPrincipal(
+        username="testuser",
+        organisation_id=_ORG_ID,
+        account_id=_USER_ID,
+        org_role="admin",
+    )
+    app.dependency_overrides[get_current_tenant_user_or_api_key] = lambda: TenantPrincipal(
+        username="testuser",
+        organisation_id=_ORG_ID,
+        account_id=_USER_ID,
+        org_role="admin",
+    )
+    mock_plan = MagicMock()
+    mock_plan.feature_enabled.return_value = True
+    app.dependency_overrides[get_plan_context] = lambda: mock_plan
+    yield TestClient(app), mock_session
+    app.dependency_overrides.clear()
+
+
+class TestUpdateCompositeTemplateCommit:
+    """FAR-3436: a real PATCH changing sub_pipeline_graph_json must not 422 after commit."""
+
+    def test_graph_change_returns_200_refreshes_reads_back_and_audits_success(
+        self,
+        session_client: tuple[TestClient, AsyncMock],
+    ) -> None:
+        client, mock_session = session_client
+        template = _ExpiredCompositeTemplate()
+        new_graph = {"nodes": [{"id": "n1", "label": "changed"}], "edges": []}
+        db_updated_at = datetime(2025, 1, 2, tzinfo=UTC)
+
+        async def _apply_update(
+            _session: object,
+            _template_id: uuid.UUID,
+            updates: dict[str, object],
+        ) -> _ExpiredCompositeTemplate:
+            graph = updates.get("sub_pipeline_graph_json")
+            if isinstance(graph, dict):
+                template.sub_pipeline_graph_json = graph
+            return template
+
+        transaction_state = {"active": False, "refresh_saw_active": False}
+        begin_cm = MagicMock()
+
+        async def _enter() -> None:
+            transaction_state["active"] = True
+
+        async def _exit(*_args: object) -> bool:
+            transaction_state["active"] = False
+            return False
+
+        begin_cm.__aenter__ = AsyncMock(side_effect=_enter)
+        begin_cm.__aexit__ = AsyncMock(side_effect=_exit)
+        mock_session.begin = MagicMock(return_value=begin_cm)
+
+        async def _refresh(instance: object) -> None:
+            transaction_state["refresh_saw_active"] = bool(transaction_state["active"])
+            if isinstance(instance, _ExpiredCompositeTemplate):
+                instance._refreshed = True
+                instance._updated_at = db_updated_at
+
+        mock_session.refresh = AsyncMock(side_effect=_refresh)
+        with (
+            patch("farna.api.routes.composite_templates.get_composite_template", new=AsyncMock(return_value=template)),
+            patch("farna.api.routes.composite_templates.update_composite_template", side_effect=_apply_update),
+            patch("farna.api.routes.composite_templates.set_rls_org"),
+            patch("farna.core.audit_coverage._emit", new_callable=AsyncMock) as emit,
+        ):
+            resp = client.patch(
+                f"/api/v1/composite-templates/{_TEMPLATE_ID}",
+                json={"sub_pipeline_graph_json": new_graph},
+            )
+            read_resp = client.get(f"/api/v1/composite-templates/{_TEMPLATE_ID}")
+
+        assert resp.status_code == 200, resp.text
+        body = CompositeTemplateResponse.model_validate(resp.json())
+        assert body.sub_pipeline_graph_json == new_graph
+        assert body.updated_at == db_updated_at
+        assert read_resp.status_code == 200, read_resp.text
+        assert read_resp.json()["sub_pipeline_graph_json"] == new_graph
+        mock_session.refresh.assert_awaited()
+        # Pin the refresh INSIDE the active transaction: a post-commit refresh
+        # raises on the real autobegin=False session (500), so the fix only
+        # works while the transaction is open.
+        assert transaction_state["refresh_saw_active"] is True
+        emit.assert_awaited_once()
+        assert emit.await_args.kwargs["payload"]["outcome"] == "success"
 
 
 class TestDeleteCompositeTemplate:

@@ -61,14 +61,28 @@ def client() -> Generator[TestClient, None, None]:
 def _reset_repo_heads_cache() -> Generator[None, None, None]:
     """FAR-1439: ``_check_migrations`` memoizes the parsed alembic heads in a
     process-wide cache; reset it around every test so one test's canned (or
-    real) heads can never leak into another test's assertions."""
+    real) heads can never leak into another test's assertions.
+
+    ADR 072: the new ``schema_alignment`` readiness sub-check reads the database
+    release identity. Existing readiness tests patch the checks they exercise;
+    this autouse fixture defaults it to ``ok`` so they stay isolated from a
+    real database, and resets its ADR 043 consecutive-probe counter.
+    """
     from farna.api.routes import health as health_mod
 
     health_mod._REPO_HEADS_CACHE = None
     health_mod._DEPLOY_RUN_URL_CACHE = None
+    health_mod._consecutive_schema_alignment_unreadable_probes = 0
+    schema_alignment_patch = patch(
+        "farna.api.routes.health._check_schema_alignment",
+        AsyncMock(return_value=_ok_check("schema_alignment")),
+    )
+    schema_alignment_patch.start()
     yield
+    schema_alignment_patch.stop()
     health_mod._REPO_HEADS_CACHE = None
     health_mod._DEPLOY_RUN_URL_CACHE = None
+    health_mod._consecutive_schema_alignment_unreadable_probes = 0
 
 
 def _ok_check(name: str = "ok") -> CheckResult:

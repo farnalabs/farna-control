@@ -27,6 +27,28 @@ x-admin-viewer: &admin_viewer
     required_permissions:
 
 routes:
+    /settings/features:
+        name: settings-features
+        breadcrumb: Features
+        parent: /
+        product_map: [feat-org]
+        sidebar_group:
+        sidebar_order:
+        type: page
+        <<: *community
+        deprecated: false
+        elements:
+          - personal-features-page
+          - personal-features-header
+          - personal-features-account-note
+          - personal-features-demo-note
+          - personal-features-search
+          - personal-features-loading
+          - personal-features-load-error
+          - personal-features-empty
+          - personal-features-groups
+          - personal-feature-row
+
     /:
         name: dashboard
         breadcrumb: Dashboard
@@ -845,18 +867,21 @@ routes:
         visibility: unreleased
         deprecated: false
 
-    /admin/feature-flags:
+    /admin/features:
         name: admin-feature-flags
-        breadcrumb: Feature Flags
+        breadcrumb: Features
         parent: /
         product_map: [feat-org]
-        sidebar_group: system
-        sidebar_order: 30
+        # FAR-3346: the admin Features page replaces /admin/feature-flags and
+        # the org-flags card on /admin/org. It is org-admin reachable (not a
+        # SYSTEM-group page) and sits in the ADMINISTRATION sidebar group so
+        # org admins have a visible entry point; the legacy /admin/feature-flags
+        # path redirects here.
+        sidebar_group: administration
+        sidebar_order: 25
         type: list_page
-        visibility: unreleased
-        deprecated: false
-
         <<: *admin
+        deprecated: false
     /admin/housekeeping:
         name: admin-housekeeping
         breadcrumb: Housekeeping
@@ -1227,6 +1252,37 @@ routes:
         exact: true
 
 elements:
+    /settings/features:
+      - testid: personal-features-page
+        type: element
+        dynamic_testid: false
+      - testid: personal-features-header
+        type: element
+        dynamic_testid: false
+      - testid: personal-features-account-note
+        type: element
+        dynamic_testid: false
+      - testid: personal-features-demo-note
+        type: element
+        dynamic_testid: false
+      - testid: personal-features-search
+        type: element
+        dynamic_testid: false
+      - testid: personal-features-loading
+        type: element
+        dynamic_testid: false
+      - testid: personal-features-load-error
+        type: element
+        dynamic_testid: false
+      - testid: personal-features-empty
+        type: element
+        dynamic_testid: false
+      - testid: personal-features-groups
+        type: element
+        dynamic_testid: false
+      - testid: personal-feature-row
+        type: element
+        dynamic_testid: false
     /:
       - testid: dashboard-title
         type: element
@@ -1343,6 +1399,228 @@ elements:
         type: button
         dynamic_testid: false
       - testid: page-header-right
+        type: element
+        dynamic_testid: false
+      - testid: first-run-wizard-action-screen
+        type: element
+        dynamic_testid: false
+      - testid: first-run-wizard-audit
+        type: element
+        dynamic_testid: false
+      - testid: first-run-wizard-audit-retry
+        type: button
+        dynamic_testid: false
+      - testid: first-run-wizard-checks
+        type: element
+        dynamic_testid: false
+      - testid: first-run-wizard-close
+        type: button
+        dynamic_testid: false
+      - testid: first-run-wizard-concept-model
+        type: element
+        dynamic_testid: false
+      - testid: first-run-wizard-concept-notes
+        type: element
+        dynamic_testid: false
+      - testid: first-run-wizard-concept-pipeline
+        type: element
+        dynamic_testid: false
+      - testid: first-run-wizard-concept-runner
+        type: element
+        dynamic_testid: false
+      - testid: first-run-wizard-concept-strip
+        type: element
+        dynamic_testid: false
+      - testid: first-run-wizard-dialog
+        type: element
+        dynamic_testid: false
+      - testid: first-run-wizard-dismiss-error
+        type: element
+        dynamic_testid: false
+      - testid: first-run-wizard-error-announcer
+        type: element
+        dynamic_testid: false
+      - testid: first-run-wizard-eval
+        type: element
+        dynamic_testid: false
+      - testid: first-run-wizard-eval-retry
+        type: button
+        dynamic_testid: false
+      - testid: first-run-wizard-evidence-export
+        type: element
+        dynamic_testid: false
+      - testid: first-run-wizard-failure
+        type: element
+        dynamic_testid: false
+      - testid: first-run-wizard-failure-open-run
+        type: link
+        dynamic_testid: false
+      - testid: first-run-wizard-failure-reason
+        type: element
+        dynamic_testid: false
+      - testid: first-run-wizard-handoff
+        type: element
+        dynamic_testid: false
+      - testid: first-run-wizard-handoff-open-run
+        type: link
+        dynamic_testid: false
+      - testid: first-run-wizard-heading
+        type: element
+        dynamic_testid: false
+      - testid: first-run-wizard-live-open-run
+        type: link
+        dynamic_testid: false
+      - testid: first-run-wizard-live-status
+        type: element
+        dynamic_testid: false
+      - testid: first-run-wizard-model-allow-insecure-http
+        type: element
+        dynamic_testid: false
+      - testid: first-run-wizard-model-api-key
+        type: input
+        dynamic_testid: false
+      - testid: first-run-wizard-model-api-key-reveal
+        type: button
+        dynamic_testid: false
+      - testid: first-run-wizard-model-base-url
+        type: input
+        dynamic_testid: false
+      - testid: first-run-wizard-model-change
+        type: button
+        dynamic_testid: false
+      - testid: first-run-wizard-model-display-name
+        type: input
+        dynamic_testid: false
+      - testid: first-run-wizard-model-error
+        type: element
+        dynamic_testid: false
+      - testid: first-run-wizard-model-model-id
+        type: input
+        dynamic_testid: false
+      - testid: first-run-wizard-model-name
+        type: input
+        dynamic_testid: false
+      - testid: first-run-wizard-model-params
+        type: textarea
+        dynamic_testid: false
+      - testid: first-run-wizard-model-provider
+        type: element
+        dynamic_testid: false
+      - testid: first-run-wizard-model-state
+        type: element
+        dynamic_testid: false
+      - testid: first-run-wizard-model-visibility
+        type: element
+        dynamic_testid: false
+      - testid: first-run-wizard-next-connector
+        type: link
+        dynamic_testid: false
+      - testid: first-run-wizard-next-open-run
+        type: link
+        dynamic_testid: false
+      - testid: first-run-wizard-next-pipeline
+        type: link
+        dynamic_testid: false
+      - testid: first-run-wizard-next-steps
+        type: element
+        dynamic_testid: false
+      - testid: first-run-wizard-next-teammate
+        type: link
+        dynamic_testid: false
+      - testid: first-run-wizard-next-trigger
+        type: link
+        dynamic_testid: false
+      - testid: first-run-wizard-note-model
+        type: element
+        dynamic_testid: false
+      - testid: first-run-wizard-note-pipeline
+        type: element
+        dynamic_testid: false
+      - testid: first-run-wizard-note-runner
+        type: element
+        dynamic_testid: false
+      - testid: first-run-wizard-output
+        type: element
+        dynamic_testid: false
+      - testid: first-run-wizard-pipeline-summary
+        type: element
+        dynamic_testid: false
+      - testid: first-run-wizard-presets-error
+        type: element
+        dynamic_testid: false
+      - testid: first-run-wizard-presets-retry
+        type: button
+        dynamic_testid: false
+      - testid: first-run-wizard-receipt
+        type: element
+        dynamic_testid: false
+      - testid: first-run-wizard-receipt-pipeline-id
+        type: element
+        dynamic_testid: false
+      - testid: first-run-wizard-receipt-run-id
+        type: element
+        dynamic_testid: false
+      - testid: first-run-wizard-result-screen
+        type: element
+        dynamic_testid: false
+      - testid: first-run-wizard-result-summary
+        type: element
+        dynamic_testid: false
+      - testid: first-run-wizard-retry
+        type: button
+        dynamic_testid: false
+      - testid: first-run-wizard-run
+        type: button
+        dynamic_testid: false
+      - testid: first-run-wizard-runner-fact
+        type: element
+        dynamic_testid: false
+      - testid: first-run-wizard-runner-gate
+        type: element
+        dynamic_testid: false
+      - testid: first-run-wizard-runner-gate-ask-admin
+        type: element
+        dynamic_testid: false
+      - testid: first-run-wizard-runner-gate-copy-request
+        type: button
+        dynamic_testid: false
+      - testid: first-run-wizard-runner-gate-copy-status
+        type: element
+        dynamic_testid: false
+      - testid: first-run-wizard-runner-gate-fix
+        type: element
+        dynamic_testid: false
+      - testid: first-run-wizard-runner-gate-reason
+        type: element
+        dynamic_testid: false
+      - testid: first-run-wizard-runner-gate-recheck
+        type: button
+        dynamic_testid: false
+      - testid: first-run-wizard-runner-gate-request-message
+        type: element
+        dynamic_testid: false
+      - testid: first-run-wizard-runner-gate-runners-link
+        type: link
+        dynamic_testid: false
+      - testid: first-run-wizard-runner-gate-sandbox-run
+        type: link
+        dynamic_testid: false
+      - testid: first-run-wizard-runner-gate-status
+        type: element
+        dynamic_testid: false
+      - testid: first-run-wizard-skip
+        type: button
+        dynamic_testid: false
+      - testid: first-run-wizard-spec-input
+        type: textarea
+        dynamic_testid: false
+      - testid: first-run-wizard-status
+        type: element
+        dynamic_testid: false
+      - testid: first-run-wizard-status-announcer
+        type: element
+        dynamic_testid: false
+      - testid: first-run-wizard-usage
         type: element
         dynamic_testid: false
 
@@ -2229,23 +2507,83 @@ elements:
       - testid: lock-icon
         type: element
         dynamic_testid: false
-    /admin/feature-flags:
+    /admin/features:
+      - testid: features-search
+        type: input
+        dynamic_testid: false
+      - testid: features-state-filter
+        type: select
+        dynamic_testid: false
+      - testid: features-loading
+        type: element
+        dynamic_testid: false
+      - testid: features-load-error
+        type: element
+        dynamic_testid: false
+      - testid: features-org-load-error
+        type: element
+        dynamic_testid: false
+      - testid: features-save-error
+        type: element
+        dynamic_testid: false
+      - testid: features-save-status
+        type: element
+        dynamic_testid: false
+      - testid: features-empty
+        type: element
+        dynamic_testid: false
+      - testid: features-list
+        type: element
+        dynamic_testid: false
+      - testid: feature-row
+        type: element
+        dynamic_testid: false
+      - testid: feature-state-chip
+        type: element
+        dynamic_testid: false
+      - testid: feature-meta
+        type: element
+        dynamic_testid: false
+      - testid: features-advanced-toggle
+        type: button
+        dynamic_testid: false
+      - testid: features-advanced-panel
+        type: element
+        dynamic_testid: false
       - testid: developer-mode-toggle
         type: element
         dynamic_testid: false
-      - testid: flags-prev-page
-        type: button
+      - testid: features-dev-mode-error
+        type: element
         dynamic_testid: false
-      - testid: flags-next-page
-        type: button
+      - testid: features-dev-mode-marker
+        type: element
         dynamic_testid: false
-      - testid: flag-override-select
+      - testid: feature-advanced-marker
+        type: element
+        dynamic_testid: false
+      - testid: feature-instance-control
+        type: element
+        dynamic_testid: false
+      - testid: assistant-capability-card
+        type: section
+        dynamic_testid: false
+      - testid: assistant-capability-loading
+        type: element
+        dynamic_testid: false
+      - testid: assistant-capability-load-error
+        type: element
+        dynamic_testid: false
+      - testid: assistant-capability-select
         type: select
         dynamic_testid: false
-      - testid: filter-bar-search
-        type: input
+      - testid: assistant-capability-hard-disabled-note
+        type: element
         dynamic_testid: false
-      - testid: filter-bar-search-wrapper
+      - testid: assistant-capability-save-error
+        type: element
+        dynamic_testid: false
+      - testid: assistant-capability-save-status
         type: element
         dynamic_testid: false
     /admin/errors:
@@ -2806,33 +3144,6 @@ elements:
       - testid: org-mcp-authority-saved
         type: element
         dynamic_testid: false
-      - testid: org-feature-flags-loading
-        type: element
-        dynamic_testid: false
-      - testid: org-feature-flags-load-error
-        type: element
-        dynamic_testid: false
-      - testid: org-feature-flags-list
-        type: element
-        dynamic_testid: false
-      - testid: org-feature-flag-row
-        type: element
-        dynamic_testid: false
-      - testid: org-feature-flag-status
-        type: element
-        dynamic_testid: false
-      - testid: org-feature-flags-empty
-        type: element
-        dynamic_testid: false
-      - testid: org-feature-flags-note
-        type: element
-        dynamic_testid: false
-      - testid: org-feature-flags-error
-        type: element
-        dynamic_testid: false
-      - testid: org-feature-flags-saved
-        type: element
-        dynamic_testid: false
     /admin/parameter-schemas:
       - testid: page-header-right
         type: element
@@ -2980,6 +3291,9 @@ elements:
         dynamic_testid: false
         label: Save Access List
       - testid: assistant-model-provider
+        type: select
+        dynamic_testid: false
+      - testid: assistant-model-backend
         type: select
         dynamic_testid: false
       - testid: assistant-model-name
@@ -6068,20 +6382,11 @@ elements:
       - testid: assistant-only-unavailable
         type: element
         dynamic_testid: false
-      - testid: assistant-only-tab-bar
-        type: element
-        dynamic_testid: false
-      - testid: assistant-only-new-tab
-        type: button
-        dynamic_testid: false
-      - testid: assistant-only-subtab-bar
-        type: element
-        dynamic_testid: false
       - testid: assistant-only-empty
         type: element
         dynamic_testid: false
-      - testid: assistant-only-no-active
-        type: element
+      - testid: assistant-only-new-conversation
+        type: button
         dynamic_testid: false
       - testid: assistant-only-chat
         type: element
@@ -6141,6 +6446,9 @@ elements:
         dynamic_testid: false
       - testid: run-detail-share-summary
         type: button
+        dynamic_testid: false
+      - testid: run-detail-compare-output
+        type: link
         dynamic_testid: false
       - testid: run-detail-export-evidence-pack
         type: button
@@ -8205,7 +8513,7 @@ features:
             - "[x] Every organisation is seeded a 'Bundled Runner (Docker)' environment profile at org-creation (owned by the org's admin account, idempotent — an existing live runner_docker row is kept and any operator-pinned image survives); an install that predates the hook gains it from the idempotent re-seed of the first tenant org at API boot, which never rewrites an existing row"
             - "[x] The seeded profile pins provider runner_docker, the release-advanced image digest constant (farna/db/bundled_runner_template.py; the committed default on main is the all-zero placeholder and the release job bakes the release's runner-opencode digest into the constant in the CI checkout, gated by scripts/check_released_runner_image_ref.py), the hardening preset (read-only rootfs + tmpfs workdir/tmp, dropped caps + no-new-privileges, 1.0 CPU / 1 GiB, non-root uid 1001), the dedicated modulo-runner-workspace bridge network, and persistence LOCKED to 'ephemeral' — the CRUD validator rejects retained/cache for runner_docker on create AND update, and dispatch re-checks (typed SandboxDispatchUnboundError)"
             - "[x] Template drift is computed LIVE against the shipped constants (no fingerprint lifecycle): a divergent seeded row (edited template-owned config) reports drifted with the exact drifted fields so the Runners page (D5) can surface 'shipped template updated - apply'; apply refreshes template-owned fields while preserving operator-owned ones, and the image reference is template-owned while it is empty, the release placeholder digest, or a first-party runner reference at any digest (the canonical ghcr.io/farnalabs/farna-control/runner-opencode repository or the legacy pre-rename image name) — so an advanced release constant advances the digest on EVERY release, not only the first advance off the placeholder — while an operator-set image reference in another repository neither reports drift nor is ever reset by an apply"
-            - "[x] The sandbox_agent dispatch branches on the PIPELINE-LEVEL bound profile's provider (the same-org-enforced PipelineSnapshot.environment_profile_id): runner_docker routes through the hub-resolved Docker provider with both sandbox_mode values; e2b keeps its path and gains a LOUD dispatch-time timeout validation at <=3300 (GraphValidator parity, no silent clamp); local / legacy-inert local_docker bindings raise the typed SandboxDispatchUnboundError at dispatch instead of silently activating (the D4 upgrade rule); an unregistered runner_docker (no FARNA_CONTROL_DOCKER_HOST / DOCKER_HOST env) fails with remediation copy naming FARNA_CONTROL_DOCKER_HOST (FAR-996: unrelated FARNA_CONTROL_RUNNER_* variables do not register Docker)"
+            - "[x] The sandbox_agent dispatch branches on the PIPELINE-LEVEL bound profile's provider (the same-org-enforced PipelineSnapshot.environment_profile_id): runner_docker routes through the hub-resolved Docker provider with both sandbox_mode values; e2b keeps its path and gains a LOUD dispatch-time timeout validation at <=3300 (GraphValidator parity, no silent clamp); a local binding resolves the OS-sandboxed local route (FAR-3279) only when the profile declares config_json.sandbox.engine and a usable MXC executor is discovered, else it fails closed with the typed SandboxDispatchUnboundError naming the missing executor and remediation; a legacy-inert local_docker binding still raises the typed SandboxDispatchUnboundError at dispatch instead of silently activating (the D4 upgrade rule); an unregistered runner_docker (no FARNA_CONTROL_DOCKER_HOST / DOCKER_HOST env) fails with remediation copy naming FARNA_CONTROL_DOCKER_HOST (FAR-996: unrelated FARNA_CONTROL_RUNNER_* variables do not register Docker)"
             - "[x] The pipeline -> profile binding is settable per-pipeline (FAR-1558 slice 1): PATCH /api/v1/pipelines/{pipeline_id} accepts environment_profile_id (omit to leave unchanged, null clears and restores the default route), validated in the route against the EFFECTIVE post-update owner team - the profile must exist in the caller's organisation and be either org-visible or a team profile owned by that team; a foreign or cross-team id is 422 (never 404, which would confirm it exists) and a team/visibility change re-validates a STORED binding so a move can never strand an ineligible profile. The binding is frozen onto every snapshot created afterwards (db/crud/pipeline_snapshot.create_snapshot_from_live_graph), which is the value dispatch reads; NULL keeps the historical default behaviour. The team rule is enforced at ALL THREE writers of the invariant (FAR-1558 F2): bind time, a pipeline scope change (stored-binding re-validation), and a PROFILE scope change - PUT /api/v1/environment-profiles/{profile_id} refuses a visibility/owner_team_id change that would strand an existing binding with 422 environment_profile_binding_team_mismatch BEFORE any write (org-visible changes are never checked, since they cannot strand anything), so a team-private profile can never be used by a mismatched pipeline. The team rule itself is ONE shared predicate + shared wire-code constants in core/team_visibility.py (FAR-1558 minor: the three writers cannot drift), and the profile-side bound-pipelines scan runs team-blind through db.crud.team_scope.team_blind_org_scope - the FAR-1515 CRITICAL-1 mechanism - because a non-admin operator caller cannot see another team's team-private pipeline in their own RLS context, so a caller-context scan would return nothing and pass vacuously (proved against real Postgres RLS in backend/tests/integration/test_environment_profile_scope_rls_guard.py). The bind-time 422 detail is deliberately generic (FAR-1558 F3): it carries the typed code only and never the profile's name, id or owner team, because a pipeline-PATCH caller need not be a member of the profile's team. Column + FK + index + same-org tenant trigger: migration 0289 (backend/src/farna/api/routes/pipelines.py _assert_environment_profile_bindable, backend/src/farna/api/routes/environment_profiles.py _assert_scope_change_keeps_bindings_eligible, backend/tests/unit/api/test_pipeline_environment_profile_binding.py, backend/tests/unit/api/test_environment_profiles_routes.py)"
             - "[x] The pipeline editor binds or clears the profile from a labelled Environment profile select in the toolbar settings group (FAR-1558 slice 2, PipelineEditorViewEnvironmentProfile.spec.ts): options are the org's environment profiles each labelled with its provider tier (components.RunnerTier), an untouched select sends nothing so the stored binding stays omitted and unchanged, the None (default route) option sends an explicit environment_profile_id null that clears the binding and restores the default route, and a chosen profile id sends the bind; the control renders only while the environment_profiles plan feature is on (the list endpoint is feature-gated), a bound profile missing from the team-scoped list still renders as an unresolvable option so the select never misrepresents the binding, a refused or failed write reverts the control to the stored value and surfaces an alert region with the API error, and a successful write announces the outcome through a status region"
             - "[x] The pipeline editor assigns or clears the pipeline owner team from a labelled Owner team select in the toolbar settings group (FAR-2279, PipelineEditorViewOwnerTeam.spec.ts): options are the teams from GET /api/v1/teams after a None (org-wide) option, an untouched select sends nothing, choosing a team PATCHes owner_team_id with its id, None sends an explicit owner_team_id null, and the control never changes visibility; the server enforces membership of the current and new team and re-validates the bound environment profile, so a refused write (422/403) reverts the control and surfaces an alert region with the API error, and a connector_rebind_required response adds a re-save-the-graph notice to the status region (frontend/src/views/PipelineEditorView.vue; backend PATCH /api/v1/pipelines/{pipeline_id})"
@@ -8215,7 +8523,7 @@ features:
             - "[x] Bundled Runner workspaces are provisioned hardened: non-root user, read-only rootfs + tmpfs, dropped caps + no-new-privileges, 1.0 CPU / 1 GiB, the dedicated workspace bridge network (never the compose/backend network; network_policy none provisions --network=none), structured labels (modulo.run/org/node.id + machine identity + creation marker); live output streams mid-exec via the streaming-exec primitive and a stall or total timeout fires the kill handle — an engine/proxy drop mid-exec is classified retryable and a zero exit code is never fabricated"
             - "[x] The orphan reconciler (system cron, 5 min) lists labelled workspace containers machine-scoped by the modulo.machine.id label, cross-references active runs fail-safe (any cross-reference error aborts the sweep destroying nothing and emits runner.reconciler.sweep_aborted), destroys orphans past the 5-min grace with a destroy-path false-positive re-check (suspected_false_positive is the rollback signal), applies the 24h max-lifetime backstop regardless of run state, runs LOG-ONLY until RUNNER_RECONCILER_DESTROY_ENABLED=true, and exposes the advisory runner_workspace_reconcile liveness check on /healthz/ready"
             # Kubernetes provider in the environment-profile form (FAR-1559)
-            - "[x] The environment-profile create/edit form offers the kubernetes provider as a first-class option (FAR-1559): the provider select renders all three manually-creatable provider types — local_docker, e2b and kubernetes (labelled 'External Runner (Kubernetes)', locale views.EnvironmentProfileForm.kubernetes_external) — while `local` and `runner_docker` stay system-seeded and are deliberately NOT offered for manual creation; the form keeps driving the single provider_type vocabulary (backend PROVIDER_TYPES = {local_docker, e2b, local, runner_docker, kubernetes}, FAR-595), and the selection flows through the existing create/update contract with the provider_type-is-required validation and tier hint preserved (frontend/src/views/environment-profiles/EnvironmentProfileForm.vue providerTypeOptions, frontend/src/__tests__/environment-profiles/EnvironmentProfileForm.spec.ts, backend/src/farna/core/runtime_provider/k8s.py, backend/src/farna/db/models/environment_profile.py)"
+            - "[x] The environment-profile create/edit form offers the kubernetes provider as a first-class option (FAR-1559): the provider select renders all three manually-creatable provider types — local_docker, e2b and kubernetes (labelled 'External Runner (Kubernetes)', locale views.EnvironmentProfileForm.kubernetes_external) — while `runner_docker` stays system-seeded and is deliberately NOT offered for manual creation (a `local` profile is offered as the OS-sandboxed 'Local Runner (OS sandbox)' option, FAR-3279, carrying a warning that states what the MXC OS sandbox isolates and what it does not); the form keeps driving the single provider_type vocabulary (backend PROVIDER_TYPES = {local_docker, e2b, local, runner_docker, kubernetes}, FAR-595), and the selection flows through the existing create/update contract with the provider_type-is-required validation and tier hint preserved (frontend/src/views/environment-profiles/EnvironmentProfileForm.vue providerTypeOptions, frontend/src/__tests__/environment-profiles/EnvironmentProfileForm.spec.ts, backend/src/farna/core/runtime_provider/k8s.py, backend/src/farna/db/models/environment_profile.py)"
             # Provider wall-clock capability (FAR-1359)
             - "[x] A profile carries a provider wall-clock capability (FAR-1359): max_node_seconds (default 3300, wire-bounded 60..604800) is persisted on the profile (migration 0338) and exposed read-only in the create/edit form (envprofile-form-max-node-seconds); the GraphValidator refuses a profile whose capability exceeds the run transport ceiling (ENV_PROFILE_WALL_CLOCK_EXCEEDS_RUN_CEILING) and refuses any sandbox_agent node whose timeout_seconds exceeds min(profile.max_node_seconds, saq_run_timeout) (SANDBOX_TIMEOUT_EXCEEDS_PROFILE_CAP), so a save can never bind a node budget the environment cannot honour; at dispatch the same effective cap is re-validated by validate_e2b_dispatch_timeout, replacing the E2B 3300-second provisioning default, while an unbound pipeline keeps that E2B default; a non-integer timeout_seconds still raises the existing SANDBOX_TIMEOUT_INVALID issue and is never compared against the cap (backend/src/farna/api/routes/environment_profiles.py, backend/src/farna/core/graph_validator/__init__.py, backend/src/farna/core/pipeline_engine/node_runner.py, backend/src/farna/core/bundled_runner/runner_dispatch.py, backend/src/farna/db/models/environment_profile.py, backend/src/farna/db/migrations/versions/0338_environment_profile_max_node_seconds.py, frontend/src/views/environment-profiles/EnvironmentProfileForm.vue; backend/tests/unit/graph_validator/test_environment_capabilities.py, backend/tests/unit/core/bundled_runner/test_dispatch_route.py, frontend/src/__tests__/environment-profiles/EnvironmentProfileForm.spec.ts)"
             # BYO agent image path + digest-pinning UX (FAR-1779, ADR 059)
@@ -8388,10 +8696,10 @@ features:
         status: covered
         behaviours:
             # Per-agent runner bindings (FAR-592 / D6)
-            - "[x] A per-agent runner binding injects one decrypted Model Backend credential field into the agent's runner env at provision time under a named EN var (agent_runner_bindings, org-scoped, UNIQUE per org+agent+target; RESTRICT FK blocks deleting a bound backend at the DB level while the CRUD pre-delete inventory reports 'in use by N agents')"
+            - "[x] A per-agent runner binding resolves one decrypted Model Backend credential field host-side at provision time, keyed by a named target env var and sealed into the per-run egress broker token — the job container receives only the opaque token, never the provider credential (agent_runner_bindings, org-scoped, UNIQUE per org+agent+target; RESTRICT FK blocks deleting a bound backend at the DB level while the CRUD pre-delete inventory reports 'in use by N agents')"
             - "[x] Save-time validation: target_env_var must match [A-Za-z_][A-Za-z0-9_]*, be unique per agent, and never target a Farna Control-reserved var (RESERVED_ENV_VARS + FARNA_CONTROL_/GIT_ prefixes, tested constant); source_field must be a known credential field of the referenced backend's provider; the backend must be visible to the org"
-            - "[x] Provision-time resolution: a fresh short-lived ModelBackendHub per dispatch resolves ONLY referenced backends, decrypts via the secrets backend and is explicitly disposed; precedence is profile secrets < runner bindings < node env_vars_extra (the node wins); every injected var is audit-logged without values"
-            - "[x] Tier applicability: bindings inject on container/workspace tiers; the Local (host-subprocess) provider refuses at provision time (typed sandbox.tier_refused error) unless the profile's config_json sets allow_runner_env_bindings; resolution failures map to the retryable sandbox.binding_resolution code (D6 rollback trigger)"
+            - "[x] Provision-time resolution: a fresh short-lived ModelBackendHub per dispatch resolves ONLY referenced backends, decrypts via the secrets backend, seals the credential into the per-run egress broker token and is explicitly disposed; the container receives only the broker token and audience, node env_vars_extra still merges last for non-provider variables, and any provider credential seeded into the container env fails closed; every resolution is audit-logged without values"
+            - "[x] Tier applicability: bindings resolve on container/workspace tiers (the credential stays host-side on the egress broker); the Local (host-subprocess) provider refuses at provision time (typed sandbox.tier_refused error) unless the profile's config_json sets allow_runner_env_bindings; script-mode sandboxes and target env vars without a mediated broker endpoint are refused with egress.broker_binding_unsupported; resolution failures map to the retryable sandbox.binding_resolution code (D6 rollback trigger)"
             - "[x] REST surface: GET/PUT/DELETE /api/v1/agents/{agent_id}/bindings bind create/update behind the model_backend.binding.manage permission with audit events (values never logged); library export carries name-based binding specs and import rebinds them by backend name"
             - "[x] Editor UI: the pipeline editor's sandbox-agent inspector shows repeatable binding rows with inline help and a Local-tier warning; the whole panel is UNMOUNTED while viewing a read-only historic version (bindings write the LIVE agent and show live rows — state the frozen view must not present); i18n keys under views.PipelineEditorView.runner_bindings_*"
             # Cross-team model-backend pin enforcement at graph save (FAR-1515, PRD §9.3)
@@ -8485,10 +8793,10 @@ features:
         behaviours:
             - "[x] Organization settings are configurable with team management and member roles"
             - "[x] Feature flags can be toggled per organisation"
-            - "[x] Org admins manage the low-sensitivity community feature flags for their own organisation through GET/PUT/DELETE /api/v1/admin/org/feature-flags[/{flag_name}] (org.feature_flags.manage, admin, non-delegable) and the Organisation feature flags card on /admin/org; the set is fail-closed (FeatureFlag.org_admin_settable defaults False, team-tier flags and mcp_human_linked_hitl_authority are refused, and the DB catalog preserves the code-level classification), writes persist to the org feature_overrides map, invalidate the flag cache and emit the existing feature_flag_override_set / feature_flag_override_cleared audit events, and every other flag remains system-administrator-only (backend/src/farna/api/routes/admin_org_feature_flags.py, backend/src/farna/core/feature_flags.py, frontend/src/views/AdminOrgSettingsView.vue)"
+            - "[x] Org admins manage the low-sensitivity community feature flags for their own organisation through GET/PUT/DELETE /api/v1/admin/org/feature-flags[/{flag_name}] (org.feature_flags.manage, admin, non-delegable) on the admin Features page at /admin/features (FAR-3346), reachable from the ADMINISTRATION sidebar row and replacing the old /admin/feature-flags page and the org-flags card on /admin/org (the legacy path redirects to /admin/features); the page lists one row per feature from GET /api/v1/plan with a state chip (On, Available, Off, Not on this instance, Not licensed), search and state filter, the revealed sidebar item, an adoption line ('Everyone is using the default' when the organisation has no override, otherwise 'Overridden for your organisation: <position>' matching the aggregate organisation position because per-user preferences do not exist yet), and a native three-option 'For your organisation' select (Off / Available / On) writing the three-position organisation override (no control renders when the licence, instance layer or org-settable set prevents it taking effect); a system-admin-only page-level Advanced settings disclosure (shared Disclosure primitive) holds the developer-mode toggle and the per-flag 'Available on this instance' instance kill switch calling PUT /api/v1/admin/feature-flags/{flag_name}/instance-availability, while the state chip keeps the 'Not on this instance' fact visible and a non-default hidden instance setting shows an 'Advanced set' marker while collapsed; the set is fail-closed (FeatureFlag.org_admin_settable defaults False, team-tier flags and mcp_human_linked_hitl_authority are refused, and the DB catalog preserves the code-level classification), writes persist to the org feature_overrides map, invalidate the flag cache and emit the existing feature_flag_override_set / feature_flag_override_cleared audit events, and every other flag remains system-administrator-only (backend/src/farna/api/routes/admin_org_feature_flags.py, backend/src/farna/core/feature_flags.py, frontend/src/views/AdminFeaturesView.vue)"
             - "[x] Org-level feature-flag override governance is auditable end to end: every set/clear/toggle of an org feature_overrides entry (PUT /api/v1/admin/feature-flags/{flag}, PUT/DELETE /{flag}/org-override) appends a tamper-evident audit event to the org chain (feature_flag_override_set / feature_flag_override_cleared, resource_type org, payload {flag_name, enabled}) — fail-open, so a broken audit append never rolls back the already-committed override (backend/src/farna/api/routes/admin_feature_flags.py, backend/tests/unit/api/test_admin_feature_flags.py)"
             - "[x] The org-settings UI ships at /admin/org: product-analytics (product-analytics-toggle) toggles render, the product-analytics error strip dismisses via shared ErrorAlert, and the page intentionally exposes no self-service organisation-delete affordance (FAR-2225: active-org deletion is refused 403 by every self-service route) — surface documented in the manifest elements inventory; backend admin-org endpoints drive it (docs/product-map/admin/org.md)"
-            - "[x] The /admin/org page is reachable on every plan (FAR-1269): the route carries an explicit [admin] role list and no required_entitlement (roles and the entitlement grant are enforced as separate guards), the Team-only sections (org info, data export, product analytics) stay behind the team_rbac FeatureGate disabled overlay, and three org-scoped cards render outside the gate so an unentitled admin can use them on any plan: the HITL review window, the human-linked MCP HITL authority, and the organisation feature flags"
+            - "[x] The /admin/org page is reachable on every plan (FAR-1269): the route carries an explicit [admin] role list and no required_entitlement (roles and the entitlement grant are enforced as separate guards), the Team-only sections (org info, data export, product analytics) stay behind the team_rbac FeatureGate disabled overlay, and two org-scoped cards render outside the gate so an unentitled admin can use them on any plan: the HITL review window and the human-linked MCP HITL authority (the organisation feature flags card was retired into the admin Features page by FAR-3346)"
             - "[x] The org-management flows ship on the real REST surfaces: self-service org profile read/rename + API-key regeneration are admin-gated unit coverage (api/routes/admin.py, tests/unit/api/test_admin.py — slug immutability and operator/viewer 403 pinned); member invites are BDD-executed (system_admin_users.feature); API-key create/revoke + non-admin 403 are BDD-executed (auth/api_keys.feature); viewer denial is BDD-executed at the org-context boundary (viewmodel_current.feature)"
     feat-air-gap:
         description: Read-only air-gap readiness report for the curated in-perimeter registry plus incompatible configured-instance counts
@@ -8562,15 +8870,20 @@ features:
         deferrals:
             - "In-product analytics export and scheduling administration is tracked under feat-product-analytics; a self-hosted analytics warehouse is feat-analytics scope"
     feat-assistant:
-        description: Modulo assistant configuration and skills
+        description: Modulo assistant chat, configuration and skills
         status: covered
         behaviours:
             - "[x] The assistant settings page configures providers, models, and system prompts"
             - "[x] Skills can be added, edited, and deleted with triggers"
-            - "[x] The /assistant page provides an AI assistant interface with analytics"
-            - "[x] Browser UI driving was removed in FAR-2232, and its configuration surface removed with it: the assistant advertises only the read-only get_manifest tool, and the admin assistant config carries no tool_permissions/permission_mode/allowed_page_patterns/allowed_selectors/nogo_*/auto_execute_threshold/rate-limit fields (AssistantConfig in core/assistant/config_service.py); the /admin/assistant page renders provider/model/prompt/guidance/access/context-source/skills sections only, with no Tool Permissions or Safety & Limits panel; migration 0340 deletes the leftover assistant_ui_driving feature-flag catalog row, and the obsolete en-US i18n keys are swept"
+            - "[x] The /assistant page provides a single-conversation chat interface with a New conversation action and analytics tool cards; no session tabs, conversation history drawer, skills or context-source management are rendered in the assistant chat UI"
+            - "[x] The assistant has no UI navigation or interaction tools: the stream advertises and dispatches MCP tool definitions only, and a model call for a removed navigation or browser-driving tool (get_manifest, navigate, go_back, get_url, click, fill, select, press, extract, wait) fails fast with an SSE error instead of executing. The admin assistant config carries no tool_permissions/permission_mode/allowed_page_patterns/allowed_selectors/nogo_*/auto_execute_threshold/rate-limit fields (AssistantConfig in core/assistant/config_service.py); the /admin/assistant page renders provider/model/prompt/guidance/access/context-source/skills sections only, with no Tool Permissions or Safety & Limits panel; migration 0340 deletes the leftover assistant_ui_driving feature-flag catalog row and the obsolete en-US i18n keys are swept"
             - "[x] Guidance tuning ships end to end: additional_guidance is a first-class field on the admin assistant config (AssistantConfig in core/assistant/config_service.py, GET/PUT /api/v1/admin/assistant/config in api/routes/admin_assistant.py) edited through the Additional Guidance textarea in the admin settings view and asserted on the PUT body in AdminAssistantView.spec.ts"
-            - "[x] Using the assistant needs the runner org role or higher (assistant.use): chat session create/rename/delete, message append, chat streaming and personal skill and context-source changes are refused with 403 for a viewer (including the read-only demo user) while reads stay open; the UI offers a viewer no assistant panel, launcher or Analyze button, shows /assistant as needing the runner role and /settings/assistant read-only, and the admin access list no longer offers viewer. The saved access list is not enforced by any route"
+            - "[x] Using the assistant needs the runner org role or higher (assistant.use): chat session create/rename/delete, message append, chat streaming and personal skill and context-source changes are refused with 403 for a viewer (including the read-only demo user) while reads stay open; the UI offers a viewer no assistant panel, launcher or Analyze button, shows /assistant as needing the runner role and /settings/assistant read-only, and the admin access list no longer offers viewer. The saved access list is not enforced by any route (enforcing the access list is FAR-3013 and is not duplicated here)"
+            - "[x] Assistant capability tiers are explicit and enforced system-wide (FAR-3443): disabled (no capabilities), chat_only (chat), ui_read (chat + ui_read) and full (chat + ui_read + edit) defined in backend/src/farna/core/feature_flags.py with an additive tier-to-capability map; the stored policy lives in system_config under assistant_capability_policy ({\"tier\": ...}) and the effective tier reads the plan context (FeatureFlagRegistry loads it during the DB catalog load; a read or parse failure fails closed to disabled). The assistant feature flag is forced inactive whenever the effective tier has no chat capability, so the plan payload agrees with the API gates"
+            - "[x] The Alpha hard-disable (HARD_DISABLED_FLAGS, FAR-2993) is preserved and documented: assistant remains hard-disabled and the system-wide policy defaults to disabled, so the assistant is unreachable in Alpha; NON_ORG_OVERRIDABLE_FLAGS is decoupled from HARD_DISABLED_FLAGS and keeps containing assistant so lifting the hard-disable can never open an org-override path; the documented lift procedure is remove assistant from HARD_DISABLED_FLAGS and DEFAULT_OFF_FLAGS, keep it in NON_ORG_OVERRIDABLE_FLAGS and let the stored policy tier (default disabled) be the switch"
+            - "[x] System administrators manage the capability tier on the admin Features page (/admin/features, AdminFeaturesView.vue) through GET and PUT /api/v1/admin/feature-flags/assistant-capability (system.config.manage): GET returns the stored tier, effective tier, hard_disabled flag, capabilities and the full server-driven tier catalogue; PUT validates the tier (422 for unknown), refuses a non-disabled tier with 409 while the Alpha hard-disable applies, persists the policy via SystemConfig update_config, invalidates every feature-flag cache and emits the assistant_capability_tier_updated audit event; the page shows the four plain-English tiers, disables the control while hard-disabled with an explanation, and reports loading, error and saved states"
+            - "[x] Capability tiers gate behaviour server-side: the assistant router and every feature-gated /me/assistant route require the chat capability (denials keep the 402 feature_required problem shape with instance assistant; higher capability denials answer 403 naming the capability and tier); below ui_read the model system prompt ignores page_context and navigation tools are excluded from the tools parameter and refused if emitted; below edit MCP tool definitions are omitted and emitted MCP tool calls are refused with a denied tool_call event; GET /api/v1/me/assistant/capabilities is authenticated-only (not feature-gated) and returns tier, enabled, capabilities, ui_read and edits, consumed by the useAssistantCapabilities() composable (canReadUi/canEdit)"
+            - "[x] System-wide model backend configuration: the admin assistant config carries an optional model_backend_id (validated as a UUID belonging to the caller's organisation on PUT, empty string clears it), the admin assistant view offers a System model backend select populated from the model-backends list, and session provider/model resolution prefers the configured backend before falling back to the first configured backend"
     feat-runs:
         description: Run execution, history, detail, and output diffs
         status: covered

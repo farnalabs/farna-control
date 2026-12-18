@@ -414,6 +414,7 @@ class _RecordingProvider(_EntrypointNeutralisedProvider):
         workspace_labels: dict[str, str],
         *,
         allow_root_user: bool = False,
+        egress_broker_enabled: bool = False,
     ) -> dict[str, Any]:
         self.network_modes.append(network_mode)
         return super()._build_container_config(
@@ -423,6 +424,7 @@ class _RecordingProvider(_EntrypointNeutralisedProvider):
             network_mode,
             workspace_labels,
             allow_root_user=allow_root_user,
+            egress_broker_enabled=egress_broker_enabled,
         )
 
 
@@ -472,7 +474,7 @@ async def test_live_sandbox_agent_llm_mode_runs_under_deny_all(runner_image: str
         },
         "timeout_seconds": 180,
     }
-    config = _build_sandbox_node_config(node_def, session_factory=None, single_sandbox_node=False)
+    config = _build_sandbox_node_config(node_def, session_factory=None)
     state = {
         "run_context": {"input": {"nonce": nonce, "prompt_marker": prompt_marker}},
         "_run_id": str(run_id),

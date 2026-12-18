@@ -1134,10 +1134,18 @@ jobs:
           enable-cache: true
 
       - name: Verify SBOM generation
+        env:
+          # Only a Windows-including release ships the native Windows
+          # components, so the SBOM records them only when the release opts in.
+          INCLUDE_WINDOWS: ${{ inputs.include_windows }}
         run: |
           # --no-sync/--no-build + an exact pin (S8541/S8544): no dependency
           # build scripts run and the one dependency is a verified version.
-          uv run --no-project --no-sync --no-build --with pyyaml==6.0.3 python backend/scripts/generate-sbom.py --output sbom.json
+          windows_arg=""
+          if [ "${INCLUDE_WINDOWS}" = "true" ]; then
+            windows_arg="--include-windows"
+          fi
+          uv run --no-project --no-sync --no-build --with pyyaml==6.0.3 python backend/scripts/generate-sbom.py --output sbom.json $windows_arg
           uv run --no-project --no-sync --no-build python - <<'PY'
           import json, sys
           with open("sbom.json", encoding="utf-8") as f:
@@ -3565,10 +3573,11 @@ jobs:
       # -----------------------------------------------------------------------
       # FAR-2829: the release flow never deploys the RC. control.farna.dev
       # tracks main, so an RC tag - an ancestor of main - would be a downgrade
-      # there, and the FAR-2659 startup guard correctly refuses it because main
-      # has already migrated the database past the RC's head. Validation does
-      # not need a deployment at all (FAR-2800): rc-validate boots the RC's own
-      # disposable stack and fuzzes that. deploy.yml still accepts
+      # there. Under ADR 072 the alignment guard no longer refuses an older
+      # image on a newer database: it reports the release skew (image behind
+      # the database) and the RC boots and serves without migrating. Validation
+      # does not need a deployment at all (FAR-2800): rc-validate boots the RC's
+      # own disposable stack and fuzzes that. deploy.yml still accepts
       # release_ref/release_sha so a human can deploy a release ref
       # deliberately, but nothing in this workflow invokes it.
       - name: Dispatch rc-validate
@@ -4382,8 +4391,11 @@ jobs:
     # outright in resume-artefacts (the cached set is Alpha Linux+macOS only),
     # so the builder must never run on a resume either.
     if: (inputs.mode == 'cut' || inputs.mode == 'recut') && inputs.include_windows && inputs.resume != true
+    # The payload workflow also calls the pinned MXC reusable build, whose
+    # attestation verification reads Actions run/attestation metadata.
     permissions:
       contents: read
+      actions: read
       id-token: write
       attestations: write
     uses: ./.github/workflows/windows-artifacts.yml
@@ -4400,11 +4412,14 @@ jobs:
     # FAR-2745 (M3): a resume never builds - see windows-native-artifacts.
     if: (inputs.mode == 'cut' || inputs.mode == 'recut') && inputs.include_windows && inputs.resume != true
     # The reusable workflow declares OIDC and attestation permissions for its
-    # non-dry-run signing/attestation jobs. Permissions cannot be elevated
+    # non-dry-run signing/attestation jobs, and actions: read for its
+    # native-artifacts-rehearsal job (which calls windows-artifacts.yml, whose
+    # mxc-build job reads actions). Permissions cannot be elevated
     # across a reusable-workflow boundary, so grant the caller the maximum
     # permissions the called workflow can request.
     permissions:
       contents: read
+      actions: read
       id-token: write
       attestations: write
     uses: ./.github/workflows/windows-installer.yml
@@ -4413,6 +4428,11 @@ jobs:
       rc_tag: ${{ needs.release.outputs.rc_tag }}
       ref: ${{ needs.release.outputs.rc_tag }}
       mode: ${{ inputs.mode }}
+      release_call: true
+      # FAR-3126: the installer build verifies the downloaded payload by this
+      # exact digest (and its build-provenance attestation) before staging it.
+      payload_sha256: ${{ needs.windows-native-artifacts.outputs.payload_sha256 }}
+
     secrets: inherit
 
 
@@ -4437,11 +4457,14 @@ jobs:
       fail-fast: false
       matrix:
         architecture: [arm64, x86_64]
-    # macOS currently declares only contents: read. The structural test derives
-    # this from the called workflow and forces a caller update if macOS ever
-    # adds an attest/OIDC job that requires a stronger permission.
+    # macOS now calls the reusable pinned MXC build (its own attestation job
+    # needs OIDC/attestations/actions reads); the structural test derives this
+    # ceiling from the called workflow and forces a caller update on drift.
     permissions:
       contents: read
+      actions: read
+      id-token: write
+      attestations: write
     uses: ./.github/workflows/macos-installer.yml
     with:
       version: ${{ inputs.version }}
@@ -4739,7 +4762,36 @@ jobs:
               # a single chunk regardless of how large the installers are.
               with path.open("rb") as handle:
                   return hashlib.file_digest(handle, "sha256").hexdigest()
+          # FAR-3126: when Windows is included, embed the installer provenance
+          # manifest (the attested payload digest, the payload manifest's native
+          # digests and the toolchain) in the signed release manifest. Verify the
+          # embedded installer digest against the signed exe's bytes so a release
+          # verifier can prove the installer matches the attested payload inputs.
+          manifest_extras = {}
+          if include_windows:
+              installer_name = f"farna-control-{version}-windows-amd64.exe"
+              windows_manifest_path = root / "windows-installer-manifest.json"
+              if not windows_manifest_path.is_file():
+                  raise SystemExit("include_windows=true but windows-installer-manifest.json is missing from the windows-installer artifact")
+              windows_manifest = json.loads(windows_manifest_path.read_text(encoding="utf-8"))
+              installer_entry = windows_manifest.get("installer") or {}
+              if installer_entry.get("filename") != installer_name:
+                  raise SystemExit(f"windows-installer-manifest.json names installer {installer_entry.get('filename')!r}, expected {installer_name!r}")
+              if installer_entry.get("sha256") != digest(root / installer_name):
+                  raise SystemExit("windows-installer-manifest.json installer sha256 does not match the signed Windows installer bytes")
+              payload_entry = windows_manifest.get("payload") or {}
+              if payload_entry.get("attestation_verified") is not True:
+                  raise SystemExit("windows-installer-manifest.json does not record a verified payload attestation")
+              payload_sha = payload_entry.get("sha256")
+              if not isinstance(payload_sha, str) or len(payload_sha) != 64:
+                  raise SystemExit("windows-installer-manifest.json carries no valid attested payload sha256")
+              if not isinstance(payload_entry.get("manifest"), dict):
+                  raise SystemExit("windows-installer-manifest.json carries no payload manifest digests/toolchain")
+              if windows_manifest.get("version") != version:
+                  raise SystemExit(f"windows-installer-manifest.json version {windows_manifest.get('version')!r} does not match release version {version!r}")
+              manifest_extras["windows_provenance"] = windows_manifest
           body = m.build_release_manifest(release=f"bundle-v{version}", platform="multi-platform", generated_at=os.environ["SOURCE_COMMIT"], components=components, artifacts=[{"name": n, "sha256": digest(root / n), "version": version} for n in names])
+          body.update(manifest_extras)
           payload = json.dumps(body, indent=2, sort_keys=True).encode()
           signing_key = os.environ["MANIFEST_SIGNING_KEY"]
           if len(signing_key) != 64:
@@ -7168,7 +7220,16 @@ jobs:
       - name: Generate the CycloneDX SBOM
         # --no-sync/--no-build + an exact pin (S8541/S8544): no dependency
         # build scripts run and the one dependency is a verified version.
-        run: uv run --no-project --no-sync --no-build --with pyyaml==6.0.3 python backend/scripts/generate-sbom.py --output sbom.json
+        env:
+          # FAR-3126: native Windows payload components appear in the SBOM only
+          # when the release includes Windows.
+          INCLUDE_WINDOWS: ${{ inputs.include_windows }}
+        run: |
+          windows_arg=""
+          if [ "${INCLUDE_WINDOWS}" = "true" ]; then
+            windows_arg="--include-windows"
+          fi
+          uv run --no-project --no-sync --no-build --with pyyaml==6.0.3 python backend/scripts/generate-sbom.py --output sbom.json $windows_arg
 
       - name: Verify the SBOM is valid CycloneDX
         shell: bash

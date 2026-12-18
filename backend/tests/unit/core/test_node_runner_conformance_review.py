@@ -26,6 +26,7 @@ import pytest
 
 import farna.core.pipeline_engine.node_runner as nr
 from farna.core.guardrails.conformance import ConformanceRecheckResult
+from farna.core.pipeline_engine.sandbox_agent import entrypoint as sandbox_entrypoint
 
 _ORG_ID = uuid.uuid4()
 _PIPE_ID = uuid.uuid4()
@@ -74,7 +75,7 @@ def _set_ctx(
         claimed_guardrails,
         claims_load_failed,
     )
-    monkeypatch.setattr(nr, "get_conformance_ctx", lambda: ctx)
+    monkeypatch.setattr(sandbox_entrypoint, "get_conformance_ctx", lambda: ctx)
 
 
 def _patch_check_node_start(monkeypatch: pytest.MonkeyPatch, result: ConformanceRecheckResult | None) -> AsyncMock:
@@ -89,13 +90,13 @@ def _patch_check_node_start(monkeypatch: pytest.MonkeyPatch, result: Conformance
 
 def _patch_audit(monkeypatch: pytest.MonkeyPatch) -> AsyncMock:
     audit = AsyncMock()
-    monkeypatch.setattr(nr, "_append_conformance_audit", audit)
+    monkeypatch.setattr(sandbox_entrypoint, "_append_conformance_audit", audit)
     return audit
 
 
 def _patch_interrupt(monkeypatch: pytest.MonkeyPatch) -> MagicMock:
     interrupt = MagicMock()
-    monkeypatch.setattr(nr, "interrupt", interrupt)
+    monkeypatch.setattr(sandbox_entrypoint, "interrupt", interrupt)
     return interrupt
 
 
@@ -106,7 +107,7 @@ def _patch_interrupt(monkeypatch: pytest.MonkeyPatch) -> MagicMock:
 
 async def test_gate_no_ctx_fast_path(monkeypatch: pytest.MonkeyPatch):
     """No run-scoped conformance ctx -> continue without touching anything."""
-    monkeypatch.setattr(nr, "get_conformance_ctx", lambda: None)
+    monkeypatch.setattr(sandbox_entrypoint, "get_conformance_ctx", lambda: None)
     check = _patch_check_node_start(monkeypatch, None)
     audit = _patch_audit(monkeypatch)
     interrupt = _patch_interrupt(monkeypatch)
@@ -326,7 +327,7 @@ async def test_gate_resume_second_foreign_replay_reinterrupts_keeps_waiting(monk
             _GraphInterruptError(),  # 2nd interrupt: the graph pauses again
         ]
     )
-    monkeypatch.setattr(nr, "interrupt", interrupt)
+    monkeypatch.setattr(sandbox_entrypoint, "interrupt", interrupt)
     state = {
         "_conformance_blocked_node": _NODE_ID,
         "_conformance_blocked_gate": "guardrail_conformance_g_block",

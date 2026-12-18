@@ -10,13 +10,13 @@ import logging
 import uuid
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 from typing import Any, Literal, TypedDict, Unpack
 
 from fastapi import HTTPException, status
 from sqlalchemy import ColumnElement, Connection, delete, func, select, text, update
-from sqlalchemy.exc import InvalidRequestError, ProgrammingError
+from sqlalchemy.exc import IntegrityError, InvalidRequestError, ProgrammingError
 from sqlalchemy.ext.asyncio import (
     AsyncConnection,
     AsyncEngine,
@@ -85,6 +85,11 @@ def validate_max_concurrent_runs(value: int) -> int:
     return value
 
 
+# FAR-3291: how long a client-supplied ``Idempotency-Key`` on
+# POST /api/v1/pipelines replays the original create. An entry older than this
+# does not replay; the route clears the expired key on the old row before
+# creating the new pipeline.
+PIPELINE_CREATE_IDEMPOTENCY_TTL = timedelta(hours=24)
 # FAR-1182: ``pipelines.circuit_breaker_threshold`` is Numeric(14, 6) with a
 # ``> 0`` CHECK (migration 0186). NULL = breaker disabled.
 CIRCUIT_BREAKER_THRESHOLD_MAX = Decimal("99999999.999999")
@@ -303,6 +308,7 @@ async def create_pipeline(
     org_id: uuid.UUID,
     name: str,
     account_id: uuid.UUID,
+    idempotency_key: str | None = None,
     **options: Unpack[CreatePipelineOptions],
 ) -> Pipeline:
     unexpected = set(options) - set(CreatePipelineOptions.__annotations__)
@@ -374,6 +380,7 @@ async def create_pipeline(
         stale_run_timeout_minutes=stale_run_timeout_minutes,
         folder_id=folder_id,
         circuit_breaker_threshold=threshold,
+        idempotency_key=idempotency_key,
     )
     session.add(pipeline)
     await session.flush()
@@ -416,6 +423,110 @@ async def create_pipeline(
                 request_id=request_id,
             )
     return pipeline
+
+
+async def create_pipeline_idempotent(
+    session: AsyncSession,
+    *,
+    org_id: uuid.UUID,
+    name: str,
+    account_id: uuid.UUID,
+    idempotency_key: str | None = None,
+    **options: Unpack[CreatePipelineOptions],
+) -> tuple[Pipeline, bool]:
+    """Create a pipeline, or replay the original for a repeated idempotency key.
+
+    Returns ``(pipeline, replayed)``. With no key this is a plain
+    :func:`create_pipeline` (``replayed=False``). With a key:
+
+    1. Look up the organisation's live pipeline carrying the key. A live entry
+       (age <= ``PIPELINE_CREATE_IDEMPOTENCY_TTL``) is returned with
+       ``replayed=True``; an expired entry is not replayed and its key is
+       cleared so the new create can claim it.
+    2. The insert runs in a savepoint. On ANY ``IntegrityError`` the idempotency
+       winner is re-read FIRST: a same-key retry can violate the
+       ``uq_pipelines_org_name`` unique index before
+       ``uq_pipelines_idempotency`` (it sends the same body), so an existing
+       holder means the caller lost the race and must get the replay, not a
+       name-conflict error. Only when no holder exists is the original error
+       re-raised for the route's name-conflict / generic-409 mapping.
+
+    Mirrors ``SystemMapRepository.create_admission_attempt``: lookup, then a
+    savepoint insert whose ``IntegrityError`` re-reads the winner.
+    """
+    if idempotency_key is not None:
+        existing = await get_pipeline_by_idempotency_key(
+            session,
+            org_id=org_id,
+            idempotency_key=idempotency_key,
+        )
+        if existing is not None:
+            if not pipeline_idempotency_entry_expired(existing):
+                return existing, True
+            await clear_pipeline_idempotency_key(session, existing)
+    try:
+        async with session.begin_nested():
+            pipeline = await create_pipeline(
+                session,
+                org_id=org_id,
+                name=name,
+                account_id=account_id,
+                idempotency_key=idempotency_key,
+                **options,
+            )
+    except IntegrityError:
+        if idempotency_key is not None:
+            winner = await get_pipeline_by_idempotency_key(
+                session,
+                org_id=org_id,
+                idempotency_key=idempotency_key,
+            )
+            if winner is not None:
+                return winner, True
+        raise
+    return pipeline, False
+
+
+async def get_pipeline_by_idempotency_key(
+    session: AsyncSession,
+    *,
+    org_id: uuid.UUID,
+    idempotency_key: str,
+) -> Pipeline | None:
+    """Return the live pipeline carrying *idempotency_key* in *org_id*, or None.
+
+    FAR-3291: the replay lookup for ``POST /api/v1/pipelines``. Scoped to the
+    organisation and restricted to live (not soft-deleted) rows - the exact
+    predicate of the ``uq_pipelines_idempotency`` partial unique index
+    (``organisation_id, idempotency_key WHERE idempotency_key IS NOT NULL AND
+    deleted_at IS NULL``), so lookup and index agree on which rows hold a key.
+    """
+    stmt = select(Pipeline).where(
+        Pipeline.organisation_id == org_id,
+        Pipeline.idempotency_key == idempotency_key,
+        Pipeline.deleted_at.is_(None),
+    )
+    result = await session.execute(stmt)
+    return result.scalar_one_or_none()
+
+
+def pipeline_idempotency_entry_expired(pipeline: Pipeline) -> bool:
+    """True when *pipeline*'s create is older than the replay TTL.
+
+    The boundary is strict ``>``: a row created exactly at the TTL still
+    replays. ``created_at`` is a non-null timestamp column; a naive value
+    (SQLite strips tzinfo on read) is interpreted as UTC.
+    """
+    created_at = pipeline.created_at
+    if created_at.tzinfo is None:
+        created_at = created_at.replace(tzinfo=UTC)
+    return datetime.now(UTC) - created_at > PIPELINE_CREATE_IDEMPOTENCY_TTL
+
+
+async def clear_pipeline_idempotency_key(session: AsyncSession, pipeline: Pipeline) -> None:
+    """Release an expired idempotency key so a fresh create can claim it."""
+    pipeline.idempotency_key = None
+    await session.flush()
 
 
 async def get_pipeline(
@@ -763,7 +874,7 @@ async def soft_delete_pipeline(
     stmt = update(Pipeline).where(Pipeline.id == pipeline_id, Pipeline.deleted_at.is_(None))
     if organisation_id is not None:
         stmt = stmt.where(Pipeline.organisation_id == organisation_id)
-    result = await session.execute(stmt.values(deleted_at=func.now(), deleted_by=deleted_by).returning(Pipeline))
+    result = await session.execute(stmt.values(deleted_at=func.now(), deleted_by=deleted_by, idempotency_key=None).returning(Pipeline))
     await session.flush()
     return result.scalar_one_or_none()
 

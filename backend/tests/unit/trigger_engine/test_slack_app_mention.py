@@ -21,6 +21,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 from cryptography.fernet import Fernet
 
+from farna.composition_root.selection import EXECUTION_ENVIRONMENT_SLOT_REQUIREMENT
 from farna.core.trigger_engine.slack_app_mention import (
     DuplicateWebhookError,
     SlackAppMentionParseError,
@@ -36,6 +37,7 @@ from farna.core.trigger_engine.slack_app_mention import (
     verify_slack_signature,
     verify_slack_timestamp,
 )
+from farna.ports import UnboundSlotError
 from tests.unit.api.mock_session import configure_mock_session
 
 _ORG = uuid.UUID("00000000-0000-0000-0000-000000000001")
@@ -373,6 +375,34 @@ async def test_handle_app_mention_success() -> None:
     assert te.validation_result == "accepted"
     assert input_payload["event_id"] == _EVENT_ID
     assert input_payload["channel"] == "C12345"
+
+
+async def test_handle_app_mention_create_run_unbound_slot_propagates() -> None:
+    trigger = _make_trigger()
+    session = _make_session(trigger=trigger)
+    payload = _app_mention_payload()
+    body = _body(payload)
+    ts = str(int(time.time()))
+    sig = _slack_sig(body, _SIGNING_SECRET, ts)
+    error = UnboundSlotError(EXECUTION_ENVIRONMENT_SLOT_REQUIREMENT, cause="no provider")
+
+    with (
+        patch("farna.core.trigger_engine.slack_app_mention.create_run", new_callable=AsyncMock, side_effect=error),
+        pytest.raises(UnboundSlotError) as exc_info,
+    ):
+        await handle_app_mention(
+            session,
+            trigger_id=trigger.id,
+            org_id=_ORG,
+            raw_body=body,
+            raw_payload=payload,
+            slack_signature=sig,
+            slack_timestamp=ts,
+            snapshot_id=_SNAP,
+        )
+
+    assert exc_info.value.slot == EXECUTION_ENVIRONMENT_SLOT_REQUIREMENT.slot
+    assert exc_info.value.requirement == EXECUTION_ENVIRONMENT_SLOT_REQUIREMENT.requirement
 
 
 async def test_handle_app_mention_applies_payload_mapping() -> None:

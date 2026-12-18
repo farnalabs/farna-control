@@ -179,9 +179,15 @@ backend/src/farna/core/pipeline_engine/git_content.py	3
 backend/src/farna/core/pipeline_engine/idempotency.py	1
 backend/src/farna/core/pipeline_engine/modulo_saver.py	12
 backend/src/farna/core/pipeline_engine/node_markers.py	1
-backend/src/farna/core/pipeline_engine/node_runner.py	50
+backend/src/farna/core/pipeline_engine/node_runner.py	11
+backend/src/farna/core/pipeline_engine/node_sandbox_commands.py	3
 backend/src/farna/core/pipeline_engine/recovery.py	3
 backend/src/farna/core/pipeline_engine/retry_policy.py	2
+backend/src/farna/core/pipeline_engine/sandbox_agent/dispatch.py	4
+backend/src/farna/core/pipeline_engine/sandbox_agent/execution.py	8
+backend/src/farna/core/pipeline_engine/sandbox_agent/entrypoint.py	5
+backend/src/farna/core/pipeline_engine/sandbox_agent/interpretation.py	2
+backend/src/farna/core/pipeline_engine/sandbox_agent/provisioning.py	2
 backend/src/farna/core/pipeline_engine/sandbox_policy.py	35
 backend/src/farna/core/pipeline_engine/workspace_input_credentials.py	24
 backend/src/farna/core/pipeline_execution.py	1
@@ -637,9 +643,6 @@ backend/tests/unit/scripts/test_install_per_user_far3121.py	2
 backend/tests/unit/scripts/test_install_support_block.py	1
 backend/tests/unit/scripts/test_install_unreadable_cwd.py	6
 backend/tests/unit/scripts/test_linux_deb_contract.py	3
-# The eligibility-gate unit test pins the real ``modulo-cannot-fix`` hold-label
-# literal (an internal repo label, not brand copy), mirroring the source entry.
-backend/tests/unit/scripts/test_merge_train_eligibility.py	1
 backend/tests/unit/scripts/test_pr_review_set_pr_details.py	2
 backend/tests/unit/scripts/test_restore.py	13
 backend/tests/unit/scripts/test_run_prepush_gated_check.py	2
@@ -1047,3 +1050,14 @@ backend/tests/docker/test_two_runners_capacity_e2e.py	1
 # RFC 9457 internal problem-type namespace pinned on the wire (the same frozen
 # `urn:problem:modulo:*` namespace as FAR-2992), not brand copy.
 backend/tests/unit/scim/test_scim_media_and_errors.py	1
+
+# Added by FAR-3370 (core adapter boundary): the boundary architecture test pins
+# the frozen import-linter contract name `core-does-not-import-modulo-cloud`
+# (declared in backend/.importlinter and already baselined there) - an internal
+# identifier, not brand copy. Count frozen at the one occurrence in that test.
+backend/tests/architecture/test_core_adapter_boundary.py	1
+
+# Added for the five-layer flag-model composition test: `urn:problem:modulo:`
+# is the RFC 9457 internal problem-type namespace pinned on the wire (the same
+# frozen `urn:problem:modulo:*` namespace as FAR-2992), not brand copy.
+backend/tests/integration/test_flag_model_composition.py	1

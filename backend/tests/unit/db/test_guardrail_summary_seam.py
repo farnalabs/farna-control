@@ -16,7 +16,7 @@ from datetime import UTC, datetime
 from typing import Any, cast
 
 import pytest
-from sqlalchemy import Table, select
+from sqlalchemy import Table, delete, select
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker, create_async_engine
 
 from farna.core import guardrails as guardrails_module
@@ -34,6 +34,7 @@ from farna.db.models.environment_profile import EnvironmentProfile
 from farna.db.models.eval import Eval
 from farna.db.models.eval_result import EvalResult
 from farna.db.models.journey import Journey
+from farna.db.models.observation_capture import ObservationCapture
 from farna.db.models.organisation import Organisation
 from farna.db.models.pipeline import Pipeline
 from farna.db.models.pipeline_snapshot import PipelineSnapshot
@@ -64,6 +65,7 @@ _TABLES: list[Table] = cast(
         EnvironmentProfile.__table__,
         RunNodeOutput.__table__,
         SystemConfig.__table__,
+        ObservationCapture.__table__,
     ],
 )
 
@@ -86,9 +88,28 @@ async def session(engine: AsyncEngine) -> AsyncGenerator[AsyncSession, None]:
 
 
 async def _seed(session: AsyncSession) -> None:
+    from tests.helpers.run_binding import seed_bound_local_profile
+
     session.add(Organisation(id=_ORG, name="test org", slug="test-org"))
     session.add(Account(id=_ACCOUNT, email="admin@example.com", display_name="admin"))
     session.add(Pipeline(id=_PIPELINE, organisation_id=_ORG, name="pipeline", account_id=_ACCOUNT, visibility="org"))
+    await session.flush()
+    profile_id = await seed_bound_local_profile(session, org_id=_ORG, account_id=_ACCOUNT)
+    session.add(
+        PipelineSnapshot(
+            id=_SNAPSHOT,
+            organisation_id=_ORG,
+            pipeline_id=_PIPELINE,
+            snapshot_version=1,
+            graph_json={"nodes": [], "edges": []},
+            connector_bindings_json=[],
+            schema_pins_json=[],
+            prompt_pins_json=[],
+            model_backend_pins_json=[],
+            run_context_defaults={},
+            environment_profile_id=profile_id,
+        )
+    )
     await session.flush()
 
 
@@ -151,6 +172,10 @@ async def _seed_snapshot_with_pins(
         stored_fingerprint = fingerprint_guardrail_pins([serialize_guardrail_pin(d) for d in guardrail_defs])
     else:
         stored_fingerprint = fingerprint if fingerprint is not None else fingerprint_guardrail_pins(pins)
+    from tests.helpers.run_binding import seed_bound_local_profile
+
+    await session.execute(delete(PipelineSnapshot).where(PipelineSnapshot.id == _SNAPSHOT))
+    profile_id = await seed_bound_local_profile(session, org_id=_ORG, account_id=_ACCOUNT)
     session.add(
         PipelineSnapshot(
             id=_SNAPSHOT,
@@ -165,6 +190,7 @@ async def _seed_snapshot_with_pins(
             guardrail_pins_json=pins,
             guardrail_pins_fingerprint=stored_fingerprint,
             run_context_defaults={},
+            environment_profile_id=profile_id,
         )
     )
     await session.flush()

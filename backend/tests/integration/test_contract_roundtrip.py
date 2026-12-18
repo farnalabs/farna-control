@@ -157,7 +157,31 @@ _MINIMAL_GRAPH_NODES = [
 SAMPLED_ROUTES: tuple[dict[str, Any], ...] = (
     {"path": "/api/v1/me", "method": "get", "operation_id": "me_api_v1_me_get"},
     {"path": "/api/v1/auth/me", "method": "get", "operation_id": "me_api_v1_auth_me_get"},
+    {
+        # FAR-3135 added the deferred-admission population to ``deployment_info``.
+        # The endpoint is public and answers 200 on a fresh deployment.
+        "path": "/api/v1/deployment",
+        "method": "get",
+        "operation_id": "deployment_info_api_v1_deployment_get",
+    },
     {"path": "/api/v1/me/settings", "method": "get", "operation_id": "get_user_settings_api_v1_me_settings_get"},
+    {
+        # The caller's own sidebar feature-visibility preferences: a fresh
+        # account has none, so the live read is the empty map.
+        "path": "/api/v1/me/feature-visibility",
+        "method": "get",
+        "operation_id": "get_feature_visibility_api_v1_me_feature_visibility_get",
+    },
+    {
+        # The write sample sets one preference on the fresh write_org account
+        # and echoes the stored map.
+        "path": "/api/v1/me/feature-visibility/{flag_name}",
+        "request_path": "/api/v1/me/feature-visibility/webhook_notification_log",
+        "method": "put",
+        "operation_id": "update_feature_visibility_api_v1_me_feature_visibility__flag_name__put",
+        "request_json": {"value": "hide"},
+        "expected_status": 200,
+    },
     {
         # FAR-3283 added ``get_first_run_readiness``. A fresh org answers 200
         # with an honest not-ready readiness body, so the live case needs no
@@ -165,6 +189,21 @@ SAMPLED_ROUTES: tuple[dict[str, Any], ...] = (
         "path": "/api/v1/onboarding/first-run",
         "method": "get",
         "operation_id": "get_first_run_readiness_api_v1_onboarding_first_run_get",
+    },
+    {
+        # FAR-3284 made the status read resolve the caller's own dismissal.
+        # A fresh org answers 200 with the six-action checklist.
+        "path": "/api/v1/onboarding/status",
+        "method": "get",
+        "operation_id": "get_onboarding_status_api_v1_onboarding_status_get",
+    },
+    {
+        # FAR-3284 made dismissal a per-account record. The write sample's
+        # fresh org takes the dismissal and returns ``dismissed: true``.
+        "path": "/api/v1/onboarding/dismiss",
+        "method": "post",
+        "operation_id": "dismiss_onboarding_api_v1_onboarding_dismiss_post",
+        "no_request_body": True,
     },
     {
         "path": "/api/v1/admin/audit/evidence-pack",
@@ -415,6 +454,24 @@ CONTRACT_SAMPLED_ROUTES: tuple[dict[str, str], ...] = (
         "operation_id": "issue_license_api_v1_admin_license_issue_post",
     },
     {
+        "path": "/api/v1/api-keys/{key_id}",
+        "method": "put",
+        "operation_id": "update_api_key_endpoint_api_v1_api_keys__key_id__put",
+    },
+    {
+        "path": "/api/v1/api-keys/{key_id}",
+        "method": "delete",
+        "operation_id": "revoke_api_key_endpoint_api_v1_api_keys__key_id__delete",
+    },
+    {
+        # FAR-3418 added the privileged rotation permission to the status route.
+        # A live call requires the system-admin permission setup, so pin its
+        # response wire shape deterministically.
+        "path": "/api/v1/admin/rotation/status",
+        "method": "get",
+        "operation_id": "rotation_status_api_v1_admin_rotation_status_get",
+    },
+    {
         "path": "/api/v1/lifecycle-maps/{lifecycle_map_id}/journeys/self-report",
         "method": "post",
         "operation_id": "self_report_journeys_endpoint_api_v1_lifecycle_maps__lifecycle_map_id__journeys_self_report_post",
@@ -480,6 +537,16 @@ CONTRACT_SAMPLED_ROUTES: tuple[dict[str, str], ...] = (
         "path": "/api/v1/triggers/{trigger_id}/test",
         "method": "post",
         "operation_id": "test_trigger_api_v1_triggers__trigger_id__test_post",
+    },
+    {
+        "path": "/api/v1/triggers/{trigger_id}/slack",
+        "method": "post",
+        "operation_id": "receive_slack_event_api_v1_triggers__trigger_id__slack_post",
+    },
+    {
+        "path": "/api/v1/triggers/{trigger_id}/webhook/replay/{event_id}",
+        "method": "post",
+        "operation_id": "replay_webhook_api_v1_triggers__trigger_id__webhook_replay__event_id__post",
     },
     {
         # FAR-2800 changed ``get_system_map_overview_endpoint`` (a 400 -> 422
@@ -718,6 +785,49 @@ CONTRACT_SAMPLED_ROUTES: tuple[dict[str, str], ...] = (
         "path": "/api/v1/me/assistant/context-sources/{source_key}",
         "method": "put",
         "operation_id": "set_user_context_source_api_v1_me_assistant_context_sources__source_key__put",
+    },
+    {
+        # FAR-3443 added the system model backend binding to the assistant
+        # configuration. A live call needs a system-admin principal and seeded
+        # org config, so the success wire shape is pinned deterministically
+        # against ``AssistantConfigResponse``.
+        "path": "/api/v1/admin/assistant/config",
+        "method": "get",
+        "operation_id": "get_assistant_config_api_v1_admin_assistant_config_get",
+    },
+    {
+        # Same FAR-3443 binding on the admin config write route.
+        "path": "/api/v1/admin/assistant/config",
+        "method": "put",
+        "operation_id": "update_assistant_config_api_v1_admin_assistant_config_put",
+    },
+    {
+        # FAR-3443 added the system-wide assistant capability tier policy.
+        "path": "/api/v1/admin/feature-flags/assistant-capability",
+        "method": "get",
+        "operation_id": "get_assistant_capability_api_v1_admin_feature_flags_assistant_capability_get",
+    },
+    {
+        # Same FAR-3443 policy on the write route.
+        "path": "/api/v1/admin/feature-flags/assistant-capability",
+        "method": "put",
+        "operation_id": "set_assistant_capability_api_v1_admin_feature_flags_assistant_capability_put",
+    },
+    {
+        # FAR-3443 added the client-facing effective capability read.
+        "path": "/api/v1/me/assistant/capabilities",
+        "method": "get",
+        "operation_id": "get_assistant_capabilities_api_v1_me_assistant_capabilities_get",
+    },
+    {
+        # FAR-3443 resolved the capability tier inside ``stream_chat`` and
+        # FAR-3440 removed the UI navigation tooling and the
+        # ``exclude_navigation_tools`` request flag. A live call needs a seeded
+        # owned session and the fake stream model, so the response is pinned
+        # deterministically here.
+        "path": "/api/v1/assistant/sessions/{session_id}/stream",
+        "method": "post",
+        "operation_id": "stream_chat_api_v1_assistant_sessions__session_id__stream_post",
     },
     {
         # FAR-3038 added the first-run setup status read. It is DB-backed (the
@@ -1158,9 +1268,31 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
         "features": ["team"],
         "org_id": "00000000-0000-0000-0000-000000000001",
     },
+    # FAR-3418 added the privileged rotation permission to ``rotation_status``;
+    # its 200 body is ``RotationStatusResponse``. Pinned deterministically here.
+    "/api/v1/admin/rotation/status": {
+        "rotation_in_progress": False,
+        "last_rotation_result": None,
+    },
     # FAR-3149 ``set_deployment_drain`` returns an inline ``{active}`` object;
     # the contract-only sample pins that shape.
     "/api/v1/deployment/drain": {"active": False},
+    # FAR-3135 ``deployment_info`` returns an inline free-form object carrying
+    # the deferred-admission population alongside the build metadata.
+    "/api/v1/deployment": {
+        "version": "1.0.0",
+        "uptime_seconds": 0,
+        "started_at": "2026-01-02T03:04:05+00:00",
+        "python_version": "3.12.0",
+        "environment": "development",
+        "git_sha": "",
+        "git_commit_timestamp": "",
+        "build_timestamp": "",
+        "active_sandbox_runs": 0,
+        "deferred_admission_runs": 0,
+        "deferred_admission_oldest_at": None,
+        "deployment_drain": False,
+    },
     # FAR-3038 first-run setup: the status read's two booleans, and the 201
     # body first-admin creation returns (both deterministic-only samples).
     "/api/v1/setup/status": {"requires_setup": True, "setup_allowed": True},
@@ -1173,6 +1305,8 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
     # every required wire key; a created pipeline has no graph yet and the two
     # node conversions return the graph they just rewrote, so empty lists are
     # the honest minimal ``PipelineGraphResponse``.
+    "/api/v1/triggers/{trigger_id}/slack": {"run_id": "00000000-0000-0000-0000-000000000030", "status": "accepted"},
+    "/api/v1/triggers/{trigger_id}/webhook/replay/{event_id}": {"run_id": "00000000-0000-0000-0000-000000000030", "status": "accepted"},
     "/api/v1/pipelines": {
         "id": "00000000-0000-0000-0000-000000000030",
         "organisation_id": "00000000-0000-0000-0000-000000000001",
@@ -1238,6 +1372,30 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
         "dismissed": False,
         "should_show": True,
     },
+    # FAR-3284 ``get_onboarding_status`` returns the six-action checklist and
+    # the caller's own dismissal state.
+    "/api/v1/onboarding/status": {
+        "is_first_run": True,
+        "progress_pct": 16.7,
+        "completed_actions": ["login"],
+        "skipped_actions": [],
+        "dismissed": False,
+        "actions": [
+            {
+                "id": "login",
+                "title": "Log in",
+                "description": "Authenticate to access the platform.",
+                "order": 1,
+                "icon": "log-in",
+                "route": "/login",
+                "completed": True,
+                "skipped": False,
+                "auto_check": True,
+            },
+        ],
+    },
+    # FAR-3284 ``dismiss_onboarding`` returns the caller's dismissal flag.
+    "/api/v1/onboarding/dismiss": {"dismissed": True},
     "/api/v1/me": {
         "user": {"username": "someone"},
         "org": {"org_id": "00000000-0000-0000-0000-000000000001", "org_name": "Org", "settings": {}},
@@ -1248,6 +1406,8 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
         "is_system_admin": False,
         "must_change_password": False,
     },
+    "/api/v1/me/feature-visibility": {"preferences": {}},
+    "/api/v1/me/feature-visibility/{flag_name}": {"preferences": {"webhook_notification_log": "hide"}},
     "/api/v1/auth/me": {
         "id": "00000000-0000-0000-0000-000000000003",
         "email": "someone@example.com",
@@ -1539,6 +1699,17 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
         },
         "verified": True,
         "integrity_ok": True,
+    },
+    "/api/v1/api-keys/{key_id}": {
+        "id": "00000000-0000-0000-0000-000000000021",
+        "name": "Contract Roundtrip API Key",
+        "role": "operator",
+        "team_id": None,
+        "expires_at": None,
+    },
+    "delete /api/v1/api-keys/{key_id}": {
+        "id": "00000000-0000-0000-0000-000000000021",
+        "revoked": True,
     },
     "/api/v1/environment-profiles": {
         "id": "00000000-0000-0000-0000-000000000020",
@@ -2073,6 +2244,64 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
             "is_overridden": True,
         }
     ],
+    # FAR-3443 assistant capability and model backend configuration samples.
+    "/api/v1/admin/assistant/config": {
+        "system_prompt": "You are Assistant.",
+        "additional_guidance": None,
+        "access_list": {"user_ids": [], "team_ids": [], "org_roles": ["admin"]},
+        "default_provider": "anthropic",
+        "default_model": "claude-sonnet-4-20250514",
+        "default_context_window": 200000,
+        "allowed_providers": ["anthropic"],
+        "allowed_models": ["claude-sonnet-4-20250514"],
+        "model_backend_id": None,
+    },
+    "put /api/v1/admin/assistant/config": {
+        "system_prompt": "You are Assistant.",
+        "additional_guidance": None,
+        "access_list": {"user_ids": [], "team_ids": [], "org_roles": ["admin"]},
+        "default_provider": "anthropic",
+        "default_model": "claude-sonnet-4-20250514",
+        "default_context_window": 200000,
+        "allowed_providers": ["anthropic"],
+        "allowed_models": ["claude-sonnet-4-20250514"],
+        "model_backend_id": None,
+    },
+    "/api/v1/admin/feature-flags/assistant-capability": {
+        "stored_tier": "disabled",
+        "effective_tier": "disabled",
+        "hard_disabled": True,
+        "capabilities": [],
+        "tiers": [
+            {"value": "disabled", "capabilities": []},
+            {"value": "chat_only", "capabilities": ["chat"]},
+            {"value": "ui_read", "capabilities": ["chat", "ui_read"]},
+            {"value": "full", "capabilities": ["chat", "ui_read", "edit"]},
+        ],
+    },
+    "put /api/v1/admin/feature-flags/assistant-capability": {
+        "stored_tier": "disabled",
+        "effective_tier": "disabled",
+        "hard_disabled": True,
+        "capabilities": [],
+        "tiers": [
+            {"value": "disabled", "capabilities": []},
+            {"value": "chat_only", "capabilities": ["chat"]},
+            {"value": "ui_read", "capabilities": ["chat", "ui_read"]},
+            {"value": "full", "capabilities": ["chat", "ui_read", "edit"]},
+        ],
+    },
+    "/api/v1/me/assistant/capabilities": {
+        "tier": "disabled",
+        "enabled": False,
+        "capabilities": [],
+        "ui_read": False,
+        "edits": False,
+    },
+    "/api/v1/assistant/sessions/{session_id}/stream": {
+        "event": "done",
+        "data": {"message_id": "00000000-0000-0000-0000-0000000000f1"},
+    },
     # The FERNET_KEY canonicalisation fix changed ``rotate_key``; its 202 body
     # is ``RotateKeyResponse``. A live call would start a real cross-org
     # re-encryption, so the wire shape is pinned deterministically here.
@@ -2385,13 +2614,16 @@ async def rerun_source_run(
     org_id, account_id = write_org
     pipeline_id = uuid.uuid4()
     async with db_engine.connect() as conn, conn.begin():
+        from tests.helpers.run_binding import insert_local_profile
+
+        profile_id = await insert_local_profile(conn, org_id=org_id, account_id=account_id)
         await conn.execute(
             text(
                 "INSERT INTO pipelines (id, organisation_id, name, account_id, "
                 "max_concurrent_runs, lock_wait_timeout_seconds, node_timeout_seconds, "
-                "run_context_defaults, graph_nodes_json, default_autonomy_level, visibility) "
+                "run_context_defaults, graph_nodes_json, default_autonomy_level, visibility, environment_profile_id) "
                 "VALUES (:id, :oid, :name, :uid, 50, 120, 300, "
-                "'{}'::json, (:graph)::json, 'manual_approval', 'org')",
+                "'{}'::json, (:graph)::json, 'manual_approval', 'org', :profile)",
             ),
             {
                 "id": str(pipeline_id),
@@ -2399,6 +2631,7 @@ async def rerun_source_run(
                 "name": f"contract-rerun-{pipeline_id.hex[:8]}",
                 "uid": str(account_id),
                 "graph": json.dumps(_MINIMAL_GRAPH_NODES),
+                "profile": str(profile_id),
             },
         )
 
@@ -3820,13 +4053,16 @@ async def _seed_webhook_trigger(
     pipeline_id = uuid.uuid4()
     trigger_id = uuid.uuid4()
     async with db_engine.connect() as conn, conn.begin():
+        from tests.helpers.run_binding import insert_local_profile
+
+        profile_id = await insert_local_profile(conn, org_id=org_id, account_id=account_id)
         await conn.execute(
             text(
                 "INSERT INTO pipelines (id, organisation_id, name, account_id, "
                 "max_concurrent_runs, lock_wait_timeout_seconds, node_timeout_seconds, "
-                "run_context_defaults, graph_nodes_json, default_autonomy_level, visibility) "
+                "run_context_defaults, graph_nodes_json, default_autonomy_level, visibility, environment_profile_id) "
                 "VALUES (:id, :oid, :name, :uid, 50, 120, 300, "
-                "'{}'::json, (:graph)::json, 'manual_approval', 'org')",
+                "'{}'::json, (:graph)::json, 'manual_approval', 'org', :profile)",
             ),
             {
                 "id": str(pipeline_id),
@@ -3834,6 +4070,7 @@ async def _seed_webhook_trigger(
                 "name": f"contract-webhook-{pipeline_id.hex[:8]}",
                 "uid": str(account_id),
                 "graph": json.dumps(_MINIMAL_GRAPH_NODES),
+                "profile": str(profile_id),
             },
         )
         await conn.execute(
@@ -3870,13 +4107,16 @@ async def _seed_run_start(
     pipeline_id = uuid.uuid4()
     name = f"contract-run-start-{pipeline_id.hex[:8]}"
     async with db_engine.connect() as conn, conn.begin():
+        from tests.helpers.run_binding import insert_local_profile
+
+        profile_id = await insert_local_profile(conn, org_id=org_id, account_id=account_id)
         await conn.execute(
             text(
                 "INSERT INTO pipelines (id, organisation_id, name, account_id, "
                 "max_concurrent_runs, lock_wait_timeout_seconds, node_timeout_seconds, "
-                "run_context_defaults, graph_nodes_json, default_autonomy_level, visibility) "
+                "run_context_defaults, graph_nodes_json, default_autonomy_level, visibility, environment_profile_id) "
                 "VALUES (:id, :oid, :name, :uid, 50, 120, 300, "
-                "'{}'::json, (:graph)::json, 'manual_approval', 'org')",
+                "'{}'::json, (:graph)::json, 'manual_approval', 'org', :profile)",
             ),
             {
                 "id": str(pipeline_id),
@@ -3884,6 +4124,7 @@ async def _seed_run_start(
                 "name": name,
                 "uid": str(account_id),
                 "graph": json.dumps([{"id": _RUN_START_NODE_ID, "node_type": "manual", "position": {"x": 0, "y": 0}}]),
+                "profile": str(profile_id),
             },
         )
 
@@ -4241,6 +4482,18 @@ SHAPED_SAMPLED_ROUTES: tuple[dict[str, Any], ...] = (
         "operation_id": "admin_revoke_invitation_api_v1_admin_users_invitations__invitation_id__delete",
         "response_shape": "empty",
         "seed": "admin_invitation",
+    },
+    {
+        # FAR-3462 removed the retired per-node reference scan from this
+        # delete handler; it answers 204 with no body, so it is a shaped
+        # ``empty`` case. The live case seeds the row through the same real
+        # API first (``seed``).
+        "path": "/api/v1/node-categories/{category_id}",
+        "request_path": "/api/v1/node-categories/{category_id}",
+        "method": "delete",
+        "operation_id": "delete_node_category_endpoint_api_v1_node_categories__category_id__delete",
+        "response_shape": "empty",
+        "seed": "node_category",
     },
 )
 
@@ -4724,6 +4977,14 @@ async def test_live_shaped_response_matches_its_contract(
         )
         assert seeded.status_code == 201, f"seed POST /api/v1/admin/users/invite -> {seeded.status_code}: {seeded.text}"
         url = url.replace("{invitation_id}", seeded.json()["id"])
+    elif sample.get("seed") == "node_category":
+        seeded = await integration_client.post(
+            "/api/v1/node-categories",
+            json={"name": f"contract-node-category-{uuid.uuid4().hex[:8]}"},
+            headers=headers,
+        )
+        assert seeded.status_code == 201, f"seed POST /api/v1/node-categories -> {seeded.status_code}: {seeded.text}"
+        url = url.replace("{category_id}", seeded.json()["id"])
     body = {"json": sample["request_json"]} if "request_json" in sample else {}
     response = await integration_client.request(sample["method"].upper(), url, headers=headers, **body)
 

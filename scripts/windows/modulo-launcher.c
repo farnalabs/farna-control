@@ -179,6 +179,13 @@ static BOOL build_clean_environment(const wchar_t *bundle_root, const wchar_t *b
          * FAR-2554 aligns the NAME only; the Windows bundled payload layout is
          * a separate follow-up. Do not read this as functional alignment. */
         !append_environment_entry(block, ENVIRONMENT_BLOCK_LEN, &used, L"FARNA_CONTROL_BUNDLED_BIN_DIR", bundle_bin_dir) ||
+        /* FAR-3318: the OS-sandbox executor resolver reads
+         * <install_root>/mxc/<executor> using farna.launcher.env_contract
+         * INSTALL_ROOT_ENV. The installer places the pinned MXC tree at
+         * <bundle>\\mxc (copied from the verified artefact and signed before
+         * packaging), so the launcher states the bundle root as the install
+         * root; the resolver then finds <bundle>\\mxc\\wxc-exec.exe. */
+        !append_environment_entry(block, ENVIRONMENT_BLOCK_LEN, &used, L"FARNA_CONTROL_INSTALL_ROOT", bundle_root) ||
         /* The single-port SPA contract (farna.launcher.env_contract). This is a
          * NEW capability on Windows, not a rename: before FAR-2563 this launcher
          * exported no SPA name at all, so a Windows install never served the
@@ -345,8 +352,6 @@ int wmain(int argc, wchar_t *argv[]) {
     static wchar_t bundle_bin_dir[MAX_PATH_LEN];
     static wchar_t frontend_dist[MAX_PATH_LEN];
     static wchar_t runtime_bin[MAX_PATH_LEN];
-    static wchar_t pg_bin[MAX_PATH_LEN];
-    static wchar_t redis_dir[MAX_PATH_LEN];
     static wchar_t path_value[MAX_PATH_LEN * 4];
     static wchar_t pythonpath[MAX_PATH_LEN * 4];
     static wchar_t python_exe[MAX_PATH_LEN];
@@ -372,16 +377,12 @@ int wmain(int argc, wchar_t *argv[]) {
     if (!build_path(bundle_bin_dir, MAX_PATH_LEN, bundle_root, L"bin", NULL) ||
         !build_path(frontend_dist, MAX_PATH_LEN, bundle_root, L"frontend-dist", NULL) ||
         !build_path(runtime_bin, MAX_PATH_LEN, bundle_root, L"runtime", L"bin") ||
-        !build_path(pg_bin, MAX_PATH_LEN, bundle_root, L"pg", L"bin") ||
-        !build_path(redis_dir, MAX_PATH_LEN, bundle_root, L"redis", NULL) ||
-        wcslen(redis_dir) + 1 + wcslen(pg_bin) + 1 + wcslen(runtime_bin) + 1 > sizeof(path_value) / sizeof(path_value[0]) ||
+        wcslen(bundle_bin_dir) + 1 + wcslen(runtime_bin) + 1 > sizeof(path_value) / sizeof(path_value[0]) ||
         !build_pythonpath(bundle_root, pythonpath, sizeof(pythonpath) / sizeof(pythonpath[0]))) {
         fwprintf(stderr, L"Failed to construct bundle paths\n");
         return 1;
     }
-    wcscpy(path_value, redis_dir);
-    wcscat(path_value, L";");
-    wcscat(path_value, pg_bin);
+    wcscpy(path_value, bundle_bin_dir);
     wcscat(path_value, L";");
     wcscat(path_value, runtime_bin);
     if (!build_path(python_exe, MAX_PATH_LEN, bundle_root, L"runtime", L"bin") || !path_append(python_exe, MAX_PATH_LEN, L"python3.exe") || GetFileAttributesW(python_exe) == INVALID_FILE_ATTRIBUTES) {

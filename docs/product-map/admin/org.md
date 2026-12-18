@@ -9,6 +9,7 @@ code:
   - backend/src/farna/api/routes/admin_org_feature_flags.py
   - backend/src/farna/api/routes/admin.py
   - frontend/src/views/AdminOrgSettingsView.vue
+  - frontend/src/views/AdminFeaturesView.vue
 unit-tests:
   - backend/tests/unit/api/test_org_settings_routes.py
   - backend/tests/unit/api/test_admin_orgs.py
@@ -17,6 +18,7 @@ unit-tests:
   - backend/tests/unit/api/test_admin_org_feature_flags.py
   - backend/tests/unit/api/test_admin.py
   - frontend/src/__tests__/AdminOrgSettingsView.spec.ts
+  - frontend/src/__tests__/AdminFeaturesView.spec.ts
 bdd:
   - backend/tests/bdd/features/triggers/pause.feature
   - backend/tests/bdd/features/system_admin/system_admin_users.feature
@@ -81,20 +83,25 @@ kill-switch, authorization enforcement).
       `mcp_human_linked_hitl_authority` stays on its own dedicated control.
       Writes persist to the org `settings_json.feature_overrides` map, invalidate
       the flag cache and emit the existing `feature_flag_override_set` /
-      `feature_flag_override_cleared` audit events; the card renders on
-      `/admin/org` outside the team-tier gate
+      `feature_flag_override_cleared` audit events; the organisation control is
+      the native Off / Available / On select on the admin Features page at
+      `/admin/features` (ADMINISTRATION sidebar row), rendered outside the
+      team-tier gate, while the system-admin-only instance kill switch and
+      developer-mode toggle sit behind the page-level Advanced settings
+      disclosure
       (`backend/src/farna/api/routes/admin_org_feature_flags.py`,
       `backend/src/farna/core/feature_flags.py`,
       `backend/tests/unit/api/test_admin_org_feature_flags.py`,
-      `frontend/src/views/AdminOrgSettingsView.vue`,
-      `frontend/src/__tests__/AdminOrgSettingsView.spec.ts`)
-      <!-- behaviour: org-07 | tests: backend/tests/unit/api/test_admin_org_feature_flags.py -->
-- [x] Frontend renders org settings at `/admin/org` with export, product-analytics
-      and organization-feature-flag controls
-      (`frontend/src/manifest.yaml` testids). The page intentionally has no
-      self-service organization-delete action: active-org deletion is refused by
-      every self-service API route (403, FAR-2225)
-      <!-- behaviour: org-08 | tests: frontend/src/__tests__/AdminOrgSettingsView.spec.ts::renders the organisation info section, frontend/src/__tests__/AdminOrgSettingsView.spec.ts::renders the data export section, frontend/src/__tests__/AdminOrgSettingsView.spec.ts::exports the organisation data and offers download and re-export, frontend/src/__tests__/AdminOrgSettingsView.spec.ts::renders a toggle row for each org-settable feature flag, frontend/src/__tests__/AdminOrgSettingsView.spec.ts::does not render an organisation delete action -->
+      `frontend/src/views/AdminFeaturesView.vue`,
+      `frontend/src/__tests__/AdminFeaturesView.spec.ts`)
+      <!-- behaviour: org-07 | tests: backend/tests/unit/api/test_admin_org_feature_flags.py, frontend/src/__tests__/AdminFeaturesView.spec.ts::renders a native three-option organisation select only where the control can take effect, frontend/src/__tests__/AdminFeaturesView.spec.ts::renders the Advanced settings disclosure for a system administrator with hidden controls and facts still visible -->
+- [x] Frontend renders org settings at `/admin/org` with export and
+      product-analytics controls, and the admin Features page at `/admin/features`
+      with the organisation position controls and Advanced settings controls
+      (`frontend/src/manifest.yaml` testids). The `/admin/org` page intentionally
+      has no self-service organization-delete action: active-org deletion is
+      refused by every self-service API route (403, FAR-2225)
+      <!-- behaviour: org-08 | tests: frontend/src/__tests__/AdminOrgSettingsView.spec.ts::renders the organisation info section, frontend/src/__tests__/AdminOrgSettingsView.spec.ts::renders the data export section, frontend/src/__tests__/AdminOrgSettingsView.spec.ts::exports the organisation data and offers download and re-export, frontend/src/__tests__/AdminFeaturesView.spec.ts::renders a native three-option organisation select only where the control can take effect, frontend/src/__tests__/AdminOrgSettingsView.spec.ts::does not render an organisation delete action -->
 - [x] Self-service org profile (`GET`/`PUT /api/v1/admin/org` in
       `api/routes/admin.py`): admins read and rename the org (slug immutable -
       `test_update_org_ignores_slug_changes`) and regenerate the org API key
@@ -131,6 +138,14 @@ behavior is covered by the citations above.
 
 ## QA History
 
+- 2026-12-15: **FAR-3346 review follow-up** - retired the old org feature-flag
+  card and `/admin/feature-flags` page claims: the admin Features page at
+  `/admin/features` now holds the organisation Off / Available / On control,
+  the adoption line (`Everyone is using the default` only with no organisation
+  override), the system-admin-only Advanced settings disclosure (developer mode
+  and instance availability), and the ADMINISTRATION sidebar row. Rebound
+  `org-07` and `org-08` to `AdminFeaturesView.spec.ts` and regenerated the
+  bindings baseline and unbound report.
 - 2026-12-04: **Improve Architecture product-map walk** - bound `org-08` to its
   proving frontend tests in `AdminOrgSettingsView.spec.ts` (organisation info,
   data export, org feature-flag toggles, and the deliberate absence of a

@@ -136,9 +136,9 @@ pipeline CRUD and the versioned snapshot endpoints (`feat-pipelines-pipeline-ver
       `backend/tests/unit/api/test_pipelines_routes_coverage.py`,
       `backend/tests/unit/db/test_pipeline_state_gate.py`)
       <!-- behaviour: pipelines-09 | tests: backend/tests/unit/db/test_pipeline_pause_resume_crud.py, backend/tests/unit/api/test_pipelines_routes_coverage.py, backend/tests/unit/db/test_pipeline_state_gate.py -->
-- [x] Node categories: deleting an unreferenced category succeeds, deleting one still
-      referenced by a pipeline node is refused (409) with the referencing pipeline listed,
-      and viewers cannot delete categories (403) (`admin/node-categories.feature`)
+- [x] Node categories: deleting a category succeeds even when a legacy
+      `node_category_id` remains in a pipeline node's graph JSON, and viewers
+      cannot delete categories (403) (`admin/node-categories.feature`)
       <!-- behaviour: pipelines-10 | tests: backend/tests/bdd/features/admin/node-categories.feature -->
 - [x] Graph validation and run-time enforcement are unit-covered under
       `tests/unit/graph_validator` and `tests/unit/pipeline_engine`

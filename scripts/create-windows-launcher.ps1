@@ -26,7 +26,14 @@ param(
     [string]$OutputPath,
 
     [Parameter(Mandatory = $false)]
-    [switch]$RequireBinary
+    [switch]$RequireBinary,
+
+    # Optional staged bundle root. When supplied, validate the bundled MXC
+    # executor tree (FAR-3318) at <BundleRoot>\mxc using the artefact's
+    # build-info.json: the executor and every pinned asset the manifest lists
+    # must be present, along with LICENSE, SHA256SUMS and build-info.json.
+    [Parameter(Mandatory = $false)]
+    [string]$BundleRoot
 )
 
 $ErrorActionPreference = 'Stop'
@@ -56,9 +63,14 @@ if ($LASTEXITCODE -ne 0) {
     throw "Windows launcher --help failed with exit code ${LASTEXITCODE}: $helpResult"
 }
 
+# PowerShell -notmatch over the captured native output array filters line by
+# line and is truthy whenever any line lacks the pattern (FAR-2346), so flatten
+# the multi-line help into one string before matching.
+$helpText = $helpResult -join "`n"
+
 $missingCommands = @()
 foreach ($cmd in $requiredCommands) {
-    if ($helpResult -notmatch "\b$cmd\b") {
+    if ($helpText -notmatch "\b$cmd\b") {
         $missingCommands += $cmd
     }
 }
@@ -71,7 +83,8 @@ $doctorHelp = & $OutputPath doctor --help 2>&1
 if ($LASTEXITCODE -ne 0) {
     throw "Windows launcher doctor --help failed with exit code ${LASTEXITCODE}: $doctorHelp"
 }
-if ($doctorHelp -notmatch '--report') {
+$doctorHelpText = $doctorHelp -join "`n"
+if ($doctorHelpText -notmatch '--report') {
     throw "Windows launcher doctor command missing --report flag"
 }
 
@@ -79,6 +92,30 @@ if ($doctorHelp -notmatch '--report') {
 $supportHelp = & $OutputPath support --help 2>&1
 if ($LASTEXITCODE -ne 0) {
     throw "Windows launcher support --help failed with exit code ${LASTEXITCODE}: $supportHelp"
+}
+
+if ($BundleRoot) {
+    # Delegate to the ONE shared verifier (mxc_bundle_stage.py verify ->
+    # mxc_gates.verify_platform_directory against deploy/mxc/PIN.json). The
+    # asset list and executor name come from the pin, never a literal list here.
+    $repoRoot = Split-Path -Parent $PSScriptRoot
+    $verifier = Join-Path $repoRoot 'scripts/mxc_bundle_stage.py'
+    $pinPath = Join-Path $repoRoot 'deploy/mxc/PIN.json'
+    if (-not (Test-Path -LiteralPath $verifier -PathType Leaf)) { throw "MXC verifier script is missing: $verifier" }
+    $python = $null
+    foreach ($candidate in @('python', 'python3')) {
+        $command = Get-Command -Name $candidate -ErrorAction SilentlyContinue
+        if ($command) { $python = $command.Source; break }
+    }
+    if (-not $python) { throw 'MXC bundle verification requires a Python interpreter (python or python3) on PATH' }
+    $mxcDir = Join-Path $BundleRoot 'mxc'
+    $verifierOutput = & $python $verifier verify --pin $pinPath --platform windows-x64 --directory $mxcDir 2>&1
+    $verifierExit = [int]$LASTEXITCODE
+    if ($verifierExit -ne 0) {
+        $detail = ($verifierOutput | ForEach-Object { "$_" }) -join "`n"
+        throw "Staged bundle MXC verification FAILED (mxc_bundle_stage.py verify exit ${verifierExit}): ${detail}"
+    }
+    Write-Output "Bundled MXC executor contract validated: $mxcDir"
 }
 
 Write-Output "Windows native runtime contract validated for version $Version."

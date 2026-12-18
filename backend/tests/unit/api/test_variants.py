@@ -25,6 +25,8 @@ from farna.api.routes.variants import (
     run_variant,
     update_group,
 )
+from farna.composition_root.selection import EXECUTION_ENVIRONMENT_SLOT_REQUIREMENT
+from farna.ports import UnboundSlotError
 from tests.unit.api.mock_session import configure_mock_session
 
 
@@ -2231,3 +2233,57 @@ class TestGroupOwnershipRejection:
                 await update_group(uuid.uuid4(), self._body(), mock_session, principal)
             assert exc.value.status_code == 403
             mock_update.assert_not_called()
+
+
+@pytest.mark.asyncio
+class TestVariantBindingRefusal:
+    async def test_run_variant_unbound_installation_slot_returns_409(self) -> None:
+        principal = make_mock_principal()
+        mock_session = make_session_mock()
+        group_id = uuid.uuid4()
+        body = MagicMock()
+        body.input_payload = {}
+        error = UnboundSlotError(EXECUTION_ENVIRONMENT_SLOT_REQUIREMENT, cause="no provider")
+        group = MagicMock()
+        group.pipeline_id = uuid.uuid4()
+        group.variants = [{"name": "v", "snapshot_id": str(uuid.uuid4())}]
+
+        with (
+            patch("farna.api.routes.variants.get_variant_group", new_callable=AsyncMock) as mock_get,
+            patch("farna.api.routes.variants.validate_batch_ownership", new_callable=AsyncMock, return_value=True),
+            patch("farna.api.routes.variants.check_pipeline_run_quota", new_callable=AsyncMock, return_value=True),
+            patch("farna.api.routes.variants.enforce_run_start_team_gate", new_callable=AsyncMock),
+            patch("farna.api.routes.variants.run_variant_weighted", new_callable=AsyncMock, side_effect=error),
+        ):
+            mock_get.return_value = group
+            with pytest.raises(HTTPException) as exc_info:
+                await run_variant(group_id, body, mock_session, principal)
+
+        assert exc_info.value.status_code == 409
+        assert error.slot in exc_info.value.detail
+        assert error.requirement in exc_info.value.detail
+
+    async def test_run_batch_unbound_installation_slot_returns_409(self) -> None:
+        principal = make_mock_principal()
+        mock_session = make_session_mock()
+        group_id = uuid.uuid4()
+        body = MagicMock()
+        body.input_payload = {}
+        error = UnboundSlotError(EXECUTION_ENVIRONMENT_SLOT_REQUIREMENT, cause="no provider")
+        group = MagicMock()
+        group.pipeline_id = uuid.uuid4()
+        group.variants = [{"name": "v", "snapshot_id": str(uuid.uuid4())}]
+
+        with (
+            patch("farna.api.routes.variants.get_variant_group", new_callable=AsyncMock) as mock_get,
+            patch("farna.api.routes.variants.validate_batch_ownership", new_callable=AsyncMock, return_value=True),
+            patch("farna.api.routes.variants.enforce_run_start_team_gate", new_callable=AsyncMock),
+            patch("farna.api.routes.variants.run_variant_batch", new_callable=AsyncMock, side_effect=error),
+        ):
+            mock_get.return_value = group
+            with pytest.raises(HTTPException) as exc_info:
+                await run_batch(group_id, body, mock_session, principal)
+
+        assert exc_info.value.status_code == 409
+        assert error.slot in exc_info.value.detail
+        assert error.requirement in exc_info.value.detail

@@ -3,6 +3,11 @@
 The query answers one question: may an operator upgrade directly from
 ``current`` to ``target``, and if not, which versions must they install in
 order? It reads only the committed record, so it needs no database.
+
+This module and :mod:`farna.schema_release.distance` share the ONE released
+version ordering (:data:`farna.schema_release.record.RELEASE_VERSIONS`): the
+signed release manifest's ``minimum_upgrade_from`` (:func:`release_floor`, ADR
+072 Decision 5) and every release-distance report read the same record.
 """
 
 from __future__ import annotations

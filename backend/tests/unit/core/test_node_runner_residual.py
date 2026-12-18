@@ -43,6 +43,8 @@ from farna.core.pipeline_engine.node_runner import (
     make_connector_fn,
     make_sandbox_agent_fn,
 )
+from farna.core.pipeline_engine.sandbox_agent import entrypoint as sandbox_entrypoint
+from farna.core.pipeline_engine.sandbox_agent import execution as sandbox_execution
 from farna.core.pipeline_engine.schema_repair import SchemaValidationOutcome
 
 _ORG_ID = str(uuid.UUID("11111111-2222-3333-4444-555555555555"))
@@ -202,7 +204,7 @@ async def test_egress_allowlist_unresolvable_host_stays_denied(monkeypatch: pyte
     def _boom(*args: Any, **kwargs: Any) -> Any:
         raise OSError("no dns")
 
-    monkeypatch.setattr(nr.socket, "getaddrinfo", _boom)
+    monkeypatch.setattr(sandbox_execution.socket, "getaddrinfo", _boom)
     entries = [{"host": "does-not-exist.invalid"}]
     resolved = await nr._resolve_egress_allowlist(entries)
     assert resolved[0]["host"] == "does-not-exist.invalid"
@@ -210,7 +212,7 @@ async def test_egress_allowlist_unresolvable_host_stays_denied(monkeypatch: pyte
 
 
 async def test_egress_allowlist_empty_result_keeps_hostname(monkeypatch: pytest.MonkeyPatch):
-    monkeypatch.setattr(nr.socket, "getaddrinfo", lambda *a, **k: [])
+    monkeypatch.setattr(sandbox_execution.socket, "getaddrinfo", lambda *a, **k: [])
     entries = [{"host": "empty-records.example"}]
     resolved = await nr._resolve_egress_allowlist(entries)
     assert "_resolved_ip" not in resolved[0]
@@ -790,7 +792,7 @@ async def test_gate_fail_closed_suppresses_ambiguous(monkeypatch: pytest.MonkeyP
 
 async def test_conformance_gate_no_session_factory_fast_path(monkeypatch: pytest.MonkeyPatch):
     ctx = (None, _ORG_ID, None, "pipe-1", None, False)
-    monkeypatch.setattr(nr, "get_conformance_ctx", lambda: ctx)
+    monkeypatch.setattr(sandbox_entrypoint, "get_conformance_ctx", lambda: ctx)
     check = AsyncMock()
     monkeypatch.setattr("farna.core.guardrails.conformance.check_node_start", check)
     blocked = await nr._run_conformance_gate({}, node_id="n1")
@@ -800,7 +802,7 @@ async def test_conformance_gate_no_session_factory_fast_path(monkeypatch: pytest
 
 async def test_conformance_gate_empty_pipeline_id_fast_path(monkeypatch: pytest.MonkeyPatch):
     ctx = (lambda: None, _ORG_ID, None, "", None, False)
-    monkeypatch.setattr(nr, "get_conformance_ctx", lambda: ctx)
+    monkeypatch.setattr(sandbox_entrypoint, "get_conformance_ctx", lambda: ctx)
     check = AsyncMock()
     monkeypatch.setattr("farna.core.guardrails.conformance.check_node_start", check)
     blocked = await nr._run_conformance_gate({}, node_id="n1")
@@ -810,7 +812,7 @@ async def test_conformance_gate_empty_pipeline_id_fast_path(monkeypatch: pytest.
 
 async def test_conformance_gate_unparseable_pipeline_fast_path(monkeypatch: pytest.MonkeyPatch):
     ctx = (lambda: None, _ORG_ID, None, "not-a-uuid", None, False)
-    monkeypatch.setattr(nr, "get_conformance_ctx", lambda: ctx)
+    monkeypatch.setattr(sandbox_entrypoint, "get_conformance_ctx", lambda: ctx)
     check = AsyncMock()
     monkeypatch.setattr("farna.core.guardrails.conformance.check_node_start", check)
     blocked = await nr._run_conformance_gate({}, node_id="n1")
@@ -2921,6 +2923,15 @@ def test_format_sandbox_provider_error_no_probe_returns_message_text():
     assert msg == "400: bad timeout"
 
 
+def test_format_sandbox_provider_error_matching_type_without_response_returns_message_text():
+    class _ProviderError(Exception):
+        response = None
+
+    exc = _ProviderError("400: bad timeout")
+    msg = nr._format_sandbox_provider_error(exc, provider_exc_type=_ProviderError)
+    assert msg == "400: bad timeout"
+
+
 def test_format_sandbox_provider_error_truncates_to_max_error_msg():
     exc = RuntimeError("x" * (nr._MAX_ERROR_MSG + 500))
     msg = nr._format_sandbox_provider_error(exc)
@@ -3178,7 +3189,7 @@ async def test_sandbox_command_timeout_kill_failure_still_raises_retryable(caplo
 async def test_sandbox_gate_killswitch_read_failure_fails_open(monkeypatch: pytest.MonkeyPatch, caplog):
     """A settings read failure inside the single-node idempotency gate degrades
     to the safe default (gate enabled) with a warning — dispatch proceeds."""
-    fn = make_sandbox_agent_fn(_sandbox_node_def(delivery_sentinel="ALL DONE"), single_sandbox_node=True)
+    fn = make_sandbox_agent_fn(_sandbox_node_def(delivery_sentinel="ALL DONE"))
 
     def _boom() -> Any:
         raise RuntimeError("settings down")
@@ -3355,7 +3366,7 @@ async def test_sandbox_cancellation_retains_drained_delivery_evidence():
     sandbox.kill = AsyncMock()
     with (
         patch("e2b.AsyncSandbox.create", new=AsyncMock(return_value=sandbox)),
-        patch.object(nr, "_sandbox_cancel_retention_persist", new=AsyncMock(side_effect=asyncio.CancelledError())),
+        patch.object(sandbox_entrypoint, "_sandbox_cancel_retention_persist", new=AsyncMock(side_effect=asyncio.CancelledError())),
         pytest.raises(asyncio.CancelledError),
     ):
         await fn(_run_state())
@@ -3395,7 +3406,7 @@ async def test_sandbox_cancellation_final_drain_failure_is_isolated(caplog):
     sandbox.kill = AsyncMock()
     with (
         patch("e2b.AsyncSandbox.create", new=AsyncMock(return_value=sandbox)),
-        patch("farna.core.pipeline_engine.node_runner._IDEMPOTENCY_GATE_CANCEL_PERSIST_TIMEOUT", 0.0),
+        patch("farna.core.pipeline_engine.sandbox_agent.entrypoint._IDEMPOTENCY_GATE_CANCEL_PERSIST_TIMEOUT", 0.0),
         caplog.at_level(logging.WARNING, logger="farna.core.pipeline_engine.node_runner"),
         pytest.raises(asyncio.CancelledError),
     ):
@@ -3428,7 +3439,7 @@ async def test_sandbox_cancellation_retains_deadline_triage_marker():
 
     with (
         patch("e2b.AsyncSandbox.create", new=AsyncMock(return_value=sandbox)),
-        patch.object(nr, "_sandbox_cancel_retention_persist", new=AsyncMock(side_effect=_capture)),
+        patch.object(sandbox_entrypoint, "_sandbox_cancel_retention_persist", new=AsyncMock(side_effect=_capture)),
         patch.object(node_provider_seams, "_read_log_tail_via_provider", new=AsyncMock(return_value="agent.log: e2b endAt reached")),
         pytest.raises(asyncio.CancelledError),
     ):
@@ -3467,7 +3478,7 @@ async def test_sandbox_cancellation_triage_marker_stamps_delivery_done_for_senti
 
     with (
         patch("e2b.AsyncSandbox.create", new=AsyncMock(return_value=sandbox)),
-        patch.object(nr, "_sandbox_cancel_retention_persist", new=AsyncMock(side_effect=_capture)),
+        patch.object(sandbox_entrypoint, "_sandbox_cancel_retention_persist", new=AsyncMock(side_effect=_capture)),
         patch.object(node_provider_seams, "_read_log_tail_via_provider", new=AsyncMock(return_value="")),
         pytest.raises(asyncio.CancelledError),
     ):
@@ -3511,7 +3522,7 @@ async def test_sandbox_cancellation_triage_marker_lands_outside_the_attempt_key(
 
     with (
         patch("e2b.AsyncSandbox.create", new=AsyncMock(return_value=sandbox)),
-        patch.object(nr, "_sandbox_cancel_retention_persist", new=AsyncMock(side_effect=_capture)),
+        patch.object(sandbox_entrypoint, "_sandbox_cancel_retention_persist", new=AsyncMock(side_effect=_capture)),
         patch.object(node_provider_seams, "_read_log_tail_via_provider", new=AsyncMock(return_value="")),
         pytest.raises(asyncio.CancelledError),
     ):
@@ -3520,7 +3531,7 @@ async def test_sandbox_cancellation_triage_marker_lands_outside_the_attempt_key(
     triage_key = captured["attempt_key"]
     from farna.db.crud.run_node_outputs import UNKNOWN_NODE_ID, parse_marker_node_id
 
-    assert triage_key.startswith(f"cancel-triage:{_RUN_ID}:n1:")
+    assert triage_key == f"cancel-triage:{_RUN_ID}:n1:claim-unknown"
     # Unparseable by the marker grammar -> the __unknown__ sentinel node id.
     assert parse_marker_node_id(triage_key) == UNKNOWN_NODE_ID
 
@@ -3605,7 +3616,7 @@ async def test_sandbox_cancellation_log_tail_fetch_failure_does_not_block_marker
 
     with (
         patch("e2b.AsyncSandbox.create", new=AsyncMock(return_value=sandbox)),
-        patch.object(nr, "_sandbox_cancel_retention_persist", new=AsyncMock(side_effect=_capture)),
+        patch.object(sandbox_entrypoint, "_sandbox_cancel_retention_persist", new=AsyncMock(side_effect=_capture)),
         patch.object(node_provider_seams, "_read_log_tail_via_provider", new=AsyncMock(side_effect=RuntimeError("logs down"))),
         caplog.at_level(logging.ERROR, logger="farna.core.pipeline_engine.node_runner"),
         pytest.raises(asyncio.CancelledError),
@@ -3639,7 +3650,7 @@ async def test_sandbox_cancellation_log_tail_fetch_cancelled_still_persists_mark
 
     with (
         patch("e2b.AsyncSandbox.create", new=AsyncMock(return_value=sandbox)),
-        patch.object(nr, "_sandbox_cancel_retention_persist", new=AsyncMock(side_effect=_capture)),
+        patch.object(sandbox_entrypoint, "_sandbox_cancel_retention_persist", new=AsyncMock(side_effect=_capture)),
         patch.object(node_provider_seams, "_read_log_tail_via_provider", new=AsyncMock(side_effect=asyncio.CancelledError)),
         pytest.raises(asyncio.CancelledError),
     ):
@@ -3891,7 +3902,7 @@ async def test_sandbox_budget_killed_on_timeout_raises_script_budget_killed():
 
     with (
         patch("e2b.AsyncSandbox.create", new=AsyncMock(return_value=sandbox)),
-        patch.object(nr, "_SandboxWatchdog", _PreKilledWatchdog),
+        patch.object(sandbox_execution, "_SandboxWatchdog", _PreKilledWatchdog),
         pytest.raises(ScriptBudgetKilledError, match="exceeded its budget"),
     ):
         await fn(_run_state())
@@ -3982,7 +3993,7 @@ async def test_exec_phase_policy_step_failure_is_never_unbound_local():
     ``watchdog is None`` read.
     """
     state = _exec_phase_state()
-    with patch.object(nr, "_sandbox_apply_runtime_policy", new=AsyncMock(side_effect=ValueError("policy boom"))), pytest.raises(ValueError, match="policy boom"):
+    with patch.object(sandbox_execution, "_sandbox_apply_runtime_policy", new=AsyncMock(side_effect=ValueError("policy boom"))), pytest.raises(ValueError, match="policy boom"):
         await _run_exec_phase(state)
     # The guard was never reached, so nothing was published for the command.
     assert state.script_lease_claimed is False
@@ -4003,8 +4014,8 @@ async def test_exec_phase_runtime_build_failure_surfaces_its_own_cause():
     with (
         # Let the policy step succeed so the failure lands on the runtime build
         # (the other pre-watchdog step) rather than on the policy phase.
-        patch.object(nr, "_sandbox_apply_runtime_policy", new=AsyncMock(return_value=None)),
-        patch.object(nr, "_sandbox_build_exec_runtime", new=MagicMock(side_effect=ValueError("stall detector boom"))),
+        patch.object(sandbox_execution, "_sandbox_apply_runtime_policy", new=AsyncMock(return_value=None)),
+        patch.object(sandbox_execution, "_sandbox_build_exec_runtime", new=MagicMock(side_effect=ValueError("stall detector boom"))),
         pytest.raises(ValueError, match="stall detector boom") as exc_info,
     ):
         await _run_exec_phase(state)

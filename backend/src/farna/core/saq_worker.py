@@ -77,12 +77,26 @@ from saq.queue.redis import RedisQueue
 from sqlalchemy.ext.asyncio import AsyncEngine
 
 from farna.core.cron_helpers import CRON_LIVENESS_STATS_TTL_SECONDS, SAQ_TASK_FIRE_SUITE_RUN
+from farna.core.event_loop_policy import install_windows_selector_event_loop_policy
 from farna.core.logging_config import org_id_var
 from farna.launcher import parent_liveness, policy
 from farna.launcher.port_holder import describe_port_holder, find_port_holder
 from farna.settings import get_settings, resolve_instance_identity
 
 _log = logging.getLogger(__name__)
+
+
+def _init_once_install_windows_event_loop_policy() -> None:
+    """Install the Windows selector event-loop policy at module import; see FAR-2346.
+
+    Both SAQ processes import this module before SAQ creates its event loop:
+    the runs worker via ``python -m saq farna.core.saq_worker.runs_settings``
+    and the system worker via ``python -m farna.core.saq_worker``.
+    """
+    install_windows_selector_event_loop_policy()
+
+
+_init_once_install_windows_event_loop_policy()
 
 # Shared worker lifecycle knobs (plan F2).
 # SAQ runs asyncio jobs in a single process sharing one engine, so raising

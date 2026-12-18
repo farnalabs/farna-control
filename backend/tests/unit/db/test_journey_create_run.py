@@ -37,8 +37,10 @@ from farna.db.crud.run import _floor_work_item_id, create_run
 from farna.db.crud.variant_group import run_variant_weighted
 from farna.db.lifecycle_refs import canonical_work_item_id
 from farna.db.models.base import Base
+from farna.db.models.environment_profile import EnvironmentProfile
 from farna.db.models.eval import Eval
 from farna.db.models.journey import Journey
+from farna.db.models.observation_capture import ObservationCapture
 from farna.db.models.organisation import Organisation
 from farna.db.models.pipeline import Pipeline
 from farna.db.models.pipeline_snapshot import PipelineSnapshot
@@ -62,10 +64,12 @@ _TABLES: list[Table] = cast(
         Team.__table__,
         Run.__table__,
         PipelineSnapshot.__table__,
+        EnvironmentProfile.__table__,
         Journey.__table__,
         VariantGroup.__table__,
         Eval.__table__,
         SystemConfig.__table__,
+        ObservationCapture.__table__,
     ],
 )
 
@@ -88,7 +92,29 @@ async def session(engine: AsyncEngine) -> AsyncGenerator[AsyncSession, None]:
 
 
 async def _seed_org(session: AsyncSession, org_id: uuid.UUID = _ORG) -> None:
+    from tests.helpers.run_binding import seed_bound_local_profile
+
     session.add(Organisation(id=org_id, name="test org", slug=f"test-{org_id}"))
+    await session.flush()
+    if org_id != _ORG or await session.get(PipelineSnapshot, _SNAPSHOT) is not None:
+        return
+    profile_id = await seed_bound_local_profile(session, org_id=_ORG, account_id=_ORG)
+    session.add(
+        PipelineSnapshot(
+            id=_SNAPSHOT,
+            organisation_id=_ORG,
+            pipeline_id=_PIPELINE,
+            snapshot_version=1,
+            graph_json={"nodes": [], "edges": []},
+            connector_bindings_json=[],
+            schema_pins_json=[],
+            prompt_pins_json=[],
+            model_backend_pins_json=[],
+            config_json={},
+            run_context_defaults={},
+            environment_profile_id=profile_id,
+        )
+    )
     await session.flush()
 
 
@@ -98,6 +124,14 @@ async def _seed_team(session: AsyncSession, team_id: uuid.UUID = _TEAM) -> None:
 
 
 async def _seed_snapshot_graph(session: AsyncSession, graph: dict[str, Any]) -> None:
+    existing = await session.get(PipelineSnapshot, _SNAPSHOT)
+    if existing is not None:
+        existing.graph_json = graph
+        await session.flush()
+        return
+    from tests.helpers.run_binding import seed_bound_local_profile
+
+    profile_id = await seed_bound_local_profile(session, org_id=_ORG, account_id=_ORG)
     session.add(
         PipelineSnapshot(
             id=_SNAPSHOT,
@@ -111,6 +145,7 @@ async def _seed_snapshot_graph(session: AsyncSession, graph: dict[str, Any]) -> 
             model_backend_pins_json=[],
             config_json={},
             run_context_defaults={},
+            environment_profile_id=profile_id,
         )
     )
     await session.flush()

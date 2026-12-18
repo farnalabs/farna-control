@@ -50,6 +50,7 @@ from farna.core.pipeline_engine.node_runner import (
     make_sandbox_agent_fn,
     resolve_env_var_refs,
 )
+from farna.core.pipeline_engine.sandbox_agent import entrypoint as sandbox_entrypoint
 from farna.core.runtime_config.store import RuntimeConfigStore, get_runtime_config_store
 from tests.unit.pipeline_engine.conftest import FakeDispatchProvider, FakeFileIOProvider, install_fake_dispatch
 
@@ -188,13 +189,11 @@ async def test_sandbox_agent_passes_node_def_to_conformance_gate(monkeypatch):
     are not certified from node keys (no enforced surface yet — FAR-212 PR B).
     Without the forwarding the sandbox surface would stay absent entirely and
     even the egress guarantee could not be certified."""
-    import farna.core.pipeline_engine.node_runner as nr
-
     node_def = _base_node_def(egress_policy="deny_all", read_only=True)
     fn = make_sandbox_agent_fn(node_def)
 
     gate = AsyncMock(return_value=False)
-    monkeypatch.setattr(nr, "_run_conformance_gate", gate)
+    monkeypatch.setattr(sandbox_entrypoint, "_run_conformance_gate", gate)
     sandbox = _make_sandbox_mock()
 
     with patch("e2b.AsyncSandbox.create", new=AsyncMock(return_value=sandbox)):
@@ -557,8 +556,8 @@ async def test_idle_watchdog_kills_stalled_command_and_raises():
 
     with (
         patch("e2b.AsyncSandbox.create", new=AsyncMock(return_value=sandbox)),
-        patch("farna.core.pipeline_engine.node_runner._SANDBOX_IDLE_TIMEOUT", 1.0),
-        patch("farna.core.pipeline_engine.node_runner._SANDBOX_TAIL_INTERVAL", 0.01),
+        patch("farna.core.pipeline_engine.sandbox_agent.execution._SANDBOX_IDLE_TIMEOUT", 1.0),
+        patch("farna.core.pipeline_engine.sandbox_agent.execution._SANDBOX_TAIL_INTERVAL", 0.01),
         pytest.raises(SandboxNodeFailedError) as excinfo,
     ):
         await fn(_run_state())
@@ -684,12 +683,12 @@ async def test_drain_probe_keeps_silent_live_agent_alive():
 
     with (
         patch("e2b.AsyncSandbox.create", new=AsyncMock(return_value=sandbox)),
-        patch("farna.core.pipeline_engine.node_runner._SANDBOX_IDLE_TIMEOUT", 1.0),
+        patch("farna.core.pipeline_engine.sandbox_agent.execution._SANDBOX_IDLE_TIMEOUT", 1.0),
         # Tick must stay above the Windows monotonic-clock quantum (15.6ms): at
         # 0.01 the per-slice shield timeout fires immediately and loses the
         # mock's result, so the command appears to time out at the full 30s.
         # 0.05 keeps the test fast (<2s) while staying above the quantum.
-        patch("farna.core.pipeline_engine.node_runner._SANDBOX_TAIL_INTERVAL", 0.05),
+        patch("farna.core.pipeline_engine.sandbox_agent.execution._SANDBOX_TAIL_INTERVAL", 0.05),
     ):
         result = await fn(_run_state())
 
@@ -776,7 +775,7 @@ async def test_drain_no_double_emit_when_log_grows_between_probe_and_read():
 
     with (
         patch("e2b.AsyncSandbox.create", new=AsyncMock(return_value=sandbox)),
-        patch("farna.core.pipeline_engine.node_runner._SANDBOX_TAIL_INTERVAL", 0.05),
+        patch("farna.core.pipeline_engine.sandbox_agent.execution._SANDBOX_TAIL_INTERVAL", 0.05),
     ):
         result = await fn(_run_state())
 
@@ -847,8 +846,8 @@ async def test_drain_window_lossless_when_truncation_and_probe_lag_race():
 
     with (
         patch("e2b.AsyncSandbox.create", new=AsyncMock(return_value=sandbox)),
-        patch("farna.core.pipeline_engine.node_runner._MAX_DRAIN_WINDOW", 100),
-        patch("farna.core.pipeline_engine.node_runner._SANDBOX_TAIL_INTERVAL", 0.05),
+        patch("farna.core.pipeline_engine.sandbox_agent.execution._MAX_DRAIN_WINDOW", 100),
+        patch("farna.core.pipeline_engine.sandbox_agent.execution._SANDBOX_TAIL_INTERVAL", 0.05),
     ):
         result = await fn(_run_state())
 
@@ -873,7 +872,7 @@ async def test_stall_timeout_seconds_config_passed_to_watchdog():
     with (
         patch("e2b.AsyncSandbox.create", new=AsyncMock(return_value=sandbox)),
         patch(
-            "farna.core.pipeline_engine.node_runner._wait_command_with_exec_process",
+            "farna.core.pipeline_engine.sandbox_agent.execution._wait_command_with_exec_process",
             new=AsyncMock(return_value=(cmd_result, None)),
         ) as watchdog,
     ):
@@ -903,7 +902,7 @@ async def test_stalled_command_raises_with_stall_reason():
 
     with (
         patch("e2b.AsyncSandbox.create", new=AsyncMock(return_value=sandbox)),
-        patch("farna.core.pipeline_engine.node_runner._SANDBOX_IDLE_TIMEOUT", 1.0),
+        patch("farna.core.pipeline_engine.sandbox_agent.execution._SANDBOX_IDLE_TIMEOUT", 1.0),
         pytest.raises(SandboxNodeFailedError) as excinfo,
     ):
         await fn(_run_state())
@@ -1055,7 +1054,7 @@ async def test_on_stdout_publishes_unthrottled_when_interval_elapsed():
         # each chunk is pumped, not when it is pushed.
         with (
             patch("e2b.AsyncSandbox.create", new=AsyncMock(return_value=sandbox)),
-            patch("farna.core.pipeline_engine.node_runner._STREAM_FLUSH_INTERVAL", 0.0),
+            patch("farna.core.pipeline_engine.sandbox_agent.execution._STREAM_FLUSH_INTERVAL", 0.0),
         ):
             result = await _run_with_live_stream(fn, sandbox, _feed, _with_registered_broker(broker))
 
@@ -1133,7 +1132,7 @@ async def test_stream_redacts_credentials_from_live_stdout_chunk():
     try:
         with (
             patch("e2b.AsyncSandbox.create", new=AsyncMock(return_value=sandbox)),
-            patch("farna.core.pipeline_engine.node_runner._STREAM_FLUSH_INTERVAL", 0.0),
+            patch("farna.core.pipeline_engine.sandbox_agent.execution._STREAM_FLUSH_INTERVAL", 0.0),
         ):
             result = await _run_with_live_stream(fn, sandbox, _feed, _with_registered_broker(broker))
 
@@ -1176,7 +1175,7 @@ async def test_stream_redaction_is_idempotent_on_already_redacted_chunk():
     try:
         with (
             patch("e2b.AsyncSandbox.create", new=AsyncMock(return_value=sandbox)),
-            patch("farna.core.pipeline_engine.node_runner._STREAM_FLUSH_INTERVAL", 0.0),
+            patch("farna.core.pipeline_engine.sandbox_agent.execution._STREAM_FLUSH_INTERVAL", 0.0),
         ):
             result = await _run_with_live_stream(fn, sandbox, _feed, _with_registered_broker(broker))
 
@@ -2622,7 +2621,7 @@ async def test_watch_log_growth_keeps_silent_run_alive():
 
     with (
         patch("e2b.AsyncSandbox.create", new=AsyncMock(return_value=sandbox)),
-        patch("farna.core.pipeline_engine.node_runner._SANDBOX_TAIL_INTERVAL", 0.05),
+        patch("farna.core.pipeline_engine.sandbox_agent.execution._SANDBOX_TAIL_INTERVAL", 0.05),
     ):
         result = await fn(_run_state())
 
@@ -2738,11 +2737,12 @@ async def test_watch_log_growth_keeps_silent_strict_run_alive_end_to_end():
 
     with (
         patch("e2b.AsyncSandbox.create", new=AsyncMock(return_value=sandbox)),
-        patch("farna.core.pipeline_engine.node_runner._SANDBOX_TAIL_INTERVAL", 0.05),
-        # Replace node_runner's ``time`` binding so the idle watchdog reads the
-        # probe-driven clock (other attributes still delegate to the real time
-        # module, so nothing else in the module changes behaviour).
-        patch("farna.core.pipeline_engine.node_runner.time", clock),
+        patch("farna.core.pipeline_engine.sandbox_agent.execution._SANDBOX_TAIL_INTERVAL", 0.05),
+        # Replace the sandbox execution module's ``time`` binding so the idle
+        # watchdog reads the probe-driven clock (other attributes still
+        # delegate to the real time module, so nothing else in the module
+        # changes behaviour).
+        patch("farna.core.pipeline_engine.sandbox_agent.execution.time", clock),
     ):
         result = await fn(_run_state())
 
@@ -2791,8 +2791,8 @@ async def test_heartbeat_off_no_detector_stalls_end_to_end():
 
     with (
         patch("e2b.AsyncSandbox.create", new=AsyncMock(return_value=sandbox)),
-        patch("farna.core.pipeline_engine.node_runner._SANDBOX_TAIL_INTERVAL", 0.05),
-        patch("farna.core.pipeline_engine.node_runner._SANDBOX_IDLE_TIMEOUT", 0.1),
+        patch("farna.core.pipeline_engine.sandbox_agent.execution._SANDBOX_TAIL_INTERVAL", 0.05),
+        patch("farna.core.pipeline_engine.sandbox_agent.execution._SANDBOX_IDLE_TIMEOUT", 0.1),
         pytest.raises(SandboxNodeFailedError, match="no output"),
     ):
         await fn(_run_state())
@@ -3121,7 +3121,7 @@ async def test_rate_limit_retry_loop_leaves_no_sandbox_behind():
 
     with (
         patch("e2b.AsyncSandbox.create", new=create),
-        patch("farna.core.pipeline_engine.node_runner._SANDBOX_RATE_LIMIT_BASE_BACKOFF_S", 0.001),
+        patch("farna.core.pipeline_engine.sandbox_agent.provisioning._SANDBOX_RATE_LIMIT_BASE_BACKOFF_S", 0.001),
     ):
         result = await fn(_run_state())
 
@@ -3162,6 +3162,52 @@ def test_classify_no_output_cause_json_null():
 
     cause = _classify_no_output_cause(read_error="", read_raw="null")
     assert "JSON null" in cause
+
+
+def test_classify_no_output_cause_valid_json_returns_empty():
+    from farna.core.pipeline_engine.node_runner import _classify_no_output_cause
+
+    cause = _classify_no_output_cause(read_error="", read_raw='{"summary": "ok"}')
+    assert cause == ""
+
+
+def test_build_no_output_message_omits_sandbox_id_when_absent():
+    from farna.core.pipeline_engine.node_runner import _build_no_output_message
+
+    message = _build_no_output_message(exit_code=1, stdout_raw="", stderr_raw="", sandbox_id=None)
+    assert "sandbox id:" not in message
+
+
+def test_build_schema_failure_message_includes_sandbox_id_and_tails():
+    from farna.core.pipeline_engine.node_runner import _build_schema_failure_message
+
+    message = _build_schema_failure_message(
+        schema_exc="bad output",
+        sandbox_id="sbx-schema",
+        stdout_raw="stdout-body",
+        stderr_raw="stderr-body",
+        log_tail="log-body",
+    )
+    assert "sandbox id: sbx-schema" in message
+    assert "--- sandbox log tail ---" in message
+    assert "--- stderr tail ---" in message
+    assert "--- stdout tail ---" in message
+
+
+def test_build_schema_failure_message_omits_sandbox_id_when_absent():
+    from farna.core.pipeline_engine.node_runner import _build_schema_failure_message
+
+    message = _build_schema_failure_message(
+        schema_exc="bad output",
+        sandbox_id=None,
+        stdout_raw="",
+        stderr_raw="",
+        log_tail="",
+    )
+    assert "sandbox id:" not in message
+    assert "--- sandbox log tail ---" not in message
+    assert "--- stderr tail ---" not in message
+    assert "--- stdout tail ---" not in message
 
 
 async def test_missing_output_json_message_names_missing_file():
@@ -3482,7 +3528,7 @@ async def test_exception_path_over_cap_stdout_written_to_artifact_store_with_poi
         patch("e2b.AsyncSandbox.create", new=AsyncMock(return_value=sandbox)),
         patch("farna.core.artifacts.store.get_store", return_value=store),
         patch(
-            "farna.core.pipeline_engine.node_runner._compute_sandbox_cost",
+            "farna.core.pipeline_engine.sandbox_agent.interpretation._compute_sandbox_cost",
             side_effect=_raise_once_then_compute(_compute_sandbox_cost, RuntimeError("boom after capture")),
         ),
         patch(
@@ -3531,7 +3577,7 @@ async def test_exception_path_under_cap_stdout_stays_inline_no_artifact(tmp_path
         patch("e2b.AsyncSandbox.create", new=AsyncMock(return_value=sandbox)),
         patch("farna.core.artifacts.store.get_store", return_value=store),
         patch(
-            "farna.core.pipeline_engine.node_runner._compute_sandbox_cost",
+            "farna.core.pipeline_engine.sandbox_agent.interpretation._compute_sandbox_cost",
             side_effect=_raise_once_then_compute(_compute_sandbox_cost, RuntimeError("boom after capture")),
         ),
         patch(
@@ -3852,9 +3898,9 @@ async def test_air_gap_on_allows_runner_docker_substrate(enable_air_gap: None, m
     def _session_factory() -> _ProfileSessionCM:
         return _ProfileSessionCM(profile)
 
-    monkeypatch.setattr(nr, "_run_conformance_gate", AsyncMock(return_value=False))
-    monkeypatch.setattr(nr, "_resolve_schema_validator_mode", AsyncMock(return_value="lenient"))
-    monkeypatch.setattr(nr, "_read_org_stdout_retention_ceiling", AsyncMock(return_value=None))
+    monkeypatch.setattr(sandbox_entrypoint, "_run_conformance_gate", AsyncMock(return_value=False))
+    monkeypatch.setattr(sandbox_entrypoint, "_resolve_schema_validator_mode", AsyncMock(return_value="lenient"))
+    monkeypatch.setattr(sandbox_entrypoint, "_read_org_stdout_retention_ceiling", AsyncMock(return_value=None))
 
     sentinel: dict[str, Any] = {"telemetry": {"status": "completed"}, "output": {"ok": True}}
     bundled = AsyncMock(return_value=sentinel)

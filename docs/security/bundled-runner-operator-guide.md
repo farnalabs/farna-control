@@ -542,3 +542,85 @@ engine's reported `/info` resources (1.0 CPU / 1 GiB per container, worst
 across machines): a cap whose `limit × 1 GiB` exceeds reported memory
 surfaces `exceeds_mem` (analogous for CPU). `uncapped` = no cap set;
 `unknown` = no recent probe result (no engine info cached yet).
+
+## 12. OS-sandboxed local runner (no Docker engine)
+
+A native install without a Docker engine can still dispatch a `sandbox_agent`
+node on the **Local Runner (OS sandbox)** tier. It is OS-process isolation via
+Microsoft Execution Containers (MXC, MIT, v1.0.0), with no VM or hypervisor.
+Docker and E2B remain the recommended defaults for untrusted agent code; the
+local OS sandbox exists for a Docker-less evaluation or workstation install.
+
+### What it enforces and what it does not
+
+- **Filesystem:** only the workspace directory (read-write), a temp directory
+  (read-write), and any explicitly configured read-only tool paths are granted.
+  A write outside those grants is denied by the OS. A file created before the
+  grant (for example the node's `prompt.md`) is readable inside the sandbox —
+  proven against the real executor (FAR-3279).
+- **Network:** **denied by default** via capability-based controls (an empty
+  `processContainer.capabilities`, so no `internetClient`). A profile must set
+  `network_policy: outbound` as an **explicit opt-in** to allow egress; a
+  `none` (or unset) policy is denied and is a supported, dispatchable state.
+  Policy `selected` (a selective allowlist) is **refused** on this tier, never
+  silently dropped. Any unrecognised egress value fails closed.
+- **Environment:** the child receives an explicit allowlist (PATH, HOME,
+  TEMP/TMP, LANG, and on Windows `SYSTEMROOT`/`LOCALAPPDATA`). It never inherits
+  `FERNET_KEY`, `SECRET_KEY`, `DATABASE_URL` or connector/model secrets. The
+  executor process itself (including its discovery probe) gets the same
+  scrubbed launcher environment.
+- **Commands:** node_runner asks the provider how to wrap the command and where
+  its log goes. The provider maps the workspace paths (`/home/user/...`) and
+  the log file into the workspace grant and runs the command in a shell the
+  host actually ships: on Windows the mapped command line is passed directly to
+  `cmd.exe /d /s /c` (no wrapper file is written anywhere — not in the
+  agent-writable workspace, so there is no fixed path a pre-seeded reparse point
+  can redirect and concurrent commands cannot collide); on POSIX `bash -c`
+  (falling back to `/bin/sh -c`). **On Windows the node's `agent_command` must
+  be platform-native** (`cmd.exe`/PowerShell syntax) — POSIX-shell-only
+  commands and the Python-based loop-intercept bridge are not available on the
+  Windows local runner.
+- **Path confinement:** every file primitive and the command wrapper confines
+  paths to the workspace root: `..` traversal, absolute host paths and
+  symlinks/junctions resolving outside the workspace are refused.
+- **Not a VM boundary:** the agent shares the host kernel. Use Docker or E2B
+  when the isolation requirement is a VM or a separate kernel.
+
+### Platform prerequisites
+
+| Host | Prerequisite / caveat |
+|---|---|
+| Windows 11 24H2 (build 26100) | Minimum. The executor selects the `appcontainer-dacl` tier. Run the **one-time, elevated** `wxc-host-prep prepare-system-drive` and `wxc-host-prep prepare-null-device` to grant system-drive metadata and the NUL device; without it, heavier child binaries (e.g. `python.exe`) can fail with `STATUS_DLL_INIT_FAILED`. `cmd.exe` runs without it. Never run host-prep automatically. |
+| Linux | Unprivileged user namespaces (Bubblewrap). Ubuntu 24.04 restricts them via an AppArmor profile that must be relaxed for the executor. |
+| macOS | Seatbelt only (macOS 15+). |
+
+### Executor resolution and fail-closed behaviour
+
+The executor is resolved in this order (shared with the packaging work):
+`FARNA_CONTROL_MXC_EXECUTOR` → `<install_root>/mxc/<platform binary>` → `PATH`,
+where the platform binary is `wxc-exec.exe` (Windows), `lxc-exec` (Linux) or
+`mxc-exec-mac` (macOS). A `local` profile must declare
+`config_json.sandbox.engine = "mxc"`; a profile without one cannot be created
+or saved. At dispatch the executor is discovered using the CLI its pinned
+platform binary actually implements: Windows `wxc-exec --probe` (AppContainer
+capability JSON), Linux `lxc-exec --available-backends` (JSON array, requiring
+a `bubblewrap` backend) plus a trivial sandboxed execution probe through
+`--config`, and macOS `mxc-exec-mac` (which has no probe flag) a trivial
+sandboxed execution probe through `--config`. Support is never claimed from a
+flag the binary rejects; if the executor is missing or any probe fails the run
+**fails closed** with a typed error naming the binary and the remediation
+(`SandboxDispatchUnboundError`). There is no unsandboxed fallback.
+`farna-control doctor` and the Runners status route both consume the same
+shared local-runner status vocabulary: **available** (the current executor's
+real platform probe succeeded, within the discovery TTL), **executor missing**,
+or **executor unusable**. The Runners status carries an
+`execution_path` derived from that status so the UI distinguishes a proven
+local sandbox from an executor that failed its probe ("unproven") and from "no
+execution path at all"; availability/proven is never reported without a
+successful probe of the current executor (resolved path + mtime + size).
+
+The pinned MXC executor is packaged into the native Linux, macOS and Windows
+bundles at `<install_root>/mxc/` (see `deploy/mxc/README.md`); this tier never
+downloads the executor at runtime. The Windows `wxc-host-prep.exe
+prepare-system-drive` / `prepare-null-device` step remains a manual elevated
+action, never run silently by the per-user installer.

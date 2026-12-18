@@ -935,6 +935,35 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/admin/feature-flags/assistant-capability": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Assistant Capability
+         * @description Return the system-wide assistant capability policy and full tier catalogue.
+         */
+        get: operations["get_assistant_capability_api_v1_admin_feature_flags_assistant_capability_get"];
+        /**
+         * Set Assistant Capability
+         * @description Set the system-wide assistant capability tier.
+         *
+         *     Validates the tier against the catalogue (422 otherwise), refuses a
+         *     non-disabled tier while the assistant is hard-disabled in this release
+         *     (409), persists the policy, invalidates every cached flag payload and
+         *     records an audit event.
+         */
+        put: operations["set_assistant_capability_api_v1_admin_feature_flags_assistant_capability_put"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/admin/feature-flags/{flag_name}": {
         parameters: {
             query?: never;
@@ -5226,9 +5255,10 @@ export interface paths {
          *     tail); no raw payload is added.
          *
          *     Credential scrubbing: a retained workspace tail is agent-authored text from
-         *     a sandbox that runs with ``GITHUB_TOKEN`` / ``OPENCODE_API_KEY`` injected, so
-         *     it can embed a credential (a tokenized ``git push`` URL is the canonical
-         *     case). The tail is masked at capture
+         *     a sandbox that runs with ``GITHUB_TOKEN`` and a per-run egress broker token
+         *     injected (provider credentials stay host-side on the broker), so it can
+         *     embed a credential (a tokenized ``git push`` URL is the canonical case).
+         *     The tail is masked at capture
          *     (``node_runner._read_log_tail_via_provider``), and the excerpt is ALSO
          *     scrubbed here with the canonical value masker so a tail stored by an older
          *     release — or by any writer that bypassed the seam — can never be served
@@ -7995,6 +8025,53 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/me/feature-visibility": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Feature Visibility
+         * @description Return the caller's own sidebar feature-visibility preferences (absent = inherit).
+         */
+        get: operations["get_feature_visibility_api_v1_me_feature_visibility_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/me/feature-visibility/{flag_name}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Update Feature Visibility
+         * @description Persist one sidebar feature-visibility preference for the caller's own account.
+         *
+         *     The preference is recorded even when the feature is currently off,
+         *     unavailable, disallowed or not licensed for the organisation: the personal
+         *     layer never changes whether a feature is allowed, so a stored preference is
+         *     simply remembered and stays inert until the feature becomes available. Use
+         *     ``inherit`` to clear the entry and return to the organisation default. An
+         *     unknown flag name returns 404.
+         */
+        put: operations["update_feature_visibility_api_v1_me_feature_visibility__flag_name__put"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/me/password": {
         parameters: {
             query?: never;
@@ -8005,6 +8082,26 @@ export interface paths {
         get?: never;
         /** Change Password */
         put: operations["change_password_api_v1_me_password_put"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/me/assistant/capabilities": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Assistant Capabilities
+         * @description Return the effective assistant capability tier and derived booleans.
+         */
+        get: operations["get_assistant_capabilities_api_v1_me_assistant_capabilities_get"];
+        put?: never;
         post?: never;
         delete?: never;
         options?: never;
@@ -12989,6 +13086,58 @@ export interface components {
             /** Compression */
             compression: string;
         };
+        /** AssistantCapabilitiesResponse */
+        AssistantCapabilitiesResponse: {
+            /** Tier */
+            tier: string;
+            /** Enabled */
+            enabled: boolean;
+            /** Capabilities */
+            capabilities: string[];
+            /** Ui Read */
+            ui_read: boolean;
+            /** Edits */
+            edits: boolean;
+        };
+        /**
+         * AssistantCapabilityResponse
+         * @description The system-wide assistant capability policy.
+         *
+         *     ``stored_tier`` is the persisted policy value; ``effective_tier`` is the
+         *     tier actually in force (``disabled`` while the Alpha hard-disable applies);
+         *     ``capabilities`` are the effective capabilities; ``tiers`` is the full
+         *     server-driven catalogue for the Features page.
+         */
+        AssistantCapabilityResponse: {
+            /** Stored Tier */
+            stored_tier: string;
+            /** Effective Tier */
+            effective_tier: string;
+            /** Hard Disabled */
+            hard_disabled: boolean;
+            /** Capabilities */
+            capabilities: string[];
+            /** Tiers */
+            tiers: components["schemas"]["AssistantCapabilityTierInfo"][];
+        };
+        /**
+         * AssistantCapabilityTierInfo
+         * @description One selectable assistant capability tier and the capabilities it grants.
+         */
+        AssistantCapabilityTierInfo: {
+            /** Value */
+            value: string;
+            /** Capabilities */
+            capabilities: string[];
+        };
+        /**
+         * AssistantCapabilityUpdateRequest
+         * @description Write body for the system-wide assistant capability tier.
+         */
+        AssistantCapabilityUpdateRequest: {
+            /** Tier */
+            tier: string;
+        };
         /** AssistantConfigResponse */
         AssistantConfigResponse: {
             /** System Prompt */
@@ -13015,6 +13164,8 @@ export interface components {
             allowed_providers?: string[];
             /** Allowed Models */
             allowed_models?: string[];
+            /** Model Backend Id */
+            model_backend_id?: string | null;
         };
         /** AssistantConfigUpdate */
         AssistantConfigUpdate: {
@@ -13033,6 +13184,8 @@ export interface components {
             allowed_providers?: string[] | null;
             /** Allowed Models */
             allowed_models?: string[] | null;
+            /** Model Backend Id */
+            model_backend_id?: string | null;
         };
         /** AssistantMessageListResponse */
         AssistantMessageListResponse: {
@@ -16433,6 +16586,35 @@ export interface components {
             tier: string;
             /** Active */
             active: boolean;
+        };
+        /**
+         * FeatureVisibilityResponse
+         * @description Canonical view of the caller's own sidebar feature-visibility preferences.
+         *
+         *     Only valid stored entries are returned; an absent entry means inherit (the
+         *     client falls back to the organisation default). This is a personal
+         *     preference only: it never changes whether a feature is allowed, only
+         *     whether it appears in the person's sidebar.
+         */
+        FeatureVisibilityResponse: {
+            /** Preferences */
+            preferences?: {
+                [key: string]: string;
+            };
+        };
+        /**
+         * FeatureVisibilityUpdate
+         * @description PUT body for one feature-visibility preference.
+         *
+         *     ``hide`` and ``show`` are the two explicit states; ``inherit`` clears the
+         *     stored entry so the organisation default applies again.
+         */
+        FeatureVisibilityUpdate: {
+            /**
+             * Value
+             * @enum {string}
+             */
+            value: "hide" | "show" | "inherit";
         };
         /** FeedbackCreatedResponse */
         FeedbackCreatedResponse: {
@@ -22593,6 +22775,10 @@ export interface components {
             /** Profiles */
             profiles?: components["schemas"]["ProfileHealthResponse"][];
             concurrency: components["schemas"]["ConcurrencyContractResponse"];
+            /** Execution Path */
+            execution_path?: ("local_sandboxed" | "local_sandboxed_unproven" | "engine_configured" | "no_execution_path") | null;
+            /** Local Runner Proven */
+            local_runner_proven?: boolean | null;
         };
         /** SampleResponse */
         SampleResponse: {
@@ -23900,12 +24086,6 @@ export interface components {
              * @description System prompt override.
              */
             system_prompt?: string | null;
-            /**
-             * Exclude Navigation Tools
-             * @description Exclude navigation tools (assistant-only mode).
-             * @default false
-             */
-            exclude_navigation_tools: boolean;
         };
         /** StripeWebhookResponse */
         StripeWebhookResponse: {
@@ -28145,6 +28325,72 @@ export interface operations {
             };
         };
     };
+    get_assistant_capability_api_v1_admin_feature_flags_assistant_capability_get: {
+        parameters: {
+            query?: {
+                _fresh?: boolean;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AssistantCapabilityResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProblemDetail"];
+                };
+            };
+        };
+    };
+    set_assistant_capability_api_v1_admin_feature_flags_assistant_capability_put: {
+        parameters: {
+            query?: {
+                _fresh?: boolean;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AssistantCapabilityUpdateRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AssistantCapabilityResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProblemDetail"];
+                };
+            };
+        };
+    };
     get_feature_flag_api_v1_admin_feature_flags__flag_name__get: {
         parameters: {
             query?: {
@@ -32163,7 +32409,9 @@ export interface operations {
             query?: {
                 _fresh?: boolean;
             };
-            header?: never;
+            header?: {
+                "Idempotency-Key"?: string | null;
+            };
             path?: never;
             cookie?: never;
         };
@@ -42209,6 +42457,74 @@ export interface operations {
             };
         };
     };
+    get_feature_visibility_api_v1_me_feature_visibility_get: {
+        parameters: {
+            query?: {
+                _fresh?: boolean;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FeatureVisibilityResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProblemDetail"];
+                };
+            };
+        };
+    };
+    update_feature_visibility_api_v1_me_feature_visibility__flag_name__put: {
+        parameters: {
+            query?: {
+                _fresh?: boolean;
+            };
+            header?: never;
+            path: {
+                flag_name: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["FeatureVisibilityUpdate"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FeatureVisibilityResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProblemDetail"];
+                };
+            };
+        };
+    };
     change_password_api_v1_me_password_put: {
         parameters: {
             query?: {
@@ -42231,6 +42547,37 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["PasswordChangeResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProblemDetail"];
+                };
+            };
+        };
+    };
+    get_assistant_capabilities_api_v1_me_assistant_capabilities_get: {
+        parameters: {
+            query?: {
+                _fresh?: boolean;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AssistantCapabilitiesResponse"];
                 };
             };
             /** @description Validation Error */

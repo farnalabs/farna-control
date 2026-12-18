@@ -1,7 +1,8 @@
 """Unit tests for /api/v1/api-keys endpoints."""
 
 import uuid
-from collections.abc import AsyncGenerator, Generator
+from collections.abc import AsyncGenerator, Generator, Iterator
+from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 from typing import Any
 from unittest.mock import ANY, AsyncMock, MagicMock, patch
@@ -12,7 +13,7 @@ from sqlalchemy.exc import IntegrityError
 
 from farna.api.dependencies import _get_engine, get_db_session, get_plan_context
 from farna.api.main import app
-from farna.auth.api_key import _UNSET, ApiKeyScopeError
+from farna.auth.api_key import _UNSET, ApiKeyOwnerAuthorizationError, ApiKeyScopeError
 from farna.auth.dependencies import get_current_user
 from farna.auth.jwt import AuthenticatedPrincipal
 from farna.core.audit_coverage import audit_session
@@ -22,6 +23,7 @@ from tests.unit.api.mock_session import configure_mock_session, configure_rls_pr
 _VALID_32 = "a" * 32
 _ORG_ID = uuid.UUID("00000000-0000-0000-0000-000000000001")
 _USER_ID = uuid.UUID("00000000-0000-0000-0000-000000000002")
+_OTHER_ACCOUNT_ID = uuid.UUID("00000000-0000-0000-0000-0000000000aa")
 _KEY_ID = uuid.uuid4()
 _TEAM_ID = uuid.UUID("00000000-0000-0000-0000-000000000010")
 _NOW = datetime(2025, 1, 1, tzinfo=UTC)
@@ -69,6 +71,7 @@ def _make_key() -> MagicMock:
     # FAR-620: the caller scope is stamped on real rows; serialisation guard
     # falls back to 'org' for a non-str scope.
     k.scope = "org"
+    k.account_id = _USER_ID
     return k
 
 
@@ -433,6 +436,128 @@ def test_list_api_keys_runner_gets_403(runner_client: TestClient) -> None:
 # ---------------------------------------------------------------------------
 # PUT /api/v1/api-keys/{id}
 # ---------------------------------------------------------------------------
+
+
+@contextmanager
+def _role_client(role: str, *, session: AsyncMock, account_id: uuid.UUID = _USER_ID) -> Iterator[TestClient]:
+    """Build a TestClient for a given live org role/account, restoring overrides."""
+    previous = dict(app.dependency_overrides)
+
+    async def override_session() -> AsyncGenerator[AsyncMock, None]:
+        yield session
+
+    app.dependency_overrides[get_settings] = _make_settings
+    app.dependency_overrides[get_db_session] = override_session
+    app.dependency_overrides[_get_engine] = lambda: MagicMock()
+    app.dependency_overrides[get_current_user] = lambda: AuthenticatedPrincipal(
+        username=f"{role}user",
+        organisation_id=_ORG_ID,
+        account_id=account_id,
+        org_role=role,
+    )
+    mock_plan = MagicMock()
+    mock_plan.feature_enabled.return_value = True
+    app.dependency_overrides[get_plan_context] = lambda: mock_plan
+    try:
+        yield TestClient(app)
+    finally:
+        app.dependency_overrides.clear()
+        app.dependency_overrides.update(previous)
+
+
+def _session_returning_key(key: MagicMock) -> AsyncMock:
+    session = _make_mock_session()
+    result = MagicMock()
+    result.scalar_one_or_none.return_value = key
+    session.execute = AsyncMock(return_value=result)
+    session.flush = AsyncMock()
+    account = MagicMock()
+    account.is_break_glass = False
+    session.get = AsyncMock(return_value=account)
+    return session
+
+
+@pytest.mark.parametrize("method", ["put", "delete"])
+@pytest.mark.parametrize(
+    ("role", "scope", "owner_matches", "expected_status"),
+    [
+        ("viewer", "user", True, 403),
+        ("viewer", "user", False, 403),
+        ("runner", "user", True, 200),
+        ("runner", "user", False, 403),
+        ("operator", "user", True, 200),
+        ("operator", "user", False, 403),
+        ("admin", "user", True, 200),
+        ("admin", "user", False, 200),
+        ("runner", "org", False, 200),
+        ("operator", "org", False, 200),
+        ("admin", "org", False, 200),
+    ],
+    ids=[
+        "viewer-user-owner",
+        "viewer-user-other",
+        "runner-user-owner",
+        "runner-user-other",
+        "operator-user-owner",
+        "operator-user-other",
+        "admin-user-owner",
+        "admin-user-other",
+        "runner-org-other",
+        "operator-org-other",
+        "admin-org-other",
+    ],
+)
+def test_api_key_owner_authorization_matrix(
+    method: str,
+    role: str,
+    scope: str,
+    owner_matches: bool,
+    expected_status: int,
+) -> None:
+    """KEYS-01: matrix across roles and owners on the real update/revoke routes.
+
+    Viewer is denied at the runner permission floor for both operations; a
+    non-owner runner/operator is denied the user-scoped key by the owner guard
+    before any mutation; the owner is allowed; the admin override is allowed
+    for another owner; org-scoped keys keep their existing role-floor semantics.
+    """
+    key = _make_key()
+    key.scope = scope
+    key.account_id = _USER_ID if owner_matches else _OTHER_ACCOUNT_ID
+    key.revoked_at = None
+    session = _session_returning_key(key)
+    with (
+        patch("farna.api.routes.api_keys.set_rls_org", new=AsyncMock()),
+        patch("farna.api.routes.api_keys.set_rls_user_context", new=AsyncMock()),
+        patch("farna.api.routes.api_keys.append_audit_event_isolated", new=AsyncMock()),
+        _role_client(role, session=session) as client,
+    ):
+        resp = client.put(f"/api/v1/api-keys/{_KEY_ID}", json={"name": "Renamed"}) if method == "put" else client.delete(f"/api/v1/api-keys/{_KEY_ID}")
+
+    assert resp.status_code == expected_status, resp.text
+    if expected_status == 200:
+        if method == "put":
+            assert key.name == "Renamed"
+        else:
+            assert key.revoked_at is not None
+    else:
+        assert key.name == "Test Key"
+        assert key.revoked_at is None
+
+
+def test_update_user_scoped_key_denies_different_non_admin_owner(client: TestClient) -> None:
+    with (
+        patch(
+            "farna.api.routes.api_keys.update_api_key",
+            side_effect=ApiKeyOwnerAuthorizationError("Only the user-scoped API key owner or an admin can manage this key"),
+        ) as update,
+        patch("farna.api.routes.api_keys.set_rls_org"),
+        patch("farna.api.routes.api_keys.set_rls_user_context"),
+    ):
+        resp = client.put(f"/api/v1/api-keys/{_KEY_ID}", json={"name": "blocked"})
+    assert resp.status_code == 403
+    assert "owner" in resp.json()["detail"]
+    update.assert_awaited_once()
 
 
 def test_update_api_key_returns_200(client: TestClient) -> None:
