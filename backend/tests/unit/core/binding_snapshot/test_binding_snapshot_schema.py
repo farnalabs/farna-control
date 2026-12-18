@@ -27,6 +27,7 @@ from farna.binding_snapshot import (
 )
 from farna.binding_snapshot.schema import MODEL_IDENTITY_PROVENANCE_FIELDS
 from farna.core.capability_manifest import Port, contract_reference_manifest
+from farna.db.models.environment_profile import PROVIDER_TYPES
 from farna.db.models.run_binding_snapshot import RunBindingSnapshot
 from farna.port_contracts import port_contract
 
@@ -640,3 +641,36 @@ def test_execution_environment_capability_helpers_handle_missing_provider() -> N
     with patch("farna.execution_environment_capabilities.importlib.import_module") as import_module:
         import_module.return_value = SimpleNamespace(E2BRuntimeProvider="not-a-class")
         assert runtime_provider_class_for_type("e2b") is None
+    with patch("farna.execution_environment_capabilities.importlib.import_module") as import_module:
+        import_module.return_value = SimpleNamespace(E2BRuntimeProvider=SimpleNamespace(provider_id="x"))
+        assert runtime_provider_class_for_type("e2b") is None
+
+
+@pytest.mark.parametrize("provider_type", sorted(PROVIDER_TYPES))
+def test_execution_environment_capabilities_parity_across_provider_types(provider_type: str) -> None:
+    from farna.core.runtime_provider import RuntimeProvider
+    from farna.core.runtime_provider import runtime_provider_class_for_type as core_provider_class_for_type
+    from farna.core.runtime_provider.execution_environment_capabilities import (
+        build_execution_environment_manifest,
+    )
+    from farna.execution_environment_capabilities import (
+        declared_optional_capabilities_for_provider_class,
+        execution_environment_capabilities_for_provider_class,
+        execution_environment_capabilities_for_provider_type,
+        runtime_provider_class_for_type,
+    )
+
+    provider_cls = runtime_provider_class_for_type(provider_type)
+    assert provider_cls is not None
+    assert issubclass(provider_cls, RuntimeProvider)
+    assert provider_type in {provider_cls.provider_id, *provider_cls.provider_aliases}
+    assert provider_cls is core_provider_class_for_type(provider_type)
+    manifest = build_execution_environment_manifest(
+        object.__new__(provider_cls),
+        adapter_identity=provider_type,
+    )
+    assert manifest.optional_capabilities == declared_optional_capabilities_for_provider_class(provider_cls)
+    expected = frozenset(execution_environment_capabilities_for_provider_class(provider_cls))
+    assert manifest.supported_capabilities == expected
+    assert manifest.supported_capabilities == frozenset(execution_environment_capabilities_for_provider_type(provider_type))
+    assert set(manifest.required_capabilities) <= set(manifest.supported_capabilities)

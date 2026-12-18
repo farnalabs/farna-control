@@ -8,7 +8,6 @@ from __future__ import annotations
 
 import asyncio
 import base64
-import importlib
 import logging
 import os
 import posixpath
@@ -24,6 +23,7 @@ from farna.core.runtime_provider.docker_endpoint import (
     docker_endpoint_unusable_reason,
     resolve_docker_host,
 )
+from farna.execution_environment_capabilities import provider_source_for_type
 from farna.util import WorkspaceNetworkValidationError, validate_workspace_network
 
 _log = logging.getLogger(__name__)
@@ -56,6 +56,7 @@ __all__ = [
     "create_default_hub",
     "egress_tier_for_provider_type",
     "env_var_for_provider_type",
+    "runtime_provider_class_for_type",
     "validate_workspace_network",
 ]
 
@@ -247,20 +248,13 @@ def env_var_for_provider_type(provider_type: str) -> str | None:
     return _PROVIDER_ENV_VARS.get(provider_type.strip().lower())
 
 
-# Provider class -> canonical egress-tier sources (FAR-1065 / FAR-1085,
-# FAR-1051). The tier a profile dispatches on is read from the runtime-provider
-# classes THEMSELVES (provider_id + provider_aliases) rather than restated here,
-# so a new provider alias cannot drift from the egress tier it maps to — the
-# same single-source rule ``_PROVIDER_ENV_VARS`` applies to remediation copy.
-_PROVIDER_TIER_SOURCES: tuple[tuple[str, str, str], ...] = (
-    ("farna.core.runtime_provider.e2b", "E2BRuntimeProvider", "e2b"),
-    ("farna.core.runtime_provider.docker", "DockerRuntimeProvider", "docker"),
-    ("farna.core.runtime_provider.local", "LocalRuntimeProvider", "local"),
-    # FAR-1051: without this entry a ``kubernetes`` (or its ``k8s`` alias)
-    # profile falls through to the raw provider_type as the tier, so the alias
-    # reads as an unknown tier and a supported profile refuses.
-    ("farna.core.runtime_provider.k8s", "KubernetesRuntimeProvider", "kubernetes"),
-)
+# Provider class -> canonical egress-tier sources live in the neutral
+# execution_environment_capabilities leaf so the hub and run-mint capability
+# derivation read one provider_type topology (FAR-1065 / FAR-1085, FAR-1051).
+def runtime_provider_class_for_type(provider_type: str | None) -> type[Any] | None:
+    """Return the concrete runtime-provider class for a profile ``provider_type``."""
+    resolved = provider_source_for_type(provider_type)
+    return resolved[0] if resolved is not None else None
 
 
 def egress_tier_for_provider_type(provider_type: str) -> str | None:
@@ -276,17 +270,8 @@ def egress_tier_for_provider_type(provider_type: str) -> str | None:
     refuses as an unknown tier rather than silently defaulting to an
     enforceable one.
     """
-    normalized = (provider_type or "").strip().lower()
-    for module_name, class_name, tier in _PROVIDER_TIER_SOURCES:
-        try:
-            provider_cls = getattr(importlib.import_module(module_name), class_name)
-        except ImportError:
-            # Optional provider dependency not installed — skip; the provider
-            # cannot have been resolved for this profile anyway.
-            continue
-        if normalized in {provider_cls.provider_id, *provider_cls.provider_aliases}:
-            return tier
-    return None
+    resolved = provider_source_for_type(provider_type)
+    return resolved[1] if resolved is not None else None
 
 
 def _env_flag_enabled(env_var: str) -> bool:

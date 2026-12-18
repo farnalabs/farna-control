@@ -1,10 +1,11 @@
 """Model-endpoint capability facts derived from concrete provider adapters.
 
 Neutral leaf shared by the model backend hub and the run binding snapshot
-builder. ``ModelBackendBase`` guarantees invoke/stream/health_check on every
-concrete adapter; native structured output is read from the concrete adapter
-class (with the hub's documented local-server override), never from a
-hand-maintained capability list.
+builder. It owns the provider-to-adapter topology so hub dispatch and run-mint
+capability derivation read one source. ``ModelBackendBase`` guarantees
+invoke/stream/health_check on every concrete adapter; native structured output
+is read from the concrete adapter class (with the hub's documented local-server
+override), never from a hand-maintained capability list.
 """
 
 from __future__ import annotations
@@ -43,8 +44,8 @@ NO_NATIVE_STRUCTURED_OUTPUT_PROVIDERS: frozenset[str] = frozenset(
     }
 )
 
-#: Providers built as OpenAI-compatible adapters (mirrors the hub's
-#: ``_OPENAI_COMPATIBLE_BACKENDS`` keys; a unit test pins the two equal).
+#: Providers built as OpenAI-compatible adapters. Shared with the model backend
+#: hub's dispatch so capability derivation cannot drift.
 OPENAI_COMPATIBLE_PROVIDERS: frozenset[str] = frozenset(
     {
         "ai21",
@@ -68,19 +69,29 @@ OPENAI_COMPATIBLE_PROVIDERS: frozenset[str] = frozenset(
     }
 )
 
-_NON_OPENAI_ADAPTER_CLASSES: dict[str, tuple[str, str]] = {
-    "anthropic": ("farna.model_backends.anthropic", "AnthropicBackend"),
-    "azure_openai": ("farna.model_backends.azure_openai", "AzureOpenAIBackend"),
-    "bedrock": ("farna.model_backends.bedrock", "BedrockBackend"),
-    "cohere": ("farna.model_backends.cohere", "CohereBackend"),
-    "gemini": ("farna.model_backends.gemini", "GeminiBackend"),
-    "mistral": ("farna.model_backends.mistral", "MistralBackend"),
-    "vertexai": ("farna.model_backends.vertexai", "VertexAIBackend"),
-    "watsonx": ("farna.model_backends.watsonx", "WatsonXBackend"),
+#: Non-OpenAI adapters built from the generic keyed-credential dispatch path.
+GENERIC_NON_OPENAI_ADAPTER_CLASSES: dict[str, str] = {
+    "anthropic": "AnthropicBackend",
+    "cohere": "CohereBackend",
+    "gemini": "GeminiBackend",
+    "mistral": "MistralBackend",
+}
+
+#: Non-OpenAI adapters with dedicated hub builders (provider-specific creds).
+DEDICATED_NON_OPENAI_ADAPTER_CLASSES: dict[str, str] = {
+    "azure_openai": "AzureOpenAIBackend",
+    "bedrock": "BedrockBackend",
+    "vertexai": "VertexAIBackend",
+    "watsonx": "WatsonXBackend",
+}
+
+NON_OPENAI_ADAPTER_CLASSES: dict[str, str] = {
+    **GENERIC_NON_OPENAI_ADAPTER_CLASSES,
+    **DEDICATED_NON_OPENAI_ADAPTER_CLASSES,
 }
 
 _PROVIDER_CLASS_SOURCES: dict[str, tuple[str, str]] = {
-    **_NON_OPENAI_ADAPTER_CLASSES,
+    **{provider: (f"farna.model_backends.{provider}", class_name) for provider, class_name in NON_OPENAI_ADAPTER_CLASSES.items()},
     **{provider: (("farna.model_backends.opencode", "OpenCodeBackend") if provider == "opencode" else ("farna.model_backends.module", "OpenAICompatibleBackend")) for provider in OPENAI_COMPATIBLE_PROVIDERS},
 }
 
@@ -151,8 +162,11 @@ def model_endpoint_capabilities_for_providers(providers: Iterable[str | None]) -
 
 
 __all__ = [
+    "DEDICATED_NON_OPENAI_ADAPTER_CLASSES",
+    "GENERIC_NON_OPENAI_ADAPTER_CLASSES",
     "MODEL_ENDPOINT_BASE_CAPABILITIES",
     "MODEL_ENDPOINT_REQUIRED_CAPABILITIES",
+    "NON_OPENAI_ADAPTER_CLASSES",
     "NO_NATIVE_STRUCTURED_OUTPUT_PROVIDERS",
     "OPENAI_COMPATIBLE_PROVIDERS",
     "model_backend_class_for_provider",

@@ -8,7 +8,9 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from farna.model_endpoint_capabilities import (
+    GENERIC_NON_OPENAI_ADAPTER_CLASSES,
     NO_NATIVE_STRUCTURED_OUTPUT_PROVIDERS,
+    NON_OPENAI_ADAPTER_CLASSES,
     OPENAI_COMPATIBLE_PROVIDERS,
     model_backend_class_for_provider,
     model_endpoint_capabilities_for_provider,
@@ -18,10 +20,78 @@ from farna.model_endpoint_capabilities import (
 
 
 def test_provider_sets_match_the_hub_maps() -> None:
-    from farna.core.model_backend_hub import _NO_NATIVE_STRUCTURED_OUTPUT_PROVIDERS, _OPENAI_COMPATIBLE_BACKENDS
+    from farna.core.model_backend_hub import (
+        _NO_NATIVE_STRUCTURED_OUTPUT_PROVIDERS,
+        _NON_OPENAI_COMPATIBLE,
+        _OPENAI_COMPATIBLE_BACKENDS,
+        _resolve_openai_compatible_backends,
+    )
 
     assert set(_OPENAI_COMPATIBLE_BACKENDS) == OPENAI_COMPATIBLE_PROVIDERS
+    assert _NON_OPENAI_COMPATIBLE == GENERIC_NON_OPENAI_ADAPTER_CLASSES
     assert _NO_NATIVE_STRUCTURED_OUTPUT_PROVIDERS == NO_NATIVE_STRUCTURED_OUTPUT_PROVIDERS
+    with pytest.raises(RuntimeError, match="drifted"):
+        _resolve_openai_compatible_backends({})
+
+
+@pytest.mark.parametrize(
+    "provider",
+    sorted([*OPENAI_COMPATIBLE_PROVIDERS, *NON_OPENAI_ADAPTER_CLASSES]),
+)
+def test_hub_dispatch_class_and_structured_flag_match_capability_source(
+    provider: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from farna.core import model_backend_hub as hub_module
+
+    built_non_openai: list[tuple[str, str]] = []
+
+    class _FakeOpenAICompatibleBackend:
+        supports_native_structured_output = True
+
+        def __init__(self, **kwargs: object) -> None:
+            self.kwargs = kwargs
+
+    class _FakeOpenCodeBackend(_FakeOpenAICompatibleBackend):
+        pass
+
+    def _fake_backend_class(module_provider: str, class_name: str):
+        assert module_provider == provider
+        built_non_openai.append((module_provider, class_name))
+        provider_cls = model_backend_class_for_provider(provider)
+
+        def _factory(**_kwargs: object) -> SimpleNamespace:
+            return SimpleNamespace(supports_native_structured_output=bool(getattr(provider_cls, "supports_native_structured_output", False)))
+
+        return _factory
+
+    monkeypatch.setattr(hub_module, "_backend_class", _fake_backend_class)
+    monkeypatch.setattr(
+        "farna.model_backends.module.OpenAICompatibleBackend",
+        _FakeOpenAICompatibleBackend,
+    )
+    monkeypatch.setattr(
+        "farna.model_backends.opencode.OpenCodeBackend",
+        _FakeOpenCodeBackend,
+    )
+
+    creds = {
+        "api_key": "test-key",
+        "aws_access_key_id": "test",
+        "aws_secret_access_key": "test",
+        "project": "test-project",
+        "azure_endpoint": "https://example.test",
+        "project_id": "test-project",
+    }
+    backend = hub_module._build_backend(provider, "test-model", creds, {})
+
+    if provider in OPENAI_COMPATIBLE_PROVIDERS:
+        expected_type = model_backend_class_for_provider(provider)
+        assert expected_type is not None
+        assert isinstance(backend, expected_type)
+    else:
+        assert built_non_openai == [(provider, NON_OPENAI_ADAPTER_CLASSES[provider])]
+    assert backend.supports_native_structured_output == supports_native_structured_output(provider)
 
 
 @pytest.mark.parametrize(
@@ -43,7 +113,7 @@ def test_supports_native_structured_output_reads_concrete_adapter(provider: str 
 
 
 def test_builtin_capabilities_match_each_adapter_class_flag() -> None:
-    providers = ["anthropic", *sorted(OPENAI_COMPATIBLE_PROVIDERS), "cohere", "gemini", "mistral", "azure_openai", "bedrock", "vertexai", "watsonx"]
+    providers = sorted([*OPENAI_COMPATIBLE_PROVIDERS, *NON_OPENAI_ADAPTER_CLASSES])
     for provider in providers:
         provider_cls = model_backend_class_for_provider(provider)
         assert provider_cls is not None

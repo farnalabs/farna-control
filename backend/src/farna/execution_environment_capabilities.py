@@ -20,7 +20,6 @@ from farna.ports.execution_environment import (
     CAPABILITY_WORKSPACE_FILE_WRITE,
     CAPABILITY_WORKSPACE_TEARDOWN,
 )
-from farna.provider_class import resolve_provider_class
 
 EXECUTION_ENVIRONMENT_REQUIRED_CAPABILITIES: frozenset[str] = frozenset(
     {
@@ -37,25 +36,53 @@ _OPTIONAL_CAPABILITY_METHODS: tuple[tuple[str, str], ...] = (
     (CAPABILITY_ISOLATION_ENFORCE, "apply_isolation"),
 )
 
-#: provider_type vocabulary -> concrete provider implementation. Mirrors the
-#: hub's registration/alias vocabulary; the concrete classes are imported
-#: lazily only for the requested type.
-_DOCKER_RUNTIME_PROVIDER_MODULE = "farna.core.runtime_provider.docker"
+#: Provider class -> canonical egress-tier sources (FAR-1065 / FAR-1085,
+#: FAR-1051). The tier a profile dispatches on is read from the runtime-provider
+#: classes THEMSELVES (provider_id + provider_aliases) rather than restated here,
+#: so a new provider alias cannot drift from the class/tier it maps to. Shared
+#: by the runtime-provider hub helpers and run-mint capability derivation.
+_PROVIDER_TIER_SOURCES: tuple[tuple[str, str, str], ...] = (
+    ("farna.core.runtime_provider.e2b", "E2BRuntimeProvider", "e2b"),
+    ("farna.core.runtime_provider.docker", "DockerRuntimeProvider", "docker"),
+    ("farna.core.runtime_provider.local", "LocalRuntimeProvider", "local"),
+    # FAR-1051: without this entry a ``kubernetes`` (or its ``k8s`` alias)
+    # profile falls through to the raw provider_type as the tier, so the alias
+    # reads as an unknown tier and a supported profile refuses.
+    ("farna.core.runtime_provider.k8s", "KubernetesRuntimeProvider", "kubernetes"),
+)
 
-_PROVIDER_CLASS_SOURCES: dict[str, tuple[str, str]] = {
-    "e2b": ("farna.core.runtime_provider.e2b", "E2BRuntimeProvider"),
-    "runner_docker": (_DOCKER_RUNTIME_PROVIDER_MODULE, "DockerRuntimeProvider"),
-    "docker": (_DOCKER_RUNTIME_PROVIDER_MODULE, "DockerRuntimeProvider"),
-    "local_docker": (_DOCKER_RUNTIME_PROVIDER_MODULE, "DockerRuntimeProvider"),
-    "local": ("farna.core.runtime_provider.local", "LocalRuntimeProvider"),
-    "kubernetes": ("farna.core.runtime_provider.k8s", "KubernetesRuntimeProvider"),
-    "k8s": ("farna.core.runtime_provider.k8s", "KubernetesRuntimeProvider"),
-}
+
+def provider_source_for_type(provider_type: str | None) -> tuple[type[Any], str] | None:
+    """Resolve a profile ``provider_type`` to its concrete provider class and tier.
+
+    One source of truth for provider_type -> concrete class/tier topology,
+    read from the provider classes' own ``provider_id``/``provider_aliases``
+    metadata. An optional provider dependency that cannot be imported is
+    SKIPPED, never fatal: a profile bound to that provider cannot have resolved
+    either.
+    """
+    normalized = (provider_type or "").strip().lower()
+    if not normalized:
+        return None
+    for module_name, class_name, tier in _PROVIDER_TIER_SOURCES:
+        try:
+            module = importlib.import_module(module_name)
+        except ImportError:
+            continue
+        provider_cls = getattr(module, class_name, None)
+        if not isinstance(provider_cls, type):
+            continue
+        provider_id = getattr(provider_cls, "provider_id", None)
+        provider_aliases = getattr(provider_cls, "provider_aliases", ())
+        if normalized == provider_id or normalized in provider_aliases:
+            return provider_cls, tier
+    return None
 
 
 def runtime_provider_class_for_type(provider_type: str | None) -> type[Any] | None:
     """Return the concrete provider class for a profile ``provider_type``."""
-    return resolve_provider_class(_PROVIDER_CLASS_SOURCES, provider_type, importlib.import_module)
+    resolved = provider_source_for_type(provider_type)
+    return resolved[0] if resolved is not None else None
 
 
 def provider_identity_for_class(provider_cls: type[Any] | None, *, fallback: str) -> str:
@@ -104,5 +131,6 @@ __all__ = [
     "execution_environment_capabilities_for_provider_class",
     "execution_environment_capabilities_for_provider_type",
     "provider_identity_for_class",
+    "provider_source_for_type",
     "runtime_provider_class_for_type",
 ]

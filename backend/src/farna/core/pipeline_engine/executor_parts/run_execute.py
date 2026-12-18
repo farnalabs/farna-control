@@ -870,6 +870,28 @@ class RunExecuteMixin(_ExecutorHost):
         next interrupt. *claim_token* is the fenced-lease authority captured at
         resume start (see :meth:`execute`).
         """
+        try:
+            return await self._resume_run(
+                run_id=run_id,
+                org_id=org_id,
+                resume_data=resume_data,
+                claim_token=claim_token,
+                expected_claim_status=expected_claim_status,
+                check_sandbox_capacity=check_sandbox_capacity,
+            )
+        finally:
+            clear_run_binding_snapshot()
+
+    async def _resume_run(
+        self,
+        *,
+        run_id: uuid.UUID,
+        org_id: uuid.UUID,
+        resume_data: dict[str, Any],
+        claim_token: str | None = None,
+        expected_claim_status: str | None = None,
+        check_sandbox_capacity: bool = True,
+    ) -> Run:
         self._claim_token = claim_token
 
         # Phase 1: Load run, validate claim, enforce capacity, validate snapshot, check pin, load eval defs
@@ -1076,6 +1098,24 @@ class RunExecuteMixin(_ExecutorHost):
         — there is NO in-process retry loop (plan F3b); recovery is owned by
         ``dispatcher_reconcile`` (cron_helpers) and ``stale_run_recovery_sweep``.
         """
+        try:
+            return await self._execute_run(
+                run_id=run_id,
+                org_id=org_id,
+                input_payload=input_payload,
+                claim_token=claim_token,
+            )
+        finally:
+            clear_run_binding_snapshot()
+
+    async def _execute_run(
+        self,
+        *,
+        run_id: uuid.UUID,
+        org_id: uuid.UUID,
+        input_payload: dict[str, Any],
+        claim_token: str | None = None,
+    ) -> Run:
         self._claim_token = claim_token
 
         # Phase 1: Load execution context
@@ -2018,6 +2058,7 @@ class RunExecuteMixin(_ExecutorHost):
             _ref("set_connector_hub")(None)
             _ref("set_cancellation_check")(None)
             _ref("set_audit_hook")(None)
+            clear_run_binding_snapshot()
             await _flush_and_close_broker(run_id)
             raise
         return model_backend_hub, connector_hub, broker
@@ -2780,6 +2821,7 @@ class RunExecuteMixin(_ExecutorHost):
             _ref("set_audit_hook")(None)
             _ref("set_model_backend_hub")(None)
             _ref("set_connector_hub")(None)
+            clear_run_binding_snapshot()
             if model_backend_hub is not None:
                 await _ref("_teardown_hub")(model_backend_hub)
             if connector_hub is not None:
