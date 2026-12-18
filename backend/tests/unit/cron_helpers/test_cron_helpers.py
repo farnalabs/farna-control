@@ -1199,13 +1199,14 @@ class TestEnqueueFireJob:
         assert q.enqueue.await_args.kwargs["key"] == f"fire:{TRIGGER_A}:123"
 
     @pytest.mark.asyncio
-    async def test_returns_none_when_saq_deduped(self) -> None:
-        """A concurrent machine already enqueued the epoch -> SAQ returns None
-        and the scheduler must count it as NOT enqueued."""
+    async def test_returns_existing_job_id_when_saq_deduped(self) -> None:
+        """A deduped epoch is handled only when its SAQ job still exists."""
         q = MagicMock()
         q.enqueue = AsyncMock(return_value=None)
+        q.job = AsyncMock(return_value=SimpleNamespace(id="saq:job:runs:fire:x:1"))
         job_id = await ch._enqueue_fire_job_async(q, "f", "fire:x:1")
-        assert job_id is None
+        assert job_id == "saq:job:runs:fire:x:1"
+        q.job.assert_awaited_once_with("fire:x:1")
 
 
 # ---------------------------------------------------------------------------

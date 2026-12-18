@@ -3626,12 +3626,13 @@ async def _enqueue_fire_job_async(
     *,
     repairable: bool = True,
     **kwargs: Any,
-) -> str | None:
+) -> str:
     """Enqueue a per-item fire job with bounded knobs and a per-epoch dedupe key.
 
-    Returns the job id, or ``None`` when SAQ deduped it (a concurrent machine
+    Returns the job id. When SAQ dedupes the enqueue (a concurrent machine
     already enqueued the same epoch — the atomic next_fire_at advance makes this
-    the exceptional path).
+    the exceptional path) the existing job record is returned, or a
+    ``RuntimeError`` is raised if that record is missing.
 
     FAR-2002: a job hash may only take the status-gated queued TTL where a lost
     hash is RECOVERABLE — otherwise the TTL silently drops work that nothing
@@ -3668,10 +3669,20 @@ async def _enqueue_fire_job_async(
         ttl=FIRE_JOB_TTL,
         **kwargs,
     )
+    if job is None:
+        # SAQ returns None both for a legitimate concurrent dedupe and for an
+        # enqueue result whose job hash has already disappeared. The latter is
+        # the dangerous case: treating it as handled lets the scheduler commit
+        # its next_fire_at advance with no worker job to create the run/event.
+        # Confirm the deduped job still exists before allowing the caller to
+        # consume the epoch. A missing hash is an enqueue failure, so the cron
+        # caller rolls the advance back and records the scheduler error.
+        job = await q.job(key)
+        if job is None:
+            raise RuntimeError(f"SAQ deduplicated fire job {key}, but its job record is missing")
     if repairable:
-        job_id = job.id if job is not None else q.job_id(key)
-        await _apply_queued_ttl(q.redis, job_id)
-    return job.id if job is not None else None
+        await _apply_queued_ttl(q.redis, job.id)
+    return job.id
 
 
 def _atomic_advance_stmt() -> Any:

@@ -1318,14 +1318,31 @@ def _encode_resp_command(*parts: str) -> bytes:
     return b"".join(encoded)
 
 
-def _resp_ping(host: str, port: int, password: str, *, timeout: float = 5.0) -> bool:
-    """AUTH + PING Garnet over a raw RESP socket.
+_RESP_PING_TIMEOUT_SECONDS = 5.0
 
-    True only when AUTH answers ``+OK`` and PING answers ``+PONG``; any
-    connection failure or unexpected reply returns False, matching the
-    exit-code semantics of the POSIX redis-cli probe.
+
+def _resp_ping(
+    host: str,
+    port: int,
+    password: str,
+    *,
+    timeout: float = _RESP_PING_TIMEOUT_SECONDS,
+) -> bool | ProbeOutcome:
+    """AUTH + PING Garnet over a raw RESP socket (tri-state probe).
+
+    True only when AUTH answers ``+OK`` and PING answers ``+PONG``; a
+    non-``+OK``/``+PONG`` reply (e.g. ``-ERR``) is a real unhealthy verdict
+    and returns False. Connection refused means the server is definitively
+    not accepting connections, so it also returns False (unhealthy). Every
+    other socket failure — connect/read timeout, connection reset/aborted or
+    any other OSError — is inconclusive (the probe could not get an answer),
+    so it maps to :attr:`ProbeOutcome.UNAVAILABLE` and the supervisor leaves
+    the child alone (process-exit polling still catches a real death).
     """
+    import errno
     import socket
+
+    from farna.launcher.supervisor import ProbeOutcome
 
     try:
         with socket.create_connection((host, port), timeout=timeout) as sock:
@@ -1338,8 +1355,10 @@ def _resp_ping(host: str, port: int, password: str, *, timeout: float = 5.0) -> 
                 stream.write(_encode_resp_command("PING"))
                 stream.flush()
                 return stream.readline().strip() == b"+PONG"
-    except OSError:
-        return False
+    except OSError as exc:
+        if isinstance(exc, ConnectionRefusedError) or exc.errno == errno.ECONNREFUSED:
+            return False
+        return ProbeOutcome.UNAVAILABLE
 
 
 def _poll_pending_probes(pending: dict[str, Callable[[], bool | ProbeOutcome]]) -> None:

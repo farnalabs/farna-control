@@ -16,7 +16,9 @@ from farna.composition_root.installation import (
     mint_installation_bindings,
 )
 from farna.composition_root.selection import (
+    DEFAULT_EXECUTION_ENVIRONMENT_PROVIDER,
     is_runtime_provider_registered,
+    select_default_execution_environment_provider,
     select_execution_environment_provider,
     select_registered_execution_environment_provider,
 )
@@ -161,7 +163,13 @@ def test_adapter_free_validation_accepts_a_bound_runnable_provider() -> None:
     assert decision.refusal_code is None
 
 
-def test_adapter_free_validation_rejects_a_profile_less_installation() -> None:
+def test_adapter_free_validation_rejects_a_profile_less_installation_without_a_default_provider() -> None:
+    """An installation with no execution-environment provider at all still fails closed.
+
+    FAR-3479: a profile-less installation resolves the default ``e2b`` route;
+    it is rejected as unbound only because this empty hub has no default
+    provider registered (not because a null profile is unconditionally unbound).
+    """
     from farna.composition_root.binding_validation import validate_installation_bindings
 
     with pytest.raises(UnboundSlotError) as exc_info:
@@ -169,7 +177,82 @@ def test_adapter_free_validation_rejects_a_profile_less_installation() -> None:
     error = exc_info.value
     assert error.slot == SLOT_EXECUTION_ENVIRONMENT
     assert error.requirement == EXECUTION_ENVIRONMENT_SLOT_REQUIREMENT.requirement
-    assert error.cause == "no execution-environment binding profile is selected"
+    assert error.cause is not None
+    assert "no execution-environment binding profile is selected" in error.cause
+    assert DEFAULT_EXECUTION_ENVIRONMENT_PROVIDER in error.cause
+
+
+def test_profile_less_installation_resolves_the_registered_default_e2b_provider() -> None:
+    from farna.composition_root.binding_validation import validate_installation_bindings
+
+    e2b_provider = _BareProvider()
+    hub = _hub_with(DEFAULT_EXECUTION_ENVIRONMENT_PROVIDER, e2b_provider)
+    decision = validate_installation_bindings(None, hub=hub)
+    assert decision.eligible is True
+    assert decision.refusal_code is None
+
+
+def test_mint_assembles_a_profile_less_installation_through_the_default_route() -> None:
+    hub = _hub_with(DEFAULT_EXECUTION_ENVIRONMENT_PROVIDER, _BareProvider())
+    bindings = mint_installation_bindings(None, hub=hub)
+    assert bindings.execution_environment.adapter_identity == "bare-test-provider"
+    assert bindings.execution_environment_decision.eligible is True
+
+
+def test_profile_less_installation_does_not_fall_back_to_another_registered_provider() -> None:
+    from farna.composition_root.binding_validation import validate_installation_bindings
+
+    hub = _hub_with("local", _BareProvider())
+    with pytest.raises(UnboundSlotError) as exc_info:
+        validate_installation_bindings(None, hub=hub)
+    error = exc_info.value
+    assert error.slot == SLOT_EXECUTION_ENVIRONMENT
+    assert error.requirement == EXECUTION_ENVIRONMENT_SLOT_REQUIREMENT.requirement
+    assert error.cause is not None
+    assert DEFAULT_EXECUTION_ENVIRONMENT_PROVIDER in error.cause
+
+
+def test_select_default_execution_environment_provider_returns_the_registered_e2b_provider() -> None:
+    provider = _BareProvider()
+    hub = _hub_with(DEFAULT_EXECUTION_ENVIRONMENT_PROVIDER, provider)
+    assert select_default_execution_environment_provider(hub) is provider
+
+
+def test_select_default_execution_environment_provider_fails_closed_without_a_registered_e2b_provider() -> None:
+    with pytest.raises(UnboundSlotError) as exc_info:
+        select_default_execution_environment_provider(_hub_with("local", _BareProvider()))
+    error = exc_info.value
+    assert error.slot == SLOT_EXECUTION_ENVIRONMENT
+    assert error.code == UNBOUND_SLOT_ERROR_CODE
+    assert error.requirement == EXECUTION_ENVIRONMENT_SLOT_REQUIREMENT.requirement
+    assert error.cause is not None
+    assert DEFAULT_EXECUTION_ENVIRONMENT_PROVIDER in error.cause
+
+
+def test_hub_build_failure_fails_closed_as_unbound_slot(monkeypatch: pytest.MonkeyPatch) -> None:
+    from farna.composition_root.binding_validation import validate_installation_bindings
+
+    def _boom(*_args: Any, **_kwargs: Any) -> Any:
+        raise RuntimeError("hub build exploded")
+
+    monkeypatch.setattr("farna.core.runtime_provider.build_hub", _boom)
+
+    with pytest.raises(UnboundSlotError) as exc_info:
+        validate_installation_bindings(None)
+    error = exc_info.value
+    assert error.slot == SLOT_EXECUTION_ENVIRONMENT
+    assert error.requirement == EXECUTION_ENVIRONMENT_SLOT_REQUIREMENT.requirement
+    assert error.cause is not None
+    assert "hub build exploded" in error.cause
+    assert isinstance(error.__cause__, RuntimeError)
+
+    with pytest.raises(UnboundSlotError) as mint_exc_info:
+        mint_installation_bindings(None)
+    mint_error = mint_exc_info.value
+    assert mint_error.slot == SLOT_EXECUTION_ENVIRONMENT
+    assert mint_error.requirement == EXECUTION_ENVIRONMENT_SLOT_REQUIREMENT.requirement
+    assert mint_error.cause is not None
+    assert "hub build exploded" in mint_error.cause
 
 
 def test_adapter_free_validation_rejects_an_ineligible_bound_provider() -> None:
