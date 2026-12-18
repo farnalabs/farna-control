@@ -30,7 +30,6 @@
     "delete /api/v1/mcp-servers/{server_id}",
     "delete /api/v1/mcp/oauth/clients/{client_id}",
     "delete /api/v1/model-backends/{backend_id}",
-    "delete /api/v1/node-categories/{category_id}",
     "delete /api/v1/notifications/{endpoint_id}",
     "delete /api/v1/parameter-schemas/{schema_id}",
     "delete /api/v1/parameter-schemas/{schema_id}/sets/{set_id}",
