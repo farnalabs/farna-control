@@ -46,6 +46,11 @@ from typing import TYPE_CHECKING, Any
 from langgraph.errors import NodeCancelledError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from farna.binding_snapshot import (
+    clear_run_binding_snapshot,
+    ensure_run_binding_snapshot_in_session,
+    set_run_binding_snapshot,
+)
 from farna.core.graph_validator._types import ValidationResult
 from farna.core.model_backend_hub import ModelBackendHub
 from farna.core.pipeline_engine.errors import RouterNoMatchError
@@ -210,7 +215,7 @@ if TYPE_CHECKING:
             fired_gate_configs: Sequence[dict[str, Any] | None] | None,
         ) -> int: ...
 
-        async def _init_model_backend_hub(self, org_id: uuid.UUID) -> ModelBackendHub | None: ...
+        async def _init_model_backend_hub(self, org_id: uuid.UUID, *, run_id: uuid.UUID | None = None) -> ModelBackendHub | None: ...
 
         async def _init_connector_hub(
             self,
@@ -342,17 +347,25 @@ class RunExecuteMixin(_ExecutorHost):
         snapshot = snapshot_result.scalar_one()
         graph_json: dict[str, Any] = snapshot.graph_json
         node_type_map = _ref("derive_node_type_map")(graph_json)
-        validation = await _ref("GraphValidator")().validate_for_run(snapshot, {}, session)
-        if not validation.is_valid:
-            raise GraphValidationError(validation.issues, run_id)
-        pin_run = await self._check_policy_gate_pin(
-            session,
-            run_id=run_id,
-            org_id=org_id,
-            snapshot=snapshot,
-            claim_token=claim_token,
-        )
+        binding_snapshots = await ensure_run_binding_snapshot_in_session(session, org_id=org_id, run_id=run_id)
+        if binding_snapshots is not None:
+            set_run_binding_snapshot(binding_snapshots, run_id=run_id)
+        try:
+            validation = await _ref("GraphValidator")().validate_for_run(snapshot, {}, session)
+            if not validation.is_valid:
+                raise GraphValidationError(validation.issues, run_id)
+            pin_run = await self._check_policy_gate_pin(
+                session,
+                run_id=run_id,
+                org_id=org_id,
+                snapshot=snapshot,
+                claim_token=claim_token,
+            )
+        except BaseException:
+            clear_run_binding_snapshot()
+            raise
         if pin_run is not None:
+            clear_run_binding_snapshot()
             return pin_run, None, None, None  # type: ignore[return-value]
         return run, snapshot, graph_json, node_type_map
 
@@ -484,7 +497,7 @@ class RunExecuteMixin(_ExecutorHost):
         _ref("set_cancellation_check")(self._check_db_cancellation(org_id, run_id))
         _ref("set_audit_hook")(self._dispatch_context_write_audit(org_id, run_id))
         self._otel_bridge.set_run_context(str(org_id), str(pipeline_id), pipeline_name)
-        model_backend_hub = await self._init_model_backend_hub(org_id)
+        model_backend_hub = await self._init_model_backend_hub(org_id, run_id=run_id)
         return broker, model_backend_hub
 
     async def _open_event_store(self, run_id: uuid.UUID) -> tuple[RunEventStore, int]:
@@ -857,6 +870,28 @@ class RunExecuteMixin(_ExecutorHost):
         next interrupt. *claim_token* is the fenced-lease authority captured at
         resume start (see :meth:`execute`).
         """
+        try:
+            return await self._resume_run(
+                run_id=run_id,
+                org_id=org_id,
+                resume_data=resume_data,
+                claim_token=claim_token,
+                expected_claim_status=expected_claim_status,
+                check_sandbox_capacity=check_sandbox_capacity,
+            )
+        finally:
+            clear_run_binding_snapshot()
+
+    async def _resume_run(
+        self,
+        *,
+        run_id: uuid.UUID,
+        org_id: uuid.UUID,
+        resume_data: dict[str, Any],
+        claim_token: str | None = None,
+        expected_claim_status: str | None = None,
+        check_sandbox_capacity: bool = True,
+    ) -> Run:
         self._claim_token = claim_token
 
         # Phase 1: Load run, validate claim, enforce capacity, validate snapshot, check pin, load eval defs
@@ -1037,6 +1072,7 @@ class RunExecuteMixin(_ExecutorHost):
         _ref("set_cancellation_check")(None)
         _ref("set_audit_hook")(None)
         _ref("set_model_backend_hub")(None)
+        clear_run_binding_snapshot()
         if model_backend_hub is not None:
             await _ref("_teardown_hub")(model_backend_hub)
         if final_status not in ("awaiting_human", "complete"):
@@ -1062,6 +1098,24 @@ class RunExecuteMixin(_ExecutorHost):
         — there is NO in-process retry loop (plan F3b); recovery is owned by
         ``dispatcher_reconcile`` (cron_helpers) and ``stale_run_recovery_sweep``.
         """
+        try:
+            return await self._execute_run(
+                run_id=run_id,
+                org_id=org_id,
+                input_payload=input_payload,
+                claim_token=claim_token,
+            )
+        finally:
+            clear_run_binding_snapshot()
+
+    async def _execute_run(
+        self,
+        *,
+        run_id: uuid.UUID,
+        org_id: uuid.UUID,
+        input_payload: dict[str, Any],
+        claim_token: str | None = None,
+    ) -> Run:
         self._claim_token = claim_token
 
         # Phase 1: Load execution context
@@ -1097,6 +1151,7 @@ class RunExecuteMixin(_ExecutorHost):
                 publish = self._publish_terminal_verdict(org_id=org_id, run_id=run_id, final_run=pin_run)
                 if isawaitable(publish):
                     await publish
+            clear_run_binding_snapshot()
             return pin_run
 
         variant_config_snapshot = run.variant_config_snapshot
@@ -1123,6 +1178,7 @@ class RunExecuteMixin(_ExecutorHost):
             policy_gate_pins_json=snapshot.policy_gate_pins_json,
         )
         if pre_stream_run is not None:
+            clear_run_binding_snapshot()
             return pre_stream_run
 
         # Phase 5: Initialize environment
@@ -1866,36 +1922,45 @@ class RunExecuteMixin(_ExecutorHost):
             # and passed into finalize_cost at every pause and resume.
             node_type_map = _ref("derive_node_type_map")(graph_json)
 
-            # Pre-run validation — blocks execution on errors.
-            validation = await _ref("GraphValidator")().validate_for_run(snapshot, input_payload, session)
-            if not validation.is_valid:
-                raise GraphValidationError(validation.issues, run_id)
+            # Pre-run validation — blocks execution on errors. Load the run's
+            # immutable binding snapshot first so model/agent/environment checks
+            # resolve frozen facts, not live configuration.
+            binding_snapshots = await ensure_run_binding_snapshot_in_session(session, org_id=org_id, run_id=run_id)
+            if binding_snapshots is not None:
+                set_run_binding_snapshot(binding_snapshots, run_id=run_id)
+            try:
+                validation = await _ref("GraphValidator")().validate_for_run(snapshot, input_payload, session)
+                if not validation.is_valid:
+                    raise GraphValidationError(validation.issues, run_id)
 
-            # A malformed pipeline retry_policy must not silently disable retries
-            # at run time — surface it as a hard validation error (default no-policy
-            # is unaffected). Only dict values carry a policy; None/non-dicts (e.g.
-            # legacy rows) are the no-policy default and _retry_after_policy
-            # already fail-safes them to no retry.
-            retry_policy_check = ValidationResult()
-            _retry_policy_value = getattr(pipeline, "retry_policy", None)
-            if isinstance(_retry_policy_value, dict):
-                # Core shape faults (on / max_retries) stay HARD errors at run
-                # start — a malformed core policy silently disables retries.
-                _ref("GraphValidator").check_retry_policy(_retry_policy_value, retry_policy_check)
-                if not retry_policy_check.is_valid:
-                    raise GraphValidationError(retry_policy_check.issues, run_id)
-                # FAR-525: the OPTIONAL backoff_schedule is validated SEPARATELY
-                # and is NON-BLOCKING at run start — the runtime resolver
-                # fail-opens to the hardcoded default schedule, so a faulting
-                # schedule must warn loudly but never brick the run (direct DB
-                # writes and future bounds tightening must not strand runs).
-                schedule_check = ValidationResult()
-                _ref("GraphValidator").check_retry_policy_schedule(_retry_policy_value, schedule_check)
-                for issue in schedule_check.issues:
-                    _log.warning(
-                        "pipeline.retry_policy_schedule_malformed",
-                        extra={"run_id": str(run_id), "code": issue.code, "detail": issue.message},
-                    )
+                # A malformed pipeline retry_policy must not silently disable retries
+                # at run time — surface it as a hard validation error (default no-policy
+                # is unaffected). Only dict values carry a policy; None/non-dicts (e.g.
+                # legacy rows) are the no-policy default and _retry_after_policy
+                # already fail-safes them to no retry.
+                retry_policy_check = ValidationResult()
+                _retry_policy_value = getattr(pipeline, "retry_policy", None)
+                if isinstance(_retry_policy_value, dict):
+                    # Core shape faults (on / max_retries) stay HARD errors at run
+                    # start — a malformed core policy silently disables retries.
+                    _ref("GraphValidator").check_retry_policy(_retry_policy_value, retry_policy_check)
+                    if not retry_policy_check.is_valid:
+                        raise GraphValidationError(retry_policy_check.issues, run_id)
+                    # FAR-525: the OPTIONAL backoff_schedule is validated SEPARATELY
+                    # and is NON-BLOCKING at run start — the runtime resolver
+                    # fail-opens to the hardcoded default schedule, so a faulting
+                    # schedule must warn loudly but never brick the run (direct DB
+                    # writes and future bounds tightening must not strand runs).
+                    schedule_check = ValidationResult()
+                    _ref("GraphValidator").check_retry_policy_schedule(_retry_policy_value, schedule_check)
+                    for issue in schedule_check.issues:
+                        _log.warning(
+                            "pipeline.retry_policy_schedule_malformed",
+                            extra={"run_id": str(run_id), "code": issue.code, "detail": issue.message},
+                        )
+            except BaseException:
+                clear_run_binding_snapshot()
+                raise
         return run, pipeline, snapshot, graph_json, node_type_map
 
     def _capture_execution_scalars(self, pipeline: Pipeline, run: Run) -> dict[str, Any]:
@@ -1961,7 +2026,7 @@ class RunExecuteMixin(_ExecutorHost):
         self._otel_bridge.set_run_context(str(org_id), str(pipeline_id), pipeline_name)
 
         # Load model backends for this run's org — provides LLM access to agent nodes.
-        model_backend_hub = await self._init_model_backend_hub(org_id)
+        model_backend_hub = await self._init_model_backend_hub(org_id, run_id=run_id)
         # Load connector hub for this run's org — provides connector access to connector nodes.
         # FAR-418/FAR-435: wire fetch-time capability scoping — the run-level
         # allowed_connectors (node capability_scope union Agent
@@ -1993,6 +2058,7 @@ class RunExecuteMixin(_ExecutorHost):
             _ref("set_connector_hub")(None)
             _ref("set_cancellation_check")(None)
             _ref("set_audit_hook")(None)
+            clear_run_binding_snapshot()
             await _flush_and_close_broker(run_id)
             raise
         return model_backend_hub, connector_hub, broker
@@ -2497,6 +2563,7 @@ class RunExecuteMixin(_ExecutorHost):
         _ref("set_audit_hook")(None)
         _ref("set_model_backend_hub")(None)
         _ref("set_connector_hub")(None)
+        clear_run_binding_snapshot()
         if model_backend_hub is not None:
             await _ref("_teardown_hub")(model_backend_hub)
         if connector_hub is not None:
@@ -2754,6 +2821,7 @@ class RunExecuteMixin(_ExecutorHost):
             _ref("set_audit_hook")(None)
             _ref("set_model_backend_hub")(None)
             _ref("set_connector_hub")(None)
+            clear_run_binding_snapshot()
             if model_backend_hub is not None:
                 await _ref("_teardown_hub")(model_backend_hub)
             if connector_hub is not None:
