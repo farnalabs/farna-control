@@ -422,6 +422,16 @@ def resolve_base_sha(repo_root: Path) -> str:
     raise RuntimeError("could not resolve origin/main or HEAD")
 
 
+def _bot_comment(comment: Any) -> dict[str, Any] | None:
+    """Return a workflow-bot comment as ``{body, created_at}``, else None."""
+    if not isinstance(comment, dict):
+        return None
+    user = comment.get("user")
+    if not isinstance(user, dict) or user.get("login") != "github-actions[bot]":
+        return None
+    return {"body": comment.get("body"), "created_at": comment.get("created_at")}
+
+
 def _pr_bot_comments(repo: str, number: int) -> list[dict[str, Any]]:
     """Return the workflow-bot comments on a PR as ``{body, created_at}``.
 
@@ -450,13 +460,9 @@ def _pr_bot_comments(repo: str, number: int) -> list[dict[str, Any]]:
         if not isinstance(page, list):
             raise RuntimeError("gh api returned a malformed comment page")
         for comment in page:
-            if not isinstance(comment, dict):
-                continue
-            user = comment.get("user")
-            login = user.get("login") if isinstance(user, dict) else None
-            if login != "github-actions[bot]":
-                continue
-            comments.append({"body": comment.get("body"), "created_at": comment.get("created_at")})
+            bot_comment = _bot_comment(comment)
+            if bot_comment is not None:
+                comments.append(bot_comment)
     return comments
 
 
@@ -506,23 +512,27 @@ def _post_park_comments(
     comments_by_pr: dict[int, list[dict[str, Any]]],
     *,
     inputs_fingerprint: str,
+    recorded_epoch: int,
     reason: str,
     ttl_minutes: int,
 ) -> None:
-    """Post one durable park notice per PR, idempotently.
+    """Post one durable park notice per PR, idempotently per failure cycle.
 
-    The notice carries a marker keyed to the composition's inputs fingerprint, so
-    a repeat admission pass (or a run after a crash) never posts it twice. Best
-    effort: the manifest already records the park if a comment fails.
+    The notice carries a marker keyed to the composition's inputs fingerprint AND
+    the recorded failure-marker epoch of the park cycle, so a repeat admission
+    pass within the same cycle (or a run after a crash) never posts it twice,
+    while a new failure cycle (a fresh failure marker after TTL expiry) posts a
+    fresh notice instead of being suppressed by the previous cycle's comment.
+    Best effort: the manifest already records the park if a comment fails.
     """
     helpers = _load_fingerprint_helpers()
-    marker = helpers.te.format_park_marker(inputs_fingerprint)
+    marker = helpers.te.format_park_marker(inputs_fingerprint, recorded_epoch)
     run_url = _run_url()
     composition = _composition_label(parked)
     for record in parked:
         number = int(record["number"])
-        if helpers.te.has_park_marker(comments_by_pr.get(number, []), inputs_fingerprint):
-            print(f"  PR #{number}: already carries the known-failing park notice for this composition (idempotent).")
+        if helpers.te.has_park_marker(comments_by_pr.get(number, []), inputs_fingerprint, recorded_epoch):
+            print(f"  PR #{number}: already carries the known-failing park notice for this composition cycle (idempotent).")
             continue
         lines = [
             marker,
@@ -547,6 +557,25 @@ def _comment_has_marker(comments: Sequence[dict[str, Any]], marker: str) -> bool
     return any(marker in str(comment.get("body") or "") for comment in comments)
 
 
+def _comment_has_fresh_marker(
+    comments: Sequence[dict[str, Any]],
+    marker: str,
+    *,
+    now: dt.datetime,
+    max_age_seconds: int,
+) -> bool:
+    """True when a comment carries ``marker`` and is younger than the window."""
+    for comment in comments:
+        if marker not in str(comment.get("body") or ""):
+            continue
+        created = _parse_ts(str(comment.get("created_at") or ""))
+        if created is None:
+            continue
+        if (now - created).total_seconds() < max_age_seconds:
+            return True
+    return False
+
+
 def _post_marker_comment(
     repo: str,
     number: int,
@@ -555,9 +584,18 @@ def _post_marker_comment(
     body: str,
     marker: str,
     label: str,
+    now: dt.datetime,
+    fresh_within_seconds: int | None = None,
 ) -> bool:
-    """Post a marker comment unless this PR already carries the marker."""
-    if _comment_has_marker(comments, marker):
+    """Post a marker comment unless this PR already carries a live marker.
+
+    Permanent markers (the retry counters) dedupe on mere presence. A marker
+    that encodes a deferral window (the one-hour batch-halve marker) must still
+    be live to suppress a fresh post, otherwise a stale marker would leave the
+    PR un-deferred on the next admission pass.
+    """
+    already = _comment_has_marker(comments, marker) if fresh_within_seconds is None else _comment_has_fresh_marker(comments, marker, now=now, max_age_seconds=fresh_within_seconds)
+    if already:
         print(f"  PR #{number}: already carries the {label} marker; not posting it again.")
         return False
     try:
@@ -573,6 +611,8 @@ def _advance_repeat_failure_progression(
     repo: str,
     parked: Sequence[dict],
     comments_by_pr: dict[int, list[dict[str, Any]]],
+    *,
+    now: dt.datetime,
 ) -> None:
     """Mirror the triage's blocked-path retry/halve progression for a parked batch.
 
@@ -598,11 +638,11 @@ def _advance_repeat_failure_progression(
     if retried < total:
         for record in parked:
             number = int(record["number"])
-            _post_marker_comment(repo, number, comments_by_pr.get(number, []), body=RETRY_ONE_MARKER, marker=RETRY_ONE_MARKER, label="retry 1")
+            _post_marker_comment(repo, number, comments_by_pr.get(number, []), body=RETRY_ONE_MARKER, marker=RETRY_ONE_MARKER, label="retry 1", now=now)
         return
     for record in parked:
         number = int(record["number"])
-        _post_marker_comment(repo, number, comments_by_pr.get(number, []), body=RETRY_TWO_MARKER, marker=RETRY_TWO_MARKER, label="retry 2")
+        _post_marker_comment(repo, number, comments_by_pr.get(number, []), body=RETRY_TWO_MARKER, marker=RETRY_TWO_MARKER, label="retry 2", now=now)
     if total <= 1:
         return
     keep = (total + 1) // 2
@@ -625,6 +665,8 @@ def _advance_repeat_failure_progression(
             body="\n".join(lines),
             marker=HALVE_MARKER,
             label="the batch-halve marker",
+            now=now,
+            fresh_within_seconds=DROP_WINDOW_SECONDS,
         )
 
 
@@ -692,6 +734,7 @@ def park_known_failing_composition(
     )
     if not decision.get("blocked"):
         return manifest
+    recorded_epoch = int(decision["recorded_epoch"])
     reason = str(decision.get("reason") or "unchanged known-failing composition")
     parked: list[dict] = [
         {
@@ -719,10 +762,11 @@ def park_known_failing_composition(
         parked,
         comments_by_pr,
         inputs_fingerprint=inputs_fingerprint,
+        recorded_epoch=recorded_epoch,
         reason=reason,
         ttl_minutes=ttl,
     )
-    _advance_repeat_failure_progression(repo, parked, comments_by_pr)
+    _advance_repeat_failure_progression(repo, parked, comments_by_pr, now=now)
     print(f"Parked the unchanged known-failing composition ({_composition_label(parked)}): {reason}. No full validation will be spent.")
     return updated
 
@@ -1187,6 +1231,71 @@ def post_nominated_override_audit(repo: str, admitted: list[dict]) -> list[int]:
     return overridden
 
 
+def _open_prs() -> list[dict] | None:
+    """List the open PRs sorted by creation time, or None when the read fails."""
+    try:
+        prs = _gh_json(
+            [
+                "pr",
+                "list",
+                "--state",
+                "open",
+                "--limit",
+                "100",
+                "--json",
+                "number,title,headRefName,headRefOid,baseRefName,createdAt,labels",
+            ]
+        )
+    except Exception as exc:
+        print(f"::error::could not list open PRs: {exc}", file=sys.stderr)
+        return None
+    if not isinstance(prs, list):
+        return []
+    return sorted(prs, key=lambda p: p.get("createdAt") or "")
+
+
+def _report_nominated_failure(nominated: Sequence[int], manifest: dict) -> None:
+    """Report a nominated run that admitted none of its nominated PRs."""
+    listed = ", ".join(f"#{number}" for number in nominated)
+    parked = manifest.get("parked_known_failing") or []
+    if parked:
+        parked_listed = ", ".join(f"#{item['number']}" for item in parked)
+        print(
+            f"::error::none of the nominated PR(s) ({listed}) are admissible to the merge train; {parked_listed} parked as an unchanged known-failing composition (clear the recorded failure marker, change an input, or wait for the TTL). Refusing to fall back to auto-selection.",
+            file=sys.stderr,
+        )
+        return
+    print(
+        f"::error::none of the nominated PR(s) ({listed}) are admissible to the merge train; refusing to fall back to auto-selection.",
+        file=sys.stderr,
+    )
+
+
+def _report_admission(
+    manifest: dict,
+    *,
+    eligible: Sequence[dict],
+    waiting: Sequence[dict],
+    nominated: Sequence[int],
+    batch_size: int,
+) -> None:
+    """Print the operator summary of what this admission pass did."""
+    admitted_numbers = [record["number"] for record in manifest["admitted"]]
+    if admitted_numbers:
+        listed = ", ".join(f"#{number}" for number in admitted_numbers)
+        # The denominator must match the source: in nominated mode it is the
+        # nominated set size, not the total eligible count (FAR-3024).
+        source = "nominated" if nominated else "eligible"
+        total = len(nominated) if nominated else len(eligible)
+        print(f"Admitted {len(admitted_numbers)} PR(s) ({listed}) of {total} {source} (batch size {batch_size}); {manifest['deferred_count']} deferred to the next run, {len(waiting)} waiting, {len(manifest['skipped'])} skipped.")
+        return
+    parked = manifest.get("parked_known_failing") or []
+    if parked:
+        print(f"Admitted no PR of {len(eligible)} eligible (batch size {batch_size}): the selected composition is parked as an unchanged known-failing composition ({len(parked)} PR(s)); no full validation spent, no hold label applied. {len(waiting)} waiting, {len(manifest['skipped'])} skipped.")
+        return
+    print(f"Admitted no PR of {len(eligible)} eligible (batch size {batch_size}); {len(waiting)} waiting, {len(manifest['skipped'])} skipped.")
+
+
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--out", required=True, help="manifest JSON output path")
@@ -1205,26 +1314,9 @@ def main() -> int:
     nominated = parse_nominated_prs(os.environ.get(NOMINATED_PRS_ENV))
 
     now = _utc_now()
-
-    try:
-        prs = _gh_json(
-            [
-                "pr",
-                "list",
-                "--state",
-                "open",
-                "--limit",
-                "100",
-                "--json",
-                "number,title,headRefName,headRefOid,baseRefName,createdAt,labels",
-            ]
-        )
-    except Exception as exc:
-        print(f"::error::could not list open PRs: {exc}", file=sys.stderr)
+    prs = _open_prs()
+    if prs is None:
         return 1
-    if not isinstance(prs, list):
-        prs = []
-    prs.sort(key=lambda p: p.get("createdAt") or "")
 
     eligible, waiting, skipped = _collect_records(repo, prs, now, nominated)
 
@@ -1249,37 +1341,12 @@ def main() -> int:
     # set only, so an empty nomination (auto-selection) posts nothing.
     post_nominated_override_audit(repo, manifest["admitted"])
 
-    admitted_numbers = [record["number"] for record in manifest["admitted"]]
-    if nominated and not admitted_numbers:
+    if nominated and not manifest["admitted"]:
         # A nomination is an explicit operator intent: never silently fall back to
         # auto-selection when none of the nominated PRs are admissible (FAR-3024).
-        listed = ", ".join(f"#{number}" for number in nominated)
-        parked = manifest.get("parked_known_failing") or []
-        if parked:
-            parked_listed = ", ".join(f"#{item['number']}" for item in parked)
-            print(
-                f"::error::none of the nominated PR(s) ({listed}) are admissible to the merge train; {parked_listed} parked as an unchanged known-failing composition (clear the recorded failure marker, change an input, or wait for the TTL). Refusing to fall back to auto-selection.",
-                file=sys.stderr,
-            )
-        else:
-            print(
-                f"::error::none of the nominated PR(s) ({listed}) are admissible to the merge train; refusing to fall back to auto-selection.",
-                file=sys.stderr,
-            )
+        _report_nominated_failure(nominated, manifest)
         return 1
-    if admitted_numbers:
-        listed = ", ".join(f"#{number}" for number in admitted_numbers)
-        # The denominator must match the source: in nominated mode it is the
-        # nominated set size, not the total eligible count (FAR-3024).
-        source = "nominated" if nominated else "eligible"
-        total = len(nominated) if nominated else len(eligible)
-        print(f"Admitted {len(admitted_numbers)} PR(s) ({listed}) of {total} {source} (batch size {batch_size}); {manifest['deferred_count']} deferred to the next run, {len(waiting)} waiting, {len(manifest['skipped'])} skipped.")
-    else:
-        parked = manifest.get("parked_known_failing") or []
-        if parked:
-            print(f"Admitted no PR of {len(eligible)} eligible (batch size {batch_size}): the selected composition is parked as an unchanged known-failing composition ({len(parked)} PR(s)); no full validation spent, no hold label applied. {len(waiting)} waiting, {len(manifest['skipped'])} skipped.")
-        else:
-            print(f"Admitted no PR of {len(eligible)} eligible (batch size {batch_size}); {len(waiting)} waiting, {len(manifest['skipped'])} skipped.")
+    _report_admission(manifest, eligible=eligible, waiting=waiting, nominated=nominated, batch_size=batch_size)
     return 0
 
 

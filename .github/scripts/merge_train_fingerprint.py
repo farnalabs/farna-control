@@ -54,7 +54,14 @@ FINGERPRINT_ASSETS: tuple[str, ...] = (
 
 
 def observe_environment() -> dict[str, str]:
-    """Observe the runner environment the way the build fingerprint step does."""
+    """Observe the runner environment through the shared fingerprint source.
+
+    Both the admission job and the build fingerprint step call this function
+    without ``--env`` overrides: admission from ``park_known_failing_composition``
+    and build from the ``compute`` CLI default. Both jobs run the same pinned
+    ``setup-uv`` Python version, so the observed ``python`` value is derived
+    identically in each job.
+    """
     return {
         "runner_os": os.environ.get("RUNNER_OS") or "unknown",
         "runner_arch": os.environ.get("RUNNER_ARCH") or "unknown",
@@ -255,12 +262,13 @@ def _append_github_output(path: str, pairs: Sequence[tuple[str, str]]) -> None:
 
 
 def _cli_compute(args: argparse.Namespace) -> int:
+    environment = parse_env_entries(args.env)
     payload = compute(
         state_path=Path(args.state),
         branch=args.branch,
         repo_root=Path(args.repo_root),
         assets=args.asset,
-        environment=parse_env_entries(args.env),
+        environment=environment or observe_environment(),
     )
     text = json.dumps(payload, indent=2, sort_keys=True)
     out_path = Path(args.out)

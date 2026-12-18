@@ -445,6 +445,15 @@ jobs:
           ref: main
           persist-credentials: false
 
+      # FAR-3468: keep admission's observed environment identical to the build
+      # job's fingerprint environment (same runner label, same uv/Python setup)
+      # so the composition inputs fingerprint computed here matches the failure
+      # fingerprint triage records from the build/validate jobs.
+      - uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78
+        with:
+          python-version: "3.12"
+          enable-cache: true
+
       - name: Admit a batch of PRs onto the train manifest
         id: collect
         # One sizing knob: TRAIN_BATCH_SIZE (repository variable, default 4).
@@ -600,7 +609,6 @@ jobs:
           BRANCH: merge-train-${{ github.run_id }}
         run: |
           set -euo pipefail
-          PY_VERSION=$(python3 --version 2>&1 | awk '{print $2}')
           python3 .github/scripts/merge_train_fingerprint.py compute \
             --state /tmp/train_state.json --branch "$BRANCH" --repo-root . \
             --asset .github/workflows/merge-queue.yml \
@@ -612,11 +620,6 @@ jobs:
             --asset .github/scripts/merge_train_eligibility.py \
             --asset .github/scripts/merge_train_triage.py \
             --asset .github/scripts/merge_train_fingerprint.py \
-            --env "runner_os=${RUNNER_OS:-unknown}" \
-            --env "runner_arch=${RUNNER_ARCH:-unknown}" \
-            --env "image_os=${ImageOS:-unknown}" \
-            --env "image_version=${ImageVersion:-unknown}" \
-            --env "python=${PY_VERSION:-unknown}" \
             --out /tmp/train_fingerprint.json \
             --github-output "$GITHUB_OUTPUT"
 

@@ -303,14 +303,6 @@ def decide(
     attributed_files = list(attribution.get("failing_files") or [])
     attributed_unattributed = list(attribution.get("unattributed_files") or [])
     all_failing_selection = te.selection_paths([str(name) for name in attributed_files])
-    if not attributed_files:
-        return _inconclusive(
-            failed_jobs=failed_jobs,
-            reports=reports,
-            reason="no failed/error test outcome in the failing job(s) reports",
-            notified=everyone,
-            attribution=attribution,
-        )
     if not attribution.get("conclusive"):
         reason = str(attribution.get("reason") or "failing test files could not all be attributed to admitted PRs")
         return _inconclusive(
