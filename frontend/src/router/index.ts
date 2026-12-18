@@ -67,6 +67,7 @@ const EvidenceView = () => import('../views/EvidenceView.vue')
 const RiskAssessmentView = () => import('../views/RiskAssessmentView.vue')
 const AdminAuditView = () => import('../views/AdminAuditView.vue')
 const AdminFeaturesView = () => import('../views/AdminFeaturesView.vue')
+const PersonalFeaturesView = () => import('../views/PersonalFeaturesView.vue')
 const AdminPluginsView = () => import('../views/AdminPluginsView.vue')
 const PipelineEditorView = () => import('../views/PipelineEditorView.vue')
 const AgentEditorView = () => import('../views/AgentEditorView.vue')
@@ -244,6 +245,11 @@ const router = createRouter({
       component: CollectionDetailView,
       props: true,
       meta: { breadcrumb: 'Collection', parent: 'library' },
+    },
+    {
+      path: '/settings/features',
+      name: 'settings-features',
+      component: PersonalFeaturesView,
     },
     {
       path: '/settings/notifications',

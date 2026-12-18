@@ -1,8 +1,10 @@
 import { computed, toValue } from 'vue'
 import type { MaybeRefOrGetter } from 'vue'
 import { usePlanStore } from '../stores/planStore'
+import { useFeatureVisibilityStore } from '../stores/featureVisibility'
 import { isDemoSession } from '../lib/api/client'
 import { useCurrentUser } from './useCurrentUser'
+import { isFeatureVisibleInSidebar } from './featureEnablement'
 import type { NavVisibilityContext } from '../config/navigation'
 
 /**
@@ -36,6 +38,7 @@ export function useNavVisibilityContext(
   overrides?: MaybeRefOrGetter<NavVisibilityOverrides | undefined>,
 ) {
   const planStore = usePlanStore()
+  const featureVisibilityStore = useFeatureVisibilityStore()
   const { jwtPayload } = useCurrentUser()
   // FAR-2020: kick off the caller's permission read ONCE per session. The
   // access token carries no `permissions` claim, and `required_permissions`
@@ -77,6 +80,12 @@ export function useNavVisibilityContext(
       // FAR-656: flag-gated nav items resolve through the plan store so the
       // sidebar stays consistent with the manifest feature_flag router guard.
       isFeatureEnabled: (flag: string) => planStore.featureEnabled(flag),
+      // FAR-3450: personal sidebar visibility layers the person's own
+      // preference over the shared enablement state. Sidebar only — the router
+      // guard never reads it, so a hidden route still resolves by URL and in
+      // the command palette.
+      isFeatureVisibleInSidebar: (flag: string) =>
+        isFeatureVisibleInSidebar(planStore.featureState(flag), featureVisibilityStore.preferenceFor(flag)),
       // FAR-535: read once per context evaluation, not per nav item.
       isDemoSession: isDemoSession(),
     }

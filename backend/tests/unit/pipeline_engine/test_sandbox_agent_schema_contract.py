@@ -392,7 +392,7 @@ async def test_org_stdout_ceiling_clamps_retention_cap() -> None:
         patch("e2b.AsyncSandbox.create", new=AsyncMock(return_value=sandbox)),
         patch("farna.core.runner_bindings.resolve_agent_bindings", new=AsyncMock(return_value={})),
         patch(
-            "farna.core.pipeline_engine.node_runner._read_org_stdout_retention_ceiling",
+            "farna.core.pipeline_engine.sandbox_agent.entrypoint._read_org_stdout_retention_ceiling",
             new=AsyncMock(return_value=64),
         ),
     ):

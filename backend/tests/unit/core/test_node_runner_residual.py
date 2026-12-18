@@ -43,6 +43,7 @@ from farna.core.pipeline_engine.node_runner import (
     make_connector_fn,
     make_sandbox_agent_fn,
 )
+from farna.core.pipeline_engine.sandbox_agent import entrypoint as sandbox_entrypoint
 from farna.core.pipeline_engine.sandbox_agent import execution as sandbox_execution
 from farna.core.pipeline_engine.schema_repair import SchemaValidationOutcome
 
@@ -791,7 +792,7 @@ async def test_gate_fail_closed_suppresses_ambiguous(monkeypatch: pytest.MonkeyP
 
 async def test_conformance_gate_no_session_factory_fast_path(monkeypatch: pytest.MonkeyPatch):
     ctx = (None, _ORG_ID, None, "pipe-1", None, False)
-    monkeypatch.setattr(nr, "get_conformance_ctx", lambda: ctx)
+    monkeypatch.setattr(sandbox_entrypoint, "get_conformance_ctx", lambda: ctx)
     check = AsyncMock()
     monkeypatch.setattr("farna.core.guardrails.conformance.check_node_start", check)
     blocked = await nr._run_conformance_gate({}, node_id="n1")
@@ -801,7 +802,7 @@ async def test_conformance_gate_no_session_factory_fast_path(monkeypatch: pytest
 
 async def test_conformance_gate_empty_pipeline_id_fast_path(monkeypatch: pytest.MonkeyPatch):
     ctx = (lambda: None, _ORG_ID, None, "", None, False)
-    monkeypatch.setattr(nr, "get_conformance_ctx", lambda: ctx)
+    monkeypatch.setattr(sandbox_entrypoint, "get_conformance_ctx", lambda: ctx)
     check = AsyncMock()
     monkeypatch.setattr("farna.core.guardrails.conformance.check_node_start", check)
     blocked = await nr._run_conformance_gate({}, node_id="n1")
@@ -811,7 +812,7 @@ async def test_conformance_gate_empty_pipeline_id_fast_path(monkeypatch: pytest.
 
 async def test_conformance_gate_unparseable_pipeline_fast_path(monkeypatch: pytest.MonkeyPatch):
     ctx = (lambda: None, _ORG_ID, None, "not-a-uuid", None, False)
-    monkeypatch.setattr(nr, "get_conformance_ctx", lambda: ctx)
+    monkeypatch.setattr(sandbox_entrypoint, "get_conformance_ctx", lambda: ctx)
     check = AsyncMock()
     monkeypatch.setattr("farna.core.guardrails.conformance.check_node_start", check)
     blocked = await nr._run_conformance_gate({}, node_id="n1")
@@ -3365,7 +3366,7 @@ async def test_sandbox_cancellation_retains_drained_delivery_evidence():
     sandbox.kill = AsyncMock()
     with (
         patch("e2b.AsyncSandbox.create", new=AsyncMock(return_value=sandbox)),
-        patch.object(nr, "_sandbox_cancel_retention_persist", new=AsyncMock(side_effect=asyncio.CancelledError())),
+        patch.object(sandbox_entrypoint, "_sandbox_cancel_retention_persist", new=AsyncMock(side_effect=asyncio.CancelledError())),
         pytest.raises(asyncio.CancelledError),
     ):
         await fn(_run_state())
@@ -3405,7 +3406,7 @@ async def test_sandbox_cancellation_final_drain_failure_is_isolated(caplog):
     sandbox.kill = AsyncMock()
     with (
         patch("e2b.AsyncSandbox.create", new=AsyncMock(return_value=sandbox)),
-        patch("farna.core.pipeline_engine.node_runner._IDEMPOTENCY_GATE_CANCEL_PERSIST_TIMEOUT", 0.0),
+        patch("farna.core.pipeline_engine.sandbox_agent.entrypoint._IDEMPOTENCY_GATE_CANCEL_PERSIST_TIMEOUT", 0.0),
         caplog.at_level(logging.WARNING, logger="farna.core.pipeline_engine.node_runner"),
         pytest.raises(asyncio.CancelledError),
     ):
@@ -3438,7 +3439,7 @@ async def test_sandbox_cancellation_retains_deadline_triage_marker():
 
     with (
         patch("e2b.AsyncSandbox.create", new=AsyncMock(return_value=sandbox)),
-        patch.object(nr, "_sandbox_cancel_retention_persist", new=AsyncMock(side_effect=_capture)),
+        patch.object(sandbox_entrypoint, "_sandbox_cancel_retention_persist", new=AsyncMock(side_effect=_capture)),
         patch.object(node_provider_seams, "_read_log_tail_via_provider", new=AsyncMock(return_value="agent.log: e2b endAt reached")),
         pytest.raises(asyncio.CancelledError),
     ):
@@ -3477,7 +3478,7 @@ async def test_sandbox_cancellation_triage_marker_stamps_delivery_done_for_senti
 
     with (
         patch("e2b.AsyncSandbox.create", new=AsyncMock(return_value=sandbox)),
-        patch.object(nr, "_sandbox_cancel_retention_persist", new=AsyncMock(side_effect=_capture)),
+        patch.object(sandbox_entrypoint, "_sandbox_cancel_retention_persist", new=AsyncMock(side_effect=_capture)),
         patch.object(node_provider_seams, "_read_log_tail_via_provider", new=AsyncMock(return_value="")),
         pytest.raises(asyncio.CancelledError),
     ):
@@ -3521,7 +3522,7 @@ async def test_sandbox_cancellation_triage_marker_lands_outside_the_attempt_key(
 
     with (
         patch("e2b.AsyncSandbox.create", new=AsyncMock(return_value=sandbox)),
-        patch.object(nr, "_sandbox_cancel_retention_persist", new=AsyncMock(side_effect=_capture)),
+        patch.object(sandbox_entrypoint, "_sandbox_cancel_retention_persist", new=AsyncMock(side_effect=_capture)),
         patch.object(node_provider_seams, "_read_log_tail_via_provider", new=AsyncMock(return_value="")),
         pytest.raises(asyncio.CancelledError),
     ):
@@ -3530,7 +3531,7 @@ async def test_sandbox_cancellation_triage_marker_lands_outside_the_attempt_key(
     triage_key = captured["attempt_key"]
     from farna.db.crud.run_node_outputs import UNKNOWN_NODE_ID, parse_marker_node_id
 
-    assert triage_key.startswith(f"cancel-triage:{_RUN_ID}:n1:")
+    assert triage_key == f"cancel-triage:{_RUN_ID}:n1:claim-unknown"
     # Unparseable by the marker grammar -> the __unknown__ sentinel node id.
     assert parse_marker_node_id(triage_key) == UNKNOWN_NODE_ID
 
@@ -3615,7 +3616,7 @@ async def test_sandbox_cancellation_log_tail_fetch_failure_does_not_block_marker
 
     with (
         patch("e2b.AsyncSandbox.create", new=AsyncMock(return_value=sandbox)),
-        patch.object(nr, "_sandbox_cancel_retention_persist", new=AsyncMock(side_effect=_capture)),
+        patch.object(sandbox_entrypoint, "_sandbox_cancel_retention_persist", new=AsyncMock(side_effect=_capture)),
         patch.object(node_provider_seams, "_read_log_tail_via_provider", new=AsyncMock(side_effect=RuntimeError("logs down"))),
         caplog.at_level(logging.ERROR, logger="farna.core.pipeline_engine.node_runner"),
         pytest.raises(asyncio.CancelledError),
@@ -3649,7 +3650,7 @@ async def test_sandbox_cancellation_log_tail_fetch_cancelled_still_persists_mark
 
     with (
         patch("e2b.AsyncSandbox.create", new=AsyncMock(return_value=sandbox)),
-        patch.object(nr, "_sandbox_cancel_retention_persist", new=AsyncMock(side_effect=_capture)),
+        patch.object(sandbox_entrypoint, "_sandbox_cancel_retention_persist", new=AsyncMock(side_effect=_capture)),
         patch.object(node_provider_seams, "_read_log_tail_via_provider", new=AsyncMock(side_effect=asyncio.CancelledError)),
         pytest.raises(asyncio.CancelledError),
     ):
