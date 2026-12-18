@@ -236,6 +236,61 @@ def test_empty_selection_record_clears_an_older_selection(tmp_path: Path) -> Non
     assert "no recorded failing test selection" in plan["reason"]
 
 
+def test_newer_fingerprint_only_failure_record_clears_an_older_selection(tmp_path: Path) -> None:
+    """A newer legacy-shaped failure record (fingerprint only) beats an older selection."""
+    old_body = te.format_failure_record("a" * 64, "b" * 64, 1_000, ["backend/tests/unit/test_old.py"], ["backend-unit"])
+    newer_fingerprint_only = te.format_marker("a" * 64, "b" * 64, 2_000)
+    comments = [
+        {"body": old_body, "created_at": None},
+        {"body": newer_fingerprint_only, "created_at": None},
+    ]
+
+    assert te.latest_failing_selection(comments) is None
+
+    current = tmp_path / "current.json"
+    current.write_text(json.dumps({"inputs_fingerprint": "c" * 64, "train_fingerprint": "d" * 64}), encoding="utf-8")
+    comments_path = tmp_path / "comments.json"
+    comments_path.write_text(json.dumps(comments), encoding="utf-8")
+    plan = fingerprint.preflight_plan(current_path=current, comments_path=comments_path)
+
+    assert plan["required"] is False
+    assert not plan["selection"]
+
+
+def test_non_unit_and_playwright_selection_paths_are_never_preflightable() -> None:
+    """bdd/integration/tier1b/architecture/non-unit and Playwright specs are never selected."""
+    paths = [
+        "backend/tests/bdd/steps/test_auth.py",
+        "backend/tests/integration/test_rate_bucket_redis.py",
+        "backend/tests/integration/test_tier1b_connector.py",
+        "backend/tests/architecture/test_x.py",
+        "backend/tests/connectors/test_contract.py",
+        "backend/tests/conformance/test_provider.py",
+        "frontend/tests/e2e/flow.spec.ts",
+        "frontend/tests/e2e/journeys/pipeline-lifecycle.spec.ts",
+        "frontend/tests/e2e/canvas.visual.spec.ts",
+    ]
+    for path in paths:
+        assert te.selection_path(path) is None, f"{path} must not be preflightable"
+    assert not te.selection_paths(paths)
+
+
+@pytest.mark.parametrize("origin_job", ["integration", "tier1b", "bdd", "backend-non-unit"])
+def test_non_unit_originating_jobs_never_preflight_even_a_unit_looking_path(tmp_path: Path, origin_job: str) -> None:
+    """The originating job must match the preflight environment, not just the path shape."""
+    body = te.format_failure_record("a" * 64, "b" * 64, 1_700_000_000, ["backend/tests/unit/test_a.py"], [origin_job])
+    current = tmp_path / "current.json"
+    current.write_text(json.dumps({"inputs_fingerprint": "c" * 64, "train_fingerprint": "d" * 64}), encoding="utf-8")
+    comments = tmp_path / "comments.json"
+    comments.write_text(json.dumps([{"body": body, "created_at": None}]), encoding="utf-8")
+
+    plan = fingerprint.preflight_plan(current_path=current, comments_path=comments)
+
+    assert plan["required"] is False
+    assert not plan["selection"]
+    assert "not reproduced" in plan["reason"]
+
+
 def test_preflight_environment_reason_validates_selection_and_origin_jobs() -> None:
     assert te.selection_environment("scripts/not-a-selection.py") is None
     assert "no valid target test selection" in te.preflight_environment_reason([], ["backend-unit"])

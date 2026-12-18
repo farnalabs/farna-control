@@ -647,16 +647,22 @@ def latest_failing_selection(comments: Sequence[dict[str, Any]]) -> dict[str, An
     Selection is a hint for a targeted preflight, not a verdict: it remains
     usable when the composition fingerprint changed (moved main, new push,
     asset change, TTL expiry) so the re-admitted candidate can be preflighted.
-    A newer record with an empty selection (a clearing marker) returns ``None``
-    so an unrelated older selection is never reused.
+
+    Selection is scoped to the NEWEST failure-record epoch across BOTH marker
+    kinds: a newer failure record with an empty selection (a clearing marker),
+    or a newer failure-fingerprint marker with no failing-files marker at all
+    (a legacy-shaped record), returns ``None`` so an older selection from an
+    unrelated failure is never reused.
     """
-    markers = parse_failing_files_markers(comments)
-    if not markers:
+    fingerprint_markers = parse_markers(comments)
+    file_markers = parse_failing_files_markers(comments)
+    epochs = [marker["recorded_epoch"] for marker in fingerprint_markers] + [marker["recorded_epoch"] for marker in file_markers]
+    if not epochs:
         return None
-    latest_epoch = max(marker["recorded_epoch"] for marker in markers)
-    latest = [marker for marker in markers if marker["recorded_epoch"] == latest_epoch]
+    latest_epoch = max(epochs)
+    latest = [marker for marker in file_markers if marker["recorded_epoch"] == latest_epoch]
     files = sorted({name for marker in latest for name in marker["files"]})
-    if not files:
+    if not latest or not files:
         return None
     jobs = sorted({job for marker in latest for job in marker["origin_jobs"]})
     return {
