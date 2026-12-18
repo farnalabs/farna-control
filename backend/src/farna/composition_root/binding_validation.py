@@ -71,15 +71,43 @@ def require_execution_environment_binding(
     return decision
 
 
+def resolve_provider_hub(hub: Any | None) -> Any:
+    """Return *hub*, building a fresh one when absent; fail closed on build failure.
+
+    A hub build failure means the installation genuinely has no
+    execution-environment provider available, so it is surfaced as the same
+    :class:`UnboundSlotError` naming the unbound required slot and
+    requirement (with the build error as the cause), never an opaque error.
+    """
+    if hub is not None:
+        return hub
+    from farna.core.runtime_provider import build_hub
+
+    try:
+        return build_hub()
+    except Exception as exc:
+        raise UnboundSlotError(
+            EXECUTION_ENVIRONMENT_SLOT_REQUIREMENT,
+            cause=f"execution-environment provider hub could not be built: {exc}",
+        ) from exc
+
+
 def validate_installation_bindings(
     profile: Any | None,
     *,
     hub: Any | None = None,
 ) -> BindingDecision:
-    """Select and validate the installation's execution-environment binding."""
-    from farna.core.runtime_provider import ProviderNotConfiguredError, build_hub
+    """Select and validate the installation's execution-environment binding.
 
-    resolved_hub = hub if hub is not None else build_hub()
+    A profile-less pipeline/snapshot (``profile is None``) resolves the
+    default execution-environment route through the hub's registered ``e2b``
+    provider; when no default-route provider is available, or the hub cannot
+    be built, the installation fails closed with
+    :class:`UnboundSlotError` naming the slot and requirement.
+    """
+    from farna.core.runtime_provider import ProviderNotConfiguredError
+
+    resolved_hub = resolve_provider_hub(hub)
     provider = select_execution_environment_provider(
         profile,
         hub=resolved_hub,

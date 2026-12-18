@@ -4483,6 +4483,18 @@ SHAPED_SAMPLED_ROUTES: tuple[dict[str, Any], ...] = (
         "response_shape": "empty",
         "seed": "admin_invitation",
     },
+    {
+        # FAR-3462 removed the retired per-node reference scan from this
+        # delete handler; it answers 204 with no body, so it is a shaped
+        # ``empty`` case. The live case seeds the row through the same real
+        # API first (``seed``).
+        "path": "/api/v1/node-categories/{category_id}",
+        "request_path": "/api/v1/node-categories/{category_id}",
+        "method": "delete",
+        "operation_id": "delete_node_category_endpoint_api_v1_node_categories__category_id__delete",
+        "response_shape": "empty",
+        "seed": "node_category",
+    },
 )
 
 _EVENT_STREAM = "text/event-stream"
@@ -4965,6 +4977,14 @@ async def test_live_shaped_response_matches_its_contract(
         )
         assert seeded.status_code == 201, f"seed POST /api/v1/admin/users/invite -> {seeded.status_code}: {seeded.text}"
         url = url.replace("{invitation_id}", seeded.json()["id"])
+    elif sample.get("seed") == "node_category":
+        seeded = await integration_client.post(
+            "/api/v1/node-categories",
+            json={"name": f"contract-node-category-{uuid.uuid4().hex[:8]}"},
+            headers=headers,
+        )
+        assert seeded.status_code == 201, f"seed POST /api/v1/node-categories -> {seeded.status_code}: {seeded.text}"
+        url = url.replace("{category_id}", seeded.json()["id"])
     body = {"json": sample["request_json"]} if "request_json" in sample else {}
     response = await integration_client.request(sample["method"].upper(), url, headers=headers, **body)
 
