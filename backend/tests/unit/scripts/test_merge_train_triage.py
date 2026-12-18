@@ -361,6 +361,13 @@ def _workflow_pr_files_fetch_block() -> str:
     return textwrap.dedent(workflow[start:end])
 
 
+def _workflow_fingerprint_comments_fetch_block() -> str:
+    workflow = (_repo_root() / ".github" / "workflows" / "merge-queue.yml").read_text(encoding="utf-8")
+    start = workflow.index("# merge-train-fingerprint-comments-fetch:start")
+    end = workflow.index("# merge-train-fingerprint-comments-fetch:end")
+    return textwrap.dedent(workflow[start:end])
+
+
 def _run_fetch_block_process(tmp_path: Path, modes: dict[str, str], outputs: dict[str, str]) -> subprocess.CompletedProcess[str]:
     """Execute the workflow's real changed-file fetch shell block with a fake gh."""
     bash = shutil.which("bash")
@@ -392,6 +399,7 @@ def _run_fetch_block_process(tmp_path: Path, modes: dict[str, str], outputs: dic
         'case "$mode" in\n'
         '  fail) echo "HTTP 500: Internal Server Error" >&2; exit 1 ;;\n'
         "  empty) exit 0 ;;\n"
+        "  blank) printf '\\n'; exit 0 ;;\n"
         "  malformed) printf '[{\"filename\"'; exit 0 ;;\n"
         '  valid) cat "$FAKE_GH_DIR/$num.out" ;;\n'
         "  *) exit 2 ;;\n"
@@ -429,6 +437,70 @@ def _run_fetch_block(tmp_path: Path, modes: dict[str, str], outputs: dict[str, s
     result = _run_fetch_block_process(tmp_path, modes, outputs)
     assert result.returncode == 0, result.stderr
     return _read_fetch_payload(tmp_path)
+
+
+def _run_comments_fetch_block_process(tmp_path: Path, modes: dict[str, str], outputs: dict[str, str]) -> subprocess.CompletedProcess[str]:
+    """Execute the workflow's real failure-fingerprint comments fetch block with a fake gh."""
+    bash = shutil.which("bash")
+    if bash is None or shutil.which("jq") is None:
+        pytest.skip("bash and jq are required to execute the workflow comments fetch block")
+    fake_bin = tmp_path / "fake-bin"
+    fake_bin.mkdir()
+    fake_gh = fake_bin / "gh"
+    fake_gh.write_text(
+        "#!/usr/bin/env bash\n"
+        "set -euo pipefail\n"
+        "has_slurp=0\n"
+        "has_filter=0\n"
+        'url=""\n'
+        'for arg in "$@"; do\n'
+        '  case "$arg" in\n'
+        "    --slurp) has_slurp=1 ;;\n"
+        "    --jq|--jq=*|-q|-q=*|--template|--template=*|-t|-t=*) has_filter=1 ;;\n"
+        '    repos/*/issues/*/comments*) url="$arg" ;;\n'
+        "  esac\n"
+        "done\n"
+        'if [ "$has_slurp" = 1 ] && [ "$has_filter" = 1 ]; then\n'
+        "  echo 'the `--slurp` option is not supported with `--jq` or `--template`' >&2\n"
+        "  exit 1\n"
+        "fi\n"
+        'rest="${url#repos/*/issues/}"\n'
+        'num="${rest%%/*}"\n'
+        'mode=$(cat "$FAKE_GH_DIR/$num.mode")\n'
+        'case "$mode" in\n'
+        '  fail) echo "HTTP 500: Internal Server Error" >&2; exit 1 ;;\n'
+        "  empty) exit 0 ;;\n"
+        "  blank) printf '\\n'; exit 0 ;;\n"
+        "  malformed) printf '[{\"user\"'; exit 0 ;;\n"
+        '  valid) cat "$FAKE_GH_DIR/$num.out" ;;\n'
+        "  *) exit 2 ;;\n"
+        "esac\n",
+        encoding="utf-8",
+    )
+    fake_gh.chmod(0o755)
+    config_dir = tmp_path / "fake-gh-config"
+    config_dir.mkdir()
+    for num, mode in modes.items():
+        (config_dir / f"{num}.mode").write_text(mode, encoding="utf-8")
+    for num, output in outputs.items():
+        (config_dir / f"{num}.out").write_text(output, encoding="utf-8")
+    train_dir = tmp_path / "train"
+    train_dir.mkdir()
+    admitted = " ".join(sorted(modes))
+    script = "set -euo pipefail\nREPO=owner/repo\n" + f'ADMITTED="{admitted}"\n' + _workflow_fingerprint_comments_fetch_block()
+    env = os.environ.copy()
+    env["PATH"] = f"{fake_bin}:{env['PATH']}"
+    env["TRAIN_TMPDIR"] = str(train_dir)
+    env["FAKE_GH_DIR"] = str(config_dir)
+    result = subprocess.run([bash, "-c", script], env=env, check=False, capture_output=True, text=True, timeout=60)  # noqa: S603 - resolved bash executable and workflow-authored script
+    assert result.returncode == 0, result.stderr
+    return result
+
+
+def _read_comments_payload(tmp_path: Path) -> list[Any]:
+    payload = json.loads((tmp_path / "train" / "train_fingerprint_comments.json").read_text(encoding="utf-8"))
+    assert isinstance(payload, list)
+    return payload
 
 
 def _run_triage_cli(tmp_path: Path, evidence: Path, pr_files_map: dict[str, Any], admitted: str) -> dict[str, Any]:
@@ -512,11 +584,12 @@ def test_genuinely_empty_changed_files_array_is_preserved(tmp_path: Path) -> Non
 
 
 def test_workflow_fetch_failure_forces_whole_batch_unknown_decision(tmp_path: Path) -> None:
-    """Execute the real workflow fetch shell + triage helper on API failure, empty and malformed output."""
+    """Execute the real workflow fetch shell + triage helper on API failure, empty, blank and malformed output."""
     evidence = tmp_path / "evidence"
     evidence.mkdir()
     _four_unit_shards(evidence, "backend/tests/unit/test_a.py")
-    for mode in ("fail", "empty", "malformed"):
+    expected_reasons = {"fail": "HTTP 500", "empty": "empty response", "blank": "parse", "malformed": "parse"}
+    for mode, expected_reason in expected_reasons.items():
         case_dir = tmp_path / mode
         case_dir.mkdir()
         result = _run_fetch_block_process(
@@ -527,6 +600,7 @@ def test_workflow_fetch_failure_forces_whole_batch_unknown_decision(tmp_path: Pa
         assert result.returncode == 0
         assert "::warning::" in result.stdout
         assert "PR #12" in result.stdout
+        assert expected_reason in result.stdout
         payload = _read_fetch_payload(case_dir)
         assert payload["12"] is None
         assert payload["13"] == ["backend/tests/unit/test_a.py"]
@@ -535,6 +609,37 @@ def test_workflow_fetch_failure_forces_whole_batch_unknown_decision(tmp_path: Pa
         assert not decision["implicated"]
         assert decision["notify"] == [12, 13]
         assert "changed-file list is unknown" in decision["reason"]
+
+
+def test_workflow_fingerprint_comments_preserves_valid_bot_comments(tmp_path: Path) -> None:
+    """Valid bot-authored comment pages are parsed (an empty page stays empty) with no warning."""
+    result = _run_comments_fetch_block_process(
+        tmp_path,
+        modes={"12": "valid", "13": "valid"},
+        outputs={
+            "12": '[[{"user":{"login":"github-actions[bot]"},"body":"merge-train-failure-fingerprint: marker","created_at":"2026-01-01T00:00:00Z"},{"user":{"login":"human"},"body":"ignore me","created_at":"2026-01-01T00:00:00Z"}]]',
+            "13": "[[]]",
+        },
+    )
+    assert result.returncode == 0
+    assert "::warning::" not in result.stdout
+    comments = _read_comments_payload(tmp_path)
+    assert comments == [{"body": "merge-train-failure-fingerprint: marker", "created_at": "2026-01-01T00:00:00Z"}]
+
+
+def test_workflow_fingerprint_comments_empty_response_warns_and_fails_open(tmp_path: Path) -> None:
+    """Empty, blank, malformed or failed comment reads warn loudly and fail open (allow revalidation)."""
+    expected_reasons = {"fail": "HTTP 500", "empty": "empty response", "blank": "parse", "malformed": "parse"}
+    for mode, expected_reason in expected_reasons.items():
+        case_dir = tmp_path / mode
+        case_dir.mkdir()
+        result = _run_comments_fetch_block_process(case_dir, modes={"12": mode}, outputs={})
+        assert result.returncode == 0
+        assert "::warning::" in result.stdout
+        assert "PR #12" in result.stdout
+        assert expected_reason in result.stdout
+        assert "allowing revalidation" in result.stdout
+        assert not _read_comments_payload(case_dir)
 
 
 def test_workflow_fetch_preserves_a_genuine_empty_files_array(tmp_path: Path) -> None:

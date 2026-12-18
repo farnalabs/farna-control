@@ -641,7 +641,9 @@ jobs:
             exit 0
           fi
           ADMITTED=$(jq -r '(.admitted // []) | map(.number) | join(" ")' /tmp/train_manifest.json 2>/dev/null || echo "")
-          echo '[]' > /tmp/train_fingerprint_comments.json
+          # merge-train-fingerprint-comments-fetch:start
+          TRAIN_TMPDIR="${TRAIN_TMPDIR:-/tmp}"
+          echo '[]' > "${TRAIN_TMPDIR}/train_fingerprint_comments.json"
           if [ -n "$ADMITTED" ]; then
             for NUM in $ADMITTED; do
               # File-based jq (never a large --argjson) and only markers posted by
@@ -650,12 +652,19 @@ jobs:
               # the train: fail open with a loud warning (revalidation is the safe default).
               # gh 2.76 rejects `--slurp` combined with `--jq`/`--template`, so
               # pagination and filtering are separate steps and the error is surfaced.
-              COMMENTS_PATH="/tmp/train_fingerprint_comments_${NUM}.json"
-              COMMENTS_RAW="/tmp/train_fingerprint_comments_${NUM}.raw.json"
-              COMMENTS_ERR="/tmp/train_fingerprint_comments_${NUM}.err"
+              # An empty raw response or empty filtered output is guarded EXPLICITLY
+              # (never left to jq -e's zero-input exit code, which differs between
+              # jq 1.6 and 1.7) so it always warns and fails open.
+              COMMENTS_PATH="${TRAIN_TMPDIR}/train_fingerprint_comments_${NUM}.json"
+              COMMENTS_RAW="${TRAIN_TMPDIR}/train_fingerprint_comments_${NUM}.raw.json"
+              COMMENTS_ERR="${TRAIN_TMPDIR}/train_fingerprint_comments_${NUM}.err"
               if ! gh api --paginate --slurp "repos/$REPO/issues/$NUM/comments?per_page=100" > "$COMMENTS_RAW" 2> "$COMMENTS_ERR"; then
                 COMMENTS_REASON=$(head -c 300 "$COMMENTS_ERR" 2>/dev/null | tr '\n\r' '  ' || true)
                 echo "::warning::Could not read recorded failure-fingerprint comments for PR #$NUM; allowing revalidation (fail open for liveness): ${COMMENTS_REASON:-gh api failed without an error message}"
+                exit 0
+              fi
+              if [ ! -s "$COMMENTS_RAW" ]; then
+                echo "::warning::Could not read recorded failure-fingerprint comments for PR #$NUM; allowing revalidation (fail open for liveness): gh api returned an empty response"
                 exit 0
               fi
               if ! jq -e '[.[][] | select(.user.login == "github-actions[bot]") | {body: .body, created_at: .created_at}]' "$COMMENTS_RAW" > "$COMMENTS_PATH" 2> "$COMMENTS_ERR"; then
@@ -663,13 +672,18 @@ jobs:
                 echo "::warning::Could not parse recorded failure-fingerprint comments for PR #$NUM; allowing revalidation (fail open for liveness): ${COMMENTS_REASON:-response was not a JSON array of comment pages}"
                 exit 0
               fi
-              jq -s '.[0] + .[1]' /tmp/train_fingerprint_comments.json "$COMMENTS_PATH" > /tmp/train_fingerprint_comments.next.json
-              mv /tmp/train_fingerprint_comments.next.json /tmp/train_fingerprint_comments.json
+              if [ ! -s "$COMMENTS_PATH" ]; then
+                echo "::warning::Could not parse recorded failure-fingerprint comments for PR #$NUM; allowing revalidation (fail open for liveness): response produced no comment list"
+                exit 0
+              fi
+              jq -s '.[0] + .[1]' "${TRAIN_TMPDIR}/train_fingerprint_comments.json" "$COMMENTS_PATH" > "${TRAIN_TMPDIR}/train_fingerprint_comments.next.json"
+              mv "${TRAIN_TMPDIR}/train_fingerprint_comments.next.json" "${TRAIN_TMPDIR}/train_fingerprint_comments.json"
             done
           fi
+          # merge-train-fingerprint-comments-fetch:end
           if ! python3 .github/scripts/merge_train_fingerprint.py guard \
               --current /tmp/train_fingerprint.json \
-              --comments /tmp/train_fingerprint_comments.json \
+              --comments "${TRAIN_TMPDIR}/train_fingerprint_comments.json" \
               --ttl-minutes "$TTL_MINUTES" \
               --github-output "$GITHUB_OUTPUT" > /tmp/train_fingerprint_guard.out 2> /tmp/train_fingerprint_guard.err; then
             echo "::warning::The revalidation guard could not evaluate the recorded fingerprints; allowing revalidation: $(head -2 /tmp/train_fingerprint_guard.err 2>/dev/null | tr '\n' ' ')"
@@ -1347,6 +1361,9 @@ jobs:
           # array of file objects); gh 2.76 rejects `--slurp` combined with
           # `--jq`/`--template`, so pagination and flattening are separate steps
           # and the captured error reason is surfaced in a warning (FAR-3467).
+          # An empty raw response and an empty filtered output are guarded
+          # EXPLICITLY (never left to jq -e's zero-input exit code, which
+          # differs between jq 1.6 and 1.7) so both always warn and record null.
           # merge-train-pr-files-fetch:start
           TRAIN_TMPDIR="${TRAIN_TMPDIR:-/tmp}"
           PR_FILES_MAP="${TRAIN_TMPDIR}/train_pr_files.json"
@@ -1361,8 +1378,17 @@ jobs:
                 FETCH_REASON=$(head -c 300 "$FILES_ERR" 2>/dev/null | tr '\n\r' '  ' || true)
                 echo "::warning::Could not fetch changed files for PR #${NUM}; treating its changed-file list as unknown: ${FETCH_REASON:-gh api failed without an error message}"
                 printf 'null\n' > "$FILES_PATH"
-              elif ! jq -c '[.[][] | .filename]' "$FILES_RAW" > "$FILES_PATH" 2> "$FILES_ERR" \
-                 || ! jq -e 'type == "array" and all(.[]; type == "string")' "$FILES_PATH" > /dev/null 2> "$FILES_ERR"; then
+              elif [ ! -s "$FILES_RAW" ]; then
+                echo "::warning::Could not fetch changed files for PR #${NUM}; treating its changed-file list as unknown: gh api returned an empty response"
+                printf 'null\n' > "$FILES_PATH"
+              elif ! jq -c '[.[][] | .filename]' "$FILES_RAW" > "$FILES_PATH" 2> "$FILES_ERR"; then
+                FETCH_REASON=$(head -c 300 "$FILES_ERR" 2>/dev/null | tr '\n\r' '  ' || true)
+                echo "::warning::Could not parse changed files for PR #${NUM}; treating its changed-file list as unknown: ${FETCH_REASON:-response was not a JSON array of filename strings}"
+                printf 'null\n' > "$FILES_PATH"
+              elif [ ! -s "$FILES_PATH" ]; then
+                echo "::warning::Could not parse changed files for PR #${NUM}; treating its changed-file list as unknown: gh api returned an empty response with no filename list"
+                printf 'null\n' > "$FILES_PATH"
+              elif ! jq -e 'type == "array" and all(.[]; type == "string")' "$FILES_PATH" > /dev/null 2> "$FILES_ERR"; then
                 FETCH_REASON=$(head -c 300 "$FILES_ERR" 2>/dev/null | tr '\n\r' '  ' || true)
                 echo "::warning::Could not parse changed files for PR #${NUM}; treating its changed-file list as unknown: ${FETCH_REASON:-response was not a JSON array of filename strings}"
                 printf 'null\n' > "$FILES_PATH"
