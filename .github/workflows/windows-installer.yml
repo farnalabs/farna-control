@@ -335,12 +335,12 @@ jobs:
           $signedAssets = ($mxcExecutables -join ',')
           & python scripts/mxc_gates.py refresh-after-sign --pin deploy/mxc/PIN.json --platform windows-x64 --directory $mxcDir --method azure-trusted-signing --signed-assets $signedAssets
           if ($LASTEXITCODE -ne 0) { throw "Post-sign MXC manifest refresh/verification failed (exit $LASTEXITCODE)" }
-          $manifestPath = Join-Path $env:BUNDLE_DIR 'manifest.json'
+          $manifestPath = Join-Path $env:RUNNER_TEMP 'windows-native-payload\manifest.json'
+          if (-not (Test-Path -LiteralPath $manifestPath -PathType Leaf)) { throw "Payload manifest.json is missing from the extracted windows-native-artifacts payload: $manifestPath" }
           $payloadManifest = Get-Content -LiteralPath $manifestPath -Raw | ConvertFrom-Json
           $mxcAfter = Get-Content -LiteralPath (Join-Path $mxcDir 'build-info.json') -Raw | ConvertFrom-Json
           $payloadManifest | Add-Member -NotePropertyName mxc -NotePropertyValue ([ordered]@{ platform=$mxcAfter.platform; executor=$mxcAfter.executor; containment=$mxcAfter.containment; tag=$mxcAfter.mxc.tag; commit=$mxcAfter.mxc.commit; licence=$mxcAfter.licence; assets=$mxcAfter.assets; gates=$mxcAfter.gates; build_source=$mxcAfter.build_source; signing=$mxcAfter.signing }) -Force
           $payloadManifest | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath $manifestPath -Encoding utf8NoBOM
-          Copy-Item -LiteralPath $manifestPath -Destination (Join-Path $env:RUNNER_TEMP 'windows-native-payload\manifest.json') -Force
       - name: Re-verify the signed Windows bundle contract
         if: ${{ inputs.mode != 'dry-run' || env.REHEARSE_NATIVE_BUNDLE == 'true' }}
         run: |
@@ -348,8 +348,26 @@ jobs:
           $stage = $env:BUNDLE_DIR
           $gatePython = Join-Path $stage 'runtime/bin/python3.exe'
           if (-not (Test-Path -LiteralPath $gatePython -PathType Leaf)) { throw "Signed bundle contract gate cannot run: $gatePython is missing" }
-          & $gatePython -B (Join-Path $PWD 'scripts/windows/check_windows_bundle_payload.py') --bundle $stage --pin (Join-Path $PWD 'deploy/mxc/PIN.json')
-          if ($LASTEXITCODE -ne 0) { throw "Signed bundle payload contract gate failed (exit $LASTEXITCODE)" }
+          $gateScript = Join-Path $PWD 'scripts/windows/check_windows_bundle_payload.py'
+          if (-not (Test-Path -LiteralPath $gateScript -PathType Leaf)) { throw "Signed bundle contract gate is missing: $gateScript" }
+          $savedPythonHome = $env:PYTHONHOME
+          $savedPythonPath = $env:PYTHONPATH
+          try {
+            # Run the gate with the bundle's own interpreter and source tree so
+            # the tuple under test is the one that ships to the operator.
+            $env:PYTHONHOME = Join-Path $stage 'runtime/python'
+            $env:PYTHONPATH = (@(
+              (Join-Path $stage 'backend/src'),
+              (Join-Path $stage 'runtime/python/Lib/site-packages'),
+              (Join-Path $stage 'runtime/Lib')
+            ) -join ';')
+            & $gatePython -B $gateScript --bundle $stage --pin (Join-Path $PWD 'deploy/mxc/PIN.json')
+            $gateExit = [int]$LASTEXITCODE
+          } finally {
+            $env:PYTHONHOME = $savedPythonHome
+            $env:PYTHONPATH = $savedPythonPath
+          }
+          if ($gateExit -ne 0) { throw "Signed bundle payload contract gate failed (exit $gateExit)" }
       - name: Smoke the signed bundled MXC executor
         if: ${{ inputs.mode != 'dry-run' || env.REHEARSE_NATIVE_BUNDLE == 'true' }}
         run: |

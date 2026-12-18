@@ -99,7 +99,7 @@ def _check_mxc(bundle: Path, pin_path: Path | None = None) -> list[str]:
         platform = mxc_gates.platform_by_id(pin, "windows-x64")
     except mxc_gates.PinError as error:
         return [f"cannot verify mxc/ against the pin: {error}"]
-    return mxc_gates.verify_platform_directory(pin, platform, mxc)
+    return mxc_gates.verify_platform_directory(pin, platform, mxc, exact_file_set=True)
 
 
 def check_bundle(bundle: Path, pin_path: Path | None = None) -> list[str]:

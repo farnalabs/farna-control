@@ -266,5 +266,15 @@ def test_gate_rejects_a_bundle_missing_the_mxc_licence(gate: ModuleType, tmp_pat
     assert any("LICENSE is missing" in problem for problem in problems)
 
 
+def test_gate_rejects_unlisted_files_in_the_mxc_tree(gate: ModuleType, tmp_path: Path) -> None:
+    bundle = tmp_path / "bundle"
+    _stage_delivered_layout(bundle)
+    (bundle / "mxc" / "unlisted.bin").write_bytes(b"extra")
+
+    problems = gate.check_bundle(bundle)
+    assert any("unexpected file 'unlisted.bin' is not covered by SHA256SUMS" in problem for problem in problems)
+    assert gate.main(["--bundle", str(bundle)]) == 1
+
+
 def test_gate_fails_when_the_bundle_root_is_missing(gate: ModuleType, tmp_path: Path) -> None:
     assert gate.main(["--bundle", str(tmp_path / "absent")]) == 1

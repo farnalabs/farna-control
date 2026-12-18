@@ -32,7 +32,7 @@ rebuild.
 |---|---|
 | `deploy/mxc/PIN.json` | The single source of truth: upstream commit, toolchain file/channel, licence file and required MIT notice text, telemetry posture to assert, and the per-platform containment type and asset list. |
 | `.github/workflows/mxc-build.yml` | Builds every (or the caller-selected) platform from the pin, runs the gates, smoke-tests the result, attests build provenance (when the checked-out commit is the run's source commit) and uploads one artefact per platform; reusable via `workflow_call` (`platforms`, `ref` inputs; `matrix`, `platforms`, `artefacts` outputs). |
-| `scripts/mxc_gates.py` | The gate implementation the workflow calls. Stdlib only; exit 0 pass, 1 gate failure, 2 could not run. Supports `--platforms` on `matrix`/`verify-artefacts`/`attest-subjects`, the single `verify_platform_directory` contract (manifest identity, digests, provider_def, licence, component/endpoint scans, safe SHA256SUMS paths, symlink rejection, no unlisted files) used by bundle staging and the Windows payload check, and `refresh-after-sign` (recompute post-sign manifests while retaining pre-sign digests and gate evidence, then re-verify). `refresh-after-sign` requires the explicit `--signed-assets` list and a signature proof for each listed asset (Windows Authenticode via Get-AuthenticodeSignature, macOS `codesign --verify --strict`); it hashes every on-disk file against the prior manifest first and refuses any changed file that is not a declared signed asset, so tampered bytes cannot be laundered by rewriting the manifests. |
+| `scripts/mxc_gates.py` | The gate implementation the workflow calls. Stdlib only; exit 0 pass, 1 gate failure, 2 could not run. Supports `--platforms` on `matrix`/`verify-artefacts`/`attest-subjects`, the single `verify_platform_directory` contract (manifest identity, digests, provider_def, licence, component/endpoint scans, safe SHA256SUMS paths, symlink rejection; with `exact_file_set` enabled for staged bundle and Windows payload trees it also rejects unlisted files outside the SHA256SUMS-covered set and the two manifests, while `verify-artefacts` tolerates accompanying build logs/evidence in a downloaded artefact that staging never copies), and `refresh-after-sign` (recompute post-sign manifests while retaining pre-sign digests and gate evidence, then re-verify). `refresh-after-sign` requires the explicit `--method` and `--signed-assets` list and a signature proof for each listed asset (Windows Authenticode via Get-AuthenticodeSignature, macOS `codesign --verify --strict`); it hashes every on-disk file against the prior manifest first and refuses any changed file that is not a declared signed asset, so tampered bytes cannot be laundered by rewriting the manifests. |
 | `backend/src/farna/core/runtime_provider/mxc_request.py` | The ONE stdlib-only request and probe contract: request builder, per-platform command quoting, environment allowlists and per-platform probe argv/parse. Shared by the product adapter and the CI smoke. |
 | `scripts/mxc_request.py` | CI CLI that loads the shared contract module by path; builds requests and runs the shared probe contract. Stdlib only. |
 | `scripts/mxc_bundle_stage.py` | Bundle staging helper used by all three bundle builds: calls the shared verifier on the downloaded artefact, copies the verified tree (assets, `LICENSE`, `SHA256SUMS`, `build-info.json`, `provider-def/`) into the bundle `mxc/`, sets the POSIX executable bits and re-runs the same verifier on the copy. |
@@ -167,7 +167,7 @@ are not code-signed here: the bundle builds perform the platform signing.
   `mxc/libmxc_ffi.dylib`), signs each with the Developer ID identity, hardened
   runtime and secure timestamp, and deep-signs the app. It then proves each
   signed MXC asset with `codesign --verify --strict` and runs
-  `scripts/mxc_gates.py refresh-after-sign --signed-assets <the manifest asset
+  `scripts/mxc_gates.py refresh-after-sign --method macos-codesign --signed-assets <the manifest asset
   list>` on the SIGNED tree. Refresh re-hashes every file against the prior
   manifest, refuses any changed non-signed file, re-verifies the signatures,
   recomputes `mxc/SHA256SUMS` and the asset digests (and sizes) in
@@ -190,13 +190,13 @@ are not code-signed here: the bundle builds perform the platform signing.
   listed in the build-info with the existing Azure Trusted Signing
   account/profile before compiling the Inno installer. It verifies each signed
   binary's Authenticode signature with `Get-AuthenticodeSignature`, then runs
-  `scripts/mxc_gates.py refresh-after-sign --signed-assets <the verified
+  `scripts/mxc_gates.py refresh-after-sign --method azure-trusted-signing --signed-assets <the verified
   signed-asset list>` on the signed tree (recomputing `mxc/SHA256SUMS` and
   `mxc/build-info.json` from the signed bytes, keeping the pre-sign digests and
   gate evidence, re-verifying each signed asset's Authenticode signature and
   refusing any changed non-signed file), regenerates the Windows payload
-  `manifest.json` from the refreshed signed build-info (and ships it in the
-  staged bundle), and re-runs the payload contract gate and the MXC verifier on
+  `manifest.json` in the extracted `windows-native-payload` directory from the
+  refreshed signed build-info, and re-runs the payload contract gate and the MXC verifier on
   the signed tree. The installer itself is then signed through the existing
   sign job. `windows-artifacts.yml` still uploads unsigned payload binaries
   (validation/PR builds): that unsigned payload's `manifest.json`/`mxc/`

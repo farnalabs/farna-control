@@ -32,7 +32,11 @@ Gate vocabulary (see also ``--help`` and ``deploy/mxc/README.md``):
                               SHA256SUMS and build-info.json out.
 * ``verify-artefacts``     - re-run the provider_def, component, endpoint and
                               licence gates on the DOWNLOADED bytes as well as
-                              checking sizes, digests, manifest and pin.
+                              checking sizes, digests, manifest and pin. A
+                              downloaded artefact directory may also carry
+                              build logs/evidence records; they are ignored
+                              here and never copied into a bundle (bundle and
+                              installed trees enforce the exact file set).
 * ``attest-subjects``      - list the staged files a build-provenance
                               attestation must cover (and verify).
 
@@ -1054,6 +1058,18 @@ def _expected_copied_names(pin: dict[str, Any], platform: dict[str, Any], manife
     return expected_copied
 
 
+def _expected_artefact_files(pin: dict[str, Any], platform: dict[str, Any], manifest: dict[str, Any]) -> set[str]:
+    """The exact file set a staged or installed MXC artefact directory holds."""
+    return _expected_copied_names(pin, platform, manifest) | {"SHA256SUMS", _BUILD_INFO_NAME}
+
+
+def _verify_exact_file_set(directory: Path, expected: set[str]) -> list[str]:
+    actual = {path.relative_to(directory).as_posix() for path in directory.rglob("*") if path.is_file() or path.is_symlink()}
+    failures = [f"{directory}: unexpected file {name!r} is not covered by SHA256SUMS" for name in sorted(actual - expected)]
+    failures.extend(f"{directory}: expected file {name!r} is missing" for name in sorted(expected - actual))
+    return failures
+
+
 def _verify_sha256sums(pin: dict[str, Any], platform: dict[str, Any], manifest: dict[str, Any], directory: Path) -> tuple[list[str], set[str]]:
     failures: list[str] = []
     sums_path = directory / "SHA256SUMS"
@@ -1068,7 +1084,7 @@ def _verify_sha256sums(pin: dict[str, Any], platform: dict[str, Any], manifest: 
     return failures, sums_names
 
 
-def _verify_one_dir(pin: dict[str, Any], platform: dict[str, Any], directory: Path) -> list[str]:
+def _verify_one_dir(pin: dict[str, Any], platform: dict[str, Any], directory: Path, *, exact_file_set: bool = False) -> list[str]:
     if not directory.is_dir():
         return [f"{directory}: artefact directory is missing"]
     symlink_failures = _tree_entry_problems(directory)
@@ -1094,18 +1110,24 @@ def _verify_one_dir(pin: dict[str, Any], platform: dict[str, Any], directory: Pa
     failures.extend(check_endpoint_strings(downloaded_assets, pin["telemetry_posture"]["forbidden_endpoint_strings"]))
     sums_failures, _sums_names = _verify_sha256sums(pin, platform, manifest, directory)
     failures.extend(sums_failures)
+    if exact_file_set and not sums_failures:
+        failures.extend(_verify_exact_file_set(directory, _expected_artefact_files(pin, platform, manifest)))
     return failures
 
 
-def verify_platform_directory(pin: dict[str, Any], platform: dict[str, Any], directory: Path) -> list[str]:
+def verify_platform_directory(pin: dict[str, Any], platform: dict[str, Any], directory: Path, *, exact_file_set: bool = False) -> list[str]:
     """Verify one staged/downloaded platform artefact directory against the pin.
 
     THE single verifier used by the bundle staging helper, the Windows payload
     check and ``verify-artefacts``: manifest identity, asset sizes/digests,
     provider definitions, licence, re-run component/endpoint gates, safe
-    SHA256SUMS paths, symlink rejection and no unlisted files.
+    SHA256SUMS paths and symlink rejection. With ``exact_file_set=True`` it also
+    rejects every file outside the SHA256SUMS-covered set and the two manifests
+    (no unlisted files): bundle and installed trees enable it, while
+    ``verify-artefacts`` leaves it off because a downloaded artefact directory
+    may retain build logs/evidence that staging never copies into a bundle.
     """
-    return _verify_one_dir(pin, platform, directory)
+    return _verify_one_dir(pin, platform, directory, exact_file_set=exact_file_set)
 
 
 # --------------------------------------------------------------------------
@@ -1261,12 +1283,7 @@ def _manifest_file_digests(manifest: dict[str, Any], manifest_path: Path) -> tup
 
 def _refresh_expected_files(pin: dict[str, Any], platform: dict[str, Any], manifest: dict[str, Any]) -> set[str]:
     """The exact file set a staged (or refreshed) MXC artefact directory holds."""
-    names = set(platform["assets"]) | {"LICENSE", "SHA256SUMS", _BUILD_INFO_NAME}
-    names.update(Path(notice).name for notice in pin["notice_files"])
-    for entry in manifest.get("provider_defs") or []:
-        if isinstance(entry, dict) and isinstance(entry.get("file"), str) and entry["file"]:
-            names.add(entry["file"])
-    return names
+    return _expected_artefact_files(pin, platform, manifest)
 
 
 def _split_asset_names(value: str) -> list[str]:
@@ -1494,10 +1511,7 @@ def refresh_platform_directory(
     manifest["signing"] = signing
     manifest_path.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8", newline="\n")
 
-    post_failures = _verify_one_dir(pin, platform, directory)
-    refreshed_files = {path.relative_to(directory).as_posix() for path in directory.rglob("*") if path.is_file() or path.is_symlink()}
-    post_failures.extend(f"{directory}: unexpected file {name!r} after signing refresh" for name in sorted(refreshed_files - expected_files))
-    post_failures.extend(f"{directory}: expected file {name!r} is missing after signing refresh" for name in sorted(expected_files - refreshed_files))
+    post_failures = _verify_one_dir(pin, platform, directory, exact_file_set=True)
     if post_failures:
         raise GateFailedError(post_failures)
     signing["post_sign_verified"] = True
@@ -1547,7 +1561,7 @@ def cmd_verify_artefacts(args: argparse.Namespace) -> int:
     if failures:
         _emit(failures, "artefact contract")
         return EXIT_GATE_FAILED
-    print(f"artefact contract ok: {len(platforms)} platforms match the pin ({pin['commit']}); re-ran provider_def, component, endpoint and licence gates on the downloaded bytes")
+    print(f"artefact contract ok: {len(platforms)} platforms match the pin ({pin['commit']}); re-ran provider_def, component, endpoint and licence gates on the downloaded bytes (build logs/evidence alongside the verified files are ignored)")
     return EXIT_OK
 
 
@@ -1696,7 +1710,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     refresh.add_argument("--platform", required=True, help="pin platform id whose artefact directory is being refreshed")
     refresh.add_argument("--directory", required=True, help="the staged/downloaded artefact directory whose assets were signed")
-    refresh.add_argument("--method", default="code-signing", help="signing method recorded in build-info.json (supported: azure-trusted-signing / windows-authenticode, macos-codesign)")
+    refresh.add_argument("--method", required=True, help="signing method recorded in build-info.json (supported: azure-trusted-signing, windows-authenticode, macos-codesign)")
     refresh.add_argument(
         "--signed-assets",
         required=True,

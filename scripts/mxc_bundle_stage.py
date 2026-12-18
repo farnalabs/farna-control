@@ -92,9 +92,9 @@ def _executor_problems(platform_id: str, platform: dict[str, Any], directory: Pa
     return []
 
 
-def verify_artifact(pin: dict[str, Any], platform: dict[str, Any], directory: Path) -> list[str]:
+def verify_artifact(pin: dict[str, Any], platform: dict[str, Any], directory: Path, *, exact_file_set: bool = False) -> list[str]:
     """Run the ONE mxc_gates verifier on an artefact / staged directory."""
-    return mxc_gates.verify_platform_directory(pin, platform, directory)
+    return mxc_gates.verify_platform_directory(pin, platform, directory, exact_file_set=exact_file_set)
 
 
 def _expected_staged_names(directory: Path) -> tuple[list[str], list[str]]:
@@ -121,23 +121,6 @@ def _expected_staged_names(directory: Path) -> tuple[list[str], list[str]]:
     return names, failures
 
 
-def _verify_exact_file_set(directory: Path) -> list[str]:
-    """The staged bundle mxc/ tree must hold exactly the verified file set.
-
-    The downloaded artefact also carries build logs and evidence records; they
-    are NOT copied into the bundle. Anything in the staged tree that SHA256SUMS
-    does not name (other than SHA256SUMS/build-info.json itself) is rejected.
-    """
-    expected_names, failures = _expected_staged_names(directory)
-    if failures:
-        return failures
-    expected = set(expected_names)
-    actual = {path.relative_to(directory).as_posix() for path in directory.rglob("*") if path.is_file() or path.is_symlink()}
-    failures.extend(f"{directory}: unexpected file {name!r} is not covered by SHA256SUMS" for name in sorted(actual - expected))
-    failures.extend(f"{directory}: expected file {name!r} is missing" for name in sorted(expected - actual))
-    return failures
-
-
 def _copy_staged_files(artifact_dir: Path, destination: Path) -> None:
     """Copy ONLY the verified staged file set into *destination*."""
     expected_names, failures = _expected_staged_names(artifact_dir)
@@ -162,9 +145,7 @@ def _verify_and_report(
     check_executor_bits: bool,
     require_exact_file_set: bool,
 ) -> bool:
-    failures = verify_artifact(pin, platform, directory)
-    if not failures and require_exact_file_set:
-        failures = _verify_exact_file_set(directory)
+    failures = verify_artifact(pin, platform, directory, exact_file_set=require_exact_file_set)
     if not failures and check_executor_bits:
         failures = _executor_problems(platform["id"], platform, directory)
     if failures:

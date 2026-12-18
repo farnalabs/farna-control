@@ -705,6 +705,19 @@ def test_windows_release_workflow_keeps_release_gate_and_signed_manifest_order()
     payload_write = install_run.index("ConvertTo-Json -Depth 10 | Set-Content")
     assert refresh < payload_manifest < payload_update < payload_write
     assert "--signed-assets $signedAssets" in install_run
+    # The payload manifest lives in the extracted payload, not the restaged
+    # bundle, and is updated in place (never copied onto itself).
+    assert "$manifestPath = Join-Path $env:RUNNER_TEMP 'windows-native-payload\\manifest.json'" in install_run
+    assert "Join-Path $env:BUNDLE_DIR 'manifest.json'" not in install_run
+    assert "Copy-Item -LiteralPath $manifestPath" not in install_run
+
+    reverify_step = next(step for step in workflow["jobs"]["build"]["steps"] if step.get("name") == "Re-verify the signed Windows bundle contract")
+    reverify_run = reverify_step["run"]
+    for env_line in ("$env:PYTHONHOME = Join-Path $stage 'runtime/python'", "$env:PYTHONPATH = (@(", "Join-Path $stage 'backend/src'", "Join-Path $stage 'runtime/python/Lib/site-packages'", "Join-Path $stage 'runtime/Lib'"):
+        assert env_line in reverify_run
+    assert "$env:PYTHONHOME = $savedPythonHome" in reverify_run
+    assert "$env:PYTHONPATH = $savedPythonPath" in reverify_run
+    assert "finally {" in reverify_run
 
 
 def test_bundle_workflows_call_the_reusable_mxc_build_and_shared_helpers() -> None:
@@ -1038,6 +1051,8 @@ def test_refresh_after_sign_refuses_a_pre_sign_manifest_mismatch(tmp_path: Path)
         "linux-x64",
         "--directory",
         str(artefact),
+        "--method",
+        "macos-codesign",
         "--signed-assets",
         "lxc-exec",
     )

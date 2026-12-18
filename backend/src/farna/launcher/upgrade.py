@@ -2825,6 +2825,25 @@ def _read_mxc_executor(directory: Path, *, owner_version: str, listed: set[str])
     return executor
 
 
+def _verify_mxc_tree_entries(directory: Path, *, owner_version: str, listed: set[str]) -> None:
+    """Reject every tree entry the bundled SHA256SUMS does not vouch for."""
+    expected = listed | {"SHA256SUMS", _MXC_BUILD_INFO_NAME}
+    unlisted: list[str] = []
+    for path in sorted(directory.rglob("*")):
+        relative = path.relative_to(directory).as_posix()
+        mode = path.lstat().st_mode
+        if stat.S_ISLNK(mode):
+            raise UpgradeError(f"malformed bundle {owner_version}: mxc/{relative} is a symlink, which is not allowed")
+        if stat.S_ISDIR(mode):
+            continue
+        if not stat.S_ISREG(mode):
+            raise UpgradeError(f"malformed bundle {owner_version}: mxc/{relative} is not a regular file")
+        if relative not in expected:
+            unlisted.append(relative)
+    if unlisted:
+        raise UpgradeError(f"malformed bundle {owner_version}: mxc/ contains unlisted file(s): {', '.join(sorted(unlisted))}")
+
+
 def _verify_mxc_tree(directory: Path, *, owner_version: str) -> None:
     """Verify a bundle's ``mxc/`` tree against its own SHA256SUMS + build-info.json."""
     if directory.is_symlink():
@@ -2841,6 +2860,7 @@ def _verify_mxc_tree(directory: Path, *, owner_version: str) -> None:
     licence_path = directory / _MXC_LICENSE_NAME
     if licence_path.stat().st_size == 0:
         raise UpgradeError(f"malformed bundle {owner_version}: the MXC licence mxc/LICENSE is empty")
+    _verify_mxc_tree_entries(directory, owner_version=owner_version, listed=listed)
 
 
 def _stage_mxc_tree(install_root: Path, version_dir: Path) -> Path | None:

@@ -3621,6 +3621,45 @@ def test_verify_mxc_tree_rejects_each_malformed_shape(tmp_path: Path) -> None:
         _verify(empty_licence)
 
 
+def test_verify_mxc_tree_rejects_unlisted_files_and_internal_symlinks(tmp_path: Path) -> None:
+    def _verify(directory: Path) -> None:
+        upgrade_module._verify_mxc_tree(directory, owner_version="1.2.0")
+
+    unlisted = tmp_path / "unlisted-mxc"
+    _write_mxc_dir(unlisted)
+    (unlisted / "extra.bin").write_bytes(b"extra")
+    with pytest.raises(UpgradeError, match="mxc/ contains unlisted file"):
+        _verify(unlisted)
+
+    nested_unlisted = tmp_path / "nested-unlisted-mxc"
+    _write_mxc_dir(nested_unlisted)
+    (nested_unlisted / "provider-def").mkdir()
+    (nested_unlisted / "provider-def" / "extra.rs").write_text("extra", encoding="utf-8")
+    with pytest.raises(UpgradeError, match=r"provider-def/extra.rs"):
+        _verify(nested_unlisted)
+
+    if os.name != "posix":
+        return
+    fifo_root = tmp_path / "fifo-mxc"
+    _write_mxc_dir(fifo_root)
+    os.mkfifo(fifo_root / "pipe")
+    with pytest.raises(UpgradeError, match=r"mxc/pipe is not a regular file"):
+        _verify(fifo_root)
+
+    internal = tmp_path / "internal-symlink-mxc"
+    _write_mxc_dir(internal)
+    (internal / "lxc-exec-link").symlink_to("lxc-exec")
+    with pytest.raises(UpgradeError, match="mxc/lxc-exec-link is a symlink"):
+        _verify(internal)
+
+    nested_link = tmp_path / "nested-symlink-mxc"
+    _write_mxc_dir(nested_link)
+    (nested_link / "provider-def").mkdir()
+    (nested_link / "provider-def" / "link").symlink_to("../lxc-exec")
+    with pytest.raises(UpgradeError, match="mxc/provider-def/link is a symlink"):
+        _verify(nested_link)
+
+
 def test_stage_publish_rollback_and_finalize_mxc_tree_branches(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     install_root = tmp_path / "install-root"
     install_root.mkdir()
