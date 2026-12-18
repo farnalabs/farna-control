@@ -715,3 +715,21 @@ async def test_append_conformance_audit_never_raises(monkeypatch: pytest.MonkeyP
         state="absent",
         event_type="guardrail.conformance_blocked_midrun",
     )
+
+
+async def test_gate_forwards_run_id_to_check_node_start(monkeypatch: pytest.MonkeyPatch):
+    """The run-scoped id reaches check_node_start so it can use the frozen snapshot."""
+    ctx = (_fake_factory(), _ORG_ID, None, _PIPE_ID, ["claim-a"], False, _RUN_ID)
+    monkeypatch.setattr(sandbox_entrypoint, "get_conformance_ctx", lambda: ctx)
+    check = _patch_check_node_start(
+        monkeypatch,
+        ConformanceRecheckResult(blocked=False, review_id=None, detail="", state="present", warned=False, claimed=True),
+    )
+    _patch_audit(monkeypatch)
+    _patch_interrupt(monkeypatch)
+
+    blocked = await nr._run_conformance_gate({}, node_id=_NODE_ID)
+
+    assert blocked is False
+    check.assert_awaited_once()
+    assert check.await_args.kwargs["run_id"] == _RUN_ID

@@ -54,6 +54,16 @@ from farna.otel_bridge import trace_id_for_thread
 from tests.unit.api.mock_session import make_empty_execute_result
 
 
+@pytest.fixture(autouse=True)
+def _stub_binding_snapshot_dependencies(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Mocked-session executor tests do not run the full binding-snapshot mint."""
+    monkeypatch.setattr(
+        "farna.core.pipeline_engine.executor_parts.run_execute.ensure_run_binding_snapshot_in_session",
+        AsyncMock(return_value=None),
+    )
+    monkeypatch.setattr(PipelineExecutor, "_init_model_backend_hub", AsyncMock(return_value=None))
+
+
 class _InterruptState(TypedDict, total=False):
     artifacts: list[dict[str, Any]]
 
@@ -1536,6 +1546,37 @@ async def test_execute_success_transitions_status():
     assert call.kwargs["status"] == "complete"
     assert call.kwargs.get("error_code") is None
     assert call.kwargs["is_terminal"] is True
+
+
+async def test_execute_clears_binding_snapshot_on_normal_completion():
+    """A completed execute() must not leave its run binding snapshot bound."""
+    from farna.binding_snapshot import build_slot_snapshots, get_run_binding_snapshot, set_run_binding_snapshot
+
+    run = _make_run()
+    final_run = _make_run(run_id=run.id, status="complete")
+    snapshot = _make_snapshot()
+    session = _make_session(snapshot)
+    factory = _make_session_factory(session)
+    compiled = _mock_compiled()
+    registry = _mock_registry()
+
+    with (
+        patch("farna.core.pipeline_engine.executor.async_sessionmaker", return_value=factory),
+        patch("farna.core.pipeline_engine.executor.get_run", return_value=final_run),
+        patch("farna.core.pipeline_engine.executor.finalize_cost", new=AsyncMock()),
+        patch("farna.core.pipeline_engine.executor.set_rls_org"),
+        patch("farna.core.pipeline_engine.executor.set_rls_execution_context"),
+        patch("farna.core.pipeline_engine.executor.get_or_compile", return_value=compiled),
+        patch("farna.core.pipeline_engine.executor.get_registry", return_value=registry),
+        patch("farna.core.pipeline_engine.executor.GraphValidator", new=_mock_graph_validator()),
+        patch.object(PipelineExecutor, "_check_capacity", _bypass_capacity),
+    ):
+        executor = PipelineExecutor(MagicMock())
+        set_run_binding_snapshot(build_slot_snapshots(), run_id=run.id)
+        result = await executor.execute(run_id=run.id, org_id=uuid.uuid4(), input_payload={"x": 1})
+
+    assert result is final_run
+    assert get_run_binding_snapshot() is None
 
 
 async def test_execute_publishes_run_completed_event():
@@ -5656,6 +5697,9 @@ async def test_teardown_model_backend_hub_when_connector_hub_init_raises_pre_str
     executor = PipelineExecutor(MagicMock())
     executor._otel_bridge = MagicMock()
 
+    from farna.binding_snapshot import build_slot_snapshots, get_run_binding_snapshot, set_run_binding_snapshot
+
+    set_run_binding_snapshot(build_slot_snapshots(), run_id=run_id)
     model_hub = _FakeModelBackendHub()
     with (
         patch.object(executor, "_init_model_backend_hub", new=AsyncMock(return_value=model_hub)),
@@ -5681,11 +5725,42 @@ async def test_teardown_model_backend_hub_when_connector_hub_init_raises_pre_str
             )
 
     assert model_hub.exited is True
+    assert get_run_binding_snapshot() is None
     set_mb.assert_called_once_with(None)
     set_ch.assert_called_once_with(None)
     assert set_cc.call_args_list[-1] == call(None)
     assert set_ah.call_args_list[-1] == call(None)
     registry.close.assert_called_once_with(run_id)
+
+
+async def test_post_stream_teardown_clears_binding_snapshot() -> None:
+    from farna.binding_snapshot import build_slot_snapshots, get_run_binding_snapshot, set_run_binding_snapshot
+
+    run_id = uuid.uuid4()
+    executor = PipelineExecutor(MagicMock())
+    executor._run_post_stream_tail = AsyncMock(return_value=("complete", None, None))
+    set_run_binding_snapshot(build_slot_snapshots(), run_id=run_id)
+
+    with (
+        patch("farna.core.pipeline_engine.executor.set_cancellation_check", new=MagicMock()),
+        patch("farna.core.pipeline_engine.executor.set_audit_hook", new=MagicMock()),
+        patch("farna.core.pipeline_engine.executor.set_model_backend_hub", new=MagicMock()),
+        patch("farna.core.pipeline_engine.executor.set_connector_hub", new=MagicMock()),
+    ):
+        result = await executor._run_post_stream_and_teardown(
+            run_id=run_id,
+            org_id=uuid.uuid4(),
+            pipeline_id=uuid.uuid4(),
+            final_status="complete",
+            error_code=None,
+            error_detail=None,
+            completed_node_outputs={},
+            model_backend_hub=None,
+            connector_hub=None,
+        )
+
+    assert result == ("complete", None, None)
+    assert get_run_binding_snapshot() is None
 
 
 class TestNodeOutputConnectorFailure:
@@ -6369,6 +6444,46 @@ async def test_resume_load_and_validate_raises_on_invalid_graph() -> None:
             )
 
 
+async def test_resume_load_and_validate_clears_binding_snapshot_on_pin_stop() -> None:
+    """A policy-gate pin stop must not leave the run's binding snapshot context behind."""
+    from farna.binding_snapshot import build_slot_snapshots, get_run_binding_snapshot, set_run_binding_snapshot
+
+    run = _make_run()
+    snapshot = _make_snapshot()
+    snapshot_result = MagicMock()
+    snapshot_result.scalar_one.return_value = snapshot
+    session = AsyncMock(spec=AsyncSession)
+    session.execute = AsyncMock(return_value=snapshot_result)
+
+    validation = MagicMock()
+    validation.is_valid = True
+    validator_cls = MagicMock()
+    validator_cls.return_value.validate_for_run = AsyncMock(return_value=validation)
+    pin_run = MagicMock()
+
+    executor = PipelineExecutor(MagicMock())
+    executor._check_policy_gate_pin = AsyncMock(return_value=pin_run)
+    set_run_binding_snapshot(build_slot_snapshots(), run_id=run.id)
+    with (
+        patch("farna.core.pipeline_engine.executor.set_rls_org", new=AsyncMock()),
+        patch("farna.core.pipeline_engine.executor.set_rls_execution_context", new=AsyncMock()),
+        patch("farna.core.pipeline_engine.executor.set_mutation_row_lock_timeout", new=AsyncMock()),
+        patch("farna.core.pipeline_engine.executor.get_run", new=AsyncMock(return_value=run)),
+        patch("farna.core.pipeline_engine.executor.update_run_status", new=AsyncMock()),
+        patch("farna.core.pipeline_engine.executor.GraphValidator", validator_cls),
+    ):
+        result = await executor._resume_load_and_validate(
+            session=session,
+            run_id=run.id,
+            org_id=uuid.uuid4(),
+            claim_token=None,
+            expected_claim_status=None,
+            check_sandbox_capacity=False,
+        )
+    assert result[1] is None
+    assert get_run_binding_snapshot() is None
+
+
 async def test_resume_prepare_second_transaction_raises_when_pipeline_missing() -> None:
     pipeline_result = MagicMock()
     pipeline_result.scalar_one_or_none.return_value = None
@@ -6656,6 +6771,8 @@ async def test_interrupt_gate_window_resolution_swallows_failure() -> None:
 
 
 async def test_resume_raises_without_configured_checkpointer() -> None:
+    from farna.binding_snapshot import build_slot_snapshots, get_run_binding_snapshot, set_run_binding_snapshot
+
     run = _make_run()
     snapshot = _make_snapshot()
     session = _make_session(snapshot)
@@ -6665,9 +6782,12 @@ async def test_resume_raises_without_configured_checkpointer() -> None:
     executor._resume_load_and_validate = AsyncMock(return_value=(run, snapshot, snapshot.graph_json, {"node-a": ""}))
     executor._resume_load_eval_defs = AsyncMock(return_value={})
     executor._resume_prepare_second_transaction = AsyncMock(return_value=(_make_pipeline(), {"guard": MagicMock()}))
+    set_run_binding_snapshot(build_slot_snapshots(), run_id=run.id)
 
     with pytest.raises(RuntimeError, match="Cannot resume without a checkpointer"):
         await executor.resume(run_id=run.id, org_id=uuid.uuid4(), resume_data={})
+
+    assert get_run_binding_snapshot() is None
 
 
 async def test_execute_retry_policy_none_when_eligible_but_no_policy() -> None:
