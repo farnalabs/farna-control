@@ -21,17 +21,6 @@ Anything else - an empty failed job list, a non-test job (sonar, docker-build,
 ...), a missing report, a parse error, an empty report, or a partially
 attributed failure - is inconclusive. The caller must then notify the whole
 admitted batch (never blame a PR) and must NOT dispatch a blanket repair.
-
-Attribution and reliability are separate facts (FAR-3468). ``reliable`` is true
-when the failure is a real, completely evidenced test failure: the failed job
-list is non-empty, every failed job maps to present, parseable, non-empty
-reports and records at least one failed/error test outcome. It does NOT depend
-on name-based attribution of the failing files to an admitted PR's changed
-files, so a real failure in a test file no PR touched is still reliable (the
-exact composition is recorded as failing) even though attribution stays
-inconclusive and nobody is blamed. Infrastructure failures, cancelled/timed-out
-runs, missing/unreliable evidence and the revalidation-blocked path are never
-reliable and must never be recorded.
 """
 
 from __future__ import annotations
@@ -151,12 +140,10 @@ def _inconclusive(
     unattributed: list[str] | None = None,
     notified: Sequence[int],
     attribution: dict[str, Any] | None = None,
-    reliable: bool = False,
 ) -> dict[str, Any]:
     return {
         "schema_version": 1,
         "conclusive": False,
-        "reliable": reliable,
         "reason": reason,
         "failed_jobs": failed_jobs,
         "reports": reports,
@@ -266,52 +253,40 @@ def decide(
             reason=f"failed job(s) with no recorded failed/error test outcome: {', '.join(jobs_without_failures)}",
             notified=everyone,
         )
-    # From here the test-level failure evidence is complete and trusted: the
-    # failure is RELIABLE even when attribution cannot name a PR. Missing PR
-    # changed files affect blame only, never whether the composition failed.
+    reason = _unknown_pr_files_reason(pr_files, everyone)
+    if reason:
+        return _inconclusive(failed_jobs=failed_jobs, reports=reports, reason=reason, notified=everyone)
     consumed = [by_shard[shard] for shard in expected]
-    failing_files = sorted(te.collect_failing_files(consumed))
+    attribution = te.attribute_failures(consumed, pr_files)
+    failing_files = list(attribution.get("failing_files") or [])
+    unattributed = list(attribution.get("unattributed_files") or [])
     if not failing_files:
         return _inconclusive(
             failed_jobs=failed_jobs,
             reports=reports,
             reason="no failed/error test outcome in the failing job(s) reports",
             notified=everyone,
+            attribution=attribution,
         )
-    reason = _unknown_pr_files_reason(pr_files, everyone)
-    if reason:
-        return _inconclusive(
-            failed_jobs=failed_jobs,
-            reports=reports,
-            reason=reason,
-            failing_files=failing_files,
-            notified=everyone,
-            reliable=True,
-        )
-    attribution = te.attribute_failures(consumed, pr_files)
-    attributed_files = list(attribution.get("failing_files") or [])
-    attributed_unattributed = list(attribution.get("unattributed_files") or [])
     if not attribution.get("conclusive"):
         reason = str(attribution.get("reason") or "failing test files could not all be attributed to admitted PRs")
         return _inconclusive(
             failed_jobs=failed_jobs,
             reports=reports,
             reason=reason,
-            failing_files=attributed_files,
-            unattributed=attributed_unattributed,
+            failing_files=failing_files,
+            unattributed=unattributed,
             notified=everyone,
             attribution=attribution,
-            reliable=True,
         )
     implicated = sorted(int(n) for n in attribution.get("implicated") or [])
     return {
         "schema_version": 1,
         "conclusive": True,
-        "reliable": True,
         "reason": str(attribution.get("reason") or "every failing file is touched by an admitted PR"),
         "failed_jobs": failed_jobs,
         "reports": reports,
-        "failing_files": attributed_files,
+        "failing_files": failing_files,
         "unattributed_files": [],
         "implicated": implicated,
         "notify": implicated,

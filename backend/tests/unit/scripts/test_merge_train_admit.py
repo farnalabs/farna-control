@@ -92,26 +92,6 @@ def test_main_rejects_bad_repo_before_doing_anything(monkeypatch, tmp_path: Path
         admit.main()
 
 
-def test_main_fails_loud_when_listing_open_prs_errors(monkeypatch, tmp_path: Path, capsys) -> None:
-    out = tmp_path / "manifest.json"
-
-    def explode(_args):
-        raise RuntimeError("HTTP 502")
-
-    monkeypatch.setattr(admit, "_gh_json", explode)
-    monkeypatch.setattr(sys, "argv", ["merge_train_admit.py", "--out", str(out), "--repo", "owner/name"])
-    assert admit.main() == 1
-    assert "could not list open PRs" in capsys.readouterr().err
-
-
-def test_main_treats_a_non_list_pr_response_as_empty(monkeypatch, tmp_path: Path) -> None:
-    out = tmp_path / "manifest.json"
-    monkeypatch.setattr(admit, "_gh_json", lambda _args: {"unexpected": True})
-    monkeypatch.setattr(sys, "argv", ["merge_train_admit.py", "--out", str(out), "--repo", "owner/name"])
-    assert admit.main() == 0
-    assert not json.loads(out.read_text(encoding="utf-8"))["admitted"]
-
-
 def test_fast_tier_state_green_when_head_matches(monkeypatch) -> None:
     monkeypatch.setattr(
         admit,

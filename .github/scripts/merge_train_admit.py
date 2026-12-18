@@ -117,21 +117,6 @@ DEFAULT_BATCH_SIZE = 4
 #: the hold label, so a permanently incompatible pair cannot stall the queue.
 HALVE_MARKER = "<!-- merge-train-halve -->"
 
-#: Retry-progression markers written by the failure triage. Admission's park step
-#: mirrors the same bounded progression when it skips re-validation of a parked
-#: batch (FAR-3468), so halving still fires for a multi-PR batch and the queue
-#: cannot stall behind a known-failing composition.
-RETRY_ONE_MARKER = "<!-- merge-train-retry:1 -->"
-RETRY_TWO_MARKER = "<!-- merge-train-retry:2 -->"
-
-#: Environment variable carrying the known-failing TTL in minutes. The SAME
-#: repository variable the build fingerprint guard uses, so admission and build
-#: can never disagree on the bounded window.
-KNOWN_FAILING_TTL_ENV = "TRAIN_FINGERPRINT_TTL_MINUTES"
-
-#: Default known-failing TTL in minutes (no worse than the build guard's 120).
-DEFAULT_KNOWN_FAILING_TTL_MINUTES = 120
-
 #: The one-hour cool-down / halve-deferral window, in seconds.
 DROP_WINDOW_SECONDS = 3600
 
@@ -166,17 +151,6 @@ def _load_eligibility() -> Any:
 
 
 eligibility = _load_eligibility()
-
-
-def _load_fingerprint_helpers() -> Any:
-    """Import the sibling fingerprint helpers to share the exact fingerprint key."""
-    path = Path(__file__).with_name("merge_train_fingerprint.py")
-    spec = spec_from_file_location("merge_train_fingerprint_shared", path)
-    if spec is None or spec.loader is None:
-        raise RuntimeError(f"cannot load the fingerprint helpers from {path}")
-    module = module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
 
 
 def validate_repo(repo: str) -> str:
@@ -379,396 +353,6 @@ def deferred_by_halve(repo: str, number: int, now: dt.datetime) -> tuple[bool, s
     if age < DROP_WINDOW_SECONDS:
         return True, f"deferred by the previous batch halve {int(age // 60)}m ago (within the 1h window)"
     return False, f"batch-halve marker is {int(age // 60)}m old (outside the 1h window)"
-
-
-def resolve_known_failing_ttl_minutes(raw: str | None) -> int:
-    """Return the known-failing TTL in minutes (default 120).
-
-    Reads the same ``TRAIN_FINGERPRINT_TTL_MINUTES`` repository variable the build
-    guard uses. Anything not a positive integer (unset, blank, non-numeric, zero,
-    negative) is reported and falls back to the default rather than failing
-    admission - the TTL is the bounded liveness escape, never a reason to stall.
-    """
-    if raw is None or not raw.strip():
-        return DEFAULT_KNOWN_FAILING_TTL_MINUTES
-    try:
-        value = int(raw.strip())
-    except ValueError:
-        print(f"::warning::{KNOWN_FAILING_TTL_ENV}={raw!r} is not an integer; using the default {DEFAULT_KNOWN_FAILING_TTL_MINUTES}.")
-        return DEFAULT_KNOWN_FAILING_TTL_MINUTES
-    if value < 1:
-        print(f"::warning::{KNOWN_FAILING_TTL_ENV}={value} is not positive; using the default {DEFAULT_KNOWN_FAILING_TTL_MINUTES}.")
-        return DEFAULT_KNOWN_FAILING_TTL_MINUTES
-    return value
-
-
-def resolve_base_sha(repo_root: Path) -> str:
-    """Resolve main's SHA the way the build records ``base_sha``.
-
-    Prefers ``origin/main`` (what ``merge_train_build.py`` records) and falls
-    back to ``HEAD`` (the main checkout). Raises when neither resolves, so the
-    caller can fail open rather than key a composition on an invented base.
-    """
-    for ref in ("origin/main", "HEAD"):
-        proc = subprocess.run(
-            ["git", "rev-parse", ref],
-            cwd=str(repo_root),
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-        if proc.returncode == 0 and proc.stdout.strip():
-            return proc.stdout.strip()
-    raise RuntimeError("could not resolve origin/main or HEAD")
-
-
-def _bot_comment(comment: Any) -> dict[str, Any] | None:
-    """Return a workflow-bot comment as ``{body, created_at}``, else None."""
-    if not isinstance(comment, dict):
-        return None
-    user = comment.get("user")
-    if not isinstance(user, dict) or user.get("login") != "github-actions[bot]":
-        return None
-    return {"body": comment.get("body"), "created_at": comment.get("created_at")}
-
-
-def _pr_bot_comments(repo: str, number: int) -> list[dict[str, Any]]:
-    """Return the workflow-bot comments on a PR as ``{body, created_at}``.
-
-    Only ``github-actions[bot]`` comments are accepted as recorded state, the
-    same filter the build guard applies: a human comment can never plant a
-    recorded failure. Raises on any read/parse failure so the caller can fail
-    open (a redundant validation, never an invented block).
-    """
-    out = _run(
-        [
-            "gh",
-            "api",
-            "--paginate",
-            "--slurp",
-            f"repos/{repo}/issues/{number}/comments?per_page=100",
-        ],
-        check=True,
-    )
-    if not out.strip():
-        raise RuntimeError("gh api returned an empty response")
-    pages = json.loads(out)
-    if not isinstance(pages, list):
-        raise RuntimeError("gh api returned no comment pages")
-    comments: list[dict[str, Any]] = []
-    for page in pages:
-        if not isinstance(page, list):
-            raise RuntimeError("gh api returned a malformed comment page")
-        for comment in page:
-            bot_comment = _bot_comment(comment)
-            if bot_comment is not None:
-                comments.append(bot_comment)
-    return comments
-
-
-def candidate_composition_inputs(
-    admitted: Sequence[dict],
-    *,
-    repo_root: Path,
-    assets: Sequence[str] | None = None,
-    environment: dict[str, str] | None = None,
-) -> dict[str, Any]:
-    """Compute the pre-build inputs fingerprint for an ordered candidate batch.
-
-    The key is the existing fingerprint key: base SHA (origin/main), the ordered
-    pinned source heads (admission order, each admitted record's ``head_sha``),
-    the validation workflow/script asset hashes and the observed environment.
-    A new push, a moved main, a config/asset change or an environment change
-    yields a different fingerprint and therefore re-admits the composition.
-    """
-    heads: list[list[Any]] = []
-    for record in admitted:
-        number = int(record["number"])
-        sha = str(record.get("head_sha") or "").strip()
-        if not sha:
-            raise ValueError(f"admitted PR #{number} carries no head_sha")
-        heads.append([number, sha])
-    base_sha = resolve_base_sha(repo_root)
-    helpers = _load_fingerprint_helpers()
-    return helpers.composition_fingerprint(
-        base_sha=base_sha,
-        heads=heads,
-        repo_root=repo_root,
-        assets=assets,
-        environment=environment,
-    )
-
-
-def _composition_label(parked: Sequence[dict]) -> str:
-    numbers = [f"#{int(record['number'])}" for record in parked]
-    if len(numbers) == 1:
-        return f"single PR {numbers[0]}"
-    return "PRs " + ", ".join(numbers)
-
-
-def _post_park_comments(
-    repo: str,
-    parked: Sequence[dict],
-    comments_by_pr: dict[int, list[dict[str, Any]]],
-    *,
-    inputs_fingerprint: str,
-    recorded_epoch: int,
-    reason: str,
-    ttl_minutes: int,
-) -> None:
-    """Post one durable park notice per PR, idempotently per failure cycle.
-
-    The notice carries a marker keyed to the composition's inputs fingerprint AND
-    the recorded failure-marker epoch of the park cycle, so a repeat admission
-    pass within the same cycle (or a run after a crash) never posts it twice,
-    while a new failure cycle (a fresh failure marker after TTL expiry) posts a
-    fresh notice instead of being suppressed by the previous cycle's comment.
-    Best effort: the manifest already records the park if a comment fails.
-    """
-    helpers = _load_fingerprint_helpers()
-    marker = helpers.te.format_park_marker(inputs_fingerprint, recorded_epoch)
-    run_url = _run_url()
-    composition = _composition_label(parked)
-    for record in parked:
-        number = int(record["number"])
-        if helpers.te.has_park_marker(comments_by_pr.get(number, []), inputs_fingerprint, recorded_epoch):
-            print(f"  PR #{number}: already carries the known-failing park notice for this composition cycle (idempotent).")
-            continue
-        lines = [
-            marker,
-            "**Merge train: parked (unchanged composition already recorded as failing)**",
-            "",
-            f"This exact train composition ({composition}) has already failed validation with reliable test-level evidence: {reason}.",
-            "",
-            "It is not re-validated while its inputs are unchanged. **No hold label is applied, no penalty is applied, and this PR stays open.** This is not a determination that any PR is at fault.",
-            "",
-            f"Re-admitted automatically when an input changes - a new push to any PR in the composition (new head SHA), `main` moving, a change to the validation workflow/config, the recorded failure marker being removed, or the TTL ({ttl_minutes}m) expiring.",
-        ]
-        if run_url:
-            lines.extend(["", f"Train run: {run_url}"])
-        try:
-            _run(["gh", "pr", "comment", str(number), "--repo", repo, "--body", "\n".join(lines)], check=True)
-            print(f"  PR #{number}: posted the known-failing park notice.")
-        except Exception as exc:  # best effort: never fail admission for a comment
-            print(f"::warning::PR #{number}: could not post the known-failing park notice ({exc}).")
-
-
-def _comment_has_marker(comments: Sequence[dict[str, Any]], marker: str) -> bool:
-    return any(marker in str(comment.get("body") or "") for comment in comments)
-
-
-def _comment_has_fresh_marker(
-    comments: Sequence[dict[str, Any]],
-    marker: str,
-    *,
-    now: dt.datetime,
-    max_age_seconds: int,
-) -> bool:
-    """True when a comment carries ``marker`` and is younger than the window."""
-    for comment in comments:
-        if marker not in str(comment.get("body") or ""):
-            continue
-        created = _parse_ts(str(comment.get("created_at") or ""))
-        if created is None:
-            continue
-        if (now - created).total_seconds() < max_age_seconds:
-            return True
-    return False
-
-
-def _post_marker_comment(
-    repo: str,
-    number: int,
-    comments: Sequence[dict[str, Any]],
-    *,
-    body: str,
-    marker: str,
-    label: str,
-    now: dt.datetime,
-    fresh_within_seconds: int | None = None,
-) -> bool:
-    """Post a marker comment unless this PR already carries a live marker.
-
-    Permanent markers (the retry counters) dedupe on mere presence. A marker
-    that encodes a deferral window (the one-hour batch-halve marker) must still
-    be live to suppress a fresh post, otherwise a stale marker would leave the
-    PR un-deferred on the next admission pass.
-    """
-    already = _comment_has_marker(comments, marker) if fresh_within_seconds is None else _comment_has_fresh_marker(comments, marker, now=now, max_age_seconds=fresh_within_seconds)
-    if already:
-        print(f"  PR #{number}: already carries the {label} marker; not posting it again.")
-        return False
-    try:
-        _run(["gh", "pr", "comment", str(number), "--repo", repo, "--body", body], check=True)
-        print(f"  PR #{number}: recorded {label}.")
-        return True
-    except Exception as exc:  # best effort: the park itself does not depend on the marker
-        print(f"::warning::PR #{number}: could not record {label} ({exc}).")
-        return False
-
-
-def _advance_repeat_failure_progression(
-    repo: str,
-    parked: Sequence[dict],
-    comments_by_pr: dict[int, list[dict[str, Any]]],
-    *,
-    now: dt.datetime,
-) -> None:
-    """Mirror the triage's blocked-path retry/halve progression for a parked batch.
-
-    A parked composition did NOT run validation this pass, just like the build
-    guard's blocked path: it is a repeat of the recorded failure. The triage's
-    blocked pass therefore counts retry markers and halves the newer half of a
-    multi-PR batch after the second failure. Admission parking replaces that
-    blocked pass before build, so it performs the same idempotent progression:
-
-    * any admitted PR missing retry:1 -> record retry:1 on the batch (a crash
-      between recording the failure fingerprint and the retry markers recovers
-      here; the next pass halves);
-    * every admitted PR carrying retry:1 -> record retry:2 and, for a multi-PR
-      batch, post the one-hour ``merge-train-halve`` deferral on the newer half.
-
-    The single-PR case has no newer half (halving keeps the oldest half, which is
-    the same PR), so it is parked explicitly instead of re-selected unchanged.
-    """
-    total = len(parked)
-    if total == 0:
-        return
-    retried = sum(1 for record in parked if _comment_has_marker(comments_by_pr.get(int(record["number"]), []), RETRY_ONE_MARKER))
-    if retried < total:
-        for record in parked:
-            number = int(record["number"])
-            _post_marker_comment(repo, number, comments_by_pr.get(number, []), body=RETRY_ONE_MARKER, marker=RETRY_ONE_MARKER, label="retry 1", now=now)
-        return
-    for record in parked:
-        number = int(record["number"])
-        _post_marker_comment(repo, number, comments_by_pr.get(number, []), body=RETRY_TWO_MARKER, marker=RETRY_TWO_MARKER, label="retry 2", now=now)
-    if total <= 1:
-        return
-    keep = (total + 1) // 2
-    newer = list(parked[keep:])
-    if not newer:
-        newer = list(parked)
-    run_url = _run_url()
-    for record in newer:
-        number = int(record["number"])
-        lines = [
-            HALVE_MARKER,
-            "This PR is in the newer half of a batch whose identical known-failing composition was not re-validated this pass. It is deferred for one hour so the older half proceeds on its own; no hold label is applied and the PR stays open.",
-        ]
-        if run_url:
-            lines.extend(["", f"**Train run:** {run_url}"])
-        _post_marker_comment(
-            repo,
-            number,
-            comments_by_pr.get(number, []),
-            body="\n".join(lines),
-            marker=HALVE_MARKER,
-            label="the batch-halve marker",
-            now=now,
-            fresh_within_seconds=DROP_WINDOW_SECONDS,
-        )
-
-
-def park_known_failing_composition(
-    repo: str,
-    manifest: dict,
-    *,
-    now: dt.datetime,
-    repo_root: Path | None = None,
-    ttl_minutes: int | None = None,
-    assets: Sequence[str] | None = None,
-    environment: dict[str, str] | None = None,
-) -> dict:
-    """Park the admitted batch when its exact composition is recorded as failing.
-
-    Consults the recorded failure-fingerprint markers (bot comments on the
-    admitted PRs) for the candidate composition BEFORE the build spends a full
-    validation. When an unchanged composition carries an active recorded failure
-    the batch is not admitted: every PR is moved to ``skipped`` (parked), a clear
-    notice is posted once per PR, and NO hold label or penalty is applied.
-
-    This also handles the single-PR case: halving keeps the oldest half, which
-    for one PR is the same PR, so without this a single-PR composition fails
-    forever. A changed input (new push, main moving, asset/config change), TTL
-    expiry, or an operator removing the marker re-admits it.
-
-    Conservative on unreadable state: if the composition key cannot be computed
-    (missing head SHA, git failure, missing asset, absent head_sha) or a PR's
-    comments cannot be read, the manifest is returned UNCHANGED with a warning -
-    never an invented block or skip. A nomination does not override this gate
-    (it is a validation-evidence gate, not a selection deferral); the operator
-    escape is clearing the recorded marker or waiting for an input change / TTL.
-    """
-    admitted = list(manifest.get("admitted") or [])
-    if not admitted:
-        return manifest
-    root = Path.cwd() if repo_root is None else repo_root
-    ttl = DEFAULT_KNOWN_FAILING_TTL_MINUTES if ttl_minutes is None else ttl_minutes
-    try:
-        composition = candidate_composition_inputs(
-            admitted,
-            repo_root=root,
-            assets=assets,
-            environment=environment,
-        )
-    except Exception as exc:  # fail open: a redundant validation, never a stuck PR
-        print(f"::warning::Could not compute the candidate composition fingerprint for the known-failing check ({exc}); continuing without it (fail open).")
-        return manifest
-    inputs_fingerprint = str(composition["inputs_fingerprint"])
-    comments_by_pr: dict[int, list[dict[str, Any]]] = {}
-    for record in admitted:
-        number = int(record["number"])
-        try:
-            comments_by_pr[number] = _pr_bot_comments(repo, number)
-        except Exception as exc:  # fail open: never invent a block/skip on unreadable state
-            print(f"::warning::Could not read PR #{number} comments for the known-failing check ({exc}); continuing without it (fail open).")
-            return manifest
-    all_comments = [comment for comments in comments_by_pr.values() for comment in comments]
-    helpers = _load_fingerprint_helpers()
-    decision = helpers.te.check_known_failing_guard(
-        inputs_fingerprint,
-        all_comments,
-        ttl_minutes=ttl,
-        now_epoch=int(now.timestamp()),
-    )
-    if not decision.get("blocked"):
-        return manifest
-    recorded_epoch = int(decision["recorded_epoch"])
-    reason = str(decision.get("reason") or "unchanged known-failing composition")
-    parked: list[dict] = [
-        {
-            **record,
-            "parked_known_failing": True,
-            "detail": f"parked: unchanged composition recorded as failing ({reason}); no full validation spent, no hold label, no penalty",
-        }
-        for record in admitted
-    ]
-    updated = {
-        **manifest,
-        "admitted": [],
-        "skipped": [*(manifest.get("skipped") or []), *parked],
-        "parked_known_failing": [
-            {
-                "number": int(record["number"]),
-                "inputs_fingerprint": inputs_fingerprint,
-                "reason": reason,
-            }
-            for record in admitted
-        ],
-    }
-    _post_park_comments(
-        repo,
-        parked,
-        comments_by_pr,
-        inputs_fingerprint=inputs_fingerprint,
-        recorded_epoch=recorded_epoch,
-        reason=reason,
-        ttl_minutes=ttl,
-    )
-    _advance_repeat_failure_progression(repo, parked, comments_by_pr, now=now)
-    print(f"Parked the unchanged known-failing composition ({_composition_label(parked)}): {reason}. No full validation will be spent.")
-    return updated
 
 
 def same_repo_ok(repo: str, number: int) -> tuple[bool, str]:
@@ -1231,8 +815,24 @@ def post_nominated_override_audit(repo: str, admitted: list[dict]) -> list[int]:
     return overridden
 
 
-def _open_prs() -> list[dict] | None:
-    """List the open PRs sorted by creation time, or None when the read fails."""
+def main() -> int:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--out", required=True, help="manifest JSON output path")
+    parser.add_argument("--repo", default=os.environ.get("GITHUB_REPOSITORY", ""))
+    args = parser.parse_args()
+
+    if not args.repo:
+        print("::error::GITHUB_REPOSITORY is empty; cannot collect PRs.", file=sys.stderr)
+        return 1
+    repo = validate_repo(args.repo)
+    out_path = resolve_within(args.out, (Path.cwd(), Path(tempfile.gettempdir())))
+
+    # Parse the OPT-IN nomination up front so a malformed value fails before any
+    # per-PR reads. Empty/absent means auto-selection (today's behaviour).
+    nominated = parse_nominated_prs(os.environ.get(NOMINATED_PRS_ENV))
+
+    now = _utc_now()
+
     try:
         prs = _gh_json(
             [
@@ -1248,91 +848,15 @@ def _open_prs() -> list[dict] | None:
         )
     except Exception as exc:
         print(f"::error::could not list open PRs: {exc}", file=sys.stderr)
-        return None
+        return 1
     if not isinstance(prs, list):
-        return []
-    return sorted(prs, key=lambda p: p.get("createdAt") or "")
-
-
-def _report_nominated_failure(nominated: Sequence[int], manifest: dict) -> None:
-    """Report a nominated run that admitted none of its nominated PRs."""
-    listed = ", ".join(f"#{number}" for number in nominated)
-    parked = manifest.get("parked_known_failing") or []
-    if parked:
-        parked_listed = ", ".join(f"#{item['number']}" for item in parked)
-        print(
-            f"::error::none of the nominated PR(s) ({listed}) are admissible to the merge train; {parked_listed} parked as an unchanged known-failing composition (clear the recorded failure marker, change an input, or wait for the TTL). Refusing to fall back to auto-selection.",
-            file=sys.stderr,
-        )
-        return
-    print(
-        f"::error::none of the nominated PR(s) ({listed}) are admissible to the merge train; refusing to fall back to auto-selection.",
-        file=sys.stderr,
-    )
-
-
-def _report_admission(
-    manifest: dict,
-    *,
-    eligible: Sequence[dict],
-    waiting: Sequence[dict],
-    nominated: Sequence[int],
-    batch_size: int,
-) -> None:
-    """Print the operator summary of what this admission pass did."""
-    admitted_numbers = [record["number"] for record in manifest["admitted"]]
-    if admitted_numbers:
-        listed = ", ".join(f"#{number}" for number in admitted_numbers)
-        # The denominator must match the source: in nominated mode it is the
-        # nominated set size, not the total eligible count (FAR-3024).
-        source = "nominated" if nominated else "eligible"
-        total = len(nominated) if nominated else len(eligible)
-        print(f"Admitted {len(admitted_numbers)} PR(s) ({listed}) of {total} {source} (batch size {batch_size}); {manifest['deferred_count']} deferred to the next run, {len(waiting)} waiting, {len(manifest['skipped'])} skipped.")
-        return
-    parked = manifest.get("parked_known_failing") or []
-    if parked:
-        print(f"Admitted no PR of {len(eligible)} eligible (batch size {batch_size}): the selected composition is parked as an unchanged known-failing composition ({len(parked)} PR(s)); no full validation spent, no hold label applied. {len(waiting)} waiting, {len(manifest['skipped'])} skipped.")
-        return
-    print(f"Admitted no PR of {len(eligible)} eligible (batch size {batch_size}); {len(waiting)} waiting, {len(manifest['skipped'])} skipped.")
-
-
-def main() -> int:
-    parser = argparse.ArgumentParser()
-    parser.add_argument("--out", required=True, help="manifest JSON output path")
-    parser.add_argument("--repo", default=os.environ.get("GITHUB_REPOSITORY", ""))
-    parser.add_argument("--repo-root", default=".", help="repository root (for the known-failing composition key)")
-    args = parser.parse_args()
-
-    if not args.repo:
-        print("::error::GITHUB_REPOSITORY is empty; cannot collect PRs.", file=sys.stderr)
-        return 1
-    repo = validate_repo(args.repo)
-    out_path = resolve_within(args.out, (Path.cwd(), Path(tempfile.gettempdir())))
-
-    # Parse the OPT-IN nomination up front so a malformed value fails before any
-    # per-PR reads. Empty/absent means auto-selection (today's behaviour).
-    nominated = parse_nominated_prs(os.environ.get(NOMINATED_PRS_ENV))
-
-    now = _utc_now()
-    prs = _open_prs()
-    if prs is None:
-        return 1
+        prs = []
+    prs.sort(key=lambda p: p.get("createdAt") or "")
 
     eligible, waiting, skipped = _collect_records(repo, prs, now, nominated)
 
     batch_size = resolve_batch_size(os.environ.get("TRAIN_BATCH_SIZE"))
     manifest = compose_manifest(repo, eligible, waiting, skipped, batch_size, nominated)
-    # FAR-3468: consult the recorded known-failing state for the candidate
-    # composition BEFORE build spends a full validation. An unchanged recorded
-    # failure parks the batch (no hold label, no penalty); a changed input, TTL
-    # expiry or a cleared record re-admits it.
-    manifest = park_known_failing_composition(
-        repo,
-        manifest,
-        now=now,
-        repo_root=Path(args.repo_root),
-        ttl_minutes=resolve_known_failing_ttl_minutes(os.environ.get(KNOWN_FAILING_TTL_ENV)),
-    )
     with out_path.open("w", encoding="utf-8") as fh:
         json.dump(manifest, fh, indent=2)
 
@@ -1341,12 +865,25 @@ def main() -> int:
     # set only, so an empty nomination (auto-selection) posts nothing.
     post_nominated_override_audit(repo, manifest["admitted"])
 
-    if nominated and not manifest["admitted"]:
+    admitted_numbers = [record["number"] for record in manifest["admitted"]]
+    if nominated and not admitted_numbers:
         # A nomination is an explicit operator intent: never silently fall back to
         # auto-selection when none of the nominated PRs are admissible (FAR-3024).
-        _report_nominated_failure(nominated, manifest)
+        listed = ", ".join(f"#{number}" for number in nominated)
+        print(
+            f"::error::none of the nominated PR(s) ({listed}) are admissible to the merge train; refusing to fall back to auto-selection.",
+            file=sys.stderr,
+        )
         return 1
-    _report_admission(manifest, eligible=eligible, waiting=waiting, nominated=nominated, batch_size=batch_size)
+    if admitted_numbers:
+        listed = ", ".join(f"#{number}" for number in admitted_numbers)
+        # The denominator must match the source: in nominated mode it is the
+        # nominated set size, not the total eligible count (FAR-3024).
+        source = "nominated" if nominated else "eligible"
+        total = len(nominated) if nominated else len(eligible)
+        print(f"Admitted {len(admitted_numbers)} PR(s) ({listed}) of {total} {source} (batch size {batch_size}); {manifest['deferred_count']} deferred to the next run, {len(waiting)} waiting, {len(skipped)} skipped.")
+    else:
+        print(f"Admitted no PR of {len(eligible)} eligible (batch size {batch_size}); {len(waiting)} waiting, {len(skipped)} skipped.")
     return 0
 
 

@@ -21,8 +21,6 @@ from __future__ import annotations
 
 import argparse
 import json
-import os
-import platform
 import subprocess
 import sys
 from collections.abc import Sequence
@@ -35,64 +33,6 @@ if str(_SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(_SCRIPTS_DIR))
 
 import train_evidence as te  # noqa: E402
-
-#: The files whose content shapes validation. Their content hashes are part of
-#: the fingerprint, so a change to any of them invalidates a recorded failure.
-#: The merge-queue build step passes the same list explicitly; a test pins the
-#: two in sync.
-FINGERPRINT_ASSETS: tuple[str, ...] = (
-    ".github/workflows/merge-queue.yml",
-    ".github/workflows/merge-validate.yml",
-    ".github/workflows/merge-diagnose.yml",
-    "scripts/train_evidence.py",
-    ".github/scripts/merge_train_build.py",
-    ".github/scripts/merge_train_admit.py",
-    ".github/scripts/merge_train_eligibility.py",
-    ".github/scripts/merge_train_triage.py",
-    ".github/scripts/merge_train_fingerprint.py",
-)
-
-
-def observe_environment() -> dict[str, str]:
-    """Observe the runner environment through the shared fingerprint source.
-
-    Both the admission job and the build fingerprint step call this function
-    without ``--env`` overrides: admission from ``park_known_failing_composition``
-    and build from the ``compute`` CLI default. Both jobs run the same pinned
-    ``setup-uv`` Python version, so the observed ``python`` value is derived
-    identically in each job.
-    """
-    return {
-        "runner_os": os.environ.get("RUNNER_OS") or "unknown",
-        "runner_arch": os.environ.get("RUNNER_ARCH") or "unknown",
-        # GitHub's hosted-runner variables are mixed-case (not UPPER_CASE).
-        "image_os": os.environ.get("ImageOS") or "unknown",  # noqa: SIM112
-        "image_version": os.environ.get("ImageVersion") or "unknown",  # noqa: SIM112
-        "python": platform.python_version() or "unknown",
-    }
-
-
-def composition_fingerprint(
-    *,
-    base_sha: str,
-    heads: Sequence[Sequence[Any]],
-    repo_root: Path,
-    assets: Sequence[str] | None = None,
-    environment: dict[str, str] | None = None,
-) -> dict[str, Any]:
-    """Compute the pre-build composition inputs fingerprint.
-
-    Used by admission to consult the recorded known-failing state before the
-    train branch is composed. ``assets`` defaults to :data:`FINGERPRINT_ASSETS`
-    and ``environment`` to the observed runner environment.
-    """
-    return te.compute_inputs_fingerprint(
-        base_sha=base_sha,
-        heads=heads,
-        repo_root=repo_root,
-        assets=FINGERPRINT_ASSETS if assets is None else assets,
-        environment=observe_environment() if environment is None else environment,
-    )
 
 
 def ordered_heads(state: dict[str, Any]) -> list[list[Any]]:
@@ -182,13 +122,12 @@ def _append_github_output(path: str, pairs: Sequence[tuple[str, str]]) -> None:
 
 
 def _cli_compute(args: argparse.Namespace) -> int:
-    environment = parse_env_entries(args.env)
     payload = compute(
         state_path=Path(args.state),
         branch=args.branch,
         repo_root=Path(args.repo_root),
         assets=args.asset,
-        environment=environment or observe_environment(),
+        environment=parse_env_entries(args.env),
     )
     text = json.dumps(payload, indent=2, sort_keys=True)
     out_path = Path(args.out)
