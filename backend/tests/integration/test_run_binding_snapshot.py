@@ -393,7 +393,8 @@ async def test_paused_run_resume_uses_frozen_model_identity_after_live_change(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     org_id, account_id = await _seed_org_account(db_engine)
-    pipeline_id, profile_id = await _seed_pipeline_and_profile(db_engine, org_id, account_id, provider_type=None)
+    pipeline_id, profile_id = await _seed_pipeline_and_profile(db_engine, org_id, account_id, provider_type="local")
+    assert profile_id is not None
     backend_id = await _seed_model_backend(
         db_engine,
         org_id,
@@ -412,7 +413,14 @@ async def test_paused_run_resume_uses_frozen_model_identity_after_live_change(
     }
     graph = _hitl_graph("a", "b", str(backend_id), gate_config)
     pins = [{"agent_id": str(uuid.uuid4()), "model_backend_id": str(backend_id), "model_id": "snapshot-model"}]
-    snapshot_id = await _seed_snapshot(db_engine, org_id, pipeline_id, graph, model_pins=pins)
+    snapshot_id = await _seed_snapshot(
+        db_engine,
+        org_id,
+        pipeline_id,
+        graph,
+        environment_profile_id=profile_id,
+        model_pins=pins,
+    )
     recorded_model_ids: list[str] = []
     original_build_backend = model_backend_hub._build_backend
 
@@ -666,7 +674,8 @@ async def test_schema_contract_provider_reads_frozen_backend_after_live_change(
     from farna.core.pipeline_engine.sandbox_agent.provisioning import _resolve_provider_id_from_agent
 
     org_id, account_id = await _seed_org_account(db_engine)
-    pipeline_id, profile_id = await _seed_pipeline_and_profile(db_engine, org_id, account_id, provider_type=None)
+    pipeline_id, profile_id = await _seed_pipeline_and_profile(db_engine, org_id, account_id, provider_type="local")
+    assert profile_id is not None
     backend_id = await _seed_model_backend(
         db_engine,
         org_id,
@@ -685,7 +694,13 @@ async def test_schema_contract_provider_reads_frozen_backend_after_live_change(
         ],
         "edges": [],
     }
-    snapshot_id = await _seed_snapshot(db_engine, org_id, pipeline_id, graph)
+    snapshot_id = await _seed_snapshot(
+        db_engine,
+        org_id,
+        pipeline_id,
+        graph,
+        environment_profile_id=profile_id,
+    )
     run_id = await _create_minted_run(
         db_engine,
         org_id,
@@ -729,7 +744,8 @@ async def test_run_snapshot_freezes_model_judge_backend_for_hub(
 ) -> None:
     """A distinct model-judge backend used by an eval is frozen and registered in the hub."""
     org_id, account_id = await _seed_org_account(db_engine)
-    pipeline_id, profile_id = await _seed_pipeline_and_profile(db_engine, org_id, account_id, provider_type=None)
+    pipeline_id, profile_id = await _seed_pipeline_and_profile(db_engine, org_id, account_id, provider_type="local")
+    assert profile_id is not None
     primary_id = await _seed_model_backend(
         db_engine,
         org_id,
@@ -762,6 +778,7 @@ async def test_run_snapshot_freezes_model_judge_backend_for_hub(
         org_id,
         pipeline_id,
         graph,
+        environment_profile_id=profile_id,
         model_pins=[{"node_id": "n1", "model_backend_id": str(primary_id)}],
     )
     run_id = await _create_minted_run(
@@ -798,7 +815,8 @@ async def test_paused_run_resume_fails_closed_when_frozen_model_backend_is_disab
 ) -> None:
     """Operator deactivation blocks a minted paused run at resume validation."""
     org_id, account_id = await _seed_org_account(db_engine)
-    pipeline_id, profile_id = await _seed_pipeline_and_profile(db_engine, org_id, account_id, provider_type=None)
+    pipeline_id, profile_id = await _seed_pipeline_and_profile(db_engine, org_id, account_id, provider_type="local")
+    assert profile_id is not None
     backend_id = await _seed_model_backend(
         db_engine,
         org_id,
@@ -817,7 +835,14 @@ async def test_paused_run_resume_fails_closed_when_frozen_model_backend_is_disab
     }
     graph = _hitl_graph("a", "b", str(backend_id), gate_config)
     pins = [{"agent_id": str(uuid.uuid4()), "model_backend_id": str(backend_id), "model_id": "snapshot-model"}]
-    snapshot_id = await _seed_snapshot(db_engine, org_id, pipeline_id, graph, model_pins=pins)
+    snapshot_id = await _seed_snapshot(
+        db_engine,
+        org_id,
+        pipeline_id,
+        graph,
+        environment_profile_id=profile_id,
+        model_pins=pins,
+    )
     run_id = await _create_minted_run(
         db_engine,
         org_id,
