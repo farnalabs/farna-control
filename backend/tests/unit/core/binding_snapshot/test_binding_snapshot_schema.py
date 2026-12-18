@@ -326,6 +326,58 @@ def test_variant_override_model_backend_is_captured_in_snapshot_without_collapsi
     model_slot = next(snapshot for snapshot in snapshots if snapshot.slot == "model_endpoint")
     assert set(frozen_model_backends(model_slot)) == {graph_backend, override_backend}
     assert model_slot.model_requested_identities == ("graph-model", "override-model")
+    assert model_slot.model_identity_origins == ("extra_model_backend_id", "graph_resolved_model")
+
+
+def test_extra_model_backend_only_identity_origin_is_not_labeled_graph_resolved() -> None:
+    override_backend = str(uuid.uuid4())
+    snapshots = build_slot_snapshots(
+        graph_json={"nodes": [], "edges": []},
+        model_backend_pins_json=[],
+        model_backend_lookup={
+            override_backend: {
+                "provider": "openai",
+                "model_id": "override-model",
+                "default_params": {},
+                "fallback_backend_ids": None,
+            },
+        },
+        extra_model_backend_ids=(override_backend,),
+    )
+    model_slot = next(snapshot for snapshot in snapshots if snapshot.slot == "model_endpoint")
+    assert model_slot.model_requested_identities == ("override-model",)
+    assert model_slot.model_identity_origins == ("extra_model_backend_id",)
+
+
+def test_pin_model_identity_survives_missing_backend_lookup() -> None:
+    backend_id = str(uuid.uuid4())
+    snapshots = build_slot_snapshots(
+        graph_json={"nodes": [{"id": "n1", "model_backend_id": backend_id}], "edges": []},
+        model_backend_pins_json=[{"agent_id": str(uuid.uuid4()), "model_backend_id": backend_id, "model_id": "pinned-model"}],
+        model_backend_lookup={},
+    )
+    model_slot = next(snapshot for snapshot in snapshots if snapshot.slot == "model_endpoint")
+    assert model_slot.model_requested_identities == ("pinned-model",)
+    assert model_slot.model_identity_origins == ("model_backend_pin",)
+
+
+def test_graph_resolved_model_identity_origin_is_recorded_without_node_origin() -> None:
+    graph_backend = str(uuid.uuid4())
+    snapshots = build_slot_snapshots(
+        graph_json={"nodes": [{"id": "n1", "model_backend_id": graph_backend}], "edges": []},
+        model_backend_pins_json=[],
+        model_backend_lookup={
+            graph_backend: {
+                "provider": "custom",
+                "model_id": "graph-model",
+                "default_params": {},
+                "fallback_backend_ids": None,
+            },
+        },
+    )
+    model_slot = next(snapshot for snapshot in snapshots if snapshot.slot == "model_endpoint")
+    assert model_slot.model_requested_identities == ("graph-model",)
+    assert model_slot.model_identity_origins == ("graph_resolved_model",)
 
 
 def test_multiple_model_classes_and_identities_are_not_collapsed() -> None:
