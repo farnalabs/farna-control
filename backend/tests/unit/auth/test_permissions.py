@@ -89,6 +89,18 @@ class TestResolveRequired:
         assert resolve_required("org.email.manage") == "admin"
         assert resolve_required("guardrail.manage") == "admin"
 
+    def test_privileged_surface_keys_are_dedicated_admin_permissions(self) -> None:
+        """The redacted view and key rotation do not inherit broad config access."""
+        privileged = ("admin.rotation.manage", "admin.sensitive.manage")
+        for permission in privileged:
+            assert permission in PERMISSIONS
+            assert resolve_required(permission) == "admin"
+            assert permission != "system.config.manage"
+            assert is_delegable(permission) is False
+            for role in ("viewer", "runner", "operator"):
+                with pytest.raises(PermissionDenied):
+                    assert_org_role(role, "admin", permission)
+
     def test_guardrail_manage_registered_admin_level(self) -> None:
         """FAR-309 PR A: ``guardrail.manage`` is a registered admin-level key
         (mirrors ``org.guardrails.kill_switch.manage``) gating guardrail
