@@ -110,7 +110,8 @@ class TestSchemasList:
         assert "name" in user_attributes
         assert "active" in user_attributes
         assert "id" not in user_attributes
-        assert "externalId" not in user_attributes
+        assert "externalId" in user_attributes
+        assert user_attributes["externalId"]["type"] == TYPE_STRING
         assert "meta" not in user_attributes
         assert "nickName" not in user_attributes
         assert "displayName" not in user_attributes
@@ -121,6 +122,8 @@ class TestSchemasList:
         group = _resource_by_id(resources, GROUP_SCHEMA_URN)
         group_attributes = {attribute["name"]: attribute for attribute in group["attributes"]}
         assert group_attributes["displayName"]["required"] is True
+        assert "externalId" in group_attributes
+        assert group_attributes["externalId"]["type"] == TYPE_STRING
         members = group_attributes["members"]
         member_sub_attributes = {sub["name"]: sub for sub in members["subAttributes"]}
         assert "$ref" in member_sub_attributes

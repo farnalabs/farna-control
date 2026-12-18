@@ -321,7 +321,7 @@ def test_schema_rejects_duplicate_attribute_names() -> None:
 # ── Discovery serialisation ──────────────────────────────────────────
 
 
-def test_schema_to_dict_publishes_the_rfc_document_without_common_attributes() -> None:
+def test_schema_to_dict_publishes_external_id_but_omits_other_common_attributes() -> None:
     document = USER_SCHEMA.to_dict()
     assert document["schemas"] == [scim_schema.SCHEMA_DOCUMENT_SCHEMA_URN]
     assert document["id"] == USER_SCHEMA.urn
@@ -329,7 +329,7 @@ def test_schema_to_dict_publishes_the_rfc_document_without_common_attributes() -
     published = [attribute["name"] for attribute in document["attributes"]]  # type: ignore[union-attr]
     assert "userName" in published
     assert "id" not in published
-    assert "externalId" not in published
+    assert "externalId" in published
     assert "meta" not in published
 
 

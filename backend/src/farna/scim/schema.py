@@ -25,7 +25,9 @@ RFC 7643 section 3.1 defines ``id``, ``externalId`` and ``meta`` as common to
 every resource rather than as members of a resource schema's attribute list.
 They are modelled here (``common=True``) because serialisation and validation
 both need them, and :meth:`ScimSchema.to_dict` omits them from the published
-attribute list, which is what section 7 requires.
+attribute list, which is what section 7 requires. The one exception is
+``externalId``, the identifier an IdP assigns, which the SCIM acceptance
+contract (AC7) requires discovery to list.
 """
 
 from __future__ import annotations
@@ -52,6 +54,11 @@ SERVICE_PROVIDER_CONFIG_SCHEMA_URN = "urn:ietf:params:scim:schemas:core:2.0:Serv
 #: The SCIM 2.0 protocol path prefix every SCIM route, error renderer and
 #: discovery endpoint is built from.
 SCIM_PATH_PREFIX = "/scim/v2"
+
+#: Common (RFC 7643 section 3.1) attributes still published in a Schema's
+#: attribute list. ``externalId`` is the identifier IdPs assign, and the SCIM
+#: acceptance contract (AC7) requires discovery to advertise it.
+_PUBLISHED_COMMON_ATTRIBUTES = frozenset({"externalId"})
 
 #: The SCIM discovery collection paths (RFC 7643 sections 5-7). They are
 #: relative to the public base URL and are the one source the meta.location
@@ -228,7 +235,9 @@ class ScimSchema:
         """Render the RFC 7643 section 7 Schema resource for discovery.
 
         Common attributes are omitted: section 3.1 defines them on every
-        resource, so a schema document must not declare them again.
+        resource, so a schema document must not declare them again. The one
+        exception is ``externalId``, the identifier IdPs assign, which the
+        acceptance contract (AC7) requires discovery to list.
         Unimplemented attributes are omitted too: a schema document advertises
         the attributes a client may rely on, so it must not claim support for an
         attribute this install discards or never returns. When *base_url* is
@@ -239,7 +248,7 @@ class ScimSchema:
             "id": self.urn,
             "name": self.name,
             "description": self.description,
-            "attributes": [attribute.to_dict(implemented_only=True) for attribute in self.attributes if not attribute.common and attribute.implemented],
+            "attributes": [attribute.to_dict(implemented_only=True) for attribute in self.attributes if attribute.implemented and (not attribute.common or attribute.name in _PUBLISHED_COMMON_ATTRIBUTES)],
         }
         if base_url is not None:
             document["meta"] = {
