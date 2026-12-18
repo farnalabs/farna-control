@@ -578,7 +578,7 @@ def upgrade_plant(tmp_path, monkeypatch):
 
 
 def test_perform_upgrade_full_flow(upgrade_plant, patched_trust_store):
-    """Fetch -> verify -> pre-flight -> dump -> stop -> swap -> marker -> boot."""
+    """Fetch -> verify -> pre-flight -> dump -> marker -> stop -> swap -> boot."""
     boot_record = []
 
     default_timeout = upgrade_module._DEFAULT_BOOT_TIMEOUT
@@ -769,7 +769,11 @@ def test_perform_upgrade_live_process_aborts(tmp_path, monkeypatch, patched_trus
             fetch=_upgrade_fetch_seam(release_fixture),
             boot=lambda boot_argv, *, api_port: 0,
         )
-    assert not (data_dir / upgrade_module.UPGRADE_MARKER_FILENAME).exists()
+    marker = json.loads((data_dir / upgrade_module.UPGRADE_MARKER_FILENAME).read_text(encoding="utf-8"))
+    assert marker["state"] == upgrade_module.UPGRADE_MARKER_INTENT
+    assert marker["previous_version"] == "1.1.0"
+    assert marker["target_version"] == "1.2.0"
+    assert marker["fallback_used"] is False
     assert (install_root / "current").resolve(strict=True) == (install_root / "versions" / "1.1.0").resolve(strict=True)
 
 
