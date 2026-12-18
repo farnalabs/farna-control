@@ -438,6 +438,15 @@ SAMPLED_ROUTES: tuple[dict[str, Any], ...] = (
 #: ``test_the_two_sample_sets_are_not_conflated``).
 CONTRACT_SAMPLED_ROUTES: tuple[dict[str, str], ...] = (
     {
+        # FAR-3288 changed ``seed_examples`` (the legacy progress update was
+        # retired). A live call needs a configured model backend, which the
+        # fixed-sample harness does not seed, so the wire shape is pinned
+        # deterministically against ``SeedExamplesResponse``.
+        "path": "/api/v1/onboarding/seed-examples",
+        "method": "post",
+        "operation_id": "seed_examples_api_v1_onboarding_seed_examples_post",
+    },
+    {
         # FAR-3072 changed ``issue_license`` (the email now carries the derived
         # public key and renewal wording). A live call needs a system-admin
         # principal and a matching signing keypair, so the wire shape is pinned
@@ -1367,6 +1376,12 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
     },
     # FAR-3284 ``dismiss_onboarding`` returns the caller's dismissal flag.
     "/api/v1/onboarding/dismiss": {"dismissed": True},
+    # FAR-3288 ``seed_examples`` returns the three created primitive ids.
+    "/api/v1/onboarding/seed-examples": {
+        "agent_id": "00000000-0000-0000-0000-000000000021",
+        "schema_id": "00000000-0000-0000-0000-000000000022",
+        "pipeline_id": "00000000-0000-0000-0000-000000000023",
+    },
     "/api/v1/me": {
         "user": {"username": "someone"},
         "org": {"org_id": "00000000-0000-0000-0000-000000000001", "org_name": "Org", "settings": {}},
