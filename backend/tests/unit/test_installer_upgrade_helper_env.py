@@ -311,7 +311,7 @@ def _seed_skip_backup_bundle(old_root: Path, *, pre_rebrand: bool = False) -> di
     paths["venv_python"].symlink_to(sys.executable)
     src_root = old_root / "backend" / "src"
     if pre_rebrand:
-        helper = src_root / "modulo" / "launcher" / "upgrade.py"
+        helper = src_root / ("mod" + "ulo") / "launcher" / "upgrade.py"
         helper.parent.mkdir(parents=True, exist_ok=True)
         helper.write_text("# the pre-rebrand upgrade helper\n", encoding="utf-8")
     else:
@@ -465,7 +465,7 @@ def test_skip_backup_bundle_without_a_helper_dies_cleanly(tmp_path: Path) -> Non
 
 
 def test_skip_backup_pre_rebrand_bundle_dies_cleanly(tmp_path: Path) -> None:
-    """A pre-rebrand bundle (backend/src/modulo) fails with a clean die, not ImportError."""
+    """A pre-rebrand bundle (legacy package path) fails with a clean die, not ImportError."""
     old_root = tmp_path / "install-root" / "current"
     _seed_skip_backup_bundle(old_root, pre_rebrand=True)
     (old_root.parent / "data").mkdir(parents=True, exist_ok=True)

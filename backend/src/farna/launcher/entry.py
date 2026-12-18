@@ -546,7 +546,13 @@ def _assert_upgrade_marker_allows_start(data_dir: Path, *, recover: bool = True,
         raise BootError(f"upgrade recovery marker names previous release {previous_version!r} with no launcher at {launcher}; refusing native start")
     atomic_symlink_swap(resolved_root / "current", f"versions/{previous_version}")
     update_upgrade_marker(data_dir, state=UPGRADE_MARKER_FALLBACK, fallback_used=True)
-    _log.error("launcher.upgrade_fallback_once previous_version=%s marker=%s", previous_version, marker_path)
+    from farna.util import sanitise_log_value
+
+    _log.error(
+        "launcher.upgrade_fallback_once previous_version=%s marker=%s",
+        sanitise_log_value(previous_version),
+        sanitise_log_value(marker_path),
+    )
     return launcher
 
 
