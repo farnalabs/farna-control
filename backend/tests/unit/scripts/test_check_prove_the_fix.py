@@ -974,6 +974,89 @@ def test_a_comment_next_to_a_regex_literal_is_still_stripped():
     assert _module.executable_change(base, head, ".ts") is False
 
 
+def test_a_comment_only_change_on_a_line_with_division_is_stripped():
+    """A single division slash must not pair with the following ``//`` comment."""
+    base = "const x = obj.value / total // old note\n"
+    head = "const x = obj.value / total // new note\n"
+    assert _module.executable_change(base, head, ".ts") is False
+
+
+def test_a_regex_literal_after_division_is_not_swallowed():
+    """``a / /[//]old/`` keeps the regex literal as executable data."""
+    base = "const x = a / /[//]old/\n"
+    head = "const x = a / /[//]new/\n"
+    assert _module.executable_change(base, head, ".ts") is True
+    base = "const x = a / /[/*]old/\n"
+    head = "const x = a / /[/*]new/\n"
+    assert _module.executable_change(base, head, ".ts") is True
+
+
+def test_a_string_containing_a_slash_after_division_is_executable():
+    """``a / "x/ // old"`` keeps the slash inside the string as executable data."""
+    base = 'const s = a / "x/ // old"\n'
+    head = 'const s = a / "x/ // new"\n'
+    assert _module.executable_change(base, head, ".ts") is True
+
+
+def test_a_regex_after_a_control_condition_is_not_swallowed():
+    """A regex statement after ``if (...)`` stays executable data."""
+    base = "if (ok) /[//]old/.test(value)\n"
+    head = "if (ok) /[//]new/.test(value)\n"
+    assert _module.executable_change(base, head, ".ts") is True
+
+
+def test_nested_template_literal_changes_are_executable():
+    """``//`` and ``/*`` inside nested template literals stay executable data."""
+    base = "const u = `${useTls ? `https://old.example` : `http://old.example`}`\n"
+    head = "const u = `${useTls ? `https://new.example` : `http://new.example`}`\n"
+    assert _module.executable_change(base, head, ".ts") is True
+    base = "const u = `${ok ? `a//old` : `b/*old*/`}`\n"
+    head = "const u = `${ok ? `a//new` : `b/*new*/`}`\n"
+    assert _module.executable_change(base, head, ".ts") is True
+
+
+def test_a_comment_only_change_in_a_template_expression_is_stripped():
+    """Comments in ``${...}`` are stripped while template text is preserved."""
+    base = "const t = `v=${a + b /* old */}`\n"
+    head = "const t = `v=${a + b /* new */}`\n"
+    assert _module.executable_change(base, head, ".ts") is False
+
+
+def test_a_template_literal_with_an_escaped_backtick_is_preserved():
+    """An escaped backtick does not end the template literal early."""
+    base = "const t = `a\\`// old` // old note\n"
+    head = "const t = `a\\`// old` // new note\n"
+    assert _module.executable_change(base, head, ".ts") is False
+
+
+def test_a_comment_only_change_after_postfix_increment_is_stripped():
+    """``++``/``--`` are value-ending, so a following slash stays division."""
+    base = "let i = 0\ni++ // old note\n"
+    head = "let i = 0\ni++ // new note\n"
+    assert _module.executable_change(base, head, ".ts") is False
+
+
+def test_an_ambiguous_slash_after_a_block_fails_closed():
+    """A slash after ``}`` is ambiguous (block vs object) and stays executable."""
+    base = "const x = {a: 1} / b // old note\n"
+    head = "const x = {a: 1} / b // new note\n"
+    assert _module.executable_change(base, head, ".ts") is True
+    assert _module.executable_change("const x = {} / b\n", "const x = {} / c\n", ".ts") is True
+
+
+def test_an_unterminated_template_literal_fails_closed():
+    """An unterminated template literal or expression fails closed."""
+    assert _module.executable_change("const t = `open // old\n", "const t = `open // new\n", ".ts") is True
+    assert _module.executable_change("const t = `${a\n", "const t = `${b\n", ".ts") is True
+
+
+def test_a_comment_only_change_after_an_unmatched_paren_is_stripped():
+    """Malformed source with an unmatched ``)`` still lexes without raising."""
+    base = ") // old note\n"
+    head = ") // new note\n"
+    assert _module.executable_change(base, head, ".ts") is False
+
+
 def test_a_jsx_text_change_is_treated_as_executable():
     """``.jsx`` and ``.tsx`` fail closed: the JavaScript lexer is not JSX-aware."""
     base = "export const C = () => <div>price // old</div>\n"
@@ -1016,6 +1099,25 @@ def test_a_vue_change_inside_a_template_literal_is_executable():
     base = '<template><div :title="`<!--v1-->`" /></template>'
     head = '<template><div :title="`<!--v2-->`" /></template>'
     assert _module.executable_change(base, head, ".vue") is True
+
+
+def test_a_vue_script_with_an_ambiguous_slash_fails_closed():
+    """A script block the JavaScript lexer cannot scan soundly fails closed."""
+    base = "<script>const x = {a: 1} / b // old</script>"
+    head = "<script>const x = {a: 1} / b // new</script>"
+    assert _module.executable_change(base, head, ".vue") is True
+
+
+def test_a_vue_script_without_a_closing_tag_still_compares():
+    """A missing ``</script>`` still scans to end of file and strips comments."""
+    base = "<script>const x = 1 // old\n"
+    head = "<script>const x = 1 // new\n"
+    assert _module.executable_change(base, head, ".vue") is False
+
+
+def test_a_vue_script_open_tag_without_a_close_angle_fails_closed():
+    """A malformed ``<script`` with no ``>`` is preserved and stays executable."""
+    assert _module.executable_change("<script // old", "<script // new", ".vue") is True
 
 
 def test_a_css_change_inside_a_content_string_is_executable():

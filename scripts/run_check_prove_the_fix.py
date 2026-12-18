@@ -29,9 +29,12 @@ descriptions), so a test can assert on it. Rather than demand a test for a
 comment-only diff, the gate compares each changed Python file's executable
 structure at the diff's base and head via the AST (comments ignored, docstrings
 compared). Frontend JavaScript/TypeScript and Vue files use syntax-aware lexical
-scanners that remove comments only outside strings, regex literals and Vue
-attribute values; ``.jsx``/``.tsx`` stay fail-closed because the JavaScript lexer
-is not JSX-aware. Unsupported file types (including HTML and CSS) fail closed and
+scanners that remove comments only outside strings, regex literals (tracking the
+previous token to tell a regex from a division slash), template literals
+(including nested ``${...}`` expressions) and Vue attribute values. An ambiguous
+slash or unterminated literal fails the whole file closed. ``.jsx``/``.tsx`` stay
+fail-closed because the JavaScript lexer is not JSX-aware. Unsupported file types
+(including HTML and CSS) fail closed and
 stay executable: a comment marker there can occur inside a string, an attribute
 value, or a template literal, where a text-level strip would swallow a real
 change confined to that literal. When nothing executable changed the gate passes
@@ -257,6 +260,39 @@ _QUOTE_CHARS = "'\"`"
 _SCRIPT_OPEN = "<script"
 _SCRIPT_CLOSE = "</script>"
 
+#: Keywords after which a ``/`` begins a regex literal rather than division.
+#: ``break``/``continue``/``debugger`` are ASI-restricted statements, so a slash
+#: on the next line starts a new statement and can be a regex.
+_JS_REGEX_PREFIX_KEYWORDS = frozenset(
+    {
+        "return",
+        "throw",
+        "case",
+        "delete",
+        "void",
+        "typeof",
+        "new",
+        "in",
+        "of",
+        "instanceof",
+        "yield",
+        "await",
+        "else",
+        "do",
+        "break",
+        "continue",
+        "debugger",
+    }
+)
+
+#: Keywords whose following parenthesised condition can be followed by a regex
+#: statement (``if (x) /re/.test(s)``).
+_JS_CONTROL_KEYWORDS = frozenset({"if", "while", "for", "with", "switch", "catch"})
+
+#: Operator and opening punctuation after which an expression (and so a regex
+#: literal) may start.
+_JS_REGEX_PREFIX_CHARS = frozenset("=([{,;:?+-*%!~&|^<>")
+
 
 def _copy_quoted(source: str, index: int, output: list[str]) -> int:
     """Copy a quoted string starting at *index* and return the next index."""
@@ -290,6 +326,8 @@ def _regex_end(source: str, index: int) -> int | None:
     backslash escapes. Returns ``None`` when no closing ``/`` appears on the same
     line, so the caller treats the slash as ordinary punctuation (division)
     rather than swallowing code - leaving a comment in the output is fail-closed.
+    The caller decides whether a slash can open a regex at all from the previous
+    significant token.
     """
     cursor = index + 1
     in_class = False
@@ -310,44 +348,182 @@ def _regex_end(source: str, index: int) -> int | None:
     return None
 
 
-def _strip_javascript_comments(source: str) -> str:
-    """Remove JavaScript comments without treating markers in strings or regexes as comments.
+def _is_js_word_char(char: str) -> bool:
+    """True when *char* continues a JavaScript identifier or number token."""
+    return char.isalnum() or char in "_$"
 
-    This is a lexical scan rather than a text replacement. Template literals are
-    kept intact because their contents can include JavaScript expressions and a
-    full parser is not available in the checker runtime; keeping them is the
-    fail-closed choice for a real source change inside one. A slash that does not
-    close a regex on the same line is treated as division, also fail-closed: any
-    comment left in the output changes the signature and requires a marker.
+
+def _scan_template(source: str, index: int, output: list[str]) -> int | None:
+    """Copy a template literal (including nested ``${...}``) into *output*.
+
+    Template text is preserved verbatim, so URLs containing ``//`` or ``/*``
+    stay executable data. Nested template literals inside ``${...}`` are handled
+    recursively; ``None`` means an unterminated or ambiguous literal, so the
+    caller fails closed.
     """
-    output: list[str] = []
-    index = 0
+    output.append("`")
+    index += 1
     while index < len(source):
+        char = source[index]
+        if char == "\\":
+            output.append(source[index : index + 2])
+            index += 2
+            continue
+        if char == "`":
+            output.append("`")
+            return index + 1
+        if char == "$" and source.startswith("${", index):
+            output.append("${")
+            index = _scan_javascript(source, index + 2, output, stop_at_brace=True)
+            if index is None:
+                return None
+            continue
+        output.append(char)
+        index += 1
+    return None
+
+
+def _scan_javascript(source: str, index: int, output: list[str], *, stop_at_brace: bool) -> int | None:
+    """Strip comments from JavaScript into *output*, returning the next index.
+
+    Tracks the previous significant token so a regex literal is not confused
+    with division (``a / /[//]old/``), consumes template literals with nested
+    expressions whole, and returns ``None`` when a slash is genuinely ambiguous
+    or a literal is unterminated - failing the file closed rather than guessing.
+    ``stop_at_brace`` ends at the ``}`` that closes a template ``${...}``.
+    """
+    state: bool | None = True
+    paren_stack: list[bool] = []
+    pending_control = False
+    brace_depth = 1 if stop_at_brace else 0
+    while index < len(source):
+        char = source[index]
+        if char.isspace():
+            output.append(char)
+            index += 1
+            continue
         comment_end = _comment_end(source, index)
         if comment_end is not None:
-            output.extend(char for char in source[index:comment_end] if char == "\n")
+            output.extend(ch for ch in source[index:comment_end] if ch == "\n")
             index = comment_end
-        elif source[index] in _QUOTE_CHARS:
+            continue
+        if char in "'\"":
             index = _copy_quoted(source, index, output)
-        elif source[index] == "/":
-            regex_end = _regex_end(source, index)
-            if regex_end is None:
+            state = False
+            pending_control = False
+            continue
+        if char == "`":
+            index = _scan_template(source, index, output)
+            if index is None:
+                return None
+            state = False
+            pending_control = False
+            continue
+        if char == "/":
+            regex_end = _regex_end(source, index) if state is not False else None
+            if state is False or regex_end is None:
                 output.append("/")
                 index += 1
+                state = True
+            elif state is None:
+                return None
             else:
                 output.append(source[index:regex_end])
                 index = regex_end
-        else:
-            output.append(source[index])
+                state = False
+            pending_control = False
+            continue
+        if source.startswith("++", index) or source.startswith("--", index):
+            output.append(source[index : index + 2])
+            index += 2
+            state = state is not False
+            pending_control = False
+            continue
+        if _is_js_word_char(char):
+            end = index + 1
+            while end < len(source) and _is_js_word_char(source[end]):
+                end += 1
+            word = source[index:end]
+            output.append(word)
+            index = end
+            if word in _JS_CONTROL_KEYWORDS:
+                pending_control = True
+                state = True
+            elif word in _JS_REGEX_PREFIX_KEYWORDS:
+                pending_control = False
+                state = True
+            else:
+                pending_control = False
+                state = False
+            continue
+        if char == "(":
+            output.append(char)
+            paren_stack.append(pending_control)
+            pending_control = False
+            state = True
             index += 1
+            continue
+        if char == ")":
+            output.append(char)
+            state = paren_stack.pop() if paren_stack else False
+            pending_control = False
+            index += 1
+            continue
+        if char == "}":
+            output.append(char)
+            pending_control = False
+            index += 1
+            if stop_at_brace:
+                brace_depth -= 1
+                if brace_depth == 0:
+                    return index
+            state = None
+            continue
+        if char == "{":
+            output.append(char)
+            brace_depth += 1
+            pending_control = False
+            state = True
+            index += 1
+            continue
+        if char in _JS_REGEX_PREFIX_CHARS:
+            output.append(char)
+            pending_control = False
+            state = True
+            index += 1
+            continue
+        output.append(char)
+        pending_control = False
+        state = False
+        index += 1
+    return None if stop_at_brace else index
+
+
+def _strip_javascript_comments(source: str) -> str | None:
+    """Remove JavaScript comments without treating markers in literals as comments.
+
+    This is a lexical scan rather than a text replacement. Strings, regex
+    literals (with the previous token deciding regex vs division) and template
+    literals (including nested ``${...}`` expressions) are consumed whole so
+    comment markers inside them stay executable data. When a slash is ambiguous
+    or a literal is unterminated the scanner returns ``None``, so the caller
+    fails the file closed and still requires a proving marker.
+    """
+    output: list[str] = []
+    end = _scan_javascript(source, 0, output, stop_at_brace=False)
+    if end is None:
+        return None
     return "".join(output)
 
 
-def _consume_script_block(source: str, index: int, output: list[str]) -> int:
+def _consume_script_block(source: str, index: int, output: list[str]) -> int | None:
     """Strip JavaScript until the closing script tag and return the next index."""
     close_at = source.lower().find(_SCRIPT_CLOSE, index)
     script = source[index:] if close_at == -1 else source[index:close_at]
-    output.append(_strip_javascript_comments(script))
+    stripped = _strip_javascript_comments(script)
+    if stripped is None:
+        return None
+    output.append(stripped)
     if close_at == -1:
         return len(source)
     output.append(_SCRIPT_CLOSE)
@@ -360,12 +536,13 @@ def _skip_html_comment(source: str, index: int) -> int:
     return len(source) if end == -1 else end + 3
 
 
-def _strip_vue_comments(source: str) -> str:
+def _strip_vue_comments(source: str) -> str | None:
     """Remove Vue template comments and JavaScript comments in script blocks.
 
     HTML comment markers inside quoted attributes are preserved. Script contents
     use the JavaScript lexer above, so URLs and strings containing ``//`` or
-    ``/*`` remain executable data rather than being stripped.
+    ``/*`` remain executable data rather than being stripped. A script that
+    cannot be scanned soundly returns ``None`` so the caller fails closed.
     """
     output: list[str] = []
     index = 0
@@ -376,7 +553,10 @@ def _strip_vue_comments(source: str) -> str:
                 output.append(source[index:])
                 break
             output.append(source[index : end + 1])
-            index = _consume_script_block(source, end + 1, output)
+            next_index = _consume_script_block(source, end + 1, output)
+            if next_index is None:
+                return None
+            index = next_index
             continue
         char = source[index]
         if char in _QUOTE_CHARS:
