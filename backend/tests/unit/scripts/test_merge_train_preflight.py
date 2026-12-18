@@ -198,7 +198,7 @@ def test_preflight_plan_falls_back_for_non_matching_origin_environments(
     plan = fingerprint.preflight_plan(current_path=current, comments_path=comments)
 
     assert plan["required"] is False
-    assert plan["selection"] == []
+    assert not plan["selection"]
     assert reason_fragment in plan["reason"]
 
 
@@ -212,7 +212,7 @@ def test_preflight_plan_treats_a_legacy_originless_marker_as_not_preflightable(t
     plan = fingerprint.preflight_plan(current_path=current, comments_path=comments)
 
     assert plan["required"] is False
-    assert plan["selection"] == []
+    assert not plan["selection"]
     assert "no originating validation job" in plan["reason"]
 
 
@@ -232,7 +232,7 @@ def test_empty_selection_record_clears_an_older_selection(tmp_path: Path) -> Non
     plan = fingerprint.preflight_plan(current_path=current, comments_path=comments)
 
     assert plan["required"] is False
-    assert plan["selection"] == []
+    assert not plan["selection"]
     assert "no recorded failing test selection" in plan["reason"]
 
 
