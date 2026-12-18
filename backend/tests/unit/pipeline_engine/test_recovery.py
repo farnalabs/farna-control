@@ -420,6 +420,29 @@ async def test_recover_node_refuses_guardrail_blocked_run():
 
 
 @pytest.mark.asyncio
+async def test_recover_node_refuses_legacy_eval_blocked_run_read_both():
+    """R1 read-both: a historical run row (status eval_blocked error_code read
+    as eval_blocked) is still recognised as guardrail-blocked."""
+    run = _make_run(status="check_failed")
+    run.error_code = "eval_blocked"
+    session = _mock_session()
+
+    with patch("farna.core.pipeline_engine.recovery.get_run", return_value=run):
+        pipeline_result = MagicMock()
+        pipeline_result.scalar_one.return_value = MagicMock()
+        session.execute = AsyncMock(side_effect=[pipeline_result])
+
+        with pytest.raises(GuardrailOverrideRequiredError):
+            await recover_node(
+                session,
+                org_id=_ORG_ID,
+                run_id=_RUN_ID,
+                node_id=_NODE_ID,
+                input_data={"foo": "bar"},
+            )
+
+
+@pytest.mark.asyncio
 async def test_recover_node_check_failed_non_blocked_still_rejected():
     """An check_failed run with a NON-guardrail error_code is not recoverable
     via the generic path either (check_failed is no longer a generic recoverable

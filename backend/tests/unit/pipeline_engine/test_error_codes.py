@@ -17,6 +17,7 @@ from farna.core.pipeline_engine.error_codes import (
     class_for,
     error_code_map_conflicts,
     expand_code_variants,
+    is_check_blocked_code,
     is_retryable,
     known_error_codes,
     map_legacy_code,
@@ -102,7 +103,9 @@ def test_map_legacy_code_legacy_aliases():
     # check-rename (ADR 075): the legacy snake-case spellings ``eval_blocked`` /
     # ``eval_suite_blocked`` are KEPT as inbound aliases because historical
     # ``runs.error_code`` rows carry them (append-only, never rewritten); they
-    # canonicalize to the new dotted ``check.blocked``.
+    # canonicalize to the new dotted ``check.blocked``. The current raw spelling
+    # ``check_blocked`` must canonicalize the same way.
+    assert map_legacy_code("check_blocked") == "check.blocked"
     assert map_legacy_code("eval_blocked") == "check.blocked"
     assert map_legacy_code("eval_suite_blocked") == "check.blocked"
     assert map_legacy_code("configuration_error") == "config.error"
@@ -119,6 +122,16 @@ def test_map_legacy_code_dotted_passthrough():
     assert map_legacy_code("agent.failed") == "agent.failed"
     assert map_legacy_code("node.timeout") == "node.timeout"
     assert map_legacy_code("harness.unknown") == "harness.unknown"
+
+
+def test_check_blocked_variants_and_guard_accept_current_and_legacy_spellings():
+    assert {"check.blocked", "check_blocked", "eval_blocked", "eval_suite_blocked"} <= expand_code_variants("check.blocked")
+    assert is_check_blocked_code("check_blocked") is True
+    assert is_check_blocked_code("eval_blocked") is True
+    assert is_check_blocked_code("eval_suite_blocked") is True
+    assert is_check_blocked_code("check.blocked") is False
+    assert is_check_blocked_code("check_failed") is False
+    assert is_check_blocked_code(None) is False
 
 
 def test_hitl_review_terminalizer_codes_map_to_their_own_hitl_entries():

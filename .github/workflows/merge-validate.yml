@@ -1302,6 +1302,9 @@ jobs:
         env:
           SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
           SONAR_HOST_URL: https://sonarcloud.io
+          # Match ci.yml: give the scanner explicit headroom below the runner's
+          # 8 GB so the security sensor's code graph does not OOM on big PRs.
+          SONAR_SCANNER_OPTS: "-Xmx4g"
           # MAIN-branch analysis. ci.yml lost its push trigger in the fast-tier
           # cut, and nothing dispatches this workflow with `ref: main`
           # automatically (the merge queue dispatches ci.yml on main and calls

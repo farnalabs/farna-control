@@ -1226,15 +1226,13 @@ LEGACY_ALIASES: dict[str, str] = {
     "ProviderUnavailableError": "provider.unavailable",
     "AuthenticationError": "provider.authentication",
     "APIConnectionError": "provider.connection",
-    # Check. Chunk 5c (FAR-1105) retired the suite-aggregate blocking machinery,
-    # so the raw spellings are no longer WRITTEN (the entity is now "check") - but
-    # runs that completed before the retirement still carry the ORIGINAL raw
-    # spelling in ``runs.error_code``, and this read-/write-time alias is what
-    # canonicalizes them. Removing them would silently reclassify those
-    # historical rows as ``harness.unknown`` (and drop them from the
-    # ``check.blocked`` analytics slice), so they are kept deliberately.
-    # check-rename: legacy-alias - historical runs.error_code values, never
-    # rewritten (append-only); do NOT rename these two keys.
+    # Check block. ``check_blocked`` is the raw spelling the current code
+    # writes to ``runs.error_code``; ``eval_blocked`` / ``eval_suite_blocked``
+    # are the R1 legacy stored spellings (migration 0385 is expand-only and
+    # never rewrites ``error_code``). Every spelling must canonicalize to
+    # ``check.blocked`` so new and historical blocked runs share the analytics
+    # slice and never fall back to ``harness.unknown``.
+    "check_blocked": _CODE_CHECK_BLOCKED,
     "eval_blocked": _CODE_CHECK_BLOCKED,
     "eval_suite_blocked": _CODE_CHECK_BLOCKED,
     # Config.
@@ -1277,6 +1275,18 @@ LEGACY_ALIASES: dict[str, str] = {
     # ``expand_code_variants`` (a filter on either spelling resolves it).
     "model_insufficient_funds": "model.insufficient_funds",
 }
+
+#: Raw ``runs.error_code`` spellings that mean a guardrail/check block.
+#: ``check_blocked`` is the current raw spelling; ``eval_blocked`` and
+#: ``eval_suite_blocked`` are the R1 legacy stored spellings (expand-only
+#: migration 0385 does not rewrite ``error_code``). Guards that compare the
+#: raw column must accept every spelling.
+CHECK_BLOCKED_RAW_CODES: frozenset[str] = frozenset({"check_blocked", "eval_blocked", "eval_suite_blocked"})
+
+
+def is_check_blocked_code(code: str | None) -> bool:
+    """True when *code* is a check-blocked error code in any R1 spelling."""
+    return code in CHECK_BLOCKED_RAW_CODES
 
 
 # ---------------------------------------------------------------------------

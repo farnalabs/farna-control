@@ -34,6 +34,7 @@ from typing import TYPE_CHECKING, Any, Literal, NoReturn
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from farna.core.pipeline_engine.error_codes import is_check_blocked_code
 from farna.db.models.organisation import Organisation
 from farna.db.models.pipeline import Pipeline
 from farna.db.models.pipeline_snapshot import PipelineSnapshot
@@ -831,7 +832,7 @@ class AdmissionMixin(_ExecutorHost):
                 run_id,
                 reason=f"pin-halt terminal write lost the fence (row is {authoritative.status!r})",
             )
-        if halted_run.status != "check_failed" or halted_run.error_code != "check_blocked":
+        if halted_run.status != "check_failed" or not is_check_blocked_code(halted_run.error_code):
             # A concurrent writer resolved the row to something other than the
             # blocked pair (for example a cancellation rewrite). It is not this
             # attempt's terminal outcome, so it must not publish.

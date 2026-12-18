@@ -72,6 +72,7 @@ from farna.connectors.base import ConnectorQuery
 from farna.core.connector_hub.locking import _uuid_to_lock_keys
 from farna.core.exceptions import RateLimitConflictError
 from farna.core.library.branch_fixer import PUSH_MODE_KEY, extract_push_mode
+from farna.core.pipeline_engine.error_codes import CHECK_BLOCKED_RAW_CODES
 from farna.core.release_channels import (
     is_routable_channel,
     resolve_channel_binding,
@@ -2570,7 +2571,7 @@ async def is_guardrail_blocked_run(session: AsyncSession, run_id: uuid.UUID) -> 
         select(func.count()).where(
             Run.id == run_id,
             Run.status == "check_failed",
-            Run.error_code == "check_blocked",
+            Run.error_code.in_(sorted(CHECK_BLOCKED_RAW_CODES)),
         )
     )
     return int(result.scalar_one() or 0) > 0

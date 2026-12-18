@@ -62,6 +62,7 @@ from farna.core.dispatch_phases import (
     PHASE_SPEND_CHECK,
     PHASE_STREAMING,
 )
+from farna.core.pipeline_engine.error_codes import CHECK_BLOCKED_RAW_CODES
 from farna.db.background import background_session
 from farna.db.crud.run import get_run
 from farna.db.models.run_attempt import (
@@ -1393,14 +1394,16 @@ _ATTEMPT_WORKER_LOST_CODES: frozenset[str] = frozenset(
 #: Error codes / statuses that identify a GUARD CAP: a configured guard or
 #: ceiling ended the attempt (runaway protection, spend ceiling, retry-budget
 #: ceiling, or a guardrail check block).
-_ATTEMPT_GUARD_CAP_CODES: frozenset[str] = frozenset(
-    {
-        "runaway",
-        "node.runaway",
-        "cost_ceiling_exceeded",
-        "harness.retry_budget_exhausted",
-        "check_blocked",
-    }
+_ATTEMPT_GUARD_CAP_CODES: frozenset[str] = (
+    frozenset(
+        {
+            "runaway",
+            "node.runaway",
+            "cost_ceiling_exceeded",
+            "harness.retry_budget_exhausted",
+        }
+    )
+    | CHECK_BLOCKED_RAW_CODES
 )
 
 #: Terminal statuses that end an attempt WITHOUT an execution error — the

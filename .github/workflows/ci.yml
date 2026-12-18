@@ -1572,6 +1572,10 @@ jobs:
         env:
           SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
           SONAR_HOST_URL: https://sonarcloud.io
+          # The security sensor's code graph can exceed the JVM default heap
+          # (1/4 runner RAM) on a large rename PR; cap it below the runner's
+          # 8 GB so the analysis completes instead of OOMing.
+          SONAR_SCANNER_OPTS: "-Xmx4g"
         run: |
           set -uo pipefail
           LOG="$(mktemp)"

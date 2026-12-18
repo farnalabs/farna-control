@@ -39,6 +39,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from farna.core.cost_controller.finalize import FinalizeMetricSink
+from farna.core.pipeline_engine.error_codes import is_check_blocked_code
 from farna.core.pipeline_engine.event_broker import RunEventBroker
 from farna.db.models.hitl_claim import HitlClaim
 from farna.db.models.run import Run
@@ -581,7 +582,7 @@ class FinalizeMixin(TelemetryMixin, _ExecutorHost):
         )
 
         # Record audit events for block failures on resume.
-        check_blocked = final_status == "check_failed" and error_code == "check_blocked"
+        check_blocked = final_status == "check_failed" and is_check_blocked_code(error_code)
         if check_blocked:
             await self._record_check_blocked_audit(
                 org_id=org_id,
@@ -767,7 +768,7 @@ class FinalizeMixin(TelemetryMixin, _ExecutorHost):
         # engine publish the verdict itself. Gated on the COMMITTED row (status
         # and error code), read from the run's frozen snapshot inside the
         # helper, and failure-isolated there: the run is already terminal.
-        if final_run.status == "check_failed" and final_run.error_code == "check_blocked":
+        if final_run.status == "check_failed" and is_check_blocked_code(final_run.error_code):
             await self._publish_terminal_verdict(
                 org_id=org_id,
                 run_id=run_id,

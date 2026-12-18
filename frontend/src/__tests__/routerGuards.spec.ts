@@ -37,6 +37,13 @@ it('registers the risk assessment route in the real router', () => {
   expect(router.getRoutes().some((route) => route.name === 'risk-assessment' && route.path === '/risk-assessment')).toBe(true)
 })
 
+it('redirects legacy Eval routes to the renamed Check surfaces', () => {
+  const routes = router.getRoutes()
+  expect(routes.find((route) => route.path === '/evals')?.redirect).toBe('/checks')
+  expect(routes.find((route) => route.path === '/evals/editor')?.redirect).toBe('/checks/editor')
+  expect(routes.find((route) => route.path === '/evals/proposals')?.redirect).toBe('/checks/proposals')
+})
+
 describe('document title', () => {
   it('prefixes the manifest title with the product name', () => {
     expect(documentTitleFor({ title: 'Pipelines' })).toBe('Pipelines | Farna Control')

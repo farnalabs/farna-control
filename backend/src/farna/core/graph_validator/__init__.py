@@ -130,8 +130,10 @@ _KNOWN_SANDBOX_TEMPLATES = frozenset({"opencode", "modulo-opencode"})
 # malformed and silently disable every ceiling).
 # "check_failed" re-dispatches a guardrail-blocked run (final_status
 # "check_failed" / error_code "check.blocked"); the FAR-228 idempotency gate
-# (guard A) makes that re-dispatch safe for delivery nodes.
-_RETRY_POLICY_EVENTS = frozenset({"stall", "timeout", "failure", "check_failed"})
+# (guard A) makes that re-dispatch safe for delivery nodes. "eval_failed" is
+# the legacy stored event spelling: 0385 is expand-only and does not rewrite
+# retry_policy.on, so stored policies stay valid read-both.
+_RETRY_POLICY_EVENTS = frozenset({"stall", "timeout", "failure", "check_failed", "eval_failed"})
 
 # Run-level ``backoff_schedule`` bounds (FAR-525). Hosted in retry_compensation
 # (DB-free, the schedule constants' home) so the write-site validator and the

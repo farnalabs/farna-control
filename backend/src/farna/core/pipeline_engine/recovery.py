@@ -20,6 +20,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from farna.core.audit_logger import append_audit_event
 from farna.core.audit_logger.labels import SYSTEM_ACTOR
 from farna.core.dispatch_phases import PHASE_FIRST_NODE_DISPATCHED
+from farna.core.pipeline_engine.error_codes import CHECK_BLOCKED_RAW_CODES, is_check_blocked_code
 from farna.core.run_provenance import run_provenance_fields
 from farna.db.crud.run import POLICY_GATE_PIN_MISMATCH_MARKER, _input_hash, get_run
 from farna.db.crud.run_node_outputs import read_run_blobs
@@ -442,7 +443,7 @@ def _require_recoverable_status(run: Run, run_id: uuid.UUID) -> None:
     if run.status in _RECOVERABLE_STATUSES:
         return
 
-    if run.status == "check_failed" and run.error_code == "check_blocked":
+    if run.status == "check_failed" and is_check_blocked_code(run.error_code):
         raise GuardrailOverrideRequiredError(run_id)
 
     raise RecoveryNotAllowedError(run_id, run.status)
@@ -702,7 +703,7 @@ async def guardrail_override(
     run = await get_run(session, run_id)
     if run is None:
         raise GuardrailOverrideError(run_id, "run not found")
-    if run.status != "check_failed" or run.error_code != "check_blocked":
+    if run.status != "check_failed" or not is_check_blocked_code(run.error_code):
         raise GuardrailOverrideError(run_id, f"status={run.status!r} error_code={run.error_code!r} (expected check_failed/check_blocked)")
 
     # FAR-967 F1: a pin-fingerprint mismatch is a MECHANISM failure (the
@@ -793,7 +794,7 @@ async def guardrail_override(
         .where(
             Run.id == run_id,
             Run.status == "check_failed",
-            Run.error_code == "check_blocked",
+            Run.error_code.in_(sorted(CHECK_BLOCKED_RAW_CODES)),
         )
         .values(**flip_values)
         .returning(Run.id)

@@ -79,6 +79,14 @@ def test_retry_policy_check_failed_event_is_valid() -> None:
     assert result.is_valid
 
 
+def test_retry_policy_legacy_eval_failed_event_stays_valid() -> None:
+    """R1 read-both: stored pre-rename policies using the legacy event stay valid."""
+    result = ValidationResult()
+    GraphValidator.check_retry_policy({"on": ["eval_failed"], "max_retries": 1}, result)
+    assert not result.issues
+    assert result.is_valid
+
+
 def test_retry_policy_all_events_including_check_failed_pass() -> None:
     result = ValidationResult()
     GraphValidator.check_retry_policy({"on": ["stall", "timeout", "failure", "check_failed"], "max_retries": 5}, result)

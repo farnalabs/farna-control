@@ -26,6 +26,7 @@ from farna.core.pipeline_engine.error_codes import (
     _CODE_SANDBOX_NO_OUTPUT_JSON,
     ERROR_CODE_REGISTRY,
     LEGACY_ALIASES,
+    is_check_blocked_code,
     map_legacy_code,
 )
 from farna.core.pipeline_engine.model_backend_errors import NON_RETRYABLE_PROVIDER_CODES
@@ -54,7 +55,10 @@ _log = logging.getLogger(__name__)
 #   - "check_failed": run terminalized "check_failed" / error_code "check_blocked"
 #                 / "check.blocked" — safe to re-dispatch because the FAR-228
 #                 idempotency gate (guard A) skips an already-delivered node.
-_RETRY_POLICY_EVENTS = frozenset({"stall", "timeout", "failure", "check_failed"})
+#                 "eval_failed" is the legacy stored event spelling (0385 is
+#                 expand-only and does not rewrite retry_policy.on), accepted
+#                 read-both.
+_RETRY_POLICY_EVENTS = frozenset({"stall", "timeout", "failure", "check_failed", "eval_failed"})
 
 # ---------------------------------------------------------------------------
 # Backoff schedule for a retry_policy re-dispatch (FAR-136 / FAR-525).
@@ -230,9 +234,11 @@ def _check_failed_event_matches(event_set: set[Any], final_status: str, code: st
 
     The executor terminalizes an ``CheckBlockedError`` as final_status
     ``"check_failed"`` with raw error_code ``"check_blocked"`` (which maps to the
-    canonical ``check.blocked``), so all three spellings match the event.
+    canonical ``check.blocked``), so all three spellings match the event. The
+    legacy event key ``"eval_failed"`` and the legacy stored error_code
+    ``"eval_blocked"`` are accepted read-both for pre-rename pipelines/rows.
     """
-    return "check_failed" in event_set and (final_status == "check_failed" or code == "check_blocked" or mapped == _ERROR_CODE_CHECK_BLOCKED)
+    return ("check_failed" in event_set or "eval_failed" in event_set) and (final_status in ("check_failed", "eval_failed") or is_check_blocked_code(code) or mapped == _ERROR_CODE_CHECK_BLOCKED)
 
 
 def _failure_event_matches(

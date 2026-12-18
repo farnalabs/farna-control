@@ -20,6 +20,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 # ``farna.core.retry_budget``. Only the enqueue-side adapter helper is needed
 # here; every other consumer imports from the leaf directly, so this module
 # deliberately does not re-export names it does not use.
+from farna.core.pipeline_engine.error_codes import is_check_blocked_code
 from farna.core.retry_budget import clamp_saq_retries
 from farna.db.models.run import Run
 from farna.db.sqlstates import is_row_lock_timeout
@@ -757,7 +758,7 @@ async def _handle_terminal_run_at_dispatch(run: Run, org_id: uuid.UUID, rid: uui
     would never fire. Publish it here instead; every other terminal run already
     reached that tail, so it is not published again.
     """
-    if run.status == "check_failed" and run.error_code == "check_blocked":
+    if run.status == "check_failed" and is_check_blocked_code(run.error_code):
         await _publish_ingestion_terminal_verdict(run, org_id)
     _log.info("dispatch_run: run %s already terminal (%s) — not dispatched", rid, run.status)
 

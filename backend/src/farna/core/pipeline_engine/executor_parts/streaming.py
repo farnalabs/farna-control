@@ -45,6 +45,7 @@ from farna.core.check_engine import CheckBlockedError
 from farna.core.dispatch_phases import PHASE_FIRST_NODE_DISPATCHED
 from farna.core.pipeline_engine.check_persist_order import CheckDefDTO
 from farna.core.pipeline_engine.decorator import RunCancelledError
+from farna.core.pipeline_engine.error_codes import is_check_blocked_code
 from farna.core.pipeline_engine.errors import RouterNoMatchError
 from farna.core.pipeline_engine.event_broker import RunEventBroker
 from farna.core.pipeline_engine.node_runner import (
@@ -235,7 +236,7 @@ class StreamingMixin(_ExecutorHost):
             return
         error_code = getattr(final_run, "error_code", None)
         event_type = _ref("_TERMINAL_STATUS_EVENTS").get(status)
-        if event_type is None and status == "check_failed" and error_code == "check_blocked":
+        if event_type is None and status == "check_failed" and is_check_blocked_code(error_code):
             event_type = _ref("EVENT_CHECK_BLOCKED")
         if event_type is None:
             return

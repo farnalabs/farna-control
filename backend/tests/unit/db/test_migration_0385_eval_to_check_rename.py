@@ -187,6 +187,11 @@ def test_upgrade_installs_compatibility_triggers_and_recursion_guards() -> None:
         assert f"public.r1_sync_column_pair('{old_col}', '{new_col}')" in sql
     assert "jsonb_populate_record" in sql
 
+    pair_fn = module._PAIR_SYNC_FUNCTION_SQL
+    declare_block = pair_fn.split("DECLARE", 1)[1].split("BEGIN", 1)[0]
+    assert "to_jsonb(OLD)" not in declare_block, "OLD is unassigned on BEFORE INSERT; never evaluate it in DECLARE"
+    assert pair_fn.index("old_src := to_jsonb(OLD)") > pair_fn.index("RETURN NEW;\n    END IF;")
+
     assert "CREATE FUNCTION public.r1_sync_evidence_vocabulary() RETURNS trigger" in sql
     assert "CREATE TRIGGER r1_sync_evidence_vocabulary BEFORE INSERT OR UPDATE ON public.evidence" in sql
     assert "IF NEW.producer_type = 'check' THEN" in sql

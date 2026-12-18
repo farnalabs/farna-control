@@ -67,6 +67,7 @@ from farna.core.error_tracking import ErrorIngestionService
 from farna.core.exceptions import PipelineNotRunnableError, SnapshotLockNotAvailableError, TriggersPausedError
 from farna.core.library.branch_fixer import PushMode, PushModeError, extract_push_mode
 from farna.core.logging_config import org_id_var
+from farna.core.pipeline_engine.error_codes import is_check_blocked_code
 
 # Deprecated private aliases — kept importable so legacy patch targets and
 # callers referencing the underscore names keep working (M5 public-API fix).
@@ -550,7 +551,7 @@ def _dispatch_or_ack(
     # and must not get a false "accepted" ack, so ack with a non-success 422.
     # The run + TriggerEvent rows stay committed (the trigger event records the
     # delivery attempt against the blocked run id).
-    if run.error_code == "check_blocked":
+    if is_check_blocked_code(run.error_code):
         _log.info("webhooks.receive_webhook.guardrail_blocked run=%s", run_id)
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
@@ -757,7 +758,7 @@ def _replay_ack(
     # FAR-213 webhook ack-after-validate semantics (see _dispatch_or_ack): a
     # guardrail-blocked replayed delivery is acked with a non-success 422, never
     # a false "accepted" — the run + TriggerEvent rows stay committed.
-    if run.error_code == "check_blocked":
+    if is_check_blocked_code(run.error_code):
         _log.info("webhooks.replay_webhook.guardrail_blocked run=%s", run_id)
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
@@ -2005,7 +2006,7 @@ def _finish_tracker_intake(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail="Tracker intake produced no run and no recorded outcome",
         )
-    if state.run.error_code == "check_blocked":
+    if is_check_blocked_code(state.run.error_code):
         _log.info("webhooks.receive_tracker_event.guardrail_blocked run=%s", state.run.id)
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,

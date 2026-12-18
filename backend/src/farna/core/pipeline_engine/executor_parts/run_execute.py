@@ -49,6 +49,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from farna.core.graph_validator._types import ValidationResult
 from farna.core.model_backend_hub import ModelBackendHub
 from farna.core.pipeline_engine.check_persist_order import CheckDefDTO
+from farna.core.pipeline_engine.error_codes import is_check_blocked_code
 from farna.core.pipeline_engine.errors import RouterNoMatchError
 from farna.core.pipeline_engine.event_broker import RunEventBroker
 from farna.core.pipeline_engine.event_store import RunEventStore
@@ -892,7 +893,7 @@ class RunExecuteMixin(_ExecutorHost):
             # publishes. The pin gate raises rather than returning a row whose
             # fenced write did not land, so this can only ever be that pair —
             # but a stand-in caller must not bypass the rule.
-            if pin_run.status == "check_failed" and pin_run.error_code == "check_blocked":
+            if pin_run.status == "check_failed" and is_check_blocked_code(pin_run.error_code):
                 await self._publish_terminal_verdict(org_id=org_id, run_id=run_id, final_run=pin_run)
             return pin_run
 
@@ -1093,7 +1094,7 @@ class RunExecuteMixin(_ExecutorHost):
             # pair. The pin gate already raises instead of returning a row it did
             # not land, but a stand-in or a future caller must not be able to
             # publish a failure verdict for some other terminal outcome.
-            if pin_run.status == "check_failed" and pin_run.error_code == "check_blocked":
+            if pin_run.status == "check_failed" and is_check_blocked_code(pin_run.error_code):
                 publish = self._publish_terminal_verdict(org_id=org_id, run_id=run_id, final_run=pin_run)
                 if isawaitable(publish):
                     await publish

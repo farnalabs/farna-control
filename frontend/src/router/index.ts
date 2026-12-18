@@ -373,6 +373,19 @@ const router = createRouter({
       component: CheckProposalsQueueView,
     },
     {
+      // One-release redirects: legacy Eval paths must not 404.
+      path: '/evals',
+      redirect: '/checks',
+    },
+    {
+      path: '/evals/editor',
+      redirect: '/checks/editor',
+    },
+    {
+      path: '/evals/proposals',
+      redirect: '/checks/proposals',
+    },
+    {
       path: '/variants/compare',
       name: 'variant-compare',
       component: VariantCompareView,

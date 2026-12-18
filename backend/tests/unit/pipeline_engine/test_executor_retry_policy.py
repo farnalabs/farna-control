@@ -380,6 +380,15 @@ def test_retry_after_policy_check_failed_dotted_code_match():
     assert retry_after_policy({"on": ["check_failed"], "max_retries": 2}, "check_failed", "check.blocked") == 2
 
 
+def test_retry_after_policy_legacy_eval_failed_event_and_blocked_code_match():
+    # R1 read-both: pre-rename policies store {"on": ["eval_failed"]} and old
+    # instance / historical rows can carry eval_blocked. Both must still retry.
+    assert retry_after_policy({"on": ["eval_failed"], "max_retries": 1}, "check_failed", "check_blocked") == 1
+    assert retry_after_policy({"on": ["check_failed"], "max_retries": 2}, "check_failed", "eval_blocked") == 2
+    assert retry_after_policy({"on": ["eval_failed"], "max_retries": 3}, "eval_failed", "eval_blocked") == 3
+    assert retry_after_policy({"on": ["eval_failed"], "max_retries": 1}, "failed", "boom") is None
+
+
 def test_retry_after_policy_check_failed_stays_surgical():
     # The new event must not hijack the pre-existing events: a "check_failed"-
     # only policy never retries a stall/timeout/generic-failure outcome, and a

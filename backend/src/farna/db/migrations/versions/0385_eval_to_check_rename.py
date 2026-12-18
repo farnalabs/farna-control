@@ -428,7 +428,7 @@ DECLARE
     old_col text := TG_ARGV[0];
     new_col text := TG_ARGV[1];
     src jsonb := to_jsonb(NEW);
-    old_src jsonb := to_jsonb(OLD);
+    old_src jsonb;
     old_val jsonb := src -> old_col;
     new_val jsonb := src -> new_col;
     old_null boolean := old_val IS NULL OR old_val = 'null'::jsonb;
@@ -446,6 +446,7 @@ BEGIN
         END IF;
         RETURN NEW;
     END IF;
+    old_src := to_jsonb(OLD);
     old_changed := (src -> old_col) IS DISTINCT FROM (old_src -> old_col);
     new_changed := (src -> new_col) IS DISTINCT FROM (old_src -> new_col);
     IF new_changed AND NOT old_changed THEN

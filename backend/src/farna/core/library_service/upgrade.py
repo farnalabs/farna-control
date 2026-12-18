@@ -107,6 +107,11 @@ def _version_key(version: str | None) -> tuple[int, ...]:
         return (0,)
 
 
+def _normalise_pin_type(primitive_type: str) -> str:
+    """Map the legacy stored ``eval`` pin type to the logical ``check`` type."""
+    return "check" if primitive_type == "eval" else primitive_type
+
+
 def _pins_from_manifest(manifest_pins: list[dict[str, Any]] | None) -> list[dict[str, str]]:
     """Normalise raw manifest pin dicts to {slug, version} entries."""
     out: list[dict[str, str]] = []
@@ -141,7 +146,7 @@ def _snapshot_pins(install: CollectionInstall, collection: LibraryPrimitive) -> 
                 {
                     "slug": slug,
                     "version": str(pin.get("version", "")),
-                    "primitive_type": str(pin.get("primitive_type", "")),
+                    "primitive_type": _normalise_pin_type(str(pin.get("primitive_type", ""))),
                 }
             )
         return out
@@ -163,7 +168,12 @@ def _pin_entity_map(install: CollectionInstall) -> dict[str, dict[str, list[str]
     for slug, per_type in raw.items():
         if not isinstance(per_type, dict):
             continue
-        out[str(slug)] = {str(etype): [str(eid) for eid in ids] for etype, ids in per_type.items() if isinstance(ids, list)}
+        merged: dict[str, list[str]] = {}
+        for etype, ids in per_type.items():
+            if not isinstance(ids, list):
+                continue
+            merged.setdefault(_normalise_pin_type(str(etype)), []).extend(str(eid) for eid in ids)
+        out[str(slug)] = merged
     return out
 
 
@@ -416,10 +426,10 @@ def build_collection_delta(
 
     old_by_slug = {p["slug"]: p for p in old_pins}
     new_by_slug = {p["slug"]: p for p in new_pins}
-    types_by_slug: dict[str, str] = {p["slug"]: p.get("primitive_type", "") for p in old_pins if p.get("primitive_type")}
+    types_by_slug: dict[str, str] = {p["slug"]: _normalise_pin_type(p.get("primitive_type", "")) for p in old_pins if p.get("primitive_type")}
     for p in new_pins:
         if p.get("primitive_type"):
-            types_by_slug.setdefault(p["slug"], p["primitive_type"])
+            types_by_slug.setdefault(p["slug"], _normalise_pin_type(p["primitive_type"]))
 
     for slug in dict.fromkeys([*old_by_slug, *new_by_slug]):
         old = old_by_slug.get(slug)
@@ -561,7 +571,7 @@ def _assert_existing_check_pin_healthy(
     if new is None:
         # Removed pin: reported by the delta, never silently deleted.
         return
-    new_type = new.get("primitive_type", "")
+    new_type = _normalise_pin_type(new.get("primitive_type", ""))
     if new_type and new_type != "check":
         raise CheckPinDriftError(f"Check pin '{slug}' now resolves to '{new_type}', not an check primitive; the pin set has drifted")
     if slug not in new_pin_prims:
@@ -575,7 +585,7 @@ def _assert_added_check_pins_healthy(
 ) -> None:
     """Validate that every newly-added check pin resolves to a visible primitive."""
     for new in new_pins:
-        if new.get("primitive_type") == "check" and new["slug"] not in old_slugs and new["slug"] not in new_pin_prims:
+        if _normalise_pin_type(new.get("primitive_type", "")) == "check" and new["slug"] not in old_slugs and new["slug"] not in new_pin_prims:
             raise CheckPinDriftError(f"Check pin '{new['slug']}@{new.get('version', '')}' does not resolve to a visible check primitive; the pin set has drifted")
 
 
@@ -594,9 +604,9 @@ def _assert_check_pins_healthy(
     repairs the entry or the install; the update does not guess.
     """
     new_by_slug = {p["slug"]: p for p in new_pins}
-    old_slugs = {p["slug"] for p in old_pins if p.get("primitive_type") == "check"}
+    old_slugs = {p["slug"] for p in old_pins if _normalise_pin_type(p.get("primitive_type", "")) == "check"}
     for old in old_pins:
-        if old.get("primitive_type") == "check":
+        if _normalise_pin_type(old.get("primitive_type", "")) == "check":
             _assert_existing_check_pin_healthy(old, new_by_slug, pin_entity_ids, entity_states, new_pin_prims)
     # An added check pin must resolve too; otherwise the update would report an
     # added pin it can never apply.
@@ -635,7 +645,7 @@ async def _legacy_add_pin(
     prim, resolved_type = await _resolve_pin_primitive(session, org_id, pin["slug"], pin["version"])
     if prim is None:
         return
-    use_type = pin.get("primitive_type", "") or resolved_type
+    use_type = _normalise_pin_type(pin.get("primitive_type", "") or resolved_type)
     id_map = id_maps.get(use_type)
     if id_map is None:
         return
