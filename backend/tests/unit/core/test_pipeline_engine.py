@@ -474,6 +474,7 @@ class TestNodeEnforcementPersistence:
         persist_side_effect: Exception | None = None,
     ) -> tuple[dict[str, Any], AsyncMock]:
         import farna.core.pipeline_engine.node_runner as nr
+        from farna.core.pipeline_engine.sandbox_agent import entrypoint as sandbox_entrypoint
         from farna.core.pipeline_engine.sandbox_agent import interpretation as sandbox_interpretation
 
         node_id = str(uuid.uuid4())
@@ -493,7 +494,7 @@ class TestNodeEnforcementPersistence:
         hub.register(backend_id, adapter)
         set_model_backend_hub(hub)
 
-        monkeypatch.setattr(nr, "_run_conformance_gate", AsyncMock(return_value=None))
+        monkeypatch.setattr(sandbox_entrypoint, "_run_conformance_gate", AsyncMock(return_value=None))
         monkeypatch.setattr(nr, "_resolve_schema_validator_mode", AsyncMock(return_value="lenient"))
         monkeypatch.setattr(
             nr,
