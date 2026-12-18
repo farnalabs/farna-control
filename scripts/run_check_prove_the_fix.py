@@ -21,22 +21,23 @@ checkable: the test must exist, must be touched by the same PR, and (by review
 convention) must fail without the change. ``docs/product-map/README.md``
 documents the convention.
 
-A COMMENT- or docstring-only edit to product source is the one case no test can
-prove: comments never enter the AST, and documentation strings are removed from
-the Python AST before comparison, so nothing a test asserts can fail without
-them, and naming a test would be a false claim. Rather than demand a test for a
-non-executable diff, the gate compares each changed Python file's executable
+A COMMENT-only edit to product source is the one case no test can prove: comments
+never enter the AST, so nothing a test asserts can fail without them, and naming a
+test would be a false claim. A docstring edit is NOT exempt - a docstring is an
+AST node and is runtime-observable (``__doc__``, doctests, FastAPI endpoint
+descriptions), so a test can assert on it. Rather than demand a test for a
+comment-only diff, the gate compares each changed Python file's executable
 structure at the diff's base and head via the AST (comments ignored, docstrings
-removed). Frontend JavaScript/TypeScript and Vue files use syntax-aware lexical
-scanners that remove comments only outside strings and Vue attribute values.
-Unsupported file types (including HTML and CSS) fail closed and stay executable:
-a comment marker there can occur inside a string, an attribute value, or a
-template literal, where a text-level strip would swallow a real change confined
-to that literal. When
-nothing executable changed the gate passes with an explicit
-``no executable change ... not gated`` message; any genuine executable change
-keeps the marker requirement exactly as before. The base side is read at the
-diff's MERGE-BASE (``git merge-base <base_ref> HEAD``) - the same commit
+compared). Frontend JavaScript/TypeScript and Vue files use syntax-aware lexical
+scanners that remove comments only outside strings, regex literals and Vue
+attribute values; ``.jsx``/``.tsx`` stay fail-closed because the JavaScript lexer
+is not JSX-aware. Unsupported file types (including HTML and CSS) fail closed and
+stay executable: a comment marker there can occur inside a string, an attribute
+value, or a template literal, where a text-level strip would swallow a real
+change confined to that literal. When nothing executable changed the gate passes
+with an explicit ``no executable change ... not gated`` message; any genuine
+executable change keeps the marker requirement exactly as before. The base side
+is read at the diff's MERGE-BASE (``git merge-base <base_ref> HEAD``) - the same commit
 ``git diff <base_ref>...HEAD`` compares against - through the shared ratchet
 reader, which rejects an option-like ref before it reaches git; ``--base-ref``
 overrides the workflow's ``BASE_SHA``.
@@ -237,31 +238,22 @@ def _normalised(changed_files: list[str]) -> list[str]:
 _GIT_TIMEOUT_SECONDS = 60
 
 
-def _drop_docstrings(node: ast.AST) -> None:
-    """Remove documentation strings while retaining every executable AST node."""
-    body = getattr(node, "body", None)
-    if isinstance(body, list) and body and isinstance(body[0], ast.Expr) and isinstance(body[0].value, ast.Constant) and isinstance(body[0].value.value, str):
-        body.pop(0)
-    for child in ast.iter_child_nodes(node):
-        _drop_docstrings(child)
-
-
 def _python_signature(source: str) -> str | None:
-    """The AST dump of executable Python, or ``None`` if it will not parse.
+    """The AST dump of *source*, or ``None`` if it will not parse.
 
-    Comments and documentation strings are not executable changes. All other
-    string literals remain in the AST, so changing a config value or annotation
-    still keeps the proving marker requirement.
+    Comments never enter the AST, so a comment-only edit leaves the dump
+    unchanged. A docstring IS an AST node, so a docstring edit changes the dump
+    and stays an executable change - a docstring is runtime-observable (``__doc__``,
+    doctests, FastAPI endpoint descriptions), so it cannot be exempted.
     """
     try:
         tree = ast.parse(source)
     except (SyntaxError, ValueError):
         return None
-    _drop_docstrings(tree)
     return ast.dump(tree, include_attributes=False)
 
 
-_JS_QUOTE_CHARS = "'\"`"
+_QUOTE_CHARS = "'\"`"
 _SCRIPT_OPEN = "<script"
 _SCRIPT_CLOSE = "</script>"
 
@@ -272,56 +264,81 @@ def _copy_quoted(source: str, index: int, output: list[str]) -> int:
     output.append(quote)
     index += 1
     while index < len(source):
-        char = source[index]
-        output.append(char)
-        if char == "\\" and index + 1 < len(source):
-            output.append(source[index + 1])
-            index += 2
-            continue
-        index += 1
-        if char == quote:
+        next_index, next_quote = _consume_quoted(source, index, quote)
+        output.append(source[index:next_index])
+        index = next_index
+        if next_quote is None:
             break
     return index
 
 
-def _skip_line_comment(source: str, index: int, output: list[str]) -> int:
-    """Drop a ``//`` line comment, keeping its newline, and return the next index."""
-    newline = source.find("\n", index)
-    if newline == -1:
-        return len(source)
-    output.append("\n")
-    return newline + 1
+def _comment_end(source: str, index: int) -> int | None:
+    """Index just past a ``//`` or ``/* */`` comment at *index*, else ``None``."""
+    if source.startswith("//", index):
+        newline = source.find("\n", index)
+        return len(source) if newline == -1 else newline
+    if source.startswith("/*", index):
+        end = source.find("*/", index + 2)
+        return len(source) if end == -1 else end + 2
+    return None
 
 
-def _skip_block_comment(source: str, index: int, output: list[str]) -> int:
-    """Drop a ``/* ... */`` comment, keeping its newlines, and return the next index."""
-    end = source.find("*/", index + 2)
-    if end == -1:
-        return len(source)
-    output.extend("\n" for char in source[index : end + 2] if char == "\n")
-    return end + 2
+def _regex_end(source: str, index: int) -> int | None:
+    """Index just past a JavaScript regex literal at *index*, else ``None``.
+
+    A regex literal ends at the first ``/`` outside a character class, honouring
+    backslash escapes. Returns ``None`` when no closing ``/`` appears on the same
+    line, so the caller treats the slash as ordinary punctuation (division)
+    rather than swallowing code - leaving a comment in the output is fail-closed.
+    """
+    cursor = index + 1
+    in_class = False
+    while cursor < len(source):
+        char = source[cursor]
+        if char == "\n":
+            return None
+        if char == "\\":
+            cursor += 2
+            continue
+        if char == "[":
+            in_class = True
+        elif char == "]":
+            in_class = False
+        elif char == "/" and not in_class:
+            return cursor + 1
+        cursor += 1
+    return None
 
 
 def _strip_javascript_comments(source: str) -> str:
-    """Remove JavaScript comments without treating comment markers in strings as comments.
+    """Remove JavaScript comments without treating markers in strings or regexes as comments.
 
     This is a lexical scan rather than a text replacement. Template literals are
     kept intact because their contents can include JavaScript expressions and a
     full parser is not available in the checker runtime; keeping them is the
-    fail-closed choice for a real source change inside one.
+    fail-closed choice for a real source change inside one. A slash that does not
+    close a regex on the same line is treated as division, also fail-closed: any
+    comment left in the output changes the signature and requires a marker.
     """
     output: list[str] = []
     index = 0
     while index < len(source):
-        char = source[index]
-        if char in _JS_QUOTE_CHARS:
+        comment_end = _comment_end(source, index)
+        if comment_end is not None:
+            output.extend(char for char in source[index:comment_end] if char == "\n")
+            index = comment_end
+        elif source[index] in _QUOTE_CHARS:
             index = _copy_quoted(source, index, output)
-        elif source.startswith("//", index):
-            index = _skip_line_comment(source, index, output)
-        elif source.startswith("/*", index):
-            index = _skip_block_comment(source, index, output)
+        elif source[index] == "/":
+            regex_end = _regex_end(source, index)
+            if regex_end is None:
+                output.append("/")
+                index += 1
+            else:
+                output.append(source[index:regex_end])
+                index = regex_end
         else:
-            output.append(char)
+            output.append(source[index])
             index += 1
     return "".join(output)
 
@@ -362,7 +379,7 @@ def _strip_vue_comments(source: str) -> str:
             index = _consume_script_block(source, end + 1, output)
             continue
         char = source[index]
-        if char in _JS_QUOTE_CHARS:
+        if char in _QUOTE_CHARS:
             index = _copy_quoted(source, index, output)
             continue
         if source.startswith("<!--", index):
@@ -374,8 +391,13 @@ def _strip_vue_comments(source: str) -> str:
 
 
 def _syntax_signature(source: str, suffix: str) -> str | None:
-    """Return a comment-free lexical signature for supported frontend sources."""
-    if suffix in {".js", ".jsx", ".ts", ".tsx"}:
+    """Return a comment-free lexical signature for supported frontend sources.
+
+    ``.jsx`` and ``.tsx`` are deliberately unsupported: the JavaScript lexer is
+    not JSX-aware, so JSX text containing comment markers would be stripped and
+    misread as comment-only. They stay fail-closed.
+    """
+    if suffix in {".js", ".ts"}:
         return _strip_javascript_comments(source)
     if suffix == ".vue":
         return _strip_vue_comments(source)
@@ -385,10 +407,12 @@ def _syntax_signature(source: str, suffix: str) -> str | None:
 def _signature(source: str, suffix: str) -> str | None:
     """A structural fingerprint of one side of a product file, or ``None``.
 
-    Python uses its AST with documentation strings removed. Frontend
-    JavaScript/TypeScript and Vue files use syntax-aware lexical scanners: comments
-    are removed only outside strings and Vue attribute values. Unsupported file
-    types remain fail-closed and require a proving marker.
+    ``None`` means this file type has no comment form we can strip SOUNDLY, so the
+    caller treats the file as executable (fail closed). Python uses its AST
+    (comments ignored, docstrings compared). JavaScript/TypeScript and Vue use
+    syntax-aware lexical scanners: comments are removed only outside strings,
+    regex literals and Vue attribute values. Unsupported file types remain
+    fail-closed and require a proving marker.
     """
     if suffix == ".py":
         return _python_signature(source)
@@ -398,10 +422,10 @@ def _signature(source: str, suffix: str) -> str | None:
 def executable_change(base_source: str, head_source: str, suffix: str) -> bool:
     """True when the two sides differ in executable structure (fail closed).
 
-    A comment- or docstring-only edit is the ONLY case that returns ``False``: when
-    either side cannot be fingerprinted (unparseable Python, an unsupported file
-    type) the file counts as an executable change so the marker is still required.
-    This is a fact about the diff,
+    A comment-only edit is the ONLY case that returns ``False``: when either side
+    cannot be fingerprinted (unparseable Python, an unsupported file type) the file
+    counts as an executable change so the marker is still required. A docstring
+    edit changes the AST and so stays executable. This is a fact about the diff,
     not a label exemption - there is no path or label an author can set to skip the
     marker for a real code change.
     """
@@ -769,17 +793,6 @@ def _verify_pytest_ref(ref: str, match: re.Match[str], module: Path) -> str | No
     return None
 
 
-def _skip_comment(source: str, index: int) -> int | None:
-    """Index just past a ``//`` or ``/* */`` comment at *index*, else ``None``."""
-    if source.startswith("//", index):
-        newline = source.find("\n", index)
-        return len(source) if newline == -1 else newline
-    if source.startswith("/*", index):
-        end = source.find("*/", index + 2)
-        return len(source) if end == -1 else end + 1
-    return None
-
-
 def _consume_quoted(source: str, index: int, quote: str) -> tuple[int, str | None]:
     """Advance one step through a quoted string, honouring backslash escapes."""
     char = source[index]
@@ -796,9 +809,9 @@ def _paren_step(source: str, index: int, quote: str | None) -> tuple[int, str | 
     if quote is not None:
         next_index, next_quote = _consume_quoted(source, index, quote)
         return next_index, next_quote, 0
-    if char in "'\"`":
+    if char in _QUOTE_CHARS:
         return index + 1, char, 0
-    comment_end = _skip_comment(source, index)
+    comment_end = _comment_end(source, index)
     if comment_end is not None:
         return comment_end, None, 0
     if char == "(":

@@ -881,8 +881,8 @@ def test_a_comment_only_product_diff_passes_and_names_the_reason(tmp_path: Path,
     assert _module.product_has_executable_change(repo, base_ref, [_COMMENT_PRODUCT]) is False
 
 
-def test_a_docstring_only_product_diff_passes_without_a_marker(tmp_path: Path):
-    """A Python documentation-string-only edit is not executable behavior."""
+def test_a_docstring_only_product_diff_still_requires_a_marker(tmp_path: Path):
+    """A docstring edit is executable - it is runtime-observable via ``__doc__``."""
     repo = tmp_path / "repo"
     repo.mkdir()
     base_ref = _commit_base(repo, {_COMMENT_PRODUCT: _DOCSTRING_BASE})
@@ -890,8 +890,15 @@ def test_a_docstring_only_product_diff_passes_without_a_marker(tmp_path: Path):
 
     code = _module.evaluate("No marker here.", [_COMMENT_PRODUCT], repo, base_ref=base_ref)
 
-    assert code == 0
-    assert _module.product_has_executable_change(repo, base_ref, [_COMMENT_PRODUCT]) is False
+    assert code == 1
+    assert _module.product_has_executable_change(repo, base_ref, [_COMMENT_PRODUCT]) is True
+
+
+def test_a_function_docstring_change_is_executable():
+    """Function docstrings are runtime-observable through ``__doc__`` and FastAPI."""
+    base = 'def endpoint():\n    """Old description."""\n    return 1\n'
+    head = 'def endpoint():\n    """New description."""\n    return 1\n'
+    assert _module.executable_change(base, head, ".py") is True
 
 
 def test_a_one_line_executable_change_still_requires_a_marker(tmp_path: Path):
@@ -923,8 +930,9 @@ def test_a_mixed_comment_and_executable_diff_still_requires_a_marker(tmp_path: P
 
 # --- frontend syntax-level comment handling -----------------------------------
 #
-# TypeScript and Vue comments are removed only outside quoted strings and
-# attribute values. Unsupported stylesheet formats remain fail-closed.
+# TypeScript, JavaScript and Vue comments are removed only outside quoted
+# strings, regex literals and Vue attribute values. JSX/TSX (not JSX-aware),
+# stylesheet formats and HTML remain fail-closed.
 
 
 def test_a_typescript_comment_only_product_diff_passes_without_a_marker(tmp_path: Path):
@@ -951,6 +959,35 @@ def test_a_typescript_executable_change_still_requires_a_marker(tmp_path: Path):
 
     assert code == 1
     assert _module.product_has_executable_change(repo, base_ref, [_TS_PRODUCT]) is True
+
+
+def test_a_regex_literal_change_is_not_swallowed_as_a_comment():
+    """Comment markers inside a regex literal stay executable data."""
+    assert _module.executable_change("const re = /[/*]old/\n", "const re = /[/*]new/\n", ".ts") is True
+    assert _module.executable_change("const re = /[//]old/\n", "const re = /[//]new/\n", ".ts") is True
+
+
+def test_a_comment_next_to_a_regex_literal_is_still_stripped():
+    """A real comment beside a regex literal is removed without touching the regex."""
+    base = "const re = /[/*]old/ // old note\n"
+    head = "const re = /[/*]old/ // new note\n"
+    assert _module.executable_change(base, head, ".ts") is False
+
+
+def test_a_jsx_text_change_is_treated_as_executable():
+    """``.jsx`` and ``.tsx`` fail closed: the JavaScript lexer is not JSX-aware."""
+    base = "export const C = () => <div>price // old</div>\n"
+    head = "export const C = () => <div>price // new</div>\n"
+    assert _module.executable_change(base, head, ".jsx") is True
+    assert _module.executable_change(base, head, ".tsx") is True
+
+
+def test_a_jsx_comment_only_change_is_treated_as_executable():
+    """A comment-looking change inside JSX text cannot be stripped soundly."""
+    base = "export const C = () => <div>price /* old */</div>\n"
+    head = "export const C = () => <div>price /* new */</div>\n"
+    assert _module.executable_change(base, head, ".jsx") is True
+    assert _module.executable_change(base, head, ".tsx") is True
 
 
 def test_a_vue_comment_only_change_passes_without_a_marker(tmp_path: Path):
@@ -1066,7 +1103,7 @@ def test_the_head_side_is_read_from_the_commit_not_the_working_tree(tmp_path: Pa
     # An UNCOMMITTED working-tree rewrite would look executable if it were read.
     (repo / _EXECUTABLE_PRODUCT).write_text(_COMMENT_HEAD, encoding="utf-8")
 
-    assert _module.executable_change(_EXECUTABLE_BASE, _COMMENT_HEAD, ".py") is False
+    assert _module.executable_change(_EXECUTABLE_BASE, _COMMENT_HEAD, ".py") is True
     assert _module.product_has_executable_change(repo, base_ref, [_EXECUTABLE_PRODUCT]) is False
 
 
