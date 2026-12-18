@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import uuid
 from types import SimpleNamespace
+from typing import Any, cast
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -11,7 +12,12 @@ from fastapi import HTTPException, status
 
 from farna.api.services import run_application as run_application_module
 from farna.composition_root.binding_validation import validate_snapshot_installation_bindings
-from farna.composition_root.selection import EXECUTION_ENVIRONMENT_SLOT_REQUIREMENT
+from farna.composition_root.selection import (
+    DEFAULT_EXECUTION_ENVIRONMENT_PROVIDER,
+    EXECUTION_ENVIRONMENT_SLOT_REQUIREMENT,
+)
+from farna.core.runtime_provider import RuntimeProvider
+from farna.core.runtime_provider.hub import RuntimeProviderHub
 from farna.ports import (
     BindingDecision,
     BindingRefusedError,
@@ -19,10 +25,28 @@ from farna.ports import (
 )
 
 
-@pytest.mark.parametrize("raw_profile_id", [None, "not-a-uuid"])
-async def test_mint_run_installation_bindings_rejects_a_snapshot_without_a_valid_bound_profile(raw_profile_id: object) -> None:
+class _BareProvider:
+    provider_id = "bare-test-provider"
+
+    async def create_workspace(self, spec: Any) -> str:
+        return "ref"
+
+    async def exec_command(self, provider_ref: str, command: list[str], **kwargs: Any) -> Any:
+        raise NotImplementedError
+
+    async def destroy_workspace(self, provider_ref: str) -> None:
+        return None
+
+
+def _hub_with(provider_type: str, provider: Any) -> RuntimeProviderHub:
+    hub = RuntimeProviderHub()
+    hub.register(provider_type, cast("RuntimeProvider", provider))
+    return hub
+
+
+async def test_mint_run_installation_bindings_rejects_a_snapshot_with_an_invalid_bound_profile_id() -> None:
     session = AsyncMock()
-    snapshot = SimpleNamespace(environment_profile_id=raw_profile_id)
+    snapshot = SimpleNamespace(environment_profile_id="not-a-uuid")
     with pytest.raises(UnboundSlotError) as exc_info:
         await validate_snapshot_installation_bindings(session, snapshot)
 
@@ -30,6 +54,29 @@ async def test_mint_run_installation_bindings_rejects_a_snapshot_without_a_valid
     assert error.slot == EXECUTION_ENVIRONMENT_SLOT_REQUIREMENT.slot
     assert error.requirement == EXECUTION_ENVIRONMENT_SLOT_REQUIREMENT.requirement
     assert error.cause is not None
+
+
+async def test_mint_run_installation_bindings_resolves_the_default_e2b_route_for_a_profile_less_snapshot() -> None:
+    hub = _hub_with(DEFAULT_EXECUTION_ENVIRONMENT_PROVIDER, _BareProvider())
+    snapshot = SimpleNamespace(environment_profile_id=None)
+
+    decision = await validate_snapshot_installation_bindings(AsyncMock(), snapshot, hub=hub)
+
+    assert decision.eligible is True
+    assert decision.refusal_code is None
+
+
+async def test_mint_run_installation_bindings_rejects_a_profile_less_snapshot_without_a_default_provider() -> None:
+    hub = _hub_with("local", _BareProvider())
+    snapshot = SimpleNamespace(environment_profile_id=None)
+    with pytest.raises(UnboundSlotError) as exc_info:
+        await validate_snapshot_installation_bindings(AsyncMock(), snapshot, hub=hub)
+
+    error = exc_info.value
+    assert error.slot == EXECUTION_ENVIRONMENT_SLOT_REQUIREMENT.slot
+    assert error.requirement == EXECUTION_ENVIRONMENT_SLOT_REQUIREMENT.requirement
+    assert error.cause is not None
+    assert DEFAULT_EXECUTION_ENVIRONMENT_PROVIDER in error.cause
 
 
 async def test_mint_run_installation_bindings_rejects_a_missing_bound_profile() -> None:
