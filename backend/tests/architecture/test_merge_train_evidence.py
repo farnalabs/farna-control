@@ -113,8 +113,12 @@ def test_attribution_unknown_for_any_non_test_failing_job() -> None:
         violations.append("  merge-queue.yml/triage: fingerprint recording is not gated on a real validation failure result")
     if 'VALIDATE_RESULT:-}" = "failure"' not in run:
         violations.append("  merge-queue.yml/triage: does not gate fingerprint recording on VALIDATE_RESULT == failure")
-    if 'ATTRIBUTION_CONCLUSIVE" = "true" ] && [ "${VALIDATE_RESULT:-}" = "failure"' not in run:
-        violations.append("  merge-queue.yml/triage: does not record a failure fingerprint only for conclusive attributed failures")
+    if 'FAILURE_RELIABLE" = "true" ] && [ "${VALIDATE_RESULT:-}" = "failure"' not in run:
+        violations.append("  merge-queue.yml/triage: does not record a failure fingerprint for every reliable test-evidence failure")
+    if 'ATTRIBUTION_CONCLUSIVE" = "true" ] && [ "${VALIDATE_RESULT:-}" = "failure"' in run:
+        violations.append("  merge-queue.yml/triage: still requires conclusive PR attribution before recording the composition failure (FAR-3468)")
+    if ".reliable // false" not in run:
+        violations.append("  merge-queue.yml/triage: does not read the triage helper's reliability verdict")
     assert not violations, "merge-queue.yml can dispatch on unknown attribution or record a fingerprint without a validation:\n" + "\n".join(violations)
 
 
@@ -207,6 +211,61 @@ def test_revalidation_is_fingerprint_guarded_with_bounded_escape() -> None:
         if "needs.build.outputs.revalidation_blocked == 'true'" not in triage_if:
             violations.append("  merge-queue.yml/merge: triage does not handle the revalidation-blocked path")
     assert not violations, "merge-queue.yml revalidation is not fingerprint-guarded with a bounded escape:\n" + "\n".join(violations)
+
+
+def test_known_failing_composition_is_consulted_and_parked_by_admission() -> None:
+    """FAR-3468: admission consults the known-failing record before full validation.
+
+    The composition key is the existing fingerprint key (base SHA, ordered
+    pinned source heads, asset hashes, environment); admission parks an
+    unchanged recorded failure with no hold label and no penalty, and the TTL is
+    the same bounded variable the build guard uses. The triage records the
+    composition failure on a reliable failure regardless of name-based
+    attribution.
+    """
+    import importlib.util
+
+    queue = _load(MERGE_QUEUE)
+    admit_source = (REPO_ROOT / ".github" / "scripts" / "merge_train_admit.py").read_text(encoding="utf-8")
+    triage_source = (REPO_ROOT / ".github" / "scripts" / "merge_train_triage.py").read_text(encoding="utf-8")
+    fp_path = REPO_ROOT / ".github" / "scripts" / "merge_train_fingerprint.py"
+    spec = importlib.util.spec_from_file_location("merge_train_fingerprint_arch", fp_path)
+    assert spec is not None
+    assert spec.loader is not None
+    fp_module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(fp_module)
+    admit_steps = _steps(queue.get("jobs", {}).get("admit", {}))
+    collect = next((step for step in admit_steps if step.get("id") == "collect"), None)
+    build_steps = _steps(queue.get("jobs", {}).get("build", {}))
+    fingerprint = next((step for step in build_steps if step.get("id") == "fingerprint"), None)
+    violations: list[str] = []
+    if collect is None:
+        violations.append("  merge-queue.yml/admit: the collect step is missing")
+    else:
+        env = collect.get("env") or {}
+        if "TRAIN_FINGERPRINT_TTL_MINUTES" not in env:
+            violations.append("  merge-queue.yml/admit: does not pass the bounded known-failing TTL into admission")
+    if fingerprint is not None:
+        fp_run = str(fingerprint.get("run") or "")
+        workflow_assets = tuple(re.findall(r"--asset\s+(\S+)", fp_run))
+        if workflow_assets != tuple(fp_module.FINGERPRINT_ASSETS):
+            violations.append("  merge_train_fingerprint.py: FINGERPRINT_ASSETS drifted from the workflow build fingerprint --asset list")
+    if "check_known_failing_guard" not in admit_source:
+        violations.append("  merge_train_admit.py: does not consult the recorded known-failing guard")
+    if "def park_known_failing_composition" not in admit_source:
+        violations.append("  merge_train_admit.py: has no known-failing park step")
+    if admit_source.count("park_known_failing_composition(") < 2:
+        violations.append("  merge_train_admit.py: the known-failing park step is never called from admission")
+    if "parked_known_failing" not in admit_source:
+        violations.append("  merge_train_admit.py: does not record the parked composition in the manifest")
+    park_body = admit_source.split("def _post_park_comments", 1)[1].split("\ndef ", 1)[0] if "def _post_park_comments" in admit_source else ""
+    if "labels" in park_body:
+        violations.append("  merge_train_admit.py: the park notice touches labels (no hold label / no penalty is allowed)")
+    if "known-failing" not in park_body:
+        violations.append("  merge_train_admit.py: the park notice does not explain the known-failing park")
+    if '"reliable"' not in triage_source:
+        violations.append("  merge_train_triage.py: does not expose the failure-reliability verdict")
+    assert not violations, "merge-queue.yml does not record and honour known-failing compositions (FAR-3468):\n" + "\n".join(violations)
 
 
 def test_diagnose_workflow_is_read_only_bounded_and_never_a_verdict() -> None:
