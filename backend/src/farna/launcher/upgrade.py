@@ -2979,7 +2979,7 @@ def _bundle_alembic_heads(bundle_dir: Path) -> set[str]:
 # same space run and backtrack super-linearly on a long non-matching line
 # (S8786). Every quantified run here ends on a character its next token cannot
 # consume, so giving characters back is never needed.
-_ALEMBIC_COPY_RE = re.compile(r'^COPY\s++(?:"?[A-Za-z_][\w$]*+"?\.)?"?alembic_version"?(?:\s*+\([^)]*+\))?\s++FROM\s++stdin;\s*+$')
+_ALEMBIC_COPY_RE = re.compile(r'^COPY\s++(?:"?[\w$]++"?\.)?"?alembic_version"?(?:\s*+\([^)]*+\))?\s++FROM\s++stdin;\s*+$')
 _ALEMBIC_INSERT_RE = re.compile(r'^INSERT\s+INTO\s+(?:"?[A-Za-z_][\w$]*"?\.)?"?alembic_version"?\b')
 _SQL_STRING_RE = re.compile(r"'((?:[^']|'')*)'")
 

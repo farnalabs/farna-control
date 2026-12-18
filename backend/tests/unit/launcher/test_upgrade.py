@@ -658,14 +658,14 @@ def test_a_second_upgrade_refuses_after_a_fallback_until_acknowledged(upgrade_pl
 
 
 def test_upgrade_guard_allows_absent_legacy_committed_and_acknowledged_markers(tmp_path: Path) -> None:
-    upgrade_module._refuse_upgrade_after_unacknowledged_failure(tmp_path)
+    assert upgrade_module._refuse_upgrade_after_unacknowledged_failure(tmp_path) is None
     marker = tmp_path / upgrade_module.UPGRADE_MARKER_FILENAME
     marker.write_text(json.dumps({"upgraded_at": 1.0}), encoding="utf-8")
-    upgrade_module._refuse_upgrade_after_unacknowledged_failure(tmp_path)
+    assert upgrade_module._refuse_upgrade_after_unacknowledged_failure(tmp_path) is None
     marker.write_text(json.dumps({"state": "committed", "fallback_used": False}), encoding="utf-8")
-    upgrade_module._refuse_upgrade_after_unacknowledged_failure(tmp_path)
+    assert upgrade_module._refuse_upgrade_after_unacknowledged_failure(tmp_path) is None
     marker.write_text(json.dumps({"state": "acknowledged", "fallback_used": True}), encoding="utf-8")
-    upgrade_module._refuse_upgrade_after_unacknowledged_failure(tmp_path)
+    assert upgrade_module._refuse_upgrade_after_unacknowledged_failure(tmp_path) is None
 
 
 def test_upgrade_guard_refuses_corrupt_and_unacknowledged_markers(tmp_path: Path) -> None:
