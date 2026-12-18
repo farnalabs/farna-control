@@ -31,6 +31,7 @@ Two halves are pinned here:
 
 from __future__ import annotations
 
+import json
 import os
 import shutil
 import subprocess
@@ -263,3 +264,134 @@ def test_manifest_verification_still_works_when_cryptography_is_installed() -> N
     assert verify_signature(payload, signature, trust_store=trust_store) == "test-key"
     with pytest.raises(ManifestSecurityError):
         verify_signature(payload + b" ", signature, trust_store=trust_store)
+
+
+# ---------------------------------------------------------------------------
+# The --skip-backup acceptance check: shared snapshot verification against the
+# LIVE database heads, inside the old bundle's own environment, with errors
+# visible.
+# ---------------------------------------------------------------------------
+
+_SKIP_BACKUP_DRIVER_PREFIX = """#!/usr/bin/env bash
+set -euo pipefail
+INSTALL_ROOT="$1"
+DATA_DIR="$2"
+die() { printf 'DIE: %s\\n' "$*" >&2; exit 1; }
+"""
+
+_SKIP_BACKUP_DRIVER_SUFFIX = """
+verify_existing_upgrade_snapshot
+"""
+
+_FAKE_UPGRADE_MODULE = """import json
+import os
+from pathlib import Path
+
+
+def live_database_revisions(data_dir):
+    return ["head-live"]
+
+
+def _require_existing_snapshot(data_dir, *, current_heads=None):
+    if os.environ.get("REJECT"):
+        raise RuntimeError("snapshot-of-stale-schema")
+    Path(os.environ["RECORD"]).write_text(
+        json.dumps(
+            {
+                "data_dir": str(data_dir),
+                "current_heads": current_heads,
+                "pythonpath": os.environ.get("PYTHONPATH", ""),
+            }
+        ),
+        encoding="utf-8",
+    )
+    return Path(data_dir) / "pre-upgrade-dump-good"
+"""
+
+
+def _seed_skip_backup_bundle(old_root: Path) -> dict[str, Path]:
+    paths = {
+        "runtime_python": old_root / "runtime" / "bin" / "python3",
+        "runtime_site": old_root / "runtime" / "python" / "Lib" / "site-packages",
+        "venv_python": old_root / "backend" / ".venv" / "bin" / "python3",
+        "venv_site": old_root / "backend" / ".venv" / "lib" / "python3.12" / "site-packages",
+        "upgrade": old_root / "backend" / "src" / "farna" / "launcher" / "upgrade.py",
+    }
+    paths["runtime_site"].mkdir(parents=True, exist_ok=True)
+    paths["venv_site"].mkdir(parents=True, exist_ok=True)
+    paths["runtime_python"].parent.mkdir(parents=True, exist_ok=True)
+    paths["venv_python"].parent.mkdir(parents=True, exist_ok=True)
+    paths["runtime_python"].symlink_to(sys.executable)
+    paths["venv_python"].symlink_to(sys.executable)
+    paths["upgrade"].parent.mkdir(parents=True, exist_ok=True)
+    (paths["upgrade"].parents[1] / "__init__.py").write_text("", encoding="utf-8")
+    (paths["upgrade"].parent / "__init__.py").write_text("", encoding="utf-8")
+    paths["upgrade"].write_text(_FAKE_UPGRADE_MODULE, encoding="utf-8")
+    return paths
+
+
+def _run_skip_backup_check(
+    tmp_path: Path,
+    *,
+    old_root: Path,
+    inherited_pythonpath: str,
+    reject: bool = False,
+) -> tuple[subprocess.CompletedProcess[str], Path, Path]:
+    data_dir = tmp_path / "data"
+    data_dir.mkdir(exist_ok=True)
+    record = tmp_path / "record.json"
+    driver = tmp_path / "skip_backup_driver.sh"
+    driver.write_text(
+        _SKIP_BACKUP_DRIVER_PREFIX + _function_source("verify_existing_upgrade_snapshot") + _SKIP_BACKUP_DRIVER_SUFFIX,
+        encoding="utf-8",
+    )
+    env = {key: value for key, value in os.environ.items() if key != "PYTHONPATH"}
+    env["PYTHONPATH"] = inherited_pythonpath
+    env["RECORD"] = str(record)
+    if reject:
+        env["REJECT"] = "1"
+    result = subprocess.run(  # noqa: S603 - resolved bash and test-owned paths
+        [_bash(), str(driver), str(old_root.parent), str(data_dir)],
+        capture_output=True,
+        text=True,
+        env=env,
+        timeout=60,
+        check=False,
+    )
+    return result, data_dir, record
+
+
+def test_skip_backup_accepts_a_verified_snapshot_against_the_live_heads(tmp_path: Path) -> None:
+    old_root = tmp_path / "install-root" / "current"
+    paths = _seed_skip_backup_bundle(old_root)
+    inherited = str(tmp_path / "inherited-site-packages")
+
+    result, data_dir, record = _run_skip_backup_check(tmp_path, old_root=old_root, inherited_pythonpath=inherited)
+
+    assert result.returncode == 0, f"stdout={result.stdout}\nstderr={result.stderr}"
+    assert result.stdout.strip() == str(data_dir / "pre-upgrade-dump-good")
+    observed = json.loads(record.read_text(encoding="utf-8"))
+    assert observed["data_dir"] == str(data_dir)
+    assert observed["current_heads"] == ["head-live"]
+    assert observed["pythonpath"].split(os.pathsep) == [
+        str(old_root / "backend" / "src"),
+        str(paths["venv_site"]),
+        str(paths["runtime_site"]),
+        inherited,
+    ]
+
+
+def test_skip_backup_refusal_leaves_the_helper_error_visible(tmp_path: Path) -> None:
+    old_root = tmp_path / "install-root" / "current"
+    _seed_skip_backup_bundle(old_root)
+
+    result, _data_dir, _record = _run_skip_backup_check(
+        tmp_path,
+        old_root=old_root,
+        inherited_pythonpath="",
+        reject=True,
+    )
+
+    assert result.returncode != 0
+    assert result.stdout == ""
+    assert "snapshot-of-stale-schema" in result.stderr

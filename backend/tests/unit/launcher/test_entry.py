@@ -11,6 +11,7 @@ guard, and get_settings cache via the autouse fixture.
 """
 
 import ast
+import json
 import os
 import signal
 import sys
@@ -513,7 +514,7 @@ def _install_degrade_mocks(monkeypatch: pytest.MonkeyPatch) -> None:
         def wait(self, timeout: float | None = None) -> int:
             return 7
 
-    monkeypatch.setattr(supervisor_mod, "_default_spawner", lambda argv, env, cwd=None: DyingProc())
+    monkeypatch.setattr(supervisor_mod, "_default_spawner", lambda argv, env: DyingProc())
 
     def fake_initdb(pgdata: Path, *, password: str, bin_dir: Path | None = None, **kwargs: object) -> Path:
         pgdata.mkdir(parents=True, exist_ok=True)
@@ -585,26 +586,128 @@ def test_degraded_boot_exits_nonzero_with_status_hint(monkeypatch: pytest.Monkey
     assert UNIT_FILENAME == "farna-control.service"
 
 
-def test_uncommitted_upgrade_marker_falls_back_once_and_refuses_again(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    install_root = tmp_path / "install"
+def _seed_upgrade_marker(tmp: Path, *, state: str = "intent", record_install_root: bool = True) -> tuple[Path, Path, Path, Path]:
+    install_root = tmp / "install"
     previous = install_root / "versions" / "1.0.0"
+    current_version = install_root / "versions" / "2.0.0"
     current = install_root / "current"
     previous.mkdir(parents=True)
+    current_version.mkdir(parents=True)
     current.symlink_to("versions/2.0.0")
+    data_dir = tmp / "data"
+    data_dir.mkdir()
+    payload = {
+        "state": state,
+        "previous_version": "1.0.0",
+        "target_version": "2.0.0",
+        "fallback_used": False,
+    }
+    if record_install_root:
+        payload["install_root"] = str(install_root)
+    marker = data_dir / "upgrade.json"
+    marker.write_text(json.dumps(payload), encoding="utf-8")
+    return install_root, data_dir, marker, previous.resolve()
+
+
+def test_uncommitted_upgrade_marker_falls_back_once_and_refuses_again(tmp_path: Path) -> None:
+    install_root, data_dir, marker, previous = _seed_upgrade_marker(tmp_path)
+    _assert_upgrade_marker_allows_start(data_dir)
+    assert (install_root / "current").resolve() == previous
+    payload = json.loads(marker.read_text(encoding="utf-8"))
+    assert payload["state"] == "fallback"
+    assert payload["fallback_used"] is True
+    with pytest.raises(BootError, match="already ran once"):
+        _assert_upgrade_marker_allows_start(data_dir)
+
+
+def test_check_only_upgrade_marker_gate_is_read_only(tmp_path: Path) -> None:
+    """Systemd ExecStartPre must not consume the one-shot fallback."""
+    install_root, data_dir, marker, previous = _seed_upgrade_marker(tmp_path)
+    _assert_upgrade_marker_allows_start(data_dir, recover=False)
+    assert (install_root / "current").resolve() == (install_root / "versions" / "2.0.0").resolve()
+    payload = json.loads(marker.read_text(encoding="utf-8"))
+    assert payload["state"] == "intent"
+    assert payload["fallback_used"] is False
+    # The real start then performs the one-shot fallback exactly once.
+    _assert_upgrade_marker_allows_start(data_dir)
+    assert (install_root / "current").resolve() == previous
+
+
+def test_check_only_upgrade_marker_gate_refuses_fallback_without_mutating(tmp_path: Path) -> None:
+    install_root, data_dir, marker, _previous = _seed_upgrade_marker(tmp_path, state="fallback")
+    with pytest.raises(BootError, match="already ran once"):
+        _assert_upgrade_marker_allows_start(data_dir, recover=False)
+    assert (install_root / "current").resolve() == (install_root / "versions" / "2.0.0").resolve()
+    assert json.loads(marker.read_text(encoding="utf-8"))["state"] == "fallback"
+
+
+def test_uncommitted_marker_uses_recorded_install_root_over_default(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    install_root, data_dir, _marker, previous = _seed_upgrade_marker(tmp_path)
+    monkeypatch.setenv("FARNA_CONTROL_INSTALL_ROOT", str(tmp_path / "somewhere-else"))
+    _assert_upgrade_marker_allows_start(data_dir)
+    assert (install_root / "current").resolve() == previous
+
+
+def test_upgrade_marker_gate_allows_absent_legacy_and_terminal_markers(tmp_path: Path) -> None:
+    data_dir = tmp_path / "data"
+    data_dir.mkdir()
+    _assert_upgrade_marker_allows_start(data_dir)
+    marker = data_dir / "upgrade.json"
+    marker.write_text('{"upgraded_at": 1.0}', encoding="utf-8")
+    _assert_upgrade_marker_allows_start(data_dir)
+    marker.write_text('{"state": "committed"}', encoding="utf-8")
+    _assert_upgrade_marker_allows_start(data_dir)
+    marker.write_text('{"state": "acknowledged"}', encoding="utf-8")
+    _assert_upgrade_marker_allows_start(data_dir)
+
+
+def test_upgrade_marker_gate_refuses_missing_previous_release_info(tmp_path: Path) -> None:
     data_dir = tmp_path / "data"
     data_dir.mkdir()
     marker = data_dir / "upgrade.json"
+    marker.write_text('{"state": "intent", "fallback_used": false}', encoding="utf-8")
+    with pytest.raises(BootError, match="has no previous release"):
+        _assert_upgrade_marker_allows_start(data_dir)
     marker.write_text(
-        '{"state":"intent","previous_version":"1.0.0","target_version":"2.0.0","fallback_used":false}',
+        json.dumps({"state": "intent", "fallback_used": False, "previous_version": "9.9.9", "install_root": str(tmp_path / "install")}),
         encoding="utf-8",
     )
-    monkeypatch.setattr("farna.launcher.upgrade.default_install_root", lambda: install_root)
-    _assert_upgrade_marker_allows_start(data_dir)
-    assert current.resolve() == previous.resolve()
-    payload = marker.read_text(encoding="utf-8")
-    assert '"state": "fallback"' in payload
+    with pytest.raises(BootError, match="missing previous release"):
+        _assert_upgrade_marker_allows_start(data_dir)
+
+
+def test_upgrade_marker_gate_refuses_fallback_used_flag(tmp_path: Path) -> None:
+    _install_root, data_dir, marker, _previous = _seed_upgrade_marker(tmp_path)
+    payload = json.loads(marker.read_text(encoding="utf-8"))
+    payload["fallback_used"] = True
+    marker.write_text(json.dumps(payload), encoding="utf-8")
     with pytest.raises(BootError, match="already ran once"):
         _assert_upgrade_marker_allows_start(data_dir)
+
+
+def test_upgrade_marker_gate_uses_explicit_install_root_argument(tmp_path: Path) -> None:
+    install_root, data_dir, _marker, previous = _seed_upgrade_marker(tmp_path, record_install_root=False)
+    _assert_upgrade_marker_allows_start(data_dir, install_root=install_root)
+    assert (install_root / "current").resolve() == previous
+
+
+def test_unrecorded_marker_root_falls_back_to_the_default_install_root(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    install_root, data_dir, _marker, previous = _seed_upgrade_marker(tmp_path, record_install_root=False)
+    monkeypatch.setattr("farna.launcher.upgrade.default_install_root", lambda: install_root)
+    _assert_upgrade_marker_allows_start(data_dir)
+    assert (install_root / "current").resolve() == previous
+
+
+def test_unrecorded_marker_root_falls_back_to_running_bundle_location(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    install_root, data_dir, _marker, previous = _seed_upgrade_marker(tmp_path, record_install_root=False)
+    monkeypatch.setattr(
+        entry_module,
+        "__file__",
+        str(install_root / "versions" / "2.0.0" / "backend" / "src" / "farna" / "launcher" / "entry.py"),
+    )
+    monkeypatch.setenv("FARNA_CONTROL_INSTALL_ROOT", str(tmp_path / "somewhere-else"))
+    _assert_upgrade_marker_allows_start(data_dir)
+    assert (install_root / "current").resolve() == previous
 
 
 def test_orchestrated_uncommitted_upgrade_refuses_without_fallback(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -848,7 +951,7 @@ def test_verify_bundled_binaries_names_the_missing_ones(tmp_path: Path) -> None:
 def test_verify_bundled_binaries_passes_when_all_present(tmp_path: Path) -> None:
     from farna.launcher.initdb import _binary
 
-    for name in ("initdb", "postgres", "pg_isready", "redis-server", "redis-cli", "GarnetServer"):
+    for name in ("initdb", "postgres", "pg_isready", "redis-server", "redis-cli"):
         Path(_binary(tmp_path, name)).write_text("", encoding="utf-8")
     assert entry_module._verify_bundled_binaries(tmp_path) is None
 

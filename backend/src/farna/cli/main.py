@@ -367,7 +367,7 @@ def start(ctx: click.Context, data_dir: Path | None, detach: bool, clear_degrade
     if check_upgrade_marker:
         from farna.launcher.entry import _assert_upgrade_marker_allows_start
 
-        _assert_upgrade_marker_allows_start(resolved_dir)
+        _assert_upgrade_marker_allows_start(resolved_dir, recover=False)
         ctx.exit(0)
     if _data_dir_has_install_state(resolved_dir) and not launcher_is_running(resolved_dir):
         held = system_port_held()

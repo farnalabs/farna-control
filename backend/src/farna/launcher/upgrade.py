@@ -1420,6 +1420,7 @@ UPGRADE_MARKER_INTENT = "intent"
 UPGRADE_MARKER_COMMITTED = "committed"
 UPGRADE_MARKER_FALLBACK = "fallback"
 UPGRADE_MARKER_ACKNOWLEDGED = "acknowledged"
+_UPGRADE_MARKER_STATES = frozenset({UPGRADE_MARKER_INTENT, UPGRADE_MARKER_COMMITTED, UPGRADE_MARKER_FALLBACK, UPGRADE_MARKER_ACKNOWLEDGED})
 _RETAINED_VERSIONS = 2
 _CACHE_PREFIXES = (".staging-", ".downloads-", ".current.new.")
 _DEFAULT_BOOT_TIMEOUT = 600.0
@@ -1548,6 +1549,7 @@ def write_upgrade_marker(
     upgraded_at: float,
     state: str = UPGRADE_MARKER_INTENT,
     fallback_used: bool = False,
+    install_root: Path | None = None,
 ) -> Path:
     """Write the durable upgrade state marker before or after the boot gate.
 
@@ -1556,7 +1558,7 @@ def write_upgrade_marker(
     ``fallback`` exactly once. This file is the hand-off to both systemd and
     orchestrators, so a missing or incomplete transition fails closed.
     """
-    if state not in {UPGRADE_MARKER_INTENT, UPGRADE_MARKER_COMMITTED, UPGRADE_MARKER_FALLBACK, UPGRADE_MARKER_ACKNOWLEDGED}:
+    if state not in _UPGRADE_MARKER_STATES:
         raise UpgradeError(f"invalid upgrade marker state: {state!r}")
     marker_path = data_dir / UPGRADE_MARKER_FILENAME
     payload = {
@@ -1567,6 +1569,7 @@ def write_upgrade_marker(
         "target_version": version,
         "pre_upgrade_snapshot": str(pre_upgrade_snapshot) if pre_upgrade_snapshot is not None else None,
         "fallback_used": fallback_used,
+        "install_root": str(install_root) if install_root is not None else None,
     }
     _write_private_json(marker_path, payload)
     return marker_path
@@ -1574,6 +1577,8 @@ def write_upgrade_marker(
 
 def update_upgrade_marker(data_dir: Path, *, state: str, fallback_used: bool | None = None) -> Path:
     """Update an existing marker without losing its recovery provenance."""
+    if state not in _UPGRADE_MARKER_STATES:
+        raise UpgradeError(f"invalid upgrade marker state: {state!r}")
     marker_path = data_dir / UPGRADE_MARKER_FILENAME
     from farna.launcher.supervisor import read_upgrade_marker
 
@@ -3159,6 +3164,7 @@ def perform_upgrade(
             version=version,
             pre_upgrade_snapshot=snapshot_dir,
             upgraded_at=now(),
+            install_root=install_root,
         )
         _log.info("upgrade.marker_intent_written path=%s state=%s", marker_path, UPGRADE_MARKER_INTENT)
         stop_running_stack(data_dir)

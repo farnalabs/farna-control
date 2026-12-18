@@ -768,6 +768,36 @@ run_pre_upgrade_dump() {
   info "  Restore later with: farna-control restore ${UPGRADE_SNAPSHOT_PATH} --data-dir ${DATA_DIR} --yes"
 }
 
+# verify_existing_upgrade_snapshot — the --skip-backup acceptance check.
+#
+# --skip-backup skips the DUMP, not the recovery point: the existing snapshot
+# must be intact AND record the LIVE database's current schema revision(s).
+# Runs the installed bundle's own shared helper (never an mtime guess) inside
+# the old bundle's environment (its venv interpreter and site-packages when
+# present, else the bundled runtime). Prints the verified snapshot path and
+# returns 0 only when `_require_existing_snapshot` accepts it; any other
+# outcome returns the helper's non-zero status with its stderr left visible.
+verify_existing_upgrade_snapshot() {
+  local old_root="${INSTALL_ROOT}/current"
+  local py="${old_root}/runtime/bin/python3"
+  local helper_pythonpath="${old_root}/backend/src"
+  local site_dir
+  if [[ -x "${old_root}/backend/.venv/bin/python3" ]]; then
+    py="${old_root}/backend/.venv/bin/python3"
+  fi
+  for site_dir in "${old_root}/backend/.venv/lib/python"*/site-packages \
+      "${old_root}/runtime/python/Lib/site-packages"; do
+    [[ -d "${site_dir}" ]] || continue
+    helper_pythonpath="${helper_pythonpath}:${site_dir}"
+  done
+  if [[ -n "${PYTHONPATH:-}" ]]; then
+    helper_pythonpath="${helper_pythonpath}:${PYTHONPATH}"
+  fi
+  PYTHONPATH="${helper_pythonpath}" "${py}" -c \
+    'import sys; from pathlib import Path; from farna.launcher.upgrade import _require_existing_snapshot, live_database_revisions; data_dir = Path(sys.argv[1]); print(_require_existing_snapshot(data_dir, current_heads=live_database_revisions(data_dir)))' \
+    "${DATA_DIR}"
+}
+
 resolve_latest_tag() {
   # Follow the /releases/latest redirect (no API token, no API rate limit):
   # https://github.com/farnalabs/farna-control/releases/latest -> .../tag/<tag>
@@ -1187,10 +1217,7 @@ if [[ -f "${DATA_DIR}/state.json" ]]; then
   if [[ -f "${INSTALL_ROOT}/current/runtime/bin/python3" ]]; then
     if [[ "${SKIP_BACKUP}" -eq 1 ]]; then
       printf 'WARNING: --skip-backup: installing WITHOUT creating a new pre-upgrade snapshot.\nYou (the operator) passed the loud explicit flag: confirm a verified snapshot already\nexists in %s and that the bundled stack is stopped (a stopped stack cannot be dumped;\nthe previous installer run printed its snapshot path and left it in the data dir).\n' "${DATA_DIR}" >&2
-      if snapshot_path="$(PYTHONPATH="${helper_pythonpath:-${INSTALL_ROOT}/current/backend/src}" \
-          "${INSTALL_ROOT}/current/runtime/bin/python3" -c \
-          'import sys; from pathlib import Path; from farna.launcher.upgrade import _require_existing_snapshot; print(_require_existing_snapshot(Path(sys.argv[1])))' \
-          "${DATA_DIR}" 2>/dev/null)"; then
+      if snapshot_path="$(verify_existing_upgrade_snapshot)"; then
         UPGRADE_SNAPSHOT_PATH="${snapshot_path}"
         info "Verified pre-upgrade snapshot found in ${DATA_DIR}: ${UPGRADE_SNAPSHOT_PATH}"
         info "Restore later with: farna-control restore ${UPGRADE_SNAPSHOT_PATH} --data-dir ${DATA_DIR} --yes"

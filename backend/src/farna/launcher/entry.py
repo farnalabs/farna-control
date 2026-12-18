@@ -399,38 +399,69 @@ def _shutdown_supervisor_after_boot_error(supervisor: Any) -> None:
         _log.exception("supervisor.shutdown_failed during boot error handling")
 
 
-def _assert_upgrade_marker_allows_start(data_dir: Path) -> None:
-    """Refuse or recover an interrupted upgrade before spawning children."""
-    from farna.launcher.supervisor import read_upgrade_marker
+def _upgrade_marker_install_root(marker: dict[str, Any]) -> Path:
+    """The install root that owns the interrupted upgrade recorded in *marker*.
 
-    marker_path = data_dir / "upgrade.json"
+    Prefer the root recorded by the upgrade in the marker (the data dir's own
+    install root), then the root of the running bundle (this module resolves
+    under ``<root>/versions/<version>/...``), and only then the default-root
+    contract.
+    """
+    recorded = marker.get("install_root")
+    if isinstance(recorded, str) and recorded:
+        return Path(recorded)
+    resolved = Path(__file__).resolve()
+    for parent in resolved.parents:
+        if parent.name == "versions":
+            return parent.parent
+    from farna.launcher.upgrade import default_install_root
+
+    return default_install_root()
+
+
+def _assert_upgrade_marker_allows_start(data_dir: Path, *, recover: bool = True, install_root: Path | None = None) -> None:
+    """Refuse or recover an interrupted upgrade before spawning children.
+
+    ``recover=False`` is the read-only pre-start check (systemd ExecStartPre):
+    it validates that a native start could proceed and never mutates the
+    ``current`` symlink or the marker, so the real start performs the one-shot
+    fallback exactly once.
+    """
+    from farna.launcher.supervisor import read_upgrade_marker
+    from farna.launcher.upgrade import (
+        UPGRADE_MARKER_ACKNOWLEDGED,
+        UPGRADE_MARKER_COMMITTED,
+        UPGRADE_MARKER_FALLBACK,
+        UPGRADE_MARKER_FILENAME,
+        UPGRADE_MARKER_INTENT,
+        atomic_symlink_swap,
+        update_upgrade_marker,
+    )
+
+    marker_path = data_dir / UPGRADE_MARKER_FILENAME
     marker = read_upgrade_marker(marker_path)
     if not isinstance(marker, dict):
         return
     if "state" not in marker and "fallback_used" not in marker:
         return
-    state = marker.get("state", "intent")
-    if state in {"committed", "acknowledged"}:
+    state = marker.get("state", UPGRADE_MARKER_INTENT)
+    if state in {UPGRADE_MARKER_COMMITTED, UPGRADE_MARKER_ACKNOWLEDGED}:
         return
     if os.environ.get("FARNA_CONTROL_ORCHESTRATOR", "").lower() in {"1", "true", "yes"}:
         raise BootError(f"upgrade recovery state is {state!r} in {marker_path}; refusing orchestrated start. The orchestrator owns rollback; the product will not restore or roll back automatically.")
-    if state == "fallback" or marker.get("fallback_used") is True:
+    if state == UPGRADE_MARKER_FALLBACK or marker.get("fallback_used") is True:
         raise BootError(f"upgrade recovery state is {state!r} in {marker_path}; refusing native start. A previous release already ran once; acknowledge the failed upgrade before retrying.")
     previous_version = marker.get("previous_version")
     if not isinstance(previous_version, str) or not previous_version:
         raise BootError(f"upgrade recovery marker {marker_path} has no previous release; refusing native start")
-    from farna.launcher.upgrade import UPGRADE_MARKER_FALLBACK, _write_private_json, default_install_root
-
-    install_root = default_install_root()
-    previous_link = install_root / "versions" / previous_version
+    resolved_root = install_root if install_root is not None else _upgrade_marker_install_root(marker)
+    previous_link = resolved_root / "versions" / previous_version
     if not previous_link.is_dir():
         raise BootError(f"upgrade recovery marker names missing previous release {previous_version!r}; refusing native start")
-    current = install_root / "current"
-    current.unlink(missing_ok=True)
-    current.symlink_to(f"versions/{previous_version}")
-    marker["state"] = UPGRADE_MARKER_FALLBACK
-    marker["fallback_used"] = True
-    _write_private_json(marker_path, marker)
+    if not recover:
+        return
+    atomic_symlink_swap(resolved_root / "current", f"versions/{previous_version}")
+    update_upgrade_marker(data_dir, state=UPGRADE_MARKER_FALLBACK, fallback_used=True)
     _log.error("launcher.upgrade_fallback_once previous_version=%s marker=%s", previous_version, marker_path)
 
 

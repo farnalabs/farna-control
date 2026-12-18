@@ -31,6 +31,8 @@ import re
 from pathlib import Path
 from typing import Final
 
+import pytest
+
 from farna.cli import backup as backup_module
 from farna.db import alignment
 from farna.launcher import supervisor as supervisor_module
@@ -218,6 +220,7 @@ def test_upgrade_marker_is_written_before_boot_with_the_decision_keys(tmp_path: 
         version="2.0.0",
         pre_upgrade_snapshot=tmp_path / "snapshot",
         upgraded_at=1234567890.0,
+        install_root=tmp_path / "install",
     )
     assert marker_path.name == m.MARKER_FILENAME
     marker = json.loads(marker_path.read_text(encoding="utf-8"))
@@ -226,6 +229,7 @@ def test_upgrade_marker_is_written_before_boot_with_the_decision_keys(tmp_path: 
     assert marker["previous_version"] == "1.0.0"
     assert marker["target_version"] == "2.0.0"
     assert marker["pre_upgrade_snapshot"] == str(tmp_path / "snapshot")
+    assert marker["install_root"] == str(tmp_path / "install")
     source = inspect.getsource(upgrade.perform_upgrade)
     assert source.index("write_upgrade_marker(") < source.index("boot_runner(")
     assert m.MARKER_FILENAME == "upgrade.json"
@@ -246,6 +250,19 @@ def test_upgrade_marker_transitions_from_intent_to_committed_to_acknowledged(tmp
     assert json.loads(marker_path.read_text(encoding="utf-8"))["state"] == "committed"
     upgrade.acknowledge_upgrade_failure(tmp_path)
     assert json.loads(marker_path.read_text(encoding="utf-8"))["state"] == "acknowledged"
+    with pytest.raises(upgrade.UpgradeError, match="invalid upgrade marker state"):
+        upgrade.update_upgrade_marker(tmp_path, state="bogus")
+    with pytest.raises(upgrade.UpgradeError, match="cannot update missing upgrade marker"):
+        upgrade.update_upgrade_marker(tmp_path / "missing", state="committed")
+    with pytest.raises(upgrade.UpgradeError, match="invalid upgrade marker state"):
+        upgrade.write_upgrade_marker(
+            tmp_path,
+            previous_version="1.0.0",
+            version="2.0.0",
+            pre_upgrade_snapshot=None,
+            upgraded_at=1234567890.0,
+            state="bogus",
+        )
 
 
 def test_restore_guidance_is_still_emitted_on_a_failed_boot(tmp_path: Path) -> None:
