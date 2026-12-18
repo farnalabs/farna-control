@@ -1062,7 +1062,7 @@ jobs:
             exit 0
           fi
           NOW=$(date -u +%s)
-          if ! BODY=$(python3 .github/scripts/train_evidence.py preflight-record \
+          if ! BODY=$(python3 scripts/train_evidence.py preflight-record \
               --inputs-fingerprint "$INPUTS_FINGERPRINT" \
               --outcome "$PREFLIGHT_OUTCOME" \
               --epoch "$NOW" \
@@ -1629,7 +1629,7 @@ jobs:
             if [ -n "${FINGERPRINT_FULL:-}" ] && [ -n "${FINGERPRINT_INPUTS:-}" ]; then
               FP_NOW=$(date -u +%s)
               FP_RECORDED="yes"
-              if FP_BODY=$(python3 .github/scripts/train_evidence.py failure-record \
+              if FP_BODY=$(python3 scripts/train_evidence.py failure-record \
                   --inputs-fingerprint "$FINGERPRINT_INPUTS" \
                   --train-fingerprint "$FINGERPRINT_FULL" \
                   --epoch "$FP_NOW" \
