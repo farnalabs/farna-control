@@ -475,6 +475,7 @@ def _build_projection(
         wire_fixtures=_wire_fixtures(manifest),
         wire_replays=_LiveWireReplays(adapter, manifest),
         seeded_credentials=(SEEDED_CONFORMANCE_CREDENTIAL,),
+        observed_fields=tuple(f"capability.{capability}" for capability in sorted(probe.observed_capabilities)),
     )
 
 

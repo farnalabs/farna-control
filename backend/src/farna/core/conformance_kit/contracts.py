@@ -153,7 +153,6 @@ class FieldProvenance:
     method: str | None = None
     author: str | None = None
     reason: str | None = None
-    value: Any = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -205,6 +204,7 @@ class AdapterUnderTest:
     wire_fixtures: tuple[WireFixture, ...]
     wire_replays: Mapping[str, WireReplayResult]
     seeded_credentials: tuple[str, ...] = ()
+    observed_fields: tuple[str, ...] | None = None
 
     def fault_outcome(self, scenario: FaultScenario) -> FaultOutcome:
         """Return the recorded outcome for a fault scenario."""
@@ -302,6 +302,7 @@ def contract_reference_adapter(port: Port) -> AdapterUnderTest:
             fixture.name: WireReplayResult(request=fixture.request, response=fixture.response),
         },
         seeded_credentials=(SEEDED_CONFORMANCE_CREDENTIAL,),
+        observed_fields=("event.name",),
     )
 
 

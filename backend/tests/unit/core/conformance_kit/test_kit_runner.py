@@ -166,8 +166,6 @@ def test_canonical_diff_covers_dict_list_and_scalar_differences() -> None:
         (FieldProvenance(field="x", provenance_class=ProvenanceClass.REPORTED, author="a", reason="r"), "reported provenance must not carry"),
         (FieldProvenance(field="x", provenance_class=ProvenanceClass.UNAVAILABLE), "unavailable provenance requires reason"),
         (FieldProvenance(field="x", provenance_class=ProvenanceClass.UNAVAILABLE, reason="r", method="m"), "unavailable provenance must not carry"),
-        (FieldProvenance(field="x", provenance_class=ProvenanceClass.UNAVAILABLE, reason="r", value=0), "unavailable provenance must not carry a value"),
-        (FieldProvenance(field="x", provenance_class=ProvenanceClass.OBSERVED, value=0), "observed provenance must not zero-fill a missing fact"),
     ],
     ids=[
         "observed",
@@ -182,8 +180,6 @@ def test_canonical_diff_covers_dict_list_and_scalar_differences() -> None:
         "reported-with-reason",
         "unavailable-missing-reason",
         "unavailable-with-method",
-        "unavailable-with-value",
-        "observed-zero-filled",
     ],
 )
 def test_validate_provenance_record_enforces_class_evidence(
@@ -198,31 +194,32 @@ def test_validate_provenance_record_enforces_class_evidence(
         assert expected_fragment in diagnostics[0]
 
 
-@pytest.mark.parametrize(
-    ("value", "zero_filled"),
-    [
-        ("", True),
-        ([], True),
-        ({}, True),
-        ((), True),
-        (set(), True),
-        (object(), False),
-    ],
-    ids=["empty-string", "empty-list", "empty-dict", "empty-tuple", "empty-set", "opaque-object"],
-)
-def test_validate_provenance_record_zero_fill_value_forms(value: object, zero_filled: bool) -> None:
-    record = FieldProvenance(field="x", provenance_class=ProvenanceClass.OBSERVED, value=value)
-    diagnostics = validate_provenance_record(record)
-    if zero_filled:
-        assert diagnostics == ("provenance_table[x]: observed provenance must not zero-fill a missing fact",)
-    else:
-        assert not diagnostics
-
-
 def test_validate_provenance_record_rejects_unknown_class() -> None:
     record = FieldProvenance(field="x", provenance_class=cast("Any", "invented"))
     diagnostics = validate_provenance_record(record)
     assert diagnostics == ("provenance_table[x]: unknown provenance class 'invented'",)
+
+
+def test_provenance_table_check_rejects_zero_filled_missing_fact() -> None:
+    base = _base_adapter()
+    unavailable_index = next(index for index, record in enumerate(base.provenance_table) if record.provenance_class is ProvenanceClass.UNAVAILABLE)
+    records = list(base.provenance_table)
+    zero_filled_field = records[unavailable_index].field
+    records[unavailable_index] = replace(
+        records[unavailable_index],
+        provenance_class=ProvenanceClass.OBSERVED,
+        reason=None,
+    )
+    diagnostics = check_provenance_table(replace(base, provenance_table=tuple(records)))
+    assert diagnostics == (f"provenance_table[{zero_filled_field}]: observed provenance must not zero-fill a missing fact",)
+    unbacked_without_observation_context = replace(base, provenance_table=tuple(records), observed_fields=None)
+    assert not check_provenance_table(unbacked_without_observation_context)
+    backed = replace(
+        base,
+        provenance_table=tuple(records),
+        observed_fields=(*(base.observed_fields or ()), zero_filled_field),
+    )
+    assert not check_provenance_table(backed)
 
 
 def test_provenance_table_check_rejects_empty_malformed_and_duplicate_records() -> None:
@@ -537,6 +534,53 @@ def test_negative_controls_accept_a_rejection_without_a_mapped_diagnostic(
 
 def test_redaction_and_credential_check_passes_for_reference_adapter() -> None:
     assert not check_redaction_and_credentials(_base_adapter())
+
+
+def test_redaction_check_accepts_non_secret_bearer_prose_and_redaction_markers() -> None:
+    base = _base_adapter()
+    events = list(base.governance_envelope.events)
+    events[0] = replace(events[0], event_type="Bearer authentication required; Bearer redacted; Bearer tombstone")
+    outcomes = dict(base.fault_outcomes)
+    outcomes[FaultScenario.ADAPTER_EXCEPTION] = replace(
+        outcomes[FaultScenario.ADAPTER_EXCEPTION],
+        detail="Auth failed: Bearer token missing; connect to https://user:redacted@example.invalid",
+    )
+    benign = replace(
+        base,
+        governance_envelope=replace(base.governance_envelope, events=tuple(events)),
+        fault_outcomes=outcomes,
+    )
+    assert not check_redaction_and_credentials(benign)
+
+
+def test_redaction_check_rejects_opaque_bearer_token_shape() -> None:
+    base = _base_adapter()
+    events = list(base.governance_envelope.events)
+    events[0] = replace(events[0], event_type="Bearer abcdef1234567890")
+    broken = replace(base, governance_envelope=replace(base.governance_envelope, events=tuple(events)))
+    diagnostics = check_redaction_and_credentials(broken)
+    assert any("governance_envelope.events[0].event_type" in diagnostic for diagnostic in diagnostics)
+
+
+def test_redaction_check_rejects_bearer_token_matching_credential_format() -> None:
+    base = _base_adapter()
+    events = list(base.governance_envelope.events)
+    events[0] = replace(events[0], event_type="Bearer sk-" + "a" * 24)
+    broken = replace(base, governance_envelope=replace(base.governance_envelope, events=tuple(events)))
+    diagnostics = check_redaction_and_credentials(broken)
+    assert any("governance_envelope.events[0].event_type" in diagnostic for diagnostic in diagnostics)
+
+
+def test_redaction_check_rejects_unredacted_connection_string_password() -> None:
+    base = _base_adapter()
+    outcomes = dict(base.fault_outcomes)
+    outcomes[FaultScenario.ADAPTER_EXCEPTION] = replace(
+        outcomes[FaultScenario.ADAPTER_EXCEPTION],
+        detail="connect to https://user:supersecret@example.invalid",
+    )
+    broken = replace(base, fault_outcomes=outcomes)
+    diagnostics = check_redaction_and_credentials(broken)
+    assert any("fault_outcomes.adapter_exception.detail" in diagnostic for diagnostic in diagnostics)
 
 
 def test_redaction_check_rejects_credential_in_event_field() -> None:

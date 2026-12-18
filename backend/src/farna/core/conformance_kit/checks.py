@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import replace
 from typing import Any
@@ -10,6 +11,7 @@ from typing import Any
 from farna.core.capability_manifest import CapabilityManifestError
 from farna.core.capability_manifest.conformance import run_capability_probe
 from farna.core.conformance_kit.contracts import (
+    GOVERNANCE_REDACTION_MARKERS,
     MISSING_REQUIRED_CAPABILITY_ERROR_CODE,
     SEEDED_CONFORMANCE_CREDENTIAL,
     AdapterUnderTest,
@@ -27,7 +29,7 @@ from farna.core.conformance_kit.contracts import (
     contract_reference_envelope,
 )
 from farna.core.conformance_kit.errors import ConformanceKitComponentError
-from farna.core.secret_patterns import mask_secret_values_in_text
+from farna.core.secret_patterns import CONNECTION_STRING_PATTERN, SENSITIVE_VALUE_MASK, mask_secret_values_in_text
 
 
 def canonical_diff(expected: Any, actual: Any, path: str = "") -> tuple[str, ...]:
@@ -78,17 +80,6 @@ def _present(value: str | None) -> bool:
     return value is not None and bool(value.strip())
 
 
-def _is_zero_fill_value(value: Any) -> bool:
-    """Whether a supplied observed value is a zero/empty placeholder for a missing fact."""
-    if value is None or isinstance(value, bool):
-        return False
-    if isinstance(value, (int, float)):
-        return value == 0
-    if isinstance(value, (str, list, dict, tuple, set)):
-        return not value
-    return False
-
-
 def _provenance_error(field: str, detail: str) -> tuple[str, ...]:
     return (f"provenance_table[{field}]: {detail}",)
 
@@ -124,14 +115,11 @@ def _validate_unavailable_provenance(
     method: str | None,
     author: str | None,
     reason: str | None,
-    value: Any,
 ) -> tuple[str, ...]:
     if not _present(reason):
         return _provenance_error(field, "unavailable provenance requires reason")
     if _present(method) or _present(author):
         return _provenance_error(field, "unavailable provenance must not carry method or author")
-    if value is not None:
-        return _provenance_error(field, "unavailable provenance must not carry a value")
     return ()
 
 
@@ -146,14 +134,12 @@ def validate_provenance_record(record: FieldProvenance) -> tuple[str, ...]:
     if klass is ProvenanceClass.OBSERVED:
         if _present(method) or _present(author) or _present(reason):
             return _provenance_error(record.field, "observed provenance must not carry method, author or reason")
-        if _is_zero_fill_value(record.value):
-            return _provenance_error(record.field, "observed provenance must not zero-fill a missing fact")
         return ()
     if klass is ProvenanceClass.DERIVED:
         return _validate_derived_provenance(record.field, method, author, reason)
     if klass is ProvenanceClass.REPORTED:
         return _validate_reported_provenance(record.field, method, author, reason)
-    return _validate_unavailable_provenance(record.field, method, author, reason, record.value)
+    return _validate_unavailable_provenance(record.field, method, author, reason)
 
 
 def check_capability_probe(adapter: AdapterUnderTest) -> tuple[str, ...]:
@@ -182,6 +168,7 @@ def check_provenance_table(adapter: AdapterUnderTest) -> tuple[str, ...]:
         return ("provenance_table: no provenance records supplied",)
     diagnostics: list[str] = []
     seen: set[str] = set()
+    observed_fields = adapter.observed_fields
     for record in records:
         if not isinstance(record, FieldProvenance):
             diagnostics.append(f"provenance_table: entry is not a FieldProvenance ({type(record).__name__})")
@@ -193,8 +180,20 @@ def check_provenance_table(adapter: AdapterUnderTest) -> tuple[str, ...]:
             diagnostics.append(f"provenance_table[{record.field}]: duplicate field")
             continue
         seen.add(record.field)
+        diagnostics.extend(_observed_backing_diagnostics(record, observed_fields))
         diagnostics.extend(validate_provenance_record(record))
     return tuple(diagnostics)
+
+
+def _observed_backing_diagnostics(
+    record: FieldProvenance,
+    observed_fields: tuple[str, ...] | None,
+) -> tuple[str, ...]:
+    if observed_fields is None or record.provenance_class is not ProvenanceClass.OBSERVED:
+        return ()
+    if record.field in observed_fields:
+        return ()
+    return _provenance_error(record.field, "observed provenance must not zero-fill a missing fact")
 
 
 def check_fault_battery(adapter: AdapterUnderTest) -> tuple[str, ...]:
@@ -344,6 +343,44 @@ def _iter_string_fields(value: Any, path: str) -> Iterable[tuple[str, str]]:
             yield from _iter_string_fields(item, child)
 
 
+_BEARER_MENTION_PATTERN = re.compile(r"(?i)Bearer\s+([^\s\"'}]+)")
+_BEARER_LIKE_TOKEN_MIN_LENGTH = 16
+
+
+def _is_redaction_placeholder(value: str) -> bool:
+    cleaned = value.strip(".,;:)'\"").lower()
+    return cleaned in {marker.lower() for marker in GOVERNANCE_REDACTION_MARKERS} or value == SENSITIVE_VALUE_MASK
+
+
+def _is_benign_bearer_token(token: str) -> bool:
+    if _is_redaction_placeholder(token):
+        return True
+    cleaned = token.strip(".,;:)'\"")
+    if mask_secret_values_in_text(cleaned) != cleaned:
+        return False
+    if len(cleaned) < _BEARER_LIKE_TOKEN_MIN_LENGTH:
+        return True
+    return not any(character.isdigit() or character in "-_" for character in cleaned)
+
+
+def _strip_benign_redaction_placeholders(text: str) -> str:
+    """Remove already-redacted or prose Bearer and connection-string placeholders."""
+
+    def _bearer(match: re.Match[str]) -> str:
+        return "BearerX" if _is_benign_bearer_token(match.group(1)) else match.group(0)
+
+    scrubbed = _BEARER_MENTION_PATTERN.sub(_bearer, text)
+    if "://" not in scrubbed or "@" not in scrubbed:
+        return scrubbed
+
+    def _connection(match: re.Match[str]) -> str:
+        if _is_redaction_placeholder(match.group(2)):
+            return f"{match.group(1)}{match.group(3)}"
+        return match.group(0)
+
+    return CONNECTION_STRING_PATTERN.sub(_connection, scrubbed)
+
+
 def _redaction_payload(adapter: AdapterUnderTest) -> dict[str, Any]:
     payload: dict[str, Any] = {}
     envelope = adapter.governance_envelope
@@ -365,7 +402,6 @@ def _redaction_payload(adapter: AdapterUnderTest) -> dict[str, Any]:
             "method": record.method,
             "author": record.author,
             "reason": record.reason,
-            "value": record.value,
         }
         for record in adapter.provenance_table
         if isinstance(record, FieldProvenance)
@@ -378,7 +414,8 @@ def _redaction_payload(adapter: AdapterUnderTest) -> dict[str, Any]:
 def _has_credential_material(text: str, seeded_credentials: tuple[str, ...]) -> bool:
     if any(secret and secret in text for secret in seeded_credentials):
         return True
-    return mask_secret_values_in_text(text) != text
+    scrubbed = _strip_benign_redaction_placeholders(text)
+    return mask_secret_values_in_text(scrubbed) != scrubbed
 
 
 def check_redaction_and_credentials(adapter: AdapterUnderTest) -> tuple[str, ...]:
@@ -446,7 +483,6 @@ def _negative_controls(base: AdapterUnderTest) -> tuple[tuple[str, KitComponent,
         zero_filled_provenance[unavailable_index],
         provenance_class=ProvenanceClass.OBSERVED,
         reason=None,
-        value=0,
     )
     derived_index = next(index for index, record in enumerate(base.provenance_table) if record.provenance_class is ProvenanceClass.DERIVED)
     collapsed_provenance = list(base.provenance_table)
