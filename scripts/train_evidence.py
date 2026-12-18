@@ -89,6 +89,22 @@ FINGERPRINT_MARKER_RE = re.compile(r"<!--\s*merge-train-failure-fingerprint:([0-
 PARK_MARKER_PREFIX = "<!-- merge-train-known-failing-park:"
 PARK_MARKER_RE = re.compile(r"<!--\s*merge-train-known-failing-park:([0-9a-f]{64})\s*-->")
 
+#: Marker carried in the same durable failure-record comment as the failure
+#: fingerprint: the previously failing test selection a later candidate can be
+#: preflighted with. Removing the record comment removes the selection too.
+FAILING_FILES_MARKER_PREFIX = "<!-- merge-train-failing-files:"
+FAILING_FILES_MARKER_RE = re.compile(r"<!--\s*merge-train-failing-files:([0-9a-f]{64}):([0-9a-f]{64}):(\d+):([A-Za-z0-9._/\-,]*)\s*-->")
+
+#: Marker recording a targeted preflight outcome. It carries the composition's
+#: inputs fingerprint so a changed input invalidates a cached result.
+PREFLIGHT_MARKER_PREFIX = "<!-- merge-train-preflight:"
+PREFLIGHT_MARKER_RE = re.compile(r"<!--\s*merge-train-preflight:([0-9a-f]{64}):(passed|failed):(\d+)\s*-->")
+
+#: The only repo-relative test paths a bounded targeted preflight may execute.
+#: Mirrors the diagnostic workflow's allowlist: backend pytest files under
+#: backend/tests and frontend vitest files under frontend/src or frontend/tests.
+TEST_SELECTION_RE = re.compile(r"^(?:backend/tests/[A-Za-z0-9._/\-]+\.py|frontend/(?:src|tests)/[A-Za-z0-9._/\-]+\.(?:ts|tsx|js|jsx))$")
+
 #: A repo-relative path: no drive letters, URLs, absolute roots or parent escapes.
 _SAFE_PATH_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/\-]*$")
 
@@ -489,6 +505,165 @@ def parse_markers(comments: Sequence[dict[str, Any]]) -> list[dict[str, Any]]:
     return markers
 
 
+def is_valid_selection_path(path: str) -> bool:
+    """True when ``path`` is an allowed bounded-preflight test file path."""
+    return bool(TEST_SELECTION_RE.fullmatch(str(path or "")))
+
+
+def selection_path(failing_file: str) -> str | None:
+    """Map a normalised failing-test file to a repo-root selection path.
+
+    Evidence records backend files with a leading ``backend/`` stripped
+    (``tests/unit/test_x.py``); the targeted preflight runs from the package
+    working directory, so it needs the repo-root form (``backend/tests/...``).
+    Anything outside the bounded allowlist is dropped rather than guessed.
+    """
+    raw = str(failing_file or "").strip().strip("`'\"").replace("\\", "/")
+    while raw.startswith("./"):
+        raw = raw[2:]
+    if not raw or raw.startswith("/") or ".." in raw.split("/"):
+        return None
+    if not raw.startswith(("backend/", "frontend/")):
+        if raw.endswith(".py"):
+            raw = f"backend/{raw}"
+        else:
+            return None
+    if not is_valid_selection_path(raw):
+        return None
+    return raw
+
+
+def selection_paths(failing_files: Iterable[str]) -> list[str]:
+    """Return the valid repo-root test selection paths for ``failing_files``."""
+    return sorted({path for item in failing_files if (path := selection_path(str(item))) is not None})
+
+
+def _valid_fingerprint(value: str) -> bool:
+    return bool(re.fullmatch(r"[0-9a-f]{64}", value or ""))
+
+
+def format_failing_files_marker(inputs_fingerprint: str, train_fingerprint: str, recorded_epoch: int, files: Iterable[str]) -> str:
+    """Render the failing-test selection marker for a recorded failure."""
+    selected = selection_paths(files)
+    return f"{FAILING_FILES_MARKER_PREFIX}{inputs_fingerprint}:{train_fingerprint}:{int(recorded_epoch)}:{','.join(selected)} -->"
+
+
+def format_failure_record(inputs_fingerprint: str, train_fingerprint: str, recorded_epoch: int, files: Iterable[str]) -> str:
+    """Render the durable failure-record comment body (fingerprint + selection).
+
+    Both markers live in ONE comment so deleting the record removes the
+    previously failing selection with it.
+    """
+    if not _valid_fingerprint(inputs_fingerprint) or not _valid_fingerprint(train_fingerprint):
+        raise ValueError("failure record requires 64-character hex fingerprints")
+    selected = selection_paths(files)
+    lines = [format_marker(inputs_fingerprint, train_fingerprint, recorded_epoch)]
+    if selected:
+        lines.append(format_failing_files_marker(inputs_fingerprint, train_fingerprint, recorded_epoch, selected))
+    return "\n".join(lines)
+
+
+def parse_failing_files_markers(comments: Sequence[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Extract recorded failing-test selections from PR comment payloads."""
+    markers: list[dict[str, Any]] = []
+    for comment in comments:
+        body = str(comment.get("body") or "")
+        for match in FAILING_FILES_MARKER_RE.finditer(body):
+            files = [entry for entry in match.group(4).split(",") if is_valid_selection_path(entry)]
+            if not files:
+                continue
+            markers.append(
+                {
+                    "inputs_fingerprint": match.group(1),
+                    "train_fingerprint": match.group(2),
+                    "recorded_epoch": int(match.group(3)),
+                    "files": sorted(set(files)),
+                }
+            )
+    return markers
+
+
+def latest_failing_selection(comments: Sequence[dict[str, Any]]) -> dict[str, Any] | None:
+    """Return the most recent recorded failing-test selection, or ``None``.
+
+    Selection is a hint for a targeted preflight, not a verdict: it remains
+    usable when the composition fingerprint changed (moved main, new push,
+    asset change, TTL expiry) so the re-admitted candidate can be preflighted.
+    """
+    markers = parse_failing_files_markers(comments)
+    if not markers:
+        return None
+    latest_epoch = max(marker["recorded_epoch"] for marker in markers)
+    latest = [marker for marker in markers if marker["recorded_epoch"] == latest_epoch]
+    files = sorted({name for marker in latest for name in marker["files"]})
+    return {
+        "inputs_fingerprint": latest[0]["inputs_fingerprint"],
+        "train_fingerprint": latest[0]["train_fingerprint"],
+        "recorded_epoch": latest_epoch,
+        "files": files,
+    }
+
+
+def format_preflight_marker(inputs_fingerprint: str, outcome: str, recorded_epoch: int) -> str:
+    """Render the durable targeted-preflight outcome marker."""
+    if outcome not in ("passed", "failed"):
+        raise ValueError(f"invalid preflight outcome: {outcome!r}")
+    if not _valid_fingerprint(inputs_fingerprint):
+        raise ValueError("preflight marker requires a 64-character hex inputs fingerprint")
+    return f"{PREFLIGHT_MARKER_PREFIX}{inputs_fingerprint}:{outcome}:{int(recorded_epoch)} -->"
+
+
+def format_preflight_record(
+    inputs_fingerprint: str,
+    outcome: str,
+    recorded_epoch: int,
+    *,
+    reason: str = "",
+    failing_files: Iterable[str] = (),
+) -> str:
+    """Render the durable commentary body recording a preflight outcome."""
+    marker = format_preflight_marker(inputs_fingerprint, outcome, recorded_epoch)
+    lines = [
+        "Merge train targeted preflight record (diagnostic evidence only; never a substitute for full validation).",
+        f"- Outcome: {outcome}",
+    ]
+    selected = selection_paths(failing_files)
+    if selected:
+        lines.append(f"- Failing test files: {', '.join(selected)}")
+    if reason:
+        lines.append(f"- Reason: {' '.join(str(reason).split())}")
+    lines.extend(["", marker])
+    return "\n".join(lines)
+
+
+def parse_preflight_markers(comments: Sequence[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Extract recorded targeted-preflight outcomes from PR comments."""
+    markers: list[dict[str, Any]] = []
+    for comment in comments:
+        body = str(comment.get("body") or "")
+        markers.extend(
+            {
+                "inputs_fingerprint": match.group(1),
+                "outcome": match.group(2),
+                "recorded_epoch": int(match.group(3)),
+            }
+            for match in PREFLIGHT_MARKER_RE.finditer(body)
+        )
+    return markers
+
+
+def latest_preflight_outcome(comments: Sequence[dict[str, Any]], inputs_fingerprint: str) -> dict[str, Any] | None:
+    """Return the latest preflight outcome for ``inputs_fingerprint`` only.
+
+    A marker recorded for a different inputs fingerprint (a changed base, head,
+    asset or environment) is ignored, so a changed input invalidates it.
+    """
+    matching = [marker for marker in parse_preflight_markers(comments) if marker["inputs_fingerprint"] == inputs_fingerprint]
+    if not matching:
+        return None
+    return max(matching, key=lambda marker: marker["recorded_epoch"])
+
+
 def _comment_epoch(comment: dict[str, Any], marker_epoch: int) -> int:
     """Return the marker epoch, falling back to the comment's created_at."""
     if marker_epoch > 0:
@@ -854,6 +1029,28 @@ def _cli_attribute(args: argparse.Namespace) -> int:
     return 0
 
 
+def _split_files(raw: str) -> list[str]:
+    return [token for token in re.split(r"[\s,;]+", str(raw or "")) if token]
+
+
+def _cli_failure_record(args: argparse.Namespace) -> int:
+    print(format_failure_record(args.inputs_fingerprint, args.train_fingerprint, args.epoch, _split_files(args.files)))
+    return 0
+
+
+def _cli_preflight_record(args: argparse.Namespace) -> int:
+    print(
+        format_preflight_record(
+            args.inputs_fingerprint,
+            args.outcome,
+            args.epoch,
+            reason=args.reason,
+            failing_files=_split_files(args.files),
+        )
+    )
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="Merge-train structured test evidence helper")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -900,6 +1097,21 @@ def build_parser() -> argparse.ArgumentParser:
     attr.add_argument("--pr-files", required=True)
     attr.add_argument("--out", default="")
     attr.set_defaults(func=_cli_attribute)
+
+    failure_record = sub.add_parser("failure-record", help="Render the durable failure-record comment body")
+    failure_record.add_argument("--inputs-fingerprint", required=True)
+    failure_record.add_argument("--train-fingerprint", required=True)
+    failure_record.add_argument("--epoch", type=int, required=True)
+    failure_record.add_argument("--files", default="")
+    failure_record.set_defaults(func=_cli_failure_record)
+
+    preflight_record = sub.add_parser("preflight-record", help="Render a durable targeted-preflight outcome comment")
+    preflight_record.add_argument("--inputs-fingerprint", required=True)
+    preflight_record.add_argument("--outcome", required=True)
+    preflight_record.add_argument("--epoch", type=int, required=True)
+    preflight_record.add_argument("--reason", default="")
+    preflight_record.add_argument("--files", default="")
+    preflight_record.set_defaults(func=_cli_preflight_record)
 
     return parser
 
