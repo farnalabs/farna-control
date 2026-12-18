@@ -1228,6 +1228,19 @@ refused with `AdapterRegistrationBlockedError`. The composition root builds the
 closed execution-environment manifest and routes registration through that gate
 with `register_execution_environment_adapter`.
 
+### Conformance CI cell matrix
+
+`backend/src/farna/ci_cell_matrix/` defines the conformance CI cell matrix as one
+base end-to-end cell named in the pinned version manifest, one single-seam-swap
+cell per closed port, a deterministic pairwise covering array over the ports that
+share a run path, live parity checks for the runtime and gateway seams, and
+negative-control checks for mutation runs, the import contract and redaction.
+`scripts/generate_ci_cell_matrix.py` renders the committed cells in
+`docs/ci-cell-matrix.md` and fails on drift or a meta-check failure. The
+meta-check asserts the matrix shape and rejects a full cross-product job set; the
+architecture suite (`backend/tests/architecture/test_ci_cell_matrix.py`) runs the
+drift check and the meta-check. There is no full cross-product adapter matrix.
+
 ### Boundary exceptions
 
 An `ignore_imports` entry is a deliberate transitional seam, not a general escape hatch.
