@@ -1118,9 +1118,39 @@ def test_manifest_records_the_toolchain_and_runner_image(workflow_source: str) -
     assert "dotnet_sdk = '${{ steps.garnet.outputs.dotnet_version }}'" in manifest_step
 
 
-def test_workflow_pins_python_toolchain_inputs(workflow_source: str) -> None:
+def setup_uv_versions(workflow_source: str) -> list[str]:
+    """Return the ``with.version`` value of every astral-sh/setup-uv step."""
+    workflow = yaml.safe_load(workflow_source)
+    versions: list[str] = []
+    for job in workflow["jobs"].values():
+        if not isinstance(job, dict):
+            continue
+        for step in job.get("steps", []):
+            if not isinstance(step, dict):
+                continue
+            if not str(step.get("uses", "")).startswith("astral-sh/setup-uv@"):
+                continue
+            with_block = step.get("with", {})
+            version = with_block.get("version")
+            assert isinstance(version, str), "astral-sh/setup-uv step must pin with.version"
+            versions.append(version)
+    return versions
+
+
+def test_workflow_pins_python_toolchain_inputs(workflow_source: str, repo_root: Path) -> None:
     """FAR-3126: uv and the build-script Python are pinned, not floating."""
-    assert "version: 0.13.16" in workflow_source
+    uv_versions = setup_uv_versions(workflow_source)
+    assert uv_versions
+    for version in uv_versions:
+        # Exact X.Y.Z only: no leading v, caret or range spec.
+        assert re.fullmatch(r"\d+\.\d+\.\d+", version), version
+    smoke_source = (repo_root / ".github" / "workflows" / "windows-import-smoke.yml").read_text(encoding="utf-8")
+    smoke_versions = setup_uv_versions(smoke_source)
+    assert smoke_versions
+    for version in smoke_versions:
+        assert re.fullmatch(r"\d+\.\d+\.\d+", version), version
+    # The two workflows share the uv pin and must move together.
+    assert set(uv_versions) == set(smoke_versions)
     assert "python-version: '3.12.4'" in workflow_source
     launcher_step = workflow_step(workflow_source, "Build native launcher")
     assert isinstance(launcher_step.get("id"), str)
