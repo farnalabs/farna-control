@@ -46,8 +46,14 @@ async def _read_file(provider: DockerRuntimeProvider, ref: str, path: str) -> st
     return result.stdout
 
 
+async def _read_command(provider: DockerRuntimeProvider, ref: str, command: list[str]) -> str:
+    result = await provider.exec_command(ref, command)
+    assert result.exit_code == 0, result.stderr
+    return result.stdout
+
+
 async def test_live_base_cell_carries_broker_token_and_no_provider_credential() -> None:
-    """Inspect the real container config (Env) and mounted job files for a leak."""
+    """Inspect the live job container's env, mounts and visible config for a provider key leak."""
     reset_default_egress_broker()
     run_id = str(uuid.uuid4())
     org_id = str(uuid.uuid4())
@@ -95,11 +101,42 @@ async def test_live_base_cell_carries_broker_token_and_no_provider_credential() 
         assert "OPENCODE_API_KEY" not in container_env
         assert _PROVIDER_SECRET not in str(snapshot)
 
+        # Read the live base cell, not only Docker's create response. This
+        # checks the process environment and mount table visible from inside
+        # the running job, where an accidental host-side injection would land.
+        live_environment = await _read_command(provider, ref, ["sh", "-c", "tr '\\0' '\\n' < /proc/1/environ"])
+        live_mounts = await _read_command(provider, ref, ["cat", "/proc/self/mountinfo"])
+        live_env = _parse_env_lines(live_environment.splitlines())
+        assert live_env[EGRESS_BROKER_TOKEN_ENV] == broker_token
+        assert live_env[EGRESS_BROKER_AUDIENCE_ENV] == EGRESS_AUDIENCE_MODEL
+        assert live_env[EGRESS_BROKER_URL_ENV] == sandbox_envs[EGRESS_BROKER_URL_ENV]
+        assert "OPENCODE_API_KEY" not in live_env
+        assert _PROVIDER_SECRET not in live_environment
+        assert live_mounts.strip()
+        assert "docker.sock" not in live_mounts
+        assert _PROVIDER_SECRET not in live_mounts
+        assert broker_token not in live_mounts
+        mounts = snapshot.get("Mounts")
+        assert isinstance(mounts, list), "Docker inspect must report mount metadata"
+        assert mounts, "expected the workspace image volume to appear in mount metadata"
+        assert all(_PROVIDER_SECRET not in str(mount) for mount in mounts)
+        assert all("docker.sock" not in str(mount) for mount in mounts)
+
+        # Visible config is the production-generated OPENCODE_CONFIG_CONTENT
+        # the job process actually sees, not a test-authored file.
+        live_config_content = live_env["OPENCODE_CONFIG_CONTENT"]
+        assert live_config_content == sandbox_envs["OPENCODE_CONFIG_CONTENT"]
+        live_config = json.loads(live_config_content)
+        live_options = live_config["provider"]["opencode-go"]["options"]
+        assert live_options["apiKey"] == broker_token
+        expected_base_url = f"{sandbox_envs[EGRESS_BROKER_URL_ENV].rstrip('/')}/OPENCODE_API_KEY/v1"
+        assert live_options["baseURL"] == expected_base_url
+        assert _PROVIDER_SECRET not in live_config_content
+
         job_files = {
             "/home/user/prompt.md": "Do the task",
             "/home/user/input.json": "{}",
             "/home/user/agent_command.sh": "opencode run --model opencode-go/demo --auto < /home/user/prompt.md",
-            "/home/user/.config/opencode/opencode.json": sandbox_envs["OPENCODE_CONFIG_CONTENT"],
         }
         for path, content in job_files.items():
             await _write_file_via_exec(provider, ref, path, content)
@@ -124,8 +161,9 @@ async def test_live_base_cell_carries_broker_token_and_no_provider_credential() 
         )
         assert host_credentials == {"OPENCODE_API_KEY": _PROVIDER_SECRET}
 
-        # Negative seed in the SAME job container's mounted file set: the guard
-        # fails closed when a provider key appears in a job file.
+        # Negative seeds, one surface at a time, so each detector is proven to
+        # fail closed independently. A clean second surface must not mask a
+        # missing detector on the seeded one.
         seeded_path = "/home/user/seeded.env"
         await _write_file_via_exec(provider, ref, seeded_path, f"key={_PROVIDER_SECRET}\n")
         seeded_content = await _read_file(provider, ref, seeded_path)
@@ -134,6 +172,37 @@ async def test_live_base_cell_carries_broker_token_and_no_provider_credential() 
                 files={seeded_path: seeded_content},
                 secret_values=[_PROVIDER_SECRET],
             )
+        with pytest.raises(ProviderCredentialLeakError, match="environment"):
+            assert_no_provider_credentials_in_container(
+                environment={"NEUTRAL_VAR": _PROVIDER_SECRET},
+                secret_values=[_PROVIDER_SECRET],
+            )
+        with pytest.raises(ProviderCredentialLeakError, match="environment"):
+            assert_no_provider_credentials_in_container(
+                environment={"OPENCODE_API_KEY": "sk-neutral-env-name-only"},
+            )
+        foreign_opencode_config = json.dumps({"provider": {"opencode-go": {"options": {"apiKey": "sk-foreign-provider-key"}}}})
+        with pytest.raises(ProviderCredentialLeakError, match="environment"):
+            assert_no_provider_credentials_in_container(
+                environment={"OPENCODE_CONFIG_CONTENT": foreign_opencode_config},
+            )
+        seeded_mount = {
+            "Type": "bind",
+            "Source": f"/host/{_PROVIDER_SECRET}",
+            "Destination": "/home/user/data",
+            "Mode": "ro",
+        }
+        with pytest.raises(ProviderCredentialLeakError, match="configuration"):
+            assert_no_provider_credentials_in_container(
+                configuration={"Mounts": [seeded_mount]},
+                secret_values=[_PROVIDER_SECRET],
+            )
+        seeded_snapshot = {"Config": {"Env": []}, "Mounts": [seeded_mount]}
+        seeded_snapshot_findings = inspect_container_snapshot_for_provider_credentials(
+            seeded_snapshot,
+            secret_values=[_PROVIDER_SECRET],
+        )
+        assert [finding.surface for finding in seeded_snapshot_findings] == ["configuration"]
     finally:
         await provider.close()
 
