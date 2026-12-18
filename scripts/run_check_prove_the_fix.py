@@ -383,6 +383,154 @@ def _scan_template(source: str, index: int, output: list[str]) -> int | None:
     return None
 
 
+_SCAN_CONTINUE = 0
+_SCAN_FAILED = 1
+_SCAN_FINISHED = 2
+
+
+class _JavaScriptScanner:
+    """Lexical scanner that strips JavaScript comments into *output*.
+
+    Tracks the previous significant token so a regex literal is not confused
+    with division (``a / /[//]old/``), consumes template literals with nested
+    expressions whole, and fails closed when a slash is genuinely ambiguous or a
+    literal is unterminated. ``stop_at_brace`` ends at the ``}`` that closes a
+    template ``${...}``.
+    """
+
+    def __init__(self, source: str, output: list[str], *, stop_at_brace: bool) -> None:
+        self.source = source
+        self.output = output
+        self.stop_at_brace = stop_at_brace
+        self.index = 0
+        self.state: bool | None = True
+        self.paren_stack: list[bool] = []
+        self.pending_control = False
+        self.brace_depth = 1 if stop_at_brace else 0
+
+    def scan(self, index: int) -> int | None:
+        """Scan from *index*, returning the next index or ``None`` to fail closed."""
+        self.index = index
+        while self.index < len(self.source):
+            status = self._consume(self.source[self.index])
+            if status == _SCAN_FAILED:
+                return None
+            if status == _SCAN_FINISHED:
+                return self.index
+        return None if self.stop_at_brace else self.index
+
+    def _consume(self, char: str) -> int:
+        if char.isspace():
+            self.output.append(char)
+            self.index += 1
+            return _SCAN_CONTINUE
+        comment_end = _comment_end(self.source, self.index)
+        if comment_end is not None:
+            self.output.extend(ch for ch in self.source[self.index : comment_end] if ch == "\n")
+            self.index = comment_end
+            return _SCAN_CONTINUE
+        return self._consume_token(char)
+
+    def _consume_token(self, char: str) -> int:
+        if char in "'\"":
+            self.index = _copy_quoted(self.source, self.index, self.output)
+            self.state = False
+            self.pending_control = False
+            return _SCAN_CONTINUE
+        if char == "`":
+            next_index = _scan_template(self.source, self.index, self.output)
+            if next_index is None:
+                return _SCAN_FAILED
+            self.index = next_index
+            self.state = False
+            self.pending_control = False
+            return _SCAN_CONTINUE
+        if char == "/":
+            return self._consume_slash()
+        if self.source.startswith(("++", "--"), self.index):
+            self.output.append(self.source[self.index : self.index + 2])
+            self.index += 2
+            self.state = self.state is not False
+            self.pending_control = False
+            return _SCAN_CONTINUE
+        if _is_js_word_char(char):
+            self._consume_word()
+            return _SCAN_CONTINUE
+        return self._consume_punctuation(char)
+
+    def _consume_slash(self) -> int:
+        regex_end = _regex_end(self.source, self.index) if self.state is not False else None
+        if self.state is False or regex_end is None:
+            self.output.append("/")
+            self.index += 1
+            self.state = True
+        elif self.state is None:
+            return _SCAN_FAILED
+        else:
+            self.output.append(self.source[self.index : regex_end])
+            self.index = regex_end
+            self.state = False
+        self.pending_control = False
+        return _SCAN_CONTINUE
+
+    def _consume_word(self) -> None:
+        end = self.index + 1
+        while end < len(self.source) and _is_js_word_char(self.source[end]):
+            end += 1
+        word = self.source[self.index : end]
+        self.output.append(word)
+        self.index = end
+        is_control = word in _JS_CONTROL_KEYWORDS
+        self.pending_control = is_control
+        self.state = is_control or word in _JS_REGEX_PREFIX_KEYWORDS
+
+    def _consume_punctuation(self, char: str) -> int:
+        if char == "(":
+            self.output.append(char)
+            self.paren_stack.append(self.pending_control)
+            self.pending_control = False
+            self.state = True
+            self.index += 1
+            return _SCAN_CONTINUE
+        if char == ")":
+            self.output.append(char)
+            self.state = self.paren_stack.pop() if self.paren_stack else False
+            self.pending_control = False
+            self.index += 1
+            return _SCAN_CONTINUE
+        if char == "}":
+            return self._consume_close_brace(char)
+        if char == "{":
+            self.output.append(char)
+            self.brace_depth += 1
+            self.pending_control = False
+            self.state = True
+            self.index += 1
+            return _SCAN_CONTINUE
+        if char in _JS_REGEX_PREFIX_CHARS:
+            self.output.append(char)
+            self.pending_control = False
+            self.state = True
+            self.index += 1
+            return _SCAN_CONTINUE
+        self.output.append(char)
+        self.pending_control = False
+        self.state = False
+        self.index += 1
+        return _SCAN_CONTINUE
+
+    def _consume_close_brace(self, char: str) -> int:
+        self.output.append(char)
+        self.pending_control = False
+        self.index += 1
+        if self.stop_at_brace:
+            self.brace_depth -= 1
+            if self.brace_depth == 0:
+                return _SCAN_FINISHED
+        self.state = None
+        return _SCAN_CONTINUE
+
+
 def _scan_javascript(source: str, index: int, output: list[str], *, stop_at_brace: bool) -> int | None:
     """Strip comments from JavaScript into *output*, returning the next index.
 
@@ -392,111 +540,8 @@ def _scan_javascript(source: str, index: int, output: list[str], *, stop_at_brac
     or a literal is unterminated - failing the file closed rather than guessing.
     ``stop_at_brace`` ends at the ``}`` that closes a template ``${...}``.
     """
-    state: bool | None = True
-    paren_stack: list[bool] = []
-    pending_control = False
-    brace_depth = 1 if stop_at_brace else 0
-    while index < len(source):
-        char = source[index]
-        if char.isspace():
-            output.append(char)
-            index += 1
-            continue
-        comment_end = _comment_end(source, index)
-        if comment_end is not None:
-            output.extend(ch for ch in source[index:comment_end] if ch == "\n")
-            index = comment_end
-            continue
-        if char in "'\"":
-            index = _copy_quoted(source, index, output)
-            state = False
-            pending_control = False
-            continue
-        if char == "`":
-            index = _scan_template(source, index, output)
-            if index is None:
-                return None
-            state = False
-            pending_control = False
-            continue
-        if char == "/":
-            regex_end = _regex_end(source, index) if state is not False else None
-            if state is False or regex_end is None:
-                output.append("/")
-                index += 1
-                state = True
-            elif state is None:
-                return None
-            else:
-                output.append(source[index:regex_end])
-                index = regex_end
-                state = False
-            pending_control = False
-            continue
-        if source.startswith("++", index) or source.startswith("--", index):
-            output.append(source[index : index + 2])
-            index += 2
-            state = state is not False
-            pending_control = False
-            continue
-        if _is_js_word_char(char):
-            end = index + 1
-            while end < len(source) and _is_js_word_char(source[end]):
-                end += 1
-            word = source[index:end]
-            output.append(word)
-            index = end
-            if word in _JS_CONTROL_KEYWORDS:
-                pending_control = True
-                state = True
-            elif word in _JS_REGEX_PREFIX_KEYWORDS:
-                pending_control = False
-                state = True
-            else:
-                pending_control = False
-                state = False
-            continue
-        if char == "(":
-            output.append(char)
-            paren_stack.append(pending_control)
-            pending_control = False
-            state = True
-            index += 1
-            continue
-        if char == ")":
-            output.append(char)
-            state = paren_stack.pop() if paren_stack else False
-            pending_control = False
-            index += 1
-            continue
-        if char == "}":
-            output.append(char)
-            pending_control = False
-            index += 1
-            if stop_at_brace:
-                brace_depth -= 1
-                if brace_depth == 0:
-                    return index
-            state = None
-            continue
-        if char == "{":
-            output.append(char)
-            brace_depth += 1
-            pending_control = False
-            state = True
-            index += 1
-            continue
-        if char in _JS_REGEX_PREFIX_CHARS:
-            output.append(char)
-            pending_control = False
-            state = True
-            index += 1
-            continue
-        output.append(char)
-        pending_control = False
-        state = False
-        index += 1
-    return None if stop_at_brace else index
+    scanner = _JavaScriptScanner(source, output, stop_at_brace=stop_at_brace)
+    return scanner.scan(index)
 
 
 def _strip_javascript_comments(source: str) -> str | None:

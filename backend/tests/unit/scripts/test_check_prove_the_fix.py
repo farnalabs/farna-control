@@ -1022,6 +1022,13 @@ def test_a_comment_only_change_in_a_template_expression_is_stripped():
     assert _module.executable_change(base, head, ".ts") is False
 
 
+def test_comments_inside_nested_braces_in_a_template_expression_are_stripped():
+    """A ``}`` nested inside ``${...}`` must not end the template expression."""
+    base = "const t = `v=${ {a: 1} /* old */ }`\n"
+    head = "const t = `v=${ {a: 1} /* new */ }`\n"
+    assert _module.executable_change(base, head, ".ts") is False
+
+
 def test_a_template_literal_with_an_escaped_backtick_is_preserved():
     """An escaped backtick does not end the template literal early."""
     base = "const t = `a\\`// old` // old note\n"
