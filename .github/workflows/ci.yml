@@ -1504,6 +1504,12 @@ jobs:
     needs: [current-head-gate]
     runs-on: ubicloud-standard-2
     timeout-minutes: 20
+    env:
+      # FAR-3484: the scanner-security engine OOM'd (`java.lang.OutOfMemoryError:
+      # Java heap space`) on the runner's default heap (~1/4 of RAM). SonarScanner
+      # CLI 6.0+ reads SONAR_SCANNER_JAVA_OPTS; the legacy SONAR_SCANNER_OPTS is
+      # ignored, so the heap must be set on this name.
+      SONAR_SCANNER_JAVA_OPTS: "-Xmx4g"
     permissions:
       contents: read
     steps:
