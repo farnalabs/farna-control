@@ -1222,7 +1222,7 @@ probe observations, governance envelope, provenance records, fail-closed binding
 fault outcomes, deterministic probe/binding edge outcomes and live manifest/probe
 wire replays from the real `RuntimeProviderAdapter` and its provider; the
 fault-injecting fake starts from a conforming fake provider and injects one
-concrete defect into each of the six adapter-output components, so the kit rejects
+concrete defect into each of the seven adapter-output components, so the kit rejects
 those components. An adapter
 probe that raises fails closed with an empty observed capability set and a probe
 refusal. `ConformanceKitRegistry` stores kit results and gates adapter registration

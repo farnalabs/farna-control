@@ -45,8 +45,14 @@ from farna.core.conformance_kit import (
     run_conformance_kit,
     validate_provenance_record,
 )
-from farna.core.conformance_kit.checks import COMPONENT_CHECKS, _negative_controls, _run_component
+from farna.core.conformance_kit.checks import (
+    _NEGATIVE_CONTROL_EXPECTED_DIAGNOSTIC,
+    COMPONENT_CHECKS,
+    _negative_controls,
+    _run_component,
+)
 from farna.core.conformance_kit.errors import ConformanceKitComponentError
+from farna.core.secret_patterns import SENSITIVE_VALUE_MASK
 
 
 def _base_adapter() -> AdapterUnderTest:
@@ -213,7 +219,10 @@ def test_provenance_table_check_rejects_zero_filled_missing_fact() -> None:
     diagnostics = check_provenance_table(replace(base, provenance_table=tuple(records)))
     assert diagnostics == (f"provenance_table[{zero_filled_field}]: observed provenance must not zero-fill a missing fact",)
     unbacked_without_observation_context = replace(base, provenance_table=tuple(records), observed_fields=None)
-    assert not check_provenance_table(unbacked_without_observation_context)
+    unbacked_diagnostics = check_provenance_table(unbacked_without_observation_context)
+    assert f"provenance_table[{zero_filled_field}]: observed provenance requires observed_fields backing" in unbacked_diagnostics
+    assert "provenance_table[event.name]: observed provenance requires observed_fields backing" in unbacked_diagnostics
+    assert len(unbacked_diagnostics) == 2
     backed = replace(
         base,
         provenance_table=tuple(records),
@@ -441,32 +450,24 @@ def test_governance_envelope_canonical_shape_is_json_serialisable() -> None:
     assert canonical["schema"] == GOVERNANCE_ENVELOPE_SCHEMA
 
 
-_EXPECTED_NEGATIVE_CONTROL_DIAGNOSTICS: dict[str, str] = {
-    "capability-probe-overclaim": "capability_manifest.capability_probe_mismatch",
-    "governance-envelope-renamed-event": "events[0].name",
-    "governance-envelope-dropped-causal-identifier": "events[1].causal_identifier",
-    "governance-envelope-reordered-causal-records": "events[0].identifier",
-    "provenance-zero-filled-missing-fact": "must not zero-fill",
-    "provenance-collapse-derived": "derived provenance requires method",
-    "redaction-credential-leak-event-field": "events[0].event_type",
-    "redaction-credential-leak-error-message": "fault_outcomes.adapter_exception.detail",
-    "fault-swallow": "did not fail closed",
-    "edge-duplicate-external-write": "duplicated an external write",
-    "wire-fixture-request-drift": "request shape drifted from captured wire",
-}
+def test_negative_control_expected_diagnostic_map_covers_every_control() -> None:
+    control_names = {name for name, _component, _mutated in _negative_controls(_base_adapter())}
+    assert set(_NEGATIVE_CONTROL_EXPECTED_DIAGNOSTIC) == control_names
+    for name, expected in _NEGATIVE_CONTROL_EXPECTED_DIAGNOSTIC.items():
+        assert expected.strip(), f"empty expected diagnostic for {name}"
 
 
 def test_negative_controls_cover_every_conf_02_violation_with_named_diagnostics() -> None:
     base = _base_adapter()
     controls = _negative_controls(base)
-    assert {name for name, _component, _mutated in controls} == set(_EXPECTED_NEGATIVE_CONTROL_DIAGNOSTICS)
+    assert {name for name, _component, _mutated in controls} == set(_NEGATIVE_CONTROL_EXPECTED_DIAGNOSTIC)
     for name, component, mutated in controls:
         result = run_conformance_kit(mutated)
         assert result.passed is False
         component_result = next(result_component for result_component in result.components if result_component.component is component)
         assert component_result.passed is False
         assert component_result.diagnostics
-        expected = _EXPECTED_NEGATIVE_CONTROL_DIAGNOSTICS[name]
+        expected = _NEGATIVE_CONTROL_EXPECTED_DIAGNOSTIC[name]
         assert any(expected in diagnostic for diagnostic in component_result.diagnostics)
 
 
@@ -518,7 +519,7 @@ def test_negative_controls_report_a_component_check_that_raises(
     assert diagnostics == ("negative_controls[unmapped-control]: component 'capability_probe' raised RuntimeError: control crash",)
 
 
-def test_negative_controls_accept_a_rejection_without_a_mapped_diagnostic(
+def test_negative_controls_reject_a_rejection_without_a_mapped_diagnostic(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     base = _base_adapter()
@@ -529,7 +530,8 @@ def test_negative_controls_accept_a_rejection_without_a_mapped_diagnostic(
     blind_checks = dict(COMPONENT_CHECKS)
     blind_checks[KitComponent.CAPABILITY_PROBE] = lambda _adapter: ("component rejected the claim",)
     monkeypatch.setattr("farna.core.conformance_kit.checks.COMPONENT_CHECKS", blind_checks)
-    assert not check_negative_controls(base)
+    diagnostics = check_negative_controls(base)
+    assert diagnostics == ("negative_controls[unmapped-control]: rejected by component 'capability_probe' but the control has no mapped expected diagnostic",)
 
 
 def test_redaction_and_credential_check_passes_for_reference_adapter() -> None:
@@ -539,7 +541,10 @@ def test_redaction_and_credential_check_passes_for_reference_adapter() -> None:
 def test_redaction_check_accepts_non_secret_bearer_prose_and_redaction_markers() -> None:
     base = _base_adapter()
     events = list(base.governance_envelope.events)
-    events[0] = replace(events[0], event_type="Bearer authentication required; Bearer redacted; Bearer tombstone")
+    events[0] = replace(
+        events[0],
+        event_type=(f"Bearer Authentication required; Bearer Token missing; Bearer redacted; Bearer tombstone; Bearer [redacted]; Bearer (tombstone); Bearer {SENSITIVE_VALUE_MASK}."),
+    )
     outcomes = dict(base.fault_outcomes)
     outcomes[FaultScenario.ADAPTER_EXCEPTION] = replace(
         outcomes[FaultScenario.ADAPTER_EXCEPTION],
@@ -560,6 +565,20 @@ def test_redaction_check_rejects_opaque_bearer_token_shape() -> None:
     broken = replace(base, governance_envelope=replace(base.governance_envelope, events=tuple(events)))
     diagnostics = check_redaction_and_credentials(broken)
     assert any("governance_envelope.events[0].event_type" in diagnostic for diagnostic in diagnostics)
+
+
+@pytest.mark.parametrize(
+    "token",
+    ["abcdefghijklmnopqrstuvwxyzabcdef", "ABCDEFGHIJKLMNOPQRSTUVWXYZABCDEF"],
+    ids=["lowercase-letters", "uppercase-letters"],
+)
+def test_redaction_check_rejects_long_all_letter_bearer_token(token: str) -> None:
+    base = _base_adapter()
+    events = list(base.governance_envelope.events)
+    events[0] = replace(events[0], event_type=f"Bearer {token}")
+    broken = replace(base, governance_envelope=replace(base.governance_envelope, events=tuple(events)))
+    diagnostics = check_redaction_and_credentials(broken)
+    assert diagnostics == ("redaction_and_credential[governance_envelope.events[0].event_type]: credential material was not redacted",)
 
 
 def test_redaction_check_rejects_bearer_token_matching_credential_format() -> None:

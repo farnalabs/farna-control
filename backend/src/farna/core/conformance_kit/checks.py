@@ -189,8 +189,10 @@ def _observed_backing_diagnostics(
     record: FieldProvenance,
     observed_fields: tuple[str, ...] | None,
 ) -> tuple[str, ...]:
-    if observed_fields is None or record.provenance_class is not ProvenanceClass.OBSERVED:
+    if record.provenance_class is not ProvenanceClass.OBSERVED:
         return ()
+    if observed_fields is None:
+        return _provenance_error(record.field, "observed provenance requires observed_fields backing")
     if record.field in observed_fields:
         return ()
     return _provenance_error(record.field, "observed provenance must not zero-fill a missing fact")
@@ -351,24 +353,31 @@ _REDACTION_PLACEHOLDER_PATTERN = re.compile(
 _BEARER_LIKE_TOKEN_MIN_LENGTH = 16
 
 
+_REDACTION_PLACEHOLDER_WRAPPERS = ".,;:()[]{}\"'`"
+
+
 def _is_redaction_placeholder(value: str) -> bool:
-    cleaned = value.strip(".,;:)'\"").lower()
-    return cleaned in {marker.lower() for marker in GOVERNANCE_REDACTION_MARKERS} or value == SENSITIVE_VALUE_MASK
+    cleaned = value.strip(_REDACTION_PLACEHOLDER_WRAPPERS)
+    return cleaned.lower() in {marker.lower() for marker in GOVERNANCE_REDACTION_MARKERS} or cleaned == SENSITIVE_VALUE_MASK
 
 
 def _is_benign_bearer_token(token: str) -> bool:
     if _is_redaction_placeholder(token):
         return True
-    cleaned = token.strip(".,;:)'\"")
+    cleaned = token.strip(_REDACTION_PLACEHOLDER_WRAPPERS)
     if mask_secret_values_in_text(cleaned) != cleaned:
         return False
-    if len(cleaned) < _BEARER_LIKE_TOKEN_MIN_LENGTH:
-        return True
-    return not any(character.isdigit() or character in "-_" for character in cleaned)
+    return len(cleaned) < _BEARER_LIKE_TOKEN_MIN_LENGTH
 
 
 def _strip_benign_redaction_placeholders(text: str) -> str:
-    """Blank already-redacted placeholders and prose Bearer mentions before pattern detection."""
+    """Blank already-redacted placeholders and short ordinary Bearer prose words.
+
+    Only a known redaction marker (optionally wrapped in punctuation) or a short
+    word below the opaque-token threshold is treated as benign. Any longer
+    Bearer token is left for the secret-value patterns, so an opaque credential
+    cannot hide behind prose-like spelling.
+    """
 
     def _bearer(match: re.Match[str]) -> str:
         return "BearerX" if _is_benign_bearer_token(match.group(1)) else match.group(0)
@@ -434,7 +443,11 @@ def check_negative_controls(adapter: AdapterUnderTest) -> tuple[str, ...]:
             _run_component(component, mutated)
         except ConformanceKitComponentError as exc:
             expected = _NEGATIVE_CONTROL_EXPECTED_DIAGNOSTIC.get(name)
-            if expected is not None and not any(expected in diagnostic for diagnostic in exc.diagnostics):
+            if expected is None:
+                diagnostics.append(
+                    f"negative_controls[{name}]: rejected by component {component.value!r} but the control has no mapped expected diagnostic",
+                )
+            elif not any(expected in diagnostic for diagnostic in exc.diagnostics):
                 diagnostics.append(
                     f"negative_controls[{name}]: rejected by component {component.value!r} without expected diagnostic {expected!r}",
                 )

@@ -27,10 +27,12 @@ manifest, observed capabilities, governance envelope, provenance records, real
 binding-refusal fault outcomes, probe/binding edge outcomes and live wire replays
 from the real `RuntimeProviderAdapter` and its provider; the fault-injecting fake
 starts from a conforming fake provider and injects one concrete defect into each of
-the six adapter-output components, and the kit rejects those components. The redaction and credential component rejects a credential leaked into an event
-field or an error message while allowing redaction markers and ordinary Bearer
-prose; provenance validation rejects an observed record whose field is not backed
-by an observed fact (a zero-filled missing fact).
+the seven adapter-output components, and the kit rejects those components. The
+redaction and credential component rejects a credential leaked into an event field
+or an error message while allowing redaction markers and short ordinary Bearer
+prose words; provenance validation requires observed-field backing for observed
+records and rejects an observed record whose field is not backed by an observed
+fact (a zero-filled missing fact).
 Negative controls inject each CONF-02 violation (zero-filled provenance, renamed
 event name, dropped causal identifier, reordered causal records, leaked
 credential, claimed absent capability) plus the per-component defects and each
