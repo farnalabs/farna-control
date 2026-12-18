@@ -76,6 +76,7 @@ def test_conclusive_when_every_failing_file_is_touched_by_an_admitted_pr(tmp_pat
         blocked=False,
     )
     assert decision["conclusive"] is True
+    assert decision["reliable"] is True
     assert decision["implicated"] == [12]
     assert decision["notify"] == [12]
     assert decision["failed_jobs"] == ["backend-unit"]
@@ -98,6 +99,9 @@ def test_partial_match_is_inconclusive_and_notifies_everyone(tmp_path: Path) -> 
         blocked=False,
     )
     assert decision["conclusive"] is False
+    # The failure evidence is still real and trusted even though attribution is
+    # not conclusive: the composition failure is recordable (FAR-3468).
+    assert decision["reliable"] is True
     assert not decision["implicated"]
     assert decision["notify"] == [12, 13]
     assert "tests/unit/test_other.py" in decision["unattributed_files"]
@@ -203,6 +207,7 @@ def test_blocked_revalidation_is_not_treated_as_a_failure() -> None:
         blocked=True,
     )
     assert decision["conclusive"] is False
+    assert decision["reliable"] is False
     assert "revalidation was skipped" in decision["reason"]
     assert not decision["implicated"]
     assert decision["notify"] == [12, 13]
@@ -551,9 +556,12 @@ def test_unknown_changed_files_is_inconclusive_and_notifies_whole_batch(tmp_path
             blocked=False,
         )
         assert decision["conclusive"] is False
+        # Failing PR changed files affect blame only: the failure is reliable.
+        assert decision["reliable"] is True
         assert not decision["implicated"]
         assert decision["notify"] == [12, 13]
         assert "changed-file list is unknown" in decision["reason"]
+        assert decision["failing_files"] == ["tests/unit/test_a.py"]
     missing = triage.decide(
         report_dir=evidence,
         pr_files={"13": ["backend/tests/unit/test_a.py"]},
@@ -721,6 +729,96 @@ def test_workflow_fetch_rejects_unexpected_response_shape_with_a_warning(tmp_pat
     assert "parse" in result.stdout.lower()
     payload = _read_fetch_payload(tmp_path)
     assert payload["12"] is None
+
+
+def test_reliability_is_false_for_infrastructure_missing_and_unreliable_evidence(tmp_path: Path) -> None:
+    """Infrastructure/missing/unreliable evidence is NEVER reliable (never recorded)."""
+    incomplete = tmp_path / "incomplete"
+    incomplete.mkdir()
+    for shard in (1, 2, 3):
+        _write_evidence(
+            incomplete,
+            f"backend-unit-shard-{shard}",
+            [{"file": "backend/tests/unit/test_a.py", "seconds": 0.1, "outcome": "failed"}],
+        )
+    missing = triage.decide(
+        report_dir=incomplete,
+        pr_files={"12": ["backend/tests/unit/test_a.py"]},
+        failed_jobs_raw="backend-unit (failure)",
+        admitted=[12],
+        blocked=False,
+    )
+    assert missing["reliable"] is False
+    assert "missing train-evidence report" in missing["reason"]
+
+    empty_failed_jobs = triage.decide(
+        report_dir=None,
+        pr_files=None,
+        failed_jobs_raw="",
+        admitted=[12],
+        blocked=False,
+    )
+    assert empty_failed_jobs["reliable"] is False
+
+    parse_error_dir = tmp_path / "parse_error"
+    parse_error_dir.mkdir()
+    _four_unit_shards(parse_error_dir, "backend/tests/unit/test_a.py")
+    _write_evidence(parse_error_dir, "backend-unit-shard-2", [], parse_errors=["missing report: unit-shard-2.xml"])
+    parse_error = triage.decide(
+        report_dir=parse_error_dir,
+        pr_files={"12": ["backend/tests/unit/test_a.py"]},
+        failed_jobs_raw="backend-unit (failure)",
+        admitted=[12],
+        blocked=False,
+    )
+    assert parse_error["reliable"] is False
+
+    empty_report_dir = tmp_path / "empty_report"
+    empty_report_dir.mkdir()
+    _four_unit_shards(empty_report_dir, "backend/tests/unit/test_a.py")
+    _write_evidence(empty_report_dir, "backend-unit-shard-2", [])
+    empty_report = triage.decide(
+        report_dir=empty_report_dir,
+        pr_files={"12": ["backend/tests/unit/test_a.py"]},
+        failed_jobs_raw="backend-unit (failure)",
+        admitted=[12],
+        blocked=False,
+    )
+    assert empty_report["reliable"] is False
+
+    # A non-test failing job (e.g. sonar / a cancelled or timed-out job with no
+    # test evidence) is infrastructure/unexplained, not a reliable test failure.
+    non_test_dir = tmp_path / "non_test_job"
+    non_test_dir.mkdir()
+    _four_unit_shards(non_test_dir, "backend/tests/unit/test_a.py")
+    non_test = triage.decide(
+        report_dir=non_test_dir,
+        pr_files={"12": ["backend/tests/unit/test_a.py"]},
+        failed_jobs_raw="backend-unit (failure), sonar (failure)",
+        admitted=[12],
+        blocked=False,
+    )
+    assert non_test["reliable"] is False
+    assert "without test-level evidence" in non_test["reason"]
+
+    # A failed test job whose report has no failed/error outcome is unexplained.
+    no_failure_dir = tmp_path / "no_failure_outcome"
+    no_failure_dir.mkdir()
+    _four_unit_shards(no_failure_dir, "backend/tests/unit/test_a.py")
+    _write_evidence(
+        no_failure_dir,
+        "frontend",
+        [{"file": "frontend/src/__tests__/App.spec.ts", "seconds": 0.1, "outcome": "passed"}],
+    )
+    no_failure = triage.decide(
+        report_dir=no_failure_dir,
+        pr_files={"12": ["backend/tests/unit/test_a.py"], "13": ["frontend/src/__tests__/App.spec.ts"]},
+        failed_jobs_raw="backend-unit (failure), frontend (failure)",
+        admitted=[12, 13],
+        blocked=False,
+    )
+    assert no_failure["reliable"] is False
+    assert "no recorded failed/error test outcome" in no_failure["reason"]
 
 
 def test_merge_queue_never_combines_gh_slurp_with_jq_or_template() -> None:
