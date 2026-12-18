@@ -9,6 +9,7 @@ the diagnostic workflow a privilege or a passing verdict.
 
 from __future__ import annotations
 
+import importlib.util
 import re
 from pathlib import Path
 from typing import Any
@@ -40,6 +41,16 @@ def _load(path: Path) -> dict[str, Any]:
 
 def _steps(job: dict[str, Any]) -> list[dict[str, Any]]:
     return [step for step in (job.get("steps") or []) if isinstance(step, dict)]
+
+
+def _fingerprint_module() -> Any:
+    fp_path = REPO_ROOT / ".github" / "scripts" / "merge_train_fingerprint.py"
+    spec = importlib.util.spec_from_file_location("merge_train_fingerprint_arch", fp_path)
+    assert spec is not None
+    assert spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
 
 
 def _iter_uploads(job: dict[str, Any]) -> list[dict[str, Any]]:
@@ -113,8 +124,12 @@ def test_attribution_unknown_for_any_non_test_failing_job() -> None:
         violations.append("  merge-queue.yml/triage: fingerprint recording is not gated on a real validation failure result")
     if 'VALIDATE_RESULT:-}" = "failure"' not in run:
         violations.append("  merge-queue.yml/triage: does not gate fingerprint recording on VALIDATE_RESULT == failure")
-    if 'ATTRIBUTION_CONCLUSIVE" = "true" ] && [ "${VALIDATE_RESULT:-}" = "failure"' not in run:
-        violations.append("  merge-queue.yml/triage: does not record a failure fingerprint only for conclusive attributed failures")
+    if 'FAILURE_RELIABLE" = "true" ] && [ "${VALIDATE_RESULT:-}" = "failure"' not in run:
+        violations.append("  merge-queue.yml/triage: does not record a failure fingerprint for every reliable test-evidence failure")
+    if 'ATTRIBUTION_CONCLUSIVE" = "true" ] && [ "${VALIDATE_RESULT:-}" = "failure"' in run:
+        violations.append("  merge-queue.yml/triage: still requires conclusive PR attribution before recording the composition failure (FAR-3468)")
+    if ".reliable // false" not in run:
+        violations.append("  merge-queue.yml/triage: does not read the triage helper's reliability verdict")
     assert not violations, "merge-queue.yml can dispatch on unknown attribution or record a fingerprint without a validation:\n" + "\n".join(violations)
 
 
@@ -190,10 +205,10 @@ def test_revalidation_is_fingerprint_guarded_with_bounded_escape() -> None:
         for fragment in ("merge_train_fingerprint.py compute", "--state", "--branch", "merge-queue.yml", "merge-validate.yml", "merge-diagnose.yml"):
             if fragment not in fingerprint_run:
                 violations.append(f"  merge-queue.yml/build: fingerprint step does not cover {fragment!r}")
-        if "RUNNER_OS" not in fingerprint_run or "ImageVersion" not in fingerprint_run:
-            violations.append("  merge-queue.yml/build: fingerprint step does not record the actual runner environment")
-        if "ubicloud-standard-2" in fingerprint_run or "--env python=3.12" in fingerprint_run:
-            violations.append("  merge-queue.yml/build: fingerprint step hardcodes an environment instead of observing the runner")
+        if "RUNNER_OS" not in fingerprint_helper or "ImageVersion" not in fingerprint_helper:
+            violations.append("  merge_train_fingerprint.py: observe_environment does not record the actual runner environment")
+        if "ubicloud-standard-2" in fingerprint_run or "--env" in fingerprint_run:
+            violations.append("  merge-queue.yml/build: fingerprint step hardcodes or overrides the observed runner environment")
     for fragment in ("base_sha", "tree_sha", "ordered_heads"):
         if fragment not in fingerprint_helper:
             violations.append(f"  merge_train_fingerprint.py: compute does not cover {fragment!r}")
@@ -207,6 +222,108 @@ def test_revalidation_is_fingerprint_guarded_with_bounded_escape() -> None:
         if "needs.build.outputs.revalidation_blocked == 'true'" not in triage_if:
             violations.append("  merge-queue.yml/merge: triage does not handle the revalidation-blocked path")
     assert not violations, "merge-queue.yml revalidation is not fingerprint-guarded with a bounded escape:\n" + "\n".join(violations)
+
+
+def test_known_failing_composition_is_consulted_and_parked_by_admission() -> None:
+    """FAR-3468: admission consults the known-failing record before full validation.
+
+    The composition key is the existing fingerprint key (base SHA, ordered
+    pinned source heads, asset hashes, environment); admission parks an
+    unchanged recorded failure with no hold label and no penalty, and the TTL is
+    the same bounded variable the build guard uses. The triage records the
+    composition failure on a reliable failure regardless of name-based
+    attribution.
+    """
+    queue = _load(MERGE_QUEUE)
+    admit_source = (REPO_ROOT / ".github" / "scripts" / "merge_train_admit.py").read_text(encoding="utf-8")
+    triage_source = (REPO_ROOT / ".github" / "scripts" / "merge_train_triage.py").read_text(encoding="utf-8")
+    fp_module = _fingerprint_module()
+    admit_steps = _steps(queue.get("jobs", {}).get("admit", {}))
+    collect = next((step for step in admit_steps if step.get("id") == "collect"), None)
+    build_steps = _steps(queue.get("jobs", {}).get("build", {}))
+    fingerprint = next((step for step in build_steps if step.get("id") == "fingerprint"), None)
+    violations: list[str] = []
+    if collect is None:
+        violations.append("  merge-queue.yml/admit: the collect step is missing")
+    else:
+        env = collect.get("env") or {}
+        if "TRAIN_FINGERPRINT_TTL_MINUTES" not in env:
+            violations.append("  merge-queue.yml/admit: does not pass the bounded known-failing TTL into admission")
+    if fingerprint is not None:
+        fp_run = str(fingerprint.get("run") or "")
+        workflow_assets = tuple(re.findall(r"--asset\s+(\S+)", fp_run))
+        if workflow_assets != tuple(fp_module.FINGERPRINT_ASSETS):
+            violations.append("  merge_train_fingerprint.py: FINGERPRINT_ASSETS drifted from the workflow build fingerprint --asset list")
+    if "check_known_failing_guard" not in admit_source:
+        violations.append("  merge_train_admit.py: does not consult the recorded known-failing guard")
+    if "def park_known_failing_composition" not in admit_source:
+        violations.append("  merge_train_admit.py: has no known-failing park step")
+    if admit_source.count("park_known_failing_composition(") < 2:
+        violations.append("  merge_train_admit.py: the known-failing park step is never called from admission")
+    if "parked_known_failing" not in admit_source:
+        violations.append("  merge_train_admit.py: does not record the parked composition in the manifest")
+    park_body = admit_source.split("def _post_park_comments", 1)[1].split("\ndef ", 1)[0] if "def _post_park_comments" in admit_source else ""
+    if "labels" in park_body:
+        violations.append("  merge_train_admit.py: the park notice touches labels (no hold label / no penalty is allowed)")
+    if "known-failing" not in park_body:
+        violations.append("  merge_train_admit.py: the park notice does not explain the known-failing park")
+    if '"reliable"' not in triage_source:
+        violations.append("  merge_train_triage.py: does not expose the failure-reliability verdict")
+    assert not violations, "merge-queue.yml does not record and honour known-failing compositions (FAR-3468):\n" + "\n".join(violations)
+
+
+def test_admit_and_build_fingerprint_environments_are_identical() -> None:
+    """Admission observes the same environment the build fingerprint records.
+
+    Both jobs run the same setup-uv Python and pass no per-step --env
+    overrides, so both feed the fingerprint from the single shared
+    observe_environment() source rather than divergent shell-derived values.
+    """
+    queue = _load(MERGE_QUEUE)
+    jobs = queue.get("jobs", {})
+    admit_job = jobs.get("admit", {})
+    build_job = jobs.get("build", {})
+    violations: list[str] = []
+    if admit_job.get("runs-on") != build_job.get("runs-on"):
+        violations.append(f"  merge-queue.yml: admit runs-on {admit_job.get('runs-on')!r} differs from build {build_job.get('runs-on')!r}")
+
+    def _setup_uv_steps(job: dict[str, Any]) -> list[dict[str, Any]]:
+        return [step for step in _steps(job) if str(step.get("uses") or "").startswith("astral-sh/setup-uv@")]
+
+    admit_steps = _steps(admit_job)
+    build_steps = _steps(build_job)
+    admit_uv = _setup_uv_steps(admit_job)
+    build_uv = _setup_uv_steps(build_job)
+    if len(admit_uv) != 1:
+        violations.append(f"  merge-queue.yml/admit: expected one astral-sh/setup-uv step, found {len(admit_uv)}")
+    elif len(build_uv) != 1 or admit_uv[0].get("with") != build_uv[0].get("with"):
+        violations.append("  merge-queue.yml/admit: setup-uv configuration differs from the build job's fingerprint environment")
+
+    collect = next((step for step in admit_steps if step.get("id") == "collect"), None)
+    if collect is None or "python3 .github/scripts/merge_train_admit.py" not in str(collect.get("run") or ""):
+        violations.append("  merge-queue.yml/admit: does not run admission with the shared python3 interpreter")
+    elif admit_uv and admit_steps.index(admit_uv[0]) > admit_steps.index(collect):
+        violations.append("  merge-queue.yml/admit: setup-uv must precede the collect step")
+    if "--env" in str((collect or {}).get("run") or ""):
+        violations.append("  merge-queue.yml/admit: collect overrides the shared observed environment with --env")
+
+    fingerprint = next((step for step in build_steps if step.get("id") == "fingerprint"), None)
+    if fingerprint is None:
+        violations.append("  merge-queue.yml/build: no fingerprint step")
+    else:
+        fp_run = str(fingerprint.get("run") or "")
+        if "python3 .github/scripts/merge_train_fingerprint.py compute" not in fp_run:
+            violations.append("  merge-queue.yml/build: fingerprint step does not run with the shared python3 interpreter")
+        if "--env" in fp_run:
+            violations.append("  merge-queue.yml/build: fingerprint overrides the shared observed environment with --env")
+        if build_uv and build_steps.index(build_uv[0]) > build_steps.index(fingerprint):
+            violations.append("  merge-queue.yml/build: setup-uv must precede the fingerprint step")
+    runner_keys = ("RUNNER_OS", "RUNNER_ARCH", "ImageOS", "ImageVersion")
+    collect_env = {k: v for k, v in ((collect or {}).get("env") or {}).items() if k in runner_keys}
+    fingerprint_env = {k: v for k, v in ((fingerprint or {}).get("env") or {}).items() if k in runner_keys}
+    if collect_env != fingerprint_env:
+        violations.append(f"  merge-queue.yml: admit and build disagree on runner environment overrides ({collect_env!r} vs {fingerprint_env!r})")
+    assert not violations, "admit and build observe different fingerprint environments:\n" + "\n".join(violations)
 
 
 def test_diagnose_workflow_is_read_only_bounded_and_never_a_verdict() -> None:
