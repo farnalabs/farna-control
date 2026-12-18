@@ -28,7 +28,7 @@ from farna.core.pipeline_engine.error_codes import (
     LEGACY_ALIASES,
     map_legacy_code,
 )
-from farna.core.pipeline_engine.model_backend_errors import NON_RETRYABLE_PROVIDER_CODES
+from farna.core.pipeline_engine.model_backend_errors import RETRY_REFUSED_PROVIDER_CODES
 from farna.core.pipeline_engine.retry_compensation import (
     RETRY_SCHEDULE_DEFAULT_DELAY_SECONDS,
     RETRY_SCHEDULE_DEFAULT_MULTIPLIER,
@@ -134,23 +134,22 @@ _NEVER_RETRYABLE_SCRIPT_RAW: frozenset[str] = frozenset(
 )
 
 # ---------------------------------------------------------------------------
-# FAR-1800 / FAR-2006: provider BILLING faults are non-retryable by nature — the
-# provider account is out of funds (HTTP 402) or the model is disabled for the
-# key, so every retry re-hits the same wall and only burns a sandbox dispatch.
-# Excluded from ``failure`` policy retries exactly like the script-mode terminal
-# codes.
+# FAR-1800 / FAR-2006 / FAR-3247: provider REFUSAL faults are non-retryable by
+# nature — the provider account is out of funds (HTTP 402), the key is refused
+# (401), the model is disabled, or the balance is gone — so every retry re-hits
+# the same wall and only burns a sandbox dispatch. The retry-refusal set is the
+# SINGLE source ``RETRY_REFUSED_PROVIDER_CODES`` (in ``model_backend_errors``),
+# shared with the node-level ``runtime_retry.failure_event`` selector so the two
+# paths cannot diverge: previously ``model_disabled`` was honoured on the
+# run-level path but retried on the node-level path because each consulted a
+# different list.
 #
-# DELIBERATELY NARROW: this is NOT "every registry-non-retryable code". The
+# DELIBERATELY NARROW: that set is NOT "every registry-non-retryable code". The
 # registry also marks ``agent.stall`` and ``agent.failed`` non-retryable, yet a
 # run-level ``failure``/``stall`` policy is allowed to retry those (the operator
-# explicitly asked for it, and a fixed prompt/backend can recover). Only the
-# billing/provisioning refusal class is refused outright.
-_NEVER_RETRYABLE_PROVIDER_CODES: frozenset[str] = frozenset(
-    {
-        "model.insufficient_funds",
-        "model_disabled",
-    }
-)
+# explicitly asked for it, and a fixed prompt/backend can recover). It covers
+# only the classifier-emitted provider refusal class.
+# ---------------------------------------------------------------------------
 
 
 # ---------------------------------------------------------------------------
@@ -267,14 +266,13 @@ def _failure_event_matches(
     # spelling the generic catch publishes.
     if mapped in _NEVER_RETRYABLE_SCRIPT_CODES or code in _NEVER_RETRYABLE_SCRIPT_RAW:
         return False
-    # FAR-2006: a provider credential / funding refusal (401 / 402) is
-    # permanent. A ``failure`` policy must never re-dispatch it — three
-    # attempts on a 402 is pure waste (~10 min each) and a whole night ran at
-    # zero throughput that way. The shared constant is the same set the two
-    # retry paths use, so this exclusion cannot drift from them.
-    # FAR-1800: main's narrower billing/provisioning set (``model_disabled``)
-    # is kept alongside it, and matched on the raw code spelling too.
-    if mapped in NON_RETRYABLE_PROVIDER_CODES or mapped in _NEVER_RETRYABLE_PROVIDER_CODES or code in _NEVER_RETRYABLE_PROVIDER_CODES:
+    # FAR-2006 / FAR-3247: a provider credential / funding / disabled-model
+    # refusal is permanent. A ``failure`` policy must never re-dispatch it —
+    # three attempts on a 402 is pure waste (~10 min each) and a whole night ran
+    # at zero throughput that way. This consults the SAME single set the
+    # node-level ``failure_event`` selector uses (``RETRY_REFUSED_PROVIDER_CODES``),
+    # so the run-level and node-level selectors cannot drift apart.
+    if mapped in RETRY_REFUSED_PROVIDER_CODES:
         return False
     # FAR-136 Gap 2: exclude sandbox-agent hang deaths.
     is_cancel = code == "node_cancelled" or mapped == "node.cancelled"
@@ -1252,7 +1250,6 @@ __all__ = [
     "_ERROR_CODE_NODE_TIMEOUT",
     "_ERROR_CODE_SANDBOX_TIER_REFUSED",
     "_ERROR_CODE_SCRIPT_SIDE_EFFECT_UNKNOWN",
-    "_NEVER_RETRYABLE_PROVIDER_CODES",
     "_NEVER_RETRYABLE_SCRIPT_CODES",
     "_NEVER_RETRYABLE_SCRIPT_RAW",
     "_RETRY_BACKOFF_BASE_SECONDS",

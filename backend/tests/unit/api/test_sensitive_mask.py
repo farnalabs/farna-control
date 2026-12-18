@@ -454,14 +454,55 @@ class TestRevealEndpoint:
         )
         assert resp.status_code in (401, 403)
 
-    def test_reveal_requires_admin_role(self, client: TestClient) -> None:
-        app.dependency_overrides[get_current_user] = lambda: AuthenticatedPrincipal(username="runner", organisation_id=_ORG_ID, account_id=_USER_ID, org_role="runner")
+    @pytest.mark.parametrize("org_role", ["viewer", "runner", "operator"])
+    def test_reveal_denies_non_admin_roles_with_exact_permission(self, client: TestClient, org_role: str) -> None:
+        app.dependency_overrides[get_current_user] = lambda: AuthenticatedPrincipal(
+            username=org_role,
+            organisation_id=_ORG_ID,
+            account_id=_USER_ID,
+            org_role=org_role,
+            is_system_admin=False,
+        )
         resp = client.post(
             "/api/v1/admin/sensitive/reveal",
             json={"resource_type": "sso_provider", "resource_id": str(uuid.uuid4())},
         )
         assert resp.status_code == 403
-        app.dependency_overrides[get_current_user] = lambda: AuthenticatedPrincipal(username="admin", organisation_id=_ORG_ID, account_id=_USER_ID, org_role="admin")
+        assert resp.json()["detail"] == "Permission 'admin.sensitive.manage' requires org admin role"
+
+    def test_reveal_allows_org_admin(self, client: TestClient) -> None:
+        app.dependency_overrides[get_current_user] = lambda: AuthenticatedPrincipal(
+            username="org-admin",
+            organisation_id=_ORG_ID,
+            account_id=_USER_ID,
+            org_role="admin",
+            is_system_admin=False,
+        )
+        self._setup_session_execute({"endpoint": "http://otel:4317"})
+        with patch("farna.api.middleware.sensitive_mask.Redis.from_url", side_effect=RuntimeError("offline")):
+            resp = client.post(
+                "/api/v1/admin/sensitive/reveal",
+                json={"resource_type": "observability", "resource_id": str(uuid.uuid4())},
+            )
+        assert resp.status_code == 200
+        assert json.loads(resp.json()["value"]) == {"endpoint": "http://otel:4317"}
+
+    def test_reveal_allows_system_admin_regardless_of_org_role(self, client: TestClient) -> None:
+        app.dependency_overrides[get_current_user] = lambda: AuthenticatedPrincipal(
+            username="system-admin",
+            organisation_id=_ORG_ID,
+            account_id=_USER_ID,
+            org_role="runner",
+            is_system_admin=True,
+        )
+        self._setup_session_execute({"endpoint": "http://otel:4317"})
+        with patch("farna.api.middleware.sensitive_mask.Redis.from_url", side_effect=RuntimeError("offline")):
+            resp = client.post(
+                "/api/v1/admin/sensitive/reveal",
+                json={"resource_type": "observability", "resource_id": str(uuid.uuid4())},
+            )
+        assert resp.status_code == 200
+        assert json.loads(resp.json()["value"]) == {"endpoint": "http://otel:4317"}
 
     def _setup_session_execute(self, return_value: MagicMock | None) -> None:
         session = _session_holder[0]

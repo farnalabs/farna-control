@@ -54,17 +54,24 @@ class _OpenFakeRedis(fakeredis.FakeRedis):
 class _FireQueue:
     """Stand-in for the SAQ ``RedisQueue`` handed to the cron enqueue helper."""
 
-    def __init__(self, redis: _OpenFakeRedis, *, status: str = "queued", dedupe: bool = False) -> None:
+    def __init__(self, redis: _OpenFakeRedis, *, status: str = "queued", dedupe: bool = False, missing_on_dedupe: bool = False) -> None:
         self.redis = redis
         self._status = status
         self._dedupe = dedupe
+        self._missing_on_dedupe = missing_on_dedupe
 
     async def enqueue(self, function: str, *, key: str, **kwargs: Any) -> Any:
         job_id = self.job_id(key)
-        await self.redis.set(job_id, _payload(self._status))
+        if not (self._dedupe and self._missing_on_dedupe):
+            await self.redis.set(job_id, _payload(self._status))
         if self._dedupe:
             return None
         return SimpleNamespace(id=job_id)
+
+    async def job(self, key: str) -> Any:
+        if await self.redis.exists(self.job_id(key)):
+            return SimpleNamespace(id=self.job_id(key))
+        return None
 
     def job_id(self, key: str) -> str:
         return f"saq:job:fire:{key}"
@@ -114,15 +121,24 @@ async def test_fire_enqueue_leaves_a_picked_up_job_alone() -> None:
 
 
 async def test_fire_enqueue_bounds_a_hash_deduped_by_another_machine() -> None:
-    """``enqueue`` returning None means the key already existed - bound it too."""
+    """A deduped fire whose job still exists is treated as already handled."""
     redis = _OpenFakeRedis()
     await redis.set("saq:job:fire:epoch-1", _payload("queued"))
     queue = _FireQueue(redis, dedupe=True)
 
     job_id = await ch._enqueue_fire_job_async(queue, "farna.core.saq_worker.fire_cron_trigger", key="epoch-1")
 
-    assert job_id is None
+    assert job_id == "saq:job:fire:epoch-1"
     assert await redis.ttl("saq:job:fire:epoch-1") == dispatch.SAQ_QUEUED_JOB_TTL
+
+
+async def test_fire_enqueue_rejects_dedupe_without_a_job_record() -> None:
+    """A missing deduped hash must roll back the scheduler epoch, not disappear."""
+    redis = _OpenFakeRedis()
+    queue = _FireQueue(redis, dedupe=True, missing_on_dedupe=True)
+
+    with pytest.raises(RuntimeError, match="job record is missing"):
+        await ch._enqueue_fire_job_async(queue, "farna.core.saq_worker.fire_cron_trigger", key="epoch-1")
 
 
 async def test_report_fire_enqueue_is_not_bound() -> None:

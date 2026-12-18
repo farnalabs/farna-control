@@ -137,6 +137,17 @@ class ProbeError(ValueError):
     """
 
 
+class BackendUnsupportedError(ProbeError):
+    """The executor answered a structured capability probe with no usable backend.
+
+    Raised only when the structured probe response itself (the JSON
+    ``--available-backends`` array) is well formed and reports no usable
+    bubblewrap backend - a host-capability fact, never a substring guess over
+    executor stderr. A crashed or malformed executor raises plain
+    :class:`ProbeError` instead.
+    """
+
+
 def capability_probe_argv(platform: str | None = None) -> list[str]:
     """Return the standalone capability-probe argv for *platform*.
 
@@ -179,7 +190,12 @@ def _decode_probe(data: bytes | str) -> str:
 
 
 def parse_windows_probe(executor: str, returncode: int, stdout: bytes | str, stderr: bytes | str) -> dict[str, Any]:
-    """Validate a ``wxc-exec.exe --probe`` result and return its JSON object."""
+    """Validate a ``wxc-exec.exe --probe`` result and return its JSON object.
+
+    The JSON object must carry the probe contract's ``tier`` field as a
+    non-empty string: an arbitrary JSON object is not a probe result, and a
+    missing tier would let a broken executor look like a successful probe.
+    """
     detail = _decode_probe(stderr).strip()[:300]
     if returncode != 0:
         raise ProbeError(f"The OS-sandbox executor '{executor} --probe' exited {returncode}" + (f": {detail}" if detail else "") + ". The executor is unusable on this host; the OS sandbox controls cannot be confirmed.")
@@ -189,6 +205,9 @@ def parse_windows_probe(executor: str, returncode: int, stdout: bytes | str, std
         raise ProbeError(f"The OS-sandbox executor '{executor} --probe' did not emit valid JSON; the host cannot be inspected: {exc}") from exc
     if not isinstance(parsed, dict):
         raise ProbeError(f"The OS-sandbox executor '{executor} --probe' emitted an unexpected probe shape (not a JSON object).")
+    tier = parsed.get("tier")
+    if not isinstance(tier, str) or not tier.strip():
+        raise ProbeError(f"The OS-sandbox executor '{executor} --probe' JSON is missing the required 'tier' field; the host cannot be inspected.")
     return cast("dict[str, Any]", parsed)
 
 
@@ -213,7 +232,7 @@ def parse_linux_backends(executor: str, returncode: int, stdout: bytes | str, st
     bubblewrap = next((entry for entry in entries if str(entry.get("backend", "")).strip().lower() == "bubblewrap"), None)
     if bubblewrap is None:
         reported = [str(entry.get("backend")) for entry in entries]
-        raise ProbeError(f"The OS-sandbox executor '{executor}' reported no usable bubblewrap containment backend (available: {reported or 'none'}). The executor is unusable on this host.")
+        raise BackendUnsupportedError(f"The OS-sandbox executor '{executor}' reported no usable bubblewrap containment backend (available: {reported or 'none'}). The executor is unusable on this host.")
     return backends, cast("dict[str, Any]", bubblewrap)
 
 
