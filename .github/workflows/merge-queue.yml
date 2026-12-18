@@ -607,7 +607,6 @@ jobs:
           BRANCH: merge-train-${{ github.run_id }}
         run: |
           set -euo pipefail
-          PY_VERSION=$(python3 --version 2>&1 | awk '{print $2}')
           python3 .github/scripts/merge_train_fingerprint.py compute \
             --state /tmp/train_state.json --branch "$BRANCH" --repo-root . \
             --asset .github/workflows/merge-queue.yml \
@@ -619,11 +618,6 @@ jobs:
             --asset .github/scripts/merge_train_eligibility.py \
             --asset .github/scripts/merge_train_triage.py \
             --asset .github/scripts/merge_train_fingerprint.py \
-            --env "runner_os=${RUNNER_OS:-unknown}" \
-            --env "runner_arch=${RUNNER_ARCH:-unknown}" \
-            --env "image_os=${ImageOS:-unknown}" \
-            --env "image_version=${ImageVersion:-unknown}" \
-            --env "python=${PY_VERSION:-unknown}" \
             --out /tmp/train_fingerprint.json \
             --github-output "$GITHUB_OUTPUT"
 

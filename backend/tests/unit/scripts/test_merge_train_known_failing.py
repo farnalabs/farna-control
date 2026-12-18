@@ -739,3 +739,60 @@ def test_build_fingerprint_guard_revalidates_on_changed_revision_or_base() -> No
 def test_known_failing_ttl_resolution(raw: str | None, expected: int) -> None:
     """The TTL is configurable, defaults to no worse than 120m, and rejects invalid values."""
     assert admit.resolve_known_failing_ttl_minutes(raw) == expected
+
+
+def test_production_admission_and_build_observe_the_same_environment(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Admission's default env and build compute with no --env observe the same runner environment.
+
+    Exercises the actual observe_environment/workflow env contract instead of
+    injecting the same _ENV dict on both sides: the runner variables and Python
+    version both jobs observe feed the composition key identically, so the
+    marker failure triage records matches what admission computes.
+    """
+    import platform
+
+    monkeypatch.setenv("RUNNER_OS", "Linux")
+    monkeypatch.setenv("RUNNER_ARCH", "X64")
+    monkeypatch.setenv("ImageOS", "ubuntu24")
+    monkeypatch.setenv("ImageVersion", "20261201")
+    monkeypatch.setattr(platform, "python_version", lambda: "3.12.9")
+
+    observed = fingerprint.observe_environment()
+    assert observed == _ENV
+
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _git(repo, "init", "-q")
+    for rel in fingerprint.FINGERPRINT_ASSETS:
+        asset = repo / rel
+        asset.parent.mkdir(parents=True, exist_ok=True)
+        asset.write_text("v1\n", encoding="utf-8")
+    _git(repo, "add", *fingerprint.FINGERPRINT_ASSETS)
+    _git(repo, "commit", "-q", "-m", "base")
+    base_sha = _git(repo, "rev-parse", "HEAD")
+    branch = "merge-train-1"
+    _git(repo, "branch", branch)
+
+    state_path = tmp_path / "train_state.json"
+    state_path.write_text(
+        json.dumps({"base_sha": base_sha, "merged_prs": [4434], "validated_heads": {"4434": "a" * 40}}),
+        encoding="utf-8",
+    )
+    out_path = tmp_path / "train_fingerprint.json"
+    argv = ["compute", "--state", str(state_path), "--branch", branch, "--repo-root", str(repo), "--out", str(out_path)]
+    for rel in fingerprint.FINGERPRINT_ASSETS:
+        argv.extend(["--asset", rel])
+    assert fingerprint.main(argv) == 0
+    build_payload = json.loads(out_path.read_text(encoding="utf-8"))
+    assert build_payload["components"]["environment"] == observed
+
+    inputs_fingerprint = build_payload["inputs_fingerprint"]
+    record = _record(4434, "a" * 40)
+    comments = [_marker(inputs_fingerprint), _bot_marker(admit.RETRY_ONE_MARKER)]
+    monkeypatch.setattr(admit, "_pr_bot_comments", _comments({4434: comments}))
+    _capture_comments(monkeypatch)
+
+    result = admit.park_known_failing_composition("owner/name", _manifest([record]), now=_NOW, repo_root=repo, ttl_minutes=120)
+
+    assert not result["admitted"]
+    assert result["parked_known_failing"][0]["inputs_fingerprint"] == inputs_fingerprint

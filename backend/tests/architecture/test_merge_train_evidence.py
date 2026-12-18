@@ -205,10 +205,10 @@ def test_revalidation_is_fingerprint_guarded_with_bounded_escape() -> None:
         for fragment in ("merge_train_fingerprint.py compute", "--state", "--branch", "merge-queue.yml", "merge-validate.yml", "merge-diagnose.yml"):
             if fragment not in fingerprint_run:
                 violations.append(f"  merge-queue.yml/build: fingerprint step does not cover {fragment!r}")
-        if "RUNNER_OS" not in fingerprint_run or "ImageVersion" not in fingerprint_run:
-            violations.append("  merge-queue.yml/build: fingerprint step does not record the actual runner environment")
-        if "ubicloud-standard-2" in fingerprint_run or "--env python=3.12" in fingerprint_run:
-            violations.append("  merge-queue.yml/build: fingerprint step hardcodes an environment instead of observing the runner")
+        if "RUNNER_OS" not in fingerprint_helper or "ImageVersion" not in fingerprint_helper:
+            violations.append("  merge_train_fingerprint.py: observe_environment does not record the actual runner environment")
+        if "ubicloud-standard-2" in fingerprint_run or "--env" in fingerprint_run:
+            violations.append("  merge-queue.yml/build: fingerprint step hardcodes or overrides the observed runner environment")
     for fragment in ("base_sha", "tree_sha", "ordered_heads"):
         if fragment not in fingerprint_helper:
             violations.append(f"  merge_train_fingerprint.py: compute does not cover {fragment!r}")
@@ -273,12 +273,16 @@ def test_known_failing_composition_is_consulted_and_parked_by_admission() -> Non
 
 
 def test_admit_and_build_fingerprint_environments_are_identical() -> None:
-    """Admission observes the same environment the build fingerprint records."""
+    """Admission observes the same environment the build fingerprint records.
+
+    Both jobs run the same setup-uv Python and pass no per-step --env
+    overrides, so both feed the fingerprint from the single shared
+    observe_environment() source rather than divergent shell-derived values.
+    """
     queue = _load(MERGE_QUEUE)
     jobs = queue.get("jobs", {})
     admit_job = jobs.get("admit", {})
     build_job = jobs.get("build", {})
-    fp_module = _fingerprint_module()
     violations: list[str] = []
     if admit_job.get("runs-on") != build_job.get("runs-on"):
         violations.append(f"  merge-queue.yml: admit runs-on {admit_job.get('runs-on')!r} differs from build {build_job.get('runs-on')!r}")
@@ -292,7 +296,7 @@ def test_admit_and_build_fingerprint_environments_are_identical() -> None:
     build_uv = _setup_uv_steps(build_job)
     if len(admit_uv) != 1:
         violations.append(f"  merge-queue.yml/admit: expected one astral-sh/setup-uv step, found {len(admit_uv)}")
-    elif not build_uv or admit_uv[0].get("with") != build_uv[0].get("with"):
+    elif len(build_uv) != 1 or admit_uv[0].get("with") != build_uv[0].get("with"):
         violations.append("  merge-queue.yml/admit: setup-uv configuration differs from the build job's fingerprint environment")
 
     collect = next((step for step in admit_steps if step.get("id") == "collect"), None)
@@ -300,6 +304,8 @@ def test_admit_and_build_fingerprint_environments_are_identical() -> None:
         violations.append("  merge-queue.yml/admit: does not run admission with the shared python3 interpreter")
     elif admit_uv and admit_steps.index(admit_uv[0]) > admit_steps.index(collect):
         violations.append("  merge-queue.yml/admit: setup-uv must precede the collect step")
+    if "--env" in str((collect or {}).get("run") or ""):
+        violations.append("  merge-queue.yml/admit: collect overrides the shared observed environment with --env")
 
     fingerprint = next((step for step in build_steps if step.get("id") == "fingerprint"), None)
     if fingerprint is None:
@@ -308,12 +314,15 @@ def test_admit_and_build_fingerprint_environments_are_identical() -> None:
         fp_run = str(fingerprint.get("run") or "")
         if "python3 .github/scripts/merge_train_fingerprint.py compute" not in fp_run:
             violations.append("  merge-queue.yml/build: fingerprint step does not run with the shared python3 interpreter")
-        env_keys = set(re.findall(r'--env\s+"?([A-Za-z0-9_]+)=', fp_run))
-        observed_keys = set(fp_module.observe_environment())
-        if env_keys != observed_keys:
-            violations.append(f"  merge-queue.yml/build: fingerprint --env keys {sorted(env_keys)} do not match observe_environment() keys {sorted(observed_keys)}")
+        if "--env" in fp_run:
+            violations.append("  merge-queue.yml/build: fingerprint overrides the shared observed environment with --env")
         if build_uv and build_steps.index(build_uv[0]) > build_steps.index(fingerprint):
             violations.append("  merge-queue.yml/build: setup-uv must precede the fingerprint step")
+    runner_keys = ("RUNNER_OS", "RUNNER_ARCH", "ImageOS", "ImageVersion")
+    collect_env = {k: v for k, v in ((collect or {}).get("env") or {}).items() if k in runner_keys}
+    fingerprint_env = {k: v for k, v in ((fingerprint or {}).get("env") or {}).items() if k in runner_keys}
+    if collect_env != fingerprint_env:
+        violations.append(f"  merge-queue.yml: admit and build disagree on runner environment overrides ({collect_env!r} vs {fingerprint_env!r})")
     assert not violations, "admit and build observe different fingerprint environments:\n" + "\n".join(violations)
 
 
