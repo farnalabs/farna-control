@@ -1304,10 +1304,11 @@ jobs:
           SONAR_HOST_URL: https://sonarcloud.io
           # SonarScanner 8.1's default heap is too small for the Python security
           # taint analysis once the tree exceeds ~44k UCFGs (java.lang.OutOfMemory:
-          # Java heap space on this 8 GB runner, failing the train). Scanner 6.0+
-          # reads JVM options from SONAR_SCANNER_JAVA_OPTS, not SONAR_SCANNER_OPTS;
-          # 4 GB matches the PR tier and leaves room for the rest of the runner.
-          SONAR_SCANNER_JAVA_OPTS: "-Xmx4g"
+          # Java heap space on this 8 GB runner, failing the train).
+          # sonar-scanner-cli 8.1.0.6389's bin/sonar-scanner passes
+          # SONAR_SCANNER_OPTS (not SONAR_SCANNER_JAVA_OPTS) to the JVM; 4 GB
+          # matches the PR tier and leaves room for the rest of the runner.
+          SONAR_SCANNER_OPTS: "-Xmx4g"
           # MAIN-branch analysis. ci.yml lost its push trigger in the fast-tier
           # cut, and nothing dispatches this workflow with `ref: main`
           # automatically (the merge queue dispatches ci.yml on main and calls

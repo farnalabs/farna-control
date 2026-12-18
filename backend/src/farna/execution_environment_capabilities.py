@@ -37,17 +37,17 @@ _OPTIONAL_CAPABILITY_METHODS: tuple[tuple[str, str], ...] = (
 )
 
 #: Provider class -> canonical egress-tier sources. The tier a profile
-#: dispatches on is read from the runtime-provider
-#: classes THEMSELVES (provider_id + provider_aliases) rather than restated here,
-#: so a new provider alias cannot drift from the class/tier it maps to. Shared
-#: by the runtime-provider hub helpers and run-mint capability derivation.
+#: dispatches on is read from the runtime-provider classes THEMSELVES
+#: (provider_id + provider_aliases) rather than restated here, so a new
+#: provider alias cannot drift from the class/tier it maps to. Shared by the
+#: runtime-provider hub helpers and run-mint capability derivation.
 _PROVIDER_TIER_SOURCES: tuple[tuple[str, str, str], ...] = (
     ("farna.core.runtime_provider.e2b", "E2BRuntimeProvider", "e2b"),
     ("farna.core.runtime_provider.docker", "DockerRuntimeProvider", "docker"),
     ("farna.core.runtime_provider.local", "LocalRuntimeProvider", "local"),
-    # FAR-1051: without this entry a ``kubernetes`` (or its ``k8s`` alias)
-    # profile falls through to the raw provider_type as the tier, so the alias
-    # reads as an unknown tier and a supported profile refuses.
+    # Without this entry a ``kubernetes`` (or its ``k8s`` alias) profile falls
+    # through to the raw provider_type as the tier, so the alias reads as an
+    # unknown tier and a supported profile refuses.
     ("farna.core.runtime_provider.k8s", "KubernetesRuntimeProvider", "kubernetes"),
 )
 

@@ -23,7 +23,10 @@ from farna.core.runtime_provider.docker_endpoint import (
     docker_endpoint_unusable_reason,
     resolve_docker_host,
 )
-from farna.execution_environment_capabilities import provider_source_for_type
+from farna.execution_environment_capabilities import (
+    provider_source_for_type,
+    runtime_provider_class_for_type,
+)
 from farna.util import WorkspaceNetworkValidationError, validate_workspace_network
 
 _log = logging.getLogger(__name__)
@@ -246,15 +249,6 @@ _PROVIDER_ENV_VARS: dict[str, str] = {
 def env_var_for_provider_type(provider_type: str) -> str | None:
     """Return the env var that registers ``provider_type``, if one is documented."""
     return _PROVIDER_ENV_VARS.get(provider_type.strip().lower())
-
-
-# Provider class -> canonical egress-tier sources live in the neutral
-# execution_environment_capabilities leaf so the hub and run-mint capability
-# derivation read one provider_type topology (FAR-1065 / FAR-1085, FAR-1051).
-def runtime_provider_class_for_type(provider_type: str | None) -> type[Any] | None:
-    """Return the concrete runtime-provider class for a profile ``provider_type``."""
-    resolved = provider_source_for_type(provider_type)
-    return resolved[0] if resolved is not None else None
 
 
 def egress_tier_for_provider_type(provider_type: str) -> str | None:
