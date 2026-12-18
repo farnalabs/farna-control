@@ -30,6 +30,10 @@ EXECUTION_ENVIRONMENT_SLOT_REQUIREMENT = SlotRequirement(
 
 REQUIRED_INSTALLATION_SLOTS: tuple[SlotRequirement, ...] = (EXECUTION_ENVIRONMENT_SLOT_REQUIREMENT,)
 
+#: The default-route execution-environment provider for a pipeline/snapshot
+#: with no bound environment profile (the pre-FAR-1558 legacy E2B route).
+DEFAULT_EXECUTION_ENVIRONMENT_PROVIDER = "e2b"
+
 
 def select_execution_environment_provider(
     profile: Any | None,
@@ -40,10 +44,15 @@ def select_execution_environment_provider(
     """Select the execution-environment provider binding for *profile*.
 
     Selection is owned by the composition root: this is the only production
-    function that calls ``RuntimeProviderHub.resolve``. A profile with no
-    resolvable provider binding fails closed at mint with
-    :class:`UnboundSlotError` naming the unbound required slot and requirement,
-    preserving the hub's own configuration remediation as the cause.
+    function that calls ``RuntimeProviderHub.resolve``. A missing profile
+    (``None``) resolves the default route via
+    :func:`select_default_execution_environment_provider` (the hub's
+    registered ``e2b`` provider — the same rule the legacy dispatch path
+    applies), never an unconditional refusal. A profile with no resolvable
+    provider binding, or a default route with no registered provider, fails
+    closed at mint with :class:`UnboundSlotError` naming the unbound required
+    slot and requirement, preserving the hub's own configuration remediation
+    as the cause.
 
     ``unbound_error_types`` is the caller-supplied configuration-error family
     (``ProviderNotConfiguredError`` and its subclasses) so this module stays
@@ -51,10 +60,7 @@ def select_execution_environment_provider(
     propagate unchanged.
     """
     if profile is None:
-        raise UnboundSlotError(
-            EXECUTION_ENVIRONMENT_SLOT_REQUIREMENT,
-            cause="no execution-environment binding profile is selected",
-        )
+        return select_default_execution_environment_provider(hub)
     try:
         return hub.resolve(profile)
     except unbound_error_types as exc:
@@ -64,6 +70,29 @@ def select_execution_environment_provider(
 def select_registered_execution_environment_provider(hub: Any, provider_name: str) -> Any | None:
     """Return a provider registered on *hub* by name, if any (legacy E2B route)."""
     return hub.get(provider_name)
+
+
+def select_default_execution_environment_provider(hub: Any) -> Any:
+    """Select the default-route provider for a profile-less pipeline/snapshot.
+
+    The default route is the hub's registered ``e2b`` provider — the same
+    registered-e2b lookup the legacy dispatch path performs when a profile
+    declares no provider type. Fails closed with :class:`UnboundSlotError`
+    naming the unbound required slot and requirement when that provider is
+    not configured on *hub* (no ``FARNA_CONTROL_E2B_API_KEY`` / hub build
+    failure); it never falls back to another registered provider such as
+    ``local``.
+    """
+    provider = select_registered_execution_environment_provider(
+        hub,
+        DEFAULT_EXECUTION_ENVIRONMENT_PROVIDER,
+    )
+    if provider is None:
+        raise UnboundSlotError(
+            EXECUTION_ENVIRONMENT_SLOT_REQUIREMENT,
+            cause=(f"no execution-environment binding profile is selected and the default '{DEFAULT_EXECUTION_ENVIRONMENT_PROVIDER}' execution-environment provider is not configured (set FARNA_CONTROL_E2B_API_KEY and restart)"),
+        )
+    return provider
 
 
 def is_runtime_provider_registered(hub: Any, provider_name: str) -> bool:
