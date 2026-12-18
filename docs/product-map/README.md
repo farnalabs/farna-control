@@ -1534,6 +1534,7 @@ Behavior-tracker entries in this directory. Infra-only surfaces (no UI route in
 - [feat-core-egress-broker](core/egress-broker.md) => PRD 7.7
 - [feat-core-reference-stack-boundary](core/reference-stack-boundary.md) => PRD N/A
 - [feat-core-conformance-kit](core/conformance-kit.md) => PRD N/A
+- [feat-core-ci-cell-matrix](core/ci-cell-matrix.md) => PRD N/A
 
 ### Environments
 - [feat-environments](environments/environments.md) => PRD N/A
