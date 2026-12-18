@@ -65,24 +65,24 @@ release must deliberately lift the hard-disable before a non-disabled tier can t
       denied without execution. Navigation and browser-driving tools (such as `get_manifest`
       or `click`) remain unavailable at every tier and fail fast with an SSE `event: error`
       frame on the HTTP 200 stream instead of executing
-      <!-- behaviour: assistant-04 | tests: backend/tests/unit/api/test_assistant_routes.py::test_stream_tool_events_rejects_get_manifest_tool_call, backend/tests/unit/api/test_assistant_routes.py::test_stream_tool_events_rejects_ui_driving_tool_call, backend/tests/unit/api/test_assistant_routes.py::test_get_all_tool_definitions_returns_only_mcp_tools -->
+      <!-- behaviour: assistant-04 | tests: backend/tests/unit/api/test_assistant_routes.py::test_stream_tool_events_rejects_get_manifest_tool_call, backend/tests/unit/api/test_assistant_routes.py::test_stream_tool_events_rejects_ui_driving_tool_call, backend/tests/unit/api/test_assistant_routes.py::test_get_all_tool_definitions_returns_only_mcp_tools, backend/tests/unit/api/test_assistant_feature_gate.py::test_capability_chat_gate_denies_with_feature_required_when_tier_disabled, backend/tests/unit/api/test_assistant_feature_gate.py::test_build_stream_tools_param_below_ui_read_omits_navigation_and_mcp, backend/tests/unit/api/test_assistant_feature_gate.py::test_build_stream_system_prompt_ignores_page_context_below_ui_read, backend/tests/unit/api/test_assistant_feature_gate.py::test_stream_tool_events_denies_navigation_and_mcp_below_tiers -->
 - [x] Admin config: `GET/PUT /api/v1/admin/assistant/config` reads and updates the
       assistant's provider/model/prompt/access settings, including the optional organisation-scoped
       `model_backend_id`; `GET /available-providers` lists selectable providers
-      <!-- behaviour: assistant-05 | tests: none -->
+      <!-- behaviour: assistant-05 | tests: backend/tests/unit/api/test_admin_assistant_routes.py::test_update_config_persists_valid_model_backend_id, backend/tests/unit/api/test_admin_assistant_routes.py::test_update_config_rejects_model_backend_from_another_org -->
 - [x] System-wide capability policy: `GET/PUT
-       /api/v1/admin/feature-flags/assistant-capability` exposes the four tiers
-       (`disabled`, `chat_only`, `ui_read`, `full`) and their derived capabilities. A system
-       administrator controls the tier from the Features page; the stored policy defaults to
-       `disabled`, and the Alpha hard-disable forces the effective tier to `disabled` and
-       rejects attempts to select a non-disabled tier until a future release deliberately
-       lifts that hard-disable. Organisation feature overrides and licence entitlements do
-       not enable the assistant
-       <!-- behaviour: assistant-13 | tests: none -->
- - [x] Capability endpoint: authenticated clients can call `GET
-       /api/v1/me/assistant/capabilities` even when the assistant is disabled. It returns the
-       effective tier, capability list, and `ui_read` / `edits` booleans for client gating
-       <!-- behaviour: assistant-14 | tests: none -->
+      /api/v1/admin/feature-flags/assistant-capability` exposes the four tiers
+      (`disabled`, `chat_only`, `ui_read`, `full`) and their derived capabilities. A system
+      administrator controls the tier from the Features page; the stored policy defaults to
+      `disabled`, and the Alpha hard-disable forces the effective tier to `disabled` and
+      rejects attempts to select a non-disabled tier until a future release deliberately
+      lifts that hard-disable. Organisation feature overrides and licence entitlements do
+      not enable the assistant
+      <!-- behaviour: assistant-13 | tests: backend/tests/unit/api/test_admin_feature_flags.py::test_get_returns_stored_effective_hard_disabled_and_catalogue, backend/tests/unit/api/test_admin_feature_flags.py::test_get_defaults_to_disabled_when_no_policy_stored, backend/tests/unit/api/test_admin_feature_flags.py::test_put_rejects_non_disabled_tier_while_hard_disabled, backend/tests/unit/api/test_admin_feature_flags.py::test_put_allows_tier_after_hard_disable_lifted, backend/tests/unit/api/test_admin_feature_flags.py::test_get_requires_system_admin, backend/tests/unit/api/test_assistant_feature_gate.py::test_org_override_does_not_enable_the_assistant, frontend/src/__tests__/AdminFeaturesView.spec.ts::shows the assistant access card with tiers and a hard-disabled note for system admins, frontend/src/__tests__/AdminFeaturesView.spec.ts::saves the chosen capability tier and applies the response -->
+- [x] Capability endpoint: authenticated clients can call `GET
+      /api/v1/me/assistant/capabilities` even when the assistant is disabled. It returns the
+      effective tier, capability list, and `ui_read` / `edits` booleans for client gating
+      <!-- behaviour: assistant-14 | tests: backend/tests/unit/api/test_assistant_feature_gate.py::test_capabilities_endpoint_is_reachable_when_the_assistant_is_disabled, backend/tests/unit/api/test_assistant_feature_gate.py::test_capabilities_endpoint_reports_the_reported_tier -->
 - [x] Admin skills CRUD (`GET/POST /api/v1/admin/assistant/skills`,
       `PUT/DELETE /api/v1/admin/assistant/skills/{skill_id}`): org-level
       reusable skills named `org:...`. Users manage their OWN skills through
