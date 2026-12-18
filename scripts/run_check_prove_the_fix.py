@@ -282,6 +282,9 @@ _JS_REGEX_PREFIX_KEYWORDS = frozenset(
         "break",
         "continue",
         "debugger",
+        "export",
+        "default",
+        "extends",
     }
 )
 
@@ -426,7 +429,8 @@ class _JavaScriptScanner:
             return _SCAN_CONTINUE
         comment_end = _comment_end(self.source, self.index)
         if comment_end is not None:
-            self.output.extend(ch for ch in self.source[self.index : comment_end] if ch == "\n")
+            comment = self.source[self.index : comment_end]
+            self.output.append(" " + "\n" * comment.count("\n"))
             self.index = comment_end
             return _SCAN_CONTINUE
         return self._consume_token(char)
@@ -451,6 +455,12 @@ class _JavaScriptScanner:
             self.output.append(self.source[self.index : self.index + 2])
             self.index += 2
             self.state = self.state is not False
+            self.pending_control = False
+            return _SCAN_CONTINUE
+        if self.source.startswith("...", self.index):
+            self.output.append("...")
+            self.index += 3
+            self.state = True
             self.pending_control = False
             return _SCAN_CONTINUE
         if _is_js_word_char(char):

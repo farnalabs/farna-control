@@ -1005,6 +1005,56 @@ def test_a_regex_after_a_control_condition_is_not_swallowed():
     assert _module.executable_change(base, head, ".ts") is True
 
 
+def test_a_regex_after_export_default_is_not_swallowed():
+    """A regex literal after ``export default`` stays executable data."""
+    base = "export default /[//]old/\n"
+    head = "export default /[//]new/\n"
+    assert _module.executable_change(base, head, ".js") is True
+    base = "export default /[/*]old/\n"
+    head = "export default /[/*]new/\n"
+    assert _module.executable_change(base, head, ".js") is True
+
+
+def test_a_regex_after_a_spread_is_not_swallowed():
+    """A regex literal after spread ``...`` stays executable data."""
+    base = "const xs = [.../[//]old/]\n"
+    head = "const xs = [.../[//]new/]\n"
+    assert _module.executable_change(base, head, ".js") is True
+    base = "const xs = [.../[/*]old/]\n"
+    head = "const xs = [.../[/*]new/]\n"
+    assert _module.executable_change(base, head, ".js") is True
+
+
+def test_a_regex_after_extends_is_not_swallowed():
+    """A regex literal after ``extends`` stays executable data."""
+    base = "class A extends /[//]old/ {}\n"
+    head = "class A extends /[//]new/ {}\n"
+    assert _module.executable_change(base, head, ".js") is True
+    base = "class A extends /[/*]old/ {}\n"
+    head = "class A extends /[/*]new/ {}\n"
+    assert _module.executable_change(base, head, ".js") is True
+
+
+def test_a_regex_after_export_default_in_a_vue_script_is_not_swallowed():
+    """A regex literal inside a Vue ``<script>`` stays executable data."""
+    base = "<script>export default /[//]old/</script>"
+    head = "<script>export default /[//]new/</script>"
+    assert _module.executable_change(base, head, ".vue") is True
+    base = "<script>export default /[/*]old/</script>"
+    head = "<script>export default /[/*]new/</script>"
+    assert _module.executable_change(base, head, ".vue") is True
+
+
+def test_a_block_comment_does_not_merge_adjacent_tokens():
+    """A block comment separates tokens instead of concatenating them."""
+    base = "function f(){return/*c*/value}\n"
+    head = "function f(){returnvalue}\n"
+    assert _module.executable_change(base, head, ".js") is True
+    base = "if (a) {} else/*c*/if (b) {}\n"
+    head = "if (a) {} elseif (b) {}\n"
+    assert _module.executable_change(base, head, ".js") is True
+
+
 def test_nested_template_literal_changes_are_executable():
     """``//`` and ``/*`` inside nested template literals stay executable data."""
     base = "const u = `${useTls ? `https://old.example` : `http://old.example`}`\n"
