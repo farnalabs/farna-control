@@ -10,7 +10,6 @@ from __future__ import annotations
 import re
 from collections.abc import Mapping
 from dataclasses import dataclass, field
-from enum import StrEnum
 from typing import Any
 
 from farna.binding_slots import (
@@ -18,6 +17,8 @@ from farna.binding_slots import (
     BINDING_SNAPSHOT_SCHEMA_VERSION,
     BINDING_SNAPSHOT_SLOT_VALUES,
 )
+from farna.capability_delta import CapabilityDelta
+from farna.provenance_classes import ProvenanceClass
 
 DIGEST_PATTERN = r"^sha256:[0-9a-f]{64}$"
 _DIGEST_RE = re.compile(DIGEST_PATTERN)
@@ -71,13 +72,7 @@ class BindingSnapshotMintRefusedError(BindingSnapshotError):
     code = "binding.snapshot_mint_refused"
 
 
-class SnapshotProvenanceClass(StrEnum):
-    """Closed per-field provenance classes for the snapshot contract."""
-
-    OBSERVED = "observed"
-    DERIVED = "derived"
-    REPORTED = "reported"
-    UNAVAILABLE = "unavailable"
+SnapshotProvenanceClass = ProvenanceClass
 
 
 @dataclass(frozen=True, slots=True)
@@ -137,63 +132,7 @@ class SnapshotProvenance:
         )
 
 
-@dataclass(frozen=True, slots=True)
-class CapabilityDeltaRecord:
-    """Named capability delta recorded in a slot snapshot."""
-
-    port: str
-    contract_version: str
-    adapter_identifier: str
-    adapter_version: str
-    capability: str
-    required: bool
-    reason: str
-    effect: str
-    reference: str
-
-    def __post_init__(self) -> None:
-        for name in (
-            "port",
-            "contract_version",
-            "adapter_identifier",
-            "adapter_version",
-            "capability",
-            "reason",
-            "effect",
-            "reference",
-        ):
-            value = getattr(self, name)
-            if not isinstance(value, str) or not value.strip():
-                raise BindingSnapshotValidationError(f"Capability delta field '{name}' must be a non-empty string.")
-
-    def to_dict(self) -> dict[str, Any]:
-        return {
-            "port": self.port,
-            "contract_version": self.contract_version,
-            "adapter_identifier": self.adapter_identifier,
-            "adapter_version": self.adapter_version,
-            "capability": self.capability,
-            "required": self.required,
-            "reason": self.reason,
-            "effect": self.effect,
-            "reference": self.reference,
-        }
-
-    @classmethod
-    def from_dict(cls, payload: Mapping[str, Any]) -> CapabilityDeltaRecord:
-        if not isinstance(payload, Mapping):
-            raise BindingSnapshotValidationError("Capability delta payload must be a mapping.")
-        return cls(
-            port=str(payload.get("port", "")),
-            contract_version=str(payload.get("contract_version", "")),
-            adapter_identifier=str(payload.get("adapter_identifier", "")),
-            adapter_version=str(payload.get("adapter_version", "")),
-            capability=str(payload.get("capability", "")),
-            required=bool(payload.get("required", False)),
-            reason=str(payload.get("reason", "")),
-            effect=str(payload.get("effect", "")),
-            reference=str(payload.get("reference", "")),
-        )
+CapabilityDeltaRecord = CapabilityDelta
 
 
 @dataclass(frozen=True, slots=True)
@@ -298,7 +237,7 @@ class SlotBindingSnapshot:
             "adapter_digest": self.adapter_digest,
             "manifest_digest": self.manifest_digest,
             "resolved_capabilities": list(self.resolved_capabilities),
-            "capability_deltas": [delta.to_dict() for delta in self.capability_deltas],
+            "capability_deltas": [delta.model_dump(mode="json") for delta in self.capability_deltas],
             "model_requested_classes": list(self.model_requested_classes),
             "model_requested_identities": list(self.model_requested_identities),
             "model_served_identities": list(self.model_served_identities),
@@ -320,7 +259,7 @@ class SlotBindingSnapshot:
             adapter_digest=str(row.adapter_digest),
             manifest_digest=str(row.manifest_digest),
             resolved_capabilities=tuple(str(value) for value in (row.resolved_capabilities or [])),
-            capability_deltas=tuple(CapabilityDeltaRecord.from_dict(entry) for entry in deltas_payload),
+            capability_deltas=tuple(CapabilityDeltaRecord.model_validate(entry) for entry in deltas_payload),
             model_requested_classes=_string_tuple(row.model_requested_classes),
             model_requested_identities=_string_tuple(row.model_requested_identities),
             model_served_identities=_string_tuple(row.model_served_identities),

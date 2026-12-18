@@ -85,7 +85,6 @@
     "get /api/v1/admin/pipelines/{pipeline_id}/snapshot-lock",
     "get /api/v1/admin/queues/metrics",
     "get /api/v1/admin/rate-limits",
-    "get /api/v1/admin/rotation/status",
     "get /api/v1/admin/runtime-config",
     "get /api/v1/admin/sso/presets",
     "get /api/v1/admin/sso/providers",

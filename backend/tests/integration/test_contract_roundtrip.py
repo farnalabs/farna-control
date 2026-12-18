@@ -464,6 +464,14 @@ CONTRACT_SAMPLED_ROUTES: tuple[dict[str, str], ...] = (
         "operation_id": "revoke_api_key_endpoint_api_v1_api_keys__key_id__delete",
     },
     {
+        # FAR-3418 added the privileged rotation permission to the status route.
+        # A live call requires the system-admin permission setup, so pin its
+        # response wire shape deterministically.
+        "path": "/api/v1/admin/rotation/status",
+        "method": "get",
+        "operation_id": "rotation_status_api_v1_admin_rotation_status_get",
+    },
+    {
         "path": "/api/v1/lifecycle-maps/{lifecycle_map_id}/journeys/self-report",
         "method": "post",
         "operation_id": "self_report_journeys_endpoint_api_v1_lifecycle_maps__lifecycle_map_id__journeys_self_report_post",
@@ -1259,6 +1267,12 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
         "tier": "team",
         "features": ["team"],
         "org_id": "00000000-0000-0000-0000-000000000001",
+    },
+    # FAR-3418 added the privileged rotation permission to ``rotation_status``;
+    # its 200 body is ``RotationStatusResponse``. Pinned deterministically here.
+    "/api/v1/admin/rotation/status": {
+        "rotation_in_progress": False,
+        "last_rotation_result": None,
     },
     # FAR-3149 ``set_deployment_drain`` returns an inline ``{active}`` object;
     # the contract-only sample pins that shape.

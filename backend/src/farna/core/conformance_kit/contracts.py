@@ -15,12 +15,13 @@ from farna.core.capability_manifest import (
     port_contract,
 )
 from farna.ports import REFUSAL_MISSING_REQUIRED_CAPABILITY
+from farna.provenance_classes import PROVENANCE_CLASS_LABELS, ProvenanceClass
 
 KIT_CONTRACT_VERSION = CURRENT_KIT_CONTRACT_VERSION
 GOVERNANCE_ENVELOPE_SCHEMA = "farna.governance-envelope/1.0"
 GOVERNANCE_POLICY_DECISIONS = ("allow", "deny")
 GOVERNANCE_AUDIT_EVENTS = ("audit.event.recorded", "audit.policy_decision.recorded")
-GOVERNANCE_PROVENANCE_LABELS = ("observed", "derived", "reported", "unavailable")
+GOVERNANCE_PROVENANCE_LABELS = PROVENANCE_CLASS_LABELS
 GOVERNANCE_REDACTION_MARKERS = ("redacted", "tombstone")
 MISSING_REQUIRED_CAPABILITY_ERROR_CODE = REFUSAL_MISSING_REQUIRED_CAPABILITY
 
@@ -38,15 +39,6 @@ class KitComponent(StrEnum):
 
 
 KIT_COMPONENTS: tuple[KitComponent, ...] = tuple(KitComponent)
-
-
-class ProvenanceClass(StrEnum):
-    """Closed provenance classes; a field's class never collapses to another."""
-
-    OBSERVED = "observed"
-    DERIVED = "derived"
-    REPORTED = "reported"
-    UNAVAILABLE = "unavailable"
 
 
 class FaultScenario(StrEnum):

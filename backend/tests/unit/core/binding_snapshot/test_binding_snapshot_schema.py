@@ -405,7 +405,7 @@ def test_capability_delta_record_round_trip() -> None:
         effect="No live log tail.",
         reference="snapshot:execution_environment",
     )
-    assert CapabilityDeltaRecord.from_dict(delta.to_dict()) == delta
+    assert CapabilityDeltaRecord.model_validate(delta.model_dump(mode="json")) == delta
 
 
 def test_complete_slot_set_rejects_missing_and_duplicate_slots() -> None:
