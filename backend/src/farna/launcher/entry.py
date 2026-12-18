@@ -444,7 +444,15 @@ def _assert_upgrade_marker_allows_start(data_dir: Path, *, recover: bool = True,
         return
     if "state" not in marker and "fallback_used" not in marker:
         return
-    state = marker.get("state", UPGRADE_MARKER_INTENT)
+    state = marker.get("state")
+    known_states = {
+        UPGRADE_MARKER_INTENT,
+        UPGRADE_MARKER_COMMITTED,
+        UPGRADE_MARKER_FALLBACK,
+        UPGRADE_MARKER_ACKNOWLEDGED,
+    }
+    if not isinstance(state, str) or state not in known_states:
+        raise BootError(f"upgrade recovery marker {marker_path} has invalid state {state!r}; refusing start. Repair or remove the corrupt marker after review.")
     if state in {UPGRADE_MARKER_COMMITTED, UPGRADE_MARKER_ACKNOWLEDGED}:
         return
     if os.environ.get("FARNA_CONTROL_ORCHESTRATOR", "").lower() in {"1", "true", "yes"}:

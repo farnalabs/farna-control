@@ -770,21 +770,34 @@ run_pre_upgrade_dump() {
 
 # verify_existing_upgrade_snapshot — the --skip-backup acceptance check.
 #
-# --skip-backup skips the DUMP, not the recovery point: the existing snapshot
-# must be intact AND record the LIVE database's current schema revision(s).
-# Runs the installed bundle's own shared helper (never an mtime guess) inside
-# the old bundle's environment (its venv interpreter and site-packages when
-# present, else the bundled runtime). Prints the verified snapshot path and
-# returns 0 only when `_require_existing_snapshot` accepts it; any other
-# outcome returns the helper's non-zero status with its stderr left visible.
+# --skip-backup skips the DUMP, not the recovery point. It is the installer's
+# stopped-stack second pass, so the bundled Postgres is NOT running and cannot
+# be probed: the existing snapshot must be intact AND record the INCUMBENT
+# installation's migration-tree head(s) — the schema state this installation is
+# at, which the helper resolves without a database connection. Runs the
+# installed bundle's own shared helper (never an mtime guess) inside the old
+# bundle's environment (its venv interpreter and site-packages when present,
+# else the bundled runtime), with the same module-selection/die handling as
+# run_pre_upgrade_dump. Prints the verified snapshot path and returns 0 only
+# when `_require_existing_snapshot` accepts it; any other outcome returns the
+# helper's non-zero status with its stderr left visible.
 verify_existing_upgrade_snapshot() {
   local old_root="${INSTALL_ROOT}/current"
   local py="${old_root}/runtime/bin/python3"
+  local module
   local helper_pythonpath="${old_root}/backend/src"
   local site_dir
+  if [[ -f "${old_root}/backend/src/farna/launcher/upgrade.py" ]]; then
+    module="farna.launcher.upgrade"
+  elif [[ -f "${old_root}/backend/src/modulo/launcher/upgrade.py" ]]; then
+    die "cannot verify the existing pre-upgrade snapshot: the installed bundle ships the upgrade helper under the pre-rebrand 'modulo' package, whose env contract predates the rename: it reads the old bundled-bin-dir variable, which this installer does not set (it sets only FARNA_CONTROL_BUNDLED_BIN_DIR). Upgrade from a bundle that ships backend/src/farna/launcher/upgrade.py"
+  else
+    die "cannot verify the existing pre-upgrade snapshot: the installed bundle predates the launcher upgrade helper (looked for backend/src/farna/launcher/upgrade.py)"
+  fi
   if [[ -x "${old_root}/backend/.venv/bin/python3" ]]; then
     py="${old_root}/backend/.venv/bin/python3"
   fi
+  [[ -x "${py}" ]] || die "cannot verify the existing pre-upgrade snapshot: no bundled runtime at ${py}"
   for site_dir in "${old_root}/backend/.venv/lib/python"*/site-packages \
       "${old_root}/runtime/python/Lib/site-packages"; do
     [[ -d "${site_dir}" ]] || continue
@@ -794,8 +807,8 @@ verify_existing_upgrade_snapshot() {
     helper_pythonpath="${helper_pythonpath}:${PYTHONPATH}"
   fi
   PYTHONPATH="${helper_pythonpath}" "${py}" -c \
-    'import sys; from pathlib import Path; from farna.launcher.upgrade import _require_existing_snapshot, live_database_revisions; data_dir = Path(sys.argv[1]); print(_require_existing_snapshot(data_dir, current_heads=live_database_revisions(data_dir)))' \
-    "${DATA_DIR}"
+    'import importlib, sys; from pathlib import Path; upgrade = importlib.import_module(sys.argv[1]); data_dir = Path(sys.argv[2]); print(upgrade._require_existing_snapshot(data_dir, current_heads=upgrade._alembic_heads()))' \
+    "${module}" "${DATA_DIR}"
 }
 
 resolve_latest_tag() {

@@ -661,6 +661,32 @@ def test_upgrade_marker_gate_allows_absent_legacy_and_terminal_markers(tmp_path:
     _assert_upgrade_marker_allows_start(data_dir)
 
 
+@pytest.mark.parametrize("state", ["bogus", "", None, 1])
+def test_upgrade_marker_gate_refuses_unknown_or_non_string_state(tmp_path: Path, state: object) -> None:
+    install_root, data_dir, marker, _previous = _seed_upgrade_marker(tmp_path)
+    payload = json.loads(marker.read_text(encoding="utf-8"))
+    payload["state"] = state
+    marker.write_text(json.dumps(payload), encoding="utf-8")
+
+    with pytest.raises(BootError, match="invalid state"):
+        _assert_upgrade_marker_allows_start(data_dir)
+
+    assert (install_root / "current").resolve() == (install_root / "versions" / "2.0.0").resolve()
+    assert json.loads(marker.read_text(encoding="utf-8"))["state"] == state
+
+
+def test_upgrade_marker_gate_refuses_marker_missing_state_but_carrying_fallback_flag(tmp_path: Path) -> None:
+    install_root, data_dir, marker, _previous = _seed_upgrade_marker(tmp_path)
+    payload = json.loads(marker.read_text(encoding="utf-8"))
+    payload.pop("state")
+    marker.write_text(json.dumps(payload), encoding="utf-8")
+
+    with pytest.raises(BootError, match="invalid state"):
+        _assert_upgrade_marker_allows_start(data_dir)
+
+    assert (install_root / "current").resolve() == (install_root / "versions" / "2.0.0").resolve()
+
+
 def test_upgrade_marker_gate_refuses_missing_previous_release_info(tmp_path: Path) -> None:
     data_dir = tmp_path / "data"
     data_dir.mkdir()

@@ -367,7 +367,10 @@ def start(ctx: click.Context, data_dir: Path | None, detach: bool, clear_degrade
     if check_upgrade_marker:
         from farna.launcher.entry import _assert_upgrade_marker_allows_start
 
-        _assert_upgrade_marker_allows_start(resolved_dir, recover=False)
+        try:
+            _assert_upgrade_marker_allows_start(resolved_dir, recover=False)
+        except (RuntimeError, OSError) as exc:
+            raise click.ClickException(str(exc)) from exc
         ctx.exit(0)
     if _data_dir_has_install_state(resolved_dir) and not launcher_is_running(resolved_dir):
         held = system_port_held()
@@ -943,7 +946,10 @@ def acknowledge_upgrade_failure_cmd(data_dir: Path | None) -> None:
     _scrub_for_launcher_command()
     from farna.launcher import upgrade as upgrade_module
 
-    path = upgrade_module.acknowledge_upgrade_failure(_resolve_data_dir(data_dir))
+    try:
+        path = upgrade_module.acknowledge_upgrade_failure(_resolve_data_dir(data_dir))
+    except (RuntimeError, OSError) as exc:
+        raise click.ClickException(str(exc)) from exc
     click.echo(f"upgrade failure acknowledged ({path}) — `farna-control start` can resume")
 
 
