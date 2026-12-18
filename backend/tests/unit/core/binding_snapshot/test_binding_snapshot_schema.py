@@ -654,6 +654,7 @@ def test_execution_environment_capabilities_parity_across_provider_types(provide
         build_execution_environment_manifest,
     )
     from farna.execution_environment_capabilities import (
+        EXECUTION_ENVIRONMENT_REQUIRED_CAPABILITIES,
         declared_optional_capabilities_for_provider_class,
         execution_environment_capabilities_for_provider_class,
         execution_environment_capabilities_for_provider_type,
@@ -669,6 +670,7 @@ def test_execution_environment_capabilities_parity_across_provider_types(provide
         object.__new__(provider_cls),
         adapter_identity=provider_type,
     )
+    assert manifest.required_capabilities == tuple(sorted(EXECUTION_ENVIRONMENT_REQUIRED_CAPABILITIES))
     assert manifest.optional_capabilities == declared_optional_capabilities_for_provider_class(provider_cls)
     expected = frozenset(execution_environment_capabilities_for_provider_class(provider_cls))
     assert manifest.supported_capabilities == expected

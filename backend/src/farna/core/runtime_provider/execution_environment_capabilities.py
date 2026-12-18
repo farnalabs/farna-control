@@ -13,6 +13,7 @@ from typing import Any
 
 from farna.core.runtime_provider import RuntimeProvider
 from farna.execution_environment_capabilities import (
+    EXECUTION_ENVIRONMENT_REQUIRED_CAPABILITIES,
     declared_optional_capabilities_for_provider_class,
     provider_identity_for_class,
 )
@@ -32,15 +33,7 @@ EXECUTION_ENVIRONMENT_CONTRACT_VERSION = "1.0"
 
 _WORKING_BASE_METHODS: frozenset[str] = frozenset({"read_file", "write_file", "list_files", "get_info"})
 
-_PORT_CONTRACT_BASELINE: frozenset[str] = frozenset(
-    {
-        CAPABILITY_WORKSPACE_CREATE,
-        CAPABILITY_WORKSPACE_EXEC,
-        CAPABILITY_WORKSPACE_FILE_READ,
-        CAPABILITY_WORKSPACE_FILE_WRITE,
-        CAPABILITY_WORKSPACE_TEARDOWN,
-    },
-)
+_PORT_CONTRACT_BASELINE: frozenset[str] = EXECUTION_ENVIRONMENT_REQUIRED_CAPABILITIES
 
 _CAPABILITY_METHODS: dict[str, tuple[str, ...]] = {
     CAPABILITY_WORKSPACE_CREATE: ("create_workspace",),
