@@ -85,12 +85,16 @@ def _decision_for_failing_backend(tmp_path: Path) -> dict[str, Any]:
     return triage.decide_preflight(plan, evidence, {"backend": "1", "frontend": ""})
 
 
-def test_selection_planning_splits_sides_and_drops_unsafe_entries() -> None:
+def test_selection_planning_splits_sides_and_drops_unsafe_or_unrun_entries() -> None:
     raw = "\n".join(
         [
             "backend/tests/unit/test_a.py",
             "backend/tests/unit/test_a.py",
+            "backend/tests/integration/test_db.py",
+            "backend/tests/bdd/steps/test_auth.py",
+            "backend/tests/architecture/test_x.py",
             "frontend/src/__tests__/A.spec.ts",
+            "frontend/src/helpers/format.ts",
             "frontend/tests/e2e/flow.spec.ts",
             "../escape.py",
             "/abs/test_x.py",
@@ -103,10 +107,9 @@ def test_selection_planning_splits_sides_and_drops_unsafe_entries() -> None:
     assert plan["selected"] == [
         "backend/tests/unit/test_a.py",
         "frontend/src/__tests__/A.spec.ts",
-        "frontend/tests/e2e/flow.spec.ts",
     ]
     assert plan["backend"] == ["tests/unit/test_a.py"]
-    assert plan["frontend"] == ["src/__tests__/A.spec.ts", "tests/e2e/flow.spec.ts"]
+    assert plan["frontend"] == ["src/__tests__/A.spec.ts"]
 
 
 def test_selection_planning_caps_at_the_hard_ceiling() -> None:
@@ -124,6 +127,7 @@ def test_preflight_plan_uses_recorded_selection_and_invalidates_on_changed_input
         train_a,
         1_700_000_000,
         ["backend/tests/unit/test_a.py", "frontend/src/__tests__/A.spec.ts"],
+        ["backend-unit", "frontend"],
     )
     comments_path = tmp_path / "comments.json"
     comments = [{"body": record_body, "created_at": None}]
@@ -169,6 +173,83 @@ def test_preflight_plan_fails_open_when_comments_are_missing_or_unreadable(tmp_p
     assert not unreadable["selection"]
 
 
+@pytest.mark.parametrize(
+    ("files", "origin_jobs", "reason_fragment"),
+    [
+        (["backend/tests/unit/test_a.py"], ["integration"], "not reproduced"),
+        (["backend/tests/unit/test_a.py"], ["backend-unit", "bdd"], "not reproduced"),
+        (["backend/tests/unit/test_a.py"], ["frontend"], "backend unit tests but did not originate"),
+        (["frontend/src/__tests__/A.spec.ts"], ["backend-unit"], "frontend unit tests but did not originate"),
+        (["backend/tests/unit/test_a.py"], [], "no originating validation job"),
+    ],
+)
+def test_preflight_plan_falls_back_for_non_matching_origin_environments(
+    tmp_path: Path,
+    files: list[str],
+    origin_jobs: list[str],
+    reason_fragment: str,
+) -> None:
+    body = te.format_failure_record("a" * 64, "b" * 64, 1_700_000_000, files, origin_jobs)
+    current = tmp_path / "current.json"
+    current.write_text(json.dumps({"inputs_fingerprint": "c" * 64, "train_fingerprint": "d" * 64}), encoding="utf-8")
+    comments = tmp_path / "comments.json"
+    comments.write_text(json.dumps([{"body": body, "created_at": None}]), encoding="utf-8")
+
+    plan = fingerprint.preflight_plan(current_path=current, comments_path=comments)
+
+    assert plan["required"] is False
+    assert plan["selection"] == []
+    assert reason_fragment in plan["reason"]
+
+
+def test_preflight_plan_treats_a_legacy_originless_marker_as_not_preflightable(tmp_path: Path) -> None:
+    legacy = f"<!-- merge-train-failing-files:{'a' * 64}:{'b' * 64}:100:backend/tests/unit/test_a.py -->"
+    current = tmp_path / "current.json"
+    current.write_text(json.dumps({"inputs_fingerprint": "c" * 64}), encoding="utf-8")
+    comments = tmp_path / "comments.json"
+    comments.write_text(json.dumps([{"body": legacy, "created_at": None}]), encoding="utf-8")
+
+    plan = fingerprint.preflight_plan(current_path=current, comments_path=comments)
+
+    assert plan["required"] is False
+    assert plan["selection"] == []
+    assert "no originating validation job" in plan["reason"]
+
+
+def test_empty_selection_record_clears_an_older_selection(tmp_path: Path) -> None:
+    old_body = te.format_failure_record("a" * 64, "b" * 64, 1_000, ["backend/tests/unit/test_old.py"], ["backend-unit"])
+    clearing = te.format_failure_record("a" * 64, "b" * 64, 2_000, [], ["backend-unit"])
+    assert "merge-train-failing-files:" in clearing
+    assert te.latest_failing_selection([{"body": old_body}, {"body": clearing}]) is None
+
+    current = tmp_path / "current.json"
+    current.write_text(json.dumps({"inputs_fingerprint": "c" * 64}), encoding="utf-8")
+    comments = tmp_path / "comments.json"
+    comments.write_text(
+        json.dumps([{"body": old_body, "created_at": None}, {"body": clearing, "created_at": None}]),
+        encoding="utf-8",
+    )
+    plan = fingerprint.preflight_plan(current_path=current, comments_path=comments)
+
+    assert plan["required"] is False
+    assert plan["selection"] == []
+    assert "no recorded failing test selection" in plan["reason"]
+
+
+def test_preflight_environment_reason_validates_selection_and_origin_jobs() -> None:
+    assert te.selection_environment("scripts/not-a-selection.py") is None
+    assert "no valid target test selection" in te.preflight_environment_reason([], ["backend-unit"])
+    body = te.format_failure_record(
+        "a" * 64,
+        "b" * 64,
+        100,
+        ["backend/tests/unit/test_a.py"],
+        ["", "bad job", "backend-unit"],
+    )
+    assert "backend-unit" in body
+    assert "bad job" not in body
+
+
 def test_preflight_plan_reads_dict_wrapped_comments(tmp_path: Path) -> None:
     inputs_fp = "a" * 64
     record_body = te.format_failure_record(
@@ -176,6 +257,7 @@ def test_preflight_plan_reads_dict_wrapped_comments(tmp_path: Path) -> None:
         "b" * 64,
         1_700_000_000,
         ["backend/tests/unit/test_a.py"],
+        ["backend-unit"],
     )
     current = tmp_path / "current.json"
     current.write_text(json.dumps({"inputs_fingerprint": inputs_fp, "train_fingerprint": "b" * 64}), encoding="utf-8")
@@ -215,6 +297,7 @@ def test_failed_preflight_fast_fails_and_never_invents_pr_attribution(tmp_path: 
     assert attempt["failed_jobs"] == ["preflight"]
     assert attempt["unattributed_files"] == ["tests/unit/test_a.py"]
     assert attempt["failing_selection"] == ["backend/tests/unit/test_a.py"]
+    assert attempt["failing_origin_jobs"] == ["backend-unit"]
     assert "no PR attribution inferred" in attempt["reason"]
 
 
@@ -237,6 +320,19 @@ def test_failed_preflight_with_a_file_no_admitted_pr_touched_is_still_valid_evid
     assert attempt["notify"] == [7]
     assert attempt["unattributed_files"] == ["tests/unit/test_untouched_by_any_pr.py"]
     assert attempt["failing_selection"] == ["backend/tests/unit/test_untouched_by_any_pr.py"]
+
+
+def test_failed_frontend_preflight_records_frontend_origin(tmp_path: Path) -> None:
+    plan = _preflight_plan("frontend/src/__tests__/A.spec.ts")
+    evidence = tmp_path / "evidence"
+    _write_evidence(evidence, "preflight-frontend", [_test_entry("frontend/src/__tests__/A.spec.ts", "failed")])
+    decision = triage.decide_preflight(plan, evidence, {"frontend": "1"})
+
+    attempt = triage.decide_from_preflight(decision, [3])
+
+    assert attempt["reliable"] is True
+    assert attempt["failing_selection"] == ["frontend/src/__tests__/A.spec.ts"]
+    assert attempt["failing_origin_jobs"] == ["frontend"]
 
 
 def test_passed_preflight_never_replaces_full_validation(tmp_path: Path) -> None:
@@ -357,18 +453,20 @@ def test_full_validation_decision_records_unattributed_failing_file_in_the_selec
     assert decision["notify"] == [12]
     assert not decision["implicated"]
     assert decision["failing_selection"] == ["backend/tests/unit/test_untouched.py"]
+    assert decision["failing_origin_jobs"] == ["backend-unit"]
     assert "not touched by any admitted PR" in decision["reason"]
 
 
 def test_failure_record_and_preflight_markers_round_trip() -> None:
     inputs_fp = "a" * 64
     train_fp = "b" * 64
-    old_body = te.format_failure_record(inputs_fp, train_fp, 1_000, ["backend/tests/unit/test_old.py"])
+    old_body = te.format_failure_record(inputs_fp, train_fp, 1_000, ["backend/tests/unit/test_old.py"], ["backend-unit"])
     body = te.format_failure_record(
         inputs_fp,
         train_fp,
         2_000,
         ["backend/tests/unit/test_new.py", "frontend/src/__tests__/New.spec.ts", "../escape.py"],
+        ["backend-unit", "frontend-unit-parity"],
     )
     comments = [
         {"body": "ordinary comment", "created_at": None},
@@ -380,6 +478,7 @@ def test_failure_record_and_preflight_markers_round_trip() -> None:
     assert latest is not None
     assert latest["recorded_epoch"] == 2_000
     assert latest["files"] == ["backend/tests/unit/test_new.py", "frontend/src/__tests__/New.spec.ts"]
+    assert latest["origin_jobs"] == ["backend-unit", "frontend-unit-parity"]
 
     passed = te.format_preflight_record(inputs_fp, "passed", 2_100, reason="ok", failing_files=[])
     failed = te.format_preflight_record(inputs_fp, "failed", 2_200, reason="still failing", failing_files=["backend/tests/unit/test_new.py"])
@@ -577,6 +676,8 @@ def test_failure_and_preflight_record_clis_render_durable_comments(capsys: pytes
             "100",
             "--files",
             "tests/unit/test_a.py",
+            "--jobs",
+            "backend-unit",
         ]
     )
     assert failure_code == 0
@@ -584,6 +685,7 @@ def test_failure_and_preflight_record_clis_render_durable_comments(capsys: pytes
     assert "<!-- merge-train-failure-fingerprint:" in failure_out
     assert "<!-- merge-train-failing-files:" in failure_out
     assert "backend/tests/unit/test_a.py" in failure_out
+    assert ":backend-unit -->" in failure_out
 
     preflight_code = te.main(
         [
@@ -652,6 +754,7 @@ def test_workflow_triage_records_a_reliable_preflight_failure_and_fails_the_run(
     assert "exit 1" in run
     # The failure record is still written from the triage helper's reliable decision.
     assert '--files "$FAIL_SELECTION"' in run
+    assert '--jobs "$FAIL_ORIGIN_JOBS"' in run
 
     record_step = next(step for step in steps if step.get("name") == "Record the targeted preflight outcome")
     record_env = record_step.get("env") or {}

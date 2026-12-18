@@ -92,9 +92,22 @@ PARK_MARKER_RE = re.compile(r"<!--\s*merge-train-known-failing-park:([0-9a-f]{64
 
 #: Marker carried in the same durable failure-record comment as the failure
 #: fingerprint: the previously failing test selection a later candidate can be
-#: preflighted with. Removing the record comment removes the selection too.
+#: preflighted with, plus the validation job(s) that observed the failure (the
+#: environment provenance). Removing the record comment removes the selection
+#: too. An empty selection still emits this marker so a newer record clears an
+#: older selection instead of letting it survive.
 FAILING_FILES_MARKER_PREFIX = "<!-- merge-train-failing-files:"
-FAILING_FILES_MARKER_RE = re.compile(r"<!--\s*merge-train-failing-files:([0-9a-f]{64}):([0-9a-f]{64}):(\d+):([A-Za-z0-9._/\-,]*)\s*-->")
+FAILING_FILES_MARKER_RE = re.compile(r"<!--\s*merge-train-failing-files:([0-9a-f]{64}):([0-9a-f]{64}):(\d+):([A-Za-z0-9._/\-,]*)(?::([A-Za-z0-9._,\-]*))?\s*-->")
+_JOB_NAME_RE = re.compile(r"^[A-Za-z0-9._\-]+$")
+
+#: Validation jobs whose environment the bounded targeted preflight reproduces.
+#: Any failure originating in another job (integration, tier1b, bdd,
+#: backend-non-unit, ...) is never preflighted and falls back to full
+#: validation, because running its tests in the minimal preflight environment
+#: would turn a missing service into a misleading "reliable" test failure.
+BACKEND_UNIT_JOBS = frozenset({"backend-unit"})
+FRONTEND_UNIT_JOBS = frozenset({"frontend", "frontend-unit-parity"})
+PREFLIGHT_SUPPORTED_JOBS = BACKEND_UNIT_JOBS | FRONTEND_UNIT_JOBS
 
 #: Marker recording a targeted preflight outcome. It carries the composition's
 #: inputs fingerprint so a changed input invalidates a cached result.
@@ -102,9 +115,14 @@ PREFLIGHT_MARKER_PREFIX = "<!-- merge-train-preflight:"
 PREFLIGHT_MARKER_RE = re.compile(r"<!--\s*merge-train-preflight:([0-9a-f]{64}):(passed|failed):(\d+)\s*-->")
 
 #: The only repo-relative test paths a bounded targeted preflight may execute.
-#: Mirrors the diagnostic workflow's allowlist: backend pytest files under
-#: backend/tests and frontend vitest files under frontend/src or frontend/tests.
-TEST_SELECTION_RE = re.compile(r"^(?:backend/tests/[A-Za-z0-9._/\-]+\.py|frontend/(?:src|tests)/[A-Za-z0-9._/\-]+\.(?:ts|tsx|js|jsx))$")
+#: Only the suites the minimal preflight environment can actually run are
+#: allowed: backend unit tests (no Postgres/Redis needed) and frontend vitest
+#: specs under frontend/src (the Playwright e2e specs under frontend/tests are
+#: NOT vitest and must never be selected).
+TEST_SELECTION_RE = re.compile(
+    r"^(?:backend/tests/unit/(?:[A-Za-z0-9._\-]+/)*test_[A-Za-z0-9._\-]+\.py"
+    r"|frontend/src/(?:[A-Za-z0-9._\-]+/)*[A-Za-z0-9._\-]+\.(?:spec|test)\.(?:ts|tsx|js|jsx))$"
+)
 
 #: A repo-relative path: no drive letters, URLs, absolute roots or parent escapes.
 _SAFE_PATH_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/\-]*$")
@@ -551,42 +569,73 @@ def _valid_fingerprint(value: str) -> bool:
     return bool(re.fullmatch(r"[0-9a-f]{64}", value or ""))
 
 
-def format_failing_files_marker(inputs_fingerprint: str, train_fingerprint: str, recorded_epoch: int, files: Iterable[str]) -> str:
-    """Render the failing-test selection marker for a recorded failure."""
+def _normalise_origin_jobs(origin_jobs: Iterable[str] | None) -> list[str]:
+    """Return sorted, validated job-name strings (unknown shapes dropped)."""
+    jobs: set[str] = set()
+    for item in origin_jobs or ():
+        name = str(item or "").strip()
+        if name and _JOB_NAME_RE.fullmatch(name):
+            jobs.add(name)
+    return sorted(jobs)
+
+
+def format_failing_files_marker(
+    inputs_fingerprint: str,
+    train_fingerprint: str,
+    recorded_epoch: int,
+    files: Iterable[str],
+    origin_jobs: Iterable[str] | None = None,
+) -> str:
+    """Render the failing-test selection marker for a recorded failure.
+
+    ``origin_jobs`` records the validation job(s) that observed the failure so
+    a later preflight can require an environment match. An empty selection is
+    still rendered (with an empty file list) so the newest record clears any
+    older recorded selection.
+    """
     selected = selection_paths(files)
-    return f"{FAILING_FILES_MARKER_PREFIX}{inputs_fingerprint}:{train_fingerprint}:{int(recorded_epoch)}:{','.join(selected)} -->"
+    jobs = _normalise_origin_jobs(origin_jobs)
+    return f"{FAILING_FILES_MARKER_PREFIX}{inputs_fingerprint}:{train_fingerprint}:{int(recorded_epoch)}:{','.join(selected)}:{','.join(jobs)} -->"
 
 
-def format_failure_record(inputs_fingerprint: str, train_fingerprint: str, recorded_epoch: int, files: Iterable[str]) -> str:
+def format_failure_record(
+    inputs_fingerprint: str,
+    train_fingerprint: str,
+    recorded_epoch: int,
+    files: Iterable[str],
+    origin_jobs: Iterable[str] | None = None,
+) -> str:
     """Render the durable failure-record comment body (fingerprint + selection).
 
     Both markers live in ONE comment so deleting the record removes the
-    previously failing selection with it.
+    previously failing selection with it. The failing-files marker is ALWAYS
+    emitted, even with an empty selection, so a newer failure clears an older
+    selection instead of leaving it to be picked up by a later composition.
     """
     if not _valid_fingerprint(inputs_fingerprint) or not _valid_fingerprint(train_fingerprint):
         raise ValueError("failure record requires 64-character hex fingerprints")
-    selected = selection_paths(files)
-    lines = [format_marker(inputs_fingerprint, train_fingerprint, recorded_epoch)]
-    if selected:
-        lines.append(format_failing_files_marker(inputs_fingerprint, train_fingerprint, recorded_epoch, selected))
+    lines = [
+        format_marker(inputs_fingerprint, train_fingerprint, recorded_epoch),
+        format_failing_files_marker(inputs_fingerprint, train_fingerprint, recorded_epoch, files, origin_jobs),
+    ]
     return "\n".join(lines)
 
 
 def parse_failing_files_markers(comments: Sequence[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Extract recorded failing-test selections from PR comment payloads."""
+    """Extract recorded failing-test selections and origins from PR comments."""
     markers: list[dict[str, Any]] = []
     for comment in comments:
         body = str(comment.get("body") or "")
         for match in FAILING_FILES_MARKER_RE.finditer(body):
             files = [entry for entry in match.group(4).split(",") if is_valid_selection_path(entry)]
-            if not files:
-                continue
+            jobs = [entry for entry in (match.group(5) or "").split(",") if _JOB_NAME_RE.fullmatch(entry)]
             markers.append(
                 {
                     "inputs_fingerprint": match.group(1),
                     "train_fingerprint": match.group(2),
                     "recorded_epoch": int(match.group(3)),
                     "files": sorted(set(files)),
+                    "origin_jobs": sorted(set(jobs)),
                 }
             )
     return markers
@@ -598,6 +647,8 @@ def latest_failing_selection(comments: Sequence[dict[str, Any]]) -> dict[str, An
     Selection is a hint for a targeted preflight, not a verdict: it remains
     usable when the composition fingerprint changed (moved main, new push,
     asset change, TTL expiry) so the re-admitted candidate can be preflighted.
+    A newer record with an empty selection (a clearing marker) returns ``None``
+    so an unrelated older selection is never reused.
     """
     markers = parse_failing_files_markers(comments)
     if not markers:
@@ -605,12 +656,50 @@ def latest_failing_selection(comments: Sequence[dict[str, Any]]) -> dict[str, An
     latest_epoch = max(marker["recorded_epoch"] for marker in markers)
     latest = [marker for marker in markers if marker["recorded_epoch"] == latest_epoch]
     files = sorted({name for marker in latest for name in marker["files"]})
+    if not files:
+        return None
+    jobs = sorted({job for marker in latest for job in marker["origin_jobs"]})
     return {
         "inputs_fingerprint": latest[0]["inputs_fingerprint"],
         "train_fingerprint": latest[0]["train_fingerprint"],
         "recorded_epoch": latest_epoch,
         "files": files,
+        "origin_jobs": jobs,
     }
+
+
+def selection_environment(path: str) -> str | None:
+    """Classify an allowed preflight path by the job environment it needs."""
+    if path.startswith("backend/tests/unit/"):
+        return "backend"
+    if path.startswith("frontend/src/"):
+        return "frontend"
+    return None
+
+
+def preflight_environment_reason(selection: Iterable[str], origin_jobs: Iterable[str] | None) -> str | None:
+    """Return why a recorded selection cannot be preflighted, or ``None``.
+
+    The bounded preflight job only reproduces the backend-unit and frontend
+    vitest environments. A selection is eligible ONLY when it is non-empty and
+    every originating job matches those environments (and each file belongs to
+    the corresponding job). Anything else falls back to full validation.
+    """
+    selected = [path for path in selection if is_valid_selection_path(path)]
+    if not selected:
+        return "no valid target test selection for the preflight"
+    origins = set(_normalise_origin_jobs(origin_jobs))
+    if not origins:
+        return "recorded failure has no originating validation job; full validation will run"
+    unsupported = sorted(origins - PREFLIGHT_SUPPORTED_JOBS)
+    if unsupported:
+        return f"originating validation job(s) {', '.join(unsupported)} are not reproduced by the bounded preflight environment; full validation will run"
+    environments = {selection_environment(path) for path in selected}
+    if "backend" in environments and not (origins & BACKEND_UNIT_JOBS):
+        return "recorded selection includes backend unit tests but did not originate in the backend-unit job; full validation will run"
+    if "frontend" in environments and not (origins & FRONTEND_UNIT_JOBS):
+        return "recorded selection includes frontend unit tests but did not originate in a frontend unit job; full validation will run"
+    return None
 
 
 def format_preflight_marker(inputs_fingerprint: str, outcome: str, recorded_epoch: int) -> str:
@@ -1077,8 +1166,20 @@ def _split_files(raw: str) -> list[str]:
     return [token for token in re.split(r"[\s,;]+", str(raw or "")) if token]
 
 
+def _split_jobs(raw: str) -> list[str]:
+    return [token for token in re.split(r"[\s,;]+", str(raw or "")) if token]
+
+
 def _cli_failure_record(args: argparse.Namespace) -> int:
-    print(format_failure_record(args.inputs_fingerprint, args.train_fingerprint, args.epoch, _split_files(args.files)))
+    print(
+        format_failure_record(
+            args.inputs_fingerprint,
+            args.train_fingerprint,
+            args.epoch,
+            _split_files(args.files),
+            _split_jobs(args.jobs),
+        )
+    )
     return 0
 
 
@@ -1147,6 +1248,7 @@ def build_parser() -> argparse.ArgumentParser:
     failure_record.add_argument("--train-fingerprint", required=True)
     failure_record.add_argument("--epoch", type=int, required=True)
     failure_record.add_argument("--files", default="")
+    failure_record.add_argument("--jobs", default="", help="validation job(s) that observed the failure")
     failure_record.set_defaults(func=_cli_failure_record)
 
     preflight_record = sub.add_parser("preflight-record", help="Render a durable targeted-preflight outcome comment")

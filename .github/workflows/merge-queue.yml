@@ -1574,7 +1574,7 @@ jobs:
                  --admitted "$ADMITTED" \
                  --out /tmp/train_triage_decision.json > /dev/null; then
               echo "::warning::The preflight triage helper failed; treating attribution as unknown."
-              printf '%s' '{"conclusive": false, "reliable": false, "reason": "preflight triage decision helper failed", "failed_jobs": ["preflight"], "failing_files": [], "failing_selection": [], "implicated": [], "notify": []}' > /tmp/train_triage_decision.json
+              printf '%s' '{"conclusive": false, "reliable": false, "reason": "preflight triage decision helper failed", "failed_jobs": ["preflight"], "failing_files": [], "failing_selection": [], "failing_origin_jobs": [], "implicated": [], "notify": []}' > /tmp/train_triage_decision.json
             fi
           elif ! python3 .github/scripts/merge_train_triage.py \
                --evidence-dir /tmp/train-evidence \
@@ -1584,7 +1584,7 @@ jobs:
                --blocked "$BLOCKED" \
                --out /tmp/train_triage_decision.json > /dev/null; then
             echo "::warning::The triage decision helper failed; treating attribution as unknown."
-            printf '%s' '{"conclusive": false, "reliable": false, "reason": "triage decision helper failed", "failed_jobs": [], "failing_files": [], "failing_selection": [], "implicated": [], "notify": []}' > /tmp/train_triage_decision.json
+            printf '%s' '{"conclusive": false, "reliable": false, "reason": "triage decision helper failed", "failed_jobs": [], "failing_files": [], "failing_selection": [], "failing_origin_jobs": [], "implicated": [], "notify": []}' > /tmp/train_triage_decision.json
           fi
           ATTRIBUTION_CONCLUSIVE=$(jq -r '.conclusive // false' /tmp/train_triage_decision.json)
           FAILURE_RELIABLE=$(jq -r '.reliable // false' /tmp/train_triage_decision.json)
@@ -1594,6 +1594,7 @@ jobs:
           NOTIFY=$(jq -r '(.notify // []) | map(tostring) | join(" ")' /tmp/train_triage_decision.json)
           IMPLICATED=$(jq -r '(.implicated // []) | map(tostring) | join(" ")' /tmp/train_triage_decision.json)
           FAIL_SELECTION=$(jq -r '(.failing_selection // []) | join(",")' /tmp/train_triage_decision.json)
+          FAIL_ORIGIN_JOBS=$(jq -r '(.failing_origin_jobs // []) | join(",")' /tmp/train_triage_decision.json)
           NOTIFY=$(echo "$NOTIFY" | xargs)
           IMPLICATED=$(echo "$IMPLICATED" | xargs)
           if [ "$ATTRIBUTION_CONCLUSIVE" = "true" ]; then
@@ -1634,7 +1635,8 @@ jobs:
                   --inputs-fingerprint "$FINGERPRINT_INPUTS" \
                   --train-fingerprint "$FINGERPRINT_FULL" \
                   --epoch "$FP_NOW" \
-                  --files "$FAIL_SELECTION"); then
+                  --files "$FAIL_SELECTION" \
+                  --jobs "$FAIL_ORIGIN_JOBS"); then
                 for NUM in "${ADMITTED_ARR[@]}"; do
                   if ! gh pr comment "$NUM" --body "$FP_BODY" > /dev/null 2>&1; then
                     echo "::warning::PR #$NUM: could not record the failure fingerprint."

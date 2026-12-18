@@ -210,6 +210,7 @@ def preflight_plan(*, current_path: Path, comments_path: Path) -> dict[str, Any]
     comments = _load_comments(comments_path)
     selection_record = te.latest_failing_selection(comments)
     selection = list(selection_record["files"]) if selection_record else []
+    origin_jobs = list(selection_record.get("origin_jobs") or []) if selection_record else []
     cached = te.latest_preflight_outcome(comments, inputs_fingerprint)
     cached_outcome = str(cached["outcome"]) if cached else ""
     if not selection:
@@ -218,8 +219,20 @@ def preflight_plan(*, current_path: Path, comments_path: Path) -> dict[str, Any]
             "inputs_fingerprint": inputs_fingerprint,
             "required": False,
             "selection": [],
+            "origin_jobs": [],
             "cached_outcome": cached_outcome,
             "reason": "no recorded failing test selection for the admitted PRs; full validation runs",
+        }
+    environment_reason = te.preflight_environment_reason(selection, origin_jobs)
+    if environment_reason is not None:
+        return {
+            "schema_version": 1,
+            "inputs_fingerprint": inputs_fingerprint,
+            "required": False,
+            "selection": [],
+            "origin_jobs": origin_jobs,
+            "cached_outcome": cached_outcome,
+            "reason": environment_reason,
         }
     if cached_outcome == "passed":
         return {
@@ -227,6 +240,7 @@ def preflight_plan(*, current_path: Path, comments_path: Path) -> dict[str, Any]
             "inputs_fingerprint": inputs_fingerprint,
             "required": False,
             "selection": selection,
+            "origin_jobs": origin_jobs,
             "cached_outcome": cached_outcome,
             "reason": f"targeted preflight already passed for this exact composition ({inputs_fingerprint[:12]}); proceeding to the full required validation",
         }
@@ -235,6 +249,7 @@ def preflight_plan(*, current_path: Path, comments_path: Path) -> dict[str, Any]
         "inputs_fingerprint": inputs_fingerprint,
         "required": True,
         "selection": selection,
+        "origin_jobs": origin_jobs,
         "cached_outcome": cached_outcome,
         "reason": f"previously observed failing test selection recorded ({len(selection)} file(s)); running a targeted preflight before full validation",
     }

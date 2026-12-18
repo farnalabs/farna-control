@@ -1840,8 +1840,12 @@ jobs:
   preflight:
     # FAR-3469: bounded targeted reproduction of the previously failing test
     # selection on the candidate. Runs ONLY when test_selection is supplied; the
-    # full-validation jobs above are skipped in that mode. A reliable failing
-    # preflight lets the caller skip the full suite and refresh the known-failing
+    # full-validation jobs above are skipped in that mode. The selection is
+    # restricted to the unit suites whose environment this job reproduces
+    # (backend-unit pytest and frontend vitest); failures originating in any
+    # other job (integration, tier1b, bdd, backend-non-unit) fall back to full
+    # validation instead of being preflighted here. A reliable failing preflight
+    # lets the caller skip the full suite and refresh the known-failing
     # composition record; a passing preflight never replaces the full required
     # validation, and any missing/unreliable evidence (or cancelled/timed-out
     # run) leaves fast_fail false so the full validation proceeds.
@@ -1890,6 +1894,9 @@ jobs:
               echo "selection="
             } >> "$GITHUB_OUTPUT"
           fi
+      - name: Install the pinned minisign verifier for the targeted preflight
+        if: steps.plan.outputs.backend_count != '0'
+        uses: ./.github/actions/sign-release-checksums
       - name: Install backend deps for the targeted preflight
         if: steps.plan.outputs.backend_count != '0'
         working-directory: backend
@@ -1901,6 +1908,7 @@ jobs:
         shell: bash
         env:
           PREFLIGHT_PLAN: ${{ runner.temp }}/preflight/plan.json
+          DATABASE_URL: "postgresql+asyncpg://unused:${{ secrets.POSTGRES_PASSWORD || 'unused' }}@localhost/unused"
         run: |
           mapfile -t SELECTED < <(python3 -c 'import json, os; print("\n".join(json.load(open(os.environ["PREFLIGHT_PLAN"]))["backend"]))')
           set +e

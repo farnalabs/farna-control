@@ -163,6 +163,7 @@ def _inconclusive(
     reason: str,
     failing_files: list[str] | None = None,
     failing_selection: list[str] | None = None,
+    failing_origin_jobs: list[str] | None = None,
     unattributed: list[str] | None = None,
     notified: Sequence[int],
     attribution: dict[str, Any] | None = None,
@@ -177,6 +178,7 @@ def _inconclusive(
         "reports": reports,
         "failing_files": failing_files or [],
         "failing_selection": failing_selection or [],
+        "failing_origin_jobs": failing_origin_jobs or [],
         "unattributed_files": unattributed or [],
         "implicated": [],
         "notify": sorted(int(n) for n in notified),
@@ -303,6 +305,7 @@ def decide(
             reason=reason,
             failing_files=failing_files,
             failing_selection=failing_selection,
+            failing_origin_jobs=sorted(set(failed_jobs)),
             notified=everyone,
             reliable=True,
         )
@@ -318,6 +321,7 @@ def decide(
             reason=reason,
             failing_files=attributed_files,
             failing_selection=all_failing_selection,
+            failing_origin_jobs=sorted(set(failed_jobs)),
             unattributed=attributed_unattributed,
             notified=everyone,
             attribution=attribution,
@@ -333,6 +337,7 @@ def decide(
         "reports": reports,
         "failing_files": attributed_files,
         "failing_selection": all_failing_selection,
+        "failing_origin_jobs": sorted(set(failed_jobs)),
         "unattributed_files": [],
         "implicated": implicated,
         "notify": implicated,
@@ -483,24 +488,14 @@ def _failing_by_side(
     sides: Sequence[tuple[str, str, set[str]]],
     side_entries: dict[str, list[dict[str, Any]]],
 ) -> dict[str, list[dict[str, Any]]]:
-    return {
-        side: [entry for entry in side_entries[side] if str(entry.get("outcome") or "") in te.FAILURE_OUTCOMES]
-        for side, _shard, _files in sides
-    }
+    return {side: [entry for entry in side_entries[side] if str(entry.get("outcome") or "") in te.FAILURE_OUTCOMES] for side, _shard, _files in sides}
 
 
 def _failing_files(
     sides: Sequence[tuple[str, str, set[str]]],
     failures_by_side: dict[str, list[dict[str, Any]]],
 ) -> list[str]:
-    return sorted(
-        {
-            str(entry.get("file"))
-            for side, _shard, _files in sides
-            for entry in failures_by_side[side]
-            if entry.get("file")
-        }
-    )
+    return sorted({str(entry.get("file")) for side, _shard, _files in sides for entry in failures_by_side[side] if entry.get("file")})
 
 
 def _preflight_contradiction(
@@ -592,6 +587,22 @@ def decide_preflight(
     }
 
 
+def _preflight_origin_jobs(selection: Sequence[str]) -> list[str]:
+    """Derive the supported originating job(s) for a preflight selection.
+
+    Only bounded-environment paths can reach a preflight, so the originating
+    job is the unit-suite job for that environment. Carrying it into the next
+    failure record keeps the record eligible for a later preflight.
+    """
+    environments = {te.selection_environment(path) for path in selection}
+    jobs: set[str] = set()
+    if "backend" in environments:
+        jobs.add("backend-unit")
+    if "frontend" in environments:
+        jobs.add("frontend")
+    return sorted(jobs)
+
+
 def decide_from_preflight(preflight: dict[str, Any], admitted: Sequence[int]) -> dict[str, Any]:
     """Turn a reliable failed preflight into the standard triage decision shape.
 
@@ -613,6 +624,7 @@ def decide_from_preflight(preflight: dict[str, Any], admitted: Sequence[int]) ->
         max_tests=HARD_MAX_PREFLIGHT_TESTS,
     )
     preflight_reason = " ".join(str(preflight.get("reason") or "").split())
+    origin_jobs = _preflight_origin_jobs(failing_selection)
     if not reliable or not failing_selection:
         reason = preflight_reason or f"targeted preflight did not record a reliable failing-test result (outcome={outcome or 'missing'})"
         return _inconclusive(
@@ -621,6 +633,7 @@ def decide_from_preflight(preflight: dict[str, Any], admitted: Sequence[int]) ->
             reason=reason,
             failing_files=[te.normalise_repo_path(path) for path in failing_selection],
             failing_selection=failing_selection,
+            failing_origin_jobs=origin_jobs,
             notified=everyone,
             reliable=False,
         )
@@ -635,6 +648,7 @@ def decide_from_preflight(preflight: dict[str, Any], admitted: Sequence[int]) ->
         "reports": [],
         "failing_files": normalised,
         "failing_selection": failing_selection,
+        "failing_origin_jobs": origin_jobs,
         "unattributed_files": normalised,
         "implicated": [],
         "notify": everyone,
