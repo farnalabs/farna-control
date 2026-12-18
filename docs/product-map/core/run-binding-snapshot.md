@@ -1,0 +1,81 @@
+---
+id: feat-core-run-binding-snapshot
+prd: N/A
+adr: []
+code:
+  - backend/src/farna/binding_slots.py
+  - backend/src/farna/binding_snapshot/
+  - backend/src/farna/execution_environment_capabilities.py
+  - backend/src/farna/model_endpoint_capabilities.py
+  - backend/src/farna/port_contracts.py
+  - backend/src/farna/db/models/run_binding_snapshot.py
+  - backend/src/farna/db/migrations/versions/0385_run_binding_snapshots.py
+  - backend/src/farna/db/crud/run.py
+  - backend/src/farna/core/pipeline_engine/executor_parts/hubs.py
+  - backend/src/farna/core/pipeline_engine/executor_parts/run_execute.py
+  - backend/src/farna/core/pipeline_engine/node_runner.py
+  - backend/src/farna/core/runner_bindings.py
+  - backend/src/farna/core/graph_validator/__init__.py
+  - backend/src/farna/core/bundled_runner/runner_dispatch.py
+unit-tests:
+  - backend/tests/unit/core/binding_snapshot/test_binding_snapshot_schema.py
+  - backend/tests/unit/db/test_run_binding_snapshot.py
+  - backend/tests/unit/core/bundled_runner/test_dispatch_route_snapshot.py
+  - backend/tests/unit/pipeline_engine/test_model_hub_binding_snapshot.py
+  - backend/tests/integration/test_run_binding_snapshot.py
+bdd: []
+depends-on:
+  - feat-core-capability-manifest
+  - feat-core-reference-stack-boundary
+status: covered
+---
+
+# Immutable Run Binding Snapshot
+
+Each run records one immutable binding snapshot row per closed port slot at
+mint, before the first node executes: contract version, adapter identifier,
+version and digest, manifest digest, resolved capabilities derived from the real
+bound concrete adapter where one exists (the concrete runtime-provider class for
+the execution-environment port, including its provider-declared optional
+capabilities such as `log.tail` and `isolation.enforce`; and the concrete
+model-endpoint adapter's declared capabilities, including
+`completion.structured` when native structured output is declared) with named
+capability deltas for genuinely absent contract capabilities, an honest unbound
+adapter state with no claimed capabilities and an `unbound` delta per contract
+capability when no concrete adapter is bound, the model requested classes and
+identities (recorded as separate values, never joined into one string) with
+per-field provenance, served identity recorded unavailable at mint rather than
+fabricated until a model call observes it, and the frozen dispatch binding
+configuration (model backend membership/identity/config/name including fallback
+chains, eval/model-judge and correction backends, and run-level variant
+overrides; frozen agent connector-grant, capability, conformance and
+runner-binding definitions; frozen runner-binding backend identity/config;
+frozen environment profile including its Local-tier opt-in; frozen connector
+conformance surfaces). A minted row cannot be updated (DB trigger plus ORM
+listener), and dispatch/resume reads the frozen snapshot for the model backend
+hub, the schema-contract provider, the sandbox execution route, the runner
+binding resolution (definitions, opt-in decision and bound backend identity),
+the mid-run conformance capability manifest and the graph validator's
+model/environment checks, so later live model backend membership/config,
+agent capability/connector-grant/runner-binding or environment-profile
+changes/deletion never alter a minted run's dispatch facts. Operator controls
+stay live and fail closed (disabled or unhealthy model backends block minted
+runs at validation; the hub loads only active backends; bound runner-binding
+backends must exist and be active), and credentials remain live-only reads
+because the snapshot never stores secrets. Infra-only surface with no UI route.
+
+## Behaviors
+
+- [x] Each run records an immutable binding snapshot per slot with contract version, adapter identifier, version and digest, manifest digest, resolved capabilities derived from the real bound adapter/provider/model backend with named capability deltas for absent capabilities (and an honest unbound state with no claimed capabilities for slots with no concrete adapter), and model requested classes and identities (unjoined) with per-field provenance while served identity stays unavailable at mint until observed; a minted snapshot row cannot be updated; a base-cell run shows populated fields for every slot
+      <!-- behaviour: run-binding-snapshot-01 | tests: backend/tests/unit/core/binding_snapshot/test_binding_snapshot_schema.py::test_base_cell_run_populates_every_slot_field, backend/tests/unit/core/binding_snapshot/test_binding_snapshot_schema.py::test_concrete_execution_capabilities_use_adapter_interface_not_profile_environment_caps, backend/tests/unit/core/binding_snapshot/test_binding_snapshot_schema.py::test_multiple_model_classes_and_identities_are_not_collapsed, backend/tests/unit/core/binding_snapshot/test_binding_snapshot_schema.py::test_frozen_model_backends_include_fallback_backend_entries, backend/tests/unit/core/binding_snapshot/test_binding_snapshot_schema.py::test_unresolved_model_backend_pin_is_not_frozen_as_resolved, backend/tests/unit/core/binding_snapshot/test_binding_snapshot_schema.py::test_variant_override_model_backend_is_captured_in_snapshot_without_collapsing_identities, backend/tests/unit/db/test_run_binding_snapshot.py::test_base_cell_run_records_populated_snapshot_for_every_slot, backend/tests/unit/db/test_run_binding_snapshot.py::test_snapshot_row_cannot_be_updated_after_mint, backend/tests/integration/test_run_binding_snapshot.py::test_base_cell_run_snapshots_every_slot_and_rejects_update, backend/tests/unit/core/binding_snapshot/test_binding_snapshot_schema.py::test_execution_environment_capabilities_follow_concrete_provider_class, backend/tests/unit/core/binding_snapshot/test_binding_snapshot_schema.py::test_unresolved_execution_environment_provider_records_unbound_state, backend/tests/unit/core/binding_snapshot/test_binding_snapshot_schema.py::test_model_endpoint_capabilities_include_structured_when_adapter_declares_it, backend/tests/unit/core/binding_snapshot/test_binding_snapshot_schema.py::test_model_endpoint_capabilities_intersect_mixed_bound_providers, backend/tests/unit/core/binding_snapshot/test_binding_snapshot_schema.py::test_unbound_run_records_honest_deltas_without_claimed_capabilities, backend/tests/unit/core/binding_snapshot/test_binding_snapshot_schema.py::test_frozen_runner_binding_helpers_read_only_execution_slot, backend/tests/unit/db/test_run_binding_snapshot.py::test_mint_excludes_disabled_model_backend, backend/tests/unit/db/test_run_binding_snapshot.py::test_mint_freezes_runner_binding_definitions_and_backend_facts -->
+- [x] The binding snapshot is fixed before the first node executes and dispatch/resume uses the frozen snapshot for model identity, schema-contract provider, sandbox route, runner-binding definitions/opt-in/backend facts and mid-run conformance manifest, so live model/agent/environment-profile config changes or deletion do not alter a minted run while live deactivation/health controls still fail closed
+      <!-- behaviour: run-binding-snapshot-02 | tests: backend/tests/unit/core/bundled_runner/test_dispatch_route_snapshot.py::test_production_seam_resolves_route_from_run_binding_snapshot, backend/tests/unit/pipeline_engine/test_model_hub_binding_snapshot.py::test_frozen_model_backend_overrides_changed_live_row, backend/tests/unit/pipeline_engine/test_model_hub_binding_snapshot.py::test_apply_frozen_model_backends_excludes_unlisted_live_rows, backend/tests/unit/pipeline_engine/test_sandbox_agent_schema_contract.py::test_schema_contract_provider_uses_frozen_snapshot_without_live_read, backend/tests/unit/core/bundled_runner/test_dispatch_route_snapshot.py::test_connector_scope_grants_use_frozen_snapshot_agents, backend/tests/unit/graph_validator/test_graph_validator.py::test_model_backend_check_uses_frozen_snapshot_when_present, backend/tests/unit/graph_validator/test_graph_validator.py::test_environment_capabilities_check_uses_frozen_profile_and_agents, backend/tests/unit/core/test_guardrail_conformance_midrun.py::test_check_node_start_uses_frozen_snapshot_without_live_manifest, backend/tests/integration/test_run_binding_snapshot.py::test_paused_run_resume_uses_frozen_model_identity_after_live_change, backend/tests/integration/test_run_binding_snapshot.py::test_paused_run_resume_sandbox_dispatch_uses_frozen_profile_after_live_change, backend/tests/integration/test_run_binding_snapshot.py::test_paused_run_conformance_uses_frozen_snapshot_after_live_profile_changes, backend/tests/integration/test_run_binding_snapshot.py::test_schema_contract_provider_reads_frozen_backend_after_live_change, backend/tests/integration/test_run_binding_snapshot.py::test_run_snapshot_freezes_model_judge_backend_for_hub, backend/tests/unit/graph_validator/test_graph_validator.py::test_model_backend_check_frozen_snapshot_blocks_inactive_live_row, backend/tests/unit/graph_validator/test_graph_validator.py::test_model_backend_check_frozen_snapshot_blocks_unhealthy_live_row, backend/tests/unit/graph_validator/test_graph_validator.py::test_model_backend_check_frozen_snapshot_missing_live_row_is_not_found, backend/tests/unit/core/test_runner_bindings_resolution.py::test_resolve_frozen_uses_frozen_profile_bindings_and_backend_facts, backend/tests/unit/core/test_runner_bindings_resolution.py::test_resolve_frozen_local_profile_without_opt_in_refuses_without_live_reads, backend/tests/unit/core/test_runner_bindings_resolution.py::test_resolve_frozen_missing_profile_for_bound_profile_refuses, backend/tests/unit/core/test_runner_bindings_resolution.py::test_resolve_frozen_missing_agent_or_bindings_returns_empty, backend/tests/unit/core/test_runner_bindings_resolution.py::test_resolve_frozen_missing_backend_metadata_refuses, backend/tests/unit/core/test_runner_bindings_resolution.py::test_resolve_frozen_backend_must_be_live_and_active, backend/tests/unit/pipeline_engine/test_sandbox_agent_bindings.py::test_sandbox_runner_binding_resolution_receives_active_frozen_snapshot, backend/tests/unit/pipeline_engine/test_sandbox_agent_bindings.py::test_sandbox_runner_binding_resolution_refuses_live_fallback_on_mismatched_snapshot, backend/tests/integration/test_run_binding_snapshot.py::test_paused_run_resume_fails_closed_when_frozen_model_backend_is_disabled, backend/tests/integration/test_run_binding_snapshot.py::test_paused_run_runner_bindings_use_frozen_facts_after_live_profile_deletion_and_backend_change -->
+
+## Known Gaps
+
+- Historical reads resolving purely from the snapshot after live binding removal (SNAP-02), mint-time model class resolution and gateway fallback identity handling (SNAP-03), and snapshot inclusion in the receipt and evidence chain (SNAP-05) are tracked by their own tickets.
+- Served model identity is recorded unavailable at mint (and arrives as an empty list with unavailable provenance) because no model call has happened yet; recording the observed served identity is part of SNAP-03. Concrete connector-instance credentials, health and binding/ACL validation still resolve through the live connector rows at execution setup. Model-backend credentials are decrypted from the live secrets backend/live ciphertext at hub setup and runner-binding credential values come from the live secret store (the snapshot never stores secrets); finalization per-agent token-budget enforcement still reads live Agent/token-budget configuration. Operator controls remain live by design: model-backend deactivation/health is enforced at validation and active-only hub loading for minted runs, and a bound runner-credential backend must still exist and be active at dispatch. The snapshot freezes model-backend membership/config/identity/name (including fallbacks, eval judges and correction backends), runner-binding definitions and bound backend identity/config, the frozen environment profile and Local-tier opt-in, the closed slot adapter identity/capabilities, and the agent capability/connector-grant/conformance facts — not decrypted credentials.
+
+## QA History
+
+- 2026-12-16: Added the per-slot immutable run binding snapshot, mint-time freeze, DB immutability trigger and snapshot-driven model/sandbox dispatch with unit and real-Postgres pause/resume integration proofs. QA iteration 2 replaced fabricated capabilities with concrete adapter/provider/model-backend derivation and honest unbound states, restored fail-closed model-backend deactivation/health checks for minted runs, and froze runner-binding definitions/opt-in/backend facts so paused-run resume does not depend on live profile/agent/binding config.
