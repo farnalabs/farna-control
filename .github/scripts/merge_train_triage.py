@@ -38,6 +38,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
 import sys
 import tempfile
@@ -69,6 +70,8 @@ JOB_SHARDS: dict[str, tuple[str, ...]] = {
 #: diagnostic workflow uses: default 20 tests, hard ceiling 50).
 MAX_PREFLIGHT_TESTS = 20
 HARD_MAX_PREFLIGHT_TESTS = 50
+BACKEND_PREFIX = "backend/"
+FRONTEND_PREFIX = "frontend/"
 _PREFLIGHT_SPLIT_RE = re.compile(r"[\s,;]+")
 
 
@@ -119,7 +122,11 @@ def resolve_within(raw_path: str, bases: Sequence[Path]) -> Path:
 
 def _allowed_bases() -> tuple[Path, ...]:
     """Directories CLI paths may be read from or written to."""
-    return (_REPO_ROOT.resolve(), Path(tempfile.gettempdir()).resolve())
+    bases = [_REPO_ROOT.resolve(), Path(tempfile.gettempdir()).resolve()]
+    runner_temp = os.environ.get("RUNNER_TEMP", "").strip()
+    if runner_temp:
+        bases.append(Path(runner_temp).resolve())
+    return tuple(bases)
 
 
 def _read_payload(path: Path) -> dict[str, Any] | None:
@@ -348,10 +355,10 @@ def _parse_admitted(raw: str) -> list[int]:
     return [int(token) for token in str(raw or "").replace(",", " ").split() if token.isdigit()]
 
 
-def _append_github_output(path: str, pairs: Sequence[tuple[str, str]]) -> None:
-    if not path:
+def _append_github_output(path: Path | None, pairs: Sequence[tuple[str, str]]) -> None:
+    if path is None:
         return
-    with Path(path).open("a", encoding="utf-8") as handle:
+    with path.open("a", encoding="utf-8") as handle:
         handle.writelines(f"{key}={value}\n" for key, value in pairs)
 
 
@@ -389,8 +396,8 @@ def normalise_selection(raw: str | Sequence[str] | None, *, max_tests: int = MAX
 def plan_preflight(selection: str | Sequence[str] | None, *, max_tests: int = MAX_PREFLIGHT_TESTS) -> dict[str, Any]:
     """Split a validated selection into backend/frontend runner inputs."""
     selected = normalise_selection(selection, max_tests=max_tests)
-    backend = [path.removeprefix("backend/") for path in selected if path.startswith("backend/")]
-    frontend = [path.removeprefix("frontend/") for path in selected if path.startswith("frontend/")]
+    backend = [path.removeprefix(BACKEND_PREFIX) for path in selected if path.startswith(BACKEND_PREFIX)]
+    frontend = [path.removeprefix(FRONTEND_PREFIX) for path in selected if path.startswith(FRONTEND_PREFIX)]
     return {
         "schema_version": 1,
         "selected": selected,
@@ -437,6 +444,98 @@ def _preflight_side_problem(
     return None, entries
 
 
+def _plan_selection(plan: dict[str, Any]) -> list[str]:
+    raw_selected = plan.get("selected") if isinstance(plan, dict) else None
+    try:
+        max_tests = int(plan.get("max_tests") or MAX_PREFLIGHT_TESTS) if isinstance(plan, dict) else MAX_PREFLIGHT_TESTS
+    except (TypeError, ValueError):
+        max_tests = MAX_PREFLIGHT_TESTS
+    raw_list = [str(path) for path in raw_selected] if isinstance(raw_selected, list) else None
+    return normalise_selection(raw_list, max_tests=max_tests)
+
+
+def _preflight_sides(selected: Sequence[str]) -> list[tuple[str, str, set[str]]]:
+    backend_files = {path for path in selected if path.startswith(BACKEND_PREFIX)}
+    frontend_files = {path for path in selected if path.startswith(FRONTEND_PREFIX)}
+    sides: list[tuple[str, str, set[str]]] = []
+    if backend_files:
+        sides.append(("backend", "preflight-backend", backend_files))
+    if frontend_files:
+        sides.append(("frontend", "preflight-frontend", frontend_files))
+    return sides
+
+
+def _collect_side_entries(
+    sides: Sequence[tuple[str, str, set[str]]],
+    by_shard: dict[str, dict[str, Any]],
+    exit_codes: dict[str, Any],
+) -> tuple[dict[str, list[dict[str, Any]]], dict[str, int | None], str | None]:
+    side_entries: dict[str, list[dict[str, Any]]] = {}
+    recorded_codes: dict[str, int | None] = {}
+    for side, shard, expected_files in sides:
+        problem, entries = _preflight_side_problem(side, by_shard.get(shard), expected_files)
+        if problem is not None:
+            return side_entries, recorded_codes, problem
+        code = _parse_exit_code(exit_codes.get(side))
+        recorded_codes[side] = code
+        if code is None:
+            return side_entries, recorded_codes, f"missing exit code for the {side} preflight run"
+        if code in te.TRANSIENT_EXIT_CODES:
+            return side_entries, recorded_codes, f"preflight {side} exited with transient infrastructure code {code}; full validation will run"
+        side_entries[side] = entries
+    return side_entries, recorded_codes, None
+
+
+def _failing_by_side(
+    sides: Sequence[tuple[str, str, set[str]]],
+    side_entries: dict[str, list[dict[str, Any]]],
+) -> dict[str, list[dict[str, Any]]]:
+    return {
+        side: [entry for entry in side_entries[side] if str(entry.get("outcome") or "") in te.FAILURE_OUTCOMES]
+        for side, _shard, _files in sides
+    }
+
+
+def _failing_files(
+    sides: Sequence[tuple[str, str, set[str]]],
+    failures_by_side: dict[str, list[dict[str, Any]]],
+) -> list[str]:
+    return sorted(
+        {
+            str(entry.get("file"))
+            for side, _shard, _files in sides
+            for entry in failures_by_side[side]
+            if entry.get("file")
+        }
+    )
+
+
+def _preflight_contradiction(
+    sides: Sequence[tuple[str, str, set[str]]],
+    failures_by_side: dict[str, list[dict[str, Any]]],
+    recorded_codes: dict[str, int | None],
+) -> str | None:
+    for side, _shard, _files in sides:
+        code = recorded_codes[side]
+        side_failures = failures_by_side[side]
+        if side_failures and code == 0:
+            return f"preflight {side} recorded failing tests with exit code 0; evidence is contradictory"
+        if not side_failures and code != 0:
+            return f"preflight {side} exited {code} without a recorded failing test outcome; not a code regression"
+    return None
+
+
+def _nonzero_preflight_reason(
+    sides: Sequence[tuple[str, str, set[str]]],
+    recorded_codes: dict[str, int | None],
+) -> str | None:
+    for side, _shard, _files in sides:
+        code = recorded_codes[side]
+        if code != 0:
+            return f"preflight {side} exited {code} without a recorded failing test outcome; not a code regression"
+    return None
+
+
 def decide_preflight(
     plan: dict[str, Any],
     evidence_dir: Path | None,
@@ -452,12 +551,7 @@ def decide_preflight(
     covering files outside the selection are all ``inconclusive`` (fast_fail
     false), so the caller falls back to the full required validation.
     """
-    raw_selected = plan.get("selected") if isinstance(plan, dict) else None
-    try:
-        max_tests = int(plan.get("max_tests") or MAX_PREFLIGHT_TESTS) if isinstance(plan, dict) else MAX_PREFLIGHT_TESTS
-    except (TypeError, ValueError):
-        max_tests = MAX_PREFLIGHT_TESTS
-    selected = normalise_selection([str(path) for path in raw_selected] if isinstance(raw_selected, list) else None, max_tests=max_tests)
+    selected = _plan_selection(plan)
     codes = exit_codes or {}
     decision: dict[str, Any] = {
         "schema_version": 1,
@@ -471,48 +565,16 @@ def decide_preflight(
     if not selected:
         return {**decision, "reason": "no valid target test selection for the preflight"}
     by_shard = load_reports(evidence_dir)
-    sides: list[tuple[str, str, set[str]]] = []
-    backend_files = {path for path in selected if path.startswith("backend/")}
-    frontend_files = {path for path in selected if path.startswith("frontend/")}
-    if backend_files:
-        sides.append(("backend", "preflight-backend", backend_files))
-    if frontend_files:
-        sides.append(("frontend", "preflight-frontend", frontend_files))
-    side_entries: dict[str, list[dict[str, Any]]] = {}
-    recorded_codes: dict[str, int | None] = {}
-    for side, shard, expected_files in sides:
-        problem, entries = _preflight_side_problem(side, by_shard.get(shard), expected_files)
-        if problem is not None:
-            return {**decision, "reason": problem, "exit_codes": recorded_codes}
-        code = _parse_exit_code(codes.get(side))
-        recorded_codes[side] = code
-        if code is None:
-            return {**decision, "reason": f"missing exit code for the {side} preflight run", "exit_codes": recorded_codes}
-        if code in te.TRANSIENT_EXIT_CODES:
-            return {
-                **decision,
-                "reason": f"preflight {side} exited with transient infrastructure code {code}; full validation will run",
-                "exit_codes": recorded_codes,
-            }
-        side_entries[side] = entries
-    failures_by_side = {side: [entry for entry in side_entries[side] if str(entry.get("outcome") or "") in te.FAILURE_OUTCOMES] for side, _shard, _files in sides}
+    sides = _preflight_sides(selected)
+    side_entries, recorded_codes, problem = _collect_side_entries(sides, by_shard, codes)
+    if problem is not None:
+        return {**decision, "reason": problem, "exit_codes": recorded_codes}
+    failures_by_side = _failing_by_side(sides, side_entries)
     if any(failures_by_side[side] for side, _shard, _files in sides):
-        for side, _shard, _files in sides:
-            code = recorded_codes[side]
-            side_failures = failures_by_side[side]
-            if side_failures and code == 0:
-                return {
-                    **decision,
-                    "reason": f"preflight {side} recorded failing tests with exit code 0; evidence is contradictory",
-                    "exit_codes": recorded_codes,
-                }
-            if not side_failures and code != 0:
-                return {
-                    **decision,
-                    "reason": f"preflight {side} exited {code} without a recorded failing test outcome; not a code regression",
-                    "exit_codes": recorded_codes,
-                }
-        failing = sorted({str(entry.get("file")) for side, _shard, _files in sides for entry in failures_by_side[side] if entry.get("file")})
+        contradiction = _preflight_contradiction(sides, failures_by_side, recorded_codes)
+        if contradiction is not None:
+            return {**decision, "reason": contradiction, "exit_codes": recorded_codes}
+        failing = _failing_files(sides, failures_by_side)
         if not failing:
             return {**decision, "reason": "preflight recorded failing outcomes with no failing test file", "exit_codes": recorded_codes}
         return {
@@ -524,14 +586,9 @@ def decide_preflight(
             "reason": f"targeted preflight reproduced the failing test selection on the candidate ({len(failing)} failing file(s))",
             "exit_codes": recorded_codes,
         }
-    for side, _shard, _files in sides:
-        code = recorded_codes[side]
-        if code != 0:
-            return {
-                **decision,
-                "reason": f"preflight {side} exited {code} without a recorded failing test outcome; not a code regression",
-                "exit_codes": recorded_codes,
-            }
+    nonzero = _nonzero_preflight_reason(sides, recorded_codes)
+    if nonzero is not None:
+        return {**decision, "reason": nonzero, "exit_codes": recorded_codes}
     return {
         **decision,
         "outcome": "passed",
@@ -623,8 +680,9 @@ def _preflight_plan_mode(args: argparse.Namespace, bases: Sequence[Path]) -> int
         out_path = resolve_within(args.out, bases)
         out_path.parent.mkdir(parents=True, exist_ok=True)
         out_path.write_text(text + "\n", encoding="utf-8")
+    output_path = resolve_within(args.github_output, bases) if args.github_output else None
     _append_github_output(
-        args.github_output,
+        output_path,
         [
             ("backend_count", str(len(plan["backend"]))),
             ("frontend_count", str(len(plan["frontend"]))),
@@ -657,8 +715,9 @@ def _preflight_decide_mode(args: argparse.Namespace, bases: Sequence[Path]) -> i
         out_path = resolve_within(args.out, bases)
         out_path.parent.mkdir(parents=True, exist_ok=True)
         out_path.write_text(text + "\n", encoding="utf-8")
+    output_path = resolve_within(args.github_output, bases) if args.github_output else None
     _append_github_output(
-        args.github_output,
+        output_path,
         [
             ("outcome", decision["outcome"]),
             ("reliable", "true" if decision["reliable"] else "false"),

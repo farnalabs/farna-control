@@ -169,6 +169,25 @@ def test_preflight_plan_fails_open_when_comments_are_missing_or_unreadable(tmp_p
     assert not unreadable["selection"]
 
 
+def test_preflight_plan_reads_dict_wrapped_comments(tmp_path: Path) -> None:
+    inputs_fp = "a" * 64
+    record_body = te.format_failure_record(
+        inputs_fp,
+        "b" * 64,
+        1_700_000_000,
+        ["backend/tests/unit/test_a.py"],
+    )
+    current = tmp_path / "current.json"
+    current.write_text(json.dumps({"inputs_fingerprint": inputs_fp, "train_fingerprint": "b" * 64}), encoding="utf-8")
+    comments = tmp_path / "comments.json"
+    comments.write_text(json.dumps({"comments": [{"body": record_body, "created_at": None}]}), encoding="utf-8")
+
+    plan = fingerprint.preflight_plan(current_path=current, comments_path=comments)
+
+    assert plan["required"] is True
+    assert plan["selection"] == ["backend/tests/unit/test_a.py"]
+
+
 def test_preflight_plan_cli_exits_nonzero_on_invalid_fingerprint(tmp_path: Path) -> None:
     current = tmp_path / "current.json"
     current.write_text(json.dumps({"inputs_fingerprint": "not-a-fingerprint"}), encoding="utf-8")
@@ -508,6 +527,42 @@ def test_preflight_cli_writes_plan_and_decision_github_outputs(tmp_path: Path) -
     assert "reliable=true" in decision_text
     assert "fast_fail=true" in decision_text
     assert "failing_files=backend/tests/unit/test_a.py" in decision_text
+
+
+def test_preflight_github_output_rejects_paths_outside_allowed_bases(monkeypatch, tmp_path: Path) -> None:
+    isolated_tmp = (tmp_path / "isolated_tmp").resolve()
+    isolated_tmp.mkdir()
+    monkeypatch.setattr(triage.tempfile, "gettempdir", lambda: str(isolated_tmp))
+    monkeypatch.delenv("RUNNER_TEMP", raising=False)
+    escape = tmp_path / "escape_plan_out.txt"
+
+    with pytest.raises(SystemExit, match="refusing path"):
+        triage.main(["--mode", "preflight-plan", "--github-output", str(escape)])
+    assert not escape.exists()
+
+
+def test_preflight_github_output_accepts_runner_temp(monkeypatch, tmp_path: Path) -> None:
+    isolated_tmp = (tmp_path / "isolated_tmp").resolve()
+    isolated_tmp.mkdir()
+    monkeypatch.setattr(triage.tempfile, "gettempdir", lambda: str(isolated_tmp))
+    runner_temp = (tmp_path / "runner_temp").resolve()
+    runner_temp.mkdir()
+    monkeypatch.setenv("RUNNER_TEMP", str(runner_temp))
+    output_file = runner_temp / "plan-out.txt"
+
+    code = triage.main(
+        [
+            "--mode",
+            "preflight-plan",
+            "--selection",
+            "backend/tests/unit/test_a.py",
+            "--github-output",
+            str(output_file),
+        ]
+    )
+
+    assert code == 0
+    assert "backend_count=1" in output_file.read_text(encoding="utf-8")
 
 
 def test_failure_and_preflight_record_clis_render_durable_comments(capsys: pytest.CaptureFixture[str]) -> None:

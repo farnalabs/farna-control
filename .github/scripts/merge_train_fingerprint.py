@@ -174,6 +174,21 @@ def guard(*, current_path: Path, comments_path: Path, ttl_minutes: int, now_epoc
     return te.check_fingerprint_guard(current, comments, ttl_minutes=ttl_minutes, now_epoch=now_epoch)
 
 
+def _load_comments(comments_path: Path) -> list[dict[str, Any]]:
+    """Read the PR comment list, failing open to an empty list."""
+    if not comments_path.is_file():
+        return []
+    try:
+        raw_comments = json.loads(comments_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return []
+    if isinstance(raw_comments, dict):
+        raw_comments = raw_comments.get("comments") or []
+    if not isinstance(raw_comments, list):
+        return []
+    return [comment for comment in raw_comments if isinstance(comment, dict)]
+
+
 def preflight_plan(*, current_path: Path, comments_path: Path) -> dict[str, Any]:
     """Decide whether a targeted preflight should run before full validation.
 
@@ -192,16 +207,7 @@ def preflight_plan(*, current_path: Path, comments_path: Path) -> dict[str, Any]
     inputs_fingerprint = str(current.get("inputs_fingerprint") or "").strip()
     if len(inputs_fingerprint) != 64 or any(ch not in "0123456789abcdef" for ch in inputs_fingerprint):
         raise ValueError("train fingerprint records no valid inputs_fingerprint")
-    comments: list[dict[str, Any]] = []
-    if comments_path.is_file():
-        try:
-            raw_comments = json.loads(comments_path.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError):
-            raw_comments = []
-        if isinstance(raw_comments, dict):
-            raw_comments = raw_comments.get("comments") or []
-        if isinstance(raw_comments, list):
-            comments = [comment for comment in raw_comments if isinstance(comment, dict)]
+    comments = _load_comments(comments_path)
     selection_record = te.latest_failing_selection(comments)
     selection = list(selection_record["files"]) if selection_record else []
     cached = te.latest_preflight_outcome(comments, inputs_fingerprint)
