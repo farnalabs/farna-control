@@ -21,6 +21,7 @@ from farna.api.dependencies import (
     resolve_audit_principal,
 )
 from farna.auth.jwt import TenantPrincipal
+from farna.auth.permissions import FERNET_ROTATION_PERMISSION
 from farna.core.audit_coverage import audited
 from farna.core.audit_logger import append_audit_event
 from farna.core.fernet_rotation import rotate_all_encrypted_data
@@ -125,7 +126,7 @@ async def rotate_key(
     req: RotateKeyRequest,
     session: Annotated[AsyncSession, Depends(get_db_session)],
     settings: Annotated[Settings, Depends(get_settings)],
-    current_user: TenantPrincipal = require_system_permission("system.config.manage"),  # type: ignore[assignment]
+    current_user: TenantPrincipal = require_system_permission(FERNET_ROTATION_PERMISSION),  # type: ignore[assignment]
 ) -> RotateKeyResponse:
     """Start a Fernet key rotation.
 
@@ -223,7 +224,7 @@ async def rotate_key(
 )
 @handle_db_errors("admin.rotation.rotation_status")
 async def rotation_status(
-    _current_user: TenantPrincipal = require_system_permission("system.config.manage"),  # type: ignore[assignment]
+    _current_user: TenantPrincipal = require_system_permission(FERNET_ROTATION_PERMISSION),  # type: ignore[assignment]
 ) -> RotationStatusResponse:
     """Return the current rotation state.
 

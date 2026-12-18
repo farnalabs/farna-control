@@ -174,9 +174,10 @@ stopped stack cannot be dumped). A fresh install uses
 
 Both entrypoints to that install export `FARNA_CONTROL_INSTALL_ROOT`: the
 `~/.local/bin/farna-control` shim states the root it was generated for, and the
-bundle's own `current/launcher` derives it from its location (it sits at
-`<root>/versions/<version>/launcher`). So `farna-control upgrade` - including
-one run through `current/launcher` directly - targets the install that is
+bundle's own `current/launcher` resolves its own PHYSICAL path (`cd -P` +
+`pwd -P`): the `current` symlink resolves to `<root>/versions/<version>/launcher`,
+and the install root is two levels above that physical directory, so `<root>`.
+A direct `current/launcher` invocation therefore targets the install that is
 actually on disk, even when `FARNA_CONTROL_INSTALL_ROOT` put it somewhere other
 than the default `~/.local/opt/farna-control`. The built-in default and
 `install.sh`'s default are additionally pinned together by a test.
@@ -213,11 +214,24 @@ PostgreSQL major check reads it from the new bundle's own `pg_dump`.
    swap happens without a verified snapshot. The dump needs the bundled
    Postgres reachable, so run the upgrade command while the stack is running.
 2. Stop + swap. The data dir must not be locked for the swap; the command
-   stops the stack, re-points `current` to the new bundle, then boots the
-   new bundle's migrations and gates on health.
+   stops the stack, lays the new bundle down and stages/verifies the new
+   bundle's pinned MXC executor tree (`mxc/`) before any live path changes,
+   then swaps the verified tree into `<install_root>/mxc/` (the resolver path)
+   immediately before re-pointing `current` to the new bundle, then boots the
+   new bundle's migrations and gates on health. If the `current` swap fails the
+   previous MXC tree is restored. The two renames are not one atomic operation:
+   a process killed between them leaves `current` on the old version with the
+   new `mxc/` tree in place, and re-running the upgrade (or installer)
+   re-publishes the matching tree and repairs the pair. A bundle whose `mxc/`
+   tree is missing, tampered or does not verify aborts before `current` is
+   touched; a pre-MXC target bundle with no `mxc/` directory leaves the live
+   tree untouched.
 3. Failure output carries the snapshot path and the EXACT manual restore
-   command - v1 does NOT auto-restore on a failed upgrade. When no snapshot was
-   needed, the guidance says so and re-points the binary only.
+   command - v1 does NOT auto-restore on a failed upgrade. The command re-points
+   `current` back and restores the matching MXC tree from the previous version
+   directory (`versions/<previous>/mxc` -> `<install_root>/mxc`), or removes a
+   newly published tree when the previous version predates MXC. When no
+   snapshot was needed, the guidance says so and re-points the binaries only.
 
 `--skip-backup` skips the enforced dump, not the recovery point. This flag is
 the loud, explicit acknowledgement that a verified snapshot already exists (the

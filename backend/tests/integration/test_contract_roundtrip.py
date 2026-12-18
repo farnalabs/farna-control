@@ -454,6 +454,24 @@ CONTRACT_SAMPLED_ROUTES: tuple[dict[str, str], ...] = (
         "operation_id": "issue_license_api_v1_admin_license_issue_post",
     },
     {
+        "path": "/api/v1/api-keys/{key_id}",
+        "method": "put",
+        "operation_id": "update_api_key_endpoint_api_v1_api_keys__key_id__put",
+    },
+    {
+        "path": "/api/v1/api-keys/{key_id}",
+        "method": "delete",
+        "operation_id": "revoke_api_key_endpoint_api_v1_api_keys__key_id__delete",
+    },
+    {
+        # FAR-3418 added the privileged rotation permission to the status route.
+        # A live call requires the system-admin permission setup, so pin its
+        # response wire shape deterministically.
+        "path": "/api/v1/admin/rotation/status",
+        "method": "get",
+        "operation_id": "rotation_status_api_v1_admin_rotation_status_get",
+    },
+    {
         "path": "/api/v1/lifecycle-maps/{lifecycle_map_id}/journeys/self-report",
         "method": "post",
         "operation_id": "self_report_journeys_endpoint_api_v1_lifecycle_maps__lifecycle_map_id__journeys_self_report_post",
@@ -1250,6 +1268,12 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
         "features": ["team"],
         "org_id": "00000000-0000-0000-0000-000000000001",
     },
+    # FAR-3418 added the privileged rotation permission to ``rotation_status``;
+    # its 200 body is ``RotationStatusResponse``. Pinned deterministically here.
+    "/api/v1/admin/rotation/status": {
+        "rotation_in_progress": False,
+        "last_rotation_result": None,
+    },
     # FAR-3149 ``set_deployment_drain`` returns an inline ``{active}`` object;
     # the contract-only sample pins that shape.
     "/api/v1/deployment/drain": {"active": False},
@@ -1675,6 +1699,17 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
         },
         "verified": True,
         "integrity_ok": True,
+    },
+    "/api/v1/api-keys/{key_id}": {
+        "id": "00000000-0000-0000-0000-000000000021",
+        "name": "Contract Roundtrip API Key",
+        "role": "operator",
+        "team_id": None,
+        "expires_at": None,
+    },
+    "delete /api/v1/api-keys/{key_id}": {
+        "id": "00000000-0000-0000-0000-000000000021",
+        "revoked": True,
     },
     "/api/v1/environment-profiles": {
         "id": "00000000-0000-0000-0000-000000000020",
@@ -4448,6 +4483,18 @@ SHAPED_SAMPLED_ROUTES: tuple[dict[str, Any], ...] = (
         "response_shape": "empty",
         "seed": "admin_invitation",
     },
+    {
+        # FAR-3462 removed the retired per-node reference scan from this
+        # delete handler; it answers 204 with no body, so it is a shaped
+        # ``empty`` case. The live case seeds the row through the same real
+        # API first (``seed``).
+        "path": "/api/v1/node-categories/{category_id}",
+        "request_path": "/api/v1/node-categories/{category_id}",
+        "method": "delete",
+        "operation_id": "delete_node_category_endpoint_api_v1_node_categories__category_id__delete",
+        "response_shape": "empty",
+        "seed": "node_category",
+    },
 )
 
 _EVENT_STREAM = "text/event-stream"
@@ -4930,6 +4977,14 @@ async def test_live_shaped_response_matches_its_contract(
         )
         assert seeded.status_code == 201, f"seed POST /api/v1/admin/users/invite -> {seeded.status_code}: {seeded.text}"
         url = url.replace("{invitation_id}", seeded.json()["id"])
+    elif sample.get("seed") == "node_category":
+        seeded = await integration_client.post(
+            "/api/v1/node-categories",
+            json={"name": f"contract-node-category-{uuid.uuid4().hex[:8]}"},
+            headers=headers,
+        )
+        assert seeded.status_code == 201, f"seed POST /api/v1/node-categories -> {seeded.status_code}: {seeded.text}"
+        url = url.replace("{category_id}", seeded.json()["id"])
     body = {"json": sample["request_json"]} if "request_json" in sample else {}
     response = await integration_client.request(sample["method"].upper(), url, headers=headers, **body)
 

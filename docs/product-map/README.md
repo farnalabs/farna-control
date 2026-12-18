@@ -1441,7 +1441,7 @@ Behavior-tracker entries in this directory. Infra-only surfaces (no UI route in
 > `GET /api/v1/admin/rotation/status` ship REST-only (no manifest route, no UI,
 > no MCP tool) and were documented only in `docs/security/secret-management.md`,
 > so neither product-map layer described them. The entry records the
-> `system.config.manage` floor, break-glass mint-deny, the start/completed audit
+> `admin.rotation.manage` floor, break-glass mint-deny, the start/completed audit
 > events, the Redis/in-process rotation lock, the `503` system-role guard and the
 > no-downtime contract, and keeps the honest gaps (process-local last result, no
 > resume/cancel, no failure audit event, no UI, instance-wide scope).
