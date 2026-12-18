@@ -1623,10 +1623,8 @@ jobs:
           # TTL expiry re-admits it.
           FP_RECORDED="no"
           RECORD_KNOWN_FAILING="no"
-          if [ "$BLOCKED" != "true" ] && [ -n "$FAIL_FILES" ]; then
-            if { [ "$FAILURE_RELIABLE" = "true" ] && [ "${VALIDATE_RESULT:-}" = "failure" ]; } || [ "$PREFLIGHT_FAST_FAIL" = "true" ]; then
-              RECORD_KNOWN_FAILING="yes"
-            fi
+          if [ "$BLOCKED" != "true" ] && [ -n "$FAIL_FILES" ] && { { [ "$FAILURE_RELIABLE" = "true" ] && [ "${VALIDATE_RESULT:-}" = "failure" ]; } || [ "$PREFLIGHT_FAST_FAIL" = "true" ]; }; then
+            RECORD_KNOWN_FAILING="yes"
           fi
           if [ "$RECORD_KNOWN_FAILING" = "yes" ]; then
             if [ -n "${FINGERPRINT_FULL:-}" ] && [ -n "${FINGERPRINT_INPUTS:-}" ]; then

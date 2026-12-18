@@ -647,7 +647,7 @@ def test_workflow_triage_records_a_reliable_preflight_failure_and_fails_the_run(
     run = str(triage.get("run") or "")
     assert "--preflight-decision /tmp/train_preflight_decision.json" in run
     assert "train_evidence.py failure-record" in run
-    assert 'if { [ "$FAILURE_RELIABLE" = "true" ] && [ "${VALIDATE_RESULT:-}" = "failure" ]; } || [ "$PREFLIGHT_FAST_FAIL" = "true" ]; then' in run
+    assert 'if [ "$BLOCKED" != "true" ] && [ -n "$FAIL_FILES" ] && { { [ "$FAILURE_RELIABLE" = "true" ] && [ "${VALIDATE_RESULT:-}" = "failure" ]; } || [ "$PREFLIGHT_FAST_FAIL" = "true" ]; }; then' in run
     assert "PREFLIGHT_FAST_FAIL" in run
     assert "exit 1" in run
     # The failure record is still written from the triage helper's reliable decision.
