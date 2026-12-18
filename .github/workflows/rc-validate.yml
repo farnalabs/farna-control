@@ -79,10 +79,13 @@ jobs:
   # ---------------------------------------------------------------------------
   compose-coexistence:
     name: Coexistence rehearsal (previous release -> RC)
+    permissions:
+      contents: read
     uses: ./.github/workflows/coexistence-rehearsal.yml
     with:
       to_tag: ${{ inputs.rc_tag }}
       evidence_retention_days: "30"
+      require_candidate: true
 
   # ---------------------------------------------------------------------------
   # Clean-host anonymous deployment of the published compose bundle (FAR-2345)

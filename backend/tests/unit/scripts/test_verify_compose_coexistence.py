@@ -358,6 +358,46 @@ def test_execute_tolerates_from_pre_read_failure_and_still_evaluates_c(tmp_path:
     assert "HTTP 500" in captured.err
 
 
+def test_execute_redacts_credentials_from_from_pre_read_warning(tmp_path: Path, capsys: Any) -> None:
+    leaked_secret = "minted-token-UNIQUE-pre-read-123"
+    evidence = Evidence(tmp_path / "evidence", secrets={leaked_secret})
+    rehearsal = _base_rehearsal(tmp_path, evidence=evidence)
+    rehearsal._seeded = {"inflight_run_id": "run-1"}
+
+    def fake_read_run_events(name: str, port: int, token: str, run_id: str, since_seq: int) -> list[dict[str, Any]]:
+        if name == "from-events-before-disconnect":
+            raise RehearsalError(f"from-events-before-disconnect failed with {leaked_secret}")
+        return [{"seq": 1, "event_type": "started"}]
+
+    def fake_revisions(name: str) -> tuple[str, ...]:
+        if name == "database-revisions-before-migration":
+            return ("0373_licence_gate",)
+        return ("0375_eval_collection_pins",)
+
+    rehearsal.command = lambda *a, **k: None  # type: ignore[method-assign]
+    rehearsal.compose = lambda *a, **k: None  # type: ignore[method-assign]
+    rehearsal.wait_ready = lambda *a, **k: {}  # type: ignore[method-assign]
+    rehearsal._seed = lambda *a, **k: None  # type: ignore[method-assign]
+    rehearsal.login = lambda *a, **k: "token"  # type: ignore[method-assign]
+    rehearsal.read_run_events = fake_read_run_events  # type: ignore[method-assign]
+    rehearsal.snapshot_database = lambda *a, **k: None  # type: ignore[method-assign]
+    rehearsal.write_probe_row = lambda *a, **k: None  # type: ignore[method-assign]
+    rehearsal.database_revisions = fake_revisions  # type: ignore[method-assign]
+    rehearsal.alembic_heads_in_image = lambda *a, **k: "0375_eval_collection_pins"  # type: ignore[method-assign]
+    rehearsal.assert_from_serves = lambda *a, **k: None  # type: ignore[method-assign]
+    rehearsal.assert_from_readiness = lambda *a, **k: None  # type: ignore[method-assign]
+    rehearsal.assert_handover = lambda *a, **k: None  # type: ignore[method-assign]
+    rehearsal.assert_queue_shared = lambda *a, **k: None  # type: ignore[method-assign]
+    rehearsal.assert_seeded_data = lambda *a, **k: None  # type: ignore[method-assign]
+
+    module._execute(rehearsal)
+
+    captured = capsys.readouterr()
+    assert "previous release events pre-read failed" in captured.err
+    assert leaked_secret not in captured.err
+    assert "[REDACTED]" in captured.err
+
+
 # --------------------------------------------------------------------------
 # Image / tag validation
 # --------------------------------------------------------------------------

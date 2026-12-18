@@ -1349,7 +1349,7 @@ def _execute(rehearsal: Rehearsal) -> None:
     except (RehearsalError, subprocess.SubprocessError) as exc:
         from_events_read_error = str(exc)
         print(
-            f"::warning::previous release events pre-read failed; continuing without it: {from_events_read_error}",
+            f"::warning::previous release events pre-read failed; continuing without it: {_redact(from_events_read_error, rehearsal.evidence.secrets)}",
             file=sys.stderr,
         )
 

@@ -37,6 +37,11 @@ on:
         description: "Days to keep the evidence artifact"
         required: false
         default: "30"
+      require_candidate:
+        description: "Refuse a blank/head to_tag (release-boundary callers must name the immutable RC tag)"
+        required: false
+        type: boolean
+        default: false
   workflow_call:
     inputs:
       from_tag:
@@ -53,6 +58,11 @@ on:
         required: false
         type: string
         default: "30"
+      require_candidate:
+        description: "Refuse a blank/head to_tag (release-boundary callers must name the immutable RC tag)"
+        required: false
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -79,15 +89,16 @@ jobs:
         env:
           INPUT_FROM_TAG: ${{ inputs.from_tag }}
           INPUT_TO_TAG: ${{ inputs.to_tag }}
-          REQUIRE_CANDIDATE: ${{ github.event_name == 'workflow_call' }}
+          REQUIRE_CANDIDATE: ${{ inputs.require_candidate }}
         run: |
           set -euo pipefail
           # One resolver for both shapes: weekly/head picks the newest published
           # stable tag, while an explicit candidate tag (the RC) picks the
           # greatest stable tag strictly below its base version. Tags must have
-          # been fetched (fetch-depth: 0 above). A workflow_call caller (the
-          # release-boundary gate) must name its candidate; a silent fall back
-          # to building the checkout is refused.
+          # been fetched (fetch-depth: 0 above). A release-boundary caller (the
+          # rc-validate.yml gate) passes require_candidate=true and must name
+          # its candidate; a silent fall back to building the checkout is
+          # refused.
           args=(--from-tag "${INPUT_FROM_TAG:-}" --to-tag "${INPUT_TO_TAG:-}" --repo . --github-output "$GITHUB_OUTPUT")
           if [ "${REQUIRE_CANDIDATE:-false}" = "true" ]; then
             args+=(--require-candidate)

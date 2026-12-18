@@ -305,9 +305,10 @@ published stable release and the RC tag before the acceptance legs below, and
 its failure blocks the `validated/<rc_tag>` marker; the weekly
 `coexistence-rehearsal.yml` schedule remains drift detection (see
 [`operations/coexistence-rehearsal.md`](operations/coexistence-rehearsal.md)).
-`rc-validate.yml` runs that Docker leg after the anonymous clean-host compose
-check and before the fuzz leg (which boots and fuzzes the RC's own disposable
-stack). It resolves the previous published
+
+`rc-validate.yml` runs the Docker upgrade/rollback leg after the anonymous
+clean-host compose check and before the fuzz leg (which boots and fuzzes the
+RC's own disposable stack). That leg resolves the previous published
 `bundle-v*` release as the rollback target, refuses to claim coverage when no
 previous release exists, and uploads the evidence directory as the
 `alpha-docker-upgrade-rollback-*` workflow artifact. The predecessor is the
