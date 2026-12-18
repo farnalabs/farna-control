@@ -43,12 +43,11 @@ class _Hub:
         return False
 
 
-def _backend_row(name: str = "openai-backend", provider: str = "openai", status: str = "active") -> MagicMock:
+def _backend_row(name: str = "openai-backend", provider: str = "openai") -> MagicMock:
     row = MagicMock()
     row.id = _BACKEND_ID
     row.name = name
     row.provider = provider
-    row.status = status
     return row
 
 

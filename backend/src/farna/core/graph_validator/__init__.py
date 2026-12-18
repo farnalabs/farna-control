@@ -3193,52 +3193,13 @@ class GraphValidator:
     # Model backend health
     # ------------------------------------------------------------------
 
-    async def _check_model_backends(  # NOSONAR S3776 - frozen and live model-backend checks are one documented validation contract
+    async def _check_model_backends(
         self,
         pins: list[dict[str, Any]],
         session: AsyncSession,
         result: ValidationResult,
     ) -> None:
         if not pins:
-            return
-
-        from farna.binding_snapshot import frozen_model_backends, get_run_binding_snapshot, snapshot_by_slot
-
-        active_snapshots = get_run_binding_snapshot()
-        if active_snapshots is not None:
-            model_slot = snapshot_by_slot(active_snapshots).get("model_endpoint")
-            frozen = frozen_model_backends(model_slot) if model_slot is not None else {}
-            raw_ids = [p.get("model_backend_id") for p in pins]
-            frozen_ids, _ = try_parse_uuids(raw_ids)
-            live_found: dict[uuid.UUID, ModelBackend] = {}
-            if frozen_ids:
-                rows = (await session.execute(select(ModelBackend).where(ModelBackend.id.in_(frozen_ids)))).scalars().all()
-                live_found = {r.id: r for r in rows}
-            for pin in pins:
-                pin_node_id: str | None = str(pin.get("node_id")) if pin.get("node_id") else None
-                bid_obj = try_parse_uuid(pin.get("model_backend_id"))
-                if bid_obj is None:
-                    continue
-                if model_slot is None or str(bid_obj) not in frozen:
-                    result.error("MODEL_BACKEND_NOT_FOUND", f"Model backend {bid_obj} not found", pin_node_id)
-                    continue
-                backend = live_found.get(bid_obj)
-                if backend is None:
-                    result.error("MODEL_BACKEND_NOT_FOUND", f"Model backend {bid_obj} not found", pin_node_id)
-                    continue
-                if backend.status != "active":
-                    result.error(
-                        "MODEL_BACKEND_INACTIVE",
-                        f"Model backend {bid_obj} ({backend.name!r}) has status {backend.status!r}",
-                        pin_node_id,
-                    )
-                    continue
-                if backend.last_health_check_error:
-                    result.error(
-                        "MODEL_BACKEND_UNHEALTHY",
-                        f"Model backend '{backend.name}' (id={bid_obj}) is unhealthy: {backend.last_health_check_error}",
-                        pin_node_id,
-                    )
             return
 
         raw_ids = [p.get("model_backend_id") for p in pins]
@@ -3280,7 +3241,7 @@ class GraphValidator:
     # Environment capabilities
     # ------------------------------------------------------------------
 
-    async def _check_environment_capabilities(  # NOSONAR S3776 - frozen and live environment capability checks are one documented validation contract
+    async def _check_environment_capabilities(
         self,
         environment_profile_id: uuid.UUID | None,
         graph_json: dict[str, Any],
@@ -3293,51 +3254,6 @@ class GraphValidator:
         Skipped if no environment_profile_id is set on the snapshot.
         """
         if environment_profile_id is None:
-            return
-
-        from farna.binding_snapshot import frozen_environment_profile, get_run_binding_snapshot, snapshot_by_slot
-
-        active_snapshots = get_run_binding_snapshot()
-        if active_snapshots is not None:
-            environment_slot = snapshot_by_slot(active_snapshots).get("execution_environment")
-            frozen_profile = frozen_environment_profile(environment_slot) if environment_slot is not None else None
-            if frozen_profile is None:
-                result.error(
-                    "ENV_PROFILE_NOT_FOUND",
-                    f"EnvironmentProfile {environment_profile_id} not found",
-                )
-                return
-            frozen_profile_caps = set(frozen_profile.capabilities_json or [])
-            transport_cap = settings.get_settings().saq_run_timeout
-            if frozen_profile.max_node_seconds is not None:
-                max_node_seconds = int(frozen_profile.max_node_seconds)
-                if max_node_seconds > transport_cap:
-                    result.error(
-                        "ENV_PROFILE_WALL_CLOCK_EXCEEDS_RUN_CEILING",
-                        f"Environment profile {environment_profile_id} max_node_seconds={max_node_seconds} exceeds the run transport ceiling of {transport_cap}s",
-                    )
-                self._check_profile_wall_clock_capability(frozen_profile, graph_json, result, transport_cap=transport_cap)
-            agent_entries: dict[str, dict[str, Any]] = {}
-            raw_entries = environment_slot.binding_config.get("conformance_agents") if environment_slot is not None and isinstance(environment_slot.binding_config, dict) else None
-            if isinstance(raw_entries, list):
-                for entry in raw_entries:
-                    if isinstance(entry, dict) and entry.get("agent_id") is not None:
-                        agent_entries[str(entry.get("agent_id"))] = entry
-            for node in graph_json.get("nodes", []):
-                parsed = try_parse_uuid(node.get("agent_id"))
-                if parsed is None:
-                    continue
-                entry = agent_entries.get(str(parsed))
-                if entry is None or not entry.get("present", False):
-                    continue
-                required = [str(c) for c in (entry.get("required_environment_capabilities") or []) if isinstance(c, str)]
-                missing = [c for c in required if c not in frozen_profile_caps]
-                if missing:
-                    agent_name = str(entry.get("name") or parsed)
-                    result.error(
-                        "ENV_MISSING_CAPABILITIES",
-                        f"Agent '{agent_name}' requires capabilities {missing} not declared by EnvironmentProfile '{frozen_profile.name}'",
-                    )
             return
 
         profile = await session.get(EnvironmentProfile, environment_profile_id)
@@ -3374,7 +3290,7 @@ class GraphValidator:
 
     @staticmethod
     def _check_profile_wall_clock_capability(
-        profile: Any,
+        profile: EnvironmentProfile,
         graph_json: dict[str, Any],
         result: ValidationResult,
         *,

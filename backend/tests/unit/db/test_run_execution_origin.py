@@ -24,9 +24,7 @@ from sqlalchemy import Table, select
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker, create_async_engine
 
 from farna.db.crud.run import create_run, graph_contains_dispatch
-from farna.db.models.account import Account
 from farna.db.models.base import Base
-from farna.db.models.connector_instance import ConnectorInstance
 from farna.db.models.environment_profile import EnvironmentProfile
 from farna.db.models.eval import Eval
 from farna.db.models.journey import Journey
@@ -35,7 +33,6 @@ from farna.db.models.organisation import Organisation
 from farna.db.models.pipeline import Pipeline
 from farna.db.models.pipeline_snapshot import PipelineSnapshot
 from farna.db.models.run import EXECUTION_ORIGIN_DISPATCHED, Run
-from farna.db.models.run_binding_snapshot import RunBindingSnapshot
 from farna.db.models.system_config import SystemConfig
 from farna.db.models.team import Team
 from farna.db.models.variant_group import VariantGroup
@@ -64,15 +61,12 @@ _TABLES: list[Table] = cast(
         Team.__table__,
         Run.__table__,
         PipelineSnapshot.__table__,
-        ConnectorInstance.__table__,
-        Account.__table__,
         EnvironmentProfile.__table__,
         Journey.__table__,
         VariantGroup.__table__,
         Eval.__table__,
         SystemConfig.__table__,
         ObservationCapture.__table__,
-        RunBindingSnapshot.__table__,
     ],
 )
 
@@ -309,7 +303,7 @@ class TestCreateRunExecutionOrigin:
 
         await _seed_org(session)
 
-        origin, _payload, _graph, _environment_profile_id, _model_backend_pins = await _read_snapshot_capture_source(
+        origin, _payload = await _read_snapshot_capture_source(
             session,
             snapshot_id=uuid.uuid4(),
             pipeline_id=_PIPELINE,

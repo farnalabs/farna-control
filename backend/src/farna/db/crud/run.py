@@ -24,7 +24,6 @@ from sqlalchemy.exc import IntegrityError, ProgrammingError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import defer, selectinload
 
-from farna.binding_snapshot import mint_run_binding_snapshot_in_session
 from farna.connectors.base import connector_binding_operation
 from farna.core.exceptions import (
     DeploymentDrainError,
@@ -2532,7 +2531,7 @@ async def create_run(
     )
     # FAR-1141 / ADR-042: the run executes its FROZEN snapshot, so the origin
     # classification reads THAT snapshot's graph.
-    execution_origin, capture_payload, graph_json, environment_profile_id, model_backend_pins_json = await _read_snapshot_capture_source(
+    execution_origin, capture_payload = await _read_snapshot_capture_source(
         session,
         snapshot_id=snapshot_id,
         pipeline_id=pipeline_id,
@@ -2559,16 +2558,6 @@ async def create_run(
         run_id=run_id,
         record_class="configuration_snapshot",
         payload=capture_payload,
-    )
-    await mint_run_binding_snapshot_in_session(
-        session,
-        run_id=run_id,
-        org_id=org_id,
-        pipeline_id=pipeline_id,
-        graph_json=graph_json,
-        model_backend_pins_json=model_backend_pins_json,
-        environment_profile_id=environment_profile_id,
-        variant_config_snapshot=opts.variant_config_snapshot,
     )
     await _finalise_created_run(
         session,
@@ -2834,7 +2823,7 @@ async def _read_snapshot_capture_source(
     snapshot_id: uuid.UUID,
     pipeline_id: uuid.UUID,
     trigger_type: str,
-) -> tuple[str | None, dict[str, Any], Any, Any, Any]:
+) -> tuple[str | None, dict[str, Any]]:
     """Read the frozen snapshot's execution origin and allowlisted capture configuration.
 
     The run executes its FROZEN snapshot (``snapshot_id``), never the live
@@ -2858,7 +2847,6 @@ async def _read_snapshot_capture_source(
                 PipelineSnapshot.environment_profile_id,
                 PipelineSnapshot.default_autonomy_level,
                 PipelineSnapshot.max_autonomy_level,
-                PipelineSnapshot.model_backend_pins_json,
             ).where(PipelineSnapshot.id == snapshot_id)
         )
     ).one_or_none()
@@ -2868,14 +2856,12 @@ async def _read_snapshot_capture_source(
         environment_profile_id = None
         default_autonomy_level = None
         max_autonomy_level = None
-        model_backend_pins_json = None
     else:
         graph_json = row.graph_json
         execution_origin = EXECUTION_ORIGIN_DISPATCHED if graph_contains_dispatch(graph_json) else None
         environment_profile_id = row.environment_profile_id
         default_autonomy_level = row.default_autonomy_level
         max_autonomy_level = row.max_autonomy_level
-        model_backend_pins_json = row.model_backend_pins_json
     payload = configuration_snapshot_payload(
         snapshot_id=snapshot_id,
         pipeline_id=pipeline_id,
@@ -2886,7 +2872,7 @@ async def _read_snapshot_capture_source(
         max_autonomy_level=max_autonomy_level,
         graph_json=graph_json,
     )
-    return execution_origin, payload, graph_json, environment_profile_id, model_backend_pins_json
+    return execution_origin, payload
 
 
 def _build_created_run(
