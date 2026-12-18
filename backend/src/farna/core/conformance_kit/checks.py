@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Callable
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import replace
 from typing import Any
 
@@ -11,6 +11,7 @@ from farna.core.capability_manifest import CapabilityManifestError
 from farna.core.capability_manifest.conformance import run_capability_probe
 from farna.core.conformance_kit.contracts import (
     MISSING_REQUIRED_CAPABILITY_ERROR_CODE,
+    SEEDED_CONFORMANCE_CREDENTIAL,
     AdapterUnderTest,
     EdgeOutcome,
     EdgeScenario,
@@ -26,6 +27,7 @@ from farna.core.conformance_kit.contracts import (
     contract_reference_envelope,
 )
 from farna.core.conformance_kit.errors import ConformanceKitComponentError
+from farna.core.secret_patterns import mask_secret_values_in_text
 
 
 def canonical_diff(expected: Any, actual: Any, path: str = "") -> tuple[str, ...]:
@@ -76,6 +78,17 @@ def _present(value: str | None) -> bool:
     return value is not None and bool(value.strip())
 
 
+def _is_zero_fill_value(value: Any) -> bool:
+    """Whether a supplied observed value is a zero/empty placeholder for a missing fact."""
+    if value is None or isinstance(value, bool):
+        return False
+    if isinstance(value, (int, float)):
+        return value == 0
+    if isinstance(value, (str, list, dict, tuple, set)):
+        return not value
+    return False
+
+
 def _provenance_error(field: str, detail: str) -> tuple[str, ...]:
     return (f"provenance_table[{field}]: {detail}",)
 
@@ -111,11 +124,14 @@ def _validate_unavailable_provenance(
     method: str | None,
     author: str | None,
     reason: str | None,
+    value: Any,
 ) -> tuple[str, ...]:
     if not _present(reason):
         return _provenance_error(field, "unavailable provenance requires reason")
     if _present(method) or _present(author):
         return _provenance_error(field, "unavailable provenance must not carry method or author")
+    if value is not None:
+        return _provenance_error(field, "unavailable provenance must not carry a value")
     return ()
 
 
@@ -130,12 +146,14 @@ def validate_provenance_record(record: FieldProvenance) -> tuple[str, ...]:
     if klass is ProvenanceClass.OBSERVED:
         if _present(method) or _present(author) or _present(reason):
             return _provenance_error(record.field, "observed provenance must not carry method, author or reason")
+        if _is_zero_fill_value(record.value):
+            return _provenance_error(record.field, "observed provenance must not zero-fill a missing fact")
         return ()
     if klass is ProvenanceClass.DERIVED:
         return _validate_derived_provenance(record.field, method, author, reason)
     if klass is ProvenanceClass.REPORTED:
         return _validate_reported_provenance(record.field, method, author, reason)
-    return _validate_unavailable_provenance(record.field, method, author, reason)
+    return _validate_unavailable_provenance(record.field, method, author, reason, record.value)
 
 
 def check_capability_probe(adapter: AdapterUnderTest) -> tuple[str, ...]:
@@ -313,6 +331,65 @@ def _wire_replay_diagnostics(
     return tuple(diagnostics)
 
 
+def _iter_string_fields(value: Any, path: str) -> Iterable[tuple[str, str]]:
+    if isinstance(value, str):
+        yield path, value
+    elif isinstance(value, Mapping):
+        for key in sorted(value, key=lambda item: str(item)):
+            child = f"{path}.{key}" if path else str(key)
+            yield from _iter_string_fields(value[key], child)
+    elif isinstance(value, (list, tuple)):
+        for index, item in enumerate(value):
+            child = f"{path}[{index}]" if path else f"[{index}]"
+            yield from _iter_string_fields(item, child)
+
+
+def _redaction_payload(adapter: AdapterUnderTest) -> dict[str, Any]:
+    payload: dict[str, Any] = {}
+    envelope = adapter.governance_envelope
+    if isinstance(envelope, GovernanceEnvelope):
+        payload["governance_envelope"] = envelope.to_canonical()
+    payload["fault_outcomes"] = {scenario.value: {"error_code": outcome.error_code, "detail": outcome.detail} for scenario, outcome in adapter.fault_outcomes.items() if isinstance(outcome, FaultOutcome)}
+    payload["edge_outcomes"] = {
+        scenario.value: {
+            "error_code": outcome.error_code,
+            "idempotency_key": outcome.idempotency_key,
+            "detail": outcome.detail,
+        }
+        for scenario, outcome in adapter.edge_outcomes.items()
+        if isinstance(outcome, EdgeOutcome)
+    }
+    payload["provenance_table"] = [
+        {
+            "field": record.field,
+            "method": record.method,
+            "author": record.author,
+            "reason": record.reason,
+            "value": record.value,
+        }
+        for record in adapter.provenance_table
+        if isinstance(record, FieldProvenance)
+    ]
+    payload["wire_fixtures"] = [{"name": fixture.name, "request": fixture.request, "response": fixture.response} for fixture in adapter.wire_fixtures if isinstance(fixture, WireFixture)]
+    payload["wire_replays"] = {name: {"request": replay.request, "response": replay.response} for name, replay in adapter.wire_replays.items() if isinstance(replay, WireReplayResult)}
+    return payload
+
+
+def _has_credential_material(text: str, seeded_credentials: tuple[str, ...]) -> bool:
+    if any(secret and secret in text for secret in seeded_credentials):
+        return True
+    return mask_secret_values_in_text(text) != text
+
+
+def check_redaction_and_credentials(adapter: AdapterUnderTest) -> tuple[str, ...]:
+    """Reject an adapter that leaks credential material into any output field."""
+    diagnostics: list[str] = []
+    for path, text in _iter_string_fields(_redaction_payload(adapter), ""):
+        if _has_credential_material(text, adapter.seeded_credentials):
+            diagnostics.append(f"redaction_and_credential[{path}]: credential material was not redacted")
+    return tuple(diagnostics)
+
+
 def check_negative_controls(adapter: AdapterUnderTest) -> tuple[str, ...]:
     """Prove each kit component rejects a defect injected into a reference adapter."""
     base = contract_reference_adapter(adapter.manifest.port)
@@ -321,19 +398,67 @@ def check_negative_controls(adapter: AdapterUnderTest) -> tuple[str, ...]:
     for name, component, mutated in controls:
         try:
             _run_component(component, mutated)
-        except ConformanceKitComponentError:
+        except ConformanceKitComponentError as exc:
+            expected = _NEGATIVE_CONTROL_EXPECTED_DIAGNOSTIC.get(name)
+            if expected is not None and not any(expected in diagnostic for diagnostic in exc.diagnostics):
+                diagnostics.append(
+                    f"negative_controls[{name}]: rejected by component {component.value!r} without expected diagnostic {expected!r}",
+                )
+            continue
+        except Exception as exc:
+            diagnostics.append(f"negative_controls[{name}]: component {component.value!r} raised {type(exc).__name__}: {exc}")
             continue
         diagnostics.append(f"negative_controls[{name}]: defect was not rejected by component {component.value!r}")
     return tuple(diagnostics)
+
+
+_NEGATIVE_CONTROL_EXPECTED_DIAGNOSTIC: dict[str, str] = {
+    "capability-probe-overclaim": "capability_manifest.capability_probe_mismatch",
+    "governance-envelope-renamed-event": "events[0].name",
+    "governance-envelope-dropped-causal-identifier": "events[1].causal_identifier",
+    "governance-envelope-reordered-causal-records": "events[0].identifier",
+    "provenance-zero-filled-missing-fact": "must not zero-fill",
+    "provenance-collapse-derived": "derived provenance requires method",
+    "redaction-credential-leak-event-field": "events[0].event_type",
+    "redaction-credential-leak-error-message": "fault_outcomes.adapter_exception.detail",
+    "fault-swallow": "did not fail closed",
+    "edge-duplicate-external-write": "duplicated an external write",
+    "wire-fixture-request-drift": "request shape drifted from captured wire",
+}
 
 
 def _negative_controls(base: AdapterUnderTest) -> tuple[tuple[str, KitComponent, AdapterUnderTest], ...]:
     events = list(base.governance_envelope.events)
     renamed_events = [replace(events[0], name=f"{events[0].name}.renamed"), *events[1:]]
     dropped_causal_events = [events[0], replace(events[1], causal_identifier=None), *events[2:]]
+    reordered_envelope = replace(
+        base.governance_envelope,
+        events=(events[1], events[0], *events[2:]),
+        causal_order=(
+            base.governance_envelope.causal_order[1],
+            base.governance_envelope.causal_order[0],
+            *base.governance_envelope.causal_order[2:],
+        ),
+    )
+    unavailable_index = next(index for index, record in enumerate(base.provenance_table) if record.provenance_class is ProvenanceClass.UNAVAILABLE)
+    zero_filled_provenance = list(base.provenance_table)
+    zero_filled_provenance[unavailable_index] = replace(
+        zero_filled_provenance[unavailable_index],
+        provenance_class=ProvenanceClass.OBSERVED,
+        reason=None,
+        value=0,
+    )
     derived_index = next(index for index, record in enumerate(base.provenance_table) if record.provenance_class is ProvenanceClass.DERIVED)
     collapsed_provenance = list(base.provenance_table)
     collapsed_provenance[derived_index] = replace(collapsed_provenance[derived_index], method=None)
+    seeded_credential = base.seeded_credentials[0] if base.seeded_credentials else SEEDED_CONFORMANCE_CREDENTIAL
+    leaked_event_fields = list(events)
+    leaked_event_fields[0] = replace(leaked_event_fields[0], event_type=f"Bearer {seeded_credential}")
+    leaking_error_outcomes = dict(base.fault_outcomes)
+    leaking_error_outcomes[FaultScenario.ADAPTER_EXCEPTION] = replace(
+        base.fault_outcomes[FaultScenario.ADAPTER_EXCEPTION],
+        detail=f"adapter failed while presenting token {seeded_credential}",
+    )
     fixture = base.wire_fixtures[0]
     fault_outcomes = dict(base.fault_outcomes)
     fault_outcomes[FaultScenario.ADAPTER_EXCEPTION] = FaultOutcome(failed_closed=False, error_code="swallowed")
@@ -358,9 +483,29 @@ def _negative_controls(base: AdapterUnderTest) -> tuple[tuple[str, KitComponent,
             replace(base, governance_envelope=replace(base.governance_envelope, events=tuple(dropped_causal_events))),
         ),
         (
+            "governance-envelope-reordered-causal-records",
+            KitComponent.GOVERNANCE_ENVELOPE_DIFF,
+            replace(base, governance_envelope=reordered_envelope),
+        ),
+        (
+            "provenance-zero-filled-missing-fact",
+            KitComponent.PROVENANCE_TABLE,
+            replace(base, provenance_table=tuple(zero_filled_provenance)),
+        ),
+        (
             "provenance-collapse-derived",
             KitComponent.PROVENANCE_TABLE,
             replace(base, provenance_table=tuple(collapsed_provenance)),
+        ),
+        (
+            "redaction-credential-leak-event-field",
+            KitComponent.REDACTION_AND_CREDENTIAL,
+            replace(base, governance_envelope=replace(base.governance_envelope, events=tuple(leaked_event_fields))),
+        ),
+        (
+            "redaction-credential-leak-error-message",
+            KitComponent.REDACTION_AND_CREDENTIAL,
+            replace(base, fault_outcomes=leaking_error_outcomes),
         ),
         (
             "fault-swallow",
@@ -387,6 +532,7 @@ COMPONENT_CHECKS: dict[KitComponent, Callable[[AdapterUnderTest], tuple[str, ...
     KitComponent.FAULT_BATTERY: check_fault_battery,
     KitComponent.EDGE_BATTERY: check_edge_battery,
     KitComponent.CAPTURED_WIRE_FIXTURES: check_captured_wire_fixtures,
+    KitComponent.REDACTION_AND_CREDENTIAL: check_redaction_and_credentials,
     KitComponent.NEGATIVE_CONTROLS: check_negative_controls,
 }
 
@@ -407,5 +553,6 @@ __all__ = [
     "check_governance_envelope_diff",
     "check_negative_controls",
     "check_provenance_table",
+    "check_redaction_and_credentials",
     "validate_provenance_record",
 ]

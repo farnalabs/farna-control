@@ -134,6 +134,12 @@ class ConformanceKitRegistry:
             raise self._blocked(manifest, "stored conformance kit result does not cover the full component list")
         if result.manifest_digest != manifest.manifest_digest:
             raise self._blocked(manifest, "stored conformance kit result manifest digest does not match the manifest")
+        inconsistent = [component.component.value for component in result.components if not component.passed or component.diagnostics]
+        if inconsistent:
+            raise self._blocked(
+                manifest,
+                f"stored conformance kit result contains failing component results: {', '.join(inconsistent)}",
+            )
         return result
 
     def _blocked(self, manifest: CapabilityManifest, reason: str) -> AdapterRegistrationBlockedError:

@@ -1211,7 +1211,11 @@ binding selection to that package.
 `backend/src/farna/core/conformance_kit/` runs one versioned component list
 against an adapter under test, real or fault-injecting fake: capability probe,
 canonical governance-envelope diff, per-field provenance table, fault battery,
-edge battery, captured-wire fixtures and negative controls. Each result records
+edge battery, captured-wire fixtures, redaction and credential checks and negative
+controls. The redaction and credential component rejects a credential leaked into an
+event field or error message; negative controls inject each CONF-02 violation,
+require a named diagnostic for each and are themselves mutation-tested so a kit
+component that cannot fail is detected. Each result records
 the kit contract version, port contract version, adapter digest and manifest
 digest. The execution-environment conformance projection derives its manifest,
 probe observations, governance envelope, provenance records, fail-closed binding
@@ -1224,7 +1228,10 @@ probe that raises fails closed with an empty observed capability set and a probe
 refusal. `ConformanceKitRegistry` stores kit results and gates adapter registration
 on a stored passing result for the current contract version, adapter digest and
 kit contract version; a changed adapter digest without a fresh passing result is
-refused with `AdapterRegistrationBlockedError`. The composition root builds the
+refused with `AdapterRegistrationBlockedError`; a result whose component rows
+failed or carried diagnostics is refused even if its passed flag is set, so a
+deliberately broken fake cannot pass registration or claim support before proof.
+The composition root builds the
 closed execution-environment manifest and routes registration through that gate
 with `register_execution_environment_adapter`.
 

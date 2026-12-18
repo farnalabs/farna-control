@@ -18,6 +18,7 @@ from farna.core.conformance_kit import (
     KIT_COMPONENTS,
     KIT_CONTRACT_VERSION,
     MISSING_REQUIRED_CAPABILITY_ERROR_CODE,
+    SEEDED_CONFORMANCE_CREDENTIAL,
     AdapterUnderTest,
     EdgeOutcome,
     EdgeScenario,
@@ -37,13 +38,14 @@ from farna.core.conformance_kit import (
     check_governance_envelope_diff,
     check_negative_controls,
     check_provenance_table,
+    check_redaction_and_credentials,
     contract_reference_adapter,
     contract_reference_envelope,
     evaluate_component,
     run_conformance_kit,
     validate_provenance_record,
 )
-from farna.core.conformance_kit.checks import _run_component
+from farna.core.conformance_kit.checks import COMPONENT_CHECKS, _negative_controls, _run_component
 from farna.core.conformance_kit.errors import ConformanceKitComponentError
 
 
@@ -164,6 +166,8 @@ def test_canonical_diff_covers_dict_list_and_scalar_differences() -> None:
         (FieldProvenance(field="x", provenance_class=ProvenanceClass.REPORTED, author="a", reason="r"), "reported provenance must not carry"),
         (FieldProvenance(field="x", provenance_class=ProvenanceClass.UNAVAILABLE), "unavailable provenance requires reason"),
         (FieldProvenance(field="x", provenance_class=ProvenanceClass.UNAVAILABLE, reason="r", method="m"), "unavailable provenance must not carry"),
+        (FieldProvenance(field="x", provenance_class=ProvenanceClass.UNAVAILABLE, reason="r", value=0), "unavailable provenance must not carry a value"),
+        (FieldProvenance(field="x", provenance_class=ProvenanceClass.OBSERVED, value=0), "observed provenance must not zero-fill a missing fact"),
     ],
     ids=[
         "observed",
@@ -178,6 +182,8 @@ def test_canonical_diff_covers_dict_list_and_scalar_differences() -> None:
         "reported-with-reason",
         "unavailable-missing-reason",
         "unavailable-with-method",
+        "unavailable-with-value",
+        "observed-zero-filled",
     ],
 )
 def test_validate_provenance_record_enforces_class_evidence(
@@ -190,6 +196,27 @@ def test_validate_provenance_record_enforces_class_evidence(
     else:
         assert len(diagnostics) == 1
         assert expected_fragment in diagnostics[0]
+
+
+@pytest.mark.parametrize(
+    ("value", "zero_filled"),
+    [
+        ("", True),
+        ([], True),
+        ({}, True),
+        ((), True),
+        (set(), True),
+        (object(), False),
+    ],
+    ids=["empty-string", "empty-list", "empty-dict", "empty-tuple", "empty-set", "opaque-object"],
+)
+def test_validate_provenance_record_zero_fill_value_forms(value: object, zero_filled: bool) -> None:
+    record = FieldProvenance(field="x", provenance_class=ProvenanceClass.OBSERVED, value=value)
+    diagnostics = validate_provenance_record(record)
+    if zero_filled:
+        assert diagnostics == ("provenance_table[x]: observed provenance must not zero-fill a missing fact",)
+    else:
+        assert not diagnostics
 
 
 def test_validate_provenance_record_rejects_unknown_class() -> None:
@@ -415,3 +442,146 @@ def test_governance_envelope_canonical_shape_is_json_serialisable() -> None:
     ).to_canonical()
     assert not canonical["events"]
     assert canonical["schema"] == GOVERNANCE_ENVELOPE_SCHEMA
+
+
+_EXPECTED_NEGATIVE_CONTROL_DIAGNOSTICS: dict[str, str] = {
+    "capability-probe-overclaim": "capability_manifest.capability_probe_mismatch",
+    "governance-envelope-renamed-event": "events[0].name",
+    "governance-envelope-dropped-causal-identifier": "events[1].causal_identifier",
+    "governance-envelope-reordered-causal-records": "events[0].identifier",
+    "provenance-zero-filled-missing-fact": "must not zero-fill",
+    "provenance-collapse-derived": "derived provenance requires method",
+    "redaction-credential-leak-event-field": "events[0].event_type",
+    "redaction-credential-leak-error-message": "fault_outcomes.adapter_exception.detail",
+    "fault-swallow": "did not fail closed",
+    "edge-duplicate-external-write": "duplicated an external write",
+    "wire-fixture-request-drift": "request shape drifted from captured wire",
+}
+
+
+def test_negative_controls_cover_every_conf_02_violation_with_named_diagnostics() -> None:
+    base = _base_adapter()
+    controls = _negative_controls(base)
+    assert {name for name, _component, _mutated in controls} == set(_EXPECTED_NEGATIVE_CONTROL_DIAGNOSTICS)
+    for name, component, mutated in controls:
+        result = run_conformance_kit(mutated)
+        assert result.passed is False
+        component_result = next(result_component for result_component in result.components if result_component.component is component)
+        assert component_result.passed is False
+        assert component_result.diagnostics
+        expected = _EXPECTED_NEGATIVE_CONTROL_DIAGNOSTICS[name]
+        assert any(expected in diagnostic for diagnostic in component_result.diagnostics)
+
+
+def test_each_negative_control_detects_a_kit_component_that_cannot_fail(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    base = _base_adapter()
+    controls = _negative_controls(base)
+    for name, component, _mutated in controls:
+        blind_checks = dict(COMPONENT_CHECKS)
+        blind_checks[component] = lambda _adapter: ()
+        with monkeypatch.context() as context:
+            context.setattr("farna.core.conformance_kit.checks.COMPONENT_CHECKS", blind_checks)
+            diagnostics = check_negative_controls(base)
+        assert any(f"negative_controls[{name}]" in diagnostic and "defect was not rejected" in diagnostic for diagnostic in diagnostics)
+
+
+def test_negative_controls_detect_a_component_rejecting_for_the_wrong_reason(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    base = _base_adapter()
+    monkeypatch.setattr(
+        "farna.core.conformance_kit.checks._negative_controls",
+        lambda reference: (("capability-probe-overclaim", KitComponent.CAPABILITY_PROBE, reference),),
+    )
+    blind_checks = dict(COMPONENT_CHECKS)
+    blind_checks[KitComponent.CAPABILITY_PROBE] = lambda _adapter: ("some unrelated diagnostic",)
+    monkeypatch.setattr("farna.core.conformance_kit.checks.COMPONENT_CHECKS", blind_checks)
+    diagnostics = check_negative_controls(base)
+    assert diagnostics == ("negative_controls[capability-probe-overclaim]: rejected by component 'capability_probe' without expected diagnostic 'capability_manifest.capability_probe_mismatch'",)
+
+
+def test_negative_controls_report_a_component_check_that_raises(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    base = _base_adapter()
+    monkeypatch.setattr(
+        "farna.core.conformance_kit.checks._negative_controls",
+        lambda reference: (("unmapped-control", KitComponent.CAPABILITY_PROBE, reference),),
+    )
+
+    def crash(_adapter: AdapterUnderTest) -> tuple[str, ...]:
+        raise RuntimeError("control crash")
+
+    blind_checks = dict(COMPONENT_CHECKS)
+    blind_checks[KitComponent.CAPABILITY_PROBE] = crash
+    monkeypatch.setattr("farna.core.conformance_kit.checks.COMPONENT_CHECKS", blind_checks)
+    diagnostics = check_negative_controls(base)
+    assert diagnostics == ("negative_controls[unmapped-control]: component 'capability_probe' raised RuntimeError: control crash",)
+
+
+def test_negative_controls_accept_a_rejection_without_a_mapped_diagnostic(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    base = _base_adapter()
+    monkeypatch.setattr(
+        "farna.core.conformance_kit.checks._negative_controls",
+        lambda reference: (("unmapped-control", KitComponent.CAPABILITY_PROBE, reference),),
+    )
+    blind_checks = dict(COMPONENT_CHECKS)
+    blind_checks[KitComponent.CAPABILITY_PROBE] = lambda _adapter: ("component rejected the claim",)
+    monkeypatch.setattr("farna.core.conformance_kit.checks.COMPONENT_CHECKS", blind_checks)
+    assert not check_negative_controls(base)
+
+
+def test_redaction_and_credential_check_passes_for_reference_adapter() -> None:
+    assert not check_redaction_and_credentials(_base_adapter())
+
+
+def test_redaction_check_rejects_credential_in_event_field() -> None:
+    base = _base_adapter()
+    events = list(base.governance_envelope.events)
+    events[0] = replace(events[0], event_type=f"Bearer {SEEDED_CONFORMANCE_CREDENTIAL}")
+    broken = replace(base, governance_envelope=replace(base.governance_envelope, events=tuple(events)))
+    diagnostics = check_redaction_and_credentials(broken)
+    assert diagnostics == ("redaction_and_credential[governance_envelope.events[0].event_type]: credential material was not redacted",)
+
+
+def test_redaction_check_rejects_credential_in_error_message() -> None:
+    base = _base_adapter()
+    outcomes = dict(base.fault_outcomes)
+    outcomes[FaultScenario.ADAPTER_EXCEPTION] = replace(
+        outcomes[FaultScenario.ADAPTER_EXCEPTION],
+        detail=f"adapter failed presenting {SEEDED_CONFORMANCE_CREDENTIAL}",
+    )
+    broken = replace(base, fault_outcomes=outcomes)
+    diagnostics = check_redaction_and_credentials(broken)
+    assert diagnostics == ("redaction_and_credential[fault_outcomes.adapter_exception.detail]: credential material was not redacted",)
+
+
+def test_redaction_check_detects_credential_pattern_without_a_seeded_secret() -> None:
+    base = _base_adapter()
+    events = list(base.governance_envelope.events)
+    events[0] = replace(events[0], identifier="sk-" + "a" * 24)
+    broken = replace(
+        base,
+        governance_envelope=replace(base.governance_envelope, events=tuple(events)),
+        seeded_credentials=(),
+    )
+    diagnostics = check_redaction_and_credentials(broken)
+    assert any("governance_envelope.events[0].identifier" in diagnostic for diagnostic in diagnostics)
+
+
+def test_redaction_check_skips_malformed_payload_entries() -> None:
+    base = _base_adapter()
+    broken = replace(
+        base,
+        governance_envelope=cast("Any", object()),
+        fault_outcomes={FaultScenario.TIMEOUT: cast("Any", "bad")},
+        edge_outcomes={EdgeScenario.RETRY: cast("Any", "bad")},
+        provenance_table=(cast("Any", "bad"),),
+        wire_fixtures=(cast("Any", "bad"),),
+        wire_replays={"bad": cast("Any", "bad")},
+    )
+    assert not check_redaction_and_credentials(broken)

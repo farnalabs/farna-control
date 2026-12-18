@@ -12,6 +12,7 @@ from farna.core.conformance_kit.checks import (
     check_governance_envelope_diff,
     check_negative_controls,
     check_provenance_table,
+    check_redaction_and_credentials,
     validate_provenance_record,
 )
 from farna.core.conformance_kit.contracts import (
@@ -23,6 +24,7 @@ from farna.core.conformance_kit.contracts import (
     KIT_COMPONENTS,
     KIT_CONTRACT_VERSION,
     MISSING_REQUIRED_CAPABILITY_ERROR_CODE,
+    SEEDED_CONFORMANCE_CREDENTIAL,
     AdapterUnderTest,
     EdgeOutcome,
     EdgeScenario,
@@ -70,6 +72,7 @@ __all__ = [
     "KIT_COMPONENTS",
     "KIT_CONTRACT_VERSION",
     "MISSING_REQUIRED_CAPABILITY_ERROR_CODE",
+    "SEEDED_CONFORMANCE_CREDENTIAL",
     "AdapterRegistration",
     "AdapterRegistrationBlockedError",
     "AdapterUnderTest",
@@ -97,6 +100,7 @@ __all__ = [
     "check_governance_envelope_diff",
     "check_negative_controls",
     "check_provenance_table",
+    "check_redaction_and_credentials",
     "contract_reference_adapter",
     "contract_reference_envelope",
     "evaluate_component",
