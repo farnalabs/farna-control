@@ -17,10 +17,6 @@
       "entry": "docs/product-map/configure/assistant.md",
       "reason": "behaviour text names no test; only code paths (or nothing) are cited"
     },
-    "assistant-05": {
-      "entry": "docs/product-map/configure/assistant.md",
-      "reason": "behaviour text names no test; only code paths (or nothing) are cited"
-    },
     "assistant-07": {
       "entry": "docs/product-map/configure/assistant.md",
       "reason": "behaviour text names no test; only code paths (or nothing) are cited"
@@ -1167,8 +1163,8 @@
     "assistant-01": "8f36389cae8b916f",
     "assistant-02": "fb99d77c31df91cf",
     "assistant-03": "97a7a7516827d74d",
-    "assistant-04": "fe759df962a1a09b",
-    "assistant-05": "5d0ae3d5855f46ec",
+    "assistant-04": "b1296d8c2086b4a7",
+    "assistant-05": "7029644d483ef112",
     "assistant-06": "36887c4fa7cd5b94",
     "assistant-07": "3024087f35c19fbb",
     "assistant-08": "ff03a25ad6b0fda6",
@@ -1176,6 +1172,8 @@
     "assistant-10": "84c78bf6ea16c1ad",
     "assistant-11": "1baae6c3d757b51f",
     "assistant-12": "ef3de165ea983622",
+    "assistant-13": "ad98a856833f8d66",
+    "assistant-14": "9a5a978422d565f6",
     "audit-trail-01": "609a4cda77395054",
     "audit-trail-02": "d58d3f9f1f4fbbcf",
     "audit-trail-03": "a2c512237208dfc2",
@@ -1645,7 +1643,7 @@
     "native-single-install-10": "55c658eed9d12e3b",
     "native-single-install-11": "fe0fd0dc2b4e9a80",
     "native-single-install-12": "9b0d7ad41bfcb196",
-    "native-single-install-13": "044cc4478f678e7e",
+    "native-single-install-13": "b62d57e2dd8173ce",
     "native-single-install-14": "c289b89862bd8609",
     "native-single-install-15": "d8fca030e1401f6d",
     "native-single-install-16": "6428ab3037617163",

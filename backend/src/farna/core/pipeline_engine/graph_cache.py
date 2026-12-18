@@ -31,10 +31,14 @@ import jmespath
 from langgraph.graph import END, StateGraph
 
 from farna.connectors.base import node_routes_binding_to_connector
+from farna.core.graph_validator._types import (
+    _GRAPH_EDGE_FIELDS,
+    _GRAPH_NODE_FIELDS,
+    _GRAPH_TOP_LEVEL_FIELDS,
+)
 from farna.core.node_output_split import DEFAULT_NODE_TYPE
 from farna.core.pipeline_engine.errors import RouterNoMatchError
 from farna.core.pipeline_engine.eval_persist_order import EvalDefDTO
-from farna.core.pipeline_engine.graph_node_fields import _GRAPH_NODE_FIELDS
 from farna.core.pipeline_engine.hitl_context import REJECT_DISPOSITION_TERMINATE, resolve_reject_disposition
 from farna.core.pipeline_engine.jmespath_eval import compile_jmespath, evaluate_jmespath_condition
 from farna.core.pipeline_engine.node_runner import (
@@ -83,35 +87,12 @@ _MAX_SIZE = 256
 _CACHE_LOCK = threading.RLock()
 _MISSING = object()
 
-# Canonical graph payload fields (FAR-2457).  The API validates these fields at
-# write time, but snapshots and imported graphs can bypass that boundary.  The
-# compiler therefore rejects unknown keys instead of silently ignoring typos.
-_GRAPH_TOP_LEVEL_FIELDS = frozenset({"nodes", "edges"})
-_GRAPH_EDGE_FIELDS = frozenset(
-    {
-        "id",
-        "source_node_id",
-        "target_node_id",
-        "source",
-        "target",
-        "edge_type",
-        "type",
-        "hitl_review_config",
-        "condition_expression",
-        "source_port",
-        "target_port",
-        # Routing/loop metadata is persisted on edges and consumed by the
-        # compiler. Keep the legacy aliases too: imported snapshots may still
-        # use source/target/type while current writes use *_node_id/edge_type.
-        "default_target",
-        "max_iterations",
-        "routing_label",
-        # Per-edge retry policy and compensation target are validated by
-        # graph_validator and consumed by the retry/compensation wrapper.
-        "retry",
-        "on_failure_target",
-    }
-)
+# Canonical graph payload field sets live in the shared graph types module
+# (``farna.core.graph_validator._types``) so the graph validator can reuse the
+# compiler's contract without importing this module (which pulls in LangGraph).
+# See that module for the field-by-field rationale. The API validates these
+# fields at write time, but snapshots and imported graphs can bypass that
+# boundary, so the compiler rejects unknown keys here instead of ignoring typos.
 
 
 def _reject_unknown_graph_fields(graph_json: dict[str, Any]) -> None:

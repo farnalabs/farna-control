@@ -285,7 +285,7 @@ Fresh entries for these features are added to the graph below as behavior tracke
 
 ### Admin
 - **feat-teams** - Users, teams, and role-based access - routes: `/settings/teams`, `/admin/users`
-- **feat-org** - Organization settings and the admin Features page - routes: `/admin/org`, `/admin/features`
+- **feat-org** - Organization settings and the admin and personal Features pages - routes: `/admin/org`, `/admin/features`, `/settings/features`
 - **feat-air-gap** - Read-only air-gap readiness report over the curated in-perimeter registry - routes: `/admin/air-gap`
 - **feat-update-check** - Opt-in version-notification update check admin surface (running version, latest known release and security advisories, plus the enable/feed/interval/run/import controls) - routes: `/admin/update-check`
 - **feat-sso** - Single sign-on (SSO) - routes: `/settings/sso`

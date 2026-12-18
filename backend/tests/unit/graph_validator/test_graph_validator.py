@@ -1670,11 +1670,14 @@ async def test_node_send_budget_no_fanout_config_skipped():
     assert not any(i.code == "NODE_SEND_BUDGET_OVERSUBSCRIBED" for i in result.issues)
 
 
-async def test_node_send_budget_uses_timeout_seconds_not_flat_keys():
+async def test_node_send_budget_does_not_read_flat_keys_outside_the_contract():
     """The reconcile reads config_json.fan_out, NOT fabricated flat node keys.
 
-    A node carrying the old flat keys (fanout_cardinality etc.) but no fan_out
-    connector config must NOT warn — that namespace was a dead check.
+    The old flat keys (fanout_cardinality etc.) are not part of the graph
+    contract: the runtime compiler rejects them as unknown (FAR-3248), and the
+    send-budget reconcile never reads them. A node carrying them is therefore
+    rejected as an unknown field, and no fabricated oversubscription warning is
+    produced from a namespace the checker does not consume.
     """
     graph = {
         "nodes": [
@@ -1689,8 +1692,9 @@ async def test_node_send_budget_uses_timeout_seconds_not_flat_keys():
         "edges": [],
     }
     result = await GraphValidator().validate_definition(graph, _session_returning([]), connector_bindings=[], guardrail_definitions=[])
-    assert result.is_valid
-    assert not any(i.code == "NODE_SEND_BUDGET_OVERSUBSCRIBED" for i in result.issues)
+    codes = {i.code for i in result.issues}
+    assert "GRAPH_UNKNOWN_NODE_FIELD" in codes
+    assert "NODE_SEND_BUDGET_OVERSUBSCRIBED" not in codes
 
 
 async def test_node_send_budget_minimal_fanout_defaults_warn():
