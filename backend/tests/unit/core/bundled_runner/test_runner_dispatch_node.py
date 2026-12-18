@@ -89,8 +89,17 @@ class _FakeOutput:
 
 def _patch_node_runner(monkeypatch: pytest.MonkeyPatch) -> None:
     """Replace every ``farna.core.pipeline_engine.node_runner`` symbol that
-    ``runner_dispatch`` imports with a deterministic test double."""
+    ``runner_dispatch`` imports - and every ``sandbox_agent.entrypoint``
+    global that a moved shared helper resolves - with a deterministic test
+    double.
+
+    ``runner_dispatch`` imports its seams from ``node_runner`` lazily at call
+    time, while helpers implemented in ``sandbox_agent.entrypoint`` (such as
+    ``_resolve_stdout_cap``) resolve their module globals from ``entrypoint``.
+    Stub both namespaces for any symbol the entrypoint module exposes.
+    """
     import farna.core.pipeline_engine.node_runner as nrm
+    import farna.core.pipeline_engine.sandbox_agent.entrypoint as sandbox_entrypoint
 
     stubs: dict[str, object] = {
         "_MAX_ARTIFACT_LOG": 2000,
@@ -136,6 +145,8 @@ def _patch_node_runner(monkeypatch: pytest.MonkeyPatch) -> None:
     }
     for name, val in stubs.items():
         monkeypatch.setattr(nrm, name, val, raising=False)
+        if hasattr(sandbox_entrypoint, name):
+            monkeypatch.setattr(sandbox_entrypoint, name, val, raising=False)
 
 
 @pytest.fixture
