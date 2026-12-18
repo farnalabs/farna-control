@@ -226,8 +226,12 @@ def _parse_definition_text(text: str, source: str) -> MatrixDefinition:
 
 def load_definition_file(path: Path) -> MatrixDefinition:
     """Load and validate a matrix definition from *path*."""
+    # ``path`` is either the packaged definition or an operator-supplied CLI
+    # path (--definition on scripts/generate_ci_cell_matrix.py), never user-
+    # or model-supplied, so this S8707 taint flow is a false positive: a caller
+    # that can name the path can already read it.
     try:
-        text = path.read_text(encoding="utf-8")
+        text = path.read_text(encoding="utf-8")  # NOSONAR pythonsecurity:S8707
     except OSError as exc:
         raise MatrixDefinitionError(f"cannot read matrix definition {path}: {exc}") from exc
     return _parse_definition_text(text, str(path))
@@ -265,6 +269,75 @@ def interacting_ports(definition: MatrixDefinition) -> tuple[str, ...]:
     return tuple(port.value for port in Port if port.value in present)
 
 
+def _pair_targets(
+    pairs: Sequence[tuple[str, str]],
+    levels: Sequence[str],
+) -> list[tuple[tuple[str, str], tuple[str, str]]]:
+    return [_pair_combo(left, left_level, right, right_level) for left, right in pairs for left_level in levels for right_level in levels]
+
+
+def _build_neighbours(ports: Sequence[str], pairs: Sequence[tuple[str, str]]) -> dict[str, list[str]]:
+    neighbours: dict[str, list[str]] = {port: [] for port in ports}
+    for left, right in pairs:
+        neighbours[left].append(right)
+        neighbours[right].append(left)
+    return neighbours
+
+
+def _level_score(
+    port: str,
+    level: str,
+    neighbours: Sequence[str],
+    assigned: dict[str, str],
+    uncovered: set[tuple[tuple[str, str], tuple[str, str]]],
+) -> int:
+    score = 0
+    for neighbour in neighbours:
+        if neighbour in assigned and _pair_combo(port, level, neighbour, assigned[neighbour]) in uncovered:
+            score += 1
+    return score
+
+
+def _best_level(
+    port: str,
+    levels: Sequence[str],
+    neighbours: dict[str, list[str]],
+    assigned: dict[str, str],
+    uncovered: set[tuple[tuple[str, str], tuple[str, str]]],
+) -> str:
+    best_level = levels[0]
+    best_score = -1
+    for level in levels:
+        score = _level_score(port, level, neighbours[port], assigned, uncovered)
+        if score > best_score:
+            best_score = score
+            best_level = level
+    return best_level
+
+
+def _complete_row(
+    ports: Sequence[str],
+    levels: Sequence[str],
+    neighbours: dict[str, list[str]],
+    seed: tuple[tuple[str, str], ...],
+    uncovered: set[tuple[tuple[str, str], tuple[str, str]]],
+) -> tuple[tuple[str, str], ...]:
+    assigned: dict[str, str] = dict(seed)
+    for port in ports:
+        if port not in assigned:
+            assigned[port] = _best_level(port, levels, neighbours, assigned, uncovered)
+    return tuple((port, assigned[port]) for port in ports)
+
+
+def _mark_covered(
+    pairs: Sequence[tuple[str, str]],
+    row_assignment: dict[str, str],
+    uncovered: set[tuple[tuple[str, str], tuple[str, str]]],
+) -> None:
+    for left, right in pairs:
+        uncovered.discard(_pair_combo(left, row_assignment[left], right, row_assignment[right]))
+
+
 def pairwise_covering_array(
     ports: Sequence[str],
     pairs: Sequence[tuple[str, str]],
@@ -276,37 +349,15 @@ def pairwise_covering_array(
     one row. Rows are complete assignments over *ports*; the result is a covering
     array, never the full cross-product.
     """
-    targets: list[tuple[tuple[str, str], tuple[str, str]]] = [_pair_combo(left, left_level, right, right_level) for left, right in pairs for left_level in levels for right_level in levels]
+    targets = _pair_targets(pairs, levels)
     uncovered: set[tuple[tuple[str, str], tuple[str, str]]] = set(targets)
-    neighbours: dict[str, list[str]] = {port: [] for port in ports}
-    for left, right in pairs:
-        neighbours[left].append(right)
-        neighbours[right].append(left)
+    neighbours = _build_neighbours(ports, pairs)
     rows: list[tuple[tuple[str, str], ...]] = []
     while uncovered:
         seed = next(target for target in targets if target in uncovered)
-        assigned: dict[str, str] = dict(seed)
-        for port in ports:
-            if port in assigned:
-                continue
-            best_level = levels[0]
-            best_score = -1
-            for level in levels:
-                score = 0
-                for neighbour in neighbours[port]:
-                    if neighbour not in assigned:
-                        continue
-                    if _pair_combo(port, level, neighbour, assigned[neighbour]) in uncovered:
-                        score += 1
-                if score > best_score:
-                    best_score = score
-                    best_level = level
-            assigned[port] = best_level
-        row = tuple((port, assigned[port]) for port in ports)
+        row = _complete_row(ports, levels, neighbours, seed, uncovered)
         rows.append(row)
-        row_assignment = dict(row)
-        for left, right in pairs:
-            uncovered.discard(_pair_combo(left, row_assignment[left], right, row_assignment[right]))
+        _mark_covered(pairs, dict(row), uncovered)
     return tuple(rows)
 
 
@@ -387,6 +438,104 @@ def _assignment_for_cell(cell: MatrixCell, ports: Sequence[str]) -> tuple[tuple[
     return tuple((port, ALTERNATE_LEVEL if port in cell.ports else REFERENCE_LEVEL) for port in ports)
 
 
+def _cell_identity_problems(matrix: CellMatrix) -> list[str]:
+    problems: list[str] = []
+    seen_ids: set[str] = set()
+    for cell in matrix.cells:
+        if cell.cell_class not in CELL_CLASSES:
+            problems.append(f"matrix cell {cell.id!r} has unknown cell class {cell.cell_class!r}")
+        if cell.id in seen_ids:
+            problems.append(f"matrix cell id {cell.id!r} is duplicated")
+        seen_ids.add(cell.id)
+    return problems
+
+
+def _base_cell_problems(matrix: CellMatrix, manifest: VersionManifest) -> list[str]:
+    base_cells = matrix.of_class("base")
+    expected_base = manifest.ci_matrix.base_cell
+    problems: list[str] = []
+    if len(base_cells) != 1:
+        problems.append(f"matrix must contain exactly one base end-to-end cell, found {len(base_cells)}")
+    for cell in base_cells:
+        if cell.id != expected_base.id:
+            problems.append(f"base cell id {cell.id!r} must match the version manifest base cell id {expected_base.id!r}")
+        if cell.stack != expected_base.stack:
+            problems.append(f"base cell stack {cell.stack!r} must match the version manifest base cell stack {expected_base.stack!r}")
+        if cell.packaging_shape != expected_base.packaging_shape:
+            problems.append(f"base cell packaging shape {cell.packaging_shape!r} must match the version manifest packaging shape {expected_base.packaging_shape!r}")
+    return problems
+
+
+def _swap_cell_problems(matrix: CellMatrix, ports: Sequence[str]) -> list[str]:
+    port_set = set(ports)
+    swap_cells = matrix.of_class("single_seam_swap")
+    problems = [f"single-seam swap cell {cell.id!r} must swap exactly one port, swaps {len(cell.ports)}" for cell in swap_cells if len(cell.ports) != 1]
+    problems.extend(f"single-seam swap cell {cell.id!r} swaps unknown port {swapped!r}" for cell in swap_cells for swapped in cell.ports if swapped not in port_set)
+    problems.extend(f"matrix must contain a single-seam swap cell for port {port!r}" for port in ports if not any(cell.ports == (port,) for cell in swap_cells))
+    return problems
+
+
+def _pairwise_problems(matrix: CellMatrix, definition: MatrixDefinition) -> list[str]:
+    pairwise_cells = matrix.of_class("pairwise")
+    if not pairwise_cells:
+        return ["matrix must contain a pairwise covering array for the interacting ports"]
+    rows = [cell.assignment for cell in pairwise_cells]
+    problems = [f"pairwise covering array is missing combination {gap!r}" for gap in pairwise_coverage_gaps(definition, rows)]
+    full_interacting = len(LEVELS) ** len(interacting_ports(definition))
+    if len(pairwise_cells) >= full_interacting:
+        problems.append(f"pairwise covering array has {len(pairwise_cells)} cells, which is not fewer than the {full_interacting}-cell full cross-product of the interacting ports")
+    return problems
+
+
+def _run_path_cross_product_problems(path: RunPath, distinct_assignments: set[tuple[tuple[str, str], ...]]) -> list[str]:
+    path_port_set = set(path.ports)
+    projections = {tuple((port, level) for port, level in assignment if port in path_port_set) for assignment in distinct_assignments}
+    full_path_product = len(LEVELS) ** len(path.ports)
+    if len(projections) >= full_path_product:
+        return [f"matrix contains a full cross-product job set over the {path.id!r} run path ({len(projections)} distinct projections against a {full_path_product}-cell full cross-product)"]
+    return []
+
+
+def _cross_product_problems(matrix: CellMatrix, definition: MatrixDefinition, ports: Sequence[str]) -> list[str]:
+    binding_cells = [*matrix.of_class("base"), *matrix.of_class("single_seam_swap"), *matrix.of_class("pairwise")]
+    distinct_assignments = {_assignment_for_cell(cell, ports) for cell in binding_cells}
+    problems: list[str] = []
+    full_product = len(LEVELS) ** len(ports)
+    if len(distinct_assignments) >= full_product:
+        problems.append(f"matrix contains a full cross-product job set ({len(distinct_assignments)} distinct binding assignments against a {full_product}-cell full cross-product)")
+    for path in definition.run_paths:
+        problems.extend(_run_path_cross_product_problems(path, distinct_assignments))
+    return problems
+
+
+def _live_parity_cell_problems(cell: MatrixCell) -> list[str]:
+    live_port = cell.ports[0] if len(cell.ports) == 1 else None
+    if cell.seam not in LIVE_PARITY_SEAMS:
+        return [f"live parity cell {cell.id!r} names unknown seam {cell.seam!r}"]
+    expected_port = LIVE_PARITY_SEAMS[cell.seam]
+    if live_port == expected_port:
+        return []
+    if live_port is not None and live_port not in LIVE_PARITY_SEAMS.values():
+        return [f"live parity is not allowed for low-risk port {live_port!r}"]
+    return [f"live parity cell {cell.id!r} for seam {cell.seam!r} must use port {expected_port!r}"]
+
+
+def _live_parity_problems(matrix: CellMatrix) -> list[str]:
+    live_cells = matrix.of_class("live_parity")
+    problems: list[str] = []
+    for cell in live_cells:
+        problems.extend(_live_parity_cell_problems(cell))
+    problems.extend(f"matrix must contain a live parity cell for the {seam} seam" for seam, expected_port in LIVE_PARITY_SEAMS.items() if not any(cell.seam == seam and cell.ports == (expected_port,) for cell in live_cells))
+    return problems
+
+
+def _negative_control_problems(matrix: CellMatrix) -> list[str]:
+    negative_cells = matrix.of_class("negative_control")
+    problems = [f"negative-control cell {cell.id!r} names unknown kind {cell.kind!r}" for cell in negative_cells if cell.kind not in REQUIRED_NEGATIVE_CONTROL_KINDS]
+    problems.extend(f"matrix must contain a negative-control cell of kind {kind!r}" for kind in REQUIRED_NEGATIVE_CONTROL_KINDS if not any(cell.kind == kind for cell in negative_cells))
+    return problems
+
+
 def meta_check_problems(matrix: CellMatrix, definition: MatrixDefinition, manifest: VersionManifest) -> list[str]:
     """Return every shape problem in *matrix*; an empty list means the meta-check passes.
 
@@ -397,74 +546,15 @@ def meta_check_problems(matrix: CellMatrix, definition: MatrixDefinition, manife
     cross-product job set.
     """
     ports = tuple(port.value for port in Port)
-    port_set = set(ports)
-    problems: list[str] = []
-    seen_ids: set[str] = set()
-    for cell in matrix.cells:
-        if cell.cell_class not in CELL_CLASSES:
-            problems.append(f"matrix cell {cell.id!r} has unknown cell class {cell.cell_class!r}")
-        if cell.id in seen_ids:
-            problems.append(f"matrix cell id {cell.id!r} is duplicated")
-        seen_ids.add(cell.id)
-
-    base_cells = matrix.of_class("base")
-    expected_base = manifest.ci_matrix.base_cell
-    if len(base_cells) != 1:
-        problems.append(f"matrix must contain exactly one base end-to-end cell, found {len(base_cells)}")
-    for cell in base_cells:
-        if cell.id != expected_base.id:
-            problems.append(f"base cell id {cell.id!r} must match the version manifest base cell id {expected_base.id!r}")
-        if cell.stack != expected_base.stack:
-            problems.append(f"base cell stack {cell.stack!r} must match the version manifest base cell stack {expected_base.stack!r}")
-        if cell.packaging_shape != expected_base.packaging_shape:
-            problems.append(f"base cell packaging shape {cell.packaging_shape!r} must match the version manifest packaging shape {expected_base.packaging_shape!r}")
-
-    swap_cells = matrix.of_class("single_seam_swap")
-    problems.extend(f"single-seam swap cell {cell.id!r} must swap exactly one port, swaps {len(cell.ports)}" for cell in swap_cells if len(cell.ports) != 1)
-    problems.extend(f"single-seam swap cell {cell.id!r} swaps unknown port {swapped!r}" for cell in swap_cells for swapped in cell.ports if swapped not in port_set)
-    problems.extend(f"matrix must contain a single-seam swap cell for port {port!r}" for port in ports if not any(cell.ports == (port,) for cell in swap_cells))
-
-    pairwise_cells = matrix.of_class("pairwise")
-    if not pairwise_cells:
-        problems.append("matrix must contain a pairwise covering array for the interacting ports")
-    else:
-        rows = [cell.assignment for cell in pairwise_cells]
-        problems.extend(f"pairwise covering array is missing combination {gap!r}" for gap in pairwise_coverage_gaps(definition, rows))
-        full_interacting = len(LEVELS) ** len(interacting_ports(definition))
-        if len(pairwise_cells) >= full_interacting:
-            problems.append(f"pairwise covering array has {len(pairwise_cells)} cells, which is not fewer than the {full_interacting}-cell full cross-product of the interacting ports")
-
-    binding_cells = [*base_cells, *swap_cells, *pairwise_cells]
-    distinct_assignments = {_assignment_for_cell(cell, ports) for cell in binding_cells}
-    full_product = len(LEVELS) ** len(ports)
-    if len(distinct_assignments) >= full_product:
-        problems.append(f"matrix contains a full cross-product job set ({len(distinct_assignments)} distinct binding assignments against a {full_product}-cell full cross-product)")
-    for path in definition.run_paths:
-        path_port_set = set(path.ports)
-        projections = {tuple((port, level) for port, level in assignment if port in path_port_set) for assignment in distinct_assignments}
-        full_path_product = len(LEVELS) ** len(path.ports)
-        if len(projections) >= full_path_product:
-            problems.append(f"matrix contains a full cross-product job set over the {path.id!r} run path ({len(projections)} distinct projections against a {full_path_product}-cell full cross-product)")
-
-    live_cells = matrix.of_class("live_parity")
-    for cell in live_cells:
-        live_port = cell.ports[0] if len(cell.ports) == 1 else None
-        if cell.seam not in LIVE_PARITY_SEAMS:
-            problems.append(f"live parity cell {cell.id!r} names unknown seam {cell.seam!r}")
-            continue
-        expected_port = LIVE_PARITY_SEAMS[cell.seam]
-        if live_port != expected_port:
-            if live_port is not None and live_port not in LIVE_PARITY_SEAMS.values():
-                problems.append(f"live parity is not allowed for low-risk port {live_port!r}")
-            else:
-                problems.append(f"live parity cell {cell.id!r} for seam {cell.seam!r} must use port {expected_port!r}")
-    problems.extend(f"matrix must contain a live parity cell for the {seam} seam" for seam, expected_port in LIVE_PARITY_SEAMS.items() if not any(cell.seam == seam and cell.ports == (expected_port,) for cell in live_cells))
-
-    negative_cells = matrix.of_class("negative_control")
-    problems.extend(f"negative-control cell {cell.id!r} names unknown kind {cell.kind!r}" for cell in negative_cells if cell.kind not in REQUIRED_NEGATIVE_CONTROL_KINDS)
-    problems.extend(f"matrix must contain a negative-control cell of kind {kind!r}" for kind in REQUIRED_NEGATIVE_CONTROL_KINDS if not any(cell.kind == kind for cell in negative_cells))
-
-    return problems
+    return [
+        *_cell_identity_problems(matrix),
+        *_base_cell_problems(matrix, manifest),
+        *_swap_cell_problems(matrix, ports),
+        *_pairwise_problems(matrix, definition),
+        *_cross_product_problems(matrix, definition, ports),
+        *_live_parity_problems(matrix),
+        *_negative_control_problems(matrix),
+    ]
 
 
 __all__ = [

@@ -168,8 +168,12 @@ def apply_generated_block(docs_text: str, matrix: CellMatrix) -> str:
 
 def check_document(docs_path: Path, matrix: CellMatrix) -> list[str]:
     """Return drift problems for *docs_path* against *matrix*."""
+    # ``docs_path`` is the repo docs page or an operator-supplied CLI path
+    # (--docs on this script), never user- or model-supplied, so this S8707
+    # taint flow is a false positive: a caller that can name the path can
+    # already read it.
     try:
-        docs_text = docs_path.read_text(encoding="utf-8")
+        docs_text = docs_path.read_text(encoding="utf-8")  # NOSONAR pythonsecurity:S8707
     except OSError as exc:
         return [f"cannot read {docs_path}: {exc}"]
     return generated_block_problems(docs_text, matrix)
@@ -178,7 +182,7 @@ def check_document(docs_path: Path, matrix: CellMatrix) -> list[str]:
 def write_document(docs_path: Path, matrix: CellMatrix) -> list[str]:
     """Rewrite the generated block in *docs_path*; return problems instead on failure."""
     try:
-        docs_text = docs_path.read_text(encoding="utf-8")
+        docs_text = docs_path.read_text(encoding="utf-8")  # NOSONAR pythonsecurity:S8707
     except OSError as exc:
         return [f"cannot read {docs_path}: {exc}"]
     try:
@@ -186,7 +190,7 @@ def write_document(docs_path: Path, matrix: CellMatrix) -> list[str]:
     except MatrixDefinitionError as exc:
         return [str(exc)]
     try:
-        docs_path.write_text(updated, encoding="utf-8")
+        docs_path.write_text(updated, encoding="utf-8")  # NOSONAR pythonsecurity:S8707
     except OSError as exc:
         return [f"cannot write {docs_path}: {exc}"]
     return []
