@@ -445,6 +445,15 @@ jobs:
           ref: main
           persist-credentials: false
 
+      # FAR-3468: keep admission's observed environment identical to the build
+      # job's fingerprint environment (same runner label, same uv/Python setup)
+      # so the composition inputs fingerprint computed here matches the failure
+      # fingerprint triage records from the build/validate jobs.
+      - uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78
+        with:
+          python-version: "3.12"
+          enable-cache: true
+
       - name: Admit a batch of PRs onto the train manifest
         id: collect
         # One sizing knob: TRAIN_BATCH_SIZE (repository variable, default 4).

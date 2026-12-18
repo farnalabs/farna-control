@@ -84,10 +84,11 @@ FINGERPRINT_MARKER_PREFIX = "<!-- merge-train-failure-fingerprint:"
 FINGERPRINT_MARKER_RE = re.compile(r"<!--\s*merge-train-failure-fingerprint:([0-9a-f]{64}):([0-9a-f]{64}):(\d+)\s*-->")
 
 #: Marker on the admission-side comment that parks an unchanged known-failing
-#: composition. Carries the composition's inputs fingerprint so a repeat run does
-#: not post the same park notice again.
+#: composition. Carries the composition's inputs fingerprint AND the recorded
+#: failure-marker epoch of the cycle being parked, so a repeat run within one
+#: cycle does not re-post the notice while a new failure cycle does.
 PARK_MARKER_PREFIX = "<!-- merge-train-known-failing-park:"
-PARK_MARKER_RE = re.compile(r"<!--\s*merge-train-known-failing-park:([0-9a-f]{64})\s*-->")
+PARK_MARKER_RE = re.compile(r"<!--\s*merge-train-known-failing-park:([0-9a-f]{64}):(\d+)\s*-->")
 
 #: A repo-relative path: no drive letters, URLs, absolute roots or parent escapes.
 _SAFE_PATH_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/\-]*$")
@@ -457,14 +458,14 @@ def compute_fingerprint(
     }
 
 
-def format_park_marker(inputs_fingerprint: str) -> str:
-    """Render the admission park-comment marker for a composition."""
-    return f"{PARK_MARKER_PREFIX}{inputs_fingerprint} -->"
+def format_park_marker(inputs_fingerprint: str, recorded_epoch: int) -> str:
+    """Render the admission park-comment marker for one failure-marker cycle."""
+    return f"{PARK_MARKER_PREFIX}{inputs_fingerprint}:{recorded_epoch} -->"
 
 
-def has_park_marker(comments: Sequence[dict[str, Any]], inputs_fingerprint: str) -> bool:
-    """True when a comment already carries the park marker for this composition."""
-    return any(match.group(1) == inputs_fingerprint for comment in comments for match in PARK_MARKER_RE.finditer(str(comment.get("body") or "")))
+def has_park_marker(comments: Sequence[dict[str, Any]], inputs_fingerprint: str, recorded_epoch: int) -> bool:
+    """True when a comment carries the park marker for this composition cycle."""
+    return any(match.group(1) == inputs_fingerprint and int(match.group(2)) == recorded_epoch for comment in comments for match in PARK_MARKER_RE.finditer(str(comment.get("body") or "")))
 
 
 def format_marker(inputs_fingerprint: str, train_fingerprint: str, recorded_epoch: int) -> str:
@@ -503,6 +504,30 @@ def _comment_epoch(comment: dict[str, Any], marker_epoch: int) -> int:
     return 0
 
 
+def _marker_ages(
+    match: re.Match[str],
+    comment: dict[str, Any],
+    *,
+    inputs_fingerprint: Any,
+    train_fingerprint: Any,
+    now_epoch: int,
+    future_skew_seconds: int,
+) -> tuple[int, int] | None:
+    """Return ``(age_seconds, recorded_epoch)`` for a matching marker, else None."""
+    inputs_fp, train_fp, marker_epoch = match.group(1), match.group(2), int(match.group(3))
+    if inputs_fp != inputs_fingerprint:
+        return None
+    if train_fingerprint is not None and train_fp != train_fingerprint:
+        return None
+    recorded = _comment_epoch(comment, marker_epoch)
+    if recorded <= 0:
+        return None
+    age = now_epoch - recorded
+    if age < -future_skew_seconds:
+        return None
+    return max(age, 0), recorded
+
+
 def _matching_marker_ages(
     *,
     inputs_fingerprint: Any,
@@ -510,8 +535,8 @@ def _matching_marker_ages(
     comments: Sequence[dict[str, Any]],
     now_epoch: int,
     future_skew_seconds: int,
-) -> Iterable[int]:
-    """Yield the age (seconds) of every matching failure marker.
+) -> Iterable[tuple[int, int]]:
+    """Yield ``(age_seconds, recorded_epoch)`` of every matching failure marker.
 
     ``train_fingerprint=None`` matches on the inputs fingerprint alone, which is
     what admission can compute before the train branch is composed.
@@ -519,53 +544,64 @@ def _matching_marker_ages(
     for comment in comments:
         body = str(comment.get("body") or "")
         for match in FINGERPRINT_MARKER_RE.finditer(body):
-            inputs_fp, train_fp, marker_epoch = match.group(1), match.group(2), int(match.group(3))
-            if inputs_fp != inputs_fingerprint:
-                continue
-            if train_fingerprint is not None and train_fp != train_fingerprint:
-                continue
-            recorded = _comment_epoch(comment, marker_epoch)
-            if recorded <= 0:
-                continue
-            age = now_epoch - recorded
-            if age < -future_skew_seconds:
-                continue
-            yield max(age, 0)
+            marker_age = _marker_ages(
+                match,
+                comment,
+                inputs_fingerprint=inputs_fingerprint,
+                train_fingerprint=train_fingerprint,
+                now_epoch=now_epoch,
+                future_skew_seconds=future_skew_seconds,
+            )
+            if marker_age is not None:
+                yield marker_age
 
 
-def _fresh_and_expired_ages(ages: Iterable[int], ttl_seconds: int) -> tuple[int | None, int | None]:
+def _fresh_and_expired_ages(
+    marker_ages: Iterable[tuple[int, int]],
+    ttl_seconds: int,
+) -> tuple[int | None, int | None, int | None]:
     fresh_age: int | None = None
+    fresh_epoch: int | None = None
     expired_age: int | None = None
-    for age in ages:
+    for age, epoch in marker_ages:
         if age <= ttl_seconds:
-            fresh_age = age if fresh_age is None else min(fresh_age, age)
-        else:
-            expired_age = age if expired_age is None else min(expired_age, age)
-    return fresh_age, expired_age
+            if fresh_age is None or age < fresh_age:
+                fresh_age = age
+                fresh_epoch = epoch
+        elif expired_age is None or age < expired_age:
+            expired_age = age
+    return fresh_age, fresh_epoch, expired_age
 
 
 def _guard_verdict(
-    ages: Iterable[int],
+    marker_ages: Iterable[tuple[int, int]],
     *,
     ttl_minutes: int,
     fresh_label: str,
     none_label: str,
 ) -> dict[str, Any]:
     ttl_seconds = max(1, ttl_minutes) * 60
-    fresh_age, expired_age = _fresh_and_expired_ages(ages, ttl_seconds)
+    fresh_age, fresh_epoch, expired_age = _fresh_and_expired_ages(marker_ages, ttl_seconds)
     if fresh_age is not None:
         return {
             "blocked": True,
             "reason": f"{fresh_label} recorded {fresh_age // 60}m ago (within the {ttl_minutes}m liveness window)",
             "age_seconds": fresh_age,
+            "recorded_epoch": fresh_epoch,
         }
     if expired_age is not None:
         return {
             "blocked": False,
             "reason": f"recorded failure fingerprint is {expired_age // 60}m old (outside the {ttl_minutes}m liveness window) - revalidating",
             "age_seconds": expired_age,
+            "recorded_epoch": None,
         }
-    return {"blocked": False, "reason": f"no matching recorded {none_label} - revalidating", "age_seconds": None}
+    return {
+        "blocked": False,
+        "reason": f"no matching recorded {none_label} - revalidating",
+        "age_seconds": None,
+        "recorded_epoch": None,
+    }
 
 
 #: A future-dated marker (clock skew, or a planted comment) is invalid: never

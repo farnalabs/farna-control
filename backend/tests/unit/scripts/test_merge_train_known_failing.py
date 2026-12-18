@@ -52,6 +52,7 @@ _ENV = {
 }
 _NOW_EPOCH = 1_700_000_000
 _NOW = dt.datetime.fromtimestamp(_NOW_EPOCH, dt.UTC)
+_FRESH_EPOCH = _NOW_EPOCH - 60
 
 
 def _git(repo: Path, *args: str) -> str:
@@ -93,8 +94,12 @@ def _composition(repo: Path, base_sha: str, heads: list[list[Any]], *, assets: t
     )
 
 
-def _marker(inputs_fingerprint: str, *, epoch: int = _NOW_EPOCH - 60, train_fingerprint: str = "b" * 64) -> dict[str, Any]:
+def _marker(inputs_fingerprint: str, *, epoch: int = _FRESH_EPOCH, train_fingerprint: str = "b" * 64) -> dict[str, Any]:
     return {"body": te.format_marker(inputs_fingerprint, train_fingerprint, epoch), "created_at": None}
+
+
+def _stamp(epoch: int) -> str:
+    return dt.datetime.fromtimestamp(epoch, dt.UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 def _record(number: int, head_sha: str) -> dict[str, Any]:
@@ -189,7 +194,7 @@ def test_unchanged_known_failing_composition_is_parked_by_admission(tmp_path: Pa
     assert "no hold label" in result["skipped"][0]["detail"]
     bodies = _posted_bodies(posted)
     assert len(bodies) == 2
-    park_bodies = [body for body in bodies if te.format_park_marker(composition["inputs_fingerprint"]) in body]
+    park_bodies = [body for body in bodies if te.format_park_marker(composition["inputs_fingerprint"], _FRESH_EPOCH) in body]
     assert len(park_bodies) == 1
     assert "No hold label is applied" in park_bodies[0]
     assert "not a determination that any PR is at fault" in park_bodies[0]
@@ -401,7 +406,7 @@ def test_single_pr_repeated_failure_parks_instead_of_looping(tmp_path: Path, mon
     assert second["parked_known_failing"][0]["number"] == 4434
     second_bodies = _posted_bodies(posted)
     assert len(second_bodies) == 2
-    assert any(te.format_park_marker(inputs_fp) in body for body in second_bodies)
+    assert any(te.format_park_marker(inputs_fp, _FRESH_EPOCH) in body for body in second_bodies)
     assert any(admit.RETRY_TWO_MARKER in body for body in second_bodies)
     for body in second_bodies:
         comments.append(_bot_marker(body))
@@ -435,6 +440,67 @@ def test_single_pr_repeated_failure_parks_instead_of_looping(tmp_path: Path, mon
     assert len(_posted_bodies(posted)) == 2
 
 
+def test_park_notice_is_reposted_for_a_new_failure_cycle(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A park notice is idempotent within one failure cycle but renewed for a new one."""
+    repo, base_sha = _temp_repo(tmp_path)
+    record = _record(4434, "a" * 40)
+    inputs_fp = _composition(repo, base_sha, [[4434, "a" * 40]])["inputs_fingerprint"]
+    comments: list[dict[str, Any]] = [_marker(inputs_fp, epoch=_FRESH_EPOCH)]
+    monkeypatch.setattr(admit, "_pr_bot_comments", _comments({4434: comments}))
+    posted = _capture_comments(monkeypatch)
+    manifest = _manifest([record])
+
+    first = admit.park_known_failing_composition(
+        "owner/name",
+        manifest,
+        now=_NOW,
+        repo_root=repo,
+        ttl_minutes=120,
+        assets=("asset.yml",),
+        environment=_ENV,
+    )
+    assert not first["admitted"]
+    first_bodies = _posted_bodies(posted)
+    assert any(te.format_park_marker(inputs_fp, _FRESH_EPOCH) in body for body in first_bodies)
+    for body in first_bodies:
+        comments.append({"body": body, "created_at": _stamp(_NOW_EPOCH)})
+
+    posted_before_repeat = len(posted)
+    repeat = admit.park_known_failing_composition(
+        "owner/name",
+        manifest,
+        now=_NOW,
+        repo_root=repo,
+        ttl_minutes=120,
+        assets=("asset.yml",),
+        environment=_ENV,
+    )
+    assert not repeat["admitted"]
+    repeat_bodies = _posted_bodies(posted[posted_before_repeat:])
+    assert not any(te.format_park_marker(inputs_fp, _FRESH_EPOCH) in body for body in repeat_bodies)
+    for body in repeat_bodies:
+        comments.append({"body": body, "created_at": _stamp(_NOW_EPOCH)})
+
+    # A new failure cycle records a fresh failure marker with a new epoch; the
+    # old park comment from the previous cycle must not suppress the new notice.
+    new_epoch = _FRESH_EPOCH + 30
+    comments.append(_marker(inputs_fp, epoch=new_epoch))
+    posted_before_cycle = len(posted)
+    renewed = admit.park_known_failing_composition(
+        "owner/name",
+        manifest,
+        now=_NOW,
+        repo_root=repo,
+        ttl_minutes=120,
+        assets=("asset.yml",),
+        environment=_ENV,
+    )
+    assert not renewed["admitted"]
+    new_bodies = _posted_bodies(posted[posted_before_cycle:])
+    assert any(te.format_park_marker(inputs_fp, new_epoch) in body for body in new_bodies)
+    assert not any(te.format_park_marker(inputs_fp, _FRESH_EPOCH) in body for body in new_bodies)
+
+
 def test_parked_multi_pr_batch_preserves_the_retry_halve_progression(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Parking a multi-PR composition keeps halving: newer half deferred, older half proceeds."""
     repo, base_sha = _temp_repo(tmp_path)
@@ -464,11 +530,57 @@ def test_parked_multi_pr_batch_preserves_the_retry_halve_progression(tmp_path: P
     assert not result["admitted"]
     halved_numbers = [int(argv[3]) for argv, body in zip(posted, _posted_bodies(posted), strict=True) if admit.HALVE_MARKER in body]
     assert halved_numbers == [12, 13]
-    park_marker = te.format_park_marker(inputs_fp)
+    park_marker = te.format_park_marker(inputs_fp, _FRESH_EPOCH)
     park_numbers = [int(argv[3]) for argv, body in zip(posted, _posted_bodies(posted), strict=True) if park_marker in body]
     assert park_numbers == [10, 11, 12, 13]
     retry_two_numbers = [int(argv[3]) for argv, body in zip(posted, _posted_bodies(posted), strict=True) if admit.RETRY_TWO_MARKER in body]
     assert retry_two_numbers == [10, 11, 12, 13]
+
+
+def test_stale_halve_marker_does_not_suppress_a_fresh_deferral_marker(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A >1h halve marker must be refreshed so the newer half is deferred again."""
+    repo, base_sha = _temp_repo(tmp_path)
+    records = [_record(10, "a" * 40), _record(11, "b" * 40)]
+    inputs_fp = _composition(repo, base_sha, [[10, "a" * 40], [11, "b" * 40]])["inputs_fingerprint"]
+    stale_halve = {"body": f"{admit.HALVE_MARKER}\nstale deferral", "created_at": _stamp(_NOW_EPOCH - 2 * admit.DROP_WINDOW_SECONDS)}
+    unparseable_halve = {"body": f"{admit.HALVE_MARKER}\nno timestamp", "created_at": None}
+    comments_by_pr: dict[int, list[dict[str, Any]]] = {
+        10: [_marker(inputs_fp), _bot_marker(admit.RETRY_ONE_MARKER)],
+        11: [_marker(inputs_fp), _bot_marker(admit.RETRY_ONE_MARKER), {"body": "ordinary note", "created_at": _stamp(_NOW_EPOCH)}, stale_halve, unparseable_halve],
+    }
+    monkeypatch.setattr(admit, "_pr_bot_comments", _comments(comments_by_pr))
+    posted = _capture_comments(monkeypatch)
+    manifest = _manifest(records)
+
+    first = admit.park_known_failing_composition(
+        "owner/name",
+        manifest,
+        now=_NOW,
+        repo_root=repo,
+        ttl_minutes=120,
+        assets=("asset.yml",),
+        environment=_ENV,
+    )
+    assert not first["admitted"]
+    first_bodies = _posted_bodies(posted)
+    halved_numbers = [int(argv[3]) for argv, body in zip(posted, first_bodies, strict=True) if admit.HALVE_MARKER in body]
+    assert halved_numbers == [11]
+    for argv, body in zip(posted, first_bodies, strict=True):
+        comments_by_pr[int(argv[3])].append({"body": body, "created_at": _stamp(_NOW_EPOCH)})
+
+    # With a fresh marker now present, another park pass posts no new halve marker.
+    posted_before = len(posted)
+    second = admit.park_known_failing_composition(
+        "owner/name",
+        manifest,
+        now=_NOW,
+        repo_root=repo,
+        ttl_minutes=120,
+        assets=("asset.yml",),
+        environment=_ENV,
+    )
+    assert not second["admitted"]
+    assert len(posted) == posted_before
 
 
 def test_park_advances_a_crashed_failed_pass_one_step_at_a_time(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -574,6 +686,8 @@ def test_only_workflow_bot_comments_count_as_recorded_state(monkeypatch: pytest.
     """A human comment cannot plant a recorded failure; malformed reads raise."""
     payload = [
         [
+            "not-a-comment",
+            {"body": "no user"},
             {"user": {"login": "github-actions[bot]"}, "body": "bot marker", "created_at": "2026-01-01T00:00:00Z"},
             {"user": {"login": "human"}, "body": "merge-train-failure-fingerprint: planted", "created_at": "2026-01-01T00:00:00Z"},
         ]
