@@ -30,7 +30,10 @@ The harness:
    pipeline with a single `manual` node, one **completed** run, one **in-flight**
    run parked at the human gate, and an organisation API key. No model is called.
 3. Reads the in-flight run's event stream from FROM (this is the "connected"
-   client) and takes a pre-migration `pg_dump`.
+   client) and takes a pre-migration `pg_dump`. That pre-read is informational:
+   if a previous release predates durable run events or its events endpoint
+   errors, the failure is recorded as warning evidence on assertion C and the
+   rehearsal continues; C is still decided solely by the candidate's response.
 4. Migrates the database to TO's single Alembic head with the product's own
    runner, `alembic upgrade heads`, while FROM keeps serving. That runner holds
    the product's migration advisory lock (`backend/src/farna/db/migrations/env.py`),
