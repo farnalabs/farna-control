@@ -445,6 +445,15 @@ jobs:
           ref: main
           persist-credentials: false
 
+      # FAR-3468: keep admission's observed environment identical to the build
+      # job's fingerprint environment (same runner label, same uv/Python setup)
+      # so the composition inputs fingerprint computed here matches the failure
+      # fingerprint triage records from the build/validate jobs.
+      - uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78
+        with:
+          python-version: "3.12"
+          enable-cache: true
+
       - name: Admit a batch of PRs onto the train manifest
         id: collect
         # One sizing knob: TRAIN_BATCH_SIZE (repository variable, default 4).
@@ -455,6 +464,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           TRAIN_BATCH_SIZE: ${{ vars.TRAIN_BATCH_SIZE }}
           NOMINATED_PRS: ${{ github.event.inputs.nominated_prs || github.event.client_payload.nominated_prs }}
+          # FAR-3468: the same bounded known-failing TTL the build guard uses.
+          TRAIN_FINGERPRINT_TTL_MINUTES: ${{ vars.TRAIN_FINGERPRINT_TTL_MINUTES || '120' }}
         shell: bash
         run: |
           python3 .github/scripts/merge_train_admit.py --out /tmp/train_manifest.json
@@ -495,8 +506,9 @@ jobs:
           {
             echo "## Merge train: NO MERGE"
             echo ""
-            echo "No PR was admissible this pass (nothing approved, or every approved"
-            echo "PR still waiting on its fast-tier CI gate). Nothing was merged."
+            echo "No PR was admissible this pass (nothing approved, every approved PR"
+            echo "still waiting on its fast-tier CI gate, or the selected composition is"
+            echo "parked as an unchanged known-failing composition). Nothing was merged."
           } >> "$GITHUB_STEP_SUMMARY"
           exit 0
 
@@ -595,7 +607,6 @@ jobs:
           BRANCH: merge-train-${{ github.run_id }}
         run: |
           set -euo pipefail
-          PY_VERSION=$(python3 --version 2>&1 | awk '{print $2}')
           python3 .github/scripts/merge_train_fingerprint.py compute \
             --state /tmp/train_state.json --branch "$BRANCH" --repo-root . \
             --asset .github/workflows/merge-queue.yml \
@@ -607,11 +618,6 @@ jobs:
             --asset .github/scripts/merge_train_eligibility.py \
             --asset .github/scripts/merge_train_triage.py \
             --asset .github/scripts/merge_train_fingerprint.py \
-            --env "runner_os=${RUNNER_OS:-unknown}" \
-            --env "runner_arch=${RUNNER_ARCH:-unknown}" \
-            --env "image_os=${ImageOS:-unknown}" \
-            --env "image_version=${ImageVersion:-unknown}" \
-            --env "python=${PY_VERSION:-unknown}" \
             --out /tmp/train_fingerprint.json \
             --github-output "$GITHUB_OUTPUT"
 
@@ -1417,9 +1423,10 @@ jobs:
                --blocked "$BLOCKED" \
                --out /tmp/train_triage_decision.json > /dev/null; then
             echo "::warning::The triage decision helper failed; treating attribution as unknown."
-            printf '%s' '{"conclusive": false, "reason": "triage decision helper failed", "failed_jobs": [], "failing_files": [], "implicated": [], "notify": []}' > /tmp/train_triage_decision.json
+            printf '%s' '{"conclusive": false, "reliable": false, "reason": "triage decision helper failed", "failed_jobs": [], "failing_files": [], "implicated": [], "notify": []}' > /tmp/train_triage_decision.json
           fi
           ATTRIBUTION_CONCLUSIVE=$(jq -r '.conclusive // false' /tmp/train_triage_decision.json)
+          FAILURE_RELIABLE=$(jq -r '.reliable // false' /tmp/train_triage_decision.json)
           UNKNOWN_REASON=$(jq -r '.reason // ""' /tmp/train_triage_decision.json)
           FAIL_FILES=$(jq -r '(.failing_files // []) | join(" ")' /tmp/train_triage_decision.json)
           PARSED_FAILED_JOBS=$(jq -r '(.failed_jobs // []) | join(", ")' /tmp/train_triage_decision.json)
@@ -1439,7 +1446,38 @@ jobs:
           if [ -z "$NOTIFY" ]; then
             NOTIFY="$ADMITTED"
           fi
-          echo "Notify PR(s): ${NOTIFY} (conclusive: ${ATTRIBUTION_CONCLUSIVE})"
+          echo "Notify PR(s): ${NOTIFY} (conclusive: ${ATTRIBUTION_CONCLUSIVE}, reliable: ${FAILURE_RELIABLE})"
+
+          # Record the exact-input known-failing entry for a REAL, reliable
+          # validation failure. Reliability comes from the triage evidence alone
+          # (a complete, trusted test-level failure), NOT from name-based
+          # attribution of a failing file to a PR's changed files (FAR-3468):
+          # an existing test broken by a validator change still makes the exact
+          # composition known-failing and must not re-run full validation forever.
+          # Infrastructure failures, cancelled/timed-out runs, missing/unreliable
+          # evidence (reliable=false) and the blocked path never record or refresh
+          # a fingerprint; admission parks the unchanged composition on the next
+          # pass (no hold label, no penalty). A changed input, cleared record or
+          # TTL expiry re-admits it.
+          FP_RECORDED="no"
+          if [ "$BLOCKED" != "true" ] && [ "$FAILURE_RELIABLE" = "true" ] && [ "${VALIDATE_RESULT:-}" = "failure" ] && [ -n "$FAIL_FILES" ]; then
+            if [ -n "${FINGERPRINT_FULL:-}" ] && [ -n "${FINGERPRINT_INPUTS:-}" ]; then
+              FP_NOW=$(date -u +%s)
+              FP_MARKER="<!-- merge-train-failure-fingerprint:${FINGERPRINT_INPUTS}:${FINGERPRINT_FULL}:${FP_NOW} -->"
+              FP_RECORDED="yes"
+              for NUM in "${ADMITTED_ARR[@]}"; do
+                if ! gh pr comment "$NUM" --body "$FP_MARKER" > /dev/null 2>&1; then
+                  echo "::warning::PR #$NUM: could not record the failure fingerprint."
+                fi
+              done
+            else
+              echo "::warning::No train fingerprint was recorded for this failure (build did not publish one); the next pass will revalidate."
+            fi
+          fi
+          FP_NOTE=""
+          if [ "$FP_RECORDED" = "yes" ]; then
+            FP_NOTE="The exact validation composition is recorded as failing: an unchanged composition is parked without re-running the full suite until an input changes (a new push, main moving, a validation config change), the record is cleared, or the configured TTL expires."
+          fi
 
           # Implicated PRs already carry retry:1? Then this is the SAME batch
           # failing a second time. The revalidation-blocked path is by
@@ -1486,6 +1524,8 @@ jobs:
                 "" \
                 "There is no hold label on a first failure. A Branch Fixer repair is dispatched at the attributed PR(s)." \
                 "" \
+                "${FP_NOTE}" \
+                "" \
                 "Train branch: \`${TRAIN_BRANCH}\`")
             else
               BODY=$(printf '%s\n' \
@@ -1496,6 +1536,8 @@ jobs:
                 "**Failing test files (sanitized train evidence):** ${FILES_TEXT}" \
                 "" \
                 "**This is not a determination that this PR is at fault.** Every admitted PR is notified, and NO Branch Fixer repair was dispatched (blanket repairs are never sent on unknown attribution)." \
+                "" \
+                "${FP_NOTE}" \
                 "" \
                 "**Train run:** ${RUN_URL}" \
                 "" \
@@ -1553,27 +1595,6 @@ jobs:
           fi
           echo "halved=${HALVED}" >> "$GITHUB_OUTPUT"
 
-          # Record the exact-input failure fingerprint ONLY for a real validation
-          # failure with conclusive attribution: suppression is reserved for
-          # deterministic, conclusively attributed test failures. Build
-          # failures, cancelled/timed-out runs, inconclusive attribution and the
-          # blocked path never record or refresh a fingerprint.
-          FP_RECORDED="no"
-          if [ "$BLOCKED" != "true" ] && [ "$ATTRIBUTION_CONCLUSIVE" = "true" ] && [ "${VALIDATE_RESULT:-}" = "failure" ] && [ -n "$FAIL_FILES" ]; then
-            if [ -n "${FINGERPRINT_FULL:-}" ] && [ -n "${FINGERPRINT_INPUTS:-}" ]; then
-              FP_NOW=$(date -u +%s)
-              FP_MARKER="<!-- merge-train-failure-fingerprint:${FINGERPRINT_INPUTS}:${FINGERPRINT_FULL}:${FP_NOW} -->"
-              FP_RECORDED="yes"
-              for NUM in "${ADMITTED_ARR[@]}"; do
-                if ! gh pr comment "$NUM" --body "$FP_MARKER" > /dev/null 2>&1; then
-                  echo "::warning::PR #$NUM: could not record the failure fingerprint."
-                fi
-              done
-            else
-              echo "::warning::No train fingerprint was recorded for this failure (build did not publish one); the next pass will revalidate."
-            fi
-          fi
-
           WILL_DISPATCH="no"
           if [ -n "$DISPATCH_URL" ] && [ "$ATTRIBUTION_CONCLUSIVE" = "true" ] && [ "$BLOCKED" != "true" ]; then
             WILL_DISPATCH="yes"
@@ -1588,6 +1609,7 @@ jobs:
             echo "- Admitted PR(s): ${ADMITTED}"
             echo "- Notified PR(s): ${NOTIFY}"
             echo "- Failing test files (sanitized evidence): ${FILES_TEXT}"
+            echo "- Failure evidence reliable: ${FAILURE_RELIABLE}"
             echo "- Attribution conclusive: ${ATTRIBUTION_CONCLUSIVE} (${UNKNOWN_REASON})"
             echo "- Branch Fixer repair dispatch attempted: ${WILL_DISPATCH}"
             echo "- Failure fingerprint recorded: ${FP_RECORDED}"

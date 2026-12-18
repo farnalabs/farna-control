@@ -57,6 +57,12 @@ SYSTEM_MAPS_ACCESS_PERMISSION = "system_maps_access"
 SYSTEM_MAPS_READ_PERMISSION = "system_maps.read"
 # Shared by every route module that gates "using the assistant".
 ASSISTANT_USE_PERMISSION = "assistant.use"
+# KEYS-01 / O-03: the dedicated admin override for managing a user-scoped API
+# key owned by a different account. Owner self-management rides the runner
+# floor of api_key.update / api_key.revoke plus the owner match; the general
+# operator/runner roles never hold this key, and the api_key.* namespace keeps
+# it non-delegable to any credential.
+API_KEY_MANAGE_ANY_PERMISSION = "api_key.manage_any"
 
 PERMISSIONS: dict[str, str] = {
     # pipelines
@@ -147,6 +153,7 @@ PERMISSIONS: dict[str, str] = {
     # Listing keys discloses owning-account attribution and is operator-only.
     "api_key.list": "operator",
     "api_key.revoke": "runner",
+    API_KEY_MANAGE_ANY_PERMISSION: "admin",
     # assistant: every route that writes assistant data (chat sessions, messages,
     # personal skills, personal context sources) or calls a model. Reads stay
     # open to any signed-in member.
