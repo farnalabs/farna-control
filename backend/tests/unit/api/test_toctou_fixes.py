@@ -634,7 +634,7 @@ class TestNoRedisInProcessGuard:
 
     def _install_no_redis_settings(self, test_client: TestClient) -> None:
         test_client.app.dependency_overrides[get_settings] = _no_redis_settings
-        # rotate_key requires system.config.manage → is_system_admin.
+        # rotate_key requires admin.rotation.manage → is_system_admin.
         test_client.app.dependency_overrides[get_current_user] = lambda: _principal(is_system_admin=True)
 
     def test_second_concurrent_rotate_key_without_redis_409(self, client: TestClient) -> None:
