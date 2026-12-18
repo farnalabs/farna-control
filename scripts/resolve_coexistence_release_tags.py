@@ -76,9 +76,13 @@ def resolve_previous_release(tags: list[str] | set[str], to_tag: str) -> str:
 
 
 def _list_git_tags(repo: Path) -> set[str]:
+    resolved_repo = repo.resolve()
+    if not resolved_repo.is_dir():
+        raise TagResolutionError(f"repository path {repo} is not a directory")
     try:
         completed = subprocess.run(
-            ["git", "-C", str(repo), "tag", "--list"],
+            ["git", "tag", "--list"],
+            cwd=resolved_repo,
             capture_output=True,
             text=True,
             encoding="utf-8",
@@ -94,7 +98,7 @@ def _list_git_tags(repo: Path) -> set[str]:
 
 
 def _write_github_output(path: Path, *, from_tag: str, to_tag: str) -> None:
-    with path.open("a", encoding="utf-8") as handle:
+    with path.open("a", encoding="utf-8") as handle:  # NOSONAR pythonsecurity:S8707 - --github-output is the workflow-provided $GITHUB_OUTPUT path
         handle.write(f"from_tag={from_tag}\n")
         handle.write(f"to_tag={to_tag}\n")
 
