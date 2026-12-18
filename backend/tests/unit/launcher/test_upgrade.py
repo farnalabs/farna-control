@@ -608,11 +608,79 @@ def test_perform_upgrade_full_flow(upgrade_plant, patched_trust_store):
     assert marker["previous_version"] == "1.1.0"
     assert marker["target_version"] == "1.2.0"
     assert marker["pre_upgrade_snapshot"] == str(result.snapshot)
+    assert marker["state"] == upgrade_module.UPGRADE_MARKER_COMMITTED
+    assert marker["fallback_used"] is False
     assert len(boot_record) == 1
     boot_argv, boot_api_port = boot_record[0]
     assert boot_argv[0].endswith("launcher")
     assert boot_argv[1:] == ["start", "--data-dir", str(upgrade_plant.data_dir)]
     assert boot_api_port == 18000
+
+
+@pytest.mark.skipif(os.name != "posix", reason="posix symlinks only (TODO(P3) windows seam)")
+def test_a_second_upgrade_refuses_after_a_fallback_until_acknowledged(upgrade_plant, patched_trust_store):
+    """D2: a native fallback blocks the next upgrade until the failure is acknowledged."""
+    upgrade_module.write_upgrade_marker(
+        upgrade_plant.data_dir,
+        previous_version="1.1.0",
+        version="1.1.0",
+        pre_upgrade_snapshot=None,
+        upgraded_at=1.0,
+        state=upgrade_module.UPGRADE_MARKER_FALLBACK,
+        fallback_used=True,
+        install_root=upgrade_plant.install_root,
+    )
+    with pytest.raises(UpgradeError, match="acknowledge-upgrade-failure"):
+        upgrade_module.perform_upgrade(
+            upgrade_plant.data_dir,
+            install_root=upgrade_plant.install_root,
+            target_version="bundle-v1.2.0",
+            fetch=_upgrade_fetch_seam(upgrade_plant.release),
+            boot=lambda boot_argv, *, api_port: 0,
+        )
+    marker_path = upgrade_plant.data_dir / upgrade_module.UPGRADE_MARKER_FILENAME
+    marker = json.loads(marker_path.read_text(encoding="utf-8"))
+    assert marker["state"] == upgrade_module.UPGRADE_MARKER_FALLBACK
+    assert marker["fallback_used"] is True
+
+    upgrade_module.acknowledge_upgrade_failure(upgrade_plant.data_dir)
+    result = upgrade_module.perform_upgrade(
+        upgrade_plant.data_dir,
+        install_root=upgrade_plant.install_root,
+        target_version="bundle-v1.2.0",
+        fetch=_upgrade_fetch_seam(upgrade_plant.release),
+        boot=lambda boot_argv, *, api_port: 0,
+    )
+    assert result.version == "1.2.0"
+    committed = json.loads(marker_path.read_text(encoding="utf-8"))
+    assert committed["state"] == upgrade_module.UPGRADE_MARKER_COMMITTED
+    assert committed["fallback_used"] is False
+
+
+def test_upgrade_guard_allows_absent_legacy_committed_and_acknowledged_markers(tmp_path: Path) -> None:
+    upgrade_module._refuse_upgrade_after_unacknowledged_failure(tmp_path)
+    marker = tmp_path / upgrade_module.UPGRADE_MARKER_FILENAME
+    marker.write_text(json.dumps({"upgraded_at": 1.0}), encoding="utf-8")
+    upgrade_module._refuse_upgrade_after_unacknowledged_failure(tmp_path)
+    marker.write_text(json.dumps({"state": "committed", "fallback_used": False}), encoding="utf-8")
+    upgrade_module._refuse_upgrade_after_unacknowledged_failure(tmp_path)
+    marker.write_text(json.dumps({"state": "acknowledged", "fallback_used": True}), encoding="utf-8")
+    upgrade_module._refuse_upgrade_after_unacknowledged_failure(tmp_path)
+
+
+def test_upgrade_guard_refuses_corrupt_and_unacknowledged_markers(tmp_path: Path) -> None:
+    marker = tmp_path / upgrade_module.UPGRADE_MARKER_FILENAME
+    marker.write_text("{not json", encoding="utf-8")
+    with pytest.raises(UpgradeError, match="unreadable"):
+        upgrade_module._refuse_upgrade_after_unacknowledged_failure(tmp_path)
+    for payload in (
+        {"state": "intent", "fallback_used": False},
+        {"state": "fallback", "fallback_used": True},
+        {"state": "committed", "fallback_used": True},
+    ):
+        marker.write_text(json.dumps(payload), encoding="utf-8")
+        with pytest.raises(UpgradeError, match="acknowledge-upgrade-failure"):
+            upgrade_module._refuse_upgrade_after_unacknowledged_failure(tmp_path)
 
 
 @pytest.mark.skipif(os.name != "posix", reason="posix symlinks only (TODO(P3) windows seam)")
@@ -820,6 +888,9 @@ def test_perform_upgrade_boot_failure_prints_snapshot_and_restore(tmp_path, monk
         )
     refusal_text = str(caught_exc.value)
     assert "pre-upgrade-dump-fake-1" in refusal_text
+    failed_marker = json.loads((data_dir / upgrade_module.UPGRADE_MARKER_FILENAME).read_text(encoding="utf-8"))
+    assert failed_marker["state"] == upgrade_module.UPGRADE_MARKER_INTENT
+    assert failed_marker["fallback_used"] is False
     restore_line = _upgrade_restore_head(refusal_text)
     assert restore_line.startswith("ln -sfn versions/1.1.0")
     assert f"farna-control restore {data_dir / 'pre-upgrade-dump-fake-1'}" in restore_line
@@ -878,6 +949,8 @@ def test_upgrade_marker_written_before_boot(tmp_path, monkeypatch, patched_trust
         )
     marker = json.loads((data_dir / upgrade_module.UPGRADE_MARKER_FILENAME).read_text(encoding="utf-8"))
     assert marker["pre_upgrade_snapshot"] is not None
+    assert marker["state"] == upgrade_module.UPGRADE_MARKER_INTENT
+    assert marker["fallback_used"] is False
 
 
 def test_prune_versions_keeps_last_two_and_never_the_referenced(tmp_path):
@@ -1387,6 +1460,15 @@ class TestWritePrivateJson:
         assert loaded == payload
         if os.name == "posix":
             assert (path.stat().st_mode & 0o777) == 0o600
+        assert list(tmp_path.iterdir()) == [path]
+
+    def test_a_failed_write_leaves_the_existing_marker_intact_and_no_temp_file(self, tmp_path):
+        path = tmp_path / "test.json"
+        path.write_text('{"old": true}', encoding="utf-8")
+        with pytest.raises(TypeError):
+            upgrade_module._write_private_json(path, {"bad": object()})
+        assert json.loads(path.read_text(encoding="utf-8")) == {"old": True}
+        assert list(tmp_path.iterdir()) == [path]
 
 
 class TestHostArch:

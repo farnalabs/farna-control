@@ -186,6 +186,10 @@ def _write_stopped_stack_snapshot(
 class TestStoppedStackSnapshotVerification:
     """The installer --skip-backup path runs with the bundled stack STOPPED."""
 
+    @pytest.fixture(autouse=True)
+    def _pin_incumbent_heads(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr(upgrade_module, "_alembic_heads", lambda: ["head-a"])
+
     def test_an_intact_snapshot_matching_its_own_dump_is_accepted(self, tmp_path: Path) -> None:
         snapshot = _write_stopped_stack_snapshot(tmp_path, "stopped", schema_versions=["head-a"], dump_versions=["head-a"])
         assert upgrade_module.verify_existing_snapshot_stopped(tmp_path) == snapshot
@@ -199,6 +203,18 @@ class TestStoppedStackSnapshotVerification:
             insert_statements=True,
         )
         assert upgrade_module.verify_existing_snapshot_stopped(tmp_path) == snapshot
+
+    def test_a_stale_but_self_consistent_snapshot_is_refused(self, tmp_path: Path) -> None:
+        """A snapshot of an OLDER schema is not a recovery point for the incumbent head."""
+        _write_stopped_stack_snapshot(tmp_path, "older", schema_versions=["head-old"], dump_versions=["head-old"])
+        with pytest.raises(UpgradeError, match="CURRENT schema"):
+            upgrade_module.verify_existing_snapshot_stopped(tmp_path)
+
+    def test_an_unknown_incumbent_head_is_refused_rather_than_guessed(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        _write_stopped_stack_snapshot(tmp_path, "good", schema_versions=["head-a"], dump_versions=["head-a"])
+        monkeypatch.setattr(upgrade_module, "_alembic_heads", lambda: ["unknown"])
+        with pytest.raises(UpgradeError, match="CURRENT schema"):
+            upgrade_module.verify_existing_snapshot_stopped(tmp_path)
 
     def test_a_snapshot_whose_recorded_schema_disagrees_with_its_dump_is_refused(self, tmp_path: Path) -> None:
         _write_stopped_stack_snapshot(tmp_path, "stale", schema_versions=["head-old"], dump_versions=["head-a"])

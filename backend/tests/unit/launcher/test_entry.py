@@ -856,6 +856,19 @@ def test_upgrade_marker_gate_refuses_missing_previous_release_info(tmp_path: Pat
         _assert_upgrade_marker_allows_start(data_dir)
 
 
+def test_upgrade_marker_gate_refuses_an_unsafe_previous_version(tmp_path: Path) -> None:
+    install_root, data_dir, marker, _previous = _seed_upgrade_marker(tmp_path)
+    payload = json.loads(marker.read_text(encoding="utf-8"))
+    payload["previous_version"] = "../../outside"
+    marker.write_text(json.dumps(payload), encoding="utf-8")
+
+    with pytest.raises(BootError, match="invalid previous release"):
+        _assert_upgrade_marker_allows_start(data_dir)
+
+    assert (install_root / "current").resolve() == (install_root / "versions" / "2.0.0").resolve()
+    assert json.loads(marker.read_text(encoding="utf-8"))["state"] == "intent"
+
+
 def test_upgrade_marker_gate_refuses_fallback_used_flag(tmp_path: Path) -> None:
     _install_root, data_dir, marker, _previous = _seed_upgrade_marker(tmp_path)
     payload = json.loads(marker.read_text(encoding="utf-8"))

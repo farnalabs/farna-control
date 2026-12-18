@@ -36,6 +36,7 @@ import os
 import shutil
 import subprocess
 import sys
+import sysconfig
 from pathlib import Path
 
 import pytest
@@ -302,7 +303,8 @@ def _seed_skip_backup_bundle(old_root: Path, *, pre_rebrand: bool = False) -> di
         "venv_site": old_root / "backend" / ".venv" / "lib" / "python3.12" / "site-packages",
     }
     paths["runtime_site"].mkdir(parents=True, exist_ok=True)
-    paths["venv_site"].mkdir(parents=True, exist_ok=True)
+    paths["venv_site"].parent.mkdir(parents=True, exist_ok=True)
+    paths["venv_site"].symlink_to(sysconfig.get_paths()["purelib"], target_is_directory=True)
     paths["runtime_python"].parent.mkdir(parents=True, exist_ok=True)
     paths["venv_python"].parent.mkdir(parents=True, exist_ok=True)
     paths["runtime_python"].symlink_to(sys.executable)
@@ -316,6 +318,14 @@ def _seed_skip_backup_bundle(old_root: Path, *, pre_rebrand: bool = False) -> di
         src_root.parent.mkdir(parents=True, exist_ok=True)
         src_root.symlink_to(_BACKEND_SRC, target_is_directory=True)
     return paths
+
+
+def _incumbent_heads() -> list[str]:
+    from farna.launcher import upgrade as upgrade_module
+
+    heads = upgrade_module._alembic_heads()
+    assert heads != ["unknown"], "the test must resolve the real incumbent migration head"
+    return heads
 
 
 def _write_skip_backup_snapshot(
@@ -383,7 +393,8 @@ def test_skip_backup_accepts_an_intact_snapshot_on_a_stopped_stack(tmp_path: Pat
     _seed_skip_backup_bundle(old_root)
     data_dir = old_root.parent / "data"
     data_dir.mkdir(parents=True, exist_ok=True)
-    snapshot = _write_skip_backup_snapshot(data_dir, "good", schema_versions=["head-live"], dump_versions=["head-live"])
+    heads = _incumbent_heads()
+    snapshot = _write_skip_backup_snapshot(data_dir, "good", schema_versions=heads, dump_versions=heads)
 
     result, _data_dir = _run_skip_backup_check(tmp_path, old_root=old_root, inherited_pythonpath=str(tmp_path / "inherited"))
 
@@ -396,7 +407,26 @@ def test_skip_backup_refuses_a_snapshot_whose_dump_schema_disagrees(tmp_path: Pa
     _seed_skip_backup_bundle(old_root)
     data_dir = old_root.parent / "data"
     data_dir.mkdir(parents=True, exist_ok=True)
-    _write_skip_backup_snapshot(data_dir, "stale", schema_versions=["head-old"], dump_versions=["head-live"])
+    heads = _incumbent_heads()
+    _write_skip_backup_snapshot(data_dir, "stale", schema_versions=["head-old"], dump_versions=heads)
+
+    result, _data_dir = _run_skip_backup_check(tmp_path, old_root=old_root)
+
+    assert result.returncode != 0
+    assert not result.stdout
+    assert "CURRENT schema" in result.stderr
+    assert "Traceback" not in result.stderr
+
+
+def test_skip_backup_refuses_a_stale_but_self_consistent_snapshot(tmp_path: Path) -> None:
+    old_root = tmp_path / "install-root" / "current"
+    _seed_skip_backup_bundle(old_root)
+    data_dir = old_root.parent / "data"
+    data_dir.mkdir(parents=True, exist_ok=True)
+    heads = _incumbent_heads()
+    stale = ["head-old"]
+    assert set(stale) != set(heads)
+    _write_skip_backup_snapshot(data_dir, "older", schema_versions=stale, dump_versions=stale)
 
     result, _data_dir = _run_skip_backup_check(tmp_path, old_root=old_root)
 

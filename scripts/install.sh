@@ -780,7 +780,8 @@ run_pre_upgrade_dump() {
 # the bundled stack to be STOPPED (a stopped stack cannot be dumped), so the
 # live database cannot be queried. The existing snapshot must be intact AND
 # its recorded schema revision(s) must agree with the alembic_version rows in
-# its own dump. Runs the installed bundle's own shared helper (never an mtime
+# its own dump AND with the incumbent bundle's own migration-tree head(s).
+# Runs the installed bundle's own shared helper (never an mtime
 # guess) inside the old bundle's environment (its venv interpreter and
 # site-packages when present, else the bundled runtime). Prints the verified
 # snapshot path and returns 0 only when the helper accepts it; any other

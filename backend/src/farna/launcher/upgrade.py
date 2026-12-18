@@ -1495,17 +1495,26 @@ def _validate_version_segment(version_text: str) -> str:
 
 
 def _write_private_json(path: Path, payload: dict[str, Any]) -> None:
-    """0600-creation JSON write, fsynced before close.
+    """0600-creation crash-atomic JSON write (temp + fsync + os.replace).
 
     The fsync closes the crash window: an upgrade.json marker written just
     before a power loss must be on disk when the next boot reads it (the
-    FAR-674 degraded-window seam keys off exactly this file).
+    FAR-674 degraded-window seam keys off exactly this file). The marker is
+    written to a sibling temp file and atomically renamed over the target, so
+    the new intent/committed/fallback transitions can never leave a truncated
+    or unparseable marker behind.
     """
-    fd = os.open(str(path), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, _PRIVATE_MODE)
-    with os.fdopen(fd, "w", encoding="utf-8") as handle:
-        json.dump(payload, handle, indent=2, sort_keys=True)
-        handle.flush()
-        os.fsync(handle.fileno())
+    tmp_fd, tmp_name = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
+    try:
+        with os.fdopen(tmp_fd, "w", encoding="utf-8") as handle:
+            json.dump(payload, handle, indent=2, sort_keys=True)
+            handle.flush()
+            os.fsync(handle.fileno())
+        Path(tmp_name).replace(path)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            Path(tmp_name).unlink()
+        raise
 
 
 def _sha256_file(path: Path) -> str:
@@ -1596,6 +1605,26 @@ def update_upgrade_marker(data_dir: Path, *, state: str, fallback_used: bool | N
 def acknowledge_upgrade_failure(data_dir: Path) -> Path:
     """Explicitly clear the one-shot fallback refusal after operator review."""
     return update_upgrade_marker(data_dir, state=UPGRADE_MARKER_ACKNOWLEDGED)
+
+
+def _refuse_upgrade_after_unacknowledged_failure(data_dir: Path) -> None:
+    """Refuse a further upgrade until a prior failed upgrade is acknowledged (D2)."""
+    from farna.launcher.supervisor import read_upgrade_marker
+
+    marker_path = data_dir / UPGRADE_MARKER_FILENAME
+    marker = read_upgrade_marker(marker_path)
+    if marker is None:
+        if marker_path.is_file():
+            raise UpgradeError(f"Refusing upgrade: upgrade recovery marker {marker_path} is unreadable or not a JSON object; repair or remove the corrupt marker after review")
+        return
+    if "state" not in marker and "fallback_used" not in marker:
+        return
+    state = marker.get("state")
+    if state == UPGRADE_MARKER_ACKNOWLEDGED:
+        return
+    if state == UPGRADE_MARKER_COMMITTED and marker.get("fallback_used", False) is False:
+        return
+    raise UpgradeError(f"Refusing upgrade: the previous upgrade left {marker_path} in state {state!r} (fallback_used={marker.get('fallback_used', False)!r}); acknowledge the failed upgrade after review before upgrading again: farna-control acknowledge-upgrade-failure")
 
 
 def restore_guidance(
@@ -3016,32 +3045,35 @@ def verify_existing_snapshot_stopped(data_dir: Path) -> Path:
     ``--skip-backup`` skips the DUMP, not the recovery point. The installer
     runs that path after the operator stopped the stack (a stopped stack
     cannot be dumped), so :func:`live_database_revisions` cannot reach the
-    database. The current schema state is observed from the snapshot itself:
-    an INTACT snapshot whose recorded revisions agree with the
-    ``alembic_version`` rows contained in its own dump. Unknown or unreadable
-    state on either side is refused, never guessed.
+    database. An INTACT snapshot must satisfy both schema checks: its recorded
+    revisions must agree with the ``alembic_version`` rows contained in its own
+    dump AND with the incumbent bundle's own migration-tree head(s). The latter
+    rejects a stale-but-self-consistent snapshot retained from an older
+    release. Unknown or unreadable state on any side is refused, never guessed.
     """
+    current_heads = _alembic_heads()
     for entry in _snapshot_dirs(data_dir):
         if not snapshot_is_intact(entry):
             continue
         recorded = _recorded_heads(entry)
         dumped = _dump_schema_state(entry)
-        if _records_schema_state(recorded, dumped):
+        if _records_schema_state(recorded, dumped) and _records_schema_state(recorded, current_heads):
             _log.info("upgrade.skip_backup_snapshot_found dir=%s stopped_stack=true", entry)
             return entry
         _log.info(
-            "upgrade.skip_backup_snapshot_stale dir=%s recorded=%s dump=%s stopped_stack=true",
+            "upgrade.skip_backup_snapshot_stale dir=%s recorded=%s dump=%s incumbent=%s stopped_stack=true",
             entry,
             ",".join(recorded),
             ",".join(dumped),
+            ",".join(current_heads),
         )
     raise UpgradeError(
         f"Refusing --skip-backup: no verified pre-upgrade snapshot of the CURRENT schema exists under {data_dir} "
         "(the bundled stack is stopped, so the snapshot's recorded schema is checked against the alembic_version "
-        "rows in its own dump). --skip-backup skips the DUMP, not the recovery point: an intact snapshot that "
-        "records a DIFFERENT schema state cannot restore this database. Run the upgrade once with the stack live "
-        "so a snapshot of the current state is taken, then re-run with --skip-backup only if the first pass "
-        "stopped before the swap."
+        "rows in its own dump AND against the incumbent bundle's migration head(s)). --skip-backup skips the DUMP, "
+        "not the recovery point: an intact snapshot that records a DIFFERENT schema state cannot restore this "
+        "database. Run the upgrade once with the stack live so a snapshot of the current state is taken, then "
+        "re-run with --skip-backup only if the first pass stopped before the swap."
     )
 
 
@@ -3190,7 +3222,9 @@ def perform_upgrade(
 
     Stage order (destructive last):
 
-    1. Fetch the target bundle (or point --from-file at a local tarball);
+    1. Refuse an upgrade while the previous upgrade marker is unacknowledged
+       (intent/fallback), so a failed native fallback cannot be overwritten.
+       Fetch the target bundle (or point --from-file at a local tarball);
        SIGNATURE-verify the release manifest (current+next trust store);
        verify the tarball sha256 against it BEFORE extraction.
     2. Pre-flight refusals BEFORE the swap: PG major vs PG_VERSION (hard,
@@ -3225,6 +3259,7 @@ def perform_upgrade(
     if target_version is not None:
         target_version = _validate_version_segment(_strip_bundle_prefix(target_version))
     assert_upgrade_platform()
+    _refuse_upgrade_after_unacknowledged_failure(data_dir)
     reserve_target = _resolve_current_target(install_root)
     previous_version = reserve_target.name
     scrub_os_environment()

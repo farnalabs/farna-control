@@ -484,6 +484,19 @@ def _refuse_replayed_upgrade_fallback(state: str, fallback_used: bool, marker_pa
         raise BootError(f"upgrade recovery state is {state!r} in {marker_path}; refusing native start. A previous release already ran once; acknowledge the failed upgrade before retrying.")
 
 
+def _validated_previous_version(previous_version: Any, marker_path: Path) -> str:
+    """The marker's previous release, validated as one safe path segment."""
+    if not isinstance(previous_version, str) or not previous_version:
+        raise BootError(f"upgrade recovery marker {marker_path} has no previous release; refusing native start")
+    from farna.launcher.upgrade import UpgradeError, _validate_version_segment
+
+    try:
+        _validate_version_segment(previous_version)
+    except UpgradeError as exc:
+        raise BootError(f"upgrade recovery marker {marker_path} names invalid previous release {previous_version!r}; refusing native start") from exc
+    return previous_version
+
+
 def _assert_upgrade_marker_allows_start(data_dir: Path, *, recover: bool = True, install_root: Path | None = None) -> Path | None:
     """Refuse or recover an interrupted upgrade before spawning children.
 
@@ -521,8 +534,7 @@ def _assert_upgrade_marker_allows_start(data_dir: Path, *, recover: bool = True,
     if isinstance(previous_version, str) and previous_version and _running_release_version_dir() == previous_version:
         return None
     _refuse_replayed_upgrade_fallback(state, fallback_used, marker_path)
-    if not isinstance(previous_version, str) or not previous_version:
-        raise BootError(f"upgrade recovery marker {marker_path} has no previous release; refusing native start")
+    previous_version = _validated_previous_version(previous_version, marker_path)
     resolved_root = install_root if install_root is not None else _upgrade_marker_install_root(marker)
     previous_link = resolved_root / "versions" / previous_version
     if not previous_link.is_dir():
