@@ -179,6 +179,13 @@ static BOOL build_clean_environment(const wchar_t *bundle_root, const wchar_t *b
          * FAR-2554 aligns the NAME only; the Windows bundled payload layout is
          * a separate follow-up. Do not read this as functional alignment. */
         !append_environment_entry(block, ENVIRONMENT_BLOCK_LEN, &used, L"FARNA_CONTROL_BUNDLED_BIN_DIR", bundle_bin_dir) ||
+        /* FAR-3318: the OS-sandbox executor resolver reads
+         * <install_root>/mxc/<executor> using farna.launcher.env_contract
+         * INSTALL_ROOT_ENV. The installer places the pinned MXC tree at
+         * <bundle>\\mxc (copied from the verified artefact and signed before
+         * packaging), so the launcher states the bundle root as the install
+         * root; the resolver then finds <bundle>\\mxc\\wxc-exec.exe. */
+        !append_environment_entry(block, ENVIRONMENT_BLOCK_LEN, &used, L"FARNA_CONTROL_INSTALL_ROOT", bundle_root) ||
         /* The single-port SPA contract (farna.launcher.env_contract). This is a
          * NEW capability on Windows, not a rename: before FAR-2563 this launcher
          * exported no SPA name at all, so a Windows install never served the

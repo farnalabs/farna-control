@@ -170,12 +170,12 @@ _REQUIRED_CANONICAL_PRODUCTIONS: tuple[tuple[str, str, tuple[str, ...]], ...] = 
     (
         "scripts/macos/build-native-bundle.sh",
         _pattern(C_SETENV_WRITE),
-        (env_contract.SERVE_SPA_ENV, env_contract.FRONTEND_DIST_ENV),
+        (env_contract.SERVE_SPA_ENV, env_contract.FRONTEND_DIST_ENV, env_contract.INSTALL_ROOT_ENV),
     ),
     (
         "scripts/windows/modulo-launcher.c",
         _pattern(C_APPEND_ENV_WRITE),
-        (env_contract.SERVE_SPA_ENV, env_contract.FRONTEND_DIST_ENV),
+        (env_contract.SERVE_SPA_ENV, env_contract.FRONTEND_DIST_ENV, env_contract.INSTALL_ROOT_ENV),
     ),
     ("deploy/fly/entrypoint.sh", _pattern(SHELL_EXPORT_WRITE), (env_contract.SYSTEM_DATABASE_URL_ENV,)),
     (
@@ -369,14 +369,15 @@ def test_the_sweep_covers_the_windows_producer() -> None:
     the names Python reads, and the default Alpha release path skips
     ``windows-native-artifacts`` / ``windows-installer`` unless
     ``include_windows=true``, so nothing packages or boots the Windows bundle
-    there. The anchored pattern must therefore see exactly the two SPA names
-    the launcher appends AND must not count the inherited-env allowlist
+    there. The anchored pattern must therefore see exactly the service-contract
+    names the launcher appends AND must not count the inherited-env allowlist
     (``L"SYSTEMROOT"`` and friends are names, but they are not writes).
     """
     launcher = (REPO_ROOT / "scripts" / "windows" / "modulo-launcher.c").read_text(encoding="utf-8")
     written = _matched_names(launcher, _pattern(C_APPEND_ENV_WRITE), relative_path="scripts/windows/modulo-launcher.c")
 
-    # Exactly the three service-contract appends: the inherited-env allowlist
+    # Exactly the four service-contract appends (bin dir, install root for the
+    # bundled MXC executor, and the SPA pair): the inherited-env allowlist
     # (L"SYSTEMROOT" and friends) is not a write, and the name class excludes
     # PATH/PYTHONPATH/PYTHONHOME. The browser first-run setup flag is
     # deliberately absent: it is composed into config.env by config_source, not
@@ -384,6 +385,7 @@ def test_the_sweep_covers_the_windows_producer() -> None:
     # (FAR-3085 review).
     assert written == {
         "FARNA_CONTROL_BUNDLED_BIN_DIR",
+        env_contract.INSTALL_ROOT_ENV,
         env_contract.SERVE_SPA_ENV,
         env_contract.FRONTEND_DIST_ENV,
     }, written
@@ -486,6 +488,7 @@ _STRIPPED_TEXT_MUST_KEEP: tuple[tuple[str, tuple[str, ...]], ...] = (
             '[[ "$target" = /* ]]',
             "symlink escapes app bundle",
             'setenv("FARNA_CONTROL_BUNDLED_BIN_DIR", bin_dir, 1);',
+            'setenv("FARNA_CONTROL_INSTALL_ROOT", bundle, 1);',
             'setenv("FARNA_CONTROL_SERVE_SPA", "1", 1);',
             'setenv("FARNA_CONTROL_FRONTEND_DIST", frontend_dist, 1);',
         ),
@@ -494,6 +497,7 @@ _STRIPPED_TEXT_MUST_KEEP: tuple[tuple[str, tuple[str, ...]], ...] = (
         "scripts/windows/modulo-launcher.c",
         (
             'L"FARNA_CONTROL_BUNDLED_BIN_DIR"',
+            'L"FARNA_CONTROL_INSTALL_ROOT"',
             'L"FARNA_CONTROL_SERVE_SPA"',
             'L"FARNA_CONTROL_FRONTEND_DIST"',
         ),

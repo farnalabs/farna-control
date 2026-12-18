@@ -34,6 +34,7 @@ import logging
 import math
 import os
 import re
+import shlex
 import shutil
 import signal
 import stat
@@ -1416,7 +1417,12 @@ def main(argv: list[str] | None = None) -> int:
 UPGRADE_MARKER_FILENAME = "upgrade.json"
 UPGRADE_MARKER_SCHEMA_VERSION = 1
 _RETAINED_VERSIONS = 2
-_CACHE_PREFIXES = (".staging-", ".downloads-", ".current.new.")
+_CACHE_PREFIXES = (".staging-", ".downloads-", ".current.new.", ".mxc.staging.", ".mxc.previous.")
+_MXC_DIRNAME = "mxc"
+_MXC_BUILD_INFO_NAME = "build-info.json"
+_MXC_LICENSE_NAME = "LICENSE"
+_MXC_STAGING_PREFIX = ".mxc.staging."
+_MXC_BACKUP_PREFIX = ".mxc.previous."
 _DEFAULT_BOOT_TIMEOUT = 600.0
 _BOOT_POLL_INTERVAL = 0.5
 # How long the boot teardown waits for the SAQ system worker's health port to
@@ -1592,9 +1598,21 @@ def restore_guidance(
     fault = "NO automatic restore ran (none exists in v1; the fast-follow design is recorded in\nADR 031 Decision 7)."
     link_version = prior_link_target if prior_link_target is not None else previous_version
     link_cmd = f"ln -sfn versions/{link_version} {install_root / 'current'}"
+    # The MXC executor tree at <install_root>/mxc is published alongside
+    # `current`, so a manual rollback must restore the matching tree too: copy
+    # it back from the previous version dir when that dir ships one, or remove
+    # a newly installed tree when the previous version predates MXC.
+    mxc_restore_cmd = ""
+    old_mxc = install_root / "versions" / link_version / _MXC_DIRNAME
+    current_mxc = install_root / _MXC_DIRNAME
+    if old_mxc.is_dir():
+        mxc_restore_cmd = f"rm -rf {shlex.quote(str(current_mxc))} && cp -a {shlex.quote(str(old_mxc))} {shlex.quote(str(current_mxc))}"
+    elif current_mxc.exists() or current_mxc.is_symlink():
+        mxc_restore_cmd = f"rm -rf {shlex.quote(str(current_mxc))}"
     if snapshot is None:
         body = "Manual restore - this re-points `current` back to the previous binary ONLY.\nNo pre-upgrade snapshot was taken for this attempt (no migration was pending), so the\nDATABASE IS NOT RESTORED by this command and no data restore is needed."
-        return f"{fault}\n{body}\nExact manual restore command:\n  {link_cmd}"
+        command = link_cmd + (f" && {mxc_restore_cmd}" if mxc_restore_cmd else "")
+        return f"{fault}\n{body}\nExact manual restore command:\n  {command}"
     head = "Manual restore - this restores BOTH the binary AND the data. The attempted upgrade's\nboot may have forward-migrated the database schema past the old bundle's migration\nhead, so restoring the old binary ALONE is not sufficient."
     # NO `--db-url`: a native operator's shell has no DATABASE_ADMIN_URL (the
     # launcher exports the bundled endpoints to its own children, never to the
@@ -1604,7 +1622,7 @@ def restore_guidance(
     # PostgreSQL back for the dump and replay, then leaves the stack stopped —
     # that is the whole copy-pasteable recovery.
     restore_cmd = f"farna-control restore {snapshot} --data-dir {data_dir} --yes"
-    compound = link_cmd + " && " + restore_cmd
+    compound = link_cmd + (f" && {mxc_restore_cmd}" if mxc_restore_cmd else "") + " && " + restore_cmd
     return f"{fault}\n{head}\nPre-upgrade snapshot: {snapshot}\nExact manual restore command:\n  {compound}"
 
 
@@ -2771,6 +2789,157 @@ def _move_into_place(bundle_dir: Path, install_root: Path, version: str) -> tupl
     return target, prior_dir
 
 
+def _read_mxc_sums(directory: Path, *, owner_version: str) -> set[str]:
+    sums_path = directory / "SHA256SUMS"
+    if sums_path.is_symlink() or not sums_path.is_file():
+        raise UpgradeError(f"malformed bundle {owner_version}: mxc/SHA256SUMS is missing")
+    listed: set[str] = set()
+    for raw_line in sums_path.read_text(encoding="utf-8").splitlines():
+        line = raw_line.strip()
+        if not line:
+            continue
+        expected, _separator, name = line.partition("  ")
+        if len(expected) != 64 or not name:
+            raise UpgradeError(f"malformed SHA256SUMS line in mxc/: {line!r}")
+        artifact = _checksum_artifact(directory, name)
+        actual = _sha256_file(artifact)
+        if actual != expected:
+            raise UpgradeError(f"MXC integrity check FAILED for mxc/{name}: expected {expected}, got {actual}")
+        listed.add(name.removeprefix("./"))
+    return listed
+
+
+def _read_mxc_executor(directory: Path, *, owner_version: str, listed: set[str]) -> str:
+    build_info_path = directory / _MXC_BUILD_INFO_NAME
+    if build_info_path.is_symlink() or not build_info_path.is_file():
+        raise UpgradeError(f"malformed bundle {owner_version}: mxc/build-info.json is missing")
+    try:
+        build_info = json.loads(build_info_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        raise UpgradeError(f"malformed bundle {owner_version}: mxc/build-info.json is unreadable: {exc}") from exc
+    executor = build_info.get("executor") if isinstance(build_info, dict) else None
+    if not isinstance(executor, str) or not executor:
+        raise UpgradeError(f"malformed bundle {owner_version}: mxc/build-info.json records no executor")
+    if executor not in listed:
+        raise UpgradeError(f"malformed bundle {owner_version}: mxc/SHA256SUMS does not cover the executor {executor}")
+    return executor
+
+
+def _verify_mxc_tree_entries(directory: Path, *, owner_version: str, listed: set[str]) -> None:
+    """Reject every tree entry the bundled SHA256SUMS does not vouch for."""
+    expected = listed | {"SHA256SUMS", _MXC_BUILD_INFO_NAME}
+    unlisted: list[str] = []
+    for path in sorted(directory.rglob("*")):
+        relative = path.relative_to(directory).as_posix()
+        mode = path.lstat().st_mode
+        if stat.S_ISLNK(mode):
+            raise UpgradeError(f"malformed bundle {owner_version}: mxc/{relative} is a symlink, which is not allowed")
+        if stat.S_ISDIR(mode):
+            continue
+        if not stat.S_ISREG(mode):
+            raise UpgradeError(f"malformed bundle {owner_version}: mxc/{relative} is not a regular file")
+        if relative not in expected:
+            unlisted.append(relative)
+    if unlisted:
+        raise UpgradeError(f"malformed bundle {owner_version}: mxc/ contains unlisted file(s): {', '.join(sorted(unlisted))}")
+
+
+def _verify_mxc_tree(directory: Path, *, owner_version: str) -> None:
+    """Verify a bundle's ``mxc/`` tree against its own SHA256SUMS + build-info.json."""
+    if directory.is_symlink():
+        raise UpgradeError(f"malformed bundle {owner_version}: the MXC tree {directory} is a symlink, which is not allowed")
+    if not directory.is_dir():
+        raise UpgradeError(f"malformed bundle {owner_version}: the MXC executor directory mxc/ is missing")
+    listed = _read_mxc_sums(directory, owner_version=owner_version)
+    executor = _read_mxc_executor(directory, owner_version=owner_version, listed=listed)
+    if _MXC_LICENSE_NAME not in listed:
+        raise UpgradeError(f"malformed bundle {owner_version}: mxc/SHA256SUMS does not cover mxc/LICENSE")
+    executor_path = directory / executor
+    if os.name == "posix" and not os.access(executor_path, os.X_OK):
+        raise UpgradeError(f"malformed bundle {owner_version}: the MXC executor mxc/{executor} is not executable")
+    licence_path = directory / _MXC_LICENSE_NAME
+    if licence_path.stat().st_size == 0:
+        raise UpgradeError(f"malformed bundle {owner_version}: the MXC licence mxc/LICENSE is empty")
+    _verify_mxc_tree_entries(directory, owner_version=owner_version, listed=listed)
+
+
+def _stage_mxc_tree(install_root: Path, version_dir: Path) -> Path | None:
+    """Copy the new version's verified ``mxc/`` tree to a staging sibling.
+
+    Returns the staging directory, or ``None`` when the target bundle carries
+    no ``mxc/`` directory (a pre-MXC bundle), in which case the live tree is
+    left untouched. No live path is mutated here.
+    """
+    source = version_dir / _MXC_DIRNAME
+    if not source.exists() and not source.is_symlink():
+        _log.info("upgrade.mxc_tree_absent version_dir=%s", version_dir)
+        return None
+    _verify_mxc_tree(source, owner_version=version_dir.name)
+    staging = install_root / f"{_MXC_STAGING_PREFIX}{os.getpid()}"
+    if staging.is_symlink() or staging.is_file():
+        staging.unlink()
+    elif staging.exists():
+        shutil.rmtree(staging)
+    try:
+        shutil.copytree(source, staging, symlinks=True)
+        _verify_mxc_tree(staging, owner_version=version_dir.name)
+    except BaseException:
+        shutil.rmtree(staging, ignore_errors=True)
+        raise
+    return staging
+
+
+def _publish_mxc_tree(install_root: Path, staged: Path) -> tuple[Path, Path | None]:
+    """Swap *staged* into ``<install_root>/mxc``; return (destination, backup).
+
+    The previous tree (if any) is renamed aside rather than deleted so
+    :func:`_rollback_mxc_tree` can restore it when the paired ``current``
+    swap fails. Raises :class:`UpgradeError` and leaves the previous tree live
+    on any failure.
+    """
+    destination = install_root / _MXC_DIRNAME
+    if destination.is_symlink():
+        shutil.rmtree(staged, ignore_errors=True)
+        raise UpgradeError(f"refusing to replace {destination}: it is a symlink; remove it and re-run")
+    backup: Path | None = None
+    if destination.exists():
+        if not destination.is_dir():
+            shutil.rmtree(staged, ignore_errors=True)
+            raise UpgradeError(f"refusing to replace {destination}: it is not a directory")
+        backup = install_root / f"{_MXC_BACKUP_PREFIX}{os.getpid()}"
+        if backup.is_symlink() or backup.is_file():
+            backup.unlink()
+        elif backup.exists():
+            shutil.rmtree(backup)
+        destination.rename(backup)
+    try:
+        staged.rename(destination)
+    except OSError as exc:
+        if backup is not None:
+            with contextlib.suppress(OSError):
+                backup.rename(destination)
+        shutil.rmtree(staged, ignore_errors=True)
+        raise UpgradeError(f"could not install the MXC executor tree at {destination}: {exc}") from exc
+    return destination, backup
+
+
+def _rollback_mxc_tree(destination: Path, backup: Path | None) -> None:
+    """Restore the pre-publish MXC tree after a failed ``current`` swap."""
+    with contextlib.suppress(OSError):
+        if destination.is_dir() and not destination.is_symlink():
+            shutil.rmtree(destination)
+        elif destination.exists() or destination.is_symlink():
+            destination.unlink()
+        if backup is not None and (backup.exists() or backup.is_symlink()):
+            backup.rename(destination)
+
+
+def _finalize_mxc_tree(backup: Path | None) -> None:
+    """Discard the previous MXC tree once ``current`` points at the new version."""
+    if backup is not None:
+        shutil.rmtree(backup, ignore_errors=True)
+
+
 def _api_port_of(data_dir: Path) -> int:
     """The persisted API port (state.json via the secrets-keyed loader)."""
     from farna.launcher.secrets_file import _load_existing
@@ -3124,7 +3293,23 @@ def perform_upgrade(
             no_live_process_inside(reserve_target)
             assert_not_held(data_dir)
             _target_dir, prior_dir = _move_into_place(bundle_dir, install_root, version)
-            atomic_symlink_swap(install_root / "current", f"versions/{version}")
+            # Publish the new bundle's MXC executor tree at
+            # <install_root>/mxc (the resolver path) paired with the `current`
+            # swap. Staging + verification happen before any live mutation; if
+            # the `current` swap fails the previous tree is restored so the
+            # pair never desyncs.
+            mxc_staging = _stage_mxc_tree(install_root, _target_dir)
+            mxc_destination: Path | None = None
+            mxc_backup: Path | None = None
+            if mxc_staging is not None:
+                mxc_destination, mxc_backup = _publish_mxc_tree(install_root, mxc_staging)
+            try:
+                atomic_symlink_swap(install_root / "current", f"versions/{version}")
+            except BaseException:
+                if mxc_destination is not None:
+                    _rollback_mxc_tree(mxc_destination, mxc_backup)
+                raise
+            _finalize_mxc_tree(mxc_backup)
         except UpgradeError:
             _restart_unit_best_effort(why="post-stop abort: restoring the stopped service")
             raise
