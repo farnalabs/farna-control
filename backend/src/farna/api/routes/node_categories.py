@@ -18,7 +18,6 @@ from farna.auth.dependencies import get_current_tenant_user
 from farna.auth.jwt import TenantPrincipal
 from farna.core.audit_coverage import audited
 from farna.db.crud.node_category import (
-    NodeCategoryInUseError,
     create_node_category,
     get_node_category,
     list_node_categories,
@@ -327,13 +326,7 @@ async def delete_node_category_endpoint(
         logger.warning("node_categories.delete.integrity_error")
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
-            detail="Cannot delete: the category is referenced by one or more nodes.",
-        ) from None
-    except NodeCategoryInUseError as e:
-        logger.warning("node_categories.delete.referenced_by_nodes", exc_info=False)
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail=f"Cannot delete: the category is referenced by {len(e.pipelines)} pipeline(s): {', '.join(str(p.get('name')) for p in e.pipelines)}",
+            detail="Cannot delete: the node category could not be removed due to a database constraint.",
         ) from None
     except SQLAlchemyError as exc:
         raise_session_contract_error(exc, _CODE_NODE_CATEGORIES_DELETE_NODE_CATEGORY_ENDPOINT)

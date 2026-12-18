@@ -16,16 +16,6 @@ from farna.db.models.node_category import NodeCategory
 from farna.db.soft_delete import include_soft_deleted
 
 
-class NodeCategoryInUseError(ValueError):
-    """Raised by compatibility callers when a category cannot be deleted."""
-
-    def __init__(self, *, category_id: uuid.UUID, pipelines: list[dict[str, Any]]) -> None:
-        self.category_id = category_id
-        self.pipelines = pipelines
-        names = ", ".join(str(p.get("name")) for p in pipelines)
-        super().__init__(f"Node category {category_id} is referenced by {len(pipelines)} pipeline(s): {names}")
-
-
 async def create_node_category(
     session: AsyncSession,
     *,
