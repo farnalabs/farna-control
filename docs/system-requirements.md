@@ -432,12 +432,13 @@ It is OS-process isolation with **no VM or hypervisor** — a process sandbox, n
 a separate kernel. Docker and E2B remain the recommended default tiers for
 untrusted agent code.
 
-- **Prerequisites:** Windows 11 24H2 (build 26100) with the one-time elevated
-  MXC host-prep (`wxc-host-prep prepare-system-drive` / `prepare-null-device`);
-  Linux with unprivileged user namespaces (Ubuntu 24.04 needs an AppArmor
-  exception); macOS 15+ (Seatbelt only). The MXC executor binary must be present
-  (`FARNA_CONTROL_MXC_EXECUTOR`, `<install_root>/mxc/<platform binary>`, or
-  `PATH`).
+- **Prerequisites:** Windows 11 24H2 (build 26100) with the optional one-time
+  elevated manual MXC host-prep (`wxc-host-prep.exe prepare-system-drive` /
+  `prepare-null-device`, never run automatically by the installer); Linux with
+  unprivileged user namespaces (Ubuntu 24.04 needs an AppArmor exception);
+  macOS 15+ (Seatbelt only). The native bundles ship the pinned MXC executor at
+  `<install_root>/mxc/<platform binary>`; an operator may override it with
+  `FARNA_CONTROL_MXC_EXECUTOR` or a `PATH` install (see `deploy/mxc/README.md`).
 - **Enforces:** filesystem grants limited to the workspace, a temp directory and
   explicit read-only tool paths; capability-based network denial by default
   (egress is allowed only when the profile explicitly opts in with
