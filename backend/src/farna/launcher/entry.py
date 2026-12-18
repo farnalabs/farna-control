@@ -441,6 +441,49 @@ def _upgrade_marker_install_root(marker: dict[str, Any]) -> Path:
     return default_install_root()
 
 
+def _load_upgrade_marker(marker_path: Path) -> dict[str, Any] | None:
+    """Read the upgrade marker, or ``None`` when no marker file exists."""
+    from farna.launcher.supervisor import read_upgrade_marker
+
+    marker = read_upgrade_marker(marker_path)
+    if not isinstance(marker, dict):
+        if marker_path.is_file():
+            raise BootError(f"upgrade recovery marker {marker_path} is unreadable or not a JSON object; refusing native start")
+        return None
+    return marker
+
+
+def _validated_upgrade_marker(marker: dict[str, Any], marker_path: Path) -> tuple[str, bool, Any]:
+    """Validate the marker state and fallback flag, returning them plus previous_version."""
+    from farna.launcher.upgrade import (
+        UPGRADE_MARKER_ACKNOWLEDGED,
+        UPGRADE_MARKER_COMMITTED,
+        UPGRADE_MARKER_FALLBACK,
+        UPGRADE_MARKER_INTENT,
+    )
+
+    known_states = {UPGRADE_MARKER_INTENT, UPGRADE_MARKER_COMMITTED, UPGRADE_MARKER_FALLBACK, UPGRADE_MARKER_ACKNOWLEDGED}
+    state = marker.get("state")
+    if not isinstance(state, str) or state not in known_states:
+        raise BootError(f"upgrade recovery marker {marker_path} has invalid state {state!r}; refusing start. Repair or remove the corrupt marker after review.")
+    fallback_used = marker.get("fallback_used", False)
+    if not isinstance(fallback_used, bool):
+        raise BootError(f"upgrade recovery marker {marker_path} has non-boolean fallback_used {fallback_used!r}; refusing native start")
+    return state, fallback_used, marker.get("previous_version")
+
+
+def _refuse_orchestrated_upgrade_start(state: str, marker_path: Path) -> None:
+    if os.environ.get("FARNA_CONTROL_ORCHESTRATOR", "").lower() in {"1", "true", "yes"}:
+        raise BootError(f"upgrade recovery state is {state!r} in {marker_path}; refusing orchestrated start. The orchestrator owns rollback; the product will not restore or roll back automatically.")
+
+
+def _refuse_replayed_upgrade_fallback(state: str, fallback_used: bool, marker_path: Path) -> None:
+    from farna.launcher.upgrade import UPGRADE_MARKER_FALLBACK
+
+    if state == UPGRADE_MARKER_FALLBACK or fallback_used is True:
+        raise BootError(f"upgrade recovery state is {state!r} in {marker_path}; refusing native start. A previous release already ran once; acknowledge the failed upgrade before retrying.")
+
+
 def _assert_upgrade_marker_allows_start(data_dir: Path, *, recover: bool = True, install_root: Path | None = None) -> Path | None:
     """Refuse or recover an interrupted upgrade before spawning children.
 
@@ -454,43 +497,30 @@ def _assert_upgrade_marker_allows_start(data_dir: Path, *, recover: bool = True,
     in this process (no marker, committed/acknowledged, or this process is
     already the previous release's fallback boot).
     """
-    from farna.launcher.supervisor import read_upgrade_marker
     from farna.launcher.upgrade import (
         UPGRADE_MARKER_ACKNOWLEDGED,
         UPGRADE_MARKER_COMMITTED,
         UPGRADE_MARKER_FALLBACK,
         UPGRADE_MARKER_FILENAME,
-        UPGRADE_MARKER_INTENT,
         atomic_symlink_swap,
         update_upgrade_marker,
     )
 
     marker_path = data_dir / UPGRADE_MARKER_FILENAME
-    marker = read_upgrade_marker(marker_path)
-    if not isinstance(marker, dict):
-        if marker_path.is_file():
-            raise BootError(f"upgrade recovery marker {marker_path} is unreadable or not a JSON object; refusing native start")
+    marker = _load_upgrade_marker(marker_path)
+    if marker is None:
         return None
     if "state" not in marker and "fallback_used" not in marker:
         return None
-    known_states = {UPGRADE_MARKER_INTENT, UPGRADE_MARKER_COMMITTED, UPGRADE_MARKER_FALLBACK, UPGRADE_MARKER_ACKNOWLEDGED}
-    state = marker.get("state")
-    if not isinstance(state, str) or state not in known_states:
-        raise BootError(f"upgrade recovery marker {marker_path} has invalid state {state!r}; refusing start. Repair or remove the corrupt marker after review.")
-    fallback_used = marker.get("fallback_used", False)
-    if not isinstance(fallback_used, bool):
-        raise BootError(f"upgrade recovery marker {marker_path} has non-boolean fallback_used {fallback_used!r}; refusing native start")
+    state, fallback_used, previous_version = _validated_upgrade_marker(marker, marker_path)
     if state in {UPGRADE_MARKER_COMMITTED, UPGRADE_MARKER_ACKNOWLEDGED}:
         return None
-    if os.environ.get("FARNA_CONTROL_ORCHESTRATOR", "").lower() in {"1", "true", "yes"}:
-        raise BootError(f"upgrade recovery state is {state!r} in {marker_path}; refusing orchestrated start. The orchestrator owns rollback; the product will not restore or roll back automatically.")
-    previous_version = marker.get("previous_version")
+    _refuse_orchestrated_upgrade_start(state, marker_path)
     # This process IS the previous release's fallback boot: allow it to boot.
     # The refusal below applies to a subsequent start of the target release.
     if isinstance(previous_version, str) and previous_version and _running_release_version_dir() == previous_version:
         return None
-    if state == UPGRADE_MARKER_FALLBACK or fallback_used is True:
-        raise BootError(f"upgrade recovery state is {state!r} in {marker_path}; refusing native start. A previous release already ran once; acknowledge the failed upgrade before retrying.")
+    _refuse_replayed_upgrade_fallback(state, fallback_used, marker_path)
     if not isinstance(previous_version, str) or not previous_version:
         raise BootError(f"upgrade recovery marker {marker_path} has no previous release; refusing native start")
     resolved_root = install_root if install_root is not None else _upgrade_marker_install_root(marker)

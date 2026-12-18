@@ -2962,6 +2962,33 @@ def _snapshot_dump_path(directory: Path) -> Path | None:
     return directory / dump_name
 
 
+def _insert_revisions(line: str) -> set[str]:
+    """The ``alembic_version`` values carried by a SQL INSERT line."""
+    return {quoted.replace("''", "'") for quoted in _SQL_STRING_RE.findall(line)}
+
+
+def _read_dump_schema_state(dump_path: Path) -> tuple[set[str], bool]:
+    """Collect revisions from a dump; report whether a COPY block was unterminated."""
+    revisions: set[str] = set()
+    in_copy = False
+    with dump_path.open("r", encoding="utf-8", errors="replace") as handle:
+        for raw_line in handle:
+            line = raw_line.rstrip("\r\n")
+            if in_copy:
+                if line == "\\.":
+                    in_copy = False
+                    break
+                value = line.strip()
+                if value:
+                    revisions.add(value)
+                continue
+            if _ALEMBIC_COPY_RE.match(line.strip()):
+                in_copy = True
+            elif _ALEMBIC_INSERT_RE.match(line.strip()):
+                revisions.update(_insert_revisions(line))
+    return revisions, in_copy
+
+
 def _dump_schema_state(directory: Path) -> list[str]:
     """The ``alembic_version`` revisions captured in a snapshot's own dump.
 
@@ -2974,28 +3001,11 @@ def _dump_schema_state(directory: Path) -> list[str]:
     dump_path = _snapshot_dump_path(directory)
     if dump_path is None:
         return ["unknown"]
-    revisions: set[str] = set()
-    in_copy = False
     try:
-        with dump_path.open("r", encoding="utf-8", errors="replace") as handle:
-            for raw_line in handle:
-                line = raw_line.rstrip("\r\n")
-                if in_copy:
-                    if line == "\\.":
-                        in_copy = False
-                        break
-                    value = line.strip()
-                    if value:
-                        revisions.add(value)
-                    continue
-                if _ALEMBIC_COPY_RE.match(line.strip()):
-                    in_copy = True
-                elif _ALEMBIC_INSERT_RE.match(line.strip()):
-                    for quoted in _SQL_STRING_RE.findall(line):
-                        revisions.add(quoted.replace("''", "'"))
+        revisions, unterminated = _read_dump_schema_state(dump_path)
     except OSError:
         return ["unknown"]
-    if in_copy:
+    if unterminated:
         return ["unknown"]
     return sorted(revisions)
 

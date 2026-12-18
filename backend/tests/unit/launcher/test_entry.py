@@ -832,6 +832,7 @@ def test_upgrade_marker_gate_refuses_marker_missing_state_but_carrying_fallback_
     install_root, data_dir, marker, _previous = _seed_upgrade_marker(tmp_path)
     payload = json.loads(marker.read_text(encoding="utf-8"))
     payload.pop("state")
+    payload["fallback_used"] = True
     marker.write_text(json.dumps(payload), encoding="utf-8")
 
     with pytest.raises(BootError, match="invalid state"):

@@ -1060,3 +1060,9 @@ backend/tests/architecture/test_core_adapter_boundary.py	1
 # is the RFC 9457 internal problem-type namespace pinned on the wire (the same
 # frozen `urn:problem:modulo:*` namespace as FAR-2992), not brand copy.
 backend/tests/integration/test_flag_model_composition.py	1
+
+# Added by FAR-3453 (upgrade marker): the installer helper test seeds the real
+# pre-rebrand package path (backend/src/modulo) to prove the stopped-stack
+# --skip-backup check refuses an old bundle cleanly. That package path is an
+# internal identifier, not brand copy. Count frozen at the two occurrences.
+backend/tests/unit/test_installer_upgrade_helper_env.py	2
