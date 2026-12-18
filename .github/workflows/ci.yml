@@ -1504,6 +1504,12 @@ jobs:
     needs: [current-head-gate]
     runs-on: ubicloud-standard-2
     timeout-minutes: 20
+    env:
+      # FAR-3484: the scanner-security engine OOM'd (`java.lang.OutOfMemoryError:
+      # Java heap space`) on the runner's default heap (~1/4 of RAM). SonarScanner
+      # CLI 6.0+ reads SONAR_SCANNER_JAVA_OPTS; the legacy SONAR_SCANNER_OPTS is
+      # ignored, so the heap must be set on this name.
+      SONAR_SCANNER_JAVA_OPTS: "-Xmx4g"
     permissions:
       contents: read
     steps:
@@ -1572,6 +1578,13 @@ jobs:
         env:
           SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
           SONAR_HOST_URL: https://sonarcloud.io
+          # SonarScanner 8.1's default heap is too small for the Python security
+          # taint analysis once the tree exceeds ~44k UCFGs: the scan died with
+          # java.lang.OutOfMemoryError: Java heap space on ubicloud-standard-2
+          # (8 GB), failing closed. Scanner 6.0+ reads JVM options from
+          # SONAR_SCANNER_JAVA_OPTS (not SONAR_SCANNER_OPTS); 4 GB leaves room
+          # for the rest of the runner.
+          SONAR_SCANNER_JAVA_OPTS: "-Xmx4g"
         run: |
           set -uo pipefail
           LOG="$(mktemp)"
