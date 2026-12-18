@@ -19,7 +19,7 @@ import threading
 from collections.abc import Callable, Iterator
 from pathlib import Path
 from types import SimpleNamespace
-from typing import ClassVar
+from typing import Any, ClassVar
 from unittest.mock import MagicMock
 
 import pytest
@@ -593,6 +593,8 @@ def _seed_upgrade_marker(tmp: Path, *, state: str = "intent", record_install_roo
     current = install_root / "current"
     previous.mkdir(parents=True)
     current_version.mkdir(parents=True)
+    (previous / "launcher").write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    (previous / "launcher").chmod(0o755)
     current.symlink_to("versions/2.0.0")
     data_dir = tmp / "data"
     data_dir.mkdir()
@@ -611,7 +613,8 @@ def _seed_upgrade_marker(tmp: Path, *, state: str = "intent", record_install_roo
 
 def test_uncommitted_upgrade_marker_falls_back_once_and_refuses_again(tmp_path: Path) -> None:
     install_root, data_dir, marker, previous = _seed_upgrade_marker(tmp_path)
-    _assert_upgrade_marker_allows_start(data_dir)
+    launcher = _assert_upgrade_marker_allows_start(data_dir)
+    assert launcher == previous / "launcher"
     assert (install_root / "current").resolve() == previous
     payload = json.loads(marker.read_text(encoding="utf-8"))
     assert payload["state"] == "fallback"
@@ -623,14 +626,164 @@ def test_uncommitted_upgrade_marker_falls_back_once_and_refuses_again(tmp_path: 
 def test_check_only_upgrade_marker_gate_is_read_only(tmp_path: Path) -> None:
     """Systemd ExecStartPre must not consume the one-shot fallback."""
     install_root, data_dir, marker, previous = _seed_upgrade_marker(tmp_path)
-    _assert_upgrade_marker_allows_start(data_dir, recover=False)
+    assert _assert_upgrade_marker_allows_start(data_dir, recover=False) is None
     assert (install_root / "current").resolve() == (install_root / "versions" / "2.0.0").resolve()
     payload = json.loads(marker.read_text(encoding="utf-8"))
     assert payload["state"] == "intent"
     assert payload["fallback_used"] is False
     # The real start then performs the one-shot fallback exactly once.
-    _assert_upgrade_marker_allows_start(data_dir)
+    assert _assert_upgrade_marker_allows_start(data_dir) == previous / "launcher"
     assert (install_root / "current").resolve() == previous
+
+
+def test_fallback_boot_reexecs_the_previous_release_launcher(tmp_path: Path) -> None:
+    """The one-shot fallback runs the previous release, not the already-imported new one."""
+    import subprocess
+
+    install_root, data_dir, marker, previous = _seed_upgrade_marker(tmp_path)
+    record = tmp_path / "fallback-argv.txt"
+    (previous / "launcher").write_text(f'#!/bin/sh\nprintf "%s\\n" "$@" > "{record}"\n', encoding="utf-8")
+    (previous / "launcher").chmod(0o755)
+    src_root = Path(__file__).resolve().parents[3] / "src"
+    env = dict(os.environ)
+    env["PYTHONPATH"] = str(src_root) + (os.pathsep + env["PYTHONPATH"] if env.get("PYTHONPATH") else "")
+
+    result = subprocess.run(  # noqa: S603 - resolved interpreter and test-owned paths
+        [sys.executable, "-c", "import sys; from pathlib import Path; from farna.launcher.entry import run_start; raise SystemExit(run_start(Path(sys.argv[1])))", str(data_dir)],
+        capture_output=True,
+        text=True,
+        env=env,
+        timeout=120,
+        check=False,
+    )
+
+    assert result.returncode == 0, f"stdout={result.stdout}\nstderr={result.stderr}"
+    assert record.read_text(encoding="utf-8").splitlines() == ["start", "--data-dir", str(data_dir)]
+    assert (install_root / "current").resolve() == previous
+    payload = json.loads(marker.read_text(encoding="utf-8"))
+    assert payload["state"] == "fallback"
+    assert payload["fallback_used"] is True
+
+
+def test_fallback_boot_is_allowed_when_running_the_previous_release(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    install_root, data_dir, marker, previous = _seed_upgrade_marker(tmp_path, state="fallback")
+    payload = json.loads(marker.read_text(encoding="utf-8"))
+    payload["fallback_used"] = True
+    marker.write_text(json.dumps(payload), encoding="utf-8")
+    monkeypatch.setattr(
+        entry_module,
+        "__file__",
+        str(previous / "backend" / "src" / "farna" / "launcher" / "entry.py"),
+    )
+    assert _assert_upgrade_marker_allows_start(data_dir) is None
+    assert (install_root / "current").resolve() == (install_root / "versions" / "2.0.0").resolve()
+
+
+def test_upgrade_marker_gate_refuses_unknown_and_non_string_state(tmp_path: Path) -> None:
+    install_root, data_dir, marker, _previous = _seed_upgrade_marker(tmp_path)
+    marker.write_text(json.dumps({"state": "bogus", "previous_version": "1.0.0", "install_root": str(install_root)}), encoding="utf-8")
+    with pytest.raises(BootError, match="invalid state"):
+        _assert_upgrade_marker_allows_start(data_dir)
+    marker.write_text(json.dumps({"state": 7, "previous_version": "1.0.0", "install_root": str(install_root)}), encoding="utf-8")
+    with pytest.raises(BootError, match="invalid state"):
+        _assert_upgrade_marker_allows_start(data_dir)
+    assert (install_root / "current").resolve() == (install_root / "versions" / "2.0.0").resolve()
+
+
+def test_upgrade_marker_gate_refuses_a_marker_missing_state_but_carrying_fallback_flag(tmp_path: Path) -> None:
+    install_root, data_dir, marker, _previous = _seed_upgrade_marker(tmp_path)
+    payload = json.loads(marker.read_text(encoding="utf-8"))
+    payload.pop("state")
+    marker.write_text(json.dumps(payload), encoding="utf-8")
+    with pytest.raises(BootError, match="invalid state"):
+        _assert_upgrade_marker_allows_start(data_dir)
+    assert (install_root / "current").resolve() == (install_root / "versions" / "2.0.0").resolve()
+
+
+def test_upgrade_marker_gate_refuses_a_corrupt_marker_file(tmp_path: Path) -> None:
+    _install_root, data_dir, marker, _previous = _seed_upgrade_marker(tmp_path)
+    marker.write_text("{not json", encoding="utf-8")
+    with pytest.raises(BootError, match="unreadable or not a JSON object"):
+        _assert_upgrade_marker_allows_start(data_dir)
+
+
+def test_upgrade_marker_gate_refuses_non_boolean_fallback_used(tmp_path: Path) -> None:
+    install_root, data_dir, marker, _previous = _seed_upgrade_marker(tmp_path)
+    marker.write_text(
+        json.dumps({"state": "intent", "fallback_used": "yes", "previous_version": "1.0.0", "install_root": str(install_root)}),
+        encoding="utf-8",
+    )
+    with pytest.raises(BootError, match="non-boolean fallback_used"):
+        _assert_upgrade_marker_allows_start(data_dir)
+
+
+def test_upgrade_marker_gate_refuses_previous_release_without_a_launcher(tmp_path: Path) -> None:
+    install_root, data_dir, marker, previous = _seed_upgrade_marker(tmp_path)
+    (previous / "launcher").unlink()
+    with pytest.raises(BootError, match="no launcher at"):
+        _assert_upgrade_marker_allows_start(data_dir)
+    assert (install_root / "current").resolve() == (install_root / "versions" / "2.0.0").resolve()
+    assert json.loads(marker.read_text(encoding="utf-8"))["state"] == "intent"
+
+
+def test_run_start_reexecs_previous_release_for_a_fallback_marker(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    install_root, data_dir, marker, previous = _seed_upgrade_marker(tmp_path)
+    calls: list[tuple[Path, dict[str, Any]]] = []
+
+    class _ReexecCalledError(Exception):
+        pass
+
+    def _fake_reexec(launcher: Path, **kwargs: Any) -> None:
+        calls.append((launcher, kwargs))
+        raise _ReexecCalledError
+
+    monkeypatch.setattr(entry_module, "_reexec_previous_release", _fake_reexec)
+    with pytest.raises(_ReexecCalledError):
+        run_start(data_dir, detach=True, bin_dir=tmp_path / "bin", clear_degraded=True)
+    assert calls == [
+        (
+            previous / "launcher",
+            {"data_dir": data_dir, "detach": True, "bin_dir": tmp_path / "bin", "clear_degraded": True},
+        )
+    ]
+    assert (install_root / "current").resolve() == previous
+    assert json.loads(marker.read_text(encoding="utf-8"))["state"] == "fallback"
+
+
+def test_reexec_previous_release_omits_unset_launch_options(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    calls: list[tuple[str, list[str]]] = []
+    monkeypatch.setattr(entry_module.os, "execv", lambda path, argv: calls.append((path, argv)))
+    launcher = tmp_path / "launcher"
+    entry_module._reexec_previous_release(launcher, data_dir=tmp_path / "data", detach=False, bin_dir=None, clear_degraded=False)
+    assert calls == [(str(launcher), [str(launcher), "start", "--data-dir", str(tmp_path / "data")])]
+
+
+def test_reexec_previous_release_forwards_launch_options(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    calls: list[tuple[str, list[str]]] = []
+    monkeypatch.setattr(entry_module.os, "execv", lambda path, argv: calls.append((path, argv)))
+    launcher = tmp_path / "versions" / "1.0.0" / "launcher"
+    entry_module._reexec_previous_release(
+        launcher,
+        data_dir=tmp_path / "data",
+        detach=True,
+        bin_dir=tmp_path / "bin",
+        clear_degraded=True,
+    )
+    assert calls == [
+        (
+            str(launcher),
+            [
+                str(launcher),
+                "start",
+                "--data-dir",
+                str(tmp_path / "data"),
+                "--detach",
+                "--clear-degraded",
+                "--bin-dir",
+                str(tmp_path / "bin"),
+            ],
+        )
+    ]
 
 
 def test_check_only_upgrade_marker_gate_refuses_fallback_without_mutating(tmp_path: Path) -> None:

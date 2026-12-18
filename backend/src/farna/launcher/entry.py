@@ -287,6 +287,15 @@ def run_start(
     # FIRST ACTION — before any other modulo import (ADR 031 Decision 2).
     env_safety.scrub_os_environment()
     effective_data_dir = data_dir if data_dir is not None else default_data_dir()
+    fallback_launcher = _assert_upgrade_marker_allows_start(effective_data_dir)
+    if fallback_launcher is not None:
+        _reexec_previous_release(
+            fallback_launcher,
+            data_dir=effective_data_dir,
+            detach=detach,
+            bin_dir=bin_dir,
+            clear_degraded=clear_degraded,
+        )
     if detach:
         return _start_detached(effective_data_dir, bin_dir, clear_degraded=clear_degraded)
     return _run_foreground(effective_data_dir, bin_dir=bin_dir, clear_degraded=clear_degraded, serve=serve)
@@ -399,6 +408,19 @@ def _shutdown_supervisor_after_boot_error(supervisor: Any) -> None:
         _log.exception("supervisor.shutdown_failed during boot error handling")
 
 
+def _running_release_version_dir() -> str | None:
+    """The ``versions/<version>`` directory name this module is executing from.
+
+    Returns ``None`` for a dev checkout or wheel install (no ``versions``
+    segment in the module's path).
+    """
+    resolved = Path(__file__).resolve()
+    for parent in resolved.parents:
+        if parent.name == "versions":
+            return resolved.relative_to(parent).parts[0]
+    return None
+
+
 def _upgrade_marker_install_root(marker: dict[str, Any]) -> Path:
     """The install root that owns the interrupted upgrade recorded in *marker*.
 
@@ -419,13 +441,18 @@ def _upgrade_marker_install_root(marker: dict[str, Any]) -> Path:
     return default_install_root()
 
 
-def _assert_upgrade_marker_allows_start(data_dir: Path, *, recover: bool = True, install_root: Path | None = None) -> None:
+def _assert_upgrade_marker_allows_start(data_dir: Path, *, recover: bool = True, install_root: Path | None = None) -> Path | None:
     """Refuse or recover an interrupted upgrade before spawning children.
 
     ``recover=False`` is the read-only pre-start check (systemd ExecStartPre):
     it validates that a native start could proceed and never mutates the
     ``current`` symlink or the marker, so the real start performs the one-shot
     fallback exactly once.
+
+    Returns the previous release's launcher path when the caller must re-exec
+    it for the one-shot fallback boot; returns ``None`` when start may proceed
+    in this process (no marker, committed/acknowledged, or this process is
+    already the previous release's fallback boot).
     """
     from farna.launcher.supervisor import read_upgrade_marker
     from farna.launcher.upgrade import (
@@ -441,25 +468,29 @@ def _assert_upgrade_marker_allows_start(data_dir: Path, *, recover: bool = True,
     marker_path = data_dir / UPGRADE_MARKER_FILENAME
     marker = read_upgrade_marker(marker_path)
     if not isinstance(marker, dict):
-        return
+        if marker_path.is_file():
+            raise BootError(f"upgrade recovery marker {marker_path} is unreadable or not a JSON object; refusing native start")
+        return None
     if "state" not in marker and "fallback_used" not in marker:
-        return
+        return None
+    known_states = {UPGRADE_MARKER_INTENT, UPGRADE_MARKER_COMMITTED, UPGRADE_MARKER_FALLBACK, UPGRADE_MARKER_ACKNOWLEDGED}
     state = marker.get("state")
-    known_states = {
-        UPGRADE_MARKER_INTENT,
-        UPGRADE_MARKER_COMMITTED,
-        UPGRADE_MARKER_FALLBACK,
-        UPGRADE_MARKER_ACKNOWLEDGED,
-    }
     if not isinstance(state, str) or state not in known_states:
         raise BootError(f"upgrade recovery marker {marker_path} has invalid state {state!r}; refusing start. Repair or remove the corrupt marker after review.")
+    fallback_used = marker.get("fallback_used", False)
+    if not isinstance(fallback_used, bool):
+        raise BootError(f"upgrade recovery marker {marker_path} has non-boolean fallback_used {fallback_used!r}; refusing native start")
     if state in {UPGRADE_MARKER_COMMITTED, UPGRADE_MARKER_ACKNOWLEDGED}:
-        return
+        return None
     if os.environ.get("FARNA_CONTROL_ORCHESTRATOR", "").lower() in {"1", "true", "yes"}:
         raise BootError(f"upgrade recovery state is {state!r} in {marker_path}; refusing orchestrated start. The orchestrator owns rollback; the product will not restore or roll back automatically.")
-    if state == UPGRADE_MARKER_FALLBACK or marker.get("fallback_used") is True:
-        raise BootError(f"upgrade recovery state is {state!r} in {marker_path}; refusing native start. A previous release already ran once; acknowledge the failed upgrade before retrying.")
     previous_version = marker.get("previous_version")
+    # This process IS the previous release's fallback boot: allow it to boot.
+    # The refusal below applies to a subsequent start of the target release.
+    if isinstance(previous_version, str) and previous_version and _running_release_version_dir() == previous_version:
+        return None
+    if state == UPGRADE_MARKER_FALLBACK or fallback_used is True:
+        raise BootError(f"upgrade recovery state is {state!r} in {marker_path}; refusing native start. A previous release already ran once; acknowledge the failed upgrade before retrying.")
     if not isinstance(previous_version, str) or not previous_version:
         raise BootError(f"upgrade recovery marker {marker_path} has no previous release; refusing native start")
     resolved_root = install_root if install_root is not None else _upgrade_marker_install_root(marker)
@@ -467,10 +498,34 @@ def _assert_upgrade_marker_allows_start(data_dir: Path, *, recover: bool = True,
     if not previous_link.is_dir():
         raise BootError(f"upgrade recovery marker names missing previous release {previous_version!r}; refusing native start")
     if not recover:
-        return
+        return None
+    launcher = previous_link / "launcher"
+    if not launcher.is_file():
+        raise BootError(f"upgrade recovery marker names previous release {previous_version!r} with no launcher at {launcher}; refusing native start")
     atomic_symlink_swap(resolved_root / "current", f"versions/{previous_version}")
     update_upgrade_marker(data_dir, state=UPGRADE_MARKER_FALLBACK, fallback_used=True)
     _log.error("launcher.upgrade_fallback_once previous_version=%s marker=%s", previous_version, marker_path)
+    return launcher
+
+
+def _reexec_previous_release(
+    launcher: Path,
+    *,
+    data_dir: Path,
+    detach: bool,
+    bin_dir: Path | None,
+    clear_degraded: bool,
+) -> None:
+    """Replace this process with the previous release's own launcher."""
+    argv = [str(launcher), "start", "--data-dir", str(data_dir)]
+    if detach:
+        argv.append("--detach")
+    if clear_degraded:
+        argv.append("--clear-degraded")
+    if bin_dir is not None:
+        argv.extend(["--bin-dir", str(bin_dir)])
+    _log.error("launcher.upgrade_fallback_reexec launcher=%s", launcher)
+    os.execv(str(launcher), argv)  # noqa: S606 - re-exec the previous release's launcher
 
 
 def _assert_not_degraded(data_dir: Path, degraded_path: Path, clear_degraded: bool) -> None:
@@ -588,7 +643,6 @@ def _run_foreground(
     try:
         try:
             _assert_not_degraded(data_dir, degraded_path, clear_degraded)
-            _assert_upgrade_marker_allows_start(data_dir)
             env_safety.assert_no_ambient_service_urls(data_dir)
             _verify_bundled_binaries(effective_bin_dir)
             secrets = secrets_file.load_or_create(data_dir / SECRETS_FILENAME)

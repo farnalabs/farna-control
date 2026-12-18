@@ -152,6 +152,7 @@ __all__ = [
     "take_upgrade_snapshot",
     "update_upgrade_marker",
     "verify_dump_complete",
+    "verify_existing_snapshot_stopped",
     "write_upgrade_marker",
 ]
 
@@ -2942,6 +2943,96 @@ def _bundle_alembic_heads(bundle_dir: Path) -> set[str]:
     except Exception as exc:
         _log.warning("upgrade.bundle_heads_unresolved error=%s", exc)
         return set()
+
+
+_ALEMBIC_COPY_RE = re.compile(r'^COPY\s+(?:"?[A-Za-z_][\w$]*"?\.)?"?alembic_version"?\s*(?:\([^)]*\))?\s+FROM\s+stdin;\s*$')
+_ALEMBIC_INSERT_RE = re.compile(r'^INSERT\s+INTO\s+(?:"?[A-Za-z_][\w$]*"?\.)?"?alembic_version"?\b')
+_SQL_STRING_RE = re.compile(r"'((?:[^']|'')*)'")
+
+
+def _snapshot_dump_path(directory: Path) -> Path | None:
+    """The snapshot's SQL dump path as recorded in its manifest."""
+    try:
+        manifest = json.loads((directory / SNAPSHOT_MANIFEST_NAME).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    dump_name = manifest.get("dump_name") if isinstance(manifest, dict) else None
+    if not isinstance(dump_name, str) or not dump_name or Path(dump_name).name != dump_name:
+        return None
+    return directory / dump_name
+
+
+def _dump_schema_state(directory: Path) -> list[str]:
+    """The ``alembic_version`` revisions captured in a snapshot's own dump.
+
+    Reads the snapshot's plain SQL dump (never the live database): a COPY
+    block (pg_dump's default) or INSERT statements. Returns sorted distinct
+    revision ids, ``[]`` when the dump carries no ``alembic_version`` rows, and
+    ``["unknown"]`` when the dump cannot be read or its COPY block is unterminated
+    so callers fail closed instead of guessing.
+    """
+    dump_path = _snapshot_dump_path(directory)
+    if dump_path is None:
+        return ["unknown"]
+    revisions: set[str] = set()
+    in_copy = False
+    try:
+        with dump_path.open("r", encoding="utf-8", errors="replace") as handle:
+            for raw_line in handle:
+                line = raw_line.rstrip("\r\n")
+                if in_copy:
+                    if line == "\\.":
+                        in_copy = False
+                        break
+                    value = line.strip()
+                    if value:
+                        revisions.add(value)
+                    continue
+                if _ALEMBIC_COPY_RE.match(line.strip()):
+                    in_copy = True
+                elif _ALEMBIC_INSERT_RE.match(line.strip()):
+                    for quoted in _SQL_STRING_RE.findall(line):
+                        revisions.add(quoted.replace("''", "'"))
+    except OSError:
+        return ["unknown"]
+    if in_copy:
+        return ["unknown"]
+    return sorted(revisions)
+
+
+def verify_existing_snapshot_stopped(data_dir: Path) -> Path:
+    """The installer ``--skip-backup`` check when the bundled stack is STOPPED.
+
+    ``--skip-backup`` skips the DUMP, not the recovery point. The installer
+    runs that path after the operator stopped the stack (a stopped stack
+    cannot be dumped), so :func:`live_database_revisions` cannot reach the
+    database. The current schema state is observed from the snapshot itself:
+    an INTACT snapshot whose recorded revisions agree with the
+    ``alembic_version`` rows contained in its own dump. Unknown or unreadable
+    state on either side is refused, never guessed.
+    """
+    for entry in _snapshot_dirs(data_dir):
+        if not snapshot_is_intact(entry):
+            continue
+        recorded = _recorded_heads(entry)
+        dumped = _dump_schema_state(entry)
+        if _records_schema_state(recorded, dumped):
+            _log.info("upgrade.skip_backup_snapshot_found dir=%s stopped_stack=true", entry)
+            return entry
+        _log.info(
+            "upgrade.skip_backup_snapshot_stale dir=%s recorded=%s dump=%s stopped_stack=true",
+            entry,
+            ",".join(recorded),
+            ",".join(dumped),
+        )
+    raise UpgradeError(
+        f"Refusing --skip-backup: no verified pre-upgrade snapshot of the CURRENT schema exists under {data_dir} "
+        "(the bundled stack is stopped, so the snapshot's recorded schema is checked against the alembic_version "
+        "rows in its own dump). --skip-backup skips the DUMP, not the recovery point: an intact snapshot that "
+        "records a DIFFERENT schema state cannot restore this database. Run the upgrade once with the stack live "
+        "so a snapshot of the current state is taken, then re-run with --skip-backup only if the first pass "
+        "stopped before the swap."
+    )
 
 
 def _require_existing_snapshot(data_dir: Path, *, current_heads: list[str] | None = None) -> Path:

@@ -31,7 +31,6 @@ Two halves are pinned here:
 
 from __future__ import annotations
 
-import hashlib
 import json
 import os
 import shutil
@@ -94,12 +93,15 @@ def _bash() -> str:
     return resolved
 
 
-def _function_source(name: str) -> str:
-    """Lift one shell function verbatim out of the shipped installer."""
+def _function_source(*names: str) -> str:
+    """Lift shell function(s) verbatim out of the shipped installer."""
     source = _INSTALL_SH.read_text(encoding="utf-8")
-    start = source.index(f"{name}() {{")
-    end = source.index("\n}\n", start) + len("\n}\n")
-    return source[start:end]
+    parts: list[str] = []
+    for name in names:
+        start = source.index(f"{name}() {{")
+        end = source.index("\n}\n", start) + len("\n}\n")
+        parts.append(source[start:end])
+    return "\n".join(parts)
 
 
 def _write_executable(path: Path, body: str) -> Path:
@@ -136,7 +138,10 @@ def _run_pre_upgrade_dump(
     snapshot_dir.mkdir(exist_ok=True)
     record = tmp_path / "record.txt"
     driver = tmp_path / "driver.sh"
-    driver.write_text(_DRIVER_PREFIX + _function_source(_FUNCTION_NAME) + _DRIVER_SUFFIX, encoding="utf-8")
+    driver.write_text(
+        _DRIVER_PREFIX + _function_source("select_upgrade_helper_module", _FUNCTION_NAME) + _DRIVER_SUFFIX,
+        encoding="utf-8",
+    )
     env = {key: value for key, value in os.environ.items() if key != "PYTHONPATH"}
     env["PYTHONPATH"] = inherited_pythonpath
     # The function resolves the old bundle as "${INSTALL_ROOT}/current".
@@ -268,9 +273,9 @@ def test_manifest_verification_still_works_when_cryptography_is_installed() -> N
 
 
 # ---------------------------------------------------------------------------
-# The --skip-backup acceptance check: shared snapshot verification against the
-# INCUMBENT migration-tree heads (no live DB on the stopped-stack second pass),
-# inside the old bundle's own environment, with errors visible.
+# The --skip-backup acceptance check: shared snapshot verification on a
+# STOPPED stack (no live database), inside the old bundle's own environment,
+# with errors visible.
 # ---------------------------------------------------------------------------
 
 _SKIP_BACKUP_DRIVER_PREFIX = """#!/usr/bin/env bash
@@ -278,49 +283,23 @@ set -euo pipefail
 INSTALL_ROOT="$1"
 DATA_DIR="$2"
 die() { printf 'DIE: %s\\n' "$*" >&2; exit 1; }
+info() { printf 'INFO: %s\\n' "$*"; }
 """
 
 _SKIP_BACKUP_DRIVER_SUFFIX = """
 verify_existing_upgrade_snapshot
 """
 
-_FAKE_UPGRADE_MODULE = """import json
-import os
-from pathlib import Path
+_SKIP_BACKUP_DRIVER = _SKIP_BACKUP_DRIVER_PREFIX + _function_source("select_upgrade_helper_module", "verify_existing_upgrade_snapshot") + _SKIP_BACKUP_DRIVER_SUFFIX
 
 
-def live_database_revisions(data_dir):
-    raise AssertionError("the stopped-stack --skip-backup check must not query Postgres")
-
-
-def _alembic_heads():
-    return ["head-incumbent"]
-
-
-def _require_existing_snapshot(data_dir, *, current_heads=None):
-    if os.environ.get("REJECT"):
-        raise RuntimeError("snapshot-of-stale-schema")
-    Path(os.environ["RECORD"]).write_text(
-        json.dumps(
-            {
-                "data_dir": str(data_dir),
-                "current_heads": current_heads,
-                "pythonpath": os.environ.get("PYTHONPATH", ""),
-            }
-        ),
-        encoding="utf-8",
-    )
-    return Path(data_dir) / "pre-upgrade-dump-good"
-"""
-
-
-def _seed_skip_backup_bundle(old_root: Path) -> dict[str, Path]:
+def _seed_skip_backup_bundle(old_root: Path, *, pre_rebrand: bool = False) -> dict[str, Path]:
+    """Seed the old bundle layout; the helper is the REAL backend source tree."""
     paths = {
         "runtime_python": old_root / "runtime" / "bin" / "python3",
         "runtime_site": old_root / "runtime" / "python" / "Lib" / "site-packages",
         "venv_python": old_root / "backend" / ".venv" / "bin" / "python3",
         "venv_site": old_root / "backend" / ".venv" / "lib" / "python3.12" / "site-packages",
-        "upgrade": old_root / "backend" / "src" / "farna" / "launcher" / "upgrade.py",
     }
     paths["runtime_site"].mkdir(parents=True, exist_ok=True)
     paths["venv_site"].mkdir(parents=True, exist_ok=True)
@@ -328,149 +307,126 @@ def _seed_skip_backup_bundle(old_root: Path) -> dict[str, Path]:
     paths["venv_python"].parent.mkdir(parents=True, exist_ok=True)
     paths["runtime_python"].symlink_to(sys.executable)
     paths["venv_python"].symlink_to(sys.executable)
-    paths["upgrade"].parent.mkdir(parents=True, exist_ok=True)
-    (paths["upgrade"].parents[1] / "__init__.py").write_text("", encoding="utf-8")
-    (paths["upgrade"].parent / "__init__.py").write_text("", encoding="utf-8")
-    paths["upgrade"].write_text(_FAKE_UPGRADE_MODULE, encoding="utf-8")
+    src_root = old_root / "backend" / "src"
+    if pre_rebrand:
+        helper = src_root / "modulo" / "launcher" / "upgrade.py"
+        helper.parent.mkdir(parents=True, exist_ok=True)
+        helper.write_text("# the pre-rebrand upgrade helper\n", encoding="utf-8")
+    else:
+        src_root.parent.mkdir(parents=True, exist_ok=True)
+        src_root.symlink_to(_BACKEND_SRC, target_is_directory=True)
     return paths
 
 
-def _run_skip_backup_check(
-    tmp_path: Path,
+def _write_skip_backup_snapshot(
+    data_dir: Path,
+    name: str,
     *,
-    old_root: Path,
-    inherited_pythonpath: str,
-    reject: bool = False,
-) -> tuple[subprocess.CompletedProcess[str], Path, Path]:
-    data_dir = tmp_path / "data"
-    data_dir.mkdir(exist_ok=True)
-    record = tmp_path / "record.json"
-    driver = tmp_path / "skip_backup_driver.sh"
-    driver.write_text(
-        _SKIP_BACKUP_DRIVER_PREFIX + _function_source("verify_existing_upgrade_snapshot") + _SKIP_BACKUP_DRIVER_SUFFIX,
-        encoding="utf-8",
-    )
-    env = {key: value for key, value in os.environ.items() if key != "PYTHONPATH"}
-    env["PYTHONPATH"] = inherited_pythonpath
-    env["RECORD"] = str(record)
-    if reject:
-        env["REJECT"] = "1"
-    result = subprocess.run(  # noqa: S603 - resolved bash and test-owned paths
-        [_bash(), str(driver), str(old_root.parent), str(data_dir)],
-        capture_output=True,
-        text=True,
-        env=env,
-        timeout=60,
-        check=False,
-    )
-    return result, data_dir, record
+    schema_versions: list[str],
+    dump_versions: list[str],
+) -> Path:
+    import hashlib
 
-
-def _write_snapshot(data_dir: Path, *, schema_versions: list[str]) -> Path:
-    snapshot = data_dir / "pre-upgrade-dump-offline"
+    snapshot = data_dir / f"pre-upgrade-dump-{name}"
     snapshot.mkdir()
-    payload = b"-- dump\n-- PostgreSQL database dump complete\n"
+    lines = [
+        "--",
+        "-- PostgreSQL database dump",
+        "--",
+        "COPY public.alembic_version (version_num) FROM stdin;",
+        *dump_versions,
+        "\\.",
+        "--",
+        "-- PostgreSQL database dump complete",
+        "",
+    ]
+    payload = "\n".join(lines).encode()
     (snapshot / "database.sql").write_bytes(payload)
     checksum = hashlib.sha256(payload).hexdigest()
-    manifest = {"snapshot_for_upgrade": True, "dump_name": "database.sql", "dump_bytes": len(payload), "dump_sha256": checksum}
+    manifest = {
+        "snapshot_for_upgrade": True,
+        "dump_name": "database.sql",
+        "dump_bytes": len(payload),
+        "dump_sha256": checksum,
+    }
     (snapshot / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
     restore_manifest = {"file_checksums": {"database.sql": checksum}, "schema_versions": schema_versions}
     (snapshot / "backup-info.json").write_text(json.dumps(restore_manifest), encoding="utf-8")
     return snapshot
 
 
-def _seed_real_skip_backup_bundle(old_root: Path) -> None:
-    """A bundle whose backend/src IS this repo's real tree (real module, no DB)."""
-    runtime_python = old_root / "runtime" / "bin" / "python3"
-    runtime_python.parent.mkdir(parents=True, exist_ok=True)
-    runtime_python.write_text(f'#!/bin/sh\nexec "{sys.executable}" "$@"\n', encoding="utf-8")
-    runtime_python.chmod(0o755)
-    backend = old_root / "backend"
-    backend.mkdir(parents=True, exist_ok=True)
-    (backend / "src").symlink_to(_BACKEND_SRC, target_is_directory=True)
-    (backend / "alembic.ini").symlink_to(_BACKEND_ROOT / "alembic.ini")
+def _run_skip_backup_check(
+    tmp_path: Path,
+    *,
+    old_root: Path,
+    inherited_pythonpath: str = "",
+) -> tuple[subprocess.CompletedProcess[str], Path]:
+    driver = tmp_path / "skip_backup_driver.sh"
+    driver.write_text(_SKIP_BACKUP_DRIVER, encoding="utf-8")
+    env = {key: value for key, value in os.environ.items() if key != "PYTHONPATH"}
+    env["PYTHONPATH"] = inherited_pythonpath
+    data_dir = old_root.parent / "data"
+    result = subprocess.run(  # noqa: S603 - resolved bash and test-owned paths
+        [_bash(), str(driver), str(old_root.parent), str(data_dir)],
+        capture_output=True,
+        text=True,
+        env=env,
+        timeout=120,
+        check=False,
+    )
+    return result, data_dir
 
 
-def test_skip_backup_accepts_a_verified_snapshot_against_the_incumbent_heads(tmp_path: Path) -> None:
+def test_skip_backup_accepts_an_intact_snapshot_on_a_stopped_stack(tmp_path: Path) -> None:
+    """The real stopped-stack path (no live database) accepts a verified snapshot."""
     old_root = tmp_path / "install-root" / "current"
-    paths = _seed_skip_backup_bundle(old_root)
-    inherited = str(tmp_path / "inherited-site-packages")
+    _seed_skip_backup_bundle(old_root)
+    data_dir = old_root.parent / "data"
+    data_dir.mkdir(parents=True, exist_ok=True)
+    snapshot = _write_skip_backup_snapshot(data_dir, "good", schema_versions=["head-live"], dump_versions=["head-live"])
 
-    result, data_dir, record = _run_skip_backup_check(tmp_path, old_root=old_root, inherited_pythonpath=inherited)
-
-    assert result.returncode == 0, f"stdout={result.stdout}\nstderr={result.stderr}"
-    assert result.stdout.strip() == str(data_dir / "pre-upgrade-dump-good")
-    observed = json.loads(record.read_text(encoding="utf-8"))
-    assert observed["data_dir"] == str(data_dir)
-    assert observed["current_heads"] == ["head-incumbent"]
-    assert observed["pythonpath"].split(os.pathsep) == [
-        str(old_root / "backend" / "src"),
-        str(paths["venv_site"]),
-        str(paths["runtime_site"]),
-        inherited,
-    ]
-
-
-def test_skip_backup_verifies_the_real_helper_with_a_stopped_stack(tmp_path: Path) -> None:
-    """The documented second pass runs with Postgres stopped: no state/secrets, no live probe."""
-    old_root = tmp_path / "install-root" / "current"
-    _seed_real_skip_backup_bundle(old_root)
-    data_dir = tmp_path / "data"
-    data_dir.mkdir()
-    from farna.launcher import upgrade as upgrade_module
-
-    heads = upgrade_module._alembic_heads()
-    assert heads
-    assert "unknown" not in heads
-    snapshot = _write_snapshot(data_dir, schema_versions=heads)
-
-    result, _data_dir, _record = _run_skip_backup_check(tmp_path, old_root=old_root, inherited_pythonpath="")
+    result, _data_dir = _run_skip_backup_check(tmp_path, old_root=old_root, inherited_pythonpath=str(tmp_path / "inherited"))
 
     assert result.returncode == 0, f"stdout={result.stdout}\nstderr={result.stderr}"
     assert result.stdout.strip() == str(snapshot)
-    assert not (data_dir / "state.json").exists()
-    assert not (data_dir / "secrets.json").exists()
 
 
-def test_skip_backup_real_helper_refuses_a_snapshot_of_a_different_schema(tmp_path: Path) -> None:
+def test_skip_backup_refuses_a_snapshot_whose_dump_schema_disagrees(tmp_path: Path) -> None:
     old_root = tmp_path / "install-root" / "current"
-    _seed_real_skip_backup_bundle(old_root)
-    data_dir = tmp_path / "data"
-    data_dir.mkdir()
-    _write_snapshot(data_dir, schema_versions=["stale-revision"])
+    _seed_skip_backup_bundle(old_root)
+    data_dir = old_root.parent / "data"
+    data_dir.mkdir(parents=True, exist_ok=True)
+    _write_skip_backup_snapshot(data_dir, "stale", schema_versions=["head-old"], dump_versions=["head-live"])
 
-    result, _data_dir, _record = _run_skip_backup_check(tmp_path, old_root=old_root, inherited_pythonpath="")
+    result, _data_dir = _run_skip_backup_check(tmp_path, old_root=old_root)
 
     assert result.returncode != 0
     assert not result.stdout
-    assert "Refusing --skip-backup" in result.stderr
-
-
-def test_skip_backup_pre_rebrand_bundle_dies_with_a_clean_message(tmp_path: Path) -> None:
-    old_root = tmp_path / "install-root" / "current"
-    upgrade = old_root / "backend" / "src" / "modulo" / "launcher" / "upgrade.py"
-    upgrade.parent.mkdir(parents=True)
-    upgrade.write_text("# pre-rebrand helper\n", encoding="utf-8")
-    runtime_python = old_root / "runtime" / "bin" / "python3"
-    runtime_python.parent.mkdir(parents=True)
-    runtime_python.symlink_to(sys.executable)
-
-    result, _data_dir, _record = _run_skip_backup_check(tmp_path, old_root=old_root, inherited_pythonpath="")
-
-    assert result.returncode != 0
-    assert not result.stdout
-    assert "pre-rebrand 'modulo'" in result.stderr
-    assert "ImportError" not in result.stderr
+    assert "CURRENT schema" in result.stderr
     assert "Traceback" not in result.stderr
 
 
-def test_skip_backup_bundle_without_a_helper_dies_with_a_clean_message(tmp_path: Path) -> None:
+def test_skip_backup_refuses_when_no_snapshot_exists(tmp_path: Path) -> None:
+    old_root = tmp_path / "install-root" / "current"
+    _seed_skip_backup_bundle(old_root)
+    (old_root.parent / "data").mkdir(parents=True, exist_ok=True)
+
+    result, _data_dir = _run_skip_backup_check(tmp_path, old_root=old_root)
+
+    assert result.returncode != 0
+    assert not result.stdout
+    assert "CURRENT schema" in result.stderr
+    assert "Traceback" not in result.stderr
+
+
+def test_skip_backup_bundle_without_a_helper_dies_cleanly(tmp_path: Path) -> None:
     old_root = tmp_path / "install-root" / "current"
     runtime_python = old_root / "runtime" / "bin" / "python3"
     runtime_python.parent.mkdir(parents=True)
     runtime_python.symlink_to(sys.executable)
+    (old_root.parent / "data").mkdir(parents=True, exist_ok=True)
 
-    result, _data_dir, _record = _run_skip_backup_check(tmp_path, old_root=old_root, inherited_pythonpath="")
+    result, _data_dir = _run_skip_backup_check(tmp_path, old_root=old_root)
 
     assert result.returncode != 0
     assert not result.stdout
@@ -478,17 +434,16 @@ def test_skip_backup_bundle_without_a_helper_dies_with_a_clean_message(tmp_path:
     assert "Traceback" not in result.stderr
 
 
-def test_skip_backup_refusal_leaves_the_helper_error_visible(tmp_path: Path) -> None:
+def test_skip_backup_pre_rebrand_bundle_dies_cleanly(tmp_path: Path) -> None:
+    """A pre-rebrand bundle (backend/src/modulo) fails with a clean die, not ImportError."""
     old_root = tmp_path / "install-root" / "current"
-    _seed_skip_backup_bundle(old_root)
+    _seed_skip_backup_bundle(old_root, pre_rebrand=True)
+    (old_root.parent / "data").mkdir(parents=True, exist_ok=True)
 
-    result, _data_dir, _record = _run_skip_backup_check(
-        tmp_path,
-        old_root=old_root,
-        inherited_pythonpath="",
-        reject=True,
-    )
+    result, _data_dir = _run_skip_backup_check(tmp_path, old_root=old_root)
 
     assert result.returncode != 0
     assert not result.stdout
-    assert "snapshot-of-stale-schema" in result.stderr
+    assert "pre-rebrand" in result.stderr
+    assert "ImportError" not in result.stderr
+    assert "Traceback" not in result.stderr

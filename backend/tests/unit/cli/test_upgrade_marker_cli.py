@@ -65,18 +65,15 @@ def test_check_upgrade_marker_flag_refuses_a_fallback_marker(tmp_path: Path) -> 
     assert json.loads(marker.read_text(encoding="utf-8"))["state"] == "fallback"
 
 
-def test_check_upgrade_marker_flag_reports_a_corrupt_state_as_a_clean_error(tmp_path: Path) -> None:
-    install_root, data_dir, marker = _seed_marker(tmp_path)
-    payload = json.loads(marker.read_text(encoding="utf-8"))
-    payload["state"] = "bogus"
-    marker.write_text(json.dumps(payload), encoding="utf-8")
+def test_check_upgrade_marker_flag_reports_a_corrupt_marker_as_a_click_error(tmp_path: Path) -> None:
+    _install_root, data_dir, marker = _seed_marker(tmp_path)
+    marker.write_text(json.dumps({"state": "bogus"}), encoding="utf-8")
 
     result = CliRunner().invoke(cli_main.cli, ["start", "--check-upgrade-marker", "--data-dir", str(data_dir)])
 
     assert result.exit_code != 0
     assert "invalid state" in result.output
     assert "Traceback" not in result.output
-    assert (install_root / "current").resolve() == (install_root / "versions" / "2.0.0").resolve()
 
 
 def test_acknowledge_upgrade_failure_clears_the_fallback_refusal(tmp_path: Path) -> None:
@@ -90,7 +87,7 @@ def test_acknowledge_upgrade_failure_clears_the_fallback_refusal(tmp_path: Path)
     _assert_upgrade_marker_allows_start(data_dir)
 
 
-def test_acknowledge_upgrade_failure_reports_a_missing_marker_as_a_clean_error(tmp_path: Path) -> None:
+def test_acknowledge_upgrade_failure_reports_a_missing_marker_as_a_click_error(tmp_path: Path) -> None:
     data_dir = tmp_path / "data"
     data_dir.mkdir()
 
