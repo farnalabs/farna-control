@@ -439,6 +439,12 @@ def meta_check_problems(matrix: CellMatrix, definition: MatrixDefinition, manife
     full_product = len(LEVELS) ** len(ports)
     if len(distinct_assignments) >= full_product:
         problems.append(f"matrix contains a full cross-product job set ({len(distinct_assignments)} distinct binding assignments against a {full_product}-cell full cross-product)")
+    for path in definition.run_paths:
+        path_port_set = set(path.ports)
+        projections = {tuple((port, level) for port, level in assignment if port in path_port_set) for assignment in distinct_assignments}
+        full_path_product = len(LEVELS) ** len(path.ports)
+        if len(projections) >= full_path_product:
+            problems.append(f"matrix contains a full cross-product job set over the {path.id!r} run path ({len(projections)} distinct projections against a {full_path_product}-cell full cross-product)")
 
     live_cells = matrix.of_class("live_parity")
     for cell in live_cells:

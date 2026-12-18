@@ -110,7 +110,6 @@ def test_meta_check_asserts_base_swaps_pairwise_live_parity_negative_controls_an
     assert {cell.seam for cell in live_cells} == set(LIVE_PARITY_SEAMS)
     assert {cell.kind for cell in matrix.of_class("negative_control")} == set(REQUIRED_NEGATIVE_CONTROL_KINDS)
     assert {cell.cell_class for cell in matrix.cells} <= set(CELL_CLASSES)
-    assert "cross_product" not in {cell.cell_class for cell in matrix.cells}
 
 
 def test_meta_check_negative_controls_reject_a_missing_swap_a_missing_pairwise_array_and_a_full_cross_product() -> None:

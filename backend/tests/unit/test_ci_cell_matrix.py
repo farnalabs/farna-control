@@ -341,7 +341,6 @@ def test_build_matrix_generates_base_swaps_pairwise_live_parity_and_negative_con
     assert {cell.kind for cell in matrix.of_class("negative_control")} == set(REQUIRED_NEGATIVE_CONTROL_KINDS)
     ids = [cell.id for cell in matrix.cells]
     assert len(ids) == len(set(ids))
-    assert not matrix.of_class("unknown")
     assert {cell.cell_class for cell in matrix.cells} == set(CELL_CLASSES)
 
 
@@ -405,6 +404,14 @@ def test_meta_check_rejects_bad_swap_cells() -> None:
     missing_tracker = meta_check_problems(_matrix_with(_cells_without(matrix, "swap-tracker")), definition, manifest)
     assert any("must contain a single-seam swap cell for port 'tracker'" in problem for problem in missing_tracker)
 
+    zero_swap = replace(matrix.of_class("single_seam_swap")[0], ports=())
+    zero_swap_problems = meta_check_problems(
+        _matrix_with(_replace_cell(matrix, "swap-agent_runtime", zero_swap)),
+        definition,
+        manifest,
+    )
+    assert any("must swap exactly one port, swaps 0" in problem for problem in zero_swap_problems)
+
     double_swap = replace(matrix.of_class("single_seam_swap")[0], ports=("agent_runtime", "tracker"))
     two_port_problems = meta_check_problems(
         _matrix_with(_replace_cell(matrix, double_swap.id, double_swap)),
@@ -455,6 +462,30 @@ def test_meta_check_rejects_a_full_cross_product_job_set() -> None:
 
     assert any("full cross-product job set" in problem for problem in problems)
     assert any("full cross-product of the interacting ports" in problem for problem in problems)
+
+
+def test_meta_check_rejects_a_full_cross_product_over_one_run_path() -> None:
+    definition, manifest, matrix = _generated_matrix()
+    non_pairwise = [cell for cell in matrix.cells if cell.cell_class != "pairwise"]
+    ports = tuple(port.value for port in Port)
+    governed_path = next(path for path in definition.run_paths if path.id == "governed-run")
+    full_path_cells = []
+    for index, combo in enumerate(product(LEVELS, repeat=len(governed_path.ports))):
+        chosen = dict(zip(governed_path.ports, combo, strict=True))
+        assignment = tuple((port, chosen.get(port, REFERENCE_LEVEL)) for port in ports)
+        full_path_cells.append(
+            MatrixCell(
+                id=f"path-full-{index:02d}",
+                cell_class="pairwise",
+                description="full cross-product row for the governed run path",
+                ports=tuple(port for port, level in assignment if level == ALTERNATE_LEVEL),
+                assignment=assignment,
+            )
+        )
+
+    problems = meta_check_problems(_matrix_with((*non_pairwise, *full_path_cells)), definition, manifest)
+
+    assert any("full cross-product job set over the 'governed-run' run path" in problem for problem in problems)
 
 
 def test_meta_check_rejects_unknown_cell_class_and_duplicate_ids() -> None:
@@ -512,8 +543,8 @@ def test_meta_check_rejects_bad_negative_control_cells() -> None:
     assert any("names unknown kind 'mystery'" in problem for problem in unknown_problems)
 
 
-def test_meta_check_reports_definitionless_partial_pairwise_defaults() -> None:
-    """A pairwise cell that omits ports still contributes its assigned ports to the job set."""
+def test_meta_check_reports_gaps_for_a_partial_pairwise_cell() -> None:
+    """A pairwise cell that omits ports leaves pair combinations uncovered."""
     definition, manifest, matrix = _generated_matrix()
     base = matrix.of_class("base")[0]
     partial = MatrixCell(
