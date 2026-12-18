@@ -109,7 +109,7 @@ def test_main_treats_a_non_list_pr_response_as_empty(monkeypatch, tmp_path: Path
     monkeypatch.setattr(admit, "_gh_json", lambda _args: {"unexpected": True})
     monkeypatch.setattr(sys, "argv", ["merge_train_admit.py", "--out", str(out), "--repo", "owner/name"])
     assert admit.main() == 0
-    assert json.loads(out.read_text(encoding="utf-8"))["admitted"] == []
+    assert not json.loads(out.read_text(encoding="utf-8"))["admitted"]
 
 
 def test_fast_tier_state_green_when_head_matches(monkeypatch) -> None:
