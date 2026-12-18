@@ -434,7 +434,7 @@ USER_SCHEMA = ScimSchema(
             (
                 _string("formatted", "The full name of the User, including all name parts."),
                 _string("givenName", "The given (first) name of the User."),
-                _string("middleName", "The middle name of the User.", implemented=False, note=_NOT_STORED),
+                _string("middleName", "The middle name of the User.", note="Stored on the org membership and echoed when present."),
                 _string("familyName", "The family (last) name of the User."),
                 _string("honorificPrefix", "An honorific prefix preceding the User's name.", implemented=False, note=_NOT_STORED),
                 _string("honorificSuffix", "An honorific suffix succeeding the User's name.", implemented=False, note=_NOT_STORED),
@@ -443,8 +443,7 @@ USER_SCHEMA = ScimSchema(
         _string(
             "displayName",
             "The name displayed for the User, suitable for display to end-users.",
-            implemented=False,
-            note="The account stores one display name, projected through name.formatted; the SCIM displayName attribute is neither read nor returned.",
+            note="Stored on the org membership and echoed; falls back to the account display name when unset.",
         ),
         _string("nickName", "The casual way to address the User.", implemented=False, note=_NOT_STORED),
         _reference(
@@ -479,12 +478,11 @@ USER_SCHEMA = ScimSchema(
                     "A human-readable name, primarily used for display purposes.",
                     mutability=READ_ONLY,
                     implemented=False,
-                    note="Not returned: the projected address carries value, type and primary only.",
+                    note="Not returned: each email carries value, type and primary only.",
                 ),
             ),
             multi_valued=True,
-            implemented=False,
-            note="Returned as the single primary work address projected from userName; an inbound value is validated but not applied.",
+            note="Persisted on the org membership with type and primary; when none is stored a primary work address is derived from userName. The emails.value filter matches the primary account email only.",
         ),
         _complex(
             "phoneNumbers",
@@ -511,8 +509,7 @@ USER_SCHEMA = ScimSchema(
             ),
             multi_valued=True,
             mutability=READ_ONLY,
-            implemented=False,
-            note="Group membership is modelled on the Group resource; the read-only User.groups attribute is not projected.",
+            note="Computed read-only from the user's team memberships in the organisation; never writable.",
         ),
         _META_ATTRIBUTE,
     ),
@@ -560,9 +557,10 @@ GROUP_SCHEMA = ScimSchema(
 
 # ── Enterprise User extension (RFC 7643 section 4.3) ─────────────────
 #
-# Nothing in this subset is stored: the internal account model has no
-# department, division, organization, employee number or reporting line, so the
-# extension is described (discovery reports the gap) and never read or written.
+# The scalar extension attributes and the manager value are stored on the org
+# membership and echoed inside the extension object. The manager's displayName
+# is resolved read-only when the manager is a member of the organisation; the
+# manager $ref is not returned, so discovery must not advertise it.
 
 ENTERPRISE_USER_SCHEMA = ScimSchema(
     urn=ENTERPRISE_USER_SCHEMA_URN,
@@ -571,24 +569,30 @@ ENTERPRISE_USER_SCHEMA = ScimSchema(
     extension=True,
     schema_extension_for="User",
     attributes=(
-        _string("department", "The User's department within the enterprise.", implemented=False, note=_NOT_STORED),
-        _string("division", "The User's division within the enterprise.", implemented=False, note=_NOT_STORED),
-        _string("organization", "The User's organization within the enterprise.", implemented=False, note=_NOT_STORED),
-        _string("employeeNumber", "A string identifier, typically numeric, assigned to the User.", implemented=False, note=_NOT_STORED),
+        _string("department", "The User's department within the enterprise.", note="Stored on the org membership and echoed."),
+        _string("division", "The User's division within the enterprise.", note="Stored on the org membership and echoed."),
+        _string("organization", "The User's organization within the enterprise.", note="Stored on the org membership and echoed."),
+        _string("employeeNumber", "A string identifier, typically numeric, assigned to the User.", note="Stored on the org membership and echoed."),
         _complex(
             "manager",
             "The User's manager.",
             (
-                _string("value", "The id of the SCIM resource representing the User's manager."),
+                _string("value", "The id of the SCIM resource representing the User's manager.", note="Stored on the org membership as the supplied manager value and echoed."),
                 _reference(
                     "$ref",
                     "The URI of the SCIM resource representing the User's manager.",
                     reference_types=("User",),
+                    implemented=False,
+                    note="Not returned: a stored manager is echoed as value, with displayName when the manager is a member of this organisation.",
                 ),
-                _string("displayName", "The displayName of the User's manager.", mutability=READ_ONLY),
+                _string(
+                    "displayName",
+                    "The displayName of the User's manager.",
+                    mutability=READ_ONLY,
+                    note="Resolved read-only when the manager is a member of this organisation; omitted otherwise.",
+                ),
             ),
-            implemented=False,
-            note="No manager reference is stored: the internal account model has no reporting line.",
+            note="Persisted as the supplied manager value and echoed; displayName is resolved read-only when the manager is a member of this organisation.",
         ),
     ),
 )

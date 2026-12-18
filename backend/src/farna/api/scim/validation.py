@@ -50,11 +50,44 @@ def _validation_error(detail: str, scim_type: str) -> HTTPException:
     )
 
 
+_MISSING = object()
+
+
 def validate_resource_request(schema: ScimSchema, payload: Mapping[str, Any]) -> None:
-    """Validate a SCIM create/replace payload against *schema*."""
+    """Validate a SCIM create/replace payload against *schema*.
+
+    Extension attributes travel under their extension schema URN as a top-level
+    object (RFC 7643 section 3.3); that object is validated against the
+    extension schema with the same required/readOnly rules as the core schema.
+    """
     validate_resource_schemas(payload.get("schemas"), schema)
     validate_required_attributes(schema, payload)
     validate_read_only_attributes(schema, payload)
+    _validate_extension_objects(schema, payload)
+
+
+def _validate_extension_objects(schema: ScimSchema, payload: Mapping[str, Any]) -> None:
+    for extension in SCHEMAS:
+        if not extension.extension or extension.schema_extension_for != schema.resource_type:
+            continue
+        value = _find_key_case_insensitive(payload, extension.urn)
+        if value is _MISSING:
+            continue
+        if not isinstance(value, Mapping):
+            raise _validation_error(
+                f"Attribute '{extension.urn}' must be an object",
+                SCIM_TYPE_INVALID_VALUE,
+            )
+        validate_required_attributes(extension, value)
+        validate_read_only_attributes(extension, value)
+
+
+def _find_key_case_insensitive(payload: Mapping[str, Any], name: str) -> Any:
+    lowered = name.lower()
+    for key, value in payload.items():
+        if isinstance(key, str) and key.lower() == lowered:
+            return value
+    return _MISSING
 
 
 def validate_resource_schemas(schemas: object, resource_schema: ScimSchema) -> None:

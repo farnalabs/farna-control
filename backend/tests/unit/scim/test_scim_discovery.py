@@ -108,14 +108,21 @@ class TestSchemasList:
         assert user_attributes["userName"]["required"] is True
         assert "name" in user_attributes
         assert "active" in user_attributes
+        assert "displayName" in user_attributes
+        assert "emails" in user_attributes
+        assert user_attributes["emails"]["multiValued"] is True
+        assert "groups" in user_attributes
+        assert user_attributes["groups"]["mutability"] == "readOnly"
         assert "id" not in user_attributes
         assert "externalId" not in user_attributes
         assert "meta" not in user_attributes
         assert "nickName" not in user_attributes
-        assert "displayName" not in user_attributes
-        assert "emails" not in user_attributes
         name_sub_attributes = [sub["name"] for sub in user_attributes["name"]["subAttributes"]]
-        assert name_sub_attributes == ["formatted", "givenName", "familyName"]
+        assert name_sub_attributes == ["formatted", "givenName", "middleName", "familyName"]
+        email_sub_attributes = {sub["name"] for sub in user_attributes["emails"]["subAttributes"]}
+        assert email_sub_attributes == {"value", "type", "primary"}
+        group_sub_attributes = {sub["name"] for sub in user_attributes["groups"]["subAttributes"]}
+        assert group_sub_attributes == {"value", "$ref", "display"}
 
         group = _resource_by_id(resources, GROUP_SCHEMA_URN)
         group_attributes = {attribute["name"]: attribute for attribute in group["attributes"]}
@@ -128,7 +135,11 @@ class TestSchemasList:
         assert "display" not in member_sub_attributes
 
         enterprise = _resource_by_id(resources, ENTERPRISE_USER_SCHEMA_URN)
-        assert not enterprise["attributes"]
+        enterprise_attributes = {attribute["name"]: attribute for attribute in enterprise["attributes"]}
+        assert set(enterprise_attributes) == {"department", "division", "organization", "employeeNumber", "manager"}
+        manager_sub_attributes = {sub["name"]: sub for sub in enterprise_attributes["manager"]["subAttributes"]}
+        assert set(manager_sub_attributes) == {"value", "displayName"}
+        assert manager_sub_attributes["displayName"]["mutability"] == "readOnly"
 
     def test_get_schema_by_urn(
         self,

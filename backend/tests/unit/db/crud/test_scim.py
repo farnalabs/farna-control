@@ -67,7 +67,7 @@ def _listing_result(items: list[Any]) -> MagicMock:
     return result
 
 
-def _row_listing_result(rows: list[tuple[Any, str | None]]) -> MagicMock:
+def _row_listing_result(rows: list[tuple[Any, Any]]) -> MagicMock:
     result = MagicMock()
     result.all = MagicMock(return_value=rows)
     return result
@@ -425,7 +425,8 @@ class TestScimDeactivateDelete:
 class TestScimListUsers:
     async def test_lists_users_with_org_scope_and_pagination(self, mock_session: AsyncMock) -> None:
         accounts = [_make_account(), _make_account(email="b@example.com")]
-        mock_session.execute = AsyncMock(side_effect=[_count_result(2), _row_listing_result([(accounts[0], "ext-a"), (accounts[1], None)])])
+        memberships = [_make_membership(scim_external_id="ext-a"), _make_membership(scim_external_id=None)]
+        mock_session.execute = AsyncMock(side_effect=[_count_result(2), _row_listing_result([(accounts[0], memberships[0]), (accounts[1], memberships[1])])])
         from farna.db.crud.scim import scim_list_users
 
         items, total = await scim_list_users(mock_session, _ORG_ID, start_index=11, count=10)
@@ -437,7 +438,8 @@ class TestScimListUsers:
     async def test_filter_expression_applied_to_count_and_page(self, mock_session: AsyncMock) -> None:
         """FAR-3219: a parsed filter predicate narrows BOTH the count and the page."""
         accounts = [_make_account(email="alice@example.com")]
-        mock_session.execute = AsyncMock(side_effect=[_count_result(1), _row_listing_result([(accounts[0], "ext-alice")])])
+        membership = _make_membership(scim_external_id="ext-alice")
+        mock_session.execute = AsyncMock(side_effect=[_count_result(1), _row_listing_result([(accounts[0], membership)])])
         from farna.db.crud.scim import scim_list_users
         from farna.db.models.account import Account
 
