@@ -393,5 +393,5 @@ def test_skip_backup_refusal_leaves_the_helper_error_visible(tmp_path: Path) -> 
     )
 
     assert result.returncode != 0
-    assert result.stdout == ""
+    assert not result.stdout
     assert "snapshot-of-stale-schema" in result.stderr
