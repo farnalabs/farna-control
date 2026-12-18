@@ -270,7 +270,6 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
-import manifest from '@/manifest.yaml'
 import Badge from '../components/ui/Badge.vue'
 import BaseCard from '../components/ui/BaseCard.vue'
 import CardSkeleton from '../components/ui/CardSkeleton.vue'
@@ -292,6 +291,7 @@ import type { components } from '../lib/api/schema'
 import { formatApiError } from '../lib/api/formatError'
 import { withTimeout } from '../lib/asyncUtils'
 import { usePlanStore } from '../stores/planStore'
+import { featureRevealMap } from '../composables/featureReveal'
 
 interface PlanFlag {
   name: string
@@ -354,31 +354,6 @@ interface FeatureRow {
   instanceAvailable: boolean
 }
 
-interface ManifestRouteEntry {
-  name?: string
-  breadcrumb?: string
-  feature_flag?: string | null
-  sidebar_group?: string | null
-  type?: string
-}
-
-interface ManifestSidebarGroup {
-  label?: string
-  labelKey?: string
-}
-
-interface ManifestDocument {
-  routes: Record<string, ManifestRouteEntry | null>
-  sidebar_groups: Record<string, ManifestSidebarGroup>
-}
-
-interface RevealDescriptor {
-  groupKey?: string
-  groupLabel?: string
-  itemLabel: string
-  isSidebarItem: boolean
-}
-
 const LOAD_TIMEOUT_MS = 15000
 
 const STATE_FILTERS = [
@@ -396,31 +371,7 @@ const POSITION_OPTIONS = [
   { value: 'on', labelKey: 'views.AdminFeaturesView.position_on' },
 ] as const
 
-const manifestDocument = manifest as unknown as ManifestDocument
-const manifestRoutes = manifestDocument.routes
-const manifestGroups = manifestDocument.sidebar_groups
-
-function buildRevealMap(): Record<string, RevealDescriptor[]> {
-  const map: Record<string, RevealDescriptor[]> = {}
-  for (const [path, entry] of Object.entries(manifestRoutes)) {
-    if (!entry?.feature_flag) continue
-    const itemLabel = entry.breadcrumb || entry.name || path
-    const groupId = entry.sidebar_group
-    const group = groupId ? manifestGroups[groupId] : undefined
-    const descriptor: RevealDescriptor = {
-      groupKey: group?.labelKey,
-      groupLabel: group?.label ?? groupId ?? undefined,
-      itemLabel,
-      isSidebarItem: Boolean(groupId && entry.type !== 'detail_page'),
-    }
-    const bucket = map[entry.feature_flag] ?? []
-    bucket.push(descriptor)
-    map[entry.feature_flag] = bucket
-  }
-  return map
-}
-
-const revealByFlag = buildRevealMap()
+const revealByFlag = featureRevealMap
 
 const { t } = useI18n()
 const { isSystemAdmin } = useCurrentUser()
