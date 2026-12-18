@@ -1221,12 +1221,19 @@ fault-injecting fake starts from a conforming fake provider and injects one
 concrete defect into each of the six adapter-output components, so the kit rejects
 those components. An adapter
 probe that raises fails closed with an empty observed capability set and a probe
-refusal. `ConformanceKitRegistry` stores kit results and gates adapter registration
-on a stored passing result for the current contract version, adapter digest and
-kit contract version; a changed adapter digest without a fresh passing result is
-refused with `AdapterRegistrationBlockedError`. The composition root builds the
-closed execution-environment manifest and routes registration through that gate
-with `register_execution_environment_adapter`.
+refusal. Contract versions follow an additive-within-a-major-version policy: a
+minor version adds capabilities or events without breaking the base contract, so a
+minor-version adapter is compatible with the base contract and passes the kit,
+while a major-version mismatch fails closed with a named error naming the port,
+contract version and adapter. `ConformanceKitRegistry` stores kit results and gates
+adapter registration on a stored passing result for a compatible contract version,
+adapter digest and
+kit contract version; a changed adapter digest without a fresh passing result or an
+incompatible major contract version is refused with
+`AdapterRegistrationBlockedError`. The binding decision treats same-major contract
+versions as compatible and refuses a malformed or different major version. The
+composition root builds the closed execution-environment manifest and routes
+registration through that gate with `register_execution_environment_adapter`.
 
 ### Boundary exceptions
 
