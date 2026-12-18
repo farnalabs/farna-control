@@ -1803,15 +1803,21 @@ def test_the_verifier_signing_parameters_match_the_product_signing_workflows() -
         steps = [step for job in document["jobs"].values() for step in (job.get("steps") or [])]
         logins = [step for step in steps if str(step.get("uses", "")).startswith("azure/login@")]
         signers = [step for step in steps if str(step.get("uses", "")).startswith("Azure/trusted-signing-action@")]
-        assert len(logins) == 1, f"{product_path.name} must carry exactly one azure/login step"
-        assert len(signers) == 1, f"{product_path.name} must carry exactly one trusted-signing step"
-        assert verifier_login["uses"] == logins[0]["uses"]
-        assert verifier_login["with"] == logins[0]["with"]
-        assert verifier_sign["uses"] == signers[0]["uses"]
-        # The only per-workflow difference is the folder of files to sign.
-        verifier_params = {key: value for key, value in verifier_sign["with"].items() if key != "files-folder"}
-        product_params = {key: value for key, value in signers[0]["with"].items() if key != "files-folder"}
-        assert verifier_params == product_params
+        # windows-installer.yml signs both the MXC executor assets and the
+        # installer itself; every signing call must stay identical to the
+        # verifier's pinned action parameters.
+        expected_calls = 2 if product_path == WINDOWS_INSTALLER_WORKFLOW else 1
+        assert len(logins) == expected_calls, f"{product_path.name} must carry {expected_calls} azure/login step(s)"
+        assert len(signers) == expected_calls, f"{product_path.name} must carry {expected_calls} trusted-signing step(s)"
+        for login in logins:
+            assert verifier_login["uses"] == login["uses"]
+            assert verifier_login["with"] == login["with"]
+        for signer in signers:
+            assert verifier_sign["uses"] == signer["uses"]
+            # The only per-workflow difference is the folder of files to sign.
+            verifier_params = {key: value for key, value in verifier_sign["with"].items() if key != "files-folder"}
+            product_params = {key: value for key, value in signer["with"].items() if key != "files-folder"}
+            assert verifier_params == product_params
     assert verifier_sign["with"]["files-folder"] == "dist/release"
 
 

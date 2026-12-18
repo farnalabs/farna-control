@@ -134,6 +134,7 @@ def stage_bundle(
     version: str | None = None,
     postgres_source: Path | None = None,
     garnet_source: Path | None = None,
+    mxc_source: Path | None = None,
 ) -> subprocess.CompletedProcess[str]:
     assert POWERSHELL is not None
     command = [POWERSHELL, "-NoProfile", "-NonInteractive"]
@@ -149,6 +150,8 @@ def stage_bundle(
         invocation += f" -PostgresSource '{postgres_source}'"
     if garnet_source is not None:
         invocation += f" -GarnetSource '{garnet_source}'"
+    if mxc_source is not None:
+        invocation += f" -MxcSource '{mxc_source}'"
     command += ["-Command", invocation]
     return subprocess.run(  # noqa: S603 - resolved PowerShell runs a fixed test script with isolated temp paths
         command, capture_output=True, text=True, check=False, timeout=60
@@ -304,6 +307,8 @@ def test_offline_archive_layout_fixture(tmp_path: Path, windows_pins: dict[str, 
     # FAR-2323: Garnet is not expanded from an archive; staging consumes the
     # self-contained publish directory the .NET build produced.
     assert "steps.garnet.outputs.garnet_dir" in stage_step
+    assert "scripts/mxc_bundle_stage.py" in stage_step
+    assert "mxc-artefact/windows-x64" in stage_step
     assert "VALKEY_ARCHIVE_ROOT" not in stage_step
     # FAR-2556 / FAR-2323: the runtime payload is handed to the staging function
     # as a whole PostgreSQL install prefix (bin + share + lib) plus the Garnet
@@ -538,6 +543,62 @@ def test_windows_bundle_staging_and_contract_require_backend_alembic_ini(repo_ro
     assert "staging did not ship the backend root file" in installer_contract.lower()
 
 
+def _stage_mxc_source(fixture: Path) -> Path:
+    """A fake verified mxc-windows-x64 artefact source (FAR-3318)."""
+    repo_root = Path(__file__).parents[4]
+    pin = json.loads((repo_root / "deploy" / "mxc" / "PIN.json").read_text(encoding="utf-8"))
+    platform = next(entry for entry in pin["platforms"] if entry["id"] == "windows-x64")
+    assets = list(platform["assets"])
+    mxc_source = fixture / "mxc-windows-x64"
+    mxc_source.mkdir(parents=True)
+    for name in assets:
+        (mxc_source / name).write_text(f"mxc payload {name}", encoding="utf-8")
+    (mxc_source / "LICENSE").write_text("\n".join(pin["licence_text_must_contain"]) + "\n", encoding="utf-8")
+    provider_relative = "provider-def/00/provider_def.rs"
+    (mxc_source / provider_relative).parent.mkdir(parents=True)
+    (mxc_source / provider_relative).write_text("\n".join(pin["telemetry_posture"]["provider_def_must_contain"]) + "\n", encoding="utf-8")
+    covered = [*assets, "LICENSE", provider_relative]
+    sums_lines = [f"{sha256(mxc_source / name)}  {name}" for name in covered]
+    (mxc_source / "SHA256SUMS").write_text("\n".join(sums_lines) + "\n", encoding="utf-8")
+    licence_bytes = (mxc_source / "LICENSE").read_bytes()
+    provider_bytes = (mxc_source / provider_relative).read_bytes()
+    manifest = {
+        "schema": 1,
+        "platform": "windows-x64",
+        "executor": platform["executor"],
+        "containment": platform["containment"],
+        "runner": platform["runner"],
+        "target": platform["target"],
+        "mxc": {
+            "tag": pin["tag"],
+            "commit": pin["commit"],
+            "source_url": pin["source_url"],
+            "licence": pin["licence"],
+            "rust_channel": pin["rust_channel"],
+        },
+        "assets": [{"name": name, "size": (mxc_source / name).stat().st_size, "sha256": sha256(mxc_source / name)} for name in assets],
+        "licence": {
+            "spdx": pin["licence"],
+            "file": "LICENSE",
+            "source_path": pin["licence_file"],
+            "size": len(licence_bytes),
+            "sha256": hashlib.sha256(licence_bytes).hexdigest(),
+        },
+        "notices": [],
+        "provider_defs": [
+            {
+                "file": provider_relative,
+                "source_path": provider_relative,
+                "size": len(provider_bytes),
+                "sha256": hashlib.sha256(provider_bytes).hexdigest(),
+            }
+        ],
+        "gates": {"findings": 0},
+    }
+    (mxc_source / "build-info.json").write_text(json.dumps(manifest), encoding="utf-8")
+    return mxc_source
+
+
 def _stage_payload_sources(fixture: Path) -> tuple[Path, Path]:
     """Build a PostgreSQL install prefix and a Garnet publish dir to stage from.
 
@@ -591,6 +652,7 @@ def test_staging_flattens_the_postgres_and_garnet_payload_into_the_resolver_layo
     python_root, backend_root, backend_source, site_packages, frontend_dist, launcher, stage = _make_bundle_fixture(tmp_path)
     _write_backend_root(backend_root)
     postgres_root, garnet_publish = _stage_payload_sources(tmp_path / "fixture")
+    mxc_source = _stage_mxc_source(tmp_path / "fixture")
 
     result = stage_bundle(
         script,
@@ -602,6 +664,7 @@ def test_staging_flattens_the_postgres_and_garnet_payload_into_the_resolver_layo
         launcher,
         postgres_source=postgres_root,
         garnet_source=garnet_publish,
+        mxc_source=mxc_source,
     )
     assert result.returncode == 0, result.stderr
 
@@ -622,6 +685,10 @@ def test_staging_flattens_the_postgres_and_garnet_payload_into_the_resolver_layo
     assert not (stage / "redis").exists()
     assert not (stage / "garnet").exists()
     assert (stage / "bin" / LAUNCHER_EXE_NAME).is_file()
+    # FAR-3318: the verified pinned MXC tree lands at <bundle>/mxc with its
+    # licence, checksum manifest and provenance record.
+    for relative in ("mxc/wxc-exec.exe", "mxc/wxc-host-prep.exe", "mxc/winhttp-proxy-shim.exe", "mxc/plm.exe", "mxc/LICENSE", "mxc/SHA256SUMS", "mxc/build-info.json"):
+        assert (stage / relative).is_file(), relative
     # FAR-2346: the backend root files travel beside backend/src.
     assert (stage / "backend/alembic.ini").is_file()
     assert (stage / "backend/pyproject.toml").is_file()
@@ -808,6 +875,10 @@ def test_workflow_contract(workflow_source: str, build_script_source: str) -> No
     # plus the build-time gate that checks the produced tree against the resolver.
     assert "-PostgresSource $pgRoot" in workflow_source
     assert "-GarnetSource $garnetDir" in workflow_source
+    assert "-MxcSource $mxcStaged" in workflow_source
+    assert "scripts/mxc_bundle_stage.py" in workflow_source
+    assert "mxc-windows-x64" in workflow_source
+    assert "scripts/mxc_bundle_smoke.py" in workflow_source
     assert "check_windows_bundle_payload.py" in workflow_source
     # FAR-2323: the pinned source build and its RESP smoke gates.
     assert "actions/setup-dotnet@" in workflow_source
@@ -879,8 +950,10 @@ def test_manifest_round_trip(tmp_path: Path, workflow_source: str) -> None:
     )
     for source in sources:
         assert "${{ " + source + " }}" in manifest_step, source
-    for section in ("garnet", "python", "postgres", "toolchain", "generated_at", "generated_by"):
+    for section in ("garnet", "python", "postgres", "mxc", "toolchain", "generated_at", "generated_by"):
         assert f"{section} =" in manifest_step, section
+    assert "mxc/build-info.json" in manifest_step
+    assert "mxc = @{ platform=$mxcInfo.platform" in manifest_step
     assert "provenance='source-built'" in manifest_step
     assert "runtime_identifier='win-x64'" in manifest_step
     assert "self_contained=$true" in manifest_step
@@ -925,6 +998,16 @@ def test_manifest_round_trip(tmp_path: Path, workflow_source: str) -> None:
         },
         "python": {"version": "3.12.14", "release": "20260901", "archive_sha256": "c" * 64},
         "postgres": {"version": "16.15", "archive_sha256": "d" * 64},
+        "mxc": {
+            "platform": "windows-x64",
+            "executor": "wxc-exec.exe",
+            "containment": "processcontainer",
+            "tag": "v1.0.0",
+            "commit": "7bf210247986cb73b1b314df60c2f1109c479c0b",
+            "licence": "MIT",
+            "assets": [{"name": "wxc-exec.exe", "size": 5, "sha256": "e" * 64}],
+            "gates": {"findings": 0},
+        },
         "generated_at": "2026-12-14T00:00:00Z",
         "generated_by": "github-actions-1",
     }
