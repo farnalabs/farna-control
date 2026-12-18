@@ -36,7 +36,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_asyn
 
 import farna.core.pipeline_engine.graph_cache as graph_cache_module
 import farna.db.seed_demo as seed_demo_module
-from farna.api.routes.onboarding import get_onboarding_status
+from farna.api.routes.onboarding import get_first_run_readiness
 from farna.api.routes.pipelines import PipelineGraphNode, PipelineGraphUpdate, _graph_response
 from farna.auth.jwt import TenantPrincipal
 from farna.auth.passwords import hash_password, verify_password
@@ -143,6 +143,8 @@ _SEED_TABLES = {
     "evidence",
     # FAR-2987: the demo org now seeds the Bundled Runner profile too.
     "environment_profiles",
+    # FAR-3283: the first-run readiness read consults the runner probe cache.
+    "runner_probe_cache",
     # FAR-3319 / FAR-3284: the demo account's onboarding is seeded dismissed.
     "onboarding_progress",
     "onboarding_dismissal",
@@ -335,10 +337,10 @@ async def test_seed_creates_demo_entities(session: AsyncSession, monkeypatch: py
 
 async def test_seed_demo_org_onboarding_is_dismissed_and_not_first_run(session: AsyncSession, monkeypatch: pytest.MonkeyPatch) -> None:
     """FAR-3284: the demo viewer can never complete onboarding, so the seed records
-    a per-account dismissal for the demo account and the banner's read path reports
-    ``is_first_run`` false. Deleting the seed's dismissal write makes the row
-    absent, ``_get_or_create_progress`` returns empty progress and the endpoint
-    reports first-run true, so this test fails without the fix.
+    a per-account dismissal for the demo account and the first-run readiness read
+    reports ``dismissed`` true with ``should_show`` false. Deleting the seed's
+    dismissal write makes the row absent and the endpoint reports not dismissed,
+    so this test fails without the fix.
     """
     await _run_seed(session, monkeypatch, _demo_settings())
 
@@ -360,10 +362,11 @@ async def test_seed_demo_org_onboarding_is_dismissed_and_not_first_run(session: 
     await session.rollback()
 
     principal = TenantPrincipal(username="demo", organisation_id=demo_org_id, account_id=account_id, org_role="viewer")
-    status = await get_onboarding_status(session=session, principal=principal)
+    with patch("farna.api.routes.onboarding.docker_engine_configured", return_value=False):
+        readiness = await get_first_run_readiness(session=session, principal=principal)
 
-    assert status.is_first_run is False
-    assert status.dismissed is True
+    assert readiness.dismissed is True
+    assert readiness.should_show is False
 
 
 async def test_demo_seed_does_not_dismiss_a_real_orgs_onboarding(session: AsyncSession, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -371,8 +374,8 @@ async def test_demo_seed_does_not_dismiss_a_real_orgs_onboarding(session: AsyncS
 
     A second, ordinary organisation exists BEFORE the demo seed runs. The seed
     records only the demo account's dismissal, so the ordinary org's account still
-    reports first-run true through the same banner read - proving first-run
-    behaviour for real organisations is unchanged.
+    reads dismissed false with the wizard offered through the same readiness read -
+    proving first-run behaviour for real organisations is unchanged.
     """
     other_org = Organisation(name="Acme Ltd", slug="acme-ltd-onboarding", settings_json={})
     other_account = Account(
@@ -407,10 +410,11 @@ async def test_demo_seed_does_not_dismiss_a_real_orgs_onboarding(session: AsyncS
     await session.rollback()
 
     principal = TenantPrincipal(username="acme-admin", organisation_id=other_org_id, account_id=other_account_id, org_role="admin")
-    status = await get_onboarding_status(session=session, principal=principal)
+    with patch("farna.api.routes.onboarding.docker_engine_configured", return_value=False):
+        readiness = await get_first_run_readiness(session=session, principal=principal)
 
-    assert status.is_first_run is True
-    assert status.dismissed is False
+    assert readiness.dismissed is False
+    assert readiness.should_show is True
 
 
 async def test_seed_demo_creates_the_bundled_runner_profile(session: AsyncSession, monkeypatch: pytest.MonkeyPatch) -> None:

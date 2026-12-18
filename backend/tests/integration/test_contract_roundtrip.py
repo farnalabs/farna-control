@@ -191,13 +191,6 @@ SAMPLED_ROUTES: tuple[dict[str, Any], ...] = (
         "operation_id": "get_first_run_readiness_api_v1_onboarding_first_run_get",
     },
     {
-        # FAR-3284 made the status read resolve the caller's own dismissal.
-        # A fresh org answers 200 with the six-action checklist.
-        "path": "/api/v1/onboarding/status",
-        "method": "get",
-        "operation_id": "get_onboarding_status_api_v1_onboarding_status_get",
-    },
-    {
         # FAR-3284 made dismissal a per-account record. The write sample's
         # fresh org takes the dismissal and returns ``dismissed: true``.
         "path": "/api/v1/onboarding/dismiss",
@@ -1371,28 +1364,6 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
         "actionable_steps": ["model_backend", "pipeline", "first_run"],
         "dismissed": False,
         "should_show": True,
-    },
-    # FAR-3284 ``get_onboarding_status`` returns the six-action checklist and
-    # the caller's own dismissal state.
-    "/api/v1/onboarding/status": {
-        "is_first_run": True,
-        "progress_pct": 16.7,
-        "completed_actions": ["login"],
-        "skipped_actions": [],
-        "dismissed": False,
-        "actions": [
-            {
-                "id": "login",
-                "title": "Log in",
-                "description": "Authenticate to access the platform.",
-                "order": 1,
-                "icon": "log-in",
-                "route": "/login",
-                "completed": True,
-                "skipped": False,
-                "auto_check": True,
-            },
-        ],
     },
     # FAR-3284 ``dismiss_onboarding`` returns the caller's dismissal flag.
     "/api/v1/onboarding/dismiss": {"dismissed": True},
