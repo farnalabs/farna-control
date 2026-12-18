@@ -36,8 +36,8 @@ _OPTIONAL_CAPABILITY_METHODS: tuple[tuple[str, str], ...] = (
     (CAPABILITY_ISOLATION_ENFORCE, "apply_isolation"),
 )
 
-#: Provider class -> canonical egress-tier sources (FAR-1065 / FAR-1085,
-#: FAR-1051). The tier a profile dispatches on is read from the runtime-provider
+#: Provider class -> canonical egress-tier sources. The tier a profile
+#: dispatches on is read from the runtime-provider
 #: classes THEMSELVES (provider_id + provider_aliases) rather than restated here,
 #: so a new provider alias cannot drift from the class/tier it maps to. Shared
 #: by the runtime-provider hub helpers and run-mint capability derivation.

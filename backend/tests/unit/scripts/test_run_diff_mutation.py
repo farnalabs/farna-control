@@ -273,7 +273,7 @@ def test_scope_wildcard_factory_limits_each_module_to_its_gated_functions():
             f"farna.core.graph_validator.x{mod.CLASS_NAME_SEPARATOR}Validator{mod.CLASS_NAME_SEPARATOR}other__mutmut_*",
         ]
     )
-    assert factory("farna.db.rls") == []
+    assert not factory("farna.db.rls")
 
 
 # --- pinned against the real mutmut 3 installation -------------------------
