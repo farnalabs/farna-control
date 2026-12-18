@@ -39,7 +39,8 @@ from tests.unit.scim.helpers import (
     make_settings,
 )
 
-BASE_URL = "http://localhost:8000"
+#: A configured public origin (not the placeholder default) for absolute meta.location.
+CONFIGURED_PUBLIC_URL = "https://control.example.com"
 
 
 def _team_plan() -> DbPlanContext:
@@ -95,7 +96,7 @@ class TestSchemasList:
             assert isinstance(resource["attributes"], list)
             meta = resource["meta"]
             assert meta["resourceType"] == "Schema"
-            assert meta["location"] == f"{BASE_URL}/scim/v2/Schemas/{resource['id']}"
+            assert meta["location"] == f"/scim/v2/Schemas/{resource['id']}"
 
     def test_publishes_registry_attributes_and_omits_unimplemented_ones(
         self,
@@ -141,7 +142,7 @@ class TestSchemasList:
         assert document["id"] == USER_SCHEMA_URN
         assert document["name"] == "User"
         assert document["meta"]["resourceType"] == "Schema"
-        assert document["meta"]["location"] == f"{BASE_URL}/scim/v2/Schemas/{USER_SCHEMA_URN}"
+        assert document["meta"]["location"] == f"/scim/v2/Schemas/{USER_SCHEMA_URN}"
 
     def test_get_schema_is_case_insensitive(
         self,
@@ -184,14 +185,14 @@ class TestResourceTypes:
         assert user["schema"] == USER_SCHEMA_URN
         assert user["schemaExtensions"] == [{"schema": ENTERPRISE_USER_SCHEMA_URN, "required": False}]
         assert user["meta"]["resourceType"] == "ResourceType"
-        assert user["meta"]["location"] == f"{BASE_URL}/scim/v2/ResourceTypes/User"
+        assert user["meta"]["location"] == "/scim/v2/ResourceTypes/User"
 
         group = _resource_by_id(resources, "Group")
         assert group["schemas"] == [RESOURCE_TYPE_SCHEMA_URN]
         assert group["endpoint"] == "/Groups"
         assert group["schema"] == GROUP_SCHEMA_URN
         assert "schemaExtensions" not in group
-        assert group["meta"]["location"] == f"{BASE_URL}/scim/v2/ResourceTypes/Group"
+        assert group["meta"]["location"] == "/scim/v2/ResourceTypes/Group"
 
     @pytest.mark.parametrize(
         ("resource_type_id", "expected_urn"),
@@ -237,7 +238,7 @@ class TestServiceProviderConfigMetadata:
         assert document["schemas"] == [SERVICE_PROVIDER_CONFIG_SCHEMA_URN]
         assert document["documentationUri"] == "https://farna.dev/docs/scim-provisioning"
         assert document["meta"]["resourceType"] == "ServiceProviderConfig"
-        assert document["meta"]["location"] == f"{BASE_URL}/scim/v2/ServiceProviderConfig"
+        assert document["meta"]["location"] == "/scim/v2/ServiceProviderConfig"
 
     def test_uses_a_relative_location_when_public_url_is_unset(
         self,
@@ -247,6 +248,32 @@ class TestServiceProviderConfigMetadata:
         resp = client.get("/scim/v2/ServiceProviderConfig", headers=AUTH_HEADERS)
         assert resp.status_code == 200
         assert resp.json()["meta"]["location"] == "/scim/v2/ServiceProviderConfig"
+
+    def test_uses_a_relative_location_for_the_placeholder_default_public_url(
+        self,
+        scim_client: Callable[..., TestClient],
+    ) -> None:
+        client = scim_client(settings=lambda: make_settings(public_url="http://localhost:8000"))
+        resp = client.get("/scim/v2/ServiceProviderConfig", headers=AUTH_HEADERS)
+        assert resp.status_code == 200
+        assert resp.json()["meta"]["location"] == "/scim/v2/ServiceProviderConfig"
+
+    def test_uses_a_configured_public_url_for_absolute_locations(
+        self,
+        scim_client: Callable[..., TestClient],
+    ) -> None:
+        client = scim_client(settings=lambda: make_settings(public_url=f"{CONFIGURED_PUBLIC_URL}/"))
+        spc = client.get("/scim/v2/ServiceProviderConfig", headers=AUTH_HEADERS)
+        assert spc.status_code == 200
+        assert spc.json()["meta"]["location"] == f"{CONFIGURED_PUBLIC_URL}/scim/v2/ServiceProviderConfig"
+        schemas = client.get("/scim/v2/Schemas", headers=AUTH_HEADERS)
+        assert schemas.status_code == 200
+        locations = {resource["meta"]["location"] for resource in schemas.json()["Resources"]}
+        assert f"{CONFIGURED_PUBLIC_URL}/scim/v2/Schemas/{USER_SCHEMA_URN}" in locations
+        resource_types = client.get("/scim/v2/ResourceTypes", headers=AUTH_HEADERS)
+        assert resource_types.status_code == 200
+        resource_type_locations = {resource["meta"]["location"] for resource in resource_types.json()["Resources"]}
+        assert f"{CONFIGURED_PUBLIC_URL}/scim/v2/ResourceTypes/User" in resource_type_locations
 
 
 # ── Entra-style discovery walk and auth ──────────────────────────────

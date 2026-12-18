@@ -49,12 +49,16 @@ LIST_RESPONSE_SCHEMA_URN = "urn:ietf:params:scim:api:messages:2.0:ListResponse"
 ERROR_SCHEMA_URN = "urn:ietf:params:scim:api:messages:2.0:Error"
 SERVICE_PROVIDER_CONFIG_SCHEMA_URN = "urn:ietf:params:scim:schemas:core:2.0:ServiceProviderConfig"
 
+#: The SCIM 2.0 protocol path prefix every SCIM route, error renderer and
+#: discovery endpoint is built from.
+SCIM_PATH_PREFIX = "/scim/v2"
+
 #: The SCIM discovery collection paths (RFC 7643 sections 5-7). They are
 #: relative to the public base URL and are the one source the meta.location
 #: builders use.
-SCHEMAS_ENDPOINT = "/scim/v2/Schemas"
-RESOURCE_TYPES_ENDPOINT = "/scim/v2/ResourceTypes"
-SERVICE_PROVIDER_CONFIG_ENDPOINT = "/scim/v2/ServiceProviderConfig"
+SCHEMAS_ENDPOINT = f"{SCIM_PATH_PREFIX}/Schemas"
+RESOURCE_TYPES_ENDPOINT = f"{SCIM_PATH_PREFIX}/ResourceTypes"
+SERVICE_PROVIDER_CONFIG_ENDPOINT = f"{SCIM_PATH_PREFIX}/ServiceProviderConfig"
 
 # ── RFC 7643 value vocabularies ──────────────────────────────────────
 
@@ -418,7 +422,7 @@ USER_SCHEMA = ScimSchema(
     urn=USER_SCHEMA_URN,
     name="User",
     resource_type="User",
-    endpoint="/scim/v2/Users",
+    endpoint=f"{SCIM_PATH_PREFIX}/Users",
     description="User Account",
     attributes=(
         _ID_ATTRIBUTE,
@@ -526,7 +530,7 @@ GROUP_SCHEMA = ScimSchema(
     urn=GROUP_SCHEMA_URN,
     name="Group",
     resource_type="Group",
-    endpoint="/scim/v2/Groups",
+    endpoint=f"{SCIM_PATH_PREFIX}/Groups",
     description="Group",
     attributes=(
         _ID_ATTRIBUTE,

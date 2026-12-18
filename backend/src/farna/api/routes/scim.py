@@ -64,7 +64,7 @@ from farna.core.audit_coverage import (
     bind_audit_resource,
 )
 from farna.core.principals import KIND_MACHINE, is_service_account
-from farna.core.runtime_config.key_bridge import get_public_url
+from farna.core.runtime_config.key_bridge import get_public_url, public_url_is_configured
 from farna.db.crud.account import get_account_by_email, get_account_by_id
 from farna.db.crud.last_admin_guard import (
     LastAdminLockoutError,
@@ -105,6 +105,7 @@ from farna.scim.schema import (
     RESOURCE_TYPE_SCHEMA_URN,
     RESOURCE_TYPES_ENDPOINT,
     SCHEMAS,
+    SCIM_PATH_PREFIX,
     SERVICE_PROVIDER_CONFIG_ENDPOINT,
     SERVICE_PROVIDER_CONFIG_SCHEMA_URN,
     USER_SCHEMA,
@@ -143,8 +144,6 @@ _SCIM_CLIENT_KIND = "scim"
 _SCIM_MACHINE_ACCOUNT_ID = uuid.UUID(int=0)
 #: FAR-3232: recorded on a refused event so the trail says WHY it was refused.
 _REASON_BREAK_GLASS_PROTECTED = "break_glass_protected"
-#: The SCIM protocol prefix the router is mounted under.
-_SCIM_PATH_PREFIX = "/scim/v2"
 #: Human-consumable SCIM help documentation advertised by ServiceProviderConfig.
 _SCIM_DOCUMENTATION_URI = "https://farna.dev/docs/scim-provisioning"
 
@@ -155,7 +154,7 @@ _SCIM_DOCUMENTATION_URI = "https://farna.dev/docs/scim-provisioning"
 # the handler or any dependency (auth, plan gate, request validation) becomes
 # the one SCIM error document.
 router = APIRouter(
-    prefix="/scim/v2",
+    prefix=SCIM_PATH_PREFIX,
     tags=["scim"],
     default_response_class=ScimJSONResponse,
 )
@@ -601,15 +600,16 @@ class ScimListResponse(BaseModel):
 # ── Discovery helpers ────────────────────────────────────────────────
 
 
-def _discovery_base_url(settings: Settings | None) -> str:
+def _discovery_base_url(settings: Settings) -> str:
     """Return the public base URL for discovery locations (may be empty).
 
     Discovery must stay reachable even when ``FARNA_CONTROL_PUBLIC_URL`` is not
     configured (ServiceProviderConfig is the capability probe an IdP reads
-    first), so an unconfigured install publishes a relative ``meta.location``
-    rather than failing the whole discovery document.
+    first), so an unconfigured install - including one still carrying the
+    placeholder ``http://localhost:8000`` default - publishes a relative
+    ``meta.location`` rather than failing the whole discovery document.
     """
-    if settings is None:
+    if not public_url_is_configured(settings):
         return ""
     return get_public_url(settings).rstrip("/")
 
@@ -643,10 +643,10 @@ def _resource_type_schemas() -> tuple[ScimSchema, ...]:
 
 def _relative_resource_endpoint(endpoint: str) -> str:
     """Render a resource collection path relative to the SCIM root (RFC 7643 section 6)."""
-    prefix = f"{_SCIM_PATH_PREFIX}/"
+    prefix = f"{SCIM_PATH_PREFIX}/"
     if not endpoint.startswith(prefix):
-        raise ValueError(f"SCIM resource endpoint {endpoint!r} is not under {_SCIM_PATH_PREFIX}")
-    return endpoint[len(_SCIM_PATH_PREFIX) :]
+        raise ValueError(f"SCIM resource endpoint {endpoint!r} is not under {SCIM_PATH_PREFIX}")
+    return endpoint[len(SCIM_PATH_PREFIX) :]
 
 
 def _resource_type_document(schema: ScimSchema, base_url: str) -> dict[str, object]:
@@ -680,7 +680,7 @@ def _find_resource_type(resource_type_id: str) -> ScimSchema | None:
 
 @router.get("/ServiceProviderConfig", dependencies=[Depends(require_scim_feature)])
 async def get_service_provider_config(
-    settings: Settings | None = Depends(get_settings),
+    settings: Settings = Depends(get_settings),
     _principal: ScimPrincipal = Depends(get_scim_principal),
 ) -> dict[str, object]:
     base_url = _discovery_base_url(settings)

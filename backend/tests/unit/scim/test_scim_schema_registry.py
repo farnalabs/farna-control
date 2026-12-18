@@ -45,7 +45,7 @@ from farna.scim.schema import (
     ScimSchema,
     group_member_ref,
 )
-from tests.unit.scim.helpers import TEAM_ID, USER_ID, make_team, make_user
+from tests.unit.scim.helpers import TEAM_ID, USER_ID, make_settings, make_team, make_user
 
 BASE_URL = "https://control.farna.dev"
 
@@ -427,12 +427,12 @@ def test_error_responses_use_the_registry_urn() -> None:
 
 
 def test_service_provider_config_uses_the_registry_urn() -> None:
-    document = asyncio.run(scim_routes.get_service_provider_config(None, None))  # type: ignore[arg-type]
+    document = asyncio.run(scim_routes.get_service_provider_config(make_settings(), None))  # type: ignore[arg-type]
     assert document["schemas"] == [SERVICE_PROVIDER_CONFIG_SCHEMA_URN]
 
 
 def test_service_provider_config_reads_the_urn_from_the_registry(monkeypatch: pytest.MonkeyPatch) -> None:
     """A patched registry constant changes the document: no private literal."""
     monkeypatch.setattr(scim_routes, "SERVICE_PROVIDER_CONFIG_SCHEMA_URN", "urn:test:spc")
-    document = asyncio.run(scim_routes.get_service_provider_config(None, None))  # type: ignore[arg-type]
+    document = asyncio.run(scim_routes.get_service_provider_config(make_settings(), None))  # type: ignore[arg-type]
     assert document["schemas"] == ["urn:test:spc"]
