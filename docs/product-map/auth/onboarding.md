@@ -23,14 +23,16 @@ backend, a runnable pipeline and a successful terminal run exist, whether a
 bundled runner is ready, which steps the caller can complete, and whether that
 caller has dismissed the wizard. `POST /api/v1/onboarding/dismiss` records the
 caller's own dismissal. The first-run wizard modal is the canonical first-run
-surface, and it materialises its pipeline through the library onboarding
-install (`POST /api/v1/libraries/{primitive_id}/onboarding-pipeline`,
-FAR-2838). The legacy six-action checklist routes are retired, and the
+surface, hosted by the authenticated shell on `/`, and it materialises its
+pipeline through the library onboarding install
+(`POST /api/v1/libraries/{primitive_id}/onboarding-pipeline`, FAR-2838). The
+legacy six-action checklist routes and their frontend surfaces
+(`/onboarding`, `OnboardingWizard`, `FirstRunFastPath`, `OnboardingBanner` and
+`useOnboarding`) are retired; `/onboarding` redirects to `/`, and the
 `OnboardingProgress` model and its migrations remain in the schema history
-only. Two legacy rapid-start helpers remain live for the legacy frontend banner
-and e2e seeder (outside the first-run wizard contract) until their callers are
-retired: `POST /api/v1/onboarding/seed-examples` and
-`POST /api/v1/onboarding/starter-pipeline`.
+only. Two legacy rapid-start helpers remain live outside the first-run wizard
+contract: `POST /api/v1/onboarding/seed-examples` and
+`POST /api/v1/onboarding/starter-pipeline` (used by the e2e seeder).
 
 ## Behaviors
 
@@ -92,6 +94,12 @@ retired: `POST /api/v1/onboarding/seed-examples` and
 
 ## QA History
 
+- 2026-12-18: **FAR-3288 onboarding frontend retirement**: the legacy
+  `/onboarding` wizard view, `FirstRunFastPath`, `OnboardingBanner` checklist
+  and `useOnboarding` store were deleted with their specs, `/onboarding` now
+  redirects to `/`, and the first-run wizard modal is the one canonical
+  first-run surface. No surviving behaviour changed; the frontend tests in the
+  tracker are unchanged.
 - 2026-12-18: **FAR-3288 onboarding retirement**: the legacy six-action checklist
   routes were retired; the first-run wizard modal is the canonical first-run
   surface. The surviving wizard contract is the first-run readiness read and the

@@ -10974,23 +10974,6 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/v1/onboarding/status": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /** Get Onboarding Status */
-        get: operations["get_onboarding_status_api_v1_onboarding_status_get"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
     "/api/v1/onboarding/first-run": {
         parameters: {
             query?: never;
@@ -11014,40 +10997,6 @@ export interface paths {
         get: operations["get_first_run_readiness_api_v1_onboarding_first_run_get"];
         put?: never;
         post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/v1/onboarding/actions/{action_id}/complete": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /** Mark Action Completed */
-        post: operations["mark_action_completed_api_v1_onboarding_actions__action_id__complete_post"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/v1/onboarding/actions/{action_id}/skip": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /** Mark Action Skipped */
-        post: operations["mark_action_skipped_api_v1_onboarding_actions__action_id__skip_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -12100,24 +12049,6 @@ export interface components {
             team_ids?: string[];
             /** Org Roles */
             org_roles?: string[];
-        };
-        /** ActionCompletedResponse */
-        ActionCompletedResponse: {
-            /** Action Id */
-            action_id: string;
-            /** Completed */
-            completed: boolean;
-            /** Progress Pct */
-            progress_pct: number;
-        };
-        /** ActionSkippedResponse */
-        ActionSkippedResponse: {
-            /** Action Id */
-            action_id: string;
-            /** Skipped */
-            skipped: boolean;
-            /** Progress Pct */
-            progress_pct: number;
         };
         /** ActivityReportFactResponse */
         ActivityReportFactResponse: {
@@ -19318,23 +19249,6 @@ export interface components {
             }[] | null;
             /** Warnings */
             warnings?: string[];
-        };
-        /** OnboardingStatusResponse */
-        OnboardingStatusResponse: {
-            /** Is First Run */
-            is_first_run: boolean;
-            /** Progress Pct */
-            progress_pct: number;
-            /** Completed Actions */
-            completed_actions: string[];
-            /** Skipped Actions */
-            skipped_actions: string[];
-            /** Dismissed */
-            dismissed: boolean;
-            /** Actions */
-            actions: {
-                [key: string]: unknown;
-            }[];
         };
         /**
          * OngoingConfigUpdate
@@ -49522,37 +49436,6 @@ export interface operations {
             };
         };
     };
-    get_onboarding_status_api_v1_onboarding_status_get: {
-        parameters: {
-            query?: {
-                _fresh?: boolean;
-            };
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["OnboardingStatusResponse"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ProblemDetail"];
-                };
-            };
-        };
-    };
     get_first_run_readiness_api_v1_onboarding_first_run_get: {
         parameters: {
             query?: {
@@ -49571,72 +49454,6 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["FirstRunReadiness"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ProblemDetail"];
-                };
-            };
-        };
-    };
-    mark_action_completed_api_v1_onboarding_actions__action_id__complete_post: {
-        parameters: {
-            query?: {
-                _fresh?: boolean;
-            };
-            header?: never;
-            path: {
-                action_id: string;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ActionCompletedResponse"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ProblemDetail"];
-                };
-            };
-        };
-    };
-    mark_action_skipped_api_v1_onboarding_actions__action_id__skip_post: {
-        parameters: {
-            query?: {
-                _fresh?: boolean;
-            };
-            header?: never;
-            path: {
-                action_id: string;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ActionSkippedResponse"];
                 };
             };
             /** @description Validation Error */

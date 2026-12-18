@@ -37,6 +37,11 @@ it('registers the risk assessment route in the real router', () => {
   expect(router.getRoutes().some((route) => route.name === 'risk-assessment' && route.path === '/risk-assessment')).toBe(true)
 })
 
+it('redirects the retired /onboarding path to the dashboard', () => {
+  const record = router.getRoutes().find((route) => route.path === '/onboarding')
+  expect(record?.redirect).toBe('/')
+})
+
 describe('document title', () => {
   it('prefixes the manifest title with the product name', () => {
     expect(documentTitleFor({ title: 'Pipelines' })).toBe('Pipelines | Farna Control')

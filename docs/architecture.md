@@ -1109,6 +1109,25 @@ Detailed design notes for cross-cutting work live under `docs/design/`:
 - [Execution Graph Composition](design/execution-graph-composition.md) - execution-graph composition ergonomics: routing and branching, fan-out/fan-in, conditional transitions, HITL as a step, and node-level tool and context scoping (FAR-402)
 - [Feature Enablement](design/feature-enablement.md) - feature enablement and personal sidebar visibility: the enablement model, the admin and personal Features pages, disabled-state copy, and the demo treatment (FAR-3310)
 
+### First-run onboarding: one canonical surface
+
+First-run onboarding has exactly one canonical surface: the `FirstRunWizardModal`
+rendered by the authenticated shell (`frontend/src/components/onboarding/FirstRunWizardModal.vue`).
+It reads readiness from `GET /api/v1/onboarding/first-run`, records the caller's
+own dismissal at `POST /api/v1/onboarding/dismiss`, runs the first agent against
+the shipped Simplest Workflow bundle (one model backend, no connector or schema)
+and shows the run evidence together with the runner prerequisite gate.
+
+The legacy surfaces are retired. `/onboarding` redirects to `/`; the
+`OnboardingWizard` view, `FirstRunFastPath` component, `OnboardingBanner`
+checklist and `useOnboarding` store were removed with their specs, and the
+legacy action routes (`GET /api/v1/onboarding/status`,
+`POST /api/v1/onboarding/actions/{id}/complete` and `.../skip`) are gone. An
+`/onboarding` bookmark resolves to the dashboard, where the first-run modal
+opens if the caller still has an outstanding step. Two legacy rapid-start
+helpers remain outside the wizard contract: `POST /api/v1/onboarding/seed-examples`
+and `POST /api/v1/onboarding/starter-pipeline` (used by the e2e seeder).
+
 ## Architecture Decision Records
 
 ADRs document key trade-offs and are maintained alongside this project's private development tooling (migrated out of this repo 2026-09-02, FAR-434).
