@@ -346,8 +346,16 @@ def _iter_string_fields(value: Any, path: str) -> Iterable[tuple[str, str]]:
 
 
 _BEARER_MENTION_PATTERN = re.compile(r"(?i)Bearer\s+([^\s\"'}]+)")
+# Characters that can be part of a credential-bearing token. A redaction marker
+# is only blanked when it stands as a WHOLE token bounded by non-token
+# characters, never when it is a substring of a credential-shaped value (e.g.
+# ``ghp_<20>redacted<12>``), so the canonical secret-value patterns still see
+# the full credential and mask it. Keep this a superset of the body character
+# classes in ``farna.core.secret_patterns.SECRET_VALUE_PATTERNS`` so a future
+# pattern cannot silently embed a marker substring.
+_REDACTION_MARKER_TOKEN_CHARS = r"A-Za-z0-9_.\-/\+="
 _REDACTION_PLACEHOLDER_PATTERN = re.compile(
-    "|".join(re.escape(marker) for marker in GOVERNANCE_REDACTION_MARKERS),
+    rf"(?<![{_REDACTION_MARKER_TOKEN_CHARS}])(?:" + "|".join(re.escape(marker) for marker in GOVERNANCE_REDACTION_MARKERS) + rf")(?![{_REDACTION_MARKER_TOKEN_CHARS}])",
     re.IGNORECASE,
 )
 _BEARER_LIKE_TOKEN_MIN_LENGTH = 16
@@ -373,10 +381,12 @@ def _is_benign_bearer_token(token: str) -> bool:
 def _strip_benign_redaction_placeholders(text: str) -> str:
     """Blank already-redacted placeholders and short ordinary Bearer prose words.
 
-    Only a known redaction marker (optionally wrapped in punctuation) or a short
-    word below the opaque-token threshold is treated as benign. Any longer
-    Bearer token is left for the secret-value patterns, so an opaque credential
-    cannot hide behind prose-like spelling.
+    Only a known redaction marker standing as a whole token (optionally wrapped
+    in punctuation) or a short word below the opaque-token threshold is treated
+    as benign. A marker embedded inside a credential-shaped token is left
+    intact for the canonical secret-value patterns, and any longer Bearer token
+    is left for those patterns too, so an opaque credential cannot hide behind
+    prose-like spelling.
     """
 
     def _bearer(match: re.Match[str]) -> str:

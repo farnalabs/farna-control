@@ -590,6 +590,36 @@ def test_redaction_check_rejects_bearer_token_matching_credential_format() -> No
     assert any("governance_envelope.events[0].event_type" in diagnostic for diagnostic in diagnostics)
 
 
+@pytest.mark.parametrize(
+    "credential",
+    [
+        "ghp_" + "a" * 20 + "redacted" + "a" * 12,
+        "ghp_" + "a" * 18 + "tombstone" + "a" * 10,
+        "sk-" + "a" * 10 + "redacted" + "a" * 2,
+        "ghp_" + "a" * 20 + "REDACTED" + "a" * 12,
+        "ghp_" + "Tombstone" + "a" * 28,
+        "sk-ant-" + "a" * 6 + "-redacted-" + "a" * 6,
+        "sk-" + "a" * 10 + "tombstone" + "a" * 2,
+    ],
+    ids=[
+        "ghp-redacted-middle",
+        "ghp-tombstone-middle",
+        "sk-redacted-middle",
+        "ghp-uppercase-redacted",
+        "ghp-tombstone-after-prefix",
+        "anthropic-hyphen-delimited-redacted",
+        "sk-tombstone-middle",
+    ],
+)
+def test_redaction_check_rejects_credential_with_redaction_marker_substring(credential: str) -> None:
+    base = _base_adapter()
+    events = list(base.governance_envelope.events)
+    events[0] = replace(events[0], event_type=f"leaked {credential} in event")
+    broken = replace(base, governance_envelope=replace(base.governance_envelope, events=tuple(events)))
+    diagnostics = check_redaction_and_credentials(broken)
+    assert diagnostics == ("redaction_and_credential[governance_envelope.events[0].event_type]: credential material was not redacted",)
+
+
 def test_redaction_check_rejects_unredacted_connection_string_password() -> None:
     base = _base_adapter()
     outcomes = dict(base.fault_outcomes)
