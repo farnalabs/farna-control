@@ -2,8 +2,8 @@
 """Generate and drift-check the tables derived from the pinned version manifest.
 
 The manifest lives at ``backend/src/farna/version_manifest/manifest.yaml``. This
-script renders the supported-stack, component, capability and CI cell matrix
-base-cell tables into the generated block in ``docs/version-manifest.md``.
+script renders the supported-stack, component and capability tables into the
+generated block in ``docs/version-manifest.md``.
 
 Usage::
 
@@ -194,20 +194,6 @@ def _render_capabilities(manifest: VersionManifest) -> list[str]:
     return lines
 
 
-def _render_ci_matrix(manifest: VersionManifest) -> list[str]:
-    lines = ["### CI cell matrix base cell", ""]
-    cell = manifest.ci_matrix.base_cell
-    rows = [
-        [
-            _cell(cell.name, cell.id),
-            _cell(cell.id, "-"),
-            _cell(cell.stack, "-"),
-            _cell(cell.packaging_shape, "-"),
-        ]
-    ]
-    return lines + _render_table(["Cell", "ID", "Stack", "Packaging shape"], rows)
-
-
 def render_generated_block(manifest: VersionManifest) -> str:
     """Render the complete generated markdown block, markers included."""
     lines: list[str] = [GENERATED_BEGIN, ""]
@@ -218,8 +204,6 @@ def render_generated_block(manifest: VersionManifest) -> str:
     lines.extend(_render_components(manifest))
     lines.append("")
     lines.extend(_render_capabilities(manifest))
-    lines.append("")
-    lines.extend(_render_ci_matrix(manifest))
     lines.extend(["", GENERATED_END])
     return "\n".join(lines)
 

@@ -1,6 +1,6 @@
 # Version Manifest
 
-The pinned version manifest at `backend/src/farna/version_manifest/manifest.yaml` is the single source of truth for the reference-stack declarations: supported stack tuples, the component inventory and digests, the bundled Farna Router digest, the CI cell matrix base cell and the capability declarations. The control plane and worker components reference the product version from `backend/pyproject.toml` through `version_source` rather than duplicating it. The tables under [Generated tables](#generated-tables) are generated from the manifest and must not be edited by hand.
+The pinned version manifest at `backend/src/farna/version_manifest/manifest.yaml` is the single source of truth for the reference-stack declarations: supported stack tuples, the component inventory and digests, the bundled Farna Router digest and the capability declarations. The control plane and worker components reference the product version from `backend/pyproject.toml` through `version_source` rather than duplicating it. The tables under [Generated tables](#generated-tables) are generated from the manifest and must not be edited by hand.
 
 ## Regenerate and check
 
@@ -22,7 +22,6 @@ The same drift check runs in CI through the backend architecture suite in `backe
 
 - A supported stack tuple must record exact numeric versions for language, toolchain, package manager, test and lint tooling, plus a support window, repository probe outcome, declined outcome and a passing proof cell. A tuple missing any of these fails generation with a named error. A tuple that is not ready to be called supported must instead be recorded with a not-yet-supported or planned status and a reason, so it stays out of the supported table.
 - A component boundary must be one of the reference stack boundaries: control plane, worker, PostgreSQL, queue, runner service, per-run job container, enforcement sidecar and the bundled Farna Router gateway. A present component must record a literal version, a version source or a digest. A recorded digest must be `sha256:` followed by 64 lowercase hexadecimal characters. A component without a recorded digest is shown as not pinned.
-- The CI cell matrix declaration must name its single base end-to-end cell with an id, a name, a packaging shape and a stack tuple id that resolves to a declared stack tuple in the manifest.
 - A capability delta must record its port, adapter, capability, requirement (`required` or `optional`), reason and effect. An entry missing any field fails validation.
 - An adapter capability manifest must record its port, adapter and contract version. A supported entry must record a proof reference; a pending entry must state why it is pending.
 
@@ -71,11 +70,5 @@ No adapter capability manifests are declared yet.
 ### Capability deltas
 
 No capability deltas are recorded yet.
-
-### CI cell matrix base cell
-
-| Cell | ID | Stack | Packaging shape |
-| --- | --- | --- | --- |
-| Beta reference stack base end-to-end cell | beta-reference-stack-base | python-uv-pytest | Linux amd64, Docker Engine, Compose v2, one host, one runner |
 
 <!-- version-manifest:end -->

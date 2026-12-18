@@ -454,16 +454,6 @@ CONTRACT_SAMPLED_ROUTES: tuple[dict[str, str], ...] = (
         "operation_id": "issue_license_api_v1_admin_license_issue_post",
     },
     {
-        "path": "/api/v1/api-keys/{key_id}",
-        "method": "put",
-        "operation_id": "update_api_key_endpoint_api_v1_api_keys__key_id__put",
-    },
-    {
-        "path": "/api/v1/api-keys/{key_id}",
-        "method": "delete",
-        "operation_id": "revoke_api_key_endpoint_api_v1_api_keys__key_id__delete",
-    },
-    {
         "path": "/api/v1/lifecycle-maps/{lifecycle_map_id}/journeys/self-report",
         "method": "post",
         "operation_id": "self_report_journeys_endpoint_api_v1_lifecycle_maps__lifecycle_map_id__journeys_self_report_post",
@@ -1685,17 +1675,6 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
         },
         "verified": True,
         "integrity_ok": True,
-    },
-    "/api/v1/api-keys/{key_id}": {
-        "id": "00000000-0000-0000-0000-000000000021",
-        "name": "Contract Roundtrip API Key",
-        "role": "operator",
-        "team_id": None,
-        "expires_at": None,
-    },
-    "delete /api/v1/api-keys/{key_id}": {
-        "id": "00000000-0000-0000-0000-000000000021",
-        "revoked": True,
     },
     "/api/v1/environment-profiles": {
         "id": "00000000-0000-0000-0000-000000000020",

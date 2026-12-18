@@ -1,10 +1,4 @@
 schema_version: 1
-ci_matrix:
-  base_cell:
-    id: beta-reference-stack-base
-    name: Beta reference stack base end-to-end cell
-    packaging_shape: "Linux amd64, Docker Engine, Compose v2, one host, one runner"
-    stack: python-uv-pytest
 supported_stacks:
   - id: python-uv-pytest
     name: Python with uv and pytest

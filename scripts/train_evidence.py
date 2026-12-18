@@ -40,10 +40,6 @@ with helpers the train uses to reason about it:
     versions. ``fingerprint-guard`` compares it with fingerprints recorded on
     earlier failures to avoid re-validating an unchanged deterministic failure,
     with a bounded TTL so the queue can never be wedged by stale evidence.
-    ``check_known_failing_guard`` applies the same recorded markers to the
-    pre-build composition inputs (base SHA, ordered source heads, asset hashes
-    and environment), so admission can park an unchanged known-failing
-    composition before spending a full validation.
 
 ``attribute``
     Map failing test files to admitted PRs conservatively. Attribution is
@@ -82,13 +78,6 @@ TRANSIENT_EXIT_CODES = frozenset({124, 137, 143})
 #: Marker carrying a recorded failure fingerprint on a PR comment.
 FINGERPRINT_MARKER_PREFIX = "<!-- merge-train-failure-fingerprint:"
 FINGERPRINT_MARKER_RE = re.compile(r"<!--\s*merge-train-failure-fingerprint:([0-9a-f]{64}):([0-9a-f]{64}):(\d+)\s*-->")
-
-#: Marker on the admission-side comment that parks an unchanged known-failing
-#: composition. Carries the composition's inputs fingerprint AND the recorded
-#: failure-marker epoch of the cycle being parked, so a repeat run within one
-#: cycle does not re-post the notice while a new failure cycle does.
-PARK_MARKER_PREFIX = "<!-- merge-train-known-failing-park:"
-PARK_MARKER_RE = re.compile(r"<!--\s*merge-train-known-failing-park:([0-9a-f]{64}):(\d+)\s*-->")
 
 #: A repo-relative path: no drive letters, URLs, absolute roots or parent escapes.
 _SAFE_PATH_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/\-]*$")
@@ -378,52 +367,6 @@ def parse_heads(raw_heads: str) -> list[list[Any]]:
     return heads
 
 
-def _asset_versions(repo_root: Path, assets: Sequence[str]) -> dict[str, str]:
-    """Content hashes of the workflow/script files that shape validation."""
-    workflow_versions: dict[str, str] = {}
-    for asset in assets:
-        asset_path = repo_root / asset
-        if not asset_path.is_file():
-            raise FileNotFoundError(f"fingerprint asset missing: {asset}")
-        workflow_versions[asset] = f"sha256:{_sha256_file(asset_path)}"
-    return workflow_versions
-
-
-def _normalised_heads(heads: Sequence[Sequence[Any]]) -> list[list[Any]]:
-    return [[int(n), str(sha)] for n, sha in heads]
-
-
-def compute_inputs_fingerprint(
-    *,
-    base_sha: str,
-    heads: Sequence[Sequence[Any]],
-    repo_root: Path,
-    assets: Sequence[str],
-    environment: dict[str, str],
-) -> dict[str, Any]:
-    """Compute the pre-build composition fingerprint (no composed tree yet).
-
-    ``inputs_fingerprint`` covers base SHA + ordered source heads + asset
-    versions + environment. It is the exact same value ``compute_fingerprint``
-    derives for the same inputs, so admission can compare a candidate
-    composition against recorded failure markers BEFORE the train branch is
-    composed, without needing the composed tree SHA.
-    """
-    workflow_versions = _asset_versions(repo_root, assets)
-    inputs_payload = {
-        "base_sha": base_sha.strip(),
-        "ordered_heads": _normalised_heads(heads),
-        "workflow_versions": workflow_versions,
-        "environment": {str(k): str(v) for k, v in sorted(environment.items())},
-    }
-    inputs_fingerprint = _sha256_bytes(canonical_json(inputs_payload).encode("utf-8"))
-    return {
-        "schema_version": SCHEMA_VERSION,
-        "inputs_fingerprint": inputs_fingerprint,
-        "components": inputs_payload,
-    }
-
-
 def compute_fingerprint(
     *,
     base_sha: str,
@@ -440,11 +383,17 @@ def compute_fingerprint(
     Asset versions are content hashes of the workflow and script files that
     shape validation, so a workflow change invalidates a recorded fingerprint.
     """
+    workflow_versions: dict[str, str] = {}
+    for asset in assets:
+        asset_path = repo_root / asset
+        if not asset_path.is_file():
+            raise FileNotFoundError(f"fingerprint asset missing: {asset}")
+        workflow_versions[asset] = f"sha256:{_sha256_file(asset_path)}"
     components: dict[str, Any] = {
         "base_sha": base_sha.strip(),
-        "ordered_heads": _normalised_heads(heads),
+        "ordered_heads": [[int(n), str(sha)] for n, sha in heads],
         "tree_sha": tree_sha.strip(),
-        "workflow_versions": _asset_versions(repo_root, assets),
+        "workflow_versions": workflow_versions,
         "environment": {str(k): str(v) for k, v in sorted(environment.items())},
     }
     inputs_payload = {k: components[k] for k in ("base_sha", "ordered_heads", "workflow_versions", "environment")}
@@ -456,16 +405,6 @@ def compute_fingerprint(
         "train_fingerprint": train_fingerprint,
         "components": components,
     }
-
-
-def format_park_marker(inputs_fingerprint: str, recorded_epoch: int) -> str:
-    """Render the admission park-comment marker for one failure-marker cycle."""
-    return f"{PARK_MARKER_PREFIX}{inputs_fingerprint}:{recorded_epoch} -->"
-
-
-def has_park_marker(comments: Sequence[dict[str, Any]], inputs_fingerprint: str, recorded_epoch: int) -> bool:
-    """True when a comment carries the park marker for this composition cycle."""
-    return any(match.group(1) == inputs_fingerprint and int(match.group(2)) == recorded_epoch for comment in comments for match in PARK_MARKER_RE.finditer(str(comment.get("body") or "")))
 
 
 def format_marker(inputs_fingerprint: str, train_fingerprint: str, recorded_epoch: int) -> str:
@@ -504,109 +443,37 @@ def _comment_epoch(comment: dict[str, Any], marker_epoch: int) -> int:
     return 0
 
 
-def _marker_ages(
-    match: re.Match[str],
-    comment: dict[str, Any],
-    *,
-    inputs_fingerprint: Any,
-    train_fingerprint: Any,
-    now_epoch: int,
-    future_skew_seconds: int,
-) -> tuple[int, int] | None:
-    """Return ``(age_seconds, recorded_epoch)`` for a matching marker, else None."""
-    inputs_fp, train_fp, marker_epoch = match.group(1), match.group(2), int(match.group(3))
-    if inputs_fp != inputs_fingerprint:
-        return None
-    if train_fingerprint is not None and train_fp != train_fingerprint:
-        return None
-    recorded = _comment_epoch(comment, marker_epoch)
-    if recorded <= 0:
-        return None
-    age = now_epoch - recorded
-    if age < -future_skew_seconds:
-        return None
-    return max(age, 0), recorded
-
-
 def _matching_marker_ages(
-    *,
-    inputs_fingerprint: Any,
-    train_fingerprint: Any,
+    current: dict[str, Any],
     comments: Sequence[dict[str, Any]],
+    *,
     now_epoch: int,
     future_skew_seconds: int,
-) -> Iterable[tuple[int, int]]:
-    """Yield ``(age_seconds, recorded_epoch)`` of every matching failure marker.
-
-    ``train_fingerprint=None`` matches on the inputs fingerprint alone, which is
-    what admission can compute before the train branch is composed.
-    """
+) -> Iterable[int]:
     for comment in comments:
         body = str(comment.get("body") or "")
         for match in FINGERPRINT_MARKER_RE.finditer(body):
-            marker_age = _marker_ages(
-                match,
-                comment,
-                inputs_fingerprint=inputs_fingerprint,
-                train_fingerprint=train_fingerprint,
-                now_epoch=now_epoch,
-                future_skew_seconds=future_skew_seconds,
-            )
-            if marker_age is not None:
-                yield marker_age
+            inputs_fp, train_fp, marker_epoch = match.group(1), match.group(2), int(match.group(3))
+            if inputs_fp != current.get("inputs_fingerprint") or train_fp != current.get("train_fingerprint"):
+                continue
+            recorded = _comment_epoch(comment, marker_epoch)
+            if recorded <= 0:
+                continue
+            age = now_epoch - recorded
+            if age < -future_skew_seconds:
+                continue
+            yield max(age, 0)
 
 
-def _fresh_and_expired_ages(
-    marker_ages: Iterable[tuple[int, int]],
-    ttl_seconds: int,
-) -> tuple[int | None, int | None, int | None]:
+def _fresh_and_expired_ages(ages: Iterable[int], ttl_seconds: int) -> tuple[int | None, int | None]:
     fresh_age: int | None = None
-    fresh_epoch: int | None = None
     expired_age: int | None = None
-    for age, epoch in marker_ages:
+    for age in ages:
         if age <= ttl_seconds:
-            if fresh_age is None or age < fresh_age:
-                fresh_age = age
-                fresh_epoch = epoch
-        elif expired_age is None or age < expired_age:
-            expired_age = age
-    return fresh_age, fresh_epoch, expired_age
-
-
-def _guard_verdict(
-    marker_ages: Iterable[tuple[int, int]],
-    *,
-    ttl_minutes: int,
-    fresh_label: str,
-    none_label: str,
-) -> dict[str, Any]:
-    ttl_seconds = max(1, ttl_minutes) * 60
-    fresh_age, fresh_epoch, expired_age = _fresh_and_expired_ages(marker_ages, ttl_seconds)
-    if fresh_age is not None:
-        return {
-            "blocked": True,
-            "reason": f"{fresh_label} recorded {fresh_age // 60}m ago (within the {ttl_minutes}m liveness window)",
-            "age_seconds": fresh_age,
-            "recorded_epoch": fresh_epoch,
-        }
-    if expired_age is not None:
-        return {
-            "blocked": False,
-            "reason": f"recorded failure fingerprint is {expired_age // 60}m old (outside the {ttl_minutes}m liveness window) - revalidating",
-            "age_seconds": expired_age,
-            "recorded_epoch": None,
-        }
-    return {
-        "blocked": False,
-        "reason": f"no matching recorded {none_label} - revalidating",
-        "age_seconds": None,
-        "recorded_epoch": None,
-    }
-
-
-#: A future-dated marker (clock skew, or a planted comment) is invalid: never
-#: let it extend a block beyond the TTL.
-_FUTURE_SKEW_SECONDS = 300
+            fresh_age = age if fresh_age is None else min(fresh_age, age)
+        else:
+            expired_age = age if expired_age is None else min(expired_age, age)
+    return fresh_age, expired_age
 
 
 def check_fingerprint_guard(
@@ -623,38 +490,25 @@ def check_fingerprint_guard(
     (new base, head, tree, workflow or environment) or an expired marker allows
     revalidation - the bounded escape for changed inputs and liveness.
     """
-    ages = _matching_marker_ages(
-        inputs_fingerprint=current.get("inputs_fingerprint"),
-        train_fingerprint=current.get("train_fingerprint"),
-        comments=comments,
-        now_epoch=now_epoch,
-        future_skew_seconds=_FUTURE_SKEW_SECONDS,
-    )
-    return _guard_verdict(ages, ttl_minutes=ttl_minutes, fresh_label="identical failure fingerprint", none_label="failure fingerprint")
-
-
-def check_known_failing_guard(
-    inputs_fingerprint: str,
-    comments: Sequence[dict[str, Any]],
-    *,
-    ttl_minutes: int,
-    now_epoch: int,
-) -> dict[str, Any]:
-    """Decide whether an unchanged recorded known-failing composition is parked.
-
-    Admission does not have the composed tree SHA yet, so this matches the
-    recorded failure markers on the ``inputs_fingerprint`` alone: base SHA,
-    ordered pinned source heads, asset hashes and environment. Any change to one
-    of those inputs, an expired marker, or a removed marker allows revalidation.
-    """
-    ages = _matching_marker_ages(
-        inputs_fingerprint=inputs_fingerprint,
-        train_fingerprint=None,
-        comments=comments,
-        now_epoch=now_epoch,
-        future_skew_seconds=_FUTURE_SKEW_SECONDS,
-    )
-    return _guard_verdict(ages, ttl_minutes=ttl_minutes, fresh_label="known-failing composition", none_label="known-failing composition")
+    ttl_seconds = max(1, ttl_minutes) * 60
+    # A future-dated marker (clock skew, or a planted comment) is invalid: never
+    # let it extend the block beyond the TTL.
+    future_skew_seconds = 300
+    ages = _matching_marker_ages(current, comments, now_epoch=now_epoch, future_skew_seconds=future_skew_seconds)
+    fresh_age, expired_age = _fresh_and_expired_ages(ages, ttl_seconds)
+    if fresh_age is not None:
+        return {
+            "blocked": True,
+            "reason": f"identical failure fingerprint recorded {fresh_age // 60}m ago (within the {ttl_minutes}m liveness window)",
+            "age_seconds": fresh_age,
+        }
+    if expired_age is not None:
+        return {
+            "blocked": False,
+            "reason": f"recorded failure fingerprint is {expired_age // 60}m old (outside the {ttl_minutes}m liveness window) - revalidating",
+            "age_seconds": expired_age,
+        }
+    return {"blocked": False, "reason": "no matching recorded failure fingerprint - revalidating", "age_seconds": None}
 
 
 # --- attribution ---------------------------------------------------------
@@ -668,18 +522,13 @@ def normalise_repo_path(path: str) -> str:
     return value.removeprefix("backend/")
 
 
-def collect_failing_files(evidence_payloads: Sequence[dict[str, Any]]) -> set[str]:
-    """Return the normalised failing/error test files across evidence payloads."""
+def _collect_failing_files(evidence_payloads: Sequence[dict[str, Any]]) -> set[str]:
     failing_files: set[str] = set()
     for payload in evidence_payloads:
         for entry in payload.get("tests") or []:
             if entry.get("outcome") in FAILURE_OUTCOMES and entry.get("file"):
                 failing_files.add(normalise_repo_path(str(entry["file"])))
     return failing_files
-
-
-#: Backwards-compatible private alias used inside this module.
-_collect_failing_files = collect_failing_files
 
 
 def _map_failing_files(failing_files: set[str], per_pr: dict[str, set[str]]) -> tuple[dict[str, list[int]], set[int]]:
@@ -714,7 +563,7 @@ def attribute_failures(
     record and EVERY failing file is touched by at least one admitted PR. An
     empty or missing failure set, or any unattributed failing file, is unknown.
     """
-    failing_files = collect_failing_files(evidence_payloads)
+    failing_files = _collect_failing_files(evidence_payloads)
     per_pr: dict[str, set[str]] = {str(num): {normalise_repo_path(f) for f in (files or [])} for num, files in pr_files.items()}
     attributed, implicated = _map_failing_files(failing_files, per_pr)
     unattributed = sorted(f for f in failing_files if f not in attributed)

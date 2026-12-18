@@ -85,7 +85,6 @@ def test_generated_block_carries_all_required_tables() -> None:
     assert "### Component inventory" in rendered
     assert "### Adapter capability manifests" in rendered
     assert "### Capability deltas" in rendered
-    assert "### CI cell matrix base cell" in rendered
 
 
 def test_product_version_components_reference_pyproject_without_duplicating_version() -> None:

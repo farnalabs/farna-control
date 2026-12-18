@@ -66,7 +66,6 @@ from farna.api.routes.api_keys import enforce_grants_mint_cap_for
 from farna.auth.api_key import (
     KEY_SCOPE_ORG,
     ApiKeyGrantsUnavailableError,
-    ApiKeyOwnerAuthorizationError,
     ApiKeyScopeError,
     ApiKeyTtlError,
     api_key_role_violation,
@@ -680,7 +679,7 @@ async def list_api_keys() -> dict[str, Any]:
 
 
 @mcp.tool(
-    description=("Revoke an API key by ID. The key is immediately invalidated and can no longer authenticate. A user-scoped key may be revoked only by its owner or an admin. Mirrors DELETE /api/v1/api-keys/{key_id}."),
+    description=("Revoke an API key by ID. The key is immediately invalidated and can no longer authenticate. Mirrors DELETE /api/v1/api-keys/{key_id}."),
 )
 @_RETRY_DB
 async def revoke_api_key(key_id: str) -> dict[str, Any]:
@@ -691,7 +690,6 @@ async def revoke_api_key(key_id: str) -> dict[str, Any]:
 
         org_id = _ctx_org_id_val()
         account_id = _ctx_user_id_val()
-        actor_role = _ctx_role_val() or ""
         try:
             kid = uuid.UUID(key_id)
         except ValueError:
@@ -703,13 +701,7 @@ async def revoke_api_key(key_id: str) -> dict[str, Any]:
 
         async with _session(org_id) as s:
             await _deny_break_glass_mint(s, account_id)
-            revoked_key = await auth_revoke_api_key(
-                s,
-                kid,
-                org_id,
-                actor_account_id=account_id,
-                actor_role=actor_role,
-            )
+            revoked_key = await auth_revoke_api_key(s, kid, org_id)
 
         if not revoked_key:
             return {"error": "not_found", "detail": "API key not found"}
@@ -729,8 +721,6 @@ async def revoke_api_key(key_id: str) -> dict[str, Any]:
             log_context="mcp.revoke_api_key_audit_failed",
         )
         return {"id": str(kid), "revoked": True}
-    except ApiKeyOwnerAuthorizationError as exc:
-        return {"error": "insufficient_scope", "detail": str(exc)}
     except MCPAuthorizationError as exc:
         return {"error": "insufficient_scope", "detail": str(exc)}
     except IntegrityError:

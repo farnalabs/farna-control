@@ -127,49 +127,6 @@ def test_packaged_manifest_loads_named_tuples_without_unproven_supported_rows() 
             assert stack.pending_reason, f"{stack.id} must state why it is not supported"
 
 
-def test_manifest_names_the_ci_cell_matrix_base_cell() -> None:
-    manifest = load_manifest()
-    base = manifest.ci_matrix.base_cell
-
-    assert base.id == "beta-reference-stack-base"
-    assert base.name == "Beta reference stack base end-to-end cell"
-    assert base.stack == "python-uv-pytest"
-    assert base.stack in {stack.id for stack in manifest.supported_stacks}
-    assert base.packaging_shape == "Linux amd64, Docker Engine, Compose v2, one host, one runner"
-
-
-@pytest.mark.parametrize(
-    ("field", "message"),
-    [
-        ("id", "CI base cell must record an id"),
-        ("name", "CI base cell must record a name"),
-        ("packaging_shape", "CI base cell must record a packaging shape"),
-        ("stack", "CI base cell must record a stack tuple id"),
-    ],
-)
-def test_ci_base_cell_requires_identity_fields(field: str, message: str) -> None:
-    data = _manifest_data()
-    data["ci_matrix"]["base_cell"][field] = "  "
-
-    with pytest.raises(VersionManifestError, match=message):
-        validate_manifest_data(data)
-
-
-def test_ci_base_cell_rejects_an_undeclared_stack() -> None:
-    data = _manifest_data()
-    data["ci_matrix"]["base_cell"]["stack"] = "rust-cargo"
-
-    with pytest.raises(VersionManifestError, match="not a declared stack tuple id"):
-        validate_manifest_data(data)
-
-
-def test_generated_block_renders_the_ci_base_cell() -> None:
-    rendered = render_generated_block(load_manifest())
-
-    assert "### CI cell matrix base cell" in rendered
-    assert "| Beta reference stack base end-to-end cell | beta-reference-stack-base | python-uv-pytest | Linux amd64, Docker Engine, Compose v2, one host, one runner |" in rendered
-
-
 def test_manifest_declares_every_required_component_and_router() -> None:
     manifest = load_manifest()
     declared = {component.id for component in manifest.components} | {manifest.farna_router.id}

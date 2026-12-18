@@ -33,7 +33,7 @@ overrides:
   # openapi-typescript upgrades to @redocly/openapi-core 2.x (js-yaml ^5.2.2).
   "@redocly/openapi-core>js-yaml": "4.3.3"
   "postcss>nanoid": "^6.0.0"
-  rollup: "4.71.1"
+  rollup: "4.71.0"
   "@tanstack/query-core": "5.108.7"
   "@tanstack/vue-query": "5.108.7"
   # GHSA-mrhx-c7xc-m3w5 (CVE-2023-54404): zod <4.6.6 affected. Scoped to its
@@ -551,6 +551,3 @@ minimumReleaseAgeExclude:
   - '@datadog/js-core@0.0.26'
   - '@lucide/vue@1.92.0'
   - '@lucide/vue@1.93.0'
-  - '@antithesishq/bombadil@0.9.0'
-  - '@grafana/faro-core@2.18.0'
-  - '@grafana/faro-web-sdk@2.18.0'
