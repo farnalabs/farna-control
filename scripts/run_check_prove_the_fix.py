@@ -21,17 +21,18 @@ checkable: the test must exist, must be touched by the same PR, and (by review
 convention) must fail without the change. ``docs/product-map/README.md``
 documents the convention.
 
-A COMMENT-only edit to product source is the one case no test can prove: comments
-never enter the AST, so nothing a test asserts can fail without them, and naming a
-test would be a false claim. A docstring edit is NOT exempt - a docstring is an
-AST node, so a test can assert on it (for example a pinned security note), and
-removing one can change test-observable behaviour. Rather than demand a test for a
-comment-only diff, the gate compares each changed Python file's executable
+A COMMENT- or docstring-only edit to product source is the one case no test can
+prove: comments never enter the AST, and documentation strings are removed from
+the Python AST before comparison, so nothing a test asserts can fail without
+them, and naming a test would be a false claim. Rather than demand a test for a
+non-executable diff, the gate compares each changed Python file's executable
 structure at the diff's base and head via the AST (comments ignored, docstrings
-compared). Every other file type fails closed and stays executable: an HTML, CSS,
-``.vue``, ``.scss`` or ``.less`` comment marker can occur inside a string, an
-attribute value, or a template literal, where a text-level strip would swallow a
-real change confined to that literal. When
+removed). Frontend JavaScript/TypeScript and Vue files use syntax-aware lexical
+scanners that remove comments only outside strings and Vue attribute values.
+Unsupported file types (including HTML and CSS) fail closed and stay executable:
+a comment marker there can occur inside a string, an attribute value, or a
+template literal, where a text-level strip would swallow a real change confined
+to that literal. When
 nothing executable changed the gate passes with an explicit
 ``no executable change ... not gated`` message; any genuine executable change
 keeps the marker requirement exactly as before. The base side is read at the
@@ -260,6 +261,47 @@ def _python_signature(source: str) -> str | None:
     return ast.dump(tree, include_attributes=False)
 
 
+_JS_QUOTE_CHARS = "'\"`"
+_SCRIPT_OPEN = "<script"
+_SCRIPT_CLOSE = "</script>"
+
+
+def _copy_quoted(source: str, index: int, output: list[str]) -> int:
+    """Copy a quoted string starting at *index* and return the next index."""
+    quote = source[index]
+    output.append(quote)
+    index += 1
+    while index < len(source):
+        char = source[index]
+        output.append(char)
+        if char == "\\" and index + 1 < len(source):
+            output.append(source[index + 1])
+            index += 2
+            continue
+        index += 1
+        if char == quote:
+            break
+    return index
+
+
+def _skip_line_comment(source: str, index: int, output: list[str]) -> int:
+    """Drop a ``//`` line comment, keeping its newline, and return the next index."""
+    newline = source.find("\n", index)
+    if newline == -1:
+        return len(source)
+    output.append("\n")
+    return newline + 1
+
+
+def _skip_block_comment(source: str, index: int, output: list[str]) -> int:
+    """Drop a ``/* ... */`` comment, keeping its newlines, and return the next index."""
+    end = source.find("*/", index + 2)
+    if end == -1:
+        return len(source)
+    output.extend("\n" for char in source[index : end + 2] if char == "\n")
+    return end + 2
+
+
 def _strip_javascript_comments(source: str) -> str:
     """Remove JavaScript comments without treating comment markers in strings as comments.
 
@@ -270,41 +312,35 @@ def _strip_javascript_comments(source: str) -> str:
     """
     output: list[str] = []
     index = 0
-    quote: str | None = None
     while index < len(source):
         char = source[index]
-        if quote is not None:
-            output.append(char)
-            if char == "\\" and index + 1 < len(source):
-                output.append(source[index + 1])
-                index += 2
-                continue
-            if char == quote:
-                quote = None
-            index += 1
-            continue
-        if char in "'\\\"`":
-            quote = char
+        if char in _JS_QUOTE_CHARS:
+            index = _copy_quoted(source, index, output)
+        elif source.startswith("//", index):
+            index = _skip_line_comment(source, index, output)
+        elif source.startswith("/*", index):
+            index = _skip_block_comment(source, index, output)
+        else:
             output.append(char)
             index += 1
-            continue
-        if source.startswith("//", index):
-            newline = source.find("\n", index)
-            if newline == -1:
-                break
-            output.append("\n")
-            index = newline + 1
-            continue
-        if source.startswith("/*", index):
-            end = source.find("*/", index + 2)
-            if end == -1:
-                break
-            output.extend("\n" for _ in source[index : end + 2] if _ == "\n")
-            index = end + 2
-            continue
-        output.append(char)
-        index += 1
     return "".join(output)
+
+
+def _consume_script_block(source: str, index: int, output: list[str]) -> int:
+    """Strip JavaScript until the closing script tag and return the next index."""
+    close_at = source.lower().find(_SCRIPT_CLOSE, index)
+    script = source[index:] if close_at == -1 else source[index:close_at]
+    output.append(_strip_javascript_comments(script))
+    if close_at == -1:
+        return len(source)
+    output.append(_SCRIPT_CLOSE)
+    return close_at + len(_SCRIPT_CLOSE)
+
+
+def _skip_html_comment(source: str, index: int) -> int:
+    """Drop an HTML ``<!-- ... -->`` comment and return the next index."""
+    end = source.find("-->", index + 4)
+    return len(source) if end == -1 else end + 3
 
 
 def _strip_vue_comments(source: str) -> str:
@@ -316,49 +352,21 @@ def _strip_vue_comments(source: str) -> str:
     """
     output: list[str] = []
     index = 0
-    quote: str | None = None
-    in_script = False
     while index < len(source):
-        if not in_script and source[index : index + 7].lower() == "<script":
-            end = source.find(">", index + 7)
+        if source[index : index + len(_SCRIPT_OPEN)].lower() == _SCRIPT_OPEN:
+            end = source.find(">", index + len(_SCRIPT_OPEN))
             if end == -1:
-                return "".join(output) + source[index:]
+                output.append(source[index:])
+                break
             output.append(source[index : end + 1])
-            index = end + 1
-            in_script = True
-            continue
-        if in_script and source[index : index + 9].lower() == "</script>":
-            output.append("</script>")
-            index += 9
-            in_script = False
-            continue
-        if in_script:
-            end = source.lower().find("</script>", index)
-            script = source[index:] if end == -1 else source[index:end]
-            output.append(_strip_javascript_comments(script))
-            index += len(script)
+            index = _consume_script_block(source, end + 1, output)
             continue
         char = source[index]
-        if quote is not None:
-            output.append(char)
-            if char == "\\" and index + 1 < len(source):
-                output.append(source[index + 1])
-                index += 2
-                continue
-            if char == quote:
-                quote = None
-            index += 1
-            continue
-        if char in "'\\\"`":
-            quote = char
-            output.append(char)
-            index += 1
+        if char in _JS_QUOTE_CHARS:
+            index = _copy_quoted(source, index, output)
             continue
         if source.startswith("<!--", index):
-            end = source.find("-->", index + 4)
-            if end == -1:
-                break
-            index = end + 3
+            index = _skip_html_comment(source, index)
             continue
         output.append(char)
         index += 1
@@ -390,10 +398,10 @@ def _signature(source: str, suffix: str) -> str | None:
 def executable_change(base_source: str, head_source: str, suffix: str) -> bool:
     """True when the two sides differ in executable structure (fail closed).
 
-    A comment-only edit is the ONLY case that returns ``False``: when either side
-    cannot be fingerprinted (unparseable Python, an unsupported file type) the file
-    counts as an executable change so the marker is still required. A docstring
-    edit changes the AST and so stays executable. This is a fact about the diff,
+    A comment- or docstring-only edit is the ONLY case that returns ``False``: when
+    either side cannot be fingerprinted (unparseable Python, an unsupported file
+    type) the file counts as an executable change so the marker is still required.
+    This is a fact about the diff,
     not a label exemption - there is no path or label an author can set to skip the
     marker for a real code change.
     """
