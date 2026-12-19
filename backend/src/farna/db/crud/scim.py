@@ -185,12 +185,16 @@ def scim_stamp_user_timestamps(account: Any, membership: Any) -> None:
         _set_transient(account, "scim_updated_at", updated)
 
 
-async def scim_refresh_user_timestamps(session: AsyncSession, org_id: uuid.UUID, account: Any) -> None:
-    """Re-stamp *account*'s timestamps from the current membership row.
+async def scim_refresh_user_timestamps(session: AsyncSession, *, org_id: uuid.UUID, account: Any) -> None:
+    """Re-read the membership timestamps and stamp them on *account*.
 
-    Re-reads with ``populate_existing`` so a raw-SQL tombstone (invisible to the
-    ORM identity map) is observed. A test double without a real UUID id is a
-    no-op, matching :func:`scim_load_user_profile`.
+    A SCIM PATCH that changes only externalId, active or userName may update
+    the membership outside ``scim_set_user_attributes``, so the transient
+    timestamps stamped on the account at load are stale. The read uses
+    ``populate_existing`` so the identity-mapped membership is repopulated from
+    the database (a Core ``UPDATE`` or raw SQL does not refresh it), keeping
+    the response ``meta.lastModified`` equal to what a following GET reports.
+    A test double without a real UUID id is a no-op.
     """
     account_id = getattr(account, "id", None)
     if not isinstance(account_id, uuid.UUID):

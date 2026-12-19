@@ -74,6 +74,12 @@ SERVICE_PROVIDER_CONFIG_ENDPOINT = f"{SCIM_PATH_PREFIX}/ServiceProviderConfig"
 #: Maximum accepted length of a SCIM ``externalId`` (the persisted column width).
 EXTERNAL_ID_MAX_LENGTH = 255
 
+#: Maximum accepted length of a SCIM string attribute persisted in a
+#: ``String(255)`` column (displayName, the name parts, the enterprise fields
+#: and an email value). A longer value would reach the database and fail as a
+#: DataError (503) instead of being refused as ``400 invalidValue``.
+SCIM_STRING_MAX_LENGTH = 255
+
 #: Attribute types (RFC 7643 section 2.2).
 TYPE_STRING = "string"
 TYPE_BOOLEAN = "boolean"
@@ -116,10 +122,12 @@ class ScimAttribute:
     """One SCIM attribute definition (RFC 7643 section 7 attribute object).
 
     The first block of fields is the RFC vocabulary, published verbatim by
-    :meth:`to_dict` for discovery. ``common``, ``implemented`` and ``note`` are
-    local metadata and are never published: ``common`` marks an RFC 7643
-    section 3.1 common attribute, and ``implemented``/``note`` record whether
-    this install honours the attribute (see the module docstring).
+    :meth:`to_dict` for discovery. ``common``, ``implemented``, ``note`` and
+    ``max_length`` are local metadata and are never published: ``common`` marks
+    an RFC 7643 section 3.1 common attribute, ``implemented``/``note`` record
+    whether this install honours the attribute (see the module docstring), and
+    ``max_length`` bounds the persisted column width so an over-long string is
+    refused as ``400 invalidValue`` rather than reaching the database.
 
     ``required`` on a sub-attribute of a multi-valued attribute means
     validation must reject the value when it is absent. It is only set on the
@@ -143,6 +151,7 @@ class ScimAttribute:
     common: bool = False
     implemented: bool = True
     note: str = ""
+    max_length: int | None = None
 
     def __post_init__(self) -> None:
         # A typo in one of the RFC vocabularies would otherwise be published to
@@ -288,6 +297,7 @@ def _string(
     common: bool = False,
     implemented: bool = True,
     note: str = "",
+    max_length: int | None = None,
 ) -> ScimAttribute:
     return ScimAttribute(
         name=name,
@@ -302,6 +312,7 @@ def _string(
         common=common,
         implemented=implemented,
         note=note,
+        max_length=max_length,
     )
 
 
@@ -403,6 +414,7 @@ _EXTERNAL_ID_ATTRIBUTE = _string(
     "The identifier an IdP assigns to the resource.",
     common=True,
     note="Persisted and echoed; unique within an organisation where present, not globally.",
+    max_length=EXTERNAL_ID_MAX_LENGTH,
 )
 
 _META_ATTRIBUTE = _complex(
@@ -452,10 +464,15 @@ USER_SCHEMA = ScimSchema(
             "name",
             "The components of the User's name.",
             (
-                _string("formatted", "The full name of the User, including all name parts."),
-                _string("givenName", "The given (first) name of the User."),
-                _string("middleName", "The middle name of the User.", note="Stored on the org membership and echoed when present."),
-                _string("familyName", "The family (last) name of the User."),
+                _string("formatted", "The full name of the User, including all name parts.", max_length=SCIM_STRING_MAX_LENGTH),
+                _string("givenName", "The given (first) name of the User.", max_length=SCIM_STRING_MAX_LENGTH),
+                _string(
+                    "middleName",
+                    "The middle name of the User.",
+                    note="Stored on the org membership and echoed when present.",
+                    max_length=SCIM_STRING_MAX_LENGTH,
+                ),
+                _string("familyName", "The family (last) name of the User.", max_length=SCIM_STRING_MAX_LENGTH),
                 _string("honorificPrefix", "An honorific prefix preceding the User's name.", implemented=False, note=_NOT_STORED),
                 _string("honorificSuffix", "An honorific suffix succeeding the User's name.", implemented=False, note=_NOT_STORED),
             ),
@@ -464,6 +481,7 @@ USER_SCHEMA = ScimSchema(
             "displayName",
             "The name displayed for the User, suitable for display to end-users.",
             note="Stored on the org membership and echoed; falls back to the account display name when unset.",
+            max_length=SCIM_STRING_MAX_LENGTH,
         ),
         _string("nickName", "The casual way to address the User.", implemented=False, note=_NOT_STORED),
         _reference(
@@ -486,7 +504,7 @@ USER_SCHEMA = ScimSchema(
             "emails",
             "Email addresses for the User.",
             (
-                _string("value", "The email address."),
+                _string("value", "The email address.", max_length=SCIM_STRING_MAX_LENGTH),
                 _string(
                     "type",
                     "The email address type, such as work or home.",
@@ -552,6 +570,7 @@ GROUP_SCHEMA = ScimSchema(
             "A human-readable name for the group, unique within the organisation.",
             required=True,
             uniqueness=UNIQUENESS_SERVER,
+            max_length=SCIM_STRING_MAX_LENGTH,
         ),
         _complex(
             "members",
@@ -589,15 +608,40 @@ ENTERPRISE_USER_SCHEMA = ScimSchema(
     extension=True,
     schema_extension_for="User",
     attributes=(
-        _string("department", "The User's department within the enterprise.", note=_MEMBERSHIP_ECHOED_NOTE),
-        _string("division", "The User's division within the enterprise.", note=_MEMBERSHIP_ECHOED_NOTE),
-        _string("organization", "The User's organization within the enterprise.", note=_MEMBERSHIP_ECHOED_NOTE),
-        _string("employeeNumber", "A string identifier, typically numeric, assigned to the User.", note=_MEMBERSHIP_ECHOED_NOTE),
+        _string(
+            "department",
+            "The User's department within the enterprise.",
+            note=_MEMBERSHIP_ECHOED_NOTE,
+            max_length=SCIM_STRING_MAX_LENGTH,
+        ),
+        _string(
+            "division",
+            "The User's division within the enterprise.",
+            note=_MEMBERSHIP_ECHOED_NOTE,
+            max_length=SCIM_STRING_MAX_LENGTH,
+        ),
+        _string(
+            "organization",
+            "The User's organization within the enterprise.",
+            note=_MEMBERSHIP_ECHOED_NOTE,
+            max_length=SCIM_STRING_MAX_LENGTH,
+        ),
+        _string(
+            "employeeNumber",
+            "A string identifier, typically numeric, assigned to the User.",
+            note=_MEMBERSHIP_ECHOED_NOTE,
+            max_length=SCIM_STRING_MAX_LENGTH,
+        ),
         _complex(
             "manager",
             "The User's manager.",
             (
-                _string("value", "The id of the SCIM resource representing the User's manager.", note="Stored on the org membership as the supplied manager value and echoed."),
+                _string(
+                    "value",
+                    "The id of the SCIM resource representing the User's manager.",
+                    note="Stored on the org membership as the supplied manager value and echoed.",
+                    max_length=SCIM_STRING_MAX_LENGTH,
+                ),
                 _reference(
                     "$ref",
                     "The URI of the SCIM resource representing the User's manager.",

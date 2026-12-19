@@ -373,6 +373,38 @@ async def test_case_varied_attribute_names_round_trip_on_create_and_replace(
     assert replaced["emails"] == [{"value": user_name, "type": "work", "primary": True}]
 
 
+async def test_patch_external_id_only_updates_meta_timestamp(
+    scim_client: AsyncClient,
+    scim_seed: ScimSeed,
+    db_engine: AsyncEngine,
+) -> None:
+    user_name = _unique_email("external-id-meta")
+    created_resp = await scim_client.post(
+        "/scim/v2/Users",
+        json={"schemas": [_USER_SCHEMA], "userName": user_name},
+        headers=scim_headers(),
+    )
+    assert created_resp.status_code == 201, created_resp.text
+    user_id = created_resp.json()["id"]
+    patched = await scim_client.patch(
+        f"/scim/v2/Users/{user_id}",
+        json={
+            "schemas": [_PATCH_SCHEMA],
+            "Operations": [{"op": "replace", "path": "externalId", "value": "idp-ext-meta-1"}],
+        },
+        headers=scim_headers(),
+    )
+    assert patched.status_code == 200, patched.text
+    patched_meta = patched.json()["meta"]
+    stored = await _membership_scim_row(db_engine, scim_seed.org_id, uuid.UUID(user_id))
+    assert datetime.fromisoformat(patched_meta["lastModified"]) == stored["updated_at"]
+
+    fetched = await scim_client.get(f"/scim/v2/Users/{user_id}", headers=scim_headers())
+    assert fetched.status_code == 200, fetched.text
+    assert fetched.json()["externalId"] == "idp-ext-meta-1"
+    assert fetched.json()["meta"]["lastModified"] == patched_meta["lastModified"]
+
+
 async def test_groups_are_computed_from_team_memberships_and_read_only(
     scim_client: AsyncClient,
     scim_seed: ScimSeed,

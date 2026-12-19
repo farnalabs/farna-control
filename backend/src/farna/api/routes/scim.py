@@ -1672,7 +1672,11 @@ async def patch_user(
             # externalId, active, inactive, or the SCIM attributes) so the
             # response meta.lastModified advances and matches the next GET.
             await session.refresh(account)
-            await scim_refresh_user_timestamps(session, principal.organisation_id, account)
+            await scim_refresh_user_timestamps(
+                session,
+                org_id=principal.organisation_id,
+                account=account,
+            )
             user_attributes = pending_attributes
             groups, manager_display_name = await _load_user_projection(
                 session,

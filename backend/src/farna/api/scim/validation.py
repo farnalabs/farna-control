@@ -66,6 +66,7 @@ def validate_resource_request(schema: ScimSchema, payload: Mapping[str, Any]) ->
     """
     validate_resource_schemas(payload.get("schemas"), schema)
     validate_required_attributes(schema, payload)
+    validate_attribute_lengths(schema, payload)
     _validate_extension_objects(schema, payload)
 
 
@@ -82,7 +83,46 @@ def _validate_extension_objects(schema: ScimSchema, payload: Mapping[str, Any]) 
                 SCIM_TYPE_INVALID_VALUE,
             )
         validate_required_attributes(extension, value)
+        validate_attribute_lengths(extension, value)
         _validate_attribute_values(extension.attributes, value, prefix="")
+
+
+def validate_attribute_lengths(schema: ScimSchema, payload: Mapping[str, Any]) -> None:
+    """Reject a client-supplied string longer than its persisted column bound.
+
+    A registry attribute carrying ``max_length`` maps to a bounded column (or a
+    bounded value), so an over-long value would fail at the database as a
+    DataError instead of an RFC 7644 ``400 invalidValue``. Complex attributes
+    recurse into their sub-attributes, including every entry of a multi-valued
+    attribute.
+    """
+    _validate_attribute_lengths(schema.attributes, payload, prefix="")
+
+
+def _validate_attribute_lengths(
+    attributes: Sequence[ScimAttribute],
+    payload: Mapping[str, Any],
+    *,
+    prefix: str,
+) -> None:
+    for attribute in attributes:
+        if not attribute.implemented or attribute.mutability == READ_ONLY:
+            continue
+        path = f"{prefix}{attribute.name}"
+        value = find_attribute_value(payload, attribute.name)
+        if value is None:
+            continue
+        if attribute.sub_attributes:
+            entries = value if isinstance(value, list) else [value]
+            for entry in entries:
+                if isinstance(entry, Mapping):
+                    _validate_attribute_lengths(attribute.sub_attributes, entry, prefix=f"{path}.")
+            continue
+        if attribute.max_length is not None and isinstance(value, str) and len(value) > attribute.max_length:
+            raise _validation_error(
+                f"Attribute '{path}' exceeds the maximum length of {attribute.max_length} characters",
+                SCIM_TYPE_INVALID_VALUE,
+            )
 
 
 def _validate_attribute_values(
