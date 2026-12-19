@@ -53,7 +53,6 @@ const SettingsTeamsView = () => import('../views/SettingsTeamsView.vue')
 const SchemaInferenceView = () => import('../views/SchemaInferenceView.vue')
 const SchemaListView = () => import('../views/SchemaListView.vue')
 const SchemaEditorView = () => import('../views/SchemaEditorView.vue')
-const OnboardingWizard = () => import('../views/OnboardingWizard.vue')
 const FeedbackInboxView = () => import('../views/FeedbackInboxView.vue')
 const EvalsListView = () => import('../views/EvalsListView.vue')
 const EvalEditorView = () => import('../views/EvalEditorView.vue')
@@ -348,9 +347,7 @@ const router = createRouter({
     },
     {
       path: '/onboarding',
-      name: 'onboarding',
-      component: OnboardingWizard,
-      meta: { breadcrumb: 'Onboarding', parent: 'dashboard' },
+      redirect: '/',
     },
     {
       path: '/feedback/inbox',

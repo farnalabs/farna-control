@@ -53,7 +53,7 @@ routes:
         name: dashboard
         breadcrumb: Dashboard
         parent:
-        product_map: [feat-dashboard]
+        product_map: [feat-dashboard, feat-onboarding]
         sidebar_group:
         sidebar_order: 0
         sidebar_pinned: true
@@ -110,18 +110,6 @@ routes:
         <<: *community
         deprecated: false
         exact: true
-
-    /onboarding:
-        name: onboarding
-        breadcrumb: Onboarding
-        parent: /
-        product_map: [feat-onboarding]
-        sidebar_group:
-        sidebar_order:
-        type: form_page
-        exact: true
-        <<: *community
-        deprecated: false
 
     /library/:id/create-pipeline:
         name: library-pipeline-wizard
@@ -1373,21 +1361,6 @@ elements:
         dynamic_testid: false
       - testid: stat-no-baseline
         type: element
-        dynamic_testid: false
-      - testid: onboarding-banner-trigger
-        type: button
-        dynamic_testid: false
-      - testid: onboarding-banner-checklist
-        type: element
-        dynamic_testid: false
-      - testid: onboarding-skip-action
-        type: button
-        dynamic_testid: false
-      - testid: onboarding-dismiss
-        type: button
-        dynamic_testid: false
-      - testid: onboarding-seed-examples
-        type: button
         dynamic_testid: false
       - testid: spotlight-overlay
         type: element
@@ -5281,185 +5254,6 @@ elements:
       - testid: oauth-consent-decline
         type: button
         dynamic_testid: false
-    /onboarding:
-      - testid: onboarding-wizard-create-connector
-        type: link
-        dynamic_testid: false
-      - testid: onboarding-wizard-connector-card
-        type: element
-        dynamic_testid: false
-      - testid: onboarding-wizard-resource-type
-        type: input
-        dynamic_testid: false
-      - testid: onboarding-wizard-sample-query
-        type: textarea
-        dynamic_testid: false
-      - testid: onboarding-wizard-infer-schema
-        type: button
-        dynamic_testid: false
-      - testid: onboarding-wizard-schema-name
-        type: input
-        dynamic_testid: false
-      - testid: onboarding-wizard-schema-description
-        type: input
-        dynamic_testid: false
-      - testid: onboarding-wizard-confirm-save-schema
-        type: button
-        dynamic_testid: false
-      - testid: onboarding-wizard-library-search
-        type: input
-        dynamic_testid: false
-      - testid: onboarding-wizard-library-type-filter
-        type: select
-        dynamic_testid: false
-      - testid: onboarding-wizard-library-item
-        type: element
-        dynamic_testid: false
-      - testid: onboarding-wizard-pipeline-name
-        type: input
-        dynamic_testid: false
-      - testid: onboarding-wizard-pipeline-description
-        type: textarea
-        dynamic_testid: false
-      - testid: onboarding-wizard-create-pipeline
-        type: button
-        dynamic_testid: false
-      - testid: onboarding-wizard-run-pipeline-now
-        type: button
-        dynamic_testid: false
-      - testid: onboarding-wizard-go-to-dashboard
-        type: element
-        dynamic_testid: false
-      - testid: onboarding-wizard-run-empty-warning
-        type: element
-        dynamic_testid: false
-      - testid: onboarding-wizard-view-runs
-        type: element
-        dynamic_testid: false
-      - testid: onboarding-wizard-next
-        type: button
-        dynamic_testid: false
-      - testid: onboarding-wizard-previous
-        type: button
-        dynamic_testid: false
-      - testid: onboarding-wizard-skip-to-end
-        type: button
-        dynamic_testid: false
-      - testid: onboarding-wizard-telemetry-enable
-        type: button
-        dynamic_testid: false
-      - testid: onboarding-wizard-telemetry-skip
-        type: button
-        dynamic_testid: false
-      - testid: onboarding-wizard-telemetry-forbidden
-        type: element
-        dynamic_testid: false
-      - testid: onboarding-wizard-telemetry-status
-        type: element
-        dynamic_testid: false
-      - testid: onboarding-wizard-telemetry-saved
-        type: element
-        dynamic_testid: false
-      - testid: onboarding-wizard-start-first-run
-        type: button
-        dynamic_testid: false
-      - testid: onboarding-wizard-first-run-needs-backend
-        type: element
-        dynamic_testid: false
-      - testid: onboarding-wizard-first-run-add-backend
-        type: link
-        dynamic_testid: false
-      - testid: onboarding-wizard-first-run-full-setup
-        type: button
-        dynamic_testid: false
-      - testid: onboarding-wizard-first-run-running
-        type: element
-        dynamic_testid: false
-      - testid: onboarding-wizard-first-run-handoff
-        type: element
-        dynamic_testid: false
-      - testid: onboarding-wizard-first-run-open-run
-        type: link
-        dynamic_testid: false
-      - testid: onboarding-wizard-first-run-result
-        type: element
-        dynamic_testid: false
-      - testid: onboarding-wizard-first-run-status
-        type: element
-        dynamic_testid: false
-      - testid: onboarding-wizard-first-run-usage
-        type: element
-        dynamic_testid: false
-      - testid: onboarding-wizard-first-run-gate
-        type: element
-        dynamic_testid: false
-      - testid: onboarding-wizard-first-run-output
-        type: element
-        dynamic_testid: false
-      - testid: onboarding-wizard-first-run-view-run
-        type: link
-        dynamic_testid: false
-      - testid: onboarding-wizard-first-run-add-bundle
-        type: button
-        dynamic_testid: false
-      - testid: onboarding-wizard-first-run-dashboard
-        type: link
-        dynamic_testid: false
-      - testid: onboarding-wizard-first-run-outcome-title
-        type: element
-        dynamic_testid: false
-      - testid: onboarding-wizard-first-run-blocked
-        type: element
-        dynamic_testid: false
-      - testid: onboarding-wizard-first-run-spec
-        type: textarea
-        dynamic_testid: false
-      - testid: onboarding-wizard-first-run-start
-        type: button
-        dynamic_testid: false
-      # FAR-2885: the terminal first-run evidence set gains the run's audit line
-      # and eval result, plus the link to the public walkthrough it mirrors.
-      - testid: onboarding-wizard-first-run-audit
-        type: element
-        dynamic_testid: false
-      - testid: onboarding-wizard-first-run-eval
-        type: element
-        dynamic_testid: false
-      - testid: onboarding-wizard-first-run-walkthrough
-        type: link
-        dynamic_testid: false
-      # FAR-2973: the install-time review tier -> backend mapping step, plus the
-      # fix link the readiness panel offers when a tier is left unbound.
-      - testid: onboarding-wizard-complete-tier-mapping
-        type: link
-        dynamic_testid: false
-      - testid: onboarding-wizard-done-complete-tier-mapping
-        type: link
-        dynamic_testid: false
-      - testid: tier-backend-mapping
-        type: element
-        dynamic_testid: false
-      - testid: tier-backend-mapping-no-backends
-        type: element
-        dynamic_testid: false
-      - testid: tier-backend-mapping-add-backend
-        type: link
-        dynamic_testid: false
-      - testid: tier-backend-mapping-light
-        type: select
-        dynamic_testid: false
-      - testid: tier-backend-mapping-standard
-        type: select
-        dynamic_testid: false
-      - testid: tier-backend-mapping-deep
-        type: select
-        dynamic_testid: false
-      - testid: tier-backend-mapping-unbound-live
-        type: element
-        dynamic_testid: false
-      - testid: tier-backend-mapping-unbound
-        type: element
-        dynamic_testid: false
     /pipelines:
       - testid: pipeline-list-move-error
         type: element
@@ -8778,15 +8572,14 @@ features:
         description: First-run onboarding wizard for new users and organizations
         status: covered
         behaviours:
-            - "[x] The onboarding wizard guides new users through connector setup and schema creation"
-            - "[x] Onboarding creates initial pipeline templates and library items"
-            - "[x] The wizard materialises the selected library item into a REAL pipeline graph (FAR-2838): POST /api/v1/libraries/{primitive_id}/onboarding-pipeline drives the shared collection materialiser over a library_collection, pipeline_template or legacy workflow, refuses a bundle that assembles no nodes (422 naming the item), materialises a legacy workflow's schema slug references, and is idempotent on the item's source+slug version lineage - the same version answers 200 with already_installed and a different installed version answers 422 pointing at the collection upgrade flow (backend/src/farna/core/library_service/install.py install_library_item, backend/src/farna/api/routes/library.py onboarding_pipeline_endpoint)"
-            - "[x] The onboarding install's connector checklist is derived from the ASSEMBLED bundle's agents, so pipeline_template and legacy-workflow embedded agents are covered, and the Done step renders the derived readiness (runnable plus each unmet requirement) - Run is offered only when runnable (backend/src/farna/core/library_service/runnability.py compute_readiness, frontend/src/views/OnboardingWizard.vue)"
-            - "[x] Running from the Done step shows the empty-input-payload confirmation for EVERY pipeline, materialised or not, before POSTing /runs with `input_payload: {}` (STATE-4, frontend/src/views/OnboardingWizard.vue, frontend/src/__tests__/OnboardingWizard.spec.ts)"
-            - "[x] Skip logic ships: per-action complete/skip (POST /api/v1/onboarding/actions/{id}/complete|skip) and whole-wizard dismiss (POST /api/v1/onboarding/dismiss) persist and recompute progress (docs/product-map/auth/onboarding.md)"
-            - "[x] Onboarding telemetry is wired into the wizard as a dedicated Telemetry Opt-In step (FAR-1131): the wizard loads GET /api/v1/admin/telemetry and records the preference via PUT /api/v1/admin/telemetry (backed by core/runtime_config/telemetry_bridge.py), a non-system-admin caller sees the softer admin-only note instead of a raw 403, and skip leaves the current preference untouched (OnboardingWizard.vue, OnboardingWizard.spec.ts)"
-            - "[x] The wizard's install step carries the review tier -> backend mapping the entry declares (FAR-2973): when the selected entry's content declares the tier_backend_mapping step (entry 2, the risk-tiered review), the Wire Pipeline step loads the organisation's own model backends, SUGGESTS a binding (keeping any existing choice) and sends them as POST /api/v1/libraries/{id}/onboarding-pipeline's optional tier_backend_mapping, so the materialised pipeline is ready rather than landing with every tier unbound. A tier left unbound is warned about in an announced region, the install still completes (a partial mapping is accepted by design), and the readiness panel names each unbound tier and links to the install that can complete it (frontend/src/views/OnboardingWizard.vue, frontend/src/lib/reviewTiers.ts, backend/src/farna/api/routes/library.py onboarding_pipeline_endpoint)"
-            - "[x] The first-run fast path reaches a real completed run with ONE credential and no connector or schema (FAR-2842): from the Welcome step the operator can pick the pre-selected outcome 'run an agent on a spec', which checks GET /api/v1/model-backends (the only precondition), resolves the shipped Simplest Workflow bundle (slug simplest-workflow) through GET /api/v1/libraries, materialises it into a REAL pipeline via POST /api/v1/libraries/{id}/onboarding-pipeline (FAR-2838, no stub or dry run), starts a real run with the spec as input, polls GET /api/v1/runs/{id} and reads GET /api/v1/runs/{id}/io, then shows the run record (status and observed model usage), the readiness + runtime gate result and the real result; the connector and schema steps are skipped on this path, bundles are offered as a later step from the same surface (switch to the library step), and the full wizard remains one click away (frontend/src/views/OnboardingWizard.vue, frontend/src/composables/useFirstRun.ts, frontend/src/__tests__/OnboardingWizard.spec.ts, frontend/src/__tests__/useFirstRun.spec.ts)"
+            - "[x] The first-run wizard modal is the single canonical first-run surface: the authenticated shell mounts it on every route and its static testids are registered on the hosting route /; it auto-opens for an operator or admin when GET /api/v1/onboarding/first-run reports should_show, never opens in a demo session or for a viewer, and the legacy /onboarding bookmark redirects to / so no second first-run surface ships (frontend/src/components/onboarding/FirstRunWizardModal.vue, frontend/src/stores/onboardingFirstRun.ts)"
+            - "[x] The action screen needs only a model backend: when the org already has one the model form collapses to a configured summary with a Change control, otherwise the inline form creates one through POST /api/v1/model-backends with the shared model-backend form contract, and the screen always renders the spec input and a Run action (frontend/src/components/onboarding/FirstRunWizardActionScreen.vue)"
+            - "[x] The runner prerequisite gate states the honest runner readiness from GET /api/v1/onboarding/first-run (ready, not_ready or unknown with reason and fix), offers a recheck through the readiness reload and a copyable admin request, and never blocks the in-process first run (frontend/src/components/onboarding/RunnerPrerequisiteGate.vue)"
+            - "[x] Run materialises the shipped Simplest Workflow bundle (slug simplest-workflow) into a REAL pipeline graph through POST /api/v1/libraries/{primitive_id}/onboarding-pipeline (FAR-2838: shared collection materialiser, 422 when a bundle assembles no nodes, idempotent on the item's version lineage, install readiness with unmet requirements) and starts a real run with the spec as input via POST /api/v1/runs (frontend/src/composables/useFirstRun.ts, backend/src/farna/api/routes/library.py onboarding_pipeline_endpoint)"
+            - "[x] The result screen shows the real run record (status, observed model usage, readiness and delivery-gate outcome, result), the attested audit line from GET /api/v1/runs/{id}/logs, the eval result from GET /api/v1/runs/{id}/evals and the run and pipeline receipt; it polls GET /api/v1/runs/{id} to a terminal state, hands off to the live run page when the poll budget expires, and offers retry plus next-step navigation (frontend/src/components/onboarding/FirstRunWizardResultScreen.vue, frontend/src/composables/useFirstRun.ts)"
+            - "[x] Skip records the caller's own per-account dismissal via POST /api/v1/onboarding/dismiss and closes the modal; a viewer's dismissal never suppresses another member's wizard (frontend/src/components/onboarding/FirstRunWizardModal.vue, backend/src/farna/api/routes/onboarding.py)"
+            - "[x] The library onboarding install endpoint accepts optional tier_backend_mapping (FAR-2973) and the collection install view supplies it in place through TierBackendMappingFields; the first-run wizard does not render a tier-mapping step (backend/src/farna/api/routes/library.py onboarding_pipeline_endpoint, frontend/src/components/library/TierBackendMappingFields.vue)"
+            - "[x] Two legacy rapid-start helpers remain live outside the first-run wizard contract: POST /api/v1/onboarding/seed-examples (creates the Truth Classifier example schema, agent and pipeline; refuses 409 with no model backend) and POST /api/v1/onboarding/starter-pipeline (creates a starter pipeline, used by the e2e seeder) (backend/src/farna/api/routes/onboarding.py, docs/product-map/auth/onboarding.md)"
     feat-org:
         description: Organization settings and feature flags
         status: covered
