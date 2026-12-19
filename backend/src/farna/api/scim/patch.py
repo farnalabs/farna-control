@@ -604,10 +604,28 @@ def _target_str(target: Any, name: str) -> str | None:
 def _apply_display_name(target: Any, operation: ParsedOperation) -> None:
     if operation.op == "remove":
         target.scim_display_name = None
+        target.display_name = _derived_display_name(target)
         return
     value = str(operation.value)
     target.scim_display_name = value
     target.display_name = value
+
+
+def _derived_display_name(target: Any) -> str:
+    """Re-derive the account display name after a SCIM displayName removal.
+
+    The account-global ``display_name`` is NOT NULL and the renderer falls back
+    to it when the membership has no stored SCIM displayName. Re-deriving from
+    the remaining SCIM name parts (then the userName/email) makes the removal
+    observable instead of echoing the stale value.
+    """
+    formatted = _target_str(target, "scim_name_formatted")
+    if formatted:
+        return formatted
+    joined = _join_name(_target_str(target, "scim_name_given") or "", _target_str(target, "scim_name_family") or "")
+    if joined:
+        return joined
+    return _target_str(target, "email") or ""
 
 
 def _split_name(display_name: str | None) -> tuple[str, str]:

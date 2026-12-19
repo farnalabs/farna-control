@@ -296,6 +296,10 @@ async def test_patch_round_trips_attributes_and_extension_paths(
     removed_body = removed.json()
     assert "manager" not in removed_body[_ENTERPRISE_SCHEMA]
     assert removed_body[_ENTERPRISE_SCHEMA]["division"] == "Engineering"
+    assert removed_body["displayName"] == "Janet Q. Doe"
+    fetched = await scim_client.get(f"/scim/v2/Users/{user_id}", headers=scim_headers())
+    assert fetched.status_code == 200, fetched.text
+    assert fetched.json()["displayName"] == "Janet Q. Doe"
 
 
 async def test_groups_are_computed_from_team_memberships_and_read_only(

@@ -485,6 +485,28 @@ def test_patch_sets_display_name_and_all_name_parts() -> None:
     assert account.scim_name_formatted == "Formatted"  # type: ignore[attr-defined]
 
 
+@pytest.mark.parametrize(
+    ("attributes", "expected"),
+    [
+        pytest.param({"scim_name_formatted": "Janet Q. Doe"}, "Janet Q. Doe", id="formatted"),
+        pytest.param({"scim_name_given": "Janet", "scim_name_family": "Doe"}, "Janet Doe", id="given-family"),
+        pytest.param({}, "jane@example.com", id="email-fallback"),
+        pytest.param({"email": ""}, "", id="empty-fallback"),
+    ],
+)
+def test_patch_remove_display_name_rederives_account_display_name(
+    attributes: dict[str, str],
+    expected: str,
+) -> None:
+    account = _Account(display_name="Stale Name")
+    account.scim_display_name = "Stale Name"  # type: ignore[attr-defined]
+    for attribute, value in attributes.items():
+        setattr(account, attribute, value)
+    _apply(account, [type("Op", (), {"op": "remove", "path": "displayName"})()])
+    assert account.scim_display_name is None  # type: ignore[attr-defined]
+    assert account.display_name == expected
+
+
 def test_patch_removes_display_name_and_name_parts() -> None:
     account = _Account()
     account.scim_display_name = "Display"  # type: ignore[attr-defined]
