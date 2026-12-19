@@ -89,6 +89,18 @@ class TestResolveRequired:
         assert resolve_required("org.email.manage") == "admin"
         assert resolve_required("guardrail.manage") == "admin"
 
+    def test_privileged_surface_keys_are_dedicated_admin_permissions(self) -> None:
+        """The redacted view and key rotation do not inherit broad config access."""
+        privileged = ("admin.rotation.manage", "admin.sensitive.manage")
+        for permission in privileged:
+            assert permission in PERMISSIONS
+            assert resolve_required(permission) == "admin"
+            assert permission != "system.config.manage"
+            assert is_delegable(permission) is False
+            for role in ("viewer", "runner", "operator"):
+                with pytest.raises(PermissionDenied):
+                    assert_org_role(role, "admin", permission)
+
     def test_guardrail_manage_registered_admin_level(self) -> None:
         """FAR-309 PR A: ``guardrail.manage`` is a registered admin-level key
         (mirrors ``org.guardrails.kill_switch.manage``) gating guardrail
@@ -168,6 +180,8 @@ class TestResolveRequired:
             "api_key.create": "runner",
             "api_key.update": "runner",
             "api_key.list": "operator",
+            "api_key.revoke": "runner",
+            "api_key.manage_any": "admin",
             "metrics.ingest": "viewer",
             "oauth.client.create": "operator",
             "oauth.client.list": "operator",
@@ -196,6 +210,8 @@ class TestRegistryValidation:
             "api_key.create",
             "api_key.update",
             "api_key.list",
+            "api_key.revoke",
+            "api_key.manage_any",
             "metrics.ingest",
             "oauth.client.create",
             "oauth.client.list",
@@ -205,3 +221,44 @@ class TestRegistryValidation:
             "org.license.view",
         }
         assert required <= set(PERMISSIONS)
+
+    def test_api_key_permission_keys_role_matrix(self) -> None:
+        """KEYS-01 / O-03: the API-key lifecycle keys have dedicated role floors.
+
+        The admin override for another owner's user-scoped key is its own
+        ``api_key.manage_any`` key: general roles (including operator) never
+        imply it and it is never delegable to a credential. The owner-bound
+        update/revoke operations ride the runner floor plus the ownership guard.
+        """
+        from farna.auth.permissions import API_KEY_MANAGE_ANY_PERMISSION
+
+        assert API_KEY_MANAGE_ANY_PERMISSION == "api_key.manage_any"
+        keys = (
+            "api_key.create",
+            "api_key.update",
+            "api_key.revoke",
+            "api_key.list",
+            "api_key.manage_any",
+        )
+        assert {key: PERMISSIONS[key] for key in keys} == {
+            "api_key.create": "runner",
+            "api_key.update": "runner",
+            "api_key.revoke": "runner",
+            "api_key.list": "operator",
+            "api_key.manage_any": "admin",
+        }
+        assert is_delegable(API_KEY_MANAGE_ANY_PERMISSION) is False
+
+        allowed_by_role = {
+            "viewer": set(),
+            "runner": {"api_key.create", "api_key.update", "api_key.revoke"},
+            "operator": {"api_key.create", "api_key.update", "api_key.revoke", "api_key.list"},
+            "admin": set(keys),
+        }
+        for role, allowed in allowed_by_role.items():
+            for key in keys:
+                if key in allowed:
+                    assert assert_org_role(role, PERMISSIONS[key], key) is None
+                else:
+                    with pytest.raises(PermissionDenied):
+                        assert_org_role(role, PERMISSIONS[key], key)

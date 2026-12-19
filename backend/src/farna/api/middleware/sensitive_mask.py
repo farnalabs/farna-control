@@ -20,6 +20,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from farna.api.dependencies import get_db_session, require_system_or_org_admin
 from farna.auth.jwt import TenantPrincipal
+from farna.auth.permissions import SENSITIVE_REVEAL_PERMISSION
 from farna.auth.secret_storage import SecretStorageError, decode_stored_secret_scoped
 from farna.core.audit_logger import append_audit_event_isolated
 from farna.core.graph_validator.mask_sentinel import (
@@ -429,7 +430,7 @@ async def reveal_sensitive_value(
     payload: RevealRequest,
     settings: Annotated[Settings, Depends(get_settings)],
     session: Annotated[AsyncSession, Depends(get_db_session)],
-    principal: TenantPrincipal = require_system_or_org_admin("admin.sensitive.manage"),
+    principal: TenantPrincipal = require_system_or_org_admin(SENSITIVE_REVEAL_PERMISSION),
 ) -> RevealResponse:
 
     try:

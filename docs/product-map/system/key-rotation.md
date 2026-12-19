@@ -46,12 +46,15 @@ documented key-rotation procedure.
 - [x] A new key shorter than 32 bytes is rejected with `422` before any write
       (`_validate_fernet_key`).
       <!-- behaviour: key-rotation-03 | tests: backend/tests/unit/api/test_admin_rotation_fernet_key.py::test_rotate_key_rejects_an_unconstructable_key_synchronously -->
-- [x] Access requires the system permission `system.config.manage`, and the
-      route is additionally guarded by `deny_break_glass_mint`: a break-glass
-      administrator may not mint a new instance-wide encryption key (403)
-      (`api/routes/admin_rotation.py`, `api/dependencies.py`;
-      `test_break_glass_rotation_mint_deny.py`, `test_break_glass_mint_deny.py`).
-      <!-- behaviour: key-rotation-04 | tests: backend/tests/unit/api/test_break_glass_rotation_mint_deny.py::test_break_glass_cannot_rotate_key, backend/tests/unit/api/test_break_glass_rotation_mint_deny.py::test_denied_break_glass_cannot_rotate_key -->
+- [x] Access requires the strict system permission `admin.rotation.manage`
+      (`require_system_permission`, so only `is_system_admin` passes and the
+      broad `system.config.manage` grant no longer authorizes rotation), and
+      the route is additionally guarded by `deny_break_glass_mint`: a
+      break-glass administrator may not mint a new instance-wide encryption key
+      (403) (`api/routes/admin_rotation.py`, `api/dependencies.py`;
+      `test_break_glass_rotation_mint_deny.py`, `test_break_glass_mint_deny.py`,
+      `test_admin_rotation_fernet_key.py`).
+      <!-- behaviour: key-rotation-04 | tests: backend/tests/unit/api/test_break_glass_rotation_mint_deny.py::test_break_glass_cannot_rotate_key, backend/tests/unit/api/test_break_glass_rotation_mint_deny.py::test_denied_break_glass_cannot_rotate_key, backend/tests/unit/api/test_admin_rotation_fernet_key.py::test_non_system_admin_cannot_access_rotation_endpoints, backend/tests/unit/api/test_admin_rotation_fernet_key.py::test_old_broad_permission_does_not_grant_rotation_access -->
 - [x] The start route is audited twice: the shared `audited()` dependency
       records the coarse `api_access_post` success/attempt event, and the
       handler appends `fernet_key_rotation_started` only AFTER the lock is held,
@@ -76,8 +79,8 @@ documented key-rotation procedure.
       `{rotation_in_progress, last_rotation_result}`, reads the Redis lock when
       configured and otherwise the in-process owner guard, and reports
       `rotation_in_progress: false` when Redis is unreachable (the acquire path,
-      not the status read, is the authoritative gate). It needs the same
-      `system.config.manage` permission.
+      not the status read, is the authoritative gate). It needs the same strict
+      `admin.rotation.manage` permission.
       <!-- behaviour: key-rotation-08 | tests: backend/tests/unit/api/test_toctou_fixes.py::test_is_rotation_active_checks_redis, backend/tests/unit/api/test_toctou_fixes.py::test_is_rotation_active_reports_in_memory_guard, backend/tests/unit/api/test_toctou_fixes.py::test_is_rotation_active_fails_open_when_redis_unreachable -->
 - [x] Rotation is refused with `503` when
       `FARNA_CONTROL_SYSTEM_DATABASE_URL` is unset: without the cross-org
@@ -114,8 +117,8 @@ documented key-rotation procedure.
 - **Failure is not recorded in the audit chain.** A failed rotation logs and
   stores a `failed` result in memory but appends no event; only
   `fernet_key_rotation_started` and `fernet_key_rotation_completed` exist.
-- **No UI.** Rotation is a documented `curl` procedure only (deliberate for a
-  `system.config.manage` operational control), so there is no admin page to
+- **No UI.** Rotation is a documented `curl` procedure only (deliberate for an
+  `admin.rotation.manage` operational control), so there is no admin page to
   start it, show progress, or display the last result.
 - **Rotation is instance-wide, not per organisation.** Every org's ciphertext is
   re-encrypted under the one instance `FERNET_KEY`; there is no per-org key or

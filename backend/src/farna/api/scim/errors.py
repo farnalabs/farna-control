@@ -41,7 +41,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.types import Receive, Scope, Send
 
 from farna.api.models.problem import ProblemException
-from farna.scim.schema import ERROR_SCHEMA_URN
+from farna.scim.schema import ERROR_SCHEMA_URN, SCIM_PATH_PREFIX
 
 _log = logging.getLogger(__name__)
 
@@ -73,10 +73,6 @@ _SCIM_TYPE_BY_STATUS: Mapping[int, str] = {
 
 #: Non-body locations FastAPI puts at the head of a validation error's ``loc``.
 _LOCATION_PREFIXES = frozenset({"body", "query", "path"})
-
-#: The SCIM 2.0 protocol path prefix; framework-level errors on it (unknown
-#: paths, wrong methods) render the same error document as route failures.
-SCIM_PATH_PREFIX = "/scim/v2"
 
 
 def is_scim_path(path: str) -> bool:
