@@ -65,7 +65,7 @@ class TestVariantToResponse:
         group.selection_strategy = "weighted"
         group.run_count = 5
         group.max_concurrent_runs = 5
-        group.degraded_evals = False
+        group.degraded_checks = False
         from datetime import datetime
 
         group.created_at = datetime.now(UTC)
@@ -103,7 +103,7 @@ class TestCreateGroup:
             mock_group.selection_strategy = "weighted"
             mock_group.run_count = 0
             mock_group.max_concurrent_runs = 5
-            mock_group.degraded_evals = False
+            mock_group.degraded_checks = False
             from datetime import datetime
 
             mock_group.created_at = datetime.now(UTC)
@@ -117,7 +117,7 @@ class TestCreateGroup:
             body.variants = []
             body.selection_strategy = "weighted"
             body.max_concurrent_runs = 5
-            body.degraded_evals = False
+            body.degraded_checks = False
             body.model_dump.return_value = {}
 
             result = await create_group(body, mock_session, principal)
@@ -146,7 +146,7 @@ class TestGetGroup:
             mock_group.selection_strategy = "weighted"
             mock_group.run_count = 0
             mock_group.max_concurrent_runs = 5
-            mock_group.degraded_evals = False
+            mock_group.degraded_checks = False
             from datetime import datetime
 
             mock_group.created_at = datetime.now(UTC)
@@ -351,7 +351,7 @@ class TestRunVariantBatch:
                 return_value=True,
             ),
             patch(
-                "farna.api.routes.variants.has_pipeline_default_evals",
+                "farna.api.routes.variants.has_pipeline_default_checks",
                 new_callable=AsyncMock,
                 return_value=True,
             ),
@@ -376,7 +376,7 @@ class TestRunVariantBatch:
             result = await run_batch(group_id, body, mock_session, principal)
         assert result["count"] == 2
         assert result["batch_id"] == batch_id
-        assert result["has_evals"] is True
+        assert result["has_checks"] is True
         assert [r["variant_name"] for r in result["runs"]] == ["control", "experiment"]
 
     async def test_raises_429_with_quota_code_when_batch_rejected(self) -> None:
@@ -519,7 +519,7 @@ class TestRunVariantBatch:
                 new_callable=AsyncMock,
             ) as mock_run,
             patch(
-                "farna.api.routes.variants.has_pipeline_default_evals",
+                "farna.api.routes.variants.has_pipeline_default_checks",
                 new_callable=AsyncMock,
                 return_value=True,
             ),
@@ -561,7 +561,7 @@ class TestCoverageGaps:
         ):
             mock_group = MagicMock()
             mock_get.return_value = mock_group
-            mock_gaps.return_value = [{"variant": {"name": "a"}, "missing_evals": ["eval-1"]}]
+            mock_gaps.return_value = [{"variant": {"name": "a"}, "missing_checks": ["check-1"]}]
 
             result = await coverage_gaps(group_id, mock_session, principal)
         assert len(result) == 1
@@ -650,7 +650,7 @@ class TestUpdateGroup:
             mock_group.selection_strategy = "weighted"
             mock_group.run_count = 0
             mock_group.max_concurrent_runs = 5
-            mock_group.degraded_evals = False
+            mock_group.degraded_checks = False
             from datetime import datetime
 
             mock_group.created_at = datetime.now(UTC)
@@ -664,7 +664,7 @@ class TestUpdateGroup:
             body.variants = []
             body.selection_strategy = "weighted"
             body.max_concurrent_runs = 5
-            body.degraded_evals = False
+            body.degraded_checks = False
             body.model_dump.return_value = {}
 
             result = await update_group(group_id, body, mock_session, principal)
@@ -692,7 +692,7 @@ class TestUpdateGroup:
             body.variants = []
             body.selection_strategy = "weighted"
             body.max_concurrent_runs = 5
-            body.degraded_evals = False
+            body.degraded_checks = False
             body.model_dump.return_value = {}
             body.pipeline_id = uuid.uuid4()
 
@@ -720,7 +720,7 @@ class TestListGroups:
             mock_group.selection_strategy = "weighted"
             mock_group.run_count = 0
             mock_group.max_concurrent_runs = 5
-            mock_group.degraded_evals = False
+            mock_group.degraded_checks = False
             from datetime import datetime
 
             mock_group.created_at = datetime.now(UTC)
@@ -842,7 +842,7 @@ class TestCreateGroupProgrammingError:
             body.variants = []
             body.selection_strategy = "weighted"
             body.max_concurrent_runs = 5
-            body.degraded_evals = False
+            body.degraded_checks = False
             body.model_dump.return_value = {}
 
             with pytest.raises(HTTPException) as exc:
@@ -891,7 +891,7 @@ class TestCreateGroupSQLAlchemyError:
             body.variants = []
             body.selection_strategy = "weighted"
             body.max_concurrent_runs = 5
-            body.degraded_evals = False
+            body.degraded_checks = False
             body.model_dump.return_value = {}
 
             with pytest.raises(HTTPException) as exc:
@@ -924,7 +924,7 @@ class TestCreateGroupIntegrityError:
             body.variants = []
             body.selection_strategy = "weighted"
             body.max_concurrent_runs = 5
-            body.degraded_evals = False
+            body.degraded_checks = False
             body.model_dump.return_value = {}
 
             with pytest.raises(HTTPException) as exc:
@@ -1054,7 +1054,7 @@ class TestVariantToResponseEmptyRunCount:
         group.selection_strategy = "weighted"
         group.run_count = None
         group.max_concurrent_runs = 5
-        group.degraded_evals = False
+        group.degraded_checks = False
         from datetime import datetime
 
         group.created_at = datetime.now(UTC)
@@ -1073,7 +1073,7 @@ class TestVariantToResponseEmptyRunCount:
         group.selection_strategy = "weighted"
         group.run_count = 0
         group.max_concurrent_runs = 5
-        group.degraded_evals = False
+        group.degraded_checks = False
         from datetime import datetime
 
         group.created_at = datetime.now(UTC)
@@ -1108,7 +1108,7 @@ class TestCreateGroupException:
             body.variants = []
             body.selection_strategy = "weighted"
             body.max_concurrent_runs = 5
-            body.degraded_evals = False
+            body.degraded_checks = False
             body.model_dump.return_value = {}
 
             with pytest.raises(HTTPException) as exc:
@@ -1178,7 +1178,7 @@ class TestUpdateGroupException:
             body.variants = []
             body.selection_strategy = "weighted"
             body.max_concurrent_runs = 5
-            body.degraded_evals = False
+            body.degraded_checks = False
             body.model_dump.return_value = {}
             body.pipeline_id = uuid.uuid4()
 
@@ -1265,8 +1265,8 @@ class TestBatchCompare:
             "variant_name": "control",
             "snapshot_id": uuid.uuid4(),
             "run_context_overrides": {"model_backend_id": "backend-a"},
-            "eval_pass_rate": 0.75,
-            "eval_count": 4,
+            "check_pass_rate": 0.75,
+            "check_count": 4,
             "total_cost_usd": 0.5,
             "total_tokens": 100,
             "created_at": None,
@@ -1297,7 +1297,7 @@ class TestBatchCompare:
                 return_value=mock_run,
             ),
             patch(
-                "farna.api.routes.variants.has_pipeline_default_evals",
+                "farna.api.routes.variants.has_pipeline_default_checks",
                 new_callable=AsyncMock,
                 return_value=True,
             ),
@@ -1305,7 +1305,7 @@ class TestBatchCompare:
             result = await batch_compare(batch_id, mock_session, principal)
 
         assert result["batch_id"] == batch_id
-        assert result["has_evals"] is True
+        assert result["has_checks"] is True
         assert len(result["runs"]) == 2
         assert [r["variant_name"] for r in result["runs"]] == ["control", "experiment"]
         mock_cmp.assert_awaited_once()
@@ -1353,7 +1353,7 @@ class TestBatchCompare:
                 return_value=mock_run,
             ),
             patch(
-                "farna.api.routes.variants.has_pipeline_default_evals",
+                "farna.api.routes.variants.has_pipeline_default_checks",
                 new_callable=AsyncMock,
                 return_value=True,
             ),
@@ -1407,7 +1407,7 @@ class TestBatchCompare:
                 return_value=mock_run,
             ),
             patch(
-                "farna.api.routes.variants.has_pipeline_default_evals",
+                "farna.api.routes.variants.has_pipeline_default_checks",
                 new_callable=AsyncMock,
                 return_value=True,
             ),
@@ -1467,7 +1467,7 @@ class TestBatchCompare:
                 return_value=mock_run,
             ),
             patch(
-                "farna.api.routes.variants.has_pipeline_default_evals",
+                "farna.api.routes.variants.has_pipeline_default_checks",
                 new_callable=AsyncMock,
                 return_value=True,
             ),
@@ -1501,7 +1501,7 @@ class TestBatchCompare:
                 return_value=mock_run,
             ),
             patch(
-                "farna.api.routes.variants.has_pipeline_default_evals",
+                "farna.api.routes.variants.has_pipeline_default_checks",
                 new_callable=AsyncMock,
                 return_value=True,
             ),
@@ -1527,7 +1527,7 @@ class TestRestoreGroup:
         mock_group.selection_strategy = "weighted"
         mock_group.run_count = 0
         mock_group.max_concurrent_runs = 5
-        mock_group.degraded_evals = False
+        mock_group.degraded_checks = False
         from datetime import datetime
 
         mock_group.created_at = datetime.now(UTC)
@@ -1755,7 +1755,7 @@ class TestUpdateGroupDBErrors:
         body.variants = []
         body.selection_strategy = "weighted"
         body.max_concurrent_runs = 5
-        body.degraded_evals = False
+        body.degraded_checks = False
         body.model_dump.return_value = {}
         body.pipeline_id = uuid.uuid4()
         with (
@@ -1779,7 +1779,7 @@ class TestUpdateGroupDBErrors:
         body.variants = []
         body.selection_strategy = "weighted"
         body.max_concurrent_runs = 5
-        body.degraded_evals = False
+        body.degraded_checks = False
         body.model_dump.return_value = {}
         body.pipeline_id = uuid.uuid4()
         with (
@@ -1803,7 +1803,7 @@ class TestUpdateGroupDBErrors:
         body.variants = []
         body.selection_strategy = "weighted"
         body.max_concurrent_runs = 5
-        body.degraded_evals = False
+        body.degraded_checks = False
         body.model_dump.return_value = {}
         body.pipeline_id = uuid.uuid4()
         with (
@@ -2061,8 +2061,8 @@ class TestRunVariantBatchOwnership:
 
 
 @pytest.mark.asyncio
-class TestRunVariantBatchEvalCoverage:
-    async def test_reports_has_evals_false_when_pipeline_has_none(self) -> None:
+class TestRunVariantBatchCheckCoverage:
+    async def test_reports_has_checks_false_when_pipeline_has_none(self) -> None:
         principal = make_mock_principal()
         mock_session = make_session_mock()
         group_id = uuid.uuid4()
@@ -2081,7 +2081,7 @@ class TestRunVariantBatchEvalCoverage:
                 return_value=True,
             ),
             patch(
-                "farna.api.routes.variants.has_pipeline_default_evals",
+                "farna.api.routes.variants.has_pipeline_default_checks",
                 new_callable=AsyncMock,
                 return_value=False,
             ),
@@ -2098,7 +2098,7 @@ class TestRunVariantBatchEvalCoverage:
 
             result = await run_batch(group_id, body, mock_session, principal)
 
-        assert result["has_evals"] is False
+        assert result["has_checks"] is False
         assert result["batch_id"] == batch_id
         assert result["count"] == 1
 
@@ -2129,7 +2129,7 @@ class TestCreateVariantGroupRequestValidation:
             "name": "control",
             "weight": 1.0,
             "run_context_overrides": {"model_backend_id": "backend-a"},
-            "eval_definition_ids": [],
+            "check_definition_ids": [],
         }
         kwargs.update(overrides)
         return VariantDef(**kwargs)
@@ -2190,7 +2190,7 @@ class TestGroupOwnershipRejection:
         body.variants = []
         body.selection_strategy = "weighted"
         body.max_concurrent_runs = 5
-        body.degraded_evals = False
+        body.degraded_checks = False
         body.model_dump.return_value = {}
         return body
 

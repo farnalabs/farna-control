@@ -32,7 +32,7 @@ _GATE = {
     "human_only": True,
     "required_team_id": None,
     "condition": None,
-    "eval_condition": None,
+    "check_condition": None,
     "claim_expiry_minutes": 60,
 }
 

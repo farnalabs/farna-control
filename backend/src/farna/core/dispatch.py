@@ -20,6 +20,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 # ``farna.core.retry_budget``. Only the enqueue-side adapter helper is needed
 # here; every other consumer imports from the leaf directly, so this module
 # deliberately does not re-export names it does not use.
+from farna.core.pipeline_engine.error_codes import is_check_blocked_code
 from farna.core.retry_budget import clamp_saq_retries
 from farna.db.models.run import Run
 from farna.db.sqlstates import is_row_lock_timeout
@@ -57,7 +58,7 @@ SAQ_RUN_TTL = 300
 # ``cron_helpers._enqueue_fire_job_async``'s ``repairable``). It is NOT applied
 # to a scheduled-report fire (``next_send_at`` is advanced before the enqueue
 # with no rollback and no missed-report scan) or to a suite-run execution job
-# (nothing reconciles a stranded ``pending`` SuiteRun): those hashes stay
+# (nothing reconciles a stranded ``pending`` CheckSuiteRun): those hashes stay
 # unbounded while queued — the deployment's ``maxmemory`` bound and the capacity
 # alert are the backstop — precisely so they are never silently dropped.
 #
@@ -717,7 +718,7 @@ async def _publish_ingestion_terminal_verdict(run: Run, org_id: uuid.UUID) -> No
     """Publish the hard-stop verdict for a run terminalised before dispatch (FAR-2950).
 
     A block-action guardrail at the ingestion edge creates the run
-    ``eval_failed`` / ``eval_blocked`` and it is NEVER dispatched, so it never
+    ``check_failed`` / ``check_blocked`` and it is NEVER dispatched, so it never
     reaches the executor's terminal tail and the pipeline's configured
     ``run_context_defaults.terminal_verdict`` publisher would never fire.
 
@@ -751,13 +752,13 @@ async def _publish_ingestion_terminal_verdict(run: Run, org_id: uuid.UUID) -> No
 async def _handle_terminal_run_at_dispatch(run: Run, org_id: uuid.UUID, rid: uuid.UUID) -> None:
     """Refuse a terminal run at dispatch and publish an ingestion hard stop if due.
 
-    FAR-2950: an ingestion-edge block (``eval_failed`` / ``eval_blocked``) is
+    FAR-2950: an ingestion-edge block (``check_failed`` / ``check_blocked``) is
     never dispatched, so it never reaches the executor's terminal tail and the
     pipeline's configured ``run_context_defaults.terminal_verdict`` publisher
     would never fire. Publish it here instead; every other terminal run already
     reached that tail, so it is not published again.
     """
-    if run.status == "eval_failed" and run.error_code == "eval_blocked":
+    if run.status == "check_failed" and is_check_blocked_code(run.error_code):
         await _publish_ingestion_terminal_verdict(run, org_id)
     _log.info("dispatch_run: run %s already terminal (%s) — not dispatched", rid, run.status)
 
@@ -898,7 +899,7 @@ async def dispatch_run(
             if run is not None and run.status in TERMINAL_STATUSES:
                 # A terminal run must NEVER be enqueued for execution — the
                 # executor would resurrect it to ``running``. Guardrail-blocked
-                # runs reach eval_failed at creation (FAR-208 item 2) and are
+                # runs reach check_failed at creation (FAR-208 item 2) and are
                 # refused here; this also hardens resumes against terminal runs.
                 # The helper also publishes the FAR-2950 ingestion hard-stop
                 # verdict — after the caller has committed the run and snapshot.

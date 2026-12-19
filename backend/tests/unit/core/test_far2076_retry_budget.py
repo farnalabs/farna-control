@@ -991,8 +991,8 @@ async def _execute_with_capacity(*, active_runs: int, max_concurrent: int = 1) -
                 }
             ),
         ),
-        patch.object(executor, "_load_eval_defs_for_pipeline", AsyncMock(return_value=[])),
-        patch.object(executor, "_build_eval_defs_by_node", MagicMock(return_value={})),
+        patch.object(executor, "_load_check_defs_for_pipeline", AsyncMock(return_value=[])),
+        patch.object(executor, "_build_check_defs_by_node", MagicMock(return_value={})),
         patch.object(executor, "_read_org_sandbox_cap_full", AsyncMock(return_value=(None, False, "all"))),
         patch.object(executor, "_read_org_run_concurrency_limit", AsyncMock(return_value=None)),
         # The executor binds these names at module import, so patch THEM there
@@ -1339,8 +1339,8 @@ async def test_at_ceiling_fence_rejection_does_not_stream_in_execute() -> None:
                 }
             ),
         ),
-        patch.object(executor, "_load_eval_defs_for_pipeline", AsyncMock(return_value=[])),
-        patch.object(executor, "_build_eval_defs_by_node", MagicMock(return_value={})),
+        patch.object(executor, "_load_check_defs_for_pipeline", AsyncMock(return_value=[])),
+        patch.object(executor, "_build_check_defs_by_node", MagicMock(return_value={})),
         patch.object(executor, "_read_org_sandbox_cap_full", AsyncMock(return_value=(None, False, "all"))),
         patch.object(executor, "_read_org_run_concurrency_limit", AsyncMock(return_value=None)),
         patch.object(ex, "count_active_runs_for_pipeline", AsyncMock(return_value=0)),

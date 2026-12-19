@@ -60,6 +60,7 @@ from farna.db.models.run import TERMINAL_STATUSES
 from farna.db.models.run_daily_facts import RunDailyFact
 from farna.db.rls import set_rls_org, set_rls_user_context
 from farna.settings import Settings
+from farna.vocab_compat import to_storage_status
 
 _log = logging.getLogger(__name__)
 
@@ -768,7 +769,7 @@ def _export_filters(
         bind["trigger_type"] = params.trigger_type.value
     if params.status is not None:
         conditions.append(RunDailyFact.status == sa.bindparam("status", type_=sa.String))
-        bind["status"] = params.status.value
+        bind["status"] = to_storage_status(params.status.value)
     if params.pipeline_ids:
         conditions.append(RunDailyFact.pipeline_id.in_(sa.bindparam("pipeline_ids", type_=sa.Uuid, expanding=True)))
         bind["pipeline_ids"] = list(params.pipeline_ids)

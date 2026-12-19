@@ -26,8 +26,8 @@ function baseProps(over: Props = {}): Props {
     runIo: null,
     runAudit: null,
     runAuditError: false,
-    runEvals: null,
-    runEvalsError: false,
+    runChecks: null,
+    runChecksError: false,
     starting: false,
     missingWorkflow: false,
     error: null,
@@ -258,7 +258,7 @@ describe('FirstRunFastPath - terminal outcomes', () => {
   })
 })
 
-describe('FirstRunFastPath - first-run evidence (audit line + eval result)', () => {
+describe('FirstRunFastPath - first-run evidence (audit line + check result)', () => {
   const auditEntry = {
     run_id: 'run-1',
     source: 'structured_event',
@@ -267,11 +267,11 @@ describe('FirstRunFastPath - first-run evidence (audit line + eval result)', () 
     recorded_at: '2026-01-01T12:00:00Z',
   }
 
-  const passingEval = {
-    id: 'eval-result-1',
+  const passingCheck = {
+    id: 'check-result-1',
     run_id: 'run-1',
     node_id: null,
-    eval_id: 'eval-def-1',
+    check_id: 'check-def-1',
     outcome: 'pass',
     passed: true,
     score: 0.9,
@@ -350,70 +350,70 @@ describe('FirstRunFastPath - first-run evidence (audit line + eval result)', () 
     expect(audit).toContain('not-a-timestamp')
   })
 
-  it('shows a passing eval result', () => {
+  it('shows a passing check result', () => {
     const wrapper = mountFastPath({
       phase: 'done',
       runId: 'run-1',
       runRecord: completedRun,
-      runEvals: [passingEval],
+      runChecks: [passingCheck],
     })
 
-    const result = wrapper.find('[data-testid="onboarding-wizard-first-run-eval"]').text()
+    const result = wrapper.find('[data-testid="onboarding-wizard-first-run-check"]').text()
     expect(result).toContain('Passed')
     expect(result).toContain('Score 0.9')
   })
 
-  it('shows a failing eval result as failed, never as a pass', () => {
+  it('shows a failing check result as failed, never as a pass', () => {
     const wrapper = mountFastPath({
       phase: 'done',
       runId: 'run-1',
       runRecord: completedRun,
-      runEvals: [{ ...passingEval, passed: false, outcome: 'fail', score: 0.1 }],
+      runChecks: [{ ...passingCheck, passed: false, outcome: 'fail', score: 0.1 }],
     })
 
-    const result = wrapper.find('[data-testid="onboarding-wizard-first-run-eval"]').text()
+    const result = wrapper.find('[data-testid="onboarding-wizard-first-run-check"]').text()
     expect(result).toContain('Failed')
     expect(result).not.toContain('Passed')
   })
 
-  it('renders an honest "no eval attached" line when the run has none', () => {
+  it('renders an honest "no check attached" line when the run has none', () => {
     const wrapper = mountFastPath({
       phase: 'done',
       runId: 'run-1',
       runRecord: completedRun,
-      runEvals: [],
+      runChecks: [],
     })
 
-    expect(wrapper.find('[data-testid="onboarding-wizard-first-run-eval"]').text()).toContain(
-      'No eval attached to this run.',
+    expect(wrapper.find('[data-testid="onboarding-wizard-first-run-check"]').text()).toContain(
+      'No check attached to this run.',
     )
   })
 
-  it('does not turn a failed eval read into an empty eval line', () => {
+  it('does not turn a failed check read into an empty check line', () => {
     const wrapper = mountFastPath({
       phase: 'done',
       runId: 'run-1',
       runRecord: completedRun,
-      runEvals: null,
-      runEvalsError: true,
+      runChecks: null,
+      runChecksError: true,
     })
 
-    const result = wrapper.find('[data-testid="onboarding-wizard-first-run-eval"]').text()
-    expect(result).toContain('The eval result could not be loaded.')
-    expect(result).not.toContain('No eval attached')
+    const result = wrapper.find('[data-testid="onboarding-wizard-first-run-check"]').text()
+    expect(result).toContain('The check result could not be loaded.')
+    expect(result).not.toContain('No check attached')
   })
 
-  it('offers a retry for a failed eval read', async () => {
+  it('offers a retry for a failed check read', async () => {
     const wrapper = mountFastPath({
       phase: 'done',
       runId: 'run-1',
       runRecord: completedRun,
-      runEvals: null,
-      runEvalsError: true,
+      runChecks: null,
+      runChecksError: true,
     })
 
-    await wrapper.find('[data-testid="onboarding-wizard-first-run-eval-retry"]').trigger('click')
-    expect(wrapper.emitted('retry-evals')).toHaveLength(1)
+    await wrapper.find('[data-testid="onboarding-wizard-first-run-check-retry"]').trigger('click')
+    expect(wrapper.emitted('retry-checks')).toHaveLength(1)
   })
 
   it('links the public walkthrough from the terminal surface', () => {

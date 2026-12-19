@@ -5,7 +5,7 @@ Covers acceptance criteria 1-3 from the chunk-04 decision-records spec:
   2. ``build_decision_row`` derives ``organisation_id`` from the snapshot.
   3. ``build_decision_row`` does not touch a database (pure construction).
 
-Target: backend/tests/unit/core/eval_engine/test_policy_gate_decision_row.py
+Target: backend/tests/unit/core/check_engine/test_policy_gate_decision_row.py
 """
 
 from __future__ import annotations
@@ -13,10 +13,10 @@ from __future__ import annotations
 import uuid
 from datetime import UTC, datetime
 
-from farna.core.eval_engine.policy_gate import (
-    EvalPolicySnapshot,
-    EvalResultView,
-    EvalView,
+from farna.core.check_engine.policy_gate import (
+    CheckPolicySnapshot,
+    CheckResultView,
+    CheckView,
     Outcome,
     PolicyGateView,
     build_decision_row,
@@ -24,7 +24,7 @@ from farna.core.eval_engine.policy_gate import (
 
 org_id = uuid.uuid4()
 review_id = uuid.uuid4()
-eval_id = uuid.uuid4()
+check_id = uuid.uuid4()
 _run_id = uuid.uuid4()
 
 
@@ -40,23 +40,23 @@ def _policy_gate(**overrides) -> PolicyGateView:
     return PolicyGateView(**base)
 
 
-def _eval(**overrides) -> EvalView:
+def _check(**overrides) -> CheckView:
     base = {
-        "id": eval_id,
+        "id": check_id,
         "organisation_id": org_id,
         "node_id": None,
-        "eval_type": "regex",
+        "check_type": "regex",
         "deleted_at": None,
     }
     base.update(overrides)
-    return EvalView(**base)
+    return CheckView(**base)
 
 
-def _snapshot(pg: PolicyGateView | None = None, ev: EvalView | None = None, er: EvalResultView | None = None):
-    return EvalPolicySnapshot(
+def _snapshot(pg: PolicyGateView | None = None, ev: CheckView | None = None, er: CheckResultView | None = None):
+    return CheckPolicySnapshot(
         policy_gate=pg or _policy_gate(),
-        eval=ev or _eval(),
-        eval_result=er,
+        check=ev or _check(),
+        check_result=er,
     )
 
 
@@ -64,7 +64,7 @@ def _outcome_defined_pass() -> Outcome:
     return Outcome(
         result=True,
         action="continue",
-        eval_result_id=uuid.uuid4(),
+        check_result_id=uuid.uuid4(),
         error=None,
     )
 
@@ -75,35 +75,35 @@ class TestBuildDecisionRowColumnArityPayloadColumns:
     def test_defined_pass_outcome_populates_all_six_columns(self) -> None:
         pg = _policy_gate(version=5, node_id=uuid.uuid4())
         result_id = uuid.uuid4()
-        outcome = Outcome(result=True, action="continue", eval_result_id=result_id, error=None)
+        outcome = Outcome(result=True, action="continue", check_result_id=result_id, error=None)
 
         row = build_decision_row(_snapshot(pg=pg), outcome, _run_id)
 
         assert row.resolved_action == outcome.action
         assert row.error_detail == outcome.error
         assert row.node_id == pg.node_id
-        assert row.eval_result_id == result_id
+        assert row.check_result_id == result_id
         assert row.run_id == _run_id
         assert row.policy_gate_version == 5
 
     def test_undefined_outcome_carries_error_detail(self) -> None:
-        outcome = Outcome(result=None, action="warn", eval_result_id=None, error="no_eval_result")
+        outcome = Outcome(result=None, action="warn", check_result_id=None, error="no_check_result")
 
         row = build_decision_row(_snapshot(), outcome, _run_id)
 
         assert row.resolved_action == "warn"
-        assert row.error_detail == "no_eval_result"
-        assert row.eval_result_id is None
+        assert row.error_detail == "no_check_result"
+        assert row.check_result_id is None
         assert row.policy_gate_version == 3
 
-    def test_deleted_eval_outcome_carries_error_detail_and_timestamp(self) -> None:
-        ev = _eval(deleted_at=datetime.now(UTC))
-        outcome = Outcome(result=None, action="block", eval_result_id=None, error="no_eval_result")
+    def test_deleted_check_outcome_carries_error_detail_and_timestamp(self) -> None:
+        ev = _check(deleted_at=datetime.now(UTC))
+        outcome = Outcome(result=None, action="block", check_result_id=None, error="no_check_result")
 
         row = build_decision_row(_snapshot(ev=ev), outcome, _run_id)
 
         assert row.resolved_action == "block"
-        assert row.error_detail == "no_eval_result"
+        assert row.error_detail == "no_check_result"
         assert row.node_id is not None
 
 
@@ -126,7 +126,7 @@ class TestBuildDecisionRowIsPure:
         row = build_decision_row(_snapshot(), _outcome_defined_pass(), _run_id)
 
         assert row.policy_gate_id == review_id
-        assert row.eval_id == eval_id
+        assert row.check_id == check_id
 
 
 class TestResolvedActionVocabularyUnchanged:
@@ -162,7 +162,7 @@ class TestResolvedActionVocabularyUnchanged:
         """
         import uuid as _uuid
 
-        from farna.core.eval_engine.policy_gate import (
+        from farna.core.check_engine.policy_gate import (
             HumanDecision,
             HumanGateView,
             resolve_human_evaluation,
@@ -170,7 +170,7 @@ class TestResolvedActionVocabularyUnchanged:
 
         block_view = HumanGateView(
             policy_gate_id=_uuid.uuid4(),
-            eval_id=_uuid.uuid4(),
+            check_id=_uuid.uuid4(),
             action="block",
             version=1,
         )
@@ -179,7 +179,7 @@ class TestResolvedActionVocabularyUnchanged:
         # runtime-shaped input the resolver must fail closed on.
         escalate_view = HumanGateView(
             policy_gate_id=_uuid.uuid4(),
-            eval_id=_uuid.uuid4(),
+            check_id=_uuid.uuid4(),
             action="escalate",  # type: ignore[arg-type]
             version=1,
         )

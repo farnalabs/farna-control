@@ -571,15 +571,15 @@
       :run-io="firstRunIo"
       :run-audit="firstRunAudit"
       :run-audit-error="firstRunAuditError"
-      :run-evals="firstRunEvals"
-      :run-evals-error="firstRunEvalsError"
+      :run-checks="firstRunChecks"
+      :run-checks-error="firstRunChecksError"
       :starting="firstRunStarting"
       :missing-workflow="firstRunMissingWorkflow"
       :error="firstRunError"
       @run="runFirstRun"
       @check-backend="checkModelBackend"
       @retry-audit="retryFirstRunAudit"
-      @retry-evals="retryFirstRunEvals"
+      @retry-checks="retryFirstRunChecks"
       @exit-full-setup="exitFirstRunToFullSetup"
       @exit-library="exitFirstRunToLibrary"
     />
@@ -660,13 +660,13 @@ const {
   runResult: firstRunIo,
   runAudit: firstRunAudit,
   runAuditError: firstRunAuditError,
-  runEvals: firstRunEvals,
-  runEvalsError: firstRunEvalsError,
+  runChecks: firstRunChecks,
+  runChecksError: firstRunChecksError,
   starting: firstRunStarting,
   checkModelBackend,
   startFirstRun,
   loadRunAudit: loadFirstRunAudit,
-  loadRunEvals: loadFirstRunEvals,
+  loadRunChecks: loadFirstRunChecks,
   reset: resetFirstRun,
   dispose: disposeFirstRun,
 } = useFirstRun()
@@ -1074,8 +1074,8 @@ function retryFirstRunAudit() {
   if (firstRunRunId.value) void loadFirstRunAudit(firstRunRunId.value)
 }
 
-function retryFirstRunEvals() {
-  if (firstRunRunId.value) void loadFirstRunEvals(firstRunRunId.value)
+function retryFirstRunChecks() {
+  if (firstRunRunId.value) void loadFirstRunChecks(firstRunRunId.value)
 }
 
 function exitFirstRunToFullSetup() {

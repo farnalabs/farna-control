@@ -25,11 +25,11 @@ _VALID_RESPONSE = {
 }
 
 
-def _sample_eval_results() -> list[dict]:
+def _sample_check_results() -> list[dict]:
     return [
         {
             "id": str(uuid.uuid4()),
-            "eval_id": str(uuid.uuid4()),
+            "check_id": str(uuid.uuid4()),
             "run_id": str(uuid.uuid4()),
             "passed": False,
             "score": 0.0,
@@ -37,7 +37,7 @@ def _sample_eval_results() -> list[dict]:
         },
         {
             "id": str(uuid.uuid4()),
-            "eval_id": str(uuid.uuid4()),
+            "check_id": str(uuid.uuid4()),
             "run_id": str(uuid.uuid4()),
             "passed": False,
             "score": 0.3,
@@ -46,12 +46,12 @@ def _sample_eval_results() -> list[dict]:
     ]
 
 
-def _sample_eval_defs() -> dict[str, dict]:
+def _sample_check_defs() -> dict[str, dict]:
     return {
         str(eid): {
             "id": str(eid),
             "name": "Summary Quality Check",
-            "eval_type": "regex",
+            "check_type": "regex",
             "config_json": {"pattern": r"\*\s+.{20,}", "field": "summary"},
             "failure_behaviour": "warn",
         }
@@ -82,11 +82,11 @@ class TestEnsureDict:
 class TestBuildFailureContext:
     def test_renders_current_prompt_and_failures(self) -> None:
         prompt = "You are an assistant. Answer: {{query}}"
-        eval_id = str(uuid.uuid4())
+        check_id = str(uuid.uuid4())
         results = [
             {
                 "id": str(uuid.uuid4()),
-                "eval_id": eval_id,
+                "check_id": check_id,
                 "run_id": str(uuid.uuid4()),
                 "passed": False,
                 "score": 0.0,
@@ -94,10 +94,10 @@ class TestBuildFailureContext:
             }
         ]
         defs = {
-            eval_id: {
-                "id": eval_id,
+            check_id: {
+                "id": check_id,
                 "name": "Summary Quality Check",
-                "eval_type": "regex",
+                "check_type": "regex",
                 "config_json": {"pattern": r"\*\s+.{20,}"},
                 "failure_behaviour": "warn",
             }
@@ -107,22 +107,22 @@ class TestBuildFailureContext:
 
         assert "<current_prompt>" in context
         assert prompt in context
-        assert "<failing_evals>" in context
+        assert "<failing_checks>" in context
         assert "Summary Quality Check" in context
         assert "regex" in context
-        assert json.loads(context.split("<failing_evals>\n")[1].split("\n</failing_evals>")[0])
+        assert json.loads(context.split("<failing_checks>\n")[1].split("\n</failing_checks>")[0])
 
     def test_handles_empty_results(self) -> None:
         context = _build_failure_context("prompt", [], {})
-        assert "<failing_evals>" in context
+        assert "<failing_checks>" in context
         assert "[]" in context
 
-    def test_handles_missing_eval_definitions(self) -> None:
+    def test_handles_missing_check_definitions(self) -> None:
         missing_id = str(uuid.uuid4())
         results = [
             {
                 "id": str(uuid.uuid4()),
-                "eval_id": missing_id,
+                "check_id": missing_id,
                 "passed": False,
                 "score": 0.0,
                 "detail": "fail",
@@ -131,18 +131,18 @@ class TestBuildFailureContext:
         context = _build_failure_context("prompt", results, {})
         assert "unknown" in context
 
-    def test_handles_non_dict_eval_definitions(self) -> None:
-        eval_id = str(uuid.uuid4())
+    def test_handles_non_dict_check_definitions(self) -> None:
+        check_id = str(uuid.uuid4())
         results = [
             {
                 "id": str(uuid.uuid4()),
-                "eval_id": eval_id,
+                "check_id": check_id,
                 "passed": False,
                 "score": 0.0,
                 "detail": "fail",
             }
         ]
-        defs = {eval_id: "not_a_dict"}
+        defs = {check_id: "not_a_dict"}
         context = _build_failure_context("prompt", results, defs)
         assert "unknown" in context
 
@@ -152,14 +152,14 @@ class TestBuildFailureContext:
         results = [
             {
                 "id": str(uuid.uuid4()),
-                "eval_id": passing_id,
+                "check_id": passing_id,
                 "passed": True,
                 "score": 1.0,
                 "detail": "passed",
             },
             {
                 "id": str(uuid.uuid4()),
-                "eval_id": failing_id,
+                "check_id": failing_id,
                 "passed": False,
                 "score": 0.0,
                 "detail": "failed",
@@ -169,7 +169,7 @@ class TestBuildFailureContext:
             str(eid): {
                 "id": str(eid),
                 "name": f"Check {eid}",
-                "eval_type": "regex",
+                "check_type": "regex",
                 "config_json": {},
             }
             for eid in [passing_id, failing_id]
@@ -285,11 +285,11 @@ class TestPromptOptimizer:
         args = mock_llm.await_args[0][0]
         assert isinstance(args[1], HumanMessage)
         assert "<current_prompt>\nHello {{name}}\n</current_prompt>" in args[1].content
-        assert "<failing_evals>\n[]\n</failing_evals>" in args[1].content
+        assert "<failing_checks>\n[]\n</failing_checks>" in args[1].content
 
     async def test_optimize_calls_llm_with_system_and_human_messages(self, optimizer: PromptOptimizer, mock_llm: AsyncMock) -> None:
-        results = _sample_eval_results()
-        defs = _sample_eval_defs()
+        results = _sample_check_results()
+        defs = _sample_check_defs()
 
         await optimizer.optimize("Hello {{name}}", results, defs)
 
@@ -312,8 +312,8 @@ class TestPromptOptimizer:
     async def test_optimize_returns_optimization_result(self, optimizer: PromptOptimizer) -> None:
         result = await optimizer.optimize(
             "Hello {{name}}",
-            _sample_eval_results(),
-            _sample_eval_defs(),
+            _sample_check_results(),
+            _sample_check_defs(),
         )
         assert isinstance(result, OptimizationResult)
         assert result.suggested_prompt == "You are helpful. Provide full answers. Query: {{query}}"
@@ -363,7 +363,7 @@ class TestPromptOptimizer:
             await optimizer.optimize("p", [], {})
         mock.assert_awaited_once()
 
-    async def test_optimize_handles_empty_eval_results(self) -> None:
+    async def test_optimize_handles_empty_check_results(self) -> None:
         mock = AsyncMock()
         mock.return_value = json.dumps(
             {

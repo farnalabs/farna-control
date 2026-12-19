@@ -618,7 +618,7 @@ def test_get_run_exposes_blocked_partial_summary(client: TestClient) -> None:
     the run-detail response (executed nodes + per-node publish status)."""
     summary = {
         "blocked": True,
-        "blocking_eval_name": "no-secrets",
+        "blocking_check_name": "no-secrets",
         "executed_nodes": ["node_a"],
         "nodes": [
             {
@@ -629,7 +629,7 @@ def test_get_run_exposes_blocked_partial_summary(client: TestClient) -> None:
             }
         ],
     }
-    run = _make_run(status="eval_failed", error_code="eval_blocked")
+    run = _make_run(status="check_failed", error_code="check_blocked")
     run.blocked_partial_summary = summary
 
     with (
@@ -647,7 +647,7 @@ def test_get_run_exposes_blocked_partial_summary(client: TestClient) -> None:
 def test_get_run_blocked_partial_summary_non_dict_returns_null(client: TestClient) -> None:
     """FAR-213 defensive coercion: a corrupt (non-dict) column value is surfaced
     as null, never a 500."""
-    run = _make_run(status="eval_failed", error_code="eval_blocked")
+    run = _make_run(status="check_failed", error_code="check_blocked")
     run.blocked_partial_summary = "not-a-dict"
 
     with (
@@ -1116,7 +1116,7 @@ async def test_run_detail_with_gate_derives_flag_in_one_transaction(monkeypatch:
 
 def test_run_response_populates_guardrail_summary(client: TestClient) -> None:
     """FAR-223 item 11: the guardrail_summary snapshot is surfaced on run detail."""
-    run = _make_run(status="eval_failed")
+    run = _make_run(status="check_failed")
     run.guardrail_summary_json = {
         "bound": 1,
         "evaluated": 1,
@@ -1990,7 +1990,7 @@ def test_list_runs_input_payload_none_when_absent(client: TestClient) -> None:
 def test_get_run_includes_masked_input_payload(client: TestClient) -> None:
     """The run-detail response includes the masked input_payload, matching the
     list-shape parity. Sensitive-looking keys are masked, never leaked."""
-    run = _make_run(status="eval_failed", error_code="eval_failed")
+    run = _make_run(status="check_failed", error_code="check_failed")
     run.input_payload = {"task": "fix bug", "api_key": "sk-secret"}
 
     with (
@@ -2369,7 +2369,7 @@ def test_recover_node_capacity_deferred_surfaces_500(client: TestClient) -> None
 
 
 def test_recover_node_refuses_guardrail_blocked_run(client: TestClient) -> None:
-    """A guardrail-blocked run (eval_failed / eval_blocked) must NOT be
+    """A guardrail-blocked run (check_failed / check_blocked) must NOT be
     resurrected through the generic recover endpoint — it 409s and directs the
     caller to the guardrail-override endpoint (MAJOR-1)."""
     with (
@@ -2645,7 +2645,7 @@ def test_guardrail_override_clean_input_dispatches_execute_run(client: TestClien
 
 def test_guardrail_override_node_started_run_dispatches_resume_run(client: TestClient) -> None:
     """FAR-1711 regression: when the override leaves the run resume-bound —
-    ``guardrail_override`` flips a node-STARTED eval-blocked run (durable
+    ``guardrail_override`` flips a node-STARTED check-blocked run (durable
     ``first_node_dispatched`` phase) to ``running`` — the route re-dispatches
     ``resume_run`` (checkpoint resume), NEVER ``execute_run`` (re-execution),
     per FAR-1649 ("a node-started run may only be resumed from checkpoint,
@@ -2682,7 +2682,7 @@ def test_guardrail_override_no_checkpoint_conflicts_409(client: TestClient) -> N
     """FAR-1711 (M1) fail-closed: a node-started run with no resumable
     checkpoint is refused with a DISTINCT 409 and never dispatched — routing
     it to ``resume_run`` would silently re-execute it (FAR-1649), so the run
-    is left terminal ``eval_blocked`` rather than burned. Re-calling the
+    is left terminal ``check_blocked`` rather than burned. Re-calling the
     endpoint returns the same 409 (the checkpoint never appears), so the
     remediation is a NEW run, not another override attempt."""
     with (

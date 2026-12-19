@@ -21,9 +21,9 @@ import pytest
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from farna.core.pipeline_engine import graph_cache as graph_cache_module
-from farna.core.pipeline_engine.eval_persist_order import EvalDefDTO
+from farna.core.pipeline_engine.check_persist_order import CheckDefDTO
 from farna.core.pipeline_engine.executor import (
-    _GATED_EVAL_MODES_KEY,
+    _GATED_CHECK_MODES_KEY,
     PipelineExecutor,
     compute_retry_aware_topology_hash,
 )
@@ -84,15 +84,15 @@ def _make_execute_session(snapshot: MagicMock, pipeline: MagicMock) -> AsyncMock
     snapshot_result = MagicMock()
     snapshot_result.scalar_one.return_value = snapshot
 
-    eval_result = MagicMock()
+    check_result = MagicMock()
     scalars_mock = MagicMock()
     scalars_mock.all.return_value = []
-    eval_result.scalars.return_value = scalars_mock
+    check_result.scalars.return_value = scalars_mock
 
     count_result = MagicMock()
     count_result.scalar.return_value = 0
 
-    execute_results = iter([pipeline_result, snapshot_result, eval_result, count_result])
+    execute_results = iter([pipeline_result, snapshot_result, check_result, count_result])
 
     async def _execute(*_args: Any, **_kwargs: Any) -> Any:
         try:
@@ -118,7 +118,7 @@ def _make_resume_session(
     snapshot: MagicMock,
     pipeline: MagicMock,
     *,
-    eval_rows: list[Any] | None = None,
+    check_rows: list[Any] | None = None,
     stamp_configs: list[Any] | None = None,
 ) -> AsyncMock:
     """Session mock whose execute() order matches resume()'s query sequence."""
@@ -131,15 +131,15 @@ def _make_resume_session(
     graph_json_result = MagicMock()
     graph_json_result.scalar_one_or_none.return_value = snapshot.graph_json
 
-    eval_result = MagicMock()
+    check_result = MagicMock()
     scalars_mock = MagicMock()
-    scalars_mock.all.return_value = list(eval_rows or [])
-    eval_result.scalars.return_value = scalars_mock
-    # _load_eval_defs_for_pipeline reads the join rows via Result.all().
-    eval_result.all.return_value = list(eval_rows or [])
+    scalars_mock.all.return_value = list(check_rows or [])
+    check_result.scalars.return_value = scalars_mock
+    # _load_check_defs_for_pipeline reads the join rows via Result.all().
+    check_result.all.return_value = list(check_rows or [])
 
     # FAR-939 M4: the fire-time evaluation-mode stamp read (one
-    # gate_config_json select per fired claim) sits between the eval load and
+    # gate_config_json select per fired claim) sits between the check load and
     # the second session block.
     claim_stamp_result = MagicMock()
     claim_stamp_result.scalars.return_value = list(stamp_configs or [])
@@ -148,9 +148,9 @@ def _make_resume_session(
     count_result.scalar.return_value = 0
 
     # True resume() query order: sandbox-capacity graph_json probe, snapshot
-    # select, eval-definitions load, claim evaluation-mode stamp read (first
+    # select, check-definitions load, claim evaluation-mode stamp read (first
     # session block), THEN the pipeline select (second session block).
-    execute_results = iter([graph_json_result, snapshot_result, eval_result, claim_stamp_result, pipeline_result, count_result])
+    execute_results = iter([graph_json_result, snapshot_result, check_result, claim_stamp_result, pipeline_result, count_result])
 
     async def _execute(*_args: Any, **_kwargs: Any) -> Any:
         try:
@@ -393,15 +393,15 @@ def _mode_dto(
     mode: str | None,
     governed: bool = True,
     gate_id: uuid.UUID | None = None,
-    eval_id: uuid.UUID | None = None,
-) -> EvalDefDTO:
-    return EvalDefDTO(
-        id=eval_id or uuid.uuid4(),
+    check_id: uuid.UUID | None = None,
+) -> CheckDefDTO:
+    return CheckDefDTO(
+        id=check_id or uuid.uuid4(),
         org_id=uuid.uuid4(),
         pipeline_id=uuid.uuid4(),
         node_id=node_id,
         name="mode-dto",
-        eval_type="regex",
+        check_type="regex",
         config={},
         failure_behaviour="block",
         policy_gate_id=(gate_id or uuid.uuid4()) if governed else None,
@@ -411,9 +411,9 @@ def _mode_dto(
     )
 
 
-def test_frozen_capture_records_only_governed_evals_of_the_fired_source() -> None:
-    """The fire-time stamp carries the source node's GOVERNED evals and their
-    modes (§3.3 run-frozen) — ungoverned evals have no mode to freeze."""
+def test_frozen_capture_records_only_governed_checks_of_the_fired_source() -> None:
+    """The fire-time stamp carries the source node's GOVERNED checks and their
+    modes (§3.3 run-frozen) — ungoverned checks have no mode to freeze."""
     node = str(uuid.uuid4())
     target = str(uuid.uuid4())
     human_dto = _mode_dto(node, mode="human")
@@ -421,16 +421,16 @@ def test_frozen_capture_records_only_governed_evals_of_the_fired_source() -> Non
     ungoverned = _mode_dto(node, mode=None, governed=False)
     by_node = {node: [human_dto, automatic_dto, ungoverned]}
 
-    frozen = PipelineExecutor._frozen_gated_eval_modes(by_node, f"hitl_review_{node}_{target}")
+    frozen = PipelineExecutor._frozen_gated_check_modes(by_node, f"hitl_review_{node}_{target}")
 
     assert frozen == [
         {
-            "eval_id": str(human_dto.id),
+            "check_id": str(human_dto.id),
             "policy_gate_id": str(human_dto.policy_gate_id),
             "evaluation_mode": "human",
         },
         {
-            "eval_id": str(automatic_dto.id),
+            "check_id": str(automatic_dto.id),
             "policy_gate_id": str(automatic_dto.policy_gate_id),
             "evaluation_mode": "automatic",
         },
@@ -441,8 +441,8 @@ def test_frozen_capture_is_empty_for_an_unparseable_gate_id() -> None:
     """Manual-node ids (and anything else that is not
     ``hitl_review_<source>_<target>``) have no claim row to stamp."""
     node = str(uuid.uuid4())
-    assert not PipelineExecutor._frozen_gated_eval_modes({node: [_mode_dto(node, mode="human")]}, "manual_step_1")
-    assert not PipelineExecutor._frozen_gated_eval_modes(None, f"hitl_review_{node}_{uuid.uuid4()!s}")
+    assert not PipelineExecutor._frozen_gated_check_modes({node: [_mode_dto(node, mode="human")]}, "manual_step_1")
+    assert not PipelineExecutor._frozen_gated_check_modes(None, f"hitl_review_{node}_{uuid.uuid4()!s}")
 
 
 def test_overlay_restores_the_run_start_mode_after_a_mid_run_flip() -> None:
@@ -455,13 +455,13 @@ def test_overlay_restores_the_run_start_mode_after_a_mid_run_flip() -> None:
     by_node = {node: [live_dto]}
     stamp = [
         {
-            "eval_id": str(live_dto.id),
+            "check_id": str(live_dto.id),
             "policy_gate_id": str(live_dto.policy_gate_id),
             "evaluation_mode": "human",
         }
     ]
 
-    applied = PipelineExecutor._overlay_frozen_gated_eval_modes(by_node, [{_GATED_EVAL_MODES_KEY: stamp}])
+    applied = PipelineExecutor._overlay_frozen_gated_check_modes(by_node, [{_GATED_CHECK_MODES_KEY: stamp}])
 
     assert applied == 1
     assert live_dto.policy_gate_evaluation_mode == "human"
@@ -475,16 +475,16 @@ def test_overlay_restores_automatic_when_the_flip_went_the_other_way() -> None:
     live_dto = _mode_dto(node, mode="human")
     by_node = {node: [live_dto]}
     config = {
-        _GATED_EVAL_MODES_KEY: [
+        _GATED_CHECK_MODES_KEY: [
             {
-                "eval_id": str(live_dto.id),
+                "check_id": str(live_dto.id),
                 "policy_gate_id": str(live_dto.policy_gate_id),
                 "evaluation_mode": "automatic",
             }
         ]
     }
 
-    applied = PipelineExecutor._overlay_frozen_gated_eval_modes(by_node, [config])
+    applied = PipelineExecutor._overlay_frozen_gated_check_modes(by_node, [config])
 
     assert applied == 1
     assert live_dto.policy_gate_evaluation_mode == "automatic"
@@ -500,16 +500,16 @@ def test_overlay_skips_when_the_governing_gate_changed() -> None:
     assert replaced_gate_id != live_dto.policy_gate_id
     by_node = {node: [live_dto]}
     config = {
-        _GATED_EVAL_MODES_KEY: [
+        _GATED_CHECK_MODES_KEY: [
             {
-                "eval_id": str(live_dto.id),
+                "check_id": str(live_dto.id),
                 "policy_gate_id": str(replaced_gate_id),
                 "evaluation_mode": "automatic",
             }
         ]
     }
 
-    applied = PipelineExecutor._overlay_frozen_gated_eval_modes(by_node, [config])
+    applied = PipelineExecutor._overlay_frozen_gated_check_modes(by_node, [config])
 
     assert applied == 0
     assert live_dto.policy_gate_evaluation_mode == "human"
@@ -522,16 +522,16 @@ def test_overlay_is_a_noop_without_a_stamp() -> None:
     live_dto = _mode_dto(node, mode="human")
     by_node = {node: [live_dto]}
 
-    assert PipelineExecutor._overlay_frozen_gated_eval_modes(by_node, None) == 0
-    assert PipelineExecutor._overlay_frozen_gated_eval_modes(by_node, [None]) == 0
-    assert PipelineExecutor._overlay_frozen_gated_eval_modes(by_node, [{}]) == 0
+    assert PipelineExecutor._overlay_frozen_gated_check_modes(by_node, None) == 0
+    assert PipelineExecutor._overlay_frozen_gated_check_modes(by_node, [None]) == 0
+    assert PipelineExecutor._overlay_frozen_gated_check_modes(by_node, [{}]) == 0
     assert live_dto.policy_gate_evaluation_mode == "human"
 
 
 def test_overlay_skips_malformed_and_unmatched_stamp_entries() -> None:
     """Every defensive arm of the M4 overlay: a non-dict entry, an entry
-    with no ``eval_id``, an entry with an out-of-vocabulary mode, an entry
-    whose eval is no longer in the universe, and an entry whose eval lost its
+    with no ``check_id``, an entry with an out-of-vocabulary mode, an entry
+    whose check is no longer in the universe, and an entry whose check lost its
     governing gate are ALL skipped. Only a well-formed entry naming the SAME
     governing gate is applied — so ``applied`` stays 0 and no mode moves."""
     node = str(uuid.uuid4())
@@ -539,16 +539,16 @@ def test_overlay_skips_malformed_and_unmatched_stamp_entries() -> None:
     ungoverned_dto = _mode_dto(node, mode="human", governed=False)
     by_node = {node: [live_dto, ungoverned_dto]}
     config = {
-        _GATED_EVAL_MODES_KEY: [
+        _GATED_CHECK_MODES_KEY: [
             "not-a-dict",
-            {"eval_id": "", "evaluation_mode": "human"},
-            {"eval_id": str(live_dto.id), "evaluation_mode": "maybe"},
-            {"eval_id": str(uuid.uuid4()), "evaluation_mode": "human"},
-            {"eval_id": str(ungoverned_dto.id), "evaluation_mode": "human"},
+            {"check_id": "", "evaluation_mode": "human"},
+            {"check_id": str(live_dto.id), "evaluation_mode": "maybe"},
+            {"check_id": str(uuid.uuid4()), "evaluation_mode": "human"},
+            {"check_id": str(ungoverned_dto.id), "evaluation_mode": "human"},
         ]
     }
 
-    applied = PipelineExecutor._overlay_frozen_gated_eval_modes(by_node, [config])
+    applied = PipelineExecutor._overlay_frozen_gated_check_modes(by_node, [config])
 
     assert applied == 0
     assert live_dto.policy_gate_evaluation_mode == "human"
@@ -569,20 +569,20 @@ async def test_resume_reapplies_the_fire_time_mode_and_logs_it(
     pipeline = _make_pipeline(dict(_RETRY_POLICY))
     registry = _mock_registry()
 
-    eval_id = uuid.uuid4()
+    check_id = uuid.uuid4()
     gate_id = uuid.uuid4()
-    eval_row = MagicMock()
-    eval_row.id = eval_id
-    # A node the mocked stream never completes — post-node evals stay out of
+    check_row = MagicMock()
+    check_row.id = check_id
+    # A node the mocked stream never completes — post-node checks stay out of
     # this test's path (the compile is mocked; only the DTO universe matters).
-    eval_row.node_id = "node-z"
-    eval_row.pipeline_id = run.pipeline_id
-    eval_row.name = "human-gate-eval"
-    eval_row.eval_type = "regex"
-    eval_row.config_json = {}
-    eval_row.pass_threshold = None
-    eval_row.suite_id = None
-    eval_row.version = 1
+    check_row.node_id = "node-z"
+    check_row.pipeline_id = run.pipeline_id
+    check_row.name = "human-gate-check"
+    check_row.check_type = "regex"
+    check_row.config_json = {}
+    check_row.pass_threshold = None
+    check_row.suite_id = None
+    check_row.version = 1
     gate = MagicMock()
     gate.id = gate_id
     gate.enabled = True
@@ -592,7 +592,7 @@ async def test_resume_reapplies_the_fire_time_mode_and_logs_it(
     gate.evaluation_mode = "automatic"  # the mid-run flip
     stamp = [
         {
-            "eval_id": str(eval_id),
+            "check_id": str(check_id),
             "policy_gate_id": str(gate_id),
             "evaluation_mode": "human",
         }
@@ -610,8 +610,8 @@ async def test_resume_reapplies_the_fire_time_mode_and_logs_it(
     session = _make_resume_session(
         snapshot,
         pipeline,
-        eval_rows=[(eval_row, gate)],
-        stamp_configs=[{_GATED_EVAL_MODES_KEY: stamp}],
+        check_rows=[(check_row, gate)],
+        stamp_configs=[{_GATED_CHECK_MODES_KEY: stamp}],
     )
     checkpointer_mock = MagicMock()
     checkpointer_mock.__aenter__ = AsyncMock(return_value=checkpointer_mock)
@@ -641,11 +641,11 @@ async def test_resume_reapplies_the_fire_time_mode_and_logs_it(
         executor._checkpointer_conn_string = "sqlite:///test.db"
         await executor.resume(run_id=run.id, org_id=uuid.uuid4(), resume_data={"action": "approved"})
 
-    reapplied = [r for r in caplog.records if r.getMessage() == "eval_defs.frozen_modes_reapplied"]
+    reapplied = [r for r in caplog.records if r.getMessage() == "check_defs.frozen_modes_reapplied"]
     assert len(reapplied) == 1
     assert reapplied[0].entries == 1
 
-    frozen_dto = rs_builds[0]["eval_definitions_by_node"]["node-z"][0]
-    assert frozen_dto.id == eval_id
+    frozen_dto = rs_builds[0]["check_definitions_by_node"]["node-z"][0]
+    assert frozen_dto.id == check_id
     assert frozen_dto.policy_gate_id == gate_id
     assert frozen_dto.policy_gate_evaluation_mode == "human"

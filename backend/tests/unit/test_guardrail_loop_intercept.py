@@ -16,7 +16,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from farna.core.eval_engine import EvalDefinition, EvalEngine, EvalResult, EvalType
+from farna.core.check_engine import CheckDefinition, CheckEngine, CheckResult, CheckType
 from farna.core.guardrails import FieldRedactionMode, FieldRedactionPolicy
 from farna.core.guardrails import loop_intercept as li
 from farna.core.guardrails.loop_intercept import (
@@ -45,7 +45,7 @@ def _guardrail(
     field: str = "args.url",
     pattern: str = r"ghp_[A-Za-z0-9]{20,}",
     redaction: list | None = None,
-) -> EvalDefinition:
+) -> CheckDefinition:
     config: dict = {
         "action": action,
         "interception_point": "input",
@@ -55,11 +55,11 @@ def _guardrail(
     }
     if redaction is not None:
         config["redaction"] = redaction
-    return EvalDefinition(
+    return CheckDefinition(
         id=uuid.uuid4(),
         org_id=_ORG_ID,
         name=name,
-        eval_type=EvalType.GUARDRAIL,
+        check_type=CheckType.GUARDRAIL,
         config=config,
         failure_behaviour="warn",
     )
@@ -194,7 +194,7 @@ def test_serialize_tool_event_non_dict_args():
 
 async def test_block_before_refuses_call():
     cfg = _cfg()
-    outcome, audit = await run_loop_interception(EvalEngine(), [_guardrail(name="block-token")], _event(), config=cfg)
+    outcome, audit = await run_loop_interception(CheckEngine(), [_guardrail(name="block-token")], _event(), config=cfg)
     assert outcome.action == "block"
     assert outcome.blocked is True
     assert outcome.guardrail_name == "block-token"
@@ -204,7 +204,7 @@ async def test_block_before_refuses_call():
 
 async def test_block_before_with_block_on_guardrail_false_records_not_refuses():
     cfg = _cfg(block_on_guardrail=False)
-    outcome, audit = await run_loop_interception(EvalEngine(), [_guardrail(name="block-token")], _event(), config=cfg)
+    outcome, audit = await run_loop_interception(CheckEngine(), [_guardrail(name="block-token")], _event(), config=cfg)
     assert outcome.action == "block"
     assert outcome.blocked is False
     assert audit
@@ -215,7 +215,7 @@ async def test_muted_block_records_evidence_without_enforcing():
     cfg = _cfg()
     definition = _guardrail(name="muted-block")
     definition.is_muted = True
-    outcome, audit = await run_loop_interception(EvalEngine(), [definition], _event(), config=cfg)
+    outcome, audit = await run_loop_interception(CheckEngine(), [definition], _event(), config=cfg)
     assert outcome.action == "pass"
     assert outcome.blocked is False
     assert [record.event_type for record in audit] == ["guardrail.loop_detected"]
@@ -225,7 +225,7 @@ async def test_muted_block_records_evidence_without_enforcing():
 async def test_block_after_records_not_refuses():
     cfg = _cfg()
     event = _event(direction="after", summary=f"pushed with {_SECRET}")
-    outcome, audit = await run_loop_interception(EvalEngine(), [_guardrail(name="block-token", field="args.url")], event, config=cfg)
+    outcome, audit = await run_loop_interception(CheckEngine(), [_guardrail(name="block-token", field="args.url")], event, config=cfg)
     assert outcome.action == "block"
     assert outcome.blocked is False
     assert audit[0].event_type == "guardrail.loop_blocked"
@@ -233,7 +233,7 @@ async def test_block_after_records_not_refuses():
 
 async def test_warn_records_and_proceeds():
     cfg = _cfg()
-    outcome, audit = await run_loop_interception(EvalEngine(), [_guardrail(name="warn-token", action="warn")], _event(), config=cfg)
+    outcome, audit = await run_loop_interception(CheckEngine(), [_guardrail(name="warn-token", action="warn")], _event(), config=cfg)
     assert outcome.action == "warn"
     assert outcome.blocked is False
     assert audit[0].event_type == "guardrail.loop_warned"
@@ -246,7 +246,7 @@ async def test_redact_masks_args_before_execution():
     cfg = _cfg()
     policy = FieldRedactionPolicy(path="args.url", mode=FieldRedactionMode.TRANSFORM)
     gr = _guardrail(name="redact-url", action="redact", redaction=[policy.model_dump()])
-    outcome, audit = await run_loop_interception(EvalEngine(), [gr], _event(), config=cfg)
+    outcome, audit = await run_loop_interception(CheckEngine(), [gr], _event(), config=cfg)
     assert outcome.action == "redact"
     assert outcome.masked_args is not None
     assert outcome.masked_args["url"] != _SECRET
@@ -259,7 +259,7 @@ async def test_redact_guardrail_with_no_valid_policy_passes():
     contributes nothing and the call passes (no redaction applied)."""
     cfg = _cfg()
     gr = _guardrail(name="bad-redact", action="redact", redaction=[])
-    outcome, audit = await run_loop_interception(EvalEngine(), [gr], _event(), config=cfg)
+    outcome, audit = await run_loop_interception(CheckEngine(), [gr], _event(), config=cfg)
     assert outcome.action == "pass"
     assert audit == []
 
@@ -269,7 +269,7 @@ async def test_redact_policy_that_does_not_match_passes():
     cfg = _cfg()
     policy = FieldRedactionPolicy(path="args.missing", mode=FieldRedactionMode.TRANSFORM)
     gr = _guardrail(name="redact-miss", action="redact", redaction=[policy.model_dump()])
-    outcome, audit = await run_loop_interception(EvalEngine(), [gr], _event(), config=cfg)
+    outcome, audit = await run_loop_interception(CheckEngine(), [gr], _event(), config=cfg)
     assert outcome.action == "pass"
     assert audit == []
 
@@ -278,7 +278,7 @@ async def test_block_mode_redaction_policy_blocks_before():
     cfg = _cfg()
     policy = FieldRedactionPolicy(path="args.url", mode=FieldRedactionMode.BLOCK)
     gr = _guardrail(name="redact-block", action="redact", redaction=[policy.model_dump()])
-    outcome, audit = await run_loop_interception(EvalEngine(), [gr], _event(), config=cfg)
+    outcome, audit = await run_loop_interception(CheckEngine(), [gr], _event(), config=cfg)
     assert outcome.action == "block"
     assert outcome.blocked is True
     assert audit[0].event_type == "guardrail.loop_blocked"
@@ -289,7 +289,7 @@ async def test_block_mode_redaction_policy_blocks_before():
 async def test_non_intercepted_tool_passes_without_evaluation():
     cfg = LoopInterceptConfig()
     event = _event(tool_name="git status")
-    outcome, audit = await run_loop_interception(EvalEngine(), [_guardrail()], event, config=cfg)
+    outcome, audit = await run_loop_interception(CheckEngine(), [_guardrail()], event, config=cfg)
     assert outcome.action == "pass"
     assert outcome.blocked is False
     assert audit == []
@@ -297,21 +297,21 @@ async def test_non_intercepted_tool_passes_without_evaluation():
 
 async def test_zero_guardrails_passes():
     cfg = LoopInterceptConfig()
-    outcome, audit = await run_loop_interception(EvalEngine(), [], _event(), config=cfg)
+    outcome, audit = await run_loop_interception(CheckEngine(), [], _event(), config=cfg)
     assert outcome.action == "pass"
     assert audit == []
 
 
 async def test_disabled_config_passes():
     cfg = LoopInterceptConfig(enabled=False)
-    outcome, _ = await run_loop_interception(EvalEngine(), [_guardrail()], _event(), config=cfg)
+    outcome, _ = await run_loop_interception(CheckEngine(), [_guardrail()], _event(), config=cfg)
     assert outcome.action == "pass"
 
 
 async def test_result_interception_skipped_when_disabled():
     cfg = LoopInterceptConfig(intercept_tool_results=False)
     event = _event(direction="after", summary=f"contains {_SECRET}")
-    outcome, audit = await run_loop_interception(EvalEngine(), [_guardrail(field="result_summary")], event, config=cfg)
+    outcome, audit = await run_loop_interception(CheckEngine(), [_guardrail(field="result_summary")], event, config=cfg)
     assert outcome.action == "pass"
     assert audit == []
 
@@ -323,13 +323,13 @@ async def test_result_interception_skipped_when_disabled():
 
 def _slow_detection(_engine, _payload, _def):
     time.sleep(0.5)
-    return EvalResult(run_id=uuid.uuid4(), node_id="n1", eval_id=_def.id, passed=False, score=0.0, detail="slow")
+    return CheckResult(run_id=uuid.uuid4(), node_id="n1", check_id=_def.id, passed=False, score=0.0, detail="slow")
 
 
 async def test_latency_budget_timeout_allows_call_and_audits(monkeypatch):
     monkeypatch.setattr(li, "_detect_one", _slow_detection)
     cfg = LoopInterceptConfig(latency_budget_ms=50)
-    outcome, audit = await run_loop_interception(EvalEngine(), [_guardrail()], _event(), config=cfg)
+    outcome, audit = await run_loop_interception(CheckEngine(), [_guardrail()], _event(), config=cfg)
     assert outcome.action == "pass"
     assert outcome.blocked is False
     assert outcome.bridge_failed is True
@@ -345,7 +345,7 @@ def _exploding_detection(_engine, _payload, _def):
 async def test_detection_mechanism_error_fails_open(monkeypatch):
     monkeypatch.setattr(li, "_detect_one", _exploding_detection)
     cfg = LoopInterceptConfig()
-    outcome, audit = await run_loop_interception(EvalEngine(), [_guardrail()], _event(), config=cfg)
+    outcome, audit = await run_loop_interception(CheckEngine(), [_guardrail()], _event(), config=cfg)
     assert outcome.action == "pass"
     assert outcome.bridge_failed is True
     assert outcome.reason
@@ -362,7 +362,7 @@ async def test_detection_mechanism_error_fails_open(monkeypatch):
 
 async def test_audit_payloads_never_carry_raw_values():
     cfg = _cfg()
-    outcome, audit = await run_loop_interception(EvalEngine(), [_guardrail(name="block-token")], _event(), config=cfg)
+    outcome, audit = await run_loop_interception(CheckEngine(), [_guardrail(name="block-token")], _event(), config=cfg)
     assert outcome.action == "block"
     for record in audit:
         serialized = json.dumps(record.payload)
@@ -380,7 +380,7 @@ async def test_redact_audit_payload_summary_only():
     cfg = _cfg()
     policy = FieldRedactionPolicy(path="args.url", mode=FieldRedactionMode.TRANSFORM)
     gr = _guardrail(name="redact-url", action="redact", redaction=[policy.model_dump()])
-    _, audit = await run_loop_interception(EvalEngine(), [gr], _event(), config=cfg)
+    _, audit = await run_loop_interception(CheckEngine(), [gr], _event(), config=cfg)
     serialized = json.dumps(audit[0].payload)
     assert _SECRET not in serialized
     assert audit[0].payload["actor"] == "system"
@@ -395,7 +395,7 @@ async def test_redact_audit_payload_summary_only():
 
 async def test_callback_server_block_round_trip():
     server = li.LoopInterceptCallbackServer(
-        EvalEngine(),
+        CheckEngine(),
         [_guardrail(name="block-token")],
         _cfg(),
     )
@@ -419,7 +419,7 @@ async def test_callback_server_redact_round_trip():
     policy = FieldRedactionPolicy(path="args.url", mode=FieldRedactionMode.TRANSFORM)
     gr = _guardrail(name="redact-url", action="redact", redaction=[policy.model_dump()])
     server = li.LoopInterceptCallbackServer(
-        EvalEngine(),
+        CheckEngine(),
         [gr],
         _cfg(),
     )
@@ -446,7 +446,7 @@ async def test_callback_server_invokes_audit_sink():
         records.extend(batch)
 
     server = li.LoopInterceptCallbackServer(
-        EvalEngine(),
+        CheckEngine(),
         [_guardrail(name="block-token")],
         _cfg(),
         audit_sink=_sink,
@@ -492,7 +492,7 @@ def test_bridge_client_source_reads_sandbox_script():
 
 async def test_callback_server_returns_pass_for_unknown_path():
     server = li.LoopInterceptCallbackServer(
-        EvalEngine(),
+        CheckEngine(),
         [_guardrail()],
         LoopInterceptConfig(),
     )
@@ -1004,21 +1004,21 @@ def test_redaction_policies_skips_non_redact():
 async def test_evaluate_event_cancelled_error_propagates():
     """CancelledError must propagate (not swallowed)."""
 
-    async def _cancelled(engine, payload, eval_def, timeout_seconds):
+    async def _cancelled(engine, payload, check_def, timeout_seconds):
         raise asyncio.CancelledError
 
     with patch.object(li, "_detect_one_bounded", _cancelled), pytest.raises(asyncio.CancelledError):
-        await li._evaluate_event(EvalEngine(), [_guardrail()], {}, 1.0)
+        await li._evaluate_event(CheckEngine(), [_guardrail()], {}, 1.0)
 
 
 async def test_evaluate_event_generic_exception_returns_error():
     """A generic detection error returns mechanism_error."""
 
-    async def _boom(engine, payload, eval_def, timeout_seconds):
+    async def _boom(engine, payload, check_def, timeout_seconds):
         raise RuntimeError("det failed")
 
     with patch.object(li, "_detect_one_bounded", _boom):
-        fired, err = await li._evaluate_event(EvalEngine(), [_guardrail()], {}, 1.0)
+        fired, err = await li._evaluate_event(CheckEngine(), [_guardrail()], {}, 1.0)
     assert fired == []
     assert err is not None
     assert "RuntimeError" in err
@@ -1034,7 +1034,7 @@ async def test_pass_when_no_guardrail_fires():
     # Use a guardrail that won't match the event
     gr = _guardrail(name="non-match", pattern=r"zzz_nomatch")
     cfg = _cfg()
-    outcome, audit = await run_loop_interception(EvalEngine(), [gr], _event(), config=cfg)
+    outcome, audit = await run_loop_interception(CheckEngine(), [gr], _event(), config=cfg)
     assert outcome.action == "pass"
     assert audit == []
 
@@ -1046,7 +1046,7 @@ async def test_pass_when_no_guardrail_fires():
 
 def test_port_returns_none_before_start():
     """port property returns None when server hasn't started."""
-    server = li.LoopInterceptCallbackServer(EvalEngine(), [], LoopInterceptConfig())
+    server = li.LoopInterceptCallbackServer(CheckEngine(), [], LoopInterceptConfig())
     assert server.port is None
 
 
@@ -1057,7 +1057,7 @@ def test_port_returns_none_before_start():
 
 async def test_close_without_start_is_noop():
     """close() is idempotent when server was never started."""
-    server = li.LoopInterceptCallbackServer(EvalEngine(), [], LoopInterceptConfig())
+    server = li.LoopInterceptCallbackServer(CheckEngine(), [], LoopInterceptConfig())
     await server.close()
     assert server._server is None
 
@@ -1069,7 +1069,7 @@ async def test_close_without_start_is_noop():
 
 def test_spawn_audit_returns_when_no_loop():
     """_spawn_audit silently returns when the server has no event loop."""
-    server = li.LoopInterceptCallbackServer(EvalEngine(), [], LoopInterceptConfig())
+    server = li.LoopInterceptCallbackServer(CheckEngine(), [], LoopInterceptConfig())
     server.loop = None
     server._spawn_audit([li.LoopInterceptAuditRecord("test", {})])
     # No task was created because loop is None
@@ -1083,7 +1083,7 @@ def test_spawn_audit_returns_when_no_loop():
 
 async def test_run_audit_raises_when_no_sink():
     """_run_audit raises RuntimeError when audit_sink is None."""
-    server = li.LoopInterceptCallbackServer(EvalEngine(), [], LoopInterceptConfig())
+    server = li.LoopInterceptCallbackServer(CheckEngine(), [], LoopInterceptConfig())
     with patch("farna.core.guardrails.loop_intercept._log") as mock_log:
         await server._run_audit([li.LoopInterceptAuditRecord("test", {})])
     # Should log the exception
@@ -1096,7 +1096,7 @@ async def test_run_audit_catches_sink_exception():
     async def _failing_sink(records):
         raise RuntimeError("sink failed")
 
-    server = li.LoopInterceptCallbackServer(EvalEngine(), [], LoopInterceptConfig(), audit_sink=_failing_sink)
+    server = li.LoopInterceptCallbackServer(CheckEngine(), [], LoopInterceptConfig(), audit_sink=_failing_sink)
     with patch("farna.core.guardrails.loop_intercept._log") as mock_log:
         await server._run_audit([li.LoopInterceptAuditRecord("test", {})])
     mock_log.exception.assert_called()
