@@ -60,7 +60,10 @@ import type {
  * schema does not declare, and the editor must keep tolerating them, so the
  * fixture keeps an open tail.
  */
-type HitlConfigFixture = Partial<HitlReviewConfigWire> & { [extra: string]: unknown }
+type HitlConfigFixture = Omit<Partial<HitlReviewConfigWire>, 'check_condition'> & {
+  check_condition?: Partial<NonNullable<HitlReviewConfigWire['check_condition']>>
+  [extra: string]: unknown
+}
 
 /**
  * A raw graph node as a spec seeds it: wider than the generated wire schema,
