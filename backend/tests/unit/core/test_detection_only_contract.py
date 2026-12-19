@@ -180,6 +180,12 @@ def test_negated_disclaimers_are_accepted(summary: str) -> None:
         "The hook is a security control",
         "Rules stop credential leaks",
         "The pre-commit hook guarantees compliance",
+        "Hooks protect your secrets",
+        "Projected rules secure the repository",
+        "The hook guards credential files",
+        "Rules disallow unsafe commands",
+        "The hook does not log but prevents secret commits",
+        "This is not detected but blocks credential leaks",
     ],
 )
 def test_find_prevention_claims_flags_affirmative_claims(text: str) -> None:

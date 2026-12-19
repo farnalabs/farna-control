@@ -20,7 +20,7 @@ unit-tests:
 bdd: []
 depends-on:
   - feat-core-provenance
-status: covered
+status: partial
 ---
 
 # Detection-Only Hook and Projected-Rule Outputs
@@ -68,6 +68,9 @@ section labelled Detection only and Reported.
       empty, unavailable and retry states, and its rendered copy makes no
       prevention claim
       <!-- behaviour: detection-only-07 | tests: frontend/src/__tests__/RunDetectionOnlyOutputs.spec.ts::renders every recorded output with detection-only labels and reported provenance, frontend/src/__tests__/RunDetectionOnlyOutputs.spec.ts::shows an empty state when no hook or projected rule outputs were recorded, frontend/src/__tests__/RunDetectionOnlyOutputs.spec.ts::renders an unavailable state when the fetch fails and recovers on retry, frontend/src/__tests__/RunDetectionOnlyOutputs.spec.ts::renders an unknown source kind as the translated unknown label -->
+- [ ] Hook and rule-projection outputs are recorded automatically from the live
+      in-harness hook or rule-projection runtime path
+      <!-- behaviour: detection-only-08 | tests: -->
 
 ## Known Gaps
 
@@ -76,7 +79,8 @@ section labelled Detection only and Reported.
   evidence check and run-detail rendering.
 - No in-harness hook or rule projector is wired into the sandbox execution path
   by this entry; the recording seam and its consumers are ready for the
-  binding tickets.
+  binding tickets. Until that runtime path lands, the recording functions have
+  no live caller and the entry stays partial.
 
 ## QA History
 

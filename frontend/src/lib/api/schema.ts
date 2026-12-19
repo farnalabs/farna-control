@@ -5656,8 +5656,7 @@ export interface paths {
          *     The run is resolved through the shared org-scoped run loader (RFC team
          *     boundary included), so a missing or out-of-scope run answers 404 and never
          *     an empty list. Every item carries reported provenance naming its author
-         *     and the canonical detection-only label; nothing on this surface is
-         *     prevention.
+         *     and the canonical detection-only label. This surface is not prevention.
          */
         get: operations["list_detection_only_outputs_endpoint_api_v1_runs__run_id__detection_only_outputs_get"];
         put?: never;

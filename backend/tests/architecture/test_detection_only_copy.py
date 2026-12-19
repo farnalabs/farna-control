@@ -9,6 +9,7 @@ proves the scanner catches a mutated copy surface.
 
 from __future__ import annotations
 
+import ast
 import re
 from pathlib import Path
 
@@ -25,6 +26,9 @@ LOCALE_PATH = REPO_ROOT / "frontend" / "src" / "locales" / "en-US.js"
 LOCALE_BLOCK_NAME = "RunDetectionOnlyOutputs"
 DETECTION_ONLY_DOC = REPO_ROOT / "docs" / "product-map" / "core" / "detection-only.md"
 SUMMARY_HEADING = "## Behaviors"
+ARCHITECTURE_DOC = REPO_ROOT / "docs" / "architecture.md"
+ARCHITECTURE_HEADING = "### Detection-only hooks and projected rules"
+ROUTE_PATH = REPO_ROOT / "backend" / "src" / "farna" / "api" / "routes" / "detection_only.py"
 
 
 def _locale_block() -> str:
@@ -62,6 +66,25 @@ def _doc_summary_copy() -> str:
     return text.split(SUMMARY_HEADING, 1)[0]
 
 
+def _docstrings(path: Path) -> str:
+    """Return every module/class/function docstring in a Python source file."""
+    tree = ast.parse(path.read_text(encoding="utf-8"))
+    parts: list[str] = []
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.Module, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)):
+            doc = ast.get_docstring(node)
+            if doc:
+                parts.append(doc)
+    return "\n".join(parts)
+
+
+def _architecture_section_copy() -> str:
+    text = ARCHITECTURE_DOC.read_text(encoding="utf-8")
+    start = text.index(ARCHITECTURE_HEADING)
+    end = text.find("\n### ", start + len(ARCHITECTURE_HEADING))
+    return text[start:] if end == -1 else text[start:end]
+
+
 def _api_copy_strings() -> tuple[str, ...]:
     disclosure_field = DetectionOnlyOutputsResponse.model_fields["disclosure"].default
     item_label = DetectionOnlyOutputItem.model_fields["label"].default
@@ -78,6 +101,8 @@ def test_detection_only_surface_copy_carries_no_prevention_claim() -> None:
     surfaces = {
         "locale:RunDetectionOnlyOutputs": _locale_block(),
         "docs/product-map/core/detection-only.md summary": _doc_summary_copy(),
+        "docs/architecture.md detection-only section": _architecture_section_copy(),
+        "appearance:api-route docstrings": _docstrings(ROUTE_PATH),
         **{f"api-copy:{index}": value for index, value in enumerate(_api_copy_strings())},
     }
     offenders: list[str] = []
@@ -111,5 +136,7 @@ def test_prevention_claim_detector_flags_a_mutated_copy_surface() -> None:
     assert find_prevention_claims(mutated_interface)
     mutated_doc = _doc_summary_copy() + "\nProjected rules block dangerous commands."
     assert find_prevention_claims(mutated_doc)
+    mutated_route = _docstrings(ROUTE_PATH) + "\nThis endpoint protects the repository from hooks."
+    assert find_prevention_claims(mutated_route)
     assert re.search(r"prevent", mutated_doc) is not None
     assert not find_prevention_claims("Detection-only reported data; not prevention.")

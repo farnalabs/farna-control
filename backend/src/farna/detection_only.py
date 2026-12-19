@@ -2,9 +2,9 @@
 
 In the Beta reference stack, in-harness hooks and projected rule files
 (``AGENTS.md``, ``SYSTEM.md``, rules and skills) are detection or reported data
-only. They are never sold, audited or tested as prevention. The enforced floor
-is the out-of-process sandbox and the thin policy enforcement point, not an
-in-harness hook or a projected rule file.
+only. They are not prevention and are never sold, audited or tested as such. The
+out-of-process sandbox is the separate floor, not an in-harness hook or a
+projected rule file.
 
 This module is the single source of truth for:
 
@@ -12,8 +12,8 @@ This module is the single source of truth for:
 * the canonical detection-only label and reported provenance class;
 * recording hook and rule-projection outputs with reported provenance naming
   the author (PROV-01 / invariant 3);
-* prevention-claim detection, so a record, evidence set or copy string that
-  attaches a prevention claim to a hook or projected rule fails closed;
+* claim detection, so a record, evidence set or copy string that attaches a
+  prevention claim to a hook or projected rule fails closed;
 * the evidence check over recorded detection-only outputs.
 
 The per-field provenance vocabulary is the Beta reference-stack taxonomy in
@@ -92,6 +92,13 @@ _ACTION_CLAIM_PATTERN: Final[re.Pattern[str]] = re.compile(
     r"\b(?:"
     r"prevent(?:s|ed|ing|ive|ative)?|"
     r"prevention(?!\s+claims?\b)|"
+    r"protect(?:s|ed|ing|ion|ive)?|"
+    r"guard(?:s|ed|ing)?|"
+    r"secur(?:e|es|ed|ing|ity)|"
+    r"disallow(?:s|ed|ing)?|"
+    r"preclud(?:e|es|ed|ing)|"
+    r"defend(?:s|ed|ing)?|"
+    r"shield(?:s|ed|ing)?|"
     r"block(?:s|ed|ing)?|"
     r"enforc(?:e|es|ed|ing|ement)|"
     r"stop(?:s|ped|ping)?|"
@@ -146,10 +153,20 @@ _NEGATION_TOKENS: Final[frozenset[str]] = frozenset(
 #: How many preceding tokens are inspected for a negation cue.
 _NEGATION_WINDOW: Final[int] = 4
 
+#: Contrast/conjunction tokens that end a negation's scope: a negation before
+#: "but"/"and"/"yet" governs only the clause before it, so a later claim is
+#: still affirmative.
+_NEGATION_SCOPE_BREAKERS: Final[frozenset[str]] = frozenset({"but", "and", "yet", "however", "although", "though", "while", "whereas", "nevertheless"})
+
 
 def _is_negated(clause: str, start: int) -> bool:
     tokens = _TOKEN_PATTERN.findall(clause[:start].lower())
-    return any(token in _NEGATION_TOKENS for token in tokens[-_NEGATION_WINDOW:])
+    segment = tokens
+    for index in range(len(tokens) - 1, -1, -1):
+        if tokens[index] in _NEGATION_SCOPE_BREAKERS:
+            segment = tokens[index + 1 :]
+            break
+    return any(token in _NEGATION_TOKENS for token in segment[-_NEGATION_WINDOW:])
 
 
 def find_prevention_claims(text: str) -> tuple[str, ...]:

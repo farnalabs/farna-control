@@ -1,9 +1,10 @@
 """Detection-only hook and projected-rule outputs read surface (FLOOR-03).
 
 In-harness hooks and projected rule files are detection or reported data only.
-They are never sold, audited or tested as prevention. This route serves the
-outputs recorded for one run with reported provenance naming the author and
-the canonical detection-only label on every item and on the response envelope.
+They are not prevention and are never sold, audited or tested as such. This
+route serves the outputs recorded for one run with reported provenance naming
+the author and the canonical detection-only label on every item and on the
+response envelope.
 
 Endpoints
 ---------
@@ -80,8 +81,7 @@ async def list_detection_only_outputs_endpoint(
     The run is resolved through the shared org-scoped run loader (RFC team
     boundary included), so a missing or out-of-scope run answers 404 and never
     an empty list. Every item carries reported provenance naming its author
-    and the canonical detection-only label; nothing on this surface is
-    prevention.
+    and the canonical detection-only label. This surface is not prevention.
     """
     async with session.begin():
         await set_rls_org(session, principal.organisation_id)
