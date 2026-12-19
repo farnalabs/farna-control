@@ -17,7 +17,7 @@ DEFAULT_BASE_URL = "http://localhost:8000/api/v1"
 DEFAULT_TIMEOUT = 30.0
 DEFAULT_ADMIN_EMAIL = "admin@farna-control.test"
 DEFAULT_ADMIN_PASSWORD = "test-password-123"
-_TERMINAL_STATUSES = frozenset({"complete", "failed", "cancelled", "eval_failed"})
+_TERMINAL_STATUSES = frozenset({"complete", "failed", "cancelled", "check_failed"})
 _MIN_POLL_INTERVAL = 0.1
 _HITL_CLAIM_EXPIRY_MINUTES = 15
 

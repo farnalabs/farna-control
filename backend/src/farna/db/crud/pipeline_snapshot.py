@@ -810,19 +810,19 @@ async def _load_policy_gate_rows_for_pipeline(
     pipeline_id: uuid.UUID,
     organisation_id: uuid.UUID,
 ) -> list[PolicyGate]:
-    """Load live, enabled PolicyGate rows bound to a pipeline's evals.
+    """Load live, enabled PolicyGate rows bound to a pipeline's checks.
 
-    Joins through ``evals`` (PolicyGate.eval_id → Eval.id) to scope to the
+    Joins through ``checks`` (PolicyGate.check_id → Check.id) to scope to the
     pipeline.  Excludes soft-deleted gates AND disabled gates (§3.1 /
     criterion 14: disabled gates are NOT pinned at creation).
     """
-    from farna.db.models.eval import Eval
+    from farna.db.models.check import Check
 
     stmt = (
         select(PolicyGate)
-        .join(Eval, (PolicyGate.eval_id == Eval.id) & (PolicyGate.organisation_id == Eval.organisation_id))
+        .join(Check, (PolicyGate.check_id == Check.id) & (PolicyGate.organisation_id == Check.organisation_id))
         .where(
-            Eval.pipeline_id == pipeline_id,
+            Check.pipeline_id == pipeline_id,
             PolicyGate.organisation_id == organisation_id,
             PolicyGate.deleted_at.is_(None),
             PolicyGate.enabled.is_(True),
@@ -834,7 +834,7 @@ async def _load_policy_gate_rows_for_pipeline(
 def _build_policy_gate_pins(rows: list[PolicyGate]) -> list[dict[str, Any]]:
     """Serialize PolicyGate rows into snapshot pin entries (§3.2).
 
-    Each entry carries ``policy_gate_id``, ``eval_id``, ``action``,
+    Each entry carries ``policy_gate_id``, ``check_id``, ``action``,
     ``node_id``, and ``evaluation_mode`` — enough identity to reconstruct the
     gate's evaluation context, detect accidental corruption of the action
     field, and freeze the run's evaluation mode for the gate's whole
@@ -851,7 +851,7 @@ def _build_policy_gate_pins(rows: list[PolicyGate]) -> list[dict[str, Any]]:
     return [
         {
             "policy_gate_id": str(row.id),
-            "eval_id": str(row.eval_id),
+            "check_id": str(row.check_id),
             "action": row.action,
             "node_id": str(row.node_id),
             # FAR-1749: carry the gate's evaluation mode so a run-time gate
@@ -879,7 +879,7 @@ def _fingerprint_policy_gate_pins(pins: list[dict[str, Any]] | None) -> str | No
     **Different empty-set semantics from the guardrail predecessor:**
     an empty list ``[]`` produces a deterministic digest (empty ≠ absent).
     """
-    from farna.core.eval_engine.policy_gate import fingerprint_policy_gate_pins
+    from farna.core.check_engine.policy_gate import fingerprint_policy_gate_pins
 
     return fingerprint_policy_gate_pins(pins)
 

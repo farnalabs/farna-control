@@ -200,21 +200,29 @@ async function settleCanvas(page: Page): Promise<void> {
 /**
  * Pin the ambient chrome that sits above the editor.
  *
- * The editor's height is "whatever the viewport leaves", so a banner appearing
- * (or changing height) ABOVE it changes the canvas pane, the fit transform and
- * therefore every pixel of the capture. The local mock's catch-all answers these
- * endpoints with a list envelope, which left the onboarding banner ACTIVE
- * (`is_first_run` defaults true on a missing field) at a height that varied by
- * a few pixels between runs — enough to re-fit the whole graph. These stubs make
- * the chrome a fixed, explicit part of the fixture: no onboarding banner, no
- * analytics-consent prompt, no DB-capacity banner.
+ * The editor's height is "whatever the viewport leaves", so a banner or modal
+ * appearing ABOVE it changes the canvas pane, the fit transform and therefore
+ * every pixel of the capture. The local mock's catch-all answers these
+ * endpoints with a list envelope, which left the first-run wizard modal able to
+ * open at a height that varied by a few pixels between runs — enough to re-fit
+ * the whole graph. These stubs make the chrome a fixed, explicit part of the
+ * fixture: no first-run wizard, no analytics-consent prompt, no DB-capacity
+ * banner.
  */
 async function mockAmbientChrome(page: Page): Promise<void> {
-  await page.route('**/api/v1/onboarding/status', (route) =>
+  await page.route('**/api/v1/onboarding/first-run', (route) =>
     route.fulfill({
       status: 200,
       contentType: 'application/json',
-      body: JSON.stringify({ is_first_run: false, dismissed: true, progress_pct: 100, actions: [] }),
+      body: JSON.stringify({
+        model_backend_configured: true,
+        pipeline_exists: true,
+        successful_terminal_run_exists: true,
+        runner_readiness: { state: 'ready', runner: 'bundled-runner', reason: null, fix: null, required_for_first_run: false },
+        actionable_steps: [],
+        dismissed: true,
+        should_show: false,
+      }),
     }),
   )
   await page.route('**/api/v1/org/product-analytics', (route) =>

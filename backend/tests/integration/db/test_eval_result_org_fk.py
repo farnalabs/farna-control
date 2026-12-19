@@ -1,18 +1,18 @@
-"""Integration tests for the composite org-scoped FK on ``eval_results`` (FAR-969).
+"""Integration tests for the composite org-scoped FK on ``check_results`` (FAR-969).
 
 Runs against real Postgres (Testcontainers) via the integration session
-fixtures.  ``eval_results.eval_id`` must reference ``evals(id, organisation_id)``
-— the composite pair, not a plain ``evals.id`` FK — so a cross-organisation
-``eval_id`` is rejected at the DB level even when the same-org tenant trigger is
+fixtures.  ``check_results.check_id`` must reference ``checks(id, organisation_id)``
+— the composite pair, not a plain ``checks.id`` FK — so a cross-organisation
+``check_id`` is rejected at the DB level even when the same-org tenant trigger is
 absent or disabled.
 
-``ck_eval_results_run_xor_suite`` requires exactly one of ``run_id`` /
+``ck_check_results_run_xor_suite`` requires exactly one of ``run_id`` /
 ``suite_run_id``, so every seeded result carries a same-organisation ``run_id``.
 That is deliberate: it makes the org FK the ONLY possible cross-org violation,
 so a rejection cannot pass for the wrong reason (the CHECK would otherwise fire
 first and mask a missing FK).
 
-The trigger ``trg_eval_results_eval_id_tenant`` independently guards same-org
+The trigger ``trg_check_results_check_id_tenant`` independently guards same-org
 binding, so a cross-org insert also fails through that path.  The decisive test
 for the CONSTRAINT itself disables the trigger inside a rolled-back transaction
 and asserts the composite FK still rejects the row — a caller that bypasses the
@@ -29,9 +29,9 @@ from sqlalchemy.ext.asyncio import AsyncEngine
 
 pytestmark = pytest.mark.integration
 
-_COMPOSITE_FK = "fk_eval_results_eval_org"
-_OLD_FK = "eval_results_eval_id_fkey"
-_TENANT_TRIGGER = "trg_eval_results_eval_id_tenant"
+_COMPOSITE_FK = "fk_check_results_check_org"
+_OLD_FK = "check_results_check_id_fkey"
+_TENANT_TRIGGER = "trg_check_results_check_id_tenant"
 
 
 # ---------------------------------------------------------------------------
@@ -41,7 +41,7 @@ _TENANT_TRIGGER = "trg_eval_results_eval_id_tenant"
 
 async def _setup_org(engine: AsyncEngine):
     org_id = uuid.uuid4()
-    slug = f"eval-fk-{org_id.hex[:8]}"
+    slug = f"check-fk-{org_id.hex[:8]}"
     async with engine.begin() as conn:
         await conn.execute(
             text("INSERT INTO organisations (id, name, slug, settings_json) VALUES (:id, :n, :s, '{}'::json)"),
@@ -63,8 +63,8 @@ async def _setup_org(engine: AsyncEngine):
 async def _insert_run(engine: AsyncEngine, org_id, pipe_id) -> uuid.UUID:
     """Seed a minimal snapshot + terminated run and return the run id.
 
-    The run is required by ``ck_eval_results_run_xor_suite``; making it
-    same-organisation keeps the run-id tenant trigger satisfied so the eval FK
+    The run is required by ``ck_check_results_run_xor_suite``; making it
+    same-organisation keeps the run-id tenant trigger satisfied so the check FK
     is the only guard under test.
     """
     snapshot_id = uuid.uuid4()
@@ -95,32 +95,32 @@ async def _insert_run(engine: AsyncEngine, org_id, pipe_id) -> uuid.UUID:
     return run_id
 
 
-async def _insert_eval(engine: AsyncEngine, org_id, pipe_id, acc_id, node_id) -> uuid.UUID:
-    eval_id = uuid.uuid4()
+async def _insert_check(engine: AsyncEngine, org_id, pipe_id, acc_id, node_id) -> uuid.UUID:
+    check_id = uuid.uuid4()
     async with engine.begin() as conn:
         await conn.execute(
-            text("INSERT INTO evals (id, organisation_id, pipeline_id, account_id, node_id, eval_type, config_json, version) VALUES (:id, :oid, :pid, :aid, :nid, 'regex', '{}'::json, 1)"),
+            text("INSERT INTO checks (id, organisation_id, pipeline_id, account_id, node_id, check_type, config_json, version) VALUES (:id, :oid, :pid, :aid, :nid, 'regex', '{}'::json, 1)"),
             {
-                "id": str(eval_id),
+                "id": str(check_id),
                 "oid": str(org_id),
                 "pid": str(pipe_id),
                 "aid": str(acc_id),
                 "nid": str(node_id),
             },
         )
-    return eval_id
+    return check_id
 
 
-async def _insert_eval_result(engine: AsyncEngine, org_id, eval_id, run_id, passed: bool = True) -> uuid.UUID:
+async def _insert_check_result(engine: AsyncEngine, org_id, check_id, run_id, passed: bool = True) -> uuid.UUID:
     result_id = uuid.uuid4()
     async with engine.begin() as conn:
         await conn.execute(
-            text("INSERT INTO eval_results (id, organisation_id, run_id, eval_id, passed, outcome) VALUES (:id, :oid, :rid, :eid, :passed, :outcome)"),
+            text("INSERT INTO check_results (id, organisation_id, run_id, check_id, passed, outcome) VALUES (:id, :oid, :rid, :eid, :passed, :outcome)"),
             {
                 "id": str(result_id),
                 "oid": str(org_id),
                 "rid": str(run_id),
-                "eid": str(eval_id),
+                "eid": str(check_id),
                 "passed": passed,
                 "outcome": "pass" if passed else "fail",
             },
@@ -149,12 +149,12 @@ async def _fk_row(conn, child_table: str, parent_table: str):
 
 class TestCompositeFkShape:
     @pytest.mark.asyncio
-    async def test_fk_is_composite_over_eval_id_and_organisation_id(self, db_engine: AsyncEngine) -> None:
+    async def test_fk_is_composite_over_check_id_and_organisation_id(self, db_engine: AsyncEngine) -> None:
         async with db_engine.connect() as conn:
-            conname, confdeltype, definition = await _fk_row(conn, "eval_results", "evals")
+            conname, confdeltype, definition = await _fk_row(conn, "check_results", "checks")
         assert conname == _COMPOSITE_FK, definition
-        assert "FOREIGN KEY (eval_id, organisation_id)" in definition, definition
-        assert "REFERENCES evals(id, organisation_id)" in definition, definition
+        assert "FOREIGN KEY (check_id, organisation_id)" in definition, definition
+        assert "REFERENCES checks(id, organisation_id)" in definition, definition
         assert confdeltype == "c", f"expected ON DELETE CASCADE, got confdeltype={confdeltype!r}"
 
     @pytest.mark.asyncio
@@ -164,13 +164,13 @@ class TestCompositeFkShape:
                 text("SELECT COUNT(*) FROM pg_constraint WHERE conname = :name"),
                 {"name": _OLD_FK},
             )
-        assert legacy.scalar_one() == 0, "the single-column eval_results_eval_id_fkey must be dropped"
+        assert legacy.scalar_one() == 0, "the single-column check_results_check_id_fkey must be dropped"
 
     @pytest.mark.asyncio
-    async def test_evals_unique_id_organisation_id_exists(self, db_engine: AsyncEngine) -> None:
+    async def test_checks_unique_id_organisation_id_exists(self, db_engine: AsyncEngine) -> None:
         async with db_engine.connect() as conn:
-            unique = await conn.execute(text("SELECT COUNT(*) FROM pg_constraint WHERE conname = 'uq_evals_id_organisation_id' AND contype = 'u'"))
-        assert unique.scalar_one() == 1, "evals must carry UNIQUE (id, organisation_id) for the composite FK target"
+            unique = await conn.execute(text("SELECT COUNT(*) FROM pg_constraint WHERE conname = 'uq_checks_id_organisation_id' AND contype = 'u'"))
+        assert unique.scalar_one() == 1, "checks must carry UNIQUE (id, organisation_id) for the composite FK target"
 
 
 # ---------------------------------------------------------------------------
@@ -182,12 +182,12 @@ class TestCrossOrgEnforcement:
     @pytest.mark.asyncio
     async def test_same_org_reference_accepted(self, db_engine: AsyncEngine) -> None:
         org_a, acc_a, pipe_a = await _setup_org(db_engine)
-        eval_a = await _insert_eval(db_engine, org_a, pipe_a, acc_a, uuid.uuid4())
+        check_a = await _insert_check(db_engine, org_a, pipe_a, acc_a, uuid.uuid4())
         run_a = await _insert_run(db_engine, org_a, pipe_a)
-        result_id = await _insert_eval_result(db_engine, org_a, eval_a, run_a)
+        result_id = await _insert_check_result(db_engine, org_a, check_a, run_a)
         async with db_engine.connect() as conn:
             stored = await conn.execute(
-                text("SELECT organisation_id FROM eval_results WHERE id = :id"),
+                text("SELECT organisation_id FROM check_results WHERE id = :id"),
                 {"id": str(result_id)},
             )
         assert stored.scalar_one() == org_a
@@ -196,12 +196,12 @@ class TestCrossOrgEnforcement:
     async def test_cross_org_reference_rejected(self, db_engine: AsyncEngine) -> None:
         org_a, acc_a, pipe_a = await _setup_org(db_engine)
         org_b, _acc_b, pipe_b = await _setup_org(db_engine)
-        eval_a = await _insert_eval(db_engine, org_a, pipe_a, acc_a, uuid.uuid4())
+        check_a = await _insert_check(db_engine, org_a, pipe_a, acc_a, uuid.uuid4())
         # org_b's own run satisfies the run FK + run tenant trigger, so the
-        # eval_id org FK is the only remaining violation.
+        # check_id org FK is the only remaining violation.
         run_b = await _insert_run(db_engine, org_b, pipe_b)
         with pytest.raises(IntegrityError):
-            await _insert_eval_result(db_engine, org_b, eval_a, run_b)
+            await _insert_check_result(db_engine, org_b, check_a, run_b)
 
     @pytest.mark.asyncio
     async def test_cross_org_rejected_by_fk_with_tenant_trigger_disabled(self, db_engine: AsyncEngine) -> None:
@@ -209,21 +209,21 @@ class TestCrossOrgEnforcement:
         same-org tenant trigger disabled for the duration of a rolled-back txn.
 
         A caller that disables the trigger (bulk load / restore path) must not
-        be able to bind another organisation's ``eval_id``.
+        be able to bind another organisation's ``check_id``.
         """
         org_a, acc_a, pipe_a = await _setup_org(db_engine)
         org_b, _acc_b, pipe_b = await _setup_org(db_engine)
-        eval_a = await _insert_eval(db_engine, org_a, pipe_a, acc_a, uuid.uuid4())
+        check_a = await _insert_check(db_engine, org_a, pipe_a, acc_a, uuid.uuid4())
         run_b = await _insert_run(db_engine, org_b, pipe_b)
 
         async with db_engine.connect() as conn:
             trans = await conn.begin()
             try:
-                await conn.execute(text(f'ALTER TABLE eval_results DISABLE TRIGGER "{_TENANT_TRIGGER}"'))
+                await conn.execute(text(f'ALTER TABLE check_results DISABLE TRIGGER "{_TENANT_TRIGGER}"'))
                 with pytest.raises(IntegrityError):
                     await conn.execute(
-                        text("INSERT INTO eval_results (id, organisation_id, run_id, eval_id, passed, outcome) VALUES (:id, :oid, :rid, :eid, true, 'pass')"),
-                        {"id": str(uuid.uuid4()), "oid": str(org_b), "rid": str(run_b), "eid": str(eval_a)},
+                        text("INSERT INTO check_results (id, organisation_id, run_id, check_id, passed, outcome) VALUES (:id, :oid, :rid, :eid, true, 'pass')"),
+                        {"id": str(uuid.uuid4()), "oid": str(org_b), "rid": str(run_b), "eid": str(check_a)},
                     )
             finally:
                 # Rolls back the DISABLE TRIGGER (and any failed insert), restoring
@@ -233,7 +233,7 @@ class TestCrossOrgEnforcement:
         # The trigger is active again after the rollback.
         async with db_engine.connect() as conn:
             enabled = await conn.execute(
-                text("SELECT tgenabled FROM pg_trigger WHERE tgname = :name AND tgrelid = 'eval_results'::regclass"),
+                text("SELECT tgenabled FROM pg_trigger WHERE tgname = :name AND tgrelid = 'check_results'::regclass"),
                 {"name": _TENANT_TRIGGER},
             )
         assert enabled.scalar_one() != "D", "tenant trigger must be re-enabled after rollback"

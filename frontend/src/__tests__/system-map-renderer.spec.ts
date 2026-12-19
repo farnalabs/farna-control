@@ -4,7 +4,7 @@ import type { SystemMapNode, SystemMapRelationship } from '../stores/systemMaps'
 
 function node(overrides: Partial<SystemMapNode> = {}): SystemMapNode {
   return {
-    id: 'node-id', organisation_id: '', revision_id: 'revision', node_key: 'pipeline-1', node_type: 'pipeline', display_name: 'Pipeline', config_json: {}, pipeline_id: null, connector_instance_id: null, owner_team_id: null, eval_id: null, position_x: '12', position_y: '24', deleted_at: null, deleted_by: null, created_at: '', updated_at: '', ...overrides,
+    id: 'node-id', organisation_id: '', revision_id: 'revision', node_key: 'pipeline-1', node_type: 'pipeline', display_name: 'Pipeline', config_json: {}, pipeline_id: null, connector_instance_id: null, owner_team_id: null, check_id: null, position_x: '12', position_y: '24', deleted_at: null, deleted_by: null, created_at: '', updated_at: '', ...overrides,
   }
 }
 

@@ -725,7 +725,7 @@ def _bdd_check_response_status(status: int, request) -> None:
 def _bdd_check_response_name(expected: str, request) -> None:
     """Check that the stored response body carries the expected ``name`` field.
 
-    Shared by the auth api-keys scenarios and the eval-suite CRUD scenarios;
+    Shared by the auth api-keys scenarios and the check-suite CRUD scenarios;
     living here (an ancestor of every BDD module) keeps the step text defined
     exactly once.
     """

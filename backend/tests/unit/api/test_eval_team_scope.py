@@ -1,6 +1,6 @@
-"""Unit tests for team-scope enforcement on eval dataset and eval suite routes.
+"""Unit tests for team-scope enforcement on check dataset and check suite routes.
 
-FAR-947: team-private eval datasets and eval suites (visibility='team') require
+FAR-947: team-private check datasets and check suites (visibility='team') require
 membership in the owning team.  Org-visible resources remain open to any org
 member with the appropriate permission floor.
 """
@@ -70,7 +70,7 @@ def _make_suite(**overrides: Any) -> MagicMock:
     s.owner_team_id = overrides.get("owner_team_id", _TEAM_ID)
     s.version = 1
     s.description = None
-    s.eval_definition_ids = []
+    s.check_definition_ids = []
     s.deleted_at = None
     s.created_at = _NOW
     s.updated_at = _NOW
@@ -82,7 +82,7 @@ def _make_mock_session(
     resource_visibility: str = "team",
     owner_team_id: uuid.UUID | None = _TEAM_ID,
     is_member: bool = True,
-    resource_type: str = "eval_dataset",
+    resource_type: str = "check_dataset",
 ) -> AsyncMock:
     """Build a mock session that handles team gate + route queries."""
     session = AsyncMock(spec=AsyncSession)
@@ -99,7 +99,7 @@ def _make_mock_session(
         if "team_memberships" in stmt_str:
             row = MagicMock() if is_member else None
             result.first.return_value = row
-        elif "eval_datasets" in stmt_str and resource_type == "eval_dataset":
+        elif "check_datasets" in stmt_str and resource_type == "check_dataset":
             if resource_visibility is None and owner_team_id is None:
                 result.first.return_value = None
                 result.scalar_one_or_none.return_value = None
@@ -110,7 +110,7 @@ def _make_mock_session(
                     owner_team_id=owner_team_id,
                 )
                 result.scalar_one_or_none.return_value = mock_obj
-        elif "eval_suites" in stmt_str and resource_type == "eval_suite":
+        elif "check_suites" in stmt_str and resource_type == "check_suite":
             if resource_visibility is None and owner_team_id is None:
                 result.first.return_value = None
                 result.scalar_one_or_none.return_value = None
@@ -191,44 +191,44 @@ def _setup_app_overrides(
     app.dependency_overrides[get_plan_context] = lambda: mock_plan
 
 
-class TestEvalDatasetTeamScope:
-    """Team-scope gate on eval dataset routes (FAR-947)."""
+class TestCheckDatasetTeamScope:
+    """Team-scope gate on check dataset routes (FAR-947)."""
 
     def test_member_can_get_team_private_dataset(self) -> None:
-        """A team member may GET a team-private eval dataset."""
-        mock_session = _make_mock_session(resource_type="eval_dataset", is_member=True)
+        """A team member may GET a team-private check dataset."""
+        mock_session = _make_mock_session(resource_type="check_dataset", is_member=True)
         principal = _make_runner_principal()
         _setup_app_overrides(mock_session, principal)
 
         try:
             client = TestClient(app)
-            resp = client.get(f"/api/v1/eval-datasets/{_DATASET_ID}")
+            resp = client.get(f"/api/v1/check-datasets/{_DATASET_ID}")
             assert resp.status_code == 200, f"Expected 200, got {resp.status_code}: {resp.text}"
         finally:
             app.dependency_overrides.clear()
 
     def test_non_member_denied_403_on_get(self) -> None:
         """A non-member gets 403 when trying to GET a team-private dataset."""
-        mock_session = _make_mock_session(resource_type="eval_dataset", is_member=False)
+        mock_session = _make_mock_session(resource_type="check_dataset", is_member=False)
         principal = _make_runner_principal()
         _setup_app_overrides(mock_session, principal)
 
         try:
             client = TestClient(app)
-            resp = client.get(f"/api/v1/eval-datasets/{_DATASET_ID}")
+            resp = client.get(f"/api/v1/check-datasets/{_DATASET_ID}")
             assert resp.status_code == 403, f"Expected 403, got {resp.status_code}: {resp.text}"
         finally:
             app.dependency_overrides.clear()
 
     def test_org_admin_bypasses_team_gate_on_get(self) -> None:
         """An org-admin bypasses the team gate on GET."""
-        mock_session = _make_mock_session(resource_type="eval_dataset", is_member=False)
+        mock_session = _make_mock_session(resource_type="check_dataset", is_member=False)
         principal = _make_admin_principal()
         _setup_app_overrides(mock_session, principal, username="admin", org_role="admin")
 
         try:
             client = TestClient(app)
-            resp = client.get(f"/api/v1/eval-datasets/{_DATASET_ID}")
+            resp = client.get(f"/api/v1/check-datasets/{_DATASET_ID}")
             assert resp.status_code == 200, f"Expected 200, got {resp.status_code}: {resp.text}"
         finally:
             app.dependency_overrides.clear()
@@ -236,7 +236,7 @@ class TestEvalDatasetTeamScope:
     def test_org_visible_dataset_allowed_for_non_member(self) -> None:
         """An org-visible dataset is not team-gated."""
         mock_session = _make_mock_session(
-            resource_type="eval_dataset",
+            resource_type="check_dataset",
             resource_visibility="org",
             owner_team_id=None,
             is_member=False,
@@ -246,21 +246,21 @@ class TestEvalDatasetTeamScope:
 
         try:
             client = TestClient(app)
-            resp = client.get(f"/api/v1/eval-datasets/{_DATASET_ID}")
+            resp = client.get(f"/api/v1/check-datasets/{_DATASET_ID}")
             assert resp.status_code == 200, f"Expected 200, got {resp.status_code}: {resp.text}"
         finally:
             app.dependency_overrides.clear()
 
     def test_non_member_denied_403_on_patch(self) -> None:
         """A non-member gets 403 when trying to PATCH a team-private dataset."""
-        mock_session = _make_mock_session(resource_type="eval_dataset", is_member=False)
+        mock_session = _make_mock_session(resource_type="check_dataset", is_member=False)
         principal = _make_runner_principal()
         _setup_app_overrides(mock_session, principal)
 
         try:
             client = TestClient(app)
             resp = client.patch(
-                f"/api/v1/eval-datasets/{_DATASET_ID}",
+                f"/api/v1/check-datasets/{_DATASET_ID}",
                 json={"name": "Updated Name"},
             )
             assert resp.status_code == 403, f"Expected 403, got {resp.status_code}: {resp.text}"
@@ -269,56 +269,56 @@ class TestEvalDatasetTeamScope:
 
     def test_non_member_denied_403_on_delete(self) -> None:
         """A non-member gets 403 when trying to DELETE a team-private dataset."""
-        mock_session = _make_mock_session(resource_type="eval_dataset", is_member=False)
+        mock_session = _make_mock_session(resource_type="check_dataset", is_member=False)
         principal = _make_runner_principal()
         _setup_app_overrides(mock_session, principal)
 
         try:
             client = TestClient(app)
-            resp = client.delete(f"/api/v1/eval-datasets/{_DATASET_ID}")
+            resp = client.delete(f"/api/v1/check-datasets/{_DATASET_ID}")
             assert resp.status_code == 403, f"Expected 403, got {resp.status_code}: {resp.text}"
         finally:
             app.dependency_overrides.clear()
 
 
-class TestEvalSuiteTeamScope:
-    """Team-scope gate on eval suite routes (FAR-947)."""
+class TestCheckSuiteTeamScope:
+    """Team-scope gate on check suite routes (FAR-947)."""
 
     def test_member_can_get_team_private_suite(self) -> None:
-        """A team member may GET a team-private eval suite."""
-        mock_session = _make_mock_session(resource_type="eval_suite", is_member=True)
+        """A team member may GET a team-private check suite."""
+        mock_session = _make_mock_session(resource_type="check_suite", is_member=True)
         principal = _make_runner_principal()
         _setup_app_overrides(mock_session, principal)
 
         try:
             client = TestClient(app)
-            resp = client.get(f"/api/v1/eval-suites/{_SUITE_ID}")
+            resp = client.get(f"/api/v1/check-suites/{_SUITE_ID}")
             assert resp.status_code == 200, f"Expected 200, got {resp.status_code}: {resp.text}"
         finally:
             app.dependency_overrides.clear()
 
     def test_non_member_denied_403_on_get(self) -> None:
         """A non-member gets 403 when trying to GET a team-private suite."""
-        mock_session = _make_mock_session(resource_type="eval_suite", is_member=False)
+        mock_session = _make_mock_session(resource_type="check_suite", is_member=False)
         principal = _make_runner_principal()
         _setup_app_overrides(mock_session, principal)
 
         try:
             client = TestClient(app)
-            resp = client.get(f"/api/v1/eval-suites/{_SUITE_ID}")
+            resp = client.get(f"/api/v1/check-suites/{_SUITE_ID}")
             assert resp.status_code == 403, f"Expected 403, got {resp.status_code}: {resp.text}"
         finally:
             app.dependency_overrides.clear()
 
     def test_org_admin_bypasses_team_gate_on_get(self) -> None:
         """An org-admin bypasses the team gate on GET."""
-        mock_session = _make_mock_session(resource_type="eval_suite", is_member=False)
+        mock_session = _make_mock_session(resource_type="check_suite", is_member=False)
         principal = _make_admin_principal()
         _setup_app_overrides(mock_session, principal, username="admin", org_role="admin")
 
         try:
             client = TestClient(app)
-            resp = client.get(f"/api/v1/eval-suites/{_SUITE_ID}")
+            resp = client.get(f"/api/v1/check-suites/{_SUITE_ID}")
             assert resp.status_code == 200, f"Expected 200, got {resp.status_code}: {resp.text}"
         finally:
             app.dependency_overrides.clear()
@@ -326,7 +326,7 @@ class TestEvalSuiteTeamScope:
     def test_org_visible_suite_allowed_for_non_member(self) -> None:
         """An org-visible suite is not team-gated."""
         mock_session = _make_mock_session(
-            resource_type="eval_suite",
+            resource_type="check_suite",
             resource_visibility="org",
             owner_team_id=None,
             is_member=False,
@@ -336,21 +336,21 @@ class TestEvalSuiteTeamScope:
 
         try:
             client = TestClient(app)
-            resp = client.get(f"/api/v1/eval-suites/{_SUITE_ID}")
+            resp = client.get(f"/api/v1/check-suites/{_SUITE_ID}")
             assert resp.status_code == 200, f"Expected 200, got {resp.status_code}: {resp.text}"
         finally:
             app.dependency_overrides.clear()
 
     def test_non_member_denied_403_on_patch(self) -> None:
         """A non-member gets 403 when trying to PATCH a team-private suite."""
-        mock_session = _make_mock_session(resource_type="eval_suite", is_member=False)
+        mock_session = _make_mock_session(resource_type="check_suite", is_member=False)
         principal = _make_runner_principal()
         _setup_app_overrides(mock_session, principal)
 
         try:
             client = TestClient(app)
             resp = client.patch(
-                f"/api/v1/eval-suites/{_SUITE_ID}",
+                f"/api/v1/check-suites/{_SUITE_ID}",
                 json={"name": "Updated Suite"},
             )
             assert resp.status_code == 403, f"Expected 403, got {resp.status_code}: {resp.text}"
@@ -359,13 +359,13 @@ class TestEvalSuiteTeamScope:
 
     def test_non_member_denied_403_on_delete(self) -> None:
         """A non-member gets 403 when trying to DELETE a team-private suite."""
-        mock_session = _make_mock_session(resource_type="eval_suite", is_member=False)
+        mock_session = _make_mock_session(resource_type="check_suite", is_member=False)
         principal = _make_runner_principal()
         _setup_app_overrides(mock_session, principal)
 
         try:
             client = TestClient(app)
-            resp = client.delete(f"/api/v1/eval-suites/{_SUITE_ID}")
+            resp = client.delete(f"/api/v1/check-suites/{_SUITE_ID}")
             assert resp.status_code == 403, f"Expected 403, got {resp.status_code}: {resp.text}"
         finally:
             app.dependency_overrides.clear()

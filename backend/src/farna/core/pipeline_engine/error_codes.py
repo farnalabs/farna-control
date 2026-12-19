@@ -104,7 +104,7 @@ _CODE_DISPATCH_WAIT_TIMEOUT = "dispatch.wait_timeout"
 # route is a pipeline-graph configuration fault: deterministic (a retry
 # re-hits the same wall) and operator-actionable.
 _CODE_ROUTER_NO_MATCH = "router.no_match"
-_CODE_EVAL_BLOCKED = "eval.blocked"
+_CODE_CHECK_BLOCKED = "check.blocked"
 _CODE_CONTRACT_SCHEMA = "contract.schema"
 _CODE_SANDBOX_RATE_LIMITED = "sandbox.rate_limited"
 _CODE_SANDBOX_QUEUE_TIMEOUT = "sandbox.queue_timeout"
@@ -995,26 +995,26 @@ ERROR_CODE_REGISTRY: dict[str, ErrorCodeSpec] = {
         alert_severity=None,
         guidance=("Approval was bound to a revision the run has since left; re-trigger to obtain a fresh gate against the current revision."),
     ),
-    # --- eval codes ------------------------------------------------------
-    _CODE_EVAL_BLOCKED: ErrorCodeSpec(
-        error_class="eval",
+    # --- check codes ------------------------------------------------------
+    _CODE_CHECK_BLOCKED: ErrorCodeSpec(
+        error_class="check",
         retryable=False,
         alert_severity="warning",
-        guidance="Work done, but evals blocked or failed.",
+        guidance="Work done, but checks blocked or failed.",
     ),
-    "eval.failed": ErrorCodeSpec(
-        error_class="eval",
+    "check.failed": ErrorCodeSpec(
+        error_class="check",
         retryable=False,
         alert_severity="warning",
-        guidance="Eval suite failed.",
+        guidance="Check suite failed.",
     ),
     # --- judge codes (ADR 066 D6) -----------------------------------------
     # A judge that produced NO verdict. These are the failed instrument, not a
     # failed check (ADR 066 D18): every quality aggregate excludes
     # ``outcome='error'`` rows from both its denominator and its failure count
-    # through the shared ``non_guardrail_eval_results_clause`` (dashboard,
-    # admin eval dashboard, variant batches, quality report and the compliance
-    # evidence index), as do the suite-run pass rate and the feedback eval-gap
+    # through the shared ``non_guardrail_check_results_clause`` (dashboard,
+    # admin check dashboard, variant batches, quality report and the compliance
+    # evidence index), as do the suite-run pass rate and the feedback check-gap
     # view. The rows stay persisted with a coded reason and a NULL score so the
     # instrument failure remains auditable (a policy gate still fails closed).
     # They are registered here so the first canonicalising consumer renders a
@@ -1226,15 +1226,15 @@ LEGACY_ALIASES: dict[str, str] = {
     "ProviderUnavailableError": "provider.unavailable",
     "AuthenticationError": "provider.authentication",
     "APIConnectionError": "provider.connection",
-    # Eval. Chunk 5c (FAR-1105) retired the suite-aggregate blocking machinery,
-    # so ``eval_suite_blocked`` is no longer WRITTEN — but runs that completed
-    # before the retirement still carry the raw spelling in ``runs.error_code``,
-    # and this read-/write-time alias is what canonicalizes them. Removing it
-    # would silently reclassify those historical rows as ``harness.unknown``
-    # (and drop them from the ``eval.blocked`` analytics slice), so it is kept
-    # deliberately alongside sibling backward-compat aliases.
-    "eval_blocked": _CODE_EVAL_BLOCKED,
-    "eval_suite_blocked": _CODE_EVAL_BLOCKED,
+    # Check block. ``check_blocked`` is the raw spelling the current code
+    # writes to ``runs.error_code``; ``eval_blocked`` / ``eval_suite_blocked``
+    # are the R1 legacy stored spellings (migration 0386 is expand-only and
+    # never rewrites ``error_code``). Every spelling must canonicalize to
+    # ``check.blocked`` so new and historical blocked runs share the analytics
+    # slice and never fall back to ``harness.unknown``.
+    "check_blocked": _CODE_CHECK_BLOCKED,
+    "eval_blocked": _CODE_CHECK_BLOCKED,
+    "eval_suite_blocked": _CODE_CHECK_BLOCKED,
     # Config.
     "configuration_error": "config.error",
     # FAR-1115: agent node with no model backend configured.
@@ -1275,6 +1275,18 @@ LEGACY_ALIASES: dict[str, str] = {
     # ``expand_code_variants`` (a filter on either spelling resolves it).
     "model_insufficient_funds": "model.insufficient_funds",
 }
+
+#: Raw ``runs.error_code`` spellings that mean a guardrail/check block.
+#: ``check_blocked`` is the current raw spelling; ``eval_blocked`` and
+#: ``eval_suite_blocked`` are the R1 legacy stored spellings (expand-only
+#: migration 0386 does not rewrite ``error_code``). Guards that compare the
+#: raw column must accept every spelling.
+CHECK_BLOCKED_RAW_CODES: frozenset[str] = frozenset({"check_blocked", "eval_blocked", "eval_suite_blocked"})
+
+
+def is_check_blocked_code(code: str | None) -> bool:
+    """True when *code* is a check-blocked error code in any R1 spelling."""
+    return code in CHECK_BLOCKED_RAW_CODES
 
 
 # ---------------------------------------------------------------------------

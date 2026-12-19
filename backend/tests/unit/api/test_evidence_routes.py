@@ -63,12 +63,12 @@ def _fake_evidence(**overrides: Any) -> MagicMock:
     row = MagicMock()
     row.id = overrides.get("id", _EVIDENCE_ID)
     row.organisation_id = overrides.get("organisation_id", _ORG_ID)
-    row.key = overrides.get("key", "eval_guardrail_abc")
+    row.key = overrides.get("key", "check_guardrail_abc")
     row.subject_type = overrides.get("subject_type", "run")
     row.subject_id = overrides.get("subject_id", str(_RUN_ID))
     row.value = overrides.get("value", {"raw_output": "secret", "status": "complete"})
     row.observed_at = overrides.get("observed_at", _NOW)
-    row.producer_type = overrides.get("producer_type", "eval")
+    row.producer_type = overrides.get("producer_type", "check")
     row.producer_id = overrides.get("producer_id")
     row.created_at = overrides.get("created_at", _NOW)
     row.updated_at = overrides.get("updated_at", _NOW)
@@ -144,7 +144,7 @@ class TestListEvidenceRedaction:
         assert data[0]["value"]["raw_output"] == REDACTED_SENTINEL
         # Permitted fields survive alongside the sentinel (no over-redaction).
         assert data[0]["value"]["status"] == "complete"
-        assert data[0]["key"] == "eval_guardrail_abc"
+        assert data[0]["key"] == "check_guardrail_abc"
         assert data[0]["subject_id"] == str(_RUN_ID)
 
     def test_list_does_not_redact_for_admin(self) -> None:
@@ -377,11 +377,11 @@ class TestListEvidenceQueryShape:
         assert "LIMIT" in compiled
 
     async def test_key_filter_narrows_the_query_when_provided(self) -> None:
-        stmt = await self._capture_stmt(None, key="eval.guardrail")
+        stmt = await self._capture_stmt(None, key="check.guardrail")
         compiled = str(stmt.compile(compile_kwargs={"literal_binds": True}))
 
         assert "evidence.key" in str(stmt.whereclause)
-        assert "eval.guardrail" in compiled
+        assert "check.guardrail" in compiled
 
 
 class TestLoadEvidenceRowHelper:

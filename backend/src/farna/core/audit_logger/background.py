@@ -30,7 +30,7 @@ expects. Background sweeps collect their ids inside a transaction that may
 later roll back, so an id alone is not evidence the change happened — the
 status check is the phantom-event guard (the same rule
 ``cron_helpers._record_fact_for_terminalized_run`` applies to facts).
-:func:`record_suite_run_audit` applies the same guard to a single SuiteRun
+:func:`record_suite_run_audit` applies the same guard to a single CheckSuiteRun
 (FAR-1561): it re-selects the row and only appends when its live ``state`` is
 one the caller's event claims (a created event expects ``pending``, the start
 event expects the ``pending -> running`` edge to have landed, the terminal
@@ -50,7 +50,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from farna.core.audit_logger import append_audit_event
 from farna.core.audit_logger.labels import SYSTEM_ACTOR
-from farna.db.models.eval_suite_run import SuiteRun, SuiteRunState
+from farna.db.models.check_suite_run import CheckSuiteRun, CheckSuiteRunState
 from farna.db.models.run import Run
 from farna.db.rls import set_rls_org
 
@@ -69,20 +69,20 @@ __all__ = [
 #: bloat a chained audit row.
 _MAX_DETAIL_CHARS = 500
 
-#: The freshly-created SuiteRun state the ``suite_run_created`` event must
+#: The freshly-created CheckSuiteRun state the ``suite_run_created`` event must
 #: re-select (the create event is written after the creation transaction
 #: committed, and before the execution job is enqueued).
-SUITE_RUN_PENDING_STATES: frozenset[str] = frozenset({SuiteRunState.PENDING.value})
+SUITE_RUN_PENDING_STATES: frozenset[str] = frozenset({CheckSuiteRunState.PENDING.value})
 
-#: SuiteRun states in which the ``pending -> running`` transition has landed —
+#: CheckSuiteRun states in which the ``pending -> running`` transition has landed —
 #: every state except ``pending``. A run still ``pending`` when the execution
 #: job's audit runs means that job's transaction rolled back, so the start did
 #: NOT land: the phantom-event guard for ``suite_run_started``.
-SUITE_RUN_NON_PENDING_STATES: frozenset[str] = frozenset(state.value for state in SuiteRunState if state is not SuiteRunState.PENDING)
+SUITE_RUN_NON_PENDING_STATES: frozenset[str] = frozenset(state.value for state in CheckSuiteRunState if state is not CheckSuiteRunState.PENDING)
 
-#: Terminal SuiteRun states (``completed``/``partial``/``failed``/``cancelled``)
+#: Terminal CheckSuiteRun states (``completed``/``partial``/``failed``/``cancelled``)
 #: — the guard for the terminal event.
-SUITE_RUN_TERMINAL_STATES: frozenset[str] = frozenset(state.value for state in SuiteRunState if state not in (SuiteRunState.PENDING, SuiteRunState.RUNNING))
+SUITE_RUN_TERMINAL_STATES: frozenset[str] = frozenset(state.value for state in CheckSuiteRunState if state not in (CheckSuiteRunState.PENDING, CheckSuiteRunState.RUNNING))
 
 
 def _system_payload(
@@ -311,9 +311,9 @@ async def record_suite_run_audit(
     summary_prefix: str,
     payload_json: Mapping[str, Any] | None = None,
 ) -> bool:
-    """Record one SYSTEM-actor event for a SuiteRun lifecycle change (FAR-1561).
+    """Record one SYSTEM-actor event for a CheckSuiteRun lifecycle change (FAR-1561).
 
-    A SuiteRun is an org-owned row created, started and terminalised by
+    A CheckSuiteRun is an org-owned row created, started and terminalised by
     background jobs (``fire_suite_run_trigger`` / ``execute_suite_run``) with no
     HTTP principal in scope, so each change lands on the org's audit chain with
     a SYSTEM actor. The caller writes post-commit, so the row is RE-SELECTED
@@ -324,7 +324,7 @@ async def record_suite_run_audit(
     Args:
         factory: Session factory for the fresh audit session (never a caller's
             session — the append must outlive the transaction it records).
-        suite_run_id: The SuiteRun to re-select.
+        suite_run_id: The CheckSuiteRun to re-select.
         org_id: Owning organisation (bound as the RLS org context).
         event_type: Chained-audit event type (``suite_run_created`` /
             ``suite_run_started`` / ``suite_run_completed``).
@@ -334,7 +334,7 @@ async def record_suite_run_audit(
             (``fire_suite_run_trigger``, ``execute_suite_run``).
         log_key: Log key for skip/append failures.
         summary_prefix: Human-readable prefix for the event's ``summary``
-            payload, e.g. ``"SuiteRun created by"`` — composed as
+            payload, e.g. ``"CheckSuiteRun created by"`` — composed as
             ``f"{summary_prefix} {actor_source}"``.
         payload_json: Extra payload keys merged over the row-derived fields.
 
@@ -355,9 +355,9 @@ async def record_suite_run_audit(
             await set_rls_org(session, org_id)
             run = (
                 await session.execute(
-                    select(SuiteRun).where(
-                        SuiteRun.id == suite_run_id,
-                        SuiteRun.organisation_id == org_id,
+                    select(CheckSuiteRun).where(
+                        CheckSuiteRun.id == suite_run_id,
+                        CheckSuiteRun.organisation_id == org_id,
                     )
                 )
             ).scalar_one_or_none()

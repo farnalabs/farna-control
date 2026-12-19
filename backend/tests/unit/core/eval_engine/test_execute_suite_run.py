@@ -1,15 +1,15 @@
-"""Scheduled/event-driven eval execution (FAR-377) — runner + guards.
+"""Scheduled/event-driven check execution (FAR-377) — runner + guards.
 
-Covers, without Docker (in-memory SQLite async engine + EvalEngine):
+Covers, without Docker (in-memory SQLite async engine + CheckEngine):
 
-* the end-to-end runner: build a SuiteRun from a dataset + definitions, execute
-  it (regex/human_set deterministic evals), persist per-case EvalResults with
-  the FAR-382 ``eval_definition_version`` stamp, reconcile counts, and reach the
+* the end-to-end runner: build a CheckSuiteRun from a dataset + definitions, execute
+  it (regex/human_set deterministic checks), persist per-case CheckResults with
+  the FAR-382 ``check_definition_version`` stamp, reconcile counts, and reach the
   terminal state;
 * the artifact contract: empty dataset refuses loudly; a suite with no active
   definitions never silently passes;
-* the separate spend pool (``suite_runs`` ledger, never ``runs``);
-* the loop guard: eval/family exclusion + no Run/TriggerEvent write;
+* the separate spend pool (``check_suite_runs`` ledger, never ``runs``);
+* the loop guard: check/family exclusion + no Run/TriggerEvent write;
 * the failure sink: an orchestration failure transitions the run to ``failed``
   with ``error_detail`` populated and escalates to the Error Dashboard.
 """
@@ -24,34 +24,34 @@ import pytest
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
-from farna.core.eval_engine import EvalDefinition, EvalType
-from farna.core.eval_engine.discovery_eval import DISCOVERY_EVAL_FUNCTION, normalise_discovery_output
-from farna.core.eval_engine.execute_suite_run import (
-    EVAL_WATCH_EVENT_FAMILIES,
-    SuiteRunEmptyDatasetError,
-    SuiteRunExecutionError,
+from farna.core.check_engine import CheckDefinition, CheckType
+from farna.core.check_engine.discovery_check import DISCOVERY_CHECK_FUNCTION, normalise_discovery_output
+from farna.core.check_engine.execute_suite_run import (
+    CHECK_WATCH_EVENT_FAMILIES,
+    CheckSuiteRunEmptyDatasetError,
+    CheckSuiteRunExecutionError,
     _case_results,
     _case_results_async,
     _discovery_result_json,
     _suite_run_transition,
     build_suite_run,
     build_suite_run_tuple,
-    exclude_eval_families,
+    exclude_check_families,
     execute_suite_run,
-    is_eval_trigger,
+    is_check_trigger,
     suite_run_daily_spend_exceeded,
     suite_run_daily_spend_used,
     suite_run_daily_spend_used_for_trigger,
 )
-from farna.core.eval_engine.typed_judge import JudgeErrorCode, JudgeExecutionError
+from farna.core.check_engine.typed_judge import JudgeErrorCode, JudgeExecutionError
 from farna.core.system_maps_discovery import DiscoverySource, discover_draft
 from farna.db.models import Base
 from farna.db.models.audit_event import AuditChainHead, AuditEvent
-from farna.db.models.eval import Eval
-from farna.db.models.eval_dataset import EvalCase, EvalDataset
-from farna.db.models.eval_result import EvalResult
-from farna.db.models.eval_suite import EvalSuite
-from farna.db.models.eval_suite_run import SuiteRun, SuiteRunState
+from farna.db.models.check import Check
+from farna.db.models.check_dataset import CheckCase, CheckDataset
+from farna.db.models.check_result import CheckResult
+from farna.db.models.check_suite import CheckSuite
+from farna.db.models.check_suite_run import CheckSuiteRun, CheckSuiteRunState
 from farna.db.models.model_backend import ModelBackend
 from farna.db.models.run import Run
 from farna.db.models.trigger_event import TriggerEvent
@@ -59,17 +59,17 @@ from farna.db.models.trigger_event import TriggerEvent
 
 def _tables() -> list[Any]:
     return [
-        EvalSuite.__table__,
-        EvalDataset.__table__,
-        EvalCase.__table__,
-        Eval.__table__,
-        SuiteRun.__table__,
-        EvalResult.__table__,
+        CheckSuite.__table__,
+        CheckDataset.__table__,
+        CheckCase.__table__,
+        Check.__table__,
+        CheckSuiteRun.__table__,
+        CheckResult.__table__,
         ModelBackend.__table__,
         Run.__table__,
         TriggerEvent.__table__,
         # FAR-1561: the SAQ job appends lifecycle events, so the audit chain the
-        # SuiteRun lifecycle writes into must exist in these fixtures too.
+        # CheckSuiteRun lifecycle writes into must exist in these fixtures too.
         AuditEvent.__table__,
         AuditChainHead.__table__,
     ]
@@ -90,9 +90,9 @@ async def _org() -> uuid.UUID:
     return uuid.uuid4()
 
 
-async def seed_suite(session, org_id: uuid.UUID) -> tuple[EvalSuite, EvalDataset, list[Eval], ModelBackend]:
-    suite = EvalSuite(organisation_id=org_id, name="suite-a", eval_definition_ids=[])
-    dataset = EvalDataset(organisation_id=org_id, name="ds-a", version=1)
+async def seed_suite(session, org_id: uuid.UUID) -> tuple[CheckSuite, CheckDataset, list[Check], ModelBackend]:
+    suite = CheckSuite(organisation_id=org_id, name="suite-a", check_definition_ids=[])
+    dataset = CheckDataset(organisation_id=org_id, name="ds-a", version=1)
     backend = ModelBackend(
         organisation_id=org_id,
         name="backend-a",
@@ -105,29 +105,29 @@ async def seed_suite(session, org_id: uuid.UUID) -> tuple[EvalSuite, EvalDataset
     session.add_all([suite, dataset, backend])
     await session.flush()
 
-    # FAR-1729: definitions live in ``evals`` (the storage source since the
+    # FAR-1729: definitions live in ``checks`` (the storage source since the
     # 0254 cutover) — the suite loader reads that table, not the frozen snapshot.
-    regex_def = Eval(
+    regex_def = Check(
         organisation_id=org_id,
         pipeline_id=uuid.uuid4(),
         name="category-regex",
-        eval_type="regex",
+        check_type="regex",
         config_json={"pattern": "^billing$", "field": "output.category"},
-        eval_suite_id=suite.id,
+        check_suite_id=suite.id,
         account_id=org_id,
     )
     session.add(regex_def)
     await session.flush()
-    suite.eval_definition_ids = [str(regex_def.id)]
+    suite.check_definition_ids = [str(regex_def.id)]
     return suite, dataset, [regex_def], backend
 
 
-async def seed_cases(session, org_id: uuid.UUID, dataset: EvalDataset, payloads: list[dict[str, Any]]) -> list[EvalCase]:
-    from farna.db.models.eval_dataset import compute_input_hash
+async def seed_cases(session, org_id: uuid.UUID, dataset: CheckDataset, payloads: list[dict[str, Any]]) -> list[CheckCase]:
+    from farna.db.models.check_dataset import compute_input_hash
 
     cases = []
     for payload in payloads:
-        case = EvalCase(
+        case = CheckCase(
             organisation_id=org_id,
             dataset_id=dataset.id,
             input_payload=payload,
@@ -150,32 +150,32 @@ async def test_execute_suite_run_executes_discovery_adapter_not_input_echo(sessi
         {"kind": "trigger", "identifier": "t1", "name": "Push", "pipeline_id": "p1"},
     ]
     expected = normalise_discovery_output(discover_draft([DiscoverySource(**source) for source in sources]))
-    for existing_definition in (await session.execute(select(Eval).where(Eval.eval_suite_id == suite.id))).scalars():
+    for existing_definition in (await session.execute(select(Check).where(Check.check_suite_id == suite.id))).scalars():
         await session.delete(existing_definition)
     await session.flush()
-    discovery_def = Eval(
+    discovery_def = Check(
         organisation_id=org,
         pipeline_id=uuid.uuid4(),
         name="system-map-discovery",
-        eval_type="custom_function",
-        config_json={"function": DISCOVERY_EVAL_FUNCTION},
-        eval_suite_id=suite.id,
+        check_type="custom_function",
+        config_json={"function": DISCOVERY_CHECK_FUNCTION},
+        check_suite_id=suite.id,
         account_id=org,
     )
     session.add(discovery_def)
     await session.flush()
     await seed_cases(session, org, dataset, [{"sources": sources}])
 
-    case = (await session.execute(select(EvalCase).where(EvalCase.dataset_id == dataset.id))).scalar_one()
+    case = (await session.execute(select(CheckCase).where(CheckCase.dataset_id == dataset.id))).scalar_one()
     case.expected_output = expected
     run = await build_suite_run(session, org_id=org, suite_id=suite.id, dataset_id=dataset.id, model_backend_id=backend.id)
 
     stats = await execute_suite_run(session, run)
     await session.flush()
 
-    assert stats["state"] == SuiteRunState.COMPLETED.value
-    rows = list((await session.execute(select(EvalResult).where(EvalResult.suite_run_id == run.id))).scalars())
-    discovery_row = next(row for row in rows if row.eval_id == discovery_def.id)
+    assert stats["state"] == CheckSuiteRunState.COMPLETED.value
+    rows = list((await session.execute(select(CheckResult).where(CheckResult.suite_run_id == run.id))).scalars())
+    discovery_row = next(row for row in rows if row.check_id == discovery_def.id)
     assert discovery_row.passed is True
     assert discovery_row.judge_result_json["actual"] == expected
     assert discovery_row.judge_result_json["provenance"]["evaluator_version"]
@@ -188,7 +188,7 @@ async def test_non_custom_definition_with_discovery_function_uses_declared_evalu
     definitions[0].config_json = {
         "pattern": "^billing$",
         "field": "output.category",
-        "function": DISCOVERY_EVAL_FUNCTION,
+        "function": DISCOVERY_CHECK_FUNCTION,
     }
     await seed_cases(session, org, dataset, [{"category": "billing"}])
 
@@ -196,16 +196,16 @@ async def test_non_custom_definition_with_discovery_function_uses_declared_evalu
         raise AssertionError("discovery adapter must not handle non-custom definitions")
 
     monkeypatch.setattr(
-        "farna.core.eval_engine.execute_suite_run.evaluate_discovery_case",
+        "farna.core.check_engine.execute_suite_run.evaluate_discovery_case",
         _unexpected_discovery,
     )
 
     run = await build_suite_run(session, org_id=org, suite_id=suite.id, dataset_id=dataset.id, model_backend_id=backend.id)
     stats = await execute_suite_run(session, run)
 
-    assert stats["state"] == SuiteRunState.COMPLETED.value
-    result = (await session.execute(select(EvalResult).where(EvalResult.suite_run_id == run.id))).scalar_one()
-    assert result.eval_id == definitions[0].id
+    assert stats["state"] == CheckSuiteRunState.COMPLETED.value
+    result = (await session.execute(select(CheckResult).where(CheckResult.suite_run_id == run.id))).scalar_one()
+    assert result.check_id == definitions[0].id
     assert result.passed is True
     assert result.judge_result_json is None
 
@@ -223,17 +223,17 @@ async def test_execute_suite_run_completes_and_persists_results(session) -> None
         model_backend_id=backend.id,
         scenario_inputs=None,
     )
-    assert run.state == SuiteRunState.PENDING.value
+    assert run.state == CheckSuiteRunState.PENDING.value
 
-    from farna.core.eval_engine.execute_suite_run import _suite_run_transition
+    from farna.core.check_engine.execute_suite_run import _suite_run_transition
 
-    await _suite_run_transition(session, run, SuiteRunState.RUNNING)
+    await _suite_run_transition(session, run, CheckSuiteRunState.RUNNING)
     await session.flush()
 
-    stats = await execute_suite_run(session, run, eval_definition_version=7)
+    stats = await execute_suite_run(session, run, check_definition_version=7)
     await session.flush()
 
-    assert stats["state"] == SuiteRunState.COMPLETED.value
+    assert stats["state"] == CheckSuiteRunState.COMPLETED.value
     assert stats["total_cases"] == 2
     assert stats["passed_cases"] == 1
     assert stats["failed_cases"] == 1
@@ -245,11 +245,11 @@ async def test_execute_suite_run_completes_and_persists_results(session) -> None
     # ``suite_run_daily_spend_used`` pool sums is actually written.
     assert run.total_cost_usd == Decimal(0)
 
-    rows = list((await session.execute(__import__("sqlalchemy").select(EvalResult).where(EvalResult.suite_run_id == run.id))).scalars())
+    rows = list((await session.execute(__import__("sqlalchemy").select(CheckResult).where(CheckResult.suite_run_id == run.id))).scalars())
     assert len(rows) == 2
     for row in rows:
         assert row.suite_run_id == run.id
-        assert row.eval_definition_version == 7
+        assert row.check_definition_version == 7
         assert row.organisation_id == org
 
 
@@ -258,7 +258,7 @@ async def test_execute_suite_run_rejects_empty_dataset(session) -> None:
     suite, dataset, _, backend = await seed_suite(session, org)
     # A dataset with zero active cases is refused LOUDLY at construction — never
     # a silent pass (artifact contract).
-    with pytest.raises(SuiteRunEmptyDatasetError, match="no active cases"):
+    with pytest.raises(CheckSuiteRunEmptyDatasetError, match="no active cases"):
         await build_suite_run(session, org_id=org, suite_id=suite.id, dataset_id=dataset.id, model_backend_id=backend.id)
 
 
@@ -267,45 +267,45 @@ async def test_partial_run_keeps_one_row_per_definition_per_case(session) -> Non
     org = await _org()
     suite, dataset, _, backend = await seed_suite(session, org)
     await seed_cases(session, org, dataset, [{"category": "billing"}, {"category": "other"}])
-    judge_def = Eval(
+    judge_def = Check(
         organisation_id=org,
         pipeline_id=uuid.uuid4(),
         name="judge",
-        eval_type="model_judge",
+        check_type="model_judge",
         config_json={"field": "output", "model_backend_id": str(uuid.uuid4())},
-        eval_suite_id=suite.id,
+        check_suite_id=suite.id,
         account_id=org,
     )
     session.add(judge_def)
     await session.flush()
-    suite.eval_definition_ids = [*suite.eval_definition_ids, str(judge_def.id)]
+    suite.check_definition_ids = [*suite.check_definition_ids, str(judge_def.id)]
 
-    def _judge(output: dict[str, Any], eval_def: Any) -> dict[str, Any]:
-        content = str(eval_def.config.get("_judge_content", ""))
+    def _judge(output: dict[str, Any], check_def: Any) -> dict[str, Any]:
+        content = str(check_def.config.get("_judge_content", ""))
         if "'other'" in content:
             raise JudgeExecutionError(JudgeErrorCode.JUDGE_UNAVAILABLE, "judge unavailable for this case")
         return {"passed": True, "score": 1.0, "detail": "ok"}
 
     run = await build_suite_run(session, org_id=org, suite_id=suite.id, dataset_id=dataset.id, model_backend_id=backend.id)
-    await _suite_run_transition(session, run, SuiteRunState.RUNNING)
+    await _suite_run_transition(session, run, CheckSuiteRunState.RUNNING)
     stats = await execute_suite_run(session, run, model_judge_callable=_judge)
 
-    assert stats["state"] == SuiteRunState.PARTIAL.value
+    assert stats["state"] == CheckSuiteRunState.PARTIAL.value
     assert stats["passed_cases"] == 1
     assert stats["excluded_case_count"] == 1
-    rows = list((await session.execute(select(EvalResult).where(EvalResult.suite_run_id == run.id))).scalars())
+    rows = list((await session.execute(select(CheckResult).where(CheckResult.suite_run_id == run.id))).scalars())
     # 2 cases x 2 definitions, including the errored judge row.
     assert len(rows) == 4
     error_rows = [row for row in rows if row.outcome == "error"]
     assert len(error_rows) == 1
-    assert error_rows[0].eval_id == judge_def.id
+    assert error_rows[0].check_id == judge_def.id
     assert error_rows[0].score is None
 
 
 async def test_model_judge_without_callable_persists_error_and_fails_run(session) -> None:
     """No judge callable is an ERROR outcome, not a silent refusal or a fail.
 
-    ADR 066 D6/D13: an eval that produced no verdict is still exactly ONE row
+    ADR 066 D6/D13: an check that produced no verdict is still exactly ONE row
     per definition per case (``outcome='error'``, NULL score, coded reason), the
     case is excluded, and a run in which EVERY case is excluded terminalises
     ``failed`` rather than ``partial``.
@@ -313,28 +313,28 @@ async def test_model_judge_without_callable_persists_error_and_fails_run(session
     org = await _org()
     suite, dataset, _, backend = await seed_suite(session, org)
     await seed_cases(session, org, dataset, [{"category": "billing"}])
-    judge_def = Eval(
+    judge_def = Check(
         organisation_id=org,
         pipeline_id=uuid.uuid4(),
         name="judge",
-        eval_type="model_judge",
+        check_type="model_judge",
         config_json={"field": "output", "prompt": "grade"},
-        eval_suite_id=suite.id,
+        check_suite_id=suite.id,
         account_id=org,
     )
     session.add(judge_def)
     await session.flush()
-    suite.eval_definition_ids = [*suite.eval_definition_ids, str(judge_def.id)]
+    suite.check_definition_ids = [*suite.check_definition_ids, str(judge_def.id)]
 
     run = await build_suite_run(session, org_id=org, suite_id=suite.id, dataset_id=dataset.id, model_backend_id=backend.id)
-    await _suite_run_transition(session, run, SuiteRunState.RUNNING)
+    await _suite_run_transition(session, run, CheckSuiteRunState.RUNNING)
     stats = await execute_suite_run(session, run)
 
-    assert run.state == SuiteRunState.FAILED.value
-    assert stats["state"] == SuiteRunState.FAILED.value
+    assert run.state == CheckSuiteRunState.FAILED.value
+    assert stats["state"] == CheckSuiteRunState.FAILED.value
     assert run.excluded_case_count == 1
-    rows = list((await session.execute(select(EvalResult).where(EvalResult.suite_run_id == run.id))).scalars())
-    judge_rows = [row for row in rows if row.eval_id == judge_def.id]
+    rows = list((await session.execute(select(CheckResult).where(CheckResult.suite_run_id == run.id))).scalars())
+    judge_rows = [row for row in rows if row.check_id == judge_def.id]
     assert len(judge_rows) == 1
     judge_row = judge_rows[0]
     assert judge_row.outcome == "error"
@@ -350,18 +350,18 @@ async def test_execute_suite_run_runs_model_judge_when_callable_provided(session
     Prove-the-fix (FAR-1712): the runner hard-refuses a judge-bearing suite when
     no callable is provided (the test above). With a callable provided — the
     state the SAQ job now wires — the runner must score the case, persist the
-    judge's score on the EvalResult, and reach the terminal state.
+    judge's score on the CheckResult, and reach the terminal state.
     """
     org = await _org()
     suite, dataset, _, backend = await seed_suite(session, org)
     await seed_cases(session, org, dataset, [{"category": "billing"}])
-    llm_def = Eval(
+    llm_def = Check(
         organisation_id=org,
         pipeline_id=uuid.uuid4(),
         name="judge",
-        eval_type="model_judge",
+        check_type="model_judge",
         config_json={"field": "output", "model_backend_id": str(uuid.uuid4())},
-        eval_suite_id=suite.id,
+        check_suite_id=suite.id,
         account_id=org,
     )
     session.add(llm_def)
@@ -369,22 +369,22 @@ async def test_execute_suite_run_runs_model_judge_when_callable_provided(session
 
     calls: list[uuid.UUID] = []
 
-    def _callable(output: dict[str, Any], eval_def: Any) -> dict[str, Any]:
-        calls.append(eval_def.id)
+    def _callable(output: dict[str, Any], check_def: Any) -> dict[str, Any]:
+        calls.append(check_def.id)
         return {"passed": True, "score": 0.66, "detail": "stub judge"}
 
     run = await build_suite_run(session, org_id=org, suite_id=suite.id, dataset_id=dataset.id, model_backend_id=backend.id)
     stats = await execute_suite_run(session, run, model_judge_callable=_callable)
     await session.flush()
 
-    assert stats["state"] == SuiteRunState.COMPLETED.value
+    assert stats["state"] == CheckSuiteRunState.COMPLETED.value
     assert stats["passed_cases"] == 1
     assert calls == [llm_def.id]
 
-    rows = list((await session.execute(select(EvalResult).where(EvalResult.suite_run_id == run.id))).scalars())
+    rows = list((await session.execute(select(CheckResult).where(CheckResult.suite_run_id == run.id))).scalars())
     # One result per suite definition (the seeded regex def + the judge def).
     assert len(rows) == 2
-    judge_rows = [r for r in rows if r.eval_id == llm_def.id]
+    judge_rows = [r for r in rows if r.check_id == llm_def.id]
     assert len(judge_rows) == 1
     assert judge_rows[0].score == pytest.approx(0.66)
     assert judge_rows[0].passed is True
@@ -412,12 +412,12 @@ async def test_failure_sink_ingests_error_event(session, monkeypatch) -> None:
 
     run = await build_suite_run(session, org_id=org, suite_id=suite.id, dataset_id=dataset.id, model_backend_id=backend.id)
     # No definitions -> orchestration error -> failure sink.
-    for d in (await session.execute(__import__("sqlalchemy").select(Eval))).scalars():
+    for d in (await session.execute(__import__("sqlalchemy").select(Check))).scalars():
         await session.delete(d)
 
-    with pytest.raises(SuiteRunExecutionError):
+    with pytest.raises(CheckSuiteRunExecutionError):
         await execute_suite_run(session, run)
-    assert run.state == SuiteRunState.FAILED.value
+    assert run.state == CheckSuiteRunState.FAILED.value
     ingest.assert_awaited_once()
     payload = ingest.await_args.args[2]
     assert payload["level"] == "error"
@@ -429,76 +429,76 @@ async def test_failure_sink_ingests_error_event(session, monkeypatch) -> None:
 async def test_execute_suite_run_rejects_no_definitions(session) -> None:
     org = await _org()
     suite, dataset, _, backend = await seed_suite(session, org)
-    case = EvalCase(organisation_id=org, dataset_id=dataset.id, input_payload={"a": 1}, input_hash="h" * 64)
+    case = CheckCase(organisation_id=org, dataset_id=dataset.id, input_payload={"a": 1}, input_hash="h" * 64)
     session.add(case)
     await session.flush()
     # Remove all definitions -> no active definitions.
-    for d in (await session.execute(__import__("sqlalchemy").select(Eval))).scalars():
+    for d in (await session.execute(__import__("sqlalchemy").select(Check))).scalars():
         await session.delete(d)
     await session.flush()
 
     # build_suite_run refuses a suite with no active definitions (never silent).
-    with pytest.raises(SuiteRunExecutionError):
+    with pytest.raises(CheckSuiteRunExecutionError):
         await build_suite_run(session, org_id=org, suite_id=suite.id, dataset_id=dataset.id, model_backend_id=backend.id)
 
 
 # --------------------------------------------------------------------------- #
 # Loop guard                                                                  #
 # --------------------------------------------------------------------------- #
-def test_is_eval_trigger_discriminator() -> None:
+def test_is_check_trigger_discriminator() -> None:
     class _Trigger:
         run_kind = "suite_run"
-        eval_suite_id = uuid.uuid4()
+        check_suite_id = uuid.uuid4()
 
     class _RunTrigger:
         run_kind = "run"
-        eval_suite_id = None
+        check_suite_id = None
 
-    assert is_eval_trigger(_Trigger()) is True
-    assert is_eval_trigger(_RunTrigger()) is False
+    assert is_check_trigger(_Trigger()) is True
+    assert is_check_trigger(_RunTrigger()) is False
     # A plain object without the columns (pre-migration) is a 'run' trigger.
-    g = type("G", (), {"run_kind": "run", "eval_suite_id": None})()
-    assert is_eval_trigger(g) is False
-    s = type("S", (), {"run_kind": "suite_run", "eval_suite_id": None})()
-    assert is_eval_trigger(s) is True
+    g = type("G", (), {"run_kind": "run", "check_suite_id": None})()
+    assert is_check_trigger(g) is False
+    s = type("S", (), {"run_kind": "suite_run", "check_suite_id": None})()
+    assert is_check_trigger(s) is True
 
 
-def test_exclude_eval_families_drops_eval_events() -> None:
-    # Production watch set filtered through exclude_eval_families can never
-    # re-fire a trigger from an eval/feedback write.
-    watch = {"run_failed", "run_stalled", "eval_regression", "feedback", "suite_run"}
-    assert exclude_eval_families(watch) == {"run_failed", "run_stalled"}
-    assert {"eval_regression", "eval_blocked", "suite_run", "eval_result", "feedback"} <= EVAL_WATCH_EVENT_FAMILIES
-    assert not exclude_eval_families(None)
+def test_exclude_check_families_drops_check_events() -> None:
+    # Production watch set filtered through exclude_check_families can never
+    # re-fire a trigger from an check/feedback write.
+    watch = {"run_failed", "run_stalled", "check_regression", "feedback", "suite_run"}
+    assert exclude_check_families(watch) == {"run_failed", "run_stalled"}
+    assert {"check_regression", "check_blocked", "suite_run", "check_result", "feedback"} <= CHECK_WATCH_EVENT_FAMILIES
+    assert not exclude_check_families(None)
 
 
-async def test_suite_run_completion_writes_only_eval_results(session) -> None:
-    """A SuiteRun execution persists EvalResult rows and nothing else.
+async def test_suite_run_completion_writes_only_check_results(session) -> None:
+    """A CheckSuiteRun execution persists CheckResult rows and nothing else.
 
-    The ``runs`` and ``trigger_events`` surfaces are created alongside the eval
+    The ``runs`` and ``trigger_events`` surfaces are created alongside the check
     tables here, so a loop-guard regression that wrote a ``Run`` or a
     ``TriggerEvent`` would be observable. Reaching ``completed`` with zero rows
-    in BOTH proves the loop-guard: a finished eval writes ONLY into the eval
+    in BOTH proves the loop-guard: a finished check writes ONLY into the check
     surface, never into the webhook/trigger-watch source.
     """
     org = await _org()
     suite, dataset, _, backend = await seed_suite(session, org)
     await seed_cases(session, org, dataset, [{"category": "billing"}])
     run = await build_suite_run(session, org_id=org, suite_id=suite.id, dataset_id=dataset.id, model_backend_id=backend.id)
-    from farna.core.eval_engine.execute_suite_run import _suite_run_transition
+    from farna.core.check_engine.execute_suite_run import _suite_run_transition
 
-    await _suite_run_transition(session, run, SuiteRunState.RUNNING)
-    stats = await execute_suite_run(session, run, eval_definition_version=1)
+    await _suite_run_transition(session, run, CheckSuiteRunState.RUNNING)
+    stats = await execute_suite_run(session, run, check_definition_version=1)
     await session.flush()
-    assert stats["state"] == SuiteRunState.COMPLETED.value
+    assert stats["state"] == CheckSuiteRunState.COMPLETED.value
 
-    # Loop guard: a finished eval writes NO pipeline Run and NO TriggerEvent.
+    # Loop guard: a finished check writes NO pipeline Run and NO TriggerEvent.
     runs = list((await session.execute(__import__("sqlalchemy").select(Run))).scalars())
     assert runs == []
     events = list((await session.execute(__import__("sqlalchemy").select(TriggerEvent))).scalars())
     assert events == []
-    # But the per-case EvalResults ARE persisted.
-    results = list((await session.execute(__import__("sqlalchemy").select(EvalResult))).scalars())
+    # But the per-case CheckResults ARE persisted.
+    results = list((await session.execute(__import__("sqlalchemy").select(CheckResult))).scalars())
     assert len(results) == 1
     assert results[0].suite_run_id == run.id
 
@@ -509,7 +509,7 @@ async def test_suite_run_completion_writes_only_eval_results(session) -> None:
 async def test_execute_suite_run_from_pending_self_transitions_to_running(session) -> None:
     """The runner handles a run still in ``pending`` — the SAQ job path.
 
-    ``fire_suite_run_trigger`` (cron_helpers) builds a ``pending`` SuiteRun and
+    ``fire_suite_run_trigger`` (cron_helpers) builds a ``pending`` CheckSuiteRun and
     the SAQ ``execute_suite_run`` job hands it straight to this runner WITHOUT a
     prior ``pending -> running`` transition. The runner's own contract is
     "(pending -> terminal)", so it must self-transition a ``pending`` run to
@@ -526,19 +526,19 @@ async def test_execute_suite_run_from_pending_self_transitions_to_running(sessio
     await seed_cases(session, org, dataset, [{"category": "billing"}])
     # build_suite_run leaves the run PENDING — exactly the fire_path state.
     run = await build_suite_run(session, org_id=org, suite_id=suite.id, dataset_id=dataset.id, model_backend_id=backend.id)
-    assert run.state == SuiteRunState.PENDING.value
+    assert run.state == CheckSuiteRunState.PENDING.value
     # NO manual _suite_run_transition to RUNNING here — the runner must do it.
-    stats = await execute_suite_run(session, run, eval_definition_version=1)
+    stats = await execute_suite_run(session, run, check_definition_version=1)
     await session.flush()
-    assert stats["state"] == SuiteRunState.COMPLETED.value
-    assert run.state == SuiteRunState.COMPLETED.value
+    assert stats["state"] == CheckSuiteRunState.COMPLETED.value
+    assert run.state == CheckSuiteRunState.COMPLETED.value
 
 
 # --------------------------------------------------------------------------- #
 # Separate spend pool                                                         #
 # --------------------------------------------------------------------------- #
 def test_suite_run_spend_is_independent_of_production_pool() -> None:
-    # The suite-run daily limit is enforced over suite_runs cost; a production
+    # The suite-run daily limit is enforced over check_suite_runs cost; a production
     # run at its limit does NOT gate a suite-run trigger and vice versa.
     assert suite_run_daily_spend_exceeded(Decimal("10.0"), Decimal("10.0")) is True
     assert suite_run_daily_spend_exceeded(Decimal("9.99"), Decimal("10.0")) is False
@@ -546,12 +546,12 @@ def test_suite_run_spend_is_independent_of_production_pool() -> None:
 
 
 async def test_suite_run_daily_spend_used_ignores_production_runs(session) -> None:
-    """The suite-run spend pool SUMs ``suite_runs`` cost — never ``runs``.
+    """The suite-run spend pool SUMs ``check_suite_runs`` cost — never ``runs``.
 
     Prove-the-fix: if ``suite_run_daily_spend_used`` queried the production
     ``runs`` table (the pool production triggers enforce over), a run costing
     $100 would be counted against the suite-run limit. Here a production Run
-    costs $100 and a SuiteRun costs $2; the suite-run today-pool must be $2.
+    costs $100 and a CheckSuiteRun costs $2; the suite-run today-pool must be $2.
     """
     org = await _org()
     prod_run = Run(
@@ -564,13 +564,13 @@ async def test_suite_run_daily_spend_used_ignores_production_runs(session) -> No
         langgraph_thread_id=str(uuid.uuid4()),
         total_cost_usd=Decimal("100.00"),
     )
-    suite_run = SuiteRun(
+    suite_run = CheckSuiteRun(
         organisation_id=org,
         suite_id=uuid.uuid4(),
         dataset_id=uuid.uuid4(),
         definition_checksum="a" * 64,
         model_backend_id=uuid.uuid4(),
-        state=SuiteRunState.COMPLETED.value,
+        state=CheckSuiteRunState.COMPLETED.value,
         total_cost_usd=Decimal("2.00"),
     )
     session.add_all([prod_run, suite_run])
@@ -589,34 +589,34 @@ async def test_suite_run_daily_spend_used_scoped_per_trigger(session) -> None:
     ``daily_spend_limit`` is a per-trigger knob. Two suite-run triggers in the
     same org at different limits must gate independently: a spend-hungry trigger
     must NOT consume a quieter trigger's pool. The owning trigger id is stamped
-    onto ``suite_runs.extra`` at fire time, so the per-trigger pool sums only
+    onto ``check_suite_runs.extra`` at fire time, so the per-trigger pool sums only
     rows whose ``extra->>'trigger_id'`` matches (matching production's
     ``_spend_limit_skip`` over ``runs.trigger_id``).
 
     Prove-the-fix (FAR-377 reviewer major finding): the previous implementation
-    summed the whole org's ``suite_runs`` cost, so the smallest limit gated
+    summed the whole org's ``check_suite_runs`` cost, so the smallest limit gated
     every trigger and the configured per-trigger limits were meaningless.
     """
     org = await _org()
     trigger_a = uuid.uuid4()
     trigger_b = uuid.uuid4()
-    suite_run_a = SuiteRun(
+    suite_run_a = CheckSuiteRun(
         organisation_id=org,
         suite_id=uuid.uuid4(),
         dataset_id=uuid.uuid4(),
         definition_checksum="a" * 64,
         model_backend_id=uuid.uuid4(),
-        state=SuiteRunState.COMPLETED.value,
+        state=CheckSuiteRunState.COMPLETED.value,
         total_cost_usd=Decimal("40.00"),
         extra={"trigger_id": str(trigger_a)},
     )
-    suite_run_b = SuiteRun(
+    suite_run_b = CheckSuiteRun(
         organisation_id=org,
         suite_id=uuid.uuid4(),
         dataset_id=uuid.uuid4(),
         definition_checksum="b" * 64,
         model_backend_id=uuid.uuid4(),
-        state=SuiteRunState.COMPLETED.value,
+        state=CheckSuiteRunState.COMPLETED.value,
         total_cost_usd=Decimal("3.00"),
         extra={"trigger_id": str(trigger_b)},
     )
@@ -639,7 +639,7 @@ def test_build_suite_run_tuple_snapshots_version() -> None:
         suite_id=uuid.uuid4(),
         dataset_id=uuid.uuid4(),
         dataset_version=3,
-        definition_snapshots=[{"id": str(uuid.uuid4()), "eval_type": "regex", "config_json": {"pattern": "x"}}],
+        definition_snapshots=[{"id": str(uuid.uuid4()), "check_type": "regex", "config_json": {"pattern": "x"}}],
         model_backend_id=uuid.uuid4(),
         scenario_inputs=None,
     )
@@ -657,7 +657,7 @@ def _suite_run_trigger() -> SimpleNamespace:
         organisation_id=uuid.uuid4(),
         pipeline_id=uuid.uuid4(),
         run_kind="suite_run",
-        eval_suite_id=uuid.uuid4(),
+        check_suite_id=uuid.uuid4(),
         active=True,
         max_concurrent_runs=1,
         daily_spend_limit=None,
@@ -667,7 +667,7 @@ def _suite_run_trigger() -> SimpleNamespace:
             "scenario_inputs": {"lang": "en"},
             "entity_thresholds": {"absolute_drop": 0.15},
             "suite_ceiling": "5.00",
-            "eval_definition_version": 1,
+            "check_definition_version": 1,
         },
     )
 
@@ -677,7 +677,7 @@ def test_suite_run_execution_jobs_are_registered_on_runs_worker() -> None:
 
     Prove-the-fix: without the FAR-377 wiring, a ``suite_run`` trigger would
     enqueue ``execute_run`` (a pipeline Run). The runs worker must register the
-    SuiteRun execution + per-item fire jobs so a dispatched SuiteRun actually
+    CheckSuiteRun execution + per-item fire jobs so a dispatched CheckSuiteRun actually
     runs.
     """
     from farna.core.saq_worker import _runs_functions
@@ -692,7 +692,7 @@ def test_suite_run_execution_jobs_are_registered_on_runs_worker() -> None:
 # --------------------------------------------------------------------------- #
 async def test_saq_job_persists_orchestration_failure_across_rollback(monkeypatch) -> None:
     """Prove-the-fix (Critical): an orchestration failure in the SAQ job must
-    leave the SuiteRun ``failed`` -- NEVER stranded ``pending``.
+    leave the CheckSuiteRun ``failed`` -- NEVER stranded ``pending``.
 
     The runner (`execute_suite_run`) transitions the run to ``failed`` + writes
     ``error_detail`` + ingests the Error-Ingestion event, but it runs INSIDE the
@@ -721,7 +721,7 @@ async def test_saq_job_persists_orchestration_failure_across_rollback(monkeypatc
         # Seed the run DIRECTLY (not via build_suite_run — it refuses a suite
         # with no active definitions): the job loads it and the runner must fail
         # on the empty definition set.
-        run = SuiteRun(
+        run = CheckSuiteRun(
             organisation_id=org,
             suite_id=suite.id,
             dataset_id=dataset.id,
@@ -730,7 +730,7 @@ async def test_saq_job_persists_orchestration_failure_across_rollback(monkeypatc
             model_backend_id=backend.id,
             baseline_tuple={},
             scenario_signature=None,
-            state=SuiteRunState.PENDING.value,
+            state=CheckSuiteRunState.PENDING.value,
             version=0,
             total_cases=0,
             passed_cases=0,
@@ -742,7 +742,7 @@ async def test_saq_job_persists_orchestration_failure_across_rollback(monkeypatc
         s.add(run)
         await s.flush()
         # Remove every definition so the runner raises "no active definitions".
-        for d in (await s.execute(__import__("sqlalchemy").select(Eval))).scalars():
+        for d in (await s.execute(__import__("sqlalchemy").select(Check))).scalars():
             await s.delete(d)
         await s.flush()
         rid, oid = str(run.id), str(org)
@@ -757,14 +757,14 @@ async def test_saq_job_persists_orchestration_failure_across_rollback(monkeypatc
     monkeypatch.setattr("farna.core.error_tracking.ErrorIngestionService", _FakeIngestionService)
     monkeypatch.setattr(sw, "_make_session_factory", lambda: factory)
 
-    with pytest.raises(SuiteRunExecutionError, match="no active eval definitions"):
+    with pytest.raises(CheckSuiteRunExecutionError, match="no active check definitions"):
         await sw.execute_suite_run({}, suite_run_id=rid, org_id=oid)
 
     async with factory() as s:
-        fresh = await s.get(SuiteRun, uuid.UUID(rid))
+        fresh = await s.get(CheckSuiteRun, uuid.UUID(rid))
         assert fresh is not None
-        assert fresh.state == SuiteRunState.FAILED.value
-        assert "no active eval definitions" in (fresh.error_detail or "")
+        assert fresh.state == CheckSuiteRunState.FAILED.value
+        assert "no active check definitions" in (fresh.error_detail or "")
 
     # FAR-1561: the re-persisted ``failed`` state is recorded post-commit too —
     # start (the pending -> running promotion landed) + terminal, both with the
@@ -775,7 +775,7 @@ async def test_saq_job_persists_orchestration_failure_across_rollback(monkeypatc
         events = list((await s.execute(select(AuditEvent))).scalars())
     by_type = {event.event_type: event.payload_json for event in events}
     assert set(by_type) == {"suite_run_started", "suite_run_completed"}
-    assert by_type["suite_run_completed"]["state"] == SuiteRunState.FAILED.value
+    assert by_type["suite_run_completed"]["state"] == CheckSuiteRunState.FAILED.value
     assert by_type["suite_run_started"]["actor_source"] == "execute_suite_run"
     assert all(event.account_id is None for event in events)
 
@@ -783,8 +783,8 @@ async def test_saq_job_persists_orchestration_failure_across_rollback(monkeypatc
 
 
 async def test_saq_job_persists_raw_db_error_as_failed(monkeypatch) -> None:
-    """Prove-the-fix: a RAW ``SQLAlchemyError`` (not ``SuiteRunExecutionError``)
-    thrown inside the runner also terminalises the SuiteRun to ``failed``.
+    """Prove-the-fix: a RAW ``SQLAlchemyError`` (not ``CheckSuiteRunExecutionError``)
+    thrown inside the runner also terminalises the CheckSuiteRun to ``failed``.
 
     Previously a raw DB error (IntegrityError/ProgrammingError/...) escaped the
     runner UNCAUGHT — the run was never terminalised and the error surfaced only
@@ -808,7 +808,7 @@ async def test_saq_job_persists_raw_db_error_as_failed(monkeypatch) -> None:
 
     async with factory() as s, s.begin():
         suite, dataset, _, backend = await seed_suite(s, org)
-        run = SuiteRun(
+        run = CheckSuiteRun(
             organisation_id=org,
             suite_id=suite.id,
             dataset_id=dataset.id,
@@ -817,7 +817,7 @@ async def test_saq_job_persists_raw_db_error_as_failed(monkeypatch) -> None:
             model_backend_id=backend.id,
             baseline_tuple={},
             scenario_signature=None,
-            state=SuiteRunState.PENDING.value,
+            state=CheckSuiteRunState.PENDING.value,
             version=0,
             total_cases=0,
             passed_cases=0,
@@ -833,7 +833,7 @@ async def test_saq_job_persists_raw_db_error_as_failed(monkeypatch) -> None:
     async def _raise_programming_error(*a: Any, **k: Any) -> None:
         raise ProgrammingError("SELECT ...", {}, Exception("boom"))
 
-    monkeypatch.setattr("farna.core.eval_engine.execute_suite_run.load_suite_definitions", _raise_programming_error)
+    monkeypatch.setattr("farna.core.check_engine.execute_suite_run.load_suite_definitions", _raise_programming_error)
 
     class _FakeIngestionService:
         def __init__(self, *a: Any, **k: Any) -> None:
@@ -845,13 +845,13 @@ async def test_saq_job_persists_raw_db_error_as_failed(monkeypatch) -> None:
     monkeypatch.setattr("farna.core.error_tracking.ErrorIngestionService", _FakeIngestionService)
     monkeypatch.setattr(sw, "_make_session_factory", lambda: factory)
 
-    with pytest.raises(SuiteRunExecutionError, match="501"):
+    with pytest.raises(CheckSuiteRunExecutionError, match="501"):
         await sw.execute_suite_run({}, suite_run_id=rid, org_id=oid)
 
     async with factory() as s:
-        fresh = await s.get(SuiteRun, uuid.UUID(rid))
+        fresh = await s.get(CheckSuiteRun, uuid.UUID(rid))
         assert fresh is not None
-        assert fresh.state == SuiteRunState.FAILED.value
+        assert fresh.state == CheckSuiteRunState.FAILED.value
         assert "501" in (fresh.error_detail or "")
 
     await engine.dispose()
@@ -892,7 +892,7 @@ async def test_saq_job_records_lifecycle_audit_events(monkeypatch) -> None:
 
     stats = await sw.execute_suite_run({}, suite_run_id=rid, org_id=oid)
 
-    assert stats["state"] == SuiteRunState.COMPLETED.value
+    assert stats["state"] == CheckSuiteRunState.COMPLETED.value
 
     async with factory() as s:
         events = list((await s.execute(select(AuditEvent).where(AuditEvent.organisation_id == org))).scalars())
@@ -902,12 +902,12 @@ async def test_saq_job_records_lifecycle_audit_events(monkeypatch) -> None:
     started = by_type["suite_run_started"]
     assert started["actor"] == "system"
     assert started["actor_source"] == "execute_suite_run"
-    assert started["summary"] == "SuiteRun started by execute_suite_run"
+    assert started["summary"] == "CheckSuiteRun started by execute_suite_run"
     assert started["suite_run_id"] == rid
 
     completed = by_type["suite_run_completed"]
     assert completed["actor"] == "system"
-    assert completed["state"] == SuiteRunState.COMPLETED.value
+    assert completed["state"] == CheckSuiteRunState.COMPLETED.value
     assert completed["suite_run_id"] == rid
     assert completed["passed_cases"] == 1
 
@@ -918,20 +918,20 @@ async def test_saq_job_records_lifecycle_audit_events(monkeypatch) -> None:
 
 
 # --------------------------------------------------------------------------- #
-# FAR-1729: source-table pin — the suite loader reads ``evals``               #
+# FAR-1729: source-table pin — the suite loader reads ``checks``               #
 # --------------------------------------------------------------------------- #
 class TestFar1729SuiteLoaderSourcePin:
-    """``load_suite_definitions`` must query ``evals``, never the frozen table.
+    """``load_suite_definitions`` must query ``checks``, never the frozen table.
 
-    ``eval_definitions`` was frozen by the 0254 cutover (no production write
+    ``check_definitions`` was frozen by the 0254 cutover (no production write
     path post-cutover); reading it would execute the pre-cutover definition
     set forever. The pin fails if the source is reverted.
     """
 
-    def test_loader_compiles_against_evals_table(self) -> None:
+    def test_loader_compiles_against_checks_table(self) -> None:
         import asyncio
 
-        from farna.core.eval_engine.execute_suite_run import load_suite_definitions
+        from farna.core.check_engine.execute_suite_run import load_suite_definitions
 
         captured: list[str] = []
 
@@ -949,8 +949,8 @@ class TestFar1729SuiteLoaderSourcePin:
         assert rows == []
         assert captured, "the loader must issue a definition lookup"
         compiled = captured[0]
-        assert "evals" in compiled, f"loader must read the evals table, got: {compiled}"
-        assert "eval_definitions" not in compiled, f"loader must not read the frozen table, got: {compiled}"
+        assert "checks" in compiled, f"loader must read the checks table, got: {compiled}"
+        assert "check_definitions" not in compiled, f"loader must not read the frozen table, got: {compiled}"
 
 
 def test_an_unexpected_engine_failure_still_produces_an_error_row() -> None:
@@ -970,7 +970,7 @@ def test_an_unexpected_engine_failure_still_produces_an_error_row() -> None:
         _RaisingEngine(),
         None,
         None,
-        eval_definition_version=1,
+        check_definition_version=1,
     )
 
     assert len(results) == 1
@@ -992,13 +992,13 @@ async def test_judging_budget_exhaustion_terminalises_honestly(session) -> None:
         dataset_id=dataset.id,
         model_backend_id=backend.id,
     )
-    await _suite_run_transition(session, run, SuiteRunState.RUNNING)
+    await _suite_run_transition(session, run, CheckSuiteRunState.RUNNING)
 
     stats = await execute_suite_run(session, run, judging_budget_seconds=1e-9)
 
-    assert stats["state"] == SuiteRunState.FAILED.value
+    assert stats["state"] == CheckSuiteRunState.FAILED.value
     assert stats["excluded_case_count"] == 1
-    rows = list((await session.execute(select(EvalResult).where(EvalResult.suite_run_id == run.id))).scalars())
+    rows = list((await session.execute(select(CheckResult).where(CheckResult.suite_run_id == run.id))).scalars())
     assert len(rows) == 1
     assert rows[0].outcome == "error"
     assert rows[0].error_code == "judge.timeout"
@@ -1007,14 +1007,14 @@ async def test_judging_budget_exhaustion_terminalises_honestly(session) -> None:
 # --------------------------------------------------------------------------- #
 # Discovery adapter outcome branches                                          #
 # --------------------------------------------------------------------------- #
-def _discovery_definition() -> EvalDefinition:
-    return EvalDefinition(
+def _discovery_definition() -> CheckDefinition:
+    return CheckDefinition(
         id=uuid.uuid4(),
         org_id=uuid.uuid4(),
         pipeline_id=uuid.uuid4(),
         name="system-map-discovery",
-        eval_type=EvalType.CUSTOM_FUNCTION,
-        config={"function": DISCOVERY_EVAL_FUNCTION},
+        check_type=CheckType.CUSTOM_FUNCTION,
+        config={"function": DISCOVERY_CHECK_FUNCTION},
     )
 
 
@@ -1037,7 +1037,7 @@ def test_discovery_case_error_produces_error_outcome() -> None:
         SimpleNamespace(),
         None,
         None,
-        eval_definition_version=1,
+        check_definition_version=1,
     )
 
     assert errored == 1
@@ -1063,7 +1063,7 @@ def test_discovery_case_mismatch_produces_fail_outcome() -> None:
         SimpleNamespace(),
         None,
         None,
-        eval_definition_version=1,
+        check_definition_version=1,
     )
 
     assert errored == 0
@@ -1092,7 +1092,7 @@ async def test_async_case_results_runs_discovery_adapter() -> None:
         SimpleNamespace(),
         None,
         None,
-        eval_definition_version=1,
+        check_definition_version=1,
     )
 
     assert errored == 0

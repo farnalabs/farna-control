@@ -1,7 +1,7 @@
 """Shared Postgres RLS ceremony helpers for migrations (FAR-761 DRY).
 
 These helpers used to be copy-pasted verbatim into every RLS migration version
-file (0131_eval_dataset_corpus, 0192_run_node_outputs, 0207_collection_install,
+file (0131_check_dataset_corpus, 0192_run_node_outputs, 0207_collection_install,
 ...). SonarCloud flags that copy-paste as new-code duplication on every RLS
 migration PR, so they now live here once and are imported by the migrations that
 need them. Behaviour is identical to the previous per-file copies.

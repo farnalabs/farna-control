@@ -24,6 +24,7 @@ from farna.core.capability_manifest import (
     UnknownGovernanceEventError,
     UnknownPortError,
     capability_delta,
+    contract_versions_compatible,
     dump_capability_manifest,
     load_capability_manifest,
     manifest_json_schema,
@@ -142,11 +143,24 @@ def test_unknown_contract_version_is_rejected_with_named_context() -> None:
     assert "test-adapter" in str(error)
 
 
-def test_newer_minor_contract_version_is_unknown() -> None:
-    with pytest.raises(UnknownContractVersionError) as exc_info:
-        load_capability_manifest(_payload(contract_version="1.99"))
-    assert exc_info.value.contract_version == "1.99"
-    assert "1.99" in str(exc_info.value)
+def test_minor_contract_version_within_major_is_compatible() -> None:
+    for version in ("1.1", "1.99"):
+        manifest = load_capability_manifest(_payload(contract_version=version))
+        assert manifest.contract_version == version
+        assert manifest.port.value == "agent_runtime"
+        assert "session.create" in manifest.supported_capabilities
+    with pytest.raises(UnknownCapabilityError):
+        load_capability_manifest(
+            _payload(contract_version="1.1", required_capabilities=["session.create", "not.a.capability"]),
+        )
+
+
+def test_contract_version_compatibility_is_additive_within_a_major_version() -> None:
+    assert contract_versions_compatible("1.0", "1.1")
+    assert contract_versions_compatible("1.7", "1.0")
+    assert not contract_versions_compatible("1.0", "2.0")
+    assert not contract_versions_compatible("v-one", "1.0")
+    assert not contract_versions_compatible("1.0", None)
 
 
 def test_unknown_port_is_rejected() -> None:

@@ -6,11 +6,11 @@ Covers:
 - the ``interception_point`` seam vocabulary (engine + authoring schema),
 - the output/input filter helpers' UNKNOWN-point semantics (D5),
 - authoring fail-closed: an output-point guardrail MUST be node-bound
-  (``create_or_update_eval`` rejects ``node_id IS NULL``),
+  (``create_or_update_check`` rejects ``node_id IS NULL``),
 - the executor's node-output seam (flags read, detection-driven block,
   fail-closed mechanism handling),
-- the executor's node-output split shim (guardrails out of the eval loop,
-  a guardrail-typed straggler never reaches the eval engine).
+- the executor's node-output split shim (guardrails out of the check loop,
+  a guardrail-typed straggler never reaches the check engine).
 """
 
 from __future__ import annotations
@@ -27,13 +27,13 @@ from sqlalchemy.exc import SQLAlchemyError
 
 import farna.core.guardrails.redaction_mode as redaction_mode
 import farna.core.pipeline_engine.executor as executor_mod
-from farna.core.eval_engine import (
-    EvalDefinition,
-    EvalEngine,
-    EvalType,
+from farna.core.check_engine import (
+    CheckDefinition,
+    CheckEngine,
+    CheckType,
     GuardrailMisroutedError,
 )
-from farna.core.eval_engine.eval_definition_write import create_or_update_eval
+from farna.core.check_engine.check_definition_write import create_or_update_check
 from farna.core.guardrails import (
     GuardrailBlockedError,
     GuardrailConfig,
@@ -46,7 +46,7 @@ from farna.core.guardrails.config import (
     GuardrailConfigItem,
     GuardrailConfigSet,
     config_item_from_engine_definition,
-    to_eval_config,
+    to_check_config,
     validate_config_set,
 )
 from farna.core.guardrails.output_intercept import (
@@ -63,7 +63,7 @@ from farna.core.guardrails.redaction_mode import (
     destroy_token,
     resolve_guardrail_destroy_pepper,
 )
-from farna.core.pipeline_engine.eval_persist_order import run_evals_persist_before_decide
+from farna.core.pipeline_engine.check_persist_order import run_checks_persist_before_decide
 from tests.unit.api.mock_session import configure_rls_preamble, configure_transaction_begin
 
 _ORG_ID = uuid.uuid4()
@@ -76,7 +76,7 @@ def _guardrail(
     detection: dict[str, Any] | None = None,
     redaction: list[dict[str, Any]] | None = None,
     interception_point: str = "input",
-) -> EvalDefinition:
+) -> CheckDefinition:
     config: dict[str, Any] = {"action": action, "interception_point": interception_point}
     if redaction is not None:
         config["redaction"] = redaction
@@ -86,11 +86,11 @@ def _guardrail(
         config.setdefault("type", "regex")
         config.setdefault("field", "body")
         config.setdefault("pattern", r"SECRET_[A-Z0-9]{8}")
-    return EvalDefinition(
+    return CheckDefinition(
         id=uuid.uuid4(),
         org_id=_ORG_ID,
         name=name,
-        eval_type=EvalType.GUARDRAIL,
+        check_type=CheckType.GUARDRAIL,
         config=config,
         failure_behaviour="block",
     )
@@ -229,7 +229,7 @@ async def test_destroy_mechanism_error_through_async_pass_surfaces_fail_closed()
         ),
         pytest.raises(GuardrailRedactionMechanismError),
     ):
-        await run_interception_pass_async(EvalEngine(), guardrail_defs, envelope)
+        await run_interception_pass_async(CheckEngine(), guardrail_defs, envelope)
 
 
 def test_destroy_mode_in_live_pass_with_pepper_destroys_and_does_not_block():
@@ -251,17 +251,17 @@ def test_destroy_mode_in_live_pass_with_pepper_destroys_and_does_not_block():
         "farna.core.guardrails.resolve_guardrail_destroy_pepper",
         return_value="pepper",
     ):
-        outcome = run_interception_pass(EvalEngine(), guardrail_defs, envelope)
+        outcome = run_interception_pass(CheckEngine(), guardrail_defs, envelope)
     assert outcome.blocked is False
     assert "SECRET_ABC12345" not in outcome.payload["body"]
     assert outcome.redactions[0].mode == "destroy"
 
 
-def test_guardrail_misrouted_error_still_raised_for_eval_engine():
-    """Guardrails keep never entering the eval engine unchanged (T1)."""
+def test_guardrail_misrouted_error_still_raised_for_check_engine():
+    """Guardrails keep never entering the check engine unchanged (T1)."""
     bad = _guardrail(interception_point="output")
     with pytest.raises(GuardrailMisroutedError):
-        EvalEngine().evaluate({}, bad)
+        CheckEngine().evaluate({}, bad)
 
 
 # ---------------------------------------------------------------------------
@@ -281,11 +281,11 @@ def test_engine_guardrail_config_rejects_unknown_interception_point_fail_closed(
 
 def test_config_item_rebuild_rejects_unknown_interception_point():
 
-    engine_def = EvalDefinition(
+    engine_def = CheckDefinition(
         id=uuid.uuid4(),
         org_id=_ORG_ID,
         name="gr-splunk",
-        eval_type=EvalType.GUARDRAIL,
+        check_type=CheckType.GUARDRAIL,
         config={"action": "block", "interception_point": "midstream", "type": "regex"},
         failure_behaviour="block",
     )
@@ -316,7 +316,7 @@ def test_output_interception_filter_semantics_unknown_point_is_not_output():
     assert kept == [input_def, unknown_def]
 
 
-def test_to_eval_config_writes_interception_point():
+def test_to_check_config_writes_interception_point():
     item = GuardrailConfigItem.model_validate(
         {
             "id": "gr-splunk",
@@ -327,7 +327,7 @@ def test_to_eval_config_writes_interception_point():
             "interception_point": "output",
         }
     )
-    config = to_eval_config(item)
+    config = to_check_config(item)
     assert config["interception_point"] == "output"
     assert config["redaction"] == [{"path": "body", "mode": "destroy"}]
 
@@ -403,21 +403,21 @@ def _output_point_config() -> dict[str, Any]:
     return {"action": "block", "interception_point": "output", "type": "regex"}
 
 
-async def test_create_or_update_eval_rejects_unbound_output_point_guardrail():
+async def test_create_or_update_check_rejects_unbound_output_point_guardrail():
     """A pipeline-level (``node_id IS NULL``) output-point guardrail is enforced
     by NO seam — the input pass excludes it and the output seam never loads an
     unbound row. Reject at authoring (422) instead of persisting a
     silently-unenforced block/redact guardrail."""
     session = _RecordingSession()
     with pytest.raises(HTTPException) as excinfo:
-        await create_or_update_eval(
+        await create_or_update_check(
             session,
             org_id=_ORG_ID,
             account_id=uuid.uuid4(),
             pipeline_id=uuid.uuid4(),
             node_id=None,
             name="gr-unbound-out",
-            eval_type="guardrail",
+            check_type="guardrail",
             config_json=_output_point_config(),
             failure_behaviour="warn",
             pass_threshold=None,
@@ -431,19 +431,19 @@ async def test_create_or_update_eval_rejects_unbound_output_point_guardrail():
     assert session.executed == 0
 
 
-async def test_create_or_update_eval_allows_node_bound_output_point_guardrail():
+async def test_create_or_update_check_allows_node_bound_output_point_guardrail():
     """The SAME config persists when bound to a node — the guard is about the
     missing binding, never about the output point itself."""
     session = _RecordingSession()
     node_id = uuid.uuid4()
-    row = await create_or_update_eval(
+    row = await create_or_update_check(
         session,
         org_id=_ORG_ID,
         account_id=uuid.uuid4(),
         pipeline_id=uuid.uuid4(),
         node_id=node_id,
         name="gr-bound-out",
-        eval_type="guardrail",
+        check_type="guardrail",
         config_json=_output_point_config(),
         failure_behaviour="warn",
         pass_threshold=None,
@@ -454,19 +454,19 @@ async def test_create_or_update_eval_allows_node_bound_output_point_guardrail():
     assert session.flushed == 1
 
 
-async def test_create_or_update_eval_allows_unbound_input_point_guardrail():
+async def test_create_or_update_check_allows_unbound_input_point_guardrail():
     """The pipeline-level INPUT path (config-as-code's shape) is untouched — an
     unbound INPUT-point guardrail still persists, because the ingestion edge
     loads pipeline-level rows and enforces it there."""
     session = _RecordingSession()
-    row = await create_or_update_eval(
+    row = await create_or_update_check(
         session,
         org_id=_ORG_ID,
         account_id=uuid.uuid4(),
         pipeline_id=uuid.uuid4(),
         node_id=None,
         name="gr-unbound-in",
-        eval_type="guardrail",
+        check_type="guardrail",
         config_json={"action": "block", "interception_point": "input", "type": "regex"},
         failure_behaviour="warn",
         pass_threshold=None,
@@ -476,17 +476,17 @@ async def test_create_or_update_eval_allows_unbound_input_point_guardrail():
     assert len(session.added) == 1
 
 
-async def test_create_or_update_eval_allows_unbound_guardrail_without_a_point():
+async def test_create_or_update_check_allows_unbound_guardrail_without_a_point():
     """No ``interception_point`` key = the input default — unbound stays legal."""
     session = _RecordingSession()
-    row = await create_or_update_eval(
+    row = await create_or_update_check(
         session,
         org_id=_ORG_ID,
         account_id=uuid.uuid4(),
         pipeline_id=uuid.uuid4(),
         node_id=None,
         name="gr-unbound-default",
-        eval_type="guardrail",
+        check_type="guardrail",
         config_json={"action": "observe", "type": "regex"},
         failure_behaviour="warn",
         pass_threshold=None,
@@ -506,20 +506,20 @@ class _RecordingHarness:
 
     def __init__(self) -> None:
         self.guard_calls: list[dict[str, Any]] = []
-        self.post_eval_calls: list[list] = []
+        self.post_check_calls: list[list] = []
         self.executor = executor_mod.PipelineExecutor(unittest.mock.MagicMock())
 
     async def _guard(self, **kwargs: Any) -> dict[str, Any]:
         self.guard_calls.append(kwargs)
         return kwargs["envelope"]
 
-    async def _post_evals(self, *args: Any, **kwargs: Any) -> None:
-        defs_by_node = args[2] if len(args) > 2 else kwargs.get("eval_definitions_by_node", {})
-        self.post_eval_calls.append(list(defs_by_node.get(args[0]) or []))
+    async def _post_checks(self, *args: Any, **kwargs: Any) -> None:
+        defs_by_node = args[2] if len(args) > 2 else kwargs.get("check_definitions_by_node", {})
+        self.post_check_calls.append(list(defs_by_node.get(args[0]) or []))
 
     def _wire(self, monkeypatch: pytest.MonkeyPatch, ctx: executor_mod._StreamContext) -> None:
         monkeypatch.setattr(self.executor, "_run_output_guardrails", self._guard)
-        monkeypatch.setattr(self.executor, "_run_post_node_evals", self._post_evals)
+        monkeypatch.setattr(self.executor, "_run_post_node_checks", self._post_checks)
         monkeypatch.setattr(
             executor_mod,
             "_record_chain_end_output",
@@ -532,7 +532,7 @@ class _RecordingHarness:
         )
 
 
-def _stream_ctx(defs: list[EvalDefinition]) -> executor_mod._StreamContext:
+def _stream_ctx(defs: list[CheckDefinition]) -> executor_mod._StreamContext:
     envelope: dict[str, Any] = {"body": "plain text", "summary": "ok"}
     return executor_mod._StreamContext(
         node_ids={"n1"},
@@ -544,7 +544,7 @@ def _stream_ctx(defs: list[EvalDefinition]) -> executor_mod._StreamContext:
         pipeline_id=uuid.uuid4(),
         org_id=_ORG_ID,
         node_token_budgets=None,
-        eval_definitions_by_node={"n1": defs},
+        check_definitions_by_node={"n1": defs},
         node_type_map=None,
     )
 
@@ -553,21 +553,21 @@ def _event(name: str) -> dict[str, Any]:
     return {"name": name, "data": {"output": {"status": "complete"}}}
 
 
-async def test_chain_end_splits_guardrail_typed_defs_from_node_evals(
+async def test_chain_end_splits_guardrail_typed_defs_from_node_checks(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """An output-point guardrail bound to a node intercepts that node's
-    output and is EXCLUDED from the eval loop; a non-guardrail eval still
-    runs through _run_post_node_evals (never a GuardrailMisroutedError
+    output and is EXCLUDED from the check loop; a non-guardrail check still
+    runs through _run_post_node_checks (never a GuardrailMisroutedError
     crash); an input-point guardrail never reaches the output seam."""
     envelope = {"body": "plain text", "summary": "ok"}
     output_def = _guardrail(name="gr-out", action="block", interception_point="output")
     input_def = _guardrail(name="gr-in", action="block", interception_point="input")
-    non_guardrail = EvalDefinition(
+    non_guardrail = CheckDefinition(
         id=uuid.uuid4(),
         org_id=_ORG_ID,
-        name="eval-check",
-        eval_type=EvalType.REGEX,
+        name="check-check",
+        check_type=CheckType.REGEX,
         config={"type": "regex"},
         failure_behaviour="warn",
     )
@@ -582,10 +582,10 @@ async def test_chain_end_splits_guardrail_typed_defs_from_node_evals(
     assert len(harness.guard_calls) == 1
     assert harness.guard_calls[0]["guardrail_defs"] == [output_def]
     assert harness.guard_calls[0]["org_id"] == _ORG_ID
-    assert len(harness.post_eval_calls) == 1
-    post_names = [d.name for d in harness.post_eval_calls[0]]
-    # EvalDefinition is an identity-equality DTO — assert by name.
-    assert post_names == ["gr-in", "eval-check"]
+    assert len(harness.post_check_calls) == 1
+    post_names = [d.name for d in harness.post_check_calls[0]]
+    # CheckDefinition is an identity-equality DTO — assert by name.
+    assert post_names == ["gr-in", "check-check"]
 
 
 async def test_chain_end_redaction_overwrites_completed_node_outputs(
@@ -669,7 +669,7 @@ def _raising_flags_session_factory(exc: BaseException) -> Any:
     return _factory
 
 
-def _block_output_guardrail() -> EvalDefinition:
+def _block_output_guardrail() -> CheckDefinition:
     return _guardrail(
         name="gr-block",
         action="block",
@@ -705,7 +705,7 @@ async def test_run_output_guardrails_block_raise():
             run_id=uuid.uuid4(),
             org_id=_ORG_ID,
         )
-    assert excinfo.value.eval_name == "gr-block"
+    assert excinfo.value.check_name == "gr-block"
     assert "mechanism error" not in excinfo.value.detail
 
 
@@ -743,7 +743,7 @@ async def test_run_output_guardrails_flags_read_failure_keeps_enforcement():
             run_id=uuid.uuid4(),
             org_id=_ORG_ID,
         )
-    assert excinfo.value.eval_name == "gr-block"
+    assert excinfo.value.check_name == "gr-block"
 
 
 async def test_run_output_guardrails_broken_flags_read_fails_closed():
@@ -759,7 +759,7 @@ async def test_run_output_guardrails_broken_flags_read_fails_closed():
             run_id=uuid.uuid4(),
             org_id=_ORG_ID,
         )
-    assert excinfo.value.eval_name == "n1"
+    assert excinfo.value.check_name == "n1"
     assert "mechanism error" in excinfo.value.detail
 
 
@@ -776,7 +776,7 @@ async def test_run_output_guardrails_mechanism_error_names_node_output_seam():
     malformed = _guardrail(
         name="gr-malformed",
         action="block",
-        detection={"type": "py_eval"},
+        detection={"type": "py_check"},
         interception_point="output",
     )
     executor = _output_executor(_flags_session_factory())
@@ -867,23 +867,23 @@ async def test_output_kill_switch_downgrades_pass_to_detection_only():
 
 
 # ---------------------------------------------------------------------------
-# Authoring: unknown interception_point fails closed (eval_definition_write)
+# Authoring: unknown interception_point fails closed (check_definition_write)
 # ---------------------------------------------------------------------------
 
 
-async def test_create_or_update_eval_rejects_unknown_interception_point():
+async def test_create_or_update_check_rejects_unknown_interception_point():
     """A value outside the input|output vocabulary is a 422 at authoring —
     never a silently-unenforced guardrail."""
     session = _RecordingSession()
     with pytest.raises(HTTPException) as excinfo:
-        await create_or_update_eval(
+        await create_or_update_check(
             session,
             org_id=_ORG_ID,
             account_id=uuid.uuid4(),
             pipeline_id=uuid.uuid4(),
             node_id=uuid.uuid4(),
             name="gr-bogus-point",
-            eval_type="guardrail",
+            check_type="guardrail",
             config_json={"action": "block", "interception_point": "midstream", "type": "regex"},
             failure_behaviour="warn",
             pass_threshold=None,
@@ -895,29 +895,29 @@ async def test_create_or_update_eval_rejects_unknown_interception_point():
 
 
 # ---------------------------------------------------------------------------
-# Eval persist loop: a guardrail-typed straggler is skipped (eval_persist_order)
+# Check persist loop: a guardrail-typed straggler is skipped (check_persist_order)
 # ---------------------------------------------------------------------------
 
 
-async def test_run_evals_persist_before_decide_skips_guardrail_typed_def():
-    """A guardrail-typed def reaching the shared eval loop is skipped loudly —
-    it is interception-owned; the eval engine would crash on it. The sibling
-    non-guardrail eval in the same batch is still computed."""
-    normal = EvalDefinition(
+async def test_run_checks_persist_before_decide_skips_guardrail_typed_def():
+    """A guardrail-typed def reaching the shared check loop is skipped loudly —
+    it is interception-owned; the check engine would crash on it. The sibling
+    non-guardrail check in the same batch is still computed."""
+    normal = CheckDefinition(
         id=uuid.uuid4(),
         org_id=_ORG_ID,
-        name="eval-ok",
-        eval_type=EvalType.REGEX,
+        name="check-ok",
+        check_type=CheckType.REGEX,
         config={"type": "regex", "pattern": "x", "field": "body"},
         failure_behaviour="warn",
     )
-    results = await run_evals_persist_before_decide(
-        eval_defs=[_guardrail(name="gr-straggler"), normal],
-        resolve_eval_target=lambda _d: {"body": "x"},
+    results = await run_checks_persist_before_decide(
+        check_defs=[_guardrail(name="gr-straggler"), normal],
+        resolve_check_target=lambda _d: {"body": "x"},
         resolve_model_judge=lambda _d: None,
         node_id="n1",
     )
-    assert set(results) == {"eval-ok"}
+    assert set(results) == {"check-ok"}
 
 
 def test_validate_config_set_rejects_json_schema_without_schema_dict():
@@ -1016,16 +1016,16 @@ async def test_run_output_guardrails_non_guarding_pass_failure_fails_open():
     assert result == envelope
 
 
-async def test_chain_end_without_output_guardrail_runs_eval_path(
+async def test_chain_end_without_output_guardrail_runs_check_path(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A node bound to no output-point guardrail skips the interception seam
-    and still runs its non-guardrail evals through the eval path."""
-    non_guardrail = EvalDefinition(
+    and still runs its non-guardrail checks through the check path."""
+    non_guardrail = CheckDefinition(
         id=uuid.uuid4(),
         org_id=_ORG_ID,
-        name="eval-check",
-        eval_type=EvalType.REGEX,
+        name="check-check",
+        check_type=CheckType.REGEX,
         config={"type": "regex"},
         failure_behaviour="warn",
     )
@@ -1038,8 +1038,8 @@ async def test_chain_end_without_output_guardrail_runs_eval_path(
     await harness.executor._handle_chain_end_event(state=state, ctx=ctx, lg_event=_event("n1"))
 
     assert not harness.guard_calls
-    assert len(harness.post_eval_calls) == 1
-    assert [d.name for d in harness.post_eval_calls[0]] == ["eval-check"]
+    assert len(harness.post_check_calls) == 1
+    assert [d.name for d in harness.post_check_calls[0]] == ["check-check"]
 
 
 async def test_chain_end_redaction_without_completed_outputs_map(

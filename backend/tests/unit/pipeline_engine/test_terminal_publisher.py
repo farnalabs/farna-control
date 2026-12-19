@@ -144,7 +144,7 @@ class TestBuildTerminalWritePayload:
         payload = build_terminal_write_payload(
             self._target(),
             run_input={"repo": "acme/thing", "sha": "abc123"},
-            error_detail="eval 'no-secrets' blocked the run",
+            error_detail="check 'no-secrets' blocked the run",
         )
 
         assert payload.resource == "commit_status"

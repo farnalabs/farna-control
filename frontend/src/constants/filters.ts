@@ -1,6 +1,6 @@
 /**
  * Centralized filter value constants for run statuses.
- * These match the DB CHECK constraint: status IN ('pending', 'running', 'awaiting_human', 'claimed', 'unknown', 'hitl_parked', 'complete', 'failed', 'cancelled', 'eval_failed', 'stalled', 'budget_exceeded', 'router_no_match', 'cost_ceiling_exceeded', 'compensation_failed', 'rejected')
+ * These match the DB CHECK constraint: status IN ('pending', 'running', 'awaiting_human', 'claimed', 'unknown', 'hitl_parked', 'complete', 'failed', 'cancelled', 'check_failed', 'stalled', 'budget_exceeded', 'router_no_match', 'cost_ceiling_exceeded', 'compensation_failed', 'rejected')
  * These are used across DashboardView, RunsListView, etc.
  */
 export const RUN_STATUS = {
@@ -13,7 +13,7 @@ export const RUN_STATUS = {
   COMPLETE: 'complete',
   FAILED: 'failed' as const,
   CANCELLED: 'cancelled',
-  EVAL_FAILED: 'eval_failed',
+  CHECK_FAILED: 'check_failed',
   STALLED: 'stalled' as const,
   BUDGET_EXCEEDED: 'budget_exceeded' as const,
   COST_CEILING_EXCEEDED: 'cost_ceiling_exceeded' as const,
