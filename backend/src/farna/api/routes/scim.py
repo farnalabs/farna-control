@@ -96,6 +96,7 @@ from farna.db.crud.scim import (
     scim_list_groups,
     scim_list_users,
     scim_load_user_profile,
+    scim_refresh_user_timestamps,
     scim_remove_group_member,
     scim_revive_user,
     scim_set_user_attributes,
@@ -415,23 +416,34 @@ def _datetime_attr(resource: object, attribute: str) -> datetime | None:
     return value if isinstance(value, datetime) else None
 
 
+def _latest_datetime(*values: datetime | None) -> datetime | None:
+    """The latest of the supplied timestamps, ignoring absent (non-datetime) ones."""
+    latest: datetime | None = None
+    for value in values:
+        if value is not None and (latest is None or value > latest):
+            latest = value
+    return latest
+
+
 def _render_meta(schema: ScimSchema, base_url: str, resource: Account | Team) -> dict[str, object]:
     """Render ``meta`` from the schema's own declared sub-attributes.
 
-    For a User resource created/lastModified prefer the membership timestamps
-    stamped on the account, because SCIM attribute writes live on the
-    membership row; the account timestamps are the legacy fallback. The fallback
-    is read only when no membership timestamp was stamped, so an expired ORM
-    column is never lazy-loaded on an autobegin-disabled AsyncSession. No entity
-    tag is issued (version is not rendered and ServiceProviderConfig reports
-    etag unsupported).
+    For a User resource created/lastModified are the latest of the
+    membership-stamped timestamps and the account timestamps: SCIM attribute
+    writes live on the membership row, while a userName/name write updates the
+    account row, and a PATCH may touch either. Both are populated on load or
+    re-stamped after a mutation so an expired ORM column is never lazy-loaded
+    on an autobegin-disabled AsyncSession. No entity tag is issued (version is
+    not rendered and ServiceProviderConfig reports etag unsupported).
     """
-    created = _datetime_attr(resource, "scim_created_at")
-    if created is None:
-        created = _datetime_attr(resource, "created_at")
-    updated = _datetime_attr(resource, "scim_updated_at")
-    if updated is None:
-        updated = _datetime_attr(resource, "updated_at")
+    created = _latest_datetime(
+        _datetime_attr(resource, "scim_created_at"),
+        _datetime_attr(resource, "created_at"),
+    )
+    updated = _latest_datetime(
+        _datetime_attr(resource, "scim_updated_at"),
+        _datetime_attr(resource, "updated_at"),
+    )
     values: dict[str, object] = {
         "resourceType": schema.resource_type,
         "created": created.isoformat() if created else "",
@@ -485,8 +497,8 @@ def _render_emails(context: _UserContext) -> list[dict[str, object]]:
     When the membership stores no email list, the single work/primary entry is
     derived from the account email (the SCIM ``userName``), so the resource
     always carries a primary email. Additional stored emails are echoed but are
-    not matched by the ``emails.value`` filter, which matches the primary account
-    email only.
+    not matched by the ``emails.value`` filter, which matches the account
+    ``userName`` email only.
     """
     emails = context.schema.find("emails")
     stored = context.attributes.emails
@@ -1655,6 +1667,12 @@ async def patch_user(
                     attributes=pending_attributes,
                 )
                 scim_stamp_user_timestamps(account, membership)
+            # Populate the onupdate account timestamps, then re-stamp the
+            # membership timestamps after whatever mutation ran (userName,
+            # externalId, active, inactive, or the SCIM attributes) so the
+            # response meta.lastModified advances and matches the next GET.
+            await session.refresh(account)
+            await scim_refresh_user_timestamps(session, principal.organisation_id, account)
             user_attributes = pending_attributes
             groups, manager_display_name = await _load_user_projection(
                 session,

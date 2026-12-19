@@ -138,12 +138,15 @@ def normalize_emails(entries: Sequence[Mapping[str, Any]] | None) -> list[dict[s
     """Normalise a SCIM email list into the persisted ``value``/``type``/``primary`` shape.
 
     Entries without a non-empty string ``value`` are dropped. ``type`` defaults
-    to ``work`` and ``primary`` defaults to false; when a non-empty list carries
-    no primary entry the first entry becomes primary, so the resource always has
-    one primary email. An empty result means "no stored list" and the serialiser
-    derives the primary work address from the account user name.
+    to ``work`` and ``primary`` defaults to false; SCIM allows at most one
+    primary email, so any additional ``primary: true`` entry is demoted. When a
+    non-empty list carries no primary entry the first entry becomes primary, so
+    the resource always has exactly one primary email. An empty result means "no
+    stored list" and the serialiser derives the primary work address from the
+    account user name.
     """
     normalized: list[dict[str, object]] = []
+    has_primary = False
     for entry in entries or ():
         if not isinstance(entry, Mapping):
             continue
@@ -154,8 +157,12 @@ def normalize_emails(entries: Sequence[Mapping[str, Any]] | None) -> list[dict[s
         email_type = raw_type if isinstance(raw_type, str) and raw_type.strip() else "work"
         raw_primary = entry.get("primary")
         primary = raw_primary if isinstance(raw_primary, bool) else False
+        if primary and has_primary:
+            primary = False
+        elif primary:
+            has_primary = True
         normalized.append({"value": raw_value, "type": email_type, "primary": primary})
-    if normalized and not any(bool(email["primary"]) for email in normalized):
+    if normalized and not has_primary:
         normalized[0]["primary"] = True
     return normalized
 
@@ -768,8 +775,7 @@ def _current_emails(target: Any) -> list[dict[str, object]]:
 def _apply_emails(target: Any, operation: ParsedOperation) -> None:
     value_filter = operation.path.value_filter
     if value_filter is not None:
-        wanted = value_filter.value.lower()
-        remaining = [entry for entry in _current_emails(target) if str(entry["value"]).lower() != wanted]
+        remaining = [entry for entry in _current_emails(target) if not _entry_matches_filter(value_filter, entry)]
         target.scim_emails = normalize_emails(remaining) or None
         return
     if operation.op == "remove":

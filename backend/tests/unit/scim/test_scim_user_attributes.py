@@ -38,6 +38,7 @@ from farna.db.crud.scim import (
     ScimGroupRef,
     ScimUserAttributes,
     scim_load_user_profile,
+    scim_refresh_user_timestamps,
     scim_set_user_attributes,
     scim_stamp_user_timestamps,
     scim_user_attributes_from_account,
@@ -132,6 +133,19 @@ def test_normalize_emails_drops_invalid_entries_and_marks_first_primary() -> Non
 def test_normalize_emails_none_and_empty_return_empty_list() -> None:
     assert not normalize_emails(None)
     assert not normalize_emails([])
+
+
+def test_normalize_emails_demotes_extra_primary_entries() -> None:
+    entries = [
+        {"value": "first@example.com", "type": "work", "primary": True},
+        {"value": "second@example.com", "type": "home", "primary": True},
+        {"value": "third@example.com", "type": "other", "primary": False},
+    ]
+    assert normalize_emails(entries) == [
+        {"value": "first@example.com", "type": "work", "primary": True},
+        {"value": "second@example.com", "type": "home", "primary": False},
+        {"value": "third@example.com", "type": "other", "primary": False},
+    ]
 
 
 # ── Payload extraction helpers ───────────────────────────────────────
@@ -414,6 +428,22 @@ def test_user_to_scim_uses_account_timestamps_when_membership_ones_absent() -> N
     assert payload["meta"]["lastModified"] == NOW.isoformat()
 
 
+def test_user_to_scim_uses_latest_of_membership_and_account_timestamps() -> None:
+    membership_created = datetime(2025, 1, 1, tzinfo=UTC)
+    account_created = datetime(2024, 12, 31, tzinfo=UTC)
+    membership_updated = datetime(2025, 1, 2, tzinfo=UTC)
+    account_updated = datetime(2025, 1, 3, tzinfo=UTC)
+    account = make_user(
+        created_at=account_created,
+        updated_at=account_updated,
+        scim_created_at=membership_created,
+        scim_updated_at=membership_updated,
+    )
+    payload = _user_to_scim(account, BASE_URL)
+    assert payload["meta"]["created"] == membership_created.isoformat()
+    assert payload["meta"]["lastModified"] == account_updated.isoformat()
+
+
 # ── PATCH engine: user attributes and enterprise extension ───────────
 
 
@@ -676,6 +706,43 @@ def test_patch_emails_value_filter_on_unset_derived_list() -> None:
     assert account.scim_emails == [{"value": "jane@example.com", "type": "work", "primary": True}]  # type: ignore[attr-defined]
 
 
+def test_patch_emails_value_filter_matches_type_sub_attribute() -> None:
+    account = _Account()
+    account.scim_emails = [  # type: ignore[attr-defined]
+        {"value": "work@example.com", "type": "work", "primary": True},
+        {"value": "home@example.com", "type": "home", "primary": False},
+    ]
+    _apply(account, [type("Op", (), {"op": "remove", "path": 'emails[type eq "HOME"]'})()])
+    assert account.scim_emails == [{"value": "work@example.com", "type": "work", "primary": True}]  # type: ignore[attr-defined]
+
+
+def test_patch_emails_value_filter_matches_primary_sub_attribute() -> None:
+    account = _Account()
+    account.scim_emails = [  # type: ignore[attr-defined]
+        {"value": "work@example.com", "type": "work", "primary": True},
+        {"value": "home@example.com", "type": "home", "primary": False},
+    ]
+    _apply(account, [type("Op", (), {"op": "remove", "path": 'emails[primary eq "true"]'})()])
+    assert account.scim_emails == [{"value": "home@example.com", "type": "home", "primary": True}]  # type: ignore[attr-defined]
+
+
+def test_patch_emails_add_demotes_new_primary_when_one_exists() -> None:
+    account = _Account()
+    account.scim_emails = [  # type: ignore[attr-defined]
+        {"value": "main@example.com", "type": "work", "primary": True},
+        {"value": "home@example.com", "type": "home", "primary": False},
+    ]
+    _apply(
+        account,
+        [type("Op", (), {"op": "add", "path": "emails", "value": [{"value": "new@example.com", "type": "other", "primary": True}]})()],
+    )
+    assert account.scim_emails == [  # type: ignore[attr-defined]
+        {"value": "main@example.com", "type": "work", "primary": True},
+        {"value": "home@example.com", "type": "home", "primary": False},
+        {"value": "new@example.com", "type": "other", "primary": False},
+    ]
+
+
 def test_patch_emails_replace_empty_clears_stored_list() -> None:
     account = _Account()
     account.scim_emails = [{"value": "a@example.com", "type": "work", "primary": True}]  # type: ignore[attr-defined]
@@ -775,6 +842,40 @@ def test_validate_resource_request_ignores_read_only_manager_display_name() -> N
                 "schemas": [USER_SCHEMA_URN],
                 "userName": "jane@example.com",
                 ENTERPRISE_USER_SCHEMA_URN: {"manager": {"displayName": "Manager"}},
+            },
+        )
+        is None
+    )
+
+
+@pytest.mark.parametrize(
+    "extension",
+    [
+        pytest.param({"department": 123}, id="string-attribute-non-string"),
+        pytest.param({"manager": "not-an-object"}, id="complex-attribute-non-object"),
+        pytest.param({"manager": {"value": 123}}, id="complex-sub-attribute-non-string"),
+    ],
+)
+def test_validate_resource_request_rejects_wrongly_typed_extension_values(extension: dict[str, object]) -> None:
+    with pytest.raises(HTTPException) as exc_info:
+        validate_resource_request(
+            USER_SCHEMA,
+            {"schemas": [USER_SCHEMA_URN], "userName": "jane@example.com", ENTERPRISE_USER_SCHEMA_URN: extension},
+        )
+    assert exc_info.value.detail["scimType"] == SCIM_TYPE_INVALID_VALUE  # type: ignore[index]
+
+
+def test_validate_resource_request_accepts_case_varied_and_ignores_unimplemented_extension_sub_attributes() -> None:
+    assert (
+        validate_resource_request(
+            USER_SCHEMA,
+            {
+                "schemas": [USER_SCHEMA_URN],
+                "userName": "jane@example.com",
+                ENTERPRISE_USER_SCHEMA_URN: {
+                    "DEPARTMENT": "Platform",
+                    "manager": {"value": str(USER_ID), "$ref": "ignored", "displayName": "Manager"},
+                },
             },
         )
         is None
@@ -893,6 +994,64 @@ def test_stamp_timestamps_ignores_non_datetime_values() -> None:
     scim_stamp_user_timestamps(account, membership)
     assert account.scim_created_at == "old"
     assert account.scim_updated_at == NOW
+
+
+def test_stamp_timestamps_uses_deactivated_at_when_newer() -> None:
+    deactivated = datetime(2025, 1, 2, tzinfo=UTC)
+    account = MagicMock()
+    account.scim_created_at = None
+    account.scim_updated_at = None
+    membership = MagicMock()
+    membership.created_at = NOW
+    membership.updated_at = NOW
+    membership.deactivated_at = deactivated
+    scim_stamp_user_timestamps(account, membership)
+    assert account.scim_created_at == NOW
+    assert account.scim_updated_at == deactivated
+
+
+def test_stamp_timestamps_ignores_membership_without_real_timestamps() -> None:
+    account = MagicMock()
+    account.scim_created_at = "old"
+    account.scim_updated_at = "old"
+    membership = MagicMock()
+    membership.created_at = "bad"
+    membership.updated_at = "bad"
+    membership.deactivated_at = None
+    scim_stamp_user_timestamps(account, membership)
+    assert account.scim_created_at == "old"
+    assert account.scim_updated_at == "old"
+
+
+async def test_refresh_user_timestamps_restamps_from_fresh_membership() -> None:
+    deactivated = datetime(2025, 1, 2, tzinfo=UTC)
+    account = make_user(scim_created_at=None, scim_updated_at=None)
+    membership = make_membership()
+    membership.created_at = NOW
+    membership.updated_at = NOW
+    membership.deactivated_at = deactivated
+    result = MagicMock()
+    result.scalar_one_or_none.return_value = membership
+    session = make_mock_session()
+    session.execute = AsyncMock(return_value=result)
+    await scim_refresh_user_timestamps(session, ORG_ID, account)
+    assert account.scim_created_at == NOW
+    assert account.scim_updated_at == deactivated
+
+
+async def test_refresh_user_timestamps_skips_non_uuid_id_and_missing_membership() -> None:
+    session = make_mock_session()
+    no_id = MagicMock()
+    no_id.id = "not-a-uuid"
+    await scim_refresh_user_timestamps(session, ORG_ID, no_id)
+    session.execute.assert_not_awaited()
+    account = make_user(scim_created_at=None, scim_updated_at=None)
+    result = MagicMock()
+    result.scalar_one_or_none.return_value = None
+    session.execute = AsyncMock(return_value=result)
+    await scim_refresh_user_timestamps(session, ORG_ID, account)
+    assert account.scim_created_at is None
+    assert account.scim_updated_at is None
 
 
 async def test_user_groups_map_returns_empty_without_ids() -> None:

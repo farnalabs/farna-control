@@ -502,7 +502,7 @@ USER_SCHEMA = ScimSchema(
                 ),
             ),
             multi_valued=True,
-            note="Persisted on the org membership with type and primary; when none is stored a primary work address is derived from userName. The emails.value filter matches the primary account email only.",
+            note="Persisted on the org membership with type and primary; when none is stored a primary work address is derived from userName. The emails.value filter matches the account userName email only; additional stored emails are not filtered.",
         ),
         _complex(
             "phoneNumbers",

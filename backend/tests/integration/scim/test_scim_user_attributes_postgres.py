@@ -190,6 +190,40 @@ async def test_meta_block_is_accurate_and_carries_no_version(
     assert "version" not in meta
 
 
+async def test_patch_advances_last_modified_and_matches_follow_up_get(
+    scim_client: AsyncClient,
+    scim_seed: ScimSeed,
+) -> None:
+    user_name = _unique_email("meta-patch")
+    created = await scim_client.post(
+        "/scim/v2/Users",
+        json={"schemas": [_USER_SCHEMA], "userName": user_name, "active": True},
+        headers=scim_headers(),
+    )
+    assert created.status_code == 201, created.text
+    user_id = created.json()["id"]
+    previous = datetime.fromisoformat(created.json()["meta"]["lastModified"])
+    mutations = [
+        [{"op": "replace", "path": "userName", "value": _unique_email("meta-renamed")}],
+        [{"op": "replace", "path": "externalId", "value": f"ext-{uuid.uuid4().hex[:8]}"}],
+        [{"op": "replace", "path": "active", "value": False}],
+        [{"op": "replace", "path": "active", "value": True}],
+    ]
+    for operations in mutations:
+        patched = await scim_client.patch(
+            f"/scim/v2/Users/{user_id}",
+            json={"schemas": [_PATCH_SCHEMA], "Operations": operations},
+            headers=scim_headers(),
+        )
+        assert patched.status_code == 200, patched.text
+        updated = datetime.fromisoformat(patched.json()["meta"]["lastModified"])
+        assert updated > previous
+        fetched = await scim_client.get(f"/scim/v2/Users/{user_id}", headers=scim_headers())
+        assert fetched.status_code == 200, fetched.text
+        assert datetime.fromisoformat(fetched.json()["meta"]["lastModified"]) == updated
+        previous = updated
+
+
 async def test_replace_replaces_and_clears_absent_attributes(
     scim_client: AsyncClient,
     scim_seed: ScimSeed,

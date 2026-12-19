@@ -40,6 +40,7 @@ from farna.scim.schema import (
     PATCH_OP_SCHEMA_URN,
     READ_ONLY,
     SCHEMAS,
+    TYPE_COMPLEX,
     ScimAttribute,
     ScimSchema,
 )
@@ -81,6 +82,36 @@ def _validate_extension_objects(schema: ScimSchema, payload: Mapping[str, Any]) 
                 SCIM_TYPE_INVALID_VALUE,
             )
         validate_required_attributes(extension, value)
+        _validate_attribute_values(extension.attributes, value, prefix="")
+
+
+def _validate_attribute_values(
+    attributes: Sequence[ScimAttribute],
+    payload: Mapping[str, Any],
+    *,
+    prefix: str,
+) -> None:
+    """Type-check the implemented client-supplied attributes present in *payload*.
+
+    Extension attributes travel under their URN as raw extra keys (the request
+    model does not declare them), so without this an extension value of the
+    wrong type (``department: 123``, ``manager: "x"``) would pass validation and
+    be silently dropped while the rest of the request is applied. Read-only and
+    unimplemented attributes stay ignored, matching the core resource contract.
+    """
+    for attribute in attributes:
+        if not attribute.implemented or attribute.mutability == READ_ONLY:
+            continue
+        supplied = find_attribute_value(payload, attribute.name)
+        if supplied is None:
+            continue
+        path = f"{prefix}{attribute.name}"
+        if attribute.type == TYPE_COMPLEX:
+            if not isinstance(supplied, Mapping):
+                raise _validation_error(f"Attribute '{path}' must be an object", SCIM_TYPE_INVALID_VALUE)
+            _validate_attribute_values(attribute.sub_attributes, supplied, prefix=f"{path}.")
+        elif not isinstance(supplied, str):
+            raise _validation_error(f"Attribute '{path}' must be a string", SCIM_TYPE_INVALID_VALUE)
 
 
 def _find_key_case_insensitive(payload: Mapping[str, Any], name: str) -> Any:

@@ -151,23 +151,61 @@ def _set_transient(account: Any, attribute: str, value: Any) -> None:
     setattr(account, attribute, value)
 
 
+def _membership_last_modified(membership: Any) -> datetime | None:
+    """The latest real modification timestamp on a membership row.
+
+    A SCIM deactivation runs the SECURITY DEFINER tombstone, which sets
+    ``deactivated_at`` with raw SQL without touching ``updated_at``. Counting
+    ``deactivated_at`` keeps ``meta.lastModified`` advancing for that mutation
+    (a later re-activation clears it and bumps ``updated_at``).
+    """
+    latest: datetime | None = None
+    for candidate in (getattr(membership, "updated_at", None), getattr(membership, "deactivated_at", None)):
+        if isinstance(candidate, datetime) and (latest is None or candidate > latest):
+            latest = candidate
+    return latest
+
+
 def _stamp_membership_profile(account: Any, membership: OrgMembership) -> None:
     """Copy the membership's SCIM columns onto *account* as transient attributes."""
     for column, _field in _ATTRIBUTE_COLUMNS:
         _set_transient(account, column, getattr(membership, column, None))
     _set_transient(account, "scim_external_id", membership.scim_external_id)
     _set_transient(account, "scim_created_at", membership.created_at)
-    _set_transient(account, "scim_updated_at", membership.updated_at)
+    _set_transient(account, "scim_updated_at", _membership_last_modified(membership))
 
 
 def scim_stamp_user_timestamps(account: Any, membership: Any) -> None:
     """Copy membership created/lastModified timestamps onto *account* when real."""
     created = getattr(membership, "created_at", None)
-    updated = getattr(membership, "updated_at", None)
+    updated = _membership_last_modified(membership)
     if isinstance(created, datetime):
         _set_transient(account, "scim_created_at", created)
-    if isinstance(updated, datetime):
+    if updated is not None:
         _set_transient(account, "scim_updated_at", updated)
+
+
+async def scim_refresh_user_timestamps(session: AsyncSession, org_id: uuid.UUID, account: Any) -> None:
+    """Re-stamp *account*'s timestamps from the current membership row.
+
+    Re-reads with ``populate_existing`` so a raw-SQL tombstone (invisible to the
+    ORM identity map) is observed. A test double without a real UUID id is a
+    no-op, matching :func:`scim_load_user_profile`.
+    """
+    account_id = getattr(account, "id", None)
+    if not isinstance(account_id, uuid.UUID):
+        return
+    stmt = (
+        select(OrgMembership)
+        .where(
+            OrgMembership.account_id == account_id,
+            OrgMembership.organisation_id == org_id,
+        )
+        .execution_options(populate_existing=True)
+    )
+    membership = (await session.execute(stmt)).scalar_one_or_none()
+    if membership is not None:
+        scim_stamp_user_timestamps(account, membership)
 
 
 async def scim_set_user_attributes(
