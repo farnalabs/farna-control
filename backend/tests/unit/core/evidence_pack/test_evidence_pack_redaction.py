@@ -477,3 +477,18 @@ def test_redacted_run_record_preserves_provenance_metadata_and_redacts_values() 
     assert by_field["total_cost_usd"]["reason"] == "Total cost has not been reported for this run."
     assert _PR_URL not in json.dumps(redacted)
     assert "delivered_pr_urls" in fields
+
+
+def test_redacted_run_record_keeps_malformed_provenance_entries_without_crashing() -> None:
+    record = {
+        "field_provenance": [
+            "not-a-record",
+            {"field": 123, "provenance_class": "observed", "value": "x"},
+            {"field": "delivered_pr_urls", "provenance_class": "reported", "author": "agent", "value": None},
+        ]
+    }
+
+    redacted, fields = redact_run_record(record, frozenset(PACK_REDACTION_CLASSES))
+
+    assert redacted["field_provenance"] == record["field_provenance"]
+    assert not fields
