@@ -470,8 +470,8 @@ def test_finalize_rehearsal_surfaces_teardown_failure_as_the_step_error(tmp_path
 
 
 def test_verify_migration_preceded_backends_accepts_earlier_or_equal_completion() -> None:
-    module._verify_migration_preceded_backends("2026-12-19T10:00:00Z", "2026-12-19T10:00:05Z")
-    module._verify_migration_preceded_backends("2026-12-19T10:00:00Z", "2026-12-19T10:00:00Z")
+    assert module._verify_migration_preceded_backends("2026-12-19T10:00:00Z", "2026-12-19T10:00:05Z") is None
+    assert module._verify_migration_preceded_backends("2026-12-19T10:00:00Z", "2026-12-19T10:00:00Z") is None
 
 
 def test_verify_migration_preceded_backends_refuses_late_completion() -> None:
