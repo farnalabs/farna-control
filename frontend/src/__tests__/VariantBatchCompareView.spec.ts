@@ -209,6 +209,29 @@ describe('VariantBatchCompareView', () => {
     expect(badges[2].classes()).not.toContain('badge-status-info')
   })
 
+  it('renders the warning badge for cancelled and check_failed variants', async () => {
+    batchMocks.fetchVariantBatch.mockResolvedValue({
+      data: mockBatch({
+        runs: [
+          run({ run_id: 'r1', variant_name: 'a', run_status: 'cancelled', pass_rate: null, total_cost_usd: null, total_tokens: null, check_results: [], node_outputs: null }),
+          run({ run_id: 'r2', variant_name: 'b', run_status: 'check_failed', pass_rate: null, total_cost_usd: null, total_tokens: null, check_results: [], node_outputs: null }),
+        ],
+      }),
+      error: undefined,
+    })
+
+    const wrapper = mount(VariantBatchCompareView, {
+      global: { stubs: { FeatureGate: { template: '<div><slot /></div>' } } },
+    })
+    await flushPromises()
+    await nextTick()
+
+    const badges = wrapper.findAll('[data-testid="variant-batch-status-badge"]')
+    expect(badges).toHaveLength(2)
+    expect(badges[0].classes()).toContain('badge-status-warning')
+    expect(badges[1].classes()).toContain('badge-status-warning')
+  })
+
   it('renders partial-results notice when some variants fail but others complete', async () => {
     batchMocks.fetchVariantBatch.mockResolvedValue({
       data: mockBatch({

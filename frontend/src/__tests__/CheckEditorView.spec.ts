@@ -81,6 +81,7 @@ vi.mock('vue-router', async () => {
 import CheckEditorView from '../views/CheckEditorView.vue'
 import ErrorAlert from '../components/shared/ErrorAlert.vue'
 import Notice from '../components/shared/Notice.vue'
+import AppSelect from '../components/shared/AppSelect.vue'
 import { api, getAccessToken } from '../lib/api/client'
 import PageTabs from '../components/PageTabs.vue'
 
@@ -886,5 +887,79 @@ describe('CheckEditorView — ?pipeline_id= deep link (FAR-2597)', () => {
     const vm = wrapper.vm as unknown as { selectedPipelineId: string }
     expect(vm.selectedPipelineId).toBe('p1')
     expect(apiGET).toHaveBeenCalledWith('/api/v1/checks', { params: { query: { pipeline_id: 'p1' } } })
+  })
+
+  it('labels node options by label, then node type, then short id', async () => {
+    apiGET.mockImplementation(async (url: string) => {
+      if (url === '/api/v1/pipelines') {
+        return { data: { items: [{ id: 'p1', name: 'P One', description: null }] } }
+      }
+      if (url === '/api/v1/pipelines/{pipeline_id}/graph') {
+        return {
+          data: {
+            nodes: [
+              { id: 'n1', node_type: 'agent', label: 'Writer', agent_id: 'a1', position: { x: 0, y: 0 } },
+              { id: 'n2', node_type: 'agent', position: { x: 0, y: 0 } },
+              { id: 'bbbbbbbb-2222-2222-2222-222222222222', position: { x: 0, y: 0 } },
+            ],
+          },
+        }
+      }
+      if (url === '/api/v1/checks') return { data: { items: [] } }
+      return { data: { items: [] } }
+    })
+    const wrapper = mountView()
+    await flush()
+
+    ;(wrapper.vm as unknown as { selectedPipelineId: string }).selectedPipelineId = 'p1'
+    await (wrapper.vm as unknown as { onPipelineChange: () => Promise<void> }).onPipelineChange()
+    await flush()
+
+    const nodeSelect = wrapper
+      .findAllComponents(AppSelect)
+      .find((select) =>
+        (select.props('options') as Array<{ label?: string }>).some(
+          (option) => option.label === 'views.CheckEditorView.all_pipeline_outputs',
+        ),
+      )
+    expect(nodeSelect?.exists()).toBe(true)
+    const options = nodeSelect!.props('options') as Array<{ value: string; label: string }>
+    expect(options).toEqual(
+      expect.arrayContaining([
+        { value: 'n1', label: 'Writer' },
+        { value: 'n2', label: 'agent' },
+        { value: 'bbbbbbbb-2222-2222-2222-222222222222', label: '#bbbbbbbb' },
+      ]),
+    )
+  })
+
+  it('surfaces a malformed legacy model_judge config as invalid JSON instead of writing it', async () => {
+    apiGET.mockImplementation(async (url: string) => {
+      if (url === '/api/v1/pipelines') {
+        return { data: { items: [{ id: 'p1', name: 'P One', description: null }] } }
+      }
+      if (url === '/api/v1/pipelines/{pipeline_id}/graph') return { data: { nodes: [] } }
+      if (url === '/api/v1/checks') {
+        return { data: { items: [checkItem({ check_type: 'model_judge', config_json: undefined })] } }
+      }
+      return { data: { items: [] } }
+    })
+    const wrapper = mountView()
+    await flush()
+
+    ;(wrapper.vm as unknown as { selectedPipelineId: string }).selectedPipelineId = 'p1'
+    await (wrapper.vm as unknown as { onPipelineChange: () => Promise<void> }).onPipelineChange()
+    await flush()
+    await wrapper.find('[data-testid="check-editor-edit"]').trigger('click')
+    await flush()
+
+    const save = wrapper.find('[data-testid="check-editor-save"]')
+    expect(save.attributes('disabled')).toBeUndefined()
+    await save.trigger('click')
+    await flush()
+
+    expect(apiPUT).not.toHaveBeenCalled()
+    expect(apiPOST).not.toHaveBeenCalled()
+    expect(wrapper.text()).toContain('views.CheckEditorView.config_json_is_invalid')
   })
 })

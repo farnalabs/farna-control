@@ -306,6 +306,16 @@ describe('PipelineEditorView — coverage: script logic branches', () => {
     expect(vm.edgeForm.edge_type).toBe('llm')
     expect(vm.edgeForm.routing_label).toBe('go')
 
+    // check condition without check_name falls back to an empty name
+    vm.populateEdgeForm({
+      edge_type: 'llm', routing_label: 'go',
+      hitl_review_config: { label: 'Gate', description: 'Approve the deploy only after a human reviews the plan.', claim_expiry_minutes: 15, check_condition: { threshold: 0.4, operator: 'lt' } },
+    })
+    expect(vm.edgeForm.condition_type).toBe('check')
+    expect(vm.edgeForm.check_name).toBe('')
+    expect(vm.edgeForm.check_threshold).toBe(0.4)
+    expect(vm.edgeForm.check_operator).toBe('lt')
+
     // none condition (no condition or check_condition in the config)
     vm.populateEdgeForm({
       edge_type: 'reject',

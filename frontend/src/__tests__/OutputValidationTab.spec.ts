@@ -2,6 +2,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { mount } from '@vue/test-utils'
 import { createI18n } from 'vue-i18n'
 import OutputValidationTab from '../components/pipeline/composite/OutputValidationTab.vue'
+import AppSelect from '../components/shared/AppSelect.vue'
 
 vi.mock('../lib/formatDate', () => ({
   formatDateShort: (d: Date) => d.toLocaleDateString('en-US'),
@@ -535,5 +536,53 @@ describe('OutputValidationTab', () => {
 
     await wrapper.setProps({ checkDefinitions: [makeCheck({ id: 'e1' })] })
     expect(wrapper.text()).toContain('1 check configured')
+  })
+
+  it('updates a check type through the type select control', async () => {
+    const checks = [makeCheck({ id: 'e1', type: 'regex' })]
+    const wrapper = mount(OutputValidationTab, {
+      props: { checkDefinitions: checks, maxValidationRetries: 0 },
+      global: { plugins: [i18n] },
+    })
+    const typeSelect = wrapper.findAllComponents(AppSelect)[0]
+    expect(typeSelect.exists()).toBe(true)
+
+    await typeSelect.vm.$emit('update:modelValue', 'json_schema')
+
+    const emitted = wrapper.emitted('update:checkDefinitions') as unknown[][]
+    expect(emitted).toHaveLength(1)
+    const updated = emitted[0][0] as CheckConfig[]
+    expect(updated[0].type).toBe('json_schema')
+    expect(updated[0].config).toEqual({ field: '', pattern: '' })
+  })
+
+  it('updates failure behaviour through the behaviour select control', async () => {
+    const checks = [makeCheck({ id: 'e1', failure_behaviour: 'retry' })]
+    const wrapper = mount(OutputValidationTab, {
+      props: { checkDefinitions: checks, maxValidationRetries: 0 },
+      global: { plugins: [i18n] },
+    })
+    const behaviourSelect = wrapper.findAllComponents(AppSelect)[1]
+    expect(behaviourSelect.exists()).toBe(true)
+
+    await behaviourSelect.vm.$emit('update:modelValue', 'block')
+
+    const emitted = wrapper.emitted('update:checkDefinitions') as unknown[][]
+    expect(emitted).toHaveLength(1)
+    const updated = emitted[0][0] as CheckConfig[]
+    expect(updated[0].failure_behaviour).toBe('block')
+  })
+
+  it('renders empty regex field and pattern inputs when config omits them', () => {
+    const checks = [makeCheck({ id: 'e1', type: 'regex', config: {} })]
+    const wrapper = mount(OutputValidationTab, {
+      props: { checkDefinitions: checks, maxValidationRetries: 0 },
+      global: { plugins: [i18n] },
+    })
+
+    const fieldInput = wrapper.findAll('input[type="text"]')[1]
+    expect((fieldInput.element as HTMLInputElement).value).toBe('')
+    const patternInput = wrapper.find('textarea')
+    expect((patternInput.element as HTMLTextAreaElement).value).toBe('')
   })
 })

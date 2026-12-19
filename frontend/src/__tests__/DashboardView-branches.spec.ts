@@ -375,6 +375,8 @@ describe('DashboardView branches — checkDeltaPctText', () => {
     await flushPromises()
     const checkCard = wrapper.find('[data-testid="dashboard-check-rate"]')
     expect(checkCard.exists()).toBe(true)
+    // The arrow direction resolves the nullish delta to no direction.
+    expect((wrapper.vm as unknown as { checkDeltaDirection: string | null }).checkDeltaDirection).toBeNull()
     wrapper.unmount()
   })
 })
@@ -1221,6 +1223,87 @@ describe('DashboardView branches — team breakdown canonical table shell', () =
     expect(headerCells[0].classes()).toContain('table-header')
     expect(firstBodyCells[0].classes()).toContain('table-cell')
 
+    wrapper.unmount()
+  })
+})
+
+// ── checkTrend declining path ───────────────────────────────────────────
+describe('DashboardView branches — checkTrend declining', () => {
+  it('shows declining when the later check rates fall below the earlier ones', async () => {
+    const dates = ['2026-06-27', '2026-06-28', '2026-06-29']
+    const summaryTrend = dates.map((date, i) => ({
+      date, run_count: 10 + i, check_pass_rate: [90, 70, 50][i], token_spend_usd: 1,
+    }))
+    const trendsResponse = {
+      days: 3,
+      run_counts: dates.map((date, i) => ({ date, run_count: 10 + i })),
+      check_pass_rates: dates.map((date, i) => ({ date, total_checks: 1, passed_checks: 1, pass_rate: [90, 70, 50][i] })),
+      token_spend: [],
+      hitl_volume: [],
+      rejection_trend: [],
+      correlation: [],
+      feedback_volume: [],
+    }
+    mockGet.mockImplementation((url: string) => {
+      if (url === '/api/v1/dashboard/summary') {
+        return Promise.resolve({
+          data: {
+            ...mockSummaryData,
+            trend: summaryTrend,
+            period: { days: 3, metrics: { check_pass_rate: { current: 50, previous: null, delta_pct: null } } },
+          },
+          error: undefined,
+        })
+      }
+      if (url === '/api/v1/dashboard/trends') return Promise.resolve({ data: trendsResponse, error: undefined })
+      if (url === '/api/v1/plan') return Promise.resolve({ data: mockPlanData, error: undefined })
+      return Promise.resolve({ data: null, error: undefined })
+    })
+    const wrapper = mount(DashboardView)
+    await flushPromises()
+    expect(wrapper.text()).toContain('Declining')
+    wrapper.unmount()
+  })
+})
+
+// ── checkDelta down path ────────────────────────────────────────────────
+describe('DashboardView branches — checkDelta down', () => {
+  it('renders the down arrow and destructive class for a negative check delta', async () => {
+    mockGet.mockImplementation((url: string) => {
+      if (url === '/api/v1/dashboard/summary') {
+        return Promise.resolve({
+          data: {
+            ...mockSummaryData,
+            period: {
+              days: 7,
+              metrics: {
+                total_runs: { current: 50, previous: 40, delta_pct: 25 },
+                active_pipelines: { current: 8, previous: 9, delta_pct: -11 },
+                run_counts_by_status: {
+                  running: { current: 3, previous: 2, delta_pct: 50 },
+                  awaiting_human: { current: 2, previous: 1, delta_pct: 100 },
+                  failed: { current: 5, previous: 3, delta_pct: 67 },
+                  idle: { current: 12, previous: 10, delta_pct: 20 },
+                },
+                check_pass_rate: { current: 70, previous: 80, delta_pct: -12.5 },
+                spend: { current: 100, previous: 90, delta_pct: 11 },
+              },
+            },
+          },
+          error: undefined,
+        })
+      }
+      if (url === '/api/v1/plan') return Promise.resolve({ data: mockPlanData, error: undefined })
+      return Promise.resolve({ data: null, error: undefined })
+    })
+    const wrapper = mount(DashboardView)
+    await flushPromises()
+    await wrapper.find('[data-testid="trend-toggle-7"]').trigger('click')
+    await flushPromises()
+    const checkCard = wrapper.find('[data-testid="dashboard-check-rate"]')
+    expect(checkCard.text()).toContain('▼')
+    expect(checkCard.text()).toContain('12.5%')
+    expect(checkCard.find('.text-destructive').exists()).toBe(true)
     wrapper.unmount()
   })
 })

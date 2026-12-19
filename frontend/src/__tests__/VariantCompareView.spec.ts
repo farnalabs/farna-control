@@ -364,6 +364,58 @@ describe('VariantCompareView', () => {
     vi.useRealTimers()
   })
 
+  it('treats a checks response without items as an empty result list', async () => {
+    vi.useFakeTimers()
+
+    window.history.replaceState(
+      {
+        firedRuns: [
+          { run_id: 'fr1', variant_name: 'var-a' },
+          { run_id: 'fr2', variant_name: 'var-b' },
+        ],
+      },
+      '',
+    )
+    hoisted.route.params.batchId = 'g1'
+
+    vi.mocked(api.GET as unknown as (url: string) => Promise<unknown>).mockImplementation((url: string) => {
+      if (url === '/api/v1/variant-groups') return Promise.resolve({ data: [groupWithVariants], error: undefined })
+      if (url === '/api/v1/variant-groups/{group_id}') return Promise.resolve({ data: groupWithVariants, error: undefined })
+      if (url.startsWith('/api/v1/runs/') && url.endsWith('/io')) {
+        return Promise.resolve({ data: { outputs_json: { 'node-a': { summary: 'fired' } } }, error: undefined })
+      }
+      if (url.startsWith('/api/v1/runs/') && url.endsWith('/checks')) {
+        return Promise.resolve({ data: {}, error: undefined })
+      }
+      if (url.startsWith('/api/v1/runs/')) {
+        return Promise.resolve({
+          data: { run_id: 'fr1', status: 'complete', total_cost_usd: 0, token_consumption: null },
+          error: undefined,
+        })
+      }
+      return Promise.resolve({ data: null, error: undefined })
+    })
+
+    const wrapper = mount(VariantCompareView, {
+      global: {
+        stubs: { FeatureGate: { template: '<div><slot /></div>' } },
+        mocks: { $t: (key: string) => key },
+      },
+    })
+    await nextTick()
+    await nextTick()
+    await vi.advanceTimersByTimeAsync(0)
+    await vi.advanceTimersByTimeAsync(2000)
+    await nextTick()
+    await nextTick()
+
+    const vm = wrapper.vm as unknown as { runEntries: Map<string, { checkResults: unknown[] }> }
+    expect(vm.runEntries.size).toBe(2)
+    expect(vm.runEntries.get('var-a')?.checkResults).toEqual([])
+    expect(vm.runEntries.get('var-b')?.checkResults).toEqual([])
+    vi.useRealTimers()
+  })
+
   it('preselects the group named by the :batchId route param on a deep link', async () => {
     // groups are ordered newest-first; the requested batch is the OLDER one (not first)
     const newGroup = { ...groupWithVariants, id: 'g-new', name: 'Group New' }

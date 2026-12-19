@@ -272,6 +272,47 @@ describe('SettingsGuardrailsView', () => {
     expect(api.POST).not.toHaveBeenCalled()
   })
 
+  it('submits a valid regex guardrail as a check definition', async () => {
+    const wrapper = mountView(fakeJwt('admin'))
+    await flush()
+
+    const vm = wrapper.vm as unknown as {
+      form: {
+        name: string
+        pipeline_id: string
+        action: string
+        detectionType: string
+        field: string
+        pattern: string
+      }
+    }
+    vm.form.name = 'block_cc'
+    vm.form.pipeline_id = 'p1'
+    vm.form.action = 'block'
+    vm.form.detectionType = 'regex'
+    vm.form.field = 'payload.card_number'
+    vm.form.pattern = '^4[0-9]{12}$'
+
+    await wrapper.find('form').trigger('submit')
+    await flush()
+
+    expect(api.POST).toHaveBeenCalledWith('/api/v1/checks', {
+      body: {
+        pipeline_id: 'p1',
+        node_id: null,
+        name: 'block_cc',
+        check_type: 'guardrail',
+        config_json: expect.objectContaining({
+          interception_point: 'input',
+          action: 'block',
+          type: 'regex',
+          field: 'payload.card_number',
+          pattern: '^4[0-9]{12}$',
+        }),
+      },
+    })
+  })
+
   it('json_schema detection requires valid JSON schema before POSTing', async () => {
     const wrapper = mountView(fakeJwt('admin'))
     await flush()

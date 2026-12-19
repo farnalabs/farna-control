@@ -397,6 +397,43 @@ describe('CheckProposalsQueueView', () => {
     expect(after.find((x) => x.id === 'rec-2')).not.toBe(before.find((x) => x.id === 'rec-2'))
   })
 
+  it('surfaces a dismiss failure on the proposal card and leaves the status unchanged', async () => {
+    mockPatch.mockRejectedValueOnce(new Error('dismiss exploded'))
+    const wrapper = mountView()
+    await flush()
+
+    await (wrapper.vm as unknown as { dismissProposal: (id: string) => Promise<void> }).dismissProposal('rec-2')
+    await flush()
+
+    expect(wrapper.text()).toContain('views.CheckProposalsQueueView.dismiss_failed')
+    expect(wrapper.text()).toContain('dismiss exploded')
+    const card = wrapper.find('[data-testid="proposal-card-rec-2"]')
+    expect(card.find('[role="alert"]').exists()).toBe(true)
+    const after = (wrapper.vm as unknown as { proposalsResp: typeof sampleResponse }).proposalsResp.items
+    expect(after.find((x) => x.id === 'rec-2')?.feedback_status).toBe('pending')
+  })
+
+  it('falls back to the unnamed pipeline label and an em dash when metadata is absent', async () => {
+    mockGet.mockResolvedValue({
+      data: {
+        ...sampleResponse,
+        items: sampleResponse.items.map((item, index) =>
+          index === 0
+            ? { ...item, pipeline_name: '', created_at: null }
+            : item,
+        ),
+      },
+      error: undefined,
+    })
+    const wrapper = mountView()
+    await flush()
+
+    const card = wrapper.find('[data-testid="proposal-card-rec-1"]')
+    expect(card.text()).toContain('views.CheckProposalsQueueView.unnamed_pipeline')
+    expect(card.text()).toContain('views.CheckProposalsQueueView.detected')
+    expect(card.text()).toContain('—')
+  })
+
   it('renders an em-dash fallback for an empty rejection reason (STATE-6)', async () => {
     const wrapper = mountView()
     await flush()
