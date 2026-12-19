@@ -586,13 +586,13 @@ class _JavaScriptScanner:
         return self._consume_punctuation(char)
 
     def _consume_slash(self) -> int:
+        if self.state is None:
+            return _SCAN_FAILED
         regex_end = _regex_end(self.source, self.index) if self.state is not False else None
         if self.state is False or regex_end is None:
             self.output.append("/")
             self.index += 1
             self.state = True
-        elif self.state is None:
-            return _SCAN_FAILED
         else:
             self.output.append(self.source[self.index : regex_end])
             self.index = regex_end
@@ -731,23 +731,52 @@ def _consume_verbatim_element(source: str, index: int, tag: str, output: list[st
     return close[1]
 
 
+def _is_self_closing_tag(source: str, tag_end: int) -> bool:
+    """True when the tag whose ``>`` is at *tag_end* closes itself with ``/>``."""
+    cursor = tag_end - 1
+    while cursor >= 0 and source[cursor].isspace():
+        cursor -= 1
+    return cursor >= 0 and source[cursor] == "/"
+
+
+def _consume_vue_interpolation(source: str, index: int, output: list[str]) -> int | None:
+    """Lex a ``{{ ... }}`` Vue interpolation with the JavaScript scanner.
+
+    Mustache expressions are executable JavaScript, so comment markers inside
+    nested template literals or regex literals must not be mistaken for HTML
+    comments. Returns ``None`` when the expression or its closing ``}}`` cannot
+    be scanned soundly.
+    """
+    output.append("{{")
+    end = _scan_javascript(source, index + 2, output, stop_at_brace=True)
+    if end is None or end >= len(source) or source[end] != "}":
+        return None
+    output.append(source[end])
+    return end + 1
+
+
 def _consume_vue_token(source: str, index: int, output: list[str]) -> int | None:
     """Consume one Vue token at *index* into *output* and return the next index.
 
-    Script blocks, verbatim-content elements (RCDATA and style), quoted attribute
-    values and HTML comments are consumed whole; any other character is copied
-    verbatim. Returns ``None`` when a script or verbatim-content element cannot be
-    scanned soundly.
+    Script blocks, verbatim-content elements (RCDATA and style), mustache
+    interpolations, quoted attribute values and HTML comments are consumed whole;
+    any other character is copied verbatim. A self-closing script tag is an empty
+    script block. Returns ``None`` when a script, interpolation or
+    verbatim-content element cannot be scanned soundly.
     """
     if _is_script_open_at(source, index):
         end = _find_tag_end(source, index + len(_SCRIPT_OPEN))
         if end is None:
             return None
         output.append(source[index : end + 1])
+        if _is_self_closing_tag(source, end):
+            return end + 1
         return _consume_script_block(source, end + 1, output)
     verbatim_tag = _verbatim_open_at(source, index)
     if verbatim_tag is not None:
         return _consume_verbatim_element(source, index, verbatim_tag, output)
+    if source.startswith("{{", index):
+        return _consume_vue_interpolation(source, index, output)
     char = source[index]
     if char in _QUOTE_CHARS:
         return _copy_quoted(source, index, output)

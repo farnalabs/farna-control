@@ -1232,6 +1232,34 @@ def test_a_vue_script_without_a_closing_tag_still_compares():
     assert _module.executable_change(base, head, ".vue") is False
 
 
+def test_a_vue_self_closing_script_tag_does_not_scan_the_template_as_script():
+    """A self-closing ``<script />`` is an empty block; the template is not JS."""
+    base = '<script src="x" />\n<template><div>https://old</div></template>'
+    head = '<script src="x" />\n<template><div>https://new</div></template>'
+    assert _module.executable_change(base, head, ".vue") is True
+
+
+def test_a_vue_mustache_nested_template_literal_change_is_executable():
+    """A change inside a nested template literal in a mustache is executable."""
+    base = "<template>{{ `${ok ? `<!--old-->` : `y`}` }}</template>"
+    head = "<template>{{ `${ok ? `<!--new-->` : `y`}` }}</template>"
+    assert _module.executable_change(base, head, ".vue") is True
+
+
+def test_a_vue_mustache_regex_with_an_html_comment_marker_is_executable():
+    """A ``<!--`` inside a mustache regex does not discard the rest of the file."""
+    base = "<template>{{ /<!--/.test(a) }}</template><p>old</p>"
+    head = "<template>{{ /<!--/.test(a) }}</template><p>new</p>"
+    assert _module.executable_change(base, head, ".vue") is True
+
+
+def test_a_vue_mustache_comment_only_change_is_stripped():
+    """Comments inside a mustache expression are removed without touching code."""
+    base = "<template>{{ a /* old */ }}</template>"
+    head = "<template>{{ a /* new */ }}</template>"
+    assert _module.executable_change(base, head, ".vue") is False
+
+
 def test_a_vue_tag_whose_name_starts_with_script_is_not_a_script_block():
     """``<script-editor>`` is a component, not a script block; its text is data."""
     base = "<template><script-editor>a // old</script-editor></template>"
