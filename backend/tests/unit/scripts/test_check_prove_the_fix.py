@@ -1159,6 +1159,17 @@ def test_a_vue_comment_only_change_passes_without_a_marker(tmp_path: Path):
     assert _module.product_has_executable_change(repo, base_ref, [_VUE_PRODUCT]) is False
 
 
+def test_a_vue_comment_only_change_is_treated_as_executable():
+    """A Vue comment-only diff that cannot be stripped soundly stays executable.
+
+    CSS comments inside ``<style>`` are raw text (not parsed as comments), so a
+    comment-only change there remains executable rather than being swallowed.
+    """
+    base = "<template><style>/* old */ .a { color: red; }</style></template>"
+    head = "<template><style>/* new */ .a { color: red; }</style></template>"
+    assert _module.executable_change(base, head, ".vue") is True
+
+
 def test_a_vue_change_inside_a_template_literal_is_executable():
     """A change inside a comment-looking template literal is a real, executable edit.
 
@@ -1265,16 +1276,53 @@ def test_a_vue_title_rcdata_content_change_is_executable():
 
 
 def test_vue_rcdata_elements_are_case_insensitive_and_skip_near_names():
-    """``<TEXTAREA>`` matches, while ``<textarea-editor>`` is ordinary markup."""
+    """``<TEXTAREA>`` matches (its close tag is found), while
+    ``<textarea-editor>`` is ordinary markup whose HTML comments are stripped."""
+    base = "<template><TEXTAREA>text</TEXTAREA><!-- old --></template>"
+    head = "<template><TEXTAREA>text</TEXTAREA><!-- new --></template>"
+    assert _module.executable_change(base, head, ".vue") is False
     base = "<template><TEXTAREA><!-- old --></TEXTAREA></template>"
     head = "<template><TEXTAREA><!-- new --></TEXTAREA></template>"
     assert _module.executable_change(base, head, ".vue") is True
-    base = "<template><textarea><!-- old --></textarea-editor></textarea></template>"
-    head = "<template><textarea><!-- new --></textarea-editor></textarea></template>"
+    base = "<template><textarea></textarea-editor><!-- old --></textarea></template>"
+    head = "<template><textarea></textarea-editor><!-- new --></textarea></template>"
     assert _module.executable_change(base, head, ".vue") is True
     base = "<template><textarea-editor><!-- old --></textarea-editor></template>"
     head = "<template><textarea-editor><!-- new --></textarea-editor></template>"
     assert _module.executable_change(base, head, ".vue") is False
+
+
+def test_a_vue_style_block_content_is_preserved_verbatim():
+    """CDO/CDC wrappers and CSS comments inside ``<style>`` are raw text.
+
+    A ``<!--`` in CSS must not be treated as an HTML comment and stripped from
+    both sides, which would hide a real CSS change (fail-open).
+    """
+    base = "<template><style><!-- .a { color: red; } --></style></template>"
+    head = "<template><style><!-- .a { color: blue; } --></style></template>"
+    assert _module.executable_change(base, head, ".vue") is True
+    base = "<template><style>/* <!-- */ .a { color: red; }</style></template>"
+    head = "<template><style>/* <!-- */ .a { color: blue; }</style></template>"
+    assert _module.executable_change(base, head, ".vue") is True
+
+
+def test_a_vue_style_block_that_cannot_be_scanned_fails_closed():
+    """An unterminated ``<style>`` block fails closed rather than guessing."""
+    base = "<template><style><!-- old -->"
+    head = "<template><style><!-- new -->"
+    assert _module.executable_change(base, head, ".vue") is True
+
+
+def test_a_vue_non_ascii_before_a_tag_close_does_not_skew_tag_detection():
+    """A character whose lowercase expands (``İ``) must not shift a closing tag.
+
+    ``_find_tag_close`` compared lowercase indices against the original string,
+    so ``</script>`` after ``İ`` was missed and the executable ``const b`` change
+    was swallowed as part of a line comment.
+    """
+    base = "<template><p>İstanbul</p></template>\n<script setup>\nconst a = 1 // old</script>const b = 1"
+    head = "<template><p>İstanbul</p></template>\n<script setup>\nconst a = 1 // new</script>const b = 2"
+    assert _module.executable_change(base, head, ".vue") is True
 
 
 def test_vue_rcdata_tag_ends_are_quote_aware():

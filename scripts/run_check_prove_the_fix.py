@@ -32,16 +32,16 @@ compared). Frontend JavaScript/TypeScript and Vue files use syntax-aware lexical
 scanners that remove comments only outside strings, regex literals (tracking the
 previous token to tell a regex from a division slash), template literals
 (including nested ``${...}`` expressions), Vue attribute values and the raw text
-of RCDATA elements (``<textarea>``, ``<title>``). An ambiguous slash or
-unterminated literal fails the whole file closed, as does an unterminated RCDATA
-closing tag. ``.jsx``/``.tsx`` stay
+of RCDATA elements (``<textarea>``, ``<title>``) and ``<style>`` blocks. An
+ambiguous slash or unterminated literal fails the whole file closed, as does an
+unterminated RCDATA or ``<style>`` closing tag. ``.jsx``/``.tsx`` stay
 fail-closed because the JavaScript lexer is not JSX-aware. Unsupported file types
-(including HTML and CSS) fail closed and
-stay executable: a comment marker there can occur inside a string, an attribute
-value, or a template literal, where a text-level strip would swallow a real
-change confined to that literal. When nothing executable changed the gate passes
-with an explicit ``no executable change ... not gated`` message; any genuine
-executable change keeps the marker requirement exactly as before. The base side
+(including HTML and CSS) fail closed and stay executable: a comment marker there
+can occur inside a string, an attribute value, or a template literal, where a
+text-level strip would swallow a real change confined to that literal. When
+nothing executable changed the gate passes with an explicit
+``no executable change ... not gated`` message; any genuine executable change
+keeps the marker requirement exactly as before. The base side
 is read at the diff's MERGE-BASE (``git merge-base <base_ref> HEAD``) - the same commit
 ``git diff <base_ref>...HEAD`` compares against - through the shared ratchet
 reader, which rejects an option-like ref before it reaches git; ``--base-ref``
@@ -263,9 +263,11 @@ _SCRIPT_OPEN = "<script"
 #: Characters that end a ``<script`` / ``</script`` tag name. A hyphen or
 #: identifier character makes it a different tag (``<script-editor>``).
 _SCRIPT_TAG_BOUNDARY = " \t\r\n\f/>"
-#: HTML/Vue RCDATA elements: their contents are literal rendered text, so
-#: comment and script markup inside them is not stripped.
-_RCDATA_TAG_NAMES = ("textarea", "title")
+#: HTML/Vue elements whose contents are verbatim text rather than markup:
+#: RCDATA (``<textarea>``, ``<title>``) holds literal rendered text and
+#: ``<style>`` holds raw CSS, so comment and script markup inside them is not
+#: stripped.
+_VERBATIM_TAG_NAMES = ("textarea", "title", "style")
 
 
 def _script_tag_boundary(source: str, index: int) -> bool:
@@ -286,14 +288,14 @@ def _is_script_open_at(source: str, index: int) -> bool:
     return _is_tag_open_at(source, index, "script")
 
 
-def _rcdata_open_at(source: str, index: int) -> str | None:
-    """The RCDATA element name opening at *index*, or ``None``.
+def _verbatim_open_at(source: str, index: int) -> str | None:
+    """The verbatim-content element name opening at *index*, or ``None``.
 
-    ``<textarea>`` and ``<title>`` are HTML/Vue RCDATA elements: their contents
-    are literal rendered text, so comment markers and ``<script>`` inside them
-    are text rather than comments or script.
+    ``<textarea>`` and ``<title>`` are HTML/Vue RCDATA elements whose contents
+    are literal rendered text, and ``<style>`` holds raw CSS; comment markers and
+    ``<script>`` inside any of them are text rather than comments or script.
     """
-    for tag in _RCDATA_TAG_NAMES:
+    for tag in _VERBATIM_TAG_NAMES:
         if _is_tag_open_at(source, index, tag):
             return tag
     return None
@@ -330,20 +332,30 @@ def _find_tag_close(source: str, start: int, tag: str) -> tuple[int, int] | None
     script block or ``</title-card>`` a title, and the tag end honours quoted
     attribute values.
     """
-    closing = "</" + tag
-    lowered = source.lower()
     cursor = start
     while True:
-        found = lowered.find(closing, cursor)
+        found = source.find("<", cursor)
         if found == -1:
             return None
-        after_name = found + len(closing)
-        if _script_tag_boundary(lowered, after_name):
+        if _is_tag_close_at(source, found, tag):
+            after_name = found + len(tag) + 2
             close_angle = _find_tag_end(source, after_name)
             if close_angle is None:
                 return None
             return found, close_angle + 1
         cursor = found + 1
+
+
+def _is_tag_close_at(source: str, index: int, tag: str) -> bool:
+    """True when a ``</<tag>`` closing tag starts at *index* with a name boundary.
+
+    Compares a slice of the ORIGINAL string so characters whose lowercase expands
+    (such as ``İ``) cannot skew the index against the rest of the source.
+    """
+    closing = "</" + tag
+    if source[index : index + len(closing)].lower() != closing:
+        return False
+    return _script_tag_boundary(source, index + len(closing))
 
 
 #: Keywords after which a ``/`` begins a regex literal rather than division.
@@ -681,12 +693,12 @@ def _skip_html_comment(source: str, index: int) -> int:
     return len(source) if end == -1 else end + 3
 
 
-def _consume_rcdata_element(source: str, index: int, tag: str, output: list[str]) -> int | None:
-    """Copy an RCDATA element verbatim and return the next index.
+def _consume_verbatim_element(source: str, index: int, tag: str, output: list[str]) -> int | None:
+    """Copy a verbatim-content element (RCDATA or style) and return the next index.
 
     The opening tag end is located quote-aware, then the matching closing tag
-    (case-insensitive, with a tag-name boundary). RCDATA contents are rendered
-    text, so ``<!-- -->`` and ``<script>`` inside them stay literal data. An
+    (case-insensitive, with a tag-name boundary). The contents are rendered text
+    or raw CSS, so ``<!-- -->`` and ``<script>`` inside them stay literal data. An
     unterminated opening or closing tag returns ``None`` so the caller fails
     closed.
     """
@@ -703,9 +715,10 @@ def _consume_rcdata_element(source: str, index: int, tag: str, output: list[str]
 def _consume_vue_token(source: str, index: int, output: list[str]) -> int | None:
     """Consume one Vue token at *index* into *output* and return the next index.
 
-    Script blocks, RCDATA elements, quoted attribute values and HTML comments
-    are consumed whole; any other character is copied verbatim. Returns ``None``
-    when a script or RCDATA element cannot be scanned soundly.
+    Script blocks, verbatim-content elements (RCDATA and style), quoted attribute
+    values and HTML comments are consumed whole; any other character is copied
+    verbatim. Returns ``None`` when a script or verbatim-content element cannot be
+    scanned soundly.
     """
     if _is_script_open_at(source, index):
         end = _find_tag_end(source, index + len(_SCRIPT_OPEN))
@@ -713,9 +726,9 @@ def _consume_vue_token(source: str, index: int, output: list[str]) -> int | None
             return None
         output.append(source[index : end + 1])
         return _consume_script_block(source, end + 1, output)
-    rcdata_tag = _rcdata_open_at(source, index)
-    if rcdata_tag is not None:
-        return _consume_rcdata_element(source, index, rcdata_tag, output)
+    verbatim_tag = _verbatim_open_at(source, index)
+    if verbatim_tag is not None:
+        return _consume_verbatim_element(source, index, verbatim_tag, output)
     char = source[index]
     if char in _QUOTE_CHARS:
         return _copy_quoted(source, index, output)
@@ -732,9 +745,10 @@ def _strip_vue_comments(source: str) -> str | None:
     boundaries are scanned quote-aware, so a ``>`` inside a quoted attribute
     value neither ends the opening tag nor the closing tag early. Script contents
     use the JavaScript lexer above, so URLs and strings containing ``//`` or
-    ``/*`` remain executable data rather than being stripped. RCDATA elements
-    (``<textarea>``, ``<title>``) are copied verbatim because their contents are
-    rendered text, not comments or script. A script or RCDATA element that
+    ``/*`` remain executable data rather than being stripped. Verbatim-content
+    elements (RCDATA ``<textarea>``/``<title>`` and raw-text ``<style>``) are
+    copied verbatim because their contents are rendered text or raw CSS, not
+    template comments or script. A script or verbatim-content element that
     cannot be scanned soundly returns ``None`` so the caller fails closed.
     """
     output: list[str] = []
