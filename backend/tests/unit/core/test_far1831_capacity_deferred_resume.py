@@ -168,6 +168,7 @@ class TestRunExecutorCapacityDeferred:
         executor._session_factory = MagicMock(return_value=session)
         executor._checkpointer_conn_string = "sqlite:///test.db"
         executor._resume_load_and_validate = AsyncMock(return_value=(run, snapshot, {"nodes": []}, {}))
+        executor._resume_load_check_defs = AsyncMock(return_value={})
         executor._resume_load_eval_defs = AsyncMock(return_value={})
         executor._resume_prepare_second_transaction = AsyncMock(return_value=(pipeline, {"guard": MagicMock(), "pipeline_retry_policy": None, "run_number": 1}))
         executor._resume_compile_graph = MagicMock(return_value=(compiled, MagicMock()))
