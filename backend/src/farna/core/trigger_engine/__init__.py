@@ -72,7 +72,6 @@ from farna.connectors.base import ConnectorQuery
 from farna.core.connector_hub.locking import _uuid_to_lock_keys
 from farna.core.exceptions import RateLimitConflictError
 from farna.core.library.branch_fixer import PUSH_MODE_KEY, extract_push_mode
-from farna.core.pipeline_engine.error_codes import CHECK_BLOCKED_RAW_CODES
 from farna.core.release_channels import (
     is_routable_channel,
     resolve_channel_binding,
@@ -2567,6 +2566,12 @@ async def is_guardrail_blocked_run(session: AsyncSession, run_id: uuid.UUID) -> 
     its side effects are compensated, not published. Read-only; org-scoped via
     the caller's RLS context.
     """
+    # Imported lazily: importing ``farna.core.pipeline_engine.error_codes``
+    # executes the pipeline_engine package __init__, which imports executor.py
+    # and then agent_signal.py, which imports this package while it is still
+    # initialising. A module-level import here would create that cycle.
+    from farna.core.pipeline_engine.error_codes import CHECK_BLOCKED_RAW_CODES
+
     result = await session.execute(
         select(func.count()).where(
             Run.id == run_id,
