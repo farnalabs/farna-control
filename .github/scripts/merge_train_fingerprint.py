@@ -174,11 +174,105 @@ def guard(*, current_path: Path, comments_path: Path, ttl_minutes: int, now_epoc
     return te.check_fingerprint_guard(current, comments, ttl_minutes=ttl_minutes, now_epoch=now_epoch)
 
 
-def _append_github_output(path: str, pairs: Sequence[tuple[str, str]]) -> None:
-    if not path:
-        return
-    with Path(path).open("a", encoding="utf-8") as handle:
-        handle.writelines(f"{key}={value}\n" for key, value in pairs)
+def _load_comments(comments_path: Path) -> list[dict[str, Any]]:
+    """Read the PR comment list, failing open to an empty list."""
+    if not comments_path.is_file():
+        return []
+    try:
+        raw_comments = json.loads(comments_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return []
+    if isinstance(raw_comments, dict):
+        raw_comments = raw_comments.get("comments") or []
+    if not isinstance(raw_comments, list):
+        return []
+    return [comment for comment in raw_comments if isinstance(comment, dict)]
+
+
+def preflight_plan(*, current_path: Path, comments_path: Path) -> dict[str, Any]:
+    """Decide whether a targeted preflight should run before full validation.
+
+    The selection comes from the latest durable failure record on the admitted
+    PRs (the failing-files marker written beside the failure fingerprint) and is
+    used even when the composition inputs changed (moved main, new push, asset
+    change, TTL expiry) - that is exactly the re-admission case a targeted
+    preflight saves a full validation on. A cached ``passed`` preflight outcome
+    is honoured ONLY when its inputs fingerprint matches the current composition
+    (a changed input invalidates it). Unreadable or missing comment state is
+    treated as "no selection", so the full required validation runs (fail open).
+    """
+    current = json.loads(current_path.read_text(encoding="utf-8"))
+    if not isinstance(current, dict):
+        raise ValueError("train fingerprint is not a JSON object")
+    inputs_fingerprint = str(current.get("inputs_fingerprint") or "").strip()
+    if len(inputs_fingerprint) != 64 or any(ch not in "0123456789abcdef" for ch in inputs_fingerprint):
+        raise ValueError("train fingerprint records no valid inputs_fingerprint")
+    comments = _load_comments(comments_path)
+    selection_record = te.latest_failing_selection(comments)
+    selection = list(selection_record["files"]) if selection_record else []
+    origin_jobs = list(selection_record.get("origin_jobs") or []) if selection_record else []
+    cached = te.latest_preflight_outcome(comments, inputs_fingerprint)
+    cached_outcome = str(cached["outcome"]) if cached else ""
+    if not selection:
+        return {
+            "schema_version": 1,
+            "inputs_fingerprint": inputs_fingerprint,
+            "required": False,
+            "selection": [],
+            "origin_jobs": [],
+            "cached_outcome": cached_outcome,
+            "reason": "no recorded failing test selection for the admitted PRs; full validation runs",
+        }
+    environment_reason = te.preflight_environment_reason(selection, origin_jobs)
+    if environment_reason is not None:
+        return {
+            "schema_version": 1,
+            "inputs_fingerprint": inputs_fingerprint,
+            "required": False,
+            "selection": [],
+            "origin_jobs": origin_jobs,
+            "cached_outcome": cached_outcome,
+            "reason": environment_reason,
+        }
+    if cached_outcome == "passed":
+        return {
+            "schema_version": 1,
+            "inputs_fingerprint": inputs_fingerprint,
+            "required": False,
+            "selection": selection,
+            "origin_jobs": origin_jobs,
+            "cached_outcome": cached_outcome,
+            "reason": f"targeted preflight already passed for this exact composition ({inputs_fingerprint[:12]}); proceeding to the full required validation",
+        }
+    return {
+        "schema_version": 1,
+        "inputs_fingerprint": inputs_fingerprint,
+        "required": True,
+        "selection": selection,
+        "origin_jobs": origin_jobs,
+        "cached_outcome": cached_outcome,
+        "reason": f"previously observed failing test selection recorded ({len(selection)} file(s)); running a targeted preflight before full validation",
+    }
+
+
+def _cli_preflight_plan(args: argparse.Namespace) -> int:
+    plan = preflight_plan(current_path=Path(args.current), comments_path=Path(args.comments))
+    text = json.dumps(plan, indent=2, sort_keys=True)
+    if args.out:
+        out_path = Path(args.out)
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        out_path.write_text(text + "\n", encoding="utf-8")
+    te.append_github_output(
+        args.github_output,
+        [
+            ("preflight_required", "true" if plan["required"] else "false"),
+            ("preflight_selection", " ".join(plan["selection"])),
+            ("preflight_cached_outcome", plan["cached_outcome"]),
+            ("preflight_reason", " ".join(str(plan["reason"]).split())),
+        ],
+    )
+    print(json.dumps({"required": plan["required"], "selection": plan["selection"], "cached_outcome": plan["cached_outcome"]}, sort_keys=True))
+    return 0
 
 
 def _cli_compute(args: argparse.Namespace) -> int:
@@ -194,7 +288,7 @@ def _cli_compute(args: argparse.Namespace) -> int:
     out_path = Path(args.out)
     out_path.parent.mkdir(parents=True, exist_ok=True)
     out_path.write_text(text + "\n", encoding="utf-8")
-    _append_github_output(
+    te.append_github_output(
         args.github_output,
         [
             ("inputs_fingerprint", payload["inputs_fingerprint"]),
@@ -212,7 +306,7 @@ def _cli_guard(args: argparse.Namespace) -> int:
         ttl_minutes=args.ttl_minutes,
         now_epoch=args.now,
     )
-    _append_github_output(
+    te.append_github_output(
         args.github_output,
         [("blocked", "true" if result["blocked"] else "false"), ("reason", str(result["reason"]))],
     )
@@ -241,6 +335,13 @@ def build_parser() -> argparse.ArgumentParser:
     guard_parser.add_argument("--now", type=int, default=None)
     guard_parser.add_argument("--github-output", default="")
     guard_parser.set_defaults(func=_cli_guard)
+
+    preflight_parser = sub.add_parser("preflight-plan", help="Plan a targeted preflight from recorded failing tests")
+    preflight_parser.add_argument("--current", required=True)
+    preflight_parser.add_argument("--comments", required=True)
+    preflight_parser.add_argument("--out", default="")
+    preflight_parser.add_argument("--github-output", default="")
+    preflight_parser.set_defaults(func=_cli_preflight_plan)
     return parser
 
 
