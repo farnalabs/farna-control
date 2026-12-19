@@ -10,8 +10,8 @@ the stale-entry check until the entry is removed from the baseline.
 A behaviour whose intended test genuinely does not exist is a real coverage gap, not a
 paperwork gap. Write the test and bind it; do not delete the behaviour.
 
-Bound today: 771 of 987 ticked behaviours (381 node, 155 feature, 235 module strength).
-Weak bindings (module-only): 235. This count is ratcheted shrink-only in the baseline.
+Bound today: 780 of 996 ticked behaviours (391 node, 155 feature, 234 module strength).
+Weak bindings (module-only): 234. This count is ratcheted shrink-only in the baseline.
 
 ## docs/product-map/admin/product-analytics.md
 
@@ -628,7 +628,7 @@ Every clean binding is one of three strengths:
 - `feature` - a registered BDD feature file whose scenarios execute; scenario-level proof.
 - `module` - the test module as a whole; the weak form, tolerated while backfilling.
 
-Node: 381  Feature: 155  Module (weak): 235
+Node: 391  Feature: 155  Module (weak): 234
 
 ### Weak (module-only) bindings
 
@@ -907,8 +907,6 @@ test. The list is ratcheted shrink-only in the baseline: it may not grow.
   - refs: backend/tests/unit/api/test_error_forwarder_config.py, backend/tests/unit/api/test_error_notification_rules_route.py
 - `observability-12` - HTTP errors carry route-specific RFC 9457 problem types (FAR-1545): the
   - refs: backend/tests/unit/api/models/test_problem.py
-- `onboarding-07` - All mutations run under org RLS (`set_rls_org` / `set_rls_user_context`); the
-  - refs: backend/tests/unit/api/test_onboarding.py
 - `org-03` - Admin endpoints handle org CRUD, license management, trigger pause/unpause,
   - refs: backend/tests/unit/api/test_admin_orgs.py
 - `org-05` - Org feature-flag overrides are governance-audited: every set/clear/toggle

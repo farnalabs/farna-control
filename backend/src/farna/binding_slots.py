@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from typing import Final
 
+from farna.provenance_classes import PROVENANCE_CLASS_LABELS
+
 BINDING_SNAPSHOT_SCHEMA_VERSION: Final[str] = "1"
 
 BINDING_SNAPSHOT_SLOT_VALUES: Final[tuple[str, ...]] = (
@@ -17,12 +19,7 @@ BINDING_SNAPSHOT_SLOT_VALUES: Final[tuple[str, ...]] = (
     "source_host",
 )
 
-BINDING_SNAPSHOT_PROVENANCE_CLASS_VALUES: Final[tuple[str, ...]] = (
-    "observed",
-    "derived",
-    "reported",
-    "unavailable",
-)
+BINDING_SNAPSHOT_PROVENANCE_CLASS_VALUES: Final[tuple[str, ...]] = PROVENANCE_CLASS_LABELS
 
 __all__ = [
     "BINDING_SNAPSHOT_PROVENANCE_CLASS_VALUES",
