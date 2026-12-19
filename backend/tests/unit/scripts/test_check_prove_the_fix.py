@@ -1057,6 +1057,43 @@ def test_a_regex_after_export_default_in_a_vue_script_is_not_swallowed():
     assert _module.executable_change(base, head, ".vue") is True
 
 
+def test_asi_regex_statements_after_line_breaks_are_not_swallowed():
+    """A regex statement after an ASI line break is never mistaken for division.
+
+    ``var``/``let`` declarations, import/export-from declarations and labeled
+    ``break``/``continue`` statements can end at a line break, so the following
+    slash starts a regex literal. The previous token alone cannot distinguish
+    that from division, so the lexer fails closed instead of stripping comment
+    markers inside the regex.
+    """
+    cases = [
+        ("var x\n/[//]old/.test(y)\n", "var x\n/[//]new/.test(y)\n", ".js"),
+        ("let x\n/[/*]old/.test(y)\n", "let x\n/[/*]new/.test(y)\n", ".ts"),
+        ("import x from 'y'\n/[//]old/.test(z)\n", "import x from 'y'\n/[//]new/.test(z)\n", ".js"),
+        ("export { x } from 'y'\n/[/*]old/.test(z)\n", "export { x } from 'y'\n/[/*]new/.test(z)\n", ".ts"),
+        (
+            "outer: for (;;) {\n  break outer\n  /[//]old/\n}\n",
+            "outer: for (;;) {\n  break outer\n  /[//]new/\n}\n",
+            ".js",
+        ),
+        (
+            "outer: for (;;) {\n  continue outer\n  /[/*]old/\n}\n",
+            "outer: for (;;) {\n  continue outer\n  /[/*]new/\n}\n",
+            ".ts",
+        ),
+        ("var x /*\n*/ /[//]old/\n", "var x /*\n*/ /[//]new/\n", ".js"),
+    ]
+    for base, head, suffix in cases:
+        assert _module.executable_change(base, head, suffix) is True, base
+
+
+def test_a_comment_only_change_after_a_var_declaration_is_still_stripped():
+    """ASI fail-closing must not stop ordinary comments from being stripped."""
+    base = "var x // old note\n"
+    head = "var x // new note\n"
+    assert _module.executable_change(base, head, ".js") is False
+
+
 def test_a_block_comment_does_not_merge_adjacent_tokens():
     """A block comment separates tokens instead of concatenating them."""
     base = "function f(){return/*c*/value}\n"
