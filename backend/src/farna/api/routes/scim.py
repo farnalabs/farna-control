@@ -705,53 +705,36 @@ def _get_base_url(settings: Settings) -> str:
 # ── SCIM User attribute payload helpers ──────────────────────────────
 
 
-def _ci_get(mapping: Mapping[str, Any], name: str) -> Any:
-    """Case-insensitive lookup preferring a populated value over a default-empty field.
-
-    A dumped request model emits the declared canonical field first (for example
-    ``displayName=None``, ``name=None`` or ``emails=[]``) beside a differently
-    cased client attribute, so the first non-empty case-insensitive match wins.
-    """
-    lowered = name.lower()
-    found: Any = None
-    for key, value in mapping.items():
-        if isinstance(key, str) and key.lower() == lowered:
-            if value is not None and not (isinstance(value, (list, dict)) and not value):
-                return value
-            found = value
-    return found
-
-
 def _str_or_none(value: Any) -> str | None:
     return value if isinstance(value, str) else None
 
 
 def _enterprise_payload(payload: Mapping[str, Any]) -> Mapping[str, Any]:
     """Return the enterprise extension object carried under its schema URN."""
-    extension = _ci_get(payload, ENTERPRISE_USER_SCHEMA_URN)
+    extension = find_attribute_value(payload, ENTERPRISE_USER_SCHEMA_URN)
     return extension if isinstance(extension, Mapping) else {}
 
 
 def _attributes_from_payload(payload: Mapping[str, Any]) -> ScimUserAttributes:
     """Build the membership-scoped SCIM User attributes from a create/replace payload."""
-    name_value = _ci_get(payload, "name")
+    name_value = find_attribute_value(payload, "name")
     name = name_value if isinstance(name_value, Mapping) else {}
     enterprise = _enterprise_payload(payload)
-    manager = _ci_get(enterprise, "manager")
-    manager_value = _str_or_none(_ci_get(manager, "value")) if isinstance(manager, Mapping) else None
-    raw_emails = _ci_get(payload, "emails")
+    manager = find_attribute_value(enterprise, "manager")
+    manager_value = _str_or_none(find_attribute_value(manager, "value")) if isinstance(manager, Mapping) else None
+    raw_emails = find_attribute_value(payload, "emails")
     email_entries = [entry for entry in raw_emails if isinstance(entry, Mapping)] if isinstance(raw_emails, list) else []
     return ScimUserAttributes(
-        display_name=_str_or_none(_ci_get(payload, "displayName")),
-        name_given=_str_or_none(_ci_get(name, "givenName")),
-        name_middle=_str_or_none(_ci_get(name, "middleName")),
-        name_family=_str_or_none(_ci_get(name, "familyName")),
-        name_formatted=_str_or_none(_ci_get(name, "formatted")),
+        display_name=_str_or_none(find_attribute_value(payload, "displayName")),
+        name_given=_str_or_none(find_attribute_value(name, "givenName")),
+        name_middle=_str_or_none(find_attribute_value(name, "middleName")),
+        name_family=_str_or_none(find_attribute_value(name, "familyName")),
+        name_formatted=_str_or_none(find_attribute_value(name, "formatted")),
         emails=normalize_emails(email_entries) or None,
-        department=_str_or_none(_ci_get(enterprise, "department")),
-        division=_str_or_none(_ci_get(enterprise, "division")),
-        organization=_str_or_none(_ci_get(enterprise, "organization")),
-        employee_number=_str_or_none(_ci_get(enterprise, "employeeNumber")),
+        department=_str_or_none(find_attribute_value(enterprise, "department")),
+        division=_str_or_none(find_attribute_value(enterprise, "division")),
+        organization=_str_or_none(find_attribute_value(enterprise, "organization")),
+        employee_number=_str_or_none(find_attribute_value(enterprise, "employeeNumber")),
         manager_value=manager_value,
     )
 

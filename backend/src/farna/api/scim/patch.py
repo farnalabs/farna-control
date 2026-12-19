@@ -680,7 +680,7 @@ def _apply_name(target: Any, operation: ParsedOperation) -> None:
 def _apply_name_sub_attribute(target: Any, operation: ParsedOperation, name: str) -> None:
     given, middle, family, formatted = _read_name_state(target)
     if operation.op == "remove":
-        given, middle, family, formatted = _remove_name_sub_attribute(name, given, middle, family, formatted)
+        given, middle, family, formatted = _remove_name_sub_attribute(name, given, middle, family)
         formatted_changed = False
     else:
         given, middle, family, formatted, formatted_changed = _set_name_sub_attribute(
@@ -689,7 +689,6 @@ def _apply_name_sub_attribute(target: Any, operation: ParsedOperation, name: str
             given,
             middle,
             family,
-            formatted,
         )
     _write_name_state(target, given, middle, family, formatted)
     target.display_name = formatted if formatted_changed and formatted is not None else _join_name(given, family)
@@ -700,7 +699,6 @@ def _remove_name_sub_attribute(
     given: str,
     middle: str | None,
     family: str,
-    formatted: str | None,
 ) -> tuple[str, str | None, str, str | None]:
     if name == "givenName":
         return "", middle, family, None
@@ -717,7 +715,6 @@ def _set_name_sub_attribute(
     given: str,
     middle: str | None,
     family: str,
-    formatted: str | None,
 ) -> tuple[str, str | None, str, str | None, bool]:
     if name == "givenName":
         return value, middle, family, None, False

@@ -200,14 +200,14 @@ def find_attribute_value(payload: Mapping[str, Any], name: str) -> Any:
     """Return *name*'s value from *payload*, matching names case-insensitively.
 
     A request model that keeps undeclared attributes dumps both the canonical
-    ``None`` field and the client's differently-cased extra, so the first
-    non-None match wins.
+    default field (``None``, ``[]`` or ``{}``) and the client's differently-cased
+    extra, so the first populated match wins.
     """
     lowered = name.lower()
     found: Any = None
     for raw_name, raw_value in payload.items():
         if isinstance(raw_name, str) and raw_name.lower() == lowered:
-            if raw_value is not None:
+            if raw_value is not None and not (isinstance(raw_value, (list, dict)) and not raw_value):
                 return raw_value
             found = raw_value
     return found

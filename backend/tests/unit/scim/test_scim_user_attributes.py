@@ -203,6 +203,25 @@ def test_attributes_from_payload_skips_empty_container_case_variants() -> None:
     assert attributes.emails == [{"value": "empty@example.com", "type": "work", "primary": True}]
 
 
+def test_attributes_from_payload_handles_case_varied_subkeys_under_canonical_name() -> None:
+    payload = {
+        "name": {
+            "formatted": None,
+            "givenName": None,
+            "middleName": None,
+            "familyName": None,
+            "givenname": "Case",
+            "FAMILYNAME": "Name",
+        },
+        "emails": [],
+        "Emails": [{"value": "case@example.com", "type": "work", "primary": True}],
+    }
+    attributes = _attributes_from_payload(payload)
+    assert attributes.name_given == "Case"
+    assert attributes.name_family == "Name"
+    assert attributes.emails == [{"value": "case@example.com", "type": "work", "primary": True}]
+
+
 def test_attributes_from_payload_tolerates_absent_and_malformed_sections() -> None:
     attributes = _attributes_from_payload(
         {
