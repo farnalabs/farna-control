@@ -139,11 +139,6 @@
       "count": 33
     }
   },
-  "src/__tests__/PipelineEditorViewCoverage.spec.ts": {
-    "@typescript-eslint/no-explicit-any": {
-      "count": 88
-    }
-  },
   "src/__tests__/PipelineEditorViewEdgeKeyboard.spec.ts": {
     "@typescript-eslint/no-explicit-any": {
       "count": 1
