@@ -753,6 +753,55 @@ def test_fallback_boot_is_allowed_once_when_running_the_previous_release(tmp_pat
         _assert_upgrade_marker_allows_start(data_dir, recover=False)
 
 
+def test_intent_marker_while_running_previous_release_passes_without_fallback(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A pre-swap crash leaves `current` on the previous release, which may start as-is."""
+    install_root, data_dir, marker, previous = _seed_upgrade_marker(tmp_path)
+    monkeypatch.setattr(
+        entry_module,
+        "__file__",
+        str(previous / "backend" / "src" / "farna" / "launcher" / "entry.py"),
+    )
+    assert _assert_upgrade_marker_allows_start(data_dir) is None
+    assert (install_root / "current").resolve() == (install_root / "versions" / "2.0.0").resolve()
+    payload = json.loads(marker.read_text(encoding="utf-8"))
+    assert payload["state"] == "intent"
+    assert payload["fallback_used"] is False
+
+
+def test_intent_marker_with_fallback_used_refuses_previous_release_start(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """An intent marker that already recorded a fallback is not a pre-swap crash."""
+    install_root, data_dir, marker, previous = _seed_upgrade_marker(tmp_path)
+    payload = json.loads(marker.read_text(encoding="utf-8"))
+    payload["fallback_used"] = True
+    marker.write_text(json.dumps(payload), encoding="utf-8")
+    monkeypatch.setattr(
+        entry_module,
+        "__file__",
+        str(previous / "backend" / "src" / "farna" / "launcher" / "entry.py"),
+    )
+    with pytest.raises(BootError, match="already ran once"):
+        _assert_upgrade_marker_allows_start(data_dir)
+    assert (install_root / "current").resolve() == (install_root / "versions" / "2.0.0").resolve()
+
+
+def test_fallback_boot_refuses_non_boolean_consumed_flag(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A corrupt one-shot token fails closed instead of being treated as truthy."""
+    install_root, data_dir, marker, previous = _seed_upgrade_marker(tmp_path, state="fallback")
+    payload = json.loads(marker.read_text(encoding="utf-8"))
+    payload["fallback_used"] = True
+    payload["fallback_boot_consumed"] = "yes"
+    marker.write_text(json.dumps(payload), encoding="utf-8")
+    monkeypatch.setattr(
+        entry_module,
+        "__file__",
+        str(previous / "backend" / "src" / "farna" / "launcher" / "entry.py"),
+    )
+    with pytest.raises(BootError, match="non-boolean fallback_boot_consumed"):
+        _assert_upgrade_marker_allows_start(data_dir)
+    assert (install_root / "current").resolve() == (install_root / "versions" / "2.0.0").resolve()
+    assert json.loads(marker.read_text(encoding="utf-8"))["fallback_boot_consumed"] == "yes"
+
+
 def test_fallback_refuses_a_previous_release_without_the_marker_gate(tmp_path: Path) -> None:
     """An ungated previous release cannot enforce the gate, so fail closed without swapping."""
     install_root, data_dir, marker, _previous = _seed_upgrade_marker(tmp_path, previous_gated=False)

@@ -1554,6 +1554,27 @@ class TestWritePrivateJson:
         assert directory_fds
         assert directory_fds <= set(synced)
 
+    def test_skips_the_parent_directory_fsync_off_posix(self, tmp_path, monkeypatch):
+        opened: list[str] = []
+        real_open = os.open
+
+        class _WindowsOs:
+            name = "nt"
+
+            def __getattr__(self, attr: str) -> Any:
+                return getattr(os, attr)
+
+            def open(self, path: Any, flags: int, *args: Any, **kwargs: Any) -> int:
+                opened.append(str(path))
+                return real_open(path, flags, *args, **kwargs)
+
+        monkeypatch.setattr(upgrade_module, "os", _WindowsOs())
+        path = tmp_path / "marker.json"
+        upgrade_module._write_private_json(path, {"state": "intent"})
+        assert json.loads(path.read_text(encoding="utf-8")) == {"state": "intent"}
+        assert str(tmp_path) not in opened
+        assert list(tmp_path.iterdir()) == [path]
+
 
 class TestHostArch:
     def test_returns_amd64_for_x86_64(self):
