@@ -2,8 +2,8 @@
 """Durable merge-train batch manifest, source reservations and crash recovery.
 
 FAR-3470 (ADR 074). This module is the single source of truth for which pull
-request revisions a merge-train batch has reserved, validated, repaired, landed
-or released. It is deliberately dependency-free (standard library only) so the
+request revisions a merge-train batch has reserved, validated, landed or
+released. It is deliberately dependency-free (standard library only) so the
 merge-queue workflow can call it directly and the state machine can be tested
 without GitHub, git or a network unless a test opts into the git store.
 
@@ -15,51 +15,59 @@ The manifest is strict JSON:
     {
       "schema_version": 1,
       "revision": 0,
-      "batches": { "<batch_id>": { ...batch record... } },
-      "artefacts": { "<pr_number>": { ...batch-artefact record... } }
+      "batches": { "<batch_id>": { ...batch record... } }
     }
 
 A batch record holds the base main SHA, 1..8 admitted source revisions pinned
 to their reviewed commit SHAs (``head_sha``), each source's squash commit, the
-combined batch head, bounded validation attempts, the repair commit, the
-approval binding the exact combined batch head and the final landing commit.
-Transitions are idempotent and confined to one locked writer transaction; a
-missing, malformed, partial or internally inconsistent manifest is rejected
-(fail closed) rather than interpreted.
+combined batch head, bounded validation attempts, the approval binding the
+exact combined batch head, the final landing commit and the manifest revision
+at which the batch was created (deterministic retention ordering). Transitions
+are idempotent and confined to one locked writer transaction; a missing,
+malformed, partial or internally inconsistent manifest is rejected (fail
+closed) rather than interpreted.
+
+Terminal batches (landed, partially landed and aborted) are bounded by
+``MAX_RETAINED_TERMINAL_BATCHES`` and pruned oldest-first on every write
+(aborted first, then partially landed, then landed), so the hard ``MAX_BATCHES``
+safety cap is never reached by normal train history. Unresolved batches
+(active/uncertain) are never pruned: only a confirmed abort releases them.
 
 In CI the manifest lives on a dedicated state branch, updated under the
 workflow-level ``merge-queue`` concurrency lock with a force-with-lease
 precondition (single writer). The ``fetch``/``reconcile``/``reserve``/
-``record-*``/``abort`` subcommands implement that store; the pure functions
-(``reserve_sources``, ``record_validation_attempt``, ``record_landing``,
-``reconcile_state``, ``exclusion_reason``, ...) are what the admission and
-eligibility scripts call.
+``record-build``/``record-landing``/``abort`` subcommands implement that store;
+the pure functions (``reserve_sources``, ``record_validation_attempt``,
+``record_landing``, ``reconcile_state``, ``exclusion_reason``, ...) are what the
+admission and eligibility scripts call.
 
 Reservation and exclusion
 =========================
 
 Reservations are taken atomically before validation. A source PR is excluded
-from admission while it is reserved by an active/uncertain/parked batch, when
-its exact commit revision already landed (a newer head on the same source
-branch is new work and must pass fresh eligibility and review), or when it is a
-batch-artefact PR (recorded in the manifest or carrying the batch-artefact
-branch prefix / label). Landed revisions are never re-admitted. Reservations
-are released only by a confirmed abort, or for the sources a partially landed
-batch excluded (recorded released, while the merged sources stay landed),
-never by an unknown state.
+from admission while it is reserved by an active/uncertain batch, when its
+exact commit revision already landed (a newer head on the same source branch is
+new work and must pass fresh eligibility and review), or when it is a
+batch-artefact PR (carrying the batch-artefact branch prefix or label). Landed
+revisions are never re-admitted. Reservations are released only by a confirmed
+abort, or for the sources a partially landed batch excluded (recorded
+released, while the merged sources stay landed), never by an unknown state.
 
 Crash recovery
 ==============
 
 ``reconcile_state`` reconciles active/uncertain/landed batches against
-observed landing commits before any new admission. It observes both the
-merge-queue's per-PR squash commits on main (subject ending ``(#<PR>)``) and
-ancestry of composed train commits. An active batch observed on main is marked
-landed (idempotently, without a second reservation or landing); a partial
-observation marks the merged sources landed and releases the rest. An active
-batch with no live run and no landing evidence becomes ``uncertain`` and keeps
-its reservations; unknown/conflicting state fails closed. A confirmed abort
-releases reservations and marks associated artefacts abandoned.
+observed landing commits before any new admission. Per-PR squash landings on
+main are observed by matching each recorded source squash commit's patch-id
+against the commits on main since the batch base (never by commit subject),
+and composed train commits are observed by ancestry. An active batch observed
+on main is marked landed (idempotently, without a second reservation or
+landing); a partial observation marks the merged sources landed and releases
+the rest. An active batch with no live run and no landing evidence becomes
+``uncertain`` and keeps its reservations; unknown/conflicting state fails
+closed. An uncertain batch is surfaced loudly by the workflow, and an operator
+can confirm its abort (workflow_dispatch ``abort_batch_id`` or the CLI
+``abort --confirmed``) to release the reservations.
 """
 
 from __future__ import annotations
@@ -81,7 +89,7 @@ from typing import Any, Self, cast
 SCHEMA_VERSION = 1
 MAX_SOURCES = 8
 MAX_BATCHES = 256
-MAX_ARTEFACTS = 512
+MAX_RETAINED_TERMINAL_BATCHES = 64
 MAX_VALIDATION_ATTEMPTS = 64
 MAX_MANIFEST_BYTES = 512 * 1024
 MAX_INPUT_BYTES = 1024 * 1024
@@ -101,33 +109,22 @@ BATCH_ARTEFACT_LABEL = "merge-train-artefact"
 
 BATCH_ACTIVE = "active"
 BATCH_UNCERTAIN = "uncertain"
-BATCH_PARKED = "parked"
 BATCH_LANDED = "landed"
 BATCH_PARTIALLY_LANDED = "partially_landed"
 BATCH_ABORTED = "aborted"
-BATCH_STATUSES = frozenset({BATCH_ACTIVE, BATCH_UNCERTAIN, BATCH_PARKED, BATCH_LANDED, BATCH_PARTIALLY_LANDED, BATCH_ABORTED})
-UNRESOLVED_BATCH_STATUSES = frozenset({BATCH_ACTIVE, BATCH_UNCERTAIN, BATCH_PARKED})
+BATCH_STATUSES = frozenset({BATCH_ACTIVE, BATCH_UNCERTAIN, BATCH_LANDED, BATCH_PARTIALLY_LANDED, BATCH_ABORTED})
+UNRESOLVED_BATCH_STATUSES = frozenset({BATCH_ACTIVE, BATCH_UNCERTAIN})
 TERMINAL_BATCH_STATUSES = frozenset({BATCH_LANDED, BATCH_PARTIALLY_LANDED, BATCH_ABORTED})
 
 SOURCE_RESERVED = "reserved"
 SOURCE_VALIDATING = "validating"
-SOURCE_REPAIRED = "repaired"
-SOURCE_PARKED = "parked"
 SOURCE_LANDED = "landed"
 SOURCE_RELEASED = "released"
-SOURCE_UNRESOLVED_STATES = frozenset({SOURCE_RESERVED, SOURCE_VALIDATING, SOURCE_REPAIRED, SOURCE_PARKED})
+SOURCE_UNRESOLVED_STATES = frozenset({SOURCE_RESERVED, SOURCE_VALIDATING})
 SOURCE_STATES = SOURCE_UNRESOLVED_STATES | frozenset({SOURCE_LANDED, SOURCE_RELEASED})
 
 ATTEMPT_STARTED = "started"
-ATTEMPT_PASSED = "passed"
-ATTEMPT_FAILED = "failed"
-ATTEMPT_PARKED = "parked"
-ATTEMPT_UNCERTAIN = "uncertain"
-ATTEMPT_OUTCOMES = frozenset({ATTEMPT_STARTED, ATTEMPT_PASSED, ATTEMPT_FAILED, ATTEMPT_PARKED, ATTEMPT_UNCERTAIN})
-
-ARTEFACT_ACTIVE = "active"
-ARTEFACT_ABANDONED = "abandoned"
-ARTEFACT_STATUSES = frozenset({ARTEFACT_ACTIVE, ARTEFACT_ABANDONED})
+ATTEMPT_OUTCOMES = frozenset({ATTEMPT_STARTED})
 
 _SHA_RE = re.compile(r"^[0-9a-f]{40}([0-9a-f]{24})?$")
 _BATCH_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$")
@@ -135,7 +132,7 @@ _STATE_FILE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
 _BRANCH_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/-]{0,199}$")
 _REMOTE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
 
-MANIFEST_KEYS = frozenset({"schema_version", "revision", "batches", "artefacts"})
+MANIFEST_KEYS = frozenset({"schema_version", "revision", "batches"})
 BATCH_KEYS = frozenset(
     {
         "batch_id",
@@ -144,16 +141,15 @@ BATCH_KEYS = frozenset(
         "sources",
         "batch_head",
         "validation_attempts",
-        "repair_commit",
         "approval",
         "landing_commit",
         "reason",
+        "created_revision",
     }
 )
 SOURCE_KEYS = frozenset({"number", "head_sha", "squash_commit", "state"})
 ATTEMPT_KEYS = frozenset({"attempt_key", "head_sha", "outcome"})
 APPROVAL_KEYS = frozenset({"batch_head", "approver"})
-ARTEFACT_KEYS = frozenset({"number", "head_sha", "batch_id", "status", "reason"})
 
 
 class BatchStateError(Exception):
@@ -307,7 +303,6 @@ def _require_aborted_batch(field: str, source_states: set[str], landing_commit: 
 
 def _require_unresolved_batch(
     field: str,
-    status: str,
     source_states: set[str],
     landing_commit: str | None,
 ) -> None:
@@ -315,10 +310,6 @@ def _require_unresolved_batch(
         raise ManifestInvalidError(f"{field}: an unresolved batch must not carry a landing_commit")
     if not source_states <= SOURCE_UNRESOLVED_STATES:
         raise ManifestInvalidError(f"{field}: an unresolved batch cannot hold landed/released sources")
-    if status == BATCH_PARKED and source_states != {SOURCE_PARKED}:
-        raise ManifestInvalidError(f"{field}: a parked batch must have every source parked")
-    if status == BATCH_ACTIVE and SOURCE_PARKED in source_states:
-        raise ManifestInvalidError(f"{field}: an active batch cannot hold parked sources")
 
 
 def _validate_batch_status(
@@ -334,7 +325,7 @@ def _validate_batch_status(
     elif status == BATCH_ABORTED:
         _require_aborted_batch(field, source_states, landing_commit)
     else:
-        _require_unresolved_batch(field, status, source_states, landing_commit)
+        _require_unresolved_batch(field, source_states, landing_commit)
 
 
 def _validate_batch(batch_id_key: str, input_value: object) -> dict[str, Any]:
@@ -351,11 +342,13 @@ def _validate_batch(batch_id_key: str, input_value: object) -> dict[str, Any]:
     sources = _validate_batch_sources(batch, field)
     batch_head = _optional_sha(batch["batch_head"], f"{field}.batch_head")
     attempts = _validate_validation_attempts(batch, field)
-    repair_commit = _optional_sha(batch["repair_commit"], f"{field}.repair_commit")
     approval_raw = batch["approval"]
     approval = None if approval_raw is None else _validate_approval(approval_raw, f"{field}.approval")
     landing_commit = _optional_sha(batch["landing_commit"], f"{field}.landing_commit")
     reason = _require_str(batch["reason"], f"{field}.reason", max_length=MAX_REASON_LENGTH, allow_empty=True)
+    created_revision = batch["created_revision"]
+    if not _is_int(created_revision) or created_revision < 0:
+        raise ManifestInvalidError(f"{field}.created_revision must be a non-negative integer")
 
     if approval is not None and (batch_head is None or approval["batch_head"] != batch_head):
         raise ManifestInvalidError(f"{field}.approval must bind the exact recorded batch_head")
@@ -368,28 +361,11 @@ def _validate_batch(batch_id_key: str, input_value: object) -> dict[str, Any]:
         "sources": sources,
         "batch_head": batch_head,
         "validation_attempts": attempts,
-        "repair_commit": repair_commit,
         "approval": approval,
         "landing_commit": landing_commit,
         "reason": reason,
+        "created_revision": created_revision,
     }
-
-
-def _validate_artefact(key: str, input_value: object) -> tuple[dict[str, Any], str]:
-    field = f"artefacts[{key!r}]"
-    artefact = _require_dict(input_value, field)
-    _require_exact_keys(artefact, ARTEFACT_KEYS, field)
-    number = _validate_pr_number(artefact["number"], f"{field}.number")
-    if key != str(number):
-        raise ManifestInvalidError(f"{field}: map key {key!r} does not match artefact PR number {number}")
-    head_sha = _optional_sha(artefact["head_sha"], f"{field}.head_sha")
-    batch_id_raw = artefact["batch_id"]
-    batch_id = None if batch_id_raw is None else _validate_batch_id(batch_id_raw, f"{field}.batch_id")
-    status = artefact["status"]
-    if not isinstance(status, str) or status not in ARTEFACT_STATUSES:
-        raise ManifestInvalidError(f"{field}.status is not a recognised artefact status: {status!r}")
-    reason = _require_str(artefact["reason"], f"{field}.reason", max_length=MAX_REASON_LENGTH, allow_empty=True)
-    return {"number": number, "head_sha": head_sha, "batch_id": batch_id, "status": status, "reason": reason}, str(number)
 
 
 def _validate_batches(raw: object) -> dict[str, Any]:
@@ -403,17 +379,6 @@ def _validate_batches(raw: object) -> dict[str, Any]:
         _validate_batch_id(batch_id_key, f"batches key {batch_id_key!r}")
         batches[batch_id_key] = _validate_batch(batch_id_key, batch_value)
     return batches
-
-
-def _validate_artefacts(raw: object) -> dict[str, Any]:
-    artefacts_raw = _require_dict(raw, "artefacts")
-    if len(artefacts_raw) > MAX_ARTEFACTS:
-        raise ManifestInvalidError(f"manifest carries more than {MAX_ARTEFACTS} artefacts")
-    artefacts: dict[str, Any] = {}
-    for key, artefact_value in artefacts_raw.items():
-        artefact, canonical_key = _validate_artefact(key, artefact_value)
-        artefacts[canonical_key] = artefact
-    return artefacts
 
 
 def _check_source_entry(
@@ -451,34 +416,6 @@ def _check_source_invariants(
     return source_numbers
 
 
-def _check_artefact_entry(
-    key: str,
-    artefact: Mapping[str, Any],
-    batches: Mapping[str, Any],
-    seen_heads: Mapping[str, str],
-    source_numbers: set[int],
-) -> None:
-    batch_id = artefact["batch_id"]
-    if batch_id is not None and batch_id not in batches:
-        raise ManifestInvalidError(f"artefact PR #{artefact['number']} references unknown batch {batch_id!r}")
-    if artefact["number"] in source_numbers:
-        raise ManifestInvalidError(f"artefact PR #{artefact['number']} is also recorded as a batch source")
-    if artefact["head_sha"] is not None and artefact["head_sha"] in seen_heads:
-        raise ManifestInvalidError(f"artefact revision {artefact['head_sha']} is also recorded as a batch source")
-    if key != str(artefact["number"]):
-        raise ManifestInvalidError("artefact map key mismatch")
-
-
-def _check_artefact_invariants(
-    artefacts: Mapping[str, Any],
-    batches: Mapping[str, Any],
-    seen_heads: Mapping[str, str],
-    source_numbers: set[int],
-) -> None:
-    for key, artefact in artefacts.items():
-        _check_artefact_entry(key, artefact, batches, seen_heads, source_numbers)
-
-
 def validate_manifest(manifest: object) -> dict[str, Any]:
     """Strictly validate a manifest; raise ``ManifestInvalidError`` on any defect."""
     data = _require_dict(manifest, "manifest")
@@ -490,16 +427,14 @@ def validate_manifest(manifest: object) -> dict[str, Any]:
     if not _is_int(revision) or revision < 0:
         raise ManifestInvalidError("manifest revision must be a non-negative integer")
     batches = _validate_batches(data["batches"])
-    artefacts = _validate_artefacts(data["artefacts"])
 
     # Cross-batch invariants: a revision may be held by only one batch at a
     # time (released revisions from an aborted or partially landed batch may be
     # re-reserved); an unresolved batch owns its source PR numbers exclusively;
-    # artefact PRs are never source PRs; landed revisions are never re-reserved.
+    # landed revisions are never re-reserved.
     seen_heads: dict[str, str] = {}
     unresolved_owner: dict[int, str] = {}
-    source_numbers = _check_source_invariants(batches, seen_heads, unresolved_owner)
-    _check_artefact_invariants(artefacts, batches, seen_heads, source_numbers)
+    _check_source_invariants(batches, seen_heads, unresolved_owner)
     return data
 
 
@@ -541,7 +476,7 @@ def serialize_manifest(manifest: Mapping[str, Any]) -> bytes:
 
 def initial_manifest() -> dict[str, Any]:
     """Return a fresh empty manifest."""
-    return {"schema_version": SCHEMA_VERSION, "revision": 0, "batches": {}, "artefacts": {}}
+    return {"schema_version": SCHEMA_VERSION, "revision": 0, "batches": {}}
 
 
 def _read_bounded_bytes(path: Path, *, max_bytes: int, label: str) -> bytes:
@@ -698,6 +633,27 @@ class ManifestStore:
 # ---------------------------------------------------------------------------
 
 
+_TERMINAL_PRUNE_PRIORITY = {BATCH_ABORTED: 0, BATCH_PARTIALLY_LANDED: 1, BATCH_LANDED: 2}
+
+
+def _prune_terminal_batches(working: dict[str, Any]) -> None:
+    """Bound terminal-batch history so the hard batch cap can never wedge admission.
+
+    Aborted batches carry no correctness state and are dropped first, then old
+    partially landed and landed batches (whose landed sources retain their
+    non-readmission record while retained). Unresolved batches are never pruned:
+    only a confirmed abort releases them.
+    """
+    batches = working["batches"]
+    terminal = [(batch_id, batch) for batch_id, batch in batches.items() if batch["status"] in TERMINAL_BATCH_STATUSES]
+    excess = len(terminal) - MAX_RETAINED_TERMINAL_BATCHES
+    if excess <= 0:
+        return
+    terminal.sort(key=lambda item: (_TERMINAL_PRUNE_PRIORITY[item[1]["status"]], item[1]["created_revision"], item[0]))
+    for batch_id, _batch in terminal[:excess]:
+        del batches[batch_id]
+
+
 def _apply_transition(state: dict[str, Any], operation: Callable[[dict[str, Any]], dict[str, Any]]) -> dict[str, Any]:
     """Apply one transition atomically in memory; leave ``state`` untouched on error."""
     validate_manifest(state)
@@ -706,6 +662,7 @@ def _apply_transition(state: dict[str, Any], operation: Callable[[dict[str, Any]
     changed = bool(result.get("changed"))
     if changed:
         working["revision"] = int(working["revision"]) + 1
+        _prune_terminal_batches(working)
     validate_manifest(working)
     if changed:
         state.clear()
@@ -768,20 +725,12 @@ def _index_unresolved_sources(batches: Mapping[str, Any]) -> tuple[dict[int, str
     return unresolved_numbers, unresolved_revisions
 
 
-def _artefact_reservation_sets(artefacts: Mapping[str, Any]) -> tuple[set[int], set[str]]:
-    artefact_numbers = {int(number) for number in artefacts}
-    artefact_heads = {entry["head_sha"] for entry in artefacts.values() if entry["head_sha"] is not None}
-    return artefact_numbers, artefact_heads
-
-
 def _reject_reservation_conflict(
     source: Mapping[str, Any],
     *,
     landed_revisions: Mapping[str, str],
     unresolved_numbers: Mapping[int, str],
     unresolved_revisions: Mapping[str, str],
-    artefact_numbers: set[int],
-    artefact_heads: set[str],
 ) -> None:
     number = source["number"]
     head_sha = source["head_sha"]
@@ -791,8 +740,6 @@ def _reject_reservation_conflict(
         raise BatchStateError(f"PR #{number} is already reserved by batch {unresolved_numbers[number]!r}; refusing double admission")
     if head_sha in unresolved_revisions:
         raise BatchStateError(f"revision {head_sha} is already reserved by batch {unresolved_revisions[head_sha]!r}; refusing double admission")
-    if number in artefact_numbers or head_sha in artefact_heads:
-        raise BatchStateError(f"PR #{number} / revision {head_sha} is a batch artefact and cannot be reserved as a source")
 
 
 def _reserve_impl(working: dict[str, Any], batch_id: str, base_sha: str, sources: list[dict[str, Any]]) -> dict[str, Any]:
@@ -804,15 +751,12 @@ def _reserve_impl(working: dict[str, Any], batch_id: str, base_sha: str, sources
 
     landed_revisions = _index_landed_revisions(working["batches"])
     unresolved_numbers, unresolved_revisions = _index_unresolved_sources(working["batches"])
-    artefact_numbers, artefact_heads = _artefact_reservation_sets(working["artefacts"])
     for source in sources:
         _reject_reservation_conflict(
             source,
             landed_revisions=landed_revisions,
             unresolved_numbers=unresolved_numbers,
             unresolved_revisions=unresolved_revisions,
-            artefact_numbers=artefact_numbers,
-            artefact_heads=artefact_heads,
         )
 
     batch = {
@@ -822,10 +766,10 @@ def _reserve_impl(working: dict[str, Any], batch_id: str, base_sha: str, sources
         "sources": sources,
         "batch_head": None,
         "validation_attempts": [],
-        "repair_commit": None,
         "approval": None,
         "landing_commit": None,
         "reason": "",
+        "created_revision": int(working["revision"]) + 1,
     }
     working["batches"][batch_id] = batch
     return {"changed": True, "batch_id": batch_id, "reserved_count": len(sources), "status": BATCH_ACTIVE}
@@ -944,63 +888,8 @@ def record_validation_attempt(
     outcome: str,
     head_sha: str,
 ) -> dict[str, Any]:
-    """Append one idempotent validation attempt (started/passed/failed/parked/uncertain)."""
+    """Append one idempotent validation attempt (started)."""
     return _apply_transition(state, lambda working: _record_validation_attempt_impl(working, batch_id, attempt_key, outcome=outcome, head_sha=head_sha))
-
-
-def _record_repair_impl(working: dict[str, Any], batch_id: str, repair_commit: str, batch_head: str) -> dict[str, Any]:
-    batch = _get_batch(working, batch_id)
-    if batch["status"] != BATCH_ACTIVE:
-        raise BatchStateError(f"cannot record a repair for batch {batch_id!r} in status {batch['status']!r}")
-    repair_commit = _require_sha(repair_commit, "repair_commit")
-    batch_head = _require_sha(batch_head, "batch_head")
-    if batch["repair_commit"] is not None:
-        if batch["repair_commit"] == repair_commit and batch["batch_head"] == batch_head:
-            return {"changed": False, "batch_id": batch_id, "repair_commit": repair_commit}
-        raise BatchStateError(f"batch {batch_id!r} already recorded one repair cycle; refusing a second repair for the same composition")
-    current_head = batch["batch_head"]
-    if current_head is None:
-        raise BatchStateError(f"batch {batch_id!r} has no recorded batch head before repair")
-    if batch_head == current_head:
-        raise BatchStateError("a repair must bind a new batch head; refusing an unchanged repair head")
-    batch["repair_commit"] = repair_commit
-    batch["batch_head"] = batch_head
-    # An approval bound the pre-repair head only; a repaired head needs fresh approval.
-    batch["approval"] = None
-    batch["reason"] = ""
-    for source in batch["sources"]:
-        if source["state"] in {SOURCE_RESERVED, SOURCE_VALIDATING, SOURCE_REPAIRED}:
-            source["state"] = SOURCE_REPAIRED
-    return {"changed": True, "batch_id": batch_id, "repair_commit": repair_commit, "batch_head": batch_head}
-
-
-def record_repair(state: dict[str, Any], batch_id: str, *, repair_commit: str, batch_head: str) -> dict[str, Any]:
-    """Record the single repair commit and new batch head (idempotent)."""
-    return _apply_transition(state, lambda working: _record_repair_impl(working, batch_id, repair_commit, batch_head))
-
-
-def _record_approval_impl(working: dict[str, Any], batch_id: str, batch_head: str, approver: str) -> dict[str, Any]:
-    batch = _get_batch(working, batch_id)
-    if batch["status"] != BATCH_ACTIVE:
-        raise BatchStateError(f"cannot record an approval for batch {batch_id!r} in status {batch['status']!r}")
-    batch_head = _require_sha(batch_head, "batch_head")
-    approver = _require_str(approver, "approver", max_length=MAX_APPROVER_LENGTH)
-    if batch["batch_head"] is None:
-        raise BatchStateError(f"batch {batch_id!r} has no recorded batch head; approval must bind the exact combined batch head")
-    if batch["batch_head"] != batch_head:
-        raise BatchStateError(f"approval batch_head {batch_head} does not match the recorded combined batch head {batch['batch_head']}")
-    existing = batch["approval"]
-    if existing is not None:
-        if existing["batch_head"] == batch_head and existing["approver"] == approver:
-            return {"changed": False, "batch_id": batch_id, "approval": existing}
-        raise BatchStateError(f"batch {batch_id!r} already carries a different approval; refusing to overwrite it")
-    batch["approval"] = {"batch_head": batch_head, "approver": approver}
-    return {"changed": True, "batch_id": batch_id, "approval": batch["approval"]}
-
-
-def record_approval(state: dict[str, Any], batch_id: str, *, batch_head: str, approver: str) -> dict[str, Any]:
-    """Record an approval binding the exact combined batch head (idempotent)."""
-    return _apply_transition(state, lambda working: _record_approval_impl(working, batch_id, batch_head, approver))
 
 
 def _bind_landing_approval(batch: dict[str, Any], batch_id: str, batch_head: str, approver: str | None) -> None:
@@ -1025,8 +914,6 @@ def _record_landing_impl(working: dict[str, Any], batch_id: str, landing_commit:
         raise BatchStateError(f"batch {batch_id!r} already partially landed at {batch['landing_commit']}; refusing a full landing")
     if batch["status"] == BATCH_ABORTED:
         raise BatchStateError(f"cannot land batch {batch_id!r}: it is aborted and its reservations were released")
-    if batch["status"] == BATCH_PARKED:
-        raise BatchStateError(f"cannot land batch {batch_id!r}: it is parked (confirm an abort to release it)")
     batch_head = batch["batch_head"]
     if batch_head is None:
         raise BatchStateError(f"cannot land batch {batch_id!r}: no combined batch head was recorded")
@@ -1087,8 +974,6 @@ def _record_partial_landing_impl(
         raise BatchStateError(f"batch {batch_id!r} already landed at {batch['landing_commit']}; refusing a partial landing")
     if batch["status"] == BATCH_ABORTED:
         raise BatchStateError(f"cannot partially land batch {batch_id!r}: it is aborted and its reservations were released")
-    if batch["status"] == BATCH_PARKED:
-        raise BatchStateError(f"cannot land batch {batch_id!r}: it is parked (confirm an abort to release it)")
     batch_head = batch["batch_head"]
     if batch_head is None:
         raise BatchStateError(f"cannot land batch {batch_id!r}: no combined batch head was recorded")
@@ -1121,25 +1006,6 @@ def record_partial_landing(
     return _apply_transition(state, lambda working: _record_partial_landing_impl(working, batch_id, landing_commit, merged, approver))
 
 
-def _mark_parked_impl(working: dict[str, Any], batch_id: str, reason: str) -> dict[str, Any]:
-    batch = _get_batch(working, batch_id)
-    reason = _require_str(reason, "reason", max_length=MAX_REASON_LENGTH)
-    if batch["status"] == BATCH_PARKED:
-        return {"changed": False, "batch_id": batch_id, "status": BATCH_PARKED, "reason": batch["reason"]}
-    if batch["status"] in TERMINAL_BATCH_STATUSES:
-        raise BatchStateError(f"cannot park batch {batch_id!r} in terminal status {batch['status']!r}")
-    batch["status"] = BATCH_PARKED
-    batch["reason"] = reason
-    for source in batch["sources"]:
-        source["state"] = SOURCE_PARKED
-    return {"changed": True, "batch_id": batch_id, "status": BATCH_PARKED, "reason": reason}
-
-
-def mark_parked(state: dict[str, Any], batch_id: str, *, reason: str) -> dict[str, Any]:
-    """Park a batch, holding its reservations until a confirmed abort."""
-    return _apply_transition(state, lambda working: _mark_parked_impl(working, batch_id, reason))
-
-
 def _abort_batch_impl(working: dict[str, Any], batch_id: str, confirmed: bool, reason: str) -> dict[str, Any]:
     if confirmed is not True:
         raise BatchStateError("releasing reserved sources requires a confirmed abort (confirmed=True)")
@@ -1154,62 +1020,12 @@ def _abort_batch_impl(working: dict[str, Any], batch_id: str, confirmed: bool, r
     batch["landing_commit"] = None
     for source in batch["sources"]:
         source["state"] = SOURCE_RELEASED
-    for artefact in working["artefacts"].values():
-        if artefact["batch_id"] == batch_id and artefact["status"] == ARTEFACT_ACTIVE:
-            artefact["status"] = ARTEFACT_ABANDONED
-            if not artefact["reason"]:
-                artefact["reason"] = f"batch {batch_id} aborted: {reason}"[:MAX_REASON_LENGTH]
     return {"changed": True, "batch_id": batch_id, "status": BATCH_ABORTED, "released": len(batch["sources"])}
 
 
 def abort_batch(state: dict[str, Any], batch_id: str, *, confirmed: bool, reason: str) -> dict[str, Any]:
     """Confirmed abort: the ONLY path that releases reserved sources."""
     return _apply_transition(state, lambda working: _abort_batch_impl(working, batch_id, confirmed, reason))
-
-
-def _register_artefact_impl(working: dict[str, Any], number: int, head_sha: str | None, batch_id: str | None) -> dict[str, Any]:
-    number = _validate_pr_number(number, "number")
-    head_sha = _optional_sha(head_sha, "head_sha")
-    if batch_id is not None:
-        batch_id = _validate_batch_id(batch_id)
-        if batch_id not in working["batches"]:
-            raise BatchStateError(f"artefact references unknown batch {batch_id!r}")
-    key = str(number)
-    existing = working["artefacts"].get(key)
-    if existing is not None:
-        if existing["head_sha"] == head_sha and existing["batch_id"] == batch_id:
-            return {"changed": False, "number": number, "status": existing["status"]}
-        raise BatchStateError(f"artefact PR #{number} is already registered with different details")
-    for batch in working["batches"].values():
-        for source in batch["sources"]:
-            if source["number"] == number or (head_sha is not None and source["head_sha"] == head_sha):
-                raise BatchStateError(f"PR #{number} is already recorded as a batch source; it cannot be registered as an artefact")
-    working["artefacts"][key] = {"number": number, "head_sha": head_sha, "batch_id": batch_id, "status": ARTEFACT_ACTIVE, "reason": ""}
-    return {"changed": True, "number": number, "status": ARTEFACT_ACTIVE}
-
-
-def register_artefact(state: dict[str, Any], number: int, *, head_sha: str | None = None, batch_id: str | None = None) -> dict[str, Any]:
-    """Record a batch-artefact PR so admission never treats it as a source."""
-    return _apply_transition(state, lambda working: _register_artefact_impl(working, number, head_sha, batch_id))
-
-
-def _abandon_artefact_impl(working: dict[str, Any], number: int, reason: str) -> dict[str, Any]:
-    number = _validate_pr_number(number, "number")
-    reason = _require_str(reason, "reason", max_length=MAX_REASON_LENGTH)
-    key = str(number)
-    artefact = working["artefacts"].get(key)
-    if artefact is None:
-        raise BatchStateError(f"unknown batch artefact PR #{number}")
-    if artefact["status"] == ARTEFACT_ABANDONED:
-        return {"changed": False, "number": number, "status": ARTEFACT_ABANDONED}
-    artefact["status"] = ARTEFACT_ABANDONED
-    artefact["reason"] = reason
-    return {"changed": True, "number": number, "status": ARTEFACT_ABANDONED}
-
-
-def abandon_artefact(state: dict[str, Any], number: int, *, reason: str) -> dict[str, Any]:
-    """Mark a batch-artefact PR abandoned (it stays excluded from admission)."""
-    return _apply_transition(state, lambda working: _abandon_artefact_impl(working, number, reason))
 
 
 # ---------------------------------------------------------------------------
@@ -1219,7 +1035,7 @@ def abandon_artefact(state: dict[str, Any], number: int, *, reason: str) -> dict
 
 def _batch_candidate_commits(batch: Mapping[str, Any]) -> list[str]:
     candidates: list[str] = []
-    for value in (batch.get("landing_commit"), batch.get("batch_head"), batch.get("repair_commit")):
+    for value in (batch.get("landing_commit"), batch.get("batch_head")):
         if isinstance(value, str) and value and value not in candidates:
             candidates.append(value)
     for source in batch.get("sources", []):
@@ -1243,7 +1059,7 @@ def _observed_batch_landing(
     batch: Mapping[str, Any],
     landed_commits: Mapping[str, str],
 ) -> str | None:
-    for value in (batch.get("landing_commit"), batch.get("batch_head"), batch.get("repair_commit")):
+    for value in (batch.get("landing_commit"), batch.get("batch_head")):
         if isinstance(value, str) and value and value in landed_commits:
             return landed_commits[value]
     return None
@@ -1291,8 +1107,6 @@ def _classify_batch_for_reconcile(
         return "aborted", False
     observed_landing = _observed_batch_landing(batch, landed_commits)
     observed_sources = _observed_source_landings(batch, landed_commits)
-    if status == BATCH_PARKED and (observed_landing is not None or observed_sources):
-        raise BatchStateError(f"batch {batch_id!r} is parked but a candidate commit is observed landed; conflicting state")
     if observed_landing is not None:
         _mark_batch_landed(batch, observed_landing)
         return "landed", True
@@ -1304,8 +1118,6 @@ def _classify_batch_for_reconcile(
             return "landed", True
         _mark_batch_partially_landed(batch, landing_commit, landed_numbers)
         return "landed", True
-    if status == BATCH_PARKED:
-        return "parked", False
     if status == BATCH_ACTIVE and batch_id not in live_batch_ids:
         batch["status"] = BATCH_UNCERTAIN
         batch["reason"] = "reconcile: no live run and no observed landing; reservations held until confirmed abort"
@@ -1324,9 +1136,8 @@ def _reconcile_impl(
     landed: list[str] = []
     uncertain: list[str] = []
     active: list[str] = []
-    parked: list[str] = []
     aborted: list[str] = []
-    buckets = {"landed": landed, "uncertain": uncertain, "active": active, "parked": parked, "aborted": aborted}
+    buckets = {"landed": landed, "uncertain": uncertain, "active": active, "aborted": aborted}
     for batch_id in sorted(working["batches"]):
         bucket, changed = _classify_batch_for_reconcile(batch_id, working["batches"][batch_id], landed_commits, live_batch_ids)
         buckets[bucket].append(batch_id)
@@ -1336,7 +1147,6 @@ def _reconcile_impl(
         "landed": landed,
         "uncertain": uncertain,
         "active": active,
-        "parked": parked,
         "aborted": aborted,
     }
 
@@ -1349,9 +1159,9 @@ def reconcile_state(
 ) -> dict[str, Any]:
     """Reconcile active/uncertain/landed batches on restart.
 
-    ``landed_commits`` maps a recorded commit (batch head, landing commit,
-    repair or source/squash commit) to the landing commit observed on main.
-    Any active batch not in ``live_batch_ids`` without landing evidence becomes
+    ``landed_commits`` maps a recorded commit (batch head, landing commit or
+    source/squash commit) to the landing commit observed on main. Any active
+    batch not in ``live_batch_ids`` without landing evidence becomes
     ``uncertain`` and keeps its reservations: unknown state fails closed and is
     never silently released.
     """
@@ -1419,7 +1229,7 @@ def reserved_source_reason(manifest: Mapping[str, Any], *, number: int | None = 
 
 
 def has_unresolved_batches(manifest: Mapping[str, Any]) -> bool:
-    """True when the manifest holds any active, uncertain or parked batch.
+    """True when the manifest holds any active or uncertain batch.
 
     These are the batches reconcile can still resolve (mark landed, uncertain
     or release after a confirmed abort); the eligibility gate forces the train
@@ -1448,14 +1258,9 @@ def exclusion_reason(
         raise ManifestInvalidError("head_sha must be a string or None")
     if head_sha:
         _require_sha(head_sha, "head_sha")
-    # Batch-artefact PRs (registered, abandoned or detected by namespace/label).
+    # Batch-artefact PRs are detected by branch namespace or label.
     if is_batch_artefact(head_ref, label_set):
         return f"batch-artefact PR (head ref {head_ref!r} / labels {sorted(label_set)}); never a train source"
-    for artefact in state["artefacts"].values():
-        if number is not None and artefact["number"] == number:
-            return f"batch-artefact PR #{number} ({artefact['status']}); never a train source"
-        if head_sha and artefact["head_sha"] == head_sha:
-            return f"batch-artefact revision {head_sha} (PR #{artefact['number']} {artefact['status']})"
     landed = landed_revision_reason(state, number=number, head_sha=head_sha or None)
     if landed is not None:
         return landed
@@ -1723,24 +1528,49 @@ def _observed_landing_commit(repo_root: Path, candidate: str, main_sha: str) -> 
     return main_sha
 
 
-def _squash_landings_by_pr(repo_root: Path, base_sha: str, main_sha: str) -> dict[int, str]:
-    """Map PR numbers squash-merged onto main in ``base_sha..main_sha`` to their commit."""
-    proc = _run_git(repo_root, ["log", "--format=%H%x1f%s%x1e", f"{base_sha}..{main_sha}"])
-    output = _git_stdout_text(proc, f"git log {base_sha}..{main_sha}")
-    found: dict[int, str] = {}
-    for raw_record in output.split("\x1e"):
-        record = raw_record.strip()
-        if not record:
+def _commit_patch_id(root: Path, commit: str, cache: dict[str, str | None]) -> str | None:
+    """Return the stable patch-id of a commit's diff (None for an empty diff)."""
+    if commit in cache:
+        return cache[commit]
+    show = _run_git(root, ["show", "--format=", "--binary", "--no-color", commit])
+    if show.returncode != 0:
+        detail = show.stderr.decode("utf-8", errors="replace").strip()[:300]
+        raise BatchStateError(f"could not read commit {commit!r} for squash-landing observation: {detail}")
+    if not show.stdout.strip():
+        cache[commit] = None
+        return None
+    patch = _run_git(root, ["patch-id", "--stable"], input_bytes=show.stdout)
+    text = _git_stdout_text(patch, f"git patch-id for {commit}")
+    patch_id = text.split()[0] if text else None
+    cache[commit] = patch_id
+    return patch_id
+
+
+def _landed_patch_ids(
+    root: Path,
+    base_sha: str,
+    main_sha: str,
+    cache: dict[str, dict[str, str]],
+    patch_id_cache: dict[str, str | None],
+) -> dict[str, str]:
+    """Map the patch-id of every commit in ``base_sha..main_sha`` to that commit."""
+    key = f"{base_sha}..{main_sha}"
+    cached = cache.get(key)
+    if cached is not None:
+        return cached
+    rev = _run_git(root, ["rev-list", "--reverse", "--no-merges", f"{base_sha}..{main_sha}"])
+    output = _git_stdout_text(rev, f"git rev-list {base_sha}..{main_sha}")
+    by_patch: dict[str, str] = {}
+    for line in output.splitlines():
+        sha = line.strip()
+        if not sha:
             continue
-        sha, sep, subject = record.partition("\x1f")
-        if not sep:
-            continue
-        sha = _require_sha(sha.strip(), "landed squash commit SHA")
-        subject = subject.strip()
-        match = re.search(r"\(#(\d+)\)$", subject) or re.match(r"squash! Merge PR #(\d+)\b", subject)
-        if match:
-            found.setdefault(int(match.group(1)), sha)
-    return found
+        sha = _require_sha(sha, "landed main commit SHA")
+        patch_id = _commit_patch_id(root, sha, patch_id_cache)
+        if patch_id is not None:
+            by_patch.setdefault(patch_id, sha)
+    cache[key] = by_patch
+    return by_patch
 
 
 def _resolve_landed_main_sha(root: Path, main_ref: str) -> str:
@@ -1764,36 +1594,39 @@ def _observe_ancestry_landings(root: Path, batch: Mapping[str, Any], main_sha: s
     return observed
 
 
-def _squash_landings_cached(
-    root: Path,
-    base_sha: str,
-    main_sha: str,
-    squash_cache: dict[str, dict[int, str]],
-) -> dict[int, str]:
-    squash_by_pr = squash_cache.get(base_sha)
-    if squash_by_pr is None:
-        squash_by_pr = _squash_landings_by_pr(root, base_sha, main_sha)
-        squash_cache[base_sha] = squash_by_pr
-    return squash_by_pr
-
-
 def _observe_squash_landings(
     root: Path,
     batch: Mapping[str, Any],
     main_sha: str,
-    squash_cache: dict[str, dict[int, str]],
+    patch_cache: dict[str, dict[str, str]],
+    patch_id_cache: dict[str, str | None],
 ) -> dict[str, str]:
+    """Match each recorded source squash commit to a landed commit by patch-id.
+
+    The merge job lands each source with ``gh pr merge --squash``, which creates
+    a new commit on main for the same diff the recorded train-branch squash
+    commit carries. Only the recorded ``squash_commit`` is matched (by stable
+    patch-id), never a commit subject or an unrecorded source head SHA, so a
+    moved PR head that later merged can never mark the old reserved revision
+    landed.
+    """
     base_sha = _resolve_commit(root, batch["base_sha"])
     if base_sha is None:
         raise BatchStateError(f"could not resolve batch base_sha {batch['base_sha']!r} for landing observation")
-    squash_by_pr = _squash_landings_cached(root, base_sha, main_sha, squash_cache)
+    landed_by_patch = _landed_patch_ids(root, base_sha, main_sha, patch_cache, patch_id_cache)
     observed: dict[str, str] = {}
     for source in batch["sources"]:
-        landing_sha = squash_by_pr.get(int(source["number"]))
-        if landing_sha is None:
+        squash_commit = source.get("squash_commit")
+        if not isinstance(squash_commit, str) or not squash_commit:
             continue
-        for candidate in _source_candidate_commits(source):
-            observed.setdefault(candidate, landing_sha)
+        if _resolve_commit(root, squash_commit) is None:
+            continue
+        patch_id = _commit_patch_id(root, squash_commit, patch_id_cache)
+        if patch_id is None:
+            continue
+        landing_sha = landed_by_patch.get(patch_id)
+        if landing_sha is not None:
+            observed[squash_commit] = landing_sha
     return observed
 
 
@@ -1806,20 +1639,21 @@ def observe_landed_commits(
     """Map recorded batch commits that are observed on main to the landing commit.
 
     The merge queue lands each source PR with ``gh pr merge --squash``, which
-    creates a per-PR squash commit on main whose subject ends in ``(#<PR>)``;
-    the train's composed commits are never ancestors of main in that flow. Both
-    that per-PR squash observation and the ancestry observation (for a direct
-    train merge) are returned.
+    creates a fresh commit on main for the diff of the source's recorded squash
+    commit; the train's composed commits are never ancestors of main in that
+    flow. Both the patch-id squash observation of recorded squash commits and
+    the ancestry observation (for a direct train merge) are returned.
     """
     root = Path(repo_root).resolve()
     main_sha = _resolve_landed_main_sha(root, main_ref)
     landed: dict[str, str] = {}
-    squash_cache: dict[str, dict[int, str]] = {}
+    patch_cache: dict[str, dict[str, str]] = {}
+    patch_id_cache: dict[str, str | None] = {}
     for batch in manifest["batches"].values():
         if batch["status"] not in UNRESOLVED_BATCH_STATUSES:
             continue
         landed.update(_observe_ancestry_landings(root, batch, main_sha))
-        for candidate, landing_sha in _observe_squash_landings(root, batch, main_sha, squash_cache).items():
+        for candidate, landing_sha in _observe_squash_landings(root, batch, main_sha, patch_cache, patch_id_cache).items():
             landed.setdefault(candidate, landing_sha)
     return landed
 
@@ -1961,7 +1795,7 @@ def _cmd_reconcile(args: argparse.Namespace) -> int:
             ("landed_batches", ",".join(result["landed"])),
         ],
     )
-    print(f"batch_state: reconciled landed={result['landed']} uncertain={result['uncertain']} active={result['active']} parked={result['parked']} aborted={result['aborted']} revision={manifest['revision']}")
+    print(f"batch_state: reconciled landed={result['landed']} uncertain={result['uncertain']} active={result['active']} aborted={result['aborted']} revision={manifest['revision']}")
     return 0
 
 
@@ -2117,26 +1951,6 @@ def _run_simple_transition(
     return result
 
 
-def _cmd_record_approval(args: argparse.Namespace) -> int:
-    result = _run_simple_transition(
-        args,
-        lambda manifest: record_approval(manifest, args.batch_id, batch_head=args.batch_head, approver=args.approver),
-        message=f"batch_state: record approval for {args.batch_id}",
-    )
-    print(f"batch_state: approval batch={args.batch_id} changed={bool(result.get('changed'))}")
-    return 0
-
-
-def _cmd_record_repair(args: argparse.Namespace) -> int:
-    result = _run_simple_transition(
-        args,
-        lambda manifest: record_repair(manifest, args.batch_id, repair_commit=args.repair_commit, batch_head=args.batch_head),
-        message=f"batch_state: record repair for {args.batch_id}",
-    )
-    print(f"batch_state: repair batch={args.batch_id} changed={bool(result.get('changed'))}")
-    return 0
-
-
 def _cmd_record_landing(args: argparse.Namespace) -> int:
     repo_root = Path(args.repo_root).resolve()
     manifest, ref = _ensure_state_local(
@@ -2257,20 +2071,6 @@ def build_parser() -> argparse.ArgumentParser:
     build_parser.add_argument("--attempt-key", required=True)
     build_parser.add_argument("--train-state", default="")
     build_parser.set_defaults(func=_cmd_record_build)
-
-    approval_parser = sub.add_parser("record-approval", help="Record an approval binding the combined batch head")
-    _add_state_args(approval_parser)
-    approval_parser.add_argument("--batch-id", required=True)
-    approval_parser.add_argument("--batch-head", required=True)
-    approval_parser.add_argument("--approver", required=True)
-    approval_parser.set_defaults(func=_cmd_record_approval)
-
-    repair_parser = sub.add_parser("record-repair", help="Record the single repair commit and new batch head")
-    _add_state_args(repair_parser)
-    repair_parser.add_argument("--batch-id", required=True)
-    repair_parser.add_argument("--repair-commit", required=True)
-    repair_parser.add_argument("--batch-head", required=True)
-    repair_parser.set_defaults(func=_cmd_record_repair)
 
     landing_parser = sub.add_parser("record-landing", help="Record the final landing commit (or abort a partial landing)")
     _add_state_args(landing_parser)

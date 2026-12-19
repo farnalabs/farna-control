@@ -5,11 +5,12 @@ recovery and the admission/eligibility exclusion integration:
 
 * atomic reservation, idempotent re-reservation and double-admission refusal;
 * reservation / landed-revision / batch-artefact exclusion predicates;
-* validation attempts, per-source squash commits, repair, approval and landing;
+* validation attempts, per-source squash commits and landing;
 * restart mid-validation (uncertain, reservations still held);
 * restart after merge (reconciled landed without a second landing);
 * confirmed-abort release (the only path that releases a reservation);
 * landed-revision non-readmission while newer head work stays eligible;
+* terminal-batch retention so MAX_BATCHES can never wedge admission;
 * malformed/partial/unknown manifests and failure rollback;
 * the git-backed state branch fetch/commit/lease helpers;
 * admission and eligibility exclusion integration.
@@ -106,7 +107,6 @@ def _ready_to_land() -> tuple[dict[str, Any], str]:
     state = _reserved_state()
     batch_state.record_squash_commits(state, "batch-1", {101: SQUASH1, 102: SQUASH2})
     batch_state.record_validation_attempt(state, "batch-1", "attempt-1", outcome=batch_state.ATTEMPT_STARTED, head_sha=BATCH_HEAD)
-    batch_state.record_approval(state, "batch-1", batch_head=BATCH_HEAD, approver="farna-reviewbot")
     return state, BATCH_HEAD
 
 
@@ -176,6 +176,38 @@ def test_released_revision_can_be_rereserved_after_confirmed_abort() -> None:
     assert "reserved" in str(batch_state.exclusion_reason(state, number=101, head_sha=S1))
 
 
+def test_terminal_batch_retention_crosses_max_batches_without_wedging() -> None:
+    state = batch_state.initial_manifest()
+    total = batch_state.MAX_BATCHES + 8
+    for index in range(total):
+        batch_id = f"merge-train-{index}"
+        head = f"{index + 1:040x}"
+        batch_state.reserve_sources(state, batch_id, base_sha=BASE, sources=[{"number": 1000 + index, "head_sha": head}])
+        batch_state.abort_batch(state, batch_id, confirmed=True, reason="validation failed")
+    assert len(state["batches"]) == batch_state.MAX_RETAINED_TERMINAL_BATCHES
+    assert len(state["batches"]) <= batch_state.MAX_BATCHES
+    assert f"merge-train-{total - 1}" in state["batches"]
+    assert "merge-train-0" not in state["batches"]
+    batch_state.validate_manifest(state)
+
+
+def test_terminal_pruning_drops_aborted_before_landed_and_keeps_newest(monkeypatch) -> None:
+    monkeypatch.setattr(batch_state, "MAX_RETAINED_TERMINAL_BATCHES", 2)
+    state = batch_state.initial_manifest()
+    batch_state.reserve_sources(state, "batch-a", base_sha=BASE, sources=_sources((101, S1)))
+    batch_state.record_validation_attempt(state, "batch-a", "attempt-1", outcome=batch_state.ATTEMPT_STARTED, head_sha=BATCH_HEAD)
+    batch_state.record_landing(state, "batch-a", landing_commit=LANDING, approver="merge-queue")
+    batch_state.reserve_sources(state, "batch-b", base_sha=BASE, sources=_sources((102, S2)))
+    batch_state.abort_batch(state, "batch-b", confirmed=True, reason="validation failed")
+    batch_state.reserve_sources(state, "batch-c", base_sha=BASE, sources=_sources((103, S3), (104, _sha("4"))))
+    batch_state.record_validation_attempt(state, "batch-c", "attempt-1", outcome=batch_state.ATTEMPT_STARTED, head_sha=REPAIR_HEAD)
+    batch_state.record_partial_landing(state, "batch-c", landing_commit=REPAIR_HEAD, merged_prs=[103], approver="merge-queue")
+    assert set(state["batches"]) == {"batch-a", "batch-c"}
+    assert "already landed" in str(batch_state.exclusion_reason(state, number=101, head_sha=S1))
+    assert "already landed" in str(batch_state.exclusion_reason(state, number=103, head_sha=S3))
+    assert batch_state.exclusion_reason(state, number=104, head_sha=_sha("4")) is None
+
+
 def test_transition_failure_leaves_state_unchanged() -> None:
     state = _reserved_state()
     before = json.dumps(state, sort_keys=True)
@@ -194,20 +226,16 @@ def test_reserved_pr_and_revision_are_excluded() -> None:
     assert batch_state.exclusion_reason(state, number=555, head_sha=_sha("5")) is None
 
 
-def test_batch_artefact_branch_label_and_registry_are_excluded() -> None:
+def test_batch_artefact_branch_and_label_are_excluded() -> None:
     state = _reserved_state()
     assert "batch-artefact" in str(batch_state.exclusion_reason(state, number=777, head_sha=_sha("6"), head_ref="merge-train-999"))
     assert "batch-artefact" in str(batch_state.exclusion_reason(state, number=778, head_sha=_sha("6"), labels={batch_state.BATCH_ARTEFACT_LABEL}))
-    batch_state.register_artefact(state, 4242, head_sha=_sha("4"), batch_id="batch-1")
-    assert "batch-artefact" in str(batch_state.exclusion_reason(state, number=4242))
-    assert "batch-artefact" in str(batch_state.exclusion_reason(state, number=777, head_sha=_sha("4")))
-    batch_state.abandon_artefact(state, 4242, reason="batch abandoned its artefact")
-    assert "abandoned" in str(batch_state.exclusion_reason(state, number=4242))
+    assert batch_state.exclusion_reason(state, number=779, head_sha=_sha("7"), head_ref="feature", labels=set()) is None
 
 
 def test_landed_revision_is_never_readmitted_but_newer_head_is_new_work() -> None:
     state, _ = _ready_to_land()
-    batch_state.record_landing(state, "batch-1", landing_commit=LANDING)
+    batch_state.record_landing(state, "batch-1", landing_commit=LANDING, approver="merge-queue")
     assert "already landed" in str(batch_state.exclusion_reason(state, number=101, head_sha=S1))
     # A different revision on the same closure/source branch is NOT excluded as landed.
     newer = _sha("f")
@@ -235,14 +263,14 @@ def test_validation_attempt_is_idempotent_and_transitions_sources_validating() -
     assert repeat["changed"] is False
     assert state["revision"] == revision
     with pytest.raises(batch_state.BatchStateError):
-        batch_state.record_validation_attempt(state, "batch-1", "attempt-1", outcome=batch_state.ATTEMPT_FAILED, head_sha=BATCH_HEAD)
+        batch_state.record_validation_attempt(state, "batch-1", "attempt-1", outcome=batch_state.ATTEMPT_STARTED, head_sha=_sha("6"))
 
 
 def test_validation_attempt_head_mismatch_refused() -> None:
     state = _reserved_state()
     batch_state.record_validation_attempt(state, "batch-1", "attempt-1", outcome=batch_state.ATTEMPT_STARTED, head_sha=BATCH_HEAD)
     with pytest.raises(batch_state.BatchStateError):
-        batch_state.record_validation_attempt(state, "batch-1", "attempt-2", outcome=batch_state.ATTEMPT_FAILED, head_sha=_sha("6"))
+        batch_state.record_validation_attempt(state, "batch-1", "attempt-2", outcome=batch_state.ATTEMPT_STARTED, head_sha=_sha("6"))
 
 
 def test_squash_commits_are_recorded_per_source_and_idempotent() -> None:
@@ -259,50 +287,9 @@ def test_squash_commits_are_recorded_per_source_and_idempotent() -> None:
         batch_state.record_squash_commits(state, "batch-1", {999: SQUASH1})
 
 
-def test_repair_is_single_cycle_and_clears_stale_approval() -> None:
-    state = _reserved_state()
-    batch_state.record_validation_attempt(state, "batch-1", "attempt-1", outcome=batch_state.ATTEMPT_STARTED, head_sha=BATCH_HEAD)
-    batch_state.record_approval(state, "batch-1", batch_head=BATCH_HEAD, approver="farna-reviewbot")
-    repair = batch_state.record_repair(state, "batch-1", repair_commit=REPAIR_COMMIT, batch_head=REPAIR_HEAD)
-    assert repair["changed"] is True
-    batch = state["batches"]["batch-1"]
-    assert batch["repair_commit"] == REPAIR_COMMIT
-    assert batch["batch_head"] == REPAIR_HEAD
-    assert batch["approval"] is None
-    assert all(source["state"] == batch_state.SOURCE_REPAIRED for source in batch["sources"])
-    repeat = batch_state.record_repair(state, "batch-1", repair_commit=REPAIR_COMMIT, batch_head=REPAIR_HEAD)
-    assert repeat["changed"] is False
-    with pytest.raises(batch_state.BatchStateError):
-        batch_state.record_repair(state, "batch-1", repair_commit=_sha("6"), batch_head=_sha("5"))
-
-
-def test_repair_rejects_unchanged_head_and_requires_prior_head() -> None:
-    state = _reserved_state()
-    with pytest.raises(batch_state.BatchStateError):
-        batch_state.record_repair(state, "batch-1", repair_commit=REPAIR_COMMIT, batch_head=REPAIR_HEAD)
-    batch_state.record_validation_attempt(state, "batch-1", "attempt-1", outcome=batch_state.ATTEMPT_STARTED, head_sha=BATCH_HEAD)
-    with pytest.raises(batch_state.BatchStateError):
-        batch_state.record_repair(state, "batch-1", repair_commit=REPAIR_COMMIT, batch_head=BATCH_HEAD)
-
-
-def test_approval_must_bind_exact_batch_head_and_is_idempotent() -> None:
-    state = _reserved_state()
-    with pytest.raises(batch_state.BatchStateError):
-        batch_state.record_approval(state, "batch-1", batch_head=BATCH_HEAD, approver="farna-reviewbot")
-    batch_state.record_validation_attempt(state, "batch-1", "attempt-1", outcome=batch_state.ATTEMPT_STARTED, head_sha=BATCH_HEAD)
-    first = batch_state.record_approval(state, "batch-1", batch_head=BATCH_HEAD, approver="farna-reviewbot")
-    assert first["changed"] is True
-    repeat = batch_state.record_approval(state, "batch-1", batch_head=BATCH_HEAD, approver="farna-reviewbot")
-    assert repeat["changed"] is False
-    with pytest.raises(batch_state.BatchStateError):
-        batch_state.record_approval(state, "batch-1", batch_head=BATCH_HEAD, approver="other")
-    with pytest.raises(batch_state.BatchStateError):
-        batch_state.record_approval(state, "batch-1", batch_head=_sha("6"), approver="farna-reviewbot")
-
-
 def test_landing_records_commit_and_idempotently_marks_sources_landed() -> None:
     state, _ = _ready_to_land()
-    result = batch_state.record_landing(state, "batch-1", landing_commit=LANDING)
+    result = batch_state.record_landing(state, "batch-1", landing_commit=LANDING, approver="farna-reviewbot")
     assert result["changed"] is True
     batch = state["batches"]["batch-1"]
     assert batch["status"] == batch_state.BATCH_LANDED
@@ -310,11 +297,11 @@ def test_landing_records_commit_and_idempotently_marks_sources_landed() -> None:
     assert batch["approval"] == {"batch_head": BATCH_HEAD, "approver": "farna-reviewbot"}
     assert all(source["state"] == batch_state.SOURCE_LANDED for source in batch["sources"])
     revision = state["revision"]
-    repeat = batch_state.record_landing(state, "batch-1", landing_commit=LANDING)
+    repeat = batch_state.record_landing(state, "batch-1", landing_commit=LANDING, approver="farna-reviewbot")
     assert repeat["changed"] is False
     assert state["revision"] == revision
     with pytest.raises(batch_state.BatchStateError):
-        batch_state.record_landing(state, "batch-1", landing_commit=LANDING + "0")
+        batch_state.record_landing(state, "batch-1", landing_commit=LANDING + "0", approver="farna-reviewbot")
 
 
 def test_landing_requires_approval_or_approver() -> None:
@@ -352,8 +339,6 @@ def test_partial_landing_records_merged_sources_and_releases_the_rest() -> None:
         batch_state.record_landing(state, "batch-1", landing_commit=LANDING)
     with pytest.raises(batch_state.BatchStateError):
         batch_state.abort_batch(state, "batch-1", confirmed=True, reason="too late")
-    with pytest.raises(batch_state.BatchStateError):
-        batch_state.mark_parked(state, "batch-1", reason="too late")
 
 
 def test_partial_landing_rejects_empty_or_unknown_merged_prs() -> None:
@@ -419,7 +404,7 @@ def test_reconcile_keeps_active_batch_that_is_live() -> None:
     assert state["batches"]["batch-1"]["status"] == batch_state.BATCH_ACTIVE
 
 
-def test_has_unresolved_batches_tracks_active_uncertain_parked_and_terminal_states() -> None:
+def test_has_unresolved_batches_tracks_active_uncertain_and_terminal_states() -> None:
     empty = batch_state.initial_manifest()
     assert batch_state.has_unresolved_batches(empty) is False
 
@@ -431,16 +416,12 @@ def test_has_unresolved_batches_tracks_active_uncertain_parked_and_terminal_stat
     assert uncertain["batches"]["batch-1"]["status"] == batch_state.BATCH_UNCERTAIN
     assert batch_state.has_unresolved_batches(uncertain) is True
 
-    parked = _reserved_state()
-    batch_state.mark_parked(parked, "batch-1", reason="inconclusive")
-    assert batch_state.has_unresolved_batches(parked) is True
-
     aborted = _reserved_state()
     batch_state.abort_batch(aborted, "batch-1", confirmed=True, reason="validation failed")
     assert batch_state.has_unresolved_batches(aborted) is False
 
     landed, _ = _ready_to_land()
-    batch_state.record_landing(landed, "batch-1", landing_commit=LANDING)
+    batch_state.record_landing(landed, "batch-1", landing_commit=LANDING, approver="merge-queue")
     assert batch_state.has_unresolved_batches(landed) is False
 
     partial, _ = _ready_to_land()
@@ -448,9 +429,8 @@ def test_has_unresolved_batches_tracks_active_uncertain_parked_and_terminal_stat
     assert batch_state.has_unresolved_batches(partial) is False
 
 
-def test_confirmed_abort_releases_reservation_and_abandons_artefacts() -> None:
+def test_confirmed_abort_releases_reservation() -> None:
     state = _reserved_state()
-    batch_state.register_artefact(state, 4242, head_sha=_sha("4"), batch_id="batch-1")
     with pytest.raises(batch_state.BatchStateError):
         batch_state.abort_batch(state, "batch-1", confirmed=False, reason="not confirmed")
     assert batch_state.exclusion_reason(state, number=101, head_sha=S1) is not None
@@ -459,8 +439,6 @@ def test_confirmed_abort_releases_reservation_and_abandons_artefacts() -> None:
     assert state["batches"]["batch-1"]["status"] == batch_state.BATCH_ABORTED
     assert all(source["state"] == batch_state.SOURCE_RELEASED for source in state["batches"]["batch-1"]["sources"])
     assert batch_state.exclusion_reason(state, number=101, head_sha=S1) is None
-    assert state["artefacts"]["4242"]["status"] == batch_state.ARTEFACT_ABANDONED
-    assert "batch-artefact" in str(batch_state.exclusion_reason(state, number=4242))
     revision = state["revision"]
     repeat = batch_state.abort_batch(state, "batch-1", confirmed=True, reason="operator confirmed abort")
     assert repeat["changed"] is False
@@ -471,21 +449,20 @@ def test_confirmed_abort_releases_reservation_and_abandons_artefacts() -> None:
 
 def test_confirmed_abort_refused_after_landing() -> None:
     state, _ = _ready_to_land()
-    batch_state.record_landing(state, "batch-1", landing_commit=LANDING)
+    batch_state.record_landing(state, "batch-1", landing_commit=LANDING, approver="merge-queue")
     with pytest.raises(batch_state.BatchStateError):
         batch_state.abort_batch(state, "batch-1", confirmed=True, reason="too late")
 
 
-def test_parked_batch_holds_reservations_and_contradictory_landing_fails_closed() -> None:
+def test_uncertain_batch_holds_reservations_until_confirmed_abort() -> None:
     state = _reserved_state()
-    batch_state.mark_parked(state, "batch-1", reason="inconclusive failure")
-    assert state["batches"]["batch-1"]["status"] == batch_state.BATCH_PARKED
+    batch_state.reconcile_state(state, landed_commits={}, live_batch_ids=[])
+    assert state["batches"]["batch-1"]["status"] == batch_state.BATCH_UNCERTAIN
     assert "reserved" in str(batch_state.exclusion_reason(state, number=101, head_sha=S1))
     with pytest.raises(batch_state.BatchStateError):
-        batch_state.reconcile_state(state, landed_commits={S1: LANDING})
-    with pytest.raises(batch_state.BatchStateError):
         batch_state.record_landing(state, "batch-1", landing_commit=LANDING, approver="merge-queue")
-    assert batch_state.mark_parked(state, "batch-1", reason="again")["changed"] is False
+    assert batch_state.abort_batch(state, "batch-1", confirmed=True, reason="operator confirmed abort")["changed"] is True
+    assert batch_state.exclusion_reason(state, number=101, head_sha=S1) is None
 
 
 # --- malformed / partial state fails closed ---------------------------------
@@ -497,15 +474,15 @@ _VALID_BATCH = {
     "sources": [{"number": 101, "head_sha": S1, "squash_commit": None, "state": "reserved"}],
     "batch_head": None,
     "validation_attempts": [],
-    "repair_commit": None,
     "approval": None,
     "landing_commit": None,
     "reason": "",
+    "created_revision": 1,
 }
 
 
 def _valid_manifest() -> dict[str, Any]:
-    return {"schema_version": 1, "revision": 0, "batches": {"batch-1": dict(_VALID_BATCH)}, "artefacts": {}}
+    return {"schema_version": 1, "revision": 0, "batches": {"batch-1": dict(_VALID_BATCH)}}
 
 
 def _mutations() -> list[tuple[str, Callable[[dict[str, Any]], None]]]:
@@ -587,9 +564,6 @@ def _mutations() -> list[tuple[str, Callable[[dict[str, Any]], None]]]:
         second["sources"][0]["number"] = 999
         manifest["batches"]["batch-2"] = second
 
-    def artefact_also_source(manifest: dict[str, Any]) -> None:
-        manifest["artefacts"]["101"] = {"number": 101, "head_sha": None, "batch_id": None, "status": "active", "reason": ""}
-
     def bad_attempt_outcome(manifest: dict[str, Any]) -> None:
         manifest["batches"]["batch-1"]["validation_attempts"] = [{"attempt_key": "k", "head_sha": BATCH_HEAD, "outcome": "maybe"}]
 
@@ -606,6 +580,7 @@ def _mutations() -> list[tuple[str, Callable[[dict[str, Any]], None]]]:
         ("empty_sources", empty_sources),
         ("nine_sources", nine_sources),
         ("bad_base_sha", batch_field("base_sha", "abc123")),
+        ("bad_created_revision", batch_field("created_revision", -1)),
         ("uppercase_sha", source_field("head_sha", _sha("a").upper())),
         ("bad_source_state", source_field("state", "unknown")),
         ("duplicate_numbers", duplicate_source_numbers),
@@ -617,7 +592,6 @@ def _mutations() -> list[tuple[str, Callable[[dict[str, Any]], None]]]:
         ("partial_without_commit", partial_without_commit),
         ("stale_approval", stale_approval),
         ("duplicate_across_batches", duplicate_across_batches),
-        ("artefact_also_source", artefact_also_source),
         ("bad_attempt_outcome", bad_attempt_outcome),
         ("too_many_attempts", too_many_attempts),
     ]
@@ -747,48 +721,58 @@ def test_observe_landed_commits_finds_ancestor_and_rejects_shallow_repo(tmp_path
         batch_state.observe_landed_commits(shallow, state, main_ref="origin/main")
 
 
-def _commit_on_main(repo: Path, filename: str, message: str) -> str:
-    (repo / filename).write_text(f"{filename}\n", encoding="utf-8")
+def _commit_file(repo: Path, filename: str, message: str, content: str | None = None) -> str:
+    (repo / filename).write_text(content if content is not None else f"{filename}\n", encoding="utf-8")
     _git(repo, "add", filename)
     _git(repo, "commit", "-q", "-m", message)
     return _git(repo, "rev-parse", "HEAD")
 
 
-def test_observe_landed_commits_matches_per_pr_squash_landing_on_main(tmp_path: Path) -> None:
+def test_observe_landed_commits_matches_recorded_squash_commits_by_patch_on_main(tmp_path: Path) -> None:
     repo, _remote = _repo_with_remote(tmp_path)
     base_sha = _git(repo, "rev-parse", "main")
-    squash_101 = _commit_on_main(repo, "first.txt", "feat: first source (#101)")
-    squash_102 = _commit_on_main(repo, "second.txt", "fix: second source (#102)")
+    # The train branch records per-source squash commits (their SHAs are pinned).
+    _git(repo, "checkout", "-q", "-b", "merge-train-1")
+    squash_101 = _commit_file(repo, "first.txt", "squash! Merge PR #101")
+    squash_102 = _commit_file(repo, "second.txt", "squash! Merge PR #102")
+    _git(repo, "checkout", "-q", "main")
+    # gh pr merge --squash creates fresh commits on main for the same diffs.
+    landed_101 = _commit_file(repo, "first.txt", "feat: first source (#101)")
+    landed_102 = _commit_file(repo, "second.txt", "fix: second source (#102)")
     _git(repo, "push", "-q", "origin", "main")
     state = _reserved_state()
     state["batches"]["batch-1"]["base_sha"] = base_sha
-    batch_state.record_squash_commits(state, "batch-1", {101: SQUASH1, 102: SQUASH2})
+    batch_state.record_squash_commits(state, "batch-1", {101: squash_101, 102: squash_102})
     observed = batch_state.observe_landed_commits(repo, state, main_ref="origin/main")
-    assert observed[S1] == squash_101
-    assert observed[S2] == squash_102
+    assert observed == {squash_101: landed_101, squash_102: landed_102}
+    assert S1 not in observed
+    assert S2 not in observed
     result = batch_state.reconcile_state(state, landed_commits=observed)
     assert result["landed"] == ["batch-1"]
     batch = state["batches"]["batch-1"]
     assert batch["status"] == batch_state.BATCH_LANDED
-    assert batch["landing_commit"] == squash_102
+    assert batch["landing_commit"] == landed_102
     assert all(source["state"] == batch_state.SOURCE_LANDED for source in batch["sources"])
 
 
 def test_observe_landed_commits_partial_squash_landing_releases_unmerged_source(tmp_path: Path) -> None:
     repo, _remote = _repo_with_remote(tmp_path)
     base_sha = _git(repo, "rev-parse", "main")
-    squash_101 = _commit_on_main(repo, "first.txt", "feat: first source (#101)")
+    _git(repo, "checkout", "-q", "-b", "merge-train-1")
+    squash_101 = _commit_file(repo, "first.txt", "squash! Merge PR #101")
+    _git(repo, "checkout", "-q", "main")
+    landed_101 = _commit_file(repo, "first.txt", "feat: first source (#101)")
     _git(repo, "push", "-q", "origin", "main")
     state = _reserved_state()
     state["batches"]["batch-1"]["base_sha"] = base_sha
+    batch_state.record_squash_commits(state, "batch-1", {101: squash_101})
     observed = batch_state.observe_landed_commits(repo, state, main_ref="origin/main")
-    assert observed[S1] == squash_101
-    assert S2 not in observed
+    assert observed == {squash_101: landed_101}
     result = batch_state.reconcile_state(state, landed_commits=observed)
     assert result["landed"] == ["batch-1"]
     batch = state["batches"]["batch-1"]
     assert batch["status"] == batch_state.BATCH_PARTIALLY_LANDED
-    assert batch["landing_commit"] == squash_101
+    assert batch["landing_commit"] == landed_101
     sources = {source["number"]: source for source in batch["sources"]}
     assert sources[101]["state"] == batch_state.SOURCE_LANDED
     assert sources[102]["state"] == batch_state.SOURCE_RELEASED
@@ -797,6 +781,25 @@ def test_observe_landed_commits_partial_squash_landing_releases_unmerged_source(
     repeat = batch_state.reconcile_state(state, landed_commits=observed)
     assert repeat["changed"] is False
     assert batch_state.reserve_sources(state, "batch-2", base_sha=base_sha, sources=_sources((102, S2)))["changed"] is True
+
+
+def test_observe_landed_commits_ignores_subject_only_match_for_a_moved_head(tmp_path: Path) -> None:
+    repo, _remote = _repo_with_remote(tmp_path)
+    base_sha = _git(repo, "rev-parse", "main")
+    _git(repo, "checkout", "-q", "-b", "merge-train-1")
+    recorded_squash = _commit_file(repo, "first.txt", "squash! Merge PR #101", content="old revision\n")
+    _git(repo, "checkout", "-q", "main")
+    # A newer revision of the same PR landed on main under a matching (#101) subject.
+    _commit_file(repo, "renamed.txt", "feat: moved head (#101)", content="new revision\n")
+    _git(repo, "push", "-q", "origin", "main")
+    state = _reserved_state()
+    state["batches"]["batch-1"]["base_sha"] = base_sha
+    batch_state.record_squash_commits(state, "batch-1", {101: recorded_squash, 102: SQUASH2})
+    observed = batch_state.observe_landed_commits(repo, state, main_ref="origin/main")
+    assert observed == {}
+    result = batch_state.reconcile_state(state, landed_commits=observed)
+    assert result["uncertain"] == ["batch-1"]
+    assert state["batches"]["batch-1"]["sources"][0]["state"] != batch_state.SOURCE_LANDED
 
 
 def test_cli_fetch_reconcile_and_abort_roundtrip(tmp_path: Path) -> None:
@@ -1076,7 +1079,7 @@ def _pr(number: int, *, head_sha: str, head_ref: str = "feature", labels: list[s
 
 def test_eligibility_excludes_reserved_landed_and_batch_artefact_prs() -> None:
     state, _ = _ready_to_land()
-    batch_state.record_landing(state, "batch-1", landing_commit=LANDING)
+    batch_state.record_landing(state, "batch-1", landing_commit=LANDING, approver="merge-queue")
     batch_state.reserve_sources(state, "batch-2", base_sha=BASE, sources=_sources((300, S3)))
     prs = [
         _pr(101, head_sha=S1),  # landed revision
@@ -1099,7 +1102,6 @@ def test_eligibility_main_fails_closed_on_malformed_batch_state(monkeypatch, tmp
 
 def test_admission_evaluate_excludes_batch_state_before_any_network_read(monkeypatch) -> None:
     state = _reserved_state()
-    batch_state.register_artefact(state, 4242, head_sha=_sha("4"), batch_id="batch-1")
 
     def _explode(*_args, **_kwargs):
         raise AssertionError("an excluded PR must not reach admission's network reads")
@@ -1110,7 +1112,7 @@ def test_admission_evaluate_excludes_batch_state_before_any_network_read(monkeyp
         {"number": 101, "headRefName": "feature", "headRefOid": S1, "baseRefName": "main", "labels": []},
         {"number": 555, "headRefName": "feature", "headRefOid": S1, "baseRefName": "main", "labels": []},
         {"number": 777, "headRefName": "merge-train-123", "headRefOid": _sha("6"), "baseRefName": "main", "labels": []},
-        {"number": 4242, "headRefName": "feature", "headRefOid": _sha("4"), "baseRefName": "main", "labels": []},
+        {"number": 4242, "headRefName": "feature", "headRefOid": _sha("4"), "baseRefName": "main", "labels": [{"name": batch_state.BATCH_ARTEFACT_LABEL}]},
     ):
         verdict, detail = admit.evaluate("owner/name", pr, dt.datetime.now(dt.UTC), state=state)
         assert verdict == "skip"
@@ -1119,7 +1121,7 @@ def test_admission_evaluate_excludes_batch_state_before_any_network_read(monkeyp
 
 def test_admission_allows_newer_head_on_a_landed_pr_to_pass_to_normal_gates(monkeypatch) -> None:
     state, _ = _ready_to_land()
-    batch_state.record_landing(state, "batch-1", landing_commit=LANDING)
+    batch_state.record_landing(state, "batch-1", landing_commit=LANDING, approver="merge-queue")
     newer = _sha("f")
     monkeypatch.setattr(admit, "same_repo_ok", lambda _repo, _num: (True, ""))
     monkeypatch.setattr(admit, "_gh_json", lambda _args: {"reviewDecision": "APPROVED", "headRefOid": newer, "reviews": [{"state": "APPROVED", "author": {"login": "farna-reviewbot"}}]})

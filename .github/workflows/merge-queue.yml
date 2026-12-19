@@ -62,6 +62,14 @@ on:
         required: false
         default: ""
         type: string
+      # FAR-3470: operator recovery path for an uncertain durable batch. A
+      # confirmed abort is the only way reservations are released without a
+      # recorded landing; empty keeps normal operation.
+      abort_batch_id:
+        description: "DANGEROUS: confirmed-abort this uncertain/active durable batch id, releasing its source reservations (empty = normal run)"
+        required: false
+        default: ""
+        type: string
   # Trigger design (FAR-1428; supersedes the FAR-492 event-driven design):
   # the merge train runs ONLY on schedule, workflow_dispatch and the
   # repository_dispatch self-chain below. GitHub's scheduler drops most
@@ -117,7 +125,9 @@ env:
   MERGE_BOT_GIT_NAME: modulo-merge-bot
   MERGE_BOT_GIT_EMAIL: bot@farna.dev
   # Stable per-run batch identity for the durable batch manifest (FAR-3470).
-  MERGE_BATCH_ID: merge-train-${{ github.run_id }}-${{ github.run_attempt }}
+  # A re-run of failed jobs keeps the same run_id, so the batch stays addressable;
+  # attempts are scoped by the separate attempt-key, never by the batch id.
+  MERGE_BATCH_ID: merge-train-${{ github.run_id }}
 
 
 permissions:
@@ -470,8 +480,32 @@ jobs:
           python-version: "3.12"
           enable-cache: true
 
+      # FAR-3470: operator-confirmed abort of an uncertain/active batch. Runs
+      # before reconciliation so an operator can release reservations that have
+      # no recorded landing after confirming the batch did not land.
+      - name: Confirm-abort an operator-nominated batch
+        id: confirm_abort
+        if: github.event_name == 'workflow_dispatch' && github.event.inputs.abort_batch_id != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ABORT_BATCH_ID: ${{ github.event.inputs.abort_batch_id }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 .github/scripts/batch_state.py abort \
+            --state /tmp/batch_state.json \
+            --ref-file /tmp/batch_state.ref \
+            --repo-root . \
+            --remote origin \
+            --branch merge-train-state \
+            --batch-id "$ABORT_BATCH_ID" \
+            --reason "operator confirmed abort via workflow_dispatch (run ${{ github.run_id }})" \
+            --confirmed
+
       # FAR-3470: reconcile active/uncertain/landed batches under the workflow
-      # lock BEFORE admitting; malformed or uncertain state fails closed.
+      # lock BEFORE admitting; malformed or uncertain state fails closed. The
+      # current run's batch id is treated as live so a re-run of failed jobs
+      # resumes its own batch instead of marking it uncertain.
       - name: Reconcile the durable batch state before admitting
         id: batch_state
         env:
@@ -485,7 +519,32 @@ jobs:
             --repo-root . \
             --remote origin \
             --branch merge-train-state \
-            --main-ref origin/main
+            --main-ref origin/main \
+            --live-batch "$MERGE_BATCH_ID" \
+            --github-output "$GITHUB_OUTPUT"
+
+      # FAR-3470: uncertain batches hold their source reservations (fail closed)
+      # and would otherwise be silently unmergeable. Surface them loudly with
+      # the operator recovery path on every tick until they are confirmed aborted.
+      - name: Surface uncertain batch reservations and the recovery path
+        env:
+          UNCERTAIN_BATCHES: ${{ steps.batch_state.outputs.uncertain_batches }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ -z "$UNCERTAIN_BATCHES" ]; then
+            exit 0
+          fi
+          echo "::warning::Durable batch state has uncertain batch(es): ${UNCERTAIN_BATCHES}. Their source reservations are held (fail closed) until an operator confirms an abort."
+          {
+            echo "## Merge train: uncertain durable batch reservations"
+            echo ""
+            echo "The durable batch manifest holds uncertain batch(es): \`${UNCERTAIN_BATCHES}\`."
+            echo "Their source PRs stay excluded from admission until released."
+            echo ""
+            echo "If a batch definitely did not land, confirm its abort by dispatching this workflow with:"
+            echo "\`abort_batch_id=<one of: ${UNCERTAIN_BATCHES}>\` (or run \`python3 .github/scripts/batch_state.py abort\` with \`--batch-id <id> --confirmed\`)."
+          } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Admit a batch of PRs onto the train manifest
         id: collect
@@ -834,6 +893,7 @@ jobs:
     # cached passed preflight outcome. Reuses the reusable validate workflow with
     # a test selection input (its bounded preflight job) rather than duplicating
     # the test-environment setup. Read-only: it can only fail fast, never merge.
+    needs: [eligibility-gate, build]
     if: >-
       needs.build.result == 'success'
       && needs.build.outputs.should_validate == 'true'
@@ -2458,10 +2518,11 @@ jobs:
       # recorded as the landing (or partial landing, releasing unmerged sources)
       # even when the landed-tree verification did not certify the outcome, so
       # merged revisions stay landed and unmerged sources are released instead
-      # of wedging the train. Confirmed non-landings abort the batch and release
-      # its reservations. A crash before this step leaves the batch active, so
-      # the next reconcile marks it uncertain and the sources stay reserved
-      # (fail closed).
+      # of wedging the train. A confirmed non-landing abort is taken ONLY when
+      # ghmerge definitely merged nothing (outcome success with an empty merged
+      # list, or skipped before running). When ghmerge FAILED its merged-PR
+      # output may be empty after a partial merge, so the batch is left active
+      # for reconciliation (fail closed) and is never confirmed-aborted.
       - name: Record the durable batch outcome
         id: batch_outcome
         if: always() && needs.admit.outputs.admitted != '' && needs.admit.outputs.admitted != '0'
@@ -2470,6 +2531,7 @@ jobs:
           BUILD_RESULT: ${{ needs.build.result }}
           VALIDATE_RESULT: ${{ needs.validate.result }}
           VERIFIED: ${{ steps.tree_proof.outputs.verified }}
+          GHMERGE_OUTCOME: ${{ steps.ghmerge.outcome }}
           MERGED_PRS: ${{ steps.ghmerge.outputs.gh_merged_pr_nums }}
         shell: bash
         run: |
@@ -2494,12 +2556,19 @@ jobs:
               --approver "merge-queue" \
               --merged-prs "$MERGED_PRS" \
               --github-output "$GITHUB_OUTPUT"
-          else
+          elif [ "$GHMERGE_OUTCOME" = "success" ] || [ "$GHMERGE_OUTCOME" = "skipped" ]; then
             python3 .github/scripts/batch_state.py abort \
               "${ARGS[@]}" \
               --confirmed \
-              --reason "train did not land a verified batch (build=${BUILD_RESULT}, validate=${VALIDATE_RESULT}, verified=${VERIFIED:-false})" \
+              --reason "train did not land a verified batch (ghmerge=${GHMERGE_OUTCOME}, build=${BUILD_RESULT}, validate=${VALIDATE_RESULT}, verified=${VERIFIED:-false})" \
               --github-output "$GITHUB_OUTPUT"
+          else
+            echo "::warning::ghmerge outcome was '${GHMERGE_OUTCOME:-unknown}' with no confirmed merged-PR list; leaving durable batch ${MERGE_BATCH_ID} active for fail-closed reconciliation instead of a confirmed abort."
+            {
+              echo "### Merge train: durable batch left active (fail closed)"
+              echo ""
+              echo "ghmerge outcome was \`${GHMERGE_OUTCOME:-unknown}\` and no confirmed merged-PR list was produced, so batch \`${MERGE_BATCH_ID}\` stays active for reconciliation instead of a confirmed abort. No reservation was released."
+            } >> "$GITHUB_STEP_SUMMARY"
           fi
 
       - name: Close Linear tickets for merged PRs
