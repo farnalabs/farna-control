@@ -8,12 +8,16 @@ from typing import cast
 
 import pytest
 from sqlalchemy import Table, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker, create_async_engine
 
+import farna.binding_snapshot.mint as binding_mint
 from farna.binding_slots import BINDING_SNAPSHOT_SLOT_VALUES
 from farna.binding_snapshot import (
     BindingSnapshotMintRefusedError,
+    ensure_run_binding_snapshot,
     ensure_run_binding_snapshot_in_session,
+    mint_run_binding_snapshot_in_session,
     validate_complete_slot_set,
 )
 from farna.binding_snapshot.schema import SlotBindingSnapshot
@@ -472,3 +476,178 @@ async def test_mint_freezes_runner_binding_definitions_and_backend_facts(session
     assert backend_facts[str(_BACKEND)]["name"] == "snapshot-backend"
     assert backend_facts[str(_BACKEND)]["provider"] == "custom"
     assert backend_facts[str(_BACKEND)]["model_id"] == "planner-model"
+
+
+async def test_mint_skips_malformed_and_cyclic_model_backend_fallback_ids(session: AsyncSession) -> None:
+    await _seed(session)
+    backend = (await session.execute(select(ModelBackend).where(ModelBackend.id == _BACKEND))).scalar_one()
+    backend.fallback_backend_ids = ["not-a-uuid", str(_BACKEND)]
+    await session.flush()
+    run = await create_run(
+        session,
+        org_id=_ORG,
+        pipeline_id=_PIPELINE,
+        snapshot_id=_SNAPSHOT,
+        trigger_type="manual",
+        input_payload={},
+    )
+    await session.flush()
+    model_row = next(row for row in await _snapshot_rows(session, run.id) if row.slot == "model_endpoint")
+    frozen = {entry["model_backend_id"]: entry for entry in model_row.binding_config["model_backends"]}
+    assert set(frozen) == {str(_BACKEND)}
+    assert frozen[str(_BACKEND)]["fallback_backend_ids"] == ["not-a-uuid", str(_BACKEND)]
+    assert model_row.model_requested_identities == ["planner-model"]
+
+
+async def test_mint_run_binding_snapshot_in_session_refuses_missing_profile(session: AsyncSession) -> None:
+    missing_profile_id = uuid.uuid4()
+    with pytest.raises(BindingSnapshotMintRefusedError) as excinfo:
+        await mint_run_binding_snapshot_in_session(
+            session,
+            run_id=uuid.uuid4(),
+            org_id=_ORG,
+            graph_json={"nodes": []},
+            model_backend_pins_json=[],
+            environment_profile_id=missing_profile_id,
+        )
+    assert "environment profile" in str(excinfo.value)
+
+
+async def test_ensure_returns_none_when_slot_row_reader_reports_non_list(
+    session: AsyncSession,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def _no_rows(*args: object, **kwargs: object) -> None:
+        del args, kwargs
+
+    monkeypatch.setattr(binding_mint, "_select_run_slot_rows", _no_rows)
+    result = await ensure_run_binding_snapshot_in_session(session, org_id=_ORG, run_id=uuid.uuid4())
+    assert result is None
+
+
+async def test_ensure_refuses_missing_run_and_missing_snapshot(session: AsyncSession) -> None:
+    await _seed(session)
+    with pytest.raises(BindingSnapshotMintRefusedError) as run_error:
+        await ensure_run_binding_snapshot_in_session(session, org_id=_ORG, run_id=uuid.uuid4())
+    assert "was not found" in str(run_error.value)
+    missing_snapshot_run = Run(
+        id=uuid.uuid4(),
+        organisation_id=_ORG,
+        pipeline_id=_PIPELINE,
+        snapshot_id=uuid.uuid4(),
+        trigger_type="manual",
+        status="pending",
+        run_number=2,
+        input_hash="b" * 64,
+        langgraph_thread_id=str(uuid.uuid4()),
+    )
+    session.add(missing_snapshot_run)
+    await session.flush()
+    with pytest.raises(BindingSnapshotMintRefusedError) as snapshot_error:
+        await ensure_run_binding_snapshot_in_session(session, org_id=_ORG, run_id=missing_snapshot_run.id)
+    assert "run snapshot" in str(snapshot_error.value)
+
+
+async def test_ensure_reraises_integrity_error_when_no_snapshot_rows_land(
+    session: AsyncSession,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    await _seed(session)
+    legacy_run = Run(
+        id=uuid.uuid4(),
+        organisation_id=_ORG,
+        pipeline_id=_PIPELINE,
+        snapshot_id=_SNAPSHOT,
+        trigger_type="manual",
+        status="pending",
+        run_number=2,
+        input_hash="c" * 64,
+        langgraph_thread_id=str(uuid.uuid4()),
+    )
+    session.add(legacy_run)
+    await session.flush()
+
+    async def _raise_integrity(*args: object, **kwargs: object) -> None:
+        del args, kwargs
+        raise IntegrityError("insert", {}, Exception("duplicate key"))
+
+    monkeypatch.setattr(binding_mint, "mint_run_binding_snapshot_in_session", _raise_integrity)
+    with pytest.raises(IntegrityError):
+        await ensure_run_binding_snapshot_in_session(session, org_id=_ORG, run_id=legacy_run.id)
+
+
+async def test_ensure_returns_concurrently_written_rows_after_integrity_error(
+    session: AsyncSession,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    await _seed(session)
+    minted_run = await create_run(
+        session,
+        org_id=_ORG,
+        pipeline_id=_PIPELINE,
+        snapshot_id=_SNAPSHOT,
+        trigger_type="manual",
+        input_payload={},
+    )
+    await session.flush()
+    concurrent_rows = await _snapshot_rows(session, minted_run.id)
+    legacy_run = Run(
+        id=uuid.uuid4(),
+        organisation_id=_ORG,
+        pipeline_id=_PIPELINE,
+        snapshot_id=_SNAPSHOT,
+        trigger_type="manual",
+        status="pending",
+        run_number=2,
+        input_hash="d" * 64,
+        langgraph_thread_id=str(uuid.uuid4()),
+    )
+    session.add(legacy_run)
+    await session.flush()
+    calls = 0
+
+    async def _select_with_race(*args: object, **kwargs: object) -> list[RunBindingSnapshot]:
+        del args, kwargs
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            return []
+        return concurrent_rows
+
+    async def _raise_integrity(*args: object, **kwargs: object) -> None:
+        del args, kwargs
+        raise IntegrityError("insert", {}, Exception("duplicate key"))
+
+    monkeypatch.setattr(binding_mint, "_select_run_slot_rows", _select_with_race)
+    monkeypatch.setattr(binding_mint, "mint_run_binding_snapshot_in_session", _raise_integrity)
+    result = await ensure_run_binding_snapshot_in_session(session, org_id=_ORG, run_id=legacy_run.id)
+    assert result is not None
+    assert len(result) == len(BINDING_SNAPSHOT_SLOT_VALUES)
+    assert calls == 2
+
+
+async def test_ensure_run_binding_snapshot_uses_background_transaction(
+    engine: AsyncEngine,
+    session: AsyncSession,
+) -> None:
+    await _seed(session)
+    legacy_run = Run(
+        id=uuid.uuid4(),
+        organisation_id=_ORG,
+        pipeline_id=_PIPELINE,
+        snapshot_id=_SNAPSHOT,
+        trigger_type="manual",
+        status="pending",
+        run_number=2,
+        input_hash="e" * 64,
+        langgraph_thread_id=str(uuid.uuid4()),
+    )
+    session.add(legacy_run)
+    await session.commit()
+    maker = async_sessionmaker(engine, expire_on_commit=False)
+    snapshots = await ensure_run_binding_snapshot(maker, org_id=_ORG, run_id=legacy_run.id)
+    assert snapshots is not None
+    assert len(snapshots) == len(BINDING_SNAPSHOT_SLOT_VALUES)
+    async with maker() as verify_session:
+        rows = await _snapshot_rows(verify_session, legacy_run.id)
+    assert len(rows) == len(BINDING_SNAPSHOT_SLOT_VALUES)
