@@ -809,6 +809,24 @@ refuse_when_locked() {
   info "INFO: stale lock record (holder PID ${holder_pid}${holder_mode:+, mode ${holder_mode}} is gone) — the kernel released the lock; proceeding."
 }
 
+# select_upgrade_helper_module — the installed bundle's upgrade helper module.
+# Only the current package name exists: the pre-rebrand backend/src/modulo
+# tree was renamed to backend/src/farna, so a bundle with the old module
+# cannot be run by a helper whose env contract predates the rename. Fail with
+# the actionable message instead of invoking a helper whose env contract no
+# longer exists (or raising a raw ImportError traceback).
+select_upgrade_helper_module() {
+  local old_root="$1"
+  local action="$2"
+  if [[ -f "${old_root}/backend/src/farna/launcher/upgrade.py" ]]; then
+    printf '%s' "farna.launcher.upgrade"
+  elif [[ -f "${old_root}/backend/src/modulo/launcher/upgrade.py" ]]; then
+    die "cannot run the ${action}: the installed bundle ships the upgrade helper under the pre-rebrand 'modulo' package, whose env contract predates the rename: upgrade from a bundle that ships backend/src/farna/launcher/upgrade.py"
+  else
+    die "cannot run the ${action}: the installed bundle predates the launcher upgrade helper (looked for backend/src/farna/launcher/upgrade.py)"
+  fi
+}
+
 # run_pre_upgrade_dump — the INSTALLER-ENFORCED pre-upgrade pg_dump (ADR 031
 # Decision 7). Runs the OLD (current) installation's bundled runtime upgrade
 # helper: bundled pg_dump client, versioned snapshot inside the data dir,
@@ -822,19 +840,7 @@ run_pre_upgrade_dump() {
   local py="${old_root}/runtime/bin/python3"
   local module
   local rc snapshot_path
-  # Only the current package name exists: the pre-rebrand backend/src/modulo
-  # tree was renamed to backend/src/farna, so a bundle with the old module
-  # cannot be run by a helper whose env contract predates the rename. The old
-  # helper reads the pre-rebrand bundled-bin-dir name; this installer sets only
-  # FARNA_CONTROL_BUNDLED_BIN_DIR. Fail with the actionable message instead of
-  # invoking a helper whose env contract no longer exists.
-  if [[ -f "${old_root}/backend/src/farna/launcher/upgrade.py" ]]; then
-    module="farna.launcher.upgrade"
-  elif [[ -f "${old_root}/backend/src/modulo/launcher/upgrade.py" ]]; then
-    die "cannot run the pre-upgrade pg_dump: the installed bundle ships the upgrade helper under the pre-rebrand 'modulo' package, whose env contract predates the rename: it reads the old bundled-bin-dir variable, which this installer does not set (it sets only FARNA_CONTROL_BUNDLED_BIN_DIR), so the helper cannot find the bundled pg_dump. Upgrade from a bundle that ships backend/src/farna/launcher/upgrade.py"
-  else
-    die "cannot run the pre-upgrade pg_dump: the installed bundle predates the launcher upgrade helper (looked for backend/src/farna/launcher/upgrade.py)"
-  fi
+  module="$(select_upgrade_helper_module "${old_root}" "pre-upgrade pg_dump")"
   # Run the helper inside the OLD bundle's OWN environment: its import chain
   # reaches third-party packages that live there, not beside backend/src. With
   # only backend/src on PYTHONPATH the helper died importing cryptography, after
@@ -908,6 +914,61 @@ run_pre_upgrade_dump() {
   UPGRADE_SNAPSHOT_PATH="${snapshot_path}"
   info "Pre-upgrade snapshot verified: ${UPGRADE_SNAPSHOT_PATH}"
   info "  Restore later with: farna-control restore ${UPGRADE_SNAPSHOT_PATH} --data-dir ${DATA_DIR} --yes"
+}
+
+# verify_existing_upgrade_snapshot — the --skip-backup acceptance check.
+#
+# --skip-backup skips the DUMP, not the recovery point, and the flow requires
+# the bundled stack to be STOPPED (a stopped stack cannot be dumped), so the
+# live database cannot be queried. The existing snapshot must be intact AND
+# its recorded schema revision(s) must agree with the alembic_version rows in
+# its own dump AND with the incumbent bundle's own migration-tree head(s).
+# Runs the installed bundle's own shared helper (never an mtime
+# guess) inside the old bundle's environment (its venv interpreter and
+# site-packages when present, else the bundled runtime). Prints the verified
+# snapshot path and returns 0 only when the helper accepts it; any other
+# outcome returns non-zero with a clean error on stderr.
+verify_existing_upgrade_snapshot() {
+  local old_root="${INSTALL_ROOT}/current"
+  local py="${old_root}/runtime/bin/python3"
+  local module helper_pythonpath="${old_root}/backend/src"
+  local site_dir
+  module="$(select_upgrade_helper_module "${old_root}" "existing-snapshot verification")"
+  if [[ -x "${old_root}/backend/.venv/bin/python3" ]]; then
+    py="${old_root}/backend/.venv/bin/python3"
+  fi
+  [[ -x "${py}" ]] || die "cannot verify the existing pre-upgrade snapshot: no bundled runtime at ${py}"
+  for site_dir in "${old_root}/backend/.venv/lib/python"*/site-packages \
+      "${old_root}/runtime/python/Lib/site-packages"; do
+    [[ -d "${site_dir}" ]] || continue
+    helper_pythonpath="${helper_pythonpath}:${site_dir}"
+  done
+  if [[ -n "${PYTHONPATH:-}" ]]; then
+    helper_pythonpath="${helper_pythonpath}:${PYTHONPATH}"
+  fi
+  PYTHONPATH="${helper_pythonpath}" "${py}" -c '
+import importlib
+import sys
+from pathlib import Path
+
+try:
+    upgrade = importlib.import_module(sys.argv[1])
+    data_dir = Path(sys.argv[2])
+    verify = getattr(upgrade, "verify_existing_snapshot_stopped", None)
+    if verify is not None:
+        print(verify(data_dir))
+        raise SystemExit(0)
+
+    # Older (N-1) bundle: its helper predates the stopped-stack verifier. Use
+    # the schema state that helper can resolve without a database connection:
+    # the incumbent installation own migration-tree head(s).
+    print(upgrade._require_existing_snapshot(data_dir, current_heads=upgrade._alembic_heads()))
+except SystemExit:
+    raise
+except Exception as exc:
+    print(f"ERROR: {exc}", file=sys.stderr)
+    raise SystemExit(1)
+' "${module}" "${DATA_DIR}"
 }
 
 resolve_latest_tag() {
@@ -1323,13 +1384,6 @@ apply_legacy_install_migration
 # this installer) boots its data dir as-is; `current` is created fresh over
 # an empty versions/ tree, so the swap below is inert in that case.
 
-# newest pre-upgrade snapshot in the data dir (mtime order), for the
-# --skip-backup path: the operator must KNOW which snapshot is authoritative.
-newest_pre_upgrade_snapshot() {
-  # shellcheck disable=SC2012  # ls -1dt IS the newest-first mtime primitive; find has no portable mtime sort.
-  ls -1dt "${DATA_DIR}"/pre-upgrade-dump-* 2>/dev/null | head -n 1
-}
-
 stage "pre-upgrade backup"
 UPGRADE_SNAPSHOT_PATH=""
 UPGRADE_SNAPSHOT_NOT_NEEDED=0
@@ -1337,13 +1391,12 @@ if [[ -f "${DATA_DIR}/state.json" ]]; then
   if [[ -f "${INSTALL_ROOT}/current/runtime/bin/python3" ]]; then
     if [[ "${SKIP_BACKUP}" -eq 1 ]]; then
       printf 'WARNING: --skip-backup: installing WITHOUT creating a new pre-upgrade snapshot.\nYou (the operator) passed the loud explicit flag: confirm a verified snapshot already\nexists in %s and that the bundled stack is stopped (a stopped stack cannot be dumped;\nthe previous installer run printed its snapshot path and left it in the data dir).\n' "${DATA_DIR}" >&2
-      newest_snapshot="$(newest_pre_upgrade_snapshot)"
-      if [[ -n "${newest_snapshot}" ]]; then
-        UPGRADE_SNAPSHOT_PATH="${newest_snapshot}"
-        info "Newest pre-upgrade snapshot found in ${DATA_DIR}: ${UPGRADE_SNAPSHOT_PATH}"
+      if snapshot_path="$(verify_existing_upgrade_snapshot)"; then
+        UPGRADE_SNAPSHOT_PATH="${snapshot_path}"
+        info "Verified pre-upgrade snapshot found in ${DATA_DIR}: ${UPGRADE_SNAPSHOT_PATH}"
         info "Restore later with: farna-control restore ${UPGRADE_SNAPSHOT_PATH} --data-dir ${DATA_DIR} --yes"
       else
-        info "No pre-upgrade snapshot directory found in ${DATA_DIR} — verify manually that a snapshot exists before continuing."
+        die "--skip-backup refused: no verified pre-upgrade snapshot of the current schema exists in ${DATA_DIR}; run the installer once with the stack live so the shared integrity check can verify it"
       fi
     else
       run_pre_upgrade_dump
@@ -1359,7 +1412,7 @@ if [[ -f "${DATA_DIR}/state.json" ]]; then
   elif [[ "${UPGRADE_SNAPSHOT_NOT_NEEDED}" -eq 1 ]]; then
     info "Upgrade snapshot requirement satisfied (no migration is pending against the new bundle)"
   else
-    info "Upgrade snapshot requirement satisfied (--skip-backup run; the existing snapshot in ${DATA_DIR} must be verified by the operator)"
+    info "No prior native runtime at ${INSTALL_ROOT}/current/runtime/bin/python3; adopting the populated data dir as-is (no pre-upgrade snapshot is required)"
   fi
 fi
 
