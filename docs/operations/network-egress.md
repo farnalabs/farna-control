@@ -1,11 +1,17 @@
 # Network Egress Audit
 
-> Last updated: 2026-09-30
+> Last updated: 2026-12-19
 >
 > This document enumerates all outbound network connections made by Farna Control
 > components. It is the single source of truth for data residency compliance
 > (principle: `docs/core-principles.md` §9 "Self-hosted, no telemetry by
 > default"; the PRD is retired) and SOC 2 evidence.
+>
+> The default-off expectations below are enforced by
+> `backend/tests/unit/packaging/test_no_relay_phone_home.py` (a default run
+> observes zero outbound attempts) and
+> `backend/tests/integration/test_offline_single_org.py` (a single-organisation
+> run completes with every non-loopback destination refused).
 
 ---
 
@@ -45,6 +51,29 @@ This satisfies the "no external DNS calls in default config" requirement.
 ✅ **Data residency OK**: Telemetry is off by default. When opted in via `FARNA_CONTROL_TELEMETRY_ENABLED=true` (Settings > Runtime Configuration), only aggregate counters and sanitized error categories are exported, no personal data, pipeline content, API keys, or raw error messages. Organization ids are truncated hashes, not raw identifiers.
 
 > **Cross-process note:** the runtime-config override applies to the web process immediately. The SAQ worker is a separate process with its own store instance, so for consistent cross-process behavior, set `FARNA_CONTROL_TELEMETRY_ENABLED` in the deployment environment rather than relying on the runtime override.
+
+### Product analytics (default: **off**)
+
+Opt-in aggregate usage metrics are never sent on a default install. All four
+gates must be configured:
+
+| Setting | Default | Egress condition |
+|---|---|---|
+| `FARNA_CONTROL_PRODUCT_ANALYTICS_ENDPOINT_URL` | empty | Required; empty disables delivery. |
+| `FARNA_CONTROL_PRODUCT_ANALYTICS_INSTANCE_SECRET` | empty | Required HMAC signing secret; empty disables delivery. The native launcher mints one only when an endpoint is configured. |
+| Effective instance switch | off | Resolved by `core/product_analytics/consent.py`: stored `system_config.product_analytics_enabled` > `FARNA_CONTROL_PRODUCT_ANALYTICS_ENABLED` env (unset reads off) > installed licence `product_analytics_required` claim (defaults on for a partner licence) > off. |
+| Organisation consent level | `off` | Must be `all`; the shipped default consent state is `off`. |
+
+When every gate is on, the daily `metrics_dump` POSTs a signed batch to
+`<configured endpoint>/api/v1/batch`. Skipped gates construct no batch and send
+no request.
+
+### Version update check (default: **disabled**)
+
+| Setting | Default | Egress condition |
+|---|---|---|
+| `FARNA_CONTROL_UPDATE_CHECK_ENABLED` | `false` | Disabled constructs no HTTP client and makes no request. |
+| `FARNA_CONTROL_UPDATE_CHECK_FEED_URL` | empty | Required when enabled; one bare `GET` to the operator-configured feed URL, with no instance identifier, version or body. |
 
 ### LangSmith
 
@@ -129,6 +158,8 @@ No third-party CDNs, analytics scripts, or tracking pixels are loaded.
 | Category | Default Egress | User-Configurable Egress |
 |---|---|---|
 | Telemetry (OTel) | None | Yes - when `FARNA_CONTROL_TELEMETRY_ENABLED=true` AND an OTLP/HTTP endpoint is set (`FARNA_CONTROL_OTLP_TRACES_ENDPOINT` or `OTEL_EXPORTER_OTLP[_METRICS]_ENDPOINT`) |
+| Product analytics | None | Yes - only when endpoint URL + instance secret + instance switch + org `all` consent are all configured |
+| Version update check | None | Yes - only when `FARNA_CONTROL_UPDATE_CHECK_ENABLED=true` AND a feed URL is set |
 | Connectors | None | Yes – per-connector API config |
 | Webhooks | None | Yes – per-webhook URL config |
 | SSO/OIDC | None | Yes – IdP discovery URL |

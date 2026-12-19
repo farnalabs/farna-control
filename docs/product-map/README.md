@@ -1555,6 +1555,7 @@ Behavior-tracker entries in this directory. Infra-only surfaces (no UI route in
 - [feat-homebrew-cask](infra/homebrew-cask.md) => PRD N/A
 - [feat-infra-health](infra/health-checks.md) => PRD N/A
 - [feat-native-single-install](infra/native-single-install.md) => PRD N/A
+- [feat-no-relay-phone-home](infra/no-relay-phone-home.md) => PRD N/A
 - [feat-support](infra/support-diagnostics.md) => PRD N/A
 
 ### Library
