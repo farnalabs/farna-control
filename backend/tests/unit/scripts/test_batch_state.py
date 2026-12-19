@@ -419,6 +419,35 @@ def test_reconcile_keeps_active_batch_that_is_live() -> None:
     assert state["batches"]["batch-1"]["status"] == batch_state.BATCH_ACTIVE
 
 
+def test_has_unresolved_batches_tracks_active_uncertain_parked_and_terminal_states() -> None:
+    empty = batch_state.initial_manifest()
+    assert batch_state.has_unresolved_batches(empty) is False
+
+    active = _reserved_state()
+    assert batch_state.has_unresolved_batches(active) is True
+
+    uncertain = _reserved_state()
+    batch_state.reconcile_state(uncertain, landed_commits={}, live_batch_ids=[])
+    assert uncertain["batches"]["batch-1"]["status"] == batch_state.BATCH_UNCERTAIN
+    assert batch_state.has_unresolved_batches(uncertain) is True
+
+    parked = _reserved_state()
+    batch_state.mark_parked(parked, "batch-1", reason="inconclusive")
+    assert batch_state.has_unresolved_batches(parked) is True
+
+    aborted = _reserved_state()
+    batch_state.abort_batch(aborted, "batch-1", confirmed=True, reason="validation failed")
+    assert batch_state.has_unresolved_batches(aborted) is False
+
+    landed, _ = _ready_to_land()
+    batch_state.record_landing(landed, "batch-1", landing_commit=LANDING)
+    assert batch_state.has_unresolved_batches(landed) is False
+
+    partial, _ = _ready_to_land()
+    batch_state.record_partial_landing(partial, "batch-1", landing_commit=LANDING, merged_prs=[101], approver="merge-queue")
+    assert batch_state.has_unresolved_batches(partial) is False
+
+
 def test_confirmed_abort_releases_reservation_and_abandons_artefacts() -> None:
     state = _reserved_state()
     batch_state.register_artefact(state, 4242, head_sha=_sha("4"), batch_id="batch-1")

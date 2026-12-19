@@ -49,6 +49,12 @@ cheap auto-check finds nothing. Nomination changes only whether the train runs;
 admission remains the authoritative gate. Presence is decided by
 ``parse_nominated_prs`` (the single nomination parser), so an empty or
 commas-only value is treated exactly like an absent one.
+
+An UNRESOLVED durable batch (active, uncertain or parked, FAR-3470) also forces
+the train to run: reconciliation lives in the admit job, and the sources held by
+those batches are excluded by the same batch state, so without this override a
+crash between reserve and outcome would leave every source ineligible and
+reconcile would never observe the landing or release the reservations.
 """
 
 from __future__ import annotations
@@ -241,6 +247,13 @@ def batch_exclusion_reason(pr: dict, state: object) -> str | None:
     return reason
 
 
+def has_unresolved_batches(state: dict[str, Any] | None) -> bool:
+    """True when the durable batch manifest holds an unresolved batch."""
+    if state is None:
+        return False
+    return bool(_load_batch_state().has_unresolved_batches(state))
+
+
 def _is_eligible_pr(pr: object, state: object | None) -> bool:
     if not isinstance(pr, dict):
         return False
@@ -295,22 +308,35 @@ def _load_state_from_env() -> tuple[bool, dict[str, Any] | None]:
         return False, None
 
 
-def _write_github_output(eligible: list[int], nomination_present: bool) -> bool:
-    run_eligible = nomination_present or bool(eligible)
+def _write_github_output(
+    eligible: list[int],
+    nomination_present: bool,
+    unresolved_batches: bool = False,
+) -> bool:
+    run_eligible = nomination_present or unresolved_batches or bool(eligible)
     output_path = os.environ.get("GITHUB_OUTPUT")
     if output_path:
         with Path(output_path).open("a", encoding="utf-8") as fh:
             fh.write(f"eligible={'true' if run_eligible else 'false'}\n")
             fh.write(f"eligible_count={len(eligible)}\n")
             fh.write(f"nominated={'true' if nomination_present else 'false'}\n")
+            fh.write(f"unresolved_batches={'true' if unresolved_batches else 'false'}\n")
     return run_eligible
 
 
-def _print_summary(eligible: list[int], open_count: int, nominated_raw: str, nomination_present: bool) -> None:
+def _print_summary(
+    eligible: list[int],
+    open_count: int,
+    nominated_raw: str,
+    nomination_present: bool,
+    unresolved_batches: bool = False,
+) -> None:
     listed = ", ".join(f"#{n}" for n in eligible)
     print(f"Eligibility gate: {len(eligible)} eligible PR(s) of {open_count} open{(' - ' + listed) if listed else ''}.")
     if nomination_present:
         print(f"Nominated run present (NOMINATED_PRS={nominated_raw}) - running the train so admission decides, regardless of the auto-check.")
+    if unresolved_batches:
+        print("Durable batch state has unresolved batches - running the train so admission can reconcile them, regardless of the auto-check.")
 
 
 def _write_skip_summary() -> None:
@@ -344,9 +370,11 @@ def main() -> int:
     eligible = eligible_pr_numbers(prs, state=state)
     open_count = len(prs) if isinstance(prs, list) else 0
     nomination_present = bool(nominated)
-    # A nomination forces the train to run; the auto-check stays advisory only.
-    run_eligible = _write_github_output(eligible, nomination_present)
-    _print_summary(eligible, open_count, nominated_raw, nomination_present)
+    unresolved_batches = has_unresolved_batches(state)
+    # A nomination or an unresolved durable batch forces the train to run; the
+    # auto-check stays advisory only.
+    run_eligible = _write_github_output(eligible, nomination_present, unresolved_batches)
+    _print_summary(eligible, open_count, nominated_raw, nomination_present, unresolved_batches)
     if not run_eligible:
         _write_skip_summary()
     return 0

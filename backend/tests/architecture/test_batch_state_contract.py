@@ -68,6 +68,7 @@ def test_eligibility_reads_and_excludes_from_durable_batch_state() -> None:
     assert "BATCH_STATE_PATH" in source
     assert "batch_state.exclusion_reason" in source or "module.exclusion_reason" in source
     assert "eligible_pr_numbers(prs, state=state)" in source
+    assert "has_unresolved_batches(state)" in source
 
 
 def test_admit_reconciles_then_excludes_then_reserves_before_build() -> None:
@@ -116,6 +117,12 @@ def test_build_and_merge_record_the_durable_batch_lifecycle() -> None:
     assert "batch_state.py abort" in outcome_run
     assert "--confirmed" in outcome_run
     assert "--merged-prs" in outcome_run
+    # Any observed merged PRs are recorded (full or partial landing) even when
+    # the tree verification did not certify them; only a confirmed non-landing
+    # takes the abort branch.
+    assert 'if [ -n "$MERGED_PRS" ]' in outcome_run
+    assert "leaving batch" not in outcome_run
+    assert outcome_run.index("record-landing") < outcome_run.index("batch_state.py abort")
     condition = str(outcome.get("if") or "")
     assert "always()" in condition
 

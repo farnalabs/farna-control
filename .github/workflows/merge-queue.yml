@@ -2259,11 +2259,14 @@ jobs:
           fi
           echo "verified=true" >> "$GITHUB_OUTPUT"
 
-      # FAR-3470: record the durable batch outcome. A verified landing records
-      # the final landing commit (and approval binding the batch head); any
-      # confirmed non-landing outcome releases the reservation via a confirmed
-      # abort. A crash before this step leaves the batch active, so the next
-      # reconcile marks it uncertain and the sources stay reserved (fail closed).
+      # FAR-3470: record the durable batch outcome. Any observed landed PRs are
+      # recorded as the landing (or partial landing, releasing unmerged sources)
+      # even when the landed-tree verification did not certify the outcome, so
+      # merged revisions stay landed and unmerged sources are released instead
+      # of wedging the train. Confirmed non-landings abort the batch and release
+      # its reservations. A crash before this step leaves the batch active, so
+      # the next reconcile marks it uncertain and the sources stay reserved
+      # (fail closed).
       - name: Record the durable batch outcome
         id: batch_outcome
         if: always() && needs.admit.outputs.admitted != '' && needs.admit.outputs.admitted != '0'
@@ -2284,7 +2287,10 @@ jobs:
             --branch merge-train-state
             --batch-id "$MERGE_BATCH_ID"
           )
-          if [ "$BUILD_RESULT" = "success" ] && [ "$VALIDATE_RESULT" = "success" ] && [ "$VERIFIED" = "true" ] && [ -n "$MERGED_PRS" ]; then
+          if [ -n "$MERGED_PRS" ]; then
+            if [ "$BUILD_RESULT" != "success" ] || [ "$VALIDATE_RESULT" != "success" ] || [ "$VERIFIED" != "true" ]; then
+              echo "::warning::Merged PR(s) ($MERGED_PRS) landed without a verified tree outcome (build=${BUILD_RESULT}, validate=${VALIDATE_RESULT}, verified=${VERIFIED:-false}); recording the observed landing and releasing any unmerged sources (fail closed on the unverified tree)."
+            fi
             git fetch --no-tags origin main
             MAIN_SHA=$(git rev-parse origin/main)
             python3 .github/scripts/batch_state.py record-landing \
@@ -2293,14 +2299,12 @@ jobs:
               --approver "merge-queue" \
               --merged-prs "$MERGED_PRS" \
               --github-output "$GITHUB_OUTPUT"
-          elif [ -z "$MERGED_PRS" ]; then
+          else
             python3 .github/scripts/batch_state.py abort \
               "${ARGS[@]}" \
               --confirmed \
               --reason "train did not land a verified batch (build=${BUILD_RESULT}, validate=${VALIDATE_RESULT}, verified=${VERIFIED:-false})" \
               --github-output "$GITHUB_OUTPUT"
-          else
-            echo "::warning::Merged PR(s) ($MERGED_PRS) landed without a verified tree outcome; leaving batch $MERGE_BATCH_ID reserved for reconciliation (fail closed)."
           fi
 
       - name: Close Linear tickets for merged PRs

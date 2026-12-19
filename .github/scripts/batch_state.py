@@ -1418,6 +1418,17 @@ def reserved_source_reason(manifest: Mapping[str, Any], *, number: int | None = 
     return None
 
 
+def has_unresolved_batches(manifest: Mapping[str, Any]) -> bool:
+    """True when the manifest holds any active, uncertain or parked batch.
+
+    These are the batches reconcile can still resolve (mark landed, uncertain
+    or release after a confirmed abort); the eligibility gate forces the train
+    to run while any exist so reconciliation cannot be starved by the very
+    reservations it is meant to observe or release.
+    """
+    return any(batch["status"] in UNRESOLVED_BATCH_STATUSES for batch in manifest["batches"].values())
+
+
 def exclusion_reason(
     manifest: Mapping[str, Any],
     *,
