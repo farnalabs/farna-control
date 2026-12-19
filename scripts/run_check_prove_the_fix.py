@@ -499,10 +499,18 @@ class _JavaScriptScanner:
     template ``${...}``.
     """
 
-    def __init__(self, source: str, output: list[str], *, stop_at_brace: bool) -> None:
+    def __init__(
+        self,
+        source: str,
+        output: list[str],
+        *,
+        stop_at_brace: bool,
+        stop_at_mustache_close: bool = False,
+    ) -> None:
         self.source = source
         self.output = output
         self.stop_at_brace = stop_at_brace
+        self.stop_at_mustache_close = stop_at_mustache_close
         self.index = 0
         self.state: bool | None = True
         self.paren_stack: list[bool] = []
@@ -518,9 +526,15 @@ class _JavaScriptScanner:
                 return None
             if status == _SCAN_FINISHED:
                 return self.index
-        return None if self.stop_at_brace else self.index
+        if self.stop_at_brace or self.stop_at_mustache_close:
+            return None
+        return self.index
 
     def _consume(self, char: str) -> int:
+        if self.stop_at_mustache_close and self.brace_depth == 0 and self.source.startswith("}}", self.index):
+            self.output.append("}}")
+            self.index += 2
+            return _SCAN_FINISHED
         if char.isspace():
             self.output.append(char)
             self.index += 1
@@ -637,21 +651,58 @@ class _JavaScriptScanner:
             self.brace_depth -= 1
             if self.brace_depth == 0:
                 return _SCAN_FINISHED
+        elif self.brace_depth > 0:
+            self.brace_depth -= 1
         self.state = None
         return _SCAN_CONTINUE
 
 
-def _scan_javascript(source: str, index: int, output: list[str], *, stop_at_brace: bool) -> int | None:
+def _scan_javascript(
+    source: str,
+    index: int,
+    output: list[str],
+    *,
+    stop_at_brace: bool,
+    stop_at_mustache_close: bool = False,
+) -> int | None:
     """Strip comments from JavaScript into *output*, returning the next index.
 
     Tracks the previous significant token so a regex literal is not confused
     with division (``a / /[//]old/``), consumes template literals with nested
     expressions whole, and returns ``None`` when a slash is genuinely ambiguous
     or a literal is unterminated - failing the file closed rather than guessing.
-    ``stop_at_brace`` ends at the ``}`` that closes a template ``${...}``.
+    ``stop_at_brace`` ends at the ``}`` that closes a template ``${...}``;
+    ``stop_at_mustache_close`` ends at a top-level ``}}`` closing a Vue
+    interpolation.
     """
-    scanner = _JavaScriptScanner(source, output, stop_at_brace=stop_at_brace)
+    scanner = _JavaScriptScanner(
+        source,
+        output,
+        stop_at_brace=stop_at_brace,
+        stop_at_mustache_close=stop_at_mustache_close,
+    )
     return scanner.scan(index)
+
+
+def _consume_vue_mustache(source: str, index: int, output: list[str]) -> int | None:
+    """Lex a ``{{ ... }}`` Vue interpolation as JavaScript, returning the next index.
+
+    The expression is scanned with the JavaScript lexer so nested template
+    literals keep their contents and regex literals containing ``<!--`` do not
+    start an HTML comment. An unterminated interpolation returns ``None`` so the
+    caller fails closed rather than guessing where it ends.
+    """
+    output.append("{{")
+    end = _scan_javascript(
+        source,
+        index + 2,
+        output,
+        stop_at_brace=False,
+        stop_at_mustache_close=True,
+    )
+    if end is None:
+        return None
+    return end
 
 
 def _strip_javascript_comments(source: str) -> str | None:
@@ -712,23 +763,65 @@ def _consume_verbatim_element(source: str, index: int, tag: str, output: list[st
     return close[1]
 
 
+def _tag_is_self_closing(source: str, index: int, end: int, tag: str) -> bool:
+    """True when the tag from *index* to *end* (before ``>``) is self-closing.
+
+    A slash only closes the tag when it is a standalone token after the
+    attributes - a ``/`` inside an unquoted attribute value
+    (``<script src=/x/>``) is part of that value, not a self-closing marker.
+    """
+    cursor = index + 1 + len(tag)
+    while cursor < end:
+        char = source[cursor]
+        if char.isspace():
+            cursor += 1
+            continue
+        if char == "/":
+            return not source[cursor + 1 : end].strip()
+        while cursor < end and not source[cursor].isspace() and source[cursor] not in "=/":
+            cursor += 1
+        while cursor < end and source[cursor].isspace():
+            cursor += 1
+        if cursor < end and source[cursor] == "=":
+            cursor += 1
+            while cursor < end and source[cursor].isspace():
+                cursor += 1
+            if cursor < end and source[cursor] in "'\"":
+                quote = source[cursor]
+                cursor += 1
+                while cursor < end and source[cursor] != quote:
+                    cursor += 1
+                if cursor < end:
+                    cursor += 1
+            else:
+                while cursor < end and not source[cursor].isspace():
+                    cursor += 1
+    return False
+
+
 def _consume_vue_token(source: str, index: int, output: list[str]) -> int | None:
     """Consume one Vue token at *index* into *output* and return the next index.
 
-    Script blocks, verbatim-content elements (RCDATA and style), quoted attribute
-    values and HTML comments are consumed whole; any other character is copied
-    verbatim. Returns ``None`` when a script or verbatim-content element cannot be
-    scanned soundly.
+    Script blocks, verbatim-content elements (RCDATA and style), mustache
+    interpolations, quoted attribute values and HTML comments are consumed whole;
+    any other character is copied verbatim. A self-closing ``<script ... />`` has
+    no body, so the rest of the file stays template markup rather than being
+    scanned as JavaScript. Returns ``None`` when a script, mustache or
+    verbatim-content element cannot be scanned soundly.
     """
     if _is_script_open_at(source, index):
         end = _find_tag_end(source, index + len(_SCRIPT_OPEN))
         if end is None:
             return None
         output.append(source[index : end + 1])
+        if _tag_is_self_closing(source, index, end, "script"):
+            return end + 1
         return _consume_script_block(source, end + 1, output)
     verbatim_tag = _verbatim_open_at(source, index)
     if verbatim_tag is not None:
         return _consume_verbatim_element(source, index, verbatim_tag, output)
+    if source.startswith("{{", index):
+        return _consume_vue_mustache(source, index, output)
     char = source[index]
     if char in _QUOTE_CHARS:
         return _copy_quoted(source, index, output)

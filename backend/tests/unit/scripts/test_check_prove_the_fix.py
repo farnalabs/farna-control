@@ -1181,6 +1181,40 @@ def test_a_vue_change_inside_a_template_literal_is_executable():
     assert _module.executable_change(base, head, ".vue") is True
 
 
+def test_a_vue_nested_template_literal_in_mustache_stays_executable():
+    """A nested template literal inside ``{{ ... }}`` is JavaScript, not template text.
+
+    The outer backtick used to close at the nested one, so ``<!--old-->`` was
+    stripped as an HTML comment and an executable change compared equal.
+    """
+    base = "<template>{{ `${ok ? `<!--old-->` : `y`}` }}</template>"
+    head = "<template>{{ `${ok ? `<!--new-->` : `y`}` }}</template>"
+    assert _module.executable_change(base, head, ".vue") is True
+
+
+def test_a_vue_regex_in_mustache_does_not_hide_later_changes():
+    """A regex containing ``<!--`` inside ``{{ ... }}`` must not strip to EOF.
+
+    The template scanner used to see the regex's ``<!--`` as an HTML comment
+    opener and discard the rest of the file, hiding a later executable change.
+    """
+    base = "<template>{{ /<!--/.test(a) }}</template>\n<script setup>\nconst value = 1\n</script>"
+    head = "<template>{{ /<!--/.test(a) }}</template>\n<script setup>\nconst value = 2\n</script>"
+    assert _module.executable_change(base, head, ".vue") is True
+
+
+def test_a_self_closing_script_tag_does_not_scan_the_rest_of_the_sfc():
+    """Template text after ``<script ... />`` is markup, not JavaScript.
+
+    A missing ``</script>`` made the scanner read the rest as JavaScript and
+    strip ``//old`` as a line comment, so an executable template change compared
+    equal.
+    """
+    base = '<template><script src="x" /><p>https://old</p></template>'
+    head = '<template><script src="x" /><p>https://new</p></template>'
+    assert _module.executable_change(base, head, ".vue") is True
+
+
 def test_a_vue_script_with_an_ambiguous_slash_fails_closed():
     """A script block the JavaScript lexer cannot scan soundly fails closed."""
     base = "<script>const x = {a: 1} / b // old</script>"
