@@ -576,7 +576,7 @@
       </BaseCard>
 
       <!-- FAR-2078: durable per-attempt history (self-contained child). -->
-      <RunAttemptHistory :run-id="run.run_id" />
+      <RunAttemptHistory :run-id="run.run_id" /><RunDetectionOnlyOutputs :run-id="run.run_id" />
 
       <!-- Per-Node Execution Trace -->
       <BaseCard padding="lg">
@@ -1085,7 +1085,7 @@ import AnalyzeRunButton from '../components/runs/AnalyzeRunButton.vue'
 import RunEvidencePackExport from '../components/runs/RunEvidencePackExport.vue'
 import RunPipelineVersionLink from '../components/runs/RunPipelineVersionLink.vue'
 import RunTraceLink from '../components/runs/RunTraceLink.vue'
-import RunAttemptHistory from '../components/runs/RunAttemptHistory.vue'
+import RunAttemptHistory from '../components/runs/RunAttemptHistory.vue'; import RunDetectionOnlyOutputs from '../components/runs/RunDetectionOnlyOutputs.vue'
 import ForgeEnforcementNotice from '../components/runs/ForgeEnforcementNotice.vue'
 import { isAnalyzableFailure, type AnalyzeRunInfo } from '../components/runs/analyzeRun'
 import Dialog from 'primevue/dialog'

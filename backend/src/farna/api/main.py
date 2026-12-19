@@ -94,6 +94,7 @@ from farna.api.routes.cost_components import router as cost_components_router
 from farna.api.routes.costs import router as costs_router
 from farna.api.routes.dashboard import router as dashboard_router
 from farna.api.routes.deployment import router as deployment_router
+from farna.api.routes.detection_only import router as detection_only_router
 from farna.api.routes.determination import router as determination_router
 from farna.api.routes.egress_broker import router as egress_broker_router
 from farna.api.routes.environment_profiles import router as environment_profiles_router
@@ -1571,6 +1572,7 @@ app.include_router(composite_templates_router)
 app.include_router(connectors_router)
 app.include_router(contributions_router)
 app.include_router(runs_router)
+app.include_router(detection_only_router)
 app.include_router(runners_router)
 app.include_router(run_ws_router)
 app.include_router(triggers_router)

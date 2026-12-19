@@ -5620,6 +5620,27 @@ export default {
       "current_title": "Open the pipeline (this run has no recorded version)",
       "version_chip": "v{version}"
     },
+    "RunDetectionOnlyOutputs": {
+      "title": "Detection-only outputs",
+      "help": "Outputs reported by in-harness hooks and projected rule files. They are detection-only reported data, not prevention.",
+      "loading": "Loading detection-only outputs...",
+      "unavailable": "Detection-only outputs are unavailable for this run. The rest of the run is unaffected.",
+      "retry": "Retry",
+      "empty": "No hook or projected rule outputs were recorded for this run.",
+      "detection_only_label": "Detection only",
+      "provenance_reported": "Reported",
+      "disclosure": "Reported by the runtime or rule projector. Detection-only data, not prevention.",
+      "table_caption": "Detection-only hook and projected rule outputs recorded for this run",
+      "column_source": "Source",
+      "column_name": "Name",
+      "column_label": "Label",
+      "column_provenance": "Provenance",
+      "column_author": "Author",
+      "column_summary": "Summary",
+      "source_in_harness_hook": "In-harness hook",
+      "source_projected_rule_file": "Projected rule file",
+      "source_unknown": "Unknown source"
+    },
     "RunAttemptHistory": {
       "title": "Attempt history",
       "help": "Every execution attempt recorded for this run, in the order they happened.",

@@ -1535,6 +1535,7 @@ Behavior-tracker entries in this directory. Infra-only surfaces (no UI route in
 - [feat-core-provenance](core/provenance.md) => PRD N/A
 - [feat-core-reference-stack-boundary](core/reference-stack-boundary.md) => PRD N/A
 - [feat-core-conformance-kit](core/conformance-kit.md) => PRD N/A
+- [feat-core-detection-only](core/detection-only.md) => PRD 7.6
 
 ### Environments
 - [feat-environments](environments/environments.md) => PRD N/A
