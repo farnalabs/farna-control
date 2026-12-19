@@ -606,6 +606,7 @@ _DEFAULT_EXPR_RE = re.compile(
     r"\bDEFAULT\s+(?P<expr>.+?)(?=\s+(?:NOT\s+NULL|NULL|PRIMARY\s+KEY|UNIQUE|REFERENCES)\b|$)",
     re.IGNORECASE | re.DOTALL,
 )
+_UNRESOLVED_REMEDY = "express the change as a recognised additive statement, or move it into a gated migration"
 
 
 def _normalize_table_name(token: str) -> str:
@@ -695,8 +696,65 @@ def _classify_raw_alter_table(action: str, table: str, created_tables: set[str],
         revision,
         "alter_table",
         f"ALTER TABLE action on {table!r} is outside the expand-only classifier",
-        "express the change as a recognised additive statement, or move it into a gated migration",
+        _UNRESOLVED_REMEDY,
     )
+
+
+def _classify_raw_create(
+    statement: str,
+    created_tables: set[str],
+    populated_tables: set[str],
+    path: str,
+    revision: str,
+) -> Violation | None:
+    table_match = _CREATE_TABLE_RE.match(statement)
+    if table_match is not None:
+        table = _normalize_table_name(table_match.group("table"))
+        if table not in populated_tables:
+            created_tables.add(table)
+        return None
+    index_match = _CREATE_INDEX_RE.match(statement)
+    if index_match is not None:
+        concurrent = bool(index_match.group("concurrent"))
+        table = _normalize_table_name(index_match.group("table"))
+        if concurrent or table in created_tables:
+            return None
+        return _raw_violation(
+            path,
+            revision,
+            "create_index",
+            f"non-concurrent index on existing table {table!r} blocks writes for the duration of the build",
+            "build it CONCURRENTLY (CREATE INDEX CONCURRENTLY), or move it to a later release",
+        )
+    return _raw_contraction(statement, path, revision) or _raw_violation(
+        path,
+        revision,
+        "unresolved",
+        "CREATE statement is outside the expand-only classifier",
+        _UNRESOLVED_REMEDY,
+    )
+
+
+def _classify_raw_alter(
+    statement: str,
+    created_tables: set[str],
+    path: str,
+    revision: str,
+) -> Violation | None:
+    contraction = _raw_contraction(statement, path, revision)
+    if contraction is not None:
+        return contraction
+    alter_match = _ALTER_TABLE_RE.match(statement)
+    if alter_match is None:
+        return _raw_violation(
+            path,
+            revision,
+            "unresolved",
+            "ALTER statement is not an ALTER TABLE the classifier can resolve",
+            _UNRESOLVED_REMEDY,
+        )
+    table = _normalize_table_name(alter_match.group("table"))
+    return _classify_raw_alter_table(alter_match.group("action").strip(), table, created_tables, path, revision)
 
 
 def _classify_raw_statement(
@@ -708,59 +766,15 @@ def _classify_raw_statement(
 ) -> Violation | None:
     first = _first_keyword(statement)
     if first == "CREATE":
-        table_match = _CREATE_TABLE_RE.match(statement)
-        if table_match is not None:
-            table = _normalize_table_name(table_match.group("table"))
-            if table not in populated_tables:
-                created_tables.add(table)
-            return None
-        index_match = _CREATE_INDEX_RE.match(statement)
-        if index_match is not None:
-            concurrent = bool(index_match.group("concurrent"))
-            table = _normalize_table_name(index_match.group("table"))
-            if concurrent or table in created_tables:
-                return None
-            return _raw_violation(
-                path,
-                revision,
-                "create_index",
-                f"non-concurrent index on existing table {table!r} blocks writes for the duration of the build",
-                "build it CONCURRENTLY (CREATE INDEX CONCURRENTLY), or move it to a later release",
-            )
-        contraction = _raw_contraction(statement, path, revision)
-        if contraction is not None:
-            return contraction
-        return _raw_violation(
-            path,
-            revision,
-            "unresolved",
-            "CREATE statement is outside the expand-only classifier",
-            "express the change as a recognised additive statement, or move it into a gated migration",
-        )
+        return _classify_raw_create(statement, created_tables, populated_tables, path, revision)
     if first == "ALTER":
-        contraction = _raw_contraction(statement, path, revision)
-        if contraction is not None:
-            return contraction
-        alter_match = _ALTER_TABLE_RE.match(statement)
-        if alter_match is None:
-            return _raw_violation(
-                path,
-                revision,
-                "unresolved",
-                "ALTER statement is not an ALTER TABLE the classifier can resolve",
-                "express the change as a recognised additive statement, or move it into a gated migration",
-            )
-        table = _normalize_table_name(alter_match.group("table"))
-        return _classify_raw_alter_table(alter_match.group("action").strip(), table, created_tables, path, revision)
-    contraction = _raw_contraction(statement, path, revision)
-    if contraction is not None:
-        return contraction
-    return _raw_violation(
+        return _classify_raw_alter(statement, created_tables, path, revision)
+    return _raw_contraction(statement, path, revision) or _raw_violation(
         path,
         revision,
         "unresolved",
         f"statement starting with {first or '<empty>'!r} is outside the expand-only classifier",
-        "express the change as a recognised additive statement, or move it into a gated migration",
+        _UNRESOLVED_REMEDY,
     )
 
 
@@ -774,7 +788,7 @@ def classify_raw_sql(
     """Classify raw SQL DDL statements against the same expand-only rules.
 
     Used for runtime-managed DDL that never passes through Alembic (the
-    LangGraph checkpointer schema in ``farna.core.pipeline_engine.modulo_saver``).
+    LangGraph checkpointer schema managed by the pipeline-engine saver).
     Rules and messages mirror :func:`classify_ops`: a new table is empty so its
     indexes and constraints are safe; an index on an existing table must be
     ``CONCURRENTLY``; a constraint on an existing table must be ``NOT VALID``;

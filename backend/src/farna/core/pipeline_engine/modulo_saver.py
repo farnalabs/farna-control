@@ -200,8 +200,8 @@ _MIGRATION_SQL: list[str] = [
 #: reorder or remove an existing ``_MIGRATION_SQL`` entry: append new additive
 #: entries, recorded as the next higher index, and bump the version constant.
 #: Additive-only is enforced by
-#: ``tests/unit/pipeline_engine/test_modulo_saver.py::TestCheckpointerDDLIsExpandOnly``
-#: using the same ``farna.migration_gate`` classifier as the Alembic gate.
+#: the checkpointer DDL expand-only unit test using the same
+#: ``farna.migration_gate`` classifier as the Alembic gate.
 #:
 #: The autovacuum tuning statements are deliberately NOT versioned: they are
 #: performance reloptions, not schema shape, and a tuning failure is a logged

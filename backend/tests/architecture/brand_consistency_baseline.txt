@@ -1061,3 +1061,9 @@ backend/tests/architecture/test_core_adapter_boundary.py	1
 # is the RFC 9457 internal problem-type namespace pinned on the wire (the same
 # frozen `urn:problem:modulo:*` namespace as FAR-2992), not brand copy.
 backend/tests/integration/test_flag_model_composition.py	1
+
+# Added for FAR-3136 checkpointer DDL setup integration tests: `ModuloPostgresSaver`
+# and `modulo_saver` are the real class/module names imported by the test and
+# named in its docstrings - internal identifiers, not brand copy. Count frozen
+# at the nine occurrences in that file.
+backend/tests/integration/test_checkpointer_ddl_setup.py	9

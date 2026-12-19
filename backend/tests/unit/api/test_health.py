@@ -35,8 +35,8 @@ from farna.api.routes.health import (
     evaluate_readiness,
 )
 from farna.core.health_alerts import SEVERE_EVENT_LOOP_STALL_MS
-from farna.core.pipeline_engine.modulo_saver import CHECKPOINTER_MIGRATION_VERSION
 from farna.db.migration_guard import DivergenceCheckResult
+from farna.migration_gate.checkpointer import CHECKPOINTER_MIGRATION_VERSION
 from farna.settings import Settings, get_settings
 from farna.version import get_version
 
