@@ -1203,6 +1203,47 @@ def test_a_vue_script_open_tag_without_a_close_angle_fails_closed():
     assert _module.executable_change("<script // old", "<script // new", ".vue") is True
 
 
+def test_a_vue_script_open_tag_with_a_quoted_gt_keeps_markup_changes_executable():
+    """A ``>`` inside a quoted attribute does not end the ``<script>`` tag early."""
+    base = '<script title="x>/* old */">const value = 1</script>'
+    head = '<script title="x>/* new */">const value = 1</script>'
+    assert _module.executable_change(base, head, ".vue") is True
+    base = '<script title="x>// old">const value = 1</script>'
+    head = '<script title="x>// new">const value = 1</script>'
+    assert _module.executable_change(base, head, ".vue") is True
+
+
+def test_a_vue_script_open_tag_with_a_single_quoted_gt_keeps_markup_changes_executable():
+    """A single-quoted attribute value may contain ``>`` without ending the tag."""
+    base = "<script title='x>/* old */'>const value = 1</script>"
+    head = "<script title='x>/* new */'>const value = 1</script>"
+    assert _module.executable_change(base, head, ".vue") is True
+
+
+def test_a_vue_script_open_tag_with_an_unterminated_quote_fails_closed():
+    """An unclosed attribute quote fails closed even when marker text differs."""
+    base = '<script title="x>// old'
+    head = '<script title="x>// new'
+    assert _module.executable_change(base, head, ".vue") is True
+    base = '<script title="x>/* old */'
+    head = '<script title="x>/* new */'
+    assert _module.executable_change(base, head, ".vue") is True
+
+
+def test_a_vue_script_closing_tag_with_a_quoted_gt_keeps_markup_changes_executable():
+    """A ``>`` inside a quoted attribute does not end the closing tag early."""
+    base = '<script>const value = 1</script title="x>/* old */">'
+    head = '<script>const value = 1</script title="x>/* new */">'
+    assert _module.executable_change(base, head, ".vue") is True
+
+
+def test_a_vue_script_closing_tag_with_an_unterminated_quote_stays_executable():
+    """An unclosed quote on the closing tag keeps differing code executable."""
+    base = '<script>const value = 1</script title="x>'
+    head = '<script>const value = 2</script title="x>'
+    assert _module.executable_change(base, head, ".vue") is True
+
+
 def test_a_css_change_inside_a_content_string_is_executable():
     """A change inside a ``content`` string that looks like a CSS comment is real.
 

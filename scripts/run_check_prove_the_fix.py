@@ -276,12 +276,35 @@ def _is_script_open_at(source: str, index: int) -> bool:
     return _script_tag_boundary(source, index + len(_SCRIPT_OPEN))
 
 
+def _find_tag_end(source: str, start: int) -> int | None:
+    """Return the index of the ``>`` ending a tag, honouring quoted values.
+
+    Scans from *start* (just past the tag name) so a ``>`` inside a quoted
+    attribute value does not end the tag early. Returns ``None`` when the tag
+    has no closing ``>`` or ends with an unterminated quote, so the caller fails
+    closed instead of guessing where the markup ends.
+    """
+    index = start
+    quote: str | None = None
+    while index < len(source):
+        char = source[index]
+        if quote is not None:
+            if char == quote:
+                quote = None
+        elif char in "'\"":
+            quote = char
+        elif char == ">":
+            return index
+        index += 1
+    return None
+
+
 def _find_script_close(source: str, start: int) -> tuple[int, int] | None:
     """Locate the closing ``</script ...>`` tag at/after *start*.
 
     Returns ``(tag_start, index_after_gt)`` or ``None`` when no complete closing
     tag follows. The tag-name boundary keeps ``</script-editor>`` from closing a
-    script block.
+    script block, and the tag end honours quoted attribute values.
     """
     lowered = source.lower()
     cursor = start
@@ -291,8 +314,8 @@ def _find_script_close(source: str, start: int) -> tuple[int, int] | None:
             return None
         after_name = found + len(_SCRIPT_CLOSE)
         if _script_tag_boundary(lowered, after_name):
-            close_angle = source.find(">", after_name)
-            if close_angle == -1:
+            close_angle = _find_tag_end(source, after_name)
+            if close_angle is None:
                 return None
             return found, close_angle + 1
         cursor = found + 1
@@ -636,7 +659,9 @@ def _skip_html_comment(source: str, index: int) -> int:
 def _strip_vue_comments(source: str) -> str | None:
     """Remove Vue template comments and JavaScript comments in script blocks.
 
-    HTML comment markers inside quoted attributes are preserved. Script contents
+    HTML comment markers inside quoted attributes are preserved. Script tag
+    boundaries are scanned quote-aware, so a ``>`` inside a quoted attribute
+    value neither ends the opening tag nor the closing tag early. Script contents
     use the JavaScript lexer above, so URLs and strings containing ``//`` or
     ``/*`` remain executable data rather than being stripped. A script that
     cannot be scanned soundly returns ``None`` so the caller fails closed.
@@ -645,10 +670,9 @@ def _strip_vue_comments(source: str) -> str | None:
     index = 0
     while index < len(source):
         if _is_script_open_at(source, index):
-            end = source.find(">", index + len(_SCRIPT_OPEN))
-            if end == -1:
-                output.append(source[index:])
-                break
+            end = _find_tag_end(source, index + len(_SCRIPT_OPEN))
+            if end is None:
+                return None
             output.append(source[index : end + 1])
             next_index = _consume_script_block(source, end + 1, output)
             if next_index is None:
@@ -672,7 +696,8 @@ def _syntax_signature(source: str, suffix: str) -> str | None:
 
     ``.jsx`` and ``.tsx`` are deliberately unsupported: the JavaScript lexer is
     not JSX-aware, so JSX text containing comment markers would be stripped and
-    misread as comment-only. They stay fail-closed.
+    misread as comment-only. They stay fail-closed. ``.js`` and ``.ts`` are
+    assumed JSX-free; JSX must live in ``.jsx``/``.tsx`` components.
     """
     if suffix in {".js", ".ts"}:
         return _strip_javascript_comments(source)
