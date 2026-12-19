@@ -293,6 +293,12 @@ def test_raw_sql_splits_batched_statements_and_handles_empty_input() -> None:
     assert batched_bad[0].operation == "sql-contraction"
 
 
+def test_raw_sql_non_table_alter_fails_closed_as_unresolved() -> None:
+    violations = gate.classify_raw_sql(["ALTER DATABASE checkpoint_db SET timezone TO 'UTC';"])
+    assert violations[0].operation == "unresolved"
+    assert "not an ALTER TABLE" in violations[0].detail
+
+
 def test_raw_sql_index_without_target_fails_closed() -> None:
     violations = gate.classify_raw_sql(["CREATE INDEX ix_incomplete;"])
     assert violations[0].operation == "unresolved"
