@@ -260,6 +260,24 @@ jobs:
         with:
           persist-credentials: false
 
+      # FAR-3471: a reserved merge-train batch PR (machine-authored
+      # github-actions[bot] on a reserved merge-train- branch targeting main)
+      # is isolated from ordinary PR review automation. This runs after the
+      # shared checkout so every dispatch path shares the one guard.
+      - name: Skip reserved merge-train batch PRs (FAR-3471)
+        id: batch-pr-guard
+        if: steps.pr-details.outputs.ready == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ steps.pr-details.outputs.repo }}
+          PR_NUMBER: ${{ steps.pr-details.outputs.pr_number }}
+        shell: bash
+        run: |
+          python3 .github/scripts/batch_pr.py is-reserved-pr \
+            --repo "$REPO" \
+            --pr "$PR_NUMBER" \
+            --github-output "$GITHUB_OUTPUT"
+
       # Dedup: do not re-review a head SHA the reviewer already reviewed.
       # FAR-2111: this runs on EVERY automatic path. The early dispatch
       # (`workflow_run` on `in_progress`) reviews a head SHA within seconds of
@@ -278,7 +296,7 @@ jobs:
         # Expressed as a `workflow_dispatch` exclusion rather than an
         # allow-list: a future trigger must inherit dedup by default, because a
         # MISSING dedup doubles reviews while a redundant one only skips one.
-        if: github.event_name != 'workflow_dispatch' && steps.pr-details.outputs.ready == 'true'
+        if: github.event_name != 'workflow_dispatch' && steps.pr-details.outputs.ready == 'true' && steps.batch-pr-guard.outputs.reserved != 'true'
         env:
           GH_TOKEN: ${{ github.token }}
           PR_NUMBER: ${{ steps.pr-details.outputs.pr_number }}
@@ -307,7 +325,7 @@ jobs:
 
       - name: Same-repo author gate (FAR-264)
         id: author-gate
-        if: steps.pr-details.outputs.ready == 'true' && steps.dedup.outputs.skip != 'true'
+        if: steps.pr-details.outputs.ready == 'true' && steps.batch-pr-guard.outputs.reserved != 'true' && steps.dedup.outputs.skip != 'true'
         env:
           GH_TOKEN: ${{ github.token }}
           PR_NUMBER: ${{ steps.pr-details.outputs.pr_number }}
@@ -337,7 +355,7 @@ jobs:
 
       - name: Send webhook to Farna Control PR Review Agent
         id: webhook
-        if: steps.pr-details.outputs.ready == 'true' && steps.dedup.outputs.skip != 'true' && steps.author-gate.outputs.skipped != 'true'
+        if: steps.pr-details.outputs.ready == 'true' && steps.batch-pr-guard.outputs.reserved != 'true' && steps.dedup.outputs.skip != 'true' && steps.author-gate.outputs.skipped != 'true'
         env:
           DISPATCH_URL: ${{ secrets.FARNA_CONTROL_PR_REVIEW_WEBHOOK_URL }}
           DISPATCH_SECRET: ${{ secrets.FARNA_CONTROL_PR_REVIEW_WEBHOOK_SECRET }}

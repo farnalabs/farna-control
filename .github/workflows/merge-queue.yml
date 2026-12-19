@@ -580,7 +580,8 @@ jobs:
       # workflows-scoped PAT (FARNA_CONTROL_REVIEWBOT_TOKEN) below, not
       # GITHUB_TOKEN.
       contents: write
-      pull-requests: read
+      # FAR-3471: create the reserved temporary batch PR for the composed branch.
+      pull-requests: write
       # issues: read reads the admitted PRs' comments for recorded failure
       # fingerprints (the bounded revalidation guard). Read-only.
       issues: read
@@ -620,7 +621,9 @@ jobs:
         id: build
         env:
           GH_TOKEN: ${{ github.token }}
-          BRANCH: merge-train-${{ github.run_id }}
+          # FAR-3471: the temporary branch is derived from the durable batch id,
+          # so the batch state manifest, branch naming and batch PR match.
+          BRANCH: ${{ env.MERGE_BATCH_ID }}
         shell: bash
         run: |
           # set +e: capture the script's exit code so the state outputs are
@@ -658,7 +661,7 @@ jobs:
         if: steps.build.outputs.should_validate == 'true'
         shell: bash
         env:
-          BRANCH: merge-train-${{ github.run_id }}
+          BRANCH: ${{ env.MERGE_BATCH_ID }}
         run: |
           set -euo pipefail
           python3 .github/scripts/merge_train_fingerprint.py compute \
@@ -791,6 +794,29 @@ jobs:
             --branch-ref "${{ steps.build.outputs.branch_ref }}" \
             --attempt-key "run-${{ github.run_id }}-attempt-${{ github.run_attempt }}" \
             --train-state /tmp/train_state.json
+
+      # FAR-3471: open the reserved temporary batch PR for the composed branch.
+      # Creation is tied to the durable reservation: the batch must be active,
+      # the branch must be the manifest-derived batch branch and carry exactly
+      # one squash commit per reserved source. Re-runs reuse/adopt idempotently.
+      - name: Ensure the reserved batch PR exists
+        id: batch_pr
+        if: always() && steps.build.outputs.should_validate == 'true' && steps.fingerprint_guard.outputs.blocked != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 .github/scripts/batch_pr.py ensure \
+            --state /tmp/train_batch_state.json \
+            --ref-file /tmp/train_batch_state.ref \
+            --repo-root . \
+            --remote origin \
+            --state-branch merge-train-state \
+            --batch-id "$MERGE_BATCH_ID" \
+            --branch-ref "${{ steps.build.outputs.branch_ref }}" \
+            --repo "${{ github.repository }}" \
+            --github-output "$GITHUB_OUTPUT"
 
   validate:
     name: "Merge train: validate"
@@ -2302,6 +2328,30 @@ jobs:
           else
             echo "::warning::Merged PR(s) ($MERGED_PRS) landed without a verified tree outcome; leaving batch $MERGE_BATCH_ID reserved for reconciliation (fail closed)."
           fi
+
+      # FAR-3471: clean up the temporary batch PR and branch. Idempotent on a
+      # landed or confirmed-aborted batch; unknown/active/partial state fails
+      # closed without deleting anything. No merge happens here (FAR-3472 owns
+      # final promotion).
+      - name: Clean up the temporary batch PR and branch
+        id: batch_pr_cleanup
+        if: always() && needs.admit.outputs.admitted != '' && needs.admit.outputs.admitted != '0'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          # Merge-stage cleanup entry point (ensure ran once in the build job).
+          BATCH_PR_SCRIPT: .github/scripts/batch_pr.py
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 "$BATCH_PR_SCRIPT" cleanup \
+            --state /tmp/batch_state.json \
+            --ref-file /tmp/batch_state.ref \
+            --repo-root . \
+            --remote origin \
+            --state-branch merge-train-state \
+            --batch-id "$MERGE_BATCH_ID" \
+            --repo "${{ github.repository }}" \
+            --github-output "$GITHUB_OUTPUT"
 
       - name: Close Linear tickets for merged PRs
         if: success() && needs.build.result == 'success' && needs.validate.result == 'success' && steps.toctou.outputs.aborted != 'true'

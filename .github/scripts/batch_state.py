@@ -88,10 +88,16 @@ GIT_TIMEOUT_SECONDS = 120
 STATE_BRANCH_FILE = "batch_state.json"
 
 #: Head-branch prefix reserved for batch automation branches (merge-queue.yml
-#: names its temporary train branch ``merge-train-<run_id>``).
+#: names its temporary train branch from the batch identity).
 BATCH_BRANCH_PREFIX = "merge-train-"
 #: Label identifying a PR that is itself a batch artefact, never a source.
 BATCH_ARTEFACT_LABEL = "merge-train-artefact"
+#: The dedicated single-writer branch storing the durable manifest.
+STATE_BRANCH_NAME = "merge-train-state"
+#: The machine-controlled GitHub identity that authors reserved batch PRs.
+#: A human or PAT-authored PR cannot carry this login, so workflows verifying
+#: it are checking an identity that cannot be edited on the PR.
+BATCH_PR_AUTHOR_LOGIN = "github-actions[bot]"
 
 BATCH_ACTIVE = "active"
 BATCH_UNCERTAIN = "uncertain"
@@ -210,6 +216,102 @@ def _validate_batch_id(value: object, field: str = "batch_id") -> str:
     if not isinstance(value, str) or not _BATCH_ID_RE.match(value):
         raise ManifestInvalidError(f"{field} must match {_BATCH_ID_RE.pattern}")
     return value
+
+
+def batch_branch_name(batch_id: str) -> str:
+    """Return the deterministic temporary branch name for a reserved batch.
+
+    The branch lives in the reserved ``merge-train-`` namespace and embeds the
+    batch id, so a batch's branch and its durable manifest entry can be matched
+    mechanically rather than trusting an editable PR label.
+    """
+    _validate_batch_id(batch_id)
+    branch = batch_id if batch_id.startswith(BATCH_BRANCH_PREFIX) else f"{BATCH_BRANCH_PREFIX}{batch_id}"
+    if branch == STATE_BRANCH_NAME:
+        raise BatchStateError(f"batch id {batch_id!r} maps onto the reserved state branch {STATE_BRANCH_NAME!r}")
+    if not _BRANCH_RE.match(branch) or ".." in branch or branch.startswith("-"):
+        raise BatchStateError(f"batch id {batch_id!r} does not yield a valid batch branch name {branch!r}")
+    return branch
+
+
+def is_batch_branch_name(branch_ref: object) -> bool:
+    """True when ``branch_ref`` is a valid reserved batch branch name."""
+    if not isinstance(branch_ref, str):
+        return False
+    if not branch_ref.startswith(BATCH_BRANCH_PREFIX) or branch_ref == STATE_BRANCH_NAME:
+        return False
+    suffix = branch_ref[len(BATCH_BRANCH_PREFIX) :]
+    if not suffix:
+        return False
+    try:
+        return batch_branch_name(suffix) == branch_ref
+    except BatchStateError:
+        return False
+
+
+def reserved_batch_identity_problem(
+    *,
+    author_login: object,
+    head_ref: object,
+    base_ref: object = "main",
+) -> str | None:
+    """Return why a machine-controlled PR identity is NOT a reserved batch PR.
+
+    ``None`` means the PR carries the unforgeable machine identity (the GitHub
+    Actions bot login) on a reserved batch branch targeting ``main``. An
+    editable label can never satisfy this check on its own.
+    """
+    if not isinstance(author_login, str) or author_login != BATCH_PR_AUTHOR_LOGIN:
+        return f"PR author {author_login!r} is not the machine identity {BATCH_PR_AUTHOR_LOGIN!r}"
+    if not isinstance(base_ref, str) or base_ref != "main":
+        return f"batch PR base ref is {base_ref!r}, not 'main'"
+    if not is_batch_branch_name(head_ref):
+        return f"batch PR head ref {head_ref!r} is not a reserved batch branch name"
+    return None
+
+
+def batch_artefact_problem(
+    manifest: Mapping[str, Any],
+    *,
+    number: object,
+    head_sha: object,
+    head_ref: object,
+    author_login: object,
+    base_ref: object = "main",
+) -> str | None:
+    """Return why a PR is NOT a verified reserved batch PR, or None when it is.
+
+    Verification requires ALL of: the machine-controlled author identity, the
+    reserved branch namespace on ``main``, and a durable manifest artefact whose
+    recorded ``batch_id``, derived branch name and recorded head SHA match this
+    exact PR revision. Partial or inconsistent state fails closed.
+    """
+    state = validate_manifest(dict(manifest))
+    identity_problem = reserved_batch_identity_problem(author_login=author_login, head_ref=head_ref, base_ref=base_ref)
+    if identity_problem is not None:
+        return identity_problem
+    try:
+        pr_number = _validate_pr_number(number, "number")
+    except ManifestInvalidError as exc:
+        return str(exc)
+    try:
+        sha = _require_sha(head_sha, "head_sha")
+    except ManifestInvalidError as exc:
+        return str(exc)
+    if not isinstance(head_ref, str):
+        return f"batch PR head ref {head_ref!r} is not a reserved batch branch name"
+    artefact = state["artefacts"].get(str(pr_number))
+    if artefact is None:
+        return f"PR #{pr_number} is not recorded in the durable batch manifest"
+    batch_id = artefact["batch_id"]
+    if batch_id is None:
+        return f"batch artefact PR #{pr_number} carries no batch_id in the durable manifest"
+    expected_branch = batch_branch_name(batch_id)
+    if head_ref != expected_branch:
+        return f"batch PR head ref {head_ref!r} does not match batch {batch_id!r} branch {expected_branch!r}"
+    if artefact["head_sha"] is None or artefact["head_sha"] != sha:
+        return f"batch PR head {sha} does not match the durable manifest head {artefact['head_sha']!r}"
+    return None
 
 
 def _validate_pr_number(value: object, field: str) -> int:
@@ -1378,6 +1480,71 @@ def _push_if_changed(
     )
     write_state_ref(ref_path, new_ref)
     return new_ref
+
+
+def load_or_fetch_state(
+    state_path: str | Path,
+    ref_path: str | Path,
+    *,
+    repo_root: str | Path,
+    remote: str = "origin",
+    branch: str = STATE_BRANCH_NAME,
+    path_in_branch: str = STATE_BRANCH_FILE,
+) -> tuple[dict[str, Any], str]:
+    """Return the local durable state + state-branch ref, fetching when absent."""
+    return _ensure_state_local(
+        state_path,
+        ref_path,
+        repo_root=Path(repo_root).resolve(),
+        remote=remote,
+        branch=branch,
+        path_in_branch=path_in_branch,
+    )
+
+
+def apply_state_transition(
+    state_path: str | Path,
+    ref_path: str | Path,
+    *,
+    repo_root: str | Path,
+    remote: str = "origin",
+    branch: str = STATE_BRANCH_NAME,
+    path_in_branch: str = STATE_BRANCH_FILE,
+    operation: Callable[[dict[str, Any]], dict[str, Any]],
+    message: str,
+) -> tuple[dict[str, Any], dict[str, Any], str]:
+    """Apply one transition under the file lock and push it with a lease.
+
+    Mirrors the CLI's simple-transition path: fetch local state, validate under
+    the lock, persist and push only when ``operation`` reports a change.
+    Returns ``(manifest, result, state_ref)``.
+    """
+    root = Path(repo_root).resolve()
+    manifest, ref = _ensure_state_local(
+        state_path,
+        ref_path,
+        repo_root=root,
+        remote=remote,
+        branch=branch,
+        path_in_branch=path_in_branch,
+    )
+    with FileLock(_lock_path_for(state_path)):
+        manifest = load_manifest(state_path)
+        result = operation(manifest)
+        new_ref = ref
+        if result.get("changed"):
+            save_manifest(state_path, manifest)
+            new_ref = write_state_to_git(
+                root,
+                remote=remote,
+                branch=branch,
+                path_in_branch=path_in_branch,
+                manifest=manifest,
+                expected_ref=ref,
+                message=message,
+            )
+            write_state_ref(ref_path, new_ref)
+    return manifest, result, new_ref
 
 
 # ---------------------------------------------------------------------------
