@@ -1,0 +1,185 @@
+"""SCIM 2.0 request validation against the resource schema registry.
+
+FastAPI's request models parse the wire types; this module enforces the
+protocol rules the registry describes, so validation never depends on a
+private per-resource list:
+
+* RFC 7643 section 3 requires a resource's ``schemas`` attribute to name the
+  resource's core schema, optionally accompanied by the extension schemas
+  declared for that resource type. A missing, wrong-resource or unknown schema
+  URN is ``400 invalidValue``.
+* RFC 7643 section 4 marks required attributes (``userName`` for a User,
+  ``displayName`` for a Group). A required attribute that is absent or blank is
+  ``400 invalidValue`` even when the request model would have coerced it. A
+  required sub-attribute of a multi-valued complex attribute
+  (``members.value``) is enforced for every entry, and attribute names match
+  case-insensitively (RFC 7643 section 2.1).
+* RFC 7644 sections 3.3 and 3.5.1 allow a client to send all attributes on
+  create and replace regardless of mutability, and require a readOnly value to
+  be ignored. An unknown or unimplemented non-readOnly attribute is ignored
+  rather than turning into a server error. PATCH keeps its ``400 mutability``
+  rejection in the PATCH engine.
+* A PATCH request's ``schemas`` attribute must name the PatchOp protocol schema.
+
+Every refusal is the RFC 7644 error envelope on the SCIM surface - never
+FastAPI's 422 body.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Mapping, Sequence
+from typing import Any
+
+from fastapi import HTTPException, status
+
+from farna.api.scim.errors import (
+    SCIM_TYPE_INVALID_VALUE,
+    scim_error_body,
+)
+from farna.scim.schema import (
+    PATCH_OP_SCHEMA_URN,
+    READ_ONLY,
+    SCHEMAS,
+    ScimAttribute,
+    ScimSchema,
+)
+
+
+def _validation_error(detail: str, scim_type: str) -> HTTPException:
+    """Build a 400 SCIM error exception carrying the RFC 7644 keyword."""
+    return HTTPException(
+        status_code=status.HTTP_400_BAD_REQUEST,
+        detail=scim_error_body(status.HTTP_400_BAD_REQUEST, detail, scim_type),
+    )
+
+
+def validate_resource_request(schema: ScimSchema, payload: Mapping[str, Any]) -> None:
+    """Validate a SCIM create/replace payload against *schema*."""
+    validate_resource_schemas(payload.get("schemas"), schema)
+    validate_required_attributes(schema, payload)
+
+
+def validate_resource_schemas(schemas: object, resource_schema: ScimSchema) -> None:
+    """Validate the ``schemas`` array names *resource_schema* (and allowed extensions)."""
+    allowed = {resource_schema.urn.lower()}
+    for candidate in SCHEMAS:
+        if candidate.extension and candidate.schema_extension_for == resource_schema.resource_type:
+            allowed.add(candidate.urn.lower())
+    _validate_schema_entries(
+        schemas,
+        required_urn=resource_schema.urn,
+        allowed_urns=allowed,
+        resource_label=f"{resource_schema.resource_type} resource",
+    )
+
+
+def validate_patch_schemas(schemas: object) -> None:
+    """Validate a PATCH request's ``schemas`` array names the PatchOp schema."""
+    _validate_schema_entries(
+        schemas,
+        required_urn=PATCH_OP_SCHEMA_URN,
+        allowed_urns={PATCH_OP_SCHEMA_URN.lower()},
+        resource_label="PatchOp request",
+    )
+
+
+def _validate_schema_entries(
+    schemas: object,
+    *,
+    required_urn: str,
+    allowed_urns: set[str],
+    resource_label: str,
+) -> None:
+    entries = _schema_entries(schemas)
+    normalized = {entry.lower() for entry in entries}
+    for urn in entries:
+        if urn.lower() not in allowed_urns:
+            raise _validation_error(
+                f"Schema '{urn}' is not valid for a {resource_label}",
+                SCIM_TYPE_INVALID_VALUE,
+            )
+    if required_urn.lower() not in normalized:
+        raise _validation_error(
+            f"The schemas attribute must include '{required_urn}'",
+            SCIM_TYPE_INVALID_VALUE,
+        )
+
+
+def _schema_entries(schemas: object) -> list[str]:
+    if not isinstance(schemas, Sequence) or isinstance(schemas, (str, bytes, bytearray)):
+        raise _validation_error(
+            "The schemas attribute must be an array of schema URIs",
+            SCIM_TYPE_INVALID_VALUE,
+        )
+    entries: list[str] = []
+    for entry in schemas:
+        if not isinstance(entry, str):
+            raise _validation_error(
+                "The schemas attribute must contain schema URI strings",
+                SCIM_TYPE_INVALID_VALUE,
+            )
+        entries.append(entry)
+    return entries
+
+
+def validate_required_attributes(schema: ScimSchema, payload: Mapping[str, Any]) -> None:
+    """Reject a missing or blank client-supplied required attribute.
+
+    Only attributes the client writes are checked: a common attribute (``id``)
+    or a readOnly attribute is server-assigned, so it is not a client-required
+    input even where the registry marks it ``required``. Attribute and
+    sub-attribute names are matched case-insensitively (RFC 7643 section 2.1),
+    and a required sub-attribute of a multi-valued complex attribute
+    (``members.value``) is checked on every entry.
+    """
+    _validate_required_attributes(schema.attributes, payload, prefix="")
+
+
+def _validate_required_attributes(
+    attributes: Sequence[ScimAttribute],
+    payload: Mapping[str, Any],
+    *,
+    prefix: str,
+) -> None:
+    for attribute in attributes:
+        if not _is_client_supplied(attribute):
+            continue
+        path = f"{prefix}{attribute.name}"
+        value = find_attribute_value(payload, attribute.name)
+        if attribute.required and _is_blank(value):
+            raise _validation_error(f"Attribute '{path}' is required", SCIM_TYPE_INVALID_VALUE)
+        _validate_sub_attributes(attribute, value, path)
+
+
+def _is_client_supplied(attribute: ScimAttribute) -> bool:
+    return not attribute.common and attribute.mutability != READ_ONLY
+
+
+def _validate_sub_attributes(attribute: ScimAttribute, value: Any, path: str) -> None:
+    if value is None or not attribute.sub_attributes:
+        return
+    entries = value if isinstance(value, list) else [value]
+    for entry in entries:
+        if isinstance(entry, Mapping):
+            _validate_required_attributes(attribute.sub_attributes, entry, prefix=f"{path}.")
+
+
+def find_attribute_value(payload: Mapping[str, Any], name: str) -> Any:
+    """Return *name*'s value from *payload*, matching names case-insensitively.
+
+    A request model that keeps undeclared attributes dumps both the canonical
+    ``None`` field and the client's differently-cased extra, so the first
+    non-None match wins.
+    """
+    lowered = name.lower()
+    found: Any = None
+    for raw_name, raw_value in payload.items():
+        if isinstance(raw_name, str) and raw_name.lower() == lowered:
+            if raw_value is not None:
+                return raw_value
+            found = raw_value
+    return found
+
+
+def _is_blank(value: Any) -> bool:
+    return value is None or (isinstance(value, str) and not value.strip())

@@ -151,7 +151,9 @@ __all__ = [
     "snapshot_dir_lock",
     "sweep_upgrade_caches",
     "take_upgrade_snapshot",
+    "update_upgrade_marker",
     "verify_dump_complete",
+    "verify_existing_snapshot_stopped",
     "write_upgrade_marker",
 ]
 
@@ -1416,6 +1418,16 @@ def main(argv: list[str] | None = None) -> int:
 
 UPGRADE_MARKER_FILENAME = "upgrade.json"
 UPGRADE_MARKER_SCHEMA_VERSION = 1
+UPGRADE_MARKER_INTENT = "intent"
+UPGRADE_MARKER_COMMITTED = "committed"
+UPGRADE_MARKER_FALLBACK = "fallback"
+UPGRADE_MARKER_ACKNOWLEDGED = "acknowledged"
+#: Capability sentinel a release ships once it enforces the upgrade-marker gate
+#: (and consumes the one-shot fallback token). The boot gate refuses to fall
+#: back to a previous release that lacks this marker, because that release
+#: cannot enforce the one-shot refusal or provide `acknowledge-upgrade-failure`.
+UPGRADE_MARKER_GATE_CAPABILITY = "farna-upgrade-marker-gate-v1"
+_UPGRADE_MARKER_STATES = frozenset({UPGRADE_MARKER_INTENT, UPGRADE_MARKER_COMMITTED, UPGRADE_MARKER_FALLBACK, UPGRADE_MARKER_ACKNOWLEDGED})
 _RETAINED_VERSIONS = 2
 _CACHE_PREFIXES = (".staging-", ".downloads-", ".current.new.", ".mxc.staging.", ".mxc.previous.")
 _MXC_DIRNAME = "mxc"
@@ -1494,17 +1506,34 @@ def _validate_version_segment(version_text: str) -> str:
 
 
 def _write_private_json(path: Path, payload: dict[str, Any]) -> None:
-    """0600-creation JSON write, fsynced before close.
+    """0600-creation crash-atomic JSON write (temp + fsync + os.replace).
 
     The fsync closes the crash window: an upgrade.json marker written just
     before a power loss must be on disk when the next boot reads it (the
-    FAR-674 degraded-window seam keys off exactly this file).
+    FAR-674 degraded-window seam keys off exactly this file). The marker is
+    written to a sibling temp file and atomically renamed over the target, so
+    the new intent/committed/fallback transitions can never leave a truncated
+    or unparseable marker behind. On POSIX the parent directory is fsynced
+    after the rename so the new directory entry itself survives power loss
+    (the same guarded directory fsync as :func:`farna.launcher.state.save_state`).
     """
-    fd = os.open(str(path), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, _PRIVATE_MODE)
-    with os.fdopen(fd, "w", encoding="utf-8") as handle:
-        json.dump(payload, handle, indent=2, sort_keys=True)
-        handle.flush()
-        os.fsync(handle.fileno())
+    tmp_fd, tmp_name = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
+    try:
+        with os.fdopen(tmp_fd, "w", encoding="utf-8") as handle:
+            json.dump(payload, handle, indent=2, sort_keys=True)
+            handle.flush()
+            os.fsync(handle.fileno())
+        Path(tmp_name).replace(path)
+        if os.name == "posix":
+            dir_fd = os.open(str(path.parent), os.O_RDONLY)
+            try:
+                os.fsync(dir_fd)
+            finally:
+                os.close(dir_fd)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            Path(tmp_name).unlink()
+        raise
 
 
 def _sha256_file(path: Path) -> str:
@@ -1547,23 +1576,97 @@ def write_upgrade_marker(
     version: str,
     pre_upgrade_snapshot: Path | None,
     upgraded_at: float,
+    state: str = UPGRADE_MARKER_INTENT,
+    fallback_used: bool = False,
+    fallback_boot_consumed: bool = False,
+    install_root: Path | None = None,
 ) -> Path:
-    """Write upgrade.json BEFORE the new bundle boots (FAR-674 seam writer).
+    """Write the durable upgrade state marker before or after the boot gate.
 
-    The entry's degraded-context provider opens this marker when a degrade
-    lands within ``policy.UPGRADE_DEGRADED_WINDOW_SECONDS`` of
-    ``upgraded_at`` - recorded at the marker write, before any boot.
+    The intent marker is fsynced before the stack is stopped. A healthy boot
+    changes it to ``committed``; an uncommitted native boot changes it to
+    ``fallback`` exactly once. This file is the hand-off to both systemd and
+    orchestrators, so a missing or incomplete transition fails closed.
     """
+    if state not in _UPGRADE_MARKER_STATES:
+        raise UpgradeError(f"invalid upgrade marker state: {state!r}")
     marker_path = data_dir / UPGRADE_MARKER_FILENAME
     payload = {
         "schema_version": UPGRADE_MARKER_SCHEMA_VERSION,
+        "state": state,
         "upgraded_at": upgraded_at,
         "previous_version": previous_version,
         "target_version": version,
         "pre_upgrade_snapshot": str(pre_upgrade_snapshot) if pre_upgrade_snapshot is not None else None,
+        "fallback_used": fallback_used,
+        "fallback_boot_consumed": fallback_boot_consumed,
+        "install_root": str(install_root) if install_root is not None else None,
     }
     _write_private_json(marker_path, payload)
     return marker_path
+
+
+def update_upgrade_marker(
+    data_dir: Path,
+    *,
+    state: str,
+    fallback_used: bool | None = None,
+    fallback_boot_consumed: bool | None = None,
+) -> Path:
+    """Update an existing marker without losing its recovery provenance."""
+    if state not in _UPGRADE_MARKER_STATES:
+        raise UpgradeError(f"invalid upgrade marker state: {state!r}")
+    marker_path = data_dir / UPGRADE_MARKER_FILENAME
+    from farna.launcher.supervisor import read_upgrade_marker
+
+    marker = read_upgrade_marker(marker_path)
+    if marker is None:
+        raise UpgradeError(f"cannot update missing upgrade marker: {marker_path}")
+    marker["state"] = state
+    if fallback_used is not None:
+        marker["fallback_used"] = fallback_used
+    if fallback_boot_consumed is not None:
+        marker["fallback_boot_consumed"] = fallback_boot_consumed
+    _write_private_json(marker_path, marker)
+    return marker_path
+
+
+def _upgrade_marker_recovery_resolved(state: object, fallback_used: object) -> bool:
+    """Single-source predicate: has the marker's recovery been resolved?
+
+    Resolved means the operator acknowledged the failure (``acknowledged``) or
+    the upgrade committed cleanly (``committed`` with ``fallback_used`` False).
+    ``committed`` combined with ``fallback_used=True`` is inconsistent and is
+    deliberately NOT resolved, so both the boot gate and the upgrade guard
+    fail closed on it.
+    """
+    if state == UPGRADE_MARKER_ACKNOWLEDGED:
+        return True
+    return state == UPGRADE_MARKER_COMMITTED and fallback_used is False
+
+
+def acknowledge_upgrade_failure(data_dir: Path) -> Path:
+    """Explicitly clear the one-shot fallback refusal after operator review."""
+    return update_upgrade_marker(data_dir, state=UPGRADE_MARKER_ACKNOWLEDGED)
+
+
+def _refuse_upgrade_after_unacknowledged_failure(data_dir: Path) -> None:
+    """Refuse a further upgrade until a prior failed upgrade is acknowledged (D2)."""
+    from farna.launcher.supervisor import read_upgrade_marker
+
+    marker_path = data_dir / UPGRADE_MARKER_FILENAME
+    marker = read_upgrade_marker(marker_path)
+    if marker is None:
+        if marker_path.is_file():
+            raise UpgradeError(f"Refusing upgrade: upgrade recovery marker {marker_path} is unreadable or not a JSON object; repair or remove the corrupt marker after review")
+        return
+    if "state" not in marker and "fallback_used" not in marker:
+        return
+    state = marker.get("state")
+    fallback_used = marker.get("fallback_used", False)
+    if _upgrade_marker_recovery_resolved(state, fallback_used):
+        return
+    raise UpgradeError(f"Refusing upgrade: the previous upgrade left {marker_path} in state {state!r} (fallback_used={fallback_used!r}); acknowledge the failed upgrade after review before upgrading again: farna-control acknowledge-upgrade-failure")
 
 
 def restore_guidance(
@@ -2266,12 +2369,15 @@ def _bundled_boot_argv(install_root: Path, data_dir: Path) -> list[str]:
     console hook as a FOREGROUND child; the launcher's lifespan migrations
     run as part of that boot (ADR 031 Decision 2 - SAQ spawns only after
     migration-head readiness), so no separate migration exec exists. The
-    /healthz gate (run_boot) decides healthy.
+    /healthz gate (run_boot) decides healthy. ``--upgrade-boot`` marks this
+    child as the upgrade's in-flight target-release boot, so the start gate
+    lets it run to the health gate instead of treating the intent marker as
+    an uncommitted swap and falling back.
     """
     launcher = install_root / "current" / _LAUNCHER_NAME
     if not launcher.is_file():
         raise UpgradeError(f"the NEW bundle carries no launcher hook ({launcher}) - refusing to boot (the FAR-671 bundle layout is in place, but the launcher hook is absent)")
-    return [str(launcher), "start", "--data-dir", str(data_dir)]
+    return [str(launcher), "start", "--data-dir", str(data_dir), "--upgrade-boot"]
 
 
 def _spawn_boot(boot_argv: list[str]) -> tuple[subprocess.Popen[bytes], IO[bytes]]:
@@ -3076,6 +3182,114 @@ def _bundle_alembic_heads(bundle_dir: Path) -> set[str]:
         return set()
 
 
+# Possessive quantifiers keep the COPY-header check a single linear pass: the
+# previous ``\s*...(?:\([^)]*\))?\s+`` let two whitespace runs compete over the
+# same space run and backtrack super-linearly on a long non-matching line
+# (S8786). Every quantified run here ends on a character its next token cannot
+# consume, so giving characters back is never needed.
+_ALEMBIC_COPY_RE = re.compile(r'^COPY\s++(?:"?[\w$]++"?\.)?"?alembic_version"?(?:\s*+\([^)]*+\))?\s++FROM\s++stdin;\s*+$')
+_ALEMBIC_INSERT_RE = re.compile(r'^INSERT\s+INTO\s+(?:"?[A-Za-z_][\w$]*"?\.)?"?alembic_version"?\b')
+_SQL_STRING_RE = re.compile(r"'((?:[^']|'')*)'")
+
+
+def _snapshot_dump_path(directory: Path) -> Path | None:
+    """The snapshot's SQL dump path as recorded in its manifest."""
+    try:
+        manifest = json.loads((directory / SNAPSHOT_MANIFEST_NAME).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    dump_name = manifest.get("dump_name") if isinstance(manifest, dict) else None
+    if not isinstance(dump_name, str) or not dump_name or Path(dump_name).name != dump_name:
+        return None
+    return directory / dump_name
+
+
+def _insert_revisions(line: str) -> set[str]:
+    """The ``alembic_version`` values carried by a SQL INSERT line."""
+    return {quoted.replace("''", "'") for quoted in _SQL_STRING_RE.findall(line)}
+
+
+def _read_dump_schema_state(dump_path: Path) -> tuple[set[str], bool]:
+    """Collect revisions from a dump; report whether a COPY block was unterminated."""
+    revisions: set[str] = set()
+    in_copy = False
+    with dump_path.open("r", encoding="utf-8", errors="replace") as handle:
+        for raw_line in handle:
+            line = raw_line.rstrip("\r\n")
+            if in_copy:
+                if line == "\\.":
+                    in_copy = False
+                    continue
+                value = line.strip()
+                if value:
+                    revisions.add(value)
+                continue
+            if _ALEMBIC_COPY_RE.match(line.strip()):
+                in_copy = True
+            elif _ALEMBIC_INSERT_RE.match(line.strip()):
+                revisions.update(_insert_revisions(line))
+    return revisions, in_copy
+
+
+def _dump_schema_state(directory: Path) -> list[str]:
+    """The ``alembic_version`` revisions captured in a snapshot's own dump.
+
+    Reads the snapshot's plain SQL dump (never the live database): a COPY
+    block (pg_dump's default) or INSERT statements. Returns sorted distinct
+    revision ids, ``[]`` when the dump carries no ``alembic_version`` rows, and
+    ``["unknown"]`` when the dump cannot be read or its COPY block is unterminated
+    so callers fail closed instead of guessing.
+    """
+    dump_path = _snapshot_dump_path(directory)
+    if dump_path is None:
+        return ["unknown"]
+    try:
+        revisions, unterminated = _read_dump_schema_state(dump_path)
+    except OSError:
+        return ["unknown"]
+    if unterminated:
+        return ["unknown"]
+    return sorted(revisions)
+
+
+def verify_existing_snapshot_stopped(data_dir: Path) -> Path:
+    """The installer ``--skip-backup`` check when the bundled stack is STOPPED.
+
+    ``--skip-backup`` skips the DUMP, not the recovery point. The installer
+    runs that path after the operator stopped the stack (a stopped stack
+    cannot be dumped), so :func:`live_database_revisions` cannot reach the
+    database. An INTACT snapshot must satisfy both schema checks: its recorded
+    revisions must agree with the ``alembic_version`` rows contained in its own
+    dump AND with the incumbent bundle's own migration-tree head(s). The latter
+    rejects a stale-but-self-consistent snapshot retained from an older
+    release. Unknown or unreadable state on any side is refused, never guessed.
+    """
+    current_heads = _alembic_heads()
+    for entry in _snapshot_dirs(data_dir):
+        if not snapshot_is_intact(entry):
+            continue
+        recorded = _recorded_heads(entry)
+        dumped = _dump_schema_state(entry)
+        if _records_schema_state(recorded, dumped) and _records_schema_state(recorded, current_heads):
+            _log.info("upgrade.skip_backup_snapshot_found dir=%s stopped_stack=true", entry)
+            return entry
+        _log.info(
+            "upgrade.skip_backup_snapshot_stale dir=%s recorded=%s dump=%s incumbent=%s stopped_stack=true",
+            entry,
+            ",".join(recorded),
+            ",".join(dumped),
+            ",".join(current_heads),
+        )
+    raise UpgradeError(
+        f"Refusing --skip-backup: no verified pre-upgrade snapshot of the CURRENT schema exists under {data_dir} "
+        "(the bundled stack is stopped, so the snapshot's recorded schema is checked against the alembic_version "
+        "rows in its own dump AND against the incumbent bundle's migration head(s)). --skip-backup skips the DUMP, "
+        "not the recovery point: an intact snapshot that records a DIFFERENT schema state cannot restore this "
+        "database. Run the upgrade once with the stack live so a snapshot of the current state is taken, then "
+        "re-run with --skip-backup only if the first pass stopped before the swap."
+    )
+
+
 def _require_existing_snapshot(data_dir: Path, *, current_heads: list[str] | None = None) -> Path:
     """A ``--skip-backup`` run must have a VERIFIED snapshot OF THE CURRENT SCHEMA.
 
@@ -3221,7 +3435,9 @@ def perform_upgrade(
 
     Stage order (destructive last):
 
-    1. Fetch the target bundle (or point --from-file at a local tarball);
+    1. Refuse an upgrade while the previous upgrade marker is unacknowledged
+       (intent/fallback), so a failed native fallback cannot be overwritten.
+       Fetch the target bundle (or point --from-file at a local tarball);
        SIGNATURE-verify the release manifest (current+next trust store);
        verify the tarball sha256 against it BEFORE extraction.
     2. Pre-flight refusals BEFORE the swap: PG major vs PG_VERSION (hard,
@@ -3256,6 +3472,7 @@ def perform_upgrade(
     if target_version is not None:
         target_version = _validate_version_segment(_strip_bundle_prefix(target_version))
     assert_upgrade_platform()
+    _refuse_upgrade_after_unacknowledged_failure(data_dir)
     reserve_target = _resolve_current_target(install_root)
     previous_version = reserve_target.name
     scrub_os_environment()
@@ -3288,6 +3505,17 @@ def perform_upgrade(
         )
 
         # -- The DESTRUCTIVE phase (stages 4-8) ---------------------------
+        # Intent is durable before the stop so a crash cannot make current look
+        # authoritative on the next boot.
+        marker_path = write_upgrade_marker(
+            data_dir,
+            previous_version=previous_version,
+            version=version,
+            pre_upgrade_snapshot=snapshot_dir,
+            upgraded_at=now(),
+            install_root=install_root,
+        )
+        _log.info("upgrade.marker_intent_written path=%s state=%s", marker_path, UPGRADE_MARKER_INTENT)
         stop_running_stack(data_dir)
         try:
             no_live_process_inside(reserve_target)
@@ -3313,14 +3541,7 @@ def perform_upgrade(
         except UpgradeError:
             _restart_unit_best_effort(why="post-stop abort: restoring the stopped service")
             raise
-        marker_path = write_upgrade_marker(
-            data_dir,
-            previous_version=previous_version,
-            version=version,
-            pre_upgrade_snapshot=snapshot_dir,
-            upgraded_at=now(),
-        )
-        _log.info("upgrade.marker_written path=%s", marker_path)
+        _log.info("upgrade.marker_written path=%s state=%s", marker_path, UPGRADE_MARKER_INTENT)
         boot_runner = boot or run_boot
         prior_link_target = prior_dir.name if prior_dir is not None else None
         try:
@@ -3336,6 +3557,8 @@ def perform_upgrade(
                     prior_link_target=prior_link_target,
                 )
             ) from exc
+        update_upgrade_marker(data_dir, state=UPGRADE_MARKER_COMMITTED, fallback_used=False)
+        _log.info("upgrade.marker_committed path=%s state=%s", marker_path, UPGRADE_MARKER_COMMITTED)
         _restart_unit_best_effort(why="healthy post-upgrade boot gate passed: restoring the service")
         pruned = prune_versions(install_root, current_target=reserve_target)
         pruned += sweep_upgrade_caches(install_root)
