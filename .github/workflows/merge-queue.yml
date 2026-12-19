@@ -116,6 +116,8 @@ env:
   # lives in exactly one place.
   MERGE_BOT_GIT_NAME: modulo-merge-bot
   MERGE_BOT_GIT_EMAIL: bot@farna.dev
+  # Stable per-run batch identity for the durable batch manifest (FAR-3470).
+  MERGE_BATCH_ID: merge-train-${{ github.run_id }}-${{ github.run_attempt }}
 
 
 permissions:
@@ -185,11 +187,23 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      # FAR-3470: read the durable batch manifest so reserved sources, landed
+      # revisions and batch-artefact PRs cannot launch a train.
+      - name: Fetch the durable batch state
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 .github/scripts/batch_state.py fetch \
+            --state /tmp/batch_state.json \
+            --ref-file /tmp/batch_state.ref \
+            --repo-root .
       - name: Decide whether any open PR is eligible for the merge train
         id: check
         env:
           GH_TOKEN: ${{ github.token }}
           GITHUB_REPOSITORY: ${{ github.repository }}
+          # FAR-3470: exclude reserved, landed-revision and batch-artefact PRs.
+          BATCH_STATE_PATH: /tmp/batch_state.json
           # FAR-3024: a nomination forces the train to run so admission decides,
           # even if this cheap auto-check finds nothing.
           NOMINATED_PRS: ${{ github.event.inputs.nominated_prs || github.event.client_payload.nominated_prs }}
@@ -427,7 +441,8 @@ jobs:
     runs-on: ubicloud-standard-2
     timeout-minutes: 15
     permissions:
-      contents: read
+      # contents: write updates the durable batch-state branch under the lock.
+      contents: write
       # pull-requests: write posts the nominated-override audit comment when a
       # nomination admits a held/hotfix PR (FAR-3032). Admission never merges or
       # labels; the comment is the durable record of the override.
@@ -443,6 +458,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: main
+          fetch-depth: 0
           persist-credentials: false
 
       # FAR-3468: keep admission's observed environment identical to the build
@@ -454,6 +470,23 @@ jobs:
           python-version: "3.12"
           enable-cache: true
 
+      # FAR-3470: reconcile active/uncertain/landed batches under the workflow
+      # lock BEFORE admitting; malformed or uncertain state fails closed.
+      - name: Reconcile the durable batch state before admitting
+        id: batch_state
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 .github/scripts/batch_state.py reconcile \
+            --state /tmp/batch_state.json \
+            --ref-file /tmp/batch_state.ref \
+            --repo-root . \
+            --remote origin \
+            --branch merge-train-state \
+            --main-ref origin/main
+
       - name: Admit a batch of PRs onto the train manifest
         id: collect
         # One sizing knob: TRAIN_BATCH_SIZE (repository variable, default 4).
@@ -463,6 +496,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           TRAIN_BATCH_SIZE: ${{ vars.TRAIN_BATCH_SIZE }}
+          BATCH_STATE_PATH: /tmp/batch_state.json
           NOMINATED_PRS: ${{ github.event.inputs.nominated_prs || github.event.client_payload.nominated_prs }}
           # FAR-3468: the same bounded known-failing TTL the build guard uses.
           TRAIN_FINGERPRINT_TTL_MINUTES: ${{ vars.TRAIN_FINGERPRINT_TTL_MINUTES || '120' }}
@@ -483,6 +517,26 @@ jobs:
             echo "remaining_nominated=$REMAINING_NOMINATED"
           } >> "$GITHUB_OUTPUT"
           echo "Admitted ${ADMITTED} PR(s) onto the merge train (batch size ${BATCH}; ${DEFERRED} other eligible PR(s) deferred to the next run)."
+
+      # FAR-3470: reserve the admitted source revisions atomically BEFORE any
+      # validation. Double admission or a landed revision is refused loudly.
+      - name: Reserve admitted sources in the durable batch manifest
+        id: reserve
+        if: always() && steps.collect.outputs.admitted != '' && steps.collect.outputs.admitted != '0'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 .github/scripts/batch_state.py reserve \
+            --state /tmp/batch_state.json \
+            --ref-file /tmp/batch_state.ref \
+            --repo-root . \
+            --remote origin \
+            --branch merge-train-state \
+            --manifest /tmp/train_manifest.json \
+            --batch-id "$MERGE_BATCH_ID" \
+            --github-output "$GITHUB_OUTPUT"
 
       - name: Upload train manifest
         if: always()
@@ -717,6 +771,26 @@ jobs:
         shell: bash
         run: |
           git push origin "${{ steps.build.outputs.branch_ref }}:refs/heads/${{ steps.build.outputs.branch_ref }}"
+
+      # FAR-3470: record the composed batch head, each source's squash commit
+      # and the validation attempt BEFORE validation runs.
+      - name: Record the composed batch in the durable batch manifest
+        if: always() && steps.build.outputs.should_validate == 'true' && steps.fingerprint_guard.outputs.blocked != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 .github/scripts/batch_state.py record-build \
+            --state /tmp/train_batch_state.json \
+            --ref-file /tmp/train_batch_state.ref \
+            --repo-root . \
+            --remote origin \
+            --branch merge-train-state \
+            --batch-id "$MERGE_BATCH_ID" \
+            --branch-ref "${{ steps.build.outputs.branch_ref }}" \
+            --attempt-key "run-${{ github.run_id }}-attempt-${{ github.run_attempt }}" \
+            --train-state /tmp/train_state.json
 
   validate:
     name: "Merge train: validate"
@@ -2184,6 +2258,50 @@ jobs:
             exit 1
           fi
           echo "verified=true" >> "$GITHUB_OUTPUT"
+
+      # FAR-3470: record the durable batch outcome. A verified landing records
+      # the final landing commit (and approval binding the batch head); any
+      # confirmed non-landing outcome releases the reservation via a confirmed
+      # abort. A crash before this step leaves the batch active, so the next
+      # reconcile marks it uncertain and the sources stay reserved (fail closed).
+      - name: Record the durable batch outcome
+        id: batch_outcome
+        if: always() && needs.admit.outputs.admitted != '' && needs.admit.outputs.admitted != '0'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BUILD_RESULT: ${{ needs.build.result }}
+          VALIDATE_RESULT: ${{ needs.validate.result }}
+          VERIFIED: ${{ steps.tree_proof.outputs.verified }}
+          MERGED_PRS: ${{ steps.ghmerge.outputs.gh_merged_pr_nums }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          ARGS=(
+            --state /tmp/batch_state.json
+            --ref-file /tmp/batch_state.ref
+            --repo-root .
+            --remote origin
+            --branch merge-train-state
+            --batch-id "$MERGE_BATCH_ID"
+          )
+          if [ "$BUILD_RESULT" = "success" ] && [ "$VALIDATE_RESULT" = "success" ] && [ "$VERIFIED" = "true" ] && [ -n "$MERGED_PRS" ]; then
+            git fetch --no-tags origin main
+            MAIN_SHA=$(git rev-parse origin/main)
+            python3 .github/scripts/batch_state.py record-landing \
+              "${ARGS[@]}" \
+              --landing-commit "$MAIN_SHA" \
+              --approver "merge-queue" \
+              --merged-prs "$MERGED_PRS" \
+              --github-output "$GITHUB_OUTPUT"
+          elif [ -z "$MERGED_PRS" ]; then
+            python3 .github/scripts/batch_state.py abort \
+              "${ARGS[@]}" \
+              --confirmed \
+              --reason "train did not land a verified batch (build=${BUILD_RESULT}, validate=${VALIDATE_RESULT}, verified=${VERIFIED:-false})" \
+              --github-output "$GITHUB_OUTPUT"
+          else
+            echo "::warning::Merged PR(s) ($MERGED_PRS) landed without a verified tree outcome; leaving batch $MERGE_BATCH_ID reserved for reconciliation (fail closed)."
+          fi
 
       - name: Close Linear tickets for merged PRs
         if: success() && needs.build.result == 'success' && needs.validate.result == 'success' && steps.toctou.outputs.aborted != 'true'

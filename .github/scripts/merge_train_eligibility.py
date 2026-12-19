@@ -57,7 +57,10 @@ import json
 import os
 import subprocess
 import sys
+from importlib.machinery import SourceFileLoader
+from importlib.util import module_from_spec, spec_from_loader
 from pathlib import Path
+from typing import Any
 
 #: The workflow whose green-at-head state admission actually requires. Keeping
 #: the eligibility gate on the same signal (rather than the whole rollup) means a
@@ -84,6 +87,32 @@ HOTFIX_LABEL = "hotfix"
 #: Every label that makes a PR ineligible for the train, shared with admission so
 #: the gate and admission cannot drift on which labels are skipped.
 SKIP_LABELS = HELD_LABELS | frozenset({HOTFIX_LABEL})
+
+#: Optional durable batch-state manifest path (FAR-3470). When set, PRs that
+#: are reserved, landed (same revision) or batch artefacts are excluded by the
+#: same predicate admission uses; unreadable/malformed state fails closed.
+STATE_PATH_ENV = "BATCH_STATE_PATH"
+
+_batch_state_module: Any | None = None
+
+
+def _load_batch_state() -> Any:
+    """Load the sibling batch_state module once (its name is not importable)."""
+    global _batch_state_module
+    if _batch_state_module is None:
+        path = Path(__file__).with_name("batch_state.py")
+        loader = SourceFileLoader("batch_state_eligibility", str(path))
+        module = module_from_spec(spec_from_loader("batch_state_eligibility", loader))
+        loader.exec_module(module)
+        _batch_state_module = module
+    return _batch_state_module
+
+
+def load_batch_state(path: str) -> dict[str, Any]:
+    """Load and validate the durable batch-state manifest (raises on bad state)."""
+    module = _load_batch_state()
+    state: dict[str, Any] = module.load_manifest(path)
+    return state
 
 
 def _gh_json(*args: str) -> object:
@@ -194,8 +223,30 @@ def parse_nominated_prs(raw: str | None) -> list[int]:
     return numbers
 
 
-def eligible_pr_numbers(prs: object) -> list[int]:
-    """Return the numbers of open PRs eligible for the train."""
+def batch_exclusion_reason(pr: dict, state: object) -> str | None:
+    """Why durable batch state excludes this PR, or None when admissible."""
+    module = _load_batch_state()
+    number = pr.get("number")
+    if not isinstance(number, int) or isinstance(number, bool):
+        return None
+    head_ref = pr.get("headRefName")
+    head_sha = pr.get("headRefOid")
+    reason: str | None = module.exclusion_reason(
+        state,
+        number=number,
+        head_sha=head_sha if isinstance(head_sha, str) and head_sha else None,
+        head_ref=head_ref if isinstance(head_ref, str) and head_ref else None,
+        labels=_label_names(pr.get("labels")),
+    )
+    return reason
+
+
+def eligible_pr_numbers(prs: object, *, state: object | None = None) -> list[int]:
+    """Return the numbers of open PRs eligible for the train.
+
+    When ``state`` is supplied, a PR reserved by an unresolved batch, a landed
+    revision, or a batch-artefact PR is excluded before it can launch a train.
+    """
     eligible: list[int] = []
     if not isinstance(prs, list):
         return eligible
@@ -209,6 +260,8 @@ def eligible_pr_numbers(prs: object) -> list[int]:
         if is_skipped(pr.get("labels")):
             continue
         if not checks_all_passing(pr.get("statusCheckRollup")):
+            continue
+        if state is not None and batch_exclusion_reason(pr, state) is not None:
             continue
         number = pr.get("number")
         if isinstance(number, int):
@@ -234,20 +287,29 @@ def main() -> int:
         "--limit",
         "100",
         "--json",
-        "number,isDraft,reviewDecision,labels,statusCheckRollup",
+        "number,isDraft,reviewDecision,labels,statusCheckRollup,headRefName,headRefOid",
     ]
     # Use the same explicit ``--repo`` admission passes rather than relying on
     # gh's cwd inference (this script runs from a checkout, but being explicit
     # keeps the read pinned to the workflow's repository).
     if repo:
         list_args[2:2] = ["--repo", repo]
+    state: dict[str, Any] | None = None
+    state_path = os.environ.get(STATE_PATH_ENV, "").strip()
+    if state_path:
+        module = _load_batch_state()
+        try:
+            state = load_batch_state(state_path)
+        except (module.BatchStateError, OSError, ValueError) as exc:  # fail loud: unknown/partial batch state fails closed
+            print(f"::error::merge-train eligibility gate could not read the durable batch state at {state_path}: {exc}", file=sys.stderr)
+            return 1
     try:
         prs = _gh_json(*list_args)
     except Exception as exc:  # fail loud: never read an API error as "nothing to do"
         print(f"::error::merge-train eligibility gate could not list open PRs: {exc}", file=sys.stderr)
         return 1
 
-    eligible = eligible_pr_numbers(prs)
+    eligible = eligible_pr_numbers(prs, state=state)
     open_count = len(prs) if isinstance(prs, list) else 0
     nomination_present = bool(nominated)
     # A nomination forces the train to run; the auto-check stays advisory only.
