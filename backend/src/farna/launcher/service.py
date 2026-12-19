@@ -340,6 +340,7 @@ def render_unit(executable: Path) -> str:
         "",
         "[Service]",
         "Type=simple",
+        f"ExecStartPre={executable} start --check-upgrade-marker",
         f"ExecStart={executable} start",
         "# The in-app supervisor owns CHILD restart (backoff + crash cap + ordered",
         "# teardown); systemd owns ONLY the launcher's own restart.",
