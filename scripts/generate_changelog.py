@@ -350,13 +350,7 @@ def manifest_delivered_prs(manifest: object, commits_in_range: Collection[str]) 
         sources = delivery.get("source_prs")
         if not isinstance(batch_pr, int) or isinstance(batch_pr, bool) or not isinstance(sources, list):
             continue
-        numbers = [
-            item["number"]
-            for item in sources
-            if isinstance(item, Mapping)
-            and isinstance(item.get("number"), int)
-            and not isinstance(item.get("number"), bool)
-        ]
+        numbers = [item["number"] for item in sources if isinstance(item, Mapping) and isinstance(item.get("number"), int) and not isinstance(item.get("number"), bool)]
         if numbers:
             delivery_map[batch_pr] = numbers
     return delivery_map
@@ -395,13 +389,15 @@ def _load_delivery_manifest() -> object | None:
     configured = os.environ.get("BATCH_STATE_PATH", "")
     if configured:
         try:
-            return json.loads(Path(configured).read_text(encoding="utf-8"))
+            parsed_configured: object = json.loads(Path(configured).read_text(encoding="utf-8"))
+            return parsed_configured
         except (OSError, json.JSONDecodeError) as exc:
             _warn(f"could not read BATCH_STATE_PATH {configured} ({exc}); trying the state branch")
     rc, out, _err = _run(["git", "show", "refs/remotes/origin/merge-train-state:batch_state.json"])
     if rc == 0:
         try:
-            return json.loads(out)
+            parsed_branch: object = json.loads(out)
+            return parsed_branch
         except json.JSONDecodeError:
             _warn("origin/merge-train-state batch_state.json is not valid JSON; ignoring delivery manifest")
             return None
@@ -421,7 +417,8 @@ def _load_delivery_manifest() -> object | None:
         )
         if rc == 0:
             try:
-                return json.loads(out)
+                parsed_api: object = json.loads(out)
+                return parsed_api
             except json.JSONDecodeError:
                 _warn("gh api batch_state.json is not valid JSON; ignoring delivery manifest")
                 return None
@@ -465,9 +462,7 @@ def _fetch_pr_info(number: int) -> PrInfo:
     raw_labels = data.get("labels")
     labels: list[str] = []
     if isinstance(raw_labels, list):
-        labels.extend(
-            entry["name"] for entry in raw_labels if isinstance(entry, dict) and isinstance(entry.get("name"), str)
-        )
+        labels.extend(entry["name"] for entry in raw_labels if isinstance(entry, dict) and isinstance(entry.get("name"), str))
     raw_title = data.get("title")
     title = raw_title if isinstance(raw_title, str) else f"#{number}"
     raw_url = data.get("url")
@@ -484,9 +479,7 @@ def collect_prs(from_ref: str, to_ref: str, pr_limit: int) -> list[PrInfo]:
         commits_in_range = _git_range_commits(from_ref, to_ref)
         numbers = resolve_delivery_pr_numbers(numbers, manifest, commits_in_range)
     if not numbers:
-        _warn(
-            f"no PR numbers found in git subjects for {from_ref}..{to_ref}; falling back to 'gh pr list --state merged'"
-        )
+        _warn(f"no PR numbers found in git subjects for {from_ref}..{to_ref}; falling back to 'gh pr list --state merged'")
         numbers = _gh_merged_pr_numbers(pr_limit)
     numbers = numbers[:pr_limit]
     if not numbers:
@@ -516,10 +509,7 @@ def _build_parser() -> argparse.ArgumentParser:
         "--guard-against",
         type=Path,
         metavar="<path>",
-        help=(
-            "existing CHANGELOG.md to check the generated section against for PR numbers already "
-            "published in an earlier section; refuses to render on any overlap"
-        ),
+        help=("existing CHANGELOG.md to check the generated section against for PR numbers already published in an earlier section; refuses to render on any overlap"),
     )
     parser.add_argument(
         "--pr-limit",
@@ -563,10 +553,7 @@ def main(argv: Sequence[str] | None = None) -> None:
         duplicates = find_duplicate_pr_numbers(section, guard_doc, args.version)
         if duplicates:
             listed = ", ".join(f"#{number}" for number in duplicates)
-            _warn(
-                f"refusing to render {args.version}: the generated section re-lists PR(s) {listed} "
-                "already published in an earlier CHANGELOG section. The changelog base is probably wrong."
-            )
+            _warn(f"refusing to render {args.version}: the generated section re-lists PR(s) {listed} already published in an earlier CHANGELOG section. The changelog base is probably wrong.")
             raise SystemExit(1)
 
     sys.stdout.write(section)

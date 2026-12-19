@@ -192,11 +192,7 @@ def check_cap(
     count = 0
     for pr in prs:
         raw_labels = pr.get("labels") or []
-        label_names = {
-            str(entry.get("name") or "").lower()
-            for entry in raw_labels
-            if isinstance(entry, dict)
-        }
+        label_names = {str(entry.get("name") or "").lower() for entry in raw_labels if isinstance(entry, dict)}
         batch_delivered = "landed-via-batch" in label_names
         merged_at = pr.get("mergedAt")
         if not merged_at and batch_delivered:
@@ -306,11 +302,7 @@ def _suspension_read_failure(stderr: str) -> tuple[bool, str] | None:
         # looking like a transient API error.  Fix: authenticate the
         # classifier step with a token that can read variables (the
         # reviewer PAT), mirroring fast-lane-suspension.yml.
-        return False, (
-            "suspension check denied (fail-closed): token cannot read repository "
-            f"variables — authenticate the classifier with a variables-read token "
-            f"(FARNA_CONTROL_REVIEWBOT_TOKEN): {stderr.strip()}"
-        )
+        return False, (f"suspension check denied (fail-closed): token cannot read repository variables — authenticate the classifier with a variables-read token (FARNA_CONTROL_REVIEWBOT_TOKEN): {stderr.strip()}")
     return None
 
 
@@ -455,15 +447,9 @@ def _check_removed_assertions(diff: str) -> list[str]:
             removed_asserts += "assert" in line
 
     if removed_funcs > added_funcs:
-        violations.append(
-            f"test-function count decreased: -{removed_funcs} removed, "
-            f"+{added_funcs} added (net {added_funcs - removed_funcs})"
-        )
+        violations.append(f"test-function count decreased: -{removed_funcs} removed, +{added_funcs} added (net {added_funcs - removed_funcs})")
     if removed_asserts > added_asserts:
-        violations.append(
-            f"assert-line count decreased: -{removed_asserts} removed, "
-            f"+{added_asserts} added (net {added_asserts - removed_asserts})"
-        )
+        violations.append(f"assert-line count decreased: -{removed_asserts} removed, +{added_asserts} added (net {added_asserts - removed_asserts})")
     return violations
 
 
@@ -824,8 +810,7 @@ def _fetch_pr_paths(
         # PR #1373: `gh pr diff` exceeded the 30s bound and painted a red
         # `fast-lane-eligible`). Fail open to "ineligible" with a warning.
         print(
-            f"::warning::fast-lane: could not fetch PR diff in time ({exc}); "
-            f"treating PR #{pr_number} as not fast-lane eligible (standard lane)",
+            f"::warning::fast-lane: could not fetch PR diff in time ({exc}); treating PR #{pr_number} as not fast-lane eligible (standard lane)",
             file=sys.stderr,
         )
         return None, 1

@@ -92,7 +92,10 @@ class ReconciliationBlockedError(ReconciliationError):
 def _load_batch_state() -> Any:
     path = Path(__file__).with_name("batch_state.py")
     loader = SourceFileLoader("batch_state_for_reconcile", str(path))
-    module = module_from_spec(spec_from_loader("batch_state_for_reconcile", loader))
+    spec = spec_from_loader("batch_state_for_reconcile", loader)
+    if spec is None:
+        raise ReconciliationError("could not build an import spec for batch_state.py")
+    module = module_from_spec(spec)
     loader.exec_module(module)
     return module
 
@@ -279,9 +282,7 @@ def verify_landed_tree(
     batch_tree = _resolve_tree(repo_root, commit=batch_head, remote=remote, batch_pr=batch_pr)
     landing_tree = _resolve_tree(repo_root, commit=landing_commit, remote=remote)
     if batch_tree != landing_tree:
-        raise ReconciliationBlockedError(
-            f"landed main tree {landing_tree} does not equal the validated batch tree {batch_tree}"
-        )
+        raise ReconciliationBlockedError(f"landed main tree {landing_tree} does not equal the validated batch tree {batch_tree}")
     return landing_tree
 
 
@@ -458,13 +459,7 @@ def _reconcile_linear_ticket(
     existing_comments = [str(node.get("body") or "") for node in comment_nodes if isinstance(node, Mapping)]
     if partial:
         if not any(marker in body for body in existing_comments):
-            body = (
-                f"{marker}\n"
-                f"Landed via merge-train batch PR #{batch_pr} (partial slice).\n\n"
-                f"Reviewed revision delivered; ticket left open for the remaining scope.\n"
-                f"Landing commit: `{landing_commit}`\n"
-                f"Validation: `{validation_run}`"
-            )
+            body = f"{marker}\nLanded via merge-train batch PR #{batch_pr} (partial slice).\n\nReviewed revision delivered; ticket left open for the remaining scope.\nLanding commit: `{landing_commit}`\nValidation: `{validation_run}`"
             result = _linear_graphql(LINEAR_COMMENT_MUTATION, {"issueId": issue_id, "body": body})
             if not result.get("commentCreate", {}).get("success"):
                 raise ReconciliationError(f"Linear comment failed for partial ticket {identifier}")
@@ -490,11 +485,7 @@ def _reconcile_linear_ticket(
 
 
 def _batch_pr_number(manifest: Mapping[str, Any], batch_id: str) -> int | None:
-    artefacts = [
-        artefact
-        for artefact in manifest["artefacts"].values()
-        if isinstance(artefact, Mapping) and artefact.get("batch_id") == batch_id
-    ]
+    artefacts = [artefact for artefact in manifest["artefacts"].values() if isinstance(artefact, Mapping) and artefact.get("batch_id") == batch_id]
     if not artefacts:
         return None
     if len(artefacts) > 1:
@@ -527,11 +518,7 @@ def _source_pr_comment(
     marker = f"<!-- landed-via-batch:batch={batch_id}:source={source_number} -->"
     squash_line = f"- Squash commit: `{squash_commit}`\n" if squash_commit else ""
     validation_match = re.fullmatch(r"run-(\d+)-attempt-(\d+)", validation_run)
-    validation_label = (
-        f"[validation run {validation_run}](https://github.com/{repo}/actions/runs/{validation_match.group(1)})"
-        if validation_match
-        else f"validation `{validation_run}`"
-    )
+    validation_label = f"[validation run {validation_run}](https://github.com/{repo}/actions/runs/{validation_match.group(1)})" if validation_match else f"validation `{validation_run}`"
     return (
         f"{marker}\n"
         f"Delivered via merge-train batch PR #{batch_pr} (https://github.com/{repo}/pull/{batch_pr}).\n\n"
@@ -642,11 +629,7 @@ def _reconcile_github_issues(
                 _post_comment(
                     repo,
                     issue_number,
-                    (
-                        f"{marker}\nLanded via merge-train batch PR #{batch_pr} (https://github.com/{repo}/pull/{batch_pr}) (partial slice).\n\n"
-                        f"Referenced by a source PR marked [partial]; issue left open.\n"
-                        f"Landing commit: `{landing_commit}`\nValidation: `{validation_run}`"
-                    ),
+                    (f"{marker}\nLanded via merge-train batch PR #{batch_pr} (https://github.com/{repo}/pull/{batch_pr}) (partial slice).\n\nReferenced by a source PR marked [partial]; issue left open.\nLanding commit: `{landing_commit}`\nValidation: `{validation_run}`"),
                 )
             left_open.append(issue_number)
             continue
@@ -656,10 +639,7 @@ def _reconcile_github_issues(
             _post_comment(
                 repo,
                 issue_number,
-                (
-                    f"{marker}\nClosed by merge-train batch PR #{batch_pr} (https://github.com/{repo}/pull/{batch_pr}) via reviewed source PR closing keywords.\n\n"
-                    f"Landing commit: `{landing_commit}`\nValidation: `{validation_run}`"
-                ),
+                (f"{marker}\nClosed by merge-train batch PR #{batch_pr} (https://github.com/{repo}/pull/{batch_pr}) via reviewed source PR closing keywords.\n\nLanding commit: `{landing_commit}`\nValidation: `{validation_run}`"),
             )
         _close_issue(repo, issue_number)
         closed.append(issue_number)
@@ -967,12 +947,7 @@ def reconcile(
     if batch_id is not None:
         target_ids = [batch_id] if manifest["batches"][batch_id]["status"] == batch_state.BATCH_LANDED else []
     else:
-        target_ids = [
-            candidate
-            for candidate in candidate_ids
-            if manifest["batches"][candidate]["status"] == batch_state.BATCH_LANDED
-            and manifest["batches"][candidate].get("delivery") is None
-        ]
+        target_ids = [candidate for candidate in candidate_ids if manifest["batches"][candidate]["status"] == batch_state.BATCH_LANDED and manifest["batches"][candidate].get("delivery") is None]
     reports: list[dict[str, Any]] = []
     changed = detection_changed
     for target in target_ids:
@@ -1060,8 +1035,7 @@ def _cmd_reconcile(args: argparse.Namespace) -> int:
     reports = result["reconciled_batches"]
     for report in reports:
         print(
-            "batch_reconcile: batch={batch_id} batch_pr={batch_pr_number} closed_sources={closed} "
-            "preserved_sources={preserved} closed_issues={issues} closed_linear={linear} recorded={recorded}".format(
+            "batch_reconcile: batch={batch_id} batch_pr={batch_pr_number} closed_sources={closed} preserved_sources={preserved} closed_issues={issues} closed_linear={linear} recorded={recorded}".format(
                 batch_id=report["batch_id"],
                 batch_pr_number=report["batch_pr_number"],
                 closed=",".join(str(number) for number in report["closed_source_prs"]) or "none",
