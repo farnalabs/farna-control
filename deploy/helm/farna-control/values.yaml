@@ -429,7 +429,13 @@ saqSystem:
 
 # -- Frontend (nginx SPA) ---------------------------------------------------
 frontend:
-  replicaCount: 1
+  # FAR-3337: two replicas matches the backend's HA default so a frontend roll
+  # is a rolling update with no serving gap. A PodDisruptionBudget
+  # (pdb.minAvailable) renders at two or more replicas. At one replica the PDB
+  # is omitted (a one-replica PDB would block every node drain) and the
+  # RollingUpdate strategy below still brings the new pod up before removing
+  # the old one.
+  replicaCount: 2
 
   image:
     repository: ghcr.io/farnalabs/farna-control/frontend
@@ -474,6 +480,17 @@ frontend:
   preStop:
     exec:
       command: ["sleep", "5"]
+  # FAR-3337: maxSurge 1 / maxUnavailable 0 keeps every frontend replica serving
+  # through a roll (same shape as backend FAR-3133). The new pod must be Ready
+  # (and stay Ready for minReadySeconds) before an old pod is removed, so the
+  # Service always has a ready endpoint. Old hashed asset names remain
+  # resolvable from the new image for one release window (see
+  # frontend/Dockerfile.prod; the publish workflow passes the previous image).
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxSurge: 1
+      maxUnavailable: 0
   # Optional command/args override (empty keeps the image's nginx command).
   command: []
   args: []

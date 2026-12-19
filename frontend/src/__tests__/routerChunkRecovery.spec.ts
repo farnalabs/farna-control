@@ -229,6 +229,29 @@ describe('route-chunk recovery (FAR-2594)', () => {
     expect(assign).toHaveBeenLastCalledWith(DESTINATION)
   })
 
+  it('preserves path, query and hash of the destination across the reload', async () => {
+    const { noteNavigationStarted, handleRouteChunkError, replace, assign } = await loadRecovery()
+    const destinationWithLocation = '/admin/costs/limits?window=7d&tab=spend#spend-cap'
+
+    noteNavigationStarted({ fullPath: destinationWithLocation })
+    handleRouteChunkError(CHUNK_ERROR, assign) // budget 1: in-app retry
+    handleRouteChunkError(CHUNK_ERROR, assign) // exhausted: full document load
+
+    expect(replace).toHaveBeenCalledWith(destinationWithLocation)
+    expect(assign).toHaveBeenCalledTimes(1)
+    expect(assign).toHaveBeenCalledWith(destinationWithLocation)
+  })
+
+  it('claims the chunk error so the window-level recovery defers to the router', async () => {
+    const { noteNavigationStarted, handleRouteChunkError, assign } = await loadRecovery()
+    const recovery = await import('../lib/chunkRecovery')
+
+    noteNavigationStarted({ fullPath: DESTINATION })
+    handleRouteChunkError(CHUNK_ERROR, assign)
+
+    expect(recovery.routerChunkHandlingRecently()).toBe(true)
+  })
+
   it('ignores an error that is not a route-chunk load failure', async () => {
     const { noteNavigationStarted, handleRouteChunkError, replace, assign } = await loadRecovery()
 

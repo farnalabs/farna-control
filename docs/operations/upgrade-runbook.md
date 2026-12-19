@@ -564,6 +564,26 @@ PodDisruptionBudget and a worker-drain-sized grace period are in the chart
 (FAR-3132); the Job is the single migrator and the backend entrypoint skips its
 own migration via `FARNA_CONTROL_SKIP_BOOT_MIGRATION=1`.
 
+**Frontend rollout and asset window (FAR-3337).** The frontend defaults to
+**two replicas** with `maxSurge 1` / `maxUnavailable 0`, `minReadySeconds 5`, a
+five-second `preStop` and a 30-second `terminationGracePeriodSeconds`. The
+strategy keeps a ready frontend pod serving through a roll, and the
+PodDisruptionBudget above is rendered for the frontend at two or more replicas;
+at one replica the PDB is omitted and a node drain may briefly interrupt it.
+
+The frontend image retains the previous release's hashed files under
+`/assets/` for one release window. The publish workflow resolves the previous
+published frontend image and passes it as the `PREVIOUS_FRONTEND_IMAGE` build
+arg; the build copies only the previous build's listed assets and never
+overwrites files from the new build. A build with no previous image behaves as
+before. This keeps a tab that loaded the old `index.html` able to fetch its lazy
+chunks after a roll, at the cost of one previous release's asset storage in
+each frontend image and one registry metadata read during publication. The
+nginx `/assets/` location returns 404 for an unknown hashed file rather than the
+SPA `index.html`, so the client can detect a missing chunk and reload the page
+once while preserving path, query and hash; a second failure surfaces the
+error instead of reloading forever.
+
 ## Compose (single server)
 
 The production compose file is `deploy/compose/docker-compose.prod.yml`. The
