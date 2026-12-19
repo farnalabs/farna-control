@@ -1005,6 +1005,18 @@ def test_a_regex_after_a_control_condition_is_not_swallowed():
     assert _module.executable_change(base, head, ".ts") is True
 
 
+def test_a_regex_after_for_await_is_not_swallowed():
+    """A regex literal after a ``for await (...)`` header stays executable data."""
+    base = "async function f() {\n  for await (const x of y) /[//]old/.test(x)\n}\n"
+    head = "async function f() {\n  for await (const x of y) /[//]new/.test(x)\n}\n"
+    assert _module.executable_change(base, head, ".js") is True
+    assert _module.executable_change(base, head, ".ts") is True
+    base = "async function f() {\n  for await (const x of y) /[/*]old/.test(x)\n}\n"
+    head = "async function f() {\n  for await (const x of y) /[/*]new/.test(x)\n}\n"
+    assert _module.executable_change(base, head, ".js") is True
+    assert _module.executable_change(base, head, ".ts") is True
+
+
 def test_a_regex_after_export_default_is_not_swallowed():
     """A regex literal after ``export default`` stays executable data."""
     base = "export default /[//]old/\n"
@@ -1170,6 +1182,20 @@ def test_a_vue_script_without_a_closing_tag_still_compares():
     base = "<script>const x = 1 // old\n"
     head = "<script>const x = 1 // new\n"
     assert _module.executable_change(base, head, ".vue") is False
+
+
+def test_a_vue_tag_whose_name_starts_with_script_is_not_a_script_block():
+    """``<script-editor>`` is a component, not a script block; its text is data."""
+    base = "<template><script-editor>a // old</script-editor></template>"
+    head = "<template><script-editor>a // new</script-editor></template>"
+    assert _module.executable_change(base, head, ".vue") is True
+
+
+def test_a_vue_script_closing_tag_keeps_its_original_text():
+    """A closing ``</SCRIPT>`` tag is preserved, not rewritten to lowercase."""
+    base = "<script>const x = 1</SCRIPT>"
+    head = "<script>const x = 1</script>"
+    assert _module.executable_change(base, head, ".vue") is True
 
 
 def test_a_vue_script_open_tag_without_a_close_angle_fails_closed():

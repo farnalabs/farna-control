@@ -258,7 +258,45 @@ def _python_signature(source: str) -> str | None:
 
 _QUOTE_CHARS = "'\"`"
 _SCRIPT_OPEN = "<script"
-_SCRIPT_CLOSE = "</script>"
+_SCRIPT_CLOSE = "</script"
+#: Characters that end a ``<script`` / ``</script`` tag name. A hyphen or
+#: identifier character makes it a different tag (``<script-editor>``).
+_SCRIPT_TAG_BOUNDARY = " \t\r\n\f/>"
+
+
+def _script_tag_boundary(source: str, index: int) -> bool:
+    """True when *index* ends a ``script`` tag name, not ``<script-editor>``."""
+    return index >= len(source) or source[index] in _SCRIPT_TAG_BOUNDARY
+
+
+def _is_script_open_at(source: str, index: int) -> bool:
+    """True when a ``<script`` opening tag starts at *index* with a name boundary."""
+    if source[index : index + len(_SCRIPT_OPEN)].lower() != _SCRIPT_OPEN:
+        return False
+    return _script_tag_boundary(source, index + len(_SCRIPT_OPEN))
+
+
+def _find_script_close(source: str, start: int) -> tuple[int, int] | None:
+    """Locate the closing ``</script ...>`` tag at/after *start*.
+
+    Returns ``(tag_start, index_after_gt)`` or ``None`` when no complete closing
+    tag follows. The tag-name boundary keeps ``</script-editor>`` from closing a
+    script block.
+    """
+    lowered = source.lower()
+    cursor = start
+    while True:
+        found = lowered.find(_SCRIPT_CLOSE, cursor)
+        if found == -1:
+            return None
+        after_name = found + len(_SCRIPT_CLOSE)
+        if _script_tag_boundary(lowered, after_name):
+            close_angle = source.find(">", after_name)
+            if close_angle == -1:
+                return None
+            return found, close_angle + 1
+        cursor = found + 1
+
 
 #: Keywords after which a ``/`` begins a regex literal rather than division.
 #: ``break``/``continue``/``debugger`` are ASI-restricted statements, so a slash
@@ -491,7 +529,9 @@ class _JavaScriptScanner:
         self.output.append(word)
         self.index = end
         is_control = word in _JS_CONTROL_KEYWORDS
-        self.pending_control = is_control
+        # ``for await (...)`` keeps the control-header context across ``await``
+        # so the slash after the head is still read as a regex literal.
+        self.pending_control = is_control or (word == "await" and self.pending_control)
         self.state = is_control or word in _JS_REGEX_PREFIX_KEYWORDS
 
     def _consume_punctuation(self, char: str) -> int:
@@ -573,16 +613,18 @@ def _strip_javascript_comments(source: str) -> str | None:
 
 def _consume_script_block(source: str, index: int, output: list[str]) -> int | None:
     """Strip JavaScript until the closing script tag and return the next index."""
-    close_at = source.lower().find(_SCRIPT_CLOSE, index)
-    script = source[index:] if close_at == -1 else source[index:close_at]
+    close = _find_script_close(source, index)
+    close_start = len(source) if close is None else close[0]
+    script = source[index:close_start]
     stripped = _strip_javascript_comments(script)
     if stripped is None:
         return None
     output.append(stripped)
-    if close_at == -1:
+    if close is None:
         return len(source)
-    output.append(_SCRIPT_CLOSE)
-    return close_at + len(_SCRIPT_CLOSE)
+    _, close_end = close
+    output.append(source[close_start:close_end])
+    return close_end
 
 
 def _skip_html_comment(source: str, index: int) -> int:
@@ -602,7 +644,7 @@ def _strip_vue_comments(source: str) -> str | None:
     output: list[str] = []
     index = 0
     while index < len(source):
-        if source[index : index + len(_SCRIPT_OPEN)].lower() == _SCRIPT_OPEN:
+        if _is_script_open_at(source, index):
             end = source.find(">", index + len(_SCRIPT_OPEN))
             if end == -1:
                 output.append(source[index:])
