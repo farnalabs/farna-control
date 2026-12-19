@@ -168,6 +168,23 @@ def _load_eligibility() -> Any:
 eligibility = _load_eligibility()
 
 
+_batch_state_module: Any | None = None
+
+
+def _load_batch_state() -> Any:
+    """Import the sibling durable batch-state module (loaded once)."""
+    global _batch_state_module
+    if _batch_state_module is None:
+        path = Path(__file__).with_name("batch_state.py")
+        spec = spec_from_file_location("batch_state_admit", path)
+        if spec is None or spec.loader is None:
+            raise RuntimeError(f"cannot load the batch state module from {path}")
+        module = module_from_spec(spec)
+        spec.loader.exec_module(module)
+        _batch_state_module = module
+    return _batch_state_module
+
+
 def _load_fingerprint_helpers() -> Any:
     """Import the sibling fingerprint helpers to share the exact fingerprint key."""
     path = Path(__file__).with_name("merge_train_fingerprint.py")
@@ -934,18 +951,71 @@ def _deferral_override(
     return None
 
 
+def _batch_state_skip(
+    pr: dict,
+    *,
+    number: int,
+    labels: set[str],
+    state: dict[str, Any] | None,
+) -> tuple[str, str] | None:
+    if state is None:
+        return None
+    batch_state = _load_batch_state()
+    head_ref = pr.get("headRefName")
+    head_sha = pr.get("headRefOid")
+    try:
+        exclusion = batch_state.exclusion_reason(
+            state,
+            number=number,
+            head_sha=head_sha if isinstance(head_sha, str) and head_sha else None,
+            head_ref=head_ref if isinstance(head_ref, str) and head_ref else None,
+            labels=labels,
+        )
+    except batch_state.BatchStateError as exc:
+        return "skip", f"durable batch state could not be validated (fail closed): {exc}"
+    if exclusion is not None:
+        return "skip", f"excluded by durable batch state: {exclusion}"
+    return None
+
+
+def _deferral_skip(
+    repo: str,
+    number: int,
+    now: dt.datetime,
+    nominated: Sequence[int] | None,
+    overrides: list[str] | None,
+) -> tuple[str, str] | None:
+    dropped, drop_note = dropped_within_hour(repo, number, now)
+    skip = _deferral_override(number, nominated, overrides, dropped, drop_note, "the merge-queue-failed cool-down")
+    if skip is not None:
+        return skip
+    halved, halve_note = deferred_by_halve(repo, number, now)
+    return _deferral_override(number, nominated, overrides, halved, halve_note, "the batch-halve deferral")
+
+
+def _fast_tier_verdict(pr: dict, detail: dict) -> tuple[str, str]:
+    head_sha = detail.get("headRefOid") or ""
+    fast_state, ft_detail = fast_tier_state(pr.get("headRefName", ""), head_sha)
+    if fast_state == "waiting":
+        return "waiting", ft_detail
+    if fast_state == "failed":
+        return "skip", ft_detail
+    return "admit", "approved and fast-tier green at head"
+
+
 def evaluate(
     repo: str,
     pr: dict,
     now: dt.datetime,
     nominated: Sequence[int] | None = None,
     overrides: list[str] | None = None,
+    state: dict[str, Any] | None = None,
 ) -> tuple[str, str]:
     """Return (state, detail) for one PR: state is admit | waiting | skip.
 
     ``nominated`` is the OPT-IN nominated PR set (FAR-3024). Naming a PR
     overrides the hold/hotfix skip (the FAR-3032 escape hatch) and the one-hour
-    ``merge-queue-failed`` cool-down / batch-halve deferral (FAR-3035) for that
+    ``merge-queue-failed`` cooldown / batch-halve deferral (FAR-3035) for that
     PR only; every other gate below still applies, so a nomination overrides
     SELECTION, never VALIDATION.
 
@@ -954,9 +1024,18 @@ def evaluate(
     caller can record it in the audit trail (``override_deferrals``). The label
     override is derived separately by ``_nominated_override`` and needs no
     accumulator.
+
+    ``state`` is the optional durable batch-state manifest (FAR-3470). When
+    supplied, reserved sources, landed revisions and batch-artefact PRs are
+    excluded authoritatively here (not only in the eligibility gate), and a
+    malformed state fails closed.
     """
     number = int(pr["number"])
     labels = {lbl.get("name") for lbl in (pr.get("labels") or [])}
+
+    state_skip = _batch_state_skip(pr, number=number, labels=labels, state=state)
+    if state_skip is not None:
+        return state_skip
 
     if pr.get("baseRefName") != "main":
         return "skip", f"base branch '{pr.get('baseRefName')}' is not main"
@@ -987,24 +1066,11 @@ def evaluate(
     # spent a slot on a failed train still runs the full validation, head-pin and
     # tree-equality gates below and in the build. A PR nobody nominated is still
     # deferred the full window.
-    dropped, drop_note = dropped_within_hour(repo, number, now)
-    deferral_skip = _deferral_override(number, nominated, overrides, dropped, drop_note, "the merge-queue-failed cool-down")
+    deferral_skip = _deferral_skip(repo, number, now, nominated, overrides)
     if deferral_skip is not None:
         return deferral_skip
 
-    halved, halve_note = deferred_by_halve(repo, number, now)
-    deferral_skip = _deferral_override(number, nominated, overrides, halved, halve_note, "the batch-halve deferral")
-    if deferral_skip is not None:
-        return deferral_skip
-
-    head_sha = detail.get("headRefOid") or ""
-    state, ft_detail = fast_tier_state(pr.get("headRefName", ""), head_sha)
-    if state == "waiting":
-        return "waiting", ft_detail
-    if state == "failed":
-        return "skip", ft_detail
-
-    return "admit", "approved and fast-tier green at head"
+    return _fast_tier_verdict(pr, detail)
 
 
 def _select_nominated(
@@ -1095,7 +1161,13 @@ def compose_manifest(
     }
 
 
-def _record_for_pr(repo: str, pr: dict, now: dt.datetime, nominated: Sequence[int] | None) -> tuple[str, dict]:
+def _record_for_pr(
+    repo: str,
+    pr: dict,
+    now: dt.datetime,
+    nominated: Sequence[int] | None,
+    state: dict[str, Any] | None = None,
+) -> tuple[str, dict]:
     """Evaluate one PR and return its ``(state, record)`` with audit fields attached.
 
     An admitted record carries the head SHA read at admission (``head_sha``) so
@@ -1108,31 +1180,40 @@ def _record_for_pr(repo: str, pr: dict, now: dt.datetime, nominated: Sequence[in
     labels = {lbl.get("name") for lbl in (pr.get("labels") or [])}
     deferral_overrides: list[str] = []
     try:
-        state, detail = evaluate(repo, pr, now, nominated=nominated, overrides=deferral_overrides)
+        if state is None:
+            state_verdict, detail = evaluate(repo, pr, now, nominated=nominated, overrides=deferral_overrides)
+        else:
+            state_verdict, detail = evaluate(repo, pr, now, nominated=nominated, overrides=deferral_overrides, state=state)
     except Exception as exc:  # one PR never fails the pass
-        state, detail = "skip", f"error evaluating PR: {exc}"
+        state_verdict, detail = "skip", f"error evaluating PR: {exc}"
     record = {
         "number": number,
         "title": pr.get("title", ""),
         "head_ref": pr.get("headRefName", ""),
         "detail": detail,
     }
-    if state != "admit":
-        return state, record
+    if state_verdict != "admit":
+        return state_verdict, record
     record["head_sha"] = pr.get("headRefOid") or ""
     overridden_labels = _nominated_override(number, labels, nominated)
     if not (overridden_labels or deferral_overrides):
-        return state, record
+        return state_verdict, record
     record["nominated_override"] = True
     record["override_labels"] = overridden_labels
     if deferral_overrides:
         record["override_deferrals"] = deferral_overrides
     overridden = [*overridden_labels, *deferral_overrides]
     record["detail"] = f"nominated override of {', '.join(overridden)}; {detail}"
-    return state, record
+    return state_verdict, record
 
 
-def _collect_records(repo: str, prs: list[dict], now: dt.datetime, nominated: Sequence[int] | None = None) -> tuple[list[dict], list[dict], list[dict]]:
+def _collect_records(
+    repo: str,
+    prs: list[dict],
+    now: dt.datetime,
+    nominated: Sequence[int] | None = None,
+    state: dict[str, Any] | None = None,
+) -> tuple[list[dict], list[dict], list[dict]]:
     """Evaluate each open PR, printing its verdict and bucketing the record.
 
     One PR's evaluation error never fails the whole pass: it is recorded as a
@@ -1143,11 +1224,11 @@ def _collect_records(repo: str, prs: list[dict], now: dt.datetime, nominated: Se
     waiting: list[dict] = []
     skipped: list[dict] = []
     for pr in prs:
-        state, record = _record_for_pr(repo, pr, now, nominated)
-        if state == "admit":
+        state_verdict, record = _record_for_pr(repo, pr, now, nominated, state)
+        if state_verdict == "admit":
             eligible.append(record)
             print(f"  ADMIT  #{record['number']} {record['title']} -- {record['detail']}")
-        elif state == "waiting":
+        elif state_verdict == "waiting":
             waiting.append(record)
             print(f"  wait   #{record['number']} -- {record['detail']}")
         else:
@@ -1301,6 +1382,11 @@ def main() -> int:
     parser.add_argument("--out", required=True, help="manifest JSON output path")
     parser.add_argument("--repo", default=os.environ.get("GITHUB_REPOSITORY", ""))
     parser.add_argument("--repo-root", default=".", help="repository root (for the known-failing composition key)")
+    parser.add_argument(
+        "--state",
+        default=os.environ.get("BATCH_STATE_PATH", ""),
+        help="optional durable batch-state manifest JSON (FAR-3470); reserved/landed/artefact PRs are excluded",
+    )
     args = parser.parse_args()
 
     if not args.repo:
@@ -1308,6 +1394,15 @@ def main() -> int:
         return 1
     repo = validate_repo(args.repo)
     out_path = resolve_within(args.out, (Path.cwd(), Path(tempfile.gettempdir())))
+
+    state: dict[str, Any] | None = None
+    if args.state:
+        batch_state = _load_batch_state()
+        try:
+            state = batch_state.load_manifest(args.state)
+        except (batch_state.BatchStateError, OSError, ValueError) as exc:
+            print(f"::error::could not read durable batch state at {args.state}: {exc}", file=sys.stderr)
+            return 1
 
     # Parse the OPT-IN nomination up front so a malformed value fails before any
     # per-PR reads. Empty/absent means auto-selection (today's behaviour).
@@ -1318,7 +1413,7 @@ def main() -> int:
     if prs is None:
         return 1
 
-    eligible, waiting, skipped = _collect_records(repo, prs, now, nominated)
+    eligible, waiting, skipped = _collect_records(repo, prs, now, nominated, state=state)
 
     batch_size = resolve_batch_size(os.environ.get("TRAIN_BATCH_SIZE"))
     manifest = compose_manifest(repo, eligible, waiting, skipped, batch_size, nominated)
