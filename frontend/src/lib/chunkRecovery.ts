@@ -110,13 +110,14 @@ export interface ChunkRecoveryOptions {
 /**
  * Install window-level chunk-load recovery. Returns a disposer for tests.
  *
- * Vite dispatches `vite:preloadError` when a dynamically imported module's
- * preload fails; `unhandledrejection` and `error` cover environments where the
- * rejection surfaces as a global error instead. Recovery is deferred one
- * macrotask so vue-router's `onError` can claim a route-chunk failure first.
- * The `vite:preloadError` event is deliberately left uncancelled: Vite only
- * rethrows its preload error when the event is not cancelled, and that rethrow
- * is what drives vue-router's `onError` destination retry.
+ * Vite dispatches `vite:preloadError` as a plain cancelable Event carrying the
+ * error on `.payload` when a dynamically imported module's preload fails;
+ * `unhandledrejection` and `error` cover environments where the rejection
+ * surfaces as a global error instead. The preload event is deliberately not
+ * cancelled: Vite only rethrows the import rejection when `defaultPrevented`
+ * is false, and that rejection is how vue-router's `onError` receives the
+ * error and runs its destination-aware retry. Recovery is deferred one
+ * macrotask so `onError` can claim a route-chunk failure first.
  */
 export function installChunkLoadRecovery(options: ChunkRecoveryOptions = {}): () => void {
   const win = options.win ?? window

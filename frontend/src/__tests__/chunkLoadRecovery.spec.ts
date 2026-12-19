@@ -252,7 +252,7 @@ describe('window-level chunk recovery (FAR-3337)', () => {
     }
   })
 
-  it('defers to the router while it is handling a route-chunk error', async () => {
+  it('ignores a Vite preload event while the router is already handling without cancelling it', async () => {
     const recovery = await loadRecovery()
     const assign = vi.fn<(target: string) => void>()
     const onReloadSpent = vi.fn()
@@ -265,15 +265,15 @@ describe('window-level chunk recovery (FAR-3337)', () => {
     })
     try {
       const event = dispatchPreloadError(window, CHUNK_ERROR())
+      expect(event.defaultPrevented).toBe(false)
       expect(assign).not.toHaveBeenCalled()
       expect(onReloadSpent).not.toHaveBeenCalled()
-      expect(event.defaultPrevented).toBe(false)
     } finally {
       dispose()
     }
   })
 
-  it('defers when the router claims the error before the deferred recovery runs', async () => {
+  it('defers when the router claims the rethrown error before the deferred recovery runs', async () => {
     const recovery = await loadRecovery()
     const assign = vi.fn<(target: string) => void>()
     const onReloadSpent = vi.fn()
@@ -287,7 +287,11 @@ describe('window-level chunk recovery (FAR-3337)', () => {
       onReloadSpent,
     })
     try {
-      dispatchPreloadError(window, CHUNK_ERROR())
+      // Real ordering: Vite dispatches the event first, does not cancel it,
+      // then the rethrown rejection reaches router.onError before the deferred
+      // recovery macrotask runs.
+      const event = dispatchPreloadError(window, CHUNK_ERROR())
+      expect(event.defaultPrevented).toBe(false)
       expect(scheduled).toHaveLength(1)
 
       recovery.noteRouterChunkHandling(9_500)

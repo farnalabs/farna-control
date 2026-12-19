@@ -252,6 +252,40 @@ describe('route-chunk recovery (FAR-2594)', () => {
     expect(recovery.routerChunkHandlingRecently()).toBe(true)
   })
 
+  it('defers window recovery to the router after a real Vite preloadError event', async () => {
+    const { noteNavigationStarted, handleRouteChunkError, replace, assign } = await loadRecovery()
+    const recovery = await import('../lib/chunkRecovery')
+    const scheduled: Array<() => void> = []
+    const windowAssign = vi.fn<(target: string) => void>()
+    const dispose = recovery.installChunkLoadRecovery({
+      assign: windowAssign,
+      schedule: (run) => {
+        scheduled.push(run)
+      },
+    })
+    try {
+      noteNavigationStarted({ fullPath: DESTINATION })
+
+      // Vite's real event contract: a plain cancelable Event with `.payload`.
+      const event = new Event('vite:preloadError', { cancelable: true })
+      Object.defineProperty(event, 'payload', { value: CHUNK_ERROR })
+      window.dispatchEvent(event)
+      expect(event.defaultPrevented).toBe(false)
+      expect(scheduled).toHaveLength(1)
+
+      // Vite rethrows the uncancelled error and vue-router.onError reaches the
+      // handler, which claims the error before the deferred recovery runs.
+      handleRouteChunkError(CHUNK_ERROR, assign)
+      scheduled[0]?.()
+
+      expect(replace).toHaveBeenCalledWith(DESTINATION)
+      expect(assign).not.toHaveBeenCalled()
+      expect(windowAssign).not.toHaveBeenCalled()
+    } finally {
+      dispose()
+    }
+  })
+
   it('ignores an error that is not a route-chunk load failure', async () => {
     const { noteNavigationStarted, handleRouteChunkError, replace, assign } = await loadRecovery()
 

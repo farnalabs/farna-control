@@ -485,7 +485,8 @@ frontend:
   # (and stay Ready for minReadySeconds) before an old pod is removed, so the
   # Service always has a ready endpoint. Old hashed asset names remain
   # resolvable from the new image for one release window (see
-  # frontend/Dockerfile.prod; the publish workflow passes the previous image).
+  # frontend/Dockerfile.prod; the publish and release workflows pass the
+  # previous image).
   strategy:
     type: RollingUpdate
     rollingUpdate:

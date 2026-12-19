@@ -506,7 +506,9 @@ The backend and frontend each default to **two replicas** with `maxSurge 1` /
 third (surge) pod. The shared evidence Secret is what makes the backend surge
 pod schedulable on another node; the old ReadWriteOnce evidence PVC could not be
 mounted twice across nodes and deadlocked the rollout. The frontend is a static
-nginx SPA, so its two-replica roll and PDB need no shared state.
+nginx SPA, so its two-replica roll and PDB need no shared state; it also keeps
+the previous release's hashed assets in the new image for one release window so
+an open tab can finish loading after a roll.
 
 A `PodDisruptionBudget` (`pdb.minAvailable`, default 1) is rendered **only for a
 workload running at least two replicas**. At two replicas it permits one eviction

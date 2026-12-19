@@ -572,11 +572,11 @@ PodDisruptionBudget above is rendered for the frontend at two or more replicas;
 at one replica the PDB is omitted and a node drain may briefly interrupt it.
 
 The frontend image retains the previous release's hashed files under
-`/assets/` for one release window. The publish workflow resolves the previous
-published frontend image and passes it as the `PREVIOUS_FRONTEND_IMAGE` build
-arg; the build copies only the previous build's listed assets and never
-overwrites files from the new build. A build with no previous image behaves as
-before. This keeps a tab that loaded the old `index.html` able to fetch its lazy
+`/assets/` for one release window. The publish and release workflows resolve
+the previous published frontend image and pass it as the
+`PREVIOUS_FRONTEND_IMAGE` build arg; the build copies only the previous build's
+listed assets and never overwrites files from the new build. A build with no
+previous image behaves as before. This keeps a tab that loaded the old `index.html` able to fetch its lazy
 chunks after a roll, at the cost of one previous release's asset storage in
 each frontend image and one registry metadata read during publication. The
 nginx `/assets/` location returns 404 for an unknown hashed file rather than the
