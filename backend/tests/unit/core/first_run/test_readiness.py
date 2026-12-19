@@ -67,7 +67,7 @@ async def db_session(tmp_path) -> AsyncGenerator[AsyncSession, None]:
 
 @pytest.fixture
 def no_side_facts(monkeypatch: pytest.MonkeyPatch) -> None:
-    async def _not_dismissed(session: AsyncSession, org_id: uuid.UUID) -> bool:
+    async def _not_dismissed(session: AsyncSession, org_id: uuid.UUID, account_id: uuid.UUID) -> bool:
         return False
 
     async def _no_probe_rows(session: AsyncSession, *, org_id: uuid.UUID) -> list[RunnerProbeCache]:
@@ -235,16 +235,16 @@ def test_runner_readiness_is_never_required_for_the_first_run() -> None:
     assert readiness.required_for_first_run is False
 
 
-async def test_read_onboarding_dismissed_reads_the_org_row() -> None:
+async def test_read_onboarding_dismissed_reads_the_account_row() -> None:
     session = AsyncMock()
     result = MagicMock()
-    result.first.return_value = (True,)
+    result.first.return_value = (uuid.uuid4(),)
     session.execute = AsyncMock(return_value=result)
 
-    assert await first_run.read_onboarding_dismissed(session, _ORG_ID) is True
+    assert await first_run.read_onboarding_dismissed(session, _ORG_ID, _ACCOUNT_ID) is True
     statement = str(session.execute.await_args.args[0])
-    assert "onboarding_progress" in statement
-    assert "dismissed" in statement
+    assert "onboarding_dismissal" in statement
+    assert "account_id" in statement
 
 
 async def test_read_onboarding_dismissed_defaults_to_false_without_a_row() -> None:
@@ -253,11 +253,11 @@ async def test_read_onboarding_dismissed_defaults_to_false_without_a_row() -> No
     result.first.return_value = None
     session.execute = AsyncMock(return_value=result)
 
-    assert await first_run.read_onboarding_dismissed(session, _ORG_ID) is False
+    assert await first_run.read_onboarding_dismissed(session, _ORG_ID, _ACCOUNT_ID) is False
 
 
 async def test_pristine_install_offers_the_actionable_steps(db_session: AsyncSession, no_side_facts: None) -> None:
-    result = await build_first_run_readiness(db_session, org_id=_ORG_ID, org_role="admin", key_grants=None, engine_configured=False)
+    result = await build_first_run_readiness(db_session, org_id=_ORG_ID, account_id=_ACCOUNT_ID, org_role="admin", key_grants=None, engine_configured=False)
 
     assert result.model_backend_configured is False
     assert result.pipeline_exists is False
@@ -270,7 +270,7 @@ async def test_pristine_install_offers_the_actionable_steps(db_session: AsyncSes
 async def test_a_failed_first_run_is_not_a_successful_run(db_session: AsyncSession, no_side_facts: None) -> None:
     await _seed(db_session, _model_backend(), _pipeline(), _run(status="failed"))
 
-    result = await build_first_run_readiness(db_session, org_id=_ORG_ID, org_role="admin", key_grants=None, engine_configured=False)
+    result = await build_first_run_readiness(db_session, org_id=_ORG_ID, account_id=_ACCOUNT_ID, org_role="admin", key_grants=None, engine_configured=False)
 
     assert result.pipeline_exists is True
     assert result.successful_terminal_run_exists is False
@@ -280,7 +280,7 @@ async def test_a_failed_first_run_is_not_a_successful_run(db_session: AsyncSessi
 async def test_a_completed_run_is_a_successful_run(db_session: AsyncSession, no_side_facts: None) -> None:
     await _seed(db_session, _model_backend(), _pipeline(), _run(status="complete"))
 
-    result = await build_first_run_readiness(db_session, org_id=_ORG_ID, org_role="admin", key_grants=None, engine_configured=False)
+    result = await build_first_run_readiness(db_session, org_id=_ORG_ID, account_id=_ACCOUNT_ID, org_role="admin", key_grants=None, engine_configured=False)
 
     assert result.successful_terminal_run_exists is True
     assert not result.actionable_steps
@@ -294,7 +294,7 @@ async def test_a_completed_run_is_a_successful_run(db_session: AsyncSession, no_
 async def test_non_successful_terminal_statuses_do_not_count(db_session: AsyncSession, no_side_facts: None, status: str) -> None:
     await _seed(db_session, _pipeline(), _run(status=status))
 
-    result = await build_first_run_readiness(db_session, org_id=_ORG_ID, org_role="admin", key_grants=None, engine_configured=False)
+    result = await build_first_run_readiness(db_session, org_id=_ORG_ID, account_id=_ACCOUNT_ID, org_role="admin", key_grants=None, engine_configured=False)
 
     assert result.successful_terminal_run_exists is False
 
@@ -302,7 +302,7 @@ async def test_non_successful_terminal_statuses_do_not_count(db_session: AsyncSe
 async def test_an_inactive_model_backend_does_not_count(db_session: AsyncSession, no_side_facts: None) -> None:
     await _seed(db_session, _model_backend(status="inactive"))
 
-    result = await build_first_run_readiness(db_session, org_id=_ORG_ID, org_role="admin", key_grants=None, engine_configured=False)
+    result = await build_first_run_readiness(db_session, org_id=_ORG_ID, account_id=_ACCOUNT_ID, org_role="admin", key_grants=None, engine_configured=False)
 
     assert result.model_backend_configured is False
 
@@ -310,7 +310,7 @@ async def test_an_inactive_model_backend_does_not_count(db_session: AsyncSession
 async def test_an_active_model_backend_counts(db_session: AsyncSession, no_side_facts: None) -> None:
     await _seed(db_session, _model_backend())
 
-    result = await build_first_run_readiness(db_session, org_id=_ORG_ID, org_role="admin", key_grants=None, engine_configured=False)
+    result = await build_first_run_readiness(db_session, org_id=_ORG_ID, account_id=_ACCOUNT_ID, org_role="admin", key_grants=None, engine_configured=False)
 
     assert result.model_backend_configured is True
     assert MODEL_BACKEND_STEP not in result.actionable_steps
@@ -321,7 +321,7 @@ async def test_an_archived_pipeline_does_not_count(db_session: AsyncSession, no_
     pipeline.archived_at = _NOW
     await _seed(db_session, pipeline)
 
-    result = await build_first_run_readiness(db_session, org_id=_ORG_ID, org_role="admin", key_grants=None, engine_configured=False)
+    result = await build_first_run_readiness(db_session, org_id=_ORG_ID, account_id=_ACCOUNT_ID, org_role="admin", key_grants=None, engine_configured=False)
 
     assert result.pipeline_exists is False
 
@@ -331,7 +331,7 @@ async def test_a_soft_deleted_pipeline_does_not_count(db_session: AsyncSession, 
     pipeline.deleted_at = _NOW
     await _seed(db_session, pipeline)
 
-    result = await build_first_run_readiness(db_session, org_id=_ORG_ID, org_role="admin", key_grants=None, engine_configured=False)
+    result = await build_first_run_readiness(db_session, org_id=_ORG_ID, account_id=_ACCOUNT_ID, org_role="admin", key_grants=None, engine_configured=False)
 
     assert result.pipeline_exists is False
 
@@ -345,7 +345,7 @@ async def test_another_orgs_facts_do_not_count(db_session: AsyncSession, no_side
         _run(status="complete", org_id=_OTHER_ORG_ID, pipeline_id=other_pipeline_id),
     )
 
-    result = await build_first_run_readiness(db_session, org_id=_ORG_ID, org_role="admin", key_grants=None, engine_configured=False)
+    result = await build_first_run_readiness(db_session, org_id=_ORG_ID, account_id=_ACCOUNT_ID, org_role="admin", key_grants=None, engine_configured=False)
 
     assert result.model_backend_configured is False
     assert result.pipeline_exists is False
@@ -354,7 +354,7 @@ async def test_another_orgs_facts_do_not_count(db_session: AsyncSession, no_side
 
 @pytest.mark.parametrize("org_role", ["viewer", "runner"])
 async def test_a_caller_who_cannot_complete_any_step_is_not_shown_the_wizard(db_session: AsyncSession, no_side_facts: None, org_role: str) -> None:
-    result = await build_first_run_readiness(db_session, org_id=_ORG_ID, org_role=org_role, key_grants=None, engine_configured=False)
+    result = await build_first_run_readiness(db_session, org_id=_ORG_ID, account_id=_ACCOUNT_ID, org_role=org_role, key_grants=None, engine_configured=False)
 
     assert not result.actionable_steps
     assert result.should_show is False
@@ -363,7 +363,7 @@ async def test_a_caller_who_cannot_complete_any_step_is_not_shown_the_wizard(db_
 async def test_a_runner_can_be_offered_the_first_run_once_a_model_backend_and_pipeline_exist(db_session: AsyncSession, no_side_facts: None) -> None:
     await _seed(db_session, _model_backend(), _pipeline())
 
-    result = await build_first_run_readiness(db_session, org_id=_ORG_ID, org_role="runner", key_grants=None, engine_configured=False)
+    result = await build_first_run_readiness(db_session, org_id=_ORG_ID, account_id=_ACCOUNT_ID, org_role="runner", key_grants=None, engine_configured=False)
 
     assert result.actionable_steps == [FIRST_RUN_STEP]
     assert result.should_show is True
@@ -372,7 +372,7 @@ async def test_a_runner_can_be_offered_the_first_run_once_a_model_backend_and_pi
 async def test_a_runner_is_not_offered_the_first_run_without_a_model_backend(db_session: AsyncSession, no_side_facts: None) -> None:
     await _seed(db_session, _pipeline())
 
-    result = await build_first_run_readiness(db_session, org_id=_ORG_ID, org_role="runner", key_grants=None, engine_configured=False)
+    result = await build_first_run_readiness(db_session, org_id=_ORG_ID, account_id=_ACCOUNT_ID, org_role="runner", key_grants=None, engine_configured=False)
 
     assert not result.actionable_steps
     assert result.should_show is False
@@ -384,6 +384,7 @@ async def test_a_grant_narrowed_key_only_gets_the_granted_step(db_session: Async
     result = await build_first_run_readiness(
         db_session,
         org_id=_ORG_ID,
+        account_id=_ACCOUNT_ID,
         org_role="admin",
         key_grants=frozenset({"run.trigger"}),
         engine_configured=False,
@@ -393,7 +394,7 @@ async def test_a_grant_narrowed_key_only_gets_the_granted_step(db_session: Async
 
 
 async def test_a_dismissed_wizard_is_not_shown_even_when_actionable(db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch) -> None:
-    async def _dismissed(session: AsyncSession, org_id: uuid.UUID) -> bool:
+    async def _dismissed(session: AsyncSession, org_id: uuid.UUID, account_id: uuid.UUID) -> bool:
         return True
 
     async def _no_probe_rows(session: AsyncSession, *, org_id: uuid.UUID) -> list[RunnerProbeCache]:
@@ -402,7 +403,7 @@ async def test_a_dismissed_wizard_is_not_shown_even_when_actionable(db_session: 
     monkeypatch.setattr(first_run, "read_onboarding_dismissed", _dismissed)
     monkeypatch.setattr(first_run, "list_runner_probe_cache", _no_probe_rows)
 
-    result = await build_first_run_readiness(db_session, org_id=_ORG_ID, org_role="admin", key_grants=None, engine_configured=False)
+    result = await build_first_run_readiness(db_session, org_id=_ORG_ID, account_id=_ACCOUNT_ID, org_role="admin", key_grants=None, engine_configured=False)
 
     assert result.dismissed is True
     assert result.actionable_steps == [MODEL_BACKEND_STEP, PIPELINE_STEP]
@@ -410,7 +411,7 @@ async def test_a_dismissed_wizard_is_not_shown_even_when_actionable(db_session: 
 
 
 async def test_the_builder_reports_a_ready_runner_from_a_fresh_probe(db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch) -> None:
-    async def _not_dismissed(session: AsyncSession, org_id: uuid.UUID) -> bool:
+    async def _not_dismissed(session: AsyncSession, org_id: uuid.UUID, account_id: uuid.UUID) -> bool:
         return False
 
     async def _fresh_probe(session: AsyncSession, *, org_id: uuid.UUID) -> list[RunnerProbeCache]:
@@ -420,7 +421,7 @@ async def test_the_builder_reports_a_ready_runner_from_a_fresh_probe(db_session:
     monkeypatch.setattr(first_run, "list_runner_probe_cache", _fresh_probe)
     await _seed(db_session, _runner_profile())
 
-    result = await build_first_run_readiness(db_session, org_id=_ORG_ID, org_role="admin", key_grants=None, engine_configured=True, now=_NOW)
+    result = await build_first_run_readiness(db_session, org_id=_ORG_ID, account_id=_ACCOUNT_ID, org_role="admin", key_grants=None, engine_configured=True, now=_NOW)
 
     assert result.runner_readiness.state == "ready"
     assert result.runner_readiness.runner == "Bundled Runner (Docker)"

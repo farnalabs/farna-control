@@ -19,6 +19,21 @@ vi.mock('../components/FeatureGate.vue', () => ({
 
 vi.mock('../lib/api/client', async () => (await import('./helpers/adminAssistantViewApi')).adminAssistantApiMock())
 
+interface RecordedPutBody {
+  [key: string]: unknown
+  access_list?: { org_roles: string[] }
+  model_backend_id?: string
+}
+
+interface RecordedPutRequest {
+  body?: RecordedPutBody
+  params?: { path?: Record<string, string> }
+}
+
+function putRequest(call: unknown[]): RecordedPutRequest {
+  return call[1] as RecordedPutRequest
+}
+
 describe('AdminAssistantView', () => {
   let wrapper: VueWrapper | null = null
 
@@ -140,7 +155,55 @@ describe('AdminAssistantView — save flows', () => {
       default_context_window: 128000,
       allowed_providers: ['anthropic'],
       allowed_models: ['claude-sonnet-4', 'gpt-4o'],
+      model_backend_id: '',
     })
+    wrapper.unmount()
+  })
+
+  it('renders the system model backend select hydrated from config and saves the selected backend id', async () => {
+    const backendId = '00000000-0000-0000-0000-000000000009'
+    const wrapper = await mountAssistant({
+      backends: [
+        { id: backendId, name: 'main-backend', display_name: 'Main Backend', provider: 'anthropic', has_credentials: true },
+      ],
+      configOverrides: { model_backend_id: backendId },
+    })
+
+    const select = wrapper.findAllComponents({ name: 'Select' }).find((c) => c.attributes('data-testid') === 'assistant-model-backend')
+    expect(select).toBeTruthy()
+    expect(select!.props('modelValue')).toBe(backendId)
+    expect(select!.text()).toContain('Main Backend')
+    expect(select!.props('options')).toContainEqual({
+      value: '',
+      label: 'Use the first configured model backend',
+    })
+
+    await (select!.vm as unknown as { $emit: (e: string, v: unknown) => void }).$emit('update:modelValue', '')
+    await flushPromises()
+    const model = section(wrapper, 'Default Model Configuration')!
+    const save = model.findAll('button').find((b) => b.text().includes('Save Model Config'))
+    await save!.trigger('click')
+    await flushPromises()
+
+    const put = vi.mocked((await import('../lib/api/client')).api.PUT).mock.calls[0]
+    expect(putRequest(put).body?.model_backend_id).toBe('')
+    wrapper.unmount()
+  })
+
+  it('saves the hydrated non-empty model backend id', async () => {
+    const backendId = '00000000-0000-0000-0000-000000000009'
+    const wrapper = await mountAssistant({
+      backends: [{ id: backendId, name: 'main-backend', provider: 'anthropic', has_credentials: true }],
+      configOverrides: { model_backend_id: backendId },
+    })
+
+    const model = section(wrapper, 'Default Model Configuration')!
+    const save = model.findAll('button').find((b) => b.text().includes('Save Model Config'))
+    await save!.trigger('click')
+    await flushPromises()
+
+    const put = vi.mocked((await import('../lib/api/client')).api.PUT).mock.calls[0]
+    expect(putRequest(put).body?.model_backend_id).toBe(backendId)
     wrapper.unmount()
   })
 

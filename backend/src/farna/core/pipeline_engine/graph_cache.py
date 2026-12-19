@@ -31,10 +31,14 @@ import jmespath
 from langgraph.graph import END, StateGraph
 
 from farna.connectors.base import node_routes_binding_to_connector
+from farna.core.graph_validator._types import (
+    _GRAPH_EDGE_FIELDS,
+    _GRAPH_NODE_FIELDS,
+    _GRAPH_TOP_LEVEL_FIELDS,
+)
 from farna.core.node_output_split import DEFAULT_NODE_TYPE
 from farna.core.pipeline_engine.errors import RouterNoMatchError
 from farna.core.pipeline_engine.eval_persist_order import EvalDefDTO
-from farna.core.pipeline_engine.graph_node_fields import _GRAPH_NODE_FIELDS
 from farna.core.pipeline_engine.hitl_context import REJECT_DISPOSITION_TERMINATE, resolve_reject_disposition
 from farna.core.pipeline_engine.jmespath_eval import compile_jmespath, evaluate_jmespath_condition
 from farna.core.pipeline_engine.node_runner import (
@@ -83,35 +87,12 @@ _MAX_SIZE = 256
 _CACHE_LOCK = threading.RLock()
 _MISSING = object()
 
-# Canonical graph payload fields (FAR-2457).  The API validates these fields at
-# write time, but snapshots and imported graphs can bypass that boundary.  The
-# compiler therefore rejects unknown keys instead of silently ignoring typos.
-_GRAPH_TOP_LEVEL_FIELDS = frozenset({"nodes", "edges"})
-_GRAPH_EDGE_FIELDS = frozenset(
-    {
-        "id",
-        "source_node_id",
-        "target_node_id",
-        "source",
-        "target",
-        "edge_type",
-        "type",
-        "hitl_review_config",
-        "condition_expression",
-        "source_port",
-        "target_port",
-        # Routing/loop metadata is persisted on edges and consumed by the
-        # compiler. Keep the legacy aliases too: imported snapshots may still
-        # use source/target/type while current writes use *_node_id/edge_type.
-        "default_target",
-        "max_iterations",
-        "routing_label",
-        # Per-edge retry policy and compensation target are validated by
-        # graph_validator and consumed by the retry/compensation wrapper.
-        "retry",
-        "on_failure_target",
-    }
-)
+# Canonical graph payload field sets live in the shared graph types module
+# (``farna.core.graph_validator._types``) so the graph validator can reuse the
+# compiler's contract without importing this module (which pulls in LangGraph).
+# See that module for the field-by-field rationale. The API validates these
+# fields at write time, but snapshots and imported graphs can bypass that
+# boundary, so the compiler rejects unknown keys here instead of ignoring typos.
 
 
 def _reject_unknown_graph_fields(graph_json: dict[str, Any]) -> None:
@@ -789,11 +770,6 @@ def _pipeline_state_reducer(current: dict[str, Any], update: dict[str, Any]) -> 
     return result
 
 
-def _count_sandbox_nodes(nodes: list[dict[str, Any]]) -> bool:
-    """Return True when the graph has exactly one sandbox_agent node."""
-    return sum(1 for n in nodes if str(n.get("node_type", "")).strip() == "sandbox_agent") == 1
-
-
 def _compute_dag_ancestor_ids(
     node_ids: list[str],
     edges: list[dict[str, Any]],
@@ -841,7 +817,6 @@ def _make_node_fn(
     *,
     timeout: int,
     session_factory: Callable[..., Any] | None,
-    single_sandbox_node: bool,
     pipeline_stdout_retention_config: dict[str, Any] | None = None,
     dag_ancestor_ids: frozenset[str] | None = None,
     has_edge_gate: bool = False,
@@ -885,7 +860,6 @@ def _make_node_fn(
             node_def,
             timeout=timeout,
             session_factory=session_factory,
-            single_sandbox_node=single_sandbox_node,
             pipeline_stdout_retention_config=pipeline_stdout_retention_config,
         )
     if node_type == "licence_gate":
@@ -981,7 +955,6 @@ def make_scatter_node_fn(
     *,
     timeout: int,
     session_factory: Callable[..., Any] | None = None,
-    single_sandbox_node: bool = False,
     pipeline_stdout_retention_config: dict[str, Any] | None = None,
 ) -> Any:
     """Build the runtime node function for a scatter (fan-out) node.
@@ -1006,7 +979,6 @@ def make_scatter_node_fn(
                 child_def,
                 timeout=timeout,
                 session_factory=session_factory,
-                single_sandbox_node=single_sandbox_node,
                 pipeline_stdout_retention_config=pipeline_stdout_retention_config,
             )
             child_id = str(child_def["id"])
@@ -1084,7 +1056,6 @@ def _build_raw_node_fn(
     *,
     timeout: int,
     session_factory: Callable[..., Any] | None,
-    single_sandbox_node: bool,
     pipeline_stdout_retention_config: dict[str, Any] | None = None,
     dag_ancestor_ids: frozenset[str] | None = None,
     has_edge_gate: bool = False,
@@ -1111,7 +1082,6 @@ def _build_raw_node_fn(
             node_def,
             timeout=timeout,
             session_factory=session_factory,
-            single_sandbox_node=single_sandbox_node,
             pipeline_stdout_retention_config=pipeline_stdout_retention_config,
         )
 
@@ -1119,7 +1089,6 @@ def _build_raw_node_fn(
         node_def,
         timeout=timeout,
         session_factory=session_factory,
-        single_sandbox_node=single_sandbox_node,
         pipeline_stdout_retention_config=pipeline_stdout_retention_config,
         dag_ancestor_ids=dag_ancestor_ids,
         has_edge_gate=has_edge_gate,
@@ -1446,10 +1415,6 @@ def _assemble_nodes(
 ) -> None:
     """Build and add every pipeline node's wrapped callable to *graph*.
 
-    The idempotency gate is inert on multi-node graphs — computed once
-    here and threaded into the sandbox node builder so guard A (early skip) can
-    require it without re-deriving from the node's own def.
-
     Per-node DAG-ancestor id sets (over forwarding edges), frozen at
     compile time and threaded into the agent node fns so the node-start
     work_item_refs injection (node_runner ``make_node_fn``) can union the
@@ -1463,7 +1428,6 @@ def _assemble_nodes(
     compensation edge invokes the on_failure_target), which is impossible in a
     single pass (the source/target fn may not exist yet).
     """
-    single_sandbox_node = _count_sandbox_nodes(nodes)
     dag_ancestors_by_node = _compute_dag_ancestor_ids([str(n["id"]) for n in nodes], edges)
     forwarding_by_source = _group_forwarding_edges(edges)
 
@@ -1482,7 +1446,6 @@ def _assemble_nodes(
             node_def,
             timeout=timeout,
             session_factory=session_factory,
-            single_sandbox_node=single_sandbox_node,
             pipeline_stdout_retention_config=pipeline_stdout_retention_config,
             dag_ancestor_ids=dag_ancestors_by_node.get(node_id),
             has_edge_gate=has_edge_gate,

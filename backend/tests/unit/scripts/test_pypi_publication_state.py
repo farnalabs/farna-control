@@ -222,7 +222,7 @@ def test_main_prints_published_files_and_exits_zero(monkeypatch, capsys) -> None
     assert captured.out == f"{WHEEL_040}\n"
 
 
-def test_main_exits_one_for_absent_and_keeps_stdout_clean(monkeypatch, capsys) -> None:
+def test_main_exits_one_for_absent_and_prints_the_explicit_marker(monkeypatch, capsys) -> None:
     result = pps.PublicationResult("ABSENT", (), None, 2, ())
     monkeypatch.setattr(pps, "determine_state", lambda *args, **kwargs: result)
 
@@ -230,7 +230,25 @@ def test_main_exits_one_for_absent_and_keeps_stdout_clean(monkeypatch, capsys) -
 
     captured = capsys.readouterr()
     assert rc == 1
+    # The explicit marker lets a caller tell a conclusive ABSENT from a crash
+    # that merely exited non-zero.
+    assert captured.out == f"{pps.ABSENT_MARKER}\n"
+    assert pps.ABSENT_MARKER == "ABSENT"
+
+
+def test_an_unexpected_helper_exception_maps_to_unknown_not_absent(monkeypatch, capsys) -> None:
+    def explode(*args, **kwargs):
+        raise RuntimeError("helper bug")
+
+    monkeypatch.setattr(pps, "determine_state", explode)
+
+    rc = pps.main(["--package", "farna-control", "--version", "0.4.0"])
+
+    captured = capsys.readouterr()
+    assert rc == 2
     assert not captured.out
+    assert "UNKNOWN" in captured.err
+    assert "helper bug" in captured.err
 
 
 def test_main_exits_two_for_unknown(monkeypatch, capsys) -> None:

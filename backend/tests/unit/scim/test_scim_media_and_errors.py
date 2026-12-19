@@ -121,8 +121,8 @@ class TestSuccessfulResponsesUseTheScimMediaType:
 
     def test_group_create_201(self, scim_client: Callable[..., TestClient]) -> None:
         with (
-            patch("farna.db.crud.team.get_team_by_name", new=AsyncMock(return_value=None)),
-            patch("farna.db.crud.org_membership.list_memberships_for_org", new=AsyncMock(return_value=[])),
+            patch("farna.api.routes.scim.get_team_by_name", new=AsyncMock(return_value=None)),
+            patch("farna.api.routes.scim.list_memberships_for_org", new=AsyncMock(return_value=[])),
             patch("farna.api.routes.scim.scim_create_group", new=AsyncMock(return_value=make_team())),
             patch("farna.api.routes.scim.scim_get_user", new=AsyncMock(return_value=make_user())),
             patch("farna.api.routes.scim.scim_add_group_member", new=AsyncMock()),

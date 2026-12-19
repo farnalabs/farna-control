@@ -22,11 +22,14 @@ FAR-3226 (externalId)
 The client-supplied SCIM ``externalId`` is persisted per organisation on the
 resource the SCIM resource actually is: the org membership for Users and the
 team for Groups. It is nullable (absent means NULL) and unique within an
-organisation where present (partial unique indexes in migration 0380). Create
+organisation where present (partial unique indexes in migration 0384). Create
 idempotency is keyed on it: the route resolves a POST carrying an existing
-externalId to the existing resource (HTTP 200, unchanged) instead of creating a
-duplicate, uniformly for Users and Groups. The helpers here expose lookup by
-externalId, bulk read for response projection, update, and create persistence.
+externalId to the existing live resource (HTTP 200, unchanged) instead of
+creating a duplicate, uniformly for Users and Groups. A tombstoned User
+membership is revived in place through :func:`scim_revive_user` (the partial
+unique index includes deactivated rows, so a second insert would collide). The
+helpers here expose lookup by externalId, bulk read for response projection,
+update, revival and create persistence.
 """
 
 import logging
@@ -162,6 +165,39 @@ async def scim_create_user(
     if not active:
         membership.deactivated_at = datetime.now(UTC)
     await session.flush()
+    return account
+
+
+async def scim_revive_user(
+    session: AsyncSession,
+    account: Account,
+    *,
+    org_id: uuid.UUID,
+    email: str,
+    display_name: str,
+    active: bool = True,
+    external_id: str | None = None,
+) -> Account:
+    """Revive a tombstoned SCIM membership addressed by its externalId.
+
+    The partial unique index on ``(organisation_id, scim_external_id)`` also
+    covers deactivated memberships, so a re-POST carrying an externalId that
+    matches a tombstoned membership must revive THAT membership instead of
+    inserting a second one. Identity fields are updated in place (the IdP may
+    re-push the person under a new userName), the membership's role is
+    preserved, and ``accounts.active`` is never written — that global flag is
+    the operator-only ban.
+    """
+    _refuse_if_break_glass(account, "create")
+    membership = await get_membership_by_account_and_org(session, account.id, org_id)
+    if membership is None:
+        raise ValueError(f"SCIM revive for account {account.id} has no membership in organisation {org_id}")
+    apply_updates(account, {"email": email, "display_name": display_name})
+    account.password_hash = None
+    membership.deactivated_at = None if active else datetime.now(UTC)
+    membership.scim_external_id = external_id
+    await session.flush()
+    await session.refresh(account)
     return account
 
 

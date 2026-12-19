@@ -160,15 +160,42 @@ class _FakeStream:
         return False
 
 
+class _ErrorStream:
+    """A fake RESP stream whose first readline raises the given error."""
+
+    def __init__(self, error: BaseException, replies: list[bytes] | None = None) -> None:
+        self._error = error
+        self._replies = list(replies) if replies else []
+        self.written: list[bytes] = []
+
+    def write(self, data: bytes) -> int:
+        self.written.append(data)
+        return len(data)
+
+    def flush(self) -> None:
+        return None
+
+    def readline(self) -> bytes:
+        if self._replies:
+            return self._replies.pop(0)
+        raise self._error
+
+    def __enter__(self) -> Self:
+        return self
+
+    def __exit__(self, *_exc: object) -> bool:
+        return False
+
+
 class _FakeSocket:
-    def __init__(self, stream: _FakeStream) -> None:
+    def __init__(self, stream: _FakeStream | _ErrorStream) -> None:
         self._stream = stream
         self.timeout: float | None = None
 
     def settimeout(self, timeout: float) -> None:
         self.timeout = timeout
 
-    def makefile(self, mode: str) -> _FakeStream:
+    def makefile(self, mode: str) -> _FakeStream | _ErrorStream:
         assert mode == "rwb"
         return self._stream
 
@@ -214,11 +241,70 @@ def test_resp_ping_returns_false_when_the_server_is_unreachable(monkeypatch: pyt
     assert entry_module._resp_ping("127.0.0.1", 16379, "pw") is False
 
 
+def test_resp_ping_returns_false_on_plain_oserror_econnrefused(monkeypatch: pytest.MonkeyPatch) -> None:
+    import errno
+
+    def refuse(*_args: object, **_kwargs: object) -> None:
+        raise OSError(errno.ECONNREFUSED, "refused")
+
+    monkeypatch.setattr("socket.create_connection", refuse)
+
+    assert entry_module._resp_ping("127.0.0.1", 16379, "pw") is False
+
+
+def test_resp_ping_maps_connect_timeout_to_unavailable(monkeypatch: pytest.MonkeyPatch) -> None:
+    def time_out(*_args: object, **_kwargs: object) -> None:
+        raise TimeoutError("timed out")
+
+    monkeypatch.setattr("socket.create_connection", time_out)
+
+    assert entry_module._resp_ping("127.0.0.1", 16379, "pw") is ProbeOutcome.UNAVAILABLE
+
+
+def test_resp_ping_maps_read_timeout_to_unavailable(monkeypatch: pytest.MonkeyPatch) -> None:
+    stream = _ErrorStream(TimeoutError("timed out"))
+    monkeypatch.setattr("socket.create_connection", lambda *_args, **_kwargs: _FakeSocket(stream))
+
+    assert entry_module._resp_ping("127.0.0.1", 16379, "pw") is ProbeOutcome.UNAVAILABLE
+
+
+def test_resp_ping_maps_read_timeout_during_ping_to_unavailable(monkeypatch: pytest.MonkeyPatch) -> None:
+    stream = _ErrorStream(TimeoutError("timed out"), replies=[b"+OK\r\n"])
+    monkeypatch.setattr("socket.create_connection", lambda *_args, **_kwargs: _FakeSocket(stream))
+
+    assert entry_module._resp_ping("127.0.0.1", 16379, "pw") is ProbeOutcome.UNAVAILABLE
+
+
+def test_resp_ping_maps_connection_reset_to_unavailable(monkeypatch: pytest.MonkeyPatch) -> None:
+    def reset(*_args: object, **_kwargs: object) -> None:
+        raise ConnectionResetError("reset")
+
+    monkeypatch.setattr("socket.create_connection", reset)
+
+    assert entry_module._resp_ping("127.0.0.1", 16379, "pw") is ProbeOutcome.UNAVAILABLE
+
+
+def test_resp_ping_maps_connection_reset_on_read_to_unavailable(monkeypatch: pytest.MonkeyPatch) -> None:
+    stream = _ErrorStream(ConnectionResetError("reset"))
+    monkeypatch.setattr("socket.create_connection", lambda *_args, **_kwargs: _FakeSocket(stream))
+
+    assert entry_module._resp_ping("127.0.0.1", 16379, "pw") is ProbeOutcome.UNAVAILABLE
+
+
+def test_resp_ping_maps_other_socket_oserror_to_unavailable(monkeypatch: pytest.MonkeyPatch) -> None:
+    def broken(*_args: object, **_kwargs: object) -> None:
+        raise OSError("unexpected socket failure")
+
+    monkeypatch.setattr("socket.create_connection", broken)
+
+    assert entry_module._resp_ping("127.0.0.1", 16379, "pw") is ProbeOutcome.UNAVAILABLE
+
+
 def test_windows_ping_probe_uses_resp_ping_not_redis_cli(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(platform_module, "is_windows", lambda: True)
     calls: list[tuple[str, int, str]] = []
 
-    def fake_resp_ping(host: str, port: int, password: str) -> bool:
+    def fake_resp_ping(host: str, port: int, password: str) -> bool | ProbeOutcome:
         calls.append((host, port, password))
         return True
 
@@ -228,6 +314,15 @@ def test_windows_ping_probe_uses_resp_ping_not_redis_cli(tmp_path: Path, monkeyp
 
     assert probe() is True
     assert calls == [("127.0.0.1", 16379, "pw")]
+
+
+def test_windows_ping_probe_passes_unavailable_through(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(platform_module, "is_windows", lambda: True)
+    monkeypatch.setattr(entry_module, "_resp_ping", lambda *_args, **_kwargs: ProbeOutcome.UNAVAILABLE)
+
+    probe = entry_module._redis_ping_probe(tmp_path, 16379, "pw")
+
+    assert probe() is ProbeOutcome.UNAVAILABLE
 
 
 def test_posix_ping_probe_keeps_redis_cli(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -260,3 +355,118 @@ def test_posix_server_argv_is_unchanged(tmp_path: Path, monkeypatch: pytest.Monk
     content = Path(argv[1]).read_text(encoding="utf-8")
     assert "requirepass pw" in content
     assert f"dir {entry_module._redis_quote(str(tmp_path / entry_module.REDIS_DIR_NAME))}" in content
+
+
+# ---------------------------------------------------------------------------
+# Bundled-service environment allowlist on Windows (FAR-2346)
+# ---------------------------------------------------------------------------
+
+
+_WINDOWS_SYSTEM_ENV = {
+    "SystemRoot": r"C:\Windows",
+    "WinDir": r"C:\Windows",
+    "SystemDrive": "C:",
+    "userprofile": r"C:\Users\dev",
+    "APPDATA": r"C:\Users\dev\AppData\Roaming",
+    "LocalAppData": r"C:\Users\dev\AppData\Local",
+    "Temp": r"C:\Users\dev\AppData\Local\Temp",
+    "TMP": r"C:\Temp",
+    "PathExt": ".COM;.EXE;.BAT;.CMD",
+    "Path": r"C:\bundle\bin",
+}
+
+_EXCLUDED_OPERATOR_ENV = {
+    "http_proxy": "http://proxy:3128",
+    "HTTPS_PROXY": "http://proxy:3128",
+    "NO_PROXY": "localhost,127.0.0.1",
+    "SOME_SECRET_TOKEN": "operator-secret",
+    "FARNA_CONTROL_DATABASE_URL": "postgresql://user:secret@host/db",
+}
+
+
+def test_windows_bundled_service_env_delivers_system_vars_case_insensitively(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Windows system variables are matched case-insensitively; proxy and secret vars stay out."""
+    monkeypatch.setattr(platform_module, "is_windows", lambda: True)
+
+    env = entry_module._bundled_service_env({**_WINDOWS_SYSTEM_ENV, **_EXCLUDED_OPERATOR_ENV})
+
+    assert env == {
+        "PATH": r"C:\bundle\bin",
+        "SYSTEMROOT": r"C:\Windows",
+        "SYSTEMDRIVE": "C:",
+        "WINDIR": r"C:\Windows",
+        "TEMP": r"C:\Users\dev\AppData\Local\Temp",
+        "TMP": r"C:\Temp",
+        "USERPROFILE": r"C:\Users\dev",
+        "APPDATA": r"C:\Users\dev\AppData\Roaming",
+        "LOCALAPPDATA": r"C:\Users\dev\AppData\Local",
+        "PATHEXT": ".COM;.EXE;.BAT;.CMD",
+    }
+    assert "HTTP_PROXY" not in env
+    assert "HTTPS_PROXY" not in env
+    assert "NO_PROXY" not in env
+    assert "SOME_SECRET_TOKEN" not in env
+    assert "FARNA_CONTROL_DATABASE_URL" not in env
+
+
+class _LauncherState:
+    postgres_port = 15432
+    redis_port = 16379
+
+
+class _SupervisorKnobs:
+    pg_fast_shutdown_timeout = 15.0
+
+
+class _Secrets:
+    redis_password = "pw"
+
+
+def test_windows_postgres_and_garnet_children_receive_system_env_and_drop_proxy_and_secrets(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(platform_module, "is_windows", lambda: True)
+    pg_child = entry_module._postgres_child(_LauncherState(), Path("pgdata"), Path("bin"), _SupervisorKnobs())
+    redis_child = entry_module._redis_child(_LauncherState(), _Secrets(), Path("bin"), Path("data"))
+    base = {**_WINDOWS_SYSTEM_ENV, **_EXCLUDED_OPERATOR_ENV}
+
+    for builder in (pg_child.env_builder, redis_child.env_builder):
+        env = builder(base)
+        assert env["SYSTEMROOT"] == r"C:\Windows"
+        assert env["USERPROFILE"] == r"C:\Users\dev"
+        assert env["APPDATA"] == r"C:\Users\dev\AppData\Roaming"
+        assert env["LOCALAPPDATA"] == r"C:\Users\dev\AppData\Local"
+        assert env["TEMP"] == r"C:\Users\dev\AppData\Local\Temp"
+        assert env["TMP"] == r"C:\Temp"
+        assert env["WINDIR"] == r"C:\Windows"
+        assert env["SYSTEMDRIVE"] == "C:"
+        assert env["PATHEXT"] == ".COM;.EXE;.BAT;.CMD"
+        assert "HTTP_PROXY" not in env
+        assert "HTTPS_PROXY" not in env
+        assert "NO_PROXY" not in env
+        assert "SOME_SECRET_TOKEN" not in env
+
+
+def test_posix_bundled_service_env_still_excludes_windows_system_vars(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(platform_module, "is_windows", lambda: False)
+    base = {
+        "PATH": "/usr/bin",
+        "HOME": "/root",
+        "LANG": "C.UTF-8",
+        "LC_ALL": "C.UTF-8",
+        "TMPDIR": "/tmp",
+        "SYSTEMROOT": r"C:\Windows",
+        "USERPROFILE": r"C:\Users\dev",
+        "APPDATA": r"C:\Users\dev\AppData\Roaming",
+        "LOCALAPPDATA": r"C:\Users\dev\AppData\Local",
+        "TEMP": r"C:\Temp",
+        "TMP": r"C:\Temp",
+        "WINDIR": r"C:\Windows",
+        "SYSTEMDRIVE": "C:",
+        "PATHEXT": ".EXE",
+        **_EXCLUDED_OPERATOR_ENV,
+    }
+
+    env = entry_module._bundled_service_env(base)
+
+    assert env == {"PATH": "/usr/bin", "HOME": "/root", "LANG": "C.UTF-8", "LC_ALL": "C.UTF-8", "TMPDIR": "/tmp"}

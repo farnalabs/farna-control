@@ -52,6 +52,7 @@ from fastapi import APIRouter, Response
 from pydantic import BaseModel, Field
 from pydantic.json_schema import SkipJsonSchema
 from sqlalchemy import text
+from sqlalchemy.exc import SQLAlchemyError
 
 from farna.api.db_error_handling import handle_db_errors
 from farna.api.db_error_reporting import log_service_unavailable
@@ -61,6 +62,15 @@ from farna.core.cron_helpers import DISPATCHER_RECONCILE_TICK_SECONDS, read_disp
 from farna.core.health_alerts import report_event_loop_stall_attribution
 from farna.core.ssrf import pinned_async_client
 from farna.db.migration_guard import DivergenceCheckResult, check_migration_divergence
+from farna.schema_release.db_reader import SchemaReadError, resolve_release_identity_async
+from farna.schema_release.distance import (
+    DIRECTION_AHEAD,
+    DIRECTION_ALIGNED,
+    DIRECTION_UNKNOWN,
+    SkewStatus,
+    release_distance,
+)
+from farna.schema_release.query import normalise_version
 from farna.settings import Settings, break_glass_boot_findings, get_settings, resolve_instance_identity
 from farna.version import get_version
 
@@ -91,6 +101,14 @@ _consecutive_cron_stale_probes: int = 0
 # heartbeats of the wider deployment may not have been observed yet, so a
 # failure inside this window reports ok without advancing any counter.
 _FLEET_BOOT_GRACE_SECONDS = 120
+
+# ADR 072 / ADR 043 Decision 3: schema/release skew is reported degraded and
+# never gates readiness. An UNREADABLE database release identity is a distinct
+# undeterminable outcome that advances this consecutive-probe counter (the same
+# grace tier) and escalates to unavailable after the tier; a transient read
+# never gates. A readable skew resets the counter and stays degraded forever.
+_SCHEMA_ALIGNMENT_PROBE_LIMIT = _STALE_PROBE_LIMIT
+_consecutive_schema_alignment_unreadable_probes: int = 0
 
 # dispatcher_reconcile runs on a 60s system-cron tick. The degraded "stale"
 # tier fires at 3x that cadence — DERIVED from the cron's own tick constant
@@ -780,23 +798,6 @@ def _load_repo_heads(settings: Settings) -> set[str]:
     return set(_REPO_HEADS_CACHE)
 
 
-def _migration_image_lag_detail(applied: set[str], heads: set[str]) -> str | None:
-    """Degraded detail when the DB's head is AHEAD of this image's known heads.
-
-    The running image cannot serve a schema it does not know about, so a DB
-    migrated by a newer release reports degraded. Revision IDs are
-    zero-padded (e.g. ``0333``), so ``max`` orders them correctly.
-
-    Returns ``None`` when the DB is at or BEHIND the image head: a behind DB
-    keeps the pre-existing "pending migrations" path, never this one.
-    """
-    db_head = max(applied, default="none")
-    image_head = max(heads, default="none")
-    if db_head == "none" or image_head == "none" or db_head <= image_head:
-        return None
-    return f"migrations: degraded (image revision lag: DB at {db_head}, image knows up to {image_head})"
-
-
 async def _migration_detail_parts(
     applied: set[str],
     heads: set[str],
@@ -866,14 +867,10 @@ async def _check_migrations() -> CheckResult:
         if divergence_active:
             return "degraded", "; ".join(parts)
 
-        # Migration-compatibility check (FAR-2156): a DB ahead of the image is
-        # reported degraded before the pending-migration detail is assembled —
-        # an image cannot serve a schema it does not know, so that signal wins
-        # over the stale image's own "pending" view.
-        lag_detail = _migration_image_lag_detail(applied, heads)
-        if lag_detail is not None:
-            return "degraded", lag_detail
-
+        # ADR 072: the schema/release skew signal moved to the distinct
+        # ``schema_alignment`` sub-check, which reports the release distance
+        # (not a revision-id ordering comparison). This check keeps its own
+        # "at head or pending" question only.
         if parts:
             return "degraded", "; ".join(parts)
         return "ok", "migrations up to date"
@@ -892,6 +889,134 @@ async def _check_migrations() -> CheckResult:
             latency_ms=round((time.monotonic() - start) * 1000, 1),
             detail="migration check failed",
         )
+
+
+# ---------------------------------------------------------------------------
+# ADR 072 - schema/release alignment sub-check.
+#
+# Distance is computed by the ONE shared definition
+# (farna.schema_release.distance.release_distance) from the database's stamped
+# release identity and this image's release (ADR 072 Decision 2). Skew is
+# reported DEGRADED and never unavailable - an unavailable old instance during a
+# failed rollout is the outage ADR 072 exists to prevent. An UNREADABLE release
+# identity is a different outcome: degraded and non-gating, advancing the
+# ADR 043 Decision 3 consecutive-probe counter so a sustained read failure
+# escalates to unavailable after the grace tier while a transient blip never
+# gates. Reachability itself stays owned by the ``database`` check.
+# ---------------------------------------------------------------------------
+
+
+async def _read_runtime_release_identity(engine: Any, image_release: str, image_head: str | None) -> tuple[str | None, str]:
+    """Read the database release identity on the pooled async engine's connection.
+
+    Runs in the existing event loop (no worker thread, no fresh sync engine or
+    connection per probe), delegating to the ONE async identity reader in
+    :mod:`farna.schema_release.db_reader`. ``image_head`` is this image's shipped
+    head revision so an at-head database without a stamped identity resolves to
+    this image's release.
+    """
+    async with engine.connect() as connection:
+        return await resolve_release_identity_async(connection, image_release=image_release, image_head=image_head)
+
+
+def _image_head_revision(settings: Settings) -> str | None:
+    """This image's single Alembic head revision (cached tree), or ``None``.
+
+    Reuses the same process-wide cached migration-tree parse the migrations
+    check uses; callers run it off the event loop via ``asyncio.to_thread``.
+    """
+    try:
+        heads = _load_repo_heads(settings)
+    except Exception as exc:
+        _log.warning("health._check_schema_alignment image head unreadable: %s", exc)
+        return None
+    if len(heads) == 1:
+        return next(iter(heads))
+    return None
+
+
+def _schema_alignment_unreadable_result(problem: str, probes: int, latency_ms: float) -> CheckResult:
+    """ADR 043 Decision 3 outcome for an undeterminable database release identity."""
+    if probes >= _SCHEMA_ALIGNMENT_PROBE_LIMIT:
+        return CheckResult(
+            status="unavailable",
+            latency_ms=round(latency_ms, 1),
+            detail=f"{problem} ({probes} consecutive probes; ADR 043 grace tier exhausted)",
+        )
+    return CheckResult(
+        status="degraded",
+        latency_ms=round(latency_ms, 1),
+        detail=f"{problem} ({probes}/{_SCHEMA_ALIGNMENT_PROBE_LIMIT} probes)",
+    )
+
+
+def _schema_alignment_skew_detail(database_release: str, image_release: str, skew: SkewStatus) -> str:
+    """The readiness detail: direction, release distance, and the ADR 072 action."""
+    if skew.direction == DIRECTION_ALIGNED:
+        return f"database release {database_release} aligned with image release {image_release}"
+    if skew.direction == DIRECTION_UNKNOWN:
+        return f"database release {database_release} and image release {image_release} cannot be ordered ({skew.detail}); this image serves the existing schema without migrating (ADR 072 Decision 3); skew is reported degraded, never unavailable"
+    distance = f"by {skew.releases_apart} release(s)" if skew.releases_apart is not None else "by an unknown number of releases"
+    relation = "ahead of" if skew.direction == DIRECTION_AHEAD else "behind"
+    detail = f"database release {database_release} is {relation} image release {image_release} {distance}"
+    if not skew.supported:
+        detail += " (beyond the supported adjacent-release rollover; best effort)"
+    if skew.direction == DIRECTION_AHEAD:
+        detail += "; this image serves the existing schema without migrating (ADR 072 Decision 3); skew is reported degraded, never unavailable"
+    else:
+        detail += "; this image migrates the schema forward (ADR 072 Decision 1)"
+    return detail
+
+
+async def _check_schema_alignment() -> CheckResult:
+    """ADR 072 schema/release alignment sub-check (degraded-only on skew).
+
+    ``ok`` when the database is at this release; ``degraded`` with the direction
+    and release distance in every other readable case - including a readable
+    release whose direction cannot be inferred - and never ``unavailable``.
+    Only a genuine read failure (``SchemaReadError``, SQLAlchemy read error or
+    ``OSError``) or a missing release identity advances the ADR 043 Decision 3
+    consecutive-probe counter, escalating to ``unavailable`` after the grace
+    tier; a transient read never gates. Unexpected exceptions propagate so a
+    programming error is never masked as an unreadable database.
+    """
+    global _consecutive_schema_alignment_unreadable_probes
+    settings = get_settings()
+    timeout = _per_check_timeout(settings, "health_timeout_seconds")
+    start = time.monotonic()
+    image_release = normalise_version(get_version())
+
+    async def _probe() -> tuple[str | None, str]:
+        image_head = await asyncio.to_thread(_image_head_revision, settings)
+        return await _read_runtime_release_identity(get_or_create_engine(settings), image_release, image_head)
+
+    try:
+        database_release, source = await asyncio.wait_for(_probe(), timeout=timeout)
+    except TimeoutError:
+        _log.warning("health._check_schema_alignment timed out", exc_info=True)
+        _consecutive_schema_alignment_unreadable_probes += 1
+        latency_ms = (time.monotonic() - start) * 1000
+        return _schema_alignment_unreadable_result("schema alignment check timed out", _consecutive_schema_alignment_unreadable_probes, latency_ms)
+    except (SchemaReadError, SQLAlchemyError, OSError) as exc:
+        _log.warning("health._check_schema_alignment read failed: %s", exc, exc_info=True)
+        _consecutive_schema_alignment_unreadable_probes += 1
+        latency_ms = (time.monotonic() - start) * 1000
+        return _schema_alignment_unreadable_result("database release identity unreadable", _consecutive_schema_alignment_unreadable_probes, latency_ms)
+
+    latency_ms = (time.monotonic() - start) * 1000
+    if database_release is None:
+        _consecutive_schema_alignment_unreadable_probes += 1
+        problem = f"database release identity unreadable (source={source}, image={image_release})"
+        return _schema_alignment_unreadable_result(problem, _consecutive_schema_alignment_unreadable_probes, latency_ms)
+
+    skew = release_distance(database_release, image_release)
+    _consecutive_schema_alignment_unreadable_probes = 0
+    status: Literal["ok", "degraded"] = "ok" if skew.direction == DIRECTION_ALIGNED else "degraded"
+    return CheckResult(
+        status=status,
+        latency_ms=round(latency_ms, 1),
+        detail=_schema_alignment_skew_detail(database_release, image_release, skew),
+    )
 
 
 def _configured_queues() -> list[str]:
@@ -1779,6 +1904,7 @@ async def evaluate_readiness() -> ReadinessResponse:
             rhp_check,
             drr_check,
             lars_check,
+            schema_align_check,
         ) = await asyncio.gather(
             _check_database(),
             _check_redis(),
@@ -1796,6 +1922,7 @@ async def evaluate_readiness() -> ReadinessResponse:
             _check_runner_health_probe(),
             _check_decision_record_reconcile(),
             _check_legacy_agent_return_sweep(),
+            _check_schema_alignment(),
         )
     finally:
         lag_stop.set()
@@ -1915,6 +2042,11 @@ async def evaluate_readiness() -> ReadinessResponse:
         # gates stripping the Agent-Return legacy tolerance has silently
         # stopped; the sweep mutates nothing, so it stays alert-only.
         "legacy_agent_return_sweep": lars_check,
+        # ADR 072: schema/release alignment. Gated at the DEGRADED tier only on
+        # readable skew (degraded makes the aggregate degraded but never 503s),
+        # and at the UNAVAILABLE tier only after the ADR 043 grace tier for an
+        # unreadable release identity.
+        "schema_alignment": schema_align_check,
     }
 
     # Aggregate over the NON-advisory checks only.
@@ -1923,6 +2055,7 @@ async def evaluate_readiness() -> ReadinessResponse:
         redis_check.status,
         cp_check.status,
         mig_check.status,
+        schema_align_check.status,
         saq_check.status,
         cron_check.status,
     ]

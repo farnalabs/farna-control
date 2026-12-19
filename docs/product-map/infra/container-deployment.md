@@ -207,12 +207,14 @@ route and no in-product UI, so it is tracked here rather than in the manifest
 - [x] The release acceptance matrix proves the operator-visible Compose
       lifecycle: clean install of the old tag, upgrade to the new tag with a
       verified pre-upgrade snapshot, an intentionally broken upgrade (invalid
-      `SECRET_KEY`), the previous image refused by the startup guard on the
-      forward-migrated database (exit 78 and the one `REFUSED:` line), the
-      documented snapshot restore through `compose-restore.sh`, and the previous
-      release started with `compose-rollback.sh` with the data written before
-      the upgrade still present. It runs in an isolated Compose project,
-      records host/image/command/outcome/container-log evidence, redacts secret
+      `SECRET_KEY`), the predecessor's alignment contract on the
+      forward-migrated database (an ADR-072 predecessor boots, skips the
+      migration it does not own and serves the newer schema; a pre-ADR-072
+      image is refused with exit 78 and the one `REFUSED:` line), the documented
+      snapshot restore through `compose-restore.sh`, and the previous release
+      started with `compose-rollback.sh` with the data written before the
+      upgrade still present. It runs in an isolated Compose project, records
+      host/image/command/outcome/container-log evidence, redacts secret
       literals, and tears the project down in a `finally` block.
       (`scripts/verify_compose_upgrade_rollback.py`;
       `test_verify_compose_upgrade_rollback.py::test_build_compose_command_is_project_isolated`,
@@ -340,3 +342,21 @@ breaking change pre-alpha), as does a missing `backend.admin` or a
   all-in-one Dockerfile/supervisord/nginx config, the Caddy sample, the release
   packaging and acceptance scripts, the Helm chart, and the architecture/unit
   tests that pin them. No product code changed in this pass.
+
+## Recovery state machine model (verification)
+
+The container boot order — release-alignment report, then the pre-upgrade
+snapshot, then migrations — and its one declared exclusion are modelled and
+pinned as property S3 in
+`docs/architecture/install-upgrade-recovery-model.md`. The compose and
+supervisor entrypoints can snapshot, so a pending migration there never runs
+without a verified snapshot; the Fly `[release]` stage is the pin-named gap
+that migrates without one. Under an orchestrator an uncommitted upgrade marker
+refuses legibly (non-zero exit, failing readiness, state in the log and the
+marker) and never starts the product's own restore or rollback, so it cannot
+compete with the platform's rollback; expand and contract keeps that rollback
+safe against a migrated schema. The boot checks are pinned by
+`backend/tests/unit/launcher/test_recovery_boot_wiring.py`; the model and its
+properties are in
+`backend/tests/architecture/test_install_upgrade_recovery_model.py`. No
+production behaviour changed in this pass.

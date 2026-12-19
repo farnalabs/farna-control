@@ -9,9 +9,13 @@
 # The uploaded artifact is the rehearsal evidence: matrix.json (machine
 # readable), report.txt (human readable), commands.jsonl (redacted transcript)
 # and the pre-migration pg_dump. A green run means every assertion matched its
-# expectation; the run event-broker assertion (C) is expected to be red today
-# and its expected-red status is recorded in the matrix, so green does NOT mean
-# C passed - read matrix.json.
+# expectation; the run-events reconnect assertion (C) is expected to pass.
+#
+# FAR-3151: the same workflow is called as a job by rc-validate.yml at the
+# release-candidate boundary, with to_tag set to the immutable RC tag, so the
+# previous published stable release and the RC are rehearsed together before
+# the validated/<rc_tag> marker is pushed. The weekly schedule and manual
+# dispatch remain the drift-detection path (blank to_tag = build the checkout).
 name: Coexistence rehearsal
 
 on:
@@ -22,13 +26,43 @@ on:
   workflow_dispatch:
     inputs:
       from_tag:
-        description: "Previous published release tag (blank = latest v* tag)"
+        description: "Previous published release tag (blank = resolve from to_tag, or latest stable tag)"
+        required: false
+        default: ""
+      to_tag:
+        description: "Next release candidate tag to rehearse (blank/head = build current checkout)"
         required: false
         default: ""
       evidence_retention_days:
         description: "Days to keep the evidence artifact"
         required: false
         default: "30"
+      require_candidate:
+        description: "Refuse a blank/head to_tag (release-boundary callers must name the immutable RC tag)"
+        required: false
+        type: boolean
+        default: false
+  workflow_call:
+    inputs:
+      from_tag:
+        description: "Previous published release tag (blank = resolve from to_tag, or latest stable tag)"
+        required: false
+        type: string
+        default: ""
+      to_tag:
+        description: "Next release candidate tag to rehearse (required: the immutable RC tag)"
+        required: true
+        type: string
+      evidence_retention_days:
+        description: "Days to keep the evidence artifact"
+        required: false
+        type: string
+        default: "30"
+      require_candidate:
+        description: "Refuse a blank/head to_tag (release-boundary callers must name the immutable RC tag)"
+        required: false
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -49,46 +83,48 @@ jobs:
           # Tags are needed to resolve the previous published release.
           fetch-depth: 0
 
-      - name: Resolve the previous release tag
+      - name: Resolve the previous release and candidate tags
         id: resolve
         shell: bash
         env:
           INPUT_FROM_TAG: ${{ inputs.from_tag }}
+          INPUT_TO_TAG: ${{ inputs.to_tag }}
+          REQUIRE_CANDIDATE: ${{ inputs.require_candidate }}
         run: |
           set -euo pipefail
-          if [ -n "${INPUT_FROM_TAG:-}" ]; then
-            from_tag="$INPUT_FROM_TAG"
-          else
-            # Latest published release tag, ignoring RC/prerelease-shaped tags
-            # only when a stable tag exists; otherwise the newest v* tag.
-            from_tag="$(git tag --sort=-v:refname | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | head -n1 || true)"
-            if [ -z "$from_tag" ]; then
-              from_tag="$(git tag --sort=-v:refname | grep -E '^v[0-9]+\.' | head -n1 || true)"
-            fi
+          # One resolver for both shapes: weekly/head picks the newest published
+          # stable tag, while an explicit candidate tag (the RC) picks the
+          # greatest stable tag strictly below its base version. Tags must have
+          # been fetched (fetch-depth: 0 above). A release-boundary caller (the
+          # rc-validate.yml gate) passes require_candidate=true and must name
+          # its candidate; a silent fall back to building the checkout is
+          # refused.
+          args=(--from-tag "${INPUT_FROM_TAG:-}" --to-tag "${INPUT_TO_TAG:-}" --repo . --github-output "$GITHUB_OUTPUT")
+          if [ "${REQUIRE_CANDIDATE:-false}" = "true" ]; then
+            args+=(--require-candidate)
           fi
-          if [ -z "$from_tag" ]; then
-            echo "::error::could not resolve a previous release tag; pass from_tag"
-            exit 1
-          fi
-          echo "from_tag=$from_tag" >> "$GITHUB_OUTPUT"
-          echo "Using previous release: $from_tag"
+          python3 scripts/resolve_coexistence_release_tags.py "${args[@]}"
 
       - name: Rehearse coexistence
+        id: rehearse
         shell: bash
         env:
-          # Pass the resolved tag through the environment, never interpolated
+          # Pass the resolved tags through the environment, never interpolated
           # into the shell script (template-injection avoidance).
           FROM_RELEASE_TAG: ${{ steps.resolve.outputs.from_tag }}
+          TO_RELEASE_TAG: ${{ steps.resolve.outputs.to_tag }}
         run: |
           set -euo pipefail
           mkdir -p evidence
-          # Default TO is the current checkout, built as the all-in-one image by
-          # the harness. The harness tears down its compose project in a finally
-          # block, so a failure still cleans up.
-          python3 scripts/verify_compose_coexistence.py \
-            --from-tag "$FROM_RELEASE_TAG" \
-            --evidence-dir evidence \
-            --timeout 180
+          args=(--from-tag "$FROM_RELEASE_TAG" --evidence-dir evidence --timeout 180)
+          if [ -n "${TO_RELEASE_TAG:-}" ] && [ "$TO_RELEASE_TAG" != "head" ]; then
+            # Release-boundary mode rehearses two immutable published images:
+            # the previous stable release and the immutable RC tag.
+            args+=(--to-tag "$TO_RELEASE_TAG" --no-build)
+          fi
+          # The harness tears down its compose project in a finally block, so a
+          # failure still cleans up.
+          python3 scripts/verify_compose_coexistence.py "${args[@]}"
 
       - name: Upload the evidence artifact
         if: always()
@@ -102,11 +138,24 @@ jobs:
       - name: Summarise the matrix
         if: always()
         shell: bash
+        env:
+          FROM_RELEASE_TAG: ${{ steps.resolve.outputs.from_tag }}
+          TO_RELEASE_TAG: ${{ steps.resolve.outputs.to_tag }}
+          REHEARSAL_OUTCOME: ${{ steps.rehearse.outcome }}
         run: |
           set -euo pipefail
+          {
+            echo "## Coexistence rehearsal"
+            echo ""
+            echo "| Field | Value |"
+            echo "|---|---|"
+            echo "| Previous release | ${FROM_RELEASE_TAG:-unresolved} |"
+            echo "| Next release / candidate | ${TO_RELEASE_TAG:-unresolved} |"
+            echo "| Rehearsal step | ${REHEARSAL_OUTCOME} |"
+          } >> "$GITHUB_STEP_SUMMARY"
           if [ -f evidence/report.txt ]; then
             {
-              echo "## Coexistence rehearsal"
+              echo ""
               echo '```'
               cat evidence/report.txt
               echo '```'

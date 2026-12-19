@@ -49,6 +49,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 
+from .distance import SkewStatus, release_distance
 from .migration_classifier import MigrationImpact
 from .model import ReleaseStop, UpgradeAnswer
 from .query import check_upgrade, normalise_version, release_for_revision
@@ -69,9 +70,6 @@ VERDICT_BEYOND_SUPPORTED = "beyond supported"
 VERDICT_NEEDS_STEP_THROUGH = "needs step-through"
 VERDICT_UNKNOWN = "unknown"
 
-#: The only distance the support claim covers and rehearses (ADR 072 Decision 4).
-SUPPORTED_ROLLOVER_DISTANCE = 1
-
 #: Default freshness threshold for a pre-upgrade backup (advisory only).
 DEFAULT_FRESH_BACKUP_SECONDS = 24 * 60 * 60
 
@@ -80,22 +78,6 @@ SOURCE_OVERRIDE = "override"
 SOURCE_RECORD = "record"
 SOURCE_HEAD = "this release's head"
 SOURCE_UNRECORDED = "not recorded"
-
-
-@dataclass(frozen=True)
-class SkewStatus:
-    """The direction and release distance between the database and the target.
-
-    ``releases_apart`` is ``None`` when neither the database's stamped release
-    identity nor its revision maps to a recorded release (ADR 072 Open 2,
-    resolved by FAR-3204), so the distance is genuinely unknown rather than
-    guessed.
-    """
-
-    direction: str  # aligned | ahead | behind | unknown
-    releases_apart: int | None
-    supported: bool
-    detail: str
 
 
 @dataclass(frozen=True)
@@ -259,25 +241,11 @@ def derive_current_release(revision: str | None, target_release: str, release_he
 def skew_status(current_release: str, target_release: str) -> SkewStatus:
     """The direction and release distance between the database and the target.
 
-    There is no refusal here: ADR 072 makes distance a reported fact. Only the
-    adjacent-release rollover (distance one, either direction) is inside the
-    support claim and rehearsed; anything further is best effort.
+    Thin compatibility wrapper over :func:`farna.schema_release.distance.release_distance`
+    - the ONE definition of release distance shared with the boot guard,
+    readiness, the launcher preflight and the manifest's release floor (ADR 072).
     """
-    current_index = RELEASE_VERSIONS.index(current_release)
-    target_index = RELEASE_VERSIONS.index(target_release)
-    delta = target_index - current_index
-    if delta == 0:
-        return SkewStatus("aligned", 0, True, "the database is at this release")
-    direction = "behind" if delta > 0 else "ahead"
-    distance = abs(delta)
-    supported = distance <= SUPPORTED_ROLLOVER_DISTANCE
-    if distance == 1:
-        detail = "the adjacent release - the only distance supported and rehearsed (an upgrade path behind, the rollover ahead)"
-    elif direction == "ahead":
-        detail = "this image boots and serves a database ahead of its schema, skipping the migration it does not own; beyond the adjacent release this is best effort, and an intervening contraction can cause a runtime query error"
-    else:
-        detail = "the migration chain runs forward; beyond the adjacent release this is best effort, and an intervening contraction can cause a runtime query error"
-    return SkewStatus(direction, distance, supported, detail)
+    return release_distance(current_release, target_release)
 
 
 def _unknown_distance(revision: str | None) -> SkewStatus:
@@ -376,7 +344,7 @@ def evaluate_preflight(
         detail = f"current release {current} is not covered by the release-stop record; the distance and path cannot be given"
         return _report(VERDICT_UNKNOWN, detail, SkewStatus("unknown", None, False, "the current release is not in the record"), None)
 
-    skew = skew_status(current, target)
+    skew = release_distance(current, target)
 
     if current == target:
         return _report(VERDICT_SUPPORTED, f"the database is already at {target}; there is nothing to migrate", skew, None)

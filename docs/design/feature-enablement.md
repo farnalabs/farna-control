@@ -109,7 +109,7 @@ A viewer's role admits the Dashboard, Pipelines, Runs, Library, Schemas, Analyti
 
 The demo organisation's state is curated so the advertised product is complete; every feature being sold is On. The Features page renders as a read-only catalogue with no controls, because a disabled control is not focusable and therefore unreachable for a keyboard user, and a control that persists nothing is a lie. One line at the top: `In your own instance, you choose which of these are in your sidebar.` A deliberately disabled feature is labelled `Turned off in this demo` and never `Your organisation turned this off`. Commercial locks remain visible and their call to action goes to the public pricing page, not to the fixture licence page. States B and E never appear. The admin Features page is unreachable from the demo principal.
 
-The demo must not show the onboarding checklist. The backend computes `is_first_run` from onboarding progress alone and never checks whether the organisation already has pipelines, so sample data does not suppress the banner; the demo organisation's progress must be seeded as dismissed.
+The demo must not show the onboarding checklist. The backend computes `is_first_run` from the account's onboarding progress and its per-account `onboarding_dismissal` row and never checks whether the organisation already has pipelines, so sample data does not suppress the banner; the demo account's dismissal must be seeded in `onboarding_dismissal`.
 
 ## 8. Migration of the organisation override
 

@@ -167,6 +167,10 @@ def _profile_row(
     return p
 
 
+def _local_status(state: str = "executor_missing") -> SimpleNamespace:
+    return SimpleNamespace(state=state, detail=f"local runner {state}", executor=None, tier=None)
+
+
 def _patch_status(
     *,
     rows: list[SimpleNamespace],
@@ -174,9 +178,11 @@ def _patch_status(
     cap: int | None = None,
     is_default: bool = False,
     active_workspaces: int = 0,
+    local_state: str = "executor_missing",
+    engine_configured: bool | None = None,
 ):
     contract = SimpleNamespace(cap=cap, is_default=is_default)
-    return (
+    patchers: list[Any] = [
         patch(f"{_ROUTES}.list_runner_probe_cache", new=AsyncMock(return_value=rows)),
         patch(
             f"{_ROUTES}.list_environment_profiles",
@@ -186,7 +192,14 @@ def _patch_status(
         patch(f"{_ROUTES}.count_active_runner_dispatches_for_org", new=AsyncMock(return_value=active_workspaces)),
         patch(f"{_ROUTES}.set_rls_org", new=AsyncMock()),
         patch(f"{_ROUTES}.set_rls_user_context", new=AsyncMock()),
-    )
+        patch(
+            "farna.core.runtime_provider.process_sandbox.local_runner_status",
+            new=AsyncMock(return_value=_local_status(local_state)),
+        ),
+    ]
+    if engine_configured is not None:
+        patchers.append(patch(f"{_ROUTES}.docker_engine_configured", return_value=engine_configured))
+    return tuple(patchers)
 
 
 class TestRunnersStatus:
@@ -235,6 +248,43 @@ class TestRunnersStatus:
         data = resp.json()
         assert data["aggregate_state"] == "image_not_pulled"
         assert data["machines"][0]["images_present"] is False
+
+    def test_local_execution_path_only_proven_when_available(self, client: TestClient) -> None:
+        with _enter_patchers(_patch_status(rows=[], local_state="available", engine_configured=False)):
+            resp = client.get(self.URL)
+        data = resp.json()
+        assert data["execution_path"] == "local_sandboxed"
+        assert data["local_runner_proven"] is True
+
+    def test_local_execution_path_unproven_when_executor_unusable(self, client: TestClient) -> None:
+        with _enter_patchers(_patch_status(rows=[], local_state="executor_unusable", engine_configured=True)):
+            resp = client.get(self.URL)
+        data = resp.json()
+        assert data["execution_path"] == "local_sandboxed_unproven"
+        assert data["local_runner_proven"] is False
+
+    def test_local_execution_path_missing_with_docker_engine(self, client: TestClient) -> None:
+        with _enter_patchers(_patch_status(rows=[], local_state="executor_missing", engine_configured=True)):
+            resp = client.get(self.URL)
+        data = resp.json()
+        assert data["execution_path"] == "engine_configured"
+        assert data["local_runner_proven"] is False
+
+    def test_local_execution_path_nothing_can_run(self, client: TestClient) -> None:
+        with _enter_patchers(_patch_status(rows=[], local_state="executor_missing", engine_configured=False)):
+            resp = client.get(self.URL)
+        data = resp.json()
+        assert data["execution_path"] == "no_execution_path"
+        assert data["local_runner_proven"] is False
+
+    def test_local_profile_available_only_when_runner_available(self, client: TestClient) -> None:
+        profile = _profile_row(provider_type="local", image_ref=None)
+        with _enter_patchers(_patch_status(rows=[_probe_row()], profiles=[profile], local_state="executor_missing")):
+            resp = client.get(self.URL)
+        assert resp.json()["profiles"][0]["available"] is False
+        with _enter_patchers(_patch_status(rows=[_probe_row()], profiles=[profile], local_state="available")):
+            resp = client.get(self.URL)
+        assert resp.json()["profiles"][0]["available"] is True
 
 
 class TestRunnersStatusPermission:
@@ -449,6 +499,10 @@ class TestRunnersStatusConcurrency:
                 patch(f"{_ROUTES}.count_active_runner_dispatches_for_org", new=AsyncMock(return_value=0)),
                 patch(f"{_ROUTES}.set_rls_org", new=AsyncMock()),
                 patch(f"{_ROUTES}.set_rls_user_context", new=AsyncMock()),
+                patch(
+                    "farna.core.runtime_provider.process_sandbox.local_runner_status",
+                    new=AsyncMock(return_value=_local_status()),
+                ),
             )
         ):
             resp = client.get(self.URL)
@@ -493,6 +547,10 @@ class TestRunnersStatusAirGap:
             patch(f"{_ROUTES}.count_active_runner_dispatches_for_org", new=AsyncMock(return_value=0)),
             patch(f"{_ROUTES}.set_rls_org", new=AsyncMock()),
             patch(f"{_ROUTES}.set_rls_user_context", new=AsyncMock()),
+            patch(
+                "farna.core.runtime_provider.process_sandbox.local_runner_status",
+                new=AsyncMock(return_value=_local_status()),
+            ),
         )
 
     def test_off_mode_offers_every_profile(self, client: TestClient) -> None:

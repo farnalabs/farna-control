@@ -6,10 +6,14 @@ code:
   - backend/src/farna/api/routes/evidence.py
   - backend/src/farna/api/routes/compliance.py
   - backend/src/farna/core/evidence_redaction.py
+  - backend/src/farna/capture/contract.py
   - backend/src/farna/compliance/evidence_index.py
   - backend/src/farna/compliance/pack.py
+  - backend/src/farna/db/crud/observation_capture.py
   - backend/src/farna/db/models/evidence_redaction_rule.py
+  - backend/src/farna/db/models/observation_capture.py
   - backend/src/farna/db/migrations/versions/0350_baseline_schema.py
+  - backend/src/farna/db/migrations/versions/0383_observation_captures.py
   - frontend/src/views/EvidenceView.vue
   - frontend/src/views/ComplianceEvidenceIndexView.vue
   - frontend/src/views/AdminEvidenceRedactionView.vue
@@ -17,8 +21,11 @@ unit-tests:
   - backend/tests/unit/api/test_evidence_routes.py
   - backend/tests/unit/api/test_compliance_endpoint.py
   - backend/tests/unit/core/evidence/test_evidence_redaction.py
+  - backend/tests/unit/core/test_capture_allowlist.py
+  - backend/tests/unit/db/test_observation_capture.py
   - backend/tests/unit/compliance/test_evidence_index.py
   - backend/tests/integration/test_compliance_evidence_index.py
+  - backend/tests/integration/test_observation_capture.py
   - frontend/src/__tests__/EvidenceView.spec.ts
   - frontend/src/__tests__/ComplianceEvidenceIndexView.spec.ts
   - frontend/src/__tests__/AdminEvidenceRedactionView.spec.ts
@@ -118,6 +125,16 @@ compatibility alias to the same view.
       and the raw identifier behind a details disclosure with a copy action,
       while every other identifier stays verbatim
       <!-- behaviour: evidence-08 | tests: none -->
+- [x] Beta observation capture is metadata and configuration only (OBS-01):
+      `farna.capture.contract` publishes a closed allowlist schema (every
+      object rejects additional properties) for configuration snapshots,
+      governance events, tool-call and model-call metadata, approvals and
+      policy decisions, and rejects raw-reasoning, memory and private-state
+      field names with a named scope error before any durable write.
+      `observation_captures` (migration 0383) persists validated records keyed
+      to the run, and run creation records the allowlisted configuration
+      snapshot through the same capture boundary
+      <!-- behaviour: evidence-09 | tests: backend/tests/unit/core/test_capture_allowlist.py::test_capture_allowlist_rejects_raw_reasoning_memory_and_private_state_fields, backend/tests/unit/db/test_observation_capture.py::test_seeded_run_persists_only_allowlisted_configuration_capture -->
 
 ## Redaction rule editor
 

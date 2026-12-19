@@ -34,6 +34,7 @@ import logging
 import math
 import os
 import re
+import shlex
 import shutil
 import signal
 import stat
@@ -48,9 +49,9 @@ from datetime import UTC, datetime
 from pathlib import Path, PureWindowsPath
 from typing import IO, Any
 
+from farna.launcher import env_contract
 from farna.launcher import manifest as manifest_module
 from farna.launcher.entry import APP_DB_NAME
-from farna.launcher.env_contract import INSTALL_ROOT_ENV, read_env
 from farna.launcher.env_safety import scrub_os_environment
 from farna.launcher.initdb import _binary
 from farna.launcher.manifest import ManifestSecurityError, ReleaseManifest
@@ -77,6 +78,8 @@ from farna.launcher.supervisor import (
 from farna.launcher.supervisor import (
     _pid_alive as _pid_alive,  # noqa: PLC0414 - explicit re-export (farna.cli.backup imports it from here)
 )
+from farna.schema_release.distance import DIRECTION_AHEAD, release_distance
+from farna.schema_release.query import normalise_version, release_for_revision
 
 _log = logging.getLogger(__name__)
 
@@ -349,11 +352,11 @@ def pre_upgrade_dump(
     "undecidable", which takes the snapshot: an unproven "nothing to do" must
     never cost the recovery point.
 
-    The FAR-2659 database-ahead refusal runs HERE, before the dump, whenever a
-    *target_bundle* names the code being upgraded to: ``install.sh`` calls this
-    helper directly, so a check that lived only in the ``farna-control upgrade``
-    flow would let an install against a database migrated by a NEWER release
-    dump (and retention-prune) before refusing at the new binary's boot.
+    ADR 072: a readable database ahead of the target is REPORTED here (direction
+    and release distance through the shared distance definition) before the
+    dump, because `install.sh` calls this helper directly and a readable skew
+    must never refuse. Unreadable state stays fail-closed (reported by
+    :func:`check_no_downgrade` when readability cannot be established).
 
     Produces ``<data-dir>/pre-upgrade-dump-[<release>-]<timestamp>/`` beside
     the cluster (never inside ``pgdata/``), containing the pg_dump SQL file,
@@ -370,15 +373,13 @@ def pre_upgrade_dump(
 
     url_with_password, state = _owner_database_url(data_dir)
 
-    # FAR-2659 BEFORE the dump on EVERY native caller, not just the
-    # `farna-control upgrade` flow: `scripts/install.sh` drives this helper
-    # directly (`--data-dir --target-bundle`), so a database a NEWER release
-    # already migrated would otherwise be dumped (and retention-pruned) here and
-    # only refused later, at the new binary's boot. Decidable only when the live
-    # probe reads usable revisions AND the target tree is known; otherwise the
-    # snapshot is still the safer first move and the guard decides afterwards.
+    # ADR 072 Decision 6: the launcher preflight runs BEFORE the dump on EVERY
+    # native caller (`scripts/install.sh` drives this helper directly). It
+    # reports the release distance (direction + how many releases) for a
+    # readable database that is ahead of the target bundle and never refuses
+    # readable skew; it stays fail-closed when the live state cannot be read.
     if target_bundle is not None:
-        _refuse_a_live_downgrade(_database_revisions(url_with_password), target_bundle)
+        _report_live_skew(_database_revisions(url_with_password), target_bundle, target_release=release)
 
     if _pending_for_target(url_with_password, target_heads=target_heads, target_bundle=target_bundle) is False:
         _log.info("upgrade.pre_upgrade_dump_skipped (no migration pending) data_dir=%s", data_dir)
@@ -1233,8 +1234,10 @@ def migration_pending(db_url: str, *, code_heads: list[str] | None = None) -> bo
             must never cost the recovery point.
 
     The comparison is set equality: a database that records a revision the code
-    does not ship is AHEAD, which the FAR-2659 alignment guard refuses before
-    this runs — it is never silently treated as "pending".
+    does not ship is AHEAD (ADR 072: the boot reports the release distance and
+    skips the migration it does not own - it is never silently treated as
+    "pending" for migration purposes, though this conservative helper still
+    treats an unequal set as taking a recovery point).
     """
     heads = code_heads if code_heads is not None else _alembic_heads()
     if not heads or "unknown" in heads:
@@ -1391,8 +1394,9 @@ def main(argv: list[str] | None = None) -> int:
 #      is the offline escape hatch (operator-provided manifest + sig).
 #   2. Pre-flight refusals BEFORE the swap: PG major vs PG_VERSION (hard,
 #      never auto-initdb; the manual pg_upgrade remediation per the ADR's
-#      bundled-PG-16-only policy); downgrade (DB revision ahead of the
-#      target head); quantified disk incl. dump headroom.
+#      bundled-PG-16-only policy); readable release skew is REPORTED (ADR 072)
+#      and never refused; unreadable live state stays fail-closed; quantified
+#      disk incl. dump headroom.
 #   3. ENFORCED pre-upgrade pg_dump (--skip-backup is the loud flag).
 #   4. Service-aware stop (the FAR-674 systemd user unit when installed,
 #      else the foreground lock holder) + no-live-process abort (exe/cwd
@@ -1413,7 +1417,12 @@ def main(argv: list[str] | None = None) -> int:
 UPGRADE_MARKER_FILENAME = "upgrade.json"
 UPGRADE_MARKER_SCHEMA_VERSION = 1
 _RETAINED_VERSIONS = 2
-_CACHE_PREFIXES = (".staging-", ".downloads-", ".current.new.")
+_CACHE_PREFIXES = (".staging-", ".downloads-", ".current.new.", ".mxc.staging.", ".mxc.previous.")
+_MXC_DIRNAME = "mxc"
+_MXC_BUILD_INFO_NAME = "build-info.json"
+_MXC_LICENSE_NAME = "LICENSE"
+_MXC_STAGING_PREFIX = ".mxc.staging."
+_MXC_BACKUP_PREFIX = ".mxc.previous."
 _DEFAULT_BOOT_TIMEOUT = 600.0
 _BOOT_POLL_INTERVAL = 0.5
 # How long the boot teardown waits for the SAQ system worker's health port to
@@ -1461,10 +1470,7 @@ _PRESSURE_RESTORE_MANIFEST_NAME = _RESTORE_MANIFEST_NAME
 
 def default_install_root() -> Path:
     """Per-user install root (install.sh's own default + env override)."""
-    from_env = read_env(os.environ, INSTALL_ROOT_ENV)
-    if from_env:
-        return Path(from_env).expanduser()
-    return Path.home() / ".local" / "opt" / "farna-control"
+    return env_contract.default_install_root()
 
 
 def _strip_bundle_prefix(version_text: str) -> str:
@@ -1592,9 +1598,21 @@ def restore_guidance(
     fault = "NO automatic restore ran (none exists in v1; the fast-follow design is recorded in\nADR 031 Decision 7)."
     link_version = prior_link_target if prior_link_target is not None else previous_version
     link_cmd = f"ln -sfn versions/{link_version} {install_root / 'current'}"
+    # The MXC executor tree at <install_root>/mxc is published alongside
+    # `current`, so a manual rollback must restore the matching tree too: copy
+    # it back from the previous version dir when that dir ships one, or remove
+    # a newly installed tree when the previous version predates MXC.
+    mxc_restore_cmd = ""
+    old_mxc = install_root / "versions" / link_version / _MXC_DIRNAME
+    current_mxc = install_root / _MXC_DIRNAME
+    if old_mxc.is_dir():
+        mxc_restore_cmd = f"rm -rf {shlex.quote(str(current_mxc))} && cp -a {shlex.quote(str(old_mxc))} {shlex.quote(str(current_mxc))}"
+    elif current_mxc.exists() or current_mxc.is_symlink():
+        mxc_restore_cmd = f"rm -rf {shlex.quote(str(current_mxc))}"
     if snapshot is None:
         body = "Manual restore - this re-points `current` back to the previous binary ONLY.\nNo pre-upgrade snapshot was taken for this attempt (no migration was pending), so the\nDATABASE IS NOT RESTORED by this command and no data restore is needed."
-        return f"{fault}\n{body}\nExact manual restore command:\n  {link_cmd}"
+        command = link_cmd + (f" && {mxc_restore_cmd}" if mxc_restore_cmd else "")
+        return f"{fault}\n{body}\nExact manual restore command:\n  {command}"
     head = "Manual restore - this restores BOTH the binary AND the data. The attempted upgrade's\nboot may have forward-migrated the database schema past the old bundle's migration\nhead, so restoring the old binary ALONE is not sufficient."
     # NO `--db-url`: a native operator's shell has no DATABASE_ADMIN_URL (the
     # launcher exports the bundled endpoints to its own children, never to the
@@ -1604,7 +1622,7 @@ def restore_guidance(
     # PostgreSQL back for the dump and replay, then leaves the stack stopped —
     # that is the whole copy-pasteable recovery.
     restore_cmd = f"farna-control restore {snapshot} --data-dir {data_dir} --yes"
-    compound = link_cmd + " && " + restore_cmd
+    compound = link_cmd + (f" && {mxc_restore_cmd}" if mxc_restore_cmd else "") + " && " + restore_cmd
     return f"{fault}\n{head}\nPre-upgrade snapshot: {snapshot}\nExact manual restore command:\n  {compound}"
 
 
@@ -2076,32 +2094,79 @@ def _bundle_alembic_revisions(bundle_dir: Path) -> set[str]:
         return set()
 
 
+def _bundle_release(bundle_dir: Path) -> str | None:
+    """The target bundle's release token from its root ``VERSION`` file, else ``None``.
+
+    The bundle build writes ``bundle-v<version>`` at the bundle root. This is
+    the release the bundle IS: a bundle ships every revision back to the
+    baseline (spanning several releases) and may carry an untagged head
+    revision, so the release cannot be inferred from the migration tree.
+    """
+    try:
+        raw = (bundle_dir / "VERSION").read_text(encoding="utf-8").strip()
+    except (OSError, UnicodeDecodeError):
+        return None
+    if not raw:
+        return None
+    return normalise_version(raw)
+
+
+def _release_for_revisions(revisions: list[str]) -> str | None:
+    """Map a revision set to ONE release via the generated record, else ``None``.
+
+    Uses the same total revision->release map as the preflight and the boot
+    guard (ADR 072 Open 2); a set naming revisions from different releases, or an
+    unmapped revision, returns ``None`` rather than inventing a release.
+    """
+    mapped: set[str] = set()
+    for revision in revisions:
+        if not revision or revision == "unknown":
+            continue
+        release = release_for_revision(revision)
+        if release is None:
+            return None
+        mapped.add(release)
+    if len(mapped) == 1:
+        return next(iter(mapped))
+    return None
+
+
 def check_no_downgrade(
     current_heads: list[str],
     snapshot_dir: Path | None,
     bundle_dir: Path,
+    *,
+    target_release: str | None = None,
 ) -> None:
-    """Refuse a downgrade: DB revision ahead of the target bundle's head.
+    """Fail-closed readability preflight plus ADR 072 release-distance report.
 
     *current_heads* is the LIVE DB side (the caller passes the old runtime's
     live alembic probe on a skip-backup run, the snapshot's recorded heads
-    otherwise). "unknown" is never pass-through: when the live side reads
-    unknown and a snapshot exists, the snapshot's recorded schema versions
-    answer instead - and if BOTH read unknown (or nothing at all), the
-    check REFUSES blind, never guesses. The refusal carries the restore
-    guidance wording.
+    otherwise).
+
+    ADR 072 Decision 6: the launcher preflight stays FAIL-CLOSED on unreadable
+    state. When neither the live probe nor the snapshot records usable
+    revisions the check refuses blind rather than guessing. "unknown" is never
+    pass-through: the snapshot's recorded schema versions answer instead, and
+    if BOTH read unknown (or nothing at all) the check refuses.
+
+    Readable SKEW is never refused (ADR 072 Decision 1): a database ahead of
+    the target is reported with its direction and release distance through the
+    ONE shared :func:`farna.schema_release.distance.release_distance` and the
+    upgrade proceeds - a refusal would turn a rollback into an outage.
 
     An UNREADABLE target tree is a different case: with no target revisions
-    nothing can be compared, and every live revision would trivially look
-    "ahead", so refusing would abort a legitimate install with a misleading
-    DOWNGRADE. That is undecidable, not a downgrade: log it and proceed -
-    the same reading :func:`_pending_for_target` already applies to a bundle
-    whose heads cannot be read (it takes the snapshot rather than deciding).
+    nothing can be compared, so refusing would abort a legitimate install with
+    a misleading error. That is undecidable, not skew: log it and proceed.
+
+    *target_release* names the bundle being upgraded to; when omitted it is
+    read from the bundle's root ``VERSION`` file. Only when that is missing does
+    the target fall back to a release derived from the revision tree.
     """
     target_heads = _bundle_alembic_revisions(bundle_dir)
     if not target_heads:
         _log.warning(
-            "upgrade.downgrade_check_undecidable bundle=%s reason=target_migrations_unreadable (proceeding without the downgrade refusal; the boot's own alignment guard is the backstop)",
+            "upgrade.downgrade_check_undecidable bundle=%s reason=target_migrations_unreadable (proceeding without a skew refusal; the boot's alignment reporter logs the release distance)",
             bundle_dir,
         )
         return
@@ -2111,15 +2176,39 @@ def check_no_downgrade(
     unknown = [head for head in db_heads if head == "unknown"]
     if not db_heads or len(unknown) == len(db_heads):
         raise UpgradeError("cannot verify the database's migration revision(s): neither the live probe nor the pre-upgrade snapshot recorded them - refusing the downgrade check blind")
-    unknown_to_target = [head for head in db_heads if head not in target_heads and head != "unknown"]
-    if unknown_to_target:
-        raise UpgradeError(
-            "Refusing to DOWNGRADE: the database revision(s) "
-            f"{', '.join(unknown_to_target)} are ahead of the target bundle's supported "
-            "migration head.\n"
-            "Restore guidance: re-point `current` back to the previous version (ln -sfn "
-            "versions/<previous> <install-root>/current) and restore the pre-upgrade snapshot "
-            "(farna-control restore <snapshot-dir> --yes)."
+    resolved_target = target_release if target_release is not None else _bundle_release(bundle_dir)
+    _report_release_skew(db_heads, sorted(target_heads), resolved_target)
+
+
+def _report_release_skew(db_heads: list[str], target_heads: list[str], target_release: str | None) -> None:
+    """Log the database-vs-target release distance (ADR 072; never refuses)."""
+    database_release = _release_for_revisions(db_heads)
+    target = normalise_version(target_release) if target_release is not None else _release_for_revisions(target_heads)
+    skew = release_distance(database_release, target)
+    if skew.direction == DIRECTION_AHEAD:
+        _log.warning(
+            "upgrade.skew_reported direction=%s releases_apart=%s database_release=%s target_release=%s detail=%s recovery=deploy-forward-or-restore-snapshot",
+            skew.direction,
+            skew.releases_apart,
+            database_release,
+            target,
+            skew.detail,
+        )
+    elif skew.direction == "unknown":
+        _log.warning(
+            "upgrade.skew_reported direction=%s database_release=%s target_release=%s detail=%s",
+            skew.direction,
+            database_release,
+            target,
+            skew.detail,
+        )
+    elif skew.direction == "behind":
+        _log.info(
+            "upgrade.skew_reported direction=%s releases_apart=%s database_release=%s target_release=%s",
+            skew.direction,
+            skew.releases_apart,
+            database_release,
+            target,
         )
 
 
@@ -2700,6 +2789,157 @@ def _move_into_place(bundle_dir: Path, install_root: Path, version: str) -> tupl
     return target, prior_dir
 
 
+def _read_mxc_sums(directory: Path, *, owner_version: str) -> set[str]:
+    sums_path = directory / "SHA256SUMS"
+    if sums_path.is_symlink() or not sums_path.is_file():
+        raise UpgradeError(f"malformed bundle {owner_version}: mxc/SHA256SUMS is missing")
+    listed: set[str] = set()
+    for raw_line in sums_path.read_text(encoding="utf-8").splitlines():
+        line = raw_line.strip()
+        if not line:
+            continue
+        expected, _separator, name = line.partition("  ")
+        if len(expected) != 64 or not name:
+            raise UpgradeError(f"malformed SHA256SUMS line in mxc/: {line!r}")
+        artifact = _checksum_artifact(directory, name)
+        actual = _sha256_file(artifact)
+        if actual != expected:
+            raise UpgradeError(f"MXC integrity check FAILED for mxc/{name}: expected {expected}, got {actual}")
+        listed.add(name.removeprefix("./"))
+    return listed
+
+
+def _read_mxc_executor(directory: Path, *, owner_version: str, listed: set[str]) -> str:
+    build_info_path = directory / _MXC_BUILD_INFO_NAME
+    if build_info_path.is_symlink() or not build_info_path.is_file():
+        raise UpgradeError(f"malformed bundle {owner_version}: mxc/build-info.json is missing")
+    try:
+        build_info = json.loads(build_info_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        raise UpgradeError(f"malformed bundle {owner_version}: mxc/build-info.json is unreadable: {exc}") from exc
+    executor = build_info.get("executor") if isinstance(build_info, dict) else None
+    if not isinstance(executor, str) or not executor:
+        raise UpgradeError(f"malformed bundle {owner_version}: mxc/build-info.json records no executor")
+    if executor not in listed:
+        raise UpgradeError(f"malformed bundle {owner_version}: mxc/SHA256SUMS does not cover the executor {executor}")
+    return executor
+
+
+def _verify_mxc_tree_entries(directory: Path, *, owner_version: str, listed: set[str]) -> None:
+    """Reject every tree entry the bundled SHA256SUMS does not vouch for."""
+    expected = listed | {"SHA256SUMS", _MXC_BUILD_INFO_NAME}
+    unlisted: list[str] = []
+    for path in sorted(directory.rglob("*")):
+        relative = path.relative_to(directory).as_posix()
+        mode = path.lstat().st_mode
+        if stat.S_ISLNK(mode):
+            raise UpgradeError(f"malformed bundle {owner_version}: mxc/{relative} is a symlink, which is not allowed")
+        if stat.S_ISDIR(mode):
+            continue
+        if not stat.S_ISREG(mode):
+            raise UpgradeError(f"malformed bundle {owner_version}: mxc/{relative} is not a regular file")
+        if relative not in expected:
+            unlisted.append(relative)
+    if unlisted:
+        raise UpgradeError(f"malformed bundle {owner_version}: mxc/ contains unlisted file(s): {', '.join(sorted(unlisted))}")
+
+
+def _verify_mxc_tree(directory: Path, *, owner_version: str) -> None:
+    """Verify a bundle's ``mxc/`` tree against its own SHA256SUMS + build-info.json."""
+    if directory.is_symlink():
+        raise UpgradeError(f"malformed bundle {owner_version}: the MXC tree {directory} is a symlink, which is not allowed")
+    if not directory.is_dir():
+        raise UpgradeError(f"malformed bundle {owner_version}: the MXC executor directory mxc/ is missing")
+    listed = _read_mxc_sums(directory, owner_version=owner_version)
+    executor = _read_mxc_executor(directory, owner_version=owner_version, listed=listed)
+    if _MXC_LICENSE_NAME not in listed:
+        raise UpgradeError(f"malformed bundle {owner_version}: mxc/SHA256SUMS does not cover mxc/LICENSE")
+    executor_path = directory / executor
+    if os.name == "posix" and not os.access(executor_path, os.X_OK):
+        raise UpgradeError(f"malformed bundle {owner_version}: the MXC executor mxc/{executor} is not executable")
+    licence_path = directory / _MXC_LICENSE_NAME
+    if licence_path.stat().st_size == 0:
+        raise UpgradeError(f"malformed bundle {owner_version}: the MXC licence mxc/LICENSE is empty")
+    _verify_mxc_tree_entries(directory, owner_version=owner_version, listed=listed)
+
+
+def _stage_mxc_tree(install_root: Path, version_dir: Path) -> Path | None:
+    """Copy the new version's verified ``mxc/`` tree to a staging sibling.
+
+    Returns the staging directory, or ``None`` when the target bundle carries
+    no ``mxc/`` directory (a pre-MXC bundle), in which case the live tree is
+    left untouched. No live path is mutated here.
+    """
+    source = version_dir / _MXC_DIRNAME
+    if not source.exists() and not source.is_symlink():
+        _log.info("upgrade.mxc_tree_absent version_dir=%s", version_dir)
+        return None
+    _verify_mxc_tree(source, owner_version=version_dir.name)
+    staging = install_root / f"{_MXC_STAGING_PREFIX}{os.getpid()}"
+    if staging.is_symlink() or staging.is_file():
+        staging.unlink()
+    elif staging.exists():
+        shutil.rmtree(staging)
+    try:
+        shutil.copytree(source, staging, symlinks=True)
+        _verify_mxc_tree(staging, owner_version=version_dir.name)
+    except BaseException:
+        shutil.rmtree(staging, ignore_errors=True)
+        raise
+    return staging
+
+
+def _publish_mxc_tree(install_root: Path, staged: Path) -> tuple[Path, Path | None]:
+    """Swap *staged* into ``<install_root>/mxc``; return (destination, backup).
+
+    The previous tree (if any) is renamed aside rather than deleted so
+    :func:`_rollback_mxc_tree` can restore it when the paired ``current``
+    swap fails. Raises :class:`UpgradeError` and leaves the previous tree live
+    on any failure.
+    """
+    destination = install_root / _MXC_DIRNAME
+    if destination.is_symlink():
+        shutil.rmtree(staged, ignore_errors=True)
+        raise UpgradeError(f"refusing to replace {destination}: it is a symlink; remove it and re-run")
+    backup: Path | None = None
+    if destination.exists():
+        if not destination.is_dir():
+            shutil.rmtree(staged, ignore_errors=True)
+            raise UpgradeError(f"refusing to replace {destination}: it is not a directory")
+        backup = install_root / f"{_MXC_BACKUP_PREFIX}{os.getpid()}"
+        if backup.is_symlink() or backup.is_file():
+            backup.unlink()
+        elif backup.exists():
+            shutil.rmtree(backup)
+        destination.rename(backup)
+    try:
+        staged.rename(destination)
+    except OSError as exc:
+        if backup is not None:
+            with contextlib.suppress(OSError):
+                backup.rename(destination)
+        shutil.rmtree(staged, ignore_errors=True)
+        raise UpgradeError(f"could not install the MXC executor tree at {destination}: {exc}") from exc
+    return destination, backup
+
+
+def _rollback_mxc_tree(destination: Path, backup: Path | None) -> None:
+    """Restore the pre-publish MXC tree after a failed ``current`` swap."""
+    with contextlib.suppress(OSError):
+        if destination.is_dir() and not destination.is_symlink():
+            shutil.rmtree(destination)
+        elif destination.exists() or destination.is_symlink():
+            destination.unlink()
+        if backup is not None and (backup.exists() or backup.is_symlink()):
+            backup.rename(destination)
+
+
+def _finalize_mxc_tree(backup: Path | None) -> None:
+    """Discard the previous MXC tree once ``current`` points at the new version."""
+    if backup is not None:
+        shutil.rmtree(backup, ignore_errors=True)
+
+
 def _api_port_of(data_dir: Path) -> int:
     """The persisted API port (state.json via the secrets-keyed loader)."""
     from farna.launcher.secrets_file import _load_existing
@@ -2882,19 +3122,19 @@ def _run_upgrade_preflight(
     tarball: Path,
     version: str,
 ) -> Path | None:
-    """Pre-flight refusals + the enforced dump; returns the snapshot dir.
+    """Pre-flight skew report + readability checks + the enforced dump; returns the snapshot dir.
 
-    Runs BEFORE anything version-specific: the PG-major gate, the downgrade
+    Runs BEFORE anything version-specific: the PG-major gate, the skew/readability
     check and the quantified disk preflight. The DB side of both checks is read
     from the LIVE DATABASE (never from the old bundle's script heads — a
     database already migrated ahead is only detectable by asking it).
 
-    ORDER (FAR-2667 acceptance criterion 8): PG-major gate -> live downgrade
-    refusal -> snapshot -> disk preflight. A database a NEWER release already
-    migrated is refused BEFORE the dump, so a doomed upgrade never writes a
-    recovery point or lets retention prune the ones already on disk. The
-    downgrade check re-runs after the snapshot, which is when it can decide
-    from the snapshot's recorded heads if the live probe read "unknown".
+    ORDER (FAR-2667 + ADR 072): PG-major gate -> live skew report / readability
+    check -> snapshot -> disk preflight. A readable database ahead of the target
+    is reported with its release distance and NOT refused (ADR 072 Decision 1);
+    unreadable live state is fail-closed. The readability check re-runs after
+    the snapshot, which is when it can decide from the snapshot's recorded
+    heads if the live probe read "unknown".
 
     A snapshot is taken only when a migration is actually pending (the
     database's revisions differ from the TARGET bundle's heads). A database
@@ -2904,12 +3144,12 @@ def _run_upgrade_preflight(
     """
     _check_pg_major(release_manifest.components, data_dir, bundle_dir)
     db_heads = live_database_revisions(data_dir)
-    # FAR-2659 BEFORE any snapshot work (acceptance criterion 8): an install
-    # against a database a NEWER release already migrated must be refused
-    # before the dump writes a recovery point and retention prunes the ones
-    # already there. The post-snapshot check below still runs - it is the
-    # decisive one when the live probe could not read the revision.
-    _refuse_a_live_downgrade(db_heads, bundle_dir)
+    # ADR 072 Decision 6: report the live release skew before any snapshot
+    # work. Readable skew (including a database ahead of the target) is
+    # reported with direction and distance and never refused; unreadable state
+    # stays fail-closed. The post-snapshot check below re-runs as the decisive
+    # readability check when the live probe could not read the revision.
+    _report_live_skew(db_heads, bundle_dir, target_release=version)
     if skip_backup:
         existing = _require_existing_snapshot(data_dir, current_heads=db_heads)
         snapshot_dir: Path | None = existing
@@ -2939,26 +3179,24 @@ def _run_upgrade_preflight(
             snapshot_dir = snapshot.directory if snapshot is not None else None
             if snapshot is None:
                 _log.warning("upgrade.snapshot_skipped_after_pending_probe data_dir=%s", data_dir)
-    check_no_downgrade(db_heads, snapshot_dir, bundle_dir)
+    check_no_downgrade(db_heads, snapshot_dir, bundle_dir, target_release=version)
     _quantified_disk_preflight(tarball, data_dir)
     return snapshot_dir
 
 
-def _refuse_a_live_downgrade(db_heads: list[str], bundle_dir: Path) -> None:
-    """The FAR-2659 refusal on the LIVE probe, BEFORE any snapshot is written.
+def _report_live_skew(db_heads: list[str], bundle_dir: Path, *, target_release: str | None = None) -> None:
+    """Report readable live skew BEFORE any snapshot is written (ADR 072).
 
-    Only decidable when the probe returned usable revisions AND the target
-    tree's revisions can be read; the readability half is enforced inside
-    :func:`check_no_downgrade` (an unreadable bundle is undecidable, never a
-    refusal). An unknown or empty probe is not a licence to refuse here either:
-    the decisive check re-runs after the snapshot (whose recorded heads are the
-    documented fallback), and refusing blind at this point would turn one
-    transient probe failure into a hard upgrade failure that never took a
-    recovery point.
+    Kept fail-closed only for unreadable state (handled inside
+    :func:`check_no_downgrade`); readable skew is reported and never refuses.
+    An unknown or empty probe is not a refusal either: the decisive readability
+    check re-runs after the snapshot (whose recorded heads are the documented
+    fallback), so a transient probe failure cannot turn into a hard refusal
+    before a recovery point exists.
     """
     if not db_heads or "unknown" in db_heads:
         return
-    check_no_downgrade(db_heads, None, bundle_dir)
+    check_no_downgrade(db_heads, None, bundle_dir, target_release=target_release)
 
 
 def _pending_against(db_heads: list[str], target_heads: set[str]) -> bool | None:
@@ -3055,7 +3293,23 @@ def perform_upgrade(
             no_live_process_inside(reserve_target)
             assert_not_held(data_dir)
             _target_dir, prior_dir = _move_into_place(bundle_dir, install_root, version)
-            atomic_symlink_swap(install_root / "current", f"versions/{version}")
+            # Publish the new bundle's MXC executor tree at
+            # <install_root>/mxc (the resolver path) paired with the `current`
+            # swap. Staging + verification happen before any live mutation; if
+            # the `current` swap fails the previous tree is restored so the
+            # pair never desyncs.
+            mxc_staging = _stage_mxc_tree(install_root, _target_dir)
+            mxc_destination: Path | None = None
+            mxc_backup: Path | None = None
+            if mxc_staging is not None:
+                mxc_destination, mxc_backup = _publish_mxc_tree(install_root, mxc_staging)
+            try:
+                atomic_symlink_swap(install_root / "current", f"versions/{version}")
+            except BaseException:
+                if mxc_destination is not None:
+                    _rollback_mxc_tree(mxc_destination, mxc_backup)
+                raise
+            _finalize_mxc_tree(mxc_backup)
         except UpgradeError:
             _restart_unit_best_effort(why="post-stop abort: restoring the stopped service")
             raise

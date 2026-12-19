@@ -22,7 +22,7 @@ from datetime import UTC, datetime
 from typing import Any, cast
 
 import pytest
-from sqlalchemy import Table, select
+from sqlalchemy import Table, delete, select
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker, create_async_engine
 
 from farna.core import guardrails as guardrails_module
@@ -42,6 +42,7 @@ from farna.db.models.eval import Eval
 from farna.db.models.eval_result import EvalResult
 from farna.db.models.evidence import Evidence
 from farna.db.models.journey import Journey
+from farna.db.models.observation_capture import ObservationCapture
 from farna.db.models.organisation import Organisation
 from farna.db.models.pipeline import Pipeline
 from farna.db.models.pipeline_snapshot import PipelineSnapshot
@@ -74,6 +75,7 @@ _TABLES: list[Table] = cast(
         EnvironmentProfile.__table__,
         RunNodeOutput.__table__,
         SystemConfig.__table__,
+        ObservationCapture.__table__,
     ],
 )
 
@@ -122,13 +124,34 @@ async def _recording_interception_pass(*args: Any, **kwargs: Any) -> Any:
 
 
 async def _seed(session: AsyncSession) -> None:
+    from tests.helpers.run_binding import seed_bound_local_profile
+
     session.add(Organisation(id=_ORG, name="test org", slug="test-org"))
     session.add(Account(id=_ACCOUNT, email="admin@example.com", display_name="admin"))
     session.add(Pipeline(id=_PIPELINE, organisation_id=_ORG, name="pipeline", account_id=_ACCOUNT, visibility="org"))
     await session.flush()
+    profile_id = await seed_bound_local_profile(session, org_id=_ORG, account_id=_ACCOUNT)
+    session.add(
+        PipelineSnapshot(
+            id=_SNAPSHOT,
+            organisation_id=_ORG,
+            pipeline_id=_PIPELINE,
+            snapshot_version=1,
+            graph_json={"nodes": [], "edges": []},
+            connector_bindings_json=[],
+            schema_pins_json=[],
+            prompt_pins_json=[],
+            model_backend_pins_json=[],
+            run_context_defaults={},
+            environment_profile_id=profile_id,
+        )
+    )
+    await session.flush()
 
 
 async def _seed_kill_switch(session: AsyncSession, *, enabled: bool) -> None:
+    from tests.helpers.run_binding import seed_bound_local_profile
+
     session.add(
         Organisation(
             id=_ORG,
@@ -140,6 +163,23 @@ async def _seed_kill_switch(session: AsyncSession, *, enabled: bool) -> None:
     )
     session.add(Account(id=_ACCOUNT, email="admin@example.com", display_name="admin"))
     session.add(Pipeline(id=_PIPELINE, organisation_id=_ORG, name="pipeline", account_id=_ACCOUNT, visibility="org"))
+    await session.flush()
+    profile_id = await seed_bound_local_profile(session, org_id=_ORG, account_id=_ACCOUNT)
+    session.add(
+        PipelineSnapshot(
+            id=_SNAPSHOT,
+            organisation_id=_ORG,
+            pipeline_id=_PIPELINE,
+            snapshot_version=1,
+            graph_json={"nodes": [], "edges": []},
+            connector_bindings_json=[],
+            schema_pins_json=[],
+            prompt_pins_json=[],
+            model_backend_pins_json=[],
+            run_context_defaults={},
+            environment_profile_id=profile_id,
+        )
+    )
     await session.flush()
 
 
@@ -163,6 +203,10 @@ async def _seed_snapshot_with_pins(
     guardrail_defs: list[Eval],
     fingerprint: str | None = None,
 ) -> None:
+    from tests.helpers.run_binding import seed_bound_local_profile
+
+    await session.execute(delete(PipelineSnapshot).where(PipelineSnapshot.id == _SNAPSHOT))
+    profile_id = await seed_bound_local_profile(session, org_id=_ORG, account_id=_ACCOUNT)
     session.add(
         PipelineSnapshot(
             id=_SNAPSHOT,
@@ -177,6 +221,7 @@ async def _seed_snapshot_with_pins(
             guardrail_pins_json=[serialize_guardrail_pin(d) for d in guardrail_defs],
             guardrail_pins_fingerprint=fingerprint,
             run_context_defaults={},
+            environment_profile_id=profile_id,
         )
     )
     await session.flush()
@@ -606,24 +651,8 @@ async def test_create_run_replay_all_pins_soft_deleted_never_falls_back_to_live_
 
 
 async def test_create_run_replay_without_pins_falls_back_to_live_rows(session: AsyncSession):
+    # _seed creates the pre-pinning snapshot with NO pins; the replay falls back to live rows.
     await _seed(session)
-    # A snapshot with NO pins (pre-pinning snapshot) falls back to live rows.
-    session.add(
-        PipelineSnapshot(
-            id=_SNAPSHOT,
-            organisation_id=_ORG,
-            pipeline_id=_PIPELINE,
-            snapshot_version=1,
-            graph_json={"nodes": [], "edges": []},
-            connector_bindings_json=[],
-            schema_pins_json=[],
-            prompt_pins_json=[],
-            model_backend_pins_json=[],
-            guardrail_pins_json=None,
-            run_context_defaults={},
-        )
-    )
-    await session.flush()
     await _seed_guardrail(session, name="no-secrets", action="block")
     run = await _create(session, input_payload={"body": "leak SECRET_ABC12345"}, is_replay=True)
     assert run.status == "pending"  # detection-only replay of the live row

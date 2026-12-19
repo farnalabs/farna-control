@@ -86,7 +86,9 @@ class RunEventStore:
         The executor seeds a resumed run's broker with this so its allocator
         continues the cursor instead of colliding with the rows already stored.
         """
-        async with self._session_factory() as session:
+        # Explicit transaction: the API DI session factory is ``autobegin=False``
+        # (and so is the executor's), so a query before ``begin()`` raises.
+        async with self._session_factory() as session, session.begin():
             value = await session.scalar(select(func.max(RunEventRecord.seq)).where(RunEventRecord.run_id == run_id))
         return int(value or 0)
 
@@ -137,7 +139,9 @@ class RunEventStore:
         what the ``limit`` applies to); the expiry check always considers the
         run's WHOLE retained stream, so a filtered read cannot mask a gap.
         """
-        async with self._session_factory() as session:
+        # Explicit transaction: the API DI session factory is ``autobegin=False``,
+        # so a read before ``begin()`` raises (HTTP 500 on the events routes).
+        async with self._session_factory() as session, session.begin():
             oldest_seq = await session.scalar(select(func.min(RunEventRecord.seq)).where(RunEventRecord.run_id == run_id))
             # Expiry is judged from the run's WHOLE retained stream, before any
             # filter narrows the rows, so a filtered read cannot mask a gap —

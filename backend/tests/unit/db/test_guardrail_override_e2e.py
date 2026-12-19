@@ -62,6 +62,7 @@ from farna.db.models.eval import Eval
 from farna.db.models.eval_result import EvalResult
 from farna.db.models.evidence import Evidence
 from farna.db.models.journey import Journey
+from farna.db.models.observation_capture import ObservationCapture
 from farna.db.models.organisation import Organisation
 from farna.db.models.pipeline import Pipeline
 from farna.db.models.pipeline_snapshot import PipelineSnapshot
@@ -92,6 +93,7 @@ _TABLES: list[Table] = cast(
         AuditChainHead.__table__,
         EnvironmentProfile.__table__,
         SystemConfig.__table__,
+        ObservationCapture.__table__,
     ],
 )
 
@@ -120,9 +122,12 @@ async def session(engine: AsyncEngine) -> AsyncGenerator[AsyncSession, None]:
 
 
 async def _seed(session: AsyncSession) -> None:
+    from tests.helpers.run_binding import seed_bound_local_profile
+
     session.add(Organisation(id=_ORG, name="test org", slug="test-org"))
     session.add(Account(id=_ACCOUNT, email="admin@example.com", display_name="admin"))
     session.add(Pipeline(id=_PIPELINE, organisation_id=_ORG, name="pipeline", account_id=_ACCOUNT, visibility="org"))
+    profile_id = await seed_bound_local_profile(session, org_id=_ORG, account_id=_ACCOUNT)
     session.add(
         PipelineSnapshot(
             id=_SNAPSHOT,
@@ -136,6 +141,7 @@ async def _seed(session: AsyncSession) -> None:
             model_backend_pins_json=[],
             guardrail_pins_json=None,
             run_context_defaults={},
+            environment_profile_id=profile_id,
         )
     )
     await session.flush()
@@ -437,6 +443,9 @@ async def _seed_pg(session: AsyncSession) -> None:
     await session.flush()
     session.add(Pipeline(id=_PIPELINE, organisation_id=_ORG, name="pipeline", account_id=_ACCOUNT, visibility="org"))
     await session.flush()
+    from tests.helpers.run_binding import seed_bound_local_profile
+
+    profile_id = await seed_bound_local_profile(session, org_id=_ORG, account_id=_ACCOUNT)
     session.add(
         PipelineSnapshot(
             id=_SNAPSHOT,
@@ -450,6 +459,7 @@ async def _seed_pg(session: AsyncSession) -> None:
             model_backend_pins_json=[],
             guardrail_pins_json=None,
             run_context_defaults={},
+            environment_profile_id=profile_id,
         )
     )
     await session.flush()

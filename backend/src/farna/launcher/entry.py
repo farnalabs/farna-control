@@ -483,6 +483,12 @@ def _run_foreground(
 ) -> int:
     import time as time_module
 
+    from farna.core.event_loop_policy import install_windows_selector_event_loop_policy
+
+    # FAR-2346: install the Windows selector loop policy before any loop is
+    # created (the uvicorn loop is created later in the serve function).
+    install_windows_selector_event_loop_policy()
+
     from farna.launcher import initdb as initdb_module
     from farna.launcher import policy, secrets_file
     from farna.launcher import state as state_module
@@ -546,9 +552,7 @@ def _run_foreground(
             )
             _ensure_app_database(launcher_state, secrets)
             _prepare_database_env(composed)
-            alignment_exit = _refuse_on_database_ahead(supervisor, ready_fd)
-            if alignment_exit is not None:
-                return alignment_exit
+            _report_database_alignment()
             settings = _build_settings()
             _add_saq_children(supervisor, settings, composed)
             # FAR-3050: a native install owns its Docker engine, so it must own
@@ -842,43 +846,26 @@ def _build_settings() -> Any:
     return get_settings()
 
 
-def _refuse_on_database_ahead(supervisor: Any, ready_fd: int | None) -> int | None:
-    """FAR-2659 startup guard: refuse a database from a newer release.
+def _report_database_alignment() -> None:
+    """ADR 072 startup alignment report: report release skew, never refuse.
 
     Runs BEFORE the API's lifespan migrations and before the SAQ children are
-    registered, so a database ahead of this release is never touched.  The
-    check itself is the shared ``farna.db.alignment`` function (the container
-    entrypoints call the same one); this wrapper only turns its verdict into
-    the launcher's exit path.
-
-    Returns ``alignment.EXIT_DATABASE_AHEAD`` when the caller must return that
-    status, or ``None`` to proceed.  A check that cannot run at all fails OPEN
-    (logged): a transient database blip must not block a normal forward
-    upgrade, and the lifespan migration runner reports the real fault.
+    registered, so the operator sees the database-vs-image release distance
+    through the shared ``farna.db.alignment`` reporter. Readable skew (ahead or
+    behind) is reported and the boot proceeds; a check that cannot run at all
+    fails OPEN (logged): a transient database blip must not block a normal
+    forward upgrade, and the lifespan migration runner reports the real fault.
     """
     from farna.db import alignment
 
     database_url = alignment.database_url_from_env()
     if database_url is None:
         _log.warning("entry.database_alignment_skipped reason=no_database_url")
-        return None
+        return
     try:
         alignment.ensure_release_aligned(database_url)
-    except alignment.DatabaseAheadError as exc:
-        message = str(exc)
-        # The refusal is the operator-facing one line; the detached-boot
-        # handshake gets it too so a `--detach` caller reports the real cause
-        # instead of "died before signalling readiness".
-        sys.stderr.write(f"{message}\n")
-        sys.stderr.flush()
-        if ready_fd is not None:
-            with contextlib.suppress(OSError):
-                os.write(ready_fd, f"failed: {message}\n".encode())
-        _shutdown_supervisor_after_boot_error(supervisor)
-        return alignment.EXIT_DATABASE_AHEAD
     except alignment.AlignmentCheckError as exc:
         _log.warning("entry.database_alignment_skipped error=%s", exc)
-    return None
 
 
 # The composed keys every SAQ child receives. SAQ_AUTH_USERNAME/PASSWORD are
@@ -996,12 +983,57 @@ def _add_saq_children(supervisor: Any, settings: Any, composed: dict[str, str]) 
 # redis get PATH/HOME/locale/tmp plus nothing else — the operator's full
 # environment (proxy vars, tool config, secrets) must not leak into the
 # bundled daemons. Everything the services need is passed via argv/config.
+#
+# Windows needs more than the POSIX set: the bundled EDB PostgreSQL and the
+# native .NET GarnetServer children require the Windows OS/.NET system
+# variables. Without SystemRoot/USERPROFILE/APPDATA/LOCALAPPDATA/TEMP/TMP the
+# .NET 10 crypto/profile initialisation fails ("The requested service provider
+# could not be loaded or initialized"), and postgres.exe crash-loops without
+# SystemRoot/SystemDrive/WINDIR. These are OS/system variables only — the
+# operator's proxy vars, tool config and secrets stay excluded.
+# Windows environment names are case-insensitive (Python's os.environ
+# normalises them to uppercase, while direct callers may pass mixed case), so
+# the Windows lookup matches names case-insensitively.
 _BUNDLED_ENV_ALLOWLIST: tuple[str, ...] = ("PATH", "HOME", "LANG", "LC_ALL", "TMPDIR")
+
+_WINDOWS_BUNDLED_ENV_ALLOWLIST: tuple[str, ...] = (
+    *_BUNDLED_ENV_ALLOWLIST,
+    "SYSTEMROOT",
+    "SYSTEMDRIVE",
+    "WINDIR",
+    "TEMP",
+    "TMP",
+    "USERPROFILE",
+    "APPDATA",
+    "LOCALAPPDATA",
+    "HOMEDRIVE",
+    "HOMEPATH",
+    "PATHEXT",
+    "COMSPEC",
+    "PROGRAMDATA",
+    "ALLUSERSPROFILE",
+    "PROGRAMFILES",
+    "PROGRAMFILES(X86)",
+    "COMMONPROGRAMFILES",
+    "COMMONPROGRAMFILES(X86)",
+    "NUMBER_OF_PROCESSORS",
+    "PROCESSOR_ARCHITECTURE",
+    "PROCESSOR_IDENTIFIER",
+    "OS",
+    "COMPUTERNAME",
+    "USERNAME",
+    "USERDOMAIN",
+)
 
 
 def _bundled_service_env(base: dict[str, str]) -> dict[str, str]:
     """Allowlisted environment for the bundled postgres/redis children."""
-    return {name: base[name] for name in _BUNDLED_ENV_ALLOWLIST if name in base}
+    from farna.launcher.platform import is_windows
+
+    if not is_windows():
+        return {name: base[name] for name in _BUNDLED_ENV_ALLOWLIST if name in base}
+    upper_base = {name.upper(): value for name, value in base.items()}
+    return {name: upper_base[name] for name in _WINDOWS_BUNDLED_ENV_ALLOWLIST if name in upper_base}
 
 
 def _postgres_child(launcher_state: Any, pgdata: Path, bin_dir: Path, knobs: Any) -> Any:
@@ -1286,14 +1318,31 @@ def _encode_resp_command(*parts: str) -> bytes:
     return b"".join(encoded)
 
 
-def _resp_ping(host: str, port: int, password: str, *, timeout: float = 5.0) -> bool:
-    """AUTH + PING Garnet over a raw RESP socket.
+_RESP_PING_TIMEOUT_SECONDS = 5.0
 
-    True only when AUTH answers ``+OK`` and PING answers ``+PONG``; any
-    connection failure or unexpected reply returns False, matching the
-    exit-code semantics of the POSIX redis-cli probe.
+
+def _resp_ping(
+    host: str,
+    port: int,
+    password: str,
+    *,
+    timeout: float = _RESP_PING_TIMEOUT_SECONDS,
+) -> bool | ProbeOutcome:
+    """AUTH + PING Garnet over a raw RESP socket (tri-state probe).
+
+    True only when AUTH answers ``+OK`` and PING answers ``+PONG``; a
+    non-``+OK``/``+PONG`` reply (e.g. ``-ERR``) is a real unhealthy verdict
+    and returns False. Connection refused means the server is definitively
+    not accepting connections, so it also returns False (unhealthy). Every
+    other socket failure — connect/read timeout, connection reset/aborted or
+    any other OSError — is inconclusive (the probe could not get an answer),
+    so it maps to :attr:`ProbeOutcome.UNAVAILABLE` and the supervisor leaves
+    the child alone (process-exit polling still catches a real death).
     """
+    import errno
     import socket
+
+    from farna.launcher.supervisor import ProbeOutcome
 
     try:
         with socket.create_connection((host, port), timeout=timeout) as sock:
@@ -1306,8 +1355,10 @@ def _resp_ping(host: str, port: int, password: str, *, timeout: float = 5.0) -> 
                 stream.write(_encode_resp_command("PING"))
                 stream.flush()
                 return stream.readline().strip() == b"+PONG"
-    except OSError:
-        return False
+    except OSError as exc:
+        if isinstance(exc, ConnectionRefusedError) or exc.errno == errno.ECONNREFUSED:
+            return False
+        return ProbeOutcome.UNAVAILABLE
 
 
 def _poll_pending_probes(pending: dict[str, Callable[[], bool | ProbeOutcome]]) -> None:
@@ -1483,13 +1534,19 @@ def _serve_api(
     import uvicorn
 
     from farna.api.main import app, set_startup_ready_callback
+    from farna.launcher.platform import is_windows
 
     signalled = threading.Event()
     announce_ready = ready_fd is not None or ready_callback is not None
 
     if announce_ready:
         set_startup_ready_callback(_make_ready_callback(signalled, ready_fd, ready_callback))
-    config = uvicorn.Config(app, host=host, port=port, server_header=False)
+    # FAR-2346: uvicorn 0.36's default loop="auto" explicitly supplies a loop
+    # factory (ProactorEventLoop on win32), overriding the process's
+    # WindowsSelectorEventLoopPolicy that async psycopg requires. loop="none"
+    # returns no factory so Server.run's asyncio.run defers to the installed
+    # policy; POSIX keeps loop="auto" (uvloop).
+    config = uvicorn.Config(app, host=host, port=port, server_header=False, loop="none" if is_windows() else "auto")
     server = uvicorn.Server(config)
     # The entry owns signal handling (SIGINT/SIGTERM must drive the ordered
     # teardown, not uvicorn's own handler).

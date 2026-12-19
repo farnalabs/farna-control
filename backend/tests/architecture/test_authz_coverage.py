@@ -169,6 +169,8 @@ def _exemption_has_live_evidence(route: APIRoute, reason: str) -> bool:
         )
     if "shared-secret Bearer" in reason:
         return "_require_drain_token" in calls
+    if "egress broker token" in reason:
+        return "_verify_broker_token" in calls
     if "auth (no principal" in reason or "refresh-token auth" in reason:
         return endpoint_name in {"login", "demo_login", "accept_invite", "accept_invite_validate", "refresh", "logout"}
     if "SAML ACS" in reason:

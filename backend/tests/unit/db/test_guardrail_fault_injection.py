@@ -39,6 +39,7 @@ from farna.db.models.eval import Eval
 from farna.db.models.eval_result import EvalResult
 from farna.db.models.evidence import Evidence
 from farna.db.models.journey import Journey
+from farna.db.models.observation_capture import ObservationCapture
 from farna.db.models.organisation import Organisation
 from farna.db.models.pipeline import Pipeline
 from farna.db.models.pipeline_snapshot import PipelineSnapshot
@@ -74,6 +75,7 @@ _TABLES: list[Table] = cast(
         EnvironmentProfile.__table__,
         RunNodeOutput.__table__,
         SystemConfig.__table__,
+        ObservationCapture.__table__,
     ],
 )
 
@@ -100,7 +102,7 @@ async def session(engine: AsyncEngine) -> AsyncGenerator[AsyncSession, None]:
         yield s
 
 
-def _seed_pipeline(session: AsyncSession, *, pipeline_id: uuid.UUID, snapshot_id: uuid.UUID, name: str = "pipeline") -> None:
+def _seed_pipeline(session: AsyncSession, *, pipeline_id: uuid.UUID, snapshot_id: uuid.UUID, name: str = "pipeline", profile_id: uuid.UUID | None = None) -> None:
     session.add(Pipeline(id=pipeline_id, organisation_id=_ORG, name=name, account_id=_ACCOUNT, visibility="org"))
     session.add(
         PipelineSnapshot(
@@ -115,18 +117,22 @@ def _seed_pipeline(session: AsyncSession, *, pipeline_id: uuid.UUID, snapshot_id
             model_backend_pins_json=[],
             guardrail_pins_json=None,
             run_context_defaults={},
+            environment_profile_id=profile_id,
         )
     )
 
 
 async def _seed(session: AsyncSession) -> None:
+    from tests.helpers.run_binding import seed_bound_local_profile
+
     session.add(Organisation(id=_ORG, name="test org", slug="test-org"))
     session.add(Account(id=_ACCOUNT, email="admin@example.com", display_name="admin"))
-    _seed_pipeline(session, pipeline_id=_PIPELINE, snapshot_id=_SNAPSHOT)
+    profile_id = await seed_bound_local_profile(session, org_id=_ORG, account_id=_ACCOUNT)
+    _seed_pipeline(session, pipeline_id=_PIPELINE, snapshot_id=_SNAPSHOT, profile_id=profile_id)
     # Distinct org-scoped name: 0156's partial unique (organisation_id, name)
     # WHERE deleted_at IS NULL is declared on the ORM model, so SQLite
     # create_all enforces it — two live pipelines cannot share a name.
-    _seed_pipeline(session, pipeline_id=_PIPELINE_NO_GR, snapshot_id=_SNAPSHOT_NO_GR, name="pipeline-no-gr")
+    _seed_pipeline(session, pipeline_id=_PIPELINE_NO_GR, snapshot_id=_SNAPSHOT_NO_GR, name="pipeline-no-gr", profile_id=profile_id)
     await session.flush()
 
 

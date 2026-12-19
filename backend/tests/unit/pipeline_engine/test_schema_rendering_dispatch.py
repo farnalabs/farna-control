@@ -331,7 +331,7 @@ class TestMakeNodeFnSchemaProfile:
             "artifacts": [],
         }
         with (
-            patch("farna.core.pipeline_engine.node_runner._run_conformance_gate", new=AsyncMock(return_value=None)),
+            patch("farna.core.pipeline_engine.sandbox_agent.entrypoint._run_conformance_gate", new=AsyncMock(return_value=None)),
             patch(
                 "farna.core.pipeline_engine.decorator.get_model_backend_hub",
                 return_value=hub,
@@ -364,7 +364,7 @@ class TestMakeNodeFnSchemaProfile:
             "artifacts": [],
         }
         with (
-            patch("farna.core.pipeline_engine.node_runner._run_conformance_gate", new=AsyncMock(return_value=None)),
+            patch("farna.core.pipeline_engine.sandbox_agent.entrypoint._run_conformance_gate", new=AsyncMock(return_value=None)),
             patch(
                 "farna.core.pipeline_engine.decorator.get_model_backend_hub",
                 return_value=hub,
@@ -520,7 +520,7 @@ class TestAgentDefaultDispatchIntegration:
             "artifacts": [],
         }
         with (
-            patch("farna.core.pipeline_engine.node_runner._run_conformance_gate", new=AsyncMock(return_value=None)),
+            patch("farna.core.pipeline_engine.sandbox_agent.entrypoint._run_conformance_gate", new=AsyncMock(return_value=None)),
             patch(
                 "farna.core.pipeline_engine.decorator.get_model_backend_hub",
                 return_value=hub,

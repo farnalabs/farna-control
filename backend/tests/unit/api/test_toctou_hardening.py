@@ -41,6 +41,7 @@ from farna.db.models.error_notification_rule import DeletedDefault, ErrorNotific
 from farna.db.models.eval import Eval
 from farna.db.models.eval_result import EvalResult
 from farna.db.models.journey import Journey
+from farna.db.models.observation_capture import ObservationCapture
 from farna.db.models.organisation import Organisation
 from farna.db.models.pipeline import Pipeline
 from farna.db.models.pipeline_snapshot import PipelineSnapshot
@@ -242,6 +243,7 @@ async def sqlite_engine() -> AsyncEngine:
             DeletedDefault.__table__,
             TeamMembership.__table__,
             SystemConfig.__table__,
+            ObservationCapture.__table__,
         ],
     )
     async with eng.begin() as conn:
@@ -355,9 +357,28 @@ class TestSeedingMultipleDefaultRules:
 
 
 async def _seed_run_base(session: AsyncSession) -> None:
+    from tests.helpers.run_binding import seed_bound_local_profile
+
     session.add(Organisation(id=_ORG, name="org", slug="org"))
     session.add(Account(id=_ACCOUNT, email="admin@example.com", display_name="admin"))
     session.add(Pipeline(id=_PIPELINE, organisation_id=_ORG, name="pipeline", account_id=_ACCOUNT, visibility="org"))
+    await session.flush()
+    profile_id = await seed_bound_local_profile(session, org_id=_ORG, account_id=_ACCOUNT)
+    session.add(
+        PipelineSnapshot(
+            id=_SNAPSHOT,
+            organisation_id=_ORG,
+            pipeline_id=_PIPELINE,
+            snapshot_version=1,
+            graph_json={"nodes": [], "edges": []},
+            connector_bindings_json=[],
+            schema_pins_json=[],
+            prompt_pins_json=[],
+            model_backend_pins_json=[],
+            run_context_defaults={},
+            environment_profile_id=profile_id,
+        )
+    )
     await session.commit()
 
 
