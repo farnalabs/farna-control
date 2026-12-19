@@ -1732,6 +1732,60 @@ def _squash_landings_by_pr(repo_root: Path, base_sha: str, main_sha: str) -> dic
     return found
 
 
+def _resolve_landed_main_sha(root: Path, main_ref: str) -> str:
+    _validate_git_ref_name(main_ref, "main_ref")
+    shallow = _git_stdout_text(_run_git(root, ["rev-parse", "--is-shallow-repository"]), "git rev-parse --is-shallow-repository")
+    if shallow == "true":
+        raise BatchStateError("repository is shallow; landing reconciliation requires full main history (fetch-depth: 0)")
+    main_sha = _resolve_commit(root, main_ref)
+    if main_sha is None:
+        raise BatchStateError(f"could not resolve main ref {main_ref!r}")
+    return main_sha
+
+
+def _observe_ancestry_landings(root: Path, batch: Mapping[str, Any], main_sha: str) -> dict[str, str]:
+    observed: dict[str, str] = {}
+    for candidate in _batch_candidate_commits(batch):
+        if _resolve_commit(root, candidate) is None:
+            continue
+        if _is_ancestor(root, candidate, main_sha):
+            observed[candidate] = _observed_landing_commit(root, candidate, main_sha)
+    return observed
+
+
+def _squash_landings_cached(
+    root: Path,
+    base_sha: str,
+    main_sha: str,
+    squash_cache: dict[str, dict[int, str]],
+) -> dict[int, str]:
+    squash_by_pr = squash_cache.get(base_sha)
+    if squash_by_pr is None:
+        squash_by_pr = _squash_landings_by_pr(root, base_sha, main_sha)
+        squash_cache[base_sha] = squash_by_pr
+    return squash_by_pr
+
+
+def _observe_squash_landings(
+    root: Path,
+    batch: Mapping[str, Any],
+    main_sha: str,
+    squash_cache: dict[str, dict[int, str]],
+) -> dict[str, str]:
+    base_sha = _resolve_commit(root, batch["base_sha"])
+    if base_sha is None:
+        raise BatchStateError(f"could not resolve batch base_sha {batch['base_sha']!r} for landing observation")
+    squash_by_pr = _squash_landings_cached(root, base_sha, main_sha, squash_cache)
+    observed: dict[str, str] = {}
+    for source in batch["sources"]:
+        landing_sha = squash_by_pr.get(int(source["number"]))
+        if landing_sha is None:
+            continue
+        for candidate in _source_candidate_commits(source):
+            observed.setdefault(candidate, landing_sha)
+    return observed
+
+
 def observe_landed_commits(
     repo_root: str | Path,
     manifest: Mapping[str, Any],
@@ -1747,35 +1801,15 @@ def observe_landed_commits(
     train merge) are returned.
     """
     root = Path(repo_root).resolve()
-    _validate_git_ref_name(main_ref, "main_ref")
-    shallow = _git_stdout_text(_run_git(root, ["rev-parse", "--is-shallow-repository"]), "git rev-parse --is-shallow-repository")
-    if shallow == "true":
-        raise BatchStateError("repository is shallow; landing reconciliation requires full main history (fetch-depth: 0)")
-    main_sha = _resolve_commit(root, main_ref)
-    if main_sha is None:
-        raise BatchStateError(f"could not resolve main ref {main_ref!r}")
+    main_sha = _resolve_landed_main_sha(root, main_ref)
     landed: dict[str, str] = {}
     squash_cache: dict[str, dict[int, str]] = {}
     for batch in manifest["batches"].values():
         if batch["status"] not in UNRESOLVED_BATCH_STATUSES:
             continue
-        for candidate in _batch_candidate_commits(batch):
-            if _resolve_commit(root, candidate) is None:
-                continue
-            if _is_ancestor(root, candidate, main_sha):
-                landed[candidate] = _observed_landing_commit(root, candidate, main_sha)
-        base_sha = _resolve_commit(root, batch["base_sha"])
-        if base_sha is None:
-            raise BatchStateError(f"could not resolve batch base_sha {batch['base_sha']!r} for landing observation")
-        if base_sha not in squash_cache:
-            squash_cache[base_sha] = _squash_landings_by_pr(root, base_sha, main_sha)
-        squash_by_pr = squash_cache[base_sha]
-        for source in batch["sources"]:
-            landing_sha = squash_by_pr.get(int(source["number"]))
-            if landing_sha is None:
-                continue
-            for candidate in _source_candidate_commits(source):
-                landed.setdefault(candidate, landing_sha)
+        landed.update(_observe_ancestry_landings(root, batch, main_sha))
+        for candidate, landing_sha in _observe_squash_landings(root, batch, main_sha, squash_cache).items():
+            landed.setdefault(candidate, landing_sha)
     return landed
 
 
