@@ -85,6 +85,7 @@ def _load_sibling(script_name: str, module_name: str) -> Any:
 
 batch_state = _load_sibling("batch_state.py", "batch_state_for_promotion")
 approve_guard = _load_sibling("merge-queue-approve-guard.py", "merge_queue_approve_guard_for_promotion")
+repair_review = _load_sibling("batch_repair_review.py", "batch_repair_review_for_promotion")
 
 
 # ---------------------------------------------------------------------------
@@ -1158,7 +1159,25 @@ def promote_batch(
 
     source_authors = [str(observation["author_login"]) for observation in observed_sources.values()]
     repair_commit = batch.get("repair_commit")
+    # FAR-3475: a repaired batch may only land on complete repair evidence -
+    # trusted publication proof, an approved independent reviewer decision
+    # bound to the repaired head, and a fully green validation run bound to
+    # that exact repaired head. Missing or stale evidence fails closed before
+    # any repair-author lookup; when evidence exists, reviewer independence is
+    # also re-checked against every source/repair/batch/author identity.
+    pre_author_repair_problems = repair_review.repair_evidence_problems(batch, expected_batch_head=batch_head)
+    if pre_author_repair_problems:
+        raise PromotionBlockedError("repair evidence gate failed: " + "; ".join(pre_author_repair_problems))
     repair_authors = _repair_commit_authors(repo, repair_commit) if isinstance(repair_commit, str) and repair_commit else []
+    repair_problems = repair_review.repair_evidence_problems(
+        batch,
+        expected_batch_head=batch_head,
+        source_authors=source_authors,
+        repair_authors=repair_authors,
+        batch_author=pull["author_login"],
+    )
+    if repair_problems:
+        raise PromotionBlockedError("repair evidence gate failed: " + "; ".join(repair_problems))
     decision = evaluate_independent_approval(
         batch_head=batch_head,
         reviews=get_reviews(repo, batch_pr),

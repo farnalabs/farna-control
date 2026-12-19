@@ -1987,6 +1987,34 @@ jobs:
           echo "::error::Pre-merge tree equality FAILED - the composed tree is not the validated train tree. Refusing to merge (fail CLOSED); all admitted PRs stay open."
           exit 1
 
+      # FAR-3475: a repaired batch may only land on complete repair evidence:
+      # the trusted publication proof, an approved independent reviewer
+      # decision bound to the repaired head, and a fully green full validation
+      # run bound to the exact repaired head. Missing or stale repair evidence
+      # fails closed before authority transfer/promotion. A batch with no
+      # repair is unaffected.
+      - name: Verify repair evidence before landing
+        id: repair_evidence
+        if: >-
+          success() && needs.build.result == 'success' && needs.validate.result == 'success'
+          && steps.stale_train.outputs.stale != 'true'
+          && steps.toctou.outputs.aborted != 'true'
+          && steps.tree_gate.outputs.equal == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 .github/scripts/batch_repair_review.py gate \
+            --state /tmp/batch_state.json \
+            --ref-file /tmp/batch_state.ref \
+            --repo-root . \
+            --remote origin \
+            --state-branch merge-train-state \
+            --batch-id "$MERGE_BATCH_ID" \
+            --repo "${{ github.repository }}" \
+            --github-output "$GITHUB_OUTPUT"
+
       # FAR-3472: before authorisation, re-check every source PR's eligibility
       # (approved, head unchanged at the pinned reviewed commit, open, freeze
       # state) and record the explicit authority transfer in durable batch state.
@@ -1999,6 +2027,7 @@ jobs:
           && steps.stale_train.outputs.stale != 'true'
           && steps.toctou.outputs.aborted != 'true'
           && steps.tree_gate.outputs.equal == 'true'
+          && steps.repair_evidence.outputs.repair_evidence != 'missing'
         env:
           GH_TOKEN: ${{ github.token }}
         shell: bash
@@ -2030,6 +2059,7 @@ jobs:
           && steps.stale_train.outputs.stale != 'true'
           && steps.toctou.outputs.aborted != 'true'
           && steps.tree_gate.outputs.equal == 'true'
+          && steps.repair_evidence.outputs.repair_evidence != 'missing'
           && steps.batch_transfer.outputs.authority_transfer == 'present'
         env:
           GH_TOKEN: ${{ github.token }}

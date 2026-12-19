@@ -71,7 +71,7 @@ import subprocess
 import sys
 import tempfile
 from collections.abc import Callable, Iterable, Mapping, Sequence
-from datetime import datetime
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Self, cast
 
@@ -156,7 +156,47 @@ BATCH_KEYS = frozenset(
 #: Additive optional batch fields (FAR-3472). A manifest written before the
 #: authority-transfer/late-event schema existed validates without them and they
 #: are materialised when their transitions run.
-BATCH_OPTIONAL_KEYS = frozenset({"authority_transfer", "late_events"})
+BATCH_OPTIONAL_KEYS = frozenset({"authority_transfer", "late_events", "repair_proof", "reviewer_decision", "repair_validation"})
+REPAIR_PROOF_KEYS = frozenset(
+    {
+        "batch_id",
+        "composition_fingerprint",
+        "base_sha",
+        "candidate_sha",
+        "repair_commit",
+        "repaired_head",
+        "patch_sha256",
+        "files",
+        "published_by",
+        "applied_at",
+    }
+)
+REVIEWER_DECISION_KEYS = frozenset(
+    {
+        "batch_head",
+        "repair_commit",
+        "composition_fingerprint",
+        "candidate_sha",
+        "reviewer",
+        "decision",
+        "source_prs",
+        "combined_diff_sha256",
+        "decided_at",
+    }
+)
+REPAIR_VALIDATION_KEYS = frozenset(
+    {
+        "batch_head",
+        "repair_commit",
+        "composition_fingerprint",
+        "head_sha",
+        "run_id",
+        "run_url",
+        "outcome",
+        "failed_jobs",
+        "completed_at",
+    }
+)
 AUTHORITY_TRANSFER_KEYS = frozenset({"batch_head", "transferred_at", "sources"})
 TRANSFER_SOURCE_KEYS = frozenset({"number", "head_sha"})
 LATE_EVENT_KEYS = frozenset({"kind", "source", "detail", "observed_at"})
@@ -429,6 +469,140 @@ def _validate_late_event(value: object, field: str) -> dict[str, str]:
     return {"kind": kind, "source": source, "detail": detail, "observed_at": observed_at}
 
 
+def normalise_review_decision(value: object) -> str:
+    """Canonicalise a reviewer decision to ``approved`` or ``rejected``."""
+    if not isinstance(value, str) or not value.strip():
+        raise ManifestInvalidError("reviewer decision must be a non-empty string")
+    token = re.sub(r"[^a-z0-9]+", "_", value.strip().lower()).strip("_")
+    if token in {"approved", "approve", "accept", "accepted"}:
+        return "approved"
+    if token in {"rejected", "reject", "deny", "denied", "changes_requested", "request_changes", "requested_changes"}:
+        return "rejected"
+    raise ManifestInvalidError(f"unrecognised reviewer decision {value!r}")
+
+
+def normalise_validation_outcome(value: object) -> str:
+    """Canonicalise a validation run outcome to ``success`` or ``failure``."""
+    if not isinstance(value, str) or not value.strip():
+        raise ManifestInvalidError("validation run outcome must be a non-empty string")
+    token = re.sub(r"[^a-z0-9]+", "_", value.strip().lower()).strip("_")
+    if token in {"success", "succeeded", "passed", "pass", "green"}:
+        return "success"
+    if token in {"failure", "failed", "fail", "error", "cancelled", "canceled", "timed_out", "timedout"}:
+        return "failure"
+    raise ManifestInvalidError(f"unrecognised validation run outcome {value!r}")
+
+
+def _validate_repair_proof(value: object, field: str) -> dict[str, Any]:
+    proof = _require_dict(value, field)
+    _require_exact_keys(proof, REPAIR_PROOF_KEYS, field)
+    batch_id = _validate_batch_id(proof["batch_id"], f"{field}.batch_id")
+    composition = proof["composition_fingerprint"]
+    if not isinstance(composition, str) or not re.fullmatch(r"[0-9a-f]{64}", composition):
+        raise ManifestInvalidError(f"{field}.composition_fingerprint must be a 64-character SHA-256 fingerprint")
+    base_sha = _require_sha(proof["base_sha"], f"{field}.base_sha")
+    candidate_sha = _require_sha(proof["candidate_sha"], f"{field}.candidate_sha")
+    repair_commit = _require_sha(proof["repair_commit"], f"{field}.repair_commit")
+    repaired_head = _require_sha(proof["repaired_head"], f"{field}.repaired_head")
+    if candidate_sha == repaired_head:
+        raise ManifestInvalidError(f"{field}: a repair proof must bind a new repaired head, not the candidate head")
+    patch_sha256 = proof["patch_sha256"]
+    if not isinstance(patch_sha256, str) or not re.fullmatch(r"[0-9a-f]{64}", patch_sha256):
+        raise ManifestInvalidError(f"{field}.patch_sha256 must be a 64-character SHA-256 digest")
+    files = proof["files"]
+    if not isinstance(files, list) or not files or any(not isinstance(name, str) or not name for name in files) or len(set(files)) != len(files):
+        raise ManifestInvalidError(f"{field}.files must be a non-empty list of unique repo-relative paths")
+    for name in files:
+        normalised = name.replace("\\\\", "/")
+        if normalised.startswith("/") or ".." in normalised.split("/"):
+            raise ManifestInvalidError(f"{field}.files contains a non-repo-relative path: {name!r}")
+    published_by = _require_str(proof["published_by"], f"{field}.published_by", max_length=MAX_APPROVER_LENGTH)
+    applied_at = _require_str(proof["applied_at"], f"{field}.applied_at", max_length=MAX_TIMESTAMP_LENGTH)
+    _parse_iso_timestamp(applied_at, f"{field}.applied_at")
+    return {
+        "batch_id": batch_id,
+        "composition_fingerprint": composition,
+        "base_sha": base_sha,
+        "candidate_sha": candidate_sha,
+        "repair_commit": repair_commit,
+        "repaired_head": repaired_head,
+        "patch_sha256": patch_sha256,
+        "files": list(files),
+        "published_by": published_by,
+        "applied_at": applied_at,
+    }
+
+
+def _validate_reviewer_decision(value: object, field: str) -> dict[str, Any]:
+    decision_raw = _require_dict(value, field)
+    _require_exact_keys(decision_raw, REVIEWER_DECISION_KEYS, field)
+    batch_head = _require_sha(decision_raw["batch_head"], f"{field}.batch_head")
+    repair_commit = _require_sha(decision_raw["repair_commit"], f"{field}.repair_commit")
+    composition = decision_raw["composition_fingerprint"]
+    if not isinstance(composition, str) or not re.fullmatch(r"[0-9a-f]{64}", composition):
+        raise ManifestInvalidError(f"{field}.composition_fingerprint must be a 64-character SHA-256 fingerprint")
+    candidate_sha = _require_sha(decision_raw["candidate_sha"], f"{field}.candidate_sha")
+    reviewer = _require_str(decision_raw["reviewer"], f"{field}.reviewer", max_length=MAX_APPROVER_LENGTH)
+    decision = normalise_review_decision(decision_raw["decision"])
+    source_prs_raw = decision_raw["source_prs"]
+    if not isinstance(source_prs_raw, list) or not source_prs_raw:
+        raise ManifestInvalidError(f"{field}.source_prs must list the original PR numbers the reviewer judged")
+    source_prs = [_validate_pr_number(number, f"{field}.source_prs[{index}]") for index, number in enumerate(source_prs_raw)]
+    if len(set(source_prs)) != len(source_prs):
+        raise ManifestInvalidError(f"{field}.source_prs contains duplicate PR numbers")
+    combined_diff_sha256 = decision_raw["combined_diff_sha256"]
+    if not isinstance(combined_diff_sha256, str) or not re.fullmatch(r"[0-9a-f]{64}", combined_diff_sha256):
+        raise ManifestInvalidError(f"{field}.combined_diff_sha256 must be a 64-character SHA-256 digest")
+    decided_at = _require_str(decision_raw["decided_at"], f"{field}.decided_at", max_length=MAX_TIMESTAMP_LENGTH)
+    _parse_iso_timestamp(decided_at, f"{field}.decided_at")
+    return {
+        "batch_head": batch_head,
+        "repair_commit": repair_commit,
+        "composition_fingerprint": composition,
+        "candidate_sha": candidate_sha,
+        "reviewer": reviewer,
+        "decision": decision,
+        "source_prs": source_prs,
+        "combined_diff_sha256": combined_diff_sha256,
+        "decided_at": decided_at,
+    }
+
+
+def _validate_repair_validation(value: object, field: str) -> dict[str, Any]:
+    validation_raw = _require_dict(value, field)
+    _require_exact_keys(validation_raw, REPAIR_VALIDATION_KEYS, field)
+    batch_head = _require_sha(validation_raw["batch_head"], f"{field}.batch_head")
+    repair_commit = _require_sha(validation_raw["repair_commit"], f"{field}.repair_commit")
+    composition = validation_raw["composition_fingerprint"]
+    if not isinstance(composition, str) or not re.fullmatch(r"[0-9a-f]{64}", composition):
+        raise ManifestInvalidError(f"{field}.composition_fingerprint must be a 64-character SHA-256 fingerprint")
+    head_sha = _require_sha(validation_raw["head_sha"], f"{field}.head_sha")
+    run_id_raw = validation_raw["run_id"]
+    if isinstance(run_id_raw, bool) or not isinstance(run_id_raw, (str, int)):
+        raise ManifestInvalidError(f"{field}.run_id must be a non-empty string or integer")
+    run_id = str(run_id_raw)
+    if not run_id:
+        raise ManifestInvalidError(f"{field}.run_id must be a non-empty string or integer")
+    run_url = _require_str(validation_raw["run_url"], f"{field}.run_url", max_length=MAX_EVENT_FIELD_LENGTH)
+    outcome = normalise_validation_outcome(validation_raw["outcome"])
+    failed_jobs_raw = validation_raw["failed_jobs"]
+    if not isinstance(failed_jobs_raw, list) or any(not isinstance(job, str) or not job for job in failed_jobs_raw):
+        raise ManifestInvalidError(f"{field}.failed_jobs must be a list of job names")
+    completed_at = _require_str(validation_raw["completed_at"], f"{field}.completed_at", max_length=MAX_TIMESTAMP_LENGTH)
+    _parse_iso_timestamp(completed_at, f"{field}.completed_at")
+    return {
+        "batch_head": batch_head,
+        "repair_commit": repair_commit,
+        "composition_fingerprint": composition,
+        "head_sha": head_sha,
+        "run_id": run_id,
+        "run_url": run_url,
+        "outcome": outcome,
+        "failed_jobs": list(failed_jobs_raw),
+        "completed_at": completed_at,
+    }
+
+
 def _validate_batch(batch_id_key: str, input_value: object) -> dict[str, Any]:
     field = f"batches[{batch_id_key!r}]"
     batch = _require_dict(input_value, field)
@@ -485,6 +659,48 @@ def _validate_batch(batch_id_key: str, input_value: object) -> dict[str, Any]:
     if late_events and authority_transfer is None:
         raise ManifestInvalidError(f"{field}.late_events require a recorded authority_transfer")
 
+    repair_proof_raw = batch.get("repair_proof")
+    repair_proof = None if repair_proof_raw is None else _validate_repair_proof(repair_proof_raw, f"{field}.repair_proof")
+    if repair_proof is not None:
+        if repair_proof["batch_id"] != batch_id:
+            raise ManifestInvalidError(f"{field}.repair_proof must bind batch {batch_id!r}")
+        if repair_proof["base_sha"] != base_sha:
+            raise ManifestInvalidError(f"{field}.repair_proof must bind the recorded batch base_sha")
+        if repair_commit is None:
+            raise ManifestInvalidError(f"{field}.repair_proof requires a recorded repair_commit")
+        if repair_proof["repair_commit"] != repair_commit:
+            raise ManifestInvalidError(f"{field}.repair_proof repair_commit must match the recorded repair_commit")
+        if batch_head is None or repair_proof["repaired_head"] != batch_head:
+            raise ManifestInvalidError(f"{field}.repair_proof must bind the exact recorded batch_head")
+    reviewer_decision_raw = batch.get("reviewer_decision")
+    reviewer_decision = None if reviewer_decision_raw is None else _validate_reviewer_decision(reviewer_decision_raw, f"{field}.reviewer_decision")
+    if reviewer_decision is not None:
+        if repair_proof is None:
+            raise ManifestInvalidError(f"{field}.reviewer_decision requires a recorded repair_proof")
+        if batch_head is None or reviewer_decision["batch_head"] != batch_head:
+            raise ManifestInvalidError(f"{field}.reviewer_decision must bind the exact repaired batch_head")
+        if reviewer_decision["repair_commit"] != (repair_commit or ""):
+            raise ManifestInvalidError(f"{field}.reviewer_decision repair_commit must match the recorded repair_commit")
+        if reviewer_decision["candidate_sha"] != repair_proof["candidate_sha"]:
+            raise ManifestInvalidError(f"{field}.reviewer_decision candidate_sha must match the pre-repair candidate head")
+        if reviewer_decision["composition_fingerprint"] != repair_proof["composition_fingerprint"]:
+            raise ManifestInvalidError(f"{field}.reviewer_decision composition_fingerprint must match the repair proof")
+        if sorted(reviewer_decision["source_prs"]) != sorted(numbers):
+            raise ManifestInvalidError(f"{field}.reviewer_decision source_prs must cover the original batch source PRs")
+        if reviewer_decision["reviewer"].lower() == repair_proof["published_by"].lower():
+            raise ManifestInvalidError(f"{field}.reviewer_decision reviewer must be independent of the publisher (no self-approval)")
+    repair_validation_raw = batch.get("repair_validation")
+    repair_validation = None if repair_validation_raw is None else _validate_repair_validation(repair_validation_raw, f"{field}.repair_validation")
+    if repair_validation is not None:
+        if repair_proof is None:
+            raise ManifestInvalidError(f"{field}.repair_validation requires a recorded repair_proof")
+        if batch_head is None or repair_validation["batch_head"] != batch_head or repair_validation["head_sha"] != batch_head:
+            raise ManifestInvalidError(f"{field}.repair_validation must bind the exact repaired batch_head")
+        if repair_validation["repair_commit"] != (repair_commit or ""):
+            raise ManifestInvalidError(f"{field}.repair_validation repair_commit must match the recorded repair_commit")
+        if repair_validation["composition_fingerprint"] != repair_proof["composition_fingerprint"]:
+            raise ManifestInvalidError(f"{field}.repair_validation composition_fingerprint must match the repair proof")
+
     source_states = {source["state"] for source in sources}
     if status == BATCH_LANDED:
         if landing_commit is None:
@@ -518,6 +734,9 @@ def _validate_batch(batch_id_key: str, input_value: object) -> dict[str, Any]:
         "reason": reason,
         "authority_transfer": authority_transfer,
         "late_events": late_events,
+        "repair_proof": repair_proof,
+        "reviewer_decision": reviewer_decision,
+        "repair_validation": repair_validation,
     }
 
 
@@ -875,6 +1094,9 @@ def _reserve_impl(working: dict[str, Any], batch_id: str, base_sha: str, sources
         "reason": "",
         "authority_transfer": None,
         "late_events": [],
+        "repair_proof": None,
+        "reviewer_decision": None,
+        "repair_validation": None,
     }
     working["batches"][batch_id] = batch
     return {"changed": True, "batch_id": batch_id, "reserved_count": len(sources), "status": BATCH_ACTIVE}
@@ -980,7 +1202,13 @@ def record_validation_attempt(
     return _apply_transition(state, lambda working: _record_validation_attempt_impl(working, batch_id, attempt_key, outcome=outcome, head_sha=head_sha))
 
 
-def _record_repair_impl(working: dict[str, Any], batch_id: str, repair_commit: str, batch_head: str) -> dict[str, Any]:
+def _record_repair_impl(
+    working: dict[str, Any],
+    batch_id: str,
+    repair_commit: str,
+    batch_head: str,
+    repair_proof: Mapping[str, Any] | None = None,
+) -> dict[str, Any]:
     batch = _get_batch(working, batch_id)
     if batch["status"] != BATCH_ACTIVE:
         raise BatchStateError(f"cannot record a repair for batch {batch_id!r} in status {batch['status']!r}")
@@ -988,17 +1216,33 @@ def _record_repair_impl(working: dict[str, Any], batch_id: str, repair_commit: s
         raise BatchStateError(f"cannot repair batch {batch_id!r}: authority has already transferred to the batch")
     repair_commit = _require_sha(repair_commit, "repair_commit")
     batch_head = _require_sha(batch_head, "batch_head")
+    proof = None if repair_proof is None else _validate_repair_proof(repair_proof, "repair_proof")
+    if proof is not None:
+        if proof["batch_id"] != batch_id:
+            raise ManifestInvalidError(f"repair_proof must bind batch {batch_id!r}")
+        if proof["base_sha"] != batch["base_sha"]:
+            raise ManifestInvalidError("repair_proof must bind the recorded batch base_sha")
+        if proof["repair_commit"] != repair_commit or proof["repaired_head"] != batch_head:
+            raise ManifestInvalidError("repair_proof must bind the exact repair commit and repaired head")
     if batch["repair_commit"] is not None:
         if batch["repair_commit"] == repair_commit and batch["batch_head"] == batch_head:
-            return {"changed": False, "batch_id": batch_id, "repair_commit": repair_commit}
+            existing_proof = batch.get("repair_proof")
+            if proof is None or existing_proof == proof:
+                return {"changed": False, "batch_id": batch_id, "repair_commit": repair_commit}
+            raise BatchStateError(f"batch {batch_id!r} already recorded a different repair proof; refusing to rewrite it")
         raise BatchStateError(f"batch {batch_id!r} already recorded one repair cycle; refusing a second repair for the same composition")
     current_head = batch["batch_head"]
     if current_head is None:
         raise BatchStateError(f"batch {batch_id!r} has no recorded batch head before repair")
     if batch_head == current_head:
         raise BatchStateError("a repair must bind a new batch head; refusing an unchanged repair head")
+    if proof is not None and proof["candidate_sha"] != current_head:
+        raise BatchStateError(f"stale repair proof: candidate {proof['candidate_sha']} does not match the recorded pre-repair batch head {current_head}")
     batch["repair_commit"] = repair_commit
     batch["batch_head"] = batch_head
+    batch["repair_proof"] = proof
+    batch["reviewer_decision"] = None
+    batch["repair_validation"] = None
     # An approval bound the pre-repair head only; a repaired head needs fresh approval.
     batch["approval"] = None
     batch["reason"] = ""
@@ -1008,9 +1252,247 @@ def _record_repair_impl(working: dict[str, Any], batch_id: str, repair_commit: s
     return {"changed": True, "batch_id": batch_id, "repair_commit": repair_commit, "batch_head": batch_head}
 
 
-def record_repair(state: dict[str, Any], batch_id: str, *, repair_commit: str, batch_head: str) -> dict[str, Any]:
+def record_repair(
+    state: dict[str, Any],
+    batch_id: str,
+    *,
+    repair_commit: str,
+    batch_head: str,
+    repair_proof: Mapping[str, Any] | None = None,
+) -> dict[str, Any]:
     """Record the single repair commit and new batch head (idempotent)."""
-    return _apply_transition(state, lambda working: _record_repair_impl(working, batch_id, repair_commit, batch_head))
+    return _apply_transition(state, lambda working: _record_repair_impl(working, batch_id, repair_commit, batch_head, repair_proof))
+
+
+def record_repair_publication(
+    state: dict[str, Any],
+    batch_id: str,
+    *,
+    composition_fingerprint: str,
+    base_sha: str,
+    candidate_sha: str,
+    repair_commit: str,
+    repaired_head: str,
+    patch_sha256: str,
+    files: Sequence[str],
+    published_by: str,
+    applied_at: str,
+) -> dict[str, Any]:
+    """Record one trusted-workflow patch publication as the single repair cycle."""
+    proof = {
+        "batch_id": batch_id,
+        "composition_fingerprint": composition_fingerprint,
+        "base_sha": base_sha,
+        "candidate_sha": candidate_sha,
+        "repair_commit": repair_commit,
+        "repaired_head": repaired_head,
+        "patch_sha256": patch_sha256,
+        "files": list(files),
+        "published_by": published_by,
+        "applied_at": applied_at,
+    }
+    return _apply_transition(state, lambda working: _record_repair_impl(working, batch_id, repair_commit, repaired_head, proof))
+
+
+def _record_repair_proof_impl(working: dict[str, Any], batch_id: str, proof: Mapping[str, Any]) -> dict[str, Any]:
+    batch = _get_batch(working, batch_id)
+    validated = _validate_repair_proof(proof, "repair_proof")
+    if batch["repair_commit"] is None or batch["batch_head"] is None:
+        raise BatchStateError(f"cannot record repair proof for batch {batch_id!r} before its repair commit")
+    if batch["repair_proof"] is not None:
+        if batch["repair_proof"] == validated:
+            return {"changed": False, "batch_id": batch_id, "repair_proof": validated}
+        raise BatchStateError(f"batch {batch_id!r} already carries a different repair proof; refusing to rewrite it")
+    if validated["batch_id"] != batch_id or validated["base_sha"] != batch["base_sha"]:
+        raise ManifestInvalidError("repair_proof must bind this batch and its recorded base_sha")
+    if validated["repair_commit"] != batch["repair_commit"] or validated["repaired_head"] != batch["batch_head"]:
+        raise ManifestInvalidError("repair_proof must bind the recorded repair commit and repaired head")
+    batch["repair_proof"] = validated
+    return {"changed": True, "batch_id": batch_id, "repair_proof": validated}
+
+
+def record_repair_proof(state: dict[str, Any], batch_id: str, *, proof: Mapping[str, Any]) -> dict[str, Any]:
+    """Attach the trusted publication proof to an already recorded repair (idempotent)."""
+    return _apply_transition(state, lambda working: _record_repair_proof_impl(working, batch_id, proof))
+
+
+def _record_reviewer_decision_impl(
+    working: dict[str, Any],
+    batch_id: str,
+    *,
+    batch_head: str,
+    repair_commit: str,
+    composition_fingerprint: str,
+    candidate_sha: str,
+    reviewer: str,
+    decision: str,
+    source_prs: Sequence[int],
+    combined_diff_sha256: str,
+    decided_at: str,
+) -> dict[str, Any]:
+    batch = _get_batch(working, batch_id)
+    if batch["status"] != BATCH_ACTIVE:
+        raise BatchStateError(f"cannot record a reviewer decision for batch {batch_id!r} in status {batch['status']!r}")
+    if batch["repair_commit"] is None or batch["batch_head"] is None:
+        raise BatchStateError(f"cannot record a reviewer decision for batch {batch_id!r} before its repair commit")
+    normalised = {
+        "batch_head": batch_head,
+        "repair_commit": repair_commit,
+        "composition_fingerprint": composition_fingerprint,
+        "candidate_sha": candidate_sha,
+        "reviewer": reviewer,
+        "decision": decision,
+        "source_prs": list(source_prs),
+        "combined_diff_sha256": combined_diff_sha256,
+        "decided_at": decided_at,
+    }
+    validated = _validate_reviewer_decision(normalised, "reviewer_decision")
+    if validated["batch_head"] != batch["batch_head"]:
+        raise BatchStateError(f"reviewer decision binds {validated['batch_head']}, not the repaired batch head {batch['batch_head']}")
+    if validated["repair_commit"] != batch["repair_commit"]:
+        raise BatchStateError(f"reviewer decision binds repair commit {validated['repair_commit']}, not {batch['repair_commit']}")
+    proof = batch.get("repair_proof")
+    if proof is not None:
+        if validated["candidate_sha"] != proof["candidate_sha"]:
+            raise BatchStateError("stale reviewer decision: candidate_sha does not match the repair proof")
+        if validated["composition_fingerprint"] != proof["composition_fingerprint"]:
+            raise BatchStateError("stale reviewer decision: composition_fingerprint does not match the repair proof")
+        if validated["reviewer"].lower() == proof["published_by"].lower():
+            raise BatchStateError("self-approval refused: reviewer must be independent of the publication identity")
+    source_numbers = [int(source["number"]) for source in batch["sources"]]
+    if sorted(validated["source_prs"]) != sorted(source_numbers):
+        raise BatchStateError("reviewer decision must cover every original source PR requirement")
+    existing = batch.get("reviewer_decision")
+    if existing is not None:
+        if existing == validated:
+            return {"changed": False, "batch_id": batch_id, "reviewer_decision": validated}
+        raise BatchStateError(f"batch {batch_id!r} already carries a different reviewer decision; refusing to rewrite it")
+    batch["reviewer_decision"] = validated
+    return {"changed": True, "batch_id": batch_id, "reviewer_decision": validated}
+
+
+def record_reviewer_decision(
+    state: dict[str, Any],
+    batch_id: str,
+    *,
+    batch_head: str,
+    repair_commit: str,
+    composition_fingerprint: str,
+    candidate_sha: str,
+    reviewer: str,
+    decision: str,
+    source_prs: Sequence[int],
+    combined_diff_sha256: str,
+    decided_at: str,
+) -> dict[str, Any]:
+    """Record one independent reviewer decision bound to the repaired head (idempotent)."""
+    return _apply_transition(
+        state,
+        lambda working: _record_reviewer_decision_impl(
+            working,
+            batch_id,
+            batch_head=batch_head,
+            repair_commit=repair_commit,
+            composition_fingerprint=composition_fingerprint,
+            candidate_sha=candidate_sha,
+            reviewer=reviewer,
+            decision=decision,
+            source_prs=source_prs,
+            combined_diff_sha256=combined_diff_sha256,
+            decided_at=decided_at,
+        ),
+    )
+
+
+def record_review_decision(state: dict[str, Any], batch_id: str, **kwargs: Any) -> dict[str, Any]:
+    """Alias for :func:`record_reviewer_decision`."""
+    return record_reviewer_decision(state, batch_id, **kwargs)
+
+
+def _record_repair_validation_impl(
+    working: dict[str, Any],
+    batch_id: str,
+    *,
+    head_sha: str,
+    repair_commit: str,
+    composition_fingerprint: str,
+    run_id: str,
+    run_url: str,
+    outcome: str,
+    failed_jobs: Sequence[str],
+    completed_at: str,
+) -> dict[str, Any]:
+    batch = _get_batch(working, batch_id)
+    if batch["status"] != BATCH_ACTIVE:
+        raise BatchStateError(f"cannot record a repair validation run for batch {batch_id!r} in status {batch['status']!r}")
+    if batch["repair_commit"] is None or batch["batch_head"] is None:
+        raise BatchStateError(f"cannot record a repair validation run for batch {batch_id!r} before its repair commit")
+    normalised = {
+        "batch_head": batch["batch_head"],
+        "repair_commit": repair_commit,
+        "composition_fingerprint": composition_fingerprint,
+        "head_sha": head_sha,
+        "run_id": run_id,
+        "run_url": run_url,
+        "outcome": outcome,
+        "failed_jobs": list(failed_jobs),
+        "completed_at": completed_at,
+    }
+    validated = _validate_repair_validation(normalised, "repair_validation")
+    if validated["repair_commit"] != batch["repair_commit"]:
+        raise BatchStateError(f"repair validation binds repair commit {validated['repair_commit']}, not {batch['repair_commit']}")
+    if validated["head_sha"] != batch["batch_head"] or validated["batch_head"] != batch["batch_head"]:
+        raise BatchStateError(f"repair validation binds head {validated['head_sha']}, not the exact repaired head {batch['batch_head']}")
+    proof = batch.get("repair_proof")
+    if proof is not None and validated["composition_fingerprint"] != proof["composition_fingerprint"]:
+        raise BatchStateError("stale repair validation: composition_fingerprint does not match the repair proof")
+    if validated["outcome"] == "success" and validated["failed_jobs"]:
+        raise BatchStateError("a successful repair validation run cannot record failed jobs")
+    existing = batch.get("repair_validation")
+    if existing is not None:
+        if existing == validated:
+            return {"changed": False, "batch_id": batch_id, "repair_validation": validated}
+        raise BatchStateError(f"batch {batch_id!r} already carries a different repair validation run; refusing to rewrite it")
+    batch["repair_validation"] = validated
+    return {"changed": True, "batch_id": batch_id, "repair_validation": validated}
+
+
+def record_repair_validation(
+    state: dict[str, Any],
+    batch_id: str,
+    *,
+    head_sha: str,
+    repair_commit: str,
+    composition_fingerprint: str,
+    run_id: str,
+    run_url: str,
+    outcome: str,
+    failed_jobs: Sequence[str] = (),
+    completed_at: str = "",
+) -> dict[str, Any]:
+    """Record the full validation run bound to the exact repaired head (idempotent)."""
+    if not completed_at:
+        completed_at = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+    return _apply_transition(
+        state,
+        lambda working: _record_repair_validation_impl(
+            working,
+            batch_id,
+            head_sha=head_sha,
+            repair_commit=repair_commit,
+            composition_fingerprint=composition_fingerprint,
+            run_id=run_id,
+            run_url=run_url,
+            outcome=outcome,
+            failed_jobs=failed_jobs,
+            completed_at=completed_at,
+        ),
+    )
+
+
+def record_validation_run(state: dict[str, Any], batch_id: str, **kwargs: Any) -> dict[str, Any]:
+    """Alias for :func:`record_repair_validation`."""
+    return record_repair_validation(state, batch_id, **kwargs)
 
 
 def _record_approval_impl(working: dict[str, Any], batch_id: str, batch_head: str, approver: str) -> dict[str, Any]:
