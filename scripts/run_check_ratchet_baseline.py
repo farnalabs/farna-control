@@ -248,6 +248,9 @@ BASE_ENV_VAR = "RATCHET_BASE_REV"
 #: The single-commit parent revision, used as a documented fallback base.
 _PARENT_REV = "HEAD^"
 
+#: The second parent of a pull_request merge-ref checkout (the PR head).
+_HEAD_SECOND_PARENT = "HEAD^2"
+
 _ARCH = "backend/tests/architecture"
 
 _PYPROJECT_TOML = "backend/pyproject.toml"
@@ -382,7 +385,7 @@ def _resolve_base(repo_root: Path, explicit: str | None) -> tuple[str, str]:
     if not base_ref and hint and _rev_exists(repo_root, hint):
         return hint, f"{BASE_ENV_VAR} (push event's previous tip)"
 
-    if _rev_exists(repo_root, "HEAD^2"):
+    if _rev_exists(repo_root, _HEAD_SECOND_PARENT):
         return _PARENT_REV, "HEAD^ (first parent of the PR merge commit; origin/<base> was not fetched)"
 
     if _rev_exists(repo_root, _PARENT_REV):
@@ -1358,6 +1361,24 @@ def _parse_eslint_baseline_constant(text: str, source: str) -> int:
     return int(literal)
 
 
+def _parse_eslint_suppression_rule_count(file_key: str, rules: object, source: str) -> int:
+    """The suppression count for *file_key* after validating its rule map."""
+    if not isinstance(rules, dict):
+        raise RatchetError(f"{source}: {file_key!r} entry must be an object keyed by rule")
+    unexpected = sorted(rule for rule in rules if rule != _ESLINT_SUPPRESSED_RULE)
+    if unexpected:
+        raise RatchetError(f"{source}: {file_key!r} suppresses rule(s) {unexpected}; only {_ESLINT_SUPPRESSED_RULE!r} may be suppressed")
+    rule_entry = rules.get(_ESLINT_SUPPRESSED_RULE)
+    if rule_entry is None:
+        return 0
+    if not isinstance(rule_entry, dict):
+        raise RatchetError(f"{source}: {file_key!r}.{_ESLINT_SUPPRESSED_RULE} must be an object with a 'count'")
+    count = rule_entry.get("count")
+    if isinstance(count, bool) or not isinstance(count, int) or count < 0:
+        raise RatchetError(f"{source}: {file_key!r}.{_ESLINT_SUPPRESSED_RULE}.count must be a non-negative integer, got {count!r}")
+    return count
+
+
 def _parse_eslint_suppression_counts(text: str, source: str) -> dict[str, int]:
     """The per-source-file ``@typescript-eslint/no-explicit-any`` counts."""
     try:
@@ -1370,21 +1391,7 @@ def _parse_eslint_suppression_counts(text: str, source: str) -> dict[str, int]:
     for file_key, rules in payload.items():
         if not isinstance(file_key, str) or not file_key:
             raise RatchetError(f"{source}: suppression entry key {file_key!r} must be a non-empty file path")
-        if not isinstance(rules, dict):
-            raise RatchetError(f"{source}: {file_key!r} entry must be an object keyed by rule")
-        unexpected = sorted(rule for rule in rules if rule != _ESLINT_SUPPRESSED_RULE)
-        if unexpected:
-            raise RatchetError(f"{source}: {file_key!r} suppresses rule(s) {unexpected}; only {_ESLINT_SUPPRESSED_RULE!r} may be suppressed")
-        rule_entry = rules.get(_ESLINT_SUPPRESSED_RULE)
-        if rule_entry is None:
-            counts[file_key] = 0
-            continue
-        if not isinstance(rule_entry, dict):
-            raise RatchetError(f"{source}: {file_key!r}.{_ESLINT_SUPPRESSED_RULE} must be an object with a 'count'")
-        count = rule_entry.get("count")
-        if isinstance(count, bool) or not isinstance(count, int) or count < 0:
-            raise RatchetError(f"{source}: {file_key!r}.{_ESLINT_SUPPRESSED_RULE}.count must be a non-negative integer, got {count!r}")
-        counts[file_key] = count
+        counts[file_key] = _parse_eslint_suppression_rule_count(file_key, rules, source)
     return counts
 
 
@@ -1498,10 +1505,10 @@ def _merge_parent_sides(repo_root: Path, rev: str) -> tuple[str, str] | None:
     merged the base into itself is the reverse (first parent PR, second base),
     so ancestry against *rev* disambiguates the two.
     """
-    if not _rev_exists(repo_root, "HEAD^2"):
+    if not _rev_exists(repo_root, _HEAD_SECOND_PARENT):
         return None
     first = _git(repo_root, "rev-parse", "HEAD^1")
-    second = _git(repo_root, "rev-parse", "HEAD^2")
+    second = _git(repo_root, "rev-parse", _HEAD_SECOND_PARENT)
     if first.returncode != 0 or second.returncode != 0:
         raise RatchetError("HEAD has a second parent but its parents could not be resolved")
     head_first = first.stdout.strip()
@@ -1534,6 +1541,31 @@ def _attribution_context(repo_root: Path, rev: str) -> _AttributionContext:
     )
 
 
+def _eslint_rise_disposition(
+    path: str,
+    before: int,
+    now: int,
+    context: _AttributionContext,
+    rev: str,
+) -> tuple[bool, str]:
+    """Classify one increased suppression count as a finding or attributed evidence."""
+    repo_path = _frontend_repo_path(path)
+    if repo_path in context.pr_touched:
+        return (
+            True,
+            f"RAISED {path}: suppression count {now} > {before} in a file this change touches ({repo_path}); a rise in a file the PR changed is not attributable to the base side",
+        )
+    if repo_path not in context.base_changed:
+        return (
+            True,
+            f"RAISED {path}: suppression count {now} > {before}, but {repo_path} was not changed on the base side since the merge base {context.merge_base[:12]} against {rev} (no base-side change explains this rise)",
+        )
+    return (
+        False,
+        f"ATTRIBUTED {path}: suppression count {before} -> {now} follows a base-side change to {repo_path} since the merge base {context.merge_base[:12]} (file not touched by this change; base {rev})",
+    )
+
+
 def _eslint_suppression_attribution(
     repo_root: Path,
     rev: str,
@@ -1555,18 +1587,13 @@ def _eslint_suppression_attribution(
 
     findings: list[str] = []
     evidence: list[str] = []
-    if baseline_raised and not increased:
-        findings.append(f"RAISED BASELINE: {current.baseline} > {base.baseline}, with no per-file suppression-count growth in {_ESLINT_SUPPRESSIONS_JSON} (a rise with no corresponding per-file growth is not attributable to a base-side change)")
     if increased:
         context = _attribution_context(repo_root, rev)
         for path, (before, now) in increased.items():
-            repo_path = _frontend_repo_path(path)
-            if repo_path in context.pr_touched:
-                findings.append(f"RAISED {path}: suppression count {now} > {before} in a file this change touches ({repo_path}); a rise in a file the PR changed is not attributable to the base side")
-            elif repo_path not in context.base_changed:
-                findings.append(f"RAISED {path}: suppression count {now} > {before}, but {repo_path} was not changed on the base side since the merge base {context.merge_base[:12]} against {rev} (no base-side change explains this rise)")
-            else:
-                evidence.append(f"ATTRIBUTED {path}: suppression count {before} -> {now} follows a base-side change to {repo_path} since the merge base {context.merge_base[:12]} (file not touched by this change; base {rev})")
+            is_finding, line = _eslint_rise_disposition(path, before, now, context, rev)
+            (findings if is_finding else evidence).append(line)
+    elif baseline_raised:
+        findings.append(f"RAISED BASELINE: {current.baseline} > {base.baseline}, with no per-file suppression-count growth in {_ESLINT_SUPPRESSIONS_JSON} (a rise with no corresponding per-file growth is not attributable to a base-side change)")
     if baseline_raised and increased:
         base_slack = base.baseline - base.total
         current_slack = current.baseline - current.total
