@@ -165,6 +165,17 @@ def test_double_admission_of_reserved_pr_is_refused_across_batches() -> None:
     assert "batch-3" not in state["batches"]
 
 
+def test_released_revision_can_be_rereserved_after_confirmed_abort() -> None:
+    state = _reserved_state()
+    batch_state.abort_batch(state, "batch-1", confirmed=True, reason="validation failed")
+    assert batch_state.exclusion_reason(state, number=101, head_sha=S1) is None
+    assert batch_state.exclusion_reason(state, number=102, head_sha=S2) is None
+    result = batch_state.reserve_sources(state, "batch-2", base_sha=BASE, sources=_sources((101, S1), (102, S2)))
+    assert result["changed"] is True
+    assert state["batches"]["batch-2"]["status"] == batch_state.BATCH_ACTIVE
+    assert "reserved" in str(batch_state.exclusion_reason(state, number=101, head_sha=S1))
+
+
 def test_transition_failure_leaves_state_unchanged() -> None:
     state = _reserved_state()
     before = json.dumps(state, sort_keys=True)
@@ -316,6 +327,47 @@ def test_landing_requires_approval_or_approver() -> None:
     result = batch_state.record_landing(state, "batch-1", landing_commit=LANDING, approver="merge-queue")
     assert result["changed"] is True
     assert state["batches"]["batch-1"]["approval"]["approver"] == "merge-queue"
+
+
+def test_partial_landing_records_merged_sources_and_releases_the_rest() -> None:
+    state, _ = _ready_to_land()
+    result = batch_state.record_partial_landing(state, "batch-1", landing_commit=LANDING, merged_prs=[101], approver="merge-queue")
+    assert result["changed"] is True
+    assert result["landed_prs"] == [101]
+    assert result["released_prs"] == [102]
+    batch = state["batches"]["batch-1"]
+    assert batch["status"] == batch_state.BATCH_PARTIALLY_LANDED
+    assert batch["landing_commit"] == LANDING
+    sources = {source["number"]: source for source in batch["sources"]}
+    assert sources[101]["state"] == batch_state.SOURCE_LANDED
+    assert sources[102]["state"] == batch_state.SOURCE_RELEASED
+    assert "already landed" in str(batch_state.exclusion_reason(state, number=101, head_sha=S1))
+    assert batch_state.exclusion_reason(state, number=102, head_sha=S2) is None
+    assert batch_state.reserve_sources(state, "batch-2", base_sha=BASE, sources=_sources((102, S2)))["changed"] is True
+    repeat = batch_state.record_partial_landing(state, "batch-1", landing_commit=LANDING, merged_prs=[101])
+    assert repeat["changed"] is False
+    with pytest.raises(batch_state.BatchStateError):
+        batch_state.record_partial_landing(state, "batch-1", landing_commit=LANDING, merged_prs=[102])
+    with pytest.raises(batch_state.BatchStateError):
+        batch_state.record_landing(state, "batch-1", landing_commit=LANDING)
+    with pytest.raises(batch_state.BatchStateError):
+        batch_state.abort_batch(state, "batch-1", confirmed=True, reason="too late")
+    with pytest.raises(batch_state.BatchStateError):
+        batch_state.mark_parked(state, "batch-1", reason="too late")
+
+
+def test_partial_landing_rejects_empty_or_unknown_merged_prs() -> None:
+    state, _ = _ready_to_land()
+    with pytest.raises(batch_state.BatchStateError):
+        batch_state.record_partial_landing(state, "batch-1", landing_commit=LANDING, merged_prs=[], approver="merge-queue")
+    with pytest.raises(batch_state.BatchStateError):
+        batch_state.record_partial_landing(state, "batch-1", landing_commit=LANDING, merged_prs=[999], approver="merge-queue")
+    assert state["batches"]["batch-1"]["status"] == batch_state.BATCH_ACTIVE
+    unapproved = _reserved_state()
+    batch_state.record_validation_attempt(unapproved, "batch-1", "attempt-1", outcome=batch_state.ATTEMPT_STARTED, head_sha=BATCH_HEAD)
+    with pytest.raises(batch_state.BatchStateError):
+        batch_state.record_partial_landing(unapproved, "batch-1", landing_commit=LANDING, merged_prs=[101])
+    assert unapproved["batches"]["batch-1"]["status"] == batch_state.BATCH_ACTIVE
 
 
 # --- crash recovery / restart ----------------------------------------------
@@ -484,6 +536,18 @@ def _mutations() -> list[tuple[str, Callable[[dict[str, Any]], None]]]:
         batch["sources"][0]["state"] = "released"
         batch["landing_commit"] = LANDING
 
+    def partial_without_release(manifest: dict[str, Any]) -> None:
+        batch = manifest["batches"]["batch-1"]
+        batch["status"] = "partially_landed"
+        batch["sources"][0]["state"] = "landed"
+        batch["landing_commit"] = LANDING
+
+    def partial_without_commit(manifest: dict[str, Any]) -> None:
+        batch = manifest["batches"]["batch-1"]
+        batch["status"] = "partially_landed"
+        batch["sources"][0]["state"] = "released"
+        batch["landing_commit"] = None
+
     def stale_approval(manifest: dict[str, Any]) -> None:
         batch = manifest["batches"]["batch-1"]
         batch["approval"] = {"batch_head": BATCH_HEAD, "approver": "farna-reviewbot"}
@@ -520,6 +584,8 @@ def _mutations() -> list[tuple[str, Callable[[dict[str, Any]], None]]]:
         ("unresolved_landed_source", source_state_from_status),
         ("landed_without_commit", landed_without_commit),
         ("aborted_with_commit", aborted_with_commit),
+        ("partial_without_release", partial_without_release),
+        ("partial_without_commit", partial_without_commit),
         ("stale_approval", stale_approval),
         ("duplicate_across_batches", duplicate_across_batches),
         ("artefact_also_source", artefact_also_source),
@@ -624,6 +690,7 @@ def test_git_state_branch_missing_file_fails_closed(tmp_path: Path) -> None:
 
 def test_observe_landed_commits_finds_ancestor_and_rejects_shallow_repo(tmp_path: Path) -> None:
     repo, _remote = _repo_with_remote(tmp_path)
+    base_sha = _git(repo, "rev-parse", "main")
     _git(repo, "checkout", "-q", "-b", "batch-train")
     (repo / "train.txt").write_text("batch\n", encoding="utf-8")
     _git(repo, "add", "train.txt")
@@ -635,6 +702,7 @@ def test_observe_landed_commits_finds_ancestor_and_rejects_shallow_repo(tmp_path
     _git(repo, "push", "-q", "origin", "main")
     state = _reserved_state()
     batch = state["batches"]["batch-1"]
+    batch["base_sha"] = base_sha
     batch["batch_head"] = batch_head
     observed = batch_state.observe_landed_commits(repo, state, main_ref="origin/main")
     assert observed[batch_head] == landing
@@ -650,12 +718,65 @@ def test_observe_landed_commits_finds_ancestor_and_rejects_shallow_repo(tmp_path
         batch_state.observe_landed_commits(shallow, state, main_ref="origin/main")
 
 
+def _commit_on_main(repo: Path, filename: str, message: str) -> str:
+    (repo / filename).write_text(f"{filename}\n", encoding="utf-8")
+    _git(repo, "add", filename)
+    _git(repo, "commit", "-q", "-m", message)
+    return _git(repo, "rev-parse", "HEAD")
+
+
+def test_observe_landed_commits_matches_per_pr_squash_landing_on_main(tmp_path: Path) -> None:
+    repo, _remote = _repo_with_remote(tmp_path)
+    base_sha = _git(repo, "rev-parse", "main")
+    squash_101 = _commit_on_main(repo, "first.txt", "feat: first source (#101)")
+    squash_102 = _commit_on_main(repo, "second.txt", "fix: second source (#102)")
+    _git(repo, "push", "-q", "origin", "main")
+    state = _reserved_state()
+    state["batches"]["batch-1"]["base_sha"] = base_sha
+    batch_state.record_squash_commits(state, "batch-1", {101: SQUASH1, 102: SQUASH2})
+    observed = batch_state.observe_landed_commits(repo, state, main_ref="origin/main")
+    assert observed[S1] == squash_101
+    assert observed[S2] == squash_102
+    result = batch_state.reconcile_state(state, landed_commits=observed)
+    assert result["landed"] == ["batch-1"]
+    batch = state["batches"]["batch-1"]
+    assert batch["status"] == batch_state.BATCH_LANDED
+    assert batch["landing_commit"] == squash_102
+    assert all(source["state"] == batch_state.SOURCE_LANDED for source in batch["sources"])
+
+
+def test_observe_landed_commits_partial_squash_landing_releases_unmerged_source(tmp_path: Path) -> None:
+    repo, _remote = _repo_with_remote(tmp_path)
+    base_sha = _git(repo, "rev-parse", "main")
+    squash_101 = _commit_on_main(repo, "first.txt", "feat: first source (#101)")
+    _git(repo, "push", "-q", "origin", "main")
+    state = _reserved_state()
+    state["batches"]["batch-1"]["base_sha"] = base_sha
+    observed = batch_state.observe_landed_commits(repo, state, main_ref="origin/main")
+    assert observed[S1] == squash_101
+    assert S2 not in observed
+    result = batch_state.reconcile_state(state, landed_commits=observed)
+    assert result["landed"] == ["batch-1"]
+    batch = state["batches"]["batch-1"]
+    assert batch["status"] == batch_state.BATCH_PARTIALLY_LANDED
+    assert batch["landing_commit"] == squash_101
+    sources = {source["number"]: source for source in batch["sources"]}
+    assert sources[101]["state"] == batch_state.SOURCE_LANDED
+    assert sources[102]["state"] == batch_state.SOURCE_RELEASED
+    assert "already landed" in str(batch_state.exclusion_reason(state, number=101, head_sha=S1))
+    assert batch_state.exclusion_reason(state, number=102, head_sha=S2) is None
+    repeat = batch_state.reconcile_state(state, landed_commits=observed)
+    assert repeat["changed"] is False
+    assert batch_state.reserve_sources(state, "batch-2", base_sha=base_sha, sources=_sources((102, S2)))["changed"] is True
+
+
 def test_cli_fetch_reconcile_and_abort_roundtrip(tmp_path: Path) -> None:
     repo, _remote = _repo_with_remote(tmp_path)
     state_path = tmp_path / "cli_state.json"
     ref_path = tmp_path / "cli_state.ref"
     # Seed a reserved active batch in the state branch.
     state = _reserved_state()
+    state["batches"]["batch-1"]["base_sha"] = _git(repo, "rev-parse", "main")
     batch_state.write_state_to_git(repo, remote="origin", branch="merge-train-state", path_in_branch="batch_state.json", manifest=state, expected_ref="", message="seed")
     code = batch_state.main(
         [
@@ -818,11 +939,60 @@ def test_cli_reserve_record_build_and_landing_end_to_end(tmp_path: Path) -> None
     assert "already landed" in str(batch_state.exclusion_reason(fetched, number=101, head_sha=S1))
 
 
-def test_cli_record_landing_with_missing_merged_pr_aborts_confirmed(tmp_path: Path) -> None:
+def test_cli_record_landing_with_missing_merged_pr_records_partial_landing(tmp_path: Path) -> None:
     repo, _remote = _repo_with_remote(tmp_path)
     state_path = tmp_path / "partial_state.json"
     ref_path = tmp_path / "partial_state.ref"
     # Seed an active batch whose two sources are pinned.
+    state = _reserved_state(entries=((101, S1), (102, S2)))
+    batch_state.record_validation_attempt(state, "batch-1", "attempt-1", outcome=batch_state.ATTEMPT_STARTED, head_sha=BATCH_HEAD)
+    batch_state.write_state_to_git(repo, remote="origin", branch="merge-train-state", path_in_branch="batch_state.json", manifest=state, expected_ref="", message="seed")
+    common = [
+        "--state",
+        str(state_path),
+        "--ref-file",
+        str(ref_path),
+        "--repo-root",
+        str(repo),
+        "--remote",
+        "origin",
+        "--branch",
+        "merge-train-state",
+    ]
+    assert batch_state.main(["fetch", *common]) == 0
+    landing_commit = _git(repo, "rev-parse", "HEAD")
+    assert (
+        batch_state.main(
+            [
+                "record-landing",
+                *common,
+                "--batch-id",
+                "batch-1",
+                "--landing-commit",
+                landing_commit,
+                "--approver",
+                "merge-queue",
+                "--merged-prs",
+                "101",
+            ]
+        )
+        == 0
+    )
+    after = batch_state.load_manifest(state_path)["batches"]["batch-1"]
+    assert after["status"] == batch_state.BATCH_PARTIALLY_LANDED
+    assert after["landing_commit"] == landing_commit
+    sources = {source["number"]: source for source in after["sources"]}
+    assert sources[101]["state"] == batch_state.SOURCE_LANDED
+    assert sources[102]["state"] == batch_state.SOURCE_RELEASED
+    fetched, _ = batch_state.fetch_state_from_git(repo)
+    assert batch_state.exclusion_reason(fetched, number=102, head_sha=S2) is None
+    assert "already landed" in str(batch_state.exclusion_reason(fetched, number=101, head_sha=S1))
+
+
+def test_cli_record_landing_with_no_batch_pr_merged_aborts_confirmed(tmp_path: Path) -> None:
+    repo, _remote = _repo_with_remote(tmp_path)
+    state_path = tmp_path / "no_landing_state.json"
+    ref_path = tmp_path / "no_landing_state.ref"
     state = _reserved_state(entries=((101, S1), (102, S2)))
     batch_state.write_state_to_git(repo, remote="origin", branch="merge-train-state", path_in_branch="batch_state.json", manifest=state, expected_ref="", message="seed")
     common = [
@@ -850,7 +1020,7 @@ def test_cli_record_landing_with_missing_merged_pr_aborts_confirmed(tmp_path: Pa
                 "--approver",
                 "merge-queue",
                 "--merged-prs",
-                "101",
+                "999",
             ]
         )
         == 0
@@ -858,8 +1028,6 @@ def test_cli_record_landing_with_missing_merged_pr_aborts_confirmed(tmp_path: Pa
     after = batch_state.load_manifest(state_path)["batches"]["batch-1"]
     assert after["status"] == batch_state.BATCH_ABORTED
     assert all(source["state"] == batch_state.SOURCE_RELEASED for source in after["sources"])
-    fetched, _ = batch_state.fetch_state_from_git(repo)
-    assert batch_state.exclusion_reason(fetched, number=102, head_sha=S2) is None
 
 
 # --- admission / eligibility exclusion integration -------------------------

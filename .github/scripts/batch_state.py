@@ -44,17 +44,22 @@ its exact commit revision already landed (a newer head on the same source
 branch is new work and must pass fresh eligibility and review), or when it is a
 batch-artefact PR (recorded in the manifest or carrying the batch-artefact
 branch prefix / label). Landed revisions are never re-admitted. Reservations
-are only released by a confirmed abort, never by an unknown state.
+are released only by a confirmed abort, or for the sources a partially landed
+batch excluded (recorded released, while the merged sources stay landed),
+never by an unknown state.
 
 Crash recovery
 ==============
 
 ``reconcile_state`` reconciles active/uncertain/landed batches against
-observed landing commits before any new admission. An active batch observed on
-main is marked landed (idempotently, without a second reservation or landing).
-An active batch with no live run and no landing evidence becomes ``uncertain``
-and keeps its reservations; unknown/conflicting state fails closed. A
-confirmed abort releases reservations and marks associated artefacts abandoned.
+observed landing commits before any new admission. It observes both the
+merge-queue's per-PR squash commits on main (subject ending ``(#<PR>)``) and
+ancestry of composed train commits. An active batch observed on main is marked
+landed (idempotently, without a second reservation or landing); a partial
+observation marks the merged sources landed and releases the rest. An active
+batch with no live run and no landing evidence becomes ``uncertain`` and keeps
+its reservations; unknown/conflicting state fails closed. A confirmed abort
+releases reservations and marks associated artefacts abandoned.
 """
 
 from __future__ import annotations
@@ -98,9 +103,11 @@ BATCH_ACTIVE = "active"
 BATCH_UNCERTAIN = "uncertain"
 BATCH_PARKED = "parked"
 BATCH_LANDED = "landed"
+BATCH_PARTIALLY_LANDED = "partially_landed"
 BATCH_ABORTED = "aborted"
-BATCH_STATUSES = frozenset({BATCH_ACTIVE, BATCH_UNCERTAIN, BATCH_PARKED, BATCH_LANDED, BATCH_ABORTED})
+BATCH_STATUSES = frozenset({BATCH_ACTIVE, BATCH_UNCERTAIN, BATCH_PARKED, BATCH_LANDED, BATCH_PARTIALLY_LANDED, BATCH_ABORTED})
 UNRESOLVED_BATCH_STATUSES = frozenset({BATCH_ACTIVE, BATCH_UNCERTAIN, BATCH_PARKED})
+TERMINAL_BATCH_STATUSES = frozenset({BATCH_LANDED, BATCH_PARTIALLY_LANDED, BATCH_ABORTED})
 
 SOURCE_RESERVED = "reserved"
 SOURCE_VALIDATING = "validating"
@@ -282,6 +289,15 @@ def _require_landed_batch(field: str, source_states: set[str], landing_commit: s
         raise ManifestInvalidError(f"{field}: a landed batch must have every source in state 'landed'")
 
 
+def _require_partially_landed_batch(field: str, source_states: set[str], landing_commit: str | None) -> None:
+    if landing_commit is None:
+        raise ManifestInvalidError(f"{field}: a partially landed batch must record landing_commit")
+    if SOURCE_LANDED not in source_states or not source_states <= {SOURCE_LANDED, SOURCE_RELEASED}:
+        raise ManifestInvalidError(f"{field}: a partially landed batch must hold only landed or released sources, with at least one landed")
+    if SOURCE_RELEASED not in source_states:
+        raise ManifestInvalidError(f"{field}: a partially landed batch must release at least one unmerged source")
+
+
 def _require_aborted_batch(field: str, source_states: set[str], landing_commit: str | None) -> None:
     if landing_commit is not None:
         raise ManifestInvalidError(f"{field}: an aborted batch must not carry a landing_commit")
@@ -313,6 +329,8 @@ def _validate_batch_status(
 ) -> None:
     if status == BATCH_LANDED:
         _require_landed_batch(field, source_states, landing_commit)
+    elif status == BATCH_PARTIALLY_LANDED:
+        _require_partially_landed_batch(field, source_states, landing_commit)
     elif status == BATCH_ABORTED:
         _require_aborted_batch(field, source_states, landing_commit)
     else:
@@ -406,9 +424,13 @@ def _check_source_entry(
     unresolved_owner: dict[int, str],
 ) -> None:
     head_sha = source["head_sha"]
-    if head_sha in seen_heads:
-        raise ManifestInvalidError(f"source revision {head_sha} appears in both batch {seen_heads[head_sha]!r} and {batch_id!r}")
-    seen_heads[head_sha] = batch_id
+    # A released source revision is free to be re-reserved (confirmed abort, or
+    # the excluded PR of a partial landing). Unresolved and landed sources hold
+    # their revision exclusively, and a landed revision can never be re-admitted.
+    if source["state"] != SOURCE_RELEASED:
+        if head_sha in seen_heads:
+            raise ManifestInvalidError(f"source revision {head_sha} appears in both batch {seen_heads[head_sha]!r} and {batch_id!r}")
+        seen_heads[head_sha] = batch_id
     if status in UNRESOLVED_BATCH_STATUSES:
         owner = unresolved_owner.get(source["number"])
         if owner is not None:
@@ -470,9 +492,10 @@ def validate_manifest(manifest: object) -> dict[str, Any]:
     batches = _validate_batches(data["batches"])
     artefacts = _validate_artefacts(data["artefacts"])
 
-    # Cross-batch invariants: a revision may only exist in one batch ever; an
-    # unresolved batch owns its source PR numbers exclusively; artefact PRs are
-    # never source PRs; landed revisions can never be re-reserved.
+    # Cross-batch invariants: a revision may be held by only one batch at a
+    # time (released revisions from an aborted or partially landed batch may be
+    # re-reserved); an unresolved batch owns its source PR numbers exclusively;
+    # artefact PRs are never source PRs; landed revisions are never re-reserved.
     seen_heads: dict[str, str] = {}
     unresolved_owner: dict[int, str] = {}
     source_numbers = _check_source_invariants(batches, seen_heads, unresolved_owner)
@@ -728,8 +751,8 @@ def _existing_batch_result(
 def _index_landed_revisions(batches: Mapping[str, Any]) -> dict[str, str]:
     landed_revisions: dict[str, str] = {}
     for other_id, other in batches.items():
-        if other["status"] == BATCH_LANDED:
-            for source in other["sources"]:
+        for source in other["sources"]:
+            if source["state"] == SOURCE_LANDED:
                 landed_revisions[source["head_sha"]] = other_id
     return landed_revisions
 
@@ -980,20 +1003,7 @@ def record_approval(state: dict[str, Any], batch_id: str, *, batch_head: str, ap
     return _apply_transition(state, lambda working: _record_approval_impl(working, batch_id, batch_head, approver))
 
 
-def _record_landing_impl(working: dict[str, Any], batch_id: str, landing_commit: str, approver: str | None) -> dict[str, Any]:
-    batch = _get_batch(working, batch_id)
-    landing_commit = _require_sha(landing_commit, "landing_commit")
-    if batch["status"] == BATCH_LANDED:
-        if batch["landing_commit"] == landing_commit:
-            return {"changed": False, "batch_id": batch_id, "landing_commit": landing_commit, "status": BATCH_LANDED}
-        raise BatchStateError(f"batch {batch_id!r} already landed at {batch['landing_commit']}; refusing a second landing commit")
-    if batch["status"] == BATCH_ABORTED:
-        raise BatchStateError(f"cannot land batch {batch_id!r}: it is aborted and its reservations were released")
-    if batch["status"] == BATCH_PARKED:
-        raise BatchStateError(f"cannot land batch {batch_id!r}: it is parked (confirm an abort to release it)")
-    batch_head = batch["batch_head"]
-    if batch_head is None:
-        raise BatchStateError(f"cannot land batch {batch_id!r}: no combined batch head was recorded")
+def _bind_landing_approval(batch: dict[str, Any], batch_id: str, batch_head: str, approver: str | None) -> None:
     approval = batch["approval"]
     if approval is None:
         if approver is None or not approver.strip():
@@ -1002,6 +1012,25 @@ def _record_landing_impl(working: dict[str, Any], batch_id: str, landing_commit:
         batch["approval"] = {"batch_head": batch_head, "approver": approver}
     elif approval["batch_head"] != batch_head:
         raise BatchStateError(f"cannot land batch {batch_id!r}: recorded approval binds {approval['batch_head']}, not the batch head {batch_head}")
+
+
+def _record_landing_impl(working: dict[str, Any], batch_id: str, landing_commit: str, approver: str | None) -> dict[str, Any]:
+    batch = _get_batch(working, batch_id)
+    landing_commit = _require_sha(landing_commit, "landing_commit")
+    if batch["status"] == BATCH_LANDED:
+        if batch["landing_commit"] == landing_commit:
+            return {"changed": False, "batch_id": batch_id, "landing_commit": landing_commit, "status": BATCH_LANDED}
+        raise BatchStateError(f"batch {batch_id!r} already landed at {batch['landing_commit']}; refusing a second landing commit")
+    if batch["status"] == BATCH_PARTIALLY_LANDED:
+        raise BatchStateError(f"batch {batch_id!r} already partially landed at {batch['landing_commit']}; refusing a full landing")
+    if batch["status"] == BATCH_ABORTED:
+        raise BatchStateError(f"cannot land batch {batch_id!r}: it is aborted and its reservations were released")
+    if batch["status"] == BATCH_PARKED:
+        raise BatchStateError(f"cannot land batch {batch_id!r}: it is parked (confirm an abort to release it)")
+    batch_head = batch["batch_head"]
+    if batch_head is None:
+        raise BatchStateError(f"cannot land batch {batch_id!r}: no combined batch head was recorded")
+    _bind_landing_approval(batch, batch_id, batch_head, approver)
     batch["status"] = BATCH_LANDED
     batch["landing_commit"] = landing_commit
     batch["reason"] = ""
@@ -1021,12 +1050,83 @@ def record_landing(
     return _apply_transition(state, lambda working: _record_landing_impl(working, batch_id, landing_commit, approver))
 
 
+def _partial_landed_numbers(batch: Mapping[str, Any]) -> set[int]:
+    return {int(source["number"]) for source in batch["sources"] if source["state"] == SOURCE_LANDED}
+
+
+def _record_partial_landing_impl(
+    working: dict[str, Any],
+    batch_id: str,
+    landing_commit: str,
+    merged_prs: set[int],
+    approver: str | None,
+) -> dict[str, Any]:
+    batch = _get_batch(working, batch_id)
+    landing_commit = _require_sha(landing_commit, "landing_commit")
+    batch_numbers = {int(source["number"]) for source in batch["sources"]}
+    unknown = sorted(merged_prs - batch_numbers)
+    if unknown:
+        raise BatchStateError(f"merged PR(s) {unknown} are not sources of batch {batch_id!r}")
+    if not merged_prs:
+        raise BatchStateError("a partial landing requires at least one merged source PR")
+    missing = batch_numbers - merged_prs
+    if not missing:
+        return _record_landing_impl(working, batch_id, landing_commit, approver)
+    if batch["status"] == BATCH_PARTIALLY_LANDED:
+        if batch["landing_commit"] == landing_commit and _partial_landed_numbers(batch) == merged_prs:
+            return {
+                "changed": False,
+                "batch_id": batch_id,
+                "landing_commit": landing_commit,
+                "status": BATCH_PARTIALLY_LANDED,
+                "landed_prs": sorted(merged_prs),
+                "released_prs": sorted(missing),
+            }
+        raise BatchStateError(f"batch {batch_id!r} already partially landed with a different outcome; refusing a rewrite")
+    if batch["status"] == BATCH_LANDED:
+        raise BatchStateError(f"batch {batch_id!r} already landed at {batch['landing_commit']}; refusing a partial landing")
+    if batch["status"] == BATCH_ABORTED:
+        raise BatchStateError(f"cannot partially land batch {batch_id!r}: it is aborted and its reservations were released")
+    if batch["status"] == BATCH_PARKED:
+        raise BatchStateError(f"cannot land batch {batch_id!r}: it is parked (confirm an abort to release it)")
+    batch_head = batch["batch_head"]
+    if batch_head is None:
+        raise BatchStateError(f"cannot land batch {batch_id!r}: no combined batch head was recorded")
+    _bind_landing_approval(batch, batch_id, batch_head, approver)
+    batch["status"] = BATCH_PARTIALLY_LANDED
+    batch["landing_commit"] = landing_commit
+    batch["reason"] = f"partial landing: merged PR(s) {sorted(merged_prs)}; released PR(s) {sorted(missing)}"[:MAX_REASON_LENGTH]
+    for source in batch["sources"]:
+        source["state"] = SOURCE_LANDED if int(source["number"]) in merged_prs else SOURCE_RELEASED
+    return {
+        "changed": True,
+        "batch_id": batch_id,
+        "landing_commit": landing_commit,
+        "status": BATCH_PARTIALLY_LANDED,
+        "landed_prs": sorted(merged_prs),
+        "released_prs": sorted(missing),
+    }
+
+
+def record_partial_landing(
+    state: dict[str, Any],
+    batch_id: str,
+    *,
+    landing_commit: str,
+    merged_prs: Iterable[int],
+    approver: str | None = None,
+) -> dict[str, Any]:
+    """Record a partial landing: merged sources stay landed, unmerged sources release."""
+    merged = {_validate_pr_number(number, "merged_prs") for number in merged_prs}
+    return _apply_transition(state, lambda working: _record_partial_landing_impl(working, batch_id, landing_commit, merged, approver))
+
+
 def _mark_parked_impl(working: dict[str, Any], batch_id: str, reason: str) -> dict[str, Any]:
     batch = _get_batch(working, batch_id)
     reason = _require_str(reason, "reason", max_length=MAX_REASON_LENGTH)
     if batch["status"] == BATCH_PARKED:
         return {"changed": False, "batch_id": batch_id, "status": BATCH_PARKED, "reason": batch["reason"]}
-    if batch["status"] in {BATCH_LANDED, BATCH_ABORTED}:
+    if batch["status"] in TERMINAL_BATCH_STATUSES:
         raise BatchStateError(f"cannot park batch {batch_id!r} in terminal status {batch['status']!r}")
     batch["status"] = BATCH_PARKED
     batch["reason"] = reason
@@ -1047,7 +1147,7 @@ def _abort_batch_impl(working: dict[str, Any], batch_id: str, confirmed: bool, r
     batch = _get_batch(working, batch_id)
     if batch["status"] == BATCH_ABORTED:
         return {"changed": False, "batch_id": batch_id, "status": BATCH_ABORTED, "released": len(batch["sources"])}
-    if batch["status"] == BATCH_LANDED:
+    if batch["status"] in {BATCH_LANDED, BATCH_PARTIALLY_LANDED}:
         raise BatchStateError(f"cannot abort batch {batch_id!r}: it already landed")
     batch["status"] = BATCH_ABORTED
     batch["reason"] = reason
@@ -1130,14 +1230,33 @@ def _batch_candidate_commits(batch: Mapping[str, Any]) -> list[str]:
     return candidates
 
 
+def _source_candidate_commits(source: Mapping[str, Any]) -> list[str]:
+    candidates: list[str] = []
+    for field in ("head_sha", "squash_commit"):
+        value = source.get(field)
+        if isinstance(value, str) and value and value not in candidates:
+            candidates.append(value)
+    return candidates
+
+
 def _observed_batch_landing(
     batch: Mapping[str, Any],
     landed_commits: Mapping[str, str],
-) -> tuple[str | None, str | None]:
-    for candidate in _batch_candidate_commits(batch):
-        if candidate in landed_commits:
-            return candidate, landed_commits[candidate]
-    return None, None
+) -> str | None:
+    for value in (batch.get("landing_commit"), batch.get("batch_head"), batch.get("repair_commit")):
+        if isinstance(value, str) and value and value in landed_commits:
+            return landed_commits[value]
+    return None
+
+
+def _observed_source_landings(batch: Mapping[str, Any], landed_commits: Mapping[str, str]) -> dict[int, str]:
+    observed: dict[int, str] = {}
+    for source in batch.get("sources", []):
+        for candidate in _source_candidate_commits(source):
+            if candidate in landed_commits:
+                observed[int(source["number"])] = landed_commits[candidate]
+                break
+    return observed
 
 
 def _mark_batch_landed(batch: dict[str, Any], landing_commit: str) -> None:
@@ -1149,6 +1268,16 @@ def _mark_batch_landed(batch: dict[str, Any], landing_commit: str) -> None:
         source["state"] = SOURCE_LANDED
 
 
+def _mark_batch_partially_landed(batch: dict[str, Any], landing_commit: str, landed_numbers: set[int]) -> None:
+    _require_sha(landing_commit, "landed_commits value")
+    missing = sorted(int(source["number"]) for source in batch["sources"] if int(source["number"]) not in landed_numbers)
+    batch["status"] = BATCH_PARTIALLY_LANDED
+    batch["landing_commit"] = landing_commit
+    batch["reason"] = f"reconcile: observed partial landing of PR(s) {sorted(landed_numbers)}; released PR(s) {missing}"[:MAX_REASON_LENGTH]
+    for source in batch["sources"]:
+        source["state"] = SOURCE_LANDED if int(source["number"]) in landed_numbers else SOURCE_RELEASED
+
+
 def _classify_batch_for_reconcile(
     batch_id: str,
     batch: dict[str, Any],
@@ -1156,15 +1285,24 @@ def _classify_batch_for_reconcile(
     live_batch_ids: frozenset[str],
 ) -> tuple[str, bool]:
     status = batch["status"]
-    if status == BATCH_LANDED:
+    if status in {BATCH_LANDED, BATCH_PARTIALLY_LANDED}:
         return "landed", False
     if status == BATCH_ABORTED:
         return "aborted", False
-    observed_candidate, observed_landing = _observed_batch_landing(batch, landed_commits)
-    if observed_candidate is not None and observed_landing is not None:
-        if status == BATCH_PARKED:
-            raise BatchStateError(f"batch {batch_id!r} is parked but candidate commit {observed_candidate} is observed landed; conflicting state")
+    observed_landing = _observed_batch_landing(batch, landed_commits)
+    observed_sources = _observed_source_landings(batch, landed_commits)
+    if status == BATCH_PARKED and (observed_landing is not None or observed_sources):
+        raise BatchStateError(f"batch {batch_id!r} is parked but a candidate commit is observed landed; conflicting state")
+    if observed_landing is not None:
         _mark_batch_landed(batch, observed_landing)
+        return "landed", True
+    if observed_sources:
+        landing_commit = [observed_sources[source["number"]] for source in batch["sources"] if source["number"] in observed_sources][-1]
+        landed_numbers = set(observed_sources)
+        if landed_numbers == {int(source["number"]) for source in batch["sources"]}:
+            _mark_batch_landed(batch, landing_commit)
+            return "landed", True
+        _mark_batch_partially_landed(batch, landing_commit, landed_numbers)
         return "landed", True
     if status == BATCH_PARKED:
         return "parked", False
@@ -1254,9 +1392,9 @@ def landed_revision_reason(manifest: Mapping[str, Any], *, number: int | None = 
         _require_sha(head_sha, "head_sha")
     landed_batches = manifest["batches"]
     for batch_id, batch in landed_batches.items():
-        if batch["status"] != BATCH_LANDED:
-            continue
         for source in batch["sources"]:
+            if source["state"] != SOURCE_LANDED:
+                continue
             if head_sha is not None and source["head_sha"] == head_sha:
                 return f"revision {head_sha} already landed in batch {batch_id!r}"
             if head_sha is None and number is not None and source["number"] == number:
@@ -1574,13 +1712,40 @@ def _observed_landing_commit(repo_root: Path, candidate: str, main_sha: str) -> 
     return main_sha
 
 
+def _squash_landings_by_pr(repo_root: Path, base_sha: str, main_sha: str) -> dict[int, str]:
+    """Map PR numbers squash-merged onto main in ``base_sha..main_sha`` to their commit."""
+    proc = _run_git(repo_root, ["log", "--format=%H%x1f%s%x1e", f"{base_sha}..{main_sha}"])
+    output = _git_stdout_text(proc, f"git log {base_sha}..{main_sha}")
+    found: dict[int, str] = {}
+    for raw_record in output.split("\x1e"):
+        record = raw_record.strip()
+        if not record:
+            continue
+        sha, sep, subject = record.partition("\x1f")
+        if not sep:
+            continue
+        sha = _require_sha(sha.strip(), "landed squash commit SHA")
+        subject = subject.strip()
+        match = re.search(r"\(#(\d+)\)$", subject) or re.match(r"squash! Merge PR #(\d+)\b", subject)
+        if match:
+            found.setdefault(int(match.group(1)), sha)
+    return found
+
+
 def observe_landed_commits(
     repo_root: str | Path,
     manifest: Mapping[str, Any],
     *,
     main_ref: str = DEFAULT_MAIN_REF,
 ) -> dict[str, str]:
-    """Map recorded batch commits that are observed on main to the landing commit."""
+    """Map recorded batch commits that are observed on main to the landing commit.
+
+    The merge queue lands each source PR with ``gh pr merge --squash``, which
+    creates a per-PR squash commit on main whose subject ends in ``(#<PR>)``;
+    the train's composed commits are never ancestors of main in that flow. Both
+    that per-PR squash observation and the ancestry observation (for a direct
+    train merge) are returned.
+    """
     root = Path(repo_root).resolve()
     _validate_git_ref_name(main_ref, "main_ref")
     shallow = _git_stdout_text(_run_git(root, ["rev-parse", "--is-shallow-repository"]), "git rev-parse --is-shallow-repository")
@@ -1590,6 +1755,7 @@ def observe_landed_commits(
     if main_sha is None:
         raise BatchStateError(f"could not resolve main ref {main_ref!r}")
     landed: dict[str, str] = {}
+    squash_cache: dict[str, dict[int, str]] = {}
     for batch in manifest["batches"].values():
         if batch["status"] not in UNRESOLVED_BATCH_STATUSES:
             continue
@@ -1598,6 +1764,18 @@ def observe_landed_commits(
                 continue
             if _is_ancestor(root, candidate, main_sha):
                 landed[candidate] = _observed_landing_commit(root, candidate, main_sha)
+        base_sha = _resolve_commit(root, batch["base_sha"])
+        if base_sha is None:
+            raise BatchStateError(f"could not resolve batch base_sha {batch['base_sha']!r} for landing observation")
+        if base_sha not in squash_cache:
+            squash_cache[base_sha] = _squash_landings_by_pr(root, base_sha, main_sha)
+        squash_by_pr = squash_cache[base_sha]
+        for source in batch["sources"]:
+            landing_sha = squash_by_pr.get(int(source["number"]))
+            if landing_sha is None:
+                continue
+            for candidate in _source_candidate_commits(source):
+                landed.setdefault(candidate, landing_sha)
     return landed
 
 
@@ -1931,15 +2109,24 @@ def _cmd_record_landing(args: argparse.Namespace) -> int:
             merged = set(_parse_merged_prs(args.merged_prs))
             batch = _get_batch(manifest, args.batch_id)
             batch_numbers = {int(source["number"]) for source in batch["sources"]}
-            missing = sorted(batch_numbers - merged)
-            if missing:
+            batch_merged = batch_numbers & merged
+            if not batch_merged:
                 result = abort_batch(
                     manifest,
                     args.batch_id,
                     confirmed=True,
-                    reason=f"confirmed partial landing: missing PR(s) {missing} from merged set {sorted(merged & batch_numbers)}",
+                    reason=f"confirmed non-landing: none of {sorted(batch_numbers)} present in merged set {sorted(merged)}",
                 )
-                message = f"batch_state: confirmed partial-landing abort of {args.batch_id}"
+                message = f"batch_state: confirmed non-landing abort of {args.batch_id}"
+            elif batch_merged != batch_numbers:
+                result = record_partial_landing(
+                    manifest,
+                    args.batch_id,
+                    landing_commit=args.landing_commit,
+                    merged_prs=batch_merged,
+                    approver=args.approver,
+                )
+                message = f"batch_state: record partial landing {args.landing_commit} for {args.batch_id}"
             else:
                 result = record_landing(manifest, args.batch_id, landing_commit=args.landing_commit, approver=args.approver)
                 message = f"batch_state: record landing {args.landing_commit} for {args.batch_id}"
@@ -1964,7 +2151,7 @@ def _cmd_record_landing(args: argparse.Namespace) -> int:
     _write_github_output(
         args.github_output,
         [
-            ("landed", "true" if status == BATCH_LANDED else "false"),
+            ("landed", "true" if status in {BATCH_LANDED, BATCH_PARTIALLY_LANDED} else "false"),
             ("batch_status", status),
             ("state_ref", new_ref),
             ("changed", "true" if changed else "false"),
