@@ -951,8 +951,17 @@ async def _seed_environment_profiles(settings: Settings) -> None:
 
 
 async def _init_checkpointer(conn_string: str, fernet_key: str, fernet_key_old: str = "") -> None:
-    """Ensure the langgraph.* checkpointer schema exists on startup."""
+    """Ensure the langgraph.* checkpointer schema exists on startup.
+
+    Fail-open at boot (a checkpointer problem must never stop the API from
+    starting) but NOT invisible: the outcome is published to the readiness
+    ``checkpointer`` sub-check via ``set_checkpointer_boot_state``, so a
+    failed or missing initialisation reports ``degraded`` in
+    ``/healthz/ready`` rather than only in the startup log.
+    """
     import uuid
+
+    from farna.api.routes.health import set_checkpointer_boot_state
 
     try:
         from farna.core.pipeline_engine.modulo_saver import ModuloPostgresSaver
@@ -965,8 +974,14 @@ async def _init_checkpointer(conn_string: str, fernet_key: str, fernet_key_old: 
         ) as saver:
             await saver.setup()
             logger.info("startup.checkpointer_initialised")
-    except Exception:
+    except Exception as exc:
         logger.warning("startup.checkpointer_init_failed", exc_info=True)
+        set_checkpointer_boot_state(
+            "failed",
+            f"checkpointer initialisation failed at startup ({type(exc).__name__}); see startup.checkpointer_init_failed",
+        )
+    else:
+        set_checkpointer_boot_state("ok", "checkpointer schema initialised at boot")
 
 
 async def _run_retention_loop(interval_seconds: int = 3600) -> None:

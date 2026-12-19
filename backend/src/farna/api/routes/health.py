@@ -62,6 +62,7 @@ from farna.core.cron_helpers import DISPATCHER_RECONCILE_TICK_SECONDS, read_disp
 from farna.core.health_alerts import report_event_loop_stall_attribution
 from farna.core.ssrf import pinned_async_client
 from farna.db.migration_guard import DivergenceCheckResult, check_migration_divergence
+from farna.migration_gate import CHECKPOINTER_MIGRATION_VERSION
 from farna.schema_release.db_reader import SchemaReadError, resolve_release_identity_async
 from farna.schema_release.distance import (
     DIRECTION_AHEAD,
@@ -223,6 +224,17 @@ _CRON_STALE_SECONDS = 2 * _FIRE_DUE_CRON_CADENCE_SECONDS
 # /healthz as ADVISORY only — it never flips readiness.
 _break_glass_watchdog: dict[str, str] = {"status": "ok", "detail": "break-glass watchdog not run at boot"}
 
+# Checkpointer initialisation state, published at boot by the lifespan
+# (``main._init_checkpointer``). A missing or failed initialisation must show
+# in readiness as ``degraded``, not only in the startup log.
+_CHECKPOINTER_BOOT_NOT_RUN = "not_run"
+_CHECKPOINTER_BOOT_OK = "ok"
+_CHECKPOINTER_BOOT_FAILED = "failed"
+_checkpointer_boot_state: dict[str, str] = {
+    "status": _CHECKPOINTER_BOOT_NOT_RUN,
+    "detail": "checkpointer initialisation has not run in this process",
+}
+
 # Cache for the latest deploy workflow run URL. A success is cached for 5
 # minutes to avoid hammering the GitHub API; a failure is cached briefly so a
 # broken token / API outage cannot add a failed request to every ready probe.
@@ -306,6 +318,12 @@ def set_break_glass_watchdog(status: str, detail: str) -> None:
     """Record the boot-time break-glass watchdog outcome (called by the lifespan)."""
     _break_glass_watchdog["status"] = status
     _break_glass_watchdog["detail"] = detail
+
+
+def set_checkpointer_boot_state(status: str, detail: str) -> None:
+    """Record the boot-time checkpointer initialisation outcome (lifespan)."""
+    _checkpointer_boot_state["status"] = status
+    _checkpointer_boot_state["detail"] = detail
 
 
 class CheckResult(BaseModel):
@@ -696,8 +714,26 @@ async def _check_redis() -> CheckResult:
                 await r.aclose()
 
 
+def _grade_checkpointer_version(recorded: int | None, expected: int) -> tuple[Literal["ok", "degraded"], str]:
+    """Grade the database's recorded checkpointer version against this image.
+
+    Per ADR 072 skew is reported ``degraded`` and never ``unavailable``: an
+    old image serving a newer checkpoint schema is the normal rollback /
+    rolling-upgrade state, not an outage. Direction and distance are always
+    named in the detail.
+    """
+    if recorded is None:
+        return "degraded", (f"checkpointer migration version not recorded (image carries version {expected}); the database may predate version tracking or initialisation did not complete")
+    if recorded == expected:
+        return "ok", f"checkpointer schema accessible (migration version {expected} matches image version {expected})"
+    distance = abs(recorded - expected)
+    if recorded > expected:
+        return "degraded", (f"checkpointer schema ahead of image by {distance} migration version(s): database version {recorded}, image version {expected}; skew is reported degraded, never unavailable (ADR 072)")
+    return "degraded", (f"checkpointer schema behind image by {distance} migration version(s): database version {recorded}, image version {expected}")
+
+
 async def _check_checkpointer() -> CheckResult:
-    """Probe the checkpointer schema through the shared engine pool.
+    """Probe the checkpointer schema and report version skew via the pool.
 
     FAR-1426: probe via the pooled engine — the same connection path the
     ``database``/``migrations`` checks and every real query use. The
@@ -707,25 +743,36 @@ async def _check_checkpointer() -> CheckResult:
     closes startup-idle connections after ~1s), that fresh connection was
     dropped and the check reported ``ConnectionDoesNotExistError`` as a
     checkpointer failure that no real checkpointer path experienced.
+
+    The probe reads the database's recorded migration version
+    (``MAX(checkpoint_migrations.v)``) and compares it with this image's
+    :data:`CHECKPOINTER_MIGRATION_VERSION`, reporting direction and distance
+    as ``degraded`` (never ``unavailable``). A boot-time initialisation that
+    failed or never ran is also reported ``degraded`` here, not only in the
+    startup log.
     """
     settings = get_settings()
     timeout = _per_check_timeout(settings, "health_checkpointer_timeout_seconds")
     start = time.monotonic()
 
-    async def _probe() -> tuple[Literal["ok", "degraded"], str]:
+    boot_status = _checkpointer_boot_state.get("status", _CHECKPOINTER_BOOT_NOT_RUN)
+    if boot_status != _CHECKPOINTER_BOOT_OK:
+        detail = _checkpointer_boot_state.get("detail") or "checkpointer initialisation did not complete at boot"
+        if boot_status == _CHECKPOINTER_BOOT_FAILED:
+            detail = f"{detail}; checkpointer schema may be missing or partial"
+        _log.warning("%s %s", _CODE_HEALTH_CHECK_CHECKPOINTER, detail)
+        return CheckResult(status="degraded", latency_ms=round((time.monotonic() - start) * 1000, 1), detail=detail)
+
+    async def _probe() -> tuple[int | None, int]:
         engine = get_or_create_engine(settings)
         async with engine.connect() as conn:
-            try:
-                await conn.execute(text("SELECT 1 FROM checkpoint_migrations LIMIT 1"))
-            except Exception:
-                _log.warning(_CODE_HEALTH_CHECK_CHECKPOINTER, exc_info=True)
-                return "degraded", "checkpoint_migrations table not accessible"
-        return "ok", "checkpointer schema accessible"
+            result = await conn.execute(text("SELECT MAX(v) FROM checkpoint_migrations"))
+            row = result.first()
+        recorded = int(row[0]) if row is not None and row[0] is not None else None
+        return recorded, CHECKPOINTER_MIGRATION_VERSION
 
     try:
-        status, detail = await asyncio.wait_for(_probe(), timeout=timeout)
-        latency_ms = (time.monotonic() - start) * 1000
-        return CheckResult(status=status, latency_ms=round(latency_ms, 1), detail=detail)
+        recorded, expected = await asyncio.wait_for(_probe(), timeout=timeout)
     except TimeoutError:
         _log.warning(_CODE_HEALTH_CHECK_CHECKPOINTER, exc_info=True)
         return _timeout_result("degraded", "checkpointer", timeout, start)
@@ -734,8 +781,14 @@ async def _check_checkpointer() -> CheckResult:
         return CheckResult(
             status="degraded",
             latency_ms=round((time.monotonic() - start) * 1000, 1),
-            detail="checkpointer check failed",
+            detail="checkpoint_migrations table not accessible",
         )
+
+    status, detail = _grade_checkpointer_version(recorded, expected)
+    latency_ms = (time.monotonic() - start) * 1000
+    if status != "ok":
+        _log.warning("%s %s", _CODE_HEALTH_CHECK_CHECKPOINTER, detail)
+    return CheckResult(status=status, latency_ms=round(latency_ms, 1), detail=detail)
 
 
 def _resolve_alembic_ini() -> Path:
