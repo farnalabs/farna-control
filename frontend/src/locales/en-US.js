@@ -5647,6 +5647,18 @@ export default {
         "unknown": "Unknown"
       }
     },
+    "RunFieldProvenance": {
+      "title": "Field provenance",
+      "hint": "How each field in this run record was established. Every class keeps its method, author or reason.",
+      "class_observed": "Observed",
+      "class_derived": "Derived",
+      "class_reported": "Reported",
+      "class_unavailable": "Unavailable",
+      "class_unknown": "Unknown provenance class",
+      "qualifier_method": "Method",
+      "qualifier_author": "Author",
+      "qualifier_reason": "Reason"
+    },
     "DbCapacityBanner": {
       "warn_message": "Database is {percent}% full - clear down old runs to avoid hitting limits.",
       "critical_message": "Database almost full ({percent}%). Clear old runs / run housekeeping now.",

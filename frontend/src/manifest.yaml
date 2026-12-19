@@ -1560,6 +1560,24 @@ elements:
       - testid: first-run-wizard-receipt-run-id
         type: element
         dynamic_testid: false
+      - testid: first-run-wizard-receipt-provenance
+        type: element
+        dynamic_testid: false
+      - testid: run-field-provenance
+        type: element
+        dynamic_testid: false
+      - testid: run-field-provenance-row
+        type: element
+        dynamic_testid: false
+      - testid: run-field-provenance-class
+        type: element
+        dynamic_testid: false
+      - testid: run-field-provenance-qualifier
+        type: element
+        dynamic_testid: false
+      - testid: run-field-provenance-value
+        type: element
+        dynamic_testid: false
       - testid: first-run-wizard-result-screen
         type: element
         dynamic_testid: false
@@ -6652,6 +6670,24 @@ elements:
         type: element
         dynamic_testid: false
       - testid: run-detail-seam-coverage-row
+        type: element
+        dynamic_testid: false
+      - testid: run-detail-field-provenance
+        type: element
+        dynamic_testid: false
+      - testid: run-field-provenance
+        type: element
+        dynamic_testid: false
+      - testid: run-field-provenance-row
+        type: element
+        dynamic_testid: false
+      - testid: run-field-provenance-class
+        type: element
+        dynamic_testid: false
+      - testid: run-field-provenance-qualifier
+        type: element
+        dynamic_testid: false
+      - testid: run-field-provenance-value
         type: element
         dynamic_testid: false
       - testid: run-detail-override-guardrail

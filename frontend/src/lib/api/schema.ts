@@ -21484,6 +21484,29 @@ export interface components {
             /** Uncertainty */
             uncertainty?: string[];
         };
+        /**
+         * ProvenanceClass
+         * @description Closed set of per-field provenance classes.
+         * @enum {string}
+         */
+        ProvenanceClass: "observed" | "derived" | "reported" | "unavailable";
+        /**
+         * ProvenanceRecord
+         * @description Per-field provenance record that never collapses its class.
+         */
+        ProvenanceRecord: {
+            /** Field */
+            field: string;
+            provenance_class: components["schemas"]["ProvenanceClass"];
+            /** Value */
+            value?: unknown;
+            /** Method */
+            method?: string | null;
+            /** Author */
+            author?: string | null;
+            /** Reason */
+            reason?: string | null;
+        };
         /** PublishEvalProposalRequest */
         PublishEvalProposalRequest: {
             /** Name */
@@ -22629,6 +22652,8 @@ export interface components {
             execution_origin?: string | null;
             /** Provenance */
             provenance?: string | null;
+            /** Field Provenance */
+            field_provenance?: components["schemas"]["ProvenanceRecord"][] | null;
             /** Trigger Actor */
             trigger_actor?: string | null;
             /** Trigger Id */
