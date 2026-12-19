@@ -754,7 +754,7 @@ def test_cleanup_fails_closed_on_artefact_pr_mismatch_without_side_effects(tmp_p
 def test_cleanup_fails_closed_on_unexpected_merged_pr_state(tmp_path: Path, monkeypatch) -> None:
     repo, _remote, base_sha = _repo_with_remote(tmp_path)
     head = _make_batch_branch(repo, base_sha=base_sha)
-    _seed_state(repo, _landed_state(base_sha, head=head))
+    _seed_state(repo, _aborted_state(base_sha, head=head))
     fake = FakeGh()
     fake.add_pull(900, state="merged", head_sha=head)
 
@@ -767,3 +767,23 @@ def test_cleanup_fails_closed_on_unexpected_merged_pr_state(tmp_path: Path, monk
         _cleanup(tmp_path, repo, fake)
     assert "unexpected state" in str(excinfo.value)
     assert not fake.close_calls
+
+
+def test_cleanup_landed_merged_batch_pr_deletes_branch_without_closing(tmp_path: Path, monkeypatch) -> None:
+    repo, _remote, base_sha = _repo_with_remote(tmp_path)
+    head = _make_batch_branch(repo, base_sha=base_sha)
+    _seed_state(repo, _landed_state(base_sha, head=head))
+    fake = FakeGh()
+    fake.add_pull(900, state="merged", head_sha=head)
+    monkeypatch.setattr(batch_pr, "_gh", fake)
+    result = _cleanup(tmp_path, repo, fake)
+    assert result["closed"] is False
+    assert result["branch_deleted"] is True
+    assert not fake.close_calls
+    assert not _git(repo, "ls-remote", "--heads", "origin", f"refs/heads/{BRANCH}")
+    manifest, _ref = batch_state.fetch_state_from_git(repo, remote="origin", branch="merge-train-state")
+    assert manifest["artefacts"]["900"]["status"] == batch_state.ARTEFACT_ABANDONED
+    repeat = _cleanup(tmp_path, repo, fake)
+    assert repeat["closed"] is False
+    assert repeat["branch_deleted"] is False
+    assert repeat["changed"] is False

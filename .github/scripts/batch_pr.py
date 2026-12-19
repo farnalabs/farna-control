@@ -672,7 +672,14 @@ def cleanup_batch_pr(
         pull_state = pull["state"]
         if pull_state == "open":
             close_needed = True
-        elif pull_state != "closed":
+        elif pull_state == "closed":
+            pass
+        elif pull_state == "merged" and status == batch_state.BATCH_LANDED:
+            # FAR-3472: the protected batch promotion lands the batch PR itself
+            # by squash-merging it, so a merged batch PR is the expected state
+            # for a landed batch (it needs no close, only branch cleanup).
+            close_needed = False
+        else:
             raise BatchPrError(f"batch PR #{pr_number} is in unexpected state {pull_state!r}; refusing cleanup")
 
     branch_exists = _branch_exists_remote(repo_root, remote, expected_branch)

@@ -318,6 +318,121 @@ def test_landing_requires_approval_or_approver() -> None:
     assert state["batches"]["batch-1"]["approval"]["approver"] == "merge-queue"
 
 
+# --- authority transfer and late events (FAR-3472) --------------------------
+
+
+def test_authority_transfer_records_pinned_snapshot_and_is_idempotent() -> None:
+    state = _reserved_state()
+    batch_state.record_validation_attempt(state, "batch-1", "attempt-1", outcome=batch_state.ATTEMPT_STARTED, head_sha=BATCH_HEAD)
+    transferred_at = "2026-12-19T12:00:00Z"
+    result = batch_state.record_authority_transfer(state, "batch-1", batch_head=BATCH_HEAD, transferred_at=transferred_at)
+    assert result["changed"] is True
+    transfer = state["batches"]["batch-1"]["authority_transfer"]
+    assert transfer == {
+        "batch_head": BATCH_HEAD,
+        "transferred_at": transferred_at,
+        "sources": [{"number": 101, "head_sha": S1}, {"number": 102, "head_sha": S2}],
+    }
+    revision = state["revision"]
+    repeat = batch_state.record_authority_transfer(state, "batch-1", batch_head=BATCH_HEAD, transferred_at="2026-12-19T13:00:00Z")
+    assert repeat["changed"] is False
+    assert state["revision"] == revision
+    assert state["batches"]["batch-1"]["authority_transfer"]["transferred_at"] == transferred_at
+    with pytest.raises(batch_state.BatchStateError):
+        batch_state.record_authority_transfer(state, "batch-1", batch_head=REPAIR_HEAD, transferred_at=transferred_at)
+
+
+def test_authority_transfer_requires_an_active_batch_and_recorded_batch_head() -> None:
+    state = _reserved_state()
+    with pytest.raises(batch_state.BatchStateError):
+        batch_state.record_authority_transfer(state, "batch-1", batch_head=BATCH_HEAD, transferred_at="2026-12-19T12:00:00Z")
+    batch_state.record_validation_attempt(state, "batch-1", "attempt-1", outcome=batch_state.ATTEMPT_STARTED, head_sha=BATCH_HEAD)
+    with pytest.raises(batch_state.ManifestInvalidError):
+        batch_state.record_authority_transfer(state, "batch-1", batch_head=BATCH_HEAD, transferred_at="not-a-timestamp")
+    batch_state.mark_parked(state, "batch-1", reason="inconclusive")
+    with pytest.raises(batch_state.BatchStateError):
+        batch_state.record_authority_transfer(state, "batch-1", batch_head=BATCH_HEAD, transferred_at="2026-12-19T12:00:00Z")
+
+
+def test_repair_after_authority_transfer_is_refused() -> None:
+    state = _reserved_state()
+    batch_state.record_validation_attempt(state, "batch-1", "attempt-1", outcome=batch_state.ATTEMPT_STARTED, head_sha=BATCH_HEAD)
+    batch_state.record_authority_transfer(state, "batch-1", batch_head=BATCH_HEAD, transferred_at="2026-12-19T12:00:00Z")
+    with pytest.raises(batch_state.BatchStateError):
+        batch_state.record_repair(state, "batch-1", repair_commit=REPAIR_COMMIT, batch_head=REPAIR_HEAD)
+    assert state["batches"]["batch-1"]["batch_head"] == BATCH_HEAD
+    assert state["batches"]["batch-1"]["authority_transfer"]["batch_head"] == BATCH_HEAD
+
+
+def test_late_events_do_not_alter_landed_batch_and_are_recorded_idempotently() -> None:
+    state, _ = _ready_to_land()
+    batch_state.record_authority_transfer(state, "batch-1", batch_head=BATCH_HEAD, transferred_at="2026-12-19T12:00:00Z")
+    batch_state.record_landing(state, "batch-1", landing_commit=LANDING)
+    event = {
+        "kind": "source_change",
+        "source": "PR #101",
+        "detail": "source head changed after authority transfer",
+        "observed_at": "2026-12-19T12:05:00Z",
+    }
+    result = batch_state.record_late_events(state, "batch-1", [event])
+    assert result["changed"] is True
+    batch = state["batches"]["batch-1"]
+    assert batch["status"] == batch_state.BATCH_LANDED
+    assert batch["landing_commit"] == LANDING
+    assert batch["batch_head"] == BATCH_HEAD
+    assert batch["authority_transfer"]["batch_head"] == BATCH_HEAD
+    assert batch["late_events"] == [event]
+    revision = state["revision"]
+    repeat = batch_state.record_late_events(state, "batch-1", [event])
+    assert repeat["changed"] is False
+    assert state["revision"] == revision
+
+
+def test_late_events_require_authority_transfer_and_reject_malformed_events() -> None:
+    state = _reserved_state()
+    with pytest.raises(batch_state.BatchStateError):
+        batch_state.record_late_events(
+            state,
+            "batch-1",
+            [{"kind": "review", "source": "PR #101", "detail": "late review", "observed_at": "2026-12-19T12:05:00Z"}],
+        )
+    batch_state.record_validation_attempt(state, "batch-1", "attempt-1", outcome=batch_state.ATTEMPT_STARTED, head_sha=BATCH_HEAD)
+    batch_state.record_authority_transfer(state, "batch-1", batch_head=BATCH_HEAD, transferred_at="2026-12-19T12:00:00Z")
+    with pytest.raises(batch_state.ManifestInvalidError):
+        batch_state.record_late_events(
+            state,
+            "batch-1",
+            [{"kind": "unknown", "source": "PR #101", "detail": "x", "observed_at": "2026-12-19T12:05:00Z"}],
+        )
+    with pytest.raises(batch_state.ManifestInvalidError):
+        batch_state.record_late_events(
+            state,
+            "batch-1",
+            [{"kind": "review", "source": "PR #101", "detail": "x", "observed_at": "not-a-time"}],
+        )
+
+
+def test_malformed_authority_transfer_and_late_events_fail_closed() -> None:
+    state, _ = _ready_to_land()
+    state["batches"]["batch-1"]["authority_transfer"] = {
+        "batch_head": BATCH_HEAD,
+        "transferred_at": "2026-12-19T12:00:00Z",
+        "sources": [{"number": 101, "head_sha": S2}, {"number": 102, "head_sha": S1}],
+    }
+    with pytest.raises(batch_state.ManifestInvalidError):
+        batch_state.validate_manifest(state)
+    state["batches"]["batch-1"]["authority_transfer"] = {
+        "batch_head": BATCH_HEAD,
+        "transferred_at": "2026-12-19T12:00:00Z",
+        "sources": [{"number": 101, "head_sha": S1}, {"number": 102, "head_sha": S2}],
+    }
+    state["batches"]["batch-1"]["late_events"] = [{"kind": "review", "source": "PR #101", "detail": "x", "observed_at": "2026-12-19T12:05:00Z"}]
+    batch_state.validate_manifest(state)
+    state["batches"]["batch-1"]["late_events"] = [{"kind": "review", "source": "PR #101", "detail": "x", "observed_at": "not-a-time"}]
+    with pytest.raises(batch_state.ManifestInvalidError):
+        batch_state.validate_manifest(state)
+
+
 # --- crash recovery / restart ----------------------------------------------
 
 

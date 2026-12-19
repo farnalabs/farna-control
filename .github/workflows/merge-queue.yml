@@ -6,19 +6,28 @@ name: "Merge: Queue"
 # and squash-merges the PRs only when `origin/main^{tree}` is byte-for-byte the
 # validated tree.
 #
-# The train validates exactly the commits it merges (FAR-3032):
+# The train validates exactly the commits it merges (FAR-3032, FAR-3472):
 #   * the build records each accepted PR's VALIDATED HEAD SHA in train-state and
 #     refuses a PR whose head moved between admission and composition;
-#   * the merge job re-reads each PR's head and refuses to merge a PR whose head
-#     differs from that recorded validated head;
+#   * before promotion, every source PR is re-checked (approved, open, head
+#     unchanged at the pinned reviewed commit, freeze open) and an explicit
+#     authority transfer is recorded in the durable batch state; after that
+#     transfer later source-branch changes are audited as late events and never
+#     veto the batch;
 #   * before any merge, a pre-merge gate recomposes the base plus the recorded
 #     validated heads and refuses to merge unless the result is byte-for-byte the
 #     validated train tree (the post-merge tree proof remains as a backstop);
-#   * the `merge-gate/verified` status is posted against the RECORDED VALIDATED
-#     commit, never a freshly resolved one.
-# The merge executes only in this workflow's `merge` job, inside the workflow
-# level `merge-queue` concurrency lock, so the base-SHA check-to-merge window is
-# closed and no second merge path exists.
+#   * the protected promotion module verifies the reserved batch PR and branch
+#     still point at the recorded combined batch head, requires a fresh
+#     independent approval binding that exact head plus both required checks
+#     (merge-gate/verified and Prove the fix marker) and a strict up-to-date
+#     main, posts `merge-gate/verified` on that exact head, and lands the batch
+#     with ONE squash merge carrying --match-head-commit so a branch push
+#     between the check and the merge is refused.
+# The promotion (and its only merge call) lives in `.github/scripts/
+# batch_promotion.py`, invoked solely by this workflow's `merge` job inside the
+# workflow-level `merge-queue` concurrency lock, so the base-SHA check-to-merge
+# window is closed and no second merge path exists.
 #
 # A nominated run (workflow_dispatch `nominated_prs` / repository_dispatch
 # `client_payload.nominated_prs`, FAR-3024) may also override the hold/hotfix
@@ -849,34 +858,37 @@ jobs:
       && needs.admit.outputs.admitted != '0'
     runs-on: ubicloud-standard-2
     timeout-minutes: 60
-    # NO job-level `concurrency:` here: this job merges to main via
-    # `gh pr merge` and runs inside the workflow-level `merge-queue` group (see
-    # the top-level `concurrency` block). Re-declaring
+    # NO job-level `concurrency:` here: this job promotes the validated batch
+    # (the single protected merge call lives in .github/scripts/
+    # batch_promotion.py, invoked by this job) and runs inside the workflow-level
+    # `merge-queue` group (see the top-level `concurrency` block). Re-declaring
     # the same group on the job would queue it behind its own run's
     # workflow-level lock and it would never start — GitHub shares one
     # concurrency namespace across workflow runs and jobs.
     #
-    # THE SINGLE LOCKED MERGE PATH (FAR-3032). This job is the ONLY place in the
-    # repository that runs `gh pr merge`, and it runs entirely inside the
-    # workflow-level `merge-queue` lock (admit -> build -> validate -> merge all
-    # hold it). That is what closes the base-SHA check-to-merge window: the
-    # "Refuse to merge a stale train" check, the freeze re-check, the pre-merge
-    # tree-equality gate and the merge itself are one uninterrupted critical
-    # section, so no other train can land a PR between the check and the merge.
-    # Do NOT add a second `gh pr merge` path (a job, a workflow or a script that
+    # THE SINGLE LOCKED MERGE PATH (FAR-3032, FAR-3472). This job is the ONLY
+    # place in the repository that lands a validated batch, and it runs entirely
+    # inside the workflow-level `merge-queue` lock (admit -> build -> validate ->
+    # merge all hold it). That is what closes the base-SHA check-to-merge window:
+    # the "Refuse to merge a stale train" check, the freeze re-check, the
+    # pre-merge tree-equality gate, the authority transfer and the protected
+    # promotion (including its one merge call) are one uninterrupted critical
+    # section, so no other train can land a batch between the check and the
+    # merge. Do NOT add a second merge path (a job, a workflow or a script that
     # merges) and do NOT move a merge outside this lock: either would reopen the
-    # window for a stale or unvalidated tree. test_workflow_structure.py pins
-    # this (exactly one merge job, no job-level concurrency).
+    # window for a stale or unvalidated tree. test_workflow_structure.py and
+    # test_batch_promotion_contract.py pin this (exactly one merge job and
+    # landing path, no job-level concurrency).
     permissions:
       contents: write
       pull-requests: write
       actions: write
       issues: write
-      # Posts the `merge-gate/verified` commit status on each merged PR's head
-      # (POST /repos/{owner}/{repo}/statuses/{sha}). This is the workflow's only
-      # merge-to-main path, so the status is the repository-wide landing gate.
-      # Kept job-scoped so the non-merging train jobs (admit/build/validate) do
-      # not inherit it.
+      # Posts the `merge-gate/verified` commit status on the exact batch head
+      # (POST /repos/{owner}/{repo}/statuses/{sha}) from the protected promotion
+      # module. This is the workflow's only merge-to-main path, so the status is
+      # the repository-wide landing gate. Kept job-scoped so the non-merging
+      # train jobs (admit/build/validate) do not inherit it.
       statuses: write
     steps:
       - name: Checkout repository
@@ -1954,8 +1966,13 @@ jobs:
           echo "::error::Pre-merge tree equality FAILED - the composed tree is not the validated train tree. Refusing to merge (fail CLOSED); all admitted PRs stay open."
           exit 1
 
-      - name: Merge source PRs via gh pr merge
-        id: ghmerge
+      # FAR-3472: before authorisation, re-check every source PR's eligibility
+      # (approved, head unchanged at the pinned reviewed commit, open, freeze
+      # state) and record the explicit authority transfer in durable batch state.
+      # After this transfer the batch alone is the delivery decision; later
+      # source-branch changes are audited as late events and never veto it.
+      - name: Record authority transfer for the validated batch
+        id: batch_transfer
         if: >-
           success() && needs.build.result == 'success' && needs.validate.result == 'success'
           && steps.stale_train.outputs.stale != 'true'
@@ -1963,12 +1980,44 @@ jobs:
           && steps.tree_gate.outputs.equal == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
-          # Workflows-capable credential, selected per-PR (GITHUB_TOKEN has no
-          # `workflows` permission and GitHub refuses it on any PR touching a
-          # workflow file).
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 .github/scripts/batch_promotion.py transfer \
+            --state /tmp/batch_state.json \
+            --ref-file /tmp/batch_state.ref \
+            --repo-root . \
+            --remote origin \
+            --state-branch merge-train-state \
+            --batch-id "$MERGE_BATCH_ID" \
+            --repo "${{ github.repository }}" \
+            --github-output "$GITHUB_OUTPUT"
+
+      # THE SINGLE LANDING PATH (FAR-3472, ADR 074). The reserved batch PR is
+      # promoted through .github/scripts/batch_promotion.py: fresh independent
+      # approval binding the exact combined batch head, both required checks
+      # (merge-gate/verified on that head and Prove the fix marker), strict
+      # up-to-date main, mergeability/conflict handling, and one protected
+      # squash merge carrying --match-head-commit so a branch push between the
+      # check and the merge is refused. Unknown or uncertain state fails closed.
+      # No other workflow or script merges a batch PR; ordinary PR paths are
+      # unchanged.
+      - name: Promote the validated batch via protected batch promotion
+        id: ghmerge
+        if: >-
+          success() && needs.build.result == 'success' && needs.validate.result == 'success'
+          && steps.stale_train.outputs.stale != 'true'
+          && steps.toctou.outputs.aborted != 'true'
+          && steps.tree_gate.outputs.equal == 'true'
+          && steps.batch_transfer.outputs.authority_transfer == 'present'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          # Workflows-capable credential for merging a batch whose tree changes
+          # .github/workflows/* (GITHUB_TOKEN has no `workflows` permission).
           WORKFLOW_PAT: ${{ secrets.FARNA_CONTROL_REVIEWBOT_TOKEN }}
         shell: bash
         run: |
+          set -euo pipefail
           # Build+validate succeeded, so a non-empty train-state is expected. If
           # it is missing (a failed artifact download) or records no merged PRs,
           # merging nothing and staying green would be a silent no-op: fail the
@@ -1983,238 +2032,15 @@ jobs:
             echo "::error::train-state records no merged PRs but build+validate succeeded - nothing to merge (fail CLOSED)."
             exit 1
           fi
-          echo "Merging train PRs (oldest first):"
-          echo "$PR_NUMS"
-          GH_MERGED=""
-          FAILED=""
-          SKIPPED=""
-          for NUM in $PR_NUMS; do
-            echo "  Merging PR #$NUM..."
-            # Re-verify review decision immediately before merge (TOCTOU, PR #535).
-            REVIEW_DECISION=$(gh pr view "$NUM" --json reviewDecision --jq '.reviewDecision' 2>/dev/null || echo "unknown")
-            if [ "$REVIEW_DECISION" != "APPROVED" ]; then
-              echo "  PR #$NUM reviewDecision is '$REVIEW_DECISION' -- skipping merge (stays open)"
-              # Validated, but the approval changed before the merge. Comment and
-              # leave it OPEN WITHOUT the hold label: it is not at fault, and the
-              # next run re-validates it.
-              if gh pr comment "$NUM" --body "The merge train validated this PR, but its review decision was no longer APPROVED at merge time, so it was left open without a hold label. The next run will re-validate it." > /dev/null 2>&1; then
-                echo "  PR #$NUM: posted the approval-changed notice."
-              else
-                echo "::warning::PR #$NUM: could not post the approval-changed notice."
-              fi
-              SKIPPED="$SKIPPED $NUM"
-              continue
-            fi
-            # Same-repo author gate re-verify (FAR-264, defense in depth).
-            AUTHOR_FILE=$(mktemp)
-            if gh api "repos/${{ github.repository }}/pulls/$NUM" > "$AUTHOR_FILE" 2>/dev/null; then
-              AUTHOR_OUT=$(python3 .github/scripts/same-repo-author-guard.py "$AUTHOR_FILE" "${{ github.repository }}" 2>/dev/null) || true
-            else
-              AUTHOR_OUT=""
-            fi
-            rm -f "$AUTHOR_FILE"
-            if [ "${AUTHOR_OUT%%|*}" != "ok" ]; then
-              echo "  PR #$NUM same-repo author gate: ${AUTHOR_OUT#*|} -- skipping merge (fail closed)"
-              if gh pr comment "$NUM" --body "The merge train validated this PR, but its same-repo author guard failed at merge time, so it was left open without a hold label (fail closed)." > /dev/null 2>&1; then
-                echo "  PR #$NUM: posted the author-guard notice."
-              else
-                echo "::warning::PR #$NUM: could not post the author-guard notice."
-              fi
-              SKIPPED="$SKIPPED $NUM"
-              continue
-            fi
-            # HEAD PIN (FAR-3032): the train validated exactly one commit per PR
-            # and must merge exactly that commit. Re-read the PR's head and refuse
-            # THIS PR (comment, leave open) when it no longer equals the head the
-            # train recorded at build time - a moved head is a different, and
-            # therefore unvalidated (and possibly unapproved) commit.
-            VALIDATED_HEAD=$(jq -r --arg n "$NUM" '.validated_heads[$n] // ""' /tmp/train_state.json 2>/dev/null || echo "")
-            if [ -z "$VALIDATED_HEAD" ]; then
-              echo "::error::PR #$NUM has no recorded validated head in train-state -- skipping merge (fail closed)"
-              if gh pr comment "$NUM" --body "The merge train validated this PR, but train-state recorded no validated head SHA for it, so it was left open without a hold label (fail closed). The next run re-validates it." > /dev/null 2>&1; then
-                echo "  PR #$NUM: posted the missing-head-pin notice."
-              else
-                echo "::warning::PR #$NUM: could not post the missing-head-pin notice."
-              fi
-              SKIPPED="$SKIPPED $NUM"
-              continue
-            fi
-            # Approval guard (FAR-455): the PR must carry an APPROVED review. A
-            # fix pushed after approval does NOT clear it; the review-decision
-            # re-check above is what catches a later CHANGES_REQUESTED.
-            HEAD_OID=$(gh pr view "$NUM" --json headRefOid --jq '.headRefOid' 2>/dev/null || echo "")
-            if [ -z "$HEAD_OID" ]; then
-              echo "  PR #$NUM could not resolve head oid -- skipping merge (fail closed)"
-              if gh pr comment "$NUM" --body "The merge train validated this PR, but its head SHA could not be resolved at merge time, so it was left open without a hold label (fail closed)." > /dev/null 2>&1; then
-                echo "  PR #$NUM: posted the head-SHA notice."
-              else
-                echo "::warning::PR #$NUM: could not post the head-SHA notice."
-              fi
-              SKIPPED="$SKIPPED $NUM"
-              continue
-            fi
-            if [ "$HEAD_OID" != "$VALIDATED_HEAD" ]; then
-              echo "::warning::PR #$NUM head moved since the train validated it (validated $VALIDATED_HEAD, now $HEAD_OID) -- skipping merge (stays open)"
-              if gh pr comment "$NUM" --body "The merge train validated head \`$VALIDATED_HEAD\`, but the PR head is now \`$HEAD_OID\`, so this PR was left open without a hold label (a moved head is a different, unvalidated commit). The next run re-validates the new head." > /dev/null 2>&1; then
-                echo "  PR #$NUM: posted the moved-head notice."
-              else
-                echo "::warning::PR #$NUM: could not post the moved-head notice."
-              fi
-              SKIPPED="$SKIPPED $NUM"
-              continue
-            fi
-            REVIEWS_FILE=$(mktemp)
-            COMMITS_FILE=$(mktemp)
-            gh api --paginate "repos/${{ github.repository }}/pulls/$NUM/reviews?per_page=100" > "$REVIEWS_FILE" 2>/dev/null || true
-            gh api --paginate "repos/${{ github.repository }}/pulls/$NUM/commits?per_page=100" > "$COMMITS_FILE" 2>/dev/null || true
-            GUARD_OUT=$(python3 .github/scripts/merge-queue-approve-guard.py "$REVIEWS_FILE" "$COMMITS_FILE" "$VALIDATED_HEAD" 2>/dev/null) || true
-            rm -f "$REVIEWS_FILE" "$COMMITS_FILE"
-            if [ -z "$GUARD_OUT" ]; then
-              GUARD_OUT="stale|guard script produced no output - fail closed"
-            fi
-            if [ "${GUARD_OUT%%|*}" != "ok" ]; then
-              echo "::warning::PR #$NUM did NOT land on main - SHA-pin guard: ${GUARD_OUT#*|} -- skipping merge (fail closed)"
-              if gh pr comment "$NUM" --body "The merge train validated this PR, but its approval no longer covered the current head at merge time (SHA-pin guard: ${GUARD_OUT#*|}), so it was left open without a hold label. The next run re-validates it." > /dev/null 2>&1; then
-                echo "  PR #$NUM: posted the stale-approval notice."
-              else
-                echo "::warning::PR #$NUM: could not post the stale-approval notice."
-              fi
-              SKIPPED="$SKIPPED $NUM"
-              continue
-            fi
-            # Workflow-scoped merge credential per PR (Wall A / Wall B).
-            MERGE_TOKEN="$GH_TOKEN"
-            WF_COUNT=$(gh api "repos/${{ github.repository }}/pulls/$NUM/files?per_page=100" \
-              --jq '[.[].filename | select(startswith(".github/workflows/"))] | length' 2>/dev/null || echo "")
-            case "$WF_COUNT" in
-              0|"") ;;
-              *[!0-9]*) echo "  PR #$NUM: could not determine workflow-file status - merging with github.token" ;;
-              *)
-                if [ -z "$WORKFLOW_PAT" ]; then
-                  echo "::error::PR #$NUM modifies .github/workflows/* but FARNA_CONTROL_REVIEWBOT_TOKEN is empty."
-                  FAILED="$FAILED $NUM"
-                  continue
-                fi
-                MERGE_TOKEN="$WORKFLOW_PAT"
-                echo "  PR #$NUM modifies .github/workflows/* - merging with the workflow-scoped PAT" ;;
-            esac
-
-            # --- Landing gate: post the train's verdict on the PR head --------
-            # The train's landing contract: `merge-gate/verified`
-            # is a REQUIRED status check on main, so the merge train is a landing
-            # path only when it certifies the PR here. Posted ONLY after this
-            # step's `if:` has proven build+validate succeeded, after the
-            # review-decision re-check, the same-repo author gate, the head-pin
-            # and the approval guard, and immediately before the merge. Pinned to
-            # $VALIDATED_HEAD - the RECORDED VALIDATED commit, which the checks
-            # above have just proven is still the PR's head - never to a freshly
-            # resolved value, to main or to a merge commit (FAR-3032). Fail
-            # CLOSED: if the status cannot be posted, do not merge.
-            if ! GH_TOKEN="${{ github.token }}" gh api \
-              --method POST "repos/${{ github.repository }}/statuses/${VALIDATED_HEAD}" \
-              -f state=success \
-              -f context=merge-gate/verified \
-              -f description="Merge queue verified PR #${NUM}" > /dev/null; then
-              echo "::error::PR #${NUM}: failed to post the required merge-gate/verified status on validated head ${VALIDATED_HEAD} - refusing to merge (the status is the gate; fail closed)."
-              exit 1
-            fi
-            echo "  PR #${NUM}: posted merge-gate/verified on ${VALIDATED_HEAD}"
-
-            # GitHub recomputes a PR's mergeability asynchronously, so a status
-            # posted immediately before the merge can be invisible to the very
-            # next call: `gh pr merge` then fails with "the base branch policy
-            # prohibits the merge" for a PR that is in fact mergeable (observed
-            # on #3732, which merged unchanged on the next cycle). Poll briefly
-            # for a mergeable state to absorb that lag. The poll is bounded and
-            # advisory only - the merge remains the authority, so a timeout
-            # still attempts the merge and never skips it.
-            MERGE_STATE=""
-            for ATTEMPT in 1 2 3 4 5 6; do
-              MERGE_STATE=$(gh pr view "$NUM" --json mergeStateStatus --jq '.mergeStateStatus' 2>/dev/null || echo "")
-              case "$MERGE_STATE" in
-                CLEAN|HAS_HOOKS|UNSTABLE) break ;;
-                *) ;;
-              esac
-              if [ "$ATTEMPT" -lt 6 ]; then
-                sleep 5
-              fi
-            done
-            case "$MERGE_STATE" in
-              CLEAN|HAS_HOOKS|UNSTABLE)
-                echo "  PR #${NUM}: mergeStateStatus $MERGE_STATE - proceeding to merge" ;;
-              *)
-                echo "::warning::PR #${NUM}: mergeStateStatus is '${MERGE_STATE:-unknown}' after waiting up to ~25s for GitHub to recompute mergeability - attempting the merge anyway (the merge itself is the authority)." ;;
-            esac
-
-            # Even after the mergeStateStatus poll returns CLEAN, GitHub's
-            # asynchronous mergeability recompute can still reject the very next
-            # `gh pr merge` with "the base branch policy prohibits the merge"
-            # (observed 2026-12-15 on PR #4368 immediately after the status post),
-            # leaving a validated PR open. Retry ONLY that transient refusal,
-            # bounded, with the SAME squash method and SAME MERGE_TOKEN - never
-            # `--admin` and never a bypass. A non-transient refusal fails closed
-            # on its first attempt rather than being retried. A merge is recorded
-            # once, only after the attempt succeeds.
-            MERGE_OUT_FILE=$(mktemp)
-            MERGE_ATTEMPTS=5
-            MERGE_ATTEMPT=0
-            MERGE_OK=false
-            while [ "$MERGE_ATTEMPT" -lt "$MERGE_ATTEMPTS" ]; do
-              MERGE_ATTEMPT=$((MERGE_ATTEMPT + 1))
-              if GH_TOKEN="$MERGE_TOKEN" gh pr merge --squash "$NUM" > "$MERGE_OUT_FILE" 2>&1; then
-                MERGE_OK=true
-                echo "    PR #$NUM merged on attempt ${MERGE_ATTEMPT}/${MERGE_ATTEMPTS} --"
-                break
-              fi
-              echo "    PR #$NUM merge attempt ${MERGE_ATTEMPT}/${MERGE_ATTEMPTS} failed:"
-              sed 's/^/      /' "$MERGE_OUT_FILE"
-              if grep -Eqi 'base branch policy prohibits the merge|not mergeable' "$MERGE_OUT_FILE"; then
-                if [ "$MERGE_ATTEMPT" -lt "$MERGE_ATTEMPTS" ]; then
-                  echo "    PR #$NUM transient not-mergeable refusal immediately after status post - retrying in 5s"
-                  sleep 5
-                fi
-              else
-                echo "    PR #$NUM non-transient merge refusal - not retrying"
-                break
-              fi
-            done
-            if [ "$MERGE_OK" = "true" ]; then
-              GH_MERGED="$GH_MERGED $NUM"
-              # Delete the source branch after a successful merge (best-effort;
-              # never main; never a fork branch; never a branch that is the base
-              # of an open stacked PR - FAR-917).
-              HEAD_REF=$(gh pr view "$NUM" --json headRefName --jq '.headRefName' 2>/dev/null || echo "")
-              HEAD_REPO=$(gh pr view "$NUM" --json headRepositoryOwner --jq '.headRepositoryOwner.login' 2>/dev/null || echo "")
-              if [ -n "$HEAD_REF" ] && [ "$HEAD_REF" != "main" ] && [ "$HEAD_REPO" = "${{ github.repository_owner }}" ]; then
-                CHILD_PRS=$(gh pr list --state open --json number,baseRefName \
-                  --jq "[.[] | select(.baseRefName == \"$HEAD_REF\")] | length" 2>/dev/null) || CHILD_PRS=""
-                case "$CHILD_PRS" in
-                  '' ) echo "::warning::FAR-917: could not determine open child PRs for $HEAD_REF - keeping branch (fail safe)" ;;
-                  0 ) gh api -X DELETE "repos/${{ github.repository }}/git/refs/heads/$HEAD_REF" 2>/dev/null && echo "    Deleted source branch $HEAD_REF for PR #$NUM" || echo "    Could not delete branch $HEAD_REF (may already be gone)" ;;
-                  * ) echo "    FAR-917: branch $HEAD_REF is base of $CHILD_PRS open PR(s) -- skipping deletion" ;;
-                esac
-              fi
-            else
-              echo "    PR #$NUM failed to merge via gh after ${MERGE_ATTEMPT} attempt(s) -- leaving OPEN for the next train"
-              echo "::warning::PR #$NUM: squash-merge failed after ${MERGE_ATTEMPT} attempt(s): $(tr '\n' ' ' < "$MERGE_OUT_FILE" | cut -c1-500)"
-              FAILED="$FAILED $NUM"
-            fi
-            rm -f "$MERGE_OUT_FILE"
-          done
-          for NUM in $FAILED; do
-            RUN_URL="${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
-            echo "::warning::PR #$NUM: squash-merge attempt failed; PR stays OPEN for the next train (not closed). See run $RUN_URL."
-          done
-          for NUM in $SKIPPED; do
-            echo "::warning::PR #$NUM: validated but SKIPPED at merge time (review/approval gate changed); it stays OPEN with no hold label for the next run. See run ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}."
-          done
-          GH_MERGED=$(echo "$GH_MERGED" | xargs)
-          echo "$GH_MERGED" > /tmp/gh_merged_prs.txt
-          {
-            echo "gh_merged_pr_nums=$GH_MERGED"
-            echo "failed_gh_merge=$(echo "$FAILED" | xargs)"
-            echo "skipped_gh_merge=$(echo "$SKIPPED" | xargs)"
-          } >> "$GITHUB_OUTPUT"
+          python3 .github/scripts/batch_promotion.py promote \
+            --state /tmp/batch_state.json \
+            --ref-file /tmp/batch_state.ref \
+            --repo-root . \
+            --remote origin \
+            --state-branch merge-train-state \
+            --batch-id "$MERGE_BATCH_ID" \
+            --repo "${{ github.repository }}" \
+            --github-output "$GITHUB_OUTPUT"
 
       - name: Verify the landed tree matches the validated train tree
         id: tree_proof
@@ -2401,7 +2227,7 @@ jobs:
               echo "PR #$NUM has no FAR-xxx ticket in title - skipping Linear close"
               continue
             fi
-            PARTIAL=$(echo "$TITLE" | grep -qi '\[partial\]' && echo "yes" || echo "no")
+            PARTIAL=$(grep -qi '\[partial\]' <<< "$TITLE" && echo "yes" || echo "no")
             for TICKET in $TICKETS; do
               if [ "$PARTIAL" = "yes" ]; then
                 echo "PR #$NUM title carries [partial] - commenting on $TICKET instead of closing"
@@ -2469,7 +2295,7 @@ jobs:
           for NUM in $CANDIDATES; do
             TITLE=$(gh pr view "$NUM" --json title --jq '.title' 2>/dev/null || echo "")
             BODY=$(gh pr view "$NUM" --json body --jq '.body // ""' 2>/dev/null || echo "")
-            PARTIAL=$(echo "$TITLE" | grep -qi '\[partial\]' && echo "yes" || echo "no")
+            PARTIAL=$(grep -qi '\[partial\]' <<< "$TITLE" && echo "yes" || echo "no")
             ISSUES=$(echo "$TITLE"$'\n'"$BODY" \
               | awk '
                   {

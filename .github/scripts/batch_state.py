@@ -22,10 +22,11 @@ The manifest is strict JSON:
 A batch record holds the base main SHA, 1..8 admitted source revisions pinned
 to their reviewed commit SHAs (``head_sha``), each source's squash commit, the
 combined batch head, bounded validation attempts, the repair commit, the
-approval binding the exact combined batch head and the final landing commit.
-Transitions are idempotent and confined to one locked writer transaction; a
-missing, malformed, partial or internally inconsistent manifest is rejected
-(fail closed) rather than interpreted.
+approval binding the exact combined batch head, the explicit authority transfer
+binding that head and the pinned source revisions, late-event audit records and
+the final landing commit. Transitions are idempotent and confined to one locked
+writer transaction; a missing, malformed, partial or internally inconsistent
+manifest is rejected (fail closed) rather than interpreted.
 
 In CI the manifest lives on a dedicated state branch, updated under the
 workflow-level ``merge-queue`` concurrency lock with a force-with-lease
@@ -70,6 +71,7 @@ import subprocess
 import sys
 import tempfile
 from collections.abc import Callable, Iterable, Mapping, Sequence
+from datetime import datetime
 from pathlib import Path
 from typing import Any, Self, cast
 
@@ -84,6 +86,9 @@ MAX_REASON_LENGTH = 500
 MAX_APPROVER_LENGTH = 128
 MAX_ATTEMPT_KEY_LENGTH = 128
 MAX_BATCH_ID_LENGTH = 128
+MAX_LATE_EVENTS = 128
+MAX_EVENT_FIELD_LENGTH = 500
+MAX_TIMESTAMP_LENGTH = 64
 GIT_TIMEOUT_SECONDS = 120
 STATE_BRANCH_FILE = "batch_state.json"
 
@@ -148,6 +153,14 @@ BATCH_KEYS = frozenset(
         "reason",
     }
 )
+#: Additive optional batch fields (FAR-3472). A manifest written before the
+#: authority-transfer/late-event schema existed validates without them and they
+#: are materialised when their transitions run.
+BATCH_OPTIONAL_KEYS = frozenset({"authority_transfer", "late_events"})
+AUTHORITY_TRANSFER_KEYS = frozenset({"batch_head", "transferred_at", "sources"})
+TRANSFER_SOURCE_KEYS = frozenset({"number", "head_sha"})
+LATE_EVENT_KEYS = frozenset({"kind", "source", "detail", "observed_at"})
+LATE_EVENT_KINDS = frozenset({"review", "closure", "freeze", "source_change"})
 SOURCE_KEYS = frozenset({"number", "head_sha", "squash_commit", "state"})
 ATTEMPT_KEYS = frozenset({"attempt_key", "head_sha", "outcome"})
 APPROVAL_KEYS = frozenset({"batch_head", "approver"})
@@ -177,17 +190,36 @@ def _require_dict(value: object, field: str) -> dict[str, Any]:
     return value
 
 
-def _require_exact_keys(obj: Mapping[str, object], expected: frozenset[str], field: str) -> None:
+def _require_exact_keys(
+    obj: Mapping[str, object],
+    expected: frozenset[str],
+    field: str,
+    *,
+    optional: frozenset[str] = frozenset(),
+) -> None:
     actual = set(obj.keys())
-    if actual != expected:
+    allowed = expected | optional
+    if actual < expected or actual > allowed:
         missing = sorted(expected - actual)
-        extra = sorted(actual - expected)
+        extra = sorted(actual - allowed)
         parts: list[str] = []
         if missing:
             parts.append(f"missing {missing}")
         if extra:
             parts.append(f"unknown {extra}")
         raise ManifestInvalidError(f"{field} has invalid keys ({'; '.join(parts)})")
+
+
+def _parse_iso_timestamp(value: object, field: str) -> datetime:
+    text = _require_str(value, field, max_length=MAX_TIMESTAMP_LENGTH)
+    normalised = f"{text[:-1]}+00:00" if text.endswith("Z") else text
+    try:
+        parsed = datetime.fromisoformat(normalised)
+    except ValueError as exc:
+        raise ManifestInvalidError(f"{field} is not an ISO-8601 timestamp: {value!r}") from exc
+    if parsed.tzinfo is None:
+        raise ManifestInvalidError(f"{field} must include a timezone offset")
+    return parsed
 
 
 def _require_str(value: object, field: str, *, max_length: int, allow_empty: bool = False) -> str:
@@ -351,10 +383,56 @@ def _validate_approval(value: object, field: str) -> dict[str, Any]:
     return {"batch_head": batch_head, "approver": approver}
 
 
+def _validate_authority_transfer(
+    value: object,
+    field: str,
+    *,
+    batch_head: str | None,
+    batch_sources: Sequence[Mapping[str, Any]],
+) -> dict[str, Any]:
+    transfer = _require_dict(value, field)
+    _require_exact_keys(transfer, AUTHORITY_TRANSFER_KEYS, field)
+    transfer_head = _require_sha(transfer["batch_head"], f"{field}.batch_head")
+    if batch_head is None or transfer_head != batch_head:
+        raise ManifestInvalidError(f"{field}.batch_head must bind the exact recorded batch_head")
+    _parse_iso_timestamp(transfer["transferred_at"], f"{field}.transferred_at")
+    sources_raw = transfer["sources"]
+    if not isinstance(sources_raw, list) or not 1 <= len(sources_raw) <= MAX_SOURCES:
+        raise ManifestInvalidError(f"{field}.sources must contain between 1 and {MAX_SOURCES} source snapshots")
+    snapshots: list[dict[str, Any]] = []
+    for index, item in enumerate(sources_raw):
+        item_field = f"{field}.sources[{index}]"
+        source = _require_dict(item, item_field)
+        _require_exact_keys(source, TRANSFER_SOURCE_KEYS, item_field)
+        snapshots.append(
+            {
+                "number": _validate_pr_number(source["number"], f"{item_field}.number"),
+                "head_sha": _require_sha(source["head_sha"], f"{item_field}.head_sha"),
+            }
+        )
+    expected = [{"number": source["number"], "head_sha": source["head_sha"]} for source in batch_sources]
+    if snapshots != expected:
+        raise ManifestInvalidError(f"{field}.sources must match the reserved batch source revisions in order")
+    return {"batch_head": transfer_head, "transferred_at": transfer["transferred_at"], "sources": snapshots}
+
+
+def _validate_late_event(value: object, field: str) -> dict[str, str]:
+    event = _require_dict(value, field)
+    _require_exact_keys(event, LATE_EVENT_KEYS, field)
+    kind = event["kind"]
+    if not isinstance(kind, str) or kind not in LATE_EVENT_KINDS:
+        raise ManifestInvalidError(f"{field}.kind is not a recognised late-event kind: {kind!r}")
+    source = _require_str(event["source"], f"{field}.source", max_length=MAX_EVENT_FIELD_LENGTH)
+    detail = _require_str(event["detail"], f"{field}.detail", max_length=MAX_EVENT_FIELD_LENGTH)
+    observed_at = _require_str(event["observed_at"], f"{field}.observed_at", max_length=MAX_TIMESTAMP_LENGTH)
+    _parse_iso_timestamp(observed_at, f"{field}.observed_at")
+    return {"kind": kind, "source": source, "detail": detail, "observed_at": observed_at}
+
+
 def _validate_batch(batch_id_key: str, input_value: object) -> dict[str, Any]:
     field = f"batches[{batch_id_key!r}]"
     batch = _require_dict(input_value, field)
-    _require_exact_keys(batch, BATCH_KEYS, field)
+    _require_exact_keys(batch, BATCH_KEYS, field, optional=BATCH_OPTIONAL_KEYS)
     batch_id = _validate_batch_id(batch["batch_id"], f"{field}.batch_id")
     if batch_id != batch_id_key:
         raise ManifestInvalidError(f"{field}.batch_id {batch_id!r} does not match its map key {batch_id_key!r}")
@@ -389,6 +467,24 @@ def _validate_batch(batch_id_key: str, input_value: object) -> dict[str, Any]:
     if approval is not None and (batch_head is None or approval["batch_head"] != batch_head):
         raise ManifestInvalidError(f"{field}.approval must bind the exact recorded batch_head")
 
+    authority_transfer_raw = batch.get("authority_transfer")
+    authority_transfer = (
+        None
+        if authority_transfer_raw is None
+        else _validate_authority_transfer(
+            authority_transfer_raw,
+            f"{field}.authority_transfer",
+            batch_head=batch_head,
+            batch_sources=sources,
+        )
+    )
+    late_events_raw = batch.get("late_events", [])
+    if not isinstance(late_events_raw, list) or len(late_events_raw) > MAX_LATE_EVENTS:
+        raise ManifestInvalidError(f"{field}.late_events must be a list of at most {MAX_LATE_EVENTS} events")
+    late_events = [_validate_late_event(item, f"{field}.late_events[{index}]") for index, item in enumerate(late_events_raw)]
+    if late_events and authority_transfer is None:
+        raise ManifestInvalidError(f"{field}.late_events require a recorded authority_transfer")
+
     source_states = {source["state"] for source in sources}
     if status == BATCH_LANDED:
         if landing_commit is None:
@@ -420,6 +516,8 @@ def _validate_batch(batch_id_key: str, input_value: object) -> dict[str, Any]:
         "approval": approval,
         "landing_commit": landing_commit,
         "reason": reason,
+        "authority_transfer": authority_transfer,
+        "late_events": late_events,
     }
 
 
@@ -775,6 +873,8 @@ def _reserve_impl(working: dict[str, Any], batch_id: str, base_sha: str, sources
         "approval": None,
         "landing_commit": None,
         "reason": "",
+        "authority_transfer": None,
+        "late_events": [],
     }
     working["batches"][batch_id] = batch
     return {"changed": True, "batch_id": batch_id, "reserved_count": len(sources), "status": BATCH_ACTIVE}
@@ -884,6 +984,8 @@ def _record_repair_impl(working: dict[str, Any], batch_id: str, repair_commit: s
     batch = _get_batch(working, batch_id)
     if batch["status"] != BATCH_ACTIVE:
         raise BatchStateError(f"cannot record a repair for batch {batch_id!r} in status {batch['status']!r}")
+    if batch.get("authority_transfer") is not None:
+        raise BatchStateError(f"cannot repair batch {batch_id!r}: authority has already transferred to the batch")
     repair_commit = _require_sha(repair_commit, "repair_commit")
     batch_head = _require_sha(batch_head, "batch_head")
     if batch["repair_commit"] is not None:
@@ -933,6 +1035,61 @@ def _record_approval_impl(working: dict[str, Any], batch_id: str, batch_head: st
 def record_approval(state: dict[str, Any], batch_id: str, *, batch_head: str, approver: str) -> dict[str, Any]:
     """Record an approval binding the exact combined batch head (idempotent)."""
     return _apply_transition(state, lambda working: _record_approval_impl(working, batch_id, batch_head, approver))
+
+
+def _record_authority_transfer_impl(working: dict[str, Any], batch_id: str, batch_head: str, transferred_at: str) -> dict[str, Any]:
+    batch = _get_batch(working, batch_id)
+    if batch["status"] != BATCH_ACTIVE:
+        raise BatchStateError(f"cannot transfer authority for batch {batch_id!r} in status {batch['status']!r}; only an active batch can transfer")
+    batch_head = _require_sha(batch_head, "batch_head")
+    recorded_head = batch["batch_head"]
+    if recorded_head is None:
+        raise BatchStateError(f"batch {batch_id!r} has no recorded combined batch head; authority cannot transfer")
+    if recorded_head != batch_head:
+        raise BatchStateError(f"authority transfer head {batch_head} does not match the recorded combined batch head {recorded_head}")
+    _parse_iso_timestamp(transferred_at, "transferred_at")
+    snapshots = [{"number": source["number"], "head_sha": source["head_sha"]} for source in batch["sources"]]
+    existing = batch.get("authority_transfer")
+    if existing is not None:
+        if existing["batch_head"] == batch_head and existing["sources"] == snapshots:
+            return {"changed": False, "batch_id": batch_id, "authority_transfer": existing}
+        raise BatchStateError(f"batch {batch_id!r} already carries a different authority transfer; refusing to rewrite it")
+    batch["authority_transfer"] = {
+        "batch_head": batch_head,
+        "transferred_at": transferred_at,
+        "sources": snapshots,
+    }
+    return {"changed": True, "batch_id": batch_id, "authority_transfer": batch["authority_transfer"]}
+
+
+def record_authority_transfer(state: dict[str, Any], batch_id: str, *, batch_head: str, transferred_at: str) -> dict[str, Any]:
+    """Record the explicit authority transfer binding the batch head and pinned sources (idempotent)."""
+    return _apply_transition(state, lambda working: _record_authority_transfer_impl(working, batch_id, batch_head, transferred_at))
+
+
+def _record_late_events_impl(working: dict[str, Any], batch_id: str, events: Sequence[object]) -> dict[str, Any]:
+    batch = _get_batch(working, batch_id)
+    if batch.get("authority_transfer") is None:
+        raise BatchStateError(f"cannot record late events for batch {batch_id!r} before its authority transfer")
+    if not isinstance(events, Sequence) or isinstance(events, (str, bytes)):
+        raise ManifestInvalidError("late events must be a sequence")
+    validated = [_validate_late_event(item, f"late_events[{index}]") for index, item in enumerate(events)]
+    existing = batch.setdefault("late_events", [])
+    if not isinstance(existing, list):
+        raise ManifestInvalidError(f"batch {batch_id!r} late_events is malformed")
+    added = 0
+    for event in validated:
+        if event not in existing:
+            existing.append(event)
+            added += 1
+    if len(existing) > MAX_LATE_EVENTS:
+        raise BatchStateError(f"batch {batch_id!r} has more than the maximum {MAX_LATE_EVENTS} late events")
+    return {"changed": added > 0, "batch_id": batch_id, "recorded": len(existing), "added": added}
+
+
+def record_late_events(state: dict[str, Any], batch_id: str, events: Sequence[object]) -> dict[str, Any]:
+    """Append idempotent late-event audit records after authority transfer (never alters landing)."""
+    return _apply_transition(state, lambda working: _record_late_events_impl(working, batch_id, events))
 
 
 def _record_landing_impl(working: dict[str, Any], batch_id: str, landing_commit: str, approver: str | None) -> dict[str, Any]:
