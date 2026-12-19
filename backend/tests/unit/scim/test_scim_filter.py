@@ -519,7 +519,7 @@ class TestUserFilterSemantics:
             membership = (await session.execute(select(OrgMembership).where(OrgMembership.account_id == _ALICE))).scalar_one()
             membership.scim_display_name = "Stored Alice"
         assert await _matched_emails(session, 'displayName eq "Stored Alice"') == {"alice@example.com"}
-        assert await _matched_emails(session, 'displayName eq "Alice Smith"') == set()
+        assert not await _matched_emails(session, 'displayName eq "Alice Smith"')
 
     async def test_ne_excludes_null_rows(self, session: AsyncSession) -> None:
         # accounts.email is nullable at the DB level (a service principal has no
