@@ -610,7 +610,7 @@ _NOT_VALID_RE = re.compile(r"\bNOT\s+VALID\b", re.IGNORECASE)
 _NOT_NULL_RE = re.compile(r"\bNOT\s+NULL\b", re.IGNORECASE)
 _DEFAULT_START_RE = re.compile(r"\bDEFAULT\s+", re.IGNORECASE)
 _DEFAULT_BOUNDARY_RE = re.compile(
-    r"\s+(?:NOT\s+NULL|NULL|PRIMARY\s+KEY|UNIQUE|REFERENCES)\b",
+    r"\b(?:NOT\s+NULL|NULL|PRIMARY\s+KEY|UNIQUE|REFERENCES)\b",
     re.IGNORECASE,
 )
 _UNRESOLVED_REMEDY = "express the change as a recognised additive statement, or move it into a gated migration"
