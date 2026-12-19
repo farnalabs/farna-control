@@ -15,6 +15,8 @@ from datetime import UTC, datetime
 from typing import Any
 
 from sqlalchemy import func, select
+from sqlalchemy.dialects.postgresql import insert as pg_insert
+from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.exc import IntegrityError, ProgrammingError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
@@ -136,12 +138,13 @@ async def append_audit_event(
 ) -> AuditEvent:
     """Append a new event to the audit chain, computing the previous hash.
 
-    Uses SELECT ... FOR UPDATE on the chain head to prevent forks from
-    concurrent appends within the same organisation.
+    Ensures the per-org chain head row exists with an atomic INSERT ...
+    ON CONFLICT DO NOTHING (so concurrent first appends cannot race the
+    unique head insert), then locks it with SELECT ... FOR UPDATE to prevent
+    forks from concurrent appends within the same organisation.
 
-    Retries up to APPEND_MAX_RETRIES times if a concurrent transaction creates
-    the chain head between our lock check and our insert (race on the first
-    event for an org), with exponential backoff between attempts.
+    Retries up to APPEND_MAX_RETRIES times on an IntegrityError, with
+    exponential backoff between attempts.
     """
     resolved_payload = payload_json or {}
     for attempt in range(APPEND_MAX_RETRIES):
@@ -222,12 +225,13 @@ async def _append_audit_event_attempt(
 ) -> AuditEvent:
     """Perform a single attempt to append an audit event inside a nested savepoint.
 
-    Raises IntegrityError (propagated to the caller for retry) when a concurrent
-    transaction created the chain head between the lock and the insert.
+    Raises IntegrityError (propagated to the caller for retry) for any
+    retryable integrity conflict during the attempt.
     """
     async with session.begin_nested():
+        await _ensure_chain_head(session, org_id)
         head = await _get_chain_head_locked(session, org_id)
-        prev_hash = head.last_event_hash if head else None
+        prev_hash = (head.last_event_hash or None) if head else None
 
         event = AuditEvent(
             organisation_id=org_id,
@@ -329,6 +333,53 @@ async def append_audit_event_isolated(
                 "event_type": event_type,
             },
         )
+
+
+async def _dialect_insert(session: AsyncSession) -> Any:
+    """Dialect-appropriate ``INSERT`` factory with ``ON CONFLICT`` support.
+
+    Postgres is production; SQLite keeps head creation exercisable from the
+    SQLite-backed unit suite. Any other backend is refused rather than
+    silently taking a dialect-specific path.
+    """
+    bind: Any = session.get_bind()
+    if asyncio.iscoroutine(bind):
+        bind = await bind
+    dialect = bind.dialect.name
+    if dialect == "postgresql":
+        return pg_insert
+    if dialect == "sqlite":
+        return sqlite_insert
+    raise NotImplementedError(f"audit chain head upserts do not support the {dialect!r} backend")
+
+
+async def _ensure_chain_head(session: AsyncSession, org_id: uuid.UUID) -> None:
+    """Atomically ensure the per-org chain head row exists.
+
+    Concurrent first appends race to create the single per-org head row; a
+    plain INSERT raises UniqueViolationError. ``ON CONFLICT DO NOTHING``
+    absorbs the race: the loser blocks on the winner's uncommitted insert and
+    then either no-ops (winner committed) or inserts its own placeholder
+    (winner rolled back). The subsequent ``SELECT ... FOR UPDATE`` serialises
+    all appends on the row and preserves chain ordering.
+
+    The placeholder has an empty hash and ``event_count=0`` and is updated by
+    the same transaction in ``_update_chain_head`` before commit, so a
+    committed placeholder is never observable.
+    """
+    insert_fn = await _dialect_insert(session)
+    stmt = (
+        insert_fn(AuditChainHead)
+        .values(
+            id=uuid.uuid4(),
+            organisation_id=org_id,
+            last_event_hash="",
+            last_event_id=None,
+            event_count=0,
+        )
+        .on_conflict_do_nothing(index_elements=["organisation_id"])
+    )
+    await session.execute(stmt)
 
 
 async def _get_chain_head_locked(session: AsyncSession, org_id: uuid.UUID) -> AuditChainHead | None:
