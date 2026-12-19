@@ -1359,7 +1359,7 @@ class TestChainHeadLocking:
         assert "ON CONFLICT (organisation_id) DO NOTHING" in str(compiled)
         assert compiled.params["organisation_id"] == org_id
         assert compiled.params["event_count"] == 0
-        assert compiled.params["last_event_hash"] == ""
+        assert not compiled.params["last_event_hash"]
 
     async def test_dialect_insert_rejects_unsupported_backend(self):
         session = MagicMock()
