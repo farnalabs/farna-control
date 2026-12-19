@@ -791,6 +791,41 @@ def _consume_verbatim_element(source: str, index: int, tag: str, output: list[st
     return close[1]
 
 
+def _skip_tag_whitespace(source: str, cursor: int, end: int) -> int:
+    """Advance *cursor* past tag whitespace, bounded by *end*."""
+    while cursor < end and source[cursor].isspace():
+        cursor += 1
+    return cursor
+
+
+def _skip_tag_value(source: str, cursor: int, end: int) -> int:
+    """Advance past a quoted or unquoted attribute value, bounded by *end*."""
+    if cursor >= end:
+        return cursor
+    if source[cursor] in "'\"":
+        quote = source[cursor]
+        cursor += 1
+        while cursor < end and source[cursor] != quote:
+            cursor += 1
+        if cursor < end:
+            cursor += 1
+        return cursor
+    while cursor < end and not source[cursor].isspace():
+        cursor += 1
+    return cursor
+
+
+def _skip_tag_attribute(source: str, cursor: int, end: int) -> int:
+    """Advance past one tag attribute (name plus optional value)."""
+    while cursor < end and not source[cursor].isspace() and source[cursor] not in "=/":
+        cursor += 1
+    cursor = _skip_tag_whitespace(source, cursor, end)
+    if cursor < end and source[cursor] == "=":
+        cursor = _skip_tag_whitespace(source, cursor + 1, end)
+        return _skip_tag_value(source, cursor, end)
+    return cursor
+
+
 def _tag_is_self_closing(source: str, index: int, end: int, tag: str) -> bool:
     """True when the tag from *index* to *end* (before ``>``) is self-closing.
 
@@ -800,30 +835,12 @@ def _tag_is_self_closing(source: str, index: int, end: int, tag: str) -> bool:
     """
     cursor = index + 1 + len(tag)
     while cursor < end:
-        char = source[cursor]
-        if char.isspace():
-            cursor += 1
-            continue
-        if char == "/":
+        cursor = _skip_tag_whitespace(source, cursor, end)
+        if cursor >= end:
+            break
+        if source[cursor] == "/":
             return not source[cursor + 1 : end].strip()
-        while cursor < end and not source[cursor].isspace() and source[cursor] not in "=/":
-            cursor += 1
-        while cursor < end and source[cursor].isspace():
-            cursor += 1
-        if cursor < end and source[cursor] == "=":
-            cursor += 1
-            while cursor < end and source[cursor].isspace():
-                cursor += 1
-            if cursor < end and source[cursor] in "'\"":
-                quote = source[cursor]
-                cursor += 1
-                while cursor < end and source[cursor] != quote:
-                    cursor += 1
-                if cursor < end:
-                    cursor += 1
-            else:
-                while cursor < end and not source[cursor].isspace():
-                    cursor += 1
+        cursor = _skip_tag_attribute(source, cursor, end)
     return False
 
 
