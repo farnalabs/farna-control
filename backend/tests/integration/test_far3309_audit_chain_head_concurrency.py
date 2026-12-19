@@ -50,8 +50,8 @@ async def _cleanup_org(engine: AsyncEngine, org_id: uuid.UUID) -> None:
         await conn.execute(text("DELETE FROM organisations WHERE id = :oid"), {"oid": str(org_id)})
 
 
-async def _wait_for_blocked_head_insert(engine: AsyncEngine) -> None:
-    """Wait until a second backend is blocked writing ``audit_chain_heads``."""
+async def _wait_for_blocked_head_insert(engine: AsyncEngine, blocker_pid: int) -> None:
+    """Wait until a backend is blocked writing ``audit_chain_heads`` by ``blocker_pid``."""
     loop = asyncio.get_running_loop()
     deadline = loop.time() + _WAIT_TIMEOUT_SECONDS
     while loop.time() < deadline:
@@ -65,8 +65,10 @@ async def _wait_for_blocked_head_insert(engine: AsyncEngine) -> None:
                       AND wait_event IS NOT NULL
                       AND query ILIKE '%audit_chain_heads%'
                       AND query NOT ILIKE '%pg_stat_activity%'
+                      AND :blocker_pid = ANY(pg_blocking_pids(pid))
                     """
-                )
+                ),
+                {"blocker_pid": blocker_pid},
             )
         if blocked:
             return
@@ -89,9 +91,10 @@ async def test_concurrent_first_appends_do_not_race_chain_head(
     try:
         with caplog.at_level(logging.WARNING, logger="farna.core.audit_logger"):
             async with factory() as session_a, session_a.begin():
+                blocker_pid = await session_a.scalar(text("SELECT pg_backend_pid()"))
                 await append_audit_event(session_a, org_id=org_id, event_type="far3309.first")
                 task_b = asyncio.create_task(_append_second(factory, org_id))
-                await _wait_for_blocked_head_insert(db_engine)
+                await _wait_for_blocked_head_insert(db_engine, blocker_pid)
                 # Leaving session_a.begin() commits the uncommitted head row,
                 # unblocking session B.
             if task_b is not None:

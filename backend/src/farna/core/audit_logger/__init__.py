@@ -15,14 +15,14 @@ from datetime import UTC, datetime
 from typing import Any
 
 from sqlalchemy import func, select
-from sqlalchemy.dialects.postgresql import insert as pg_insert
-from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.exc import IntegrityError, ProgrammingError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from farna.auth.jwt import TenantPrincipal
 from farna.core.audit_logger.hashing import compute_event_hash
 from farna.core.sanitize_log import sanitise_log_value
+from farna.db.crud.run import get_dialect_name
+from farna.db.crud.run_node_outputs import dialect_insert
 from farna.db.models.audit_event import AuditChainHead, AuditEvent
 from farna.db.rls import set_rls_org, set_rls_user_context
 
@@ -338,19 +338,11 @@ async def append_audit_event_isolated(
 async def _dialect_insert(session: AsyncSession) -> Any:
     """Dialect-appropriate ``INSERT`` factory with ``ON CONFLICT`` support.
 
-    Postgres is production; SQLite keeps head creation exercisable from the
-    SQLite-backed unit suite. Any other backend is refused rather than
-    silently taking a dialect-specific path.
+    Delegates the bind dance to ``db.crud.run.get_dialect_name`` and the
+    postgres/sqlite guard to ``db.crud.run_node_outputs.dialect_insert`` so
+    this module does not carry another copy of either.
     """
-    bind: Any = session.get_bind()
-    if asyncio.iscoroutine(bind):
-        bind = await bind
-    dialect = bind.dialect.name
-    if dialect == "postgresql":
-        return pg_insert
-    if dialect == "sqlite":
-        return sqlite_insert
-    raise NotImplementedError(f"audit chain head upserts do not support the {dialect!r} backend")
+    return dialect_insert(await get_dialect_name(session))
 
 
 async def _ensure_chain_head(session: AsyncSession, org_id: uuid.UUID) -> None:
