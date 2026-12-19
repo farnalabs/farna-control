@@ -31,8 +31,10 @@ structure at the diff's base and head via the AST (comments ignored, docstrings
 compared). Frontend JavaScript/TypeScript and Vue files use syntax-aware lexical
 scanners that remove comments only outside strings, regex literals (tracking the
 previous token to tell a regex from a division slash), template literals
-(including nested ``${...}`` expressions) and Vue attribute values. An ambiguous
-slash or unterminated literal fails the whole file closed. ``.jsx``/``.tsx`` stay
+(including nested ``${...}`` expressions), Vue attribute values and the raw text
+of RCDATA elements (``<textarea>``, ``<title>``). An ambiguous slash or
+unterminated literal fails the whole file closed, as does an unterminated RCDATA
+closing tag. ``.jsx``/``.tsx`` stay
 fail-closed because the JavaScript lexer is not JSX-aware. Unsupported file types
 (including HTML and CSS) fail closed and
 stay executable: a comment marker there can occur inside a string, an attribute
@@ -258,22 +260,43 @@ def _python_signature(source: str) -> str | None:
 
 _QUOTE_CHARS = "'\"`"
 _SCRIPT_OPEN = "<script"
-_SCRIPT_CLOSE = "</script"
 #: Characters that end a ``<script`` / ``</script`` tag name. A hyphen or
 #: identifier character makes it a different tag (``<script-editor>``).
 _SCRIPT_TAG_BOUNDARY = " \t\r\n\f/>"
+#: HTML/Vue RCDATA elements: their contents are literal rendered text, so
+#: comment and script markup inside them is not stripped.
+_RCDATA_TAG_NAMES = ("textarea", "title")
 
 
 def _script_tag_boundary(source: str, index: int) -> bool:
-    """True when *index* ends a ``script`` tag name, not ``<script-editor>``."""
+    """True when *index* ends a ``<script`` / ``<tag`` name, not ``<script-editor>``."""
     return index >= len(source) or source[index] in _SCRIPT_TAG_BOUNDARY
+
+
+def _is_tag_open_at(source: str, index: int, tag: str) -> bool:
+    """True when a ``<tag`` opening tag starts at *index* with a name boundary."""
+    opening = "<" + tag
+    if source[index : index + len(opening)].lower() != opening:
+        return False
+    return _script_tag_boundary(source, index + len(opening))
 
 
 def _is_script_open_at(source: str, index: int) -> bool:
     """True when a ``<script`` opening tag starts at *index* with a name boundary."""
-    if source[index : index + len(_SCRIPT_OPEN)].lower() != _SCRIPT_OPEN:
-        return False
-    return _script_tag_boundary(source, index + len(_SCRIPT_OPEN))
+    return _is_tag_open_at(source, index, "script")
+
+
+def _rcdata_open_at(source: str, index: int) -> str | None:
+    """The RCDATA element name opening at *index*, or ``None``.
+
+    ``<textarea>`` and ``<title>`` are HTML/Vue RCDATA elements: their contents
+    are literal rendered text, so comment markers and ``<script>`` inside them
+    are text rather than comments or script.
+    """
+    for tag in _RCDATA_TAG_NAMES:
+        if _is_tag_open_at(source, index, tag):
+            return tag
+    return None
 
 
 def _find_tag_end(source: str, start: int) -> int | None:
@@ -299,20 +322,22 @@ def _find_tag_end(source: str, start: int) -> int | None:
     return None
 
 
-def _find_script_close(source: str, start: int) -> tuple[int, int] | None:
-    """Locate the closing ``</script ...>`` tag at/after *start*.
+def _find_tag_close(source: str, start: int, tag: str) -> tuple[int, int] | None:
+    """Locate the closing ``</<tag> ...>`` tag at/after *start*.
 
     Returns ``(tag_start, index_after_gt)`` or ``None`` when no complete closing
     tag follows. The tag-name boundary keeps ``</script-editor>`` from closing a
-    script block, and the tag end honours quoted attribute values.
+    script block or ``</title-card>`` a title, and the tag end honours quoted
+    attribute values.
     """
+    closing = "</" + tag
     lowered = source.lower()
     cursor = start
     while True:
-        found = lowered.find(_SCRIPT_CLOSE, cursor)
+        found = lowered.find(closing, cursor)
         if found == -1:
             return None
-        after_name = found + len(_SCRIPT_CLOSE)
+        after_name = found + len(closing)
         if _script_tag_boundary(lowered, after_name):
             close_angle = _find_tag_end(source, after_name)
             if close_angle is None:
@@ -636,7 +661,7 @@ def _strip_javascript_comments(source: str) -> str | None:
 
 def _consume_script_block(source: str, index: int, output: list[str]) -> int | None:
     """Strip JavaScript until the closing script tag and return the next index."""
-    close = _find_script_close(source, index)
+    close = _find_tag_close(source, index, "script")
     close_start = len(source) if close is None else close[0]
     script = source[index:close_start]
     stripped = _strip_javascript_comments(script)
@@ -656,6 +681,25 @@ def _skip_html_comment(source: str, index: int) -> int:
     return len(source) if end == -1 else end + 3
 
 
+def _consume_rcdata_element(source: str, index: int, tag: str, output: list[str]) -> int | None:
+    """Copy an RCDATA element verbatim and return the next index.
+
+    The opening tag end is located quote-aware, then the matching closing tag
+    (case-insensitive, with a tag-name boundary). RCDATA contents are rendered
+    text, so ``<!-- -->`` and ``<script>`` inside them stay literal data. An
+    unterminated opening or closing tag returns ``None`` so the caller fails
+    closed.
+    """
+    open_end = _find_tag_end(source, index + len(tag) + 1)
+    if open_end is None:
+        return None
+    close = _find_tag_close(source, open_end + 1, tag)
+    if close is None:
+        return None
+    output.append(source[index : close[1]])
+    return close[1]
+
+
 def _strip_vue_comments(source: str) -> str | None:
     """Remove Vue template comments and JavaScript comments in script blocks.
 
@@ -663,7 +707,9 @@ def _strip_vue_comments(source: str) -> str | None:
     boundaries are scanned quote-aware, so a ``>`` inside a quoted attribute
     value neither ends the opening tag nor the closing tag early. Script contents
     use the JavaScript lexer above, so URLs and strings containing ``//`` or
-    ``/*`` remain executable data rather than being stripped. A script that
+    ``/*`` remain executable data rather than being stripped. RCDATA elements
+    (``<textarea>``, ``<title>``) are copied verbatim because their contents are
+    rendered text, not comments or script. A script or RCDATA element that
     cannot be scanned soundly returns ``None`` so the caller fails closed.
     """
     output: list[str] = []
@@ -675,6 +721,13 @@ def _strip_vue_comments(source: str) -> str | None:
                 return None
             output.append(source[index : end + 1])
             next_index = _consume_script_block(source, end + 1, output)
+            if next_index is None:
+                return None
+            index = next_index
+            continue
+        rcdata_tag = _rcdata_open_at(source, index)
+        if rcdata_tag is not None:
+            next_index = _consume_rcdata_element(source, index, rcdata_tag, output)
             if next_index is None:
                 return None
             index = next_index

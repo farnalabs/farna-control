@@ -1244,6 +1244,65 @@ def test_a_vue_script_closing_tag_with_an_unterminated_quote_stays_executable():
     assert _module.executable_change(base, head, ".vue") is True
 
 
+def test_a_vue_textarea_rcdata_content_change_is_executable():
+    """Comment-like and script-like text inside ``<textarea>`` is rendered text."""
+    base = "<template><textarea><!-- old --></textarea></template>"
+    head = "<template><textarea><!-- new --></textarea></template>"
+    assert _module.executable_change(base, head, ".vue") is True
+    base = "<template><textarea><script>// old</script></textarea></template>"
+    head = "<template><textarea><script>// new</script></textarea></template>"
+    assert _module.executable_change(base, head, ".vue") is True
+
+
+def test_a_vue_title_rcdata_content_change_is_executable():
+    """Comment-like and script-like text inside ``<title>`` is rendered text."""
+    base = "<template><title><!-- old --></title></template>"
+    head = "<template><title><!-- new --></title></template>"
+    assert _module.executable_change(base, head, ".vue") is True
+    base = "<template><title><script>// old</script></title></template>"
+    head = "<template><title><script>// new</script></title></template>"
+    assert _module.executable_change(base, head, ".vue") is True
+
+
+def test_vue_rcdata_elements_are_case_insensitive_and_skip_near_names():
+    """``<TEXTAREA>`` matches, while ``<textarea-editor>`` is ordinary markup."""
+    base = "<template><TEXTAREA><!-- old --></TEXTAREA></template>"
+    head = "<template><TEXTAREA><!-- new --></TEXTAREA></template>"
+    assert _module.executable_change(base, head, ".vue") is True
+    base = "<template><textarea><!-- old --></textarea-editor></textarea></template>"
+    head = "<template><textarea><!-- new --></textarea-editor></textarea></template>"
+    assert _module.executable_change(base, head, ".vue") is True
+    base = "<template><textarea-editor><!-- old --></textarea-editor></template>"
+    head = "<template><textarea-editor><!-- new --></textarea-editor></template>"
+    assert _module.executable_change(base, head, ".vue") is False
+
+
+def test_vue_rcdata_tag_ends_are_quote_aware():
+    """A quoted ``>`` in an opening or closing RCDATA tag does not end it early."""
+    base = '<template><textarea title="x><!-- old -->">text</textarea></template>'
+    head = '<template><textarea title="x><!-- new -->">text</textarea></template>'
+    assert _module.executable_change(base, head, ".vue") is True
+    base = '<template><title><!-- old --></title title="x><!-- old -->"></template>'
+    head = '<template><title><!-- new --></title title="x><!-- new -->"></template>'
+    assert _module.executable_change(base, head, ".vue") is True
+
+
+def test_vue_rcdata_with_an_unterminated_tag_fails_closed():
+    """A missing or unclosed RCDATA tag end fails closed rather than guessing."""
+    base = "<template><textarea><!-- old -->"
+    head = "<template><textarea><!-- new -->"
+    assert _module.executable_change(base, head, ".vue") is True
+    base = "<template><title>// old"
+    head = "<template><title>// new"
+    assert _module.executable_change(base, head, ".vue") is True
+    base = '<template><textarea title="unterminated><!-- old -->'
+    head = '<template><textarea title="unterminated><!-- new -->'
+    assert _module.executable_change(base, head, ".vue") is True
+    base = '<template><title><!-- old --></title title="x>'
+    head = '<template><title><!-- new --></title title="x>'
+    assert _module.executable_change(base, head, ".vue") is True
+
+
 def test_a_css_change_inside_a_content_string_is_executable():
     """A change inside a ``content`` string that looks like a CSS comment is real.
 
