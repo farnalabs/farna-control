@@ -267,7 +267,7 @@ class TestPrimitiveTypesConstant:
             "integration",
             "lifecycle_map",
             "library_collection",
-            "eval",
+            "check",
         }
         assert set(PRIMITIVE_TYPES) == expected
 
@@ -1862,8 +1862,8 @@ class TestInstallCollectionService:
         assert install.resolved_manifest == {
             "schemas": {},
             "agents": {},
-            # FAR-2971: no eval pin, so nothing was materialised.
-            "evals": {},
+            # FAR-2971: no check pin, so nothing was materialised.
+            "checks": {},
             "pipeline_id": None,
             # FAR-2931: install-time trigger provenance snapshot.
             "trigger_ids": [],
@@ -2667,7 +2667,7 @@ class TestAllNewBundlesExist:
             assert coll.status == "published", f"Collection '{slug}' is not published"
 
     def test_all_collections_have_expected_tags(self) -> None:
-        from farna.core.library_service._seed_data import _BUILTIN_BY_SLUG, NO_QUALITY_EVAL_TAG
+        from farna.core.library_service._seed_data import _BUILTIN_BY_SLUG, NO_QUALITY_CHECK_TAG
 
         expected_tags = {
             "prompt-to-pr": {"library_collection", "code-generation", "pr", "github", "sandbox"},
@@ -2679,8 +2679,8 @@ class TestAllNewBundlesExist:
         }
         for slug, expected in expected_tags.items():
             coll = _BUILTIN_BY_SLUG[("library_collection", slug)]
-            # FAR-2940: every entry additionally carries the no-quality-eval label.
-            assert set(coll.tags) == expected | {NO_QUALITY_EVAL_TAG}, f"Tags mismatch for '{slug}'"
+            # FAR-2940: every entry additionally carries the no-quality-check label.
+            assert set(coll.tags) == expected | {NO_QUALITY_CHECK_TAG}, f"Tags mismatch for '{slug}'"
 
 
 class TestAllBundlePinsResolve:

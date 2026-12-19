@@ -20,7 +20,7 @@ from farna.otel_bridge.export import shutdown_otel
 #: ``TypeError: '>=' not supported between 'int' and 'MagicMock'`` when the cost
 #: suites run after these tests, whose provider is built on a MagicMock reader).
 _COST_BREAKDOWN_HANDLES = (
-    "_eval_errors_total",
+    "_check_errors_total",
     "_clamped_total",
     "_out_of_band_high_total",
     "_settings_warning_total",

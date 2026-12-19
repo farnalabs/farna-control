@@ -2567,13 +2567,13 @@ class TestGetSystemAsyncEngine:
             sw._SYSTEM_ASYNC_ENGINE = None
 
 
-class TestFireSuiteRunTriggerEnqueueFailure:
-    """``fire_suite_run_trigger`` must not strand a ``pending`` SuiteRun when the
+class TestFireCheckSuiteRunTriggerEnqueueFailure:
+    """``fire_suite_run_trigger`` must not strand a ``pending`` CheckSuiteRun when the
     ``execute_suite_run`` job cannot be enqueued (Redis/SAQ down).
 
     The run is already committed ``pending`` by ``cron_helpers.fire_suite_run_trigger``
     before enqueue; if enqueue fails and we swallow it, the run sits ``pending``
-    forever (nothing reconciles stuck ``pending`` suite_runs). The fix terminalises
+    forever (nothing reconciles stuck ``pending`` check_suite_runs). The fix terminalises
     it to ``failed`` via ``_fail_run`` (FAR-377 reviewer finding).
     """
 
@@ -2621,7 +2621,7 @@ class TestFireSuiteRunTriggerEnqueueFailure:
             ),
             patch.object(sw, "_enqueue_suite_run_execution", side_effect=fake_enqueue),
             patch.object(sw, "_make_session_factory", return_value=factory),
-            patch("farna.core.eval_engine.execute_suite_run._fail_run", side_effect=fake_fail_run),
+            patch("farna.core.check_engine.execute_suite_run._fail_run", side_effect=fake_fail_run),
             patch("farna.db.rls.set_rls_org", new_callable=AsyncMock),
             # FAR-1561: creation + the enqueue-failure terminalisation are both
             # recorded through the shared background helper.
@@ -2642,7 +2642,7 @@ class TestFireSuiteRunTriggerEnqueueFailure:
         assert result["dispatched"] == "enqueue_failed"
         assert enqueue_calls == [(suite_run_id, org_id)]
         # The committed ``pending`` run must be terminalised (never stranded).
-        assert fail_calls, "pending SuiteRun must be terminalised on enqueue failure"
+        assert fail_calls, "pending CheckSuiteRun must be terminalised on enqueue failure"
         assert fail_calls[0][0] is run
         assert "enqueue" in fail_calls[0][1].lower()
 
@@ -2690,7 +2690,7 @@ class TestFireSuiteRunTriggerEnqueueFailure:
 
         assert result["dispatched"] == "enqueued"
         assert enqueue_calls == [(suite_run_id, org_id)]
-        # FAR-1561: the committed `pending` SuiteRun is recorded BEFORE enqueue.
+        # FAR-1561: the committed `pending` CheckSuiteRun is recorded BEFORE enqueue.
         record_audit.assert_awaited_once()
         kwargs = record_audit.await_args.kwargs
         assert kwargs["event_type"] == "suite_run_created"
@@ -2704,7 +2704,7 @@ class TestFireSuiteRunTriggerEnqueueFailure:
     async def test_terminalise_failure_is_logged_not_raised(self, caplog: pytest.LogCaptureFixture) -> None:
         """If the terminalisation transaction itself fails (DB down), the fire
         job must still return cleanly — the error is logged, never propagated
-        (re-raising would retry the fire and duplicate the SuiteRun)."""
+        (re-raising would retry the fire and duplicate the CheckSuiteRun)."""
         factory_cm = MagicMock()
         factory_cm.__aenter__ = AsyncMock(side_effect=RuntimeError("db down"))
         factory_cm.__aexit__ = AsyncMock(return_value=False)

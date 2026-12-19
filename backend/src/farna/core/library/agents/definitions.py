@@ -569,7 +569,7 @@ CORRECTION_PROPOSER: dict[str, Any] = {
         "Original prompt: {original_prompt}\n"
         "Actual output: {output}\n"
         "Error: {error}\n"
-        "Evaluation results: {eval_results}\n\n"
+        "Evaluation results: {check_results}\n\n"
         "Respond with a JSON object:\n"
         "- diagnosis: string — root cause analysis\n"
         "- proposed_correction: object with:\n"
@@ -579,12 +579,12 @@ CORRECTION_PROPOSER: dict[str, Any] = {
     ),
     "input_schema": {
         "type": "object",
-        "required": ["original_prompt", "output", "error", "eval_results"],
+        "required": ["original_prompt", "output", "error", "check_results"],
         "properties": {
             "original_prompt": {"type": "string", "description": "The prompt that was sent"},
             "output": {"type": "string", "description": "The output produced (may be empty on error)"},
             "error": {"type": "string", "description": "Error message if any"},
-            "eval_results": {
+            "check_results": {
                 "type": "object",
                 "description": "Evaluation results or scores",
             },
@@ -633,7 +633,7 @@ PROMPT_IMPROVER: dict[str, Any] = {
         "---\n\n"
         "Expected output: {expected_output}\n"
         "Actual output: {actual_output}\n"
-        "Evaluation score: {eval_score}\n\n"
+        "Evaluation score: {check_score}\n\n"
         "Respond with a JSON object:\n"
         "- improvements: array of objects with:\n"
         "  - aspect: string — what aspect to improve\n"
@@ -643,12 +643,12 @@ PROMPT_IMPROVER: dict[str, Any] = {
     ),
     "input_schema": {
         "type": "object",
-        "required": ["prompt", "expected_output", "actual_output", "eval_score"],
+        "required": ["prompt", "expected_output", "actual_output", "check_score"],
         "properties": {
             "prompt": {"type": "string", "description": "The current prompt template"},
             "expected_output": {"type": "string", "description": "Expected / ideal output"},
             "actual_output": {"type": "string", "description": "Actual output produced"},
-            "eval_score": {
+            "check_score": {
                 "type": "number",
                 "minimum": 0,
                 "maximum": 1,
@@ -681,26 +681,26 @@ PROMPT_IMPROVER: dict[str, Any] = {
 }
 
 # ---------------------------------------------------------------------------
-# 12. eval-proposal-writer
+# 12. check-proposal-writer
 # ---------------------------------------------------------------------------
-EVAL_PROPOSAL_WRITER: dict[str, Any] = {
-    "name": "Eval Proposal Writer",
+CHECK_PROPOSAL_WRITER: dict[str, Any] = {
+    "name": "Check Proposal Writer",
     "description": ("Proposes new evaluation cases based on run feedback, uncovered behaviours, and edge cases observed during pipeline execution."),
     "node_type": "agent",
     "role": "writer",
     "prompt_template": (
-        "You are an eval proposal writer.\n\n"
+        "You are an check proposal writer.\n\n"
         "Propose new evaluation cases based on the following context.\n\n"
         "Run context: {run_context}\n"
         "User feedback: {feedback}\n"
         "Uncovered behaviours: {uncovered_behaviours}\n\n"
         "Respond with a JSON object:\n"
-        "- proposed_evals: array of objects with:\n"
+        "- proposed_checks: array of objects with:\n"
         "  - name: string\n"
         "  - description: string\n"
-        "  - input: object — the eval input\n"
+        "  - input: object — the check input\n"
         "  - expected_output: object — the expected output\n"
-        "  - rationale: string — why this eval is needed"
+        "  - rationale: string — why this check is needed"
     ),
     "input_schema": {
         "type": "object",
@@ -711,15 +711,15 @@ EVAL_PROPOSAL_WRITER: dict[str, Any] = {
             "uncovered_behaviours": {
                 "type": "array",
                 "items": {"type": "string"},
-                "description": "Behaviours not covered by existing evals",
+                "description": "Behaviours not covered by existing checks",
             },
         },
     },
     "output_schema": {
         "type": "object",
-        "required": ["proposed_evals"],
+        "required": ["proposed_checks"],
         "properties": {
-            "proposed_evals": {
+            "proposed_checks": {
                 "type": "array",
                 "items": {
                     "type": "object",
@@ -735,7 +735,7 @@ EVAL_PROPOSAL_WRITER: dict[str, Any] = {
             },
         },
     },
-    "tags": ["writer", "canonical", "library", "eval", "testing"],
+    "tags": ["writer", "canonical", "library", "check", "testing"],
     "version": "1.0.0",
     "author": AUTHOR,
 }

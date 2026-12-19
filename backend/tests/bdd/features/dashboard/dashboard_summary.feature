@@ -1,13 +1,13 @@
 Feature: Home Dashboard Summary
   As a platform operator
-  I want an org-level dashboard summary of runs, teams, eval pass rate, and 7-day trend
+  I want an org-level dashboard summary of runs, teams, check pass rate, and 7-day trend
   So that I can monitor health at a glance without querying the database directly
 
   `GET /api/v1/dashboard/summary` aggregates the whole org: total runs (with
   the lifecycle's non-executing queued/parked runs folded into `idle` so each
   run is counted once; `claimed` is in flight and counts as itself),
-  active pipelines, per-status run counts, per-team metrics, non-guardrail eval
-  pass rate with per-pipeline detail, a 7-day run/eval/spend trend, recent runs,
+  active pipelines, per-status run counts, per-team metrics, non-guardrail check
+  pass rate with per-pipeline detail, a 7-day run/check/spend trend, recent runs,
   and non-blocking config warnings. Responses are org-RLS-scoped, permission
   gated to `dashboard.summary`, and a `days` query (1..90) adds a `period`
   block with `{current, previous, delta_pct}` per metric.
@@ -18,7 +18,7 @@ Feature: Home Dashboard Summary
     Then the response status is 200
     And the summary contains total_runs, active_pipelines, and run_counts_by_status
     And the summary contains per-team metrics with run counts
-    And the summary contains an eval pass rate with per-pipeline detail
+    And the summary contains an check pass rate with per-pipeline detail
     And the summary contains a 7-day trend with run counts and spend
     And the summary contains recent runs and config warnings
 

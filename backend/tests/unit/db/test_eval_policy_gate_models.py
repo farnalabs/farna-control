@@ -1,4 +1,4 @@
-"""ORM metadata unit tests for Eval, PolicyGate, PolicyGateDecision (FAR-1060).
+"""ORM metadata unit tests for Check, PolicyGate, PolicyGateDecision (FAR-1060).
 
 Covers criteria 14, 17, 15a (unit half), plus UniqueConstraint assertions.
 No database, no Docker -- inspects ORM __table_args__ only.
@@ -8,7 +8,7 @@ import re
 
 from sqlalchemy import CheckConstraint, Integer, UniqueConstraint
 
-from farna.db.models.eval import _VALID_EVAL_TYPES, Eval
+from farna.db.models.check import _VALID_CHECK_TYPES, Check
 from farna.db.models.policy_gate import PolicyGate
 from farna.db.models.policy_gate_decision import PolicyGateDecision
 
@@ -18,16 +18,16 @@ from farna.db.models.policy_gate_decision import PolicyGateDecision
 
 
 class TestC14VersionColumns:
-    """Both Eval.version and PolicyGate.version are Integer, not nullable,
+    """Both Check.version and PolicyGate.version are Integer, not nullable,
     with a server default of '1'."""
 
-    def test_eval_version_is_integer_not_nullable(self) -> None:
-        col = Eval.__table__.c["version"]
+    def test_check_version_is_integer_not_nullable(self) -> None:
+        col = Check.__table__.c["version"]
         assert isinstance(col.type, Integer)
         assert col.nullable is False
 
-    def test_eval_version_server_default(self) -> None:
-        col = Eval.__table__.c["version"]
+    def test_check_version_server_default(self) -> None:
+        col = Check.__table__.c["version"]
         assert col.server_default is not None
         assert "1" in str(col.server_default.arg)
 
@@ -48,19 +48,19 @@ class TestC14VersionColumns:
 
 
 class TestC15aPreVersionRaw:
-    """pre_version_raw is nullable JSONB on both Eval and PolicyGate."""
+    """pre_version_raw is nullable JSONB on both Check and PolicyGate."""
 
-    def test_eval_pre_version_raw_nullable(self) -> None:
-        col = Eval.__table__.c["pre_version_raw"]
+    def test_check_pre_version_raw_nullable(self) -> None:
+        col = Check.__table__.c["pre_version_raw"]
         assert col.nullable is True
 
     def test_policy_gate_pre_version_raw_nullable(self) -> None:
         col = PolicyGate.__table__.c["pre_version_raw"]
         assert col.nullable is True
 
-    def test_eval_pre_version_raw_has_no_default(self) -> None:
+    def test_check_pre_version_raw_has_no_default(self) -> None:
         """The column has no server default, so INSERT without it yields NULL."""
-        col = Eval.__table__.c["pre_version_raw"]
+        col = Check.__table__.c["pre_version_raw"]
         assert col.server_default is None
 
     def test_policy_gate_pre_version_raw_has_no_default(self) -> None:
@@ -69,13 +69,13 @@ class TestC15aPreVersionRaw:
 
 
 # -----------------------------------------------------------------------
-# C17: eval_type CHECK constraints carry identical vocabulary and order
+# C17: check_type CHECK constraints carry identical vocabulary and order
 # -----------------------------------------------------------------------
 
 
 def _extract_check_vocabulary(sqltext: str) -> tuple[str, ...]:
     """Extract the IN-list values from a CHECK constraint like
-    ``eval_type IN ('model_judge', 'regex', ...)``."""
+    ``check_type IN ('model_judge', 'regex', ...)``."""
     match = re.search(r"IN\s*\(([^)]+)\)", sqltext)
     if match is None:
         msg = f"Could not extract IN-list from: {sqltext}"
@@ -95,21 +95,21 @@ def _find_check_constraint(table_args: tuple, substring: str) -> CheckConstraint
 
 
 class TestC17CheckConstraintVocabulary:
-    """The live ``Eval`` eval_type CHECK carries the centralised vocabulary.
+    """The live ``Check`` check_type CHECK carries the centralised vocabulary.
 
-    The legacy ``EvalDefinition`` ORM entity was deleted (FAR-1961); its
+    The legacy ``CheckDefinition`` ORM entity was deleted (FAR-1961); its
     cross-model vocabulary comparison no longer has a model side. The live
     table's constraint is still pinned against the single source of truth
     below.
     """
 
     def test_vocabulary_matches_centralised_constant(self) -> None:
-        """The centralised _VALID_EVAL_TYPES tuple is the source of truth.
+        """The centralised _VALID_CHECK_TYPES tuple is the source of truth.
         A value added to one constraint but not the other fails the test above.
-        This test asserts the Eval constraint matches the constant."""
-        eval_ck = _find_check_constraint(Eval.__table_args__, "eval_type IN")
-        vocab = _extract_check_vocabulary(str(eval_ck.sqltext))
-        assert vocab == _VALID_EVAL_TYPES
+        This test asserts the Check constraint matches the constant."""
+        check_ck = _find_check_constraint(Check.__table_args__, "check_type IN")
+        vocab = _extract_check_vocabulary(str(check_ck.sqltext))
+        assert vocab == _VALID_CHECK_TYPES
 
 
 # -----------------------------------------------------------------------
@@ -129,8 +129,8 @@ class TestUniqueConstraints:
                     return True
         return False
 
-    def test_eval_has_unique_id_org(self) -> None:
-        assert self._has_uq(Eval.__table_args__, "id", "organisation_id")
+    def test_check_has_unique_id_org(self) -> None:
+        assert self._has_uq(Check.__table_args__, "id", "organisation_id")
 
     def test_policy_gate_has_unique_id_org(self) -> None:
         assert self._has_uq(PolicyGate.__table_args__, "id", "organisation_id")

@@ -139,8 +139,24 @@ this change touched, or a rise with no corresponding per-file growth, fails. ``e
 ``frontend/``; they are normalised to repo-relative paths before comparing with
 the git diffs.
 
+Reviewed rename map
+-------------------
+A pure symbol/file/route rename can move an existing baseline entry from one
+key to another without loosening the gate (for example ``evals.py:compare_evals``
+becoming ``checks.py:compare_checks``). The reviewed map
+``scripts/ratchet-renames.json`` records those renames explicitly, each with a
+ticket, a reason and evidence. The guard validates every mapping against the
+base and working-tree parses before applying it: the old key must exist in the
+base and be absent from the working tree, the new key must be absent from the
+base and present in the working tree. Missing/ambiguous/duplicate/chained
+mappings fail closed. A validated mapping rewrites the BASE key to the new key
+preserving its prior count/allowance/kind before the normal comparator runs, so
+the comparison still catches any increased count, added member or changed kind.
+A missing map file means no renames were declared; a present but malformed map
+fails closed.
+
 Base revision
--------------
+------------
 The base is resolved once, in this order, and the choice is printed so a reader
 can see what was compared:
 
@@ -243,6 +259,9 @@ from typing import Any
 
 #: The shrink-only counted baseline the legacy ``--baseline`` mode inspects.
 DEFAULT_BASELINE = "backend/tests/architecture/brand_consistency_baseline.txt"
+
+#: The reviewed old->new rename map applied before ratchet comparisons.
+RENAMES_PATH = "scripts/ratchet-renames.json"
 
 #: Environment hint the CI workflow passes for a push event.
 BASE_ENV_VAR = "RATCHET_BASE_REV"
@@ -956,6 +975,300 @@ class ReadCredentialAllowlist:
 
     entries: dict[tuple[str, str], str]
     counts: dict[str, int]
+
+
+# ---------------------------------------------------------------------------
+# Reviewed rename map (pure renames must not look like loosenings)
+# ---------------------------------------------------------------------------
+_RENAMES_TICKET_RE = re.compile(r"^FAR-\d+$")
+_RENAME_REQUIRED_FIELDS = ("ratchet", "old", "new", "ticket", "reason", "evidence")
+_RENAME_KEY_KINDS = {
+    "read-credential-allowlist": "route",
+    "duplicate-validation-predicate": "pair3",
+}
+
+
+@dataclass(frozen=True)
+class RenameMapping:
+    """One reviewed old-key -> new-key rename for a single ratchet."""
+
+    ratchet: str
+    old: Any
+    new: Any
+    ticket: str
+    reason: str
+    evidence: str
+
+
+def _normalize_route_rename_key(value: Any, *, source: str) -> tuple[str, str]:
+    """Validate and split a ``METHOD /path`` route mapping key."""
+    if not isinstance(value, str):
+        raise RatchetError(f"{source}: route mapping key must be a 'METHOD /path' string, got {value!r}")
+    method, separator, path = value.partition(" ")
+    if not separator or not method or not path or " " in path or "\t" in value:
+        raise RatchetError(f"{source}: route mapping key {value!r} must name a full 'METHOD /path' pair")
+    if method != method.upper() or not method.isalpha() or not path.startswith("/"):
+        raise RatchetError(f"{source}: route mapping key {value!r} must be an uppercase HTTP method followed by an absolute path")
+    return method, path
+
+
+def _normalize_pair3_rename_key(value: Any, *, source: str) -> tuple[str, str, str]:
+    """Validate a ``[family, left, right]`` predicate mapping key."""
+    if not isinstance(value, list) or len(value) != 3 or not all(isinstance(part, str) and part for part in value):
+        raise RatchetError(f"{source}: duplicate-predicate mapping key must be a 3-element list [family, left, right], got {value!r}")
+    family, left, right = value
+    return family, left, right
+
+
+def _normalize_rename_key(ratchet_key: str, value: Any, *, source: str) -> Any:
+    """Validate and normalize a mapping key for *ratchet_key*.
+
+    Most ratchets key on a plain string. The read-credential allowlist keys on
+    ``(method, path)`` and must map full method/path pairs (never a bare path),
+    and the duplicate-validation-predicate baseline keys on a
+    ``(family, left, right)`` member tuple.
+    """
+    kind = _RENAME_KEY_KINDS.get(ratchet_key, "string")
+    if kind == "route":
+        return _normalize_route_rename_key(value, source=source)
+    if kind == "pair3":
+        return _normalize_pair3_rename_key(value, source=source)
+    if not isinstance(value, str) or not value:
+        raise RatchetError(f"{source}: mapping key must be a non-empty string, got {value!r}")
+    return value
+
+
+def _rename_mapping_fields(index: int, raw: Any, *, source: str) -> dict[str, Any]:
+    prefix = f"{source}: mappings[{index}]"
+    if not isinstance(raw, dict):
+        raise RatchetError(f"{prefix}: mapping must be a JSON object, got {raw!r}")
+    missing = [field for field in _RENAME_REQUIRED_FIELDS if field not in raw]
+    if missing:
+        raise RatchetError(f"{prefix}: missing required field(s) {missing}")
+    unknown = sorted(set(raw) - set(_RENAME_REQUIRED_FIELDS))
+    if unknown:
+        raise RatchetError(f"{prefix}: unknown field(s) {unknown}")
+    for field in _RENAME_REQUIRED_FIELDS:
+        if field in {"old", "new"}:
+            continue
+        value = raw[field]
+        if not isinstance(value, str) or not value.strip():
+            raise RatchetError(f"{prefix}: field {field!r} must be a non-empty string, got {value!r}")
+    return raw
+
+
+def _rename_mapping_ratchet(index: int, ratchet_key: str, *, source: str, known: set[str]) -> None:
+    if ratchet_key not in known:
+        raise RatchetError(f"{source}: mappings[{index}]: unknown ratchet {ratchet_key!r}")
+
+
+def _rename_mapping_pair(
+    index: int,
+    ratchet_key: str,
+    raw: dict[str, Any],
+    *,
+    source: str,
+) -> tuple[Any, Any]:
+    old = _normalize_rename_key(ratchet_key, raw["old"], source=f"{source}: mappings[{index}]")
+    new = _normalize_rename_key(ratchet_key, raw["new"], source=f"{source}: mappings[{index}]")
+    if old == new:
+        raise RatchetError(f"{source}: mappings[{index}]: old and new keys must differ ({old!r})")
+    return old, new
+
+
+def _rename_mapping(
+    index: int,
+    raw: Any,
+    *,
+    source: str,
+    known: set[str],
+) -> RenameMapping:
+    fields = _rename_mapping_fields(index, raw, source=source)
+    ratchet_key = fields["ratchet"]
+    _rename_mapping_ratchet(index, ratchet_key, source=source, known=known)
+    ticket = fields["ticket"]
+    if not _RENAMES_TICKET_RE.match(ticket):
+        raise RatchetError(f"{source}: mappings[{index}]: ticket must look like FAR-1234, got {ticket!r}")
+    old, new = _rename_mapping_pair(index, ratchet_key, fields, source=source)
+    return RenameMapping(
+        ratchet=ratchet_key,
+        old=old,
+        new=new,
+        ticket=ticket,
+        reason=fields["reason"],
+        evidence=fields["evidence"],
+    )
+
+
+def _check_rename_mapping_conflicts(ratchet_key: str, mappings: list[RenameMapping], *, source: str) -> None:
+    """Reject duplicate, ambiguous and chained mappings within one ratchet."""
+    seen: set[tuple[Any, Any]] = set()
+    old_to_new: dict[Any, Any] = {}
+    new_to_old: dict[Any, Any] = {}
+    for mapping in mappings:
+        pair = (mapping.old, mapping.new)
+        if pair in seen:
+            raise RatchetError(f"{source}: duplicate rename mapping for [{ratchet_key}] {mapping.old!r} -> {mapping.new!r}")
+        seen.add(pair)
+        if mapping.old in old_to_new and old_to_new[mapping.old] != mapping.new:
+            raise RatchetError(f"{source}: ambiguous rename mapping for [{ratchet_key}] old key {mapping.old!r} maps to both {old_to_new[mapping.old]!r} and {mapping.new!r}")
+        if mapping.new in new_to_old and new_to_old[mapping.new] != mapping.old:
+            raise RatchetError(f"{source}: ambiguous rename mapping for [{ratchet_key}] new key {mapping.new!r} is claimed by both {new_to_old[mapping.new]!r} and {mapping.old!r}")
+        old_to_new[mapping.old] = mapping.new
+        new_to_old[mapping.new] = mapping.old
+    chained = sorted(map(str, set(old_to_new) & set(new_to_old)))
+    if chained:
+        raise RatchetError(f"{source}: chained rename mapping(s) for [{ratchet_key}]: {chained} appear as both old and new keys")
+
+
+def parse_rename_mappings(text: str, *, source: str = RENAMES_PATH) -> dict[str, tuple[RenameMapping, ...]]:
+    """Parse and validate the reviewed rename map JSON.
+
+    Raises ``RatchetError`` on malformed JSON, a missing required field, a
+    missing/unknown ratchet, an invalid key shape, duplicate/ambiguous/chained
+    mappings. Key proofs against the actual base/current baseline are checked
+    later by ``_apply_rename_mappings`` where both parses are available.
+    """
+    try:
+        payload = json.loads(text)
+    except json.JSONDecodeError as exc:
+        raise RatchetError(f"{source}: not valid JSON: {exc}") from exc
+    if not isinstance(payload, dict):
+        raise RatchetError(f"{source}: expected a JSON object")
+    if payload.get("version") != 1:
+        raise RatchetError(f"{source}: expected 'version': 1, got {payload.get('version')!r}")
+    if "mappings" not in payload:
+        raise RatchetError(f"{source}: missing required field 'mappings'")
+    unknown_top = sorted(set(payload) - {"version", "mappings"})
+    if unknown_top:
+        raise RatchetError(f"{source}: unknown top-level field(s) {unknown_top}")
+    raw_mappings = payload["mappings"]
+    if not isinstance(raw_mappings, list):
+        raise RatchetError(f"{source}: 'mappings' must be a list")
+    known = {ratchet.key for ratchet in RATCHETS}
+    grouped: dict[str, list[RenameMapping]] = {}
+    for index, raw in enumerate(raw_mappings):
+        mapping = _rename_mapping(index, raw, source=source, known=known)
+        grouped.setdefault(mapping.ratchet, []).append(mapping)
+    for ratchet_key, mappings in grouped.items():
+        _check_rename_mapping_conflicts(ratchet_key, mappings, source=source)
+    return {ratchet_key: tuple(mappings) for ratchet_key, mappings in grouped.items()}
+
+
+def _load_rename_mappings(repo_root: Path) -> dict[str, tuple[RenameMapping, ...]]:
+    """Load the working tree's reviewed rename map; absent means no renames."""
+    path = repo_root / RENAMES_PATH
+    if not path.exists():
+        return {}
+    if not path.is_file():
+        raise RatchetError(f"rename map {RENAMES_PATH!r} exists but is not a regular file")
+    try:
+        text = path.read_text(encoding="utf-8")
+    except OSError as exc:
+        raise RatchetError(f"could not read rename map {RENAMES_PATH!r}: {exc}") from exc
+    return parse_rename_mappings(text, source=RENAMES_PATH)
+
+
+def _rename_keys_of(value: Any, *, ratchet_key: str) -> set[Any]:
+    if isinstance(value, ReadCredentialAllowlist):
+        return set(value.entries)
+    if isinstance(value, dict):
+        return set(value)
+    if isinstance(value, (set, frozenset)):
+        return set(value)
+    raise RatchetError(f"ratchet {ratchet_key!r} does not support rename mappings (unsupported parsed shape {type(value).__name__})")
+
+
+def _load_inherited_rename_keys(repo_root: Path, rev: str) -> frozenset[tuple[str, Any, Any]]:
+    """Mappings that already existed in the base revision's rename map.
+
+    An inherited mapping whose old key is gone from both base and current is a
+    durable historical record (the rename landed): there is nothing to remap.
+    Mappings introduced by THIS change are never skipped - they must pass the
+    full old/new proof. A malformed base map is treated as no inherited map so
+    the current branch's mappings are still checked strictly.
+    """
+    try:
+        base_text = read_baseline_at_rev(repo_root, rev, RENAMES_PATH)
+    except RatchetError:
+        return frozenset()
+    if base_text is None:
+        return frozenset()
+    try:
+        parsed = parse_rename_mappings(base_text, source=f"{RENAMES_PATH}@{rev}")
+    except RatchetError:
+        return frozenset()
+    return frozenset((mapping.ratchet, mapping.old, mapping.new) for mappings in parsed.values() for mapping in mappings)
+
+
+def _drop_inherited_retired_mappings(
+    ratchet_key: str,
+    base: Any,
+    current: Any,
+    mappings: tuple[RenameMapping, ...],
+    inherited_rename_keys: frozenset[tuple[str, Any, Any]],
+) -> tuple[RenameMapping, ...]:
+    """Drop inherited mappings whose old key is already gone from base and current."""
+    if not inherited_rename_keys or not mappings:
+        return mappings
+    base_keys = _rename_keys_of(base, ratchet_key=ratchet_key)
+    current_keys = _rename_keys_of(current, ratchet_key=ratchet_key)
+    return tuple(mapping for mapping in mappings if not ((mapping.ratchet, mapping.old, mapping.new) in inherited_rename_keys and mapping.old not in base_keys and mapping.old not in current_keys))
+
+
+def _validate_rename_mapping_proofs(
+    ratchet_key: str,
+    base: Any,
+    current: Any,
+    mappings: tuple[RenameMapping, ...],
+) -> None:
+    """Prove each mapping is a pure rename between the base and current parses."""
+    base_keys = _rename_keys_of(base, ratchet_key=ratchet_key)
+    current_keys = _rename_keys_of(current, ratchet_key=ratchet_key)
+    for mapping in mappings:
+        if mapping.old not in base_keys:
+            raise RatchetError(f"[{ratchet_key}] rename mapping old key {mapping.old!r} is missing from the base baseline")
+        if mapping.old in current_keys:
+            raise RatchetError(f"[{ratchet_key}] rename mapping old key {mapping.old!r} is still present in the working tree")
+        if mapping.new in base_keys:
+            raise RatchetError(f"[{ratchet_key}] rename mapping new key {mapping.new!r} is already present in the base baseline")
+        if mapping.new not in current_keys:
+            raise RatchetError(f"[{ratchet_key}] rename mapping new key {mapping.new!r} is missing from the working tree")
+
+
+def _apply_rename_mappings(
+    ratchet_key: str,
+    base: Any,
+    current: Any,
+    mappings: tuple[RenameMapping, ...],
+) -> Any:
+    """Validate *mappings* and rewrite the BASE keys old -> new before comparison.
+
+    Rewriting the base preserves the prior count/allowance/kind under the new
+    key, so the comparator still fails any raised count, added member or changed
+    kind on the renamed key.
+    """
+    if not mappings:
+        return base
+    _validate_rename_mapping_proofs(ratchet_key, base, current, mappings)
+    if isinstance(base, ReadCredentialAllowlist):
+        entries = dict(base.entries)
+        for mapping in mappings:
+            kind = entries.pop(mapping.old)
+            entries[mapping.new] = kind
+        return ReadCredentialAllowlist(entries=entries, counts=dict(base.counts))
+    if isinstance(base, dict):
+        renamed = dict(base)
+        for mapping in mappings:
+            renamed[mapping.new] = renamed.pop(mapping.old)
+        return renamed
+    if isinstance(base, frozenset):
+        entries = set(base)
+        for mapping in mappings:
+            entries.remove(mapping.old)
+            entries.add(mapping.new)
+        return frozenset(entries)
+    raise RatchetError(f"ratchet {ratchet_key!r} does not support rename mappings (unsupported parsed shape {type(base).__name__})")
 
 
 def _transport_violation_entry(node: str, entry: Any, source: str) -> tuple[str, str, str]:
@@ -1910,6 +2223,8 @@ def _run_counted(repo_root: Path, baseline_rel: str, explicit_base: str | None) 
     """Legacy single-ratchet mode: the counted brand baseline, unchanged."""
     try:
         rev, why = _resolve_base(repo_root, explicit_base)
+        rename_mappings = _load_rename_mappings(repo_root)
+        inherited_rename_keys = _load_inherited_rename_keys(repo_root, rev)
 
         baseline_path = repo_root / baseline_rel
         if not baseline_path.is_file():
@@ -1927,14 +2242,25 @@ def _run_counted(repo_root: Path, baseline_rel: str, explicit_base: str | None) 
         print(f"ratchet-baseline guard: FAILED CLOSED - {exc}", file=sys.stderr)
         return 1
 
+    brand_mappings = rename_mappings.get("brand-consistency", ()) if baseline_rel == DEFAULT_BASELINE else ()
     try:
         base = parse_baseline(base_text, source=f"{baseline_rel}@{rev}")
     except RatchetError as exc:
+        if brand_mappings:
+            print(f"ratchet-baseline guard: FAILED CLOSED - {baseline_rel}: rename mapping(s) declared but the base {rev} is unreadable: {exc}", file=sys.stderr)
+            return 1
         _print_unreadable_base(baseline_rel, rev, why, exc)
         print(f"ratchet-baseline guard: OK - {baseline_rel} skipped: no comparison is possible against an unreadable base.", file=sys.stderr)
         return 0
 
-    comparison_current = _without_new_file_entries(repo_root, rev, base, current)
+    try:
+        if brand_mappings:
+            brand_mappings = _drop_inherited_retired_mappings("brand-consistency", base, current, brand_mappings, inherited_rename_keys)
+            base = _apply_rename_mappings("brand-consistency", base, current, brand_mappings)
+        comparison_current = _without_new_file_entries(repo_root, rev, base, current)
+    except RatchetError as exc:
+        print(f"ratchet-baseline guard: FAILED CLOSED - {baseline_rel}: {exc}", file=sys.stderr)
+        return 1
     added, raised = compare(base, comparison_current)
     if added or raised:
         _print_failure(baseline_rel, rev, why, added, raised)
@@ -1979,13 +2305,21 @@ def _parse_ratchet_texts(ratchet: Ratchet, texts: dict[str, str], source: str) -
     return parser(texts[ratchet.path], source=source)
 
 
-def _check_ratchet(repo_root: Path, rev: str, why: str, ratchet: Ratchet) -> tuple[str, list[str]]:
+def _check_ratchet(
+    repo_root: Path,
+    rev: str,
+    why: str,
+    ratchet: Ratchet,
+    rename_mappings: dict[str, tuple[RenameMapping, ...]] | None = None,
+    inherited_rename_keys: frozenset[tuple[str, Any, Any]] = frozenset(),
+) -> tuple[str, list[str]]:
     """Classify one ratchet against the base, isolating its fail/skip branches.
 
     Returns ``(status, findings)`` where status is one of ``"fatal"`` (already
     reported; the caller must fail), ``"introduced"``, ``"skipped"``, ``"ok"``
     or ``"loosened"``.
     """
+    mappings = tuple((rename_mappings or {}).get(ratchet.key, ()))
     # A malformed WORKING-TREE file is this change's doing: fail closed.
     try:
         current = _parse_ratchet_texts(ratchet, _read_working_tree_texts(repo_root, ratchet), source=ratchet.path)
@@ -2001,20 +2335,29 @@ def _check_ratchet(repo_root: Path, rev: str, why: str, ratchet: Ratchet) -> tup
         return "fatal", []
 
     if raw_base[ratchet.path] is None:
+        if mappings:
+            print(f"ratchet-baseline guard: FAILED CLOSED - [{ratchet.key}] {ratchet.path}: rename mapping(s) declared but the ratchet does not exist at base {rev}; old keys cannot be proved", file=sys.stderr)
+            return "fatal", []
         return "introduced", []
 
     # A malformed BASE file (or a companion file absent at the base) is not
-    # this change's doing: warn and skip.
+    # this change's doing: warn and skip - unless a rename mapping targets it,
+    # in which case the required base proof is impossible.
     try:
         absent_companions = sorted(path for path, text in raw_base.items() if text is None)
         if absent_companions:
             raise RatchetError(f"companion ratchet file(s) {absent_companions} are absent at {rev!r} while {ratchet.path!r} exists; the base is not a complete baseline")
         base = _parse_ratchet_texts(ratchet, {path: text for path, text in raw_base.items() if text is not None}, source=f"{ratchet.path}@{rev}")
     except RatchetError as exc:
+        if mappings:
+            print(f"ratchet-baseline guard: FAILED CLOSED - [{ratchet.key}] {ratchet.path}: rename mapping(s) declared but the base {rev} is unreadable: {exc}", file=sys.stderr)
+            return "fatal", []
         _print_unreadable_base(ratchet.key, rev, why, exc)
         return "skipped", []
 
     try:
+        mappings = _drop_inherited_retired_mappings(ratchet.key, base, current, mappings, inherited_rename_keys)
+        base = _apply_rename_mappings(ratchet.key, base, current, mappings)
         comparison_current = _without_new_file_entries(repo_root, rev, base, current) if ratchet.allow_new_file_entries else current
         evidence: list[str] = []
         if ratchet.context_check is not None:
@@ -2040,6 +2383,8 @@ def _run_all(repo_root: Path, explicit_base: str | None) -> int:
     """Check every enabled ratchet against one base revision."""
     try:
         rev, why = _resolve_base(repo_root, explicit_base)
+        rename_mappings = _load_rename_mappings(repo_root)
+        inherited_rename_keys = _load_inherited_rename_keys(repo_root, rev)
     except RatchetError as exc:
         print(f"ratchet-baseline guard: FAILED CLOSED - {exc}", file=sys.stderr)
         return 1
@@ -2050,7 +2395,7 @@ def _run_all(repo_root: Path, explicit_base: str | None) -> int:
     skipped: list[Ratchet] = []
 
     for ratchet in RATCHETS:
-        status, findings = _check_ratchet(repo_root, rev, why, ratchet)
+        status, findings = _check_ratchet(repo_root, rev, why, ratchet, rename_mappings, inherited_rename_keys)
         if status == "fatal":
             return 1
         if status == "introduced":

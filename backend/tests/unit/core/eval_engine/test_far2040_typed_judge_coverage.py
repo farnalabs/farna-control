@@ -12,8 +12,8 @@ from typing import Any
 
 import pytest
 
-import farna.core.eval_engine.typed_judge.legacy as legacy
-from farna.core.eval_engine.typed_judge import (
+import farna.core.check_engine.typed_judge.legacy as legacy
+from farna.core.check_engine.typed_judge import (
     JudgeConfidenceKind,
     JudgeErrorCode,
     JudgeExecutionError,
@@ -21,12 +21,12 @@ from farna.core.eval_engine.typed_judge import (
     from_judge_callable_dict,
     verdict_from_typed_response,
 )
-from farna.core.eval_engine.typed_judge.envelope import (
+from farna.core.check_engine.typed_judge.envelope import (
     _coerce_questions,
     _coerce_score,
     _finite_float,
 )
-from farna.core.eval_engine.typed_judge.legacy import (
+from farna.core.check_engine.typed_judge.legacy import (
     CODE_INVALID,
     CODE_LEGACY_READ_ONLY,
     TYPED_ANSWER_CONTRACT,
@@ -35,7 +35,7 @@ from farna.core.eval_engine.typed_judge.legacy import (
     reject_legacy_judge_write,
     validate_typed_judge_config,
 )
-from farna.core.eval_engine.typed_judge.naming import confidence_label
+from farna.core.check_engine.typed_judge.naming import confidence_label
 
 
 def _base_config() -> dict[str, Any]:
@@ -474,7 +474,7 @@ class TestLegacyConfigValidationEdges:
 
 class TestLegacyWriteGuardEdges:
     def test_a_non_judge_write_does_not_validate(self) -> None:
-        assert reject_legacy_judge_write(config_json={"legacy": True}, new_eval_type="regex") is None
+        assert reject_legacy_judge_write(config_json={"legacy": True}, new_check_type="regex") is None
 
     def test_a_typed_replacement_of_a_legacy_row_is_validated(self) -> None:
         legacy_config = {"field": "output", "model_backend_id": str(uuid.uuid4())}
@@ -484,7 +484,7 @@ class TestLegacyWriteGuardEdges:
             reject_legacy_judge_write(
                 config_json=typed,
                 stored_config=legacy_config,
-                stored_eval_type="model_judge",
+                stored_check_type="model_judge",
                 is_update=True,
             )
             is None
@@ -498,7 +498,7 @@ class TestLegacyWriteGuardEdges:
             reject_legacy_judge_write(
                 config_json=edited,
                 stored_config=stored,
-                stored_eval_type="model_judge",
+                stored_check_type="model_judge",
                 is_update=True,
             )
 
@@ -515,7 +515,7 @@ class TestLegacyCounterEdges:
         monkeypatch.setattr(legacy, "_legacy_counter", None)
         monkeypatch.setattr(metrics, "get_meter_provider", _boom)
 
-        record_legacy_execution(eval_id=uuid.uuid4())
+        record_legacy_execution(check_id=uuid.uuid4())
 
     def test_a_failing_counter_is_logged_not_raised(self, monkeypatch) -> None:
         class _FailingCounter:
@@ -524,7 +524,7 @@ class TestLegacyCounterEdges:
 
         monkeypatch.setattr(legacy, "_legacy_counter", _FailingCounter())
 
-        record_legacy_execution(eval_id=uuid.uuid4())
+        record_legacy_execution(check_id=uuid.uuid4())
 
 
 def test_an_unknown_confidence_kind_is_rejected() -> None:

@@ -137,22 +137,22 @@
       </div>
 
       <div>
-        <h4 class="text-xs uppercase tracking-wide text-muted-foreground">{{ $t('views.OnboardingWizard.first_run_eval_label') }}</h4>
-        <div class="mt-1 text-sm" data-testid="first-run-wizard-eval">
-          <p v-if="runEvalsError" class="text-muted-foreground">
-            {{ $t('views.OnboardingWizard.first_run_eval_error') }}
-            <Button variant="link" size="sm" class="underline" data-testid="first-run-wizard-eval-retry" @click="emit('retry-evals')">
+        <h4 class="text-xs uppercase tracking-wide text-muted-foreground">{{ $t('views.OnboardingWizard.first_run_check_label') }}</h4>
+        <div class="mt-1 text-sm" data-testid="first-run-wizard-check">
+          <p v-if="runChecksError" class="text-muted-foreground">
+            {{ $t('views.OnboardingWizard.first_run_check_error') }}
+            <Button variant="link" size="sm" class="underline" data-testid="first-run-wizard-check-retry" @click="emit('retry-checks')">
               {{ $t('components.onboarding.FirstRunWizard.retry') }}
             </Button>
           </p>
-          <p v-else-if="evalResults.length === 0" class="text-muted-foreground">
-            {{ $t('views.OnboardingWizard.first_run_eval_none') }}
+          <p v-else-if="checkResults.length === 0" class="text-muted-foreground">
+            {{ $t('views.OnboardingWizard.first_run_check_none') }}
           </p>
           <ul v-else class="space-y-1">
-            <li v-for="result in evalResults" :key="result.id">
-              <span class="font-medium">{{ result.passed ? $t('views.OnboardingWizard.first_run_eval_passed') : $t('views.OnboardingWizard.first_run_eval_failed') }}</span>
+            <li v-for="result in checkResults" :key="result.id">
+              <span class="font-medium">{{ result.passed ? $t('views.OnboardingWizard.first_run_check_passed') : $t('views.OnboardingWizard.first_run_check_failed') }}</span>
               <span v-if="result.outcome" class="text-muted-foreground"> · {{ result.outcome }}</span>
-              <span v-if="result.score !== null" class="text-muted-foreground"> · {{ $t('views.OnboardingWizard.first_run_eval_score', { score: result.score }) }}</span>
+              <span v-if="result.score !== null" class="text-muted-foreground"> · {{ $t('views.OnboardingWizard.first_run_check_score', { score: result.score }) }}</span>
               <span v-if="result.detail" class="mt-0.5 block text-xs text-muted-foreground">{{ result.detail }}</span>
             </li>
           </ul>
@@ -234,7 +234,7 @@ import type { FirstRunPhase } from '../../composables/useFirstRun'
 type RunRecord = components['schemas']['RunResponse']
 type RunIo = components['schemas']['RunIOResponse']
 type RunAuditEntry = components['schemas']['RunLogEntryModel']
-type RunEvalResult = components['schemas']['RunEvalResultResponse']
+type RunCheckResult = components['schemas']['RunCheckResultResponse']
 
 const props = defineProps<{
   phase: FirstRunPhase
@@ -245,8 +245,8 @@ const props = defineProps<{
   runIo: RunIo | null
   runAudit: RunAuditEntry[] | null
   runAuditError: boolean
-  runEvals: RunEvalResult[] | null
-  runEvalsError: boolean
+  runChecks: RunCheckResult[] | null
+  runChecksError: boolean
   readinessRunnable: boolean
   readinessUnmet: components['schemas']['ReadinessRequirementResponse'][]
   pipelineId: string | null
@@ -259,7 +259,7 @@ const props = defineProps<{
 const emit = defineEmits<{
   (e: 'retry'): void
   (e: 'retry-audit'): void
-  (e: 'retry-evals'): void
+  (e: 'retry-checks'): void
   (e: 'navigate'): void
   (e: 'recheck-runner'): void
 }>()
@@ -347,12 +347,12 @@ const {
   resultPreview,
   guardrailEntries,
   auditEntries,
-  evalResults,
+  checkResults,
 } = useFirstRunOutcome(
   () => props.runRecord,
   () => props.runIo,
   () => props.runAudit,
-  () => props.runEvals,
+  () => props.runChecks,
 )
 
 const showNotes = computed(() => props.phase !== 'creating' && Boolean(props.runId))

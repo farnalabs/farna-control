@@ -5,7 +5,7 @@ surface — every page, sidebar group and sidebar order, plus the breadcrumb /
 parent / permission metadata that the frontend router, the ``/api/v1/manifest``
 endpoint and Assistant's documentation indexer all read from it. Drift between the
 map and the real frontend router silently does two opposite things: a page
-that exists (e.g. onboarding, system-admin pages) is invisible to the product
+that exists (e.g. a shipped view, system-admin pages) is invisible to the product
 map, and a page the map advertises can be a dead redirect that no longer
 renders.
 
@@ -302,7 +302,7 @@ def test_no_data_test_id_typo_in_frontend():
     is silently invisible to the product map and to the e2e suite — the guard
     that is supposed to catch an unregistered testid never sees it. Fail closed
     on the typo so a shipped control cannot regress into the blind spot (the
-    2026-10-05 walk normalised the ``EvalEditorView`` policy-gate surface and
+    2026-10-05 walk normalised the ``CheckEditorView`` policy-gate surface and
     three ``PageHeader`` titles back to ``data-testid``).
     """
     src = REPO_ROOT / "frontend" / "src"
@@ -410,7 +410,7 @@ def test_mapped_route_elements_cover_owning_view_testids():
     than by a route renders on every authenticated route. Its testids are
     registered ONCE, on the route where the surface is actionable — the licence
     renewal notice (``components/licence/LicenceRenewalNotice.vue``, FAR-2075)
-    on ``/settings/license``, the onboarding banner and spotlight overlay on
+    on ``/settings/license``, the first-run wizard modal and spotlight overlay on
     ``/`` — exactly as the shell itself is not listed as an owning view of
     every route. The assertions below remain unchanged: a registered element
     must still render on the route it is registered for.
@@ -427,7 +427,6 @@ OWNED_PAGES = {
     "/": (
         "frontend/src/views/DashboardView.vue",
         "frontend/src/components/shared/PageHeader.vue",
-        "frontend/src/components/onboarding/OnboardingBanner.vue",
         "frontend/src/components/onboarding/SpotlightOverlay.vue",
         "frontend/src/components/onboarding/FirstRunWizardModal.vue",
         "frontend/src/components/onboarding/FirstRunWizardActionScreen.vue",
@@ -716,7 +715,7 @@ OWNED_PAGES = {
     # not only here. It is registered once, on the licence route, because that
     # is where the administrator acts on the warning and where Assistant's
     # index should point — the same convention as `/` listing the
-    # shell-rendered OnboardingBanner and SpotlightOverlay above. Deliberately
+    # shell-rendered FirstRunWizardModal and SpotlightOverlay above. Deliberately
     # NOT repeated on every route: the element inventory describes what a route
     # shows, and duplicating one shell surface across every route would
     # misdescribe it as route-owned.
@@ -778,18 +777,18 @@ OWNED_PAGES = {
         "frontend/src/components/pipelines/FolderListError.vue",
     ),
     "/analytics": "frontend/src/views/AnalyticsView.vue",
-    "/evals": (
-        "frontend/src/views/EvalsListView.vue",
+    "/checks": (
+        "frontend/src/views/ChecksListView.vue",
         "frontend/src/components/FeatureGate.vue",
         "frontend/src/components/LockIcon.vue",
     ),
-    "/evals/editor": (
-        "frontend/src/views/EvalEditorView.vue",
+    "/checks/editor": (
+        "frontend/src/views/CheckEditorView.vue",
         "frontend/src/components/FeatureGate.vue",
         "frontend/src/components/LockIcon.vue",
     ),
-    "/evals/proposals": (
-        "frontend/src/views/EvalProposalsQueueView.vue",
+    "/checks/proposals": (
+        "frontend/src/views/CheckProposalsQueueView.vue",
         "frontend/src/components/FeatureGate.vue",
         "frontend/src/components/LockIcon.vue",
     ),
@@ -803,15 +802,6 @@ OWNED_PAGES = {
         "frontend/src/components/shared/FilterBar.vue",
     ),
     "/notifications": "frontend/src/views/NotificationsPage.vue",
-    "/onboarding": (
-        "frontend/src/views/OnboardingWizard.vue",
-        # FAR-2885: the first-run fast path owns its own evidence surface
-        # (run record, gate, audit line, eval result, walkthrough link), so its
-        # static testids are part of the /onboarding page surface.
-        "frontend/src/components/onboarding/FirstRunFastPath.vue",
-        # FAR-2973: the install-time tier -> backend mapping step.
-        "frontend/src/components/library/TierBackendMappingFields.vue",
-    ),
     "/pipelines/copy": (
         "frontend/src/views/CopyPipelineWizard.vue",
         "frontend/src/components/shared/FilterBar.vue",
