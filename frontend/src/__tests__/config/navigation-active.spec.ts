@@ -203,8 +203,9 @@ describe('FAR-2583 sidebar active state — manifest ancestry', () => {
   })
 
   it('never activates the Dashboard item for a route that merely parents to "/"', () => {
-    // /onboarding and /admin/my-profile sit under the root in the manifest but
-    // are not Dashboard surfaces, so no sidebar item owns them.
+    // /admin/my-profile sits under the root in the manifest but is not a
+    // Dashboard surface, and a retired /onboarding bookmark now redirects to
+    // the dashboard, so neither activates a sidebar item.
     expect(activeItemPaths('/onboarding')).toHaveLength(0)
     expect(activeItemPaths('/admin/my-profile')).toHaveLength(0)
     expect(activeItemPaths('/admin/my-profile')).not.toContain('/')
