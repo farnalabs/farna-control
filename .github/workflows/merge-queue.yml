@@ -762,7 +762,8 @@ jobs:
     # the test-environment setup. Read-only: it can only fail fast, never merge.
     needs: [eligibility-gate, build]
     if: >-
-      needs.build.outputs.should_validate == 'true'
+      needs.build.result == 'success'
+      && needs.build.outputs.should_validate == 'true'
       && needs.build.outputs.revalidation_blocked != 'true'
       && needs.build.outputs.preflight_required == 'true'
       && needs.build.outputs.preflight_selection != ''

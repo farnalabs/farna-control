@@ -578,8 +578,10 @@ def test_workflow_runs_targeted_preflight_before_full_validation() -> None:
     assert preflight.get("uses") == "./.github/workflows/merge-validate.yml"
     assert "build" in str(preflight.get("needs") or "")
     preflight_if = str(preflight.get("if") or "")
+    assert "needs.build.result == 'success'" in preflight_if
     assert "needs.build.outputs.preflight_required == 'true'" in preflight_if
     assert "needs.build.outputs.revalidation_blocked != 'true'" in preflight_if
+    assert "preflight_decision_present" in (REPO_ROOT / ".github" / "workflows" / "merge-queue.yml").read_text(encoding="utf-8")
     preflight_with = preflight.get("with") or {}
     assert preflight_with.get("test_selection") == "${{ needs.build.outputs.preflight_selection }}"
 
@@ -625,6 +627,19 @@ def test_workflow_validate_preflight_mode_is_targeted_and_reuses_existing_setup(
     uploads = [str((step.get("with") or {}).get("name") or "") for step in _steps(preflight) if str(step.get("uses") or "").startswith("actions/upload-artifact@")]
     assert "train-preflight-decision" in uploads
     assert "train-evidence-preflight" in uploads
+
+    plan_step = next(step for step in _steps(preflight) if step.get("id") == "plan")
+    plan_run = str(plan_step.get("run") or "")
+    assert "plan_ok=false" in plan_run
+    assert 'echo "plan_ok=true" >> "$GITHUB_OUTPUT"' in plan_run
+    gated_steps = [step for step in _steps(preflight) if "plan.outputs." in str(step.get("if") or "")]
+    assert gated_steps
+    for step in gated_steps:
+        condition = str(step.get("if") or "")
+        assert "steps.plan.outputs.plan_ok == 'true'" in condition, f"preflight step {step.get('name')!r} is not gated on a completed plan"
+    pnpm_setup = next(step for step in _steps(preflight) if str(step.get("uses") or "").startswith("pnpm/action-setup@"))
+    package_manager = json.loads((REPO_ROOT / "frontend" / "package.json").read_text(encoding="utf-8"))["packageManager"]
+    assert (pnpm_setup.get("with") or {}).get("version") == package_manager.removeprefix("pnpm@")
 
     full_jobs = [job_id for job_id in jobs if job_id not in ("preflight", "summary")]
     for job_id in full_jobs:
