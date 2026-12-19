@@ -206,6 +206,17 @@ def parse_patch_operations(
     return parsed
 
 
+@dataclass(slots=True)
+class _UserPatchState:
+    """Mutable accumulator for one User PATCH application."""
+
+    deactivate_requested: bool = False
+    activate_requested: bool = False
+    external_id_changed: bool = False
+    external_id: str | None = None
+    attributes_changed: bool = False
+
+
 def apply_user_patch_operations(
     account: UserPatchTarget,
     schema: ScimSchema,
@@ -221,52 +232,60 @@ def apply_user_patch_operations(
     the enterprise extension) are mutated on the account's transient
     ``scim_*`` members and persisted by the route.
     """
-    deactivate_requested = False
-    activate_requested = False
-    external_id_changed = False
-    external_id: str | None = None
-    attributes_changed = False
+    state = _UserPatchState()
     for operation in parse_patch_operations(schema, operations, extensions=extensions):
-        attribute_name = operation.path.attribute.name
-        if attribute_name == "userName":
-            account.email = str(operation.value)
-        elif attribute_name == "active":
-            if operation.value is None:
-                deactivate_requested = True
-            elif operation.value:
-                activate_requested = True
-            else:
-                deactivate_requested = True
-        elif attribute_name == "displayName":
-            _apply_display_name(account, operation)
-            attributes_changed = True
-        elif attribute_name == "name":
-            _apply_name(account, operation)
-            attributes_changed = True
-        elif attribute_name == "emails":
-            _apply_emails(account, operation)
-            attributes_changed = True
-        elif attribute_name == "externalId":
-            external_id_changed = True
-            external_id = None if operation.op == "remove" else str(operation.value)
-        elif attribute_name in _ENTERPRISE_SCALAR_FIELDS:
-            _apply_enterprise_scalar(account, operation, _ENTERPRISE_SCALAR_FIELDS[attribute_name])
-            attributes_changed = True
-        elif attribute_name == "manager":
-            _apply_manager(account, operation)
-            attributes_changed = True
-        else:
-            raise patch_error(
-                f"Attribute '{operation.path.raw}' is not supported by the User PATCH engine",
-                SCIM_TYPE_INVALID_PATH,
-            )
+        _apply_user_operation(account, state, operation)
     return UserPatchOutcome(
-        deactivate_requested=deactivate_requested,
-        activate_requested=activate_requested,
-        external_id_changed=external_id_changed,
-        external_id=external_id,
-        attributes_changed=attributes_changed,
+        deactivate_requested=state.deactivate_requested,
+        activate_requested=state.activate_requested,
+        external_id_changed=state.external_id_changed,
+        external_id=state.external_id,
+        attributes_changed=state.attributes_changed,
     )
+
+
+def _apply_user_operation(account: UserPatchTarget, state: _UserPatchState, operation: ParsedOperation) -> None:
+    attribute_name = operation.path.attribute.name
+    if attribute_name == "userName":
+        account.email = str(operation.value)
+    elif attribute_name == "active":
+        _apply_active_operation(state, operation)
+    elif attribute_name == "displayName":
+        _apply_display_name(account, operation)
+        state.attributes_changed = True
+    elif attribute_name == "name":
+        _apply_name(account, operation)
+        state.attributes_changed = True
+    elif attribute_name == "emails":
+        _apply_emails(account, operation)
+        state.attributes_changed = True
+    elif attribute_name == "externalId":
+        _apply_external_id_operation(state, operation)
+    elif attribute_name in _ENTERPRISE_SCALAR_FIELDS:
+        _apply_enterprise_scalar(account, operation, _ENTERPRISE_SCALAR_FIELDS[attribute_name])
+        state.attributes_changed = True
+    elif attribute_name == "manager":
+        _apply_manager(account, operation)
+        state.attributes_changed = True
+    else:
+        raise patch_error(
+            f"Attribute '{operation.path.raw}' is not supported by the User PATCH engine",
+            SCIM_TYPE_INVALID_PATH,
+        )
+
+
+def _apply_active_operation(state: _UserPatchState, operation: ParsedOperation) -> None:
+    if operation.value is None:
+        state.deactivate_requested = True
+    elif operation.value:
+        state.activate_requested = True
+    else:
+        state.deactivate_requested = True
+
+
+def _apply_external_id_operation(state: _UserPatchState, operation: ParsedOperation) -> None:
+    state.external_id_changed = True
+    state.external_id = None if operation.op == "remove" else str(operation.value)
 
 
 async def apply_group_patch_operations(
@@ -633,41 +652,73 @@ def _write_name_state(target: Any, given: str, middle: str | None, family: str, 
 
 
 def _apply_name(target: Any, operation: ParsedOperation) -> None:
-    given, middle, family, formatted = _read_name_state(target)
     sub_attribute = operation.path.sub_attribute
     if sub_attribute is not None:
-        name = sub_attribute.name
+        _apply_name_sub_attribute(target, operation, sub_attribute.name)
+    else:
+        _apply_name_object(target, operation)
+
+
+def _apply_name_sub_attribute(target: Any, operation: ParsedOperation, name: str) -> None:
+    given, middle, family, formatted = _read_name_state(target)
+    if operation.op == "remove":
+        given, middle, family, formatted = _remove_name_sub_attribute(name, given, middle, family, formatted)
         formatted_changed = False
-        if operation.op == "remove":
-            if name == "givenName":
-                given = ""
-            elif name == "middleName":
-                middle = None
-            elif name == "familyName":
-                family = ""
-            else:
-                formatted = None
-        else:
-            value = str(operation.value)
-            if name == "givenName":
-                given = value
-            elif name == "middleName":
-                middle = value
-            elif name == "familyName":
-                family = value
-            else:
-                formatted = value
-                formatted_changed = True
-        _write_name_state(target, given, middle, family, formatted)
-        target.display_name = formatted if formatted_changed and formatted is not None else _join_name(given, family)
-        return
+    else:
+        given, middle, family, formatted, formatted_changed = _set_name_sub_attribute(
+            name,
+            str(operation.value),
+            given,
+            middle,
+            family,
+            formatted,
+        )
+    _write_name_state(target, given, middle, family, formatted)
+    target.display_name = formatted if formatted_changed and formatted is not None else _join_name(given, family)
+
+
+def _remove_name_sub_attribute(
+    name: str,
+    given: str,
+    middle: str | None,
+    family: str,
+    formatted: str | None,
+) -> tuple[str, str | None, str, str | None]:
+    if name == "givenName":
+        return "", middle, family, formatted
+    if name == "middleName":
+        return given, None, family, formatted
+    if name == "familyName":
+        return given, middle, "", formatted
+    return given, middle, family, None
+
+
+def _set_name_sub_attribute(
+    name: str,
+    value: str,
+    given: str,
+    middle: str | None,
+    family: str,
+    formatted: str | None,
+) -> tuple[str, str | None, str, str | None, bool]:
+    if name == "givenName":
+        return value, middle, family, formatted, False
+    if name == "middleName":
+        return given, value, family, formatted, False
+    if name == "familyName":
+        return given, middle, value, formatted, False
+    return given, middle, family, value, True
+
+
+def _apply_name_object(target: Any, operation: ParsedOperation) -> None:
+    given, middle, family, formatted = _read_name_state(target)
     if operation.op == "remove":
         _write_name_state(target, "", None, "", None)
         target.display_name = ""
         return
-    value = operation.value
     if operation.op != "add":
         given, middle, family, formatted = "", None, "", None
+    value = operation.value
     if "givenName" in value:
         given = str(value["givenName"])
     if "middleName" in value:

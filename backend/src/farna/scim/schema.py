@@ -106,6 +106,10 @@ _UNIQUENESS_VALUES = frozenset({UNIQUENESS_NONE, UNIQUENESS_SERVER, UNIQUENESS_G
 #: written value is discarded and nothing is returned.
 _NOT_STORED = "Not stored: the internal account model has no field for this attribute, so a written value is discarded."
 
+#: The note shared by the enterprise extension scalar attributes stored on the
+#: org membership and echoed back on the User resource.
+_MEMBERSHIP_ECHOED_NOTE = "Stored on the org membership and echoed."
+
 
 @dataclass(frozen=True, slots=True)
 class ScimAttribute:
@@ -585,10 +589,10 @@ ENTERPRISE_USER_SCHEMA = ScimSchema(
     extension=True,
     schema_extension_for="User",
     attributes=(
-        _string("department", "The User's department within the enterprise.", note="Stored on the org membership and echoed."),
-        _string("division", "The User's division within the enterprise.", note="Stored on the org membership and echoed."),
-        _string("organization", "The User's organization within the enterprise.", note="Stored on the org membership and echoed."),
-        _string("employeeNumber", "A string identifier, typically numeric, assigned to the User.", note="Stored on the org membership and echoed."),
+        _string("department", "The User's department within the enterprise.", note=_MEMBERSHIP_ECHOED_NOTE),
+        _string("division", "The User's division within the enterprise.", note=_MEMBERSHIP_ECHOED_NOTE),
+        _string("organization", "The User's organization within the enterprise.", note=_MEMBERSHIP_ECHOED_NOTE),
+        _string("employeeNumber", "A string identifier, typically numeric, assigned to the User.", note=_MEMBERSHIP_ECHOED_NOTE),
         _complex(
             "manager",
             "The User's manager.",
