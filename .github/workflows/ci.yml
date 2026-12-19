@@ -1505,10 +1505,12 @@ jobs:
     runs-on: ubicloud-standard-2
     timeout-minutes: 20
     env:
-      # FAR-3484: the scanner-security engine OOM'd (`java.lang.OutOfMemoryError:
-      # Java heap space`) on the runner's default heap (~1/4 of RAM). SonarScanner
-      # CLI 6.0+ reads SONAR_SCANNER_JAVA_OPTS; the legacy SONAR_SCANNER_OPTS is
-      # ignored, so the heap must be set on this name.
+      # The scanner-security engine OOM'd (`java.lang.OutOfMemoryError: Java
+      # heap space`) on the runner's default heap (~1/4 of RAM) once the tree
+      # exceeded ~44k UCFGs. SonarScanner CLI 6.0+ reads
+      # SONAR_SCANNER_JAVA_OPTS; the legacy SONAR_SCANNER_OPTS is ignored, so
+      # the heap must be set on this name. 4 GB leaves room for the rest of the
+      # runner.
       SONAR_SCANNER_JAVA_OPTS: "-Xmx4g"
     permissions:
       contents: read
@@ -1582,8 +1584,13 @@ jobs:
           # taint analysis once the tree exceeds ~44k UCFGs: the scan died with
           # java.lang.OutOfMemoryError: Java heap space on ubicloud-standard-2
           # (8 GB), failing closed. Scanner 6.0+ reads JVM options from
-          # SONAR_SCANNER_JAVA_OPTS (not SONAR_SCANNER_OPTS); 4 GB leaves room
-          # for the rest of the runner.
+          # SONAR_SCANNER_JAVA_OPTS (not SONAR_SCANNER_OPTS): the CLI launcher
+          # forks a separate analysis engine JVM; bin/sonar-scanner passes
+          # SONAR_SCANNER_OPTS only to the launcher, while the engine's JVM
+          # options come from the scanner property sonar.scanner.javaOpts,
+          # which EnvironmentConfig maps from SONAR_SCANNER_JAVA_OPTS
+          # (SONAR_SCANNER_ + camelCase suffix). 4 GB leaves room for the rest
+          # of the runner.
           SONAR_SCANNER_JAVA_OPTS: "-Xmx4g"
         run: |
           set -uo pipefail

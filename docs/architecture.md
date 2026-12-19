@@ -1209,6 +1209,46 @@ returned assembly drives the profile test's provisioning. Architecture tests
 confine concrete adapter imports, adapter assembly calls and runtime-provider
 binding selection to that package.
 
+
+Each run also records an immutable run binding snapshot (`backend/src/farna/binding_snapshot/`,
+table `run_binding_snapshots`, migration 0385) minted inside `create_run` before the
+first node executes: one row per closed port slot with the contract version, adapter
+identifier/version/digest and manifest digest. Resolved capabilities are derived from the
+real bound adapter where one exists: the execution-environment adapter manifest is derived
+from the concrete runtime-provider class (so provider-declared optional capabilities such
+as `log.tail` and `isolation.enforce` are recorded present, and only genuinely absent
+contract capabilities become named deltas) and the concrete model-endpoint adapter's
+declared capabilities (for example `completion.structured` is recorded present for
+adapters that declare native structured output such as Anthropic and OpenAI-compatible
+providers). Slots with no bound concrete adapter (the six non-overlay slots, plus an
+execution-environment or model-endpoint slot with no binding) record an explicit unbound
+adapter identity with no claimed capabilities and a named `unbound` delta for every
+contract capability. The snapshot also records the model requested classes and identities
+(separate values, never joined) with per-field provenance while served identity is
+recorded unavailable at mint until observed, and the frozen dispatch binding configuration
+(model backend membership/identity/config including fallback chains, eval/model-judge and
+correction backends, run-level variant overrides, and the non-secret identity/config of
+every bound runner-credential backend; frozen environment profile including its Local-tier
+runner-binding opt-in; frozen agent connector-grant / capability / conformance /
+runner-binding definitions; frozen connector conformance surfaces). A BEFORE UPDATE
+trigger and ORM listener reject any update after mint. The model backend hub,
+schema-contract provider, sandbox dispatch route, runner-binding resolution (binding
+definitions, opt-in decision and bound backend identity), mid-run conformance capability
+manifest and graph-validator model / environment checks resolve from the frozen snapshot
+(loaded or minted once for a legacy run before execution), including after pause and
+resume, so later live model backend membership/config/name, agent
+capability/connector-grant/runner-binding or environment-profile changes or deletion
+cannot alter a minted run's dispatch facts.
+
+Operator controls remain live and fail closed: model-backend deactivation
+(`status != "active"`) and recorded health errors block a minted run at graph validation,
+the model-backend hub loads only active backends, and a bound runner-credential backend
+must still exist and be active when its credential is resolved. Credentials themselves are
+still read live because the snapshot never stores secrets: model-backend credentials are
+decrypted from the live secrets backend/ciphertext at hub setup, and runner-binding values
+come from the live secret store. Concrete connector-instance credentials, health and
+binding/ACL validation still resolve through the live connector rows at execution setup.
+
 ### Versioned conformance kit and adapter registration
 
 `backend/src/farna/core/conformance_kit/` runs one versioned component list
@@ -1230,6 +1270,19 @@ kit contract version; a changed adapter digest without a fresh passing result is
 refused with `AdapterRegistrationBlockedError`. The composition root builds the
 closed execution-environment manifest and routes registration through that gate
 with `register_execution_environment_adapter`.
+
+### Conformance CI cell matrix
+
+`backend/src/farna/ci_cell_matrix/` defines the conformance CI cell matrix as one
+base end-to-end cell named in the pinned version manifest, one single-seam-swap
+cell per closed port, a deterministic pairwise covering array over the ports that
+share a run path, live parity checks for the runtime and gateway seams, and
+negative-control checks for mutation runs, the import contract and redaction.
+`scripts/generate_ci_cell_matrix.py` renders the committed cells in
+`docs/ci-cell-matrix.md` and fails on drift or a meta-check failure. The
+meta-check asserts the matrix shape and rejects a full cross-product job set; the
+architecture suite (`backend/tests/architecture/test_ci_cell_matrix.py`) runs the
+drift check and the meta-check. There is no full cross-product adapter matrix.
 
 ### Boundary exceptions
 
