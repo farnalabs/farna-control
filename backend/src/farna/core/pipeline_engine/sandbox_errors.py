@@ -31,7 +31,7 @@ class SandboxTierRefusedError(SandboxNodeFailedError):
     Terminal (D7-refusal posture): the tier cannot safely honour the dispatch,
     so it refuses rather than failing open. Raised by two call sites:
 
-    * The Local (host-subprocess) tier, when bindings inject standing host-env
+    * The Local (host-subprocess) tier, when bindings carry standing provider
       credentials and the profile lacks ``allow_runner_env_bindings`` — the
       Local tier has no container isolation, so it MUST refuse.
     * The Docker / Bundled Runner tier, when the profile requests

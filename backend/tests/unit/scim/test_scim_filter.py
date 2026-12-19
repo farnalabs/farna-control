@@ -362,6 +362,32 @@ class TestStringEscapes:
         expression = parse_user_filter('userName eq "\\u0041"')
         assert "a" in _bound_values(expression)
 
+    def test_surrogate_pair_is_decoded_to_one_code_point(self) -> None:
+        expression = parse_user_filter('userName eq "\\ud83d\\ude00"')
+        assert "\U0001f600" in _bound_values(expression)
+
+    @pytest.mark.parametrize(
+        "filter_text",
+        [
+            'userName eq "\\ud83d"',  # lone high surrogate at the end
+            'userName eq "\\ud83dA"',  # high surrogate not followed by \u
+            'userName eq "\\ud83d\\u0041"',  # high surrogate followed by a non-low code unit
+            'userName eq "\\ude00"',  # lone low surrogate
+        ],
+        ids=["high-at-end", "high-then-text", "high-then-non-low", "low-alone"],
+    )
+    def test_unpaired_surrogate_is_rejected(self, filter_text: str) -> None:
+        with pytest.raises(ScimFilterError, match="surrogate"):
+            parse_user_filter(filter_text)
+
+    def test_nul_escape_is_rejected(self) -> None:
+        with pytest.raises(ScimFilterError, match="NUL"):
+            parse_user_filter('userName eq "a\\u0000b"')
+
+    def test_raw_nul_is_rejected(self) -> None:
+        with pytest.raises(ScimFilterError, match="NUL"):
+            parse_user_filter('userName eq "a\x00b"')
+
     def test_unknown_escape_keeps_the_character(self) -> None:
         expression = parse_user_filter('userName eq "a\\qb"')
         assert "aqb" in _bound_values(expression)
@@ -487,6 +513,32 @@ class TestUserFilterSemantics:
         assert "banned@example.com" in active
         deactivated = await _matched_emails(session, "active eq false")
         assert "banned@example.com" not in deactivated
+
+    async def test_ne_excludes_null_rows(self, session: AsyncSession) -> None:
+        # accounts.email is nullable at the DB level (a service principal has no
+        # email). SQL ``<>`` yields UNKNOWN against NULL, so a NULL row is
+        # excluded from both ``eq`` and ``ne`` — the intentional three-valued
+        # semantics of the compiled predicate.
+        service_id = uuid.UUID("00000000-0000-0000-0000-000000000015")
+        async with session.begin():
+            session.add(
+                Account(
+                    id=service_id,
+                    email=None,
+                    display_name="Service Principal",
+                    kind="service",
+                    auth_provider=None,
+                    active=True,
+                    is_break_glass=False,
+                    preferences={},
+                )
+            )
+            session.add(_membership(service_id))
+        expression = parse_user_filter('userName ne "alice@example.com"')
+        result = await session.execute(select(Account.id).join(OrgMembership, Account.id == OrgMembership.account_id).where(OrgMembership.organisation_id == _ORG_ID, expression))
+        matched = set(result.scalars().all())
+        assert service_id not in matched
+        assert _BOB in matched
 
 
 class TestGroupFilterSemantics:

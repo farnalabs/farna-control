@@ -466,8 +466,8 @@ async function deleteCurrentSession() {
   showDeleteConfirm.value = false
   const id = store.activeSessionId
   await store.deleteSession(id)
-  // assistant-only mode: never auto-create a new session when none remain — the
-  // tabs store reconciles the empty state.
+  // assistant-only mode: never auto-create a new session when none remain; the
+  // view shows its empty state instead.
   if (props.assistantOnly) return
   const sessions = store.sortedSessions
   if (sessions.length > 0) {
@@ -600,7 +600,7 @@ async function handleSend() {
   await store.sendMessage(text);
   if (store.activeSessionId) {
     try {
-      await connectStream(store.activeSessionId, { excludeNavigationTools: !!props.assistantOnly });
+      await connectStream(store.activeSessionId);
     } catch (e) {
       console.error("Failed to start Assistant stream:", e);
     }

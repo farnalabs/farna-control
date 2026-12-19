@@ -47,6 +47,7 @@ from farna.core.bundled_runner.runner_dispatch import (
 )
 from farna.core.pipeline_engine import node_runner
 from farna.core.pipeline_engine.node_runner import SandboxTierRefusedError
+from farna.core.pipeline_engine.sandbox_agent import entrypoint as sandbox_entrypoint
 from farna.core.runtime_config.store import RuntimeConfigStore, get_runtime_config_store
 from farna.db.crud.pipeline_snapshot import create_snapshot_from_live_graph
 from farna.util import WorkspaceNetworkValidationError
@@ -145,6 +146,12 @@ def disable_air_gap() -> Generator[None, None, None]:
     RuntimeConfigStore.reset()
 
 
+@pytest.fixture(autouse=True)
+def _default_e2b_api_key(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Bound e2b profile routes are now selected at dispatch; register a fake key."""
+    monkeypatch.setenv("FARNA_CONTROL_E2B_API_KEY", "unit-e2b-api-key")
+
+
 # ---------------------------------------------------------------------------
 # Route resolution
 # ---------------------------------------------------------------------------
@@ -165,18 +172,165 @@ async def test_missing_session_factory_resolves_none_route() -> None:
 
 async def test_e2b_profile_resolves_e2b_route() -> None:
     route = await resolve_sandbox_dispatch_route(_session_factory_returning(_profile("e2b")), _ORG, _PROFILE_ID)
-    assert route.provider_type == "e2b"
-    assert route.profile is not None
-    assert route.provider is None
-    # The e2b route keeps the node's own template_id; no image override.
-    assert route.image_ref_override is None
+    try:
+        assert route.provider_type == "e2b"
+        assert route.profile is not None
+        # Selection happens in the composition root at route resolution; the
+        # selected provider is carried so node_runner reuses it.
+        assert route.provider is not None
+        assert route.hub is not None
+        # The e2b route keeps the node's own template_id; no image override.
+        assert route.image_ref_override is None
+    finally:
+        if route.hub is not None:
+            await route.hub.aclose()
 
 
-async def test_legacy_inert_local_provider_is_dispatch_unbound() -> None:
-    """D4 upgrade rule: `local` was NEVER dispatch-relevant — a bound ref must
-    raise the typed config error, never silently activate as dispatch reality."""
-    with pytest.raises(SandboxDispatchUnboundError, match="not dispatch-relevant"):
-        await resolve_sandbox_dispatch_route(_session_factory_returning(_profile("local")), _ORG, _PROFILE_ID)
+async def test_local_without_sandbox_setting_is_dispatch_unbound() -> None:
+    """FAR-3279: a `local` profile is OS-sandboxed only — without an explicit
+    config_json.sandbox.engine it is refused with a typed config error."""
+    profile = _profile("local", config_json={"timeout_seconds": 1800, "memory_mb": 1024})
+    with pytest.raises(SandboxDispatchUnboundError, match="must declare an OS sandbox"):
+        await resolve_sandbox_dispatch_route(_session_factory_returning(profile), _ORG, _PROFILE_ID)
+
+
+async def test_local_with_missing_executor_fails_closed(monkeypatch: pytest.MonkeyPatch) -> None:
+    """FAR-3279: with the sandbox declared but no usable executor, dispatch fails
+    closed with the typed error naming the executor (never a silent fallback)."""
+    from farna.core.runtime_provider import process_sandbox as _ps_module
+
+    monkeypatch.delenv("FARNA_CONTROL_MXC_EXECUTOR", raising=False)
+    monkeypatch.setenv("PATH", "")
+    _ps_module._DISCOVERY_CACHE.clear()
+    profile = _profile("local", config_json={"sandbox": {"engine": "mxc"}})
+    with pytest.raises(SandboxDispatchUnboundError, match="No OS-sandbox executor"):
+        await resolve_sandbox_dispatch_route(_session_factory_returning(profile), _ORG, _PROFILE_ID)
+
+
+async def test_local_with_selected_allowlist_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
+    """FAR-3279: a selective egress allowlist is unsupported on this host — a
+    typed refusal, never a silent drop."""
+    from farna.core.runtime_provider import process_sandbox as _ps_module
+
+    monkeypatch.setenv("FARNA_CONTROL_MXC_EXECUTOR", __file__)
+    _ps_module._DISCOVERY_CACHE.clear()
+    profile = _profile("local", config_json={"sandbox": {"engine": "mxc"}}, network_policy="selected")
+    with pytest.raises(SandboxDispatchUnboundError, match="cannot enforce"):
+        await resolve_sandbox_dispatch_route(_session_factory_returning(profile), _ORG, _PROFILE_ID)
+
+
+async def test_local_with_discovered_executor_resolves_local_route(monkeypatch: pytest.MonkeyPatch) -> None:
+    """FAR-3279: a sandboxed local profile whose executor is discovered resolves
+    to the local route with the hub-resolved provider."""
+    from farna.core.runtime_provider import process_sandbox
+
+    async def _fake_discover(**kwargs: object) -> process_sandbox.SandboxExecutorInfo:
+        return process_sandbox.SandboxExecutorInfo(path="wxc-exec.exe", tier="fake", needs_dacl_augmentation=False)
+
+    monkeypatch.setattr(process_sandbox, "discover_executor", _fake_discover)
+    profile = _profile("local", config_json={"sandbox": {"engine": "mxc"}})
+    route = await resolve_sandbox_dispatch_route(_session_factory_returning(profile), _ORG, _PROFILE_ID)
+    assert route.provider_type == "local"
+    assert route.provider is not None
+    assert route.hub is not None
+    await route.hub.aclose()
+
+
+@pytest.mark.parametrize(
+    ("network_policy", "expected_policy", "expect_allow"),
+    [
+        pytest.param("none", "deny_all", False, id="none-denied-by-default"),
+        pytest.param(None, "deny_all", False, id="unset-defaults-to-deny"),
+        pytest.param("outbound", None, True, id="outbound-explicit-opt-in"),
+    ],
+)
+async def test_local_dispatch_egress_posture(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: object,
+    network_policy: str | None,
+    expected_policy: str | None,
+    expect_allow: bool,
+) -> None:
+    """Dispatch-level through the REAL `_sandbox_create_workspace` path.
+
+    The real node_runner provisioning step builds the WorkspaceSpec from the
+    canonical egress resolution and hands it to the real LocalRuntimeProvider;
+    the provider's captured per-workspace config is what a later command would
+    use. Local `none`/unset is denied; `outbound` allows only as an explicit
+    opt-in.
+    """
+    import sys
+
+    from farna.core.runtime_provider import process_sandbox
+    from farna.core.runtime_provider.local import LocalRuntimeProvider
+    from farna.core.runtime_provider.process_sandbox import SandboxPolicy, build_sandbox_request
+
+    async def _fake_discover(**kwargs: object) -> process_sandbox.SandboxExecutorInfo:
+        return process_sandbox.SandboxExecutorInfo(path="wxc-exec.exe", tier="fake", needs_dacl_augmentation=False)
+
+    monkeypatch.setattr(process_sandbox, "discover_executor", _fake_discover)
+    profile = _profile("local", config_json={"sandbox": {"engine": "mxc"}}, network_policy=network_policy)
+    route = await resolve_sandbox_dispatch_route(_session_factory_returning(profile), _ORG, _PROFILE_ID)
+    try:
+        assert route.provider_type == "local"
+        assert isinstance(route.provider, LocalRuntimeProvider)
+        metadata, egress_resolved = node_runner._sandbox_build_dispatch_metadata(
+            resource_limits=None,
+            egress_policy=None,
+            egress_allowlist=None,
+            _profile_net_policy=network_policy,
+            _resolved_provider="local",
+            node_id="n1",
+            run_id="",
+            org_id="",
+        )
+        assert egress_resolved.refusal is None
+        assert egress_resolved.policy == expected_policy
+        monkeypatch.setattr(node_runner, "_exec_store_dispatch_marker_sandbox", AsyncMock())
+        exec_ctx = node_runner._SandboxExecContext(
+            session_factory=None,
+            org_id="",
+            run_id="",
+            node_id="n1",
+            claim_lease=None,
+            sandbox_timeout=30,
+            provider="local",
+        )
+        provisioned = await node_runner._sandbox_create_workspace(
+            exec_ctx,
+            node_runner._SandboxCreateWorkspaceRequest(
+                node_id="n1",
+                run_id="",
+                org_id="",
+                template_id="local",
+                sandbox_mode="llm",
+                sandbox_timeout=30,
+                resource_limits=None,
+                _metadata=metadata,
+                _egress_resolved=egress_resolved,
+                _route_provider=route.provider,
+                _route_image_ref="local",
+                _resolved_provider="local",
+            ),
+        )
+        sandbox_id = provisioned.sandbox_id
+        assert sandbox_id in route.provider._workspaces
+        try:
+            config = route.provider._configs[sandbox_id]
+            assert config.allow_network is expect_allow
+            request = build_sandbox_request(
+                SandboxPolicy(workspace_dir=str(tmp_path), allow_network=config.allow_network),
+                ["cmd", "/c", "echo hi"],
+                container_id="c",
+            )
+            if sys.platform == "win32":
+                assert ("internetClient" in request["processContainer"]["capabilities"]) is expect_allow
+            else:
+                assert (request["network"]["egress"]["default"] == "allow") is expect_allow
+        finally:
+            await route.provider.destroy_workspace(sandbox_id)
+    finally:
+        await route.hub.aclose()
 
 
 async def test_legacy_inert_local_docker_provider_is_dispatch_unbound() -> None:
@@ -1089,7 +1243,6 @@ async def test_sandbox_impl_runner_docker_validates_profile_timeout_cap(monkeypa
     config.single_pr_per_run = False
     config.loop_intercept_config = None
     config.session_factory = session_factory
-    config.single_sandbox_node = False
     config.workspace_inputs = None
     config.schema_id = None
     config.schema_version = None
@@ -1097,8 +1250,8 @@ async def test_sandbox_impl_runner_docker_validates_profile_timeout_cap(monkeypa
     fake_hub = MagicMock()
     fake_hub.resolve.return_value = MagicMock()
     monkeypatch.setattr("farna.core.bundled_runner.runner_dispatch.build_hub", lambda **_: fake_hub)
-    monkeypatch.setattr(node_runner, "_run_conformance_gate", AsyncMock())
-    monkeypatch.setattr(node_runner, "_resolve_schema_validator_mode", AsyncMock(return_value="lenient"))
+    monkeypatch.setattr(sandbox_entrypoint, "_run_conformance_gate", AsyncMock())
+    monkeypatch.setattr(sandbox_entrypoint, "_resolve_schema_validator_mode", AsyncMock(return_value="lenient"))
 
     try:
         with pytest.raises(SandboxDispatchTimeoutValidationError, match="301"):
@@ -1220,7 +1373,6 @@ def _bare_sandbox_config(session_factory: object, *, sandbox_timeout: int = 300)
         "single_pr_per_run": False,
         "loop_intercept_config": None,
         "session_factory": session_factory,
-        "single_sandbox_node": False,
         "workspace_inputs": None,
         "schema_id": None,
         "schema_version": None,
@@ -1237,10 +1389,10 @@ async def test_air_gap_on_refuses_legacy_e2b_sandbox_impl_without_bound_profile(
     profile -> the historical "none" default route) must be refused by the node
     guard before any provider or sandbox is created."""
     node_runner._conformance_ctx_cv.set(None)
-    monkeypatch.setattr(node_runner, "_run_conformance_gate", AsyncMock())
-    monkeypatch.setattr(node_runner, "_resolve_schema_validator_mode", AsyncMock(return_value="lenient"))
+    monkeypatch.setattr(sandbox_entrypoint, "_run_conformance_gate", AsyncMock())
+    monkeypatch.setattr(sandbox_entrypoint, "_resolve_schema_validator_mode", AsyncMock(return_value="lenient"))
     provision = AsyncMock()
-    monkeypatch.setattr(node_runner, "_sandbox_provision_and_materialise", provision)
+    monkeypatch.setattr(sandbox_entrypoint, "_sandbox_provision_and_materialise", provision)
 
     config = _bare_sandbox_config(_session_factory_returning(None))
 

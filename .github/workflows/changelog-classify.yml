@@ -79,7 +79,7 @@
 #     `gh: Not Found (HTTP 404)`; the fail-closed branch converted that into a
 #     red `changelog-classified` row whose title said "internal error", which
 #     a later agent read as "fix the PR" and labelled the PR
-#     `modulo-cannot-fix`. The same PATCH to the same id from this step's EXIT
+#     `cant-autofix`. The same PATCH to the same id from this step's EXIT
 #     trap succeeded ~1.5 s later with the same token and repo, so the 404 was
 #     transient (a freshly created check run is not immediately readable /
 #     patchable). A 404 can also mean a row that is not patchable by this

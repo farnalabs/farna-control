@@ -807,6 +807,7 @@ async def kubernetes_endpoint_skip_reason() -> str | None:
     the cluster (reviewer feedback on PR #1277: close the probe hub rather
     than leak it).
     """
+    from farna.composition_root.selection import is_runtime_provider_registered
     from farna.core.runtime_provider import build_hub
 
     try:
@@ -815,7 +816,7 @@ async def kubernetes_endpoint_skip_reason() -> str | None:
         _log.exception("runner.reconciler.kubernetes_probe_failed")
         return "the runtime-provider hub could not be built — see logs; the workspace-pod sweep cannot run"
     try:
-        if provider_hub.get("kubernetes") is None:
+        if not is_runtime_provider_registered(provider_hub, "kubernetes"):
             return "the Kubernetes runtime provider is not registered — set FARNA_CONTROL_KUBERNETES_ENABLED to an enabling value (and install the kubernetes-asyncio SDK) to enable the workspace-pod orphan sweep"
         return None
     finally:
@@ -843,6 +844,7 @@ async def e2b_endpoint_skip_reason() -> str | None:
     sandboxes until first use, so the close is the ADR 029 bookkeeping pass
     (the same shape as :func:`kubernetes_endpoint_skip_reason`).
     """
+    from farna.composition_root.selection import is_runtime_provider_registered
     from farna.core.runtime_provider import build_hub
 
     try:
@@ -851,7 +853,7 @@ async def e2b_endpoint_skip_reason() -> str | None:
         _log.exception("runner.reconciler.e2b_probe_failed")
         return "the runtime-provider hub could not be built — see logs; the E2B sandbox sweep cannot run"
     try:
-        if provider_hub.get("e2b") is None:
+        if not is_runtime_provider_registered(provider_hub, "e2b"):
             return "the E2B runtime provider is not registered — set FARNA_CONTROL_E2B_API_KEY to enable the E2B sandbox orphan sweep"
         return None
     finally:

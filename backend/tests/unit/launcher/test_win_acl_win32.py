@@ -48,6 +48,14 @@ class FakeWin32:
         self.dacl_present = True
         self.dacl_protected = True
         self.ace_structs: list[win_acl._AccessAce] = []
+        #: The owner SID pointer/string returned by GetNamedSecurityInfoW and
+        #: recognised by ConvertSidToStringSidW, so a test can model a foreign
+        #: owner. Every other non-zero SID pointer maps to ``_CURRENT_SID``.
+        self.owner_sid_ptr = _CURRENT_SID_PTR
+        self.owner_sid_string = _CURRENT_SID
+        #: Recorded SetNamedSecurityInfoW argument tuples: (path, object type,
+        #: SecurityInformation flags, owner SID pointer, group, DACL, SACL).
+        self.set_named_security_info_calls: list[tuple[object, object, int, object, object, object, object]] = []
         self.GetCurrentProcess = _Fn(lambda: 0xAA)
         self.CloseHandle = _Fn(lambda _handle: 1)
         self.LocalFree = _Fn(lambda _ptr: 0)
@@ -87,8 +95,14 @@ class FakeWin32:
             return 0
         pointer = sid.value if isinstance(sid, ctypes.c_void_p) else int(sid)  # type: ignore[arg-type]
         # The ACE's SID lives at an offset inside a real struct; map any address
-        # to the current user's SID string.
-        out._obj.value = _CURRENT_SID if pointer != 0 else ""  # type: ignore[attr-defined]
+        # to the current user's SID string, except the configured file owner
+        # pointer, which maps to the test's chosen owner SID string.
+        if pointer == self.owner_sid_ptr:
+            out._obj.value = self.owner_sid_string  # type: ignore[attr-defined]
+        elif pointer != 0:
+            out._obj.value = _CURRENT_SID  # type: ignore[attr-defined]
+        else:
+            out._obj.value = ""  # type: ignore[attr-defined]
         return 1
 
     def _convert_string_to_sid(self, _sid_string: object, out: object) -> int:
@@ -100,8 +114,9 @@ class FakeWin32:
     def _get_named_security_info(self, _path: object, _obj: object, _info: object, owner: object, _group: object, dacl: object, _sacl: object, sd: object) -> int:
         if not self._ok("GetNamedSecurityInfoW"):
             return 0x5
-        _set(owner, _CURRENT_SID_PTR)
-        _set(dacl, 0xDAC1 if self.dacl_present else 0)
+        _set(owner, self.owner_sid_ptr)
+        if dacl is not None:
+            _set(dacl, 0xDAC1 if self.dacl_present else 0)
         _set(sd, 0x5EC0)
         return 0
 
@@ -135,7 +150,17 @@ class FakeWin32:
     def _add_access_allowed_ace(self, _acl: object, _revision: object, _mask: object, _sid: object) -> int:
         return 1 if self._ok("AddAccessAllowedAce") else 0
 
-    def _set_named_security_info(self, *_args: object) -> int:
+    def _set_named_security_info(
+        self,
+        path: object,
+        object_type: object,
+        security_info: int,
+        owner: object,
+        group: object,
+        dacl: object,
+        sacl: object,
+    ) -> int:
+        self.set_named_security_info_calls.append((path, object_type, security_info, owner, group, dacl, sacl))
         return 0 if self._ok("SetNamedSecurityInfoW") else 0x5
 
 
@@ -280,7 +305,38 @@ def test_set_owner_only_dacl_applies(monkeypatch: pytest.MonkeyPatch) -> None:
     assert win_acl._Win32AclApi().set_owner_only_dacl("/x", _CURRENT_SID) is None
 
 
-@pytest.mark.parametrize("failing", ["ConvertStringSidToSidW", "InitializeAcl", "AddAccessAllowedAce", "SetNamedSecurityInfoW"])
+def test_set_owner_only_dacl_leaves_an_already_current_owner_unchanged(monkeypatch: pytest.MonkeyPatch) -> None:
+    fake = _install(monkeypatch)
+
+    assert win_acl._Win32AclApi().set_owner_only_dacl("/x", _CURRENT_SID) is None
+
+    assert len(fake.set_named_security_info_calls) == 1
+    call = fake.set_named_security_info_calls[0]
+    flags = call[2]
+    assert (flags & win_acl._OWNER_SECURITY_INFORMATION) == 0
+    assert (flags & win_acl._DACL_SECURITY_INFORMATION) != 0
+    assert (flags & win_acl._PROTECTED_DACL_SECURITY_INFORMATION) != 0
+    assert call[3] is None
+    assert call[5] is not None
+
+
+def test_set_owner_only_dacl_requests_owner_change_for_a_foreign_owner(monkeypatch: pytest.MonkeyPatch) -> None:
+    fake = _install(monkeypatch)
+    fake.owner_sid_ptr = 0x2000
+    fake.owner_sid_string = "S-1-5-21-9999"
+
+    assert win_acl._Win32AclApi().set_owner_only_dacl("/x", _CURRENT_SID) is None
+
+    assert len(fake.set_named_security_info_calls) == 1
+    call = fake.set_named_security_info_calls[0]
+    flags = call[2]
+    assert (flags & win_acl._OWNER_SECURITY_INFORMATION) != 0
+    assert (flags & win_acl._DACL_SECURITY_INFORMATION) != 0
+    assert (flags & win_acl._PROTECTED_DACL_SECURITY_INFORMATION) != 0
+    assert call[3] is not None
+
+
+@pytest.mark.parametrize("failing", ["GetNamedSecurityInfoW", "ConvertStringSidToSidW", "InitializeAcl", "AddAccessAllowedAce", "SetNamedSecurityInfoW"])
 def test_set_owner_only_dacl_failures(monkeypatch: pytest.MonkeyPatch, failing: str) -> None:
     fake = _install(monkeypatch)
     fake.fail.add(failing)

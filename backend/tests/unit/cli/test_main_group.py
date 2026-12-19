@@ -135,6 +135,38 @@ def test_console_script_scrubs_before_any_project_import() -> None:
     assert env_safety_loaded == "True"
 
 
+def test_module_invocation_runs_the_cli() -> None:
+    """The Windows launcher runs ``python -m farna.cli.main`` (FAR-2346).
+
+    Without an ``if __name__ == '__main__'`` guard the module only imports and
+    exits 0 silently, so ``modulo.exe start --data-dir ...`` produced no output
+    and no state.json. Click derives the program name from the ``-m`` module
+    path, so the guard must also pin the product name: the launcher's
+    ``modulo.exe --help`` verification checks the usage line contains
+    ``farna-control``. Pin both the invocation and the help usage line in a
+    subprocess.
+    """
+    version_result = subprocess.run(
+        [sys.executable, "-m", "farna.cli.main", "--version"],
+        capture_output=True,
+        text=True,
+        timeout=300,
+        check=False,
+    )
+    assert version_result.returncode == 0, version_result.stderr
+    assert version_result.stdout.startswith("farna-control ")
+
+    help_result = subprocess.run(
+        [sys.executable, "-m", "farna.cli.main", "--help"],
+        capture_output=True,
+        text=True,
+        timeout=300,
+        check=False,
+    )
+    assert help_result.returncode == 0, help_result.stderr
+    assert "Usage: farna-control" in help_result.stdout
+
+
 # ---------------------------------------------------------------------------
 # version / env
 # ---------------------------------------------------------------------------
@@ -247,6 +279,7 @@ def test_start_invokes_run_start_with_options(monkeypatch: pytest.MonkeyPatch, t
         detach: bool = False,
         bin_dir: Path | None = None,
         clear_degraded: bool = False,
+        upgrade_boot: bool = False,
     ) -> int:
         calls.append((data_dir or Path("unset"), detach, bin_dir, clear_degraded))
         return 0
@@ -267,6 +300,7 @@ def test_start_clear_degraded_flag_is_passed_through(monkeypatch: pytest.MonkeyP
         detach: bool = False,
         bin_dir: Path | None = None,
         clear_degraded: bool = False,
+        upgrade_boot: bool = False,
     ) -> int:
         calls.append(clear_degraded)
         return 0
@@ -286,6 +320,7 @@ def test_start_failure_is_rendered_as_click_exception(monkeypatch: pytest.Monkey
         detach: bool = False,
         bin_dir: Path | None = None,
         clear_degraded: bool = False,
+        upgrade_boot: bool = False,
     ) -> int:
         raise RuntimeError("boom: cannot boot")
 
@@ -304,6 +339,7 @@ def test_start_keyboard_interrupt_exits_zero(monkeypatch: pytest.MonkeyPatch, tm
         detach: bool = False,
         bin_dir: Path | None = None,
         clear_degraded: bool = False,
+        upgrade_boot: bool = False,
     ) -> int:
         raise KeyboardInterrupt
 

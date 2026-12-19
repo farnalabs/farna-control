@@ -35,7 +35,7 @@ Drops every column added here, restoring the exact pre-0385 shape.
 **DATA LOSS** for every SCIM User attribute written after this migration.
 
 Revision ID: 0385_scim_user_attributes
-Revises: 0380_scim_external_id
+Revises: 0384_scim_external_id
 Create Date: 2026-12-18
 """
 
@@ -46,7 +46,7 @@ from alembic import op
 from sqlalchemy.dialects import postgresql
 
 revision: str = "0385_scim_user_attributes"
-down_revision: str | None = "0380_scim_external_id"
+down_revision: str | None = "0384_scim_external_id"
 branch_labels = None
 depends_on = None
 

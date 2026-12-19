@@ -1663,6 +1663,8 @@ class TestCreateManualRun(_Ctx):
         assert err["error"] == "snapshot_failed"
 
     async def test_empty_graph(self) -> None:
+        from farna.api.mcp_tools.runs import _EmptyPipelineGraphError
+
         session = _mock_session()
         pipeline = MagicMock()
         pipeline.owner_team_id = None
@@ -1682,16 +1684,16 @@ class TestCreateManualRun(_Ctx):
                 new_callable=AsyncMock,
                 return_value=snapshot,
             ),
+            pytest.raises(_EmptyPipelineGraphError) as exc_info,
         ):
-            _run_id, _thread_id, err = await _create_manual_run(
+            await _create_manual_run(
                 session,
                 ORG_ID,
                 uuid.uuid4(),
                 str(uuid.uuid4()),
                 {},
             )
-        assert err is not None
-        assert err["error"] == "validation_failed"
+        assert "no nodes" in str(exc_info.value)
 
 
 # ─── Sanitize string helpers ───────────────────────────────────────

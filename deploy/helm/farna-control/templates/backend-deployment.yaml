@@ -11,6 +11,13 @@ spec:
   {{- with .Values.backend.minReadySeconds }}
   minReadySeconds: {{ . }}
   {{- end }}
+  {{- with .Values.backend.strategy }}
+  # FAR-3133: maxSurge 1 / maxUnavailable 0 keeps every backend replica serving
+  # through a roll. The shared Secret makes the surge pod schedulable on another
+  # node, which is what the RWO evidence PVC used to prevent.
+  strategy:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
   selector:
     matchLabels:
       {{- include "farna-control.selectorLabels" . | nindent 6 }}
@@ -173,21 +180,30 @@ spec:
             - name: tmp
               mountPath: /tmp
             {{- if .Values.evidenceSigningKey.mint }}
-            # FAR-2911: the persisted Ed25519 evidence signing key. The backend
-            # entrypoint mints it here on first boot (shared launcher mint) and
-            # exports FARNA_CONTROL_EVIDENCE_SIGNING_KEY_FILE. Root filesystem is
-            # read-only, so this MUST be a real claim, not an emptyDir (an
-            # emptyDir gives every pod its own key and does not survive restart).
+            # FAR-3133: the Ed25519 evidence signing key, shared through a
+            # Kubernetes Secret (NOT a per-node RWO PVC). A Secret is readable by
+            # every backend pod through the API server, so a maxSurge 1 rollout
+            # can start a second pod - possibly on another node - reading the SAME
+            # identity while the first still serves. Mounted read-only: the pod
+            # never writes the key. defaultMode 0440 denies "other" access; the
+            # pod's fsGroup 1000 makes it readable to the non-root process. The
+            # entrypoint's --key-dir default is /var/lib/farna/evidence, so it
+            # finds the file and validates it through farna.launcher.evidence_key.
             - name: evidence-key
               mountPath: /var/lib/farna/evidence
+              readOnly: true
             {{- end }}
       volumes:
         - name: tmp
           emptyDir: {}
         {{- if .Values.evidenceSigningKey.mint }}
         - name: evidence-key
-          persistentVolumeClaim:
-            claimName: {{ .Values.evidenceSigningKey.existingClaim | default (printf "%s-evidence-key" (include "farna-control.fullname" .)) }}
+          secret:
+            secretName: {{ .Values.evidenceSigningKey.existingSecret | default (printf "%s-evidence-signing-key" (include "farna-control.fullname" .)) }}
+            defaultMode: 0440
+            items:
+              - key: {{ if .Values.evidenceSigningKey.existingSecret }}{{ .Values.evidenceSigningKey.existingSecretKey | default "evidence-signing-key.pem" }}{{ else }}evidence-signing-key.pem{{ end }}
+                path: evidence-signing-key.pem
         {{- end }}
       {{- with .Values.backend.nodeSelector }}
       nodeSelector:

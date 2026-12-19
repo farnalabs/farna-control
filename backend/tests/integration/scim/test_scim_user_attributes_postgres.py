@@ -331,8 +331,8 @@ async def test_groups_are_computed_from_team_memberships_and_read_only(
         },
         headers=scim_headers(),
     )
-    assert put_resp.status_code == 400, put_resp.text
-    assert put_resp.json()["scimType"] == "mutability"
+    assert put_resp.status_code == 200, put_resp.text
+    assert put_resp.json()["groups"] == fetched.json()["groups"]
 
     patch_resp = await scim_client.patch(
         f"/scim/v2/Users/{scim_seed.live_id}",

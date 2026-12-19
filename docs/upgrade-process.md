@@ -174,9 +174,10 @@ stopped stack cannot be dumped). A fresh install uses
 
 Both entrypoints to that install export `FARNA_CONTROL_INSTALL_ROOT`: the
 `~/.local/bin/farna-control` shim states the root it was generated for, and the
-bundle's own `current/launcher` derives it from its location (it sits at
-`<root>/versions/<version>/launcher`). So `farna-control upgrade` - including
-one run through `current/launcher` directly - targets the install that is
+bundle's own `current/launcher` resolves its own PHYSICAL path (`cd -P` +
+`pwd -P`): the `current` symlink resolves to `<root>/versions/<version>/launcher`,
+and the install root is two levels above that physical directory, so `<root>`.
+A direct `current/launcher` invocation therefore targets the install that is
 actually on disk, even when `FARNA_CONTROL_INSTALL_ROOT` put it somewhere other
 than the default `~/.local/opt/farna-control`. The built-in default and
 `install.sh`'s default are additionally pinned together by a test.
@@ -213,11 +214,24 @@ PostgreSQL major check reads it from the new bundle's own `pg_dump`.
    swap happens without a verified snapshot. The dump needs the bundled
    Postgres reachable, so run the upgrade command while the stack is running.
 2. Stop + swap. The data dir must not be locked for the swap; the command
-   stops the stack, re-points `current` to the new bundle, then boots the
-   new bundle's migrations and gates on health.
+   stops the stack, lays the new bundle down and stages/verifies the new
+   bundle's pinned MXC executor tree (`mxc/`) before any live path changes,
+   then swaps the verified tree into `<install_root>/mxc/` (the resolver path)
+   immediately before re-pointing `current` to the new bundle, then boots the
+   new bundle's migrations and gates on health. If the `current` swap fails the
+   previous MXC tree is restored. The two renames are not one atomic operation:
+   a process killed between them leaves `current` on the old version with the
+   new `mxc/` tree in place, and re-running the upgrade (or installer)
+   re-publishes the matching tree and repairs the pair. A bundle whose `mxc/`
+   tree is missing, tampered or does not verify aborts before `current` is
+   touched; a pre-MXC target bundle with no `mxc/` directory leaves the live
+   tree untouched.
 3. Failure output carries the snapshot path and the EXACT manual restore
-   command - v1 does NOT auto-restore on a failed upgrade. When no snapshot was
-   needed, the guidance says so and re-points the binary only.
+   command - v1 does NOT auto-restore on a failed upgrade. The command re-points
+   `current` back and restores the matching MXC tree from the previous version
+   directory (`versions/<previous>/mxc` -> `<install_root>/mxc`), or removes a
+   newly published tree when the previous version predates MXC. When no
+   snapshot was needed, the guidance says so and re-points the binaries only.
 
 `--skip-backup` skips the enforced dump, not the recovery point. This flag is
 the loud, explicit acknowledgement that a verified snapshot already exists (the
@@ -227,6 +241,39 @@ the snapshot's recorded revisions must equal the live database's, so an archive
 several migrations stale cannot satisfy it - and it probes the LIVE database for
 its revision(s) rather than the old bundle's script heads, so a database
 already migrated ahead is still detected.
+
+### Upgrade recovery marker and failed-upgrade recovery
+
+`farna-control upgrade` writes `<data_dir>/upgrade.json` before the destructive
+phase and updates it through the upgrade:
+
+- `intent` - written before the running stack is stopped and before `current`
+  is swapped. The health-gated boot the upgrade itself launches carries the
+  `--upgrade-boot` marker flag so the new release can start and run its
+  migrations to the health gate. A later ordinary `start` that finds an
+  `intent` marker does not treat the swap as authoritative: on a native install
+  it falls back to the previous release once, records `fallback` in the
+  marker, and refuses subsequent starts until the failure is acknowledged.
+- `committed` - written after the health gate passes.
+- `fallback` - written when the one-shot native fallback runs. The next start
+  is refused rather than falling back again, and a further upgrade is refused
+  until the failure is acknowledged.
+- `acknowledged` - written by `farna-control acknowledge-upgrade-failure
+  [--data-dir <dir>]` after an operator has reviewed the failed upgrade. The
+  command clears the refusal so `start` (and a retry of `upgrade`) can proceed.
+
+The marker is the durable record; `farna-control status` and the service status
+do not currently read it. A refusal message names the marker path, the recorded
+state and the `acknowledge-upgrade-failure` command.
+
+`FARNA_CONTROL_ORCHESTRATOR` (truthy values `1`, `true`, `yes`) tells the
+native start gate that an external orchestrator owns rollback: instead of
+performing the native one-shot fallback, `start` (and the systemd
+`ExecStartPre` `start --check-upgrade-marker` check) refuses with a non-zero
+exit while an uncommitted marker exists. Native installs leave it unset. The
+shipped container entrypoints (`backend/entrypoint.sh`, the supervisor and Fly
+entrypoints) do not use the native launcher boot gate and do not set this
+variable; an orchestrating wrapper around the native launcher sets it itself.
 
 ### Signed-manifest provisioning state (honest note)
 
@@ -291,9 +338,12 @@ matrix is:
 3. intentionally failed upgrade by replacing the app with an invalid
    `SECRET_KEY`, asserting readiness is no longer HTTP 200 and retaining the
    app logs;
-4. the previous image started on the forward-migrated database, which the
-   startup guard refuses with exit 78 and one `REFUSED:` line naming the
-   database revision, the running version and the documented restore command;
+4. the previous image started on the forward-migrated database: the harness
+   probes its alignment contract and asserts the matching behaviour - a
+   pre-ADR-072 predecessor refuses with exit 78 and the `REFUSED:` line, while a
+   post-ADR-072 predecessor boots, becomes ready (HTTP 200) and serves the newer
+   schema with the database revisions untouched (it skips the migration it does
+   not own);
 5. restore the verified pre-upgrade snapshot with the shipped
    `compose-restore.sh`; and
 6. start the previous release with `compose-rollback.sh` and verify readiness,
@@ -325,9 +375,10 @@ curl http://localhost:80/healthz/ready
 
 The container entrypoint takes a verified `pg_dump` snapshot of the database
 **immediately before** `alembic upgrade heads` runs, but only when a migration
-is actually pending. Order is fixed: the release-alignment guard
-(`python -m farna.db.alignment`, FAR-2659) runs first, then the snapshot, then
-the migrations.
+is actually pending. Order is fixed: the release-alignment reporter
+(`python -m farna.db.alignment --report`, ADR 072) runs first - it logs the
+release distance and, when the database is ahead of this image, tells the
+entrypoint to skip the migration - then the snapshot, then the migrations.
 
 - **Only when a migration is pending.** The database's recorded revision(s)
   are compared with the revisions this image ships. A database already at head
@@ -415,13 +466,16 @@ written into the same snapshot volume, next to the snapshot.
 **The RC matrix now asserts this leg (FAR-2674).**
 `scripts/verify_compose_upgrade_rollback.py` runs the documented recovery end to
 end: it verifies the new release's pre-upgrade snapshot, stops the app on the
-forward-migrated database, asserts the previous image is refused by the startup
-guard (exit 78 and the one `REFUSED:` line), restores the snapshot with the
-shipped `compose-restore.sh`, and starts the previous release with
-`compose-rollback.sh` on the restored database with the row written before the
-upgrade still present. The green path through that restore is still gated on
-FAR-2763, so a green matrix is evidence the leg is asserted and exercised, not
-that the restore has yet completed successfully against a real published pair.
+forward-migrated database, probes which alignment contract the previous image
+implements (capability-aware, so older published images still work) and asserts
+either the pre-ADR-072 refusal (exit 78 and the one `REFUSED:` line) or the
+post-ADR-072 boot-and-serve behaviour (readiness HTTP 200, database revisions
+unchanged), restores the snapshot with the shipped `compose-restore.sh`, and
+starts the previous release with `compose-rollback.sh` on the restored database
+with the row written before the upgrade still present. The green path through
+that restore is still gated on FAR-2763, so a green matrix is evidence the leg
+is asserted and exercised, not that the restore has yet completed successfully
+against a real published pair.
 
 ### Fly.io
 
@@ -444,9 +498,16 @@ Closing it means moving the snapshot into the release stage, where the normal
 migration runs; it is a separate change, not something the boot entrypoint can
 fix without migrating outside the release stage.
 
-The release-alignment guard (`python3 -m farna.db.alignment`) still runs in
-both `release.sh` and the boot entrypoint, so a database from a newer release
-is refused legibly on Fly too.
+The release-alignment reporter (`python3 -m farna.db.alignment`) runs in both
+`release.sh` and the boot entrypoint. Under ADR 072 it reports the release
+direction and distance and exits 0 rather than refusing; `release.sh` asks it
+in report mode and skips `alembic upgrade heads` when the database is ahead of
+this image, so the deploy continues and the machines serve the existing schema.
+The Fly machine entrypoint asks the reporter in report mode too and skips its
+bounded fallback loop when the database is ahead, and the application lifespan
+(the native bundle and bare uvicorn) consults the same alignment report
+in-process and skips `alembic upgrade heads` on an ahead database (ADR 072
+Decision 3; FAR-3349).
 
 ### Self-Hosted (Bare Metal / VM)
 

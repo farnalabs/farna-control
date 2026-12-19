@@ -474,6 +474,27 @@ def test_user_external_id_patch_sets_outcome(
     assert outcome.external_id == expected_external_id
 
 
+def test_user_external_id_too_long_is_invalid_value() -> None:
+    account = _Account(email="user@example.com", display_name="User Name")
+    detail = _apply_user_error(
+        USER_SCHEMA,
+        account,
+        [ScimPatchOperation(op="replace", path="externalId", value="x" * 256)],
+    )
+    assert detail["scimType"] == SCIM_TYPE_INVALID_VALUE
+
+
+def test_user_external_id_at_the_length_bound_is_accepted() -> None:
+    account = _Account(email="user@example.com", display_name="User Name")
+    value = "x" * 255
+    outcome = apply_user_patch_operations(
+        account,
+        USER_SCHEMA,
+        [ScimPatchOperation(op="replace", path="externalId", value=value)],
+    )
+    assert outcome.external_id == value
+
+
 def test_user_external_id_absent_leaves_outcome_unset() -> None:
     account = _Account(email="user@example.com", display_name="User Name")
     outcome = apply_user_patch_operations(account, USER_SCHEMA, [ScimPatchOperation(op="replace", path="active", value=True)])
@@ -691,6 +712,17 @@ def test_group_external_id_patch_calls_target(
     group = _FakeGroup([])
     _apply_group(group, GROUP_SCHEMA, [ScimPatchOperation(**operation)])
     assert group.calls == [("externalId", expected_external_id)]
+
+
+def test_group_external_id_too_long_is_invalid_value() -> None:
+    group = _FakeGroup([])
+    detail = _apply_group_error(
+        group,
+        GROUP_SCHEMA,
+        [ScimPatchOperation(op="replace", path="externalId", value="x" * 256)],
+    )
+    assert detail["scimType"] == SCIM_TYPE_INVALID_VALUE
+    assert not group.calls
 
 
 def test_group_external_id_patch_without_target_callback_is_invalid_path() -> None:

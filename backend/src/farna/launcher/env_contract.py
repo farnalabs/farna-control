@@ -48,7 +48,9 @@ import time, so it is cheap and side-effect free for any caller.
 
 from __future__ import annotations
 
+import os
 from collections.abc import Mapping
+from pathlib import Path
 from typing import Final
 
 CANONICAL_PREFIX: Final = "FARNA_CONTROL_"
@@ -100,3 +102,17 @@ def read_env(source: Mapping[str, str], canonical: str, default: str = "") -> st
         if value:
             return value
     return default
+
+
+def default_install_root() -> Path:
+    """Per-user install root (install.sh's own default + env override).
+
+    Lives in the leaf env-contract module so core code (the MXC executor
+    resolver) can consume the install-root contract without importing the
+    launcher/API dependency graph; :func:`farna.launcher.upgrade.default_install_root`
+    keeps the same env override + default.
+    """
+    from_env = read_env(os.environ, INSTALL_ROOT_ENV)
+    if from_env:
+        return Path(from_env).expanduser()
+    return Path.home() / ".local" / "opt" / "farna-control"

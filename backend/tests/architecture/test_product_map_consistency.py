@@ -83,65 +83,16 @@ _ROUTE_NAME = re.compile(r"^\s{6,}name: '([^']+)'", re.MULTILINE)
 _HAS_COMPONENT = re.compile(r"^\s{6,}component:", re.MULTILINE)
 _IS_REDIRECT = re.compile(r"^\s{6,}redirect:", re.MULTILINE)
 
-#: Static ``data-testid`` literals contributing to each element inventory are
-#: qualified with the exact attribute form they must appear as in the sources.
-#: A ``data-testid`` is *static* in three template forms:
-#:
-#: - a plain attribute ``data-testid="lit"`` (matched with a ``(?<!:)``
-#:   guard so the ``:data-testid="expr"`` dynamic-binding form is excluded —
-#:   a bare-identifier expression like ``:data-testid="dataTestId"`` would
-#:   otherwise be misread as a literal testid);
-#: - a bound single-quoted string ``:data-testid="'lit'"``;
-#: - a bound template literal ``:data-testid="`lit`"`` (no interpolation).
-#:
-#: Any other binding evaluates to a dynamic value and is not an element.
-_TESTID_LITERAL = re.compile(
-    r"(?<!:)data-testid=\"([a-zA-Z0-9_-]+)\""
-    r"|:data-testid=\"'([a-zA-Z0-9_-]+)'\""
-    r"|:data-testid=\"`([a-zA-Z0-9_-]+)`\""
-)
+#: Shared static testid scanner — the SAME module ``scripts/pr_ready.py``
+#: imports, so the product-map gate and the pre-PR checker cannot drift.
+_testid_shared_loader = SourceFileLoader("testid_scanner_shared", str(REPO_ROOT / "scripts" / "testid_scanner.py"))
+_testid_shared = module_from_spec(spec_from_loader("testid_scanner_shared", _testid_shared_loader))
+_testid_shared_loader.exec_module(_testid_shared)
 
-#: A testid is not only ever the ``data-testid`` attribute: shared components
-#: accept it as a PROP and forward it to the rendered control, e.g.
-#: ``<Pagination prev-testid="runs-list-prev-page" />`` or
-#: ``<DataTable row-testid="admin-errors-row" />``. That value ships as a real
-#: testid but carries no ``data-testid`` spelling, so the literal scan above is
-#: blind to it and a documented element fails ``test_element_testids_exist_in_frontend``
-#: even though the surface exists. Collect any attribute name ending in
-#: ``testid`` or ``test-id`` as well — including the BARE spellings ``testid``
-#: and ``test-id`` (e.g. ``<Thing test-id="thing-x" />``, used in-tree by
-#: ``HitlNode.vue`` / ``RouterNode.vue`` / ``AdminAssistantView.vue``). Three
-#: static shapes count:
-#:
-#: - a plain attribute value ``x-testid="lit"`` / ``test-id="lit"`` /
-#:   ``testid="lit"`` (either quote style);
-#: - a bound string literal ``:x-testid="'lit'"`` / ``:test-id="'lit'"`` /
-#:   ``:testid="'lit'"`` (or ``'"lit"'`` / ``"`lit`"``);
-#: - a simple ternary whose BOTH branches are string literals, e.g.
-#:   ``:row-testid="open ? 'row-open' : 'row-closed'"``.
-#:
-#: A computed binding (an identifier, concatenation, interpolated template
-#: literal, or a ternary with a dynamic branch) evaluates to a value the scanner
-#: cannot know, so it is never collected - the guard stays conservative.
-_TESTID_ATTR_NAME = r"(?:[A-Za-z][\w-]*(?:testid|test-id)|testid|test-id)"
-_TESTID_ATTR_STATIC = re.compile(rf"""(?<![\w.:@-]){_TESTID_ATTR_NAME}\s*=\s*(?:"([a-zA-Z0-9_-]+)"|'([a-zA-Z0-9_-]+)')""")
-_TESTID_ATTR_BOUND = re.compile(rf"""(?<![\w.:@-])(?:v-bind:|:){_TESTID_ATTR_NAME}\s*=\s*(?:"([^"]*)"|'([^']*)')""")
-_TESTID_STRING_LITERAL = re.compile(r"""^(?:'([a-zA-Z0-9_-]+)'|"([a-zA-Z0-9_-]+)"|`([a-zA-Z0-9_-]+)`)$""")
-_TESTID_TERNARY = re.compile(
-    r"""^[^?:]+\?\s*(?:'([a-zA-Z0-9_-]+)'|"([a-zA-Z0-9_-]+)"|`([a-zA-Z0-9_-]+)`)"""
-    r"""\s*:\s*(?:'([a-zA-Z0-9_-]+)'|"([a-zA-Z0-9_-]+)"|`([a-zA-Z0-9_-]+)`)$"""
-)
-
-#: The repo's element-coverage guard above and Playwright's ``getByTestId``
-#: both key on the exact attribute ``data-testid`` (``_TESTID_LITERAL``
-#: deliberately matches only that spelling). A ``data-test-id`` typo renders a
-#: DIFFERENT attribute: the browser keeps it, this suite's literal scan skips
-#: it, and Playwright's ``getByTestId`` cannot find it — so the control ships
-#: but stays invisible to the product map and to the e2e suite. The 2026-10-05
-#: walk found the whole ``EvalEditorView`` policy-gate surface (operator
-#: toggle, confirmation dialogs, action radios, error/retry, dirty-confirm) plus
-#: three ``PageHeader`` titles written as ``data-test-id``.
-_DATA_TEST_ID_TYPO = re.compile(r"data-test-id\s*=")
+_TESTID_LITERAL = _testid_shared.TESTID_LITERAL
+_static_testids_in_expression = _testid_shared.static_testids_in_expression
+_static_testids_in_text = _testid_shared.static_testids_in_text
+_DATA_TEST_ID_TYPO = _testid_shared.DATA_TEST_ID_TYPO
 
 
 def _routes_text() -> str:
@@ -261,41 +212,6 @@ def _load_elements() -> dict[str, list[dict]]:
     elements = data.get("elements")
     assert isinstance(elements, dict), "manifest.yaml must declare an 'elements' mapping"
     return elements
-
-
-def _static_testids_in_expression(expression: str) -> set[str]:
-    """The literal testid(s) a bound attribute expression statically names.
-
-    Returns the empty set for anything computed (an identifier, a concatenation,
-    an interpolated template literal, a ternary with a dynamic branch), so a
-    dynamic value is never mistaken for a shipped literal.
-    """
-    stripped = expression.strip()
-    literal = _TESTID_STRING_LITERAL.match(stripped)
-    if literal is not None:
-        return {group for group in literal.groups() if group}
-    ternary = _TESTID_TERNARY.match(stripped)
-    if ternary is not None:
-        return {group for group in ternary.groups() if group}
-    return set()
-
-
-def _static_testids_in_text(text: str) -> set[str]:
-    """Every statically-known testid literal in one source file's text.
-
-    Unions the exact ``data-testid`` literal forms with the testid-valued
-    component-prop forms (see ``_TESTID_ATTR_STATIC`` / ``_TESTID_ATTR_BOUND``),
-    so a testid forwarded through a prop is recognised as shipped.
-    """
-    found: set[str] = set()
-    for match in _TESTID_LITERAL.finditer(text):
-        found.update(group for group in match.groups() if group)
-    for match in _TESTID_ATTR_STATIC.finditer(text):
-        found.update(group for group in match.groups() if group)
-    for match in _TESTID_ATTR_BOUND.finditer(text):
-        expression = match.group(1) if match.group(1) is not None else match.group(2)
-        found.update(_static_testids_in_expression(expression))
-    return found
 
 
 def _static_testids_in_frontend() -> frozenset[str]:
@@ -513,6 +429,10 @@ OWNED_PAGES = {
         "frontend/src/components/shared/PageHeader.vue",
         "frontend/src/components/onboarding/OnboardingBanner.vue",
         "frontend/src/components/onboarding/SpotlightOverlay.vue",
+        "frontend/src/components/onboarding/FirstRunWizardModal.vue",
+        "frontend/src/components/onboarding/FirstRunWizardActionScreen.vue",
+        "frontend/src/components/onboarding/FirstRunWizardResultScreen.vue",
+        "frontend/src/components/onboarding/RunnerPrerequisiteGate.vue",
         "frontend/src/components/DashboardNotificationsPanel.vue",
         "frontend/src/components/dashboard/DashboardSystemOverview.vue",
     ),
@@ -620,10 +540,8 @@ OWNED_PAGES = {
         "frontend/src/components/LockIcon.vue",
     ),
     "/admin/system/orgs": "frontend/src/views/AdminSystemOrgsView.vue",
-    "/admin/feature-flags": (
-        "frontend/src/views/AdminFeatureFlagsView.vue",
-        "frontend/src/components/shared/FilterBar.vue",
-    ),
+    "/admin/features": ("frontend/src/views/AdminFeaturesView.vue",),
+    "/settings/features": ("frontend/src/views/PersonalFeaturesView.vue",),
     "/admin/housekeeping": (
         "frontend/src/views/AdminHousekeepingView.vue",
         "frontend/src/components/DbCapacityBanner.vue",

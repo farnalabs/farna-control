@@ -101,6 +101,19 @@ class Pipeline(SoftDeleteMixin, OrgScoped):
             # create_all'd schemas would otherwise build a FULL unique index.
             sqlite_where=text("deleted_at IS NULL"),
         ),
+        # FAR-3291: client-supplied Idempotency-Key for POST /api/v1/pipelines.
+        # Scoped per organisation; NULL keys (callers that send no header) and
+        # soft-deleted rows (which release their key on delete) are excluded by
+        # the partial predicate, so the index only covers LIVE keyed rows.
+        # Migration 0380.
+        Index(
+            "uq_pipelines_idempotency",
+            "organisation_id",
+            "idempotency_key",
+            unique=True,
+            postgresql_where=text("idempotency_key IS NOT NULL AND deleted_at IS NULL"),
+            sqlite_where=text("idempotency_key IS NOT NULL AND deleted_at IS NULL"),
+        ),
     )
 
     name: Mapped[str] = mapped_column(String(255), nullable=False)
@@ -186,6 +199,12 @@ class Pipeline(SoftDeleteMixin, OrgScoped):
     # ck_pipelines_earned_autonomy_level (migration 0297).
     earned_autonomy_level: Mapped[str | None] = mapped_column(String(30), nullable=True)
     earned_autonomy_updated_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    # FAR-3291: the client-supplied ``Idempotency-Key`` header that created this
+    # pipeline (NULL when the caller sent none). A retried POST with the same
+    # key within PIPELINE_CREATE_IDEMPOTENCY_TTL replays this row instead of
+    # creating a duplicate. Unique per organisation (partial index
+    # uq_pipelines_idempotency). Migration 0380.
+    idempotency_key: Mapped[str | None] = mapped_column(String(128), nullable=True)
     graph_nodes_json: Mapped[list[dict[str, Any]]] = mapped_column(
         JSON,
         nullable=False,

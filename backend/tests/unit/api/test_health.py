@@ -3,6 +3,9 @@
 import asyncio
 import json
 import logging
+import subprocess
+import sys
+import textwrap
 import threading
 import time
 from collections.abc import Generator
@@ -14,6 +17,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from farna.api.main import app
+from farna.api.routes import health as health_mod
 from farna.api.routes.health import (
     _LOOP_LAG_DEGRADED_MS,
     CheckResult,
@@ -35,6 +39,7 @@ from farna.api.routes.health import (
 )
 from farna.core.health_alerts import SEVERE_EVENT_LOOP_STALL_MS
 from farna.db.migration_guard import DivergenceCheckResult
+from farna.migration_gate.checkpointer import CHECKPOINTER_MIGRATION_VERSION
 from farna.settings import Settings, get_settings
 from farna.version import get_version
 
@@ -61,14 +66,30 @@ def client() -> Generator[TestClient, None, None]:
 def _reset_repo_heads_cache() -> Generator[None, None, None]:
     """FAR-1439: ``_check_migrations`` memoizes the parsed alembic heads in a
     process-wide cache; reset it around every test so one test's canned (or
-    real) heads can never leak into another test's assertions."""
+    real) heads can never leak into another test's assertions.
+
+    ADR 072: the new ``schema_alignment`` readiness sub-check reads the database
+    release identity. Existing readiness tests patch the checks they exercise;
+    this autouse fixture defaults it to ``ok`` so they stay isolated from a
+    real database, and resets its ADR 043 consecutive-probe counter.
+    """
     from farna.api.routes import health as health_mod
 
     health_mod._REPO_HEADS_CACHE = None
     health_mod._DEPLOY_RUN_URL_CACHE = None
+    health_mod._consecutive_schema_alignment_unreadable_probes = 0
+    health_mod.set_checkpointer_boot_state("not_run", "checkpointer initialisation has not run in this process")
+    schema_alignment_patch = patch(
+        "farna.api.routes.health._check_schema_alignment",
+        AsyncMock(return_value=_ok_check("schema_alignment")),
+    )
+    schema_alignment_patch.start()
     yield
+    schema_alignment_patch.stop()
     health_mod._REPO_HEADS_CACHE = None
     health_mod._DEPLOY_RUN_URL_CACHE = None
+    health_mod._consecutive_schema_alignment_unreadable_probes = 0
+    health_mod.set_checkpointer_boot_state("not_run", "checkpointer initialisation has not run in this process")
 
 
 def _ok_check(name: str = "ok") -> CheckResult:
@@ -411,6 +432,7 @@ class TestPerCheckTimeouts:
 
     async def test_checkpointer_check_times_out(self) -> None:
         settings = _make_settings().model_copy(update={"health_checkpointer_timeout_seconds": 0.2})
+        health_mod.set_checkpointer_boot_state("ok", "checkpointer schema initialised at boot")
 
         with (
             patch("farna.api.routes.health.get_settings", return_value=settings),
@@ -436,18 +458,217 @@ class TestPerCheckTimeouts:
         whenever the pool can run the schema query.
         """
         settings = _make_settings()
+        health_mod.set_checkpointer_boot_state("ok", "checkpointer schema initialised at boot")
+        expected = CHECKPOINTER_MIGRATION_VERSION
+        result_mock = MagicMock()
+        result_mock.first.return_value = (expected,)
         with patch("farna.api.routes.health.get_settings", return_value=settings):
             engine = AsyncMock()
             conn = AsyncMock()
             conn.__aenter__ = AsyncMock(return_value=conn)
             conn.__aexit__ = AsyncMock(return_value=None)
+            conn.execute = AsyncMock(return_value=result_mock)
             engine.connect = lambda: conn
             with patch("farna.api.routes.health.get_or_create_engine", return_value=engine) as engine_factory:
                 result = await _check_checkpointer()
 
         engine_factory.assert_called_once_with(settings)
         assert result.status == "ok"
-        assert result.detail == "checkpointer schema accessible"
+        assert result.detail == f"checkpointer schema accessible (migration version {expected} matches image version {expected})"
+
+    async def test_checkpointer_skew_ahead_is_degraded_with_distance_and_logged(self, caplog: pytest.LogCaptureFixture) -> None:
+        expected = CHECKPOINTER_MIGRATION_VERSION
+        recorded = expected + 2
+        result_mock = MagicMock()
+        result_mock.first.return_value = (recorded,)
+        conn = AsyncMock()
+        conn.__aenter__ = AsyncMock(return_value=conn)
+        conn.__aexit__ = AsyncMock(return_value=None)
+        conn.execute = AsyncMock(return_value=result_mock)
+        engine = AsyncMock()
+        engine.connect = lambda: conn
+        health_mod.set_checkpointer_boot_state("ok", "checkpointer schema initialised at boot")
+
+        with (
+            patch("farna.api.routes.health.get_settings", return_value=_make_settings()),
+            patch("farna.api.routes.health.get_or_create_engine", return_value=engine),
+            caplog.at_level(logging.WARNING, logger="farna.api.routes.health"),
+        ):
+            result = await _check_checkpointer()
+
+        assert result.status == "degraded"
+        assert "ahead" in result.detail
+        assert "by 2 migration version(s)" in result.detail
+        assert str(recorded) in result.detail
+        assert str(expected) in result.detail
+        assert any("ahead" in record.getMessage() for record in caplog.records)
+
+    async def test_checkpointer_skew_behind_is_degraded_with_distance(self) -> None:
+        expected = CHECKPOINTER_MIGRATION_VERSION
+        recorded = expected - 2
+        result_mock = MagicMock()
+        result_mock.first.return_value = (recorded,)
+        conn = AsyncMock()
+        conn.__aenter__ = AsyncMock(return_value=conn)
+        conn.__aexit__ = AsyncMock(return_value=None)
+        conn.execute = AsyncMock(return_value=result_mock)
+        engine = AsyncMock()
+        engine.connect = lambda: conn
+        health_mod.set_checkpointer_boot_state("ok", "checkpointer schema initialised at boot")
+
+        with (
+            patch("farna.api.routes.health.get_settings", return_value=_make_settings()),
+            patch("farna.api.routes.health.get_or_create_engine", return_value=engine),
+        ):
+            result = await _check_checkpointer()
+
+        assert result.status == "degraded"
+        assert "behind" in result.detail
+        assert "by 2 migration version(s)" in result.detail
+        assert str(recorded) in result.detail
+
+    async def test_checkpointer_missing_recorded_version_is_degraded(self) -> None:
+        expected = CHECKPOINTER_MIGRATION_VERSION
+        result_mock = MagicMock()
+        result_mock.first.return_value = (None,)
+        conn = AsyncMock()
+        conn.__aenter__ = AsyncMock(return_value=conn)
+        conn.__aexit__ = AsyncMock(return_value=None)
+        conn.execute = AsyncMock(return_value=result_mock)
+        engine = AsyncMock()
+        engine.connect = lambda: conn
+        health_mod.set_checkpointer_boot_state("ok", "checkpointer schema initialised at boot")
+
+        with (
+            patch("farna.api.routes.health.get_settings", return_value=_make_settings()),
+            patch("farna.api.routes.health.get_or_create_engine", return_value=engine),
+        ):
+            result = await _check_checkpointer()
+
+        assert result.status == "degraded"
+        assert "not recorded" in result.detail
+        assert str(expected) in result.detail
+
+    async def test_checkpointer_boot_failure_still_probes_and_enriches_detail(self) -> None:
+        """Boot state is process-local detail enrichment, never a gate.
+
+        A failed boot init must still probe the database; the probe verdict
+        decides the status and the boot outcome is appended to the detail.
+        """
+        health_mod.set_checkpointer_boot_state("failed", "checkpointer initialisation failed at startup (RuntimeError)")
+        expected = CHECKPOINTER_MIGRATION_VERSION
+        result_mock = MagicMock()
+        result_mock.first.return_value = (expected,)
+        conn = AsyncMock()
+        conn.__aenter__ = AsyncMock(return_value=conn)
+        conn.__aexit__ = AsyncMock(return_value=None)
+        conn.execute = AsyncMock(return_value=result_mock)
+        engine = AsyncMock()
+        engine.connect = lambda: conn
+
+        with (
+            patch("farna.api.routes.health.get_settings", return_value=_make_settings()),
+            patch("farna.api.routes.health.get_or_create_engine", return_value=engine) as engine_factory,
+        ):
+            result = await _check_checkpointer()
+
+        engine_factory.assert_called_once()
+        assert result.status == "ok"
+        assert "boot-time checkpointer initialisation failed" in result.detail
+        assert "RuntimeError" in result.detail
+
+    async def test_checkpointer_boot_not_run_still_probes_db(self) -> None:
+        """A fresh process (default not_run boot state) must probe the DB."""
+        health_mod.set_checkpointer_boot_state("not_run", "checkpointer initialisation has not run in this process")
+        expected = CHECKPOINTER_MIGRATION_VERSION
+        result_mock = MagicMock()
+        result_mock.first.return_value = (expected,)
+        conn = AsyncMock()
+        conn.__aenter__ = AsyncMock(return_value=conn)
+        conn.__aexit__ = AsyncMock(return_value=None)
+        conn.execute = AsyncMock(return_value=result_mock)
+        engine = AsyncMock()
+        engine.connect = lambda: conn
+
+        with (
+            patch("farna.api.routes.health.get_settings", return_value=_make_settings()),
+            patch("farna.api.routes.health.get_or_create_engine", return_value=engine) as engine_factory,
+        ):
+            result = await _check_checkpointer()
+
+        engine_factory.assert_called_once()
+        assert result.status == "ok"
+        assert "matches image version" in result.detail
+        assert "did not run in this process" in result.detail
+
+    def test_fresh_process_default_boot_state_readiness_is_not_degraded(self) -> None:
+        """Regression: the SAQ system worker never runs the API lifespan, so
+        its boot state is the fresh-process default ``not_run``. Calling
+        ``evaluate_readiness()`` there must probe the checkpointer schema and
+        report the aggregate as ``ok``, not permanently degraded."""
+        script = textwrap.dedent(
+            """
+            import asyncio
+            import json
+            from unittest.mock import AsyncMock, MagicMock, patch
+
+            from farna.api.routes import health as health_mod
+            from farna.migration_gate.checkpointer import CHECKPOINTER_MIGRATION_VERSION
+            from farna.settings import Settings
+
+            settings = Settings(
+                database_url="postgresql+asyncpg://localhost/test",
+                secret_key="a" * 32,
+                fernet_key="a" * 32,
+                admin_password="test",
+                redis_url="redis://localhost:6379/0",
+            )
+            ok = health_mod.CheckResult(status="ok", latency_ms=1.0, detail="ok")
+            result_mock = MagicMock()
+            result_mock.first.return_value = (CHECKPOINTER_MIGRATION_VERSION,)
+            conn = AsyncMock()
+            conn.__aenter__ = AsyncMock(return_value=conn)
+            conn.__aexit__ = AsyncMock(return_value=None)
+            conn.execute = AsyncMock(return_value=result_mock)
+            engine = AsyncMock()
+            engine.connect = lambda: conn
+
+            async def _run():
+                with (
+                    patch("farna.api.routes.health.get_settings", return_value=settings),
+                    patch("farna.api.routes.health.get_or_create_engine", return_value=engine),
+                    patch("farna.api.routes.health._check_database", AsyncMock(return_value=ok)),
+                    patch("farna.api.routes.health._check_redis", AsyncMock(return_value=ok)),
+                    patch("farna.api.routes.health._check_migrations", AsyncMock(return_value=ok)),
+                    patch("farna.api.routes.health._check_db_hygiene", AsyncMock(return_value=ok)),
+                    patch("farna.api.routes.health._check_saq_workers", AsyncMock(return_value=ok)),
+                    patch("farna.api.routes.health._check_system_crons", AsyncMock(return_value=ok)),
+                    patch("farna.api.routes.health._check_dispatcher_reconcile", AsyncMock(return_value=ok)),
+                    patch("farna.api.routes.health._check_sweep_stats_advisory", AsyncMock(return_value=ok)),
+                    patch("farna.api.routes.health._check_schema_alignment", AsyncMock(return_value=ok)),
+                ):
+                    return await health_mod.evaluate_readiness()
+
+            response = asyncio.run(_run())
+            print(json.dumps({
+                "boot": health_mod._checkpointer_boot_state["status"],
+                "checkpointer": response.checks["checkpointer"].status,
+                "aggregate": response.status,
+            }))
+            """
+        )
+        completed = subprocess.run(  # noqa: S603 - fixed argv, sys.executable, no shell
+            [sys.executable, "-c", script],
+            check=False,
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+        assert completed.returncode == 0, completed.stderr
+        payload = json.loads(completed.stdout.strip().splitlines()[-1])
+        assert payload["boot"] == "not_run"
+        assert payload["checkpointer"] == "ok"
+        assert payload["aggregate"] == "ok"
 
     async def test_migrations_check_times_out(self) -> None:
         settings = _make_settings().model_copy(update={"health_migrations_timeout_seconds": 0.2})

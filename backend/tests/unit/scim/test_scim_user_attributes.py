@@ -682,8 +682,8 @@ def test_validate_resource_request_rejects_non_object_extension() -> None:
     assert exc_info.value.detail["scimType"] == SCIM_TYPE_INVALID_VALUE  # type: ignore[index]
 
 
-def test_validate_resource_request_rejects_read_only_manager_display_name() -> None:
-    with pytest.raises(HTTPException) as exc_info:
+def test_validate_resource_request_ignores_read_only_manager_display_name() -> None:
+    assert (
         validate_resource_request(
             USER_SCHEMA,
             {
@@ -692,7 +692,8 @@ def test_validate_resource_request_rejects_read_only_manager_display_name() -> N
                 ENTERPRISE_USER_SCHEMA_URN: {"manager": {"displayName": "Manager"}},
             },
         )
-    assert exc_info.value.detail["scimType"] == SCIM_TYPE_MUTABILITY  # type: ignore[index]
+        is None
+    )
 
 
 def test_validate_resource_request_accepts_case_insensitive_extension_urn_key() -> None:
@@ -1124,20 +1125,46 @@ def test_patch_user_groups_is_mutability_400(scim_client: Callable[..., TestClie
     assert_scim_error(resp, 400, scim_type="mutability")
 
 
-def test_create_user_groups_is_mutability_400(scim_client: Callable[..., TestClient]) -> None:
-    resp = scim_client().post(
-        "/scim/v2/Users",
-        json=_user_body(groups=[{"value": str(USER_ID)}]),
-        headers=AUTH_HEADERS,
-    )
-    assert_scim_error(resp, 400, scim_type="mutability")
+def test_create_user_groups_is_ignored(scim_client: Callable[..., TestClient]) -> None:
+    created = make_user()
+    membership = make_membership()
+    client = scim_client()
+    with (
+        patch("farna.api.routes.scim.scim_create_user", new=AsyncMock(return_value=created)),
+        patch("farna.api.routes.scim.scim_set_user_attributes", new=AsyncMock(return_value=membership)),
+        patch("farna.api.routes.scim.scim_user_active", new=AsyncMock(return_value=True)),
+        patch("farna.api.routes.scim.scim_user_groups_map", new=AsyncMock(return_value={})),
+        patch("farna.api.routes.scim.scim_user_manager_display_map", new=AsyncMock(return_value={})),
+        patch("farna.api.routes.scim.get_account_by_email", new=AsyncMock(return_value=None)),
+        patch("farna.api.routes.scim.set_rls_org", new=AsyncMock()),
+    ):
+        resp = client.post(
+            "/scim/v2/Users",
+            json=_user_body(groups=[{"value": str(USER_ID)}]),
+            headers=AUTH_HEADERS,
+        )
+    assert resp.status_code == 201, resp.text
+    assert not resp.json()["groups"]
 
 
-def test_create_user_read_only_manager_display_name_is_mutability_400(scim_client: Callable[..., TestClient]) -> None:
+def test_create_user_read_only_manager_display_name_is_ignored(scim_client: Callable[..., TestClient]) -> None:
+    created = make_user()
+    membership = make_membership()
+    client = scim_client()
     body = _user_body()
     body[ENTERPRISE_USER_SCHEMA_URN] = {"manager": {"displayName": "Manager"}}
-    resp = scim_client().post("/scim/v2/Users", json=body, headers=AUTH_HEADERS)
-    assert_scim_error(resp, 400, scim_type="mutability")
+    with (
+        patch("farna.api.routes.scim.scim_create_user", new=AsyncMock(return_value=created)),
+        patch("farna.api.routes.scim.scim_set_user_attributes", new=AsyncMock(return_value=membership)),
+        patch("farna.api.routes.scim.scim_user_active", new=AsyncMock(return_value=True)),
+        patch("farna.api.routes.scim.scim_user_groups_map", new=AsyncMock(return_value={})),
+        patch("farna.api.routes.scim.scim_user_manager_display_map", new=AsyncMock(return_value={})),
+        patch("farna.api.routes.scim.get_account_by_email", new=AsyncMock(return_value=None)),
+        patch("farna.api.routes.scim.set_rls_org", new=AsyncMock()),
+    ):
+        resp = client.post("/scim/v2/Users", json=body, headers=AUTH_HEADERS)
+    assert resp.status_code == 201, resp.text
+    assert ENTERPRISE_USER_SCHEMA_URN not in resp.json()
 
 
 def test_renderer_coverage_checks_enterprise_schema() -> None:

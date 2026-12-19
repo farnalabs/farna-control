@@ -68,6 +68,15 @@ services:
     # guarantees they receive exactly the environment below, and it is what
     # makes this artifact "all-in-one" rather than an API-only image.
     image: ghcr.io/farnalabs/farna-control:${TAG:?TAG is required - set the Farna Control version you intend to run}
+    # FAR-3135: this ONE container runs supervisord over the API, nginx and BOTH
+    # SAQ workers (deploy/supervisor/supervisord.conf). The workers' own bounded
+    # shutdown is a 30s job-drain grace + a 60s cancellation hard deadline (a
+    # 90s ceiling) then the FAR-1627 handback; supervisord stops the programs
+    # SEQUENTIALLY, each bounded by its `stopwaitsecs` (2 x 120s for the two
+    # workers + 35s API + 10s nginx = 285s worst case), so the container window
+    # must exceed that whole sum or Docker SIGKILLs mid-drain. It is a ceiling,
+    # not a wait: a normal stop exits as soon as the drain completes.
+    stop_grace_period: 300s
     # FAR-2997: create/reconcile the runtime DB roles BEFORE the image starts
     # supervisord. The all-in-one entrypoint does not do this (unlike
     # backend/entrypoint.sh and deploy/fly/entrypoint.sh); on a fresh install the

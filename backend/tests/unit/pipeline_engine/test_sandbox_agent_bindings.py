@@ -1,20 +1,18 @@
-"""FAR-592 (D6): the E2B dispatch path sees per-agent runner bindings.
+"""E2B dispatch handling of per-agent runner bindings and egress broker tokens.
 
-Fake-sandbox acceptance (the established ``AsyncSandbox.create`` mock style):
-the resolved binding lands in the sandbox envs between the profile/host
-credentials and the node ``env_vars_extra``, and a resolution failure or a
-Local-tier refusal raises BEFORE ``AsyncSandbox.create`` — the sandbox is
-NEVER created (pre-claim, re-dispatch safe).
+Fake-sandbox acceptance: resolved provider bindings stay host-side on the
+egress broker and the sandbox env receives only the per-run broker token; a
+resolution failure or Local-tier refusal raises BEFORE ``AsyncSandbox.create``.
 """
 
 import asyncio
+import logging
 import uuid
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-import farna.core.pipeline_engine.node_runner as node_runner
 from farna.core.model_backend_hub import AirGapModelBackendRefusedError
 from farna.core.pipeline_engine.node_runner import (
     SandboxBindingResolutionError,
@@ -22,6 +20,8 @@ from farna.core.pipeline_engine.node_runner import (
     SandboxTierRefusedError,
     make_sandbox_agent_fn,
 )
+from farna.core.pipeline_engine.sandbox_agent import dispatch as sandbox_dispatch
+from farna.core.pipeline_engine.sandbox_agent import provisioning as sandbox_provisioning
 from farna.core.runner_bindings import AgentBindingResolutionError, LocalProviderBindingsRefusedError
 
 _ORG_ID = str(uuid.UUID("11111111-2222-3333-4444-555555555555"))
@@ -86,15 +86,33 @@ def _script_node_def(**overrides) -> dict:
     return node_def
 
 
-async def test_e2b_dispatch_sees_resolved_binding_and_node_wins() -> None:
-    """The resolved binding lands in the envs; the node env_vars_extra WINS."""
-    fn = make_sandbox_agent_fn(_script_node_def())
+async def test_e2b_dispatch_keeps_provider_binding_host_side_and_node_wins() -> None:
+    """Resolved provider bindings stay host-side; the container gets the broker token."""
+    from farna.core.egress_broker import (
+        EGRESS_BROKER_TOKEN_ENV,
+        default_egress_broker,
+        reset_default_egress_broker,
+    )
+
+    reset_default_egress_broker()
+    node_def: dict[str, Any] = {
+        "id": str(uuid.uuid4()),
+        "node_type": "sandbox_agent",
+        "position": {"x": 0, "y": 0},
+        "template_id": "opencode",
+        "mode": "llm",
+        "agent_commands": ["opencode run --auto --format json < /home/user/prompt.md"],
+        "agent_prompt": "Do the thing",
+        "agent_id": _AGENT_ID,
+        "env_vars": {"GH_TOKEN": "node-token"},
+    }
+    fn = make_sandbox_agent_fn(node_def)
     sandbox = _script_sandbox_mock()
 
     async def _resolve(**kwargs):
         assert str(kwargs["agent_id"]) == _AGENT_ID
         assert str(kwargs["org_id"]) == _ORG_ID
-        return {"OPENCODE_API_KEY": "stanza-secret", "GH_TOKEN": "binding-token"}
+        return {"OPENCODE_API_KEY": "stanza-secret"}
 
     with (
         patch("e2b.AsyncSandbox.create", new=AsyncMock(return_value=sandbox)) as create_mock,
@@ -105,11 +123,19 @@ async def test_e2b_dispatch_sees_resolved_binding_and_node_wins() -> None:
     assert result["telemetry"]["status"] == "completed"
     create_mock.assert_called_once()
     envs = sandbox.commands.run.call_args.kwargs["envs"]
-    assert envs["OPENCODE_API_KEY"] == "stanza-secret"
-    # THE NODE WINS (reviewbot GITHUB_TOKEN override keeps working).
+    assert "OPENCODE_API_KEY" not in envs
+    assert "stanza-secret" not in envs.values()
+    assert EGRESS_BROKER_TOKEN_ENV in envs
     assert envs["GH_TOKEN"] == "node-token"
-    # The FAR-296 reserved path stays set after the merge.
     assert envs["FARNA_CONTROL_ORG_ID"] == _ORG_ID
+    assert "OPENCODE_CONFIG_CONTENT" in envs
+    assert envs["OPENCODE_CONFIG_CONTENT"].count(envs[EGRESS_BROKER_TOKEN_ENV]) == 2
+    host_credentials = default_egress_broker().resolve_host_credentials(
+        envs[EGRESS_BROKER_TOKEN_ENV],
+        run_id=_run_state()["_run_id"],
+        audience="model-egress",
+    )
+    assert host_credentials["OPENCODE_API_KEY"] == "stanza-secret"
 
 
 async def test_local_tier_refusal_raises_before_sandbox_create() -> None:
@@ -127,6 +153,44 @@ async def test_local_tier_refusal_raises_before_sandbox_create() -> None:
     ):
         await fn(_run_state())
 
+    create_mock.assert_not_called()
+
+
+async def test_unsupported_binding_target_refused_before_sandbox_create() -> None:
+    """An unmediable runner binding fails closed BEFORE the E2B sandbox is created."""
+    fn = make_sandbox_agent_fn(_script_node_def())
+    sandbox = _script_sandbox_mock()
+
+    with (
+        patch("e2b.AsyncSandbox.create", new=AsyncMock(return_value=sandbox)) as create_mock,
+        patch(
+            "farna.core.runner_bindings.resolve_agent_bindings",
+            new=AsyncMock(return_value={"CUSTOM_SECRET": "binding-secret"}),
+        ),
+    ):
+        result = await fn(_run_state())
+
+    assert result["telemetry"]["status"] == "failed"
+    assert result["telemetry"]["error_type"] == "EgressBrokerBindingUnsupportedError"
+    create_mock.assert_not_called()
+
+
+async def test_script_mode_binding_refused_before_sandbox_create() -> None:
+    """A script-mode runner binding is refused before E2B provisioning, not after create."""
+    fn = make_sandbox_agent_fn(_script_node_def())
+    sandbox = _script_sandbox_mock()
+
+    with (
+        patch("e2b.AsyncSandbox.create", new=AsyncMock(return_value=sandbox)) as create_mock,
+        patch(
+            "farna.core.runner_bindings.resolve_agent_bindings",
+            new=AsyncMock(return_value={"OPENCODE_API_KEY": "binding-secret"}),
+        ),
+    ):
+        result = await fn(_run_state())
+
+    assert result["telemetry"]["status"] == "failed"
+    assert result["telemetry"]["error_type"] == "EgressBrokerBindingUnsupportedError"
     create_mock.assert_not_called()
 
 
@@ -204,7 +268,7 @@ async def test_provisioning_watchdog_fires_on_stuck_dispatching(monkeypatch: pyt
         await asyncio.sleep(30)
         raise AssertionError("create must have been cancelled by the provisioning watchdog")
 
-    monkeypatch.setattr(node_runner, "_sandbox_provisioning_timeout", lambda: 0.2)
+    monkeypatch.setattr(sandbox_provisioning, "_sandbox_provisioning_timeout", lambda: 0.2)
     with (
         patch("e2b.AsyncSandbox.create", new=_hang_create),
         patch("farna.core.runner_bindings.resolve_agent_bindings", new=AsyncMock(return_value={})),
@@ -220,8 +284,8 @@ async def test_healthy_provisioning_is_not_falsely_failed(monkeypatch: pytest.Mo
     fn = make_sandbox_agent_fn(_script_node_def())
     sandbox = _script_sandbox_mock()
 
-    monkeypatch.setattr(node_runner, "_sandbox_provisioning_timeout", lambda: 0.2)
-    monkeypatch.setattr(node_runner, "_sandbox_binding_resolve_timeout", lambda: 0.2)
+    monkeypatch.setattr(sandbox_provisioning, "_sandbox_provisioning_timeout", lambda: 0.2)
+    monkeypatch.setattr(sandbox_dispatch, "_sandbox_binding_resolve_timeout", lambda: 0.2)
     with (
         patch("e2b.AsyncSandbox.create", new=AsyncMock(return_value=sandbox)),
         patch("farna.core.runner_bindings.resolve_agent_bindings", new=AsyncMock(return_value={})),
@@ -242,7 +306,7 @@ async def test_binding_resolution_timeout_classifies_retryable(monkeypatch: pyte
         await asyncio.sleep(30)
         raise AssertionError("resolve_agent_bindings must have been cancelled")
 
-    monkeypatch.setattr(node_runner, "_sandbox_binding_resolve_timeout", lambda: 0.2)
+    monkeypatch.setattr(sandbox_dispatch, "_sandbox_binding_resolve_timeout", lambda: 0.2)
     with (
         patch("e2b.AsyncSandbox.create", new=AsyncMock(return_value=_script_sandbox_mock())) as create_mock,
         patch("farna.core.runner_bindings.resolve_agent_bindings", new=_hang_resolve),
@@ -308,3 +372,119 @@ async def test_air_gap_refusal_fails_before_sandbox_create() -> None:
     assert result["telemetry"]["error_type"] == "AirGapModelBackendRefusedError"
     assert "air-gap mode" in result["telemetry"]["error_message"]
     assert "gpt-4" in result["telemetry"]["error_message"]
+
+
+async def test_e2b_dispatch_rejects_provider_key_in_context_files_before_upload() -> None:
+    """Negative seed: a provider key value in a context file never reaches the sandbox."""
+    node_def: dict[str, Any] = {
+        "id": str(uuid.uuid4()),
+        "node_type": "sandbox_agent",
+        "position": {"x": 0, "y": 0},
+        "template_id": "opencode",
+        "mode": "llm",
+        "agent_commands": ["opencode run --auto --format json < /home/user/prompt.md"],
+        "agent_prompt": "Do the thing",
+        "agent_id": _AGENT_ID,
+        "context_files": {"config.env": "key=seeded-provider-key"},
+    }
+    fn = make_sandbox_agent_fn(node_def)
+    sandbox = _script_sandbox_mock()
+
+    with (
+        patch("e2b.AsyncSandbox.create", new=AsyncMock(return_value=sandbox)) as create_mock,
+        patch(
+            "farna.core.runner_bindings.resolve_agent_bindings",
+            new=AsyncMock(return_value={"OPENCODE_API_KEY": "seeded-provider-key"}),
+        ),
+    ):
+        result = await fn(_run_state())
+
+    assert result["telemetry"]["status"] == "failed"
+    assert result["telemetry"]["error_type"] == "ProviderCredentialLeakError"
+    create_mock.assert_not_called()
+    sandbox.files.write.assert_not_awaited()
+
+
+async def test_e2b_dispatch_rejects_provider_key_in_agent_commands_before_create() -> None:
+    """Negative seed: a provider key seeded into agent_commands never reaches the sandbox."""
+    node_def: dict[str, Any] = {
+        "id": str(uuid.uuid4()),
+        "node_type": "sandbox_agent",
+        "position": {"x": 0, "y": 0},
+        "template_id": "opencode",
+        "mode": "llm",
+        "agent_commands": ["OPENAI_API_KEY=seeded-provider-key opencode run --auto"],
+        "agent_prompt": "Do the thing",
+        "agent_id": _AGENT_ID,
+    }
+    fn = make_sandbox_agent_fn(node_def)
+    sandbox = _script_sandbox_mock()
+
+    with (
+        patch("e2b.AsyncSandbox.create", new=AsyncMock(return_value=sandbox)) as create_mock,
+        patch(
+            "farna.core.runner_bindings.resolve_agent_bindings",
+            new=AsyncMock(return_value={"OPENCODE_API_KEY": "seeded-provider-key"}),
+        ),
+    ):
+        result = await fn(_run_state())
+
+    assert result["telemetry"]["status"] == "failed"
+    assert result["telemetry"]["error_type"] == "ProviderCredentialLeakError"
+    create_mock.assert_not_called()
+
+
+async def test_e2b_dispatch_rejects_provider_key_in_node_env_before_exec(caplog: pytest.LogCaptureFixture) -> None:
+    """Negative seed: a provider key in node env_vars fails closed before exec."""
+    node_def: dict[str, Any] = {
+        "id": str(uuid.uuid4()),
+        "node_type": "sandbox_agent",
+        "position": {"x": 0, "y": 0},
+        "template_id": "opencode",
+        "mode": "llm",
+        "agent_commands": ["opencode run --auto --format json < /home/user/prompt.md"],
+        "agent_prompt": "Do the thing",
+        "env_vars": {"OPENAI_API_KEY": "seeded-provider-key"},
+    }
+    fn = make_sandbox_agent_fn(node_def)
+    sandbox = _script_sandbox_mock()
+
+    with (
+        caplog.at_level(logging.ERROR, logger="farna.core.pipeline_engine.node_runner"),
+        patch("e2b.AsyncSandbox.create", new=AsyncMock(return_value=sandbox)),
+    ):
+        result = await fn(_run_state())
+
+    assert result["telemetry"]["status"] == "failed"
+    assert "ProviderCredentialLeakError" in caplog.text
+    assert "provider credential found in job container environment" in caplog.text
+    sandbox.commands.run.assert_not_awaited()
+
+
+def test_binding_resolve_timeout_falls_back_on_settings_error(monkeypatch: pytest.MonkeyPatch) -> None:
+    """FAR-766: a settings read failure falls back to the safe default bound."""
+
+    def _boom(**_kwargs: object) -> object:
+        raise RuntimeError("settings unavailable")
+
+    monkeypatch.setattr("farna.settings.get_settings", _boom)
+    assert sandbox_dispatch._sandbox_binding_resolve_timeout() == sandbox_dispatch._SANDBOX_BINDING_RESOLVE_TIMEOUT_DEFAULT_S
+
+
+async def test_runner_binding_resolution_cancellation_propagates() -> None:
+    """A CancelledError during binding resolution re-raises; never wrapped retryably."""
+
+    async def _cancel(**_kwargs: object) -> dict[str, str]:
+        raise asyncio.CancelledError
+
+    with (
+        patch("farna.core.runner_bindings.resolve_agent_bindings", new=_cancel),
+        pytest.raises(asyncio.CancelledError),
+    ):
+        await sandbox_dispatch._sandbox_resolve_runner_bindings(
+            agent_id=uuid.uuid4(),
+            session_factory=None,
+            org_id=_ORG_ID,
+            run_id=str(uuid.uuid4()),
+            node_id="node-1",
+        )

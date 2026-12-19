@@ -596,3 +596,43 @@ and asserts the purge is not visible) and at the unit level by
   `scripts/` pair, the prune and nightly-gate scripts, the nightly workflow and
   the unit suites cited above, then reconciled the operator contract in
   `docs/operations/backup.md`. No product code changed in this pass.
+
+## Recovery state machine model (verification)
+
+The install, upgrade and rollback recovery protocol is modelled as a finite
+state machine over 12 interruption cells in
+`docs/architecture/install-upgrade-recovery-model.md`, with the engine at
+`backend/tests/architecture/install_recovery_model.py` and the property checks
+at `backend/tests/architecture/test_install_upgrade_recovery_model.py`. Six
+cells rest on named assumptions and six are decided by five recorded decisions
+(fail closed and never compete; native fallback once; whole-chain migration
+atomicity gated with named exceptions; restore as a resumable protocol; a
+completed restore pins the schema). The undecided set is empty and the model
+refuses to explore while any cell is undecided.
+
+The model checks, over every reachable configuration:
+
+- **S1** a snapshot is restored only if it passes the integrity predicate
+  (checksum and pg_dump completion) retention uses;
+- **S2** no release migrates a database above its own head or above the schema
+  pin, and a mid-migration crash leaves a complete chain state, never a torn
+  one (ADR 072 lets an ahead database boot and skip its migration; it is never
+  migrated above);
+- **S3** a path that can snapshot never migrates without one when a migration
+  is pending, with the Fly `[release]` path the one declared, pinned exclusion;
+- **S4** retention never deletes the last intact snapshot of the database's
+  current schema;
+- **S5** a completed restore pins the restored schema;
+- **S6** no boot runs `current` as the release unless the marker says the swap
+  was committed by a healthy boot;
+- **L1** from every interruption cell there is a path to a running release
+  requiring at most one operator action;
+- **L2** no interruption point is a dead end;
+- **L3** every chosen stop prints the next command on the path that stopped.
+
+The boot-file conformance pins (guard before snapshot before migrate, the
+installed-swap ordering, the marker write, restore guidance, the restore replay
+transaction and post-commit step order, and ADR 072's report-and-skip
+alignment contract) are in
+`backend/tests/unit/launcher/test_recovery_boot_wiring.py`. No production
+behaviour changed in this pass; the boot decisions land in separate deliveries.

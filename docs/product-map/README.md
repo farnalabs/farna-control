@@ -285,7 +285,7 @@ Fresh entries for these features are added to the graph below as behavior tracke
 
 ### Admin
 - **feat-teams** - Users, teams, and role-based access - routes: `/settings/teams`, `/admin/users`
-- **feat-org** - Organization settings (Feature Flags deferred from the MVP nav – hidden via unreleased; see FAR-548) - routes: `/admin/org`
+- **feat-org** - Organization settings and the admin and personal Features pages - routes: `/admin/org`, `/admin/features`, `/settings/features`
 - **feat-air-gap** - Read-only air-gap readiness report over the curated in-perimeter registry - routes: `/admin/air-gap`
 - **feat-update-check** - Opt-in version-notification update check admin surface (running version, latest known release and security advisories, plus the enable/feed/interval/run/import controls) - routes: `/admin/update-check`
 - **feat-sso** - Single sign-on (SSO) - routes: `/settings/sso`
@@ -1441,7 +1441,7 @@ Behavior-tracker entries in this directory. Infra-only surfaces (no UI route in
 > `GET /api/v1/admin/rotation/status` ship REST-only (no manifest route, no UI,
 > no MCP tool) and were documented only in `docs/security/secret-management.md`,
 > so neither product-map layer described them. The entry records the
-> `system.config.manage` floor, break-glass mint-deny, the start/completed audit
+> `admin.rotation.manage` floor, break-glass mint-deny, the start/completed audit
 > events, the Redis/in-process rotation lock, the `503` system-role guard and the
 > no-downtime contract, and keeps the honest gaps (process-local last result, no
 > resume/cancel, no failure audit event, no UI, instance-wide scope).
@@ -1530,6 +1530,11 @@ Behavior-tracker entries in this directory. Infra-only surfaces (no UI route in
 - [feat-core-run-context](core/run-context.md) => PRD N/A
 - [feat-core-ssrf](core/ssrf.md) => PRD N/A
 - [feat-core-secrets-backend](core/secrets-backend.md) => PRD N/A
+- [feat-core-capability-manifest](core/capability-manifest.md) => PRD N/A
+- [feat-core-egress-broker](core/egress-broker.md) => PRD 7.7
+- [feat-core-provenance](core/provenance.md) => PRD N/A
+- [feat-core-reference-stack-boundary](core/reference-stack-boundary.md) => PRD N/A
+- [feat-core-conformance-kit](core/conformance-kit.md) => PRD N/A
 
 ### Environments
 - [feat-environments](environments/environments.md) => PRD N/A

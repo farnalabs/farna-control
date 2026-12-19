@@ -24,8 +24,10 @@ import pytest
 
 from farna.auth.api_key import (
     KEY_SCOPES,
+    ApiKeyOwnerAuthorizationError,
     ApiKeyScopeError,
     create_api_key,
+    enforce_api_key_owner_authorization,
     mint_run_api_key,
     validate_api_key,
 )
@@ -259,6 +261,49 @@ class TestScopeColumnModel:
         assert found is key
 
 
+class TestUserScopedOwnerAuthorization:
+    @pytest.mark.parametrize(
+        ("scope", "owner_matches", "actor_role", "allowed"),
+        [
+            ("user", True, "runner", True),
+            ("user", True, "operator", True),
+            ("user", True, "admin", True),
+            ("user", False, "runner", False),
+            ("user", False, "operator", False),
+            ("user", False, "admin", True),
+            ("org", False, "runner", True),
+            ("org", False, "operator", True),
+            ("org", False, "admin", True),
+        ],
+        ids=["user-owner-runner", "user-owner-operator", "user-owner-admin", "user-other-runner", "user-other-operator", "user-other-admin", "org-runner", "org-operator", "org-admin"],
+    )
+    def test_owner_guard_matrix(
+        self,
+        scope: str,
+        owner_matches: bool,
+        actor_role: str,
+        allowed: bool,
+    ) -> None:
+        key = MagicMock()
+        key.scope = scope
+        key.account_id = _ACCOUNT_ID if owner_matches else uuid.uuid4()
+        actor_id = _ACCOUNT_ID
+        if allowed:
+            result = enforce_api_key_owner_authorization(
+                key,
+                actor_account_id=actor_id,
+                actor_role=actor_role,
+            )
+            assert result is None
+        else:
+            with pytest.raises(ApiKeyOwnerAuthorizationError):
+                enforce_api_key_owner_authorization(
+                    key,
+                    actor_account_id=actor_id,
+                    actor_role=actor_role,
+                )
+
+
 class TestScopeCoexistsWithPrincipalKind:
     """FAR-1385 coexistence pin: adding ``Account.kind`` does not touch the
     FAR-620 ``scope`` axis.
@@ -369,8 +414,10 @@ class TestScopeAwareRoleCeiling:
     async def test_update_user_key_to_admin_is_allowed(self) -> None:
         from farna.auth.api_key import update_api_key
 
+        owner_id = uuid.uuid4()
         key = MagicMock()
         key.scope = "user"
+        key.account_id = owner_id
         key.role = "operator"
         key.team_id = None
         result = MagicMock()
@@ -379,7 +426,14 @@ class TestScopeAwareRoleCeiling:
         session.execute = AsyncMock(return_value=result)
         session.flush = AsyncMock()
 
-        updated = await update_api_key(session, uuid.uuid4(), _ORG_ID, role="admin")
+        updated = await update_api_key(
+            session,
+            uuid.uuid4(),
+            _ORG_ID,
+            actor_account_id=owner_id,
+            actor_role="operator",
+            role="admin",
+        )
         assert updated is key
         assert key.role == "admin"
 
@@ -389,8 +443,10 @@ class TestScopeAwareRoleCeiling:
         refusal (``ApiKeyScopeError``), never an ``ApiKeyInvalidError`` 500."""
         from farna.auth.api_key import update_api_key
 
+        owner_id = uuid.uuid4()
         key = MagicMock()
         key.scope = "user"
+        key.account_id = owner_id
         key.role = "operator"
         key.team_id = None
         result = MagicMock()
@@ -400,7 +456,15 @@ class TestScopeAwareRoleCeiling:
         session.flush = AsyncMock()
 
         with pytest.raises(ApiKeyScopeError, match="team-scoped API keys cannot have admin role"):
-            await update_api_key(session, uuid.uuid4(), _ORG_ID, role="admin", team_id=uuid.uuid4())
+            await update_api_key(
+                session,
+                uuid.uuid4(),
+                _ORG_ID,
+                actor_account_id=owner_id,
+                actor_role="operator",
+                role="admin",
+                team_id=uuid.uuid4(),
+            )
         assert key.role == "operator"
         assert key.team_id is None
         session.flush.assert_not_awaited()
@@ -411,8 +475,10 @@ class TestScopeAwareRoleCeiling:
         an unchanged role must not slip past the team rule."""
         from farna.auth.api_key import update_api_key
 
+        owner_id = uuid.uuid4()
         key = MagicMock()
         key.scope = "user"
+        key.account_id = owner_id
         key.role = "admin"
         key.team_id = None
         result = MagicMock()
@@ -422,7 +488,14 @@ class TestScopeAwareRoleCeiling:
         session.flush = AsyncMock()
 
         with pytest.raises(ApiKeyScopeError, match="team-scoped API keys cannot have admin role"):
-            await update_api_key(session, uuid.uuid4(), _ORG_ID, team_id=uuid.uuid4())
+            await update_api_key(
+                session,
+                uuid.uuid4(),
+                _ORG_ID,
+                actor_account_id=owner_id,
+                actor_role="operator",
+                team_id=uuid.uuid4(),
+            )
         assert key.team_id is None
         session.flush.assert_not_awaited()
 
