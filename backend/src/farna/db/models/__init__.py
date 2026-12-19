@@ -91,6 +91,7 @@ from farna.db.models.primitive_rating import PrimitiveRating
 from farna.db.models.publisher import Publisher
 from farna.db.models.run import Run
 from farna.db.models.run_attempt import RunAttempt
+from farna.db.models.run_binding_snapshot import RunBindingSnapshot
 from farna.db.models.run_daily_facts import JourneyFact, RunDailyFact
 from farna.db.models.run_event import RunEventRecord
 from farna.db.models.run_evidence import RunEvidence
@@ -213,6 +214,7 @@ __all__ = [
     "Publisher",
     "Run",
     "RunAttempt",
+    "RunBindingSnapshot",
     "RunDailyFact",
     "RunEventRecord",
     "RunEvidence",
