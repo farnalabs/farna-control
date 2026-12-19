@@ -341,8 +341,9 @@ def _redacted_settings_dump(settings: Any) -> dict[str, str]:
     help="Bundled-binaries dir override (packaging seam).",
 )
 @click.option("--check-upgrade-marker", is_flag=True, hidden=True)
+@click.option("--upgrade-boot", is_flag=True, hidden=True)
 @click.pass_context
-def start(ctx: click.Context, data_dir: Path | None, detach: bool, clear_degraded: bool, bin_dir: Path | None, check_upgrade_marker: bool) -> None:
+def start(ctx: click.Context, data_dir: Path | None, detach: bool, clear_degraded: bool, bin_dir: Path | None, check_upgrade_marker: bool, upgrade_boot: bool) -> None:
     """Boot the single-install stack: bundled Postgres/Redis, SAQ, and the API."""
     _scrub_for_launcher_command()
     import contextlib
@@ -382,7 +383,7 @@ def start(ctx: click.Context, data_dir: Path | None, detach: bool, clear_degrade
     # detached boot completes (FAR-3029). Never the admin-creation reminder.
     click.echo("Starting Farna Control. First boot can take a minute.", err=True)
     try:
-        code = run_start(data_dir, detach=detach, bin_dir=bin_dir, clear_degraded=clear_degraded)
+        code = run_start(data_dir, detach=detach, bin_dir=bin_dir, clear_degraded=clear_degraded, upgrade_boot=upgrade_boot)
     except KeyboardInterrupt:
         ctx.exit(0)
     except (RuntimeError, OSError) as exc:

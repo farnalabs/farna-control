@@ -2369,12 +2369,15 @@ def _bundled_boot_argv(install_root: Path, data_dir: Path) -> list[str]:
     console hook as a FOREGROUND child; the launcher's lifespan migrations
     run as part of that boot (ADR 031 Decision 2 - SAQ spawns only after
     migration-head readiness), so no separate migration exec exists. The
-    /healthz gate (run_boot) decides healthy.
+    /healthz gate (run_boot) decides healthy. ``--upgrade-boot`` marks this
+    child as the upgrade's in-flight target-release boot, so the start gate
+    lets it run to the health gate instead of treating the intent marker as
+    an uncommitted swap and falling back.
     """
     launcher = install_root / "current" / _LAUNCHER_NAME
     if not launcher.is_file():
         raise UpgradeError(f"the NEW bundle carries no launcher hook ({launcher}) - refusing to boot (the FAR-671 bundle layout is in place, but the launcher hook is absent)")
-    return [str(launcher), "start", "--data-dir", str(data_dir)]
+    return [str(launcher), "start", "--data-dir", str(data_dir), "--upgrade-boot"]
 
 
 def _spawn_boot(boot_argv: list[str]) -> tuple[subprocess.Popen[bytes], IO[bytes]]:

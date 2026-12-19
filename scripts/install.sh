@@ -1412,7 +1412,7 @@ if [[ -f "${DATA_DIR}/state.json" ]]; then
   elif [[ "${UPGRADE_SNAPSHOT_NOT_NEEDED}" -eq 1 ]]; then
     info "Upgrade snapshot requirement satisfied (no migration is pending against the new bundle)"
   else
-    info "Upgrade snapshot requirement satisfied (--skip-backup run; the existing snapshot in ${DATA_DIR} must be verified by the operator)"
+    info "No prior native runtime at ${INSTALL_ROOT}/current/runtime/bin/python3; adopting the populated data dir as-is (no pre-upgrade snapshot is required)"
   fi
 fi
 

@@ -275,6 +275,7 @@ def run_start(
     bin_dir: Path | None = None,
     clear_degraded: bool = False,
     serve: Callable[[str, int, threading.Event], None] | None = None,
+    upgrade_boot: bool = False,
 ) -> int:
     """Boot the single-install stack and serve the API until signalled.
 
@@ -283,11 +284,13 @@ def run_start(
     uvicorn seam (tests substitute a stub); it blocks until its
     ``stop_event`` is set. ``clear_degraded`` removes a persisted
     terminal-degraded record before the boot (the resume path).
+    ``upgrade_boot`` marks the upgrade flow's own health-gated boot of the
+    target release, which the marker gate must let through.
     """
     # FIRST ACTION — before any other modulo import (ADR 031 Decision 2).
     env_safety.scrub_os_environment()
     effective_data_dir = data_dir if data_dir is not None else default_data_dir()
-    fallback_launcher = _assert_upgrade_marker_allows_start(effective_data_dir)
+    fallback_launcher = _assert_upgrade_marker_allows_start(effective_data_dir, upgrade_boot=upgrade_boot)
     if fallback_launcher is not None:
         _reexec_previous_release(
             fallback_launcher,
@@ -542,6 +545,21 @@ def _is_running_previous_release(previous_version: Any) -> bool:
     return isinstance(previous_version, str) and bool(previous_version) and _running_release_version_dir() == previous_version
 
 
+def _is_in_flight_upgrade_boot(marker: dict[str, Any], state: str, fallback_used: bool) -> bool:
+    """Whether this process is the upgrade flow's own target-release boot.
+
+    Only an ``intent`` marker whose ``target_version`` is the release this
+    process runs from qualifies; the explicit flag alone cannot bypass the
+    gate for a different release or marker state.
+    """
+    from farna.launcher.upgrade import UPGRADE_MARKER_INTENT
+
+    if state != UPGRADE_MARKER_INTENT or fallback_used:
+        return False
+    target_version = marker.get("target_version")
+    return isinstance(target_version, str) and target_version == _running_release_version_dir()
+
+
 def _allow_running_previous_release_start(
     *,
     data_dir: Path,
@@ -628,18 +646,21 @@ def _perform_upgrade_fallback(
     return launcher
 
 
-def _assert_upgrade_marker_allows_start(data_dir: Path, *, recover: bool = True, install_root: Path | None = None) -> Path | None:
+def _assert_upgrade_marker_allows_start(data_dir: Path, *, recover: bool = True, install_root: Path | None = None, upgrade_boot: bool = False) -> Path | None:
     """Refuse or recover an interrupted upgrade before spawning children.
 
     ``recover=False`` is the read-only pre-start check (systemd ExecStartPre):
     it validates that a native start could proceed and never mutates the
     ``current`` symlink or the marker, so the real start performs the one-shot
-    fallback exactly once.
+    fallback exactly once. ``upgrade_boot`` marks the upgrade flow's own
+    health-gated boot of the target release, which passes the gate while the
+    marker is ``intent`` for that release.
 
     Returns the previous release's launcher path when the caller must re-exec
     it for the one-shot fallback boot; returns ``None`` when start may proceed
     in this process (no marker, committed/acknowledged, already the previous
-    release's fallback boot, or the read-only pre-start check).
+    release's fallback boot, the in-flight upgrade boot, or the read-only
+    pre-start check).
     """
     from farna.launcher.upgrade import (
         UPGRADE_MARKER_COMMITTED,
@@ -661,6 +682,8 @@ def _assert_upgrade_marker_allows_start(data_dir: Path, *, recover: bool = True,
         # committed + fallback_used=True combination: fail closed here too, not
         # only in the upgrade guard.
         raise BootError(f"upgrade recovery marker {marker_path} is inconsistent: state 'committed' with fallback_used=True; refusing native start. A fallback boot is not a committed upgrade. Review the failed upgrade and run `farna-control acknowledge-upgrade-failure` before retrying.")
+    if upgrade_boot and _is_in_flight_upgrade_boot(marker, state, fallback_used):
+        return None
     _refuse_orchestrated_upgrade_start(state, marker_path)
     if _is_running_previous_release(previous_version) and _allow_running_previous_release_start(
         data_dir=data_dir,

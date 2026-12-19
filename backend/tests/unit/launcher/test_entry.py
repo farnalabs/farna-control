@@ -658,6 +658,48 @@ def test_check_only_upgrade_marker_gate_is_read_only(tmp_path: Path) -> None:
     assert (install_root / "current").resolve() == previous
 
 
+@pytest.mark.parametrize("previous_gated", [True, False])
+def test_in_flight_upgrade_boot_passes_gate_without_fallback(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, previous_gated: bool) -> None:
+    """The upgrade's own target-release boot is allowed to run to the health gate."""
+    install_root, data_dir, marker, _previous = _seed_upgrade_marker(tmp_path, previous_gated=previous_gated)
+    monkeypatch.setattr(entry_module, "__file__", str(install_root / "versions" / "2.0.0" / "backend" / "src" / "farna" / "launcher" / "entry.py"))
+    assert _assert_upgrade_marker_allows_start(data_dir, upgrade_boot=True) is None
+    assert (install_root / "current").resolve() == (install_root / "versions" / "2.0.0").resolve()
+    payload = json.loads(marker.read_text(encoding="utf-8"))
+    assert payload["state"] == "intent"
+    assert payload["fallback_used"] is False
+
+
+def test_upgrade_boot_flag_does_not_bypass_gate_for_another_release(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    install_root, data_dir, _marker, previous = _seed_upgrade_marker(tmp_path)
+    monkeypatch.setattr(entry_module, "__file__", str(install_root / "versions" / "0.9.0" / "backend" / "src" / "farna" / "launcher" / "entry.py"))
+    assert _assert_upgrade_marker_allows_start(data_dir, upgrade_boot=True) == previous / "launcher"
+    assert (install_root / "current").resolve() == previous
+
+
+def test_upgrade_boot_flag_does_not_bypass_a_fallback_marker(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    install_root, data_dir, _marker, _previous = _seed_upgrade_marker(tmp_path, state="fallback")
+    monkeypatch.setattr(entry_module, "__file__", str(install_root / "versions" / "2.0.0" / "backend" / "src" / "farna" / "launcher" / "entry.py"))
+    with pytest.raises(BootError, match="already ran once"):
+        _assert_upgrade_marker_allows_start(data_dir, upgrade_boot=True)
+
+
+def test_run_start_forwards_upgrade_boot_to_marker_gate(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    calls: list[dict[str, Any]] = []
+
+    class _GateCalledError(Exception):
+        pass
+
+    def _fake_gate(data_dir: Path, **kwargs: Any) -> None:
+        calls.append(kwargs)
+        raise _GateCalledError
+
+    monkeypatch.setattr(entry_module, "_assert_upgrade_marker_allows_start", _fake_gate)
+    with pytest.raises(_GateCalledError):
+        run_start(tmp_path, upgrade_boot=True)
+    assert calls == [{"upgrade_boot": True}]
+
+
 def test_fallback_boot_reexecs_the_previous_release_launcher(tmp_path: Path) -> None:
     """The one-shot fallback runs the previous release, not the already-imported new one."""
     import subprocess

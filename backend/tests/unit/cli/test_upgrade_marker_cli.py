@@ -106,3 +106,18 @@ def test_acknowledge_upgrade_failure_reports_a_missing_marker_as_a_click_error(t
     assert result.exit_code != 0
     assert "cannot update missing upgrade marker" in result.output
     assert "Traceback" not in result.output
+
+
+def test_start_upgrade_boot_flag_is_forwarded_to_run_start(monkeypatch, tmp_path: Path) -> None:
+    import farna.launcher.entry as entry_module
+
+    calls: list[bool] = []
+
+    def fake_run_start(data_dir, *, detach=False, bin_dir=None, clear_degraded=False, upgrade_boot=False):
+        calls.append(upgrade_boot)
+        return 0
+
+    monkeypatch.setattr(entry_module, "run_start", fake_run_start)
+    result = CliRunner().invoke(cli_main.cli, ["start", "--upgrade-boot", "--data-dir", str(tmp_path)])
+    assert result.exit_code == 0, result.output
+    assert calls == [True]

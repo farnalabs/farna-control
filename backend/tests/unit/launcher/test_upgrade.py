@@ -613,8 +613,59 @@ def test_perform_upgrade_full_flow(upgrade_plant, patched_trust_store):
     assert len(boot_record) == 1
     boot_argv, boot_api_port = boot_record[0]
     assert boot_argv[0].endswith("launcher")
-    assert boot_argv[1:] == ["start", "--data-dir", str(upgrade_plant.data_dir)]
+    assert boot_argv[1:] == ["start", "--data-dir", str(upgrade_plant.data_dir), "--upgrade-boot"]
     assert boot_api_port == 18000
+
+
+def _seed_gate_capable_release(version_dir: Path) -> None:
+    """Mark a synthetic release dir as shipping the upgrade-marker gate."""
+    source_root = version_dir / "backend" / "src" / "farna"
+    (source_root / "launcher").mkdir(parents=True, exist_ok=True)
+    (source_root / "cli").mkdir(parents=True, exist_ok=True)
+    capability = upgrade_module.UPGRADE_MARKER_GATE_CAPABILITY
+    (source_root / "launcher" / "upgrade.py").write_text(f'UPGRADE_MARKER_GATE_CAPABILITY = "{capability}"\n', encoding="utf-8")
+    (source_root / "launcher" / "entry.py").write_text("def _assert_upgrade_marker_allows_start(data_dir):\n    return None\n", encoding="utf-8")
+    (source_root / "cli" / "main.py").write_text('COMMANDS = ("acknowledge-upgrade-failure",)\n', encoding="utf-8")
+
+
+@pytest.mark.parametrize("previous_gated", [True, False])
+def test_perform_upgrade_in_flight_boot_passes_real_entry_gate(upgrade_plant, patched_trust_store, monkeypatch, previous_gated):
+    """The upgrade's health-gated target boot passes the real marker gate.
+
+    Driving the real entry gate from the boot seam proves an ``intent`` marker
+    does not make the in-flight boot treat the swap as uncommitted: neither a
+    gated nor an ungated previous release triggers a fallback swap back.
+    """
+    from farna.launcher import entry as entry_module
+
+    if previous_gated:
+        _seed_gate_capable_release(upgrade_plant.install_root / "versions" / "1.1.0")
+    target_entry = upgrade_plant.install_root / "versions" / "1.2.0" / "backend" / "src" / "farna" / "launcher" / "entry.py"
+    marker_path = upgrade_plant.data_dir / upgrade_module.UPGRADE_MARKER_FILENAME
+    seen: list[list[str]] = []
+
+    def _boot(boot_argv, *, api_port):
+        seen.append(boot_argv)
+        assert "--upgrade-boot" in boot_argv
+        monkeypatch.setattr(entry_module, "__file__", str(target_entry))
+        assert entry_module._assert_upgrade_marker_allows_start(upgrade_plant.data_dir, upgrade_boot="--upgrade-boot" in boot_argv) is None
+        assert json.loads(marker_path.read_text(encoding="utf-8"))["state"] == upgrade_module.UPGRADE_MARKER_INTENT
+        assert (upgrade_plant.install_root / "current").resolve() == (upgrade_plant.install_root / "versions" / "1.2.0").resolve()
+        return 0
+
+    result = upgrade_module.perform_upgrade(
+        upgrade_plant.data_dir,
+        install_root=upgrade_plant.install_root,
+        target_version="bundle-v1.2.0",
+        fetch=_upgrade_fetch_seam(upgrade_plant.release),
+        boot=_boot,
+    )
+    assert result.version == "1.2.0"
+    assert seen == [[str(upgrade_plant.install_root / "current" / "launcher"), "start", "--data-dir", str(upgrade_plant.data_dir), "--upgrade-boot"]]
+    assert (upgrade_plant.install_root / "current").resolve() == (upgrade_plant.install_root / "versions" / "1.2.0").resolve()
+    final = json.loads(marker_path.read_text(encoding="utf-8"))
+    assert final["state"] == upgrade_module.UPGRADE_MARKER_COMMITTED
+    assert final["fallback_used"] is False
 
 
 @pytest.mark.skipif(os.name != "posix", reason="posix symlinks only (TODO(P3) windows seam)")
