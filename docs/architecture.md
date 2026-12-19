@@ -1273,14 +1273,18 @@ binding/ACL validation still resolve through the live connector rows at executio
 `backend/src/farna/core/conformance_kit/` runs one versioned component list
 against an adapter under test, real or fault-injecting fake: capability probe,
 canonical governance-envelope diff, per-field provenance table, fault battery,
-edge battery, captured-wire fixtures and negative controls. Each result records
+edge battery, captured-wire fixtures, redaction and credential checks and negative
+controls. The redaction and credential component rejects a credential leaked into an
+event field or error message; negative controls inject each CONF-02 violation,
+require a named diagnostic for each and are themselves mutation-tested so a kit
+component that cannot fail is detected. Each result records
 the kit contract version, port contract version, adapter digest and manifest
 digest. The execution-environment conformance projection derives its manifest,
 probe observations, governance envelope, provenance records, fail-closed binding
 fault outcomes, deterministic probe/binding edge outcomes and live manifest/probe
 wire replays from the real `RuntimeProviderAdapter` and its provider; the
 fault-injecting fake starts from a conforming fake provider and injects one
-concrete defect into each of the six adapter-output components, so the kit rejects
+concrete defect into each of the seven adapter-output components, so the kit rejects
 those components. An adapter
 probe that raises fails closed with an empty observed capability set and a probe
 refusal. Contract versions follow an additive-within-a-major-version policy: a
@@ -1289,13 +1293,15 @@ minor-version adapter is compatible with the base contract and passes the kit,
 while a major-version mismatch fails closed with a named error naming the port,
 contract version and adapter. `ConformanceKitRegistry` stores kit results and gates
 adapter registration on a stored passing result for a compatible contract version,
-adapter digest and
-kit contract version; a changed adapter digest without a fresh passing result or an
-incompatible major contract version is refused with
-`AdapterRegistrationBlockedError`. The binding decision treats same-major contract
-versions as compatible and refuses a malformed or different major version. The
-composition root builds the closed execution-environment manifest and routes
-registration through that gate with `register_execution_environment_adapter`.
+adapter digest and kit contract version; a changed adapter digest without a fresh
+passing result or an incompatible major contract version is refused with
+`AdapterRegistrationBlockedError`; a result whose component rows failed or carried
+diagnostics is refused even if its passed flag is set, so a deliberately broken
+fake cannot pass registration or claim support before proof. The binding decision
+treats same-major contract versions as compatible and refuses a malformed or
+different major version. The composition root builds the closed
+execution-environment manifest and routes registration through that gate with
+`register_execution_environment_adapter`.
 
 ### Conformance CI cell matrix
 

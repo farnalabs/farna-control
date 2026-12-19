@@ -199,3 +199,27 @@ def test_registration_blocks_incompatible_major_contract_version(monkeypatch: py
     assert error.adapter == "test-adapter"
     assert "incompatible with the supported contract version" in error.reason
     assert "2.0" in error.reason
+
+
+@pytest.mark.parametrize(
+    ("passed", "diagnostics"),
+    [
+        (False, ("failed",)),
+        (True, ("unexpected diagnostic",)),
+    ],
+    ids=["failed-component", "diagnostics-without-failure-flag"],
+)
+def test_registration_rejects_inconsistent_component_results(
+    passed: bool,
+    diagnostics: tuple[str, ...],
+) -> None:
+    manifest = _manifest()
+    result = _kit_result(manifest)
+    broken_first = replace(result.components[0], passed=passed, diagnostics=diagnostics)
+    broken = replace(result, components=(broken_first, *result.components[1:]))
+    registry = ConformanceKitRegistry()
+    record_kit_result(registry, broken)
+    assert has_current_passing_result(registry, manifest) is False
+    with pytest.raises(AdapterRegistrationBlockedError) as exc_info:
+        register_adapter(registry, manifest)
+    assert exc_info.value.reason == "stored conformance kit result contains failing component results: capability_probe"
