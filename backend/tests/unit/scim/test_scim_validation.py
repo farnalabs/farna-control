@@ -22,6 +22,7 @@ from farna.scim.schema import (
     TYPE_STRING,
     USER_SCHEMA,
     USER_SCHEMA_URN,
+    USERNAME_MAX_LENGTH,
     ScimAttribute,
     ScimSchema,
 )
@@ -276,6 +277,11 @@ def test_resource_request_rejects_a_blank_members_value() -> None:
     [
         pytest.param(
             USER_SCHEMA,
+            {"schemas": [USER_SCHEMA_URN], "userName": "x" * (USERNAME_MAX_LENGTH + 1)},
+            id="user-name",
+        ),
+        pytest.param(
+            USER_SCHEMA,
             {"schemas": [USER_SCHEMA_URN], "userName": "jane@example.com", "displayName": "x" * (SCIM_STRING_MAX_LENGTH + 1)},
             id="user-display-name",
         ),
@@ -319,6 +325,11 @@ def test_resource_request_rejects_overlong_string_attributes(schema: ScimSchema,
         validate_resource_request(schema, payload)
     detail = _assert_error(exc_info, 400, INVALID_VALUE)
     assert "maximum length" in str(detail["detail"])
+
+
+def test_resource_request_accepts_user_name_at_the_column_length_bound() -> None:
+    user_name = "x" * USERNAME_MAX_LENGTH
+    assert validate_resource_request(USER_SCHEMA, {"schemas": [USER_SCHEMA_URN], "userName": user_name}) is None
 
 
 def test_resource_request_accepts_string_attributes_at_the_length_bound() -> None:

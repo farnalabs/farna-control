@@ -113,16 +113,26 @@ def _validate_attribute_lengths(
         if value is None:
             continue
         if attribute.sub_attributes:
-            entries = value if isinstance(value, list) else [value]
-            for entry in entries:
-                if isinstance(entry, Mapping):
-                    _validate_attribute_lengths(attribute.sub_attributes, entry, prefix=f"{path}.")
+            _validate_complex_lengths(attribute, path, value)
             continue
-        if attribute.max_length is not None and isinstance(value, str) and len(value) > attribute.max_length:
-            raise _validation_error(
-                f"Attribute '{path}' exceeds the maximum length of {attribute.max_length} characters",
-                SCIM_TYPE_INVALID_VALUE,
-            )
+        _validate_scalar_length(attribute, path, value)
+
+
+def _validate_complex_lengths(attribute: ScimAttribute, path: str, value: Any) -> None:
+    entries = value if isinstance(value, list) else [value]
+    for entry in entries:
+        if isinstance(entry, Mapping):
+            _validate_attribute_lengths(attribute.sub_attributes, entry, prefix=f"{path}.")
+
+
+def _validate_scalar_length(attribute: ScimAttribute, path: str, value: Any) -> None:
+    max_length = attribute.max_length
+    if max_length is None or not isinstance(value, str) or len(value) <= max_length:
+        return
+    raise _validation_error(
+        f"Attribute '{path}' exceeds the maximum length of {max_length} characters",
+        SCIM_TYPE_INVALID_VALUE,
+    )
 
 
 def _validate_attribute_values(

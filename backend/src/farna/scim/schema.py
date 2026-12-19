@@ -80,6 +80,10 @@ EXTERNAL_ID_MAX_LENGTH = 255
 #: DataError (503) instead of being refused as ``400 invalidValue``.
 SCIM_STRING_MAX_LENGTH = 255
 
+#: Maximum accepted length of the SCIM ``userName``, which maps to the
+#: ``accounts.email`` ``String(320)`` column.
+USERNAME_MAX_LENGTH = 320
+
 #: Attribute types (RFC 7643 section 2.2).
 TYPE_STRING = "string"
 TYPE_BOOLEAN = "boolean"
@@ -459,6 +463,7 @@ USER_SCHEMA = ScimSchema(
             "Unique identifier for the User, the email address the account signs in with.",
             required=True,
             uniqueness=UNIQUENESS_SERVER,
+            max_length=USERNAME_MAX_LENGTH,
         ),
         _complex(
             "name",

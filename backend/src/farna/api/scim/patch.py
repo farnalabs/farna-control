@@ -133,6 +133,33 @@ _ENTERPRISE_SCALAR_FIELDS: Mapping[str, str] = {
 }
 
 
+def _normalize_email_entry(entry: Any) -> dict[str, object] | None:
+    """Build one normalised email entry, or ``None`` when it has no usable value."""
+    if not isinstance(entry, Mapping):
+        return None
+    raw_value = entry.get("value")
+    if not isinstance(raw_value, str) or not raw_value.strip():
+        return None
+    raw_type = entry.get("type")
+    email_type = raw_type if isinstance(raw_type, str) and raw_type.strip() else "work"
+    raw_primary = entry.get("primary")
+    primary = raw_primary if isinstance(raw_primary, bool) else False
+    return {"value": raw_value, "type": email_type, "primary": primary}
+
+
+def _enforce_single_primary(normalized: list[dict[str, object]]) -> None:
+    """Demote extra primaries, then promote the first entry when none is primary."""
+    has_primary = False
+    for email in normalized:
+        if email["primary"] is not True:
+            continue
+        if has_primary:
+            email["primary"] = False
+        has_primary = True
+    if normalized and not has_primary:
+        normalized[0]["primary"] = True
+
+
 def normalize_emails(entries: Sequence[Mapping[str, Any]] | None) -> list[dict[str, object]]:
     """Normalise a SCIM email list into the persisted ``value``/``type``/``primary`` shape.
 
@@ -144,25 +171,8 @@ def normalize_emails(entries: Sequence[Mapping[str, Any]] | None) -> list[dict[s
     stored list" and the serialiser derives the primary work address from the
     account user name.
     """
-    normalized: list[dict[str, object]] = []
-    has_primary = False
-    for entry in entries or ():
-        if not isinstance(entry, Mapping):
-            continue
-        raw_value = entry.get("value")
-        if not isinstance(raw_value, str) or not raw_value.strip():
-            continue
-        raw_type = entry.get("type")
-        email_type = raw_type if isinstance(raw_type, str) and raw_type.strip() else "work"
-        raw_primary = entry.get("primary")
-        primary = raw_primary if isinstance(raw_primary, bool) else False
-        if primary and has_primary:
-            primary = False
-        elif primary:
-            has_primary = True
-        normalized.append({"value": raw_value, "type": email_type, "primary": primary})
-    if normalized and not has_primary:
-        normalized[0]["primary"] = True
+    normalized = [email for email in (_normalize_email_entry(entry) for entry in entries or ()) if email is not None]
+    _enforce_single_primary(normalized)
     return normalized
 
 
