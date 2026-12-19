@@ -700,6 +700,31 @@ def _consume_rcdata_element(source: str, index: int, tag: str, output: list[str]
     return close[1]
 
 
+def _consume_vue_token(source: str, index: int, output: list[str]) -> int | None:
+    """Consume one Vue token at *index* into *output* and return the next index.
+
+    Script blocks, RCDATA elements, quoted attribute values and HTML comments
+    are consumed whole; any other character is copied verbatim. Returns ``None``
+    when a script or RCDATA element cannot be scanned soundly.
+    """
+    if _is_script_open_at(source, index):
+        end = _find_tag_end(source, index + len(_SCRIPT_OPEN))
+        if end is None:
+            return None
+        output.append(source[index : end + 1])
+        return _consume_script_block(source, end + 1, output)
+    rcdata_tag = _rcdata_open_at(source, index)
+    if rcdata_tag is not None:
+        return _consume_rcdata_element(source, index, rcdata_tag, output)
+    char = source[index]
+    if char in _QUOTE_CHARS:
+        return _copy_quoted(source, index, output)
+    if source.startswith("<!--", index):
+        return _skip_html_comment(source, index)
+    output.append(char)
+    return index + 1
+
+
 def _strip_vue_comments(source: str) -> str | None:
     """Remove Vue template comments and JavaScript comments in script blocks.
 
@@ -715,32 +740,10 @@ def _strip_vue_comments(source: str) -> str | None:
     output: list[str] = []
     index = 0
     while index < len(source):
-        if _is_script_open_at(source, index):
-            end = _find_tag_end(source, index + len(_SCRIPT_OPEN))
-            if end is None:
-                return None
-            output.append(source[index : end + 1])
-            next_index = _consume_script_block(source, end + 1, output)
-            if next_index is None:
-                return None
-            index = next_index
-            continue
-        rcdata_tag = _rcdata_open_at(source, index)
-        if rcdata_tag is not None:
-            next_index = _consume_rcdata_element(source, index, rcdata_tag, output)
-            if next_index is None:
-                return None
-            index = next_index
-            continue
-        char = source[index]
-        if char in _QUOTE_CHARS:
-            index = _copy_quoted(source, index, output)
-            continue
-        if source.startswith("<!--", index):
-            index = _skip_html_comment(source, index)
-            continue
-        output.append(char)
-        index += 1
+        next_index = _consume_vue_token(source, index, output)
+        if next_index is None:
+            return None
+        index = next_index
     return "".join(output)
 
 
