@@ -721,6 +721,22 @@ def test_patch_name_object_add_merges_and_replace_resets() -> None:
     assert account.display_name == "Custom"
 
 
+def test_patch_name_object_add_clears_stale_formatted_name() -> None:
+    account = _Account(display_name="Jane Q. Doe")
+    account.scim_display_name = "Jane Q. Doe"  # type: ignore[attr-defined]
+    account.scim_name_given = "Jane"  # type: ignore[attr-defined]
+    account.scim_name_middle = "Q"  # type: ignore[attr-defined]
+    account.scim_name_family = "Doe"  # type: ignore[attr-defined]
+    account.scim_name_formatted = "Jane Q. Doe"  # type: ignore[attr-defined]
+    _apply(account, [type("Op", (), {"op": "add", "path": "name", "value": {"givenName": "Janet"}})()])
+    assert account.scim_name_given == "Janet"  # type: ignore[attr-defined]
+    assert account.scim_name_formatted is None  # type: ignore[attr-defined]
+    assert account.display_name == "Janet Doe"
+    _apply(account, [type("Op", (), {"op": "remove", "path": "displayName"})()])
+    assert account.scim_display_name is None  # type: ignore[attr-defined]
+    assert account.display_name == "Janet Doe"
+
+
 def test_patch_name_remove_clears_everything() -> None:
     account = _Account()
     account.scim_name_given = "Jane"  # type: ignore[attr-defined]

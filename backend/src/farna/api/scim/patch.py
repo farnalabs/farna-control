@@ -762,6 +762,7 @@ def _apply_name_object(target: Any, operation: ParsedOperation) -> None:
         formatted = str(value["formatted"])
         target.display_name = formatted
     else:
+        formatted = None
         target.display_name = bound_display_name(_join_name(given, family))
     _write_name_state(target, given, middle, family, formatted)
 
