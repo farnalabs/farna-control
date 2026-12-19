@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from farna.capability_delta import CapabilityDelta
 from farna.core.capability_manifest.conformance import (
     CapabilityProbeResult,
     contract_reference_manifest,
@@ -16,6 +17,7 @@ from farna.core.capability_manifest.contracts import (
     ContractVersion,
     Port,
     PortContract,
+    contract_versions_compatible,
     port_contract,
     registered_ports,
     validate_contract_version,
@@ -41,7 +43,6 @@ from farna.core.capability_manifest.errors import (
 from farna.core.capability_manifest.manifest import (
     AdapterIdentity,
     BundledComponent,
-    CapabilityDelta,
     CapabilityManifest,
     CredentialRequirement,
     DegradedMode,
@@ -90,6 +91,7 @@ __all__ = [
     "UnknownPortError",
     "capability_delta",
     "contract_reference_manifest",
+    "contract_versions_compatible",
     "dump_capability_manifest",
     "load_capability_manifest",
     "manifest_json_schema",

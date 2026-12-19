@@ -12,6 +12,11 @@ from dataclasses import dataclass
 from typing import Any
 
 from farna.core.runtime_provider import RuntimeProvider
+from farna.execution_environment_capabilities import (
+    EXECUTION_ENVIRONMENT_REQUIRED_CAPABILITIES,
+    declared_optional_capabilities_for_provider_class,
+    provider_identity_for_class,
+)
 from farna.ports import CapabilityProbeResult
 from farna.ports.execution_environment import (
     CAPABILITY_ISOLATION_ENFORCE,
@@ -28,15 +33,7 @@ EXECUTION_ENVIRONMENT_CONTRACT_VERSION = "1.0"
 
 _WORKING_BASE_METHODS: frozenset[str] = frozenset({"read_file", "write_file", "list_files", "get_info"})
 
-_PORT_CONTRACT_BASELINE: frozenset[str] = frozenset(
-    {
-        CAPABILITY_WORKSPACE_CREATE,
-        CAPABILITY_WORKSPACE_EXEC,
-        CAPABILITY_WORKSPACE_FILE_READ,
-        CAPABILITY_WORKSPACE_FILE_WRITE,
-        CAPABILITY_WORKSPACE_TEARDOWN,
-    },
-)
+_PORT_CONTRACT_BASELINE: frozenset[str] = EXECUTION_ENVIRONMENT_REQUIRED_CAPABILITIES
 
 _CAPABILITY_METHODS: dict[str, tuple[str, ...]] = {
     CAPABILITY_WORKSPACE_CREATE: ("create_workspace",),
@@ -47,11 +44,6 @@ _CAPABILITY_METHODS: dict[str, tuple[str, ...]] = {
     CAPABILITY_LOG_TAIL: ("read_log_tail",),
     CAPABILITY_ISOLATION_ENFORCE: ("apply_isolation",),
 }
-
-_OPTIONAL_CAPABILITY_METHODS: tuple[tuple[str, str], ...] = (
-    (CAPABILITY_LOG_TAIL, "read_log_tail"),
-    (CAPABILITY_ISOLATION_ENFORCE, "apply_isolation"),
-)
 
 
 @dataclass
@@ -70,10 +62,7 @@ class ExecutionEnvironmentCapabilityManifest:
 
 def execution_environment_provider_identity(provider: Any) -> str:
     """Return the stable identity string for a bound runtime provider."""
-    raw_identity = getattr(provider, "provider_id", None)
-    if isinstance(raw_identity, str) and raw_identity.strip():
-        return raw_identity.strip()
-    return type(provider).__name__
+    return provider_identity_for_class(type(provider), fallback=type(provider).__name__)
 
 
 def build_execution_environment_manifest(
@@ -85,7 +74,7 @@ def build_execution_environment_manifest(
     adapter_digest: str = "",
 ) -> ExecutionEnvironmentCapabilityManifest:
     """Build the execution-environment capability manifest for *provider*."""
-    optional = tuple(sorted(_declared_optional_capabilities(provider)))
+    optional = declared_optional_capabilities_for_provider_class(type(provider))
     supported = _PORT_CONTRACT_BASELINE | frozenset(optional)
     return ExecutionEnvironmentCapabilityManifest(
         port=EXECUTION_ENVIRONMENT_PORT,
@@ -128,19 +117,8 @@ def build_execution_environment_probe(
     )
 
 
-def _declared_optional_capabilities(provider: object) -> frozenset[str]:
-    return frozenset(capability for capability, method_name in _OPTIONAL_CAPABILITY_METHODS if _class_overrides(provider, method_name))
-
-
 def _capability_available(provider: object, capability: str) -> bool:
     return any(_implements(provider, method_name) for method_name in _CAPABILITY_METHODS[capability])
-
-
-def _class_overrides(provider: object, method_name: str) -> bool:
-    subclass_attr = getattr(type(provider), method_name, None)
-    if subclass_attr is None:
-        return False
-    return subclass_attr is not getattr(RuntimeProvider, method_name)
 
 
 def _implements(provider: object, method_name: str) -> bool:

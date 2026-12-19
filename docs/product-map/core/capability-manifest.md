@@ -22,10 +22,12 @@ Closed, versioned capability manifests for every port above the core controller
 decision, policy enforcement, tracker and source host). Each manifest declares
 the port, contract version, adapter identity/version/digest, required and
 optional capabilities, degraded modes, configuration schema, credential
-requirements, governance events, licence metadata and proof references. Unknown
-capability names, unknown contract versions and incompatible major contract
-versions fail closed with named errors naming the port, contract version and
-adapter. Infra-only surface with no UI route.
+requirements, governance events, licence metadata and proof references. Contract
+versions are additive within a major version, so a minor-version adapter is
+compatible with the base contract. Unknown capability names, malformed contract
+versions and incompatible major contract versions fail closed with named errors
+naming the port, contract version and adapter. Infra-only surface with no UI
+route.
 
 ## Behaviors
 
@@ -43,6 +45,8 @@ adapter. Infra-only surface with no UI route.
       <!-- behaviour: capability-manifest-06 | tests: backend/tests/unit/core/capability_manifest/test_capability_conformance.py::test_probe_rejects_fake_claiming_unexercised_capability -->
 - [x] Missing required capability fails closed at mint while optional absence records a named capability delta
       <!-- behaviour: capability-manifest-07 | tests: backend/tests/unit/core/capability_manifest/test_capability_manifest.py::test_capability_delta_records_optional_absence, backend/tests/unit/core/capability_manifest/test_capability_manifest.py::test_prepare_for_mint_requires_requested_capabilities -->
+- [x] A minor contract version within the supported major version is additive and compatible with the base contract
+      <!-- behaviour: capability-manifest-08 | tests: backend/tests/unit/core/capability_manifest/test_capability_manifest.py::test_minor_contract_version_within_major_is_compatible, backend/tests/unit/core/capability_manifest/test_capability_manifest.py::test_contract_version_compatibility_is_additive_within_a_major_version, backend/tests/unit/core/capability_manifest/test_capability_conformance.py::test_probe_accepts_minor_version_adapter_against_the_base_contract -->
 
 ## Known Gaps
 
@@ -51,3 +55,4 @@ adapter. Infra-only surface with no UI route.
 ## QA History
 
 - 2026-12-15: Added the closed manifest schema, named fail-closed contract errors, port contracts and conformance capability probe with unit proofs.
+- 2026-12-18: Aligned the contract-version policy: minor versions are additive and compatible within a major version, while a major-version mismatch fails closed with a named error naming the port, contract version and adapter.
