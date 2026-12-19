@@ -35,7 +35,7 @@ from types import MappingProxyType
 from typing import Any, Final
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import ColumnElement, text
 from sqlalchemy.exc import IntegrityError, ProgrammingError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -54,6 +54,11 @@ from farna.api.scim.patch import (
     GroupPatchTarget,
     apply_group_patch_operations,
     apply_user_patch_operations,
+)
+from farna.api.scim.validation import (
+    find_attribute_value,
+    validate_patch_schemas,
+    validate_resource_request,
 )
 from farna.auth.jwt import TenantPrincipal
 from farna.auth.scim_auth import ScimPrincipal, get_scim_principal, require_scim_feature
@@ -545,26 +550,43 @@ def _get_base_url(settings: Settings) -> str:
 
 
 class ScimName(BaseModel):
+    model_config = ConfigDict(extra="allow")
+
     formatted: str | None = None
     givenName: str | None = None
     familyName: str | None = None
 
 
 class ScimEmail(BaseModel):
+    model_config = ConfigDict(extra="allow")
+
     value: str
     type: str = "work"
     primary: bool = False
 
 
 class ScimMemberRef(BaseModel):
+    model_config = ConfigDict(extra="allow")
+
     value: str
     type: str = "User"
     ref: str | None = Field(None, alias="$ref")
 
 
 class ScimUserRequest(BaseModel):
+    """A SCIM User create/replace body.
+
+    ``extra="allow"`` keeps attributes outside the declared fields so the
+    registry validation can reject a client-supplied readOnly attribute and
+    ignore an unknown/unimplemented one instead of losing them to Pydantic.
+    ``userName`` is optional here because the registry validation enforces the
+    required attribute with the SCIM error envelope.
+    """
+
+    model_config = ConfigDict(extra="allow")
+
     schemas: list[str]
-    userName: str
+    userName: str | None = None
     name: ScimName | None = None
     emails: list[ScimEmail] = Field(default_factory=list)
     active: bool = True
@@ -572,8 +594,12 @@ class ScimUserRequest(BaseModel):
 
 
 class ScimGroupRequest(BaseModel):
+    """A SCIM Group create/replace body (see :class:`ScimUserRequest`)."""
+
+    model_config = ConfigDict(extra="allow")
+
     schemas: list[str]
-    displayName: str
+    displayName: str | None = None
     members: list[ScimMemberRef] = Field(default_factory=list)
     externalId: str | None = Field(default=None, max_length=EXTERNAL_ID_MAX_LENGTH)
 
@@ -585,6 +611,8 @@ class ScimPatchOperation(BaseModel):
 
 
 class ScimPatchRequest(BaseModel):
+    model_config = ConfigDict(extra="allow")
+
     schemas: list[str]
     Operations: list[ScimPatchOperation] = Field(default_factory=list)
 
@@ -864,13 +892,13 @@ class _UserCreateOutcome:
     idempotent: bool
 
 
-def _user_display_name(req: ScimUserRequest) -> str:
+def _user_display_name(req: ScimUserRequest, user_name: str) -> str:
     """Derive the account display name from the SCIM ``name`` (or userName)."""
     if req.name and req.name.formatted:
         return req.name.formatted
     if req.name and (req.name.givenName or req.name.familyName):
         return " ".join(part for part in (req.name.givenName, req.name.familyName) if part)
-    return req.userName
+    return user_name
 
 
 async def _resolve_external_id_user(
@@ -900,6 +928,7 @@ async def _revive_tombstoned_external_id_user(
     org_id: uuid.UUID,
     req: ScimUserRequest,
     existing: Account,
+    user_name: str,
 ) -> Account:
     """Revive the deactivated membership that already owns ``req.externalId``.
 
@@ -907,13 +936,13 @@ async def _revive_tombstoned_external_id_user(
     updated from the re-push. A collision with a different protected or live
     account still returns the generic 409.
     """
-    await _assert_user_create_allowed(session, request, org_id, req.userName)
+    await _assert_user_create_allowed(session, request, org_id, user_name)
     return await scim_revive_user(
         session,
         existing,
         org_id=org_id,
-        email=req.userName,
-        display_name=_user_display_name(req),
+        email=user_name,
+        display_name=_user_display_name(req, user_name),
         active=req.active,
         external_id=req.externalId,
     )
@@ -925,11 +954,12 @@ async def _resolve_existing_user_for_create(
     org_id: uuid.UUID,
     req: ScimUserRequest,
     existing: Account,
+    user_name: str,
 ) -> _UserCreateOutcome:
     """Return the existing live User (idempotent) or revive its tombstone."""
     if await scim_user_active(session, org_id, existing.id):
         return _UserCreateOutcome(account=existing, active=True, idempotent=True)
-    account = await _revive_tombstoned_external_id_user(session, request, org_id, req, existing)
+    account = await _revive_tombstoned_external_id_user(session, request, org_id, req, existing, user_name)
     active = await scim_user_active(session, org_id, account.id)
     return _UserCreateOutcome(account=account, active=active, idempotent=False)
 
@@ -939,14 +969,15 @@ async def _create_new_scim_user(
     request: Request,
     org_id: uuid.UUID,
     req: ScimUserRequest,
+    user_name: str,
 ) -> _UserCreateOutcome:
     """Create a new User after the collision guard, echoing its membership state."""
-    await _assert_user_create_allowed(session, request, org_id, req.userName)
+    await _assert_user_create_allowed(session, request, org_id, user_name)
     account = await scim_create_user(
         session,
         org_id=org_id,
-        email=req.userName,
-        display_name=_user_display_name(req),
+        email=user_name,
+        display_name=_user_display_name(req, user_name),
         active=req.active,
         external_id=req.externalId,
     )
@@ -959,17 +990,18 @@ async def _create_or_resolve_user(
     request: Request,
     org_id: uuid.UUID,
     req: ScimUserRequest,
+    user_name: str,
 ) -> _UserCreateOutcome:
     """Create or idempotently resolve a SCIM User, auditing a real create.
 
     The success event is written INSIDE this transaction so a forced append
     failure rolls the provisioning change back.
     """
-    existing = await _resolve_external_id_user(session, request, org_id, req.externalId, req.userName)
+    existing = await _resolve_external_id_user(session, request, org_id, req.externalId, user_name)
     if existing is not None:
-        outcome = await _resolve_existing_user_for_create(session, request, org_id, req, existing)
+        outcome = await _resolve_existing_user_for_create(session, request, org_id, req, existing, user_name)
     else:
-        outcome = await _create_new_scim_user(session, request, org_id, req)
+        outcome = await _create_new_scim_user(session, request, org_id, req, user_name)
     if not outcome.idempotent:
         await append_machine_audit_event(
             session,
@@ -1012,17 +1044,20 @@ async def create_user(
     principal: ScimPrincipal = Depends(get_scim_principal),
     session: AsyncSession = Depends(get_db_session),
 ) -> dict[str, object]:
+    payload = req.model_dump()
+    validate_resource_request(USER_SCHEMA, payload)
+    user_name = str(find_attribute_value(payload, "userName"))
     try:
         async with session.begin():
             await set_rls_org(session, principal.organisation_id)
-            outcome = await _create_or_resolve_user(session, request, principal.organisation_id, req)
+            outcome = await _create_or_resolve_user(session, request, principal.organisation_id, req, user_name)
     except HTTPException:
         _log.warning("SCIM create_user: re-raising HTTPException")
         raise
     except IntegrityError:
         _log.exception(_CODE_SCIM_CREATE_USER)
         _log.warning("SCIM create_user: duplicate key violation")
-        raise _user_create_collision_error(req.userName) from None
+        raise _user_create_collision_error(user_name) from None
     except ProgrammingError:
         _log.exception(_CODE_SCIM_CREATE_USER)
         _log.warning(_MSG_SCIM_ENDPOINT_FAILED_DATABASE)
@@ -1140,6 +1175,9 @@ async def replace_user(
     principal: ScimPrincipal = Depends(get_scim_principal),
     session: AsyncSession = Depends(get_db_session),
 ) -> dict[str, object]:
+    payload = req.model_dump()
+    validate_resource_request(USER_SCHEMA, payload)
+    user_name = str(find_attribute_value(payload, "userName"))
     active: bool | None = None
     try:
         async with session.begin():
@@ -1151,12 +1189,12 @@ async def replace_user(
             if not req.active:
                 account = await _deactivate_scim_user(session, principal.organisation_id, user_id)
             else:
-                display_name = req.name.formatted if req.name and req.name.formatted else req.userName
+                display_name = req.name.formatted if req.name and req.name.formatted else user_name
                 account = await scim_update_user(
                     session,
                     account,
                     org_id=principal.organisation_id,
-                    email=req.userName,
+                    email=user_name,
                     display_name=display_name,
                     active=req.active,
                 )
@@ -1254,6 +1292,7 @@ async def patch_user(
     principal: ScimPrincipal = Depends(get_scim_principal),
     session: AsyncSession = Depends(get_db_session),
 ) -> dict[str, object]:
+    validate_patch_schemas(req.schemas)
     active: bool | None = None
     external_id: str | None = None
     try:
@@ -1587,19 +1626,20 @@ async def _create_new_scim_group(
     request: Request,
     org_id: uuid.UUID,
     req: ScimGroupRequest,
+    display_name: str,
 ) -> Team:
     """Create a new Group after the displayName guard and audit it."""
-    existing = await get_team_by_name(session, org_id, req.displayName)
+    existing = await get_team_by_name(session, org_id, display_name)
     if existing is not None:
         raise _scim_error(
             status.HTTP_409_CONFLICT,
-            f"Group with displayName {req.displayName} already exists",
+            f"Group with displayName {display_name} already exists",
         )
     creator_id = await _resolve_group_creator_id(session, org_id)
     team = await scim_create_group(
         session,
         org_id=org_id,
-        display_name=req.displayName,
+        display_name=display_name,
         account_id=creator_id,
         external_id=req.externalId,
     )
@@ -1621,6 +1661,7 @@ async def _create_or_resolve_group(
     request: Request,
     org_id: uuid.UUID,
     req: ScimGroupRequest,
+    display_name: str,
 ) -> _GroupCreateOutcome:
     """Resolve a Group by externalId (idempotent) or create a new one."""
     existing = await _resolve_external_id_group(session, org_id, req.externalId)
@@ -1631,7 +1672,7 @@ async def _create_or_resolve_group(
             idempotent=True,
             member_ids=[membership.account_id for membership in memberships],
         )
-    team = await _create_new_scim_group(session, request, org_id, req)
+    team = await _create_new_scim_group(session, request, org_id, req, display_name)
     return _GroupCreateOutcome(team=team, idempotent=False, member_ids=[])
 
 
@@ -1662,10 +1703,13 @@ async def create_group(
     principal: ScimPrincipal = Depends(get_scim_principal),
     session: AsyncSession = Depends(get_db_session),
 ) -> dict[str, object]:
+    payload = req.model_dump()
+    validate_resource_request(GROUP_SCHEMA, payload)
+    display_name = str(find_attribute_value(payload, "displayName"))
     try:
         async with session.begin():
             await set_rls_org(session, principal.organisation_id)
-            outcome = await _create_or_resolve_group(session, request, principal.organisation_id, req)
+            outcome = await _create_or_resolve_group(session, request, principal.organisation_id, req, display_name)
     except HTTPException:
         _log.warning("SCIM create_group: re-raising HTTPException")
         raise
@@ -1674,7 +1718,7 @@ async def create_group(
         _log.warning("SCIM create_group: duplicate key violation")
         raise _scim_error(
             status.HTTP_409_CONFLICT,
-            f"Group with displayName {req.displayName} already exists",
+            f"Group with displayName {display_name} already exists",
         ) from None
     except ProgrammingError:
         _log.exception(_CODE_SCIM_CREATE_GROUP)
@@ -1779,6 +1823,9 @@ async def replace_group(
     principal: ScimPrincipal = Depends(get_scim_principal),
     session: AsyncSession = Depends(get_db_session),
 ) -> dict[str, object]:
+    payload = req.model_dump()
+    validate_resource_request(GROUP_SCHEMA, payload)
+    display_name = str(find_attribute_value(payload, "displayName"))
     try:
         async with session.begin():
             await set_rls_org(session, principal.organisation_id)
@@ -1790,7 +1837,7 @@ async def replace_group(
             await scim_update_group(
                 session,
                 group,
-                name=req.displayName,
+                name=display_name,
                 external_id=req.externalId,
             )
 
@@ -1885,6 +1932,7 @@ async def patch_group(
     principal: ScimPrincipal = Depends(get_scim_principal),
     session: AsyncSession = Depends(get_db_session),
 ) -> dict[str, object]:
+    validate_patch_schemas(req.schemas)
     external_id_changed = False
     applied_external_id: str | None = None
     try:
