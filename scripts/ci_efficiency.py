@@ -529,6 +529,10 @@ _KNOWN_INTENTIONAL_REPEATS: dict[tuple[str, str], str] = {
     (TRAIN_WORKFLOW, "script:release-freeze-check.py"): "the merge job re-checks the release freeze so a freeze that starts mid-train still blocks the merge",
     (
         TRAIN_WORKFLOW,
+        "script:release_coordination.py",
+    ): "the shared durable release-coordination lock service is invoked once per distinct critical section: startup reconciliation in admit, the freeze-gate abandoned-freeze guidance, and the merge job's lock/promote-gate/complete steps - the jobs run on separate runners, so each authorised operation must call the service",
+    (
+        TRAIN_WORKFLOW,
         "script:batch_state.py",
     ): "the eligibility gate fetches the durable batch manifest; the admit job reconciles then reserves before validation; the build records the composed batch head and validation start; the merge job records the landing commit or a confirmed abort - each job runs on a separate runner, so the single-writer state client is invoked once per stage of the one locked train",
     (

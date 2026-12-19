@@ -144,6 +144,33 @@ jobs:
           fetch-depth: 1
           persist-credentials: false
 
+      - name: Reconcile the durable release coordination state (watchdog restore/alert only)
+        id: release_reconcile
+        if: always()
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          # Authorised service credential for restoring release-freeze only.
+          RELEASE_MARKER_TOKEN: ${{ secrets.RELEASE_MARKER_TOKEN }}
+          RELEASE_COORDINATION_AUTHORIZED: "1"
+          GIT_CONFIG_COUNT: "1"
+          GIT_CONFIG_KEY_0: 'url.https://x-access-token:${{ github.token }}@github.com/.insteadOf'
+          GIT_CONFIG_VALUE_0: "https://github.com/"
+        run: |
+          set -euo pipefail
+          # Observe the live freeze state. rc 2 is a proven absence; any other
+          # failure is unknown and blocks reconciliation (never read as absent).
+          freeze_rc=0
+          git ls-remote --exit-code origin refs/heads/release-freeze >/dev/null 2>/tmp/reconcile-freeze.err || freeze_rc=$?
+          case "$freeze_rc" in
+            0) OBSERVED_FREEZE=present ;;
+            2) OBSERVED_FREEZE=absent ;;
+            *) OBSERVED_FREEZE=unknown ;;
+          esac
+          python3 .github/scripts/release_coordination.py reconcile \
+            --repo-root . --remote origin --mode watchdog \
+            --observed-freeze "$OBSERVED_FREEZE" --restore-marker
+
       - name: Cancel stuck merge-queue runs and re-arm
         id: watchdog
         shell: bash
@@ -691,7 +718,7 @@ jobs:
                 exit 0
               fi
               if [ "$MARKER_STALE" = "true" ]; then
-                echo "::error::Release freeze STALE: 'release-freeze' has been active for ${AGE_H}h (threshold ${MARKER_MAX_H:-4}h) at marker commit ${SHORT_SHA} - the merge queue is halted. If no release is in flight, delete refs/heads/release-freeze."
+                echo "::error::Release freeze STALE: 'release-freeze' has been active for ${AGE_H}h (threshold ${MARKER_MAX_H:-4}h) at marker commit ${SHORT_SHA} - the merge queue is halted. If no release is in flight, use the authorised release-coordination cancel service; never a raw ref delete."
                 {
                   echo "freeze_stale=true"
                   echo "freeze_sha=${MARKER_SHA}"
@@ -772,7 +799,7 @@ jobs:
           # cleared the stall/zero-merge conditions report themselves again.
           if [ "$FREEZE_STALE" = "true" ]; then
             TITLE="RELEASE FREEZE STALE: leftover release-freeze marker is halting the merge queue (FAR-2326)"
-            DESC="The merge-queue watchdog found the 'release-freeze' marker branch older than the intended maximum at ${TS}: the merge queue is PAUSED (merge-queue.yml skips its queue job while the marker exists, and every such run still concludes success, so the queue looks healthy from its run history). Marker commit: ${FREEZE_SHA:-unknown}; marker age: ${FREEZE_AGE_HOURS:-unknown}h; intended maximum: ${FREEZE_THRESHOLD_HOURS:-unknown}h. If a release is genuinely in flight this is a reminder that it has been running longer than expected. If no release is in flight (a failed cut/recut strands the marker), the documented manual escape is: git push origin --delete refs/heads/release-freeze - the queue resumes on its next tick. Do NOT promote a release just to clear the marker. Run: ${RUN_URL}. See FAR-2326 and docs/release-process.md."
+            DESC="The merge-queue watchdog found the 'release-freeze' marker branch older than the intended maximum at ${TS}: the merge queue is PAUSED (merge-queue.yml skips its queue job while the marker exists, and every such run still concludes success, so the queue looks healthy from its run history). Marker commit: ${FREEZE_SHA:-unknown}; marker age: ${FREEZE_AGE_HOURS:-unknown}h; intended maximum: ${FREEZE_THRESHOLD_HOURS:-unknown}h. If a release is genuinely in flight this is a reminder that it has been running longer than expected. If no release is in flight (a failed cut/recut strands the marker), use the authorised release-coordination cancel service (explicit durable transaction under the lock); raw ref deletion is forbidden. Do NOT promote a release just to clear the marker. Run: ${RUN_URL}. See FAR-2326, FAR-3477 and docs/release-process.md."
           elif [ "$STALLED" = "true" ]; then
             TITLE="MERGE QUEUE STALLED: no successful queue run with approved PRs waiting (FAR-1689)"
             DESC="The merge-queue watchdog's success-aware stall alert fired at ${TS}: no SUCCESSFUL merge-queue run for ${LAST_SUCCESS_AGE:-unknown} min while ${APPROVED_WAITING:-unknown} approved PR(s) wait — the queue machinery is not merging. Run: ${RUN_URL}. See FAR-1689."
