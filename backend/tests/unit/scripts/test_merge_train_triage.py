@@ -76,6 +76,7 @@ def test_conclusive_when_every_failing_file_is_touched_by_an_admitted_pr(tmp_pat
         blocked=False,
     )
     assert decision["conclusive"] is True
+    assert decision["reliable"] is True
     assert decision["implicated"] == [12]
     assert decision["notify"] == [12]
     assert decision["failed_jobs"] == ["backend-unit"]
@@ -98,6 +99,9 @@ def test_partial_match_is_inconclusive_and_notifies_everyone(tmp_path: Path) -> 
         blocked=False,
     )
     assert decision["conclusive"] is False
+    # The failure evidence is still real and trusted even though attribution is
+    # not conclusive: the composition failure is recordable (FAR-3468).
+    assert decision["reliable"] is True
     assert not decision["implicated"]
     assert decision["notify"] == [12, 13]
     assert "tests/unit/test_other.py" in decision["unattributed_files"]
@@ -203,6 +207,7 @@ def test_blocked_revalidation_is_not_treated_as_a_failure() -> None:
         blocked=True,
     )
     assert decision["conclusive"] is False
+    assert decision["reliable"] is False
     assert "revalidation was skipped" in decision["reason"]
     assert not decision["implicated"]
     assert decision["notify"] == [12, 13]
@@ -361,7 +366,14 @@ def _workflow_pr_files_fetch_block() -> str:
     return textwrap.dedent(workflow[start:end])
 
 
-def _run_fetch_block(tmp_path: Path, modes: dict[str, str], outputs: dict[str, str]) -> dict[str, Any]:
+def _workflow_fingerprint_comments_fetch_block() -> str:
+    workflow = (_repo_root() / ".github" / "workflows" / "merge-queue.yml").read_text(encoding="utf-8")
+    start = workflow.index("# merge-train-fingerprint-comments-fetch:start")
+    end = workflow.index("# merge-train-fingerprint-comments-fetch:end")
+    return textwrap.dedent(workflow[start:end])
+
+
+def _run_fetch_block_process(tmp_path: Path, modes: dict[str, str], outputs: dict[str, str]) -> subprocess.CompletedProcess[str]:
     """Execute the workflow's real changed-file fetch shell block with a fake gh."""
     bash = shutil.which("bash")
     if bash is None or shutil.which("jq") is None:
@@ -372,18 +384,27 @@ def _run_fetch_block(tmp_path: Path, modes: dict[str, str], outputs: dict[str, s
     fake_gh.write_text(
         "#!/usr/bin/env bash\n"
         "set -euo pipefail\n"
+        "has_slurp=0\n"
+        "has_filter=0\n"
         'url=""\n'
         'for arg in "$@"; do\n'
         '  case "$arg" in\n'
+        "    --slurp) has_slurp=1 ;;\n"
+        "    --jq|--jq=*|-q|-q=*|--template|--template=*|-t|-t=*) has_filter=1 ;;\n"
         '    repos/*/pulls/*/files*) url="$arg" ;;\n'
         "  esac\n"
         "done\n"
+        'if [ "$has_slurp" = 1 ] && [ "$has_filter" = 1 ]; then\n'
+        "  echo 'the `--slurp` option is not supported with `--jq` or `--template`' >&2\n"
+        "  exit 1\n"
+        "fi\n"
         'rest="${url#repos/*/pulls/}"\n'
         'num="${rest%%/*}"\n'
         'mode=$(cat "$FAKE_GH_DIR/$num.mode")\n'
         'case "$mode" in\n'
-        '  fail) echo "HTTP 500" >&2; exit 1 ;;\n'
+        '  fail) echo "HTTP 500: Internal Server Error" >&2; exit 1 ;;\n'
         "  empty) exit 0 ;;\n"
+        "  blank) printf '\\n'; exit 0 ;;\n"
         "  malformed) printf '[{\"filename\"'; exit 0 ;;\n"
         '  valid) cat "$FAKE_GH_DIR/$num.out" ;;\n'
         "  *) exit 2 ;;\n"
@@ -407,8 +428,83 @@ def _run_fetch_block(tmp_path: Path, modes: dict[str, str], outputs: dict[str, s
     env["FAKE_GH_DIR"] = str(config_dir)
     result = subprocess.run([bash, "-c", script], env=env, check=False, capture_output=True, text=True, timeout=60)  # noqa: S603 - resolved bash executable and workflow-authored script
     assert result.returncode == 0, result.stderr
-    payload = json.loads((train_dir / "train_pr_files.json").read_text(encoding="utf-8"))
+    return result
+
+
+def _read_fetch_payload(tmp_path: Path) -> dict[str, Any]:
+    payload = json.loads((tmp_path / "train" / "train_pr_files.json").read_text(encoding="utf-8"))
     assert isinstance(payload, dict)
+    return payload
+
+
+def _run_fetch_block(tmp_path: Path, modes: dict[str, str], outputs: dict[str, str]) -> dict[str, Any]:
+    """Execute the fetch block and return the recorded per-PR changed-file map."""
+    result = _run_fetch_block_process(tmp_path, modes, outputs)
+    assert result.returncode == 0, result.stderr
+    return _read_fetch_payload(tmp_path)
+
+
+def _run_comments_fetch_block_process(tmp_path: Path, modes: dict[str, str], outputs: dict[str, str]) -> subprocess.CompletedProcess[str]:
+    """Execute the workflow's real failure-fingerprint comments fetch block with a fake gh."""
+    bash = shutil.which("bash")
+    if bash is None or shutil.which("jq") is None:
+        pytest.skip("bash and jq are required to execute the workflow comments fetch block")
+    fake_bin = tmp_path / "fake-bin"
+    fake_bin.mkdir()
+    fake_gh = fake_bin / "gh"
+    fake_gh.write_text(
+        "#!/usr/bin/env bash\n"
+        "set -euo pipefail\n"
+        "has_slurp=0\n"
+        "has_filter=0\n"
+        'url=""\n'
+        'for arg in "$@"; do\n'
+        '  case "$arg" in\n'
+        "    --slurp) has_slurp=1 ;;\n"
+        "    --jq|--jq=*|-q|-q=*|--template|--template=*|-t|-t=*) has_filter=1 ;;\n"
+        '    repos/*/issues/*/comments*) url="$arg" ;;\n'
+        "  esac\n"
+        "done\n"
+        'if [ "$has_slurp" = 1 ] && [ "$has_filter" = 1 ]; then\n'
+        "  echo 'the `--slurp` option is not supported with `--jq` or `--template`' >&2\n"
+        "  exit 1\n"
+        "fi\n"
+        'rest="${url#repos/*/issues/}"\n'
+        'num="${rest%%/*}"\n'
+        'mode=$(cat "$FAKE_GH_DIR/$num.mode")\n'
+        'case "$mode" in\n'
+        '  fail) echo "HTTP 500: Internal Server Error" >&2; exit 1 ;;\n'
+        "  empty) exit 0 ;;\n"
+        "  blank) printf '\\n'; exit 0 ;;\n"
+        "  malformed) printf '[{\"user\"'; exit 0 ;;\n"
+        '  valid) cat "$FAKE_GH_DIR/$num.out" ;;\n'
+        "  *) exit 2 ;;\n"
+        "esac\n",
+        encoding="utf-8",
+    )
+    fake_gh.chmod(0o755)
+    config_dir = tmp_path / "fake-gh-config"
+    config_dir.mkdir()
+    for num, mode in modes.items():
+        (config_dir / f"{num}.mode").write_text(mode, encoding="utf-8")
+    for num, output in outputs.items():
+        (config_dir / f"{num}.out").write_text(output, encoding="utf-8")
+    train_dir = tmp_path / "train"
+    train_dir.mkdir()
+    admitted = " ".join(sorted(modes))
+    script = "set -euo pipefail\nREPO=owner/repo\n" + f'ADMITTED="{admitted}"\n' + _workflow_fingerprint_comments_fetch_block()
+    env = os.environ.copy()
+    env["PATH"] = f"{fake_bin}:{env['PATH']}"
+    env["TRAIN_TMPDIR"] = str(train_dir)
+    env["FAKE_GH_DIR"] = str(config_dir)
+    result = subprocess.run([bash, "-c", script], env=env, check=False, capture_output=True, text=True, timeout=60)  # noqa: S603 - resolved bash executable and workflow-authored script
+    assert result.returncode == 0, result.stderr
+    return result
+
+
+def _read_comments_payload(tmp_path: Path) -> list[Any]:
+    payload = json.loads((tmp_path / "train" / "train_fingerprint_comments.json").read_text(encoding="utf-8"))
+    assert isinstance(payload, list)
     return payload
 
 
@@ -460,9 +556,12 @@ def test_unknown_changed_files_is_inconclusive_and_notifies_whole_batch(tmp_path
             blocked=False,
         )
         assert decision["conclusive"] is False
+        # Failing PR changed files affect blame only: the failure is reliable.
+        assert decision["reliable"] is True
         assert not decision["implicated"]
         assert decision["notify"] == [12, 13]
         assert "changed-file list is unknown" in decision["reason"]
+        assert decision["failing_files"] == ["tests/unit/test_a.py"]
     missing = triage.decide(
         report_dir=evidence,
         pr_files={"13": ["backend/tests/unit/test_a.py"]},
@@ -493,18 +592,24 @@ def test_genuinely_empty_changed_files_array_is_preserved(tmp_path: Path) -> Non
 
 
 def test_workflow_fetch_failure_forces_whole_batch_unknown_decision(tmp_path: Path) -> None:
-    """Execute the real workflow fetch shell + triage helper on API failure, empty and malformed output."""
+    """Execute the real workflow fetch shell + triage helper on API failure, empty, blank and malformed output."""
     evidence = tmp_path / "evidence"
     evidence.mkdir()
     _four_unit_shards(evidence, "backend/tests/unit/test_a.py")
-    for mode in ("fail", "empty", "malformed"):
+    expected_reasons = {"fail": "HTTP 500", "empty": "empty response", "blank": "parse", "malformed": "parse"}
+    for mode, expected_reason in expected_reasons.items():
         case_dir = tmp_path / mode
         case_dir.mkdir()
-        payload = _run_fetch_block(
+        result = _run_fetch_block_process(
             case_dir,
             modes={"12": mode, "13": "valid"},
-            outputs={"13": '["backend/tests/unit/test_a.py"]'},
+            outputs={"13": '[[{"filename":"backend/tests/unit/test_a.py"}]]'},
         )
+        assert result.returncode == 0
+        assert "::warning::" in result.stdout
+        assert "PR #12" in result.stdout
+        assert expected_reason in result.stdout
+        payload = _read_fetch_payload(case_dir)
         assert payload["12"] is None
         assert payload["13"] == ["backend/tests/unit/test_a.py"]
         decision = _run_triage_cli(case_dir, evidence, payload, "12 13")
@@ -512,6 +617,37 @@ def test_workflow_fetch_failure_forces_whole_batch_unknown_decision(tmp_path: Pa
         assert not decision["implicated"]
         assert decision["notify"] == [12, 13]
         assert "changed-file list is unknown" in decision["reason"]
+
+
+def test_workflow_fingerprint_comments_preserves_valid_bot_comments(tmp_path: Path) -> None:
+    """Valid bot-authored comment pages are parsed (an empty page stays empty) with no warning."""
+    result = _run_comments_fetch_block_process(
+        tmp_path,
+        modes={"12": "valid", "13": "valid"},
+        outputs={
+            "12": '[[{"user":{"login":"github-actions[bot]"},"body":"merge-train-failure-fingerprint: marker","created_at":"2026-01-01T00:00:00Z"},{"user":{"login":"human"},"body":"ignore me","created_at":"2026-01-01T00:00:00Z"}]]',
+            "13": "[[]]",
+        },
+    )
+    assert result.returncode == 0
+    assert "::warning::" not in result.stdout
+    comments = _read_comments_payload(tmp_path)
+    assert comments == [{"body": "merge-train-failure-fingerprint: marker", "created_at": "2026-01-01T00:00:00Z"}]
+
+
+def test_workflow_fingerprint_comments_empty_response_warns_and_fails_open(tmp_path: Path) -> None:
+    """Empty, blank, malformed or failed comment reads warn loudly and fail open (allow revalidation)."""
+    expected_reasons = {"fail": "HTTP 500", "empty": "empty response", "blank": "parse", "malformed": "parse"}
+    for mode, expected_reason in expected_reasons.items():
+        case_dir = tmp_path / mode
+        case_dir.mkdir()
+        result = _run_comments_fetch_block_process(case_dir, modes={"12": mode}, outputs={})
+        assert result.returncode == 0
+        assert "::warning::" in result.stdout
+        assert "PR #12" in result.stdout
+        assert expected_reason in result.stdout
+        assert "allowing revalidation" in result.stdout
+        assert not _read_comments_payload(case_dir)
 
 
 def test_workflow_fetch_preserves_a_genuine_empty_files_array(tmp_path: Path) -> None:
@@ -522,7 +658,7 @@ def test_workflow_fetch_preserves_a_genuine_empty_files_array(tmp_path: Path) ->
     payload = _run_fetch_block(
         tmp_path,
         modes={"12": "valid", "13": "valid"},
-        outputs={"12": "[]", "13": '["backend/tests/unit/test_a.py"]'},
+        outputs={"12": "[]", "13": '[[{"filename":"backend/tests/unit/test_a.py"}]]'},
     )
     assert isinstance(payload["12"], list)
     assert not payload["12"]
@@ -531,3 +667,173 @@ def test_workflow_fetch_preserves_a_genuine_empty_files_array(tmp_path: Path) ->
     assert decision["conclusive"] is True
     assert decision["implicated"] == [13]
     assert decision["notify"] == [13]
+
+
+def test_workflow_fetch_flattens_single_and_multi_page_gh_slurp_pages(tmp_path: Path) -> None:
+    """`gh --paginate --slurp` page arrays (`[[...]]` / `[[...],[...]]`) flatten to filenames."""
+    result = _run_fetch_block_process(
+        tmp_path,
+        modes={"12": "valid", "13": "valid"},
+        outputs={
+            "12": '[[{"filename":"backend/a.py"},{"filename":"frontend/b.ts"}]]',
+            "13": '[[{"filename":"backend/c.py"}],[{"filename":"backend/d.py"},{"filename":"frontend/e.vue"}]]',
+        },
+    )
+    assert result.returncode == 0
+    assert "::warning::" not in result.stdout
+    payload = _read_fetch_payload(tmp_path)
+    assert payload["12"] == ["backend/a.py", "frontend/b.ts"]
+    assert payload["13"] == ["backend/c.py", "backend/d.py", "frontend/e.vue"]
+
+
+def test_workflow_fetch_preserves_an_empty_page_array_as_empty_files(tmp_path: Path) -> None:
+    """A paginated response with an empty page (`[[]]`) still yields a valid empty list."""
+    result = _run_fetch_block_process(
+        tmp_path,
+        modes={"12": "valid"},
+        outputs={"12": "[[]]"},
+    )
+    assert result.returncode == 0
+    assert "::warning::" not in result.stdout
+    payload = _read_fetch_payload(tmp_path)
+    assert isinstance(payload["12"], list)
+    assert not payload["12"]
+
+
+def test_workflow_fetch_failure_warning_carries_the_underlying_reason(tmp_path: Path) -> None:
+    """A retrieval failure warns with the gh stderr reason (bounded) and records null."""
+    result = _run_fetch_block_process(
+        tmp_path,
+        modes={"12": "fail", "13": "valid"},
+        outputs={"13": '[[{"filename":"backend/tests/unit/test_a.py"}]]'},
+    )
+    assert result.returncode == 0
+    assert "::warning::" in result.stdout
+    assert "PR #12" in result.stdout
+    assert "HTTP 500: Internal Server Error" in result.stdout
+    payload = _read_fetch_payload(tmp_path)
+    assert payload["12"] is None
+    assert payload["13"] == ["backend/tests/unit/test_a.py"]
+
+
+def test_workflow_fetch_rejects_unexpected_response_shape_with_a_warning(tmp_path: Path) -> None:
+    """A response that is not an array of pages/files is warned about and recorded as null."""
+    result = _run_fetch_block_process(
+        tmp_path,
+        modes={"12": "valid"},
+        outputs={"12": '[{"filename":"backend/tests/unit/test_a.py"}]'},
+    )
+    assert result.returncode == 0
+    assert "::warning::" in result.stdout
+    assert "PR #12" in result.stdout
+    assert "parse" in result.stdout.lower()
+    payload = _read_fetch_payload(tmp_path)
+    assert payload["12"] is None
+
+
+def test_reliability_is_false_for_infrastructure_missing_and_unreliable_evidence(tmp_path: Path) -> None:
+    """Infrastructure/missing/unreliable evidence is NEVER reliable (never recorded)."""
+    incomplete = tmp_path / "incomplete"
+    incomplete.mkdir()
+    for shard in (1, 2, 3):
+        _write_evidence(
+            incomplete,
+            f"backend-unit-shard-{shard}",
+            [{"file": "backend/tests/unit/test_a.py", "seconds": 0.1, "outcome": "failed"}],
+        )
+    missing = triage.decide(
+        report_dir=incomplete,
+        pr_files={"12": ["backend/tests/unit/test_a.py"]},
+        failed_jobs_raw="backend-unit (failure)",
+        admitted=[12],
+        blocked=False,
+    )
+    assert missing["reliable"] is False
+    assert "missing train-evidence report" in missing["reason"]
+
+    empty_failed_jobs = triage.decide(
+        report_dir=None,
+        pr_files=None,
+        failed_jobs_raw="",
+        admitted=[12],
+        blocked=False,
+    )
+    assert empty_failed_jobs["reliable"] is False
+
+    parse_error_dir = tmp_path / "parse_error"
+    parse_error_dir.mkdir()
+    _four_unit_shards(parse_error_dir, "backend/tests/unit/test_a.py")
+    _write_evidence(parse_error_dir, "backend-unit-shard-2", [], parse_errors=["missing report: unit-shard-2.xml"])
+    parse_error = triage.decide(
+        report_dir=parse_error_dir,
+        pr_files={"12": ["backend/tests/unit/test_a.py"]},
+        failed_jobs_raw="backend-unit (failure)",
+        admitted=[12],
+        blocked=False,
+    )
+    assert parse_error["reliable"] is False
+
+    empty_report_dir = tmp_path / "empty_report"
+    empty_report_dir.mkdir()
+    _four_unit_shards(empty_report_dir, "backend/tests/unit/test_a.py")
+    _write_evidence(empty_report_dir, "backend-unit-shard-2", [])
+    empty_report = triage.decide(
+        report_dir=empty_report_dir,
+        pr_files={"12": ["backend/tests/unit/test_a.py"]},
+        failed_jobs_raw="backend-unit (failure)",
+        admitted=[12],
+        blocked=False,
+    )
+    assert empty_report["reliable"] is False
+
+    # A non-test failing job (e.g. sonar / a cancelled or timed-out job with no
+    # test evidence) is infrastructure/unexplained, not a reliable test failure.
+    non_test_dir = tmp_path / "non_test_job"
+    non_test_dir.mkdir()
+    _four_unit_shards(non_test_dir, "backend/tests/unit/test_a.py")
+    non_test = triage.decide(
+        report_dir=non_test_dir,
+        pr_files={"12": ["backend/tests/unit/test_a.py"]},
+        failed_jobs_raw="backend-unit (failure), sonar (failure)",
+        admitted=[12],
+        blocked=False,
+    )
+    assert non_test["reliable"] is False
+    assert "without test-level evidence" in non_test["reason"]
+
+    # A failed test job whose report has no failed/error outcome is unexplained.
+    no_failure_dir = tmp_path / "no_failure_outcome"
+    no_failure_dir.mkdir()
+    _four_unit_shards(no_failure_dir, "backend/tests/unit/test_a.py")
+    _write_evidence(
+        no_failure_dir,
+        "frontend",
+        [{"file": "frontend/src/__tests__/App.spec.ts", "seconds": 0.1, "outcome": "passed"}],
+    )
+    no_failure = triage.decide(
+        report_dir=no_failure_dir,
+        pr_files={"12": ["backend/tests/unit/test_a.py"], "13": ["frontend/src/__tests__/App.spec.ts"]},
+        failed_jobs_raw="backend-unit (failure), frontend (failure)",
+        admitted=[12, 13],
+        blocked=False,
+    )
+    assert no_failure["reliable"] is False
+    assert "no recorded failed/error test outcome" in no_failure["reason"]
+
+
+def test_merge_queue_never_combines_gh_slurp_with_jq_or_template() -> None:
+    """gh 2.76 rejects `--slurp` with `--jq`/`--template`; no workflow call may combine them."""
+    workflow = (_repo_root() / ".github" / "workflows" / "merge-queue.yml").read_text(encoding="utf-8")
+    normalized = workflow.replace("\r\n", "\n").replace("\\\n", " ")
+    violations: list[str] = []
+    for line in normalized.splitlines():
+        stripped = line.strip()
+        if stripped.startswith("#") or "gh api" not in stripped:
+            continue
+        tokens = stripped.split()
+        if "--slurp" not in tokens:
+            continue
+        has_filter = any(token in {"--jq", "-q", "--template", "-t"} or token.startswith(("--jq=", "-q=", "--template=", "-t=")) for token in tokens)
+        if has_filter:
+            violations.append(stripped)
+    assert not violations, "gh api combines --slurp with --jq/--template (rejected by gh 2.76):\n" + "\n".join(violations)

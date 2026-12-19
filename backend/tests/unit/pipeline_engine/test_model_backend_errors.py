@@ -298,6 +298,9 @@ class TestModelBackendErrorRegistry:
         # A JSONL 402 event is the more specific model.insufficient_funds code,
         # and it is equally permanent — the retry paths must still exclude it.
         assert non_retryable_provider_code(_CAPTURED_402_STDOUT_LINE) == "model.insufficient_funds"
+        # FAR-3247: a disabled model is equally permanent, so the shared helper
+        # refuses it too — the node-level selector no longer retries it.
+        assert non_retryable_provider_code('{"type":"error","error":{"name":"APIError","data":{"message":"Model is disabled","statusCode":401}}}') == "model_disabled"
         # Transient provider codes keep their retry behaviour.
         timeout = '{"type":"error","error":{"name":"UnknownError","data":{"message":"The operation timed out."}}}'
         assert non_retryable_provider_code(timeout) is None

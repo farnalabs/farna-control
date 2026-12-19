@@ -1,9 +1,8 @@
-"""Referential-integrity tests for node category deletion.
+"""Category-definition deletion and tenancy tests.
 
-``node_category_id`` references live inside each pipeline's
-``graph_nodes_json`` JSON column, so there is no relational FK to enforce
-integrity — ``soft_delete_node_category`` must refuse to delete a category
-that pipeline nodes still reference. Uses a real in-memory SQLite database.
+Node categories are org-scoped definitions. Deletion is governed by the
+category row's own org scope; a legacy ``node_category_id`` left in pipeline
+graph JSON no longer blocks it.
 """
 
 import uuid
@@ -14,9 +13,8 @@ import pytest
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker, create_async_engine
 
 from farna.db.crud.node_category import (
-    NodeCategoryInUseError,
+    delete_node_category,
     get_node_category,
-    node_category_in_use,
     soft_delete_node_category,
 )
 from farna.db.models.base import Base
@@ -48,7 +46,12 @@ async def session(engine: AsyncEngine) -> AsyncGenerator[AsyncSession, None]:
         yield s
 
 
-async def _seed_category(session: AsyncSession, *, org_id: uuid.UUID = _ORG_A, name: str = "LLM Call") -> NodeCategory:
+async def _seed_category(
+    session: AsyncSession,
+    *,
+    org_id: uuid.UUID = _ORG_A,
+    name: str = "LLM Call",
+) -> NodeCategory:
     category = NodeCategory(organisation_id=org_id, name=name, account_id=_ACCOUNT)
     session.add(category)
     await session.flush()
@@ -59,7 +62,7 @@ async def _seed_pipeline(
     session: AsyncSession,
     *,
     name: str,
-    nodes: list[dict],
+    nodes: list[object],
     org_id: uuid.UUID = _ORG_A,
     deleted: bool = False,
 ) -> Pipeline:
@@ -75,47 +78,42 @@ async def _seed_pipeline(
     return pipeline
 
 
-async def test_no_references_returns_empty(session: AsyncSession) -> None:
+async def test_category_definition_is_org_scoped(session: AsyncSession) -> None:
     category = await _seed_category(session)
-    await _seed_pipeline(session, name="no refs", nodes=[{"id": "n1", "type": "agent"}])
-    assert not await node_category_in_use(session, category.id, org_id=_ORG_A)
+
+    assert await get_node_category(session, category.id, org_id=_ORG_A) is category
+    assert await get_node_category(session, category.id, org_id=_ORG_B) is None
 
 
-async def test_referencing_pipeline_reported(session: AsyncSession) -> None:
+async def test_soft_delete_succeeds_with_legacy_pipeline_reference(session: AsyncSession) -> None:
     category = await _seed_category(session)
     pipeline = await _seed_pipeline(
         session,
-        name="uses category",
+        name="legacy reference",
         nodes=[{"id": "n1", "type": "agent", "node_category_id": str(category.id)}],
     )
-    referencing = await node_category_in_use(session, category.id, org_id=_ORG_A)
-    assert len(referencing) == 1
-    assert referencing[0] == {"id": str(pipeline.id), "name": "uses category"}
+
+    deleted = await soft_delete_node_category(session, category.id, org_id=_ORG_A)
+
+    assert deleted is category
+    assert await get_node_category(session, category.id, org_id=_ORG_A) is None
+    assert await session.get(Pipeline, pipeline.id) is not None
 
 
-async def test_only_matching_category_reported(session: AsyncSession) -> None:
-    category = await _seed_category(session)
-    other = await _seed_category(session, name="Other Category")
-    await _seed_pipeline(
-        session,
-        name="uses other",
-        nodes=[{"id": "n1", "type": "agent", "node_category_id": str(other.id)}],
-    )
-    assert not await node_category_in_use(session, category.id, org_id=_ORG_A)
-
-
-async def test_other_org_references_ignored(session: AsyncSession) -> None:
+async def test_soft_delete_ignores_malformed_legacy_graph_nodes(session: AsyncSession) -> None:
     category = await _seed_category(session)
     await _seed_pipeline(
         session,
-        name="other org",
-        org_id=_ORG_B,
-        nodes=[{"id": "n1", "type": "agent", "node_category_id": str(category.id)}],
+        name="malformed nodes",
+        nodes=[{"id": "n1"}, "not-a-dict", None, {"node_category_id": 12345}],
     )
-    assert not await node_category_in_use(session, category.id, org_id=_ORG_A)
+
+    deleted = await soft_delete_node_category(session, category.id, org_id=_ORG_A)
+
+    assert deleted is category
 
 
-async def test_soft_deleted_pipeline_ignored(session: AsyncSession) -> None:
+async def test_soft_delete_ignores_soft_deleted_pipeline_reference(session: AsyncSession) -> None:
     category = await _seed_category(session)
     await _seed_pipeline(
         session,
@@ -123,63 +121,61 @@ async def test_soft_deleted_pipeline_ignored(session: AsyncSession) -> None:
         deleted=True,
         nodes=[{"id": "n1", "type": "agent", "node_category_id": str(category.id)}],
     )
-    assert not await node_category_in_use(session, category.id, org_id=_ORG_A)
+
+    deleted = await soft_delete_node_category(session, category.id, org_id=_ORG_A)
+
+    assert deleted is category
 
 
-async def test_non_dict_and_malformed_entries_ignored(session: AsyncSession) -> None:
+async def test_soft_delete_ignores_other_org_pipeline_reference(session: AsyncSession) -> None:
     category = await _seed_category(session)
     await _seed_pipeline(
         session,
-        name="garbage nodes",
-        nodes=[{"id": "n1"}, "not-a-dict", None, {"node_category_id": 12345}],
-    )
-    assert not await node_category_in_use(session, category.id, org_id=_ORG_A)
-
-
-async def test_soft_delete_blocked_when_referenced(session: AsyncSession) -> None:
-    category = await _seed_category(session)
-    pipeline = await _seed_pipeline(
-        session,
-        name="uses category",
-        nodes=[{"id": "n1", "type": "agent", "node_category_id": str(category.id)}],
-    )
-    with pytest.raises(NodeCategoryInUseError) as exc_info:
-        await soft_delete_node_category(session, category.id, org_id=_ORG_A)
-    assert exc_info.value.category_id == category.id
-    assert [p["id"] for p in exc_info.value.pipelines] == [str(pipeline.id)]
-    assert "uses category" in str(exc_info.value)
-    assert await get_node_category(session, category.id, org_id=_ORG_A) is not None
-
-
-async def test_soft_delete_succeeds_when_unreferenced(session: AsyncSession) -> None:
-    category = await _seed_category(session)
-    await _seed_pipeline(session, name="no refs", nodes=[{"id": "n1", "type": "agent"}])
-    deleted = await soft_delete_node_category(session, category.id, org_id=_ORG_A)
-    assert deleted is not None
-    assert await get_node_category(session, category.id, org_id=_ORG_A) is None
-
-
-async def test_soft_delete_succeeds_when_reference_removed(session: AsyncSession) -> None:
-    category = await _seed_category(session)
-    pipeline = await _seed_pipeline(
-        session,
-        name="was using category",
-        nodes=[{"id": "n1", "type": "agent", "node_category_id": str(category.id)}],
-    )
-    pipeline.graph_nodes_json = [{"id": "n1", "type": "agent"}]
-    await session.flush()
-    deleted = await soft_delete_node_category(session, category.id, org_id=_ORG_A)
-    assert deleted is not None
-
-
-async def test_soft_delete_other_org_unaffected(session: AsyncSession) -> None:
-    category = await _seed_category(session)
-    await _seed_pipeline(
-        session,
-        name="other org uses",
+        name="other org pipeline",
         org_id=_ORG_B,
         nodes=[{"id": "n1", "type": "agent", "node_category_id": str(category.id)}],
     )
+
     deleted = await soft_delete_node_category(session, category.id, org_id=_ORG_A)
-    assert deleted is not None
+
+    assert deleted is category
+
+
+async def test_legacy_reference_to_other_category_does_not_block_delete(session: AsyncSession) -> None:
+    category = await _seed_category(session)
+    other = await _seed_category(session, name="Other Category")
+    pipeline = await _seed_pipeline(
+        session,
+        name="uses other category",
+        nodes=[{"id": "n1", "type": "agent", "node_category_id": str(other.id)}],
+    )
+
+    deleted = await soft_delete_node_category(session, category.id, org_id=_ORG_A)
+
+    assert deleted is category
+    assert await get_node_category(session, other.id, org_id=_ORG_A) is other
+    assert await session.get(Pipeline, pipeline.id) is not None
+
+
+async def test_soft_delete_deletes_unreferenced_definition(session: AsyncSession) -> None:
+    category = await _seed_category(session)
+
+    deleted = await soft_delete_node_category(session, category.id, org_id=_ORG_A)
+
+    assert deleted is category
+    assert await get_node_category(session, category.id, org_id=_ORG_A) is None
+
+
+async def test_soft_delete_is_org_scoped(session: AsyncSession) -> None:
+    category = await _seed_category(session)
+
+    assert await soft_delete_node_category(session, category.id, org_id=_ORG_B) is None
+    assert await get_node_category(session, category.id, org_id=_ORG_A) is category
+
+
+async def test_hard_delete_is_org_scoped(session: AsyncSession) -> None:
+    category = await _seed_category(session)
+
+    assert await delete_node_category(session, category.id, org_id=_ORG_B) is False
+    assert await delete_node_category(session, category.id, org_id=_ORG_A) is True
     assert await get_node_category(session, category.id, org_id=_ORG_A) is None

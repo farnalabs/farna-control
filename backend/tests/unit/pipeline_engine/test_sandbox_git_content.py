@@ -23,6 +23,7 @@ from farna.core.pipeline_engine.node_runner import (
     _build_sandbox_node_config,
     _resolve_sandbox_git_content_config,
 )
+from farna.core.pipeline_engine.sandbox_agent import entrypoint as sandbox_entrypoint
 
 _SHA = "a" * 40
 _REPO = "https://github.com/example/repo.git"
@@ -147,7 +148,7 @@ async def test_sandbox_impl_resolves_git_content_before_dispatch(monkeypatch: py
         recorded["config"] = config
         raise _SentinelError
 
-    monkeypatch.setattr(nr, "_resolve_sandbox_git_content_config", _recorder)
+    monkeypatch.setattr(sandbox_entrypoint, "_resolve_sandbox_git_content_config", _recorder)
     config = _llm_config(agent_prompt=_PINNED_PROMPT)
     with pytest.raises(_SentinelError):
         await nr._sandbox_agent_impl({}, config=config)

@@ -541,6 +541,7 @@ OWNED_PAGES = {
     ),
     "/admin/system/orgs": "frontend/src/views/AdminSystemOrgsView.vue",
     "/admin/features": ("frontend/src/views/AdminFeaturesView.vue",),
+    "/settings/features": ("frontend/src/views/PersonalFeaturesView.vue",),
     "/admin/housekeeping": (
         "frontend/src/views/AdminHousekeepingView.vue",
         "frontend/src/components/DbCapacityBanner.vue",
