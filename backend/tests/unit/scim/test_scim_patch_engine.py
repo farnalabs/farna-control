@@ -546,6 +546,95 @@ def test_user_string_attribute_at_the_length_bound_is_accepted() -> None:
     assert account.display_name == value
 
 
+def test_user_name_object_combined_parts_over_the_bound_is_invalid_value() -> None:
+    account = _Account(email="user@example.com", display_name="User Name")
+    detail = _apply_user_error(
+        USER_SCHEMA,
+        account,
+        [
+            ScimPatchOperation(
+                op="replace",
+                path="name",
+                value={"givenName": "x" * SCIM_STRING_MAX_LENGTH, "familyName": "y" * SCIM_STRING_MAX_LENGTH},
+            ),
+        ],
+    )
+    assert detail["scimType"] == SCIM_TYPE_INVALID_VALUE
+    assert account.display_name == "User Name"
+
+
+def test_user_name_sub_attribute_combined_parts_over_the_bound_is_invalid_value() -> None:
+    account = _Account(email="user@example.com", display_name="User Name")
+    account.scim_name_given = "x" * SCIM_STRING_MAX_LENGTH  # type: ignore[attr-defined]
+    detail = _apply_user_error(
+        USER_SCHEMA,
+        account,
+        [ScimPatchOperation(op="replace", path="name.familyName", value="y" * SCIM_STRING_MAX_LENGTH)],
+    )
+    assert detail["scimType"] == SCIM_TYPE_INVALID_VALUE
+    assert account.display_name == "User Name"
+
+
+def test_user_name_object_add_merges_existing_parts_within_the_bound() -> None:
+    account = _Account(email="user@example.com", display_name="User Name")
+    account.scim_name_given = "x" * 127  # type: ignore[attr-defined]
+    apply_user_patch_operations(
+        account,
+        USER_SCHEMA,
+        [ScimPatchOperation(op="add", path="name", value={"familyName": "y" * 127})],
+    )
+    assert len(account.display_name) == SCIM_STRING_MAX_LENGTH
+    assert account.display_name == "x" * 127 + " " + "y" * 127
+
+
+def test_user_name_object_add_merges_existing_parts_over_the_bound_is_invalid_value() -> None:
+    account = _Account(email="user@example.com", display_name="User Name")
+    account.scim_name_given = "x" * SCIM_STRING_MAX_LENGTH  # type: ignore[attr-defined]
+    detail = _apply_user_error(
+        USER_SCHEMA,
+        account,
+        [ScimPatchOperation(op="add", path="name", value={"familyName": "y"})],
+    )
+    assert detail["scimType"] == SCIM_TYPE_INVALID_VALUE
+    assert account.display_name == "User Name"
+
+
+def test_user_display_name_at_the_bound_is_accepted() -> None:
+    account = _Account(email="user@example.com", display_name="User Name")
+    value = "x" * SCIM_STRING_MAX_LENGTH
+    apply_user_patch_operations(
+        account,
+        USER_SCHEMA,
+        [ScimPatchOperation(op="replace", path="displayName", value=value)],
+    )
+    assert account.display_name == value
+
+
+def test_user_remove_display_name_truncates_a_long_joined_name_fallback() -> None:
+    account = _Account(email="user@example.com", display_name="Stale")
+    account.scim_display_name = "Stale"  # type: ignore[attr-defined]
+    account.scim_name_given = "x" * SCIM_STRING_MAX_LENGTH  # type: ignore[attr-defined]
+    account.scim_name_family = "y" * SCIM_STRING_MAX_LENGTH  # type: ignore[attr-defined]
+    apply_user_patch_operations(account, USER_SCHEMA, [ScimPatchOperation(op="remove", path="displayName")])
+    assert account.display_name == "x" * SCIM_STRING_MAX_LENGTH
+
+
+def test_user_remove_display_name_truncates_a_long_email_fallback() -> None:
+    email = "x" * 320
+    account = _Account(email=email, display_name="Stale")
+    account.scim_display_name = "Stale"  # type: ignore[attr-defined]
+    apply_user_patch_operations(account, USER_SCHEMA, [ScimPatchOperation(op="remove", path="displayName")])
+    assert account.display_name == "x" * SCIM_STRING_MAX_LENGTH
+
+
+def test_user_remove_name_sub_attribute_rebounds_a_long_derived_name() -> None:
+    account = _Account(email="user@example.com", display_name="Stale")
+    account.scim_name_given = "x" * SCIM_STRING_MAX_LENGTH  # type: ignore[attr-defined]
+    account.scim_name_family = "y" * SCIM_STRING_MAX_LENGTH  # type: ignore[attr-defined]
+    apply_user_patch_operations(account, USER_SCHEMA, [ScimPatchOperation(op="remove", path="name.familyName")])
+    assert account.display_name == "x" * SCIM_STRING_MAX_LENGTH
+
+
 def test_group_display_name_too_long_is_invalid_value() -> None:
     group = _FakeGroup([])
     detail = _apply_group_error(

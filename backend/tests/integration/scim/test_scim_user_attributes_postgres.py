@@ -508,6 +508,200 @@ async def test_manager_display_name_omitted_when_manager_is_not_an_org_member(
     assert second.json()[_ENTERPRISE_SCHEMA]["manager"] == {"value": str(unknown_manager)}
 
 
+async def _account_identity_row(engine: AsyncEngine, account_id: uuid.UUID) -> dict[str, str]:
+    async with engine.connect() as conn:
+        row = (
+            await conn.execute(
+                text("SELECT display_name, email FROM accounts WHERE id = :id"),
+                {"id": str(account_id)},
+            )
+        ).one()
+    return {"display_name": row[0], "email": row[1]}
+
+
+async def _account_count_for_email(engine: AsyncEngine, email: str) -> int:
+    async with engine.connect() as conn:
+        return (await conn.execute(text("SELECT count(*) FROM accounts WHERE email = :email"), {"email": email})).scalar_one()
+
+
+async def test_create_rejects_combined_name_parts_over_bound_without_writing(
+    scim_client: AsyncClient,
+    scim_seed: ScimSeed,
+    db_engine: AsyncEngine,
+) -> None:
+    user_name = _unique_email("combined-over")
+    body = {
+        "schemas": [_USER_SCHEMA],
+        "userName": user_name,
+        "name": {"givenName": "x" * 255, "familyName": "y" * 255},
+    }
+    resp = await scim_client.post("/scim/v2/Users", json=body, headers=scim_headers())
+
+    assert resp.status_code == 400, resp.text
+    assert resp.json()["scimType"] == "invalidValue"
+    assert await _account_count_for_email(db_engine, user_name) == 0
+
+
+async def test_replace_rejects_combined_name_parts_over_bound_without_changing_display_name(
+    scim_client: AsyncClient,
+    scim_seed: ScimSeed,
+    db_engine: AsyncEngine,
+) -> None:
+    user_name = _unique_email("replace-over")
+    created = await scim_client.post(
+        "/scim/v2/Users",
+        json={"schemas": [_USER_SCHEMA], "userName": user_name, "displayName": "Original Name"},
+        headers=scim_headers(),
+    )
+    assert created.status_code == 201, created.text
+    user_id = uuid.UUID(created.json()["id"])
+
+    replaced = await scim_client.put(
+        f"/scim/v2/Users/{user_id}",
+        json={
+            "schemas": [_USER_SCHEMA],
+            "userName": user_name,
+            "name": {"givenName": "x" * 255, "familyName": "y" * 255},
+            "active": True,
+        },
+        headers=scim_headers(),
+    )
+
+    assert replaced.status_code == 400, replaced.text
+    assert replaced.json()["scimType"] == "invalidValue"
+    stored = await _account_identity_row(db_engine, user_id)
+    assert stored["display_name"] == "Original Name"
+
+
+async def test_patch_rejects_combined_name_parts_over_bound_without_changing_display_name(
+    scim_client: AsyncClient,
+    scim_seed: ScimSeed,
+    db_engine: AsyncEngine,
+) -> None:
+    user_name = _unique_email("patch-over")
+    created = await scim_client.post(
+        "/scim/v2/Users",
+        json={"schemas": [_USER_SCHEMA], "userName": user_name, "displayName": "Original Name"},
+        headers=scim_headers(),
+    )
+    assert created.status_code == 201, created.text
+    user_id = uuid.UUID(created.json()["id"])
+
+    patched = await scim_client.patch(
+        f"/scim/v2/Users/{user_id}",
+        json={
+            "schemas": [_PATCH_SCHEMA],
+            "Operations": [
+                {"op": "replace", "path": "name.givenName", "value": "x" * 255},
+                {"op": "replace", "path": "name.familyName", "value": "y" * 255},
+            ],
+        },
+        headers=scim_headers(),
+    )
+
+    assert patched.status_code == 400, patched.text
+    assert patched.json()["scimType"] == "invalidValue"
+    stored = await _account_identity_row(db_engine, user_id)
+    assert stored["display_name"] == "Original Name"
+
+
+async def test_boundary_255_character_name_is_accepted_and_persisted(
+    scim_client: AsyncClient,
+    scim_seed: ScimSeed,
+    db_engine: AsyncEngine,
+) -> None:
+    user_name = _unique_email("boundary")
+    given = "x" * 127
+    family = "y" * 127
+    combined = f"{given} {family}"
+    created = await scim_client.post(
+        "/scim/v2/Users",
+        json={
+            "schemas": [_USER_SCHEMA],
+            "userName": user_name,
+            "name": {"givenName": given, "familyName": family},
+        },
+        headers=scim_headers(),
+    )
+
+    assert created.status_code == 201, created.text
+    assert len(combined) == 255
+    assert created.json()["displayName"] == combined
+    user_id = uuid.UUID(created.json()["id"])
+    stored = await _account_identity_row(db_engine, user_id)
+    assert stored["display_name"] == combined
+
+    patched_given = "a" * 127
+    patched_family = "b" * 127
+    patched_combined = f"{patched_given} {patched_family}"
+    patched = await scim_client.patch(
+        f"/scim/v2/Users/{user_id}",
+        json={
+            "schemas": [_PATCH_SCHEMA],
+            "Operations": [
+                {
+                    "op": "replace",
+                    "path": "name",
+                    "value": {"givenName": patched_given, "familyName": patched_family},
+                }
+            ],
+        },
+        headers=scim_headers(),
+    )
+
+    assert patched.status_code == 200, patched.text
+    assert patched.json()["displayName"] == patched_combined
+    updated = await _account_identity_row(db_engine, user_id)
+    assert updated["display_name"] == patched_combined
+
+
+async def test_long_user_name_fallback_is_bounded_and_persisted_across_create_and_patch_remove(
+    scim_client: AsyncClient,
+    scim_seed: ScimSeed,
+    db_engine: AsyncEngine,
+) -> None:
+    local = "u" + uuid.uuid4().hex + "-" + "a" * 320
+    user_name = local[: 320 - len("@example.com")] + "@example.com"
+    assert len(user_name) == 320
+    expected_display = user_name[:255]
+
+    created = await scim_client.post(
+        "/scim/v2/Users",
+        json={"schemas": [_USER_SCHEMA], "userName": user_name},
+        headers=scim_headers(),
+    )
+
+    assert created.status_code == 201, created.text
+    assert created.json()["userName"] == user_name
+    assert created.json()["displayName"] == expected_display
+    user_id = uuid.UUID(created.json()["id"])
+    stored = await _account_identity_row(db_engine, user_id)
+    assert stored["email"] == user_name
+    assert stored["display_name"] == expected_display
+
+    named = await scim_client.patch(
+        f"/scim/v2/Users/{user_id}",
+        json={
+            "schemas": [_PATCH_SCHEMA],
+            "Operations": [{"op": "replace", "path": "displayName", "value": "Named Display"}],
+        },
+        headers=scim_headers(),
+    )
+    assert named.status_code == 200, named.text
+    assert named.json()["displayName"] == "Named Display"
+
+    removed = await scim_client.patch(
+        f"/scim/v2/Users/{user_id}",
+        json={"schemas": [_PATCH_SCHEMA], "Operations": [{"op": "remove", "path": "displayName"}]},
+        headers=scim_headers(),
+    )
+
+    assert removed.status_code == 200, removed.text
+    assert removed.json()["displayName"] == expected_display
+    after_remove = await _account_identity_row(db_engine, user_id)
+    assert after_remove["display_name"] == expected_display
+
+
 async def test_emails_filter_matches_the_primary_account_email(
     scim_client: AsyncClient,
     scim_seed: ScimSeed,

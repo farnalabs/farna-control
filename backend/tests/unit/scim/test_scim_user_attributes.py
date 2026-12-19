@@ -303,6 +303,11 @@ def test_account_display_name_bounds_the_overlength_user_name_fallback() -> None
     assert _account_display_name(ScimUserAttributes(), user_name) == user_name[:SCIM_STRING_MAX_LENGTH]
 
 
+def test_account_display_name_bounds_explicit_display_and_formatted_values() -> None:
+    assert _account_display_name(ScimUserAttributes(display_name="d" * 300), "jane@example.com") == "d" * 255
+    assert _account_display_name(ScimUserAttributes(name_formatted="f" * 300), "jane@example.com") == "f" * 255
+
+
 def test_manager_display_from_map_parses_uuid_and_rejects_invalid() -> None:
     resolved = {str(USER_ID): "Manager Name"}
     assert _manager_display_from_map(str(USER_ID), resolved) == "Manager Name"
@@ -638,31 +643,35 @@ def test_patch_remove_display_name_rederives_account_display_name(
     assert account.display_name == expected
 
 
-def test_patch_name_parts_bound_the_derived_account_display_name() -> None:
+def test_patch_name_parts_combined_over_the_bound_is_invalid_value() -> None:
     given = "g" * SCIM_STRING_MAX_LENGTH
     family = "f" * SCIM_STRING_MAX_LENGTH
-    account = _Account()
-    _apply(
-        account,
-        [
-            type("Op", (), {"op": "replace", "path": "name.givenName", "value": given})(),
-            type("Op", (), {"op": "replace", "path": "name.familyName", "value": family})(),
-        ],
-    )
-    assert account.scim_name_given == given  # type: ignore[attr-defined]
-    assert account.scim_name_family == family  # type: ignore[attr-defined]
+    account = _Account(display_name="")
+    with pytest.raises(HTTPException) as exc_info:
+        _apply(
+            account,
+            [
+                type("Op", (), {"op": "replace", "path": "name.givenName", "value": given})(),
+                type("Op", (), {"op": "replace", "path": "name.familyName", "value": family})(),
+            ],
+        )
+    assert exc_info.value.status_code == 400
+    assert exc_info.value.detail["scimType"] == SCIM_TYPE_INVALID_VALUE  # type: ignore[index]
     assert account.display_name == given
 
 
-def test_patch_name_object_bounds_the_derived_account_display_name() -> None:
+def test_patch_name_object_combined_over_the_bound_is_invalid_value() -> None:
     given = "g" * SCIM_STRING_MAX_LENGTH
     family = "f" * SCIM_STRING_MAX_LENGTH
     account = _Account()
-    _apply(
-        account,
-        [type("Op", (), {"op": "replace", "path": "name", "value": {"givenName": given, "familyName": family}})()],
-    )
-    assert account.display_name == given
+    with pytest.raises(HTTPException) as exc_info:
+        _apply(
+            account,
+            [type("Op", (), {"op": "replace", "path": "name", "value": {"givenName": given, "familyName": family}})()],
+        )
+    assert exc_info.value.status_code == 400
+    assert exc_info.value.detail["scimType"] == SCIM_TYPE_INVALID_VALUE  # type: ignore[index]
+    assert account.display_name == "Jane Doe"
 
 
 def test_patch_remove_display_name_bounds_the_rederived_account_display_name() -> None:
@@ -1272,7 +1281,7 @@ def test_create_user_persists_and_echoes_attributes(scim_client: Callable[..., T
     assert len(written.emails or []) == 2
 
 
-def test_create_user_bounds_derived_display_name_for_combined_overlength_name_parts(
+def test_create_user_rejects_combined_overlength_name_parts_with_invalid_value(
     scim_client: Callable[..., TestClient],
 ) -> None:
     created = make_user()
@@ -1294,8 +1303,8 @@ def test_create_user_bounds_derived_display_name_for_combined_overlength_name_pa
             json=_user_body(displayName=None, name={"givenName": given, "familyName": family}),
             headers=AUTH_HEADERS,
         )
-    assert resp.status_code == 201, resp.text
-    assert create_mock.await_args.kwargs["display_name"] == given
+    assert_scim_error(resp, 400, scim_type="invalidValue")
+    create_mock.assert_not_awaited()
 
 
 def test_create_user_bounds_derived_display_name_for_overlength_user_name_fallback(

@@ -40,7 +40,9 @@ from farna.scim.schema import (
     PATCH_OP_SCHEMA_URN,
     READ_ONLY,
     SCHEMAS,
+    SCIM_STRING_MAX_LENGTH,
     TYPE_COMPLEX,
+    USER_SCHEMA,
     ScimAttribute,
     ScimSchema,
 )
@@ -67,7 +69,34 @@ def validate_resource_request(schema: ScimSchema, payload: Mapping[str, Any]) ->
     validate_resource_schemas(payload.get("schemas"), schema)
     validate_required_attributes(schema, payload)
     validate_attribute_lengths(schema, payload)
+    _validate_combined_name_length(schema, payload)
     _validate_extension_objects(schema, payload)
+
+
+def _validate_combined_name_length(schema: ScimSchema, payload: Mapping[str, Any]) -> None:
+    """Reject a client-supplied givenName/familyName pair whose joined name overflows.
+
+    Each name part is individually bounded to 255 characters, but the account
+    display name derives from joining them (``"given family"``), so two valid
+    255-character parts combine to 511 and would fail at the database as a
+    DataError (503) instead of an RFC 7644 ``400 invalidValue``.
+    """
+    if schema.urn != USER_SCHEMA.urn:
+        return
+    name = find_attribute_value(payload, "name")
+    if not isinstance(name, Mapping):
+        return
+    given = find_attribute_value(name, "givenName")
+    family = find_attribute_value(name, "familyName")
+    if not isinstance(given, str) or not isinstance(family, str):
+        return
+    if not given or not family:
+        return
+    if len(given) + 1 + len(family) > SCIM_STRING_MAX_LENGTH:
+        raise _validation_error(
+            f"Attribute 'name' combined givenName and familyName exceeds the maximum length of {SCIM_STRING_MAX_LENGTH} characters",
+            SCIM_TYPE_INVALID_VALUE,
+        )
 
 
 def _validate_extension_objects(schema: ScimSchema, payload: Mapping[str, Any]) -> None:

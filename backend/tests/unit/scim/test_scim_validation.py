@@ -332,6 +332,41 @@ def test_resource_request_accepts_user_name_at_the_column_length_bound() -> None
     assert validate_resource_request(USER_SCHEMA, {"schemas": [USER_SCHEMA_URN], "userName": user_name}) is None
 
 
+def test_resource_request_rejects_combined_name_parts_over_the_display_name_bound() -> None:
+    payload = {
+        "schemas": [USER_SCHEMA_URN],
+        "userName": "jane@example.com",
+        "name": {"givenName": "x" * SCIM_STRING_MAX_LENGTH, "familyName": "y" * SCIM_STRING_MAX_LENGTH},
+    }
+    with pytest.raises(HTTPException) as exc_info:
+        validate_resource_request(USER_SCHEMA, payload)
+    detail = _assert_error(exc_info, 400, INVALID_VALUE)
+    assert "maximum length" in str(detail["detail"])
+
+
+def test_resource_request_accepts_combined_name_at_the_display_name_bound() -> None:
+    payload = {
+        "schemas": [USER_SCHEMA_URN],
+        "userName": "jane@example.com",
+        "name": {"givenName": "x" * 127, "familyName": "y" * 127},
+    }
+    assert validate_resource_request(USER_SCHEMA, payload) is None
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        pytest.param({"givenName": 1, "familyName": "y" * SCIM_STRING_MAX_LENGTH}, id="non-string-given"),
+        pytest.param({"givenName": "x" * SCIM_STRING_MAX_LENGTH, "familyName": 2}, id="non-string-family"),
+        pytest.param({"givenName": "", "familyName": "y" * SCIM_STRING_MAX_LENGTH}, id="empty-given"),
+        pytest.param({"givenName": "x" * SCIM_STRING_MAX_LENGTH, "familyName": ""}, id="empty-family"),
+    ],
+)
+def test_resource_request_combined_name_check_ignores_absent_or_non_string_parts(name: dict[str, object]) -> None:
+    payload: dict[str, object] = {"schemas": [USER_SCHEMA_URN], "userName": "jane@example.com", "name": name}
+    assert validate_resource_request(USER_SCHEMA, payload) is None
+
+
 def test_resource_request_accepts_string_attributes_at_the_length_bound() -> None:
     value = "x" * SCIM_STRING_MAX_LENGTH
     assert (
@@ -341,7 +376,7 @@ def test_resource_request_accepts_string_attributes_at_the_length_bound() -> Non
                 "schemas": [USER_SCHEMA_URN],
                 "userName": "jane@example.com",
                 "displayName": value,
-                "name": {"givenName": value, "familyName": value},
+                "name": {"givenName": value},
                 "emails": [{"value": value}],
                 ENTERPRISE_USER_SCHEMA_URN: {"department": value, "manager": {"value": value}},
             },

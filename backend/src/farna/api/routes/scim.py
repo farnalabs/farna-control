@@ -755,17 +755,18 @@ def _attributes_from_payload(payload: Mapping[str, Any]) -> ScimUserAttributes:
 def _account_display_name(attributes: ScimUserAttributes, user_name: str) -> str:
     """The account-global display name derived from the SCIM displayName/name.
 
-    The derived value is bounded to the account display-name column: joining
-    the name parts or falling back to ``user_name`` can exceed it.
+    Every branch is bounded to the ``accounts.display_name`` column width; a
+    joined given/family name or a 320-character ``userName`` fallback is
+    truncated rather than left to fail as a database DataError.
     """
     if attributes.display_name:
-        candidate = attributes.display_name
-    elif attributes.name_formatted:
-        candidate = attributes.name_formatted
-    else:
-        parts = [part for part in (attributes.name_given, attributes.name_family) if part]
-        candidate = " ".join(parts) if parts else user_name
-    return bound_display_name(candidate)
+        return bound_display_name(attributes.display_name)
+    if attributes.name_formatted:
+        return bound_display_name(attributes.name_formatted)
+    parts = [part for part in (attributes.name_given, attributes.name_family) if part]
+    if parts:
+        return bound_display_name(" ".join(parts))
+    return bound_display_name(user_name)
 
 
 def _manager_display_from_map(manager_value: str | None, resolved: Mapping[str, str]) -> str | None:

@@ -41,6 +41,7 @@ from farna.api.scim.errors import (
 )
 from farna.scim.schema import (
     READ_WRITE,
+    SCIM_STRING_MAX_LENGTH,
     TYPE_BOOLEAN,
     TYPE_COMPLEX,
     ScimAttribute,
@@ -634,15 +635,16 @@ def _derived_display_name(target: Any) -> str:
     The account-global ``display_name`` is NOT NULL and the renderer falls back
     to it when the membership has no stored SCIM displayName. Re-deriving from
     the remaining SCIM name parts (then the userName/email) makes the removal
-    observable instead of echoing the stale value.
+    observable instead of echoing the stale value. The derived value is bounded
+    to the account column width.
     """
     formatted = _target_str(target, "scim_name_formatted")
     if formatted:
-        candidate = formatted
-    else:
-        joined = _join_name(_target_str(target, "scim_name_given") or "", _target_str(target, "scim_name_family") or "")
-        candidate = joined or _target_str(target, "email") or ""
-    return bound_display_name(candidate)
+        return bound_display_name(formatted)
+    joined = _join_name(_target_str(target, "scim_name_given") or "", _target_str(target, "scim_name_family") or "")
+    if joined:
+        return bound_display_name(joined)
+    return bound_display_name(_target_str(target, "email") or "")
 
 
 def _split_name(display_name: str | None) -> tuple[str, str]:
@@ -656,6 +658,17 @@ def _join_name(given: str, family: str) -> str:
     if given and family:
         return f"{given} {family}"
     return given or family
+
+
+def _checked_joined_display_name(given: str, family: str, field: str) -> str:
+    """Reject a client-supplied given/family combination that exceeds the column."""
+    joined = _join_name(given, family)
+    if len(joined) > SCIM_STRING_MAX_LENGTH:
+        raise patch_error(
+            f"Attribute '{field}' combined givenName and familyName exceeds the maximum length of {SCIM_STRING_MAX_LENGTH} characters",
+            SCIM_TYPE_INVALID_VALUE,
+        )
+    return joined
 
 
 def _read_name_state(target: Any) -> tuple[str, str | None, str, str | None]:
@@ -696,9 +709,9 @@ def _apply_name(target: Any, operation: ParsedOperation) -> None:
 
 def _apply_name_sub_attribute(target: Any, operation: ParsedOperation, name: str) -> None:
     given, middle, family, formatted = _read_name_state(target)
+    formatted_changed = False
     if operation.op == "remove":
         given, middle, family, formatted = _remove_name_sub_attribute(name, given, middle, family)
-        formatted_changed = False
     else:
         given, middle, family, formatted, formatted_changed = _set_name_sub_attribute(
             name,
@@ -707,9 +720,14 @@ def _apply_name_sub_attribute(target: Any, operation: ParsedOperation, name: str
             middle,
             family,
         )
+    if formatted_changed and formatted is not None:
+        display_name = bound_display_name(formatted)
+    elif operation.op != "remove" and name in ("givenName", "familyName"):
+        display_name = _checked_joined_display_name(given, family, operation.path.raw)
+    else:
+        display_name = bound_display_name(_join_name(given, family))
     _write_name_state(target, given, middle, family, formatted)
-    derived = formatted if formatted_changed and formatted is not None else _join_name(given, family)
-    target.display_name = bound_display_name(derived)
+    target.display_name = display_name
 
 
 def _remove_name_sub_attribute(
@@ -752,18 +770,20 @@ def _apply_name_object(target: Any, operation: ParsedOperation) -> None:
     if operation.op != "add":
         given, middle, family, formatted = "", None, "", None
     value = operation.value
+    supplied_name_part = "givenName" in value or "familyName" in value
     if "givenName" in value:
         given = str(value["givenName"])
     if "middleName" in value:
         middle = str(value["middleName"])
     if "familyName" in value:
         family = str(value["familyName"])
+    joined = _checked_joined_display_name(given, family, operation.path.raw) if supplied_name_part else bound_display_name(_join_name(given, family))
     if "formatted" in value:
         formatted = str(value["formatted"])
-        target.display_name = formatted
+        target.display_name = bound_display_name(formatted)
     else:
         formatted = None
-        target.display_name = bound_display_name(_join_name(given, family))
+        target.display_name = joined
     _write_name_state(target, given, middle, family, formatted)
 
 
