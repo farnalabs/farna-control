@@ -25,7 +25,9 @@ RFC 7643 section 3.1 defines ``id``, ``externalId`` and ``meta`` as common to
 every resource rather than as members of a resource schema's attribute list.
 They are modelled here (``common=True``) because serialisation and validation
 both need them, and :meth:`ScimSchema.to_dict` omits them from the published
-attribute list, which is what section 7 requires.
+attribute list, which is what section 7 requires. The one exception is
+``externalId``, the identifier an IdP assigns, which the SCIM acceptance
+contract (AC7) requires discovery to list.
 """
 
 from __future__ import annotations
@@ -42,10 +44,28 @@ ENTERPRISE_USER_SCHEMA_URN = "urn:ietf:params:scim:schemas:extension:enterprise:
 
 #: The schema of a ``/Schemas`` document itself (RFC 7643 section 7).
 SCHEMA_DOCUMENT_SCHEMA_URN = "urn:ietf:params:scim:schemas:core:2.0:Schema"
+#: The schema of a ``/ResourceTypes`` document (RFC 7643 section 6).
+RESOURCE_TYPE_SCHEMA_URN = "urn:ietf:params:scim:schemas:core:2.0:ResourceType"
 #: Protocol messages the routes already emit.
 LIST_RESPONSE_SCHEMA_URN = "urn:ietf:params:scim:api:messages:2.0:ListResponse"
 ERROR_SCHEMA_URN = "urn:ietf:params:scim:api:messages:2.0:Error"
 SERVICE_PROVIDER_CONFIG_SCHEMA_URN = "urn:ietf:params:scim:schemas:core:2.0:ServiceProviderConfig"
+
+#: The SCIM 2.0 protocol path prefix every SCIM route, error renderer and
+#: discovery endpoint is built from.
+SCIM_PATH_PREFIX = "/scim/v2"
+
+#: Common (RFC 7643 section 3.1) attributes still published in a Schema's
+#: attribute list. ``externalId`` is the identifier IdPs assign, and the SCIM
+#: acceptance contract (AC7) requires discovery to advertise it.
+_PUBLISHED_COMMON_ATTRIBUTES = frozenset({"externalId"})
+
+#: The SCIM discovery collection paths (RFC 7643 sections 5-7). They are
+#: relative to the public base URL and are the one source the meta.location
+#: builders use.
+SCHEMAS_ENDPOINT = f"{SCIM_PATH_PREFIX}/Schemas"
+RESOURCE_TYPES_ENDPOINT = f"{SCIM_PATH_PREFIX}/ResourceTypes"
+SERVICE_PROVIDER_CONFIG_ENDPOINT = f"{SCIM_PATH_PREFIX}/ServiceProviderConfig"
 
 # ── RFC 7643 value vocabularies ──────────────────────────────────────
 
@@ -112,6 +132,8 @@ class ScimAttribute:
     uniqueness: str = UNIQUENESS_NONE
     case_exact: bool = False
     sub_attributes: tuple[ScimAttribute, ...] = ()
+    canonical_values: tuple[str, ...] = ()
+    reference_types: tuple[str, ...] = ()
     common: bool = False
     implemented: bool = True
     note: str = ""
@@ -131,6 +153,10 @@ class ScimAttribute:
             raise ValueError(f"{self.name}: only a complex attribute may declare sub-attributes")
         if len({sub.name.lower() for sub in self.sub_attributes}) != len(self.sub_attributes):
             raise ValueError(f"{self.name}: duplicate sub-attribute name")
+        if self.canonical_values and self.type != TYPE_STRING:
+            raise ValueError(f"{self.name}: canonical values apply only to string attributes")
+        if self.reference_types and self.type != TYPE_REFERENCE:
+            raise ValueError(f"{self.name}: reference types apply only to reference attributes")
 
     def find_sub_attribute(self, name: str) -> ScimAttribute:
         """Resolve a sub-attribute case-insensitively (RFC 7643 section 2.1)."""
@@ -139,8 +165,13 @@ class ScimAttribute:
             raise KeyError(f"{self.name}.{name} is not a SCIM sub-attribute")
         return found
 
-    def to_dict(self) -> dict[str, object]:
-        """Render the RFC 7643 section 7 attribute object discovery publishes."""
+    def to_dict(self, *, implemented_only: bool = False) -> dict[str, object]:
+        """Render the RFC 7643 section 7 attribute object discovery publishes.
+
+        ``implemented_only`` drops sub-attributes this install does not honour,
+        so a schema document never advertises an unimplemented capability. The
+        default keeps the full declared shape for registry inspection.
+        """
         document: dict[str, object] = {
             "name": self.name,
             "type": self.type,
@@ -152,8 +183,13 @@ class ScimAttribute:
             "returned": self.returned,
             "uniqueness": self.uniqueness,
         }
+        if self.canonical_values:
+            document["canonicalValues"] = list(self.canonical_values)
+        if self.reference_types:
+            document["referenceTypes"] = list(self.reference_types)
         if self.sub_attributes:
-            document["subAttributes"] = [sub.to_dict() for sub in self.sub_attributes]
+            published = (sub for sub in self.sub_attributes if not implemented_only or sub.implemented)
+            document["subAttributes"] = [sub.to_dict(implemented_only=implemented_only) for sub in published]
         return document
 
 
@@ -173,6 +209,7 @@ class ScimSchema:
     resource_type: str = ""
     endpoint: str = ""
     extension: bool = False
+    schema_extension_for: str = ""
 
     def __post_init__(self) -> None:
         seen = [attribute.name.lower() for attribute in self.attributes]
@@ -194,19 +231,31 @@ class ScimSchema:
             return attribute
         return attribute.find_sub_attribute(tail)
 
-    def to_dict(self) -> dict[str, object]:
+    def to_dict(self, *, base_url: str | None = None) -> dict[str, object]:
         """Render the RFC 7643 section 7 Schema resource for discovery.
 
         Common attributes are omitted: section 3.1 defines them on every
-        resource, so a schema document must not declare them again.
+        resource, so a schema document must not declare them again. The one
+        exception is ``externalId``, the identifier IdPs assign, which the
+        acceptance contract (AC7) requires discovery to list.
+        Unimplemented attributes are omitted too: a schema document advertises
+        the attributes a client may rely on, so it must not claim support for an
+        attribute this install discards or never returns. When *base_url* is
+        given the Schema resource's ``meta`` (section 3.1) is included.
         """
-        return {
+        document: dict[str, object] = {
             "schemas": [SCHEMA_DOCUMENT_SCHEMA_URN],
             "id": self.urn,
             "name": self.name,
             "description": self.description,
-            "attributes": [attribute.to_dict() for attribute in self.attributes if not attribute.common],
+            "attributes": [attribute.to_dict(implemented_only=True) for attribute in self.attributes if attribute.implemented and (not attribute.common or attribute.name in _PUBLISHED_COMMON_ATTRIBUTES)],
         }
+        if base_url is not None:
+            document["meta"] = {
+                "resourceType": "Schema",
+                "location": f"{base_url.rstrip('/')}{SCHEMAS_ENDPOINT}/{self.urn}",
+            }
+        return document
 
 
 def _match(attributes: tuple[ScimAttribute, ...], name: str) -> ScimAttribute | None:
@@ -229,6 +278,7 @@ def _string(
     returned: str = RETURNED_DEFAULT,
     uniqueness: str = UNIQUENESS_NONE,
     case_exact: bool = False,
+    canonical_values: tuple[str, ...] = (),
     common: bool = False,
     implemented: bool = True,
     note: str = "",
@@ -242,6 +292,7 @@ def _string(
         returned=returned,
         uniqueness=uniqueness,
         case_exact=case_exact,
+        canonical_values=canonical_values,
         common=common,
         implemented=implemented,
         note=note,
@@ -277,6 +328,7 @@ def _reference(
     required: bool = False,
     mutability: str = READ_WRITE,
     returned: str = RETURNED_DEFAULT,
+    reference_types: tuple[str, ...] = (),
     implemented: bool = True,
     note: str = "",
 ) -> ScimAttribute:
@@ -287,6 +339,7 @@ def _reference(
         required=required,
         mutability=mutability,
         returned=returned,
+        reference_types=reference_types,
         implemented=implemented,
         note=note,
     )
@@ -378,7 +431,7 @@ USER_SCHEMA = ScimSchema(
     urn=USER_SCHEMA_URN,
     name="User",
     resource_type="User",
-    endpoint="/scim/v2/Users",
+    endpoint=f"{SCIM_PATH_PREFIX}/Users",
     description="User Account",
     attributes=(
         _ID_ATTRIBUTE,
@@ -408,7 +461,13 @@ USER_SCHEMA = ScimSchema(
             note="The account stores one display name, projected through name.formatted; the SCIM displayName attribute is neither read nor returned.",
         ),
         _string("nickName", "The casual way to address the User.", implemented=False, note=_NOT_STORED),
-        _reference("profileUrl", "A URI that is a URL to the User's online profile.", implemented=False, note=_NOT_STORED),
+        _reference(
+            "profileUrl",
+            "A URI that is a URL to the User's online profile.",
+            reference_types=("external",),
+            implemented=False,
+            note=_NOT_STORED,
+        ),
         _string("title", "The User's title, such as Vice President.", implemented=False, note=_NOT_STORED),
         _string("userType", "The User's relationship to the organization, such as Employee or Contractor.", implemented=False, note=_NOT_STORED),
         _string("preferredLanguage", "The User's preferred written or spoken language.", implemented=False, note=_NOT_STORED),
@@ -423,7 +482,11 @@ USER_SCHEMA = ScimSchema(
             "Email addresses for the User.",
             (
                 _string("value", "The email address."),
-                _string("type", "The email address type, such as work or home."),
+                _string(
+                    "type",
+                    "The email address type, such as work or home.",
+                    canonical_values=("work", "home", "other"),
+                ),
                 _boolean("primary", "Whether this is the primary email address."),
                 _string(
                     "display",
@@ -442,7 +505,11 @@ USER_SCHEMA = ScimSchema(
             "Phone numbers for the User.",
             (
                 _string("value", "The phone number."),
-                _string("type", "The phone number type, such as work or mobile."),
+                _string(
+                    "type",
+                    "The phone number type, such as work or mobile.",
+                    canonical_values=("work", "home", "mobile", "fax", "pager", "other"),
+                ),
             ),
             multi_valued=True,
             implemented=False,
@@ -453,7 +520,7 @@ USER_SCHEMA = ScimSchema(
             "The groups the User is a member of.",
             (
                 _string("value", "The identifier of the group.", mutability=READ_ONLY),
-                _reference("$ref", "The URI of the group.", mutability=READ_ONLY),
+                _reference("$ref", "The URI of the group.", mutability=READ_ONLY, reference_types=("Group",)),
                 _string("display", "A human-readable name for the group.", mutability=READ_ONLY),
             ),
             multi_valued=True,
@@ -472,7 +539,7 @@ GROUP_SCHEMA = ScimSchema(
     urn=GROUP_SCHEMA_URN,
     name="Group",
     resource_type="Group",
-    endpoint="/scim/v2/Groups",
+    endpoint=f"{SCIM_PATH_PREFIX}/Groups",
     description="Group",
     attributes=(
         _ID_ATTRIBUTE,
@@ -488,7 +555,7 @@ GROUP_SCHEMA = ScimSchema(
             "The members of the group.",
             (
                 _string("value", "The identifier of the member.", required=True),
-                _reference("$ref", "The URI of the member resource."),
+                _reference("$ref", "The URI of the member resource.", reference_types=("User", "Group")),
                 _string(
                     "display",
                     "A human-readable name for the member.",
@@ -496,7 +563,7 @@ GROUP_SCHEMA = ScimSchema(
                     implemented=False,
                     note="Not returned: a member reference carries value, $ref and type only.",
                 ),
-                _string("type", "The type of the member, such as User or Group."),
+                _string("type", "The type of the member, such as User or Group.", canonical_values=("User", "Group")),
             ),
             multi_valued=True,
         ),
@@ -516,6 +583,7 @@ ENTERPRISE_USER_SCHEMA = ScimSchema(
     name="EnterpriseUser",
     description="Enterprise User",
     extension=True,
+    schema_extension_for="User",
     attributes=(
         _string("department", "The User's department within the enterprise.", implemented=False, note=_NOT_STORED),
         _string("division", "The User's division within the enterprise.", implemented=False, note=_NOT_STORED),
@@ -526,7 +594,11 @@ ENTERPRISE_USER_SCHEMA = ScimSchema(
             "The User's manager.",
             (
                 _string("value", "The id of the SCIM resource representing the User's manager."),
-                _reference("$ref", "The URI of the SCIM resource representing the User's manager."),
+                _reference(
+                    "$ref",
+                    "The URI of the SCIM resource representing the User's manager.",
+                    reference_types=("User",),
+                ),
                 _string("displayName", "The displayName of the User's manager.", mutability=READ_ONLY),
             ),
             implemented=False,

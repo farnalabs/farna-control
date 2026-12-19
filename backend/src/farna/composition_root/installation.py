@@ -11,6 +11,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
+from farna.composition_root.binding_validation import resolve_provider_hub
 from farna.composition_root.execution_environment import (
     build_execution_environment_adapter,
     require_execution_environment_binding,
@@ -40,10 +41,16 @@ def mint_installation_bindings(
     *,
     hub: RuntimeProviderHub | None = None,
 ) -> AssembledInstallationBindings:
-    """Select, assemble and validate every required slot binding at mint."""
-    from farna.core.runtime_provider import ProviderNotConfiguredError, build_hub
+    """Select, assemble and validate every required slot binding at mint.
 
-    resolved_hub = hub if hub is not None else build_hub()
+    A profile-less installation (``profile is None``) resolves the default
+    execution-environment route through the hub's registered ``e2b`` provider;
+    a hub build failure or missing default provider fails closed with
+    :class:`UnboundSlotError` naming the slot and requirement.
+    """
+    from farna.core.runtime_provider import ProviderNotConfiguredError
+
+    resolved_hub = resolve_provider_hub(hub)
     provider = select_execution_environment_provider(
         profile,
         hub=resolved_hub,

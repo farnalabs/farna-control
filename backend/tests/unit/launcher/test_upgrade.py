@@ -3388,3 +3388,478 @@ def test_report_skew_resolves_target_release_from_bundle_version_with_a_multi_re
     assert "direction=ahead" in caplog.text
     assert "releases_apart=1" in caplog.text
     assert "target_release=0.4.9" in caplog.text
+
+
+# ---------------------------------------------------------------------------
+# FAR-3318: publishing the pinned MXC executor tree (<install_root>/mxc)
+# ---------------------------------------------------------------------------
+
+
+def _write_mxc_dir(
+    mxc_dir: Path,
+    *,
+    executor_bytes: bytes = b"#!/bin/sh\necho new\n",
+    executor: str = "lxc-exec",
+    licence_text: str = "MIT License\n",
+) -> None:
+    mxc_dir.mkdir(parents=True, exist_ok=True)
+    (mxc_dir / executor).write_bytes(executor_bytes)
+    if os.name == "posix":
+        (mxc_dir / executor).chmod(0o755)
+    (mxc_dir / "LICENSE").write_text(licence_text, encoding="utf-8")
+    (mxc_dir / "build-info.json").write_text(json.dumps({"platform": "linux-x64", "executor": executor}), encoding="utf-8")
+    # Like mxc_gates.stage_platform: SHA256SUMS covers the assets and LICENSE,
+    # not build-info.json itself.
+    names = [executor, "LICENSE"]
+    sums = "".join(f"{hashlib.sha256((mxc_dir / name).read_bytes()).hexdigest()}  {name}\n" for name in names)
+    (mxc_dir / "SHA256SUMS").write_text(sums, encoding="utf-8")
+
+
+def _release_with_mxc(
+    staging: Path,
+    *,
+    version: str = "1.2.0",
+    executor_bytes: bytes = b"#!/bin/sh\necho new\n",
+    tamper_inner_sums: bool = False,
+) -> Any:
+    """The staged release fixture with a bundle-shipped mxc/ tree."""
+    import tarfile as tarfile_module
+    from types import SimpleNamespace
+
+    from farna.launcher import manifest as manifest_module
+
+    staging.mkdir(parents=True, exist_ok=True)
+    bundle_root = staging / f"farna-control-{version}-linux-amd64"
+    (bundle_root / "backend" / "src" / "farna" / "db" / "migrations").mkdir(parents=True)
+    (bundle_root / "VERSION").write_text(f"bundle-v{version}\n", encoding="utf-8")
+    (bundle_root / "launcher").write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    for extra in ("pg/bin/postgres", "redis/redis-server"):
+        path = bundle_root / extra
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b"bundled binary bytes\n")
+    _write_mxc_dir(bundle_root / "mxc", executor_bytes=executor_bytes)
+    if tamper_inner_sums:
+        (bundle_root / "mxc" / "SHA256SUMS").write_text(f"{'0' * 64}  lxc-exec\n", encoding="utf-8")
+    files = sorted(path for path in bundle_root.rglob("*") if path.is_file())
+    digests = {path.relative_to(bundle_root).as_posix(): hashlib.sha256(path.read_bytes()).hexdigest() for path in files}
+    (bundle_root / "SHA256SUMS").write_text("".join(f"{digest}  {name}\n" for name, digest in digests.items()), encoding="utf-8")
+    tarball = staging / f"farna-control-{version}-linux-amd64.tar.gz"
+    with tarfile_module.open(tarball, "w:gz") as archive:
+        archive.add(str(bundle_root), arcname=bundle_root.name)
+    artifacts = [{"name": tarball.name, "sha256": hashlib.sha256(tarball.read_bytes()).hexdigest(), "version": version}]
+    for listed in ("pg/bin/postgres", "redis/redis-server"):
+        artifacts.append({"name": listed, "sha256": digests[listed], "version": version})
+    manifest_body = {
+        "manifest_version": 1,
+        "release": f"bundle-v{version}",
+        "platform": "linux-amd64",
+        "generated_at": "2026-09-10T00:00:00Z",
+        "components": {"postgres": "16.10.1", "redis": "8.4.0", "python": "3.12.11"},
+        "artifacts": artifacts,
+    }
+    payload = json.dumps(manifest_body, indent=2, sort_keys=True).encode("utf-8")
+    manifest_file = staging / "RELEASE_MANIFEST.json"
+    manifest_file.write_bytes(payload)
+    signature = manifest_module.sign_release_bytes(payload, key_id=manifest_module._KEY_ID_CURRENT, private_key_hex=_UPGRADE_SIGNING_KEY_HEX)
+    signature_file = staging / (manifest_module.MANIFEST_NAME + manifest_module.SIGNATURE_SUFFIX)
+    signature_file.write_text(json.dumps(signature), encoding="utf-8")
+    return SimpleNamespace(tarball=tarball, manifest=manifest_file, signature=signature_file)
+
+
+def _seed_mxc_upgrade_plant(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Path, Path]:
+    monkeypatch.setattr(upgrade_module, "assert_upgrade_platform", lambda: None)
+    monkeypatch.setattr(upgrade_module, "stop_running_stack", lambda data_dir, **kwargs: None)
+    monkeypatch.setattr(upgrade_module, "no_live_process_inside", lambda root: None)
+    monkeypatch.setattr(upgrade_module, "_bundle_alembic_revisions", lambda _bundle: {"3ab2c1d"})
+    data_dir = tmp_path / "data"
+    _upgrade_seed_data_dir(data_dir)
+    monkeypatch.setattr(upgrade_module, "pre_upgrade_dump", _upgrade_dump_seam(data_dir))
+    install_root = tmp_path / "install-root"
+    _upgrade_seed_install_root(install_root)
+    return data_dir, install_root
+
+
+def test_perform_upgrade_publishes_the_new_mxc_executor_tree(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, patched_trust_store: Any) -> None:
+    """FAR-3318 Critical 1: the in-app upgrade publishes <install_root>/mxc."""
+    del patched_trust_store
+    data_dir, install_root = _seed_mxc_upgrade_plant(tmp_path, monkeypatch)
+    release = _release_with_mxc(tmp_path / "releases", executor_bytes=b"#!/bin/sh\necho v2\n")
+    result = upgrade_module.perform_upgrade(
+        data_dir,
+        install_root=install_root,
+        target_version="bundle-v1.2.0",
+        fetch=_upgrade_fetch_seam(release),
+        boot=lambda *args, **kwargs: 0,
+    )
+    assert result.version == "1.2.0"
+    installed = install_root / "mxc"
+    assert (installed / "lxc-exec").read_bytes() == b"#!/bin/sh\necho v2\n"
+    assert (installed / "LICENSE").read_text(encoding="utf-8") == "MIT License\n"
+    assert (installed / "build-info.json").is_file()
+    assert not list(install_root.glob(".mxc.*"))
+
+
+def test_perform_upgrade_replaces_an_existing_mxc_tree(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, patched_trust_store: Any) -> None:
+    del patched_trust_store
+    data_dir, install_root = _seed_mxc_upgrade_plant(tmp_path, monkeypatch)
+    _write_mxc_dir(install_root / "mxc", executor_bytes=b"old executor")
+    release = _release_with_mxc(tmp_path / "releases", executor_bytes=b"new executor")
+    upgrade_module.perform_upgrade(
+        data_dir,
+        install_root=install_root,
+        target_version="bundle-v1.2.0",
+        fetch=_upgrade_fetch_seam(release),
+        boot=lambda *args, **kwargs: 0,
+    )
+    assert (install_root / "mxc" / "lxc-exec").read_bytes() == b"new executor"
+
+
+def test_perform_upgrade_rolls_back_the_mxc_tree_when_the_current_swap_fails(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, patched_trust_store: Any) -> None:
+    del patched_trust_store
+    data_dir, install_root = _seed_mxc_upgrade_plant(tmp_path, monkeypatch)
+    _write_mxc_dir(install_root / "mxc", executor_bytes=b"old executor")
+    release = _release_with_mxc(tmp_path / "releases", executor_bytes=b"new executor")
+
+    def _fail_swap(*args: Any, **kwargs: Any) -> None:
+        raise UpgradeError("symlink swap failed")
+
+    monkeypatch.setattr(upgrade_module, "atomic_symlink_swap", _fail_swap)
+    with pytest.raises(UpgradeError, match="symlink swap failed"):
+        upgrade_module.perform_upgrade(
+            data_dir,
+            install_root=install_root,
+            target_version="bundle-v1.2.0",
+            fetch=_upgrade_fetch_seam(release),
+            boot=lambda *args, **kwargs: 0,
+        )
+    assert (install_root / "mxc" / "lxc-exec").read_bytes() == b"old executor"
+    assert (install_root / "current").readlink() == Path("versions/1.1.0")
+    assert not list(install_root.glob(".mxc.*"))
+
+
+def test_perform_upgrade_failed_swap_removes_a_freshly_published_mxc_tree(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, patched_trust_store: Any) -> None:
+    del patched_trust_store
+    data_dir, install_root = _seed_mxc_upgrade_plant(tmp_path, monkeypatch)
+    release = _release_with_mxc(tmp_path / "releases", executor_bytes=b"new executor")
+
+    def _fail_swap(*args: Any, **kwargs: Any) -> None:
+        raise UpgradeError("symlink swap failed")
+
+    monkeypatch.setattr(upgrade_module, "atomic_symlink_swap", _fail_swap)
+    with pytest.raises(UpgradeError, match="symlink swap failed"):
+        upgrade_module.perform_upgrade(
+            data_dir,
+            install_root=install_root,
+            target_version="bundle-v1.2.0",
+            fetch=_upgrade_fetch_seam(release),
+            boot=lambda *args, **kwargs: 0,
+        )
+    assert not (install_root / "mxc").exists()
+
+
+def test_perform_upgrade_failed_swap_without_mxc_bundle_leaves_no_tree(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, patched_trust_store: Any) -> None:
+    del patched_trust_store
+    data_dir, install_root = _seed_mxc_upgrade_plant(tmp_path, monkeypatch)
+    release = _upgrade_release_fixture(tmp_path / "releases")
+
+    def _fail_swap(*args: Any, **kwargs: Any) -> None:
+        raise UpgradeError("symlink swap failed")
+
+    monkeypatch.setattr(upgrade_module, "atomic_symlink_swap", _fail_swap)
+    with pytest.raises(UpgradeError, match="symlink swap failed"):
+        upgrade_module.perform_upgrade(
+            data_dir,
+            install_root=install_root,
+            target_version="bundle-v1.2.0",
+            fetch=_upgrade_fetch_seam(release),
+            boot=lambda *args, **kwargs: 0,
+        )
+    assert not (install_root / "mxc").exists()
+
+
+def test_perform_upgrade_refuses_a_tampered_inner_mxc_manifest_before_any_swap(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, patched_trust_store: Any) -> None:
+    del patched_trust_store
+    data_dir, install_root = _seed_mxc_upgrade_plant(tmp_path, monkeypatch)
+    _write_mxc_dir(install_root / "mxc", executor_bytes=b"old executor")
+    release = _release_with_mxc(tmp_path / "releases", tamper_inner_sums=True)
+    with pytest.raises(UpgradeError, match="MXC integrity check FAILED"):
+        upgrade_module.perform_upgrade(
+            data_dir,
+            install_root=install_root,
+            target_version="bundle-v1.2.0",
+            fetch=_upgrade_fetch_seam(release),
+            boot=lambda *args, **kwargs: 0,
+        )
+    assert (install_root / "current").readlink() == Path("versions/1.1.0")
+    assert (install_root / "mxc" / "lxc-exec").read_bytes() == b"old executor"
+
+
+def test_restore_guidance_restores_the_matching_mxc_tree(tmp_path: Path) -> None:
+    install_root = tmp_path / "install-root"
+    _write_mxc_dir(install_root / "versions" / "1.0.0" / "mxc", executor_bytes=b"old")
+    _write_mxc_dir(install_root / "mxc", executor_bytes=b"new")
+    for snapshot in (None, tmp_path / "snapshot"):
+        guidance = upgrade_module.restore_guidance(
+            snapshot=snapshot,
+            previous_version="1.0.0",
+            install_root=install_root,
+            data_dir=tmp_path / "data",
+        )
+        command = guidance.split("Exact manual restore command:")[1].strip()
+        assert "1.0.0" in command
+        assert "mxc" in command
+        assert "cp -a" in command
+        assert "rm -rf" in command
+    # Previous version predates MXC: a newly published tree is removed.
+    pre_mxc_root = tmp_path / "pre-mxc-root"
+    _write_mxc_dir(pre_mxc_root / "mxc", executor_bytes=b"new")
+    (pre_mxc_root / "versions" / "1.0.0").mkdir(parents=True)
+    guidance = upgrade_module.restore_guidance(snapshot=None, previous_version="1.0.0", install_root=pre_mxc_root, data_dir=tmp_path / "data")
+    assert "rm -rf" in guidance
+    assert "cp -a" not in guidance
+
+
+def test_verify_mxc_tree_rejects_each_malformed_shape(tmp_path: Path) -> None:
+    def _verify(directory: Path) -> None:
+        upgrade_module._verify_mxc_tree(directory, owner_version="1.2.0")
+
+    missing = tmp_path / "missing"
+    with pytest.raises(UpgradeError, match="mxc/ is missing"):
+        _verify(missing)
+
+    real = tmp_path / "real-mxc"
+    _write_mxc_dir(real)
+    link = tmp_path / "link-mxc"
+    link.symlink_to(real, target_is_directory=True)
+    with pytest.raises(UpgradeError, match="is a symlink"):
+        _verify(link)
+
+    # Blank lines in SHA256SUMS are tolerated.
+    valid = tmp_path / "valid-mxc"
+    _write_mxc_dir(valid)
+    (valid / "SHA256SUMS").write_text((valid / "SHA256SUMS").read_text(encoding="utf-8") + "\n", encoding="utf-8")
+    _verify(valid)
+
+    no_sums = tmp_path / "no-sums"
+    _write_mxc_dir(no_sums)
+    (no_sums / "SHA256SUMS").unlink()
+    with pytest.raises(UpgradeError, match="SHA256SUMS is missing"):
+        _verify(no_sums)
+
+    malformed = tmp_path / "malformed"
+    _write_mxc_dir(malformed)
+    (malformed / "SHA256SUMS").write_text("not-a-checksum-line\n", encoding="utf-8")
+    with pytest.raises(UpgradeError, match="malformed SHA256SUMS line"):
+        _verify(malformed)
+
+    tampered = tmp_path / "tampered"
+    _write_mxc_dir(tampered)
+    (tampered / "lxc-exec").write_bytes(b"#!/bin/sh\necho tampered\n")
+    with pytest.raises(UpgradeError, match="MXC integrity check FAILED"):
+        _verify(tampered)
+
+    no_build_info = tmp_path / "no-build-info"
+    _write_mxc_dir(no_build_info)
+    (no_build_info / "build-info.json").unlink()
+    with pytest.raises(UpgradeError, match=r"build-info\.json is missing"):
+        _verify(no_build_info)
+
+    bad_json = tmp_path / "bad-json"
+    _write_mxc_dir(bad_json)
+    (bad_json / "build-info.json").write_text("not json", encoding="utf-8")
+    with pytest.raises(UpgradeError, match="unreadable"):
+        _verify(bad_json)
+
+    non_object = tmp_path / "non-object"
+    _write_mxc_dir(non_object)
+    (non_object / "build-info.json").write_text("[]", encoding="utf-8")
+    with pytest.raises(UpgradeError, match="records no executor"):
+        _verify(non_object)
+
+    no_executor_record = tmp_path / "no-executor-record"
+    _write_mxc_dir(no_executor_record)
+    (no_executor_record / "build-info.json").write_text("{}", encoding="utf-8")
+    with pytest.raises(UpgradeError, match="records no executor"):
+        _verify(no_executor_record)
+
+    executor_not_listed = tmp_path / "executor-not-listed"
+    _write_mxc_dir(executor_not_listed)
+    (executor_not_listed / "build-info.json").write_text(json.dumps({"executor": "other-exec"}), encoding="utf-8")
+    with pytest.raises(UpgradeError, match="does not cover the executor"):
+        _verify(executor_not_listed)
+
+    licence_not_listed = tmp_path / "licence-not-listed"
+    _write_mxc_dir(licence_not_listed)
+    lines = [line for line in (licence_not_listed / "SHA256SUMS").read_text(encoding="utf-8").splitlines() if not line.endswith("  LICENSE")]
+    (licence_not_listed / "SHA256SUMS").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    with pytest.raises(UpgradeError, match="does not cover mxc/LICENSE"):
+        _verify(licence_not_listed)
+
+    not_executable = tmp_path / "not-executable"
+    _write_mxc_dir(not_executable)
+    (not_executable / "lxc-exec").chmod(0o644)
+    with pytest.raises(UpgradeError, match="not executable"):
+        _verify(not_executable)
+
+    empty_licence = tmp_path / "empty-licence"
+    _write_mxc_dir(empty_licence, licence_text="")
+    with pytest.raises(UpgradeError, match="licence mxc/LICENSE is empty"):
+        _verify(empty_licence)
+
+
+def test_verify_mxc_tree_rejects_unlisted_files_and_internal_symlinks(tmp_path: Path) -> None:
+    def _verify(directory: Path) -> None:
+        upgrade_module._verify_mxc_tree(directory, owner_version="1.2.0")
+
+    unlisted = tmp_path / "unlisted-mxc"
+    _write_mxc_dir(unlisted)
+    (unlisted / "extra.bin").write_bytes(b"extra")
+    with pytest.raises(UpgradeError, match="mxc/ contains unlisted file"):
+        _verify(unlisted)
+
+    nested_unlisted = tmp_path / "nested-unlisted-mxc"
+    _write_mxc_dir(nested_unlisted)
+    (nested_unlisted / "provider-def").mkdir()
+    (nested_unlisted / "provider-def" / "extra.rs").write_text("extra", encoding="utf-8")
+    with pytest.raises(UpgradeError, match=r"provider-def/extra.rs"):
+        _verify(nested_unlisted)
+
+    if os.name != "posix":
+        return
+    fifo_root = tmp_path / "fifo-mxc"
+    _write_mxc_dir(fifo_root)
+    os.mkfifo(fifo_root / "pipe")
+    with pytest.raises(UpgradeError, match=r"mxc/pipe is not a regular file"):
+        _verify(fifo_root)
+
+    internal = tmp_path / "internal-symlink-mxc"
+    _write_mxc_dir(internal)
+    (internal / "lxc-exec-link").symlink_to("lxc-exec")
+    with pytest.raises(UpgradeError, match="mxc/lxc-exec-link is a symlink"):
+        _verify(internal)
+
+    nested_link = tmp_path / "nested-symlink-mxc"
+    _write_mxc_dir(nested_link)
+    (nested_link / "provider-def").mkdir()
+    (nested_link / "provider-def" / "link").symlink_to("../lxc-exec")
+    with pytest.raises(UpgradeError, match="mxc/provider-def/link is a symlink"):
+        _verify(nested_link)
+
+
+def test_stage_publish_rollback_and_finalize_mxc_tree_branches(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    install_root = tmp_path / "install-root"
+    install_root.mkdir()
+    version_dir = install_root / "versions" / "1.2.0"
+    _write_mxc_dir(version_dir / "mxc", executor_bytes=b"new")
+
+    # Absent mxc/ -> None (pre-MXC bundle).
+    empty_version = install_root / "versions" / "1.1.9"
+    empty_version.mkdir(parents=True)
+    assert upgrade_module._stage_mxc_tree(install_root, empty_version) is None
+
+    # Pre-existing staging leftovers (file and directory) are replaced.
+    pid = os.getpid()
+    stale_dir = install_root / f".mxc.staging.{pid}"
+    stale_dir.mkdir()
+    (stale_dir / "leftover").write_text("x", encoding="utf-8")
+    staged = upgrade_module._stage_mxc_tree(install_root, version_dir)
+    assert staged is not None
+    assert (staged / "lxc-exec").read_bytes() == b"new"
+    shutil.rmtree(staged)
+    stale_file = install_root / f".mxc.staging.{pid}"
+    stale_file.write_text("x", encoding="utf-8")
+    staged = upgrade_module._stage_mxc_tree(install_root, version_dir)
+    assert staged is not None
+
+    # Copy failure cleans the staging dir and re-raises.
+    def _boom_copytree(*args: Any, **kwargs: Any) -> None:
+        raise OSError("copy failed")
+
+    monkeypatch.setattr(upgrade_module.shutil, "copytree", _boom_copytree)
+    with pytest.raises(OSError, match="copy failed"):
+        upgrade_module._stage_mxc_tree(install_root, version_dir)
+    monkeypatch.undo()
+    assert not (install_root / f".mxc.staging.{pid}").exists()
+
+    # Publish onto a symlinked destination refuses.
+    destination = install_root / "mxc"
+    target = tmp_path / "elsewhere"
+    target.mkdir()
+    destination.symlink_to(target, target_is_directory=True)
+    staged = upgrade_module._stage_mxc_tree(install_root, version_dir)
+    assert staged is not None
+    with pytest.raises(UpgradeError, match="it is a symlink"):
+        upgrade_module._publish_mxc_tree(install_root, staged)
+    assert not staged.exists()
+    destination.unlink()
+
+    # Publish onto a non-directory refuses.
+    destination.write_text("not a dir", encoding="utf-8")
+    staged = upgrade_module._stage_mxc_tree(install_root, version_dir)
+    assert staged is not None
+    with pytest.raises(UpgradeError, match="not a directory"):
+        upgrade_module._publish_mxc_tree(install_root, staged)
+    assert not staged.exists()
+    destination.unlink()
+
+    # A stale backup (dir then file) is cleared before the swap.
+    backup_path = install_root / f".mxc.previous.{pid}"
+    backup_path.mkdir()
+    (backup_path / "stale").write_text("x", encoding="utf-8")
+    destination.mkdir()
+    (destination / "old").write_text("old", encoding="utf-8")
+    staged = upgrade_module._stage_mxc_tree(install_root, version_dir)
+    assert staged is not None
+    published, backup = upgrade_module._publish_mxc_tree(install_root, staged)
+    assert published == destination
+    assert backup == backup_path
+    assert (destination / "lxc-exec").read_bytes() == b"new"
+    upgrade_module._finalize_mxc_tree(backup)
+    assert not backup_path.exists()
+    upgrade_module._finalize_mxc_tree(None)
+
+    # A stale backup FILE is also cleared.
+    backup_path.write_text("stale file", encoding="utf-8")
+    staged = upgrade_module._stage_mxc_tree(install_root, version_dir)
+    assert staged is not None
+    published, backup = upgrade_module._publish_mxc_tree(install_root, staged)
+    assert backup is not None
+    assert backup.is_dir()
+    upgrade_module._rollback_mxc_tree(published, backup)
+    assert (destination / "lxc-exec").read_bytes() == b"new"  # restored previous tree (same bytes)
+    assert not backup.exists()
+
+    # Rename failure with a backup restores the previous tree and raises.
+    real_rename = Path.rename
+
+    def _fail_staged_rename(self: Path, target: Any) -> Any:
+        if self.name.startswith(".mxc.staging."):
+            raise OSError("rename failed")
+        return real_rename(self, target)
+
+    staged = upgrade_module._stage_mxc_tree(install_root, version_dir)
+    assert staged is not None
+    monkeypatch.setattr(Path, "rename", _fail_staged_rename)
+    with pytest.raises(UpgradeError, match="could not install the MXC executor tree"):
+        upgrade_module._publish_mxc_tree(install_root, staged)
+    monkeypatch.undo()
+    assert (destination / "lxc-exec").read_bytes() == b"new"
+    assert not staged.exists()
+
+    # Rename failure with no backup cleans staging and raises.
+    shutil.rmtree(destination)
+    staged = upgrade_module._stage_mxc_tree(install_root, version_dir)
+    assert staged is not None
+    monkeypatch.setattr(Path, "rename", _fail_staged_rename)
+    with pytest.raises(UpgradeError, match="could not install the MXC executor tree"):
+        upgrade_module._publish_mxc_tree(install_root, staged)
+    monkeypatch.undo()
+    assert not staged.exists()
+    assert not destination.exists()
+
+    # Rollback branches: destination is a file, then missing, and backup missing.
+    destination.write_text("file", encoding="utf-8")
+    upgrade_module._rollback_mxc_tree(destination, None)
+    assert not destination.exists()
+    upgrade_module._rollback_mxc_tree(destination, None)
+    upgrade_module._rollback_mxc_tree(destination, install_root / "absent-backup")

@@ -2685,6 +2685,33 @@ export default {
       "col_updated": "Updated",
       "col_actions": "Actions"
     },
+    "PersonalFeaturesView": {
+      "title": "Features",
+      "subtitle": "Choose what appears in your sidebar.",
+      "account_note": "This preference follows your account across organisations.",
+      "demo_note": "In your own instance, you choose which of these are in your sidebar.",
+      "search_label": "Search features",
+      "search_placeholder": "Search features",
+      "loading": "Loading features…",
+      "empty_title": "No features found",
+      "empty": "No features match your search.",
+      "preferences_load_failed": "Could not load your feature preferences. Retry to load them.",
+      "no_sidebar_group": "Does not add a sidebar item",
+      "toggle_for": "Show {name} in your sidebar",
+      "reset": "Reset to default",
+      "saved": "Saved {name}.",
+      "reset_success": "Reset {name} to the organisation default.",
+      "save_failed": "Could not save your preference for {name}.",
+      "caption_on_default": "On. This is the default for your organisation.",
+      "caption_hidden": "Hidden from your sidebar. Reset to have it back.",
+      "caption_available_default": "Not in your sidebar. Turn it on to add it.",
+      "caption_available_shown": "On. Your organisation leaves this off by default.",
+      "status_off": "Turned off for your organisation.",
+      "status_not_available": "Not available on this instance.",
+      "status_not_licensed": "Not included in your organisation's licence.",
+      "preference_remembered": "Your preference is remembered.",
+      "demo_disabled": "Turned off in this demo",
+    },
     "AdminFeaturesView": {
       "title": "Features",
       "subtitle": "Decide what your organisation can use, and what starts in everyone's sidebar.",
@@ -5871,7 +5898,8 @@ export default {
       "user_profile_link": "User profile {label}",
       "main_navigation": "Main navigation",
       "mobile_navigation": "Mobile navigation",
-      "loading_navigation": "Loading navigation"
+      "loading_navigation": "Loading navigation",
+      "features": "Features"
     },
     "SidebarFooter": {
       "plan_expires_on": "Plan expires on",

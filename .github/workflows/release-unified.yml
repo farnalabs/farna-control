@@ -4391,8 +4391,11 @@ jobs:
     # outright in resume-artefacts (the cached set is Alpha Linux+macOS only),
     # so the builder must never run on a resume either.
     if: (inputs.mode == 'cut' || inputs.mode == 'recut') && inputs.include_windows && inputs.resume != true
+    # The payload workflow also calls the pinned MXC reusable build, whose
+    # attestation verification reads Actions run/attestation metadata.
     permissions:
       contents: read
+      actions: read
       id-token: write
       attestations: write
     uses: ./.github/workflows/windows-artifacts.yml
@@ -4409,11 +4412,14 @@ jobs:
     # FAR-2745 (M3): a resume never builds - see windows-native-artifacts.
     if: (inputs.mode == 'cut' || inputs.mode == 'recut') && inputs.include_windows && inputs.resume != true
     # The reusable workflow declares OIDC and attestation permissions for its
-    # non-dry-run signing/attestation jobs. Permissions cannot be elevated
+    # non-dry-run signing/attestation jobs, and actions: read for its
+    # native-artifacts-rehearsal job (which calls windows-artifacts.yml, whose
+    # mxc-build job reads actions). Permissions cannot be elevated
     # across a reusable-workflow boundary, so grant the caller the maximum
     # permissions the called workflow can request.
     permissions:
       contents: read
+      actions: read
       id-token: write
       attestations: write
     uses: ./.github/workflows/windows-installer.yml
@@ -4422,9 +4428,11 @@ jobs:
       rc_tag: ${{ needs.release.outputs.rc_tag }}
       ref: ${{ needs.release.outputs.rc_tag }}
       mode: ${{ inputs.mode }}
+      release_call: true
       # FAR-3126: the installer build verifies the downloaded payload by this
       # exact digest (and its build-provenance attestation) before staging it.
       payload_sha256: ${{ needs.windows-native-artifacts.outputs.payload_sha256 }}
+
     secrets: inherit
 
 
@@ -4449,11 +4457,14 @@ jobs:
       fail-fast: false
       matrix:
         architecture: [arm64, x86_64]
-    # macOS currently declares only contents: read. The structural test derives
-    # this from the called workflow and forces a caller update if macOS ever
-    # adds an attest/OIDC job that requires a stronger permission.
+    # macOS now calls the reusable pinned MXC build (its own attestation job
+    # needs OIDC/attestations/actions reads); the structural test derives this
+    # ceiling from the called workflow and forces a caller update on drift.
     permissions:
       contents: read
+      actions: read
+      id-token: write
+      attestations: write
     uses: ./.github/workflows/macos-installer.yml
     with:
       version: ${{ inputs.version }}
