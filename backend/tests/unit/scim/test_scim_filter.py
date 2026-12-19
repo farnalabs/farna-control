@@ -514,6 +514,13 @@ class TestUserFilterSemantics:
         deactivated = await _matched_emails(session, "active eq false")
         assert "banned@example.com" not in deactivated
 
+    async def test_display_name_filter_matches_the_rendered_stored_override(self, session: AsyncSession) -> None:
+        async with session.begin():
+            membership = (await session.execute(select(OrgMembership).where(OrgMembership.account_id == _ALICE))).scalar_one()
+            membership.scim_display_name = "Stored Alice"
+        assert await _matched_emails(session, 'displayName eq "Stored Alice"') == {"alice@example.com"}
+        assert await _matched_emails(session, 'displayName eq "Alice Smith"') == set()
+
     async def test_ne_excludes_null_rows(self, session: AsyncSession) -> None:
         # accounts.email is nullable at the DB level (a service principal has no
         # email). SQL ``<>`` yields UNKNOWN against NULL, so a NULL row is
