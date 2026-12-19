@@ -1524,6 +1524,50 @@ def test_eslint_re_snapshot_attributable_when_the_pr_branch_merged_main_and_ci_u
     assert "ATTRIBUTED src/a.spec.ts: suppression count 1 -> 2" in proc.stderr
 
 
+def test_eslint_re_snapshot_attributable_when_main_advances_after_the_pr_branch_merged_main(tmp_path):
+    """Main advancing past a branch-side merge must not flip the merge parents."""
+    repo = _make_all_ratchets_repo(tmp_path)
+    _git(repo, "checkout", "-q", "-b", "feature")
+    _write_eslint_ratchet(repo, baseline=2, counts={"src/a.spec.ts": 2})
+    _commit_all(repo, "re-snapshot main's new any")
+    _git(repo, "checkout", "-q", "main")
+    _write_file(repo, ESLINT_SOURCE, "const value = something as any\n")
+    _commit_all(repo, "main gains an explicit any in a.spec.ts")
+    _git(repo, "checkout", "-q", "feature")
+    _git(repo, "merge", "-q", "--no-ff", "-m", "merge main into feature", "main")
+    _git(repo, "checkout", "-q", "main")
+    _write_file(repo, "main.txt", "another main change\n")
+    _commit_all(repo, "main advances after the branch merged it")
+    _git(repo, "checkout", "-q", "feature")
+
+    proc = _run_script(repo, "--base", "main")
+
+    assert proc.returncode == 0, proc.stderr
+    assert "ATTRIBUTED src/a.spec.ts: suppression count 1 -> 2" in proc.stderr
+
+
+def test_eslint_re_snapshot_attributable_when_main_advances_after_the_pull_request_merge_ref(tmp_path):
+    """Main advancing past the merge ref's first parent must not flip the parents."""
+    repo = _make_all_ratchets_repo(tmp_path)
+    _git(repo, "checkout", "-q", "-b", "feature")
+    _write_eslint_ratchet(repo, baseline=2, counts={"src/a.spec.ts": 2})
+    _commit_all(repo, "re-snapshot main's new any")
+    _git(repo, "checkout", "-q", "main")
+    _write_file(repo, ESLINT_SOURCE, "const value = something as any\n")
+    _commit_all(repo, "main gains an explicit any in a.spec.ts")
+    _git(repo, "checkout", "-q", "-b", "merge-ref", "main")
+    _git(repo, "merge", "-q", "--no-ff", "-m", "GitHub pull_request merge ref", "feature")
+    _git(repo, "checkout", "-q", "main")
+    _write_file(repo, "main.txt", "another main change\n")
+    _commit_all(repo, "main advances after the merge ref")
+    _git(repo, "checkout", "-q", "merge-ref")
+
+    proc = _run_script(repo, "--base", "main")
+
+    assert proc.returncode == 0, proc.stderr
+    assert "ATTRIBUTED src/a.spec.ts: suppression count 1 -> 2" in proc.stderr
+
+
 def test_branch_fork_point_walks_past_a_merge_of_the_base(tmp_path):
     repo = _make_all_ratchets_repo(tmp_path)
     fork_point = _git(repo, "rev-parse", "HEAD").stdout.strip()

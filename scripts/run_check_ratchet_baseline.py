@@ -1342,7 +1342,7 @@ def _mypy_loosenings(base: dict[str, dict[str, Any]], current: dict[str, dict[st
     return findings
 
 
-_ESLINT_BASELINE_ASSIGN_RE = re.compile(r"^const\s+BASELINE\s*=\s*(?P<value>[^;]+?)\s*;?\s*$")
+_ESLINT_BASELINE_ASSIGN_RE = re.compile(r"^const\s+BASELINE\s*=\s*(?P<value>[^;\s]+)\s*;?$")
 
 
 def _parse_eslint_baseline_constant(text: str, source: str) -> int:
@@ -1541,7 +1541,9 @@ def _merge_parent_sides(repo_root: Path, rev: str) -> tuple[str, str] | None:
     GitHub's pull_request checkout is a merge commit whose first parent is the
     base branch tip and whose second parent is the PR head. A branch that
     merged the base into itself is the reverse (first parent PR, second base),
-    so ancestry against *rev* disambiguates the two.
+    so ancestry against *rev* disambiguates the two. When the base has advanced
+    past the parent it contributed, neither parent is a descendant of *rev*;
+    the base-side parent is then the one that is an ancestor of *rev*.
     """
     if not _rev_exists(repo_root, _HEAD_SECOND_PARENT):
         return None
@@ -1554,6 +1556,10 @@ def _merge_parent_sides(repo_root: Path, rev: str) -> tuple[str, str] | None:
     if _is_ancestor(repo_root, rev, head_first):
         return head_second, head_first
     if _is_ancestor(repo_root, rev, head_second):
+        return head_first, head_second
+    if _is_ancestor(repo_root, head_first, rev):
+        return head_second, head_first
+    if _is_ancestor(repo_root, head_second, rev):
         return head_first, head_second
     return head_second, head_first
 
