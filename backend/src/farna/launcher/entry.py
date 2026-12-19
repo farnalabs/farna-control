@@ -484,6 +484,46 @@ def _refuse_replayed_upgrade_fallback(state: str, fallback_used: bool, marker_pa
         raise BootError(f"upgrade recovery state is {state!r} in {marker_path}; refusing native start. A previous release already ran once; acknowledge the failed upgrade before retrying.")
 
 
+def _previous_release_ships_upgrade_gate(previous_link: Path) -> bool:
+    """Whether a release dir ships the marker gate and the acknowledgement CLI.
+
+    The one-shot fallback contract is only enforceable when the release that
+    ``current`` would point at ships the boot gate (which consumes the one-shot
+    token) AND its CLI exposes ``acknowledge-upgrade-failure``. A release that
+    predates FAR-3453 has neither, so swapping ``current`` to it would bypass
+    the gate and strand the acknowledgement command the refusal names.
+    """
+    from farna.launcher.upgrade import UPGRADE_MARKER_GATE_CAPABILITY
+
+    source_root = previous_link / "backend" / "src" / "farna"
+    try:
+        upgrade_source = (source_root / "launcher" / "upgrade.py").read_text(encoding="utf-8")
+        entry_source = (source_root / "launcher" / "entry.py").read_text(encoding="utf-8")
+        cli_source = (source_root / "cli" / "main.py").read_text(encoding="utf-8")
+    except OSError:
+        return False
+    return UPGRADE_MARKER_GATE_CAPABILITY in upgrade_source and "_assert_upgrade_marker_allows_start" in entry_source and "acknowledge-upgrade-failure" in cli_source
+
+
+def _refuse_unenforceable_previous_release(
+    previous_version: str,
+    previous_link: Path,
+    marker: dict[str, Any],
+    marker_path: Path,
+) -> BootError:
+    """Fail closed rather than fall back to a release that cannot enforce the gate."""
+    snapshot = marker.get("pre_upgrade_snapshot")
+    snapshot_hint = f" The pre-upgrade snapshot is at {snapshot}." if isinstance(snapshot, str) and snapshot else ""
+    return BootError(
+        f"upgrade recovery marker {marker_path} requires a fallback to release {previous_version!r}, but {previous_link} "
+        "predates the upgrade-marker gate: it cannot enforce the one-shot refusal or provide `acknowledge-upgrade-failure`, "
+        "so swapping `current` to it would bypass the gate and strand the acknowledgement. Refusing native start without "
+        "changing `current`, so this release's CLI remains active."
+        f"{snapshot_hint} Review the failed upgrade, then run `farna-control acknowledge-upgrade-failure` and retry "
+        "`farna-control start`."
+    )
+
+
 def _validated_previous_version(previous_version: Any, marker_path: Path) -> str:
     """The marker's previous release, validated as one safe path segment."""
     if not isinstance(previous_version, str) or not previous_version:
@@ -507,14 +547,15 @@ def _assert_upgrade_marker_allows_start(data_dir: Path, *, recover: bool = True,
 
     Returns the previous release's launcher path when the caller must re-exec
     it for the one-shot fallback boot; returns ``None`` when start may proceed
-    in this process (no marker, committed/acknowledged, or this process is
-    already the previous release's fallback boot).
+    in this process (no marker, committed/acknowledged, already the previous
+    release's fallback boot, or the read-only pre-start check).
     """
     from farna.launcher.upgrade import (
-        UPGRADE_MARKER_ACKNOWLEDGED,
         UPGRADE_MARKER_COMMITTED,
         UPGRADE_MARKER_FALLBACK,
         UPGRADE_MARKER_FILENAME,
+        UPGRADE_MARKER_INTENT,
+        _upgrade_marker_recovery_resolved,
         atomic_symlink_swap,
         update_upgrade_marker,
     )
@@ -526,26 +567,55 @@ def _assert_upgrade_marker_allows_start(data_dir: Path, *, recover: bool = True,
     if "state" not in marker and "fallback_used" not in marker:
         return None
     state, fallback_used, previous_version = _validated_upgrade_marker(marker, marker_path)
-    if state in {UPGRADE_MARKER_COMMITTED, UPGRADE_MARKER_ACKNOWLEDGED}:
+    if _upgrade_marker_recovery_resolved(state, fallback_used):
         return None
+    if state == UPGRADE_MARKER_COMMITTED:
+        # Cleanly committed markers resolved above, so this is the inconsistent
+        # committed + fallback_used=True combination: fail closed here too, not
+        # only in the upgrade guard.
+        raise BootError(f"upgrade recovery marker {marker_path} is inconsistent: state 'committed' with fallback_used=True; refusing native start. A fallback boot is not a committed upgrade. Review the failed upgrade and run `farna-control acknowledge-upgrade-failure` before retrying.")
     _refuse_orchestrated_upgrade_start(state, marker_path)
-    # This process IS the previous release's fallback boot: allow it to boot.
-    # The refusal below applies to a subsequent start of the target release.
-    if isinstance(previous_version, str) and previous_version and _running_release_version_dir() == previous_version:
-        return None
+    running_previous = bool(isinstance(previous_version, str) and previous_version and _running_release_version_dir() == previous_version)
+    if running_previous:
+        # This process IS the previous release (the fallback target).
+        if state == UPGRADE_MARKER_INTENT and fallback_used is False:
+            # Pre-swap crash: `current` still points at the previous release.
+            return None
+        if state == UPGRADE_MARKER_FALLBACK and fallback_used is True:
+            consumed = marker.get("fallback_boot_consumed", False)
+            if not isinstance(consumed, bool):
+                raise BootError(f"upgrade recovery marker {marker_path} has non-boolean fallback_boot_consumed {consumed!r}; refusing native start")
+            if not consumed:
+                # The one fallback boot is allowed exactly once: the real start
+                # consumes the token so a later start refuses until acknowledged.
+                if recover:
+                    update_upgrade_marker(
+                        data_dir,
+                        state=UPGRADE_MARKER_FALLBACK,
+                        fallback_used=True,
+                        fallback_boot_consumed=True,
+                    )
+                return None
     _refuse_replayed_upgrade_fallback(state, fallback_used, marker_path)
     previous_version = _validated_previous_version(previous_version, marker_path)
     resolved_root = install_root if install_root is not None else _upgrade_marker_install_root(marker)
     previous_link = resolved_root / "versions" / previous_version
     if not previous_link.is_dir():
         raise BootError(f"upgrade recovery marker names missing previous release {previous_version!r}; refusing native start")
+    if not _previous_release_ships_upgrade_gate(previous_link):
+        raise _refuse_unenforceable_previous_release(previous_version, previous_link, marker, marker_path)
     if not recover:
         return None
     launcher = previous_link / "launcher"
     if not launcher.is_file():
         raise BootError(f"upgrade recovery marker names previous release {previous_version!r} with no launcher at {launcher}; refusing native start")
     atomic_symlink_swap(resolved_root / "current", f"versions/{previous_version}")
-    update_upgrade_marker(data_dir, state=UPGRADE_MARKER_FALLBACK, fallback_used=True)
+    update_upgrade_marker(
+        data_dir,
+        state=UPGRADE_MARKER_FALLBACK,
+        fallback_used=True,
+        fallback_boot_consumed=False,
+    )
     from farna.util import sanitise_log_value
 
     _log.error(

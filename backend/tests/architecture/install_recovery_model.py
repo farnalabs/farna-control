@@ -118,6 +118,7 @@ MARKER_KEYS: Final[frozenset[str]] = frozenset(
         "pre_upgrade_snapshot",
         "state",
         "fallback_used",
+        "fallback_boot_consumed",
         "install_root",
     }
 )

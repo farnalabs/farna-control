@@ -1422,6 +1422,11 @@ UPGRADE_MARKER_INTENT = "intent"
 UPGRADE_MARKER_COMMITTED = "committed"
 UPGRADE_MARKER_FALLBACK = "fallback"
 UPGRADE_MARKER_ACKNOWLEDGED = "acknowledged"
+#: Capability sentinel a release ships once it enforces the upgrade-marker gate
+#: (and consumes the one-shot fallback token). The boot gate refuses to fall
+#: back to a previous release that lacks this marker, because that release
+#: cannot enforce the one-shot refusal or provide `acknowledge-upgrade-failure`.
+UPGRADE_MARKER_GATE_CAPABILITY = "farna-upgrade-marker-gate-v1"
 _UPGRADE_MARKER_STATES = frozenset({UPGRADE_MARKER_INTENT, UPGRADE_MARKER_COMMITTED, UPGRADE_MARKER_FALLBACK, UPGRADE_MARKER_ACKNOWLEDGED})
 _RETAINED_VERSIONS = 2
 _CACHE_PREFIXES = (".staging-", ".downloads-", ".current.new.", ".mxc.staging.", ".mxc.previous.")
@@ -1508,7 +1513,9 @@ def _write_private_json(path: Path, payload: dict[str, Any]) -> None:
     FAR-674 degraded-window seam keys off exactly this file). The marker is
     written to a sibling temp file and atomically renamed over the target, so
     the new intent/committed/fallback transitions can never leave a truncated
-    or unparseable marker behind.
+    or unparseable marker behind. On POSIX the parent directory is fsynced
+    after the rename so the new directory entry itself survives power loss
+    (the same guarded directory fsync as :func:`farna.launcher.state.save_state`).
     """
     tmp_fd, tmp_name = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
     try:
@@ -1517,6 +1524,12 @@ def _write_private_json(path: Path, payload: dict[str, Any]) -> None:
             handle.flush()
             os.fsync(handle.fileno())
         Path(tmp_name).replace(path)
+        if os.name == "posix":
+            dir_fd = os.open(str(path.parent), os.O_RDONLY)
+            try:
+                os.fsync(dir_fd)
+            finally:
+                os.close(dir_fd)
     except BaseException:
         with contextlib.suppress(OSError):
             Path(tmp_name).unlink()
@@ -1565,6 +1578,7 @@ def write_upgrade_marker(
     upgraded_at: float,
     state: str = UPGRADE_MARKER_INTENT,
     fallback_used: bool = False,
+    fallback_boot_consumed: bool = False,
     install_root: Path | None = None,
 ) -> Path:
     """Write the durable upgrade state marker before or after the boot gate.
@@ -1585,13 +1599,20 @@ def write_upgrade_marker(
         "target_version": version,
         "pre_upgrade_snapshot": str(pre_upgrade_snapshot) if pre_upgrade_snapshot is not None else None,
         "fallback_used": fallback_used,
+        "fallback_boot_consumed": fallback_boot_consumed,
         "install_root": str(install_root) if install_root is not None else None,
     }
     _write_private_json(marker_path, payload)
     return marker_path
 
 
-def update_upgrade_marker(data_dir: Path, *, state: str, fallback_used: bool | None = None) -> Path:
+def update_upgrade_marker(
+    data_dir: Path,
+    *,
+    state: str,
+    fallback_used: bool | None = None,
+    fallback_boot_consumed: bool | None = None,
+) -> Path:
     """Update an existing marker without losing its recovery provenance."""
     if state not in _UPGRADE_MARKER_STATES:
         raise UpgradeError(f"invalid upgrade marker state: {state!r}")
@@ -1604,8 +1625,24 @@ def update_upgrade_marker(data_dir: Path, *, state: str, fallback_used: bool | N
     marker["state"] = state
     if fallback_used is not None:
         marker["fallback_used"] = fallback_used
+    if fallback_boot_consumed is not None:
+        marker["fallback_boot_consumed"] = fallback_boot_consumed
     _write_private_json(marker_path, marker)
     return marker_path
+
+
+def _upgrade_marker_recovery_resolved(state: object, fallback_used: object) -> bool:
+    """Single-source predicate: has the marker's recovery been resolved?
+
+    Resolved means the operator acknowledged the failure (``acknowledged``) or
+    the upgrade committed cleanly (``committed`` with ``fallback_used`` False).
+    ``committed`` combined with ``fallback_used=True`` is inconsistent and is
+    deliberately NOT resolved, so both the boot gate and the upgrade guard
+    fail closed on it.
+    """
+    if state == UPGRADE_MARKER_ACKNOWLEDGED:
+        return True
+    return state == UPGRADE_MARKER_COMMITTED and fallback_used is False
 
 
 def acknowledge_upgrade_failure(data_dir: Path) -> Path:
@@ -1626,11 +1663,10 @@ def _refuse_upgrade_after_unacknowledged_failure(data_dir: Path) -> None:
     if "state" not in marker and "fallback_used" not in marker:
         return
     state = marker.get("state")
-    if state == UPGRADE_MARKER_ACKNOWLEDGED:
+    fallback_used = marker.get("fallback_used", False)
+    if _upgrade_marker_recovery_resolved(state, fallback_used):
         return
-    if state == UPGRADE_MARKER_COMMITTED and marker.get("fallback_used", False) is False:
-        return
-    raise UpgradeError(f"Refusing upgrade: the previous upgrade left {marker_path} in state {state!r} (fallback_used={marker.get('fallback_used', False)!r}); acknowledge the failed upgrade after review before upgrading again: farna-control acknowledge-upgrade-failure")
+    raise UpgradeError(f"Refusing upgrade: the previous upgrade left {marker_path} in state {state!r} (fallback_used={fallback_used!r}); acknowledge the failed upgrade after review before upgrading again: farna-control acknowledge-upgrade-failure")
 
 
 def restore_guidance(
@@ -3180,7 +3216,7 @@ def _read_dump_schema_state(dump_path: Path) -> tuple[set[str], bool]:
             if in_copy:
                 if line == "\\.":
                     in_copy = False
-                    break
+                    continue
                 value = line.strip()
                 if value:
                     revisions.add(value)

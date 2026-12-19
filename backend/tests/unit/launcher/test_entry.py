@@ -27,6 +27,7 @@ import pytest
 import farna.launcher.entry as entry_module
 import farna.launcher.platform as platform_module
 import farna.launcher.secrets_file as secrets_file_module
+import farna.launcher.upgrade as upgrade_module
 import farna.settings as settings_module
 from farna.launcher.entry import BootError, _assert_upgrade_marker_allows_start, default_data_dir, resolve_bin_dir, run_start
 from farna.launcher.env_safety import AmbientEnvironmentError
@@ -586,7 +587,24 @@ def test_degraded_boot_exits_nonzero_with_status_hint(monkeypatch: pytest.Monkey
     assert UNIT_FILENAME == "farna-control.service"
 
 
-def _seed_upgrade_marker(tmp: Path, *, state: str = "intent", record_install_root: bool = True) -> tuple[Path, Path, Path, Path]:
+def _seed_gate_capable_release(version_dir: Path) -> None:
+    """Mark a synthetic release dir as shipping the upgrade-marker gate."""
+    source_root = version_dir / "backend" / "src" / "farna"
+    (source_root / "launcher").mkdir(parents=True, exist_ok=True)
+    (source_root / "cli").mkdir(parents=True, exist_ok=True)
+    capability = upgrade_module.UPGRADE_MARKER_GATE_CAPABILITY
+    (source_root / "launcher" / "upgrade.py").write_text(f'UPGRADE_MARKER_GATE_CAPABILITY = "{capability}"\n', encoding="utf-8")
+    (source_root / "launcher" / "entry.py").write_text("def _assert_upgrade_marker_allows_start(data_dir):\n    return None\n", encoding="utf-8")
+    (source_root / "cli" / "main.py").write_text('COMMANDS = ("acknowledge-upgrade-failure",)\n', encoding="utf-8")
+
+
+def _seed_upgrade_marker(
+    tmp: Path,
+    *,
+    state: str = "intent",
+    record_install_root: bool = True,
+    previous_gated: bool = True,
+) -> tuple[Path, Path, Path, Path]:
     install_root = tmp / "install"
     previous = install_root / "versions" / "1.0.0"
     current_version = install_root / "versions" / "2.0.0"
@@ -595,6 +613,8 @@ def _seed_upgrade_marker(tmp: Path, *, state: str = "intent", record_install_roo
     current_version.mkdir(parents=True)
     (previous / "launcher").write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
     (previous / "launcher").chmod(0o755)
+    if previous_gated:
+        _seed_gate_capable_release(previous)
     current.symlink_to("versions/2.0.0")
     data_dir = tmp / "data"
     data_dir.mkdir()
@@ -603,6 +623,7 @@ def _seed_upgrade_marker(tmp: Path, *, state: str = "intent", record_install_roo
         "previous_version": "1.0.0",
         "target_version": "2.0.0",
         "fallback_used": False,
+        "fallback_boot_consumed": False,
     }
     if record_install_root:
         payload["install_root"] = str(install_root)
@@ -619,6 +640,7 @@ def test_uncommitted_upgrade_marker_falls_back_once_and_refuses_again(tmp_path: 
     payload = json.loads(marker.read_text(encoding="utf-8"))
     assert payload["state"] == "fallback"
     assert payload["fallback_used"] is True
+    assert payload["fallback_boot_consumed"] is False
     with pytest.raises(BootError, match="already ran once"):
         _assert_upgrade_marker_allows_start(data_dir)
 
@@ -665,7 +687,7 @@ def test_fallback_boot_reexecs_the_previous_release_launcher(tmp_path: Path) -> 
     assert payload["fallback_used"] is True
 
 
-def test_fallback_boot_is_allowed_when_running_the_previous_release(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_fallback_boot_is_allowed_once_when_running_the_previous_release(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     install_root, data_dir, marker, previous = _seed_upgrade_marker(tmp_path, state="fallback")
     payload = json.loads(marker.read_text(encoding="utf-8"))
     payload["fallback_used"] = True
@@ -675,7 +697,42 @@ def test_fallback_boot_is_allowed_when_running_the_previous_release(tmp_path: Pa
         "__file__",
         str(previous / "backend" / "src" / "farna" / "launcher" / "entry.py"),
     )
+    # The read-only pre-start check passes and does not consume the one shot.
+    assert _assert_upgrade_marker_allows_start(data_dir, recover=False) is None
+    assert json.loads(marker.read_text(encoding="utf-8"))["fallback_boot_consumed"] is False
+    # The real previous-release start consumes the one shot and is allowed.
     assert _assert_upgrade_marker_allows_start(data_dir) is None
+    assert json.loads(marker.read_text(encoding="utf-8"))["fallback_boot_consumed"] is True
+    assert (install_root / "current").resolve() == (install_root / "versions" / "2.0.0").resolve()
+    # A subsequent start of the previous release is refused until acknowledged.
+    with pytest.raises(BootError, match="already ran once"):
+        _assert_upgrade_marker_allows_start(data_dir)
+    with pytest.raises(BootError, match="already ran once"):
+        _assert_upgrade_marker_allows_start(data_dir, recover=False)
+
+
+def test_fallback_refuses_a_previous_release_without_the_marker_gate(tmp_path: Path) -> None:
+    """An ungated previous release cannot enforce the gate, so fail closed without swapping."""
+    install_root, data_dir, marker, _previous = _seed_upgrade_marker(tmp_path, previous_gated=False)
+    with pytest.raises(BootError, match="predates the upgrade-marker gate"):
+        _assert_upgrade_marker_allows_start(data_dir)
+    with pytest.raises(BootError, match="predates the upgrade-marker gate"):
+        _assert_upgrade_marker_allows_start(data_dir, recover=False)
+    # `current` stays on the target so this release's CLI (and ack command) stays reachable.
+    assert (install_root / "current").resolve() == (install_root / "versions" / "2.0.0").resolve()
+    payload = json.loads(marker.read_text(encoding="utf-8"))
+    assert payload["state"] == "intent"
+    assert payload["fallback_used"] is False
+
+
+def test_upgrade_marker_gate_refuses_committed_with_fallback_used(tmp_path: Path) -> None:
+    install_root, data_dir, marker, _previous = _seed_upgrade_marker(tmp_path)
+    payload = json.loads(marker.read_text(encoding="utf-8"))
+    payload["state"] = "committed"
+    payload["fallback_used"] = True
+    marker.write_text(json.dumps(payload), encoding="utf-8")
+    with pytest.raises(BootError, match="inconsistent"):
+        _assert_upgrade_marker_allows_start(data_dir)
     assert (install_root / "current").resolve() == (install_root / "versions" / "2.0.0").resolve()
 
 

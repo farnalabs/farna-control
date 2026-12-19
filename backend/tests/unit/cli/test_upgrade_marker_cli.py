@@ -18,9 +18,19 @@ from farna.launcher.entry import _assert_upgrade_marker_allows_start
 
 
 def _seed_marker(tmp_path: Path, *, state: str = "intent") -> tuple[Path, Path, Path]:
+    from farna.launcher import upgrade as upgrade_module
+
     install_root = tmp_path / "install"
-    (install_root / "versions" / "1.0.0").mkdir(parents=True)
+    previous = install_root / "versions" / "1.0.0"
+    previous.mkdir(parents=True)
     (install_root / "versions" / "2.0.0").mkdir(parents=True)
+    source_root = previous / "backend" / "src" / "farna"
+    (source_root / "launcher").mkdir(parents=True, exist_ok=True)
+    (source_root / "cli").mkdir(parents=True, exist_ok=True)
+    capability = upgrade_module.UPGRADE_MARKER_GATE_CAPABILITY
+    (source_root / "launcher" / "upgrade.py").write_text(f'UPGRADE_MARKER_GATE_CAPABILITY = "{capability}"\n', encoding="utf-8")
+    (source_root / "launcher" / "entry.py").write_text("def _assert_upgrade_marker_allows_start(data_dir):\n    return None\n", encoding="utf-8")
+    (source_root / "cli" / "main.py").write_text('COMMANDS = ("acknowledge-upgrade-failure",)\n', encoding="utf-8")
     current = install_root / "current"
     current.symlink_to("versions/2.0.0")
     data_dir = tmp_path / "data"

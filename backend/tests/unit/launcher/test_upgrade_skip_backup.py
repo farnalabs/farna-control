@@ -151,11 +151,14 @@ def _write_stopped_stack_snapshot(
     dump_versions: list[str],
     insert_statements: bool = False,
     unterminated_copy: bool = False,
+    preceding_copy: bool = False,
 ) -> Path:
     """A snapshot whose dump carries the database's alembic_version rows."""
     snapshot = root / f"{upgrade_module.SNAPSHOT_PREFIX}{name}"
     snapshot.mkdir()
     lines = ["--", "-- PostgreSQL database dump", "--"]
+    if preceding_copy:
+        lines.extend(["COPY public.accounts (id) FROM stdin;", "1", "\\."])
     if insert_statements:
         lines.extend(f"INSERT INTO public.alembic_version (version_num) VALUES ('{version}');" for version in dump_versions)  # noqa: S608 - test dump fixture
     else:
@@ -201,6 +204,16 @@ class TestStoppedStackSnapshotVerification:
             schema_versions=["head-a"],
             dump_versions=["head-a"],
             insert_statements=True,
+        )
+        assert upgrade_module.verify_existing_snapshot_stopped(tmp_path) == snapshot
+
+    def test_an_unrelated_copy_block_before_alembic_version_is_skipped(self, tmp_path: Path) -> None:
+        snapshot = _write_stopped_stack_snapshot(
+            tmp_path,
+            "preceding-copy",
+            schema_versions=["head-a"],
+            dump_versions=["head-a"],
+            preceding_copy=True,
         )
         assert upgrade_module.verify_existing_snapshot_stopped(tmp_path) == snapshot
 

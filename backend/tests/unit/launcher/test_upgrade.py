@@ -683,6 +683,16 @@ def test_upgrade_guard_refuses_corrupt_and_unacknowledged_markers(tmp_path: Path
             upgrade_module._refuse_upgrade_after_unacknowledged_failure(tmp_path)
 
 
+def test_marker_recovery_predicate_is_single_source_for_committed_fallback() -> None:
+    """Both readers use one predicate; committed+fallback_used is unresolved."""
+    assert upgrade_module._upgrade_marker_recovery_resolved("acknowledged", True)
+    assert upgrade_module._upgrade_marker_recovery_resolved("acknowledged", False)
+    assert upgrade_module._upgrade_marker_recovery_resolved("committed", False)
+    assert not upgrade_module._upgrade_marker_recovery_resolved("committed", True)
+    assert not upgrade_module._upgrade_marker_recovery_resolved("intent", False)
+    assert not upgrade_module._upgrade_marker_recovery_resolved("fallback", True)
+
+
 @pytest.mark.skipif(os.name != "posix", reason="posix symlinks only (TODO(P3) windows seam)")
 def test_perform_upgrade_from_file_flow(upgrade_plant, patched_trust_store):
     """The offline escape hatch: no fetch — manifest+sig read from beside the tarball."""
@@ -1469,6 +1479,29 @@ class TestWritePrivateJson:
             upgrade_module._write_private_json(path, {"bad": object()})
         assert json.loads(path.read_text(encoding="utf-8")) == {"old": True}
         assert list(tmp_path.iterdir()) == [path]
+
+    def test_fsyncs_the_parent_directory_after_the_rename_on_posix(self, tmp_path, monkeypatch):
+        opened: list[tuple[int, str]] = []
+        synced: list[int] = []
+        real_open = os.open
+        real_fsync = os.fsync
+
+        def _tracking_open(path: Any, flags: int, *args: Any, **kwargs: Any) -> int:
+            fd = real_open(path, flags, *args, **kwargs)
+            opened.append((fd, str(path)))
+            return fd
+
+        def _tracking_fsync(fd: int) -> None:
+            synced.append(fd)
+            real_fsync(fd)
+
+        monkeypatch.setattr(upgrade_module.os, "open", _tracking_open)
+        monkeypatch.setattr(upgrade_module.os, "fsync", _tracking_fsync)
+        path = tmp_path / "marker.json"
+        upgrade_module._write_private_json(path, {"state": "intent"})
+        directory_fds = {fd for fd, opened_path in opened if opened_path == str(tmp_path)}
+        assert directory_fds
+        assert directory_fds <= set(synced)
 
 
 class TestHostArch:

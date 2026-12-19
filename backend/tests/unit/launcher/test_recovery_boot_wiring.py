@@ -230,6 +230,7 @@ def test_upgrade_marker_is_written_before_boot_with_the_decision_keys(tmp_path: 
     assert marker["target_version"] == "2.0.0"
     assert marker["pre_upgrade_snapshot"] == str(tmp_path / "snapshot")
     assert marker["install_root"] == str(tmp_path / "install")
+    assert marker["fallback_boot_consumed"] is False
     source = inspect.getsource(upgrade.perform_upgrade)
     assert source.index("write_upgrade_marker(") < source.index("boot_runner(")
     assert m.MARKER_FILENAME == "upgrade.json"
