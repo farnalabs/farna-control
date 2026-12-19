@@ -49,7 +49,7 @@ from dataclasses import dataclass
 from types import MappingProxyType
 from typing import Any, Final
 
-from sqlalchemy import ColumnElement, and_, func, not_, or_, true
+from sqlalchemy import ColumnElement, SQLColumnExpression, and_, func, not_, or_, true
 
 from farna.db.models.account import Account
 from farna.db.models.org_membership import OrgMembership
@@ -103,7 +103,7 @@ class _Attribute:
 
     name: str
     kind: str
-    column: Any
+    column: SQLColumnExpression[Any]
 
     @property
     def operators(self) -> frozenset[str]:
