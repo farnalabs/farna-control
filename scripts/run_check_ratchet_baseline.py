@@ -1543,7 +1543,9 @@ def _merge_parent_sides(repo_root: Path, rev: str) -> tuple[str, str] | None:
     merged the base into itself is the reverse (first parent PR, second base),
     so ancestry against *rev* disambiguates the two. When the base has advanced
     past the parent it contributed, neither parent is a descendant of *rev*;
-    the base-side parent is then the one that is an ancestor of *rev*.
+    the base-side parent is then the one that is an ancestor of *rev*. For a
+    branch-side merge the PR tip is ``HEAD`` itself: a merge commit can carry
+    conflict-resolution or follow-up edits that a first-parent-only diff hides.
     """
     if not _rev_exists(repo_root, _HEAD_SECOND_PARENT):
         return None
@@ -1556,11 +1558,11 @@ def _merge_parent_sides(repo_root: Path, rev: str) -> tuple[str, str] | None:
     if _is_ancestor(repo_root, rev, head_first):
         return head_second, head_first
     if _is_ancestor(repo_root, rev, head_second):
-        return head_first, head_second
+        return "HEAD", head_second
     if _is_ancestor(repo_root, head_first, rev):
         return head_second, head_first
     if _is_ancestor(repo_root, head_second, rev):
-        return head_first, head_second
+        return "HEAD", head_second
     return head_second, head_first
 
 

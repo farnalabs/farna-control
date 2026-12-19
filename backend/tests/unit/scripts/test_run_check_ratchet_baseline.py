@@ -1546,6 +1546,30 @@ def test_eslint_re_snapshot_attributable_when_main_advances_after_the_pr_branch_
     assert "ATTRIBUTED src/a.spec.ts: suppression count 1 -> 2" in proc.stderr
 
 
+def test_eslint_rise_introduced_in_a_branch_side_merge_commit_is_raised(tmp_path):
+    """A branch-side merge commit's own edits belong to the PR side."""
+    repo = _make_all_ratchets_repo(tmp_path)
+    _git(repo, "checkout", "-q", "-b", "feature")
+    _write_file(repo, "feature.txt", "feature work\n")
+    _commit_all(repo, "unrelated feature work")
+    _git(repo, "checkout", "-q", "main")
+    _write_file(repo, ESLINT_SOURCE, "const value = something as any\n")
+    _write_eslint_ratchet(repo, baseline=2, counts={"src/a.spec.ts": 2})
+    _commit_all(repo, "main gains an any and re-snapshots")
+    _git(repo, "checkout", "-q", "feature")
+    _git(repo, "merge", "-q", "--no-ff", "--no-commit", "main")
+    _write_file(repo, ESLINT_SOURCE, "const value = something as any\nconst other = another as any\n")
+    _write_eslint_ratchet(repo, baseline=3, counts={"src/a.spec.ts": 3})
+    _commit_all(repo, "merge main and add another suppression")
+
+    proc = _run_script(repo, "--base", "main")
+
+    assert proc.returncode == 1, proc.stderr
+    assert "[eslint-suppression-baseline]" in proc.stderr
+    assert "RAISED src/a.spec.ts" in proc.stderr
+    assert "this change touches" in proc.stderr
+
+
 def test_eslint_re_snapshot_attributable_when_main_advances_after_the_pull_request_merge_ref(tmp_path):
     """Main advancing past the merge ref's first parent must not flip the parents."""
     repo = _make_all_ratchets_repo(tmp_path)
