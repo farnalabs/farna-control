@@ -884,7 +884,13 @@ class Rehearsal:
             )
         )
 
-    def assert_events_across_reconnect(self, to_token: str, from_events: list[dict[str, Any]]) -> None:
+    def assert_events_across_reconnect(
+        self,
+        to_token: str,
+        from_events: list[dict[str, Any]],
+        *,
+        from_events_read_error: str | None = None,
+    ) -> None:
         started = time.monotonic()
         run_id = self._seeded["inflight_run_id"]
         from_last_seq = max((int(event.get("seq") or 0) for event in from_events), default=0)
@@ -910,17 +916,22 @@ class Rehearsal:
             "to_events_count": len(after_reconnect),
             "to_event_types": [event.get("event_type") for event in after_reconnect],
         }
+        if from_events_read_error is not None:
+            evidence["from_events_read_error"] = from_events_read_error
         if read_error is not None:
             evidence["read_error"] = read_error
+        from_note = ""
+        if from_events_read_error is not None:
+            from_note = f"; previous release events pre-read failed: {from_events_read_error}"
         # The reconnecting client must receive the events emitted between the
         # disconnect and the reconnect from the durable log (FAR-3134).
         ok = read_error is None and len(after_reconnect) >= 1
         if ok:
-            detail = f"FROM events={len(from_events)} (last seq {from_last_seq}), TO replayed {len(after_reconnect)} event(s) after reconnect from cursor {to_client_cursor}."
+            detail = f"FROM events={len(from_events)} (last seq {from_last_seq}){from_note}, TO replayed {len(after_reconnect)} event(s) after reconnect from cursor {to_client_cursor}."
         elif read_error is not None:
-            detail = f"FROM events={len(from_events)} (last seq {from_last_seq}), TO events after reconnect=0. Reading the events endpoint failed: {read_error}"
+            detail = f"FROM events={len(from_events)} (last seq {from_last_seq}){from_note}, TO events after reconnect=0. Reading the events endpoint failed: {read_error}"
         else:
-            detail = f"FROM events={len(from_events)} (last seq {from_last_seq}), TO events after reconnect=0. The durable log returned no events for the run."
+            detail = f"FROM events={len(from_events)} (last seq {from_last_seq}){from_note}, TO events after reconnect=0. The durable log returned no events for the run."
         self._assert(
             AssertionResult(
                 assertion_id="C-events-across-reconnect",
@@ -1326,7 +1337,21 @@ def _execute(rehearsal: Rehearsal) -> None:
     # 2. Seed real state and start the in-flight run.
     rehearsal._seed(rehearsal.from_port)
     from_token = rehearsal.login("from-api-login-events", rehearsal.from_port)
-    from_events = rehearsal.read_run_events("from-events-before-disconnect", rehearsal.from_port, from_token, rehearsal._seeded["inflight_run_id"], 0)
+    # This pre-read only feeds C's evidence/detail: assertion C reads the
+    # candidate at cursor 0 and decides on the candidate's response. A previous
+    # release that predates the durable run-event read (or serves its endpoint
+    # with a bug) is recorded as a visible warning here and must not abort the
+    # whole rehearsal before any assertion runs.
+    from_events: list[dict[str, Any]] = []
+    from_events_read_error: str | None = None
+    try:
+        from_events = rehearsal.read_run_events("from-events-before-disconnect", rehearsal.from_port, from_token, rehearsal._seeded["inflight_run_id"], 0)
+    except (RehearsalError, subprocess.SubprocessError) as exc:
+        from_events_read_error = str(exc)
+        print(
+            f"::warning::previous release events pre-read failed; continuing without it: {_redact(from_events_read_error, rehearsal.evidence.secrets)}",
+            file=sys.stderr,
+        )
 
     # 3. Migrate the database with the product's own runner, FROM still serving.
     rehearsal.snapshot_database()
@@ -1350,7 +1375,7 @@ def _execute(rehearsal: Rehearsal) -> None:
     rehearsal.assert_from_readiness()
     rehearsal.assert_handover(to_token)
     rehearsal.assert_queue_shared(from_token)
-    rehearsal.assert_events_across_reconnect(to_token, from_events)
+    rehearsal.assert_events_across_reconnect(to_token, from_events, from_events_read_error=from_events_read_error)
     rehearsal.assert_seeded_data(from_token, to_token, rehearsal._api_key_value)
 
 
