@@ -249,11 +249,6 @@
       "count": 7
     }
   },
-  "src/__tests__/SettingsTriggersView.spec.ts": {
-    "@typescript-eslint/no-explicit-any": {
-      "count": 83
-    }
-  },
   "src/__tests__/VariantCompareView.spec.ts": {
     "@typescript-eslint/no-explicit-any": {
       "count": 11
