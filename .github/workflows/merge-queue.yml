@@ -762,7 +762,8 @@ jobs:
     # the test-environment setup. Read-only: it can only fail fast, never merge.
     needs: [eligibility-gate, build]
     if: >-
-      needs.build.outputs.should_validate == 'true'
+      needs.build.result == 'success'
+      && needs.build.outputs.should_validate == 'true'
       && needs.build.outputs.revalidation_blocked != 'true'
       && needs.build.outputs.preflight_required == 'true'
       && needs.build.outputs.preflight_selection != ''
@@ -1026,11 +1027,6 @@ jobs:
                 break
               fi
             done
-          fi
-          if [ -f /tmp/train_preflight_decision.json ]; then
-            echo "preflight_decision_present=true" >> "$GITHUB_ENV"
-          else
-            echo "preflight_decision_present=false" >> "$GITHUB_ENV"
           fi
 
       - name: Record the targeted preflight outcome
