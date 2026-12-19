@@ -1364,6 +1364,8 @@ def test_attribution_git_failures_fail_closed(tmp_path):
         mod._merge_base(repo, "does-not-exist-xyz", "HEAD")
     with pytest.raises(mod.RatchetError, match="could not compare"):
         mod._is_ancestor(repo, "does-not-exist-xyz", "HEAD")
+    with pytest.raises(mod.RatchetError, match="could not read the parents"):
+        mod._commit_parents(repo, "does-not-exist-xyz")
 
 
 def test_eslint_raised_baseline_without_file_growth_fails(tmp_path):
@@ -1495,6 +1497,65 @@ def test_eslint_re_snapshot_attributable_when_the_pr_branch_merged_main(tmp_path
 
     assert proc.returncode == 0, proc.stderr
     assert "ATTRIBUTED src/a.spec.ts: suppression count 1 -> 2" in proc.stderr
+
+
+def test_eslint_re_snapshot_attributable_when_the_pr_branch_merged_main_and_ci_uses_the_merge_ref(tmp_path):
+    """A branch that merged main, wrapped in GitHub's pull_request merge ref.
+
+    The merge ref's first parent is main and its second parent is the branch
+    tip, which is itself a merge of main. The merge base collapses onto the base
+    tip, so the fork point must be recovered past the branch-side merge.
+    """
+    repo = _make_all_ratchets_repo(tmp_path)
+    _git(repo, "checkout", "-q", "-b", "feature")
+    _write_eslint_ratchet(repo, baseline=2, counts={"src/a.spec.ts": 2})
+    _commit_all(repo, "re-snapshot main's new any")
+    _git(repo, "checkout", "-q", "main")
+    _write_file(repo, ESLINT_SOURCE, "const value = something as any\n")
+    _commit_all(repo, "main gains an explicit any in a.spec.ts")
+    _git(repo, "checkout", "-q", "feature")
+    _git(repo, "merge", "-q", "--no-ff", "-m", "merge main into feature", "main")
+    _git(repo, "checkout", "-q", "-b", "merge-ref", "main")
+    _git(repo, "merge", "-q", "--no-ff", "-m", "GitHub pull_request merge ref", "feature")
+
+    proc = _run_script(repo, "--base", "HEAD^")
+
+    assert proc.returncode == 0, proc.stderr
+    assert "ATTRIBUTED src/a.spec.ts: suppression count 1 -> 2" in proc.stderr
+
+
+def test_branch_fork_point_walks_past_a_merge_of_the_base(tmp_path):
+    repo = _make_all_ratchets_repo(tmp_path)
+    fork_point = _git(repo, "rev-parse", "HEAD").stdout.strip()
+    _git(repo, "checkout", "-q", "-b", "feature")
+    _write_file(repo, "feature.txt", "feature\n")
+    _commit_all(repo, "feature work")
+    _git(repo, "checkout", "-q", "main")
+    _write_file(repo, "main.txt", "main\n")
+    _commit_all(repo, "main moves on")
+    _git(repo, "checkout", "-q", "feature")
+    _git(repo, "merge", "-q", "--no-ff", "-m", "merge main into feature", "main")
+    feature_tip = _git(repo, "rev-parse", "HEAD").stdout.strip()
+
+    assert mod._branch_fork_point(repo, feature_tip, "main") == fork_point
+
+
+def test_first_branch_parent_falls_back_to_the_first_parent_when_all_are_base_side(tmp_path):
+    repo = _make_all_ratchets_repo(tmp_path)
+    root = _git(repo, "rev-list", "--max-parents=0", "HEAD").stdout.strip()
+    head = _git(repo, "rev-parse", "HEAD").stdout.strip()
+
+    assert mod._first_branch_parent(repo, (root, head), "main") == root
+
+
+def test_branch_fork_point_fails_closed_at_a_root_commit_without_an_ancestor(tmp_path):
+    repo = _make_all_ratchets_repo(tmp_path)
+    root = _git(repo, "rev-list", "--max-parents=0", "HEAD").stdout.strip()
+    _git(repo, "checkout", "-q", "--orphan", "unrelated")
+    _git(repo, "commit", "-q", "-m", "unrelated root")
+
+    with pytest.raises(mod.RatchetError, match="root commit"):
+        mod._branch_fork_point(repo, root, "HEAD")
 
 
 def test_merge_parent_sides_falls_back_to_github_parent_order_when_the_base_is_unrelated(tmp_path):

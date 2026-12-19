@@ -127,13 +127,15 @@ The ESLint suppression baseline (FAR-3184) is a coupled pair: the
 ``frontend/scripts/check-eslint-suppressions.mjs`` that the JS gate caps their
 total against. Raising the constant, or raising any file's count, is a
 loosening - EXCEPT a re-snapshot attributable to base-side (main) changes since
-the merge base: every source file whose count rose must have been changed on
-the base side (between the merge base and the base revision) and must NOT be
-touched by this change's own diff, and a raised BASELINE must be backed by that
-per-file growth (no added headroom above the counted total). Such an attributed
-re-snapshot passes and prints the attributable files and the merge-base
-evidence. A rise in a file this change touched, or a rise with no corresponding
-per-file growth, fails. ``eslint-suppressions.json`` keys are paths relative to
+the fork point: every source file whose count rose must have been changed on
+the base side (between the branch's original fork point and the base revision)
+and must NOT be touched by this change's own diff, and a raised BASELINE must
+be backed by that per-file growth (no added headroom above the counted total).
+Such an attributed re-snapshot passes and prints the attributable files and the
+merge-base evidence. The fork point is recovered by walking the branch-side
+parents of any base merge, so a branch that merged main still compares against
+its original fork rather than collapsing onto the base tip. A rise in a file
+this change touched, or a rise with no corresponding per-file growth, fails. ``eslint-suppressions.json`` keys are paths relative to
 ``frontend/``; they are normalised to repo-relative paths before comparing with
 the git diffs.
 
@@ -1497,6 +1499,42 @@ def _is_ancestor(repo_root: Path, ancestor: str, descendant: str) -> bool:
     return result.returncode == 0
 
 
+def _commit_parents(repo_root: Path, rev: str) -> tuple[str, ...]:
+    """Parent SHAs of *rev*; empty tuple for a root commit."""
+    result = _git(repo_root, "rev-list", "--parents", "-n", "1", _validated_git_arg(rev, "revision"))
+    if result.returncode != 0 or not result.stdout.strip():
+        detail = result.stderr.strip() or "no commit"
+        raise RatchetError(f"could not read the parents of {rev!r}: {detail}")
+    return tuple(result.stdout.strip().split()[1:])
+
+
+def _first_branch_parent(repo_root: Path, parents: tuple[str, ...], base: str) -> str:
+    """The first parent that is not already reachable from the base tip."""
+    for parent in parents:
+        if not _is_ancestor(repo_root, parent, base):
+            return parent
+    return parents[0]
+
+
+def _branch_fork_point(repo_root: Path, branch_tip: str, base: str) -> str:
+    """The commit where the branch originally forked from the base.
+
+    A plain ``merge-base(base, branch)`` collapses onto the base tip once the
+    branch has merged the base into itself (a routine Branch Fixer action),
+    hiding every base-side change between the original fork and that merge.
+    Walk the branch's first-parent lineage instead: at a base merge continue
+    through the branch-side parent, and stop at the first commit already
+    reachable from the base tip - the original fork point.
+    """
+    current = _validated_git_arg(branch_tip, "revision")
+    while not _is_ancestor(repo_root, current, base):
+        parents = _commit_parents(repo_root, current)
+        if not parents:
+            raise RatchetError(f"reached root commit {current[:12]} without finding a fork point from {base!r}")
+        current = _first_branch_parent(repo_root, parents, base) if len(parents) > 1 else parents[0]
+    return current
+
+
 def _merge_parent_sides(repo_root: Path, rev: str) -> tuple[str, str] | None:
     """``(pr_tip, base_tip)`` when HEAD is a merge commit, else ``None``.
 
@@ -1526,16 +1564,20 @@ def _attribution_context(repo_root: Path, rev: str) -> _AttributionContext:
     sides = _merge_parent_sides(repo_root, rev)
     if sides is not None:
         pr_tip, base_tip = sides
-        merge_base = _merge_base(repo_root, base_tip, pr_tip)
-        pr_committed = _diff_name_only(repo_root, merge_base, pr_tip)
+        pr_merge_base = _merge_base(repo_root, base_tip, pr_tip)
     else:
-        merge_base = _merge_base(repo_root, rev, "HEAD")
-        pr_committed = _diff_name_only(repo_root, merge_base, "HEAD")
-    base_changed = _diff_name_only(repo_root, merge_base, rev)
+        pr_tip = "HEAD"
+        pr_merge_base = _merge_base(repo_root, rev, pr_tip)
+    pr_committed = _diff_name_only(repo_root, pr_merge_base, pr_tip)
+    # The original fork point, not the latest merge base: once the branch has
+    # merged the base, merge-base(base, branch) collapses onto the base tip and
+    # would hide every base-side change since the fork.
+    fork_point = _branch_fork_point(repo_root, pr_tip, rev)
+    base_changed = _diff_name_only(repo_root, fork_point, rev)
     # Uncommitted working-tree edits belong to this change, never the base side.
     pr_uncommitted = _diff_name_only(repo_root, "HEAD")
     return _AttributionContext(
-        merge_base=merge_base,
+        merge_base=fork_point,
         pr_touched=frozenset(pr_committed | pr_uncommitted),
         base_changed=frozenset(base_changed),
     )
