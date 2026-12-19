@@ -103,7 +103,7 @@ class _Attribute:
 
     name: str
     kind: str
-    column: ColumnElement[Any]
+    column: Any
 
     @property
     def operators(self) -> frozenset[str]:
