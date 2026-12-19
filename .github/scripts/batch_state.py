@@ -156,7 +156,7 @@ BATCH_KEYS = frozenset(
 #: Additive optional batch fields (FAR-3472). A manifest written before the
 #: authority-transfer/late-event schema existed validates without them and they
 #: are materialised when their transitions run.
-BATCH_OPTIONAL_KEYS = frozenset({"authority_transfer", "late_events"})
+BATCH_OPTIONAL_KEYS = frozenset({"authority_transfer", "late_events", "delivery"})
 AUTHORITY_TRANSFER_KEYS = frozenset({"batch_head", "transferred_at", "sources"})
 TRANSFER_SOURCE_KEYS = frozenset({"number", "head_sha"})
 LATE_EVENT_KEYS = frozenset({"kind", "source", "detail", "observed_at"})
@@ -165,6 +165,44 @@ SOURCE_KEYS = frozenset({"number", "head_sha", "squash_commit", "state"})
 ATTEMPT_KEYS = frozenset({"attempt_key", "head_sha", "outcome"})
 APPROVAL_KEYS = frozenset({"batch_head", "approver"})
 ARTEFACT_KEYS = frozenset({"number", "head_sha", "batch_id", "status", "reason"})
+
+#: Durable post-landing delivery manifest (FAR-3473). The record binds the
+#: validated batch revisions (reviewed + squash commits, repair, validation
+#: run and landing commit) to the source PRs they delivered, independent of the
+#: temporary batch PR.
+DELIVERY_DELIVERED = "delivered"
+DELIVERY_NEWER_WORK_PRESERVED = "newer-work-preserved"
+DELIVERY_SOURCE_STATUSES = frozenset({DELIVERY_DELIVERED, DELIVERY_NEWER_WORK_PRESERVED})
+DELIVERY_KEYS = frozenset(
+    {
+        "batch_pr_number",
+        "source_prs",
+        "reviewed_commits",
+        "squash_commits",
+        "repair_commit",
+        "validation_run",
+        "landing_commit",
+        "reconciled_at",
+        "changelog_labels",
+        "github_issue_references",
+        "linear_ticket_ids",
+    }
+)
+DELIVERY_SOURCE_KEYS = frozenset(
+    {
+        "number",
+        "reviewed_commit",
+        "squash_commit",
+        "delivered_revision",
+        "status",
+    }
+)
+DELIVERY_CHANGELOG_LABEL_RE = re.compile(r"^changelog: [a-z][a-z -]*$")
+DELIVERY_LINEAR_ID_RE = re.compile(r"^FAR-\d+$")
+MAX_VALIDATION_RUN_LENGTH = 256
+MAX_DELIVERY_LABEL_LENGTH = 64
+MAX_DELIVERY_LABELS = 64
+MAX_DELIVERY_REFERENCES = 256
 
 
 class BatchStateError(Exception):
@@ -429,6 +467,110 @@ def _validate_late_event(value: object, field: str) -> dict[str, str]:
     return {"kind": kind, "source": source, "detail": detail, "observed_at": observed_at}
 
 
+def _validate_delivery(
+    value: object,
+    field: str,
+    *,
+    status: str,
+    landing_commit: str | None,
+    sources: Sequence[Mapping[str, Any]],
+    repair_commit: str | None,
+) -> dict[str, Any]:
+    delivery = _require_dict(value, field)
+    _require_exact_keys(delivery, DELIVERY_KEYS, field)
+    if status != BATCH_LANDED or landing_commit is None:
+        raise ManifestInvalidError(f"{field} is only valid on a landed batch with a landing_commit")
+    batch_pr_number = _validate_pr_number(delivery["batch_pr_number"], f"{field}.batch_pr_number")
+    source_prs_raw = delivery["source_prs"]
+    if not isinstance(source_prs_raw, list) or len(source_prs_raw) != len(sources):
+        raise ManifestInvalidError(f"{field}.source_prs must list the batch's {len(sources)} source PR(s)")
+    source_prs: list[dict[str, Any]] = []
+    for index, item in enumerate(source_prs_raw):
+        item_field = f"{field}.source_prs[{index}]"
+        source_pr = _require_dict(item, item_field)
+        _require_exact_keys(source_pr, DELIVERY_SOURCE_KEYS, item_field)
+        number = _validate_pr_number(source_pr["number"], f"{item_field}.number")
+        reviewed = _require_sha(source_pr["reviewed_commit"], f"{item_field}.reviewed_commit")
+        delivered = _require_sha(source_pr["delivered_revision"], f"{item_field}.delivered_revision")
+        squash = _optional_sha(source_pr["squash_commit"], f"{item_field}.squash_commit")
+        source_status = source_pr["status"]
+        if not isinstance(source_status, str) or source_status not in DELIVERY_SOURCE_STATUSES:
+            raise ManifestInvalidError(f"{item_field}.status is not a recognised delivery source status: {source_status!r}")
+        expected = sources[index]
+        if number != expected["number"]:
+            raise ManifestInvalidError(f"{item_field}.number {number} does not match batch source #{expected['number']}")
+        if reviewed != expected["head_sha"] or delivered != expected["head_sha"]:
+            raise ManifestInvalidError(f"{item_field} must bind the reviewed and delivered revision {expected['head_sha']}")
+        if squash != expected["squash_commit"]:
+            raise ManifestInvalidError(f"{item_field}.squash_commit does not match the batch source squash commit")
+        source_prs.append(
+            {
+                "number": number,
+                "reviewed_commit": reviewed,
+                "squash_commit": squash,
+                "delivered_revision": delivered,
+                "status": source_status,
+            }
+        )
+    reviewed_raw = delivery["reviewed_commits"]
+    expected_reviewed = [source["head_sha"] for source in sources]
+    if not isinstance(reviewed_raw, list) or [_require_sha(item, f"{field}.reviewed_commits[{index}]") for index, item in enumerate(reviewed_raw)] != expected_reviewed:
+        raise ManifestInvalidError(f"{field}.reviewed_commits must match the batch source revisions in order")
+    squash_raw = delivery["squash_commits"]
+    expected_squash = [source["squash_commit"] for source in sources]
+    if not isinstance(squash_raw, list) or [_optional_sha(item, f"{field}.squash_commits[{index}]") for index, item in enumerate(squash_raw)] != expected_squash:
+        raise ManifestInvalidError(f"{field}.squash_commits must match the batch source squash commits in order")
+    delivery_repair = _optional_sha(delivery["repair_commit"], f"{field}.repair_commit")
+    if delivery_repair != repair_commit:
+        raise ManifestInvalidError(f"{field}.repair_commit does not match the batch repair commit")
+    validation_run = _require_str(delivery["validation_run"], f"{field}.validation_run", max_length=MAX_VALIDATION_RUN_LENGTH)
+    delivery_landing = _require_sha(delivery["landing_commit"], f"{field}.landing_commit")
+    if delivery_landing != landing_commit:
+        raise ManifestInvalidError(f"{field}.landing_commit does not match the batch landing_commit")
+    _parse_iso_timestamp(delivery["reconciled_at"], f"{field}.reconciled_at")
+    labels_raw = delivery["changelog_labels"]
+    if not isinstance(labels_raw, list) or len(labels_raw) > MAX_DELIVERY_LABELS:
+        raise ManifestInvalidError(f"{field}.changelog_labels must be a list of at most {MAX_DELIVERY_LABELS} labels")
+    labels: list[str] = []
+    for index, item in enumerate(labels_raw):
+        label = _require_str(item, f"{field}.changelog_labels[{index}]", max_length=MAX_DELIVERY_LABEL_LENGTH)
+        if DELIVERY_CHANGELOG_LABEL_RE.fullmatch(label) is None:
+            raise ManifestInvalidError(f"{field}.changelog_labels[{index}] must be a changelog:* label")
+        labels.append(label)
+    if len(set(labels)) != len(labels):
+        raise ManifestInvalidError(f"{field}.changelog_labels contains duplicate labels")
+    issues_raw = delivery["github_issue_references"]
+    if not isinstance(issues_raw, list) or len(issues_raw) > MAX_DELIVERY_REFERENCES:
+        raise ManifestInvalidError(f"{field}.github_issue_references must be a list of at most {MAX_DELIVERY_REFERENCES} issue numbers")
+    issues = [_validate_pr_number(item, f"{field}.github_issue_references[{index}]") for index, item in enumerate(issues_raw)]
+    if len(set(issues)) != len(issues):
+        raise ManifestInvalidError(f"{field}.github_issue_references contains duplicate issue numbers")
+    linear_raw = delivery["linear_ticket_ids"]
+    if not isinstance(linear_raw, list) or len(linear_raw) > MAX_DELIVERY_REFERENCES:
+        raise ManifestInvalidError(f"{field}.linear_ticket_ids must be a list of at most {MAX_DELIVERY_REFERENCES} ticket ids")
+    linear_ids: list[str] = []
+    for index, item in enumerate(linear_raw):
+        identifier = _require_str(item, f"{field}.linear_ticket_ids[{index}]", max_length=64)
+        if DELIVERY_LINEAR_ID_RE.fullmatch(identifier) is None:
+            raise ManifestInvalidError(f"{field}.linear_ticket_ids[{index}] must be a FAR-<number> ticket id")
+        linear_ids.append(identifier)
+    if len(set(linear_ids)) != len(linear_ids):
+        raise ManifestInvalidError(f"{field}.linear_ticket_ids contains duplicate ticket ids")
+    return {
+        "batch_pr_number": batch_pr_number,
+        "source_prs": source_prs,
+        "reviewed_commits": list(expected_reviewed),
+        "squash_commits": list(expected_squash),
+        "repair_commit": delivery_repair,
+        "validation_run": validation_run,
+        "landing_commit": delivery_landing,
+        "reconciled_at": delivery["reconciled_at"],
+        "changelog_labels": labels,
+        "github_issue_references": issues,
+        "linear_ticket_ids": linear_ids,
+    }
+
+
 def _validate_batch(batch_id_key: str, input_value: object) -> dict[str, Any]:
     field = f"batches[{batch_id_key!r}]"
     batch = _require_dict(input_value, field)
@@ -485,6 +627,20 @@ def _validate_batch(batch_id_key: str, input_value: object) -> dict[str, Any]:
     if late_events and authority_transfer is None:
         raise ManifestInvalidError(f"{field}.late_events require a recorded authority_transfer")
 
+    delivery_raw = batch.get("delivery")
+    delivery = (
+        None
+        if delivery_raw is None
+        else _validate_delivery(
+            delivery_raw,
+            f"{field}.delivery",
+            status=status,
+            landing_commit=landing_commit,
+            sources=sources,
+            repair_commit=repair_commit,
+        )
+    )
+
     source_states = {source["state"] for source in sources}
     if status == BATCH_LANDED:
         if landing_commit is None:
@@ -518,6 +674,7 @@ def _validate_batch(batch_id_key: str, input_value: object) -> dict[str, Any]:
         "reason": reason,
         "authority_transfer": authority_transfer,
         "late_events": late_events,
+        "delivery": delivery,
     }
 
 
@@ -1131,6 +1288,36 @@ def record_landing(
 ) -> dict[str, Any]:
     """Record the final landing commit, mark every source landed, never land twice."""
     return _apply_transition(state, lambda working: _record_landing_impl(working, batch_id, landing_commit, approver))
+
+
+def _delivery_without_timestamp(delivery: Mapping[str, Any]) -> dict[str, Any]:
+    return {key: value for key, value in delivery.items() if key != "reconciled_at"}
+
+
+def _record_delivery_impl(working: dict[str, Any], batch_id: str, delivery: Mapping[str, Any]) -> dict[str, Any]:
+    batch = _get_batch(working, batch_id)
+    if batch["status"] != BATCH_LANDED or batch["landing_commit"] is None:
+        raise BatchStateError(f"cannot record a delivery manifest for batch {batch_id!r} before it has landed")
+    validated = _validate_delivery(
+        dict(delivery),
+        f"batches[{batch_id!r}].delivery",
+        status=batch["status"],
+        landing_commit=batch["landing_commit"],
+        sources=batch["sources"],
+        repair_commit=batch["repair_commit"],
+    )
+    existing = batch.get("delivery")
+    if existing is not None:
+        if _delivery_without_timestamp(existing) == _delivery_without_timestamp(validated):
+            return {"changed": False, "batch_id": batch_id, "delivery": existing, "recorded": True}
+        raise BatchStateError(f"batch {batch_id!r} already carries a different durable delivery manifest; refusing to rewrite it")
+    batch["delivery"] = validated
+    return {"changed": True, "batch_id": batch_id, "delivery": validated, "recorded": True}
+
+
+def record_delivery(state: dict[str, Any], batch_id: str, delivery: Mapping[str, Any]) -> dict[str, Any]:
+    """Store the immutable durable delivery manifest for a landed batch (idempotent)."""
+    return _apply_transition(state, lambda working: _record_delivery_impl(working, batch_id, delivery))
 
 
 def _mark_parked_impl(working: dict[str, Any], batch_id: str, reason: str) -> dict[str, Any]:

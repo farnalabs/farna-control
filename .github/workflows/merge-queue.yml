@@ -45,13 +45,25 @@ name: "Merge: Queue"
 # the queue. When more approved PRs are waiting, the run chains the next batch
 # immediately (back to back).
 #
-# --- PR conventions consumed by this workflow ---
-# 1. Linear tickets: include FAR-<number> in the PR title to auto-close on merge.
-# 2. GitHub issues: include a closing keyword (Closes #N, Fixes #N, Resolves #N)
-#    in the PR title OR body to auto-close on merge. Keywords are case-insensitive
-#    and may be followed by a colon (e.g. "Closes: #123"). The [partial] marker
-#    in the title suppresses auto-close; a comment is posted instead.
-# 3. Partial sweeps: add [partial] to the PR title to comment instead of close.
+# --- Delivery conventions consumed by this workflow (FAR-3473) ---
+# 1. The reviewed SOURCE PRs, recorded in the durable batch manifest, are the
+#    delivery authority - never the temporary batch PR title/branch. After a
+#    batch lands, .github/scripts/batch_reconcile.py verifies the landed tree
+#    equals the validated batch, stores the durable delivery manifest, closes
+#    each unchanged source PR with the `landed-via-batch` label and a comment
+#    linking the batch PR, landing commit and validation run, and leaves a
+#    source PR with newer commits open (marking only the reviewed revision).
+# 2. Linear tickets: include FAR-<number> in a source PR title to close it when
+#    that reviewed revision lands. The [partial] marker in the source PR title
+#    comments instead of closing and leaves the ticket open.
+# 3. GitHub issues: include a closing keyword (Closes #N, Fixes #N, Resolves #N)
+#    in a source PR title OR body. Keywords are case-insensitive and may be
+#    followed by a colon (e.g. "Closes: #123"). The [partial] marker in the
+#    source PR title suppresses auto-close; a comment is posted instead. The
+#    batch PR itself carries no closing keywords and is never consulted.
+# 4. Reconciliation is idempotent and crash-recoverable: it runs in the
+#    eligibility gate (to resume a landing whose bookkeeping was interrupted)
+#    and in the merge job after the protected promotion.
 
 on:
   schedule:
@@ -181,8 +193,12 @@ jobs:
     runs-on: ubicloud-standard-2
     timeout-minutes: 5
     permissions:
-      contents: read
-      pull-requests: read
+      # FAR-3473: the eligibility gate also runs the idempotent landed-batch
+      # reconciliation (state branch write, source PR close/label/comment,
+      # GitHub issue close and Linear ticket closure).
+      contents: write
+      pull-requests: write
+      issues: write
       checks: read
       # ``statusCheckRollup`` also carries legacy commit StatusContext entries;
       # reading them under the restricted GITHUB_TOKEN needs statuses: read, else
@@ -195,6 +211,8 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: main
+          fetch-depth: 0
           persist-credentials: false
       # FAR-3470: read the durable batch manifest so reserved sources, landed
       # revisions and batch-artefact PRs cannot launch a train.
@@ -206,6 +224,39 @@ jobs:
             --state /tmp/batch_state.json \
             --ref-file /tmp/batch_state.ref \
             --repo-root .
+      # FAR-3473: reconcile active/uncertain/landed batches before deciding
+      # eligibility, so a tick with no eligible open PR still resumes a crashed
+      # merge/bookkeeping window. Malformed or uncertain state fails closed.
+      - name: Reconcile the durable batch state before eligibility
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 .github/scripts/batch_state.py reconcile \
+            --state /tmp/batch_state.json \
+            --ref-file /tmp/batch_state.ref \
+            --repo-root . \
+            --remote origin \
+            --branch merge-train-state \
+            --main-ref origin/main
+      # FAR-3473: verify landed trees and converge durable delivery records from
+      # any interrupted post-merge bookkeeping. Idempotent and crash-safe.
+      - name: Reconcile landed batch deliveries
+        env:
+          GH_TOKEN: ${{ github.token }}
+          LINEAR_API_KEY: ${{ secrets.LINEAR_API_KEY }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 .github/scripts/batch_reconcile.py reconcile \
+            --state /tmp/batch_state.json \
+            --ref-file /tmp/batch_state.ref \
+            --repo-root . \
+            --remote origin \
+            --branch merge-train-state \
+            --repo "${{ github.repository }}" \
+            --report-file /tmp/batch_delivery_report.json
       - name: Decide whether any open PR is eligible for the merge train
         id: check
         env:
@@ -2155,6 +2206,35 @@ jobs:
             echo "::warning::Merged PR(s) ($MERGED_PRS) landed without a verified tree outcome; leaving batch $MERGE_BATCH_ID reserved for reconciliation (fail closed)."
           fi
 
+      # FAR-3473: close unchanged source PRs, reconcile GitHub closing keywords
+      # and partial-aware Linear tickets from the reviewed source PRs, verify
+      # the landed tree equals the validated batch and store the durable
+      # delivery manifest. Idempotent; a failure leaves the durable landing in
+      # place for the eligibility-gate reconciler to finish without a merge.
+      - name: Reconcile the landed batch delivery
+        id: batch_reconcile
+        if: >-
+          always() && needs.build.result == 'success' && needs.validate.result == 'success'
+          && steps.ghmerge.outputs.gh_merged_pr_nums != ''
+          && steps.toctou.outputs.aborted != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          LINEAR_API_KEY: ${{ secrets.LINEAR_API_KEY }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 .github/scripts/batch_reconcile.py reconcile \
+            --state /tmp/batch_state.json \
+            --ref-file /tmp/batch_state.ref \
+            --repo-root . \
+            --remote origin \
+            --branch merge-train-state \
+            --batch-id "$MERGE_BATCH_ID" \
+            --validation-run "run-${{ github.run_id }}-attempt-${{ github.run_attempt }}" \
+            --repo "${{ github.repository }}" \
+            --report-file /tmp/batch_delivery_report.json \
+            --github-output "$GITHUB_OUTPUT"
+
       # FAR-3471: clean up the temporary batch PR and branch. Idempotent on a
       # landed or confirmed-aborted batch; unknown/active/partial state fails
       # closed without deleting anything. No merge happens here (FAR-3472 owns
@@ -2179,168 +2259,8 @@ jobs:
             --repo "${{ github.repository }}" \
             --github-output "$GITHUB_OUTPUT"
 
-      - name: Close Linear tickets for merged PRs
-        if: success() && needs.build.result == 'success' && needs.validate.result == 'success' && steps.toctou.outputs.aborted != 'true'
-        env:
-          LINEAR_API_KEY: ${{ secrets.LINEAR_API_KEY }}
-          GH_TOKEN: ${{ github.token }}
-          GH_MERGED_PRS: ${{ steps.ghmerge.outputs.gh_merged_pr_nums }}
-          REPO: ${{ github.repository }}
-        shell: bash
-        run: |
-          RUN_STARTED_AT=$(gh run view "${{ github.run_id }}" --repo "$REPO" --json createdAt --jq '.createdAt' 2>/dev/null || echo "")
-          gh pr list --repo "$REPO" --state merged --limit 20 --json number,title,mergedAt 2>/dev/null \
-            | jq -r --arg start "$RUN_STARTED_AT" \
-                '.[] | select(.mergedAt != null) | select($start == "" or .mergedAt >= $start) | .number' \
-            > /tmp/close_sweep_nums.txt || true
-          : > /tmp/close_candidates.txt
-          for NUM in $GH_MERGED_PRS; do echo "$NUM" >> /tmp/close_candidates.txt; done
-          cat /tmp/close_sweep_nums.txt >> /tmp/close_candidates.txt
-          sort -u /tmp/close_candidates.txt -o /tmp/close_candidates.txt
-          CANDIDATES=$(tr '\n' ' ' < /tmp/close_candidates.txt | xargs)
-          [ -z "$CANDIDATES" ] && { echo "No PRs merged this train - nothing to close."; exit 0; }
-          echo "Candidate PRs for Linear close: $CANDIDATES"
-          if [ -z "$LINEAR_API_KEY" ]; then
-            echo "::warning::LINEAR_API_KEY not configured - skipping Linear ticket close (fail-open)."
-            exit 0
-          fi
-          TEAM_ID=$(curl -sS --max-time 30 -X POST https://api.linear.app/graphql \
-            -H "Authorization: $LINEAR_API_KEY" -H "$LINEAR_CONTENT_TYPE" \
-            -d '{"query":"{ teams(first: 50) { nodes { id key } } }"}' \
-            | jq -r '.data.teams.nodes[] | select(.key == "FAR") | .id' 2>/dev/null || echo "")
-          if [ -z "$TEAM_ID" ]; then
-            echo "::warning::Could not resolve FAR team id - skipping Linear ticket close (fail-open)."
-            exit 0
-          fi
-          DONE_STATE_ID=$(curl -sS --max-time 30 -X POST https://api.linear.app/graphql \
-            -H "Authorization: $LINEAR_API_KEY" -H "$LINEAR_CONTENT_TYPE" \
-            -d "{\"query\":\"query(\$teamId: String!) { team(id: \$teamId) { states { nodes { id name } } } }\",\"variables\":{\"teamId\":\"$TEAM_ID\"}}" \
-            | jq -r '.data.team.states.nodes[] | select(.name == "Done") | .id' 2>/dev/null || echo "")
-          if [ -z "$DONE_STATE_ID" ]; then
-            echo "::warning::Could not resolve FAR 'Done' workflow state - skipping Linear ticket close (fail-open)."
-            exit 0
-          fi
-          for NUM in $CANDIDATES; do
-            TITLE=$(gh pr view "$NUM" --json title --jq '.title' 2>/dev/null || echo "")
-            TICKETS=$(echo "$TITLE" | grep -oP 'FAR-\d+' | sort -u || true)
-            if [ -z "$TICKETS" ]; then
-              echo "PR #$NUM has no FAR-xxx ticket in title - skipping Linear close"
-              continue
-            fi
-            PARTIAL=$(grep -qi '\[partial\]' <<< "$TITLE" && echo "yes" || echo "no")
-            for TICKET in $TICKETS; do
-              if [ "$PARTIAL" = "yes" ]; then
-                echo "PR #$NUM title carries [partial] - commenting on $TICKET instead of closing"
-              else
-                echo "Closing Linear ticket $TICKET for PR #$NUM"
-              fi
-              ISSUE_ID=$(curl -sS --max-time 30 -X POST https://api.linear.app/graphql \
-                -H "Authorization: $LINEAR_API_KEY" -H "$LINEAR_CONTENT_TYPE" \
-                -d "{\"query\":\"query(\$identifier: String!) { issue(id: \$identifier) { id identifier state { name } } }\",\"variables\":{\"identifier\":\"$TICKET\"}}" \
-                | jq -r '.data.issue.id // empty' 2>/dev/null || echo "")
-              if [ -z "$ISSUE_ID" ]; then
-                echo "::warning::Ticket $TICKET not found in Linear - skipping"
-                continue
-              fi
-              if [ "$PARTIAL" = "yes" ]; then
-                COMMENT_BODY=$(printf 'PR #%s merged (partial slice): "%s". Ticket left open - close it manually when the sweep completes.' "$NUM" "$TITLE")
-                COMMENT_PAYLOAD=$(jq -n \
-                  --arg q 'mutation($input: CommentCreateInput!) { commentCreate(input: $input) { success comment { id } } }' \
-                  --arg id "$ISSUE_ID" --arg body "$COMMENT_BODY" \
-                  '{query: $q, variables: { input: { issueId: $id, body: $body } } }' \
-                  2>/dev/null || echo "")
-                COMMENT_OK=$(curl -sS --max-time 30 -X POST https://api.linear.app/graphql \
-                  -H "Authorization: $LINEAR_API_KEY" -H "$LINEAR_CONTENT_TYPE" \
-                  -d "$COMMENT_PAYLOAD" \
-                  | jq -r '.data.commentCreate.success' 2>/dev/null || echo "")
-                if [ "$COMMENT_OK" = "true" ]; then
-                  echo "  $TICKET <- partial-slice comment posted (ticket left open)"
-                else
-                  echo "::warning::Failed to comment on $TICKET for PR #$NUM (fail-open)"
-                fi
-                continue
-              fi
-              RESULT=$(curl -sS --max-time 30 -X POST https://api.linear.app/graphql \
-                -H "Authorization: $LINEAR_API_KEY" -H "$LINEAR_CONTENT_TYPE" \
-                -d "{\"query\":\"mutation(\$id: String!, \$stateId: String!) { issueUpdate(id: \$id, input: { stateId: \$stateId }) { issue { id state { name } } } }\",\"variables\":{\"id\":\"$ISSUE_ID\",\"stateId\":\"$DONE_STATE_ID\"}}" \
-                | jq -r '.data.issueUpdate.issue.state.name' 2>/dev/null || echo "")
-              if [ -n "$RESULT" ]; then
-                echo "  $TICKET -> $RESULT"
-              else
-                echo "::warning::Failed to close $TICKET (fail-open)"
-              fi
-            done
-          done
-
-      - name: Close GitHub issues referenced by merged PRs
-        if: success() && needs.build.result == 'success' && needs.validate.result == 'success' && steps.toctou.outputs.aborted != 'true'
-        env:
-          GH_TOKEN: ${{ github.token }}
-          GH_MERGED_PRS: ${{ steps.ghmerge.outputs.gh_merged_pr_nums }}
-          REPO: ${{ github.repository }}
-        shell: bash
-        run: |
-          RUN_STARTED_AT=$(gh run view "${{ github.run_id }}" --repo "$REPO" --json createdAt --jq '.createdAt' 2>/dev/null || echo "")
-          gh pr list --repo "$REPO" --state merged --limit 20 --json number,title,mergedAt 2>/dev/null \
-            | jq -r --arg start "$RUN_STARTED_AT" \
-                '.[] | select(.mergedAt != null) | select($start == "" or .mergedAt >= $start) | .number' \
-            > /tmp/gh_close_sweep_nums.txt || true
-          : > /tmp/gh_close_candidates.txt
-          for NUM in $GH_MERGED_PRS; do echo "$NUM" >> /tmp/gh_close_candidates.txt; done
-          cat /tmp/gh_close_sweep_nums.txt >> /tmp/gh_close_candidates.txt
-          sort -u /tmp/gh_close_candidates.txt -o /tmp/gh_close_candidates.txt
-          CANDIDATES=$(tr '\n' ' ' < /tmp/gh_close_candidates.txt | xargs)
-          [ -z "$CANDIDATES" ] && { echo "No PRs merged this train - nothing to close for GitHub issues."; exit 0; }
-          CLOSING_REGEX='(^|[[:space:]]+)(fixes|closes|resolves):?[[:space:]]+#[0-9]+(([[:space:]]*,[[:space:]]*|[[:space:]]+and[[:space:]]+)#[0-9]+)*'
-          for NUM in $CANDIDATES; do
-            TITLE=$(gh pr view "$NUM" --json title --jq '.title' 2>/dev/null || echo "")
-            BODY=$(gh pr view "$NUM" --json body --jq '.body // ""' 2>/dev/null || echo "")
-            PARTIAL=$(grep -qi '\[partial\]' <<< "$TITLE" && echo "yes" || echo "no")
-            ISSUES=$(echo "$TITLE"$'\n'"$BODY" \
-              | awk '
-                  {
-                    stripped = $0
-                    sub(/^[[:space:]]*/, "", stripped)
-                    if (in_fence) {
-                      if (stripped ~ ("^" fence_char fence_char fence_char)) in_fence = 0
-                      next
-                    }
-                    if (stripped ~ /^```/ || stripped ~ /^~~~/ ) { fence_char = substr(stripped, 1, 1); in_fence = 1; next }
-                    print
-                  }' \
-              | grep -ioE "$CLOSING_REGEX" \
-              | grep -oE '#[0-9]+' \
-              | sed 's/^#//' \
-              | sort -un || true)
-            if [ -z "$ISSUES" ]; then
-              echo "PR #$NUM has no closing-keyword issue references - skipping"
-              continue
-            fi
-            for ISSUE_NUM in $ISSUES; do
-              if [ "$PARTIAL" = "yes" ]; then
-                ISSUE_STATE=$(gh issue view "$ISSUE_NUM" --json state --jq '.state' 2>/dev/null || echo "")
-                if [ "$ISSUE_STATE" = "CLOSED" ]; then echo "Issue #$ISSUE_NUM already closed - skipping comment"; continue; fi
-                if [ -z "$ISSUE_STATE" ]; then echo "::warning::Could not fetch state for issue #$ISSUE_NUM - skipping comment (fail-open)"; continue; fi
-                if ! gh issue comment "$ISSUE_NUM" --body "PR #$NUM merged (partial slice): \"$TITLE\". Issue left open - close it manually when the sweep completes." > /dev/null 2>&1; then
-                  echo "::warning::Failed to comment on issue #$ISSUE_NUM (fail-open)"
-                fi
-                continue
-              fi
-              ISSUE_STATE=$(gh issue view "$ISSUE_NUM" --json state --jq '.state' 2>/dev/null || echo "")
-              if [ "$ISSUE_STATE" = "CLOSED" ]; then echo "Issue #$ISSUE_NUM already closed - skipping"; continue; fi
-              if [ -z "$ISSUE_STATE" ]; then echo "::warning::Could not fetch state for issue #$ISSUE_NUM - skipping (fail-open)"; continue; fi
-              RUN_URL="${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
-              if ! gh issue comment "$ISSUE_NUM" --body "Auto-closed by the merge train: PR #$NUM merged and referenced this issue. See run $RUN_URL." > /dev/null 2>&1; then
-                echo "::warning::closure comment failed for issue #$ISSUE_NUM - closing without audit-trail comment."
-              fi
-              if gh issue close "$ISSUE_NUM" > /dev/null 2>&1; then
-                echo "  issue #$ISSUE_NUM -> CLOSED"
-              else
-                echo "::warning::Failed to close issue #$ISSUE_NUM (fail-open)"
-              fi
-            done
-          done
-
+      # FAR-3473: retained issue/ticket closure is reconciled from the reviewed
+      # SOURCE PRs inside batch_reconcile.py above - never from merged PR titles.
       - name: Find and retarget stacked PRs (FAR-917)
         id: stacked_pr_guard
         if: success()
@@ -2348,8 +2268,11 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         shell: bash
         run: |
+          # FAR-3473: source PRs landed via a batch are closed (not merged) with
+          # the landed-via-batch label, so the branch/stack consumer treats both
+          # merged PRs and batch-delivered source PRs as landed.
           if gh api "repos/${{ github.repository }}/pulls?state=closed&per_page=100&sort=updated&direction=desc" --paginate \
-               --jq '.[] | select(.merged_at != null) | select(.head.repo.id == .base.repo.id) | .head.ref' \
+               --jq '.[] | select((.merged_at != null) or ((((.labels // []) | map(.name)) | index("landed-via-batch")) != null)) | select(.head.repo.id == .base.repo.id) | .head.ref' \
                2>/tmp/branches_to_delete.err | sort -u > /tmp/branches_to_delete.txt; then
             :
           else
@@ -2384,7 +2307,9 @@ jobs:
             echo "::warning::FAR-917: the stacked-PR guard could not enumerate merged branches -- skipping the branch sweep this tick (fail safe)."
             exit 0
           fi
-          gh api "repos/${{ github.repository }}/pulls?state=closed&per_page=100&sort=updated&direction=desc" --paginate --jq '.[] | select(.merged_at != null) | select(.head.repo.id == .base.repo.id) | .head.ref' 2>/dev/null | sort -u > /tmp/merged_heads.txt || true
+          # FAR-3473: include source PRs delivered via a batch (closed with the
+          # landed-via-batch label; never merged individually).
+          gh api "repos/${{ github.repository }}/pulls?state=closed&per_page=100&sort=updated&direction=desc" --paginate --jq '.[] | select((.merged_at != null) or ((((.labels // []) | map(.name)) | index("landed-via-batch")) != null)) | select(.head.repo.id == .base.repo.id) | .head.ref' 2>/dev/null | sort -u > /tmp/merged_heads.txt || true
           gh api "repos/${{ github.repository }}/branches" --paginate --jq '.[].name' 2>/dev/null | sort -u > /tmp/remote_branches.txt || true
           gh api "repos/${{ github.repository }}/pulls?state=open&per_page=100" --paginate --jq '.[].head.ref' 2>/dev/null | sort -u > /tmp/open_heads.txt || true
           echo "$PROTECTED_BRANCHES" | tr ' ' '\n' | sort -u > /tmp/protected_bases.txt 2>/dev/null || true
