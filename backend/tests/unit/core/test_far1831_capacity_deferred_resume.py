@@ -133,6 +133,44 @@ class TestRunExecutorCapacityDeferred:
         defer.assert_awaited_once()
         assert defer.await_args.kwargs["claim_token"] == "tok-7"
 
+    async def test_seam_raised_capacity_error_is_deferred(self) -> None:
+        """FAR-3302: the dispatch seam's capacity refusal is the SAME class as the
+        executor's, so the resume handler recognises it and defers the run."""
+        from farna.core.pipeline_engine import node_inflight
+
+        seam_refusal = node_inflight.SandboxCapacityExceededError("Runner dispatch denied: org at capacity")
+        assert isinstance(seam_refusal, SandboxCapacityExceededError)
+
+        async def _raise_seam_capacity() -> None:
+            raise seam_refusal
+
+        engine = MagicMock()
+        with (
+            patch.object(
+                pe,
+                "get_settings",
+                return_value=MagicMock(saq_setup_grace_seconds=0.05, saq_node_default_timeout_seconds=1200),
+            ),
+            patch.object(pe, "heartbeat_loop", new_callable=AsyncMock),
+            patch.object(pe, "fail_run_terminal", new_callable=AsyncMock) as fail,
+            patch.object(pe, "defer_capacity_denied_run_to_awaiting_human", new_callable=AsyncMock, return_value=True) as defer,
+        ):
+            result = await pe.run_executor_with_watchdog(  # type: ignore[arg-type]
+                engine,
+                run_id=str(uuid.uuid4()),
+                org_id=str(ORG),
+                executor=MagicMock(),
+                job=None,
+                claim_token="tok-seam",
+                hitl_decision_resume=True,
+                execute_fn=_raise_seam_capacity,
+            )
+
+        assert result == {"status": "capacity_deferred"}
+        fail.assert_not_awaited()
+        defer.assert_awaited_once()
+        assert defer.await_args.kwargs["claim_token"] == "tok-seam"
+
     async def test_non_hitl_resume_capacity_error_terminal_fails(self) -> None:
         """FAR-1831 M2: a NON-HITL resume (node recovery / FAR-1728 guardrail
         override) carries no committed HITL decision, so parking it in
