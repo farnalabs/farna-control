@@ -43,6 +43,8 @@ def test_hub_dispatch_class_and_structured_flag_match_capability_source(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     from farna.core import model_backend_hub as hub_module
+    from farna.model_backends import module as module_backend_module
+    from farna.model_backends import opencode as opencode_backend_module
 
     built_non_openai: list[tuple[str, str]] = []
 
@@ -66,14 +68,11 @@ def test_hub_dispatch_class_and_structured_flag_match_capability_source(
         return _factory
 
     monkeypatch.setattr(hub_module, "_backend_class", _fake_backend_class)
-    monkeypatch.setattr(
-        "farna.model_backends.module.OpenAICompatibleBackend",
-        _FakeOpenAICompatibleBackend,
-    )
-    monkeypatch.setattr(
-        "farna.model_backends.opencode.OpenCodeBackend",
-        _FakeOpenCodeBackend,
-    )
+    # Both modules are already imported above, so replacing the base class here
+    # cannot become the permanent base of OpenCodeBackend (import-order pollution
+    # that breaks other model_backends test modules in the same process).
+    monkeypatch.setattr(module_backend_module, "OpenAICompatibleBackend", _FakeOpenAICompatibleBackend)
+    monkeypatch.setattr(opencode_backend_module, "OpenCodeBackend", _FakeOpenCodeBackend)
 
     creds = {
         "api_key": "test-key",
