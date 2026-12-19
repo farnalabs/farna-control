@@ -304,3 +304,13 @@ def test_raw_sql_default_expression_stops_before_column_constraint() -> None:
         "ALTER TABLE existing_table ADD COLUMN other TEXT DEFAULT 'literal'::text REFERENCES other_table (id);",
     ]
     assert not gate.classify_raw_sql(statements)
+
+
+def test_raw_sql_default_null_and_quoted_constraint_words_are_allowed() -> None:
+    statements = [
+        "ALTER TABLE existing_table ADD COLUMN nullable TEXT DEFAULT NULL;",
+        "ALTER TABLE existing_table ADD COLUMN cast_null TEXT DEFAULT NULL::text;",
+        "ALTER TABLE existing_table ADD COLUMN quoted_null TEXT DEFAULT 'NULL';",
+        "ALTER TABLE existing_table ADD COLUMN quoted_unique TEXT DEFAULT 'UNIQUE';",
+    ]
+    assert not gate.classify_raw_sql(statements)
