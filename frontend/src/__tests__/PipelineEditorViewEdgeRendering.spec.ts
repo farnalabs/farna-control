@@ -38,7 +38,7 @@ const graph = vi.hoisted(() => {
         hitl_review_config: {
           label: 'Gate',
           human_only: true,
-          eval_condition: { eval_name: 'quality' },
+          check_condition: { check_name: 'quality' },
         },
       }),
       edge('llm', 'a', 'c', { edge_type: 'llm', routing_label: 'retry' }),
@@ -151,7 +151,7 @@ describe('PipelineEditorView — canvas edge rendering with the real Vue Flow (F
     const { root } = await mountCanvas()
 
     await vi.waitFor(() => expect(badgeTexts(root, 'gate')).toHaveLength(3), { timeout: 5000 })
-    expect(badgeTexts(root, 'gate')).toEqual(['HITL', '· human-only', 'eval gate · quality'])
+    expect(badgeTexts(root, 'gate')).toEqual(['HITL', '· human-only', 'check gate · quality'])
     expect(badgeTexts(root, 'llm')).toEqual(['LLM: retry'])
     expect(badgeTexts(root, 'loop')).toEqual(['Loop (3)'])
     expect(badgeTexts(root, 'plain')).toHaveLength(0)

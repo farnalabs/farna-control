@@ -1028,6 +1028,11 @@ jobs:
               fi
             done
           fi
+          if [ -f /tmp/train_preflight_decision.json ]; then
+            echo "preflight_decision_present=true" >> "$GITHUB_ENV"
+          else
+            echo "preflight_decision_present=false" >> "$GITHUB_ENV"
+          fi
 
       - name: Record the targeted preflight outcome
         # Best-effort durable record of the preflight diagnostic outcome, keyed

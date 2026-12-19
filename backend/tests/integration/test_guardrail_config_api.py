@@ -1,7 +1,7 @@
 """Integration tests for the guardrail config-as-code REST API (FAR-219 T3).
 
 Real Postgres (testcontainers) + real migrations + real FastAPI routes. Covers
-the propose → apply lifecycle (rows become ``eval_type='guardrail'`` bound to
+the propose → apply lifecycle (rows become ``check_type='guardrail'`` bound to
 the org's pipelines), apply-with-no-proposal 409, reject clearing the
 proposal, drift detection after a live row is mutated, RLS cross-org
 isolation, and the permission gate (viewer cannot propose/apply).
@@ -140,7 +140,7 @@ async def _seed_pipeline(db_engine: AsyncEngine, org_id: uuid.UUID, user_id: uui
 async def _count_guardrail_rows(db_engine: AsyncEngine, org_id: uuid.UUID) -> int:
     async with db_engine.connect() as conn:
         row = await conn.execute(
-            text("SELECT count(*) FROM evals WHERE organisation_id = :oid AND eval_type = 'guardrail' AND deleted_at IS NULL"),
+            text("SELECT count(*) FROM checks WHERE organisation_id = :oid AND check_type = 'guardrail' AND deleted_at IS NULL"),
             {"oid": str(org_id)},
         )
         return int(row.scalar_one())
@@ -150,7 +150,7 @@ async def _guardrail_row_names(db_engine: AsyncEngine, org_id: uuid.UUID) -> lis
     async with db_engine.connect() as conn:
         rows = await conn.execute(
             text(
-                "SELECT name FROM evals WHERE organisation_id = :oid AND eval_type = 'guardrail' AND deleted_at IS NULL ORDER BY name",
+                "SELECT name FROM checks WHERE organisation_id = :oid AND check_type = 'guardrail' AND deleted_at IS NULL ORDER BY name",
             ),
             {"oid": str(org_id)},
         )
@@ -298,7 +298,7 @@ async def test_propose_then_apply_creates_guardrail_rows(
     async with db_engine.connect() as conn:
         rows = await conn.execute(
             text(
-                "SELECT pipeline_id, eval_type, config_json FROM evals WHERE organisation_id = :oid AND name = 'no-aws-keys'",
+                "SELECT pipeline_id, check_type, config_json FROM checks WHERE organisation_id = :oid AND name = 'no-aws-keys'",
             ),
             {"oid": str(org_a)},
         )
@@ -444,7 +444,7 @@ async def test_drift_reported_after_row_mutation(
     async with db_engine.connect() as conn, conn.begin():
         await conn.execute(
             text(
-                "UPDATE evals SET config_json = jsonb_set(config_json::jsonb, '{pattern}', '\"SK-[0-9A-Za-z]{32}\"'::jsonb) WHERE organisation_id = :oid AND name = 'no-aws-keys'",
+                "UPDATE checks SET config_json = jsonb_set(config_json::jsonb, '{pattern}', '\"SK-[0-9A-Za-z]{32}\"'::jsonb) WHERE organisation_id = :oid AND name = 'no-aws-keys'",
             ),
             {"oid": str(org_a)},
         )
@@ -473,7 +473,7 @@ async def test_drift_poll_preserves_pending_proposal(
     async with db_engine.connect() as conn, conn.begin():
         await conn.execute(
             text(
-                "UPDATE evals SET config_json = jsonb_set(config_json::jsonb, '{pattern}', '\"SK-[0-9A-Za-z]{32}\"'::jsonb) WHERE organisation_id = :oid AND name = 'no-aws-keys'",
+                "UPDATE checks SET config_json = jsonb_set(config_json::jsonb, '{pattern}', '\"SK-[0-9A-Za-z]{32}\"'::jsonb) WHERE organisation_id = :oid AND name = 'no-aws-keys'",
             ),
             {"oid": str(org_a)},
         )
@@ -523,13 +523,13 @@ async def test_apply_preserves_node_bound_guardrails(
     async with db_engine.connect() as conn, conn.begin():
         await conn.execute(
             text(
-                "INSERT INTO nodes (id, organisation_id, pipeline_id, name, account_id, timeout_seconds) VALUES (:nid, :oid, :pid, 'eval-node', :aid, 300) ON CONFLICT (id) DO NOTHING",
+                "INSERT INTO nodes (id, organisation_id, pipeline_id, name, account_id, timeout_seconds) VALUES (:nid, :oid, :pid, 'check-node', :aid, 300) ON CONFLICT (id) DO NOTHING",
             ),
             {"nid": str(node_id), "oid": str(org_a), "pid": str(pipeline_a), "aid": str(admin_a)},
         )
         await conn.execute(
             text(
-                "INSERT INTO evals (id, organisation_id, pipeline_id, node_id, name, eval_type, config_json, account_id) VALUES (:id, :oid, :pid, :nid, 'graph-node-guard', 'guardrail', CAST(:cfg AS jsonb), :aid)",
+                "INSERT INTO checks (id, organisation_id, pipeline_id, node_id, name, check_type, config_json, account_id) VALUES (:id, :oid, :pid, :nid, 'graph-node-guard', 'guardrail', CAST(:cfg AS jsonb), :aid)",
             ),
             {
                 "id": str(uuid.uuid4()),
@@ -555,7 +555,7 @@ async def test_apply_preserves_node_bound_guardrails(
     async with db_engine.connect() as conn:
         rows = await conn.execute(
             text(
-                "SELECT name, node_id FROM evals WHERE organisation_id = :oid AND eval_type = 'guardrail' ORDER BY name",
+                "SELECT name, node_id FROM checks WHERE organisation_id = :oid AND check_type = 'guardrail' ORDER BY name",
             ),
             {"oid": str(org_a)},
         )
@@ -602,13 +602,13 @@ async def test_apply_does_not_clobber_node_bound_row_on_name_collision(
     async with db_engine.connect() as conn, conn.begin():
         await conn.execute(
             text(
-                "INSERT INTO nodes (id, organisation_id, pipeline_id, name, account_id, timeout_seconds) VALUES (:nid, :oid, :pid, 'eval-node', :aid, 300) ON CONFLICT (id) DO NOTHING",
+                "INSERT INTO nodes (id, organisation_id, pipeline_id, name, account_id, timeout_seconds) VALUES (:nid, :oid, :pid, 'check-node', :aid, 300) ON CONFLICT (id) DO NOTHING",
             ),
             {"nid": str(node_id), "oid": str(org_a), "pid": str(pipeline_a), "aid": str(admin_a)},
         )
         await conn.execute(
             text(
-                "INSERT INTO evals (id, organisation_id, pipeline_id, node_id, name, eval_type, config_json, account_id) VALUES (:id, :oid, :pid, :nid, 'no-aws-keys', 'guardrail', CAST(:cfg AS jsonb), :aid)",
+                "INSERT INTO checks (id, organisation_id, pipeline_id, node_id, name, check_type, config_json, account_id) VALUES (:id, :oid, :pid, :nid, 'no-aws-keys', 'guardrail', CAST(:cfg AS jsonb), :aid)",
             ),
             {
                 "id": str(uuid.uuid4()),
@@ -640,7 +640,7 @@ async def test_apply_does_not_clobber_node_bound_row_on_name_collision(
     async with db_engine.connect() as conn:
         rows = await conn.execute(
             text(
-                "SELECT node_id, config_json FROM evals WHERE organisation_id = :oid AND eval_type = 'guardrail' AND name = 'no-aws-keys'",
+                "SELECT node_id, config_json FROM checks WHERE organisation_id = :oid AND check_type = 'guardrail' AND name = 'no-aws-keys'",
             ),
             {"oid": str(org_a)},
         )
@@ -658,7 +658,7 @@ async def test_apply_does_not_clobber_node_bound_row_on_name_collision(
     async with db_engine.connect() as conn:
         org_rows = await conn.execute(
             text(
-                "SELECT count(*) FROM evals WHERE organisation_id = :oid AND eval_type = 'guardrail' AND node_id IS NULL",
+                "SELECT count(*) FROM checks WHERE organisation_id = :oid AND check_type = 'guardrail' AND node_id IS NULL",
             ),
             {"oid": str(org_a)},
         )
@@ -683,7 +683,7 @@ async def test_apply_does_not_clobber_node_bound_row_on_name_collision(
     async with db_engine.connect() as conn:
         names = await conn.execute(
             text(
-                "SELECT name, node_id FROM evals WHERE organisation_id = :oid AND eval_type = 'guardrail' ORDER BY name",
+                "SELECT name, node_id FROM checks WHERE organisation_id = :oid AND check_type = 'guardrail' ORDER BY name",
             ),
             {"oid": str(org_a)},
         )
@@ -710,7 +710,7 @@ async def test_get_config_and_drift_fail_closed_on_legacy_guardrail_name(
     admin_a: uuid.UUID,
     pipeline_a: uuid.UUID,
 ):
-    # A legacy org-level guardrail authored via the direct evals API (shipped
+    # A legacy org-level guardrail authored via the direct checks API (shipped
     # with T1 before config-as-code) may carry a name the config id pattern
     # rejects — "Block AWS keys" contains spaces. The read surface must fail
     # closed with a clear message naming the offending guardrail, not a generic
@@ -718,7 +718,7 @@ async def test_get_config_and_drift_fail_closed_on_legacy_guardrail_name(
     async with db_engine.connect() as conn, conn.begin():
         await conn.execute(
             text(
-                "INSERT INTO evals (id, organisation_id, pipeline_id, node_id, name, eval_type, config_json, account_id) VALUES (:id, :oid, :pid, NULL, 'Block AWS keys', 'guardrail', CAST(:cfg AS jsonb), :aid)",
+                "INSERT INTO checks (id, organisation_id, pipeline_id, node_id, name, check_type, config_json, account_id) VALUES (:id, :oid, :pid, NULL, 'Block AWS keys', 'guardrail', CAST(:cfg AS jsonb), :aid)",
             ),
             {
                 "id": str(uuid.uuid4()),
@@ -855,7 +855,7 @@ async def test_import_applies_config_directly(
     async with db_engine.connect() as conn:
         rows = await conn.execute(
             text(
-                "SELECT pipeline_id, eval_type FROM evals WHERE organisation_id = :oid AND name = 'no-aws-keys'",
+                "SELECT pipeline_id, check_type FROM checks WHERE organisation_id = :oid AND name = 'no-aws-keys'",
             ),
             {"oid": str(org_a)},
         )
@@ -922,7 +922,7 @@ async def test_cross_org_inheritance_imports_elevated_export(
     async with db_engine.connect() as conn:
         rows = await conn.execute(
             text(
-                "SELECT pipeline_id, eval_type FROM evals WHERE organisation_id = :oid AND name = 'no-aws-keys'",
+                "SELECT pipeline_id, check_type FROM checks WHERE organisation_id = :oid AND name = 'no-aws-keys'",
             ),
             {"oid": str(org_b)},
         )
@@ -1020,13 +1020,13 @@ async def test_import_fails_closed_on_node_bound_collision(
     async with db_engine.connect() as conn, conn.begin():
         await conn.execute(
             text(
-                "INSERT INTO nodes (id, organisation_id, pipeline_id, name, account_id, timeout_seconds) VALUES (:nid, :oid, :pid, 'eval-node', :aid, 300) ON CONFLICT (id) DO NOTHING",
+                "INSERT INTO nodes (id, organisation_id, pipeline_id, name, account_id, timeout_seconds) VALUES (:nid, :oid, :pid, 'check-node', :aid, 300) ON CONFLICT (id) DO NOTHING",
             ),
             {"nid": str(node_id), "oid": str(org_a), "pid": str(pipeline_a), "aid": str(admin_a)},
         )
         await conn.execute(
             text(
-                "INSERT INTO evals (id, organisation_id, pipeline_id, node_id, name, eval_type, config_json, account_id) VALUES (:id, :oid, :pid, :nid, 'no-aws-keys', 'guardrail', CAST(:cfg AS jsonb), :aid)",
+                "INSERT INTO checks (id, organisation_id, pipeline_id, node_id, name, check_type, config_json, account_id) VALUES (:id, :oid, :pid, :nid, 'no-aws-keys', 'guardrail', CAST(:cfg AS jsonb), :aid)",
             ),
             {
                 "id": str(uuid.uuid4()),
@@ -1059,7 +1059,7 @@ async def test_import_fails_closed_on_node_bound_collision(
     async with db_engine.connect() as conn:
         rows = await conn.execute(
             text(
-                "SELECT node_id, config_json FROM evals WHERE organisation_id = :oid AND eval_type = 'guardrail' AND name = 'no-aws-keys'",
+                "SELECT node_id, config_json FROM checks WHERE organisation_id = :oid AND check_type = 'guardrail' AND name = 'no-aws-keys'",
             ),
             {"oid": str(org_a)},
         )
@@ -1071,7 +1071,7 @@ async def test_import_fails_closed_on_node_bound_collision(
     async with db_engine.connect() as conn:
         org_rows = await conn.execute(
             text(
-                "SELECT count(*) FROM evals WHERE organisation_id = :oid AND eval_type = 'guardrail' AND node_id IS NULL",
+                "SELECT count(*) FROM checks WHERE organisation_id = :oid AND check_type = 'guardrail' AND node_id IS NULL",
             ),
             {"oid": str(org_a)},
         )
@@ -1109,10 +1109,10 @@ async def test_operator_cannot_apply_or_reject(
     admin_a: uuid.UUID,
     operator_a: uuid.UUID,
 ):
-    """An operator holds ``eval.definition.create`` (the permission gate) but is
-    NOT an admin — the apply/reject reconcile mutates ``evals`` rows, so it
-    stays admin-only even after FAR-735 opened eval-definition create/update
-    to operators (the direct evals API still returns 403 for a non-admin
+    """An operator holds ``check.definition.create`` (the permission gate) but is
+    NOT an admin — the apply/reject reconcile mutates ``checks`` rows, so it
+    stays admin-only even after FAR-735 opened check-definition create/update
+    to operators (the direct checks API still returns 403 for a non-admin
     operator on the delete/reconcile surface). Without the admin gate the
     operator would get 200 here, a side-channel past the stricter API."""
     await _propose(integration_client, org_a, admin_a, _CONFIG_YAML)
@@ -1142,9 +1142,9 @@ async def test_operator_cannot_import(
     admin_a: uuid.UUID,
     operator_a: uuid.UUID,
 ):
-    """An operator holds ``eval.definition.create`` but is NOT an admin — the
-    import reconcile mutates ``evals`` rows and stays admin-only even after
-    FAR-735 opened eval-definition create/update to operators (the operator
+    """An operator holds ``check.definition.create`` but is NOT an admin — the
+    import reconcile mutates ``checks`` rows and stays admin-only even after
+    FAR-735 opened check-definition create/update to operators (the operator
     gets 403, not a side channel past the stricter reconcile surface)."""
     resp = await integration_client.post(
         "/api/v1/guardrails/config/import",

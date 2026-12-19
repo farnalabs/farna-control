@@ -57,18 +57,18 @@
 
       <div v-if="selectedPipelineId" class="space-y-1">
         <Checkbox
-          id="variant-builder-degraded-evals"
-          :model-value="degradedEvals"
-          :label="$t('views.variantCreator.degraded_evals_label')"
-          data-testid="variant-builder-degraded-evals"
-          aria-describedby="variant-builder-degraded-evals-help"
+          id="variant-builder-degraded-checks"
+          :model-value="degradedChecks"
+          :label="$t('views.variantCreator.degraded_checks_label')"
+          data-testid="variant-builder-degraded-checks"
+          aria-describedby="variant-builder-degraded-checks-help"
           wrapper-class="flex items-center gap-2 text-sm"
           label-class="font-medium"
           control-class="h-4 w-4 rounded border-input"
-          @update:model-value="degradedEvals = $event"
+          @update:model-value="degradedChecks = $event"
         />
-        <p id="variant-builder-degraded-evals-help" class="text-xs text-muted-foreground">
-          {{ $t('views.variantCreator.degraded_evals_help') }}
+        <p id="variant-builder-degraded-checks-help" class="text-xs text-muted-foreground">
+          {{ $t('views.variantCreator.degraded_checks_help') }}
         </p>
       </div>
 
@@ -338,9 +338,9 @@ const modelBackends = ref<ModelBackend[]>([])
 const selectedPipelineId = ref<string>('')
 const comparisonName = ref('')
 // Group-level flag. The backend persists it and, when on, adds
-// `_degraded_evals: true` to every run's input payload (Modulo itself does not
-// skip any eval). Default off: the operator must opt in.
-const degradedEvals = ref(false)
+// `_degraded_checks: true` to every run's input payload (Modulo itself does not
+// skip any check). Default off: the operator must opt in.
+const degradedChecks = ref(false)
 const variants = ref<VariantForm[]>([])
 const snapshots = ref<Array<{ id: string; snapshot_version: number; tag: string | null }>>([])
 const promptVersionOptions = ref<Array<{ value: string; label: string }>>([])
@@ -477,7 +477,7 @@ async function fireBatch() {
       name: v.label.trim(),
       weight: 1.0,
       run_context_overrides: buildOverrides(v),
-      eval_definition_ids: [],
+      check_definition_ids: [],
     }))
 
     const { data: groupData, error: createErr } = await api.POST('/api/v1/variant-groups', {
@@ -488,7 +488,7 @@ async function fireBatch() {
         variants: variantDefs as unknown as components['schemas']['VariantDef'][],
         selection_strategy: 'weighted',
         max_concurrent_runs: 10,
-        degraded_evals: degradedEvals.value,
+        degraded_checks: degradedChecks.value,
       },
     })
     if (createErr) {

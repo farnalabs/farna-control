@@ -1,8 +1,8 @@
-"""FAR-2040 EXPAND release: the application layer requires ``eval_results.outcome``.
+"""FAR-2040 EXPAND release: the application layer requires ``check_results.outcome``.
 
 Migration 0325 cannot set NOT NULL while the previous image is still serving
 (that image has no ``outcome`` column and would fail every insert). The
-``before_insert`` guard on ``EvalResult`` is the contract in the meantime, so a
+``before_insert`` guard on ``CheckResult`` is the contract in the meantime, so a
 new-image write that forgets the value fails loudly instead of introducing a
 NULL the DATABASE still permits.
 """
@@ -15,14 +15,14 @@ import pytest
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from farna.db.models import Base
-from farna.db.models.eval_result import EvalResult
+from farna.db.models.check_result import CheckResult
 
 
 @pytest.fixture
 async def session():
     engine = create_async_engine("sqlite+aiosqlite://")
     async with engine.begin() as conn:
-        await conn.run_sync(Base.metadata.create_all, tables=[EvalResult.__table__])
+        await conn.run_sync(Base.metadata.create_all, tables=[CheckResult.__table__])
     factory = async_sessionmaker(engine, expire_on_commit=False)
     async with factory() as s:
         yield s
@@ -33,11 +33,11 @@ def _result(**kwargs):
     values = {
         "organisation_id": uuid.uuid4(),
         "run_id": uuid.uuid4(),
-        "eval_id": uuid.uuid4(),
+        "check_id": uuid.uuid4(),
         "passed": True,
     }
     values.update(kwargs)
-    return EvalResult(**values)
+    return CheckResult(**values)
 
 
 async def test_a_write_without_outcome_fails_loudly(session) -> None:

@@ -146,14 +146,14 @@ _0147_JSON_TO_JSONB: tuple[tuple[str, str], ...] = (
     ("agents", "prompt_version_history"),
     ("agents", "connector_type_refs"),
     ("agents", "required_environment_capabilities"),
-    ("agents", "evals"),
+    ("agents", "checks"),
     ("agents", "retry_policy"),
     ("assistant_skills", "triggers"),  # renamed from remy_skills via 0257
     ("audit_events", "payload_json"),
     ("connector_instances", "config_json"),
     ("connector_instances", "allowed_operations"),
-    ("eval_results", "judge_result_json"),
-    ("eval_suites", "eval_definition_ids"),
+    ("check_results", "judge_result_json"),
+    ("check_suites", "check_definition_ids"),
     ("library_primitives", "tags"),
     ("library_primitives", "content_json"),
     ("library_primitives", "manifest_pins"),
@@ -184,7 +184,7 @@ _0147_JSON_TO_JSONB: tuple[tuple[str, str], ...] = (
     # Dropped pairs (0147 converted them, later migration dropped the table)
     ("workspace_leases", "resource_usage_json"),  # dropped via 0179_drop_workspace_leases
     ("workspace_leases", "output_artifact_refs_json"),  # dropped via 0179_drop_workspace_leases
-    ("eval_definitions", "config_json"),  # dropped via 0324_purge_eval_definitions
+    ("check_definitions", "config_json"),  # dropped via 0324_purge_check_definitions
     # No-ORM-model pairs (0147 converted them, later change removed the ORM model)
     ("saved_views", "filters"),  # removed via FAR-2233
     ("saved_views", "columns"),  # removed via FAR-2233
@@ -211,15 +211,15 @@ _RENAMED_0147_PAIRS: dict[tuple[str, str], tuple[str, str]] = {
 #: was never verified.
 #:
 #: NOTE: The baseline migrations (0350-0353) create the FINAL schema. Tables that
-#: were dropped (workspace_leases, eval_definitions) do not exist in the baseline,
+#: were dropped (workspace_leases, check_definitions) do not exist in the baseline,
 #: so these entries are retained only for the 0147 regression guard's bookkeeping.
 _DROPPED_0147_PAIRS: dict[tuple[str, str], str] = {
     # 0179_drop_workspace_leases
     ("workspace_leases", "resource_usage_json"): "0179_drop_workspace_leases",
     ("workspace_leases", "output_artifact_refs_json"): "0179_drop_workspace_leases",
-    # FAR-1962 (chunk 13 slice 3+4): the legacy eval_definitions table is purged
+    # FAR-1962 (chunk 13 slice 3+4): the legacy check_definitions table is purged
     # after the cutover proved every row redundant.
-    ("eval_definitions", "config_json"): "0324_purge_eval_definitions",
+    ("check_definitions", "config_json"): "0324_purge_check_definitions",
 }
 
 #: A TRANSITIONAL state between "mapped" and "dropped": the ORM entity is gone
@@ -512,7 +512,7 @@ def test_dropped_0147_pairs_are_actually_dropped() -> None:
     """Each pair recorded as dropped corresponds to a table absent from the final schema.
 
     The baseline migrations (0350-0353) create the FINAL schema. Tables that were
-    dropped (workspace_leases, eval_definitions) do not exist in the baseline,
+    dropped (workspace_leases, check_definitions) do not exist in the baseline,
     so their absence from Base.metadata confirms they were dropped. The original
     migration sources (0179, 0324) were collapsed and no longer exist, so we
     verify the final state instead of reading the dropped migration's source.
@@ -1085,10 +1085,11 @@ def test_migration_docstring_illustration_is_not_a_declaration() -> None:
 def test_executed_ddl_through_a_local_execute_wrapper_is_harvested() -> None:
     """0254's ``_execute(sql)`` wrapper DDL still counts as a declaration.
 
-    Restricting the scan to executed strings must not lose real DDL: 0254
-    promotes ``evals.config_json`` to jsonb via its local ``_execute`` helper
-    (an ``op.execute(text(sql))`` wrapper), so the execute-family match has to
-    recognise it — otherwise the pair silently drops out of the gate's scope.
+    Restricting the scan to executed strings must not lose real DDL: the
+    baseline ``evals`` table declares ``config_json`` as jsonb, so the
+    execute-family match has to recognise it — otherwise the pair silently
+    drops out of the gate's scope. The table is ``evals`` (not ``checks``) here:
+    this scans historical migration text, which predates the 0379 rename.
     """
     assert ("evals", "config_json") in _migration_declared_jsonb_pairs()
 

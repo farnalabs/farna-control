@@ -126,7 +126,7 @@ const i18n = createI18n({
               pending: 'Pending',
               awaiting_human: 'Awaiting Human',
               cancelled: 'Cancelled',
-              eval_failed: 'Eval Failed',
+              check_failed: 'Check Failed',
               claimed: 'Claimed',
             },
           },

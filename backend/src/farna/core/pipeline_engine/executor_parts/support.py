@@ -30,8 +30,8 @@ from typing import TYPE_CHECKING, Any, Literal, NamedTuple
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from farna.core.pipeline_engine.check_persist_order import CheckDefDTO
 from farna.core.pipeline_engine.error_codes import sanitize_error_text
-from farna.core.pipeline_engine.eval_persist_order import EvalDefDTO
 from farna.core.pipeline_engine.event_broker import RunEventBroker
 from farna.core.pipeline_engine.runaway_protection import RunawayGuard
 from farna.db.crud.run_node_outputs import DualWriteError
@@ -410,7 +410,7 @@ class _StreamContext:
     pipeline_id: uuid.UUID | None
     org_id: uuid.UUID | None
     node_token_budgets: dict[str, int] | None
-    eval_definitions_by_node: dict[str, list[EvalDefDTO]] | None
+    check_definitions_by_node: dict[str, list[CheckDefDTO]] | None
     node_type_map: dict[str, str] | None
 
 
@@ -450,7 +450,7 @@ class _StreamConfig:
     input_payload: dict[str, Any]
     variant_config_snapshot: dict[str, Any] | None
     graph_json: dict[str, Any]
-    eval_defs_by_node: dict[str, list[EvalDefDTO]]
+    check_defs_by_node: dict[str, list[CheckDefDTO]]
     node_ids: set[str]
     completed_node_outputs: dict[str, Any]
     guard: RunawayGuard
@@ -482,7 +482,7 @@ class _ResumeStreamRequest:
     completed_node_outputs: dict[str, Any]
     guard: RunawayGuard | None
     node_token_budgets: dict[str, int]
-    eval_defs_by_node: dict[str, list[EvalDefDTO]]
+    check_defs_by_node: dict[str, list[CheckDefDTO]]
     node_type_map: dict[str, str]
     model_backend_hub: ModelBackendHub | None
 
@@ -506,7 +506,7 @@ class _ExecuteStreamInputs:
     input_payload: dict[str, Any]
     variant_config_snapshot: dict[str, Any] | None
     graph_json: dict[str, Any]
-    eval_defs_by_node: dict[str, list[EvalDefDTO]]
+    check_defs_by_node: dict[str, list[CheckDefDTO]]
     guard: Any
     node_type_map: dict[str, str]
     pipeline_node_timeout_seconds: int
