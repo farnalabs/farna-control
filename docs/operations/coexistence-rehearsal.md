@@ -296,9 +296,12 @@ The harness prints the same pass/fail matrix and writes `matrix.json`,
 `report.txt`, `commands.jsonl`, `schema-revisions.json` and the pre-migration
 `pre-migration.dump` into the evidence directory. It records elapsed time and
 per-phase timings in `matrix.json` (`metadata.phases` / `metadata.elapsed_seconds`)
-and prints them in `report.txt`. Teardown (`kind delete cluster --name <unique>`)
-always runs in a `finally` block; `--keep` leaves the cluster for debugging and
-prints its name.
+and prints them in `report.txt`. The release pair uses the same canonical
+resolver (`scripts/resolve_coexistence_release_tags.py`) as the Compose leg:
+explicit tags are checked against `git tag --list`. An explicit `--cluster-name`
+that already exists is refused before any work, and teardown only deletes a
+cluster this run created (recorded as `teardown: not-created` when creation
+failed); `--keep` leaves a created cluster for debugging and prints its name.
 
 Test-only values passed to the chart (production defaults unchanged):
 
@@ -368,7 +371,8 @@ matrix for the per-assertion detail.
 
 The kind leg has its own scheduled workflow, `.github/workflows/kind-coexistence.yml`
 (`cron: 43 4 * * 1` weekly, plus `workflow_dispatch` with optional
-`from_tag`/`to_tag` inputs). It checks out full history/tags, installs pinned
+`from_tag`/`to_tag` inputs). It checks out full history/tags, runs the same
+shared release-tag resolver step as the Compose leg, installs pinned
 kind/kubectl/helm, runs `deploy/kind/verify_kind_coexistence.py`, uploads
 `kind-coexistence-evidence`, and writes the matrix to the job summary. It is
 independent of the Compose release-boundary gate and is not a per-PR check.

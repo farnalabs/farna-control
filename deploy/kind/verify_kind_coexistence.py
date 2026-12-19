@@ -7,9 +7,10 @@ cluster, installs in-cluster Postgres and Redis, installs release N-1 through
 the Helm chart, seeds the same REST state the Compose harness seeds, installs
 release N through the chart (its pre-install migration Job moves the schema
 while N-1 still serves), and re-runs the shared A-D assertions through both
-releases' Services (kubectl port-forward). The cluster is always deleted in a
-finally block, and elapsed time plus per-phase timings are recorded in
-``matrix.json`` / ``report.txt``.
+releases' Services (kubectl port-forward). An explicit ``--cluster-name`` that
+already exists is refused before any work, teardown only deletes a cluster this
+run created (unless ``--keep`` leaves it for debugging), and elapsed time plus
+per-phase timings are recorded in ``matrix.json`` / ``report.txt``.
 
 Image sourcing:
 
@@ -60,6 +61,11 @@ from coexistence_assertions import (  # noqa: E402
     build_worker_signal_script,
     render_matrix,
 )
+from resolve_coexistence_release_tags import (  # noqa: E402
+    TagResolutionError,
+    list_git_tags,
+    resolve_release_pair,
+)
 
 CHART_DIR = REPO_ROOT / "deploy/helm/farna-control"
 BACKEND_REPO = "ghcr.io/farnalabs/farna-control/backend"
@@ -81,8 +87,6 @@ _PLATFORM_LINUX_AMD64 = "linux/amd64"
 _COEXIST_DB_PREFIX = "coexist-"
 _COEXIST_ADMIN_PREFIX = "Rehearsal-"
 
-_STABLE_TAG_RE = re.compile(r"^v(?P<major>0|[1-9]\d*)\.(?P<minor>0|[1-9]\d*)\.(?P<patch>0|[1-9]\d*)$")
-_TAG_RE = re.compile(r"^v(?P<major>0|[1-9]\d*)\.(?P<minor>0|[1-9]\d*)\.(?P<patch>0|[1-9]\d*)(?:-rc(?P<rc>0|[1-9]\d*))?$")
 _IMAGE_TAG_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
 _CLUSTER_NAME_RE = re.compile(r"^[a-z0-9][a-z0-9-]*$")
 _HEAD = "head"
@@ -101,33 +105,10 @@ def _free_loopback_port() -> int:
 
 
 def _git_tags() -> set[str]:
-    proc = subprocess.run(
-        ["git", "tag", "--list"],  # noqa: S607
-        cwd=REPO_ROOT,
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-        timeout=30,
-        check=False,
-    )
-    if proc.returncode != 0:
-        raise KindError(f"git tag --list failed: {(proc.stderr or proc.stdout).strip()}")
-    return {line.strip() for line in proc.stdout.splitlines() if line.strip()}
-
-
-def _stable_version(tag: str) -> tuple[int, int, int] | None:
-    match = _STABLE_TAG_RE.fullmatch(tag)
-    if match is None:
-        return None
-    return int(match.group("major")), int(match.group("minor")), int(match.group("patch"))
-
-
-def _tag_base(tag: str) -> tuple[int, int, int]:
-    match = _TAG_RE.fullmatch(tag)
-    if match is None:
-        raise KindError(f"not a published release tag (vX.Y.Z or vX.Y.Z-rcN): {tag!r}")
-    return int(match.group("major")), int(match.group("minor")), int(match.group("patch"))
+    try:
+        return list_git_tags(REPO_ROOT)
+    except TagResolutionError as exc:
+        raise KindError(str(exc)) from exc
 
 
 def _head_sha() -> str:
@@ -151,22 +132,6 @@ def _require_image_tag(flag: str, value: str) -> None:
         raise KindError(f"{flag} is not a valid image tag: {value!r}")
 
 
-def _default_from_tag(explicit_from: str, stable: list[str]) -> str:
-    selected_from = explicit_from or (stable[-1] if stable else "")
-    if not selected_from:
-        raise KindError("no published stable tag exists to use as release N-1; pass --from-tag")
-    _require_image_tag(_FROM_TAG_OPTION, selected_from)
-    return selected_from
-
-
-def _previous_stable_tag(stable: list[str], selected_to: str) -> str:
-    selected_to_base = _tag_base(selected_to)
-    below = [tag for tag in stable if (_stable_version(tag) or (0, 0, 0)) < selected_to_base]
-    if not below:
-        raise KindError(f"no published stable tag is strictly below --to-tag {selected_to!r}; pass --from-tag explicitly")
-    return below[-1]
-
-
 def resolve_targets(from_tag: str, to_tag: str) -> tuple[str, str, bool, str]:
     """Resolve the release pair.
 
@@ -175,21 +140,23 @@ def resolve_targets(from_tag: str, to_tag: str) -> tuple[str, str, bool, str]:
     mirroring the Compose leg), paired with the newest published stable release
     unless ``--from-tag`` names one.  An explicit ``--to-tag`` names a published
     image tag (both releases then come from GHCR); a blank ``--from-tag`` picks
-    the greatest published stable tag below a release-version ``--to-tag``.
+    the greatest published stable tag below a release-version ``--to-tag``, and
+    both explicit tags are checked against the git tag list.
     """
     tags = _git_tags()
-    stable = sorted((tag for tag in tags if _stable_version(tag) is not None), key=lambda tag: _stable_version(tag) or (0, 0, 0))
     explicit_from = from_tag.strip()
     explicit_to = to_tag.strip()
-    if explicit_to in ("", _HEAD):
-        selected_from = _default_from_tag(explicit_from, stable)
-        return selected_from, _HEAD, True, _head_sha()
-    _require_image_tag(_TO_TAG_OPTION, explicit_to)
-    selected_from = explicit_from or _previous_stable_tag(stable, explicit_to)
+    try:
+        selected_from, selected_to = resolve_release_pair(tags, explicit_from, explicit_to)
+    except TagResolutionError as exc:
+        raise KindError(str(exc)) from exc
     _require_image_tag(_FROM_TAG_OPTION, selected_from)
-    if selected_from == explicit_to:
+    _require_image_tag(_TO_TAG_OPTION, selected_to)
+    if selected_to == _HEAD:
+        return selected_from, _HEAD, True, _head_sha()
+    if selected_from == selected_to:
         raise KindError(f"--from-tag and --to-tag must be different releases (both are {selected_from!r})")
-    return selected_from, explicit_to, False, ""
+    return selected_from, selected_to, False, ""
 
 
 def _dependency_manifest(password: str) -> str:
@@ -408,6 +375,7 @@ class KindRehearsal(CoexistenceRehearsal):
         self.command_cwd = REPO_ROOT
         self.phases: list[dict[str, Any]] = []
         self.postgres_pod = ""
+        self.cluster_created = False
         self._port_forwards: list[subprocess.Popen[str]] = []
 
     # -- timing ------------------------------------------------------------
@@ -598,6 +566,26 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     return parser.parse_args(argv)
 
 
+def _list_kind_clusters() -> set[str]:
+    proc = subprocess.run(
+        ["kind", "get", "clusters"],  # noqa: S607
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=60,
+        check=False,
+    )
+    if proc.returncode != 0:
+        raise KindError(f"kind get clusters failed with exit {proc.returncode}: {(proc.stderr or proc.stdout).strip()}")
+    return {line.strip() for line in proc.stdout.splitlines() if line.strip()}
+
+
+def _preflight_cluster_name(cluster: str) -> None:
+    if cluster in _list_kind_clusters():
+        raise KindError(f"kind cluster {cluster!r} already exists; refusing to reuse or delete a pre-existing cluster (pass a different --cluster-name)")
+
+
 def _teardown_cluster(cluster: str) -> None:
     proc = subprocess.run(  # noqa: S603
         ["kind", "delete", "cluster", "--name", cluster],  # noqa: S607
@@ -610,16 +598,7 @@ def _teardown_cluster(cluster: str) -> None:
     )
     if proc.returncode != 0:
         raise KindError(f"kind delete cluster --name {cluster} failed with exit {proc.returncode}: {(proc.stderr or proc.stdout).strip()}")
-    clusters = subprocess.run(
-        ["kind", "get", "clusters"],  # noqa: S607
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-        timeout=60,
-        check=False,
-    )
-    if clusters.returncode == 0 and cluster in {line.strip() for line in clusters.stdout.splitlines()}:
+    if cluster in _list_kind_clusters():
         raise KindError(f"kind get clusters still lists {cluster!r} after deletion")
 
 
@@ -867,6 +846,7 @@ def _phase_cluster_and_images(
 ) -> None:
     with rehearsal.phase("cluster-create"):
         rehearsal.command("kind-create-cluster", ["kind", "create", "cluster", "--name", cluster, "--wait", "180s"], timeout=300)
+        rehearsal.cluster_created = True
         for namespace in (DEPS_NAMESPACE, FROM_NAMESPACE, TO_NAMESPACE):
             rehearsal.kube(f"create-namespace-{namespace}", "create", "namespace", namespace, timeout=60)
 
@@ -971,6 +951,16 @@ def _phase_pre_migration_snapshot(rehearsal: KindRehearsal, evidence_dir: Path) 
     return from_head, before_revisions
 
 
+def _verify_migration_preceded_backends(completion_time: str, first_backend_pod_created: str) -> None:
+    try:
+        job_done = datetime.fromisoformat(completion_time)
+        pod_created = datetime.fromisoformat(first_backend_pod_created)
+    except ValueError as exc:
+        raise KindError(f"could not parse migration Job completion/backend pod timestamps: {completion_time!r}, {first_backend_pod_created!r}") from exc
+    if job_done > pod_created:
+        raise KindError(f"the pre-install migration Job completed AFTER the first TO backend pod was created ({completion_time} > {first_backend_pod_created})")
+
+
 def _phase_verify_migration(
     rehearsal: KindRehearsal,
     evidence_dir: Path,
@@ -1010,13 +1000,7 @@ def _phase_verify_migration(
             "jsonpath={.items[0].metadata.creationTimestamp}",
             timeout=60,
         ).stdout.strip()
-        try:
-            job_done = datetime.fromisoformat(completion_time)
-            pod_created = datetime.fromisoformat(first_backend_pod_created)
-        except ValueError as exc:
-            raise KindError(f"could not parse migration Job completion/backend pod timestamps: {completion_time!r}, {first_backend_pod_created!r}") from exc
-        if job_done > pod_created:
-            raise KindError(f"the pre-install migration Job completed AFTER the first TO backend pod was created ({completion_time} > {first_backend_pod_created})")
+        _verify_migration_preceded_backends(completion_time, first_backend_pod_created)
         (evidence_dir / "schema-revisions.json").write_text(
             json.dumps(
                 {
@@ -1086,6 +1070,7 @@ def _finalize_rehearsal(
     rehearsal: KindRehearsal,
     *,
     cluster: str,
+    cluster_created: bool,
     keep: bool,
     step_error: Exception | None,
     files: _RehearsalFiles,
@@ -1095,15 +1080,22 @@ def _finalize_rehearsal(
     started: float,
 ) -> tuple[Exception | None, dict[str, Any]]:
     rehearsal.stop_port_forwards()
+    teardown_status = "not-created"
     if keep:
+        teardown_status = "kept"
         rehearsal.phases.append({"phase": "cluster-kept", "elapsed_seconds": 0.0})
         print(f"--keep set: leaving kind cluster {cluster}", flush=True)
+    elif not cluster_created:
+        rehearsal.phases.append({"phase": "cluster-not-created", "elapsed_seconds": 0.0})
+        print(f"teardown skipped: kind cluster {cluster} was not created by this run", flush=True)
     else:
         try:
             with rehearsal.phase("teardown-kind-cluster"):
                 _teardown_cluster(cluster)
+            teardown_status = "deleted"
             print(f"teardown: kind cluster {cluster} deleted", flush=True)
         except Exception as exc:  # report teardown failure, do not mask the original error
+            teardown_status = "failed"
             if step_error is None:
                 step_error = exc
             print(f"teardown failed for kind cluster {cluster}: {exc}", file=sys.stderr)
@@ -1127,7 +1119,7 @@ def _finalize_rehearsal(
         "host": f"{platform.node()} ({platform.platform()})",
         "phases": rehearsal.phases,
         "elapsed_seconds": round(total_elapsed, 3),
-        "teardown": "kept" if keep else "deleted",
+        "teardown": teardown_status,
     }
     matrix = render_matrix(rehearsal.result, meta)
     if step_error is not None:
@@ -1149,6 +1141,7 @@ def _run_rehearsal(args: argparse.Namespace) -> int:
     evidence_dir = args.evidence_dir.resolve()
     evidence_dir.mkdir(parents=True, exist_ok=True)
     cluster = _resolve_cluster_name(args.cluster_name)
+    _preflight_cluster_name(cluster)
     credentials = _build_rehearsal_credentials(evidence_dir)
     files = _prepare_rehearsal_files(targets, credentials)
     from_port, to_port = _choose_ports()
@@ -1189,6 +1182,7 @@ def _run_rehearsal(args: argparse.Namespace) -> int:
         step_error, matrix = _finalize_rehearsal(
             rehearsal,
             cluster=cluster,
+            cluster_created=rehearsal.cluster_created,
             keep=args.keep,
             step_error=step_error,
             files=files,

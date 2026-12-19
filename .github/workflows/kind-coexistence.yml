@@ -58,6 +58,24 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
+      - name: Resolve the previous release and candidate tags
+        id: resolve
+        shell: bash
+        env:
+          INPUT_FROM_TAG: ${{ inputs.from_tag }}
+          INPUT_TO_TAG: ${{ inputs.to_tag }}
+        run: |
+          set -euo pipefail
+          # One resolver for both rehearsal shapes (shared with the Compose leg):
+          # weekly/head picks the newest published stable tag, while an explicit
+          # candidate tag picks the greatest stable tag strictly below its base
+          # version. Tags must have been fetched (fetch-depth: 0 above).
+          python3 scripts/resolve_coexistence_release_tags.py \
+            --from-tag "${INPUT_FROM_TAG:-}" \
+            --to-tag "${INPUT_TO_TAG:-}" \
+            --repo . \
+            --github-output "$GITHUB_OUTPUT"
+
       - name: Install helm (pinned)
         shell: bash
         timeout-minutes: 5
@@ -86,16 +104,15 @@ jobs:
         shell: bash
         timeout-minutes: 75
         env:
-          FROM_RELEASE_TAG: ${{ inputs.from_tag }}
-          TO_RELEASE_TAG: ${{ inputs.to_tag }}
+          # Pass the resolved tags through the environment, never interpolated
+          # into the shell script (template-injection avoidance).
+          FROM_RELEASE_TAG: ${{ steps.resolve.outputs.from_tag }}
+          TO_RELEASE_TAG: ${{ steps.resolve.outputs.to_tag }}
         run: |
           set -euo pipefail
           mkdir -p evidence
-          args=(--evidence-dir evidence)
-          if [ -n "$FROM_RELEASE_TAG" ]; then
-            args+=(--from-tag "$FROM_RELEASE_TAG")
-          fi
-          if [ -n "$TO_RELEASE_TAG" ]; then
+          args=(--from-tag "$FROM_RELEASE_TAG" --evidence-dir evidence)
+          if [ -n "${TO_RELEASE_TAG:-}" ] && [ "$TO_RELEASE_TAG" != "head" ]; then
             args+=(--to-tag "$TO_RELEASE_TAG")
           fi
           python3 deploy/kind/verify_kind_coexistence.py "${args[@]}"
@@ -113,8 +130,8 @@ jobs:
         if: always()
         shell: bash
         env:
-          FROM_RELEASE_TAG: ${{ inputs.from_tag }}
-          TO_RELEASE_TAG: ${{ inputs.to_tag }}
+          FROM_RELEASE_TAG: ${{ steps.resolve.outputs.from_tag }}
+          TO_RELEASE_TAG: ${{ steps.resolve.outputs.to_tag }}
           REHEARSAL_OUTCOME: ${{ steps.rehearse.outcome }}
         run: |
           set -euo pipefail
@@ -123,8 +140,8 @@ jobs:
             echo ""
             echo "| Field | Value |"
             echo "|---|---|"
-            echo "| Previous release | ${FROM_RELEASE_TAG:-newest stable tag} |"
-            echo "| Next release / candidate | ${TO_RELEASE_TAG:-head build} |"
+            echo "| Previous release | ${FROM_RELEASE_TAG:-unresolved} |"
+            echo "| Next release / candidate | ${TO_RELEASE_TAG:-unresolved} |"
             echo "| Rehearsal step | ${REHEARSAL_OUTCOME} |"
           } >> "$GITHUB_STEP_SUMMARY"
           if [ -f evidence/report.txt ]; then
