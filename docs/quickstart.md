@@ -204,7 +204,7 @@ A failure names its own fix. The two signatures it catches:
 
 | Failed step | What it means |
 |---|---|
-| `readiness checkpointer 'degraded'` | `startup.checkpointer_init_failed` – the checkpointer could not initialize, so `checkpoints` / `checkpoint_migrations` were never created |
+| `readiness checkpointer 'degraded'` | `startup.checkpointer_init_failed` – the checkpointer could not initialize, so `checkpoints` / `checkpoint_migrations` were never created. A `degraded` check with the tables present can also be database-vs-image checkpointer migration version skew, which is reported degraded and never blocks readiness (ADR 072) |
 | `creating a model backend returned HTTP 500` | `ValueError: FernetSecretsBackend: invalid fernet_key` – the key only passed the `Settings` length check, not Fernet's shape check |
 
 Both mean no credential has ever been stored successfully, so the fix is to

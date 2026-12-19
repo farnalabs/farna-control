@@ -242,6 +242,39 @@ several migrations stale cannot satisfy it - and it probes the LIVE database for
 its revision(s) rather than the old bundle's script heads, so a database
 already migrated ahead is still detected.
 
+### Upgrade recovery marker and failed-upgrade recovery
+
+`farna-control upgrade` writes `<data_dir>/upgrade.json` before the destructive
+phase and updates it through the upgrade:
+
+- `intent` - written before the running stack is stopped and before `current`
+  is swapped. The health-gated boot the upgrade itself launches carries the
+  `--upgrade-boot` marker flag so the new release can start and run its
+  migrations to the health gate. A later ordinary `start` that finds an
+  `intent` marker does not treat the swap as authoritative: on a native install
+  it falls back to the previous release once, records `fallback` in the
+  marker, and refuses subsequent starts until the failure is acknowledged.
+- `committed` - written after the health gate passes.
+- `fallback` - written when the one-shot native fallback runs. The next start
+  is refused rather than falling back again, and a further upgrade is refused
+  until the failure is acknowledged.
+- `acknowledged` - written by `farna-control acknowledge-upgrade-failure
+  [--data-dir <dir>]` after an operator has reviewed the failed upgrade. The
+  command clears the refusal so `start` (and a retry of `upgrade`) can proceed.
+
+The marker is the durable record; `farna-control status` and the service status
+do not currently read it. A refusal message names the marker path, the recorded
+state and the `acknowledge-upgrade-failure` command.
+
+`FARNA_CONTROL_ORCHESTRATOR` (truthy values `1`, `true`, `yes`) tells the
+native start gate that an external orchestrator owns rollback: instead of
+performing the native one-shot fallback, `start` (and the systemd
+`ExecStartPre` `start --check-upgrade-marker` check) refuses with a non-zero
+exit while an uncommitted marker exists. Native installs leave it unset. The
+shipped container entrypoints (`backend/entrypoint.sh`, the supervisor and Fly
+entrypoints) do not use the native launcher boot gate and do not set this
+variable; an orchestrating wrapper around the native launcher sets it itself.
+
 ### Signed-manifest provisioning state (honest note)
 
 `farna-control upgrade` and `scripts/install.sh` both refuse to install from an
