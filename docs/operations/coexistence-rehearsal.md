@@ -273,12 +273,13 @@ this one; no assertion logic is duplicated), and substitutes only the transport:
 
 The default pair mirrors the Compose leg's weekly shape: previous published
 stable release (`v0.4.10` at time of writing) as N-1, current checkout as N.
-Published N-1 images are pulled from GHCR; the current checkout's split
-`backend` and `frontend` images are built locally from `backend/Dockerfile` and
-`frontend/Dockerfile.prod` and loaded into kind, then the chart installs with
-those local image references. Pass `--from-tag` and `--to-tag` to rehearse two
-already-published tags instead (for example `--from-tag v0.4.9 --to-tag v0.4.10`);
-in that mode both sides are pulled and no build runs.
+`--from-tag` names the previous release and always pulls its published backend
+and frontend images from GHCR. `--to-tag` defaults to `head`, which builds the
+current checkout's split `backend` and `frontend` images locally from
+`backend/Dockerfile` and `frontend/Dockerfile.prod` and loads them into kind as
+release N. Passing an explicit `--to-tag` (for example `--from-tag v0.4.9
+--to-tag v0.4.10`) instead pulls that release's published backend and frontend
+images, so both sides are pulled and no local build runs.
 
 ```sh
 # Default: previous published stable -> current checkout (builds N)
@@ -382,6 +383,10 @@ independent of the Compose release-boundary gate and is not a per-PR check.
 - **Images.** The default builds HEAD, which needs a working Docker build of
   `deploy/docker/Dockerfile.all-in-one` and a few GB of disk. `--no-build` with
   explicit tags avoids that and is how the recorded baseline was taken.
+- **Kind images.** In the kind leg, `--from-tag` pulls the previous release's
+  published images; the default `--to-tag head` builds the current checkout's
+  `backend` and `frontend` split images locally, while an explicit published
+  `--to-tag` pulls both releases' images instead.
 - **Secrets.** The harness generates its own DB password, `SECRET_KEY`,
   `FERNET_KEY`, SAQ password and admin password into a temp directory outside the
   evidence, and redacts them (and the minted API key / access tokens) from every

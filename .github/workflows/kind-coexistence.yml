@@ -3,9 +3,11 @@
 # This is the Kubernetes-shape coexistence rehearsal: it creates a throwaway
 # kind cluster, installs Postgres and Redis, installs the previous published
 # release through the Helm chart, seeds state, installs the current checkout
-# (or an explicitly dispatched candidate tag) through the chart while N-1
-# serves, and runs the shared A-D assertions through both Services. It runs on
-# a weekly schedule and on demand; it is not a per-PR check.
+# by default (its backend/frontend images are built locally from this tree) or
+# an explicitly dispatched tag (its published images are pulled) through the
+# chart while N-1 serves, and runs the shared A-D assertions through both
+# Services. It runs on a weekly schedule and on demand; it is not a per-PR
+# check.
 #
 # The uploaded artifact carries matrix.json (machine readable), report.txt
 # (human readable), commands.jsonl, schema-revisions.json and the pre-migration
@@ -19,11 +21,11 @@ on:
   workflow_dispatch:
     inputs:
       from_tag:
-        description: "Previous published release tag (blank = newest stable git tag)"
+        description: "Previous published release tag to pull (blank = newest stable git tag)"
         required: false
         default: ""
       to_tag:
-        description: "Next image tag or release tag (blank/head = build the current checkout)"
+        description: "Next release image tag, or blank/head to build the current checkout locally (an explicit tag pulls its published images)"
         required: false
         default: ""
       evidence_retention_days:

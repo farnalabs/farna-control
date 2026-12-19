@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Kind coexistence rehearsal: two published releases on one database, via Helm.
+"""Kind coexistence rehearsal: two releases on one database, via Helm.
 
 FAR-3150. This is the Kubernetes leg of the coexistence rehearsal
 (``scripts/verify_compose_coexistence.py``). It creates a throwaway kind
@@ -11,8 +11,17 @@ releases' Services (kubectl port-forward). The cluster is always deleted in a
 finally block, and elapsed time plus per-phase timings are recorded in
 ``matrix.json`` / ``report.txt``.
 
-Images are the PUBLISHED per-release backend and frontend images, pulled and
-loaded into kind (no local build), so both releases are real artifacts.
+Image sourcing:
+
+* ``--from-tag`` always pulls the previous release's published backend and
+  frontend images from GHCR.
+* ``--to-tag`` defaults to ``head``, which builds the current checkout's
+  backend (``backend/Dockerfile``) and frontend (``frontend/Dockerfile.prod``)
+  images locally and loads them into kind as release N.
+* An explicit ``--to-tag`` (for example ``v0.4.10``) instead pulls that
+  release's published backend and frontend images, so both sides are pulled
+  and no local build runs.
+* Postgres and Redis images are pulled as well.
 """
 
 from __future__ import annotations
@@ -554,9 +563,21 @@ class KindRehearsal(CoexistenceRehearsal):
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--from-tag", default=os.environ.get("FROM_TAG", ""), help="previous published release tag (blank = newest stable tag, or the stable tag below --to-tag)")
-    parser.add_argument("--to-tag", default=os.environ.get("TO_TAG", _HEAD), help="next release image tag, or 'head' (default) to build the current checkout")
+    parser = argparse.ArgumentParser(
+        description=__doc__,
+        epilog=(
+            "Image sourcing:\n"
+            "  --from-tag always pulls the previous release's published backend and\n"
+            "  frontend images from GHCR.\n"
+            "  --to-tag head (default) builds the current checkout's backend and\n"
+            "  frontend images locally and loads them into kind.\n"
+            "  An explicit --to-tag pulls that release's published images instead;\n"
+            "  both sides are then pulled and no local build runs."
+        ),
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    parser.add_argument("--from-tag", default=os.environ.get("FROM_TAG", ""), help="previous published release tag to pull (blank = newest stable tag, or the stable tag below --to-tag)")
+    parser.add_argument("--to-tag", default=os.environ.get("TO_TAG", _HEAD), help="next release image tag, or 'head' (default) to build the current checkout; an explicit tag pulls that release's published images")
     parser.add_argument("--evidence-dir", type=Path, required=True)
     parser.add_argument("--timeout", type=int, default=180, help="per-command timeout in seconds (readiness uses a 420s floor)")
     parser.add_argument("--cluster-name", default="", help="kind cluster name (blank = unique generated name)")
@@ -757,11 +778,12 @@ def _run_rehearsal(args: argparse.Namespace) -> int:
             app_images = list(published_images)
             if to_is_head:
                 app_images.extend([f"{to_backend_repo}:{to_backend_tag}", f"{to_frontend_repo}:{to_frontend_tag}"])
-            # The published per-release images are linux/amd64-only; load each
-            # one by name. Postgres and Redis are multi-arch Docker Hub manifest
-            # lists and `kind load docker-image` rejects them (ctr import
-            # --all-platforms asks for digests Docker did not export), so save
-            # only linux/amd64 to an archive and load that instead.
+            # The published per-release images are linux/amd64-only and the
+            # built HEAD images are single-platform; load each one by name.
+            # Postgres and Redis are multi-arch Docker Hub manifest lists and
+            # `kind load docker-image` rejects them (ctr import --all-platforms
+            # asks for digests Docker did not export), so save only linux/amd64
+            # to an archive and load that instead.
             for image in app_images:
                 safe_name = re.sub(r"[^a-z0-9]+", "-", image.lower()).strip("-")
                 rehearsal.command(f"kind-load-{safe_name}", ["kind", "load", "docker-image", image, "--name", cluster], timeout=900)
