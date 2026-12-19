@@ -43,6 +43,16 @@ from farna.core.pipeline_engine.retry_policy import (
 )
 
 
+@pytest.fixture(autouse=True)
+def _stub_binding_snapshot_load(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Retry-policy tests drive mocked sessions; no binding snapshot is minted."""
+    monkeypatch.setattr(
+        "farna.core.pipeline_engine.executor_parts.run_execute.ensure_run_binding_snapshot_in_session",
+        AsyncMock(return_value=None),
+    )
+    monkeypatch.setattr(PipelineExecutor, "_init_model_backend_hub", AsyncMock(return_value=None))
+
+
 def _make_run(
     *,
     run_id: uuid.UUID | None = None,

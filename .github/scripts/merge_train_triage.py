@@ -522,6 +522,7 @@ def _preflight_contradiction(
     return _nonzero_without_failing_outcome_reason(sides, failures_by_side, recorded_codes)
 
 
+
 def decide_preflight(
     plan: dict[str, Any],
     evidence_dir: Path | None,
