@@ -951,6 +951,58 @@ def _deferral_override(
     return None
 
 
+def _batch_state_skip(
+    pr: dict,
+    *,
+    number: int,
+    labels: set[str],
+    state: dict[str, Any] | None,
+) -> tuple[str, str] | None:
+    if state is None:
+        return None
+    batch_state = _load_batch_state()
+    head_ref = pr.get("headRefName")
+    head_sha = pr.get("headRefOid")
+    try:
+        exclusion = batch_state.exclusion_reason(
+            state,
+            number=number,
+            head_sha=head_sha if isinstance(head_sha, str) and head_sha else None,
+            head_ref=head_ref if isinstance(head_ref, str) and head_ref else None,
+            labels=labels,
+        )
+    except batch_state.BatchStateError as exc:
+        return "skip", f"durable batch state could not be validated (fail closed): {exc}"
+    if exclusion is not None:
+        return "skip", f"excluded by durable batch state: {exclusion}"
+    return None
+
+
+def _deferral_skip(
+    repo: str,
+    number: int,
+    now: dt.datetime,
+    nominated: Sequence[int] | None,
+    overrides: list[str] | None,
+) -> tuple[str, str] | None:
+    dropped, drop_note = dropped_within_hour(repo, number, now)
+    skip = _deferral_override(number, nominated, overrides, dropped, drop_note, "the merge-queue-failed cool-down")
+    if skip is not None:
+        return skip
+    halved, halve_note = deferred_by_halve(repo, number, now)
+    return _deferral_override(number, nominated, overrides, halved, halve_note, "the batch-halve deferral")
+
+
+def _fast_tier_verdict(pr: dict, detail: dict) -> tuple[str, str]:
+    head_sha = detail.get("headRefOid") or ""
+    fast_state, ft_detail = fast_tier_state(pr.get("headRefName", ""), head_sha)
+    if fast_state == "waiting":
+        return "waiting", ft_detail
+    if fast_state == "failed":
+        return "skip", ft_detail
+    return "admit", "approved and fast-tier green at head"
+
+
 def evaluate(
     repo: str,
     pr: dict,
@@ -981,22 +1033,9 @@ def evaluate(
     number = int(pr["number"])
     labels = {lbl.get("name") for lbl in (pr.get("labels") or [])}
 
-    if state is not None:
-        batch_state = _load_batch_state()
-        head_ref = pr.get("headRefName")
-        head_sha = pr.get("headRefOid")
-        try:
-            exclusion = batch_state.exclusion_reason(
-                state,
-                number=number,
-                head_sha=head_sha if isinstance(head_sha, str) and head_sha else None,
-                head_ref=head_ref if isinstance(head_ref, str) and head_ref else None,
-                labels=labels,
-            )
-        except batch_state.BatchStateError as exc:
-            return "skip", f"durable batch state could not be validated (fail closed): {exc}"
-        if exclusion is not None:
-            return "skip", f"excluded by durable batch state: {exclusion}"
+    state_skip = _batch_state_skip(pr, number=number, labels=labels, state=state)
+    if state_skip is not None:
+        return state_skip
 
     if pr.get("baseRefName") != "main":
         return "skip", f"base branch '{pr.get('baseRefName')}' is not main"
@@ -1027,24 +1066,11 @@ def evaluate(
     # spent a slot on a failed train still runs the full validation, head-pin and
     # tree-equality gates below and in the build. A PR nobody nominated is still
     # deferred the full window.
-    dropped, drop_note = dropped_within_hour(repo, number, now)
-    deferral_skip = _deferral_override(number, nominated, overrides, dropped, drop_note, "the merge-queue-failed cool-down")
+    deferral_skip = _deferral_skip(repo, number, now, nominated, overrides)
     if deferral_skip is not None:
         return deferral_skip
 
-    halved, halve_note = deferred_by_halve(repo, number, now)
-    deferral_skip = _deferral_override(number, nominated, overrides, halved, halve_note, "the batch-halve deferral")
-    if deferral_skip is not None:
-        return deferral_skip
-
-    head_sha = detail.get("headRefOid") or ""
-    fast_state, ft_detail = fast_tier_state(pr.get("headRefName", ""), head_sha)
-    if fast_state == "waiting":
-        return "waiting", ft_detail
-    if fast_state == "failed":
-        return "skip", ft_detail
-
-    return "admit", "approved and fast-tier green at head"
+    return _fast_tier_verdict(pr, detail)
 
 
 def _select_nominated(
