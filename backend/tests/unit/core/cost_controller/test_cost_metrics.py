@@ -61,7 +61,7 @@ def fake_meter() -> _FakeMeter:
 
 
 _ALL_HANDLE_NAMES = (
-    "_eval_errors_total",
+    "_check_errors_total",
     "_clamped_total",
     "_out_of_band_high_total",
     "_settings_warning_total",
@@ -110,13 +110,13 @@ def test_get_meter_provider_failure_returns_none(monkeypatch: pytest.MonkeyPatch
 # ---------------------------------------------------------------------------
 
 
-def test_record_eval_error_initialises_and_attributes(monkeypatch: pytest.MonkeyPatch, fake_meter: _FakeMeter) -> None:
+def test_record_check_error_initialises_and_attributes(monkeypatch: pytest.MonkeyPatch, fake_meter: _FakeMeter) -> None:
     _stub_meter(monkeypatch, fake_meter)
-    metrics.record_eval_error("sandbox_infra")
-    counter = fake_meter.counter("modulo_cost_components_eval_errors_total")
+    metrics.record_check_error("sandbox_infra")
+    counter = fake_meter.counter("modulo_cost_components_check_errors_total")
     assert counter is not None
     assert counter.calls == [{"value": 1, "attributes": {"component": "sandbox_infra"}}]
-    assert metrics._eval_errors_total is counter
+    assert metrics._check_errors_total is counter
 
 
 def test_record_clamped_initialises_and_attributes(monkeypatch: pytest.MonkeyPatch, fake_meter: _FakeMeter) -> None:
@@ -149,9 +149,9 @@ def test_record_settings_warning_initialises(monkeypatch: pytest.MonkeyPatch, fa
 
 def test_lazy_init_is_once_only(monkeypatch: pytest.MonkeyPatch, fake_meter: _FakeMeter) -> None:
     _stub_meter(monkeypatch, fake_meter)
-    metrics.record_eval_error("a")
-    metrics.record_eval_error("b")
-    counter = fake_meter.counter("modulo_cost_components_eval_errors_total")
+    metrics.record_check_error("a")
+    metrics.record_check_error("b")
+    counter = fake_meter.counter("modulo_cost_components_check_errors_total")
     assert counter is not None
     assert counter.calls == [
         {"value": 1, "attributes": {"component": "a"}},
@@ -159,14 +159,14 @@ def test_lazy_init_is_once_only(monkeypatch: pytest.MonkeyPatch, fake_meter: _Fa
     ]
     # No re-initialisation: the four handles stay the same objects.
     handles = (
-        metrics._eval_errors_total,
+        metrics._check_errors_total,
         metrics._clamped_total,
         metrics._out_of_band_high_total,
         metrics._settings_warning_total,
     )
-    metrics.record_eval_error("c")
+    metrics.record_check_error("c")
     assert (
-        metrics._eval_errors_total,
+        metrics._check_errors_total,
         metrics._clamped_total,
         metrics._out_of_band_high_total,
         metrics._settings_warning_total,
@@ -181,11 +181,11 @@ def test_lazy_init_is_once_only(monkeypatch: pytest.MonkeyPatch, fake_meter: _Fa
 
 def test_record_functions_noop_without_meter(monkeypatch: pytest.MonkeyPatch) -> None:
     _stub_meter(monkeypatch, None)
-    metrics.record_eval_error("a")
+    metrics.record_check_error("a")
     metrics.record_clamped("kind")
     metrics.record_out_of_band("high")
     metrics.record_settings_warning()
-    assert metrics._eval_errors_total is None
+    assert metrics._check_errors_total is None
     assert metrics._clamped_total is None
     assert metrics._out_of_band_high_total is None
     assert metrics._settings_warning_total is None
@@ -198,7 +198,7 @@ def test_ensure_early_return_when_handles_initialised(monkeypatch: pytest.Monkey
     # Only the first call builds handles; the second returns immediately.
     assert len(fake_meter.counters) == 15
     assert len(fake_meter.gauges) == 1
-    assert metrics._eval_errors_total is fake_meter.counters[0]
+    assert metrics._check_errors_total is fake_meter.counters[0]
 
 
 # ---------------------------------------------------------------------------

@@ -2,9 +2,9 @@ import { ref } from 'vue'
 import { api } from '../lib/api/client'
 
 /**
- * FAR-2610: node labels for a page of eval rows.
+ * FAR-2610: node labels for a page of check rows.
  *
- * An eval row carries a `node_id`, not the node's human label — labels live in
+ * An check row carries a `node_id`, not the node's human label — labels live in
  * each pipeline's graph. This composable joins them for the rows currently on
  * screen with a BOUNDED read: at most one graph request per distinct pipeline
  * represented on the page AND present in the pipeline list the caller loaded,
@@ -100,7 +100,7 @@ export function usePipelineNodeLabels() {
    * or already failed, and the cache is pruned only when the set changes.
    *
    * `knownPipelineIds` is the pipeline set the caller has actually loaded (the
-   * eval page's pipeline list). An eval row outlives its pipeline - the row
+   * check page's pipeline list). An check row outlives its pipeline - the row
    * keeps its `pipeline_id` after the pipeline is deleted - so a row bound to
    * an id the caller did not load is treated as ABSENT: its graph is never
    * requested (a stale id can only 404, which would be reported as a failure),

@@ -43,6 +43,7 @@ from farna.db.crud.team_scope import team_scope_clause
 from farna.db.models.pipeline import Pipeline
 from farna.db.models.run_daily_facts import RunDailyFact
 from farna.lifecycle import SUCCESS_STATUSES
+from farna.vocab_compat import to_storage_status
 
 __all__ = [
     "CAPACITY_ERROR_CODES",
@@ -160,7 +161,7 @@ class AnalyticsStatus(StrEnum):
     COMPLETE = "complete"
     FAILED = "failed"
     CANCELLED = "cancelled"
-    EVAL_FAILED = "eval_failed"
+    CHECK_FAILED = "check_failed"
     STALLED = "stalled"
     BUDGET_EXCEEDED = "budget_exceeded"
     ROUTER_NO_MATCH = "router_no_match"
@@ -471,7 +472,7 @@ def _apply_facts_filters(
         params["trigger_type"] = query.trigger_type.value
         stmt = stmt.where(RunDailyFact.trigger_type == sa.bindparam("trigger_type", type_=sa.String))
     if query.status is not None:
-        params["status"] = query.status.value
+        params["status"] = to_storage_status(query.status.value)
         stmt = stmt.where(RunDailyFact.status == sa.bindparam("status", type_=sa.String))
     if query.pipeline_ids:
         params["pipeline_ids"] = list(query.pipeline_ids)
@@ -560,7 +561,7 @@ def build_concurrency_query(query: AnalyticsQuery) -> tuple[sa.Select[Any], dict
         params["trigger_type"] = query.trigger_type.value
         stmt = stmt.where(RunDailyFact.trigger_type == sa.bindparam("trigger_type", type_=sa.String))
     if query.status is not None:
-        params["status"] = query.status.value
+        params["status"] = to_storage_status(query.status.value)
         stmt = stmt.where(RunDailyFact.status == sa.bindparam("status", type_=sa.String))
     if query.pipeline_ids:
         params["pipeline_ids"] = list(query.pipeline_ids)

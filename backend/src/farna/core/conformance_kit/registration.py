@@ -10,6 +10,7 @@ from farna.core.capability_manifest import (
     CapabilityManifest,
     Port,
     ProofReference,
+    contract_versions_compatible,
 )
 from farna.core.conformance_kit.contracts import KIT_COMPONENTS, KIT_CONTRACT_VERSION, KitComponent
 from farna.core.conformance_kit.errors import AdapterRegistrationBlockedError
@@ -116,10 +117,10 @@ class ConformanceKitRegistry:
         return self._registrations.get((port, adapter_identifier))
 
     def _checked_result(self, manifest: CapabilityManifest) -> ConformanceKitResult:
-        if manifest.contract_version != CURRENT_CONTRACT_VERSION:
+        if not contract_versions_compatible(manifest.contract_version, CURRENT_CONTRACT_VERSION):
             raise self._blocked(
                 manifest,
-                f"contract version {manifest.contract_version!r} is not the current contract version {CURRENT_CONTRACT_VERSION!r}",
+                f"contract version {manifest.contract_version!r} is incompatible with the supported contract version {CURRENT_CONTRACT_VERSION!r}",
             )
         result = self.stored_kit_result(manifest)
         if result is None:
@@ -134,6 +135,12 @@ class ConformanceKitRegistry:
             raise self._blocked(manifest, "stored conformance kit result does not cover the full component list")
         if result.manifest_digest != manifest.manifest_digest:
             raise self._blocked(manifest, "stored conformance kit result manifest digest does not match the manifest")
+        inconsistent = [component.component.value for component in result.components if not component.passed or component.diagnostics]
+        if inconsistent:
+            raise self._blocked(
+                manifest,
+                f"stored conformance kit result contains failing component results: {', '.join(inconsistent)}",
+            )
         return result
 
     def _blocked(self, manifest: CapabilityManifest, reason: str) -> AdapterRegistrationBlockedError:

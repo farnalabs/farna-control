@@ -368,7 +368,7 @@ No feature flag gates the eval REST surface. The eval endpoints (including
 permission codes registered in `backend/src/farna/auth/permissions.py`:
 `eval.list` (viewer) for reads, and `eval.definition.create` / `.update` /
 `.delete` (operator) for writes. The `evals.*` strings defined in
-`backend/src/farna/api/routes/evals.py` are error-correlation labels passed to
+`backend/src/farna/api/routes/checks.py` are error-correlation labels passed to
 `handle_db_errors`, not permission keys. Suite runs are executed from triggers
 with `run_kind: suite_run`, not from a gated REST or UI surface. The eval UI
 views (`EvalsListView`, `EvalEditorView`, `EvalProposalsQueueView`) are wrapped

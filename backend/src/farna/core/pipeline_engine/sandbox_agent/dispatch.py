@@ -28,12 +28,13 @@ import json
 import uuid
 from collections.abc import Callable
 from dataclasses import replace as _dc_replace
-from typing import Any
+from typing import Any, cast
 
 from farna.core.pipeline_engine.error_codes import _CODE_SANDBOX_WORKSPACE_INPUTS_DISABLED
 from farna.core.pipeline_engine.node_inflight import SupersededNodeError
 from farna.core.pipeline_engine.node_runner_common import (
     _log,
+    _parse_uuid_opt,
     _runner_binding_env_profile_id,
     get_conformance_ctx,
 )
@@ -47,6 +48,7 @@ from farna.core.pipeline_engine.sandbox_agent.execution import _SandboxDispatchS
 from farna.core.pipeline_engine.sandbox_errors import SandboxNodeFailedError, SandboxTierRefusedError
 from farna.core.workspace_labels import EGRESS_POSTURE, NODE_ID, ORG_ID, RUN_ID, stamp
 from farna.db.rls import set_rls_org
+from farna.util.uuid import coerce_uuid as _coerce_optional_uuid
 
 # FAR-2693: the pre-rename workspace-metadata keys. Stamped alongside the
 # current keys and read as a fallback, so a workspace created before the
@@ -92,7 +94,7 @@ def _sandbox_binding_resolve_timeout() -> float:
         return _SANDBOX_BINDING_RESOLVE_TIMEOUT_DEFAULT_S
 
 
-async def _resolve_sandbox_dispatch_route_for_run(state: dict[str, Any], session_factory: Any) -> Any:
+async def _resolve_sandbox_dispatch_route_for_run(state: dict[str, Any], session_factory: Any) -> Any:  # NOSONAR S3776 - one dispatch-route resolution step; frozen and live arms are one documented contract
     """FAR-1598: the production seam from the run's conformance ctx to dispatch.
 
     Route resolution needs TWO values the executor froze from the snapshot
@@ -108,14 +110,53 @@ async def _resolve_sandbox_dispatch_route_for_run(state: dict[str, Any], session
     profile with no pipeline id fails CLOSED at the backstop (owner team
     unknown) rather than dispatching unjudged.
     """
-    from farna.core.bundled_runner.runner_dispatch import resolve_sandbox_dispatch_route
+    from farna.binding_snapshot import (
+        ensure_run_binding_snapshot,
+        frozen_environment_profile,
+        get_run_binding_snapshot,
+        get_run_binding_snapshot_run_id,
+        set_run_binding_snapshot,
+        snapshot_by_slot,
+    )
+    from farna.core.bundled_runner.runner_dispatch import (
+        SandboxDispatchUnboundError,
+        resolve_sandbox_dispatch_route,
+    )
 
     ctx = get_conformance_ctx()
     environment_profile_id = ctx[2] if ctx is not None and len(ctx) > 2 else None
     pipeline_id = ctx[3] if ctx is not None and len(ctx) > 3 else None
+    ctx_org_id = ctx[1] if ctx is not None and len(ctx) > 1 else None
+    run_id_raw = ctx[6] if ctx is not None and len(ctx) > 6 else None
+    run_scoped = run_id_raw is not None
+    run_uuid = _coerce_optional_uuid(run_id_raw) if run_scoped else None
+    org_id_raw = state.get("_org_id") if state.get("_org_id") is not None else ctx_org_id
+    org_uuid = _coerce_optional_uuid(org_id_raw)
+    snapshots = get_run_binding_snapshot()
+    snapshot_run_id = get_run_binding_snapshot_run_id()
+    if snapshots is not None and run_scoped and snapshot_run_id is not None and snapshot_run_id != run_uuid:
+        snapshots = None
+    if snapshots is None and run_scoped:
+        if run_uuid is None or org_uuid is None or session_factory is None:
+            raise SandboxDispatchUnboundError("Run binding snapshot could not be resolved for this run; refusing live dispatch without the frozen binding.")
+        snapshots = await ensure_run_binding_snapshot(session_factory, org_id=org_uuid, run_id=run_uuid)
+        if snapshots is None:
+            raise SandboxDispatchUnboundError("Run binding snapshot could not be loaded or minted for this run; refusing live dispatch without the frozen binding.")
+        set_run_binding_snapshot(snapshots, run_id=run_uuid)
+    if snapshots is not None:
+        slot = snapshot_by_slot(snapshots).get("execution_environment")
+        if slot is None:
+            raise SandboxDispatchUnboundError("Run binding snapshot is missing the execution_environment slot; refusing to dispatch without the frozen binding.")
+        return await resolve_sandbox_dispatch_route(
+            session_factory,
+            org_id_raw,
+            environment_profile_id,
+            pipeline_id=pipeline_id,
+            frozen_profile=frozen_environment_profile(slot),
+        )
     return await resolve_sandbox_dispatch_route(
         session_factory,
-        state.get("_org_id"),
+        org_id_raw,
         environment_profile_id,
         pipeline_id=pipeline_id,
     )
@@ -151,7 +192,7 @@ async def _sandbox_fenced_dispatch_acquire(
     return _dc_replace(_exec_ctx, attempt_key=attempt_key), attempt_key
 
 
-async def _sandbox_resolve_runner_bindings(
+async def _sandbox_resolve_runner_bindings(  # NOSONAR S3776 - one runner-binding resolution step; frozen snapshot and live arms are one documented contract
     *,
     agent_id: uuid.UUID | None,
     session_factory: Callable[..., Any] | None,
@@ -171,6 +212,12 @@ async def _sandbox_resolve_runner_bindings(
     and never merged into the job container environment (see
     ``_build_sandbox_envs``).
     """
+    from farna.binding_snapshot import (
+        ensure_run_binding_snapshot,
+        get_run_binding_snapshot,
+        get_run_binding_snapshot_run_id,
+        set_run_binding_snapshot,
+    )
     from farna.core.model_backend_hub import AirGapModelBackendRefusedError
     from farna.core.runner_bindings import (
         AgentBindingResolutionError,
@@ -182,6 +229,26 @@ async def _sandbox_resolve_runner_bindings(
     if agent_id is None:
         return _runner_bindings
     try:
+        frozen_bindings_snapshot = get_run_binding_snapshot()
+        snapshot_run_id = get_run_binding_snapshot_run_id()
+        current_run_id = _parse_uuid_opt(run_id)
+        org_uuid = _parse_uuid_opt(org_id)
+        snapshot_mismatch = False
+        if frozen_bindings_snapshot is not None and snapshot_run_id is not None and current_run_id is not None and snapshot_run_id != current_run_id:
+            frozen_bindings_snapshot = None
+            snapshot_mismatch = True
+        ctx = get_conformance_ctx()
+        run_scoped = ctx is not None and len(ctx) > 6 and ctx[6] is not None
+        if frozen_bindings_snapshot is None and run_scoped and current_run_id is not None and org_uuid is not None and session_factory is not None:
+            frozen_bindings_snapshot = await ensure_run_binding_snapshot(cast("Any", session_factory), org_id=org_uuid, run_id=current_run_id)
+            if frozen_bindings_snapshot is not None:
+                set_run_binding_snapshot(frozen_bindings_snapshot, run_id=current_run_id)
+            else:
+                snapshot_mismatch = True
+        elif frozen_bindings_snapshot is None and run_scoped:
+            snapshot_mismatch = True
+        if frozen_bindings_snapshot is None and snapshot_mismatch:
+            raise AgentBindingResolutionError("Run binding snapshot could not be resolved for this run; refusing live runner-binding dispatch.")
         _runner_bindings = await asyncio.wait_for(
             resolve_agent_bindings(
                 session_factory=session_factory,
@@ -190,6 +257,7 @@ async def _sandbox_resolve_runner_bindings(
                 environment_profile_id=_runner_binding_env_profile_id(),
                 run_id=run_id,
                 node_id=node_id,
+                frozen_snapshot=frozen_bindings_snapshot,
             ),
             # FAR-766: bound the previously-unbounded pre-claim secrets
             # backend / DB read. A hard stall here also used to ride the

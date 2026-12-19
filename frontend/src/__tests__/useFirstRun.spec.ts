@@ -82,13 +82,13 @@ const runLogs = {
   ],
 }
 
-const runEvals = {
+const runChecks = {
   items: [
     {
-      id: 'eval-result-1',
+      id: 'check-result-1',
       run_id: 'run-1',
       node_id: null,
-      eval_id: 'eval-def-1',
+      check_id: 'check-def-1',
       outcome: 'pass',
       passed: true,
       score: 0.9,
@@ -124,9 +124,9 @@ interface MockOverrides {
   runLogs?: unknown
   runLogsError?: boolean
   runLogsThrows?: boolean
-  runEvals?: unknown
-  runEvalsError?: boolean
-  runEvalsThrows?: boolean
+  runChecks?: unknown
+  runChecksError?: boolean
+  runChecksThrows?: boolean
 }
 
 function mockApi(over: MockOverrides = {}) {
@@ -154,10 +154,10 @@ function mockApi(over: MockOverrides = {}) {
       if (over.runLogsError) return { data: undefined, error: { detail: 'logs offline' } }
       return { data: over.runLogs ?? runLogs, error: undefined }
     }
-    if (url === '/api/v1/runs/{run_id}/evals') {
-      if (over.runEvalsThrows) throw new Error('evals request threw')
-      if (over.runEvalsError) return { data: undefined, error: { detail: 'evals offline' } }
-      return { data: over.runEvals ?? runEvals, error: undefined }
+    if (url === '/api/v1/runs/{run_id}/checks') {
+      if (over.runChecksThrows) throw new Error('checks request threw')
+      if (over.runChecksError) return { data: undefined, error: { detail: 'checks offline' } }
+      return { data: over.runChecks ?? runChecks, error: undefined }
     }
     return { data: { items: [] }, error: undefined }
   })
@@ -406,24 +406,24 @@ describe('useFirstRun - fast path to a real run', () => {
   })
 })
 
-describe('useFirstRun - first-run evidence (audit line + eval result)', () => {
-  it('reads the run audit events and eval results after a terminal run', async () => {
-    mockApi({ runLogs, runEvals })
+describe('useFirstRun - first-run evidence (audit line + check result)', () => {
+  it('reads the run audit events and check results after a terminal run', async () => {
+    mockApi({ runLogs, runChecks })
     const firstRun = useFirstRun()
     await firstRun.startFirstRun('Add a greet function')
 
     expect(api.GET).toHaveBeenCalledWith('/api/v1/runs/{run_id}/logs', {
       params: { path: { run_id: 'run-1' } },
     })
-    expect(api.GET).toHaveBeenCalledWith('/api/v1/runs/{run_id}/evals', {
+    expect(api.GET).toHaveBeenCalledWith('/api/v1/runs/{run_id}/checks', {
       params: { path: { run_id: 'run-1' }, query: { page_size: 20 } },
     })
     expect(firstRun.runAudit.value).toHaveLength(1)
     expect(firstRun.runAudit.value?.[0]?.excerpt).toBe('run_started')
-    expect(firstRun.runEvals.value).toHaveLength(1)
-    expect(firstRun.runEvals.value?.[0]?.passed).toBe(true)
+    expect(firstRun.runChecks.value).toHaveLength(1)
+    expect(firstRun.runChecks.value?.[0]?.passed).toBe(true)
     expect(firstRun.runAuditError.value).toBe(false)
-    expect(firstRun.runEvalsError.value).toBe(false)
+    expect(firstRun.runChecksError.value).toBe(false)
   })
 
   it('keeps observed and reported log rows out of the audit line', async () => {
@@ -437,13 +437,13 @@ describe('useFirstRun - first-run evidence (audit line + eval result)', () => {
     expect(firstRun.runAudit.value?.map((entry) => entry.excerpt)).not.toContain('agent tail')
   })
 
-  it('treats an empty eval list as no eval attached, not as an error', async () => {
-    mockApi({ runEvals: { items: [], total: 0, page: 1, page_size: 20 } })
+  it('treats an empty check list as no check attached, not as an error', async () => {
+    mockApi({ runChecks: { items: [], total: 0, page: 1, page_size: 20 } })
     const firstRun = useFirstRun()
     await firstRun.startFirstRun('Add a greet function')
 
-    expect(firstRun.runEvals.value).toEqual([])
-    expect(firstRun.runEvalsError.value).toBe(false)
+    expect(firstRun.runChecks.value).toEqual([])
+    expect(firstRun.runChecksError.value).toBe(false)
   })
 
   it('records an audit read failure instead of fabricating an audit line', async () => {
@@ -458,44 +458,44 @@ describe('useFirstRun - first-run evidence (audit line + eval result)', () => {
     expect(firstRun.runRecord.value?.status).toBe('complete')
   })
 
-  it('records an eval read failure instead of fabricating a pass', async () => {
-    mockApi({ runEvalsError: true })
+  it('records an check read failure instead of fabricating a pass', async () => {
+    mockApi({ runChecksError: true })
     const firstRun = useFirstRun()
     await firstRun.startFirstRun('Add a greet function')
 
-    expect(firstRun.runEvalsError.value).toBe(true)
-    expect(firstRun.runEvals.value).toBeNull()
+    expect(firstRun.runChecksError.value).toBe(true)
+    expect(firstRun.runChecks.value).toBeNull()
     expect(firstRun.phase.value).toBe('done')
     expect(firstRun.runRecord.value?.status).toBe('complete')
   })
 
-  it('reset clears the audit and eval evidence', async () => {
-    mockApi({ runLogs, runEvals })
+  it('reset clears the audit and check evidence', async () => {
+    mockApi({ runLogs, runChecks })
     const firstRun = useFirstRun()
     await firstRun.startFirstRun('Add a greet function')
     firstRun.reset()
 
     expect(firstRun.runAudit.value).toBeNull()
     expect(firstRun.runAuditError.value).toBe(false)
-    expect(firstRun.runEvals.value).toBeNull()
-    expect(firstRun.runEvalsError.value).toBe(false)
+    expect(firstRun.runChecks.value).toBeNull()
+    expect(firstRun.runChecksError.value).toBe(false)
   })
 
-  it('clears the audit and eval error when a retry succeeds', async () => {
-    mockApi({ runLogsError: true, runEvalsError: true })
+  it('clears the audit and check error when a retry succeeds', async () => {
+    mockApi({ runLogsError: true, runChecksError: true })
     const firstRun = useFirstRun()
     await firstRun.startFirstRun('Add a greet function')
     expect(firstRun.runAuditError.value).toBe(true)
-    expect(firstRun.runEvalsError.value).toBe(true)
+    expect(firstRun.runChecksError.value).toBe(true)
 
-    mockApi({ runLogs, runEvals })
+    mockApi({ runLogs, runChecks })
     await firstRun.loadRunAudit('run-1')
-    await firstRun.loadRunEvals('run-1')
+    await firstRun.loadRunChecks('run-1')
 
     expect(firstRun.runAuditError.value).toBe(false)
     expect(firstRun.runAudit.value).toHaveLength(1)
-    expect(firstRun.runEvalsError.value).toBe(false)
-    expect(firstRun.runEvals.value).toHaveLength(1)
+    expect(firstRun.runChecksError.value).toBe(false)
+    expect(firstRun.runChecks.value).toHaveLength(1)
   })
 
   it('records an audit read failure when the logs request throws', async () => {
@@ -507,24 +507,24 @@ describe('useFirstRun - first-run evidence (audit line + eval result)', () => {
     expect(firstRun.runAudit.value).toBeNull()
   })
 
-  it('records an eval read failure when the evals request throws', async () => {
-    mockApi({ runEvalsThrows: true })
+  it('records an check read failure when the checks request throws', async () => {
+    mockApi({ runChecksThrows: true })
     const firstRun = useFirstRun()
-    await firstRun.loadRunEvals('run-1')
+    await firstRun.loadRunChecks('run-1')
 
-    expect(firstRun.runEvalsError.value).toBe(true)
-    expect(firstRun.runEvals.value).toBeNull()
+    expect(firstRun.runChecksError.value).toBe(true)
+    expect(firstRun.runChecks.value).toBeNull()
   })
 
-  it('treats a nullish eval items field as an empty list', async () => {
+  it('treats a nullish check items field as an empty list', async () => {
     // The projection may omit ``items`` entirely; that is still a genuine
-    // "no eval attached", not a failed read (covers the ``?? []`` fallback).
-    mockApi({ runEvals: { items: null, total: 0, page: 1, page_size: 20 } })
+    // "no check attached", not a failed read (covers the ``?? []`` fallback).
+    mockApi({ runChecks: { items: null, total: 0, page: 1, page_size: 20 } })
     const firstRun = useFirstRun()
-    await firstRun.loadRunEvals('run-1')
+    await firstRun.loadRunChecks('run-1')
 
-    expect(firstRun.runEvals.value).toEqual([])
-    expect(firstRun.runEvalsError.value).toBe(false)
+    expect(firstRun.runChecks.value).toEqual([])
+    expect(firstRun.runChecksError.value).toBe(false)
   })
 })
 

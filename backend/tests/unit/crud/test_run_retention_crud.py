@@ -146,9 +146,12 @@ class TestRetentionConditions:
     def test_terminal_status_whitelist_limits_status_expression(self) -> None:
         conds = rr._retention_conditions(org_id=None, date_from=None, date_to=None, pipeline_id=None, status=None, statuses=TERMINAL_STATUSES)
         sql = _compile_with_literal_binds(conds)
-        # The whitelist is exactly the terminal set — never a live status.
+        # The whitelist is exactly the terminal set — never a live status. R1
+        # stores the legacy status vocabulary, so translate before asserting.
+        from farna.vocab_compat import to_storage_status
+
         for ts in TERMINAL_STATUSES:
-            assert ts in sql
+            assert str(to_storage_status(ts)) in sql
         assert "running" not in sql
         assert "pending" not in sql
         assert "awaiting_human" not in sql
@@ -1007,8 +1010,10 @@ class TestPurgeTerminalCheckpoints:
         # are, and retention applies to coalesce(completed_at, created_at).
         stmt = session.execute.await_args_list[0].args[0]
         sql = compile_sql(stmt, sqlite.dialect())
+        from farna.vocab_compat import to_storage_status
+
         for terminal_status in TERMINAL_STATUSES:
-            assert terminal_status in sql
+            assert str(to_storage_status(terminal_status)) in sql
         for live_status in _LIVE_STATUSES:
             assert live_status not in sql
         assert "coalesce(runs.completed_at, runs.created_at)" in sql

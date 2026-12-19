@@ -159,6 +159,12 @@ class TestCompiledSql:
         assert "'complete'" not in sql, "filter values must be bound, never literal"
         assert "'webhook'" not in sql, "filter values must be bound, never literal"
 
+    def test_check_failed_status_filter_binds_legacy_storage_spelling(self) -> None:
+        _stmt, params = build_facts_query(_query(status=AnalyticsStatus.CHECK_FAILED))
+        assert params["status"] == "eval_failed"
+        _cstmt, cparams = build_concurrency_query(_query(status=AnalyticsStatus.CHECK_FAILED))
+        assert cparams["status"] == "eval_failed"
+
 
 class TestFAR102Filters:
     """Multi-value pipeline filter + error_code filter (FAR-102, Part B)."""

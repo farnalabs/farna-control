@@ -126,7 +126,7 @@ def _node_row(
     row.pipeline_id = None
     row.connector_instance_id = None
     row.owner_team_id = None
-    row.eval_id = None
+    row.check_id = None
     row.position_x = Decimal(0)
     row.position_y = Decimal(0)
     row.deleted_at = None
@@ -1005,7 +1005,7 @@ def test_create_revision_returns_201(client: tuple[TestClient, _Harness]) -> Non
                 "pipeline_id": str(pipeline_id),
                 "connector_instance_id": None,
                 "owner_team_id": None,
-                "eval_id": None,
+                "check_id": None,
                 "position_x": "1.50",
                 "position_y": "2.25",
             },

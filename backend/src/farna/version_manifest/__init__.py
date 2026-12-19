@@ -2,7 +2,8 @@
 
 The manifest (``manifest.yaml`` in this package) is the single source of truth
 for the supported-stack tuples, the component inventory and digests, the
-bundled Farna Router digest and the capability declarations. The committed
+bundled Farna Router digest, the CI cell matrix base cell and the capability
+declarations. The committed
 tables in ``docs/version-manifest.md`` are generated from it by
 ``scripts/generate_version_manifest_tables.py`` and drift-checked.
 
@@ -128,6 +129,25 @@ class CapabilityDelta(BaseModel):
     effect: str | None = None
 
 
+class CiBaseCell(BaseModel):
+    """The single base end-to-end cell named in the version manifest."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    id: str
+    name: str
+    packaging_shape: str
+    stack: str
+
+
+class CiMatrixDeclaration(BaseModel):
+    """The version manifest's declaration of the CI cell matrix base cell."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    base_cell: CiBaseCell
+
+
 class VersionManifest(BaseModel):
     """The validated content of the pinned version manifest."""
 
@@ -137,6 +157,7 @@ class VersionManifest(BaseModel):
     supported_stacks: tuple[StackTuple, ...]
     components: tuple[Component, ...]
     farna_router: FarnaRouterComponent
+    ci_matrix: CiMatrixDeclaration
     capabilities: tuple[CapabilityManifest, ...] = ()
     capability_deltas: tuple[CapabilityDelta, ...] = ()
 
@@ -228,6 +249,16 @@ def _validate_capability_delta(delta: CapabilityDelta, index: int) -> None:
         raise VersionManifestError(f"capability delta #{index + 1} requirement {delta.requirement!r} must be 'required' or 'optional'")
 
 
+def _validate_ci_matrix(declaration: CiMatrixDeclaration, stack_ids: set[str]) -> None:
+    cell = declaration.base_cell
+    _require_text(cell.id, "CI base cell must record an id")
+    _require_text(cell.name, "CI base cell must record a name")
+    _require_text(cell.packaging_shape, "CI base cell must record a packaging shape")
+    _require_text(cell.stack, "CI base cell must record a stack tuple id")
+    if cell.stack not in stack_ids:
+        raise VersionManifestError(f"CI base cell stack {cell.stack!r} is not a declared stack tuple id")
+
+
 def _validate_manifest(manifest: VersionManifest) -> None:
     if manifest.schema_version != SCHEMA_VERSION:
         raise VersionManifestError(f"unsupported manifest schema_version {manifest.schema_version}; expected {SCHEMA_VERSION}")
@@ -239,6 +270,7 @@ def _validate_manifest(manifest: VersionManifest) -> None:
         _require_text(stack.id, "stack id must not be blank")
         _require_text(stack.name, f"stack {stack.id!r} must record a name")
         _validate_stack_tuple(stack)
+    _validate_ci_matrix(manifest.ci_matrix, set(stack_ids))
 
     component_ids = [component.id for component in manifest.components]
     if len(component_ids) != len(set(component_ids)):

@@ -125,7 +125,7 @@ describe('usePipelineNodeLabels', () => {
     })
     const { ensureNodeLabels, nodeLabel, nodeLabelsUnavailable } = usePipelineNodeLabels()
 
-    // An eval row can outlive its pipeline; the caller passes the pipeline list
+    // An check row can outlive its pipeline; the caller passes the pipeline list
     // it actually loaded, and a row bound to a deleted pipeline must not
     // trigger a graph read that could only 404. It must also not throw.
     await expect(ensureNodeLabels(['p1', 'stale'], ['p1'])).resolves.toBeUndefined()

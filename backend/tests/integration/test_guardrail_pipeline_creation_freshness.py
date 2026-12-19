@@ -3,7 +3,7 @@
 Real Postgres (testcontainers) + real migrations + the real FastAPI routes.
 This module is the observation, not an inference from source: it applies an
 org-level guardrail config set while one pipeline exists, creates a NEW
-pipeline afterwards (and separately CLONES one), and reads ``evals`` with raw
+pipeline afterwards (and separately CLONES one), and reads ``checks`` with raw
 SQL plus ``GET /api/v1/guardrails/config/drift``.
 
 Before FAR-1593 the empirical result was: the new pipeline carried ZERO
@@ -16,10 +16,10 @@ masks an uncovered one. Decision recorded on FAR-1593: **freshness gap**, fixed
 by materialising the applied snapshot at the pipeline-creation chokepoint
 (``core/guardrails/materialise.py``), which this test now pins.
 
-The org-level rows live on the ``evals`` table since the chunk-3b cutover
-(``eval_definitions`` is the frozen pre-cutover snapshot — see the ``0254``
-cutover comments in ``api/routes/evals.py``), so the queries below target
-``evals`` with ``eval_type = 'guardrail'``, ``node_id IS NULL``,
+The org-level rows live on the ``checks`` table since the chunk-3b cutover
+(``check_definitions`` is the frozen pre-cutover snapshot — see the ``0254``
+cutover comments in ``api/routes/checks.py``), so the queries below target
+``checks`` with ``check_type = 'guardrail'``, ``node_id IS NULL``,
 ``deleted_at IS NULL``.
 """
 
@@ -53,7 +53,7 @@ async def _org_level_rows_for_pipeline(
     async with db_engine.connect() as conn:
         rows = await conn.execute(
             text(
-                "SELECT name FROM evals WHERE organisation_id = :oid AND pipeline_id = :pid AND eval_type = 'guardrail' AND node_id IS NULL AND deleted_at IS NULL ORDER BY name",
+                "SELECT name FROM checks WHERE organisation_id = :oid AND pipeline_id = :pid AND check_type = 'guardrail' AND node_id IS NULL AND deleted_at IS NULL ORDER BY name",
             ),
             {"oid": str(org_id), "pid": str(pipeline_id)},
         )
@@ -192,7 +192,7 @@ async def test_cloned_pipeline_inherits_org_guardrails(
     """The CLONE path materialises the applied config too (FAR-1593).
 
     A clone does NOT go through ``create_pipeline`` — it goes through
-    ``_clone_pipeline_config`` — and evals are never cloned (FAR-1666), so the
+    ``_clone_pipeline_config`` — and checks are never cloned (FAR-1666), so the
     clone starts with zero guardrail rows and must rely on the clone-path seed
     call. This test is DISCRIMINATING for that call: deleting the
     ``seed_org_guardrail_rows_for_pipeline`` invocation in

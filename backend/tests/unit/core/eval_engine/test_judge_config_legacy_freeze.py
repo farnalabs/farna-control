@@ -15,8 +15,8 @@ import pytest
 from fastapi import HTTPException
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
-from farna.core.eval_engine.eval_definition_write import EvalWriteOptions, create_or_update_eval
-from farna.core.eval_engine.typed_judge import (
+from farna.core.check_engine.check_definition_write import CheckWriteOptions, create_or_update_check
+from farna.core.check_engine.typed_judge import (
     CODE_INVALID,
     CODE_LEGACY_READ_ONLY,
     CODE_TYPED_REQUIRED,
@@ -29,7 +29,7 @@ from farna.core.eval_engine.typed_judge import (
     validate_typed_judge_config,
 )
 from farna.db.models import Base
-from farna.db.models.eval import Eval
+from farna.db.models.check import Check
 from farna.db.models.model_backend import ModelBackend
 
 _LEGACY_CONFIG = {"field": "output", "model_backend_id": str(uuid.uuid4()), "instructions": "grade it"}
@@ -60,7 +60,7 @@ def _typed_config() -> dict:
 async def session():
     engine = create_async_engine("sqlite+aiosqlite://")
     async with engine.begin() as conn:
-        await conn.run_sync(Base.metadata.create_all, tables=[Eval.__table__, ModelBackend.__table__])
+        await conn.run_sync(Base.metadata.create_all, tables=[Check.__table__, ModelBackend.__table__])
     factory = async_sessionmaker(engine, expire_on_commit=False)
     async with factory() as s:
         yield s
@@ -120,7 +120,7 @@ class TestWriteGuard:
             reject_legacy_judge_write(
                 config_json=changed,
                 stored_config=_LEGACY_CONFIG,
-                stored_eval_type="model_judge",
+                stored_check_type="model_judge",
                 is_update=True,
             )
 
@@ -134,7 +134,7 @@ class TestWriteGuard:
         reject_legacy_judge_write(
             config_json=typed,
             stored_config=_LEGACY_CONFIG,
-            stored_eval_type="model_judge",
+            stored_check_type="model_judge",
             is_update=True,
         )
 
@@ -147,7 +147,7 @@ class TestWriteGuard:
         reject_legacy_judge_write(
             config_json=reordered,
             stored_config=_LEGACY_CONFIG,
-            stored_eval_type="model_judge",
+            stored_check_type="model_judge",
             is_update=True,
         )
         assert canonical_json(reordered) == canonical_json(_LEGACY_CONFIG)
@@ -158,19 +158,19 @@ class TestWriteGuard:
             reject_legacy_judge_write(
                 config_json={"pattern": "x", "field": "output"},
                 stored_config=_LEGACY_CONFIG,
-                stored_eval_type="model_judge",
+                stored_check_type="model_judge",
                 is_update=True,
-                new_eval_type="regex",
+                new_check_type="regex",
             )
 
         assert exc_info.value.code == CODE_LEGACY_READ_ONLY
 
-    def test_turning_a_non_judge_eval_into_a_judge_requires_the_typed_dialect(self) -> None:
+    def test_turning_a_non_judge_check_into_a_judge_requires_the_typed_dialect(self) -> None:
         with pytest.raises(JudgeConfigWriteError) as exc_info:
             reject_legacy_judge_write(
                 config_json=_LEGACY_CONFIG,
                 stored_config={"pattern": "x", "field": "output"},
-                stored_eval_type="regex",
+                stored_check_type="regex",
                 is_update=True,
             )
 
@@ -251,14 +251,14 @@ class TestPayloadScope:
 class TestChokepoint:
     async def test_create_path_returns_a_typed_422(self, session) -> None:
         with pytest.raises(HTTPException) as exc_info:
-            await create_or_update_eval(
+            await create_or_update_check(
                 session,
                 org_id=uuid.uuid4(),
                 account_id=uuid.uuid4(),
                 pipeline_id=uuid.uuid4(),
                 node_id=None,
                 name="judge",
-                eval_type="model_judge",
+                check_type="model_judge",
                 config_json=_LEGACY_CONFIG,
                 failure_behaviour="warn",
                 pass_threshold=None,
@@ -270,11 +270,11 @@ class TestChokepoint:
 
     async def test_update_path_returns_the_legacy_read_only_422(self, session) -> None:
         org = uuid.uuid4()
-        row = Eval(
+        row = Check(
             organisation_id=org,
             pipeline_id=uuid.uuid4(),
             name="legacy-judge",
-            eval_type="model_judge",
+            check_type="model_judge",
             config_json=_LEGACY_CONFIG,
             account_id=org,
             version=1,
@@ -283,19 +283,19 @@ class TestChokepoint:
         await session.flush()
 
         with pytest.raises(HTTPException) as exc_info:
-            await create_or_update_eval(
+            await create_or_update_check(
                 session,
                 org_id=org,
                 account_id=org,
                 pipeline_id=row.pipeline_id,
                 node_id=None,
                 name="legacy-judge",
-                eval_type="model_judge",
+                check_type="model_judge",
                 config_json={**_LEGACY_CONFIG, "instructions": "a new rubric"},
                 failure_behaviour="warn",
                 pass_threshold=None,
                 suite_id=None,
-                write_options=EvalWriteOptions(existing_eval_id=row.id),
+                write_options=CheckWriteOptions(existing_check_id=row.id),
             )
 
         assert exc_info.value.status_code == 422
@@ -323,11 +323,11 @@ class TestChokepoint:
                 currency="USD",
             )
         )
-        row = Eval(
+        row = Check(
             organisation_id=org,
             pipeline_id=uuid.uuid4(),
             name="judge",
-            eval_type="model_judge",
+            check_type="model_judge",
             config_json=_typed_config(),
             account_id=org,
             version=1,
@@ -335,19 +335,19 @@ class TestChokepoint:
         session.add(row)
         await session.flush()
 
-        updated = await create_or_update_eval(
+        updated = await create_or_update_check(
             session,
             org_id=org,
             account_id=org,
             pipeline_id=row.pipeline_id,
             node_id=None,
             name="judge",
-            eval_type="model_judge",
+            check_type="model_judge",
             config_json=new_config,
             failure_behaviour="warn",
             pass_threshold=None,
             suite_id=None,
-            write_options=EvalWriteOptions(existing_eval_id=row.id),
+            write_options=CheckWriteOptions(existing_check_id=row.id),
         )
 
         assert updated.version == 2
@@ -361,27 +361,27 @@ class TestLegacyExecutionCounter:
     """
 
     def test_a_legacy_execution_emits_a_counted_log_line(self, caplog: pytest.LogCaptureFixture) -> None:
-        eval_id = uuid.uuid4()
+        check_id = uuid.uuid4()
         with caplog.at_level(logging.WARNING):
-            record_legacy_execution(eval_id=eval_id, eval_name="legacy-judge")
+            record_legacy_execution(check_id=check_id, check_name="legacy-judge")
 
-        records = [r for r in caplog.records if r.getMessage() == "eval_judge.legacy_rows_count"]
+        records = [r for r in caplog.records if r.getMessage() == "check_judge.legacy_rows_count"]
         assert records
         assert records[0].legacy_rows_count == 1
-        assert records[0].eval_id == str(eval_id)
+        assert records[0].check_id == str(check_id)
 
     def test_metrics_unavailable_still_logs(
         self,
         caplog: pytest.LogCaptureFixture,
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
-        import farna.core.eval_engine.typed_judge.legacy as legacy
+        import farna.core.check_engine.typed_judge.legacy as legacy
 
         monkeypatch.setattr(legacy, "_get_legacy_counter", lambda: None)
         with caplog.at_level(logging.WARNING):
-            record_legacy_execution(eval_id=uuid.uuid4())
+            record_legacy_execution(check_id=uuid.uuid4())
 
-        assert any(r.getMessage() == "eval_judge.legacy_rows_count" for r in caplog.records)
+        assert any(r.getMessage() == "check_judge.legacy_rows_count" for r in caplog.records)
 
 
 class TestTypedShapeValidationEdges:
@@ -603,12 +603,12 @@ class TestTypedShapeValidationEdges:
         assert config["questions"][0]["pass_from"] == 3
 
     def test_a_non_update_write_that_is_not_a_judge_is_accepted(self) -> None:
-        assert reject_legacy_judge_write(config_json={"pattern": "x"}, is_update=False, new_eval_type="regex") is None
+        assert reject_legacy_judge_write(config_json={"pattern": "x"}, is_update=False, new_check_type="regex") is None
 
 
 class TestLegacyCounterArms:
     def test_a_second_execution_reuses_the_cached_counter(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        import farna.core.eval_engine.typed_judge.legacy as legacy
+        import farna.core.check_engine.typed_judge.legacy as legacy
 
         class _Counter:
             def __init__(self) -> None:
@@ -620,8 +620,8 @@ class TestLegacyCounterArms:
         counter = _Counter()
         monkeypatch.setattr(legacy, "_legacy_counter", counter)
 
-        record_legacy_execution(eval_id=uuid.uuid4())
-        record_legacy_execution(eval_id=uuid.uuid4())
+        record_legacy_execution(check_id=uuid.uuid4())
+        record_legacy_execution(check_id=uuid.uuid4())
 
         assert counter.calls == 2
 
@@ -632,7 +632,7 @@ class TestLegacyCounterArms:
     ) -> None:
         import opentelemetry.metrics as otel_metrics
 
-        import farna.core.eval_engine.typed_judge.legacy as legacy
+        import farna.core.check_engine.typed_judge.legacy as legacy
 
         monkeypatch.setattr(legacy, "_legacy_counter", None)
 
@@ -641,7 +641,7 @@ class TestLegacyCounterArms:
 
         monkeypatch.setattr(otel_metrics, "get_meter_provider", _broken_provider)
         with caplog.at_level(logging.WARNING):
-            record_legacy_execution(eval_id=uuid.uuid4())
+            record_legacy_execution(check_id=uuid.uuid4())
 
         assert legacy._get_legacy_counter() is None
 
@@ -650,7 +650,7 @@ class TestLegacyCounterArms:
         caplog: pytest.LogCaptureFixture,
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
-        import farna.core.eval_engine.typed_judge.legacy as legacy
+        import farna.core.check_engine.typed_judge.legacy as legacy
 
         class _BrokenCounter:
             def add(self, amount: int, attributes: dict[str, str]) -> None:
@@ -658,6 +658,6 @@ class TestLegacyCounterArms:
 
         monkeypatch.setattr(legacy, "_get_legacy_counter", lambda: _BrokenCounter())
         with caplog.at_level(logging.WARNING):
-            record_legacy_execution(eval_id=uuid.uuid4())
+            record_legacy_execution(check_id=uuid.uuid4())
 
-        assert any(r.getMessage() == "eval_judge.legacy_counter_unavailable" for r in caplog.records)
+        assert any(r.getMessage() == "check_judge.legacy_counter_unavailable" for r in caplog.records)

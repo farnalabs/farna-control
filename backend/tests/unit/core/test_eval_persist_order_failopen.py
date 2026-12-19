@@ -3,11 +3,11 @@
 Covers acceptance criteria 4-7 from the chunk-04 decision-records spec:
   4. Persistence failure does not raise out of the wrapper.
   5. Persistence failure logs a structured event with failure_class
-     (transient→WARNING, referential→ERROR with constraint_name + eval_id).
+     (transient→WARNING, referential→ERROR with constraint_name + check_id).
   6. A persistence failure does not block a ``continue`` outcome.
   7. ``CancelledError`` propagates (not swallowed by the wrapper).
 
-Target: backend/tests/unit/core/test_eval_persist_order_failopen.py
+Target: backend/tests/unit/core/test_check_persist_order_failopen.py
 All tests use mock sessions — no database required.
 """
 
@@ -22,34 +22,34 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 from sqlalchemy.exc import IntegrityError
 
-from farna.core.eval_engine import EvalResult as EngineEvalResult
-from farna.core.eval_engine.policy_gate import (
-    EvalPolicySnapshot,
-    EvalResultView,
-    EvalView,
+from farna.core.check_engine import CheckResult as EngineCheckResult
+from farna.core.check_engine.policy_gate import (
+    CheckPolicySnapshot,
+    CheckResultView,
+    CheckView,
     Outcome,
     PolicyGateView,
     resolve_policy_gate,
 )
-from farna.core.pipeline_engine import eval_persist_order
-from farna.core.pipeline_engine.eval_persist_order import (
-    EvalDefDTO,
+from farna.core.pipeline_engine import check_persist_order
+from farna.core.pipeline_engine.check_persist_order import (
+    CheckDefDTO,
     _classify_persistence_failure,
     _persist_decision_row,
     _record_decision_persist_failure,
-    run_evals_persist_before_decide,
+    run_checks_persist_before_decide,
 )
 
 run_id = uuid.uuid4()
 org_id = uuid.uuid4()
 review_id = uuid.uuid4()
 
-_MODULE_LOGGER = "farna.core.pipeline_engine.eval_persist_order"
+_MODULE_LOGGER = "farna.core.pipeline_engine.check_persist_order"
 
 
-def _snapshot(with_result: bool = True, *, matching_node: bool = True) -> EvalPolicySnapshot:
+def _snapshot(with_result: bool = True, *, matching_node: bool = True) -> CheckPolicySnapshot:
     node_id = uuid.uuid4()
-    return EvalPolicySnapshot(
+    return CheckPolicySnapshot(
         policy_gate=PolicyGateView(
             id=review_id,
             organisation_id=org_id,
@@ -57,14 +57,14 @@ def _snapshot(with_result: bool = True, *, matching_node: bool = True) -> EvalPo
             node_id=node_id,
             action="continue",
         ),
-        eval=EvalView(
+        check=CheckView(
             id=uuid.uuid4(),
             organisation_id=org_id,
             node_id=node_id if matching_node else None,
-            eval_type="regex",
+            check_type="regex",
             deleted_at=None,
         ),
-        eval_result=EvalResultView(id=uuid.uuid4(), passed=True) if with_result else None,
+        check_result=CheckResultView(id=uuid.uuid4(), passed=True) if with_result else None,
     )
 
 
@@ -72,7 +72,7 @@ def _outcome(action: str = "continue") -> Outcome:
     return Outcome(
         result=True,
         action=action,
-        eval_result_id=uuid.uuid4(),
+        check_result_id=uuid.uuid4(),
         error=None,
     )
 
@@ -129,12 +129,12 @@ class TestClassifyPersistenceFailure:
         # A driver that reports the name in a different case/spelling but still
         # names the policy_gate_decisions table.
         exc = IntegrityError("stmt", {}, Exception("fk violation"))
-        exc.constraint_name = "RS_POLICY_GATE_DECISIONS_EVAL_ORG"
+        exc.constraint_name = "RS_POLICY_GATE_DECISIONS_CHECK_ORG"
         assert _classify_persistence_failure(exc) == "referential"
 
     def test_unrelated_constraint_is_transient(self) -> None:
         exc = IntegrityError("stmt", {}, Exception("fk violation"))
-        exc.constraint_name = "fk_eval_results_run_org"
+        exc.constraint_name = "fk_check_results_run_org"
         assert _classify_persistence_failure(exc) == "transient"
 
     def test_non_integrity_error_is_transient(self) -> None:
@@ -146,7 +146,7 @@ class TestRecordDecisionPersistFailureMetrics:
 
     def test_counter_incremented_when_available(self) -> None:
         counter = MagicMock()
-        with patch.object(eval_persist_order, "_decision_record_persist_failures_total", counter):
+        with patch.object(check_persist_order, "_decision_record_persist_failures_total", counter):
             _record_decision_persist_failure(resolved_action="continue", failure_class="transient")
 
         counter.add.assert_called_once_with(
@@ -157,8 +157,8 @@ class TestRecordDecisionPersistFailureMetrics:
     def test_no_counter_increment_when_unavailable(self) -> None:
         ensure_metrics = MagicMock()
         with (
-            patch.object(eval_persist_order, "_ensure_metrics", ensure_metrics),
-            patch.object(eval_persist_order, "_decision_record_persist_failures_total", None),
+            patch.object(check_persist_order, "_ensure_metrics", ensure_metrics),
+            patch.object(check_persist_order, "_decision_record_persist_failures_total", None),
         ):
             # Must be a no-op (and never raise) when metrics are unavailable.
             result = _record_decision_persist_failure(resolved_action="continue", failure_class="transient")
@@ -168,12 +168,12 @@ class TestRecordDecisionPersistFailureMetrics:
 
     def test_metrics_error_is_swallowed(self, caplog: pytest.LogCaptureFixture) -> None:
         with (
-            patch.object(eval_persist_order, "_ensure_metrics", MagicMock(side_effect=RuntimeError("otel down"))),
+            patch.object(check_persist_order, "_ensure_metrics", MagicMock(side_effect=RuntimeError("otel down"))),
             caplog.at_level(logging.WARNING, logger=_MODULE_LOGGER),
         ):
             _record_decision_persist_failure(resolved_action="block", failure_class="referential")
 
-        records = [r for r in caplog.records if r.message == "eval_persist_order.metrics_unavailable"]
+        records = [r for r in caplog.records if r.message == "check_persist_order.metrics_unavailable"]
         assert len(records) == 1
 
 
@@ -185,11 +185,11 @@ class TestDecisionRecordPersistSuccessPath:
         session = _ok_session()
         with (
             patch(
-                "farna.core.pipeline_engine.eval_persist_order.set_rls_org",
+                "farna.core.pipeline_engine.check_persist_order.set_rls_org",
                 AsyncMock(),
             ) as set_org,
             patch(
-                "farna.core.pipeline_engine.eval_persist_order.set_rls_execution_context",
+                "farna.core.pipeline_engine.check_persist_order.set_rls_execution_context",
                 AsyncMock(),
             ) as set_ctx,
         ):
@@ -208,11 +208,11 @@ class TestDecisionRecordPersistSuccessPath:
     @pytest.mark.asyncio
     async def test_run_warns_when_policy_gate_node_id_missing(self, caplog: pytest.LogCaptureFixture) -> None:
         session = _ok_session()
-        eval_def = EvalDefDTO(
+        check_def = CheckDefDTO(
             id=uuid.uuid4(),
             org_id=org_id,
-            name="gate-eval",
-            eval_type="regex",
+            name="gate-check",
+            check_type="regex",
             config={"pattern": "pass", "field": "text"},
             failure_behaviour="warn",
             node_id=str(uuid.uuid4()),
@@ -223,18 +223,18 @@ class TestDecisionRecordPersistSuccessPath:
 
         with (
             patch(
-                "farna.core.pipeline_engine.eval_persist_order.set_rls_org",
+                "farna.core.pipeline_engine.check_persist_order.set_rls_org",
                 AsyncMock(),
             ),
             patch(
-                "farna.core.pipeline_engine.eval_persist_order.set_rls_execution_context",
+                "farna.core.pipeline_engine.check_persist_order.set_rls_execution_context",
                 AsyncMock(),
             ),
             caplog.at_level(logging.WARNING, logger=_MODULE_LOGGER),
         ):
-            results = await run_evals_persist_before_decide(
-                eval_defs=[eval_def],
-                resolve_eval_target=lambda ed: {"text": "pass"},
+            results = await run_checks_persist_before_decide(
+                check_defs=[check_def],
+                resolve_check_target=lambda ed: {"text": "pass"},
                 resolve_model_judge=lambda _ed: None,
                 run_id=run_id,
                 org_id=org_id,
@@ -242,8 +242,8 @@ class TestDecisionRecordPersistSuccessPath:
                 node_id="node-1",
             )
 
-        assert results["gate-eval"].passed is True
-        records = [r for r in caplog.records if r.message == "eval_persist_order.policy_gate_node_id_missing"]
+        assert results["gate-check"].passed is True
+        records = [r for r in caplog.records if r.message == "check_persist_order.policy_gate_node_id_missing"]
         assert len(records) == 1
 
 
@@ -334,7 +334,7 @@ class TestFailOpenStructuredLog:
         assert record.resolved_action == "continue"
 
     @pytest.mark.asyncio
-    async def test_fk_violation_logs_error_with_constraint_and_eval_id(self, caplog: pytest.LogCaptureFixture) -> None:
+    async def test_fk_violation_logs_error_with_constraint_and_check_id(self, caplog: pytest.LogCaptureFixture) -> None:
         exc = IntegrityError("stmt", {}, Exception("fk violation"))
         exc.constraint_name = "fk_policy_gate_decisions_gate_org"
         session = _failing_savepoint_session(exc)
@@ -356,7 +356,7 @@ class TestFailOpenStructuredLog:
         record = records[0]
         assert record.failure_class == "referential"
         assert record.constraint_name == "fk_policy_gate_decisions_gate_org"
-        assert record.eval_id == str(snapshot.eval.id)
+        assert record.check_id == str(snapshot.check.id)
         assert record.resolved_action == "continue"
 
 
@@ -365,7 +365,7 @@ class TestFailOpenDoesNotBlockContinue:
 
     @pytest.mark.asyncio
     async def test_run_continues_when_decision_persistence_fails(self) -> None:
-        # First session (EvalResult persist) succeeds; second session
+        # First session (CheckResult persist) succeeds; second session
         # (decision-record savepoint) raises on begin_nested().
         ok_session = MagicMock()
         ok_session.execute = AsyncMock()
@@ -375,12 +375,12 @@ class TestFailOpenDoesNotBlockContinue:
         ok_session.add = MagicMock()
         ok_session.flush = AsyncMock()
 
-        eval_out = {"text": "pass"}
-        eval_def = EvalDefDTO(
+        check_out = {"text": "pass"}
+        check_def = CheckDefDTO(
             id=uuid.uuid4(),
             org_id=org_id,
-            name="gate-eval",
-            eval_type="regex",
+            name="gate-check",
+            check_type="regex",
             config={"pattern": "pass", "field": "text"},
             failure_behaviour="warn",
             node_id=str(uuid.uuid4()),
@@ -399,9 +399,9 @@ class TestFailOpenDoesNotBlockContinue:
             call_idx += 1
             yield sessions[idx]
 
-        results = await run_evals_persist_before_decide(
-            eval_defs=[eval_def],
-            resolve_eval_target=lambda ed: eval_out,
+        results = await run_checks_persist_before_decide(
+            check_defs=[check_def],
+            resolve_check_target=lambda ed: check_out,
             resolve_model_judge=lambda _ed: None,
             run_id=run_id,
             org_id=org_id,
@@ -409,8 +409,8 @@ class TestFailOpenDoesNotBlockContinue:
             node_id="node-1",
         )
 
-        assert results["gate-eval"].passed is True
-        assert "gate-eval" in results
+        assert results["gate-check"].passed is True
+        assert "gate-check" in results
         assert len(results) == 1
 
 
@@ -464,7 +464,7 @@ class TestDecisionStateUnchangedAfterPersistenceFailure:
         outcome_after = resolve_policy_gate(snapshot)
         assert outcome_after.action == outcome_before.action
         assert outcome_after.result == outcome_before.result
-        assert outcome_after.eval_result_id == outcome_before.eval_result_id
+        assert outcome_after.check_result_id == outcome_before.check_result_id
         assert outcome_after.error == outcome_before.error
 
     @pytest.mark.asyncio
@@ -476,7 +476,7 @@ class TestDecisionStateUnchangedAfterPersistenceFailure:
         block_outcome = Outcome(
             result=outcome_before.result,
             action="block",
-            eval_result_id=outcome_before.eval_result_id,
+            check_result_id=outcome_before.check_result_id,
             error=outcome_before.error,
         )
 
@@ -497,18 +497,18 @@ class TestDecisionStateUnchangedAfterPersistenceFailure:
 
 
 # ---------------------------------------------------------------------------
-# FAR-939 chunk 12 — criterion 7: human-governed evals are skipped in BOTH
+# FAR-939 chunk 12 — criterion 7: human-governed checks are skipped in BOTH
 # loops (one skip site, in the shared helper both call).
 # ---------------------------------------------------------------------------
 
 
-def _human_eval_def(*, name: str = "human-eval", failure_behaviour: str = "block") -> EvalDefDTO:
+def _human_check_def(*, name: str = "human-check", failure_behaviour: str = "block") -> CheckDefDTO:
     """A DTO whose governing gate is evaluation_mode='human'."""
-    return EvalDefDTO(
+    return CheckDefDTO(
         id=uuid.uuid4(),
         org_id=org_id,
         name=name,
-        eval_type="regex",
+        check_type="regex",
         config={"pattern": "x", "field": "out"},
         failure_behaviour=failure_behaviour,
         node_id=str(uuid.uuid4()),
@@ -519,33 +519,33 @@ def _human_eval_def(*, name: str = "human-eval", failure_behaviour: str = "block
     )
 
 
-def _automatic_eval_def(*, name: str = "auto-eval") -> EvalDefDTO:
+def _automatic_check_def(*, name: str = "auto-check") -> CheckDefDTO:
     """A DTO governed by an automatic gate (default behaviour)."""
-    return EvalDefDTO(
+    return CheckDefDTO(
         id=uuid.uuid4(),
         org_id=org_id,
         name=name,
-        eval_type="regex",
+        check_type="regex",
         config={"pattern": "x", "field": "out"},
         failure_behaviour="warn",
         node_id=str(uuid.uuid4()),
     )
 
 
-class TestHumanGovernedEvalSkip:
-    """Criterion 7 — the shared helper skips human-governed evals entirely."""
+class TestHumanGovernedCheckSkip:
+    """Criterion 7 — the shared helper skips human-governed checks entirely."""
 
     @pytest.mark.asyncio
-    async def test_human_eval_is_never_computed_or_persisted(self) -> None:
+    async def test_human_check_is_never_computed_or_persisted(self) -> None:
         """No ``engine.evaluate_result`` call, zero results, no decision row,
-        no EvalBlockedError — even with ``failure_behaviour='block'``."""
-        eval_def = _human_eval_def(failure_behaviour="block")
+        no CheckBlockedError — even with ``failure_behaviour='block'``."""
+        check_def = _human_check_def(failure_behaviour="block")
         session = _ok_session()
 
-        with patch.object(eval_persist_order, "_compute_eval_result") as compute:
-            results = await run_evals_persist_before_decide(
-                eval_defs=[eval_def],
-                resolve_eval_target=lambda ed: {"out": "x"},
+        with patch.object(check_persist_order, "_compute_check_result") as compute:
+            results = await run_checks_persist_before_decide(
+                check_defs=[check_def],
+                resolve_check_target=lambda ed: {"out": "x"},
                 resolve_model_judge=lambda _ed: None,
                 run_id=run_id,
                 org_id=org_id,
@@ -559,28 +559,28 @@ class TestHumanGovernedEvalSkip:
 
     @pytest.mark.asyncio
     async def test_mixed_node_automatic_still_computes_and_persists(self) -> None:
-        """On a mixed node, automatic-governed evals still run normally while
+        """On a mixed node, automatic-governed checks still run normally while
         the human-governed sibling is skipped."""
-        human_def = _human_eval_def(name="human-eval")
-        auto_def = _automatic_eval_def(name="auto-eval")
+        human_def = _human_check_def(name="human-check")
+        auto_def = _automatic_check_def(name="auto-check")
         session = _ok_session()
-        auto_result = EngineEvalResult(
+        auto_result = EngineCheckResult(
             run_id=run_id,
             node_id=auto_def.node_id,
-            eval_id=auto_def.id,
+            check_id=auto_def.id,
             passed=True,
             score=1.0,
             detail="ok",
         )
 
-        def _fake_compute(eval_def, **kwargs):
-            assert eval_def is auto_def, "only the automatic eval may be computed"
+        def _fake_compute(check_def, **kwargs):
+            assert check_def is auto_def, "only the automatic check may be computed"
             return auto_result
 
-        with patch.object(eval_persist_order, "_compute_eval_result", side_effect=_fake_compute):
-            results = await run_evals_persist_before_decide(
-                eval_defs=[human_def, auto_def],
-                resolve_eval_target=lambda ed: {"out": "x"},
+        with patch.object(check_persist_order, "_compute_check_result", side_effect=_fake_compute):
+            results = await run_checks_persist_before_decide(
+                check_defs=[human_def, auto_def],
+                resolve_check_target=lambda ed: {"out": "x"},
                 resolve_model_judge=lambda _ed: None,
                 run_id=run_id,
                 org_id=org_id,
@@ -588,23 +588,23 @@ class TestHumanGovernedEvalSkip:
                 node_id="node-1",
             )
 
-        assert list(results.keys()) == ["auto-eval"]
-        assert results["auto-eval"] is auto_result
-        # Exactly one EvalResult row persisted (the automatic eval's).
+        assert list(results.keys()) == ["auto-check"]
+        assert results["auto-check"] is auto_result
+        # Exactly one CheckResult row persisted (the automatic check's).
         assert session.add.call_count == 1
 
     @pytest.mark.asyncio
-    async def test_skip_via_run_gate_evals_loop(self) -> None:
-        """The gate loop (``_run_gate_evals``) honours the skip: returns {}
+    async def test_skip_via_run_gate_checks_loop(self) -> None:
+        """The gate loop (``_run_gate_checks``) honours the skip: returns {}
         and never computes."""
-        from farna.core.pipeline_engine.node_runner import _run_gate_evals
+        from farna.core.pipeline_engine.node_runner import _run_gate_checks
 
-        eval_def = _human_eval_def()
+        check_def = _human_check_def()
 
-        with patch.object(eval_persist_order, "_compute_eval_result") as compute:
-            results = await _run_gate_evals(
+        with patch.object(check_persist_order, "_compute_check_result") as compute:
+            results = await _run_gate_checks(
                 {"_run_id": run_id},
-                [eval_def],
+                [check_def],
                 None,
                 "review-1",
                 None,
@@ -615,19 +615,19 @@ class TestHumanGovernedEvalSkip:
         assert results == {}
 
     @pytest.mark.asyncio
-    async def test_skip_via_post_node_evals_loop(self) -> None:
-        """The post-node loop (``_run_post_node_evals``) honours the same
+    async def test_skip_via_post_node_checks_loop(self) -> None:
+        """The post-node loop (``_run_post_node_checks``) honours the same
         skip — it must NOT quietly evaluate a human-mode gate automatically."""
         from farna.core.pipeline_engine.executor import PipelineExecutor
 
-        eval_def = _human_eval_def()
+        check_def = _human_check_def()
         executor = PipelineExecutor(MagicMock())
 
-        with patch.object(eval_persist_order, "_compute_eval_result") as compute:
-            await executor._run_post_node_evals(
-                eval_def.node_id or "node-1",
+        with patch.object(check_persist_order, "_compute_check_result") as compute:
+            await executor._run_post_node_checks(
+                check_def.node_id or "node-1",
                 {"artifacts": [], "output": {"out": "x"}},
-                {eval_def.node_id or "node-1": [eval_def]},
+                {check_def.node_id or "node-1": [check_def]},
                 run_id,
                 org_id,
             )

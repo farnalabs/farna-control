@@ -2396,7 +2396,7 @@ async def _run_poll_fire(
 
     condition_met, condition_error = await _evaluate_poll_condition(session, query_result, trigger, org_id, trigger_id, condition_expression)
     if condition_error is not None:
-        return {"status": "error", "reason": "condition_eval_failed", "error": condition_error}
+        return {"status": "error", "reason": "condition_check_failed", "error": condition_error}
 
     if not condition_met:
         await _log_poll_event(
@@ -3215,7 +3215,7 @@ async def _acquire_suite_run_trigger(
     ).scalar_one_or_none()
     if trigger is None or not trigger.active:
         return None, {"status": "skipped", "reason": "trigger_inactive_or_missing"}
-    if trigger.run_kind != "suite_run" or trigger.eval_suite_id is None:
+    if trigger.run_kind != "suite_run" or trigger.check_suite_id is None:
         return None, {"status": "skipped", "reason": "not_suite_run_trigger"}
 
     # Org-wide pause (kill-switch) — race backstop before building the run.
@@ -3251,29 +3251,29 @@ async def _suite_run_fire_gates(
 ) -> dict[str, Any] | None:
     """Enforce the suite-run concurrency + daily-spend pools; ``skip`` when gated.
 
-    Uses the SUITE-RUN pools (never ``runs``): non-terminal ``suite_runs`` for
+    Uses the SUITE-RUN pools (never ``runs``): non-terminal ``check_suite_runs`` for
     the trigger's suite + dataset, and the per-trigger daily spend over
-    ``suite_runs.extra``. Skip-not-defer (PR #982): a gated fire stamps
+    ``check_suite_runs.extra``. Skip-not-defer (PR #982): a gated fire stamps
     ``last_fired_at`` so a serviced low-cadence trigger does not trip the
     hourly missed-fire alert on a stale ``last_fired_at``.
     """
     from sqlalchemy import func, update
 
-    from farna.core.eval_engine.execute_suite_run import (
+    from farna.core.check_engine.execute_suite_run import (
         suite_run_daily_spend_exceeded,
         suite_run_daily_spend_used_for_trigger,
     )
-    from farna.db.models.eval_suite_run import SuiteRun, SuiteRunState
+    from farna.db.models.check_suite_run import CheckSuiteRun, CheckSuiteRunState
     from farna.db.models.trigger import Trigger
 
-    # Separate concurrency pool: non-terminal SuiteRuns for this suite+dataset.
+    # Separate concurrency pool: non-terminal CheckSuiteRuns for this suite+dataset.
     active_count = (
         await session.execute(
             select(func.count()).where(
-                SuiteRun.organisation_id == org_id,
-                SuiteRun.suite_id == trigger.eval_suite_id,
-                SuiteRun.dataset_id == dataset_id,
-                SuiteRun.state.in_([SuiteRunState.PENDING.value, SuiteRunState.RUNNING.value]),
+                CheckSuiteRun.organisation_id == org_id,
+                CheckSuiteRun.suite_id == trigger.check_suite_id,
+                CheckSuiteRun.dataset_id == dataset_id,
+                CheckSuiteRun.state.in_([CheckSuiteRunState.PENDING.value, CheckSuiteRunState.RUNNING.value]),
             )
         )
     ).scalar_one() or 0
@@ -3285,10 +3285,10 @@ async def _suite_run_fire_gates(
             "active_suite_runs": int(active_count),
         }
 
-    # Separate daily spend pool: sum TODAY's suite_runs cost for THIS trigger
+    # Separate daily spend pool: sum TODAY's check_suite_runs cost for THIS trigger
     # only (never the org, never runs). ``daily_spend_limit`` is a per-trigger
     # knob, so the pool must be scoped to the trigger that owns the run (id
-    # stamped onto ``suite_runs.extra`` at fire time).
+    # stamped onto ``check_suite_runs.extra`` at fire time).
     if trigger.daily_spend_limit is not None:
         used = await suite_run_daily_spend_used_for_trigger(session, org_id, trigger_id)
         if suite_run_daily_spend_exceeded(used, trigger.daily_spend_limit):
@@ -3305,7 +3305,7 @@ async def _suite_run_fire_gates(
 async def _suite_run_model_judge_guard(
     session: AsyncSession,
     org_id: uuid.UUID,
-    eval_suite_id: uuid.UUID,
+    check_suite_id: uuid.UUID,
 ) -> dict[str, Any] | None:
     """Skip a judge suite fire only when the org has NO ACTIVE model backend (FAR-1742).
 
@@ -3327,11 +3327,11 @@ async def _suite_run_model_judge_guard(
     """
     from sqlalchemy import select
 
-    from farna.core.eval_engine.execute_suite_run import load_suite_definitions
+    from farna.core.check_engine.execute_suite_run import load_suite_definitions
     from farna.db.models.model_backend import ModelBackend
 
-    suite_defs = await load_suite_definitions(session, org_id, eval_suite_id)
-    if not any(str(getattr(d, "eval_type", "")) == "model_judge" for d in suite_defs):
+    suite_defs = await load_suite_definitions(session, org_id, check_suite_id)
+    if not any(str(getattr(d, "check_type", "")) == "model_judge" for d in suite_defs):
         return None
     active_backend_id = (
         await session.execute(
@@ -3347,13 +3347,13 @@ async def _suite_run_model_judge_guard(
         return None
     _log.warning(
         "fire_suite_run_trigger: suite %s contains model_judge definitions but org %s has no ACTIVE model backend; skipping fire (the run would hard-fail at execution)",
-        eval_suite_id,
+        check_suite_id,
         org_id,
     )
     return {
         "status": "skipped",
         "reason": "model_judge_backend_unavailable",
-        "suite_id": str(eval_suite_id),
+        "suite_id": str(check_suite_id),
     }
 
 
@@ -3366,16 +3366,16 @@ async def _build_suite_run_or_skip(
     config: dict[str, Any],
     pipeline_id: uuid.UUID,
 ) -> tuple[Any, dict[str, Any] | None]:
-    """Build the SuiteRun; ``(run, None)`` on success, ``(None, skip)`` otherwise.
+    """Build the CheckSuiteRun; ``(run, None)`` on success, ``(None, skip)`` otherwise.
 
     A non-skip failure class is deliberately NOT swallowed: ``build_suite_run``
     is expected to raise only the two typed errors, which map to explicit skips
     (``empty_dataset`` / ``suite_run_config_error``) — a genuinely unexpected
     error still propagates so the SAQ job fails and retries.
     """
-    from farna.core.eval_engine.execute_suite_run import (
-        SuiteRunEmptyDatasetError,
-        SuiteRunExecutionError,
+    from farna.core.check_engine.execute_suite_run import (
+        CheckSuiteRunEmptyDatasetError,
+        CheckSuiteRunExecutionError,
         build_suite_run,
     )
 
@@ -3392,17 +3392,17 @@ async def _build_suite_run_or_skip(
         run = await build_suite_run(
             session,
             org_id=org_id,
-            suite_id=trigger.eval_suite_id,
+            suite_id=trigger.check_suite_id,
             dataset_id=dataset_id,
             model_backend_id=model_backend_id,
             scenario_inputs=scenario_inputs,
             pipeline_id=pipeline_id,
             owner_team_id=owner_team_id,
         )
-    except SuiteRunEmptyDatasetError as exc:
+    except CheckSuiteRunEmptyDatasetError as exc:
         # Never a silent pass — surface the empty dataset as a missed run.
         return None, {"status": "skipped", "reason": "empty_dataset", "detail": str(exc)}
-    except SuiteRunExecutionError as exc:
+    except CheckSuiteRunExecutionError as exc:
         return None, {"status": "skipped", "reason": "suite_run_config_error", "detail": str(exc)}
     return run, None
 
@@ -3417,14 +3417,14 @@ def _stamp_suite_run_extra(
 ) -> None:
     """Stamp the config-derived execution context + the owning trigger id onto the run.
 
-    The id stamps let the SAQ job run the suite and ensure a finished eval never
+    The id stamps let the SAQ job run the suite and ensure a finished check never
     touches the production pool. ``str(None)`` would render as the literal
     ``'None'`` and crash ``Decimal``, so a config key explicitly set to
     ``null`` falls back to the default.
     """
     from decimal import Decimal
 
-    from farna.core.eval_engine.execute_suite_run import _DEFAULT_COST_PER_LLM_CASE
+    from farna.core.check_engine.execute_suite_run import _DEFAULT_COST_PER_LLM_CASE
 
     scenario_inputs = config.get("scenario_inputs") or {}
     cost_raw = config.get("cost_per_llm_case")
@@ -3444,7 +3444,7 @@ def _stamp_suite_run_extra(
         # ``Decimal`` here raises ``TypeError`` at flush (json.dumps), which
         # kills every fire inside ``session.begin()``.
         "suite_ceiling": str(suite_ceiling_raw) if suite_ceiling_raw is not None else None,
-        "eval_definition_version": int(config.get("eval_definition_version", 1)),
+        "check_definition_version": int(config.get("check_definition_version", 1)),
         "cost_per_llm_case": str(cost_per_case),
     }
 
@@ -3457,12 +3457,12 @@ async def fire_suite_run_trigger(
 ) -> dict[str, Any]:
     """Per-item fire job for a ``run_kind='suite_run'`` cron/event trigger (FAR-377).
 
-    Builds a ``pending`` SuiteRun instead of a pipeline ``Run``. Uses the
-    SUITE-RUN spend pool (over ``suite_runs``, never ``runs``) and its own
-    concurrency pool (non-terminal ``suite_runs`` for the trigger's suite +
-    dataset). It writes NO ``TriggerEvent`` and NO ``Run`` — a SuiteRun is the
+    Builds a ``pending`` CheckSuiteRun instead of a pipeline ``Run``. Uses the
+    SUITE-RUN spend pool (over ``check_suite_runs``, never ``runs``) and its own
+    concurrency pool (non-terminal ``check_suite_runs`` for the trigger's suite +
+    dataset). It writes NO ``TriggerEvent`` and NO ``Run`` — a CheckSuiteRun is the
     audit record, and writing into the trigger-watch/dedup event set would
-    violate the loop guard (a finished eval must never re-fire an eval).
+    violate the loop guard (a finished check must never re-fire an check).
 
     Returns ``{'status': 'fired', 'suite_run_id': <id>}`` on success, or a skip
     dict. The caller (SAQ wrapper) enqueues the ``execute_suite_run`` job after
@@ -3492,7 +3492,7 @@ async def fire_suite_run_trigger(
         if skip is not None:
             return skip
 
-        skip = await _suite_run_model_judge_guard(session, org_id, trigger.eval_suite_id)
+        skip = await _suite_run_model_judge_guard(session, org_id, trigger.check_suite_id)
         if skip is not None:
             return skip
 
@@ -4305,7 +4305,7 @@ async def _process_due_cron_scan(
                     Trigger.cron_timezone,
                     Trigger.next_fire_at,
                     Trigger.run_kind,
-                    Trigger.eval_suite_id,
+                    Trigger.check_suite_id,
                 ).where(
                     Trigger.trigger_type == "cron",
                     Trigger.active.is_(True),
@@ -4689,8 +4689,8 @@ async def _enqueue_polling_fire(
     tick — the caller ingests the error event. Extracted unchanged from
     ``_process_due_polling_rows`` (complexity bound).
 
-    FAR-377: a ``run_kind == 'suite_run'`` polling row routes to the SuiteRun
-    fire job (mirroring the cron scan) — it builds a SuiteRun, never a pipeline
+    FAR-377: a ``run_kind == 'suite_run'`` polling row routes to the CheckSuiteRun
+    fire job (mirroring the cron scan) — it builds a CheckSuiteRun, never a pipeline
     ``Run``. The write-surface loop guard depends on this discriminator.
     """
     if getattr(row, "run_kind", "run") == "suite_run":
@@ -4731,7 +4731,7 @@ async def _enqueue_suite_run_fire(
     """Enqueue the ``fire_suite_run_trigger`` job for a ``run_kind='suite_run'`` row.
 
     Shared by the coupling that routes a suite_run row surfaced by the ongoing or
-    polling dispatch scans (FAR-377). Mirrors the cron scan: builds a SuiteRun,
+    polling dispatch scans (FAR-377). Mirrors the cron scan: builds a CheckSuiteRun,
     never a pipeline ``Run``, and passes NO snapshot/connector args (the suite run
     resolves its own dataset/backend from the trigger config). Returns ``False``
     only when the enqueue raised (the caller then ingests the error event).
@@ -7215,7 +7215,7 @@ def _build_re_dispatch_predicate(
             Run.heartbeat_at < func_now_minus(stale_window),
         ),
         # FAR-1728 — guardrail-override resume self-heal (the F6a leg's
-        # RUNNING counterpart). FAR-1711 flips a node-started eval-blocked run
+        # RUNNING counterpart). FAR-1711 flips a node-started check-blocked run
         # to ``running`` (phase ``first_node_dispatched`` preserved, the
         # dedicated ``guardrail_override_resume_pending`` marker set, heartbeat
         # stamped one claim-stale window into the past) and re-dispatches
@@ -8087,7 +8087,7 @@ async def _terminalize_claim_cap_exhausted(
     ``AND claim_count < :claim_cap``, so a ``pending`` row at the cap can never
     be claimed again: every enqueue is a silent no-op that leaves it
     ``pending`` forever. A ``running``-only predicate left exactly that shape
-    unterminalisable (observed on prod: two eval runs wedged ``pending`` at
+    unterminalisable (observed on prod: two check runs wedged ``pending`` at
     ``claim_count = cap``, outside every sibling leg). At the cap the row is
     provably unrecoverable, so terminalising it is safe by the same argument as
     the ``running`` leg.
