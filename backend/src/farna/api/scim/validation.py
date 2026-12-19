@@ -142,18 +142,26 @@ def _validate_required_attributes(
     prefix: str,
 ) -> None:
     for attribute in attributes:
-        if attribute.common or attribute.mutability == READ_ONLY:
+        if not _is_client_supplied(attribute):
             continue
         path = f"{prefix}{attribute.name}"
         value = find_attribute_value(payload, attribute.name)
         if attribute.required and _is_blank(value):
             raise _validation_error(f"Attribute '{path}' is required", SCIM_TYPE_INVALID_VALUE)
-        if value is None or not attribute.sub_attributes:
-            continue
-        entries = value if isinstance(value, list) else [value]
-        for entry in entries:
-            if isinstance(entry, Mapping):
-                _validate_required_attributes(attribute.sub_attributes, entry, prefix=f"{path}.")
+        _validate_sub_attributes(attribute, value, path)
+
+
+def _is_client_supplied(attribute: ScimAttribute) -> bool:
+    return not attribute.common and attribute.mutability != READ_ONLY
+
+
+def _validate_sub_attributes(attribute: ScimAttribute, value: Any, path: str) -> None:
+    if value is None or not attribute.sub_attributes:
+        return
+    entries = value if isinstance(value, list) else [value]
+    for entry in entries:
+        if isinstance(entry, Mapping):
+            _validate_required_attributes(attribute.sub_attributes, entry, prefix=f"{path}.")
 
 
 def find_attribute_value(payload: Mapping[str, Any], name: str) -> Any:
