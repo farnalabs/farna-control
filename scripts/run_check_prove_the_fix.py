@@ -413,10 +413,19 @@ def _copy_quoted(source: str, index: int, output: list[str]) -> int:
 
 
 def _comment_end(source: str, index: int) -> int | None:
-    """Index just past a ``//`` or ``/* */`` comment at *index*, else ``None``."""
+    """Index just past a ``//`` or ``/* */`` comment at *index*, else ``None``.
+
+    Line comments end at the earliest JavaScript line terminator - ``\\r``,
+    ``\\n``, U+2028 or U+2029 - not only ``\\n``. A CR-only file or a Unicode
+    line separator must not let a ``//`` comment swallow the rest of the file.
+    """
     if source.startswith("//", index):
-        newline = source.find("\n", index)
-        return len(source) if newline == -1 else newline
+        end = len(source)
+        for terminator in _JS_LINE_TERMINATORS:
+            position = source.find(terminator, index)
+            if position != -1 and position < end:
+                end = position
+        return end
     if source.startswith("/*", index):
         end = source.find("*/", index + 2)
         return len(source) if end == -1 else end + 2
@@ -437,7 +446,7 @@ def _regex_end(source: str, index: int) -> int | None:
     in_class = False
     while cursor < len(source):
         char = source[cursor]
-        if char == "\n":
+        if char in _JS_LINE_TERMINATORS:
             return None
         if char == "\\":
             cursor += 2

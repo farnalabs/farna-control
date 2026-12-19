@@ -1094,6 +1094,34 @@ def test_a_comment_only_change_after_a_var_declaration_is_still_stripped():
     assert _module.executable_change(base, head, ".js") is False
 
 
+def test_line_comments_terminate_at_cr_and_unicode_line_separators():
+    """A line comment ends at the earliest JavaScript line terminator.
+
+    ``_comment_end`` must stop at CR, U+2028 and U+2029 as well as LF. If it
+    only looks for ``\\n``, a CR-only file or a Unicode line separator lets a
+    ``//`` comment swallow the executable code that follows it, so a real
+    change compares equal after stripping and fails open.
+    """
+    for terminator, suffix in (("\r", ".js"), ("\r", ".ts"), ("\u2028", ".js"), ("\u2029", ".ts")):
+        base = f"const a = 1 // note{terminator}const x = old{terminator}"
+        head = f"const a = 1 // note{terminator}const x = new{terminator}"
+        assert _module.executable_change(base, head, suffix) is True, terminator
+        comment_only_base = f"const a = 1 // old note{terminator}const x = old{terminator}"
+        comment_only_head = f"const a = 1 // new note{terminator}const x = old{terminator}"
+        assert _module.executable_change(comment_only_base, comment_only_head, suffix) is False, terminator
+
+
+def test_line_comments_in_a_vue_script_terminate_at_cr_and_unicode_line_separators():
+    """A Vue ``<script>`` line comment ends at CR, U+2028 or U+2029 too."""
+    for terminator in ("\r", "\u2028", "\u2029"):
+        base = f"<script>const a = 1 // note{terminator}const x = old{terminator}</script>"
+        head = f"<script>const a = 1 // note{terminator}const x = new{terminator}</script>"
+        assert _module.executable_change(base, head, ".vue") is True, terminator
+        comment_only_base = f"<script>const a = 1 // old note{terminator}const x = old{terminator}</script>"
+        comment_only_head = f"<script>const a = 1 // new note{terminator}const x = old{terminator}</script>"
+        assert _module.executable_change(comment_only_base, comment_only_head, ".vue") is False, terminator
+
+
 def test_a_block_comment_does_not_merge_adjacent_tokens():
     """A block comment separates tokens instead of concatenating them."""
     base = "function f(){return/*c*/value}\n"
