@@ -7,7 +7,7 @@ Feature: Elena — VP / Director of Engineering
   Scenario: Elena sees a consolidated org dashboard
     Given my org has 4 teams each with 2-3 active pipelines
     When I navigate to the org dashboard
-    Then I see total runs this week, avg eval pass rate, and active pipeline count
+    Then I see total runs this week, avg check pass rate, and active pipeline count
     And I see a breakdown by team
     And I see a trend chart over the last 30 days
 
@@ -20,13 +20,13 @@ Feature: Elena — VP / Director of Engineering
     And I see spend per pipeline within each team
     And I see average cost per run
 
-  @goal-elena-eval-trend @awaiting-implementation
-  Scenario: Elena spots a quality regression in her eval dashboard
-    Given pipeline "prd-to-tickets" had 90% eval pass rate last month
+  @goal-elena-check-trend @awaiting-implementation
+  Scenario: Elena spots a quality regression in her check dashboard
+    Given pipeline "prd-to-tickets" had 90% check pass rate last month
     And this month the rate dropped to 72%
-    When I view the eval dashboard
+    When I view the check dashboard
     Then the regression is flagged with an alert
-    And I can drill into the affected eval cases
+    And I can drill into the affected check cases
     And I see which schema or prompt version changed
 
   @goal-elena-complexity-warning
@@ -38,10 +38,10 @@ Feature: Elena — VP / Director of Engineering
     And the warning is visible on the pipeline overview page
 
   @goal-elena-ab-test-results @awaiting-implementation
-  Scenario: Elena decides between models based on eval comparison
+  Scenario: Elena decides between models based on check comparison
     Given pipeline "code-review" ran variant A (Claude) and variant B (GPT-4o)
     When I open the variant comparison view
-    Then I see eval scores for both variants
+    Then I see check scores for both variants
     And I see token cost for both variants
     And I can promote one variant as the new default
 
@@ -49,7 +49,7 @@ Feature: Elena — VP / Director of Engineering
   Scenario: Elena receives a weekly quality report via Slack
     Given a scheduled quality report is configured
     When the report runs every Monday
-    Then the report contains weekly run volume, eval pass rate, and cost summary
+    Then the report contains weekly run volume, check pass rate, and cost summary
     And the report includes changes from the previous week
     And the report is posted to the configured Slack channel
 
@@ -57,18 +57,18 @@ Feature: Elena — VP / Director of Engineering
   Scenario: Elena drills from dashboard into a specific run
     Given the dashboard shows a quality dip on pipeline "ticket-writer"
     When I click on the affected pipeline
-    Then I see a list of recent runs with eval scores
+    Then I see a list of recent runs with check scores
     When I click on a specific run
-    Then I see per-node status and eval results
+    Then I see per-node status and check results
     And I see the agent outputs for each node
 
   @goal-elena-okr-alignment @awaiting-implementation
-  Scenario: Elena aligns eval suites with team OKRs
+  Scenario: Elena aligns check suites with team OKRs
     Given team "alpha" has an OKR for "improve ticket quality"
-    When I create an eval suite with cases covering ticket completeness
+    When I create an check suite with cases covering ticket completeness
     And I set pass_threshold to 0.85
-    Then the eval suite runs on every ticket-writing pipeline
-    And I can track OKR progress via the eval pass rate trend
+    Then the check suite runs on every ticket-writing pipeline
+    And I can track OKR progress via the check pass rate trend
 
   @goal-elena-human-effort-trend @awaiting-implementation
   Scenario: Elena sees whether HITL effort is decreasing over time
@@ -77,4 +77,4 @@ Feature: Elena — VP / Director of Engineering
     Then I see HITL volume per week
     And I see average time-to-approve
     And I see rejection rate trend
-    And I can correlate with eval pass rate changes
+    And I can correlate with check pass rate changes

@@ -2,7 +2,7 @@
 
 Both ``create-pipeline-from-template`` writers (``api/routes/library.py`` and
 ``api/routes/templates.py``) build the persisted graph nodes directly and never
-reconcile. A template cannot carry the pipeline's ``PolicyGate`` rows (evals and
+reconcile. A template cannot carry the pipeline's ``PolicyGate`` rows (checks and
 gates are not cloned), so a declared block would persist INERT. Both routes now
 strip ``policy_gate`` blocks through the shared helper and record what was
 dropped; these tests drive the node-building helpers directly and assert both
@@ -21,7 +21,7 @@ import pytest
 from farna.api.routes.library import _build_pipeline_from_template
 from farna.api.routes.templates import _resolve_template_nodes
 
-_EVAL_ID = str(uuid.uuid4())
+_CHECK_ID = str(uuid.uuid4())
 
 
 def _gate_node() -> dict[str, Any]:
@@ -31,7 +31,7 @@ def _gate_node() -> dict[str, Any]:
         "label": "Gated step",
         "position": {"x": 1, "y": 2},
         "output_schema_json": {"type": "object"},
-        "policy_gate": {"eval_id": _EVAL_ID, "action": "block"},
+        "policy_gate": {"check_id": _CHECK_ID, "action": "block"},
     }
 
 

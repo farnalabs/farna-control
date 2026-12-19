@@ -1,7 +1,7 @@
-"""Unit tests for OKR-aligned eval suite progress tracking.
+"""Unit tests for OKR-aligned check suite progress tracking.
 
 Tests ``track_okr_progress()``, ``alert_on_breach()``, and
-the ``GET /api/v1/admin/evals/okr-progress/{suite_id}`` endpoint.
+the ``GET /api/v1/admin/checks/okr-progress/{suite_id}`` endpoint.
 """
 
 from __future__ import annotations
@@ -18,7 +18,7 @@ from farna.api.dependencies import _get_engine, get_db_session
 from farna.api.main import app
 from farna.auth.dependencies import get_current_user
 from farna.auth.jwt import AuthenticatedPrincipal
-from farna.core.eval_engine.okr import (
+from farna.core.check_engine.okr import (
     OkrProgress,
     OkrTrendPoint,
     _compute_trend_direction,
@@ -32,8 +32,8 @@ from tests.unit.api.mock_session import configure_mock_session
 _ORG_ID = uuid.UUID("00000000-0000-0000-0000-000000000010")
 _USER_ID = uuid.UUID("00000000-0000-0000-0000-000000000011")
 _SUITE_ID = "quality-suite-1"
-_EVAL_ID_1 = uuid.UUID("00000000-0000-0000-0000-000000000001")
-_EVAL_ID_2 = uuid.UUID("00000000-0000-0000-0000-000000000002")
+_CHECK_ID_1 = uuid.UUID("00000000-0000-0000-0000-000000000001")
+_CHECK_ID_2 = uuid.UUID("00000000-0000-0000-0000-000000000002")
 
 
 # ── Helpers ───────────────────────────────────────────────────────────────
@@ -153,7 +153,7 @@ class TestDaysBetween:
 
 class TestComputeTrendDirection:
     def test_less_than_two_points_returns_stable(self) -> None:
-        trend = [OkrTrendPoint(period="7d", pass_rate=0.8, total_evals=10, passed_evals=8)]
+        trend = [OkrTrendPoint(period="7d", pass_rate=0.8, total_checks=10, passed_checks=8)]
         assert _compute_trend_direction(trend) == "stable"
 
     def test_empty_trend_returns_stable(self) -> None:
@@ -161,30 +161,30 @@ class TestComputeTrendDirection:
 
     def test_declining_detected(self) -> None:
         trend = [
-            OkrTrendPoint(period="14d", pass_rate=0.9, total_evals=10, passed_evals=9),
-            OkrTrendPoint(period="7d", pass_rate=0.5, total_evals=10, passed_evals=5),
+            OkrTrendPoint(period="14d", pass_rate=0.9, total_checks=10, passed_checks=9),
+            OkrTrendPoint(period="7d", pass_rate=0.5, total_checks=10, passed_checks=5),
         ]
         assert _compute_trend_direction(trend) == "declining"
 
     def test_improving_detected(self) -> None:
         trend = [
-            OkrTrendPoint(period="14d", pass_rate=0.5, total_evals=10, passed_evals=5),
-            OkrTrendPoint(period="7d", pass_rate=0.9, total_evals=10, passed_evals=9),
+            OkrTrendPoint(period="14d", pass_rate=0.5, total_checks=10, passed_checks=5),
+            OkrTrendPoint(period="7d", pass_rate=0.9, total_checks=10, passed_checks=9),
         ]
         assert _compute_trend_direction(trend) == "improving"
 
     def test_stable_within_threshold(self) -> None:
         trend = [
-            OkrTrendPoint(period="14d", pass_rate=0.85, total_evals=10, passed_evals=8),
-            OkrTrendPoint(period="7d", pass_rate=0.83, total_evals=10, passed_evals=8),
+            OkrTrendPoint(period="14d", pass_rate=0.85, total_checks=10, passed_checks=8),
+            OkrTrendPoint(period="7d", pass_rate=0.83, total_checks=10, passed_checks=8),
         ]
         assert _compute_trend_direction(trend) == "stable"
 
     def test_skips_empty_periods(self) -> None:
         trend = [
-            OkrTrendPoint(period="30d", pass_rate=0.0, total_evals=0, passed_evals=0),
-            OkrTrendPoint(period="14d", pass_rate=0.9, total_evals=10, passed_evals=9),
-            OkrTrendPoint(period="7d", pass_rate=0.4, total_evals=10, passed_evals=4),
+            OkrTrendPoint(period="30d", pass_rate=0.0, total_checks=0, passed_checks=0),
+            OkrTrendPoint(period="14d", pass_rate=0.9, total_checks=10, passed_checks=9),
+            OkrTrendPoint(period="7d", pass_rate=0.4, total_checks=10, passed_checks=4),
         ]
         assert _compute_trend_direction(trend) == "declining"
 
@@ -192,8 +192,8 @@ class TestComputeTrendDirection:
         # Only one non-empty discrete window: the fallback compares it against
         # the ``overall`` window (which overlaps all windows).
         trend = [
-            OkrTrendPoint(period="7d", pass_rate=0.5, total_evals=10, passed_evals=5),
-            OkrTrendPoint(period="overall", pass_rate=0.9, total_evals=20, passed_evals=18),
+            OkrTrendPoint(period="7d", pass_rate=0.5, total_checks=10, passed_checks=5),
+            OkrTrendPoint(period="overall", pass_rate=0.9, total_checks=20, passed_checks=18),
         ]
         assert _compute_trend_direction(trend) == "improving"
 
@@ -201,15 +201,15 @@ class TestComputeTrendDirection:
         # Only the ``overall`` window carries data — the fallback also has a
         # single usable point, so the direction is stable.
         trend = [
-            OkrTrendPoint(period="7d", pass_rate=0.0, total_evals=0, passed_evals=0),
-            OkrTrendPoint(period="overall", pass_rate=0.9, total_evals=20, passed_evals=18),
+            OkrTrendPoint(period="7d", pass_rate=0.0, total_checks=0, passed_checks=0),
+            OkrTrendPoint(period="overall", pass_rate=0.9, total_checks=20, passed_checks=18),
         ]
         assert _compute_trend_direction(trend) == "stable"
 
     def test_fallback_declining_against_overall(self) -> None:
         trend = [
-            OkrTrendPoint(period="7d", pass_rate=0.9, total_evals=10, passed_evals=9),
-            OkrTrendPoint(period="overall", pass_rate=0.4, total_evals=40, passed_evals=16),
+            OkrTrendPoint(period="7d", pass_rate=0.9, total_checks=10, passed_checks=9),
+            OkrTrendPoint(period="overall", pass_rate=0.4, total_checks=40, passed_checks=16),
         ]
         assert _compute_trend_direction(trend) == "declining"
 
@@ -301,10 +301,10 @@ class TestTrackOkrProgressDirect:
 
         progress = await track_okr_progress(session, _ORG_ID, _SUITE_ID)
 
-        assert progress.trend[0] == OkrTrendPoint(period="7d", pass_rate=0.9, total_evals=20, passed_evals=18)
-        assert progress.trend[1] == OkrTrendPoint(period="14d", pass_rate=0.8, total_evals=30, passed_evals=24)
-        assert progress.trend[2] == OkrTrendPoint(period="30d", pass_rate=0.7, total_evals=40, passed_evals=28)
-        assert progress.trend[3] == OkrTrendPoint(period="overall", pass_rate=0.8, total_evals=100, passed_evals=80)
+        assert progress.trend[0] == OkrTrendPoint(period="7d", pass_rate=0.9, total_checks=20, passed_checks=18)
+        assert progress.trend[1] == OkrTrendPoint(period="14d", pass_rate=0.8, total_checks=30, passed_checks=24)
+        assert progress.trend[2] == OkrTrendPoint(period="30d", pass_rate=0.7, total_checks=40, passed_checks=28)
+        assert progress.trend[3] == OkrTrendPoint(period="overall", pass_rate=0.8, total_checks=100, passed_checks=80)
 
     async def test_breach_true_when_below_threshold(self) -> None:
         session = _make_mock_session()
@@ -420,7 +420,7 @@ class TestOkrProgressModel:
             suite_name="test",
             current_score=0.85,
             pass_threshold=0.8,
-            trend=[OkrTrendPoint(period="7d", pass_rate=0.85, total_evals=20, passed_evals=17)],
+            trend=[OkrTrendPoint(period="7d", pass_rate=0.85, total_checks=20, passed_checks=17)],
             trend_direction="stable",
             days_to_target=90,
             breach=False,
@@ -434,7 +434,7 @@ class TestOkrProgressModel:
 
 
 class TestOkrProgressEndpoint:
-    URL = "/api/v1/admin/evals/okr-progress/quality-suite-1"
+    URL = "/api/v1/admin/checks/okr-progress/quality-suite-1"
 
     @pytest.fixture
     def _configure_session(self):
@@ -513,7 +513,7 @@ class TestOkrProgressEndpoint:
         assert resp.status_code == 403
 
     def test_unicode_suite_id_returns_200(self, client: TestClient) -> None:
-        resp = client.get("/api/v1/admin/evals/okr-progress/s%C3%BCite-%C3%A9val")
+        resp = client.get("/api/v1/admin/checks/okr-progress/s%C3%BCite-%C3%A9val")
         assert resp.status_code == 200
 
     def test_admin_returns_200(self, client: TestClient) -> None:
@@ -539,7 +539,7 @@ class TestOkrProgressEndpoint:
         data = resp.json()
         assert len(data["trend"]) == 4
         for point in data["trend"]:
-            assert set(point.keys()) == {"period", "pass_rate", "total_evals", "passed_evals"}
+            assert set(point.keys()) == {"period", "pass_rate", "total_checks", "passed_checks"}
 
     def test_correct_suite_data(self, client: TestClient) -> None:
         resp = client.get(self.URL)
@@ -554,7 +554,7 @@ class TestOkrProgressEndpoint:
         data = resp.json()
         trends = {t["period"]: t for t in data["trend"]}
         assert trends["7d"]["pass_rate"] == pytest.approx(0.9)
-        assert trends["7d"]["total_evals"] == 20
+        assert trends["7d"]["total_checks"] == 20
         assert trends["14d"]["pass_rate"] == pytest.approx(0.8)
         assert trends["overall"]["pass_rate"] == pytest.approx(0.8)
 
@@ -609,7 +609,7 @@ class TestOkrProgressEndpoint:
             account_id=_USER_ID,
             org_role="admin",
         )
-        resp = TestClient(app).get("/api/v1/admin/evals/okr-progress/missing-suite")
+        resp = TestClient(app).get("/api/v1/admin/checks/okr-progress/missing-suite")
         assert resp.status_code == 404
 
     def test_suite_with_zero_definitions_returns_404(self) -> None:
@@ -629,7 +629,7 @@ class TestOkrProgressEndpoint:
             account_id=_USER_ID,
             org_role="admin",
         )
-        resp = TestClient(app).get("/api/v1/admin/evals/okr-progress/empty-suite")
+        resp = TestClient(app).get("/api/v1/admin/checks/okr-progress/empty-suite")
         assert resp.status_code == 404
 
     def test_breach_true_in_response(self) -> None:

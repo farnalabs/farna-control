@@ -686,7 +686,7 @@ def worst_state(derivations: list[ConformanceDerivation]) -> ConformanceState:
 # below are the DETECTION mechanism: they classify stored claims without
 # altering any stored data, so operators can find (and re-spell) legacy
 # claims before or at rollout. A production-DB audit additionally needs a
-# query over ``evals.config_json`` / pipeline graphs — not provided here; this
+# query over ``checks.config_json`` / pipeline graphs — not provided here; this
 # is the classification primitive such an audit (or a save-time validation
 # warning) calls.
 
@@ -718,7 +718,7 @@ def type_qualified_claims(required_capabilities: Sequence[str]) -> list[str]:
 def find_type_qualified_claim_guardrails(guardrails: Iterable[Any]) -> dict[str, list[str]]:
     """Map each guardrail NAME to its type-qualified claims (FAR-1617 audit).
 
-    *guardrails* is any iterable of engine ``EvalDefinition`` DTOs (or objects
+    *guardrails* is any iterable of engine ``CheckDefinition`` DTOs (or objects
     with ``.config`` and ``.name``). Guardrails with no type-qualified claim
     are omitted, so a non-empty result means at least one legacy-shaped claim
     exists. Detection only — stored data is never altered; the operator
@@ -777,7 +777,7 @@ def evaluate_conformance(
 ) -> ConformanceRecheckResult:
     """Evaluate bound guardrails against the LIVE manifest (pure).
 
-    *guardrails* is a list of engine ``EvalDefinition`` DTOs (or objects with
+    *guardrails* is a list of engine ``CheckDefinition`` DTOs (or objects with
     ``.config`` and ``.name``) carrying a conformance claim. Returns the node
     decision. Zero claims -> not blocked, fast path.
     """
@@ -847,19 +847,19 @@ async def load_node_guardrails(
     Returns engine DTOs via ``to_engine_definition``.
     """
     from farna.core.guardrails import to_engine_definition
-    from farna.db.models.eval import Eval
+    from farna.db.models.check import Check
 
-    stmt = select(Eval).where(
-        Eval.pipeline_id == pipeline_id,
-        Eval.organisation_id == org_id,
-        Eval.eval_type == "guardrail",
-        Eval.deleted_at.is_(None),
+    stmt = select(Check).where(
+        Check.pipeline_id == pipeline_id,
+        Check.organisation_id == org_id,
+        Check.check_type == "guardrail",
+        Check.deleted_at.is_(None),
     )
     if node_id:
         node_uuid = uuid.UUID(node_id) if _is_uuid(node_id) else None
-        stmt = stmt.where((Eval.node_id.is_(None)) | (Eval.node_id == node_uuid))
+        stmt = stmt.where((Check.node_id.is_(None)) | (Check.node_id == node_uuid))
     else:
-        stmt = stmt.where(Eval.node_id.is_(None))
+        stmt = stmt.where(Check.node_id.is_(None))
     rows = (await session.execute(stmt)).scalars().all()
     return [to_engine_definition(row) for row in rows]
 
@@ -891,15 +891,15 @@ async def load_claimed_guardrails(
     open on the very capability it exists to verify.
     """
     from farna.core.guardrails import to_engine_definition
-    from farna.db.models.eval import Eval
+    from farna.db.models.check import Check
 
     try:
         async with background_session(org_id, session_factory=session_factory) as session:
-            stmt = select(Eval).where(
-                Eval.pipeline_id == pipeline_id,
-                Eval.organisation_id == org_id,
-                Eval.eval_type == "guardrail",
-                Eval.deleted_at.is_(None),
+            stmt = select(Check).where(
+                Check.pipeline_id == pipeline_id,
+                Check.organisation_id == org_id,
+                Check.check_type == "guardrail",
+                Check.deleted_at.is_(None),
             )
             rows = (await session.execute(stmt)).scalars().all()
         guardrails = [to_engine_definition(row) for row in rows]

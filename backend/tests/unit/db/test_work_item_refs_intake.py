@@ -55,8 +55,8 @@ from farna.db.lifecycle_refs import (
     validate_ref_entry,
 )
 from farna.db.models.base import Base
+from farna.db.models.check import Check
 from farna.db.models.environment_profile import EnvironmentProfile
-from farna.db.models.eval import Eval
 from farna.db.models.journey import Journey
 from farna.db.models.observation_capture import ObservationCapture
 from farna.db.models.organisation import Organisation
@@ -83,7 +83,7 @@ _TABLES: list[Table] = cast(
         EnvironmentProfile.__table__,
         Journey.__table__,
         VariantGroup.__table__,
-        Eval.__table__,
+        Check.__table__,
         SystemConfig.__table__,
         ObservationCapture.__table__,
     ],

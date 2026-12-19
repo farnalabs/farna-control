@@ -15,8 +15,8 @@ from typing import Any
 
 import pytest
 
-from farna.core.eval_engine import EvalDefinition, EvalEngine, EvalType
-from farna.core.eval_engine.execute_suite_run import (
+from farna.core.check_engine import CheckDefinition, CheckEngine, CheckType
+from farna.core.check_engine.execute_suite_run import (
     SUITE_JUDGING_BUDGET_SECONDS,
     SuiteJudgingBudgetExhaustedError,
     _budget_exhausted,
@@ -28,12 +28,12 @@ from farna.core.eval_engine.execute_suite_run import (
 )
 
 
-def _definition() -> EvalDefinition:
-    return EvalDefinition(
+def _definition() -> CheckDefinition:
+    return CheckDefinition(
         id=uuid.uuid4(),
         org_id=uuid.uuid4(),
         name="judge",
-        eval_type=EvalType.MODEL_JUDGE,
+        check_type=CheckType.MODEL_JUDGE,
         config={
             "answer_contract": "typed_questions",
             "field": "output",
@@ -45,7 +45,7 @@ def _definition() -> EvalDefinition:
 
 
 class _HangingJudge:
-    async def ajudge(self, output: dict[str, Any], eval_def: Any) -> Any:
+    async def ajudge(self, output: dict[str, Any], check_def: Any) -> Any:
         import asyncio
 
         await asyncio.sleep(30)
@@ -104,13 +104,13 @@ class TestExhaustedRows:
         run = SimpleNamespace(id=uuid.uuid4(), organisation_id=uuid.uuid4())
         definitions = [_definition(), _definition()]
 
-        results, errored = _exhausted_case_results(run, definitions, eval_definition_version=3)
+        results, errored = _exhausted_case_results(run, definitions, check_definition_version=3)
 
         assert len(results) == 2
         assert errored == 2
         assert all(row.outcome == "error" for row in results)
         assert all(row.error_code == "judge.timeout" for row in results)
-        assert all(row.eval_definition_version == 3 for row in results)
+        assert all(row.check_definition_version == 3 for row in results)
 
 
 class TestCaseCutOff:
@@ -122,10 +122,10 @@ class TestCaseCutOff:
             run,  # type: ignore[arg-type]
             case,  # type: ignore[arg-type]
             [_definition()],
-            EvalEngine(),
+            CheckEngine(),
             _HangingJudge(),
             None,
-            eval_definition_version=1,
+            check_definition_version=1,
             judging_deadline=time.monotonic() + 0.05,
         )
 
@@ -139,7 +139,7 @@ class TestCaseCutOff:
 
         with pytest.raises(SuiteJudgingBudgetExhaustedError):
             await _evaluate_within_budget(
-                EvalEngine(),
+                CheckEngine(),
                 {"output": "x"},
                 definition,
                 run,  # type: ignore[arg-type]
@@ -160,10 +160,10 @@ class TestRunLoop:
             run,  # type: ignore[arg-type]
             cases=[case, case],  # type: ignore[list-item]
             suite_defs=definitions,
-            engine=EvalEngine(),
+            engine=CheckEngine(),
             model_judge_callable=_HangingJudge(),
             scenario_inputs=None,
-            eval_definition_version=1,
+            check_definition_version=1,
             claims_llm=True,
             suite_ceiling=None,
             cost_per_llm_case=0,  # type: ignore[arg-type]

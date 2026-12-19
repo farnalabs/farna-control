@@ -43,6 +43,7 @@ from sqlalchemy import (
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from farna.db.models.base import ONDELETE_SET_NULL, OrgScoped
+from farna.vocab_compat import StorageStatusType
 
 if TYPE_CHECKING:
     from farna.db.models.pipeline import Pipeline
@@ -98,7 +99,7 @@ class RunDailyFact(OrgScoped):
         Uuid(),
         comment=("NOT a FK — facts survive the run purge (ADR 020); NULL for manual runs and for pre-FAR-1421 facts"),
     )
-    status: Mapped[str] = mapped_column(String(30), nullable=False)
+    status: Mapped[str] = mapped_column(StorageStatusType(30), nullable=False)
     total_cost_usd: Mapped[Decimal | None] = mapped_column(Numeric(14, 6))
     total_tokens: Mapped[int | None] = mapped_column(Integer)
     duration_ms: Mapped[int | None] = mapped_column(BigInteger)

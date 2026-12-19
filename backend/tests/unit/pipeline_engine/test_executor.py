@@ -751,18 +751,18 @@ async def test_resume_fails_open_when_retry_policy_access_raises():
     # Build a resume session whose pipeline query returns our raising pipeline.
     pipeline_result = MagicMock()
     pipeline_result.scalar_one_or_none.return_value = pipe
-    eval_result = MagicMock()
+    check_result = MagicMock()
     scalars_mock = MagicMock()
     scalars_mock.all.return_value = []
-    eval_result.scalars.return_value = scalars_mock
-    eval_result.scalar_one_or_none.return_value = pipe
+    check_result.scalars.return_value = scalars_mock
+    check_result.scalar_one_or_none.return_value = pipe
     graph_json_result = MagicMock()
     graph_json_result.scalar_one_or_none.return_value = snapshot.graph_json
     snapshot_result = MagicMock()
     snapshot_result.scalar_one.return_value = snapshot
     count_result = MagicMock()
     count_result.scalar.return_value = 0
-    execute_results = iter([graph_json_result, snapshot_result, pipeline_result, eval_result, count_result])
+    execute_results = iter([graph_json_result, snapshot_result, pipeline_result, check_result, count_result])
 
     async def _execute(*_a: Any, **_k: Any) -> Any:
         try:
@@ -1086,16 +1086,16 @@ def _make_session(snapshot: MagicMock) -> AsyncMock:
     snapshot_result = MagicMock()
     snapshot_result.scalar_one.return_value = snapshot
 
-    eval_result = MagicMock()
+    check_result = MagicMock()
     scalars_mock = MagicMock()
     scalars_mock.all.return_value = []
-    eval_result.scalars.return_value = scalars_mock
+    check_result.scalars.return_value = scalars_mock
 
     count_result = MagicMock()
     count_result.scalar.return_value = 0
 
-    # Return pipeline first, snapshot second, then eval query, then count query
-    execute_results = iter([pipeline_result, snapshot_result, eval_result, count_result])
+    # Return pipeline first, snapshot second, then check query, then count query
+    execute_results = iter([pipeline_result, snapshot_result, check_result, count_result])
 
     async def _execute(*_args: Any, **_kwargs: Any) -> Any:
         try:
@@ -1145,17 +1145,17 @@ def _make_resume_session(snapshot: MagicMock, retry_policy: dict[str, Any] | Non
     graph_json_result = MagicMock()
     graph_json_result.scalar_one_or_none.return_value = snapshot.graph_json
 
-    eval_result = MagicMock()
+    check_result = MagicMock()
     scalars_mock = MagicMock()
     scalars_mock.all.return_value = []
-    eval_result.scalars.return_value = scalars_mock
+    check_result.scalars.return_value = scalars_mock
     # The pipeline query (select(Pipeline)) resolves to this mock's
     # scalar_one_or_none(); ensure it returns the pipeline (with any configured
     # retry_policy) regardless of which iterator slot resume() consumes it from.
-    eval_result.scalar_one_or_none.return_value = pipeline
+    check_result.scalar_one_or_none.return_value = pipeline
 
     # FAR-939 M4: the fire-time evaluation-mode stamp read (one
-    # gate_config_json select per fired claim) sits between the eval load and
+    # gate_config_json select per fired claim) sits between the check load and
     # the second session block.
     claim_stamp_result = MagicMock()
     claim_stamp_result.scalars.return_value = []
@@ -1163,7 +1163,7 @@ def _make_resume_session(snapshot: MagicMock, retry_policy: dict[str, Any] | Non
     count_result = MagicMock()
     count_result.scalar.return_value = 0
 
-    execute_results = iter([graph_json_result, snapshot_result, pipeline_result, claim_stamp_result, eval_result, count_result])
+    execute_results = iter([graph_json_result, snapshot_result, pipeline_result, claim_stamp_result, check_result, count_result])
 
     async def _execute(*_args: Any, **_kwargs: Any) -> Any:
         try:
@@ -2313,12 +2313,12 @@ async def test_interrupt_window_resolution_cancellation_propagates():
     hitl_manager.create_gate.assert_not_awaited()
 
 
-async def test_interrupt_gate_stamps_frozen_eval_modes_onto_the_resolved_config():
+async def test_interrupt_gate_stamps_frozen_check_modes_onto_the_resolved_config():
     """FAR-939 chunk 12 (M4): the fire-time evaluation-mode snapshot is
     merged onto the RESOLVED review config on the claim row, so a resume can
     re-freeze the DTO universe (``gate_config_json`` is the stamp's home —
-    see ``executor._overlay_frozen_gated_eval_modes`` on resume)."""
-    from farna.core.pipeline_engine.executor import _GATED_EVAL_MODES_KEY
+    see ``executor._overlay_frozen_gated_check_modes`` on resume)."""
+    from farna.core.pipeline_engine.executor import _GATED_CHECK_MODES_KEY
 
     snapshot = _make_snapshot()
     session = _make_session(snapshot)
@@ -2329,7 +2329,7 @@ async def test_interrupt_gate_stamps_frozen_eval_modes_onto_the_resolved_config(
     pipeline.name = "Human Gate Pipeline"
     frozen = [
         {
-            "eval_id": str(uuid.uuid4()),
+            "check_id": str(uuid.uuid4()),
             "policy_gate_id": str(uuid.uuid4()),
             "evaluation_mode": "human",
         }
@@ -2365,13 +2365,13 @@ async def test_interrupt_gate_stamps_frozen_eval_modes_onto_the_resolved_config(
             review_id="native-gate",
             pipeline_id=uuid.uuid4(),
             required_team_id=None,
-            frozen_gated_eval_modes=frozen,
+            frozen_gated_check_modes=frozen,
         )
 
     assert pipeline_name == "Human Gate Pipeline"
     assert coalesce_reused is False
     gate_config = hitl_manager.create_gate.await_args.kwargs["gate_config_json"]
-    assert gate_config == {"human_only": True, _GATED_EVAL_MODES_KEY: frozen}
+    assert gate_config == {"human_only": True, _GATED_CHECK_MODES_KEY: frozen}
 
 
 async def test_interrupt_threads_matched_condition_result_into_the_context():
@@ -2996,7 +2996,7 @@ async def test_execute_sets_cancelled_on_run_cancelled_error():
 
 
 # ---------------------------------------------------------------------------
-# PipelineExecutor.execute — EvalBlockedError → eval_failed
+# PipelineExecutor.execute — CheckBlockedError → check_failed
 # ---------------------------------------------------------------------------
 
 
@@ -3007,15 +3007,15 @@ async def _bypass_capacity(mock_self, **kwargs):
     return run
 
 
-async def test_execute_sets_eval_failed_on_eval_blocked_error():
-    from farna.core.eval_engine import EvalBlockedError
+async def test_execute_sets_check_failed_on_check_blocked_error():
+    from farna.core.check_engine import CheckBlockedError
 
     run = _make_run()
-    final_run = _make_run(run_id=run.id, status="eval_failed")
+    final_run = _make_run(run_id=run.id, status="check_failed")
     snapshot = _make_snapshot()
     session = _make_session(snapshot)
     factory = _make_session_factory(session)
-    compiled = _mock_compiled_raising(EvalBlockedError("test-eval", "score 0.3 below threshold 0.8"))
+    compiled = _mock_compiled_raising(CheckBlockedError("test-check", "score 0.3 below threshold 0.8"))
     registry = _mock_registry()
 
     with (
@@ -3034,20 +3034,20 @@ async def test_execute_sets_eval_failed_on_eval_blocked_error():
 
     assert result is final_run
     call = mock_finalize.await_args
-    assert call.kwargs["status"] == "eval_failed"
-    assert call.kwargs.get("error_code") == "eval_blocked"
+    assert call.kwargs["status"] == "check_failed"
+    assert call.kwargs.get("error_code") == "check_blocked"
     assert call.kwargs["is_terminal"] is True
 
 
-async def test_execute_publishes_run_failed_on_eval_blocked():
-    from farna.core.eval_engine import EvalBlockedError
+async def test_execute_publishes_run_failed_on_check_blocked():
+    from farna.core.check_engine import CheckBlockedError
 
     run = _make_run()
-    final_run = _make_run(run_id=run.id, status="eval_failed")
+    final_run = _make_run(run_id=run.id, status="check_failed")
     snapshot = _make_snapshot()
     session = _make_session(snapshot)
     factory = _make_session_factory(session)
-    compiled = _mock_compiled_raising(EvalBlockedError("test-eval", "regex mismatch"))
+    compiled = _mock_compiled_raising(CheckBlockedError("test-check", "regex mismatch"))
     registry = _mock_registry()
 
     with (
@@ -3071,19 +3071,19 @@ async def test_execute_publishes_run_failed_on_eval_blocked():
     published_events = [call.args for call in broker.publish.call_args_list if call.args[0] == "run_failed"]
     assert len(published_events) == 1
     payload = published_events[0][1]
-    assert payload["error"] == "eval_blocked"
+    assert payload["error"] == "check_blocked"
     assert "regex mismatch" in payload["detail"]
 
 
-async def test_execute_eval_failed_stores_error_detail():
-    from farna.core.eval_engine import EvalBlockedError
+async def test_execute_check_failed_stores_error_detail():
+    from farna.core.check_engine import CheckBlockedError
 
     run = _make_run()
-    final_run = _make_run(run_id=run.id, status="eval_failed")
+    final_run = _make_run(run_id=run.id, status="check_failed")
     snapshot = _make_snapshot()
     session = _make_session(snapshot)
     factory = _make_session_factory(session)
-    compiled = _mock_compiled_raising(EvalBlockedError("quality-check", "failed llm judge"))
+    compiled = _mock_compiled_raising(CheckBlockedError("quality-check", "failed llm judge"))
     registry = _mock_registry()
 
     with (
@@ -3103,7 +3103,7 @@ async def test_execute_eval_failed_stores_error_detail():
     call = mock_finalize.await_args
     assert call.kwargs.get("error_detail") is not None
     assert "failed llm judge" in call.kwargs["error_detail"]
-    assert call.kwargs["status"] == "eval_failed"
+    assert call.kwargs["status"] == "check_failed"
 
 
 async def test_execute_run_failed_detail_is_sanitized():
@@ -3143,17 +3143,17 @@ async def test_execute_run_failed_detail_is_sanitized():
     assert "<redacted>" in persisted
 
 
-async def test_eval_blocked_audit_payload_error_detail_is_sanitized():
-    """The eval.blocked audit payload (immutable, hash-linked) must carry the
+async def test_check_blocked_audit_payload_error_detail_is_sanitized():
+    """The check.blocked audit payload (immutable, hash-linked) must carry the
     SANITIZED error detail — write-site redaction, never the raw message."""
-    from farna.core.eval_engine import EvalBlockedError
+    from farna.core.check_engine import CheckBlockedError
 
     run = _make_run()
-    final_run = _make_run(run_id=run.id, status="eval_failed")
+    final_run = _make_run(run_id=run.id, status="check_failed")
     snapshot = _make_snapshot()
     session = _make_session(snapshot)
     factory = _make_session_factory(session)
-    compiled = _mock_compiled_raising(EvalBlockedError("qa", "conn failed postgresql://user:pass@host:5432/farna_control"))
+    compiled = _mock_compiled_raising(CheckBlockedError("qa", "conn failed postgresql://user:pass@host:5432/farna_control"))
     registry = _mock_registry()
 
     with (
@@ -3172,7 +3172,7 @@ async def test_eval_blocked_audit_payload_error_detail_is_sanitized():
         await executor.execute(run_id=run.id, org_id=uuid.uuid4(), input_payload={})
 
     call = mock_audit.await_args
-    assert call.kwargs["event_type"] == "eval.blocked"
+    assert call.kwargs["event_type"] == "check.blocked"
     detail = call.kwargs["payload_json"]["error_detail"]
     assert "supersecret" not in detail
     assert "<redacted>" in detail
@@ -3781,7 +3781,7 @@ async def test_check_capacity_admission_clears_marker():
     assert run.error_code is None
 
 
-@pytest.mark.parametrize("terminal_status", ["complete", "failed", "cancelled", "eval_failed"])
+@pytest.mark.parametrize("terminal_status", ["complete", "failed", "cancelled", "check_failed"])
 async def test_check_capacity_never_resurrects_terminal_run(terminal_status: str):
     """A run that went terminal while a retry backed off must stay terminal."""
     session = _make_capacity_session()
@@ -4321,7 +4321,7 @@ async def test_resume_stored_zero_sandbox_capacity_denies_even_with_zero_active(
         await executor.resume(run_id=run.id, org_id=org_id, resume_data={"action": "approved"})
 
 
-@pytest.mark.parametrize("terminal_status", ["complete", "failed", "cancelled", "eval_failed"])
+@pytest.mark.parametrize("terminal_status", ["complete", "failed", "cancelled", "check_failed"])
 async def test_execute_returns_terminal_run_without_retry_task(terminal_status: str):
     """A terminal run returned by _check_capacity is returned as-is, never resurrected.
 
@@ -6434,7 +6434,7 @@ async def _run_resume_stream_raising(exc: BaseException) -> tuple[str, str | Non
             completed_node_outputs={},
             guard=MagicMock(),
             node_token_budgets={},
-            eval_definitions_by_node={},
+            check_definitions_by_node={},
             node_type_map={},
         )
 
@@ -6485,7 +6485,7 @@ async def _run_resume_stream_scope_entry_raising(
             completed_node_outputs={},
             guard=MagicMock(),
             node_token_budgets={},
-            eval_definitions_by_node={},
+            check_definitions_by_node={},
             node_type_map={},
         )
 
@@ -6663,7 +6663,7 @@ async def test_resume_raises_without_configured_checkpointer() -> None:
     executor._session_factory = _make_session_factory(session)
     executor._checkpointer_conn_string = None
     executor._resume_load_and_validate = AsyncMock(return_value=(run, snapshot, snapshot.graph_json, {"node-a": ""}))
-    executor._resume_load_eval_defs = AsyncMock(return_value={})
+    executor._resume_load_check_defs = AsyncMock(return_value={})
     executor._resume_prepare_second_transaction = AsyncMock(return_value=(_make_pipeline(), {"guard": MagicMock()}))
 
     with pytest.raises(RuntimeError, match="Cannot resume without a checkpointer"):

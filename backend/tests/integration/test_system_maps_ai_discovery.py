@@ -19,9 +19,9 @@ from farna.api.dependencies import _get_engine, get_db_session, get_plan_context
 from farna.api.main import app
 from farna.auth.dependencies import get_current_tenant_user, get_current_tenant_user_or_api_key, get_current_user
 from farna.auth.jwt import AuthenticatedPrincipal, TenantPrincipal
-from farna.core.eval_engine import EvalDefinition, EvalEngine, EvalType
-from farna.core.eval_engine.typed_judge.config import typed_config_questions
-from farna.core.eval_engine.typed_judge.envelope import build_question_prompt
+from farna.core.check_engine import CheckDefinition, CheckEngine, CheckType
+from farna.core.check_engine.typed_judge.config import typed_config_questions
+from farna.core.check_engine.typed_judge.envelope import build_question_prompt
 from farna.core.system_maps_ai_discovery import build_discovery_prompt
 from farna.core.system_maps_discovery import DiscoverySource, discover_draft
 from farna.db.models.connector_instance import ConnectorInstance
@@ -171,16 +171,16 @@ async def _insert_backend(
     return backend_id
 
 
-async def _insert_eval(
+async def _insert_check(
     db_engine: AsyncEngine,
     *,
     org_id: uuid.UUID,
     account_id: uuid.UUID,
     pipeline_id: uuid.UUID,
-    eval_type: str = "model_judge",
+    check_type: str = "model_judge",
     config: dict[str, Any] | None = None,
 ) -> uuid.UUID:
-    eval_id = uuid.uuid4()
+    check_id = uuid.uuid4()
     effective_config = config or {
         "answer_contract": "typed_questions",
         "questions": [{"id": "grounded", "type": "noul", "weight": 1.0}],
@@ -188,18 +188,18 @@ async def _insert_eval(
     }
     async with db_engine.connect() as conn, conn.begin():
         await conn.execute(
-            text("INSERT INTO evals (id, organisation_id, pipeline_id, name, eval_type, config_json, account_id) VALUES (:id, :oid, :pid, :name, :type, CAST(:config AS jsonb), :aid)"),
+            text("INSERT INTO checks (id, organisation_id, pipeline_id, name, check_type, config_json, account_id) VALUES (:id, :oid, :pid, :name, :type, CAST(:config AS jsonb), :aid)"),
             {
-                "id": str(eval_id),
+                "id": str(check_id),
                 "oid": str(org_id),
                 "pid": str(pipeline_id),
-                "name": f"System Map Judge {eval_id.hex[:8]}",
-                "type": eval_type,
+                "name": f"System Map Judge {check_id.hex[:8]}",
+                "type": check_type,
                 "config": json.dumps(effective_config),
                 "aid": str(account_id),
             },
         )
-    return eval_id
+    return check_id
 
 
 @pytest_asyncio.fixture
@@ -402,7 +402,7 @@ async def test_unavailable_or_unauthorised_backend_fails_closed_without_a_draft(
 
 
 @pytest.mark.asyncio
-async def test_eval_definition_must_be_same_org_model_judge(
+async def test_check_definition_must_be_same_org_model_judge(
     discovery_client: AsyncClient,
     db_engine: AsyncEngine,
     test_org: uuid.UUID,
@@ -422,29 +422,29 @@ async def test_eval_definition_must_be_same_org_model_judge(
     )
     fixtures = {normalize_input(build_discovery_prompt(draft, safe_additions=())): ai_response}
     backend_id = await _insert_backend(db_engine, org_id=test_org, account_id=test_user, fixtures=fixtures)
-    wrong_type = await _insert_eval(
+    wrong_type = await _insert_check(
         db_engine,
         org_id=test_org,
         account_id=test_user,
         pipeline_id=test_pipeline,
-        eval_type="regex",
+        check_type="regex",
         config={"pattern": "x"},
     )
 
     response = await discovery_client.post(
         "/api/v1/system-maps/discover",
         json={
-            "name": f"Wrong eval {uuid.uuid4().hex}",
+            "name": f"Wrong check {uuid.uuid4().hex}",
             "model_backend_id": str(backend_id),
-            "eval_definition_id": str(wrong_type),
+            "check_definition_id": str(wrong_type),
         },
     )
 
     assert response.status_code == 422
     assert response.json()["detail"] == str(
         {
-            "code": "invalid_eval_definition",
-            "message": "Eval gate must be an active org-owned model_judge definition",
+            "code": "invalid_check_definition",
+            "message": "Check gate must be an active org-owned model_judge definition",
         }
     )
 
@@ -455,7 +455,7 @@ async def test_eval_definition_must_be_same_org_model_judge(
     [(True, 201, "pass"), (False, 422, "fail"), (None, 422, "error")],
     ids=["pass-accepts", "fail-blocks", "error-is-distinct"],
 )
-async def test_eval_gate_controls_ai_persistence_and_does_not_leak_candidates(
+async def test_check_gate_controls_ai_persistence_and_does_not_leak_candidates(
     discovery_client: AsyncClient,
     db_engine: AsyncEngine,
     test_org: uuid.UUID,
@@ -487,7 +487,7 @@ async def test_eval_gate_controls_ai_persistence_and_does_not_leak_candidates(
             }
         )
     )
-    eval_config = {
+    check_config = {
         "answer_contract": "typed_questions",
         "field": "candidate",
         "judge_whole_output": True,
@@ -495,49 +495,49 @@ async def test_eval_gate_controls_ai_persistence_and_does_not_leak_candidates(
         "pass_rule": {"kind": "weighted_score_at_least", "threshold": 0.5},
     }
     candidate = {"candidate": {"nodes": list(draft.nodes), "relationships": list(draft.relationships)}}
-    question = typed_config_questions(eval_config)[0]
-    safe_eval = EvalDefinition(
+    question = typed_config_questions(check_config)[0]
+    safe_check = CheckDefinition(
         id=uuid.uuid4(),
         org_id=test_org,
         pipeline_id=test_pipeline,
         node_id=None,
         name="fixture",
-        eval_type=EvalType.MODEL_JUDGE,
-        config=eval_config,
+        check_type=CheckType.MODEL_JUDGE,
+        config=check_config,
         failure_behaviour="block",
     )
-    _, safe_eval_definition = EvalEngine._build_safe_judge_input(candidate, safe_eval)
-    judge_content = str(safe_eval_definition.config["_judge_content"])
+    _, safe_check_definition = CheckEngine._build_safe_judge_input(candidate, safe_check)
+    judge_content = str(safe_check_definition.config["_judge_content"])
     fixtures = {
         normalize_input(build_discovery_prompt(draft, safe_additions=())): ai_response,
         normalize_input([HumanMessage(content=build_question_prompt(question, judge_content))]): judge_response,
     }
     backend_id = await _insert_backend(db_engine, org_id=test_org, account_id=test_user, fixtures=fixtures)
-    eval_id = await _insert_eval(
+    check_id = await _insert_check(
         db_engine,
         org_id=test_org,
         account_id=test_user,
         pipeline_id=test_pipeline,
-        config=eval_config,
+        config=check_config,
     )
     name = f"Gated {uuid.uuid4().hex}"
 
     response = await discovery_client.post(
         "/api/v1/system-maps/discover",
-        json={"name": name, "model_backend_id": str(backend_id), "eval_definition_id": str(eval_id)},
+        json={"name": name, "model_backend_id": str(backend_id), "check_definition_id": str(check_id)},
     )
 
     assert response.status_code == expected_status
     if expected_status == 201:
         report = response.json()
-        assert report["eval_gate_passed"] is True
-        assert report["eval_gate_verdict"] == expected_verdict
+        assert report["check_gate_passed"] is True
+        assert report["check_gate_verdict"] == expected_verdict
         persisted = await _assert_persisted_draft(db_engine, report["draft_map_id"])
         assert persisted["published_revision_id"] is None
     else:
         assert response.json()["detail"] == str(
             {
-                "code": "eval_gate_failed",
+                "code": "check_gate_failed",
                 "message": "AI-assisted discovery did not pass its evaluation gate",
                 "verdict": expected_verdict,
             }

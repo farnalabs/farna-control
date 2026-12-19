@@ -160,7 +160,7 @@ class HitlReviewWeakeningDenied(Exception):  # noqa: N818 — matched by callers
 class GuardrailBindingStripDenied(Exception):  # noqa: N818 — matched by callers
     """Raised by service-layer graph writes when a non-admin strips a guardrail binding.
 
-    A node-bound guardrail (``eval_type='guardrail'`` row with non-null
+    A node-bound guardrail (``check_type='guardrail'`` row with non-null
     ``node_id``) binds to its node via the interception seam. Removing the node
     from the graph (replace / update / rollback) drops that binding — an
     end-run around the admin-only guardrail-management path (FAR-309 PR A).
@@ -230,7 +230,7 @@ def _weakening_types(old_cfg: dict[str, Any], new_cfg: dict[str, Any]) -> list[s
     - ``required_team_id``: changed to null or any different team.
     - ``condition``: changed at all (evaluated before ``human_only`` is
       consulted, so any change can silently gate off a formerly-always-on gate).
-    - ``eval_condition``: changed at all (same reasoning).
+    - ``check_condition``: changed at all (same reasoning).
     - ``on_reject``: changed TO ``proceed`` from any other value or unset
       (FAR-1532) — restores continue-on-reject, so a rejection no longer ends
       the run. Changing away from ``proceed`` tightens and is not flagged.
@@ -257,8 +257,8 @@ def _weakening_types(old_cfg: dict[str, Any], new_cfg: dict[str, Any]) -> list[s
         types.append("required_team_id")
     if old_cfg.get("condition") != new_cfg.get("condition"):
         types.append("condition")
-    if old_cfg.get("eval_condition") != new_cfg.get("eval_condition"):
-        types.append("eval_condition")
+    if old_cfg.get("check_condition") != new_cfg.get("check_condition"):
+        types.append("check_condition")
     if old_cfg.get("claim_expiry_minutes") is not None and new_cfg.get("claim_expiry_minutes") is None:
         types.append("claim_expiry_minutes")
     # FAR-860: response_contract changes (adding/removing options, changing
@@ -717,7 +717,7 @@ async def enforce_guardrail_binding_strip(
 ) -> None:
     """Service-layer guardrail-binding strip guard (FAR-309 PR A review).
 
-    A node-bound guardrail (``eval_type='guardrail'`` row with non-null
+    A node-bound guardrail (``check_type='guardrail'`` row with non-null
     ``node_id``) binds to its node via the interception seam. Removing the node
     from the graph (replace / update / rollback) drops that binding — an
     end-run around the admin-only guardrail-management path. Non-admins are
