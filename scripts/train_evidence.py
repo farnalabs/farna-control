@@ -1168,12 +1168,12 @@ def _cli_attribute(args: argparse.Namespace) -> int:
     return 0
 
 
-def _split_files(raw: str) -> list[str]:
+def _split_tokens(raw: str) -> list[str]:
     return [token for token in re.split(r"[\s,;]+", str(raw or "")) if token]
 
 
-def _split_jobs(raw: str) -> list[str]:
-    return [token for token in re.split(r"[\s,;]+", str(raw or "")) if token]
+_split_files = _split_tokens
+_split_jobs = _split_tokens
 
 
 def _cli_failure_record(args: argparse.Namespace) -> int:
@@ -1182,8 +1182,8 @@ def _cli_failure_record(args: argparse.Namespace) -> int:
             args.inputs_fingerprint,
             args.train_fingerprint,
             args.epoch,
-            _split_files(args.files),
-            _split_jobs(args.jobs),
+            _split_tokens(args.files),
+            _split_tokens(args.jobs),
         )
     )
     return 0
@@ -1196,7 +1196,7 @@ def _cli_preflight_record(args: argparse.Namespace) -> int:
             args.outcome,
             args.epoch,
             reason=args.reason,
-            failing_files=_split_files(args.files),
+            failing_files=_split_tokens(args.files),
         )
     )
     return 0

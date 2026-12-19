@@ -498,6 +498,18 @@ def _failing_files(
     return sorted({str(entry.get("file")) for side, _shard, _files in sides for entry in failures_by_side[side] if entry.get("file")})
 
 
+def _nonzero_without_failing_outcome_reason(
+    sides: Sequence[tuple[str, str, set[str]]],
+    failures_by_side: dict[str, list[dict[str, Any]]],
+    recorded_codes: dict[str, int | None],
+) -> str | None:
+    for side, _shard, _files in sides:
+        code = recorded_codes[side]
+        if not failures_by_side[side] and code != 0:
+            return f"preflight {side} exited {code} without a recorded failing test outcome; not a code regression"
+    return None
+
+
 def _preflight_contradiction(
     sides: Sequence[tuple[str, str, set[str]]],
     failures_by_side: dict[str, list[dict[str, Any]]],
@@ -505,23 +517,10 @@ def _preflight_contradiction(
 ) -> str | None:
     for side, _shard, _files in sides:
         code = recorded_codes[side]
-        side_failures = failures_by_side[side]
-        if side_failures and code == 0:
+        if failures_by_side[side] and code == 0:
             return f"preflight {side} recorded failing tests with exit code 0; evidence is contradictory"
-        if not side_failures and code != 0:
-            return f"preflight {side} exited {code} without a recorded failing test outcome; not a code regression"
-    return None
+    return _nonzero_without_failing_outcome_reason(sides, failures_by_side, recorded_codes)
 
-
-def _nonzero_preflight_reason(
-    sides: Sequence[tuple[str, str, set[str]]],
-    recorded_codes: dict[str, int | None],
-) -> str | None:
-    for side, _shard, _files in sides:
-        code = recorded_codes[side]
-        if code != 0:
-            return f"preflight {side} exited {code} without a recorded failing test outcome; not a code regression"
-    return None
 
 
 def decide_preflight(
@@ -574,7 +573,7 @@ def decide_preflight(
             "reason": f"targeted preflight reproduced the failing test selection on the candidate ({len(failing)} failing file(s))",
             "exit_codes": recorded_codes,
         }
-    nonzero = _nonzero_preflight_reason(sides, recorded_codes)
+    nonzero = _nonzero_without_failing_outcome_reason(sides, failures_by_side, recorded_codes)
     if nonzero is not None:
         return {**decision, "reason": nonzero, "exit_codes": recorded_codes}
     return {
