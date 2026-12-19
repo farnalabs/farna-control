@@ -2305,6 +2305,24 @@ def _parse_ratchet_texts(ratchet: Ratchet, texts: dict[str, str], source: str) -
     return parser(texts[ratchet.path], source=source)
 
 
+def _compare_ratchet_against_base(
+    repo_root: Path,
+    rev: str,
+    ratchet: Ratchet,
+    base: Any,
+    current: Any,
+    mappings: tuple[RenameMapping, ...],
+    inherited_rename_keys: frozenset[tuple[str, Any, Any]],
+) -> tuple[list[str], list[str]]:
+    """Apply rename mappings and compare one parsed ratchet against its base."""
+    mappings = _drop_inherited_retired_mappings(ratchet.key, base, current, mappings, inherited_rename_keys)
+    base = _apply_rename_mappings(ratchet.key, base, current, mappings)
+    comparison_current = _without_new_file_entries(repo_root, rev, base, current) if ratchet.allow_new_file_entries else current
+    if ratchet.context_check is not None:
+        return ratchet.context_check(repo_root, rev, base, comparison_current)
+    return ratchet.loosenings(base, comparison_current), []
+
+
 def _check_ratchet(
     repo_root: Path,
     rev: str,
@@ -2356,14 +2374,7 @@ def _check_ratchet(
         return "skipped", []
 
     try:
-        mappings = _drop_inherited_retired_mappings(ratchet.key, base, current, mappings, inherited_rename_keys)
-        base = _apply_rename_mappings(ratchet.key, base, current, mappings)
-        comparison_current = _without_new_file_entries(repo_root, rev, base, current) if ratchet.allow_new_file_entries else current
-        evidence: list[str] = []
-        if ratchet.context_check is not None:
-            findings, evidence = ratchet.context_check(repo_root, rev, base, comparison_current)
-        else:
-            findings = ratchet.loosenings(base, comparison_current)
+        findings, evidence = _compare_ratchet_against_base(repo_root, rev, ratchet, base, current, mappings, inherited_rename_keys)
     except RatchetError as exc:
         # A working-tree-side comparison failure (e.g. an unclassified mypy
         # option polarity) is the change's own defect: still fail closed.
