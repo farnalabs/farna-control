@@ -125,6 +125,12 @@ def _disable_kubernetes_provider(monkeypatch: pytest.MonkeyPatch) -> None:
     RuntimeConfigStore.reset()
 
 
+def _disable_e2b_provider(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("FARNA_CONTROL_E2B_API_KEY", raising=False)
+    monkeypatch.delenv("E2B_API_KEY", raising=False)
+    RuntimeConfigStore.reset()
+
+
 async def test_run_creation_mint_rejects_unbound_required_slot_before_any_run_or_job_exists(
     integration_client: AsyncClient,
     db_engine: AsyncEngine,
@@ -155,13 +161,17 @@ async def test_run_creation_mint_rejects_unbound_required_slot_before_any_run_or
         RuntimeConfigStore.reset()
 
 
-async def test_profile_less_installation_is_rejected_at_mint_before_any_run_or_job_exists(
+async def test_profile_less_installation_without_a_default_provider_is_rejected_at_mint_before_any_run_or_job_exists(
     integration_client: AsyncClient,
     db_engine: AsyncEngine,
     test_org: uuid.UUID,
     test_user: uuid.UUID,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A profile-less installation has an unbound required slot and fails closed at mint."""
+    """A profile-less installation with no default E2B provider fails closed at mint naming the slot and requirement."""
+    _disable_e2b_provider(monkeypatch)
+    # Premise: the REAL hub has no default-route (e2b) provider configured.
+    assert build_hub().get("e2b") is None
     pipeline_id = await _seed_pipeline_with_binding(db_engine, test_org, test_user, None)
     try:
         response = await integration_client.post(
@@ -174,9 +184,40 @@ async def test_profile_less_installation_is_rejected_at_mint_before_any_run_or_j
         assert SLOT_EXECUTION_ENVIRONMENT in detail
         assert EXECUTION_ENVIRONMENT_SLOT_REQUIREMENT.requirement in detail
         assert "no execution-environment binding profile is selected" in detail
+        assert "e2b" in detail
         assert await _run_count(db_engine, pipeline_id) == 0
     finally:
         await _cleanup(db_engine, pipeline_id, None)
+        RuntimeConfigStore.reset()
+
+
+async def test_profile_less_pipeline_resolves_the_default_e2b_route_at_mint(
+    integration_client: AsyncClient,
+    db_engine: AsyncEngine,
+    test_org: uuid.UUID,
+    test_user: uuid.UUID,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A profile-less pipeline with E2B configured mints through the default route (FAR-3479)."""
+    monkeypatch.setenv("FARNA_CONTROL_E2B_API_KEY", "integration-e2b-key")
+    RuntimeConfigStore.reset()
+    # Premise: the REAL hub registers the default-route e2b provider.
+    premise_hub = build_hub()
+    assert premise_hub.get("e2b") is not None
+    await premise_hub.aclose()
+    monkeypatch.setattr("farna.api.routes.runs.dispatch_run", AsyncMock())
+    pipeline_id = await _seed_pipeline_with_binding(db_engine, test_org, test_user, None)
+    try:
+        response = await integration_client.post(
+            "/api/v1/runs",
+            json={"pipeline_id": str(pipeline_id)},
+            headers=_auth_headers(test_org, test_user),
+        )
+        assert response.status_code == 202, response.text
+        assert await _run_count(db_engine, pipeline_id) == 1
+    finally:
+        await _cleanup(db_engine, pipeline_id, None)
+        RuntimeConfigStore.reset()
 
 
 async def test_run_creation_mint_accepts_a_bound_installation_slot(

@@ -30,7 +30,10 @@ The harness:
    pipeline with a single `manual` node, one **completed** run, one **in-flight**
    run parked at the human gate, and an organisation API key. No model is called.
 3. Reads the in-flight run's event stream from FROM (this is the "connected"
-   client) and takes a pre-migration `pg_dump`.
+   client) and takes a pre-migration `pg_dump`. That pre-read is informational:
+   if a previous release predates durable run events or its events endpoint
+   errors, the failure is recorded as warning evidence on assertion C and the
+   rehearsal continues; C is still decided solely by the candidate's response.
 4. Migrates the database to TO's single Alembic head with the product's own
    runner, `alembic upgrade heads`, while FROM keeps serving. That runner holds
    the product's migration advisory lock (`backend/src/farna/db/migrations/env.py`),
@@ -69,6 +72,11 @@ Pass `--to-tag <published>` (or `--to-image <ref>`) with `--no-build` to rehears
 two already-published releases instead — faster, and it is how the baseline below
 was recorded. That baseline predates FAR-3134; the durable replay shipped since,
 so assertion C is now expected to pass.
+
+`scripts/resolve_coexistence_release_tags.py` resolves the pair: with
+`--to-tag <RC>` it picks the greatest stable `vX.Y.Z` tag strictly below the
+candidate base version, and with `to_tag` blank/`head` it picks the newest
+stable tag for the weekly drift run.
 
 The harness always tears its Compose project down (`docker compose down
 --volumes --remove-orphans`) in a `finally` block, and it generates its secrets
@@ -261,14 +269,28 @@ cluster/install/port-forward plumbing is the new work.
 
 ## CI
 
-`.github/workflows/coexistence-rehearsal.yml` runs the Compose leg weekly
-(`cron: 17 5 * * 1`) and on `workflow_dispatch`, resolving the previous release
-from the newest stable `v*` tag (or an input), building the current checkout as
-TO, and uploading `matrix.json`/`report.txt`/the transcript/the `pg_dump` as an
-artifact. It is deliberately **not** a required per-PR check: it needs Docker,
-builds the all-in-one image, and takes several minutes. A green run means every
-assertion met its expectation, including C replaying events across the release
-gap; read the matrix for the per-assertion detail.
+`.github/workflows/coexistence-rehearsal.yml` is the one definition of the
+rehearsal and runs in two places:
+
+- **Release boundary gate (FAR-3151).** `rc-validate.yml` calls it as the
+  `compose-coexistence` job with `to_tag` set to the immutable RC tag. The
+  resolver chooses the previous published stable release, the harness rehearses
+  that pair once per release (not per PR), and `clean-host-compose` depends on
+  the job so a regression skips every downstream leg. The
+  `validated/<rc_tag>` marker is only pushed when the whole validation
+  (including coexistence) succeeds, so promotion cannot carry an RC whose
+  migration pair breaks coexistence. The job summary records the previous and
+  candidate tags, the job outcome and the full matrix.
+- **Weekly drift detection.** The same workflow runs on the weekly schedule
+  (`cron: 17 5 * * 1`) and on `workflow_dispatch`, with `to_tag` blank so the
+  current checkout is built as TO. This remains the schedule that catches drift
+  between releases; it is deliberately **not** a required per-PR check (it needs
+  Docker, builds the all-in-one image and takes several minutes).
+
+Both paths upload `matrix.json`/`report.txt`/the transcript/the `pg_dump` as the
+`coexistence-evidence` artifact. A green run means every assertion met its
+expectation, including C replaying events across the release gap; read the
+matrix for the per-assertion detail.
 
 ## Caveats
 

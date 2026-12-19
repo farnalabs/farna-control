@@ -836,7 +836,7 @@ The posture for bound values (distinguish from the FAR-296 per-run minted key): 
 
 ### API keys
 
-Format: `mk_<lookup_prefix>_<random_secret>`. Stored as SHA-256 hash. The role ceiling is split by credential **provenance**, not transport: an **org-scoped** key (org-wide, team-scoped, service-owned or per-run; such a key is an unattributed machine identity) is capped at `operator` (trigger runs, approve HITL) and `runner` (trigger runs, read-only); a **user-scoped** key is human-linked and carries its owner's **live** org role, including `admin` (ADR 047 re-reads the role on every call, so a demotion or removal degrades/revokes the key). An admin action taken with a user-scoped key is audited against the human owner, not a generic `api_key` principal. Keys shown once at creation. Listing API keys requires an operator or admin role because the response includes account attribution (`account_kind` and `account_display_name`) and the account email for human owners only; service-account email is always `null`. List and MCP responses never include the raw key value, hashed secret, or any other secret material.
+Format: `mk_<lookup_prefix>_<random_secret>`. Stored as SHA-256 hash. The role ceiling is split by credential **provenance**, not transport: an **org-scoped** key (org-wide, team-scoped, service-owned or per-run; such a key is an unattributed machine identity) is capped at `operator` (trigger runs, approve HITL) and `runner` (trigger runs, read-only); a **user-scoped** key is human-linked and carries its owner's **live** org role, including `admin` (ADR 047 re-reads the role on every call, so a demotion or removal degrades/revokes the key). An admin action taken with a user-scoped key is audited against the human owner, not a generic `api_key` principal. Keys shown once at creation. Listing API keys requires an operator or admin role because the response includes account attribution (`account_kind` and `account_display_name`) and the account email for human owners only; service-account email is always `null`. List and MCP responses never include the raw key value, hashed secret, or any other secret material. Lifecycle changes to a user-scoped key are owner-bound: a key owner at or above the runner permission floor (update requires `api_key.update`, revoke requires `api_key.revoke`) may update or revoke their own key, the admin override is the dedicated admin-only `api_key.manage_any` permission key, and a different non-admin caller is denied before the mutation (HTTP 403 on REST update/revoke, `insufficient_scope` on MCP revoke); missing or partial actor context fails closed. Org-scoped and service-account keys retain their existing management behaviour, and all successful lifecycle changes keep the existing audit attribution.
 
 Every key carries a **caller scope** (`scope` column, immutable post-mint):
 `org` (org-level machine identity, the historical default; includes
@@ -1189,9 +1189,12 @@ selects, assembles and validates every bound slot. Every run-creation origin
 converges on `create_run`, whose shared mint gate
 (`farna.composition_root.binding_validation.validate_snapshot_installation_bindings`)
 validates the frozen snapshot's bound profile before any run row is inserted or
-job starts: a profile-less snapshot, a missing profile row, or a provider the
-hub cannot resolve fails closed with `UnboundSlotError` naming the slot and
-requirement, and an ineligible capability binding fails closed with
+job starts: a profile-less snapshot resolves the default `e2b` execution-environment
+route and fails closed with `UnboundSlotError` naming the slot and requirement
+only when that default provider is not configured or the hub cannot be built; a
+non-UUID profile id, a missing profile row, or a provider the hub cannot resolve
+fails closed with `UnboundSlotError` naming the slot and requirement, and an
+ineligible capability binding fails closed with
 `BindingRefusedError` naming the refusal and missing capabilities; REST surfaces
 map both to 409 via `mint_refusal_http`. The validation module is
 adapter-free so the DB seam can invoke the composition root without making

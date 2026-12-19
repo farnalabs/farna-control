@@ -60,6 +60,8 @@ _READ_CREDENTIAL_LOOSENED = "# Frozen (test):\n#   read routes total: 4\n#   jwt
 _READ_CREDENTIAL_TIGHTENED = "# Frozen (test):\n#   read routes total: 2\n#   jwt_only: 0   shared_secret: 1   any_credential: 1   public/exempt: 0\nshared_secret\tGET\t/scim/v2/b\tSCIM shared secret\n"
 _READ_CREDENTIAL_KIND_CHANGED = "# Frozen (test):\n#   read routes total: 3\n#   jwt_only: 0   shared_secret: 2   any_credential: 1   public/exempt: 0\nshared_secret\tGET\t/api/v1/a\treason a\nshared_secret\tGET\t/scim/v2/b\tSCIM shared secret\n"
 _READ_CREDENTIAL_REWORDED = _READ_CREDENTIAL_BASE_HEADER + ("jwt_only\tGET\t/api/v1/a\ta better reason\nshared_secret\tGET\t/scim/v2/b\tanother reason\n")
+_READ_CREDENTIAL_SCIM_ADDED = "# Frozen (test):\n#   read routes total: 4\n#   jwt_only: 1   shared_secret: 2   any_credential: 1   public/exempt: 0\njwt_only\tGET\t/api/v1/a\treason a\nshared_secret\tGET\t/scim/v2/b\tSCIM shared secret\nshared_secret\tGET\t/scim/v2/Schemas\tSCIM shared secret\n"
+_READ_CREDENTIAL_NON_SCIM_SHARED_ADDED = "# Frozen (test):\n#   read routes total: 4\n#   jwt_only: 1   shared_secret: 2   any_credential: 1   public/exempt: 0\njwt_only\tGET\t/api/v1/a\treason a\nshared_secret\tGET\t/api/v1/extra\treason extra\nshared_secret\tGET\t/scim/v2/b\tSCIM shared secret\n"
 _READ_CREDENTIAL_STALE_HEADER = _READ_CREDENTIAL_BASE_HEADER + ("jwt_only\tGET\t/api/v1/a\treason a\njwt_only\tGET\t/api/v1/extra\treason extra\nshared_secret\tGET\t/scim/v2/b\tSCIM shared secret\n")
 _READ_CREDENTIAL_BAD_ARITHMETIC = "# Frozen (test):\n#   read routes total: 9\n#   jwt_only: 1   shared_secret: 1   any_credential: 1   public/exempt: 0\njwt_only\tGET\t/api/v1/a\treason a\nshared_secret\tGET\t/scim/v2/b\tSCIM shared secret\n"
 
@@ -573,6 +575,24 @@ def test_read_credential_allowlist_kind_change_is_a_loosening():
     findings = ratchet.loosenings(base, kind_changed)
 
     assert any("CHANGED" in finding for finding in findings)
+
+
+def test_read_credential_allowlist_added_scim_shared_secret_route_is_not_a_loosening():
+    ratchet = _ratchet("read-credential-allowlist")
+    base = ratchet.parse(_READ_CREDENTIAL_BASE, source="base")
+    scim_added = ratchet.parse(_READ_CREDENTIAL_SCIM_ADDED, source="scim-added")
+
+    assert not ratchet.loosenings(base, scim_added)
+
+
+def test_read_credential_allowlist_added_shared_secret_route_outside_scim_is_a_loosening():
+    ratchet = _ratchet("read-credential-allowlist")
+    base = ratchet.parse(_READ_CREDENTIAL_BASE, source="base")
+    non_scim_added = ratchet.parse(_READ_CREDENTIAL_NON_SCIM_SHARED_ADDED, source="non-scim-added")
+
+    findings = ratchet.loosenings(base, non_scim_added)
+
+    assert any("ADDED" in finding and "/api/v1/extra" in finding for finding in findings)
 
 
 # ---------------------------------------------------------------------------
