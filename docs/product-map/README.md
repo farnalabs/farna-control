@@ -303,7 +303,7 @@ Fresh entries for these features are added to the graph below as behavior tracke
 
 ### Auth & onboarding
 - **feat-auth** - OAuth authorization, sessions, and user profile - routes: `/accept-invite`, `/oauth/authorize`, `/admin/my-profile`
-- **feat-onboarding** - First-run onboarding wizard for new users and organizations - routes: `/onboarding`
+- **feat-onboarding** - First-run onboarding wizard for new users and organizations - routes: `/`
 
 ## Index – feature graph entries
 

@@ -191,13 +191,6 @@ SAMPLED_ROUTES: tuple[dict[str, Any], ...] = (
         "operation_id": "get_first_run_readiness_api_v1_onboarding_first_run_get",
     },
     {
-        # FAR-3284 made the status read resolve the caller's own dismissal.
-        # A fresh org answers 200 with the six-action checklist.
-        "path": "/api/v1/onboarding/status",
-        "method": "get",
-        "operation_id": "get_onboarding_status_api_v1_onboarding_status_get",
-    },
-    {
         # FAR-3284 made dismissal a per-account record. The write sample's
         # fresh org takes the dismissal and returns ``dismissed: true``.
         "path": "/api/v1/onboarding/dismiss",
@@ -444,6 +437,15 @@ SAMPLED_ROUTES: tuple[dict[str, Any], ...] = (
 #: the ratchet and is NOT live coverage, so it declares no live-call key (see
 #: ``test_the_two_sample_sets_are_not_conflated``).
 CONTRACT_SAMPLED_ROUTES: tuple[dict[str, str], ...] = (
+    {
+        # FAR-3288 changed ``seed_examples`` (the legacy progress update was
+        # retired). A live call needs a configured model backend, which the
+        # fixed-sample harness does not seed, so the wire shape is pinned
+        # deterministically against ``SeedExamplesResponse``.
+        "path": "/api/v1/onboarding/seed-examples",
+        "method": "post",
+        "operation_id": "seed_examples_api_v1_onboarding_seed_examples_post",
+    },
     {
         # FAR-3072 changed ``issue_license`` (the email now carries the derived
         # public key and renewal wording). A live call needs a system-admin
@@ -1372,30 +1374,14 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
         "dismissed": False,
         "should_show": True,
     },
-    # FAR-3284 ``get_onboarding_status`` returns the six-action checklist and
-    # the caller's own dismissal state.
-    "/api/v1/onboarding/status": {
-        "is_first_run": True,
-        "progress_pct": 16.7,
-        "completed_actions": ["login"],
-        "skipped_actions": [],
-        "dismissed": False,
-        "actions": [
-            {
-                "id": "login",
-                "title": "Log in",
-                "description": "Authenticate to access the platform.",
-                "order": 1,
-                "icon": "log-in",
-                "route": "/login",
-                "completed": True,
-                "skipped": False,
-                "auto_check": True,
-            },
-        ],
-    },
     # FAR-3284 ``dismiss_onboarding`` returns the caller's dismissal flag.
     "/api/v1/onboarding/dismiss": {"dismissed": True},
+    # FAR-3288 ``seed_examples`` returns the three created primitive ids.
+    "/api/v1/onboarding/seed-examples": {
+        "agent_id": "00000000-0000-0000-0000-000000000021",
+        "schema_id": "00000000-0000-0000-0000-000000000022",
+        "pipeline_id": "00000000-0000-0000-0000-000000000023",
+    },
     "/api/v1/me": {
         "user": {"username": "someone"},
         "org": {"org_id": "00000000-0000-0000-0000-000000000001", "org_name": "Org", "settings": {}},
