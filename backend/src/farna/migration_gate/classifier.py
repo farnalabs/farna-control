@@ -582,19 +582,25 @@ def classify_file(path: Path) -> list[Violation]:
 # Raw SQL DDL classification (runtime-managed DDL outside Alembic)
 # ---------------------------------------------------------------------------
 _CREATE_TABLE_RE = re.compile(
-    r"^CREATE\s+(?:UNLOGGED\s+)?TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?(?P<table>[A-Za-z0-9_.\"]+)",
+    r'^CREATE\s+(?:UNLOGGED\s+)?TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?(?P<table>[a-z0-9_."]+)',
     re.IGNORECASE,
 )
-_CREATE_INDEX_RE = re.compile(
-    r"^CREATE\s+(?:UNIQUE\s+)?INDEX\s+(?P<concurrent>CONCURRENTLY\s+)?(?:IF\s+NOT\s+EXISTS\s+)?[A-Za-z0-9_.\"]+\s+ON\s+(?:ONLY\s+)?(?P<table>[A-Za-z0-9_.\"]+)",
+_CREATE_INDEX_HEAD_RE = re.compile(r"^CREATE\s+(?:UNIQUE\s+)?INDEX\s+", re.IGNORECASE)
+_INDEX_CONCURRENTLY_RE = re.compile(r"^CONCURRENTLY\s+", re.IGNORECASE)
+_INDEX_IF_NOT_EXISTS_RE = re.compile(r"^IF\s+NOT\s+EXISTS\s+", re.IGNORECASE)
+_CREATE_INDEX_TARGET_RE = re.compile(
+    r'^[a-z0-9_."]+\s+ON\s+(?:ONLY\s+)?(?P<table>[a-z0-9_."]+)',
     re.IGNORECASE,
 )
 _ALTER_TABLE_RE = re.compile(
-    r"^ALTER\s+TABLE\s+(?:ONLY\s+)?(?P<table>[A-Za-z0-9_.\"]+)\s+(?P<action>.+)$",
-    re.IGNORECASE | re.DOTALL,
+    r'^ALTER\s+TABLE\s+(?:ONLY\s+)?(?P<table>[a-z0-9_."]+)\s+',
+    re.IGNORECASE,
 )
-_ADD_COLUMN_RE = re.compile(r"^ADD\s+COLUMN\s+(?:IF\s+NOT\s+EXISTS\s+)?(?P<definition>.+)$", re.IGNORECASE | re.DOTALL)
-_ALTER_COLUMN_RE = re.compile(r"^ALTER\s+COLUMN\s+(?P<column>[A-Za-z0-9_.\"]+)\s+(?P<action>.+)$", re.IGNORECASE | re.DOTALL)
+_ADD_COLUMN_RE = re.compile(r"^ADD\s+COLUMN\s+(?:IF\s+NOT\s+EXISTS\s+)?", re.IGNORECASE)
+_ALTER_COLUMN_RE = re.compile(
+    r'^ALTER\s+COLUMN\s+(?P<column>[a-z0-9_."]+)\s+',
+    re.IGNORECASE,
+)
 _ADD_CONSTRAINT_RE = re.compile(
     r"^ADD\s+(?:CONSTRAINT\s+\S+\s+)?(?P<constraint>CHECK|UNIQUE|PRIMARY\s+KEY|FOREIGN\s+KEY|EXCLUDE)\b(?P<rest>.*)$",
     re.IGNORECASE | re.DOTALL,
@@ -602,9 +608,10 @@ _ADD_CONSTRAINT_RE = re.compile(
 _SET_RELOPTIONS_RE = re.compile(r"^SET\s*\(", re.IGNORECASE)
 _NOT_VALID_RE = re.compile(r"\bNOT\s+VALID\b", re.IGNORECASE)
 _NOT_NULL_RE = re.compile(r"\bNOT\s+NULL\b", re.IGNORECASE)
-_DEFAULT_EXPR_RE = re.compile(
-    r"\bDEFAULT\s+(?P<expr>.+?)(?=\s+(?:NOT\s+NULL|NULL|PRIMARY\s+KEY|UNIQUE|REFERENCES)\b|$)",
-    re.IGNORECASE | re.DOTALL,
+_DEFAULT_START_RE = re.compile(r"\bDEFAULT\s+", re.IGNORECASE)
+_DEFAULT_BOUNDARY_RE = re.compile(
+    r"\s+(?:NOT\s+NULL|NULL|PRIMARY\s+KEY|UNIQUE|REFERENCES)\b",
+    re.IGNORECASE,
 )
 _UNRESOLVED_REMEDY = "express the change as a recognised additive statement, or move it into a gated migration"
 
@@ -640,10 +647,14 @@ def _classify_raw_add_column(definition: str, table: str, created_tables: set[st
             f"adds a NOT NULL column to existing table {table!r}; existing rows have no value and the previous release cannot insert without it",
             "add the column nullable, backfill in bounded batches, and add NOT NULL in a later release",
         )
-    default_match = _DEFAULT_EXPR_RE.search(definition)
-    if default_match is None:
+    default_start = _DEFAULT_START_RE.search(definition)
+    if default_start is None:
         return None
-    default_sql = default_match.group("expr").strip().rstrip(",")
+    default_body = definition[default_start.end() :]
+    boundary = _DEFAULT_BOUNDARY_RE.search(default_body)
+    if boundary is not None:
+        default_body = default_body[: boundary.start()]
+    default_sql = default_body.strip().rstrip(",")
     if _VOLATILE_DEFAULT_RE.search(default_sql):
         return _raw_violation(
             path,
@@ -668,10 +679,10 @@ def _classify_raw_alter_table(action: str, table: str, created_tables: set[str],
         return None
     add_column = _ADD_COLUMN_RE.match(action)
     if add_column is not None:
-        return _classify_raw_add_column(add_column.group("definition"), table, created_tables, path, revision)
+        return _classify_raw_add_column(action[add_column.end() :].strip(), table, created_tables, path, revision)
     alter_column = _ALTER_COLUMN_RE.match(action)
     if alter_column is not None:
-        if alter_column.group("action").strip().upper() == "DROP NOT NULL":
+        if action[alter_column.end() :].strip().upper() == "DROP NOT NULL":
             return None
         return _raw_violation(
             path,
@@ -713,19 +724,29 @@ def _classify_raw_create(
         if table not in populated_tables:
             created_tables.add(table)
         return None
-    index_match = _CREATE_INDEX_RE.match(statement)
-    if index_match is not None:
-        concurrent = bool(index_match.group("concurrent"))
-        table = _normalize_table_name(index_match.group("table"))
-        if concurrent or table in created_tables:
-            return None
-        return _raw_violation(
-            path,
-            revision,
-            "create_index",
-            f"non-concurrent index on existing table {table!r} blocks writes for the duration of the build",
-            "build it CONCURRENTLY (CREATE INDEX CONCURRENTLY), or move it to a later release",
-        )
+    index_head = _CREATE_INDEX_HEAD_RE.match(statement)
+    if index_head is not None:
+        remainder = statement[index_head.end() :]
+        concurrent = False
+        concurrent_match = _INDEX_CONCURRENTLY_RE.match(remainder)
+        if concurrent_match is not None:
+            concurrent = True
+            remainder = remainder[concurrent_match.end() :]
+        if_not_exists = _INDEX_IF_NOT_EXISTS_RE.match(remainder)
+        if if_not_exists is not None:
+            remainder = remainder[if_not_exists.end() :]
+        target = _CREATE_INDEX_TARGET_RE.match(remainder)
+        if target is not None:
+            table = _normalize_table_name(target.group("table"))
+            if concurrent or table in created_tables:
+                return None
+            return _raw_violation(
+                path,
+                revision,
+                "create_index",
+                f"non-concurrent index on existing table {table!r} blocks writes for the duration of the build",
+                "build it CONCURRENTLY (CREATE INDEX CONCURRENTLY), or move it to a later release",
+            )
     return _raw_contraction(statement, path, revision) or _raw_violation(
         path,
         revision,
@@ -754,7 +775,8 @@ def _classify_raw_alter(
             _UNRESOLVED_REMEDY,
         )
     table = _normalize_table_name(alter_match.group("table"))
-    return _classify_raw_alter_table(alter_match.group("action").strip(), table, created_tables, path, revision)
+    action = statement[alter_match.end() :].strip()
+    return _classify_raw_alter_table(action, table, created_tables, path, revision)
 
 
 def _classify_raw_statement(

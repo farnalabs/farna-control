@@ -291,3 +291,16 @@ def test_raw_sql_splits_batched_statements_and_handles_empty_input() -> None:
     assert not violations
     batched_bad = gate.classify_raw_sql(["CREATE TABLE fresh (id int); DROP TABLE fresh;"])
     assert batched_bad[0].operation == "sql-contraction"
+
+
+def test_raw_sql_index_without_target_fails_closed() -> None:
+    violations = gate.classify_raw_sql(["CREATE INDEX ix_incomplete;"])
+    assert violations[0].operation == "unresolved"
+
+
+def test_raw_sql_default_expression_stops_before_column_constraint() -> None:
+    statements = [
+        "ALTER TABLE existing_table ADD COLUMN extra TEXT DEFAULT 'literal' UNIQUE;",
+        "ALTER TABLE existing_table ADD COLUMN other TEXT DEFAULT 'literal'::text REFERENCES other_table (id);",
+    ]
+    assert not gate.classify_raw_sql(statements)
