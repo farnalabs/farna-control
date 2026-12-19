@@ -27,8 +27,11 @@ async function loadRecovery(): Promise<RecoveryModule> {
   return await import('../lib/chunkRecovery')
 }
 
-function dispatchPreloadError(target: Window, error: unknown): CustomEvent {
-  const event = new CustomEvent('vite:preloadError', { detail: { error }, cancelable: true })
+function dispatchPreloadError(target: Window, error: unknown): Event {
+  // Match Vite's real handlePreloadError: a plain cancelable Event carrying
+  // `.payload` (VitePreloadErrorEvent), not a CustomEvent with `.detail`.
+  const event = new Event('vite:preloadError', { cancelable: true })
+  Object.defineProperty(event, 'payload', { value: error })
   target.dispatchEvent(event)
   return event
 }
@@ -86,7 +89,9 @@ describe('window-level chunk recovery (FAR-3337)', () => {
 
       expect(assign).toHaveBeenCalledTimes(1)
       expect(assign).toHaveBeenCalledWith(LOCATION_TARGET)
-      expect(event.defaultPrevented).toBe(true)
+      // Vite rethrows only an uncancelled preload error; cancelling it would
+      // suppress vue-router's onError before it can retry the destination.
+      expect(event.defaultPrevented).toBe(false)
       expect(sessionStorage.getItem('farna-control.chunk-reload-once')).toBe('1000')
     } finally {
       dispose()
@@ -259,9 +264,10 @@ describe('window-level chunk recovery (FAR-3337)', () => {
       onReloadSpent,
     })
     try {
-      dispatchPreloadError(window, CHUNK_ERROR())
+      const event = dispatchPreloadError(window, CHUNK_ERROR())
       expect(assign).not.toHaveBeenCalled()
       expect(onReloadSpent).not.toHaveBeenCalled()
+      expect(event.defaultPrevented).toBe(false)
     } finally {
       dispose()
     }

@@ -114,6 +114,9 @@ export interface ChunkRecoveryOptions {
  * preload fails; `unhandledrejection` and `error` cover environments where the
  * rejection surfaces as a global error instead. Recovery is deferred one
  * macrotask so vue-router's `onError` can claim a route-chunk failure first.
+ * The `vite:preloadError` event is deliberately left uncancelled: Vite only
+ * rethrows its preload error when the event is not cancelled, and that rethrow
+ * is what drives vue-router's `onError` destination retry.
  */
 export function installChunkLoadRecovery(options: ChunkRecoveryOptions = {}): () => void {
   const win = options.win ?? window
@@ -145,8 +148,12 @@ export function installChunkLoadRecovery(options: ChunkRecoveryOptions = {}): ()
   }
 
   const onPreloadError = (event: Event): void => {
-    const detail = (event as CustomEvent<{ error?: unknown } | undefined>).detail
-    queueRecovery(detail?.error, event)
+    // Vite dispatches a plain Event (VitePreloadErrorEvent) whose `.payload`
+    // carries the error, not a CustomEvent with `.detail`. Do not cancel the
+    // event: Vite rethrows only when it is not cancelled, and that rethrow is
+    // what lets vue-router's `onError` own a route-chunk destination retry.
+    const payload = (event as Event & { payload?: unknown }).payload
+    queueRecovery(payload)
   }
   const onUnhandledRejection = (event: PromiseRejectionEvent): void => {
     queueRecovery(event.reason, event)
