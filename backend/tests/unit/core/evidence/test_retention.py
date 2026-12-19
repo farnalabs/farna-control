@@ -91,11 +91,11 @@ def _evidence(
     return Evidence(
         organisation_id=org_id,
         key=key,
-        subject_type="eval",
+        subject_type="check",
         subject_id=subject_id,
         value=value,
         observed_at=stamp,
-        producer_type="eval",
+        producer_type="check",
         created_at=stamp,
     )
 

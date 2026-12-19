@@ -8,6 +8,28 @@ from farna.db.models.assistant_session import ChatSession
 from farna.db.models.assistant_skill import AssistantSkill
 from farna.db.models.audit_event import AuditChainHead, AuditEvent
 from farna.db.models.base import Base, OrgScoped, TimestampMixin
+from farna.db.models.check import Check
+from farna.db.models.check_dataset import (
+    CheckCase,
+    CheckDataset,
+    compute_input_hash,
+    purge_soft_deleted_check_cases,
+    validate_dataset_has_cases,
+)
+from farna.db.models.check_result import CheckResult
+from farna.db.models.check_suite import CheckSuite
+from farna.db.models.check_suite_run import (
+    CheckSuiteRun,
+    CheckSuiteRunState,
+    IllegalStateTransitionError,
+    OptimisticLockError,
+    can_transition,
+    canonical_hash,
+    compute_definition_checksum,
+    compute_scenario_signature,
+    is_terminal,
+    transition_state,
+)
 from farna.db.models.collection_install import CollectionInstall, CollectionInstallEntity
 from farna.db.models.composite_template import CompositeTemplate
 from farna.db.models.connector_instance import ConnectorInstance
@@ -23,28 +45,6 @@ from farna.db.models.error_event import ErrorEvent
 from farna.db.models.error_forwarder_config import ErrorForwarderConfig
 from farna.db.models.error_group import ErrorGroup
 from farna.db.models.error_notification_rule import DeletedDefault, ErrorNotificationRule
-from farna.db.models.eval import Eval
-from farna.db.models.eval_dataset import (
-    EvalCase,
-    EvalDataset,
-    compute_input_hash,
-    purge_soft_deleted_eval_cases,
-    validate_dataset_has_cases,
-)
-from farna.db.models.eval_result import EvalResult
-from farna.db.models.eval_suite import EvalSuite
-from farna.db.models.eval_suite_run import (
-    IllegalStateTransitionError,
-    OptimisticLockError,
-    SuiteRun,
-    SuiteRunState,
-    can_transition,
-    canonical_hash,
-    compute_definition_checksum,
-    compute_scenario_signature,
-    is_terminal,
-    transition_state,
-)
 from farna.db.models.evidence import Evidence
 from farna.db.models.evidence_redaction_rule import EvidenceRedactionRule
 from farna.db.models.external_agent import ExternalAgent
@@ -91,6 +91,7 @@ from farna.db.models.primitive_rating import PrimitiveRating
 from farna.db.models.publisher import Publisher
 from farna.db.models.run import Run
 from farna.db.models.run_attempt import RunAttempt
+from farna.db.models.run_binding_snapshot import RunBindingSnapshot
 from farna.db.models.run_daily_facts import JourneyFact, RunDailyFact
 from farna.db.models.run_event import RunEventRecord
 from farna.db.models.run_evidence import RunEvidence
@@ -139,6 +140,13 @@ __all__ = [
     "Base",
     "ChatMessage",
     "ChatSession",
+    "Check",
+    "CheckCase",
+    "CheckDataset",
+    "CheckResult",
+    "CheckSuite",
+    "CheckSuiteRun",
+    "CheckSuiteRunState",
     "CollectionInstall",
     "CollectionInstallEntity",
     "CompositeTemplate",
@@ -155,11 +163,6 @@ __all__ = [
     "ErrorForwarderConfig",
     "ErrorGroup",
     "ErrorNotificationRule",
-    "Eval",
-    "EvalCase",
-    "EvalDataset",
-    "EvalResult",
-    "EvalSuite",
     "Evidence",
     "EvidenceRedactionRule",
     "ExternalAgent",
@@ -213,6 +216,7 @@ __all__ = [
     "Publisher",
     "Run",
     "RunAttempt",
+    "RunBindingSnapshot",
     "RunDailyFact",
     "RunEventRecord",
     "RunEvidence",
@@ -227,8 +231,6 @@ __all__ = [
     "SnapshotSchemaPin",
     "SpendAnomaly",
     "SsoProvider",
-    "SuiteRun",
-    "SuiteRunState",
     "SystemAuditEvent",
     "SystemConfig",
     "SystemMap",
@@ -258,7 +260,7 @@ __all__ = [
     "compute_input_hash",
     "compute_scenario_signature",
     "is_terminal",
-    "purge_soft_deleted_eval_cases",
+    "purge_soft_deleted_check_cases",
     "transition_state",
     "validate_dataset_has_cases",
 ]

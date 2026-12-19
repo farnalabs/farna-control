@@ -158,7 +158,9 @@ _BOOTSTRAP_GRANT_TABLES: dict[str, str] = {
 # three runtime-managed LangGraph checkpoint tables still carry
 # ``organisation_id`` without RLS and are outside ADR 070's invariant by
 # definition).
-_EXPECTED_TENANT_TABLE_COUNT = 105
+# Migration 0386's R1 expand-only Eval->Check migration adds six org-scoped
+# Check tables alongside the retained legacy tables (111 = 105 + 6).
+_EXPECTED_TENANT_TABLE_COUNT = 111
 
 # The exception list is now only the two deliberate global-asset catalogues.
 _REQUIRED_EXEMPTIONS: dict[str, str] = {

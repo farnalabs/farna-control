@@ -80,10 +80,13 @@ __all__ = [
     "team_tables",
 ]
 
-# ADR 070 §1 names the split explicitly: 11 tables carry the team predicate. A
+# ADR 070 §1 names the split explicitly: 11 tables carry the team predicate.
+# Migration 0386 is expand-only (R1 keeps the legacy eval_* tables alongside the
+# new check_* tables), so the legacy eval_datasets and eval_suites still carry
+# rls_team_isolation alongside check_datasets and check_suites: 13 total. A
 # change to that number is a reviewed act (Phase 1B flips the runs family), so
 # the number lives next to the declaration it constrains.
-ADR_070_TEAM_TABLE_COUNT = 11
+ADR_070_TEAM_TABLE_COUNT = 13
 
 # An org-wide declaration must say what the data is and why it cannot be
 # narrowed. The banned list is two-tier on purpose: exact matches catch a
@@ -205,11 +208,13 @@ class TableScope:
 # Alphabetical by table so a change reads as a clean insertion. Every entry is
 # one reviewed decision: never add a table without choosing a scope.
 _ENTRIES: tuple[TableScope, ...] = (
-    # ── team: the 11 tables that already carry rls_team_isolation ───────────
+    # ── team: the tables that carry rls_team_isolation ──────────────────────
     TableScope("connector_instances", TenantScope.TEAM, owner_column="owner_team_id"),
     TableScope("environment_profiles", TenantScope.TEAM, owner_column="owner_team_id"),
     TableScope("eval_datasets", TenantScope.TEAM, owner_column="owner_team_id"),
     TableScope("eval_suites", TenantScope.TEAM, owner_column="owner_team_id"),
+    TableScope("check_datasets", TenantScope.TEAM, owner_column="owner_team_id"),
+    TableScope("check_suites", TenantScope.TEAM, owner_column="owner_team_id"),
     TableScope("external_agents", TenantScope.TEAM, owner_column="owner_team_id"),
     TableScope("library_primitives", TenantScope.TEAM, owner_column="owner_team_id"),
     TableScope("lifecycle_maps", TenantScope.TEAM, owner_column="owner_team_id"),
@@ -288,10 +293,16 @@ _ENTRIES: tuple[TableScope, ...] = (
     TableScope("snapshot_schema_pins", TenantScope.ORG_GLOBAL, justification="Schema pins recorded on a pipeline snapshot; they own no pipeline reference of their own and follow whatever scope pipeline_snapshots gets, which Phase 2 decides."),
     TableScope("pipeline_folders", TenantScope.ORG_GLOBAL, justification="Pipeline folders are org-level navigation for the pipeline list; account_id records the creator, and every team browses the same folder tree."),
     TableScope("nodes", TenantScope.ORG_GLOBAL, justification="Legacy pipeline-node table, deprecated outside composite templates; it carries owner_team_id from 0365 but is org-gated until the composite-template migration removes it."),
-    TableScope("eval_cases", TenantScope.ORG_GLOBAL, justification="Eval dataset cases: the parent eval_datasets row is team-scoped, and the child carries no team column, so it stays org-gated until the parent's scope is denormalised."),
-    TableScope("eval_results", TenantScope.ORG_GLOBAL, justification="Per-case eval results attached to a run; they follow the run's scope, and the runs family stays org-scoped until ADR 070 Phase 1B."),
-    TableScope("evals", TenantScope.ORG_GLOBAL, justification="Eval definitions are org-wide library resources: they carry no visibility or owner column yet, so ADR 070 defers their narrowing to Phase 2."),
-    TableScope("suite_runs", TenantScope.ORG_GLOBAL, justification="One execution of an eval suite; it carries owner_team_id for attribution but is recorded evidence read org-wide by the suite surfaces and reports."),
+    # R1 expand-only compatibility (migration 0386): the legacy eval_* tables
+    # coexist with the new check_* tables, so both sets declare a scope.
+    TableScope("eval_cases", TenantScope.ORG_GLOBAL, justification="Legacy Eval dataset cases kept for R1 compatibility: the parent eval_datasets row is team-scoped, and the child carries no team column, so it stays org-gated until the parent's scope is denormalised."),
+    TableScope("eval_results", TenantScope.ORG_GLOBAL, justification="Legacy per-case eval results kept for R1 compatibility; they follow the run's scope, and the runs family stays org-scoped until ADR 070 Phase 1B."),
+    TableScope("evals", TenantScope.ORG_GLOBAL, justification="Legacy Eval definitions kept for R1 compatibility; they carry no visibility or owner column, so ADR 070 defers their narrowing to Phase 2."),
+    TableScope("suite_runs", TenantScope.ORG_GLOBAL, justification="Legacy eval suite runs kept for R1 compatibility; they carry owner_team_id for attribution but are recorded evidence read org-wide by the suite surfaces and reports."),
+    TableScope("check_cases", TenantScope.ORG_GLOBAL, justification="Check dataset cases: the parent check_datasets row is team-scoped, and the child carries no team column, so it stays org-gated until the parent's scope is denormalised."),
+    TableScope("check_results", TenantScope.ORG_GLOBAL, justification="Per-case check results attached to a run; they follow the run's scope, and the runs family stays org-scoped until ADR 070 Phase 1B."),
+    TableScope("checks", TenantScope.ORG_GLOBAL, justification="Check definitions are org-wide library resources: they carry no visibility or owner column yet, so ADR 070 defers their narrowing to Phase 2."),
+    TableScope("check_suite_runs", TenantScope.ORG_GLOBAL, justification="One execution of an check suite; it carries owner_team_id for attribution but is recorded evidence read org-wide by the suite surfaces and reports."),
     TableScope("lifecycle_map_stages", TenantScope.ORG_GLOBAL, justification="Stage rows of a lifecycle map: the parent lifecycle_maps row is team-scoped and the child has no team column, so it stays org-gated until Phase 1B denormalises the parent."),
     TableScope("system_map_attribution_bindings", TenantScope.ORG_GLOBAL, justification="Attribution bindings of a system map: the parent system_maps row is team-scoped and the child has no team column, so it stays org-gated until the parent scope is denormalised."),
     TableScope("system_map_loop_admission_attempts", TenantScope.ORG_GLOBAL, justification="Loop admission attempts for a system map: child of a team-scoped parent with no team column, so it stays org-gated until Phase 1B denormalises the parent."),

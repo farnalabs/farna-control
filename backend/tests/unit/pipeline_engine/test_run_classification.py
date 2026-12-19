@@ -121,8 +121,8 @@ class TestDecisionTable:
             ("complete", (_PR,), RunClassificationValue.delivered, REASON_DELIVERED),
             ("failed", (), RunClassificationValue.no_delivery, None),
             ("failed", (_PR,), RunClassificationValue.no_delivery, None),
-            ("eval_failed", (), RunClassificationValue.no_delivery, None),
-            ("eval_failed", (_PR,), RunClassificationValue.no_delivery, None),
+            ("check_failed", (), RunClassificationValue.no_delivery, None),
+            ("check_failed", (_PR,), RunClassificationValue.no_delivery, None),
             ("stalled", (), RunClassificationValue.no_delivery, None),
             ("stalled", (_PR,), RunClassificationValue.no_delivery, None),
             ("cancelled", (), RunClassificationValue.excluded, REASON_CANCELLED),
@@ -146,8 +146,8 @@ class TestDecisionTable:
             "complete-with-pr",
             "failed-no-pr",
             "failed-with-pr",
-            "eval_failed-no-pr",
-            "eval_failed-with-pr",
+            "check_failed-no-pr",
+            "check_failed-with-pr",
             "stalled-no-pr",
             "stalled-with-pr",
             "cancelled-no-pr",
@@ -2330,7 +2330,7 @@ class TestBenignClassification:
 
     def test_every_countable_failure_status_can_be_benign(self) -> None:
         sigs = normalize_benign_signatures([{"error_code": "agent.failed"}])
-        for status in ("failed", "eval_failed", "stalled", "compensation_failed"):
+        for status in ("failed", "check_failed", "stalled", "compensation_failed"):
             result = classify_run(status, "agent.failed", benign_signatures=sigs)
             assert result.value == RunClassificationValue.benign, status
             assert result.reason == REASON_BENIGN, status

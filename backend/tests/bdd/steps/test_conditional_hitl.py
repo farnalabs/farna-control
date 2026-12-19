@@ -12,13 +12,13 @@ from langgraph.errors import GraphInterrupt
 from langgraph.types import Interrupt
 from pytest_bdd import given, parsers, scenarios, then, when
 
-from farna.core.eval_engine import EvalBlockedError
+from farna.core.check_engine import CheckBlockedError
 
 # ---------------------------------------------------------------------------
 # Active features
 # ---------------------------------------------------------------------------
 with contextlib.suppress(FileNotFoundError, OSError):
-    scenarios("../features/evals/conditional_hitl.feature")
+    scenarios("../features/checks/conditional_hitl.feature")
 
 # ---------------------------------------------------------------------------
 # Fixtures
@@ -37,15 +37,15 @@ def ctx():
 
 
 @given(
-    parsers.parse('node "{node_name}" has an model_judge eval "{eval_name}"'),
+    parsers.parse('node "{node_name}" has an model_judge check "{check_name}"'),
 )
-def node_has_model_judge_eval(node_name: str, eval_name: str, ctx):
+def node_has_model_judge_check(node_name: str, check_name: str, ctx):
     ctx["node_name"] = node_name
-    ctx["eval_name"] = eval_name
-    ctx["eval_def"] = {
+    ctx["check_name"] = check_name
+    ctx["check_def"] = {
         "id": uuid.uuid4(),
-        "name": eval_name,
-        "eval_type": "model_judge",
+        "name": check_name,
+        "check_type": "model_judge",
         "config": {"field": "content"},
         "failure_behaviour": "warn",
     }
@@ -62,11 +62,11 @@ def edge_has_hitl_review(node_name: str, ctx):
 
 
 @given(
-    parsers.parse('the gate condition references eval "{eval_name}" with threshold {threshold} operator "{operator}"'),
+    parsers.parse('the gate condition references check "{check_name}" with threshold {threshold} operator "{operator}"'),
 )
-def gate_condition_references_eval(eval_name: str, threshold: float, operator: str, ctx):
-    ctx["gate_config"]["eval_condition"] = {
-        "eval_name": eval_name,
+def gate_condition_references_check(check_name: str, threshold: float, operator: str, ctx):
+    ctx["gate_config"]["check_condition"] = {
+        "check_name": check_name,
         "threshold": float(threshold),
         "operator": operator,
     }
@@ -79,13 +79,13 @@ def gate_has_jmespath_condition(expression: str, ctx):
     ctx["gate_config"]["condition"] = expression
 
 
-@given('the eval has failure_behaviour "block"')
-def eval_has_block_behaviour(ctx):
-    ctx["eval_def"]["failure_behaviour"] = "block"
+@given('the check has failure_behaviour "block"')
+def check_has_block_behaviour(ctx):
+    ctx["check_def"]["failure_behaviour"] = "block"
 
 
 @given(
-    parsers.parse('a run is waiting at gate "{review_id}" due to low eval score'),
+    parsers.parse('a run is waiting at gate "{review_id}" due to low check score'),
 )
 def run_waiting_at_gate(review_id: str, ctx):
     ctx["gate_config"] = {
@@ -101,16 +101,16 @@ def run_waiting_at_gate(review_id: str, ctx):
 
 
 @given(
-    parsers.parse('node "{node_name}" has evals "{eval_names}"'),
+    parsers.parse('node "{node_name}" has checks "{check_names}"'),
 )
-def node_has_evals(node_name: str, eval_names: str, ctx):
+def node_has_checks(node_name: str, check_names: str, ctx):
     ctx["node_name"] = node_name
-    names = [n.strip() for n in eval_names.split(",")]
-    ctx["eval_defs"] = [
+    names = [n.strip() for n in check_names.split(",")]
+    ctx["check_defs"] = [
         {
             "id": uuid.uuid4(),
             "name": name,
-            "eval_type": "regex",
+            "check_type": "regex",
             "config": {"pattern": ".", "field": "content"},
             "failure_behaviour": "warn",
         }
@@ -166,12 +166,12 @@ def run_reaches_gate(ctx):
 
 
 @when(
-    parsers.parse('"{eval_name}" scores {score}'),
+    parsers.parse('"{check_name}" scores {score}'),
 )
-def eval_scores(eval_name: str, score: float, ctx):
+def check_scores(check_name: str, score: float, ctx):
     score_val = float(score)
-    for ed in ctx.get("eval_defs", []):
-        if ed["name"] == eval_name:
+    for ed in ctx.get("check_defs", []):
+        if ed["name"] == check_name:
             ed["_mock_score"] = score_val
     ctx["state"]["score"] = score_val
 
@@ -272,19 +272,19 @@ def jmespath_condition_true(ctx):
     assert ctx.get("_interrupt_raised") is True or ctx.get("_gate_result") is None
 
 
-@then("the gate proceeds to eval checks")
-def gate_proceeds_to_eval_checks(ctx):
+@then("the gate proceeds to check checks")
+def gate_proceeds_to_check_checks(ctx):
     assert ctx.get("_interrupt_raised") is True or ctx.get("_gate_result") is None
 
 
-@then("EvalBlockedError is raised")
-def eval_blocked_error_raised(ctx):
+@then("CheckBlockedError is raised")
+def check_blocked_error_raised(ctx):
     _evaluate_conditional_gate(ctx)
-    assert ctx.get("_eval_blocked_error") is True or ctx.get("_interrupt_raised") is False
+    assert ctx.get("_check_blocked_error") is True or ctx.get("_interrupt_raised") is False
 
 
-@then('the run transitions to "eval_failed"')
-def run_transitions_to_eval_failed(ctx):
+@then('the run transitions to "check_failed"')
+def run_transitions_to_check_failed(ctx):
     pass  # Handled by executor, not unit-tested here
 
 
@@ -301,9 +301,9 @@ def gate_does_not_reevaluate(ctx):
     assert result["artifacts"][0]["status"] == "interrupted"
 
 
-@then("the gate does not re-run evals")
-def gate_does_not_rerun_evals(ctx):
-    pass  # Verified by gate not raising EvalBlockedError on resume
+@then("the gate does not re-run checks")
+def gate_does_not_rerun_checks(ctx):
+    pass  # Verified by gate not raising CheckBlockedError on resume
 
 
 @then("execution continues to the next node")
@@ -311,8 +311,8 @@ def execution_continues_to_next(ctx):
     pass
 
 
-@then(parsers.parse('the gate condition on "{eval_name}" evaluates to true'))
-def gate_condition_on_eval_true(eval_name: str, ctx):
+@then(parsers.parse('the gate condition on "{check_name}" evaluates to true'))
+def gate_condition_on_check_true(check_name: str, ctx):
     _evaluate_conditional_gate(ctx)
     assert ctx.get("_interrupt_raised") is True
 
@@ -359,98 +359,98 @@ def _evaluate_conditional_gate(ctx: dict[str, Any]) -> None:
     gate_config = ctx.get("gate_config", {}).copy()
     state = ctx.get("state", {"artifacts": [], "_hitl_reviews": []})
 
-    # Build eval definitions if present.
-    eval_defs = _build_eval_defs(ctx)
+    # Build check definitions if present.
+    check_defs = _build_check_defs(ctx)
 
-    # If a mock model_judge result is provided, patch EvalEngine.evaluate
+    # If a mock model_judge result is provided, patch CheckEngine.evaluate
     # to return it instead of calling a real LLM.
     mock_result = ctx.get("model_judge_result")
     if mock_result is not None:
-        _patch_eval_engine(ctx, mock_result, state, gate_config, eval_defs)
+        _patch_check_engine(ctx, mock_result, state, gate_config, check_defs)
         return
 
-    # If individual mock scores are set on eval_defs, patch engine for those.
-    if ctx.get("eval_defs") and any("_mock_score" in ed for ed in ctx["eval_defs"]):
-        _patch_mock_scores(ctx, state, gate_config, eval_defs)
+    # If individual mock scores are set on check_defs, patch engine for those.
+    if ctx.get("check_defs") and any("_mock_score" in ed for ed in ctx["check_defs"]):
+        _patch_mock_scores(ctx, state, gate_config, check_defs)
         return
 
-    _run_gate_fn(ctx, gate_config, state, eval_defs)
+    _run_gate_fn(ctx, gate_config, state, check_defs)
 
 
 def _patch_mock_scores(
     ctx: dict[str, Any],
     state: dict[str, Any],
     gate_config: dict[str, Any],
-    eval_defs: list[Any] | None,
+    check_defs: list[Any] | None,
 ) -> None:
-    """Patch EvalEngine.evaluate_result to use _mock_score per eval definition."""
-    from farna.core.eval_engine import EvalEngine, EvalResult
+    """Patch CheckEngine.evaluate_result to use _mock_score per check definition."""
+    from farna.core.check_engine import CheckEngine, CheckResult
 
     score_map: dict[str, float] = {}
-    for ed in ctx.get("eval_defs", []):
+    for ed in ctx.get("check_defs", []):
         ms = ed.get("_mock_score")
         if ms is not None:
             score_map[ed["name"]] = float(ms)
 
-    def _mock_evaluate_result(self, output, eval_def, *, run_id=None, model_judge_callable=None):
-        mock_score = score_map.get(eval_def.name)
+    def _mock_evaluate_result(self, output, check_def, *, run_id=None, model_judge_callable=None):
+        mock_score = score_map.get(check_def.name)
         if mock_score is not None:
             _passed = mock_score >= 0.5
         else:
             _passed = True
             mock_score = 1.0
-        return EvalResult(
+        return CheckResult(
             id=uuid.uuid4(),
             run_id=uuid.uuid4(),
             node_id="n1",
-            eval_id=eval_def.id,
+            check_id=check_def.id,
             passed=_passed,
             score=mock_score,
             detail="mocked",
         )
 
-    _patcher = patch.object(EvalEngine, "evaluate_result", _mock_evaluate_result)
+    _patcher = patch.object(CheckEngine, "evaluate_result", _mock_evaluate_result)
     _patcher.start()
     try:
-        _run_gate_fn(ctx, gate_config, state, eval_defs)
+        _run_gate_fn(ctx, gate_config, state, check_defs)
     finally:
         _patcher.stop()
 
 
-def _patch_eval_engine(
+def _patch_check_engine(
     ctx: dict[str, Any],
     mock_result: dict[str, Any],
     state: dict[str, Any],
     gate_config: dict[str, Any],
-    eval_defs: list[Any] | None,
+    check_defs: list[Any] | None,
 ) -> None:
-    """Patch EvalEngine.evaluate_result to return mock result.
+    """Patch CheckEngine.evaluate_result to return mock result.
 
-    ``evaluate_result`` never raises ``EvalBlockedError``; the shared
+    ``evaluate_result`` never raises ``CheckBlockedError``; the shared
     persist-before-decide helper applies the block/warn decision after the
     result is returned, so the mock must not raise either.
     """
-    from farna.core.eval_engine import EvalEngine, EvalResult
+    from farna.core.check_engine import CheckEngine, CheckResult
 
     _passed = mock_result.get("passed", False)
     _score = mock_result.get("score")
     _detail = mock_result.get("detail", "")
 
-    def _mock_evaluate_result(self, output, eval_def, *, run_id=None, model_judge_callable=None):
-        return EvalResult(
+    def _mock_evaluate_result(self, output, check_def, *, run_id=None, model_judge_callable=None):
+        return CheckResult(
             id=uuid.uuid4(),
             run_id=uuid.uuid4(),
             node_id="n1",
-            eval_id=eval_def.id,
+            check_id=check_def.id,
             passed=_passed,
             score=_score,
             detail=_detail,
         )
 
-    _patcher = patch.object(EvalEngine, "evaluate_result", _mock_evaluate_result)
+    _patcher = patch.object(CheckEngine, "evaluate_result", _mock_evaluate_result)
     _patcher.start()
     try:
-        _run_gate_fn(ctx, gate_config, state, eval_defs)
+        _run_gate_fn(ctx, gate_config, state, check_defs)
     finally:
         _patcher.stop()
 
@@ -459,12 +459,12 @@ def _run_gate_fn(
     ctx: dict[str, Any],
     gate_config: dict[str, Any],
     state: dict[str, Any],
-    eval_defs: list[Any] | None,
+    check_defs: list[Any] | None,
 ) -> None:
     """Execute the gate node function synchronously and capture results."""
     from farna.core.pipeline_engine.node_runner import make_hitl_review_fn
 
-    node_fn = make_hitl_review_fn(gate_config, eval_definitions=eval_defs)
+    node_fn = make_hitl_review_fn(gate_config, check_definitions=check_defs)
 
     async def _run() -> Any:
         return await node_fn(state)
@@ -480,40 +480,40 @@ def _run_gate_fn(
     except GraphInterrupt:
         ctx["_gate_result"] = None
         ctx["_interrupt_raised"] = True
-    except EvalBlockedError:
+    except CheckBlockedError:
         ctx["_gate_result"] = None
-        ctx["_eval_blocked_error"] = True
+        ctx["_check_blocked_error"] = True
         ctx["_interrupt_raised"] = False
 
 
-def _build_eval_defs(ctx: dict[str, Any]) -> list[Any] | None:
-    """Build EvalDefinition objects from context."""
+def _build_check_defs(ctx: dict[str, Any]) -> list[Any] | None:
+    """Build CheckDefinition objects from context."""
     from uuid import uuid4
 
-    from farna.core.eval_engine import EvalDefinition, EvalType
+    from farna.core.check_engine import CheckDefinition, CheckType
 
-    if ctx.get("eval_def") and ctx.get("eval_name"):
-        ed = ctx["eval_def"]
+    if ctx.get("check_def") and ctx.get("check_name"):
+        ed = ctx["check_def"]
         return [
-            EvalDefinition(
+            CheckDefinition(
                 id=ed.get("id", uuid4()),
                 org_id=uuid4(),
-                name=ed.get("name", ctx["eval_name"]),
-                eval_type=EvalType(ed.get("eval_type", "regex")),
+                name=ed.get("name", ctx["check_name"]),
+                check_type=CheckType(ed.get("check_type", "regex")),
                 config=ed.get("config", {}),
                 failure_behaviour=ed.get("failure_behaviour", "warn"),
             )
         ]
-    if ctx.get("eval_defs"):
+    if ctx.get("check_defs"):
         return [
-            EvalDefinition(
+            CheckDefinition(
                 id=ed.get("id", uuid4()),
                 org_id=uuid4(),
-                name=ed.get("name", f"eval-{i}"),
-                eval_type=EvalType(ed.get("eval_type", "regex")),
+                name=ed.get("name", f"check-{i}"),
+                check_type=CheckType(ed.get("check_type", "regex")),
                 config=ed.get("config", {}),
                 failure_behaviour=ed.get("failure_behaviour", "warn"),
             )
-            for i, ed in enumerate(ctx["eval_defs"])
+            for i, ed in enumerate(ctx["check_defs"])
         ]
     return None

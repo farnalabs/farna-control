@@ -1,4 +1,4 @@
-"""Unit tests for eval/guardrail finding resolver (FAR-2028)."""
+"""Unit tests for check/guardrail finding resolver (FAR-2028)."""
 
 import uuid
 from datetime import UTC, datetime
@@ -6,7 +6,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-from farna.core.eval.finding_resolver import (
+from farna.core.checks.finding_resolver import (
     FindingResolutionError,
     apply_mute_policy,
     compute_acceptance_rate,
@@ -25,7 +25,7 @@ class TestResolveFinding:
         """Test resolving a finding as accepted."""
         mock_session = AsyncMock()
         mock_finding = MagicMock()
-        mock_finding.eval_id = "eval-123"
+        mock_finding.check_id = "check-123"
         mock_finding.organisation_id = "org-123"
         mock_finding.resolution = "pending"
 
@@ -53,7 +53,7 @@ class TestResolveFinding:
         """Test resolving a finding as dismissed."""
         mock_session = AsyncMock()
         mock_finding = MagicMock()
-        mock_finding.eval_id = "eval-123"
+        mock_finding.check_id = "check-123"
         mock_finding.organisation_id = "org-123"
 
         mock_result = MagicMock()
@@ -128,7 +128,7 @@ class TestComputeAcceptanceRate:
 
         mock_session.execute.side_effect = [total_result, accepted_result]
 
-        rate, total = await compute_acceptance_rate(mock_session, "eval-123", "org-123")
+        rate, total = await compute_acceptance_rate(mock_session, "check-123", "org-123")
 
         assert rate == pytest.approx(0.7)
         assert total == 10
@@ -143,7 +143,7 @@ class TestComputeAcceptanceRate:
 
         mock_session.execute.return_value = total_result
 
-        rate, total = await compute_acceptance_rate(mock_session, "eval-123", "org-123")
+        rate, total = await compute_acceptance_rate(mock_session, "check-123", "org-123")
 
         assert rate == 0.0
         assert total == 0
@@ -161,7 +161,7 @@ class TestComputeAcceptanceRate:
 
         mock_session.execute.side_effect = [total_result, accepted_result]
 
-        rate, total = await compute_acceptance_rate(mock_session, "eval-123", "org-123")
+        rate, total = await compute_acceptance_rate(mock_session, "check-123", "org-123")
 
         assert rate == 1.0
         assert total == 5
@@ -179,7 +179,7 @@ class TestComputeAcceptanceRate:
 
         mock_session.execute.side_effect = [total_result, accepted_result]
 
-        rate, total = await compute_acceptance_rate(mock_session, "eval-123", "org-123")
+        rate, total = await compute_acceptance_rate(mock_session, "check-123", "org-123")
 
         assert rate == 0.0
         assert total == 5
@@ -192,15 +192,15 @@ class TestEvaluateMutePolicy:
     async def test_evaluate_mute_policy_not_configured(self):
         """Test mute policy when not configured."""
         mock_session = AsyncMock()
-        mock_eval = MagicMock()
-        mock_eval.mute_threshold = None
-        mock_eval.mute_min_outcomes = None
+        mock_check = MagicMock()
+        mock_check.mute_threshold = None
+        mock_check.mute_min_outcomes = None
 
         mock_result = MagicMock()
-        mock_result.scalar_one_or_none.return_value = mock_eval
+        mock_result.scalar_one_or_none.return_value = mock_check
         mock_session.execute.return_value = mock_result
 
-        result = await evaluate_mute_policy(mock_session, "eval-123", "org-123")
+        result = await evaluate_mute_policy(mock_session, "check-123", "org-123")
 
         assert result["should_mute"] is False
         assert result["reason"] == "Mute policy not configured"
@@ -209,21 +209,21 @@ class TestEvaluateMutePolicy:
     async def test_evaluate_mute_policy_insufficient_outcomes(self):
         """Test mute policy with insufficient outcomes."""
         mock_session = AsyncMock()
-        mock_eval = MagicMock()
-        mock_eval.mute_threshold = 0.5
-        mock_eval.mute_min_outcomes = 10
+        mock_check = MagicMock()
+        mock_check.mute_threshold = 0.5
+        mock_check.mute_min_outcomes = 10
 
         mock_result = MagicMock()
-        mock_result.scalar_one_or_none.return_value = mock_eval
+        mock_result.scalar_one_or_none.return_value = mock_check
         mock_session.execute.return_value = mock_result
 
         # Mock compute_acceptance_rate to return 3 outcomes
         from unittest.mock import patch
 
-        with patch("farna.core.eval.finding_resolver.compute_acceptance_rate") as mock_compute:
+        with patch("farna.core.checks.finding_resolver.compute_acceptance_rate") as mock_compute:
             mock_compute.return_value = (0.3, 3)  # 30% acceptance, 3 outcomes
 
-            result = await evaluate_mute_policy(mock_session, "eval-123", "org-123")
+            result = await evaluate_mute_policy(mock_session, "check-123", "org-123")
 
         assert result["should_mute"] is False
         assert result["total_outcomes"] == 3
@@ -233,20 +233,20 @@ class TestEvaluateMutePolicy:
     async def test_evaluate_mute_policy_should_mute(self):
         """Test mute policy triggers mute."""
         mock_session = AsyncMock()
-        mock_eval = MagicMock()
-        mock_eval.mute_threshold = 0.5
-        mock_eval.mute_min_outcomes = 5
+        mock_check = MagicMock()
+        mock_check.mute_threshold = 0.5
+        mock_check.mute_min_outcomes = 5
 
         mock_result = MagicMock()
-        mock_result.scalar_one_or_none.return_value = mock_eval
+        mock_result.scalar_one_or_none.return_value = mock_check
         mock_session.execute.return_value = mock_result
 
         from unittest.mock import patch
 
-        with patch("farna.core.eval.finding_resolver.compute_acceptance_rate") as mock_compute:
+        with patch("farna.core.checks.finding_resolver.compute_acceptance_rate") as mock_compute:
             mock_compute.return_value = (0.3, 10)  # 30% acceptance, 10 outcomes
 
-            result = await evaluate_mute_policy(mock_session, "eval-123", "org-123")
+            result = await evaluate_mute_policy(mock_session, "check-123", "org-123")
 
         assert result["should_mute"] is True
         assert result["acceptance_rate"] == pytest.approx(0.3)
@@ -257,20 +257,20 @@ class TestEvaluateMutePolicy:
     async def test_evaluate_mute_policy_should_not_mute_above_threshold(self):
         """Test mute policy does not mute when above threshold."""
         mock_session = AsyncMock()
-        mock_eval = MagicMock()
-        mock_eval.mute_threshold = 0.5
-        mock_eval.mute_min_outcomes = 5
+        mock_check = MagicMock()
+        mock_check.mute_threshold = 0.5
+        mock_check.mute_min_outcomes = 5
 
         mock_result = MagicMock()
-        mock_result.scalar_one_or_none.return_value = mock_eval
+        mock_result.scalar_one_or_none.return_value = mock_check
         mock_session.execute.return_value = mock_result
 
         from unittest.mock import patch
 
-        with patch("farna.core.eval.finding_resolver.compute_acceptance_rate") as mock_compute:
+        with patch("farna.core.checks.finding_resolver.compute_acceptance_rate") as mock_compute:
             mock_compute.return_value = (0.7, 10)  # 70% acceptance, 10 outcomes
 
-            result = await evaluate_mute_policy(mock_session, "eval-123", "org-123")
+            result = await evaluate_mute_policy(mock_session, "check-123", "org-123")
 
         assert result["should_mute"] is False
         assert result["acceptance_rate"] == pytest.approx(0.7)
@@ -284,30 +284,30 @@ class TestApplyMutePolicy:
     async def test_apply_mute_policy_mutes(self):
         """Test applying mute policy mutes the definition."""
         mock_session = AsyncMock()
-        mock_eval = MagicMock()
-        mock_eval.is_muted = False
-        mock_eval.mute_threshold = 0.5
-        mock_eval.mute_min_outcomes = 5
+        mock_check = MagicMock()
+        mock_check.is_muted = False
+        mock_check.mute_threshold = 0.5
+        mock_check.mute_min_outcomes = 5
 
         mock_result = MagicMock()
-        mock_result.scalar_one_or_none.return_value = mock_eval
+        mock_result.scalar_one_or_none.return_value = mock_check
         mock_session.execute.return_value = mock_result
 
         from unittest.mock import patch
 
-        with patch("farna.core.eval.finding_resolver.evaluate_mute_policy") as mock_eval_policy:
-            mock_eval_policy.return_value = {
+        with patch("farna.core.checks.finding_resolver.evaluate_mute_policy") as mock_check_policy:
+            mock_check_policy.return_value = {
                 "should_mute": True,
                 "acceptance_rate": 0.3,
                 "total_outcomes": 10,
             }
 
-            result = await apply_mute_policy(mock_session, "eval-123", "org-123", "550e8400-e29b-41d4-a716-446655440000")
+            result = await apply_mute_policy(mock_session, "check-123", "org-123", "550e8400-e29b-41d4-a716-446655440000")
 
         assert result is not None
-        assert mock_eval.is_muted is True
-        assert str(mock_eval.muted_by) == "550e8400-e29b-41d4-a716-446655440000"
-        assert mock_eval.acceptance_rate == pytest.approx(0.3)
+        assert mock_check.is_muted is True
+        assert str(mock_check.muted_by) == "550e8400-e29b-41d4-a716-446655440000"
+        assert mock_check.acceptance_rate == pytest.approx(0.3)
         statement = mock_session.execute.call_args.args[0]
         assert statement._for_update_arg is not None
         mock_session.flush.assert_called()
@@ -317,31 +317,31 @@ class TestApplyMutePolicy:
     async def test_apply_mute_policy_automatic_records_system_audit(self):
         """Automatic transitions record their measured mute decision."""
         mock_session = AsyncMock()
-        mock_eval = MagicMock()
-        mock_eval.is_muted = False
-        mock_eval.mute_threshold = 0.5
-        mock_eval.mute_min_outcomes = 5
+        mock_check = MagicMock()
+        mock_check.is_muted = False
+        mock_check.mute_threshold = 0.5
+        mock_check.mute_min_outcomes = 5
         mock_result = MagicMock()
-        mock_result.scalar_one_or_none.return_value = mock_eval
+        mock_result.scalar_one_or_none.return_value = mock_check
         mock_session.execute.return_value = mock_result
 
         with (
-            patch("farna.core.eval.finding_resolver.evaluate_mute_policy") as mock_eval_policy,
-            patch("farna.core.eval.mute_policy.record_mute_audit_event") as mock_audit,
+            patch("farna.core.checks.finding_resolver.evaluate_mute_policy") as mock_check_policy,
+            patch("farna.core.checks.mute_policy.record_mute_audit_event") as mock_audit,
         ):
-            mock_eval_policy.return_value = {
+            mock_check_policy.return_value = {
                 "should_mute": True,
                 "acceptance_rate": 0.3,
                 "total_outcomes": 10,
                 "threshold": 0.5,
             }
 
-            result = await apply_mute_policy(mock_session, "eval-123", "org-123", automatic=True)
+            result = await apply_mute_policy(mock_session, "check-123", "org-123", automatic=True)
 
         assert result is not None
         mock_audit.assert_awaited_once_with(
             mock_session,
-            "eval-123",
+            "check-123",
             "org-123",
             "muted",
             acceptance_rate=0.3,
@@ -355,14 +355,14 @@ class TestApplyMutePolicy:
     async def test_apply_mute_policy_already_muted(self):
         """Test applying mute policy when already muted."""
         mock_session = AsyncMock()
-        mock_eval = MagicMock()
-        mock_eval.is_muted = True
+        mock_check = MagicMock()
+        mock_check.is_muted = True
 
         mock_result = MagicMock()
-        mock_result.scalar_one_or_none.return_value = mock_eval
+        mock_result.scalar_one_or_none.return_value = mock_check
         mock_session.execute.return_value = mock_result
 
-        result = await apply_mute_policy(mock_session, "eval-123", "org-123")
+        result = await apply_mute_policy(mock_session, "check-123", "org-123")
 
         assert result is None
 
@@ -370,28 +370,28 @@ class TestApplyMutePolicy:
     async def test_apply_mute_policy_updates_rate_even_when_not_muting(self):
         """Test that acceptance rate is updated even when not muting."""
         mock_session = AsyncMock()
-        mock_eval = MagicMock()
-        mock_eval.is_muted = False
-        mock_eval.mute_threshold = 0.5
-        mock_eval.mute_min_outcomes = 5
+        mock_check = MagicMock()
+        mock_check.is_muted = False
+        mock_check.mute_threshold = 0.5
+        mock_check.mute_min_outcomes = 5
 
         mock_result = MagicMock()
-        mock_result.scalar_one_or_none.return_value = mock_eval
+        mock_result.scalar_one_or_none.return_value = mock_check
         mock_session.execute.return_value = mock_result
 
         from unittest.mock import patch
 
-        with patch("farna.core.eval.finding_resolver.evaluate_mute_policy") as mock_eval_policy:
-            mock_eval_policy.return_value = {
+        with patch("farna.core.checks.finding_resolver.evaluate_mute_policy") as mock_check_policy:
+            mock_check_policy.return_value = {
                 "should_mute": False,
                 "acceptance_rate": 0.8,
                 "total_outcomes": 10,
             }
 
-            result = await apply_mute_policy(mock_session, "eval-123", "org-123")
+            result = await apply_mute_policy(mock_session, "check-123", "org-123")
 
         assert result is None
-        assert mock_eval.acceptance_rate == pytest.approx(0.8)
+        assert mock_check.acceptance_rate == pytest.approx(0.8)
         mock_session.flush.assert_called()
 
 
@@ -402,40 +402,40 @@ class TestUnmuteDefinition:
     async def test_unmute_definition(self):
         """Test unmuting a definition."""
         mock_session = AsyncMock()
-        mock_eval = MagicMock()
-        mock_eval.is_muted = True
-        mock_eval.acceptance_rate = 0.3
+        mock_check = MagicMock()
+        mock_check.is_muted = True
+        mock_check.acceptance_rate = 0.3
 
         mock_result = MagicMock()
-        mock_result.scalar_one_or_none.return_value = mock_eval
+        mock_result.scalar_one_or_none.return_value = mock_check
         mock_session.execute.return_value = mock_result
 
         from unittest.mock import patch
 
-        with patch("farna.core.eval.finding_resolver.compute_acceptance_rate") as mock_compute:
+        with patch("farna.core.checks.finding_resolver.compute_acceptance_rate") as mock_compute:
             mock_compute.return_value = (0.5, 10)
 
-            result = await unmute_definition(mock_session, "eval-123", "org-123")
+            result = await unmute_definition(mock_session, "check-123", "org-123")
 
         assert result is not None
-        assert mock_eval.is_muted is False
-        assert mock_eval.muted_at is None
-        assert mock_eval.muted_by is None
-        assert mock_eval.acceptance_rate == 0.5
+        assert mock_check.is_muted is False
+        assert mock_check.muted_at is None
+        assert mock_check.muted_by is None
+        assert mock_check.acceptance_rate == 0.5
         mock_session.flush.assert_called()
 
     @pytest.mark.asyncio
     async def test_unmute_definition_not_muted(self):
         """Test unmuting a definition that's not muted."""
         mock_session = AsyncMock()
-        mock_eval = MagicMock()
-        mock_eval.is_muted = False
+        mock_check = MagicMock()
+        mock_check.is_muted = False
 
         mock_result = MagicMock()
-        mock_result.scalar_one_or_none.return_value = mock_eval
+        mock_result.scalar_one_or_none.return_value = mock_check
         mock_session.execute.return_value = mock_result
 
-        result = await unmute_definition(mock_session, "eval-123", "org-123")
+        result = await unmute_definition(mock_session, "check-123", "org-123")
 
         assert result is None
 
@@ -447,7 +447,7 @@ class TestUnmuteDefinition:
         mock_result.scalar_one_or_none.return_value = None
         mock_session.execute.return_value = mock_result
 
-        result = await unmute_definition(mock_session, "eval-123", "org-123")
+        result = await unmute_definition(mock_session, "check-123", "org-123")
 
         assert result is None
 
@@ -501,7 +501,7 @@ class TestResolutionBranches:
 
     @pytest.mark.asyncio
     async def test_compute_acceptance_rate_applies_window_to_both_sources(self):
-        """A non-null window filters BOTH the eval-result and trigger-event legs."""
+        """A non-null window filters BOTH the check-result and trigger-event legs."""
         mock_session = AsyncMock()
 
         total_result = MagicMock()
@@ -514,7 +514,7 @@ class TestResolutionBranches:
 
         rate, total = await compute_acceptance_rate(
             mock_session,
-            "eval-123",
+            "check-123",
             "org-123",
             window_days=30,
         )
@@ -530,11 +530,11 @@ class TestResolutionBranches:
         mock_result.scalar_one_or_none.return_value = None
         mock_session.execute.return_value = mock_result
 
-        result = await evaluate_mute_policy(mock_session, "eval-123", "org-123")
+        result = await evaluate_mute_policy(mock_session, "check-123", "org-123")
 
         assert result["should_mute"] is False
         assert result["total_outcomes"] == 0
-        assert result["reason"] == "Eval definition not found"
+        assert result["reason"] == "Check definition not found"
 
     @pytest.mark.asyncio
     async def test_apply_mute_policy_missing_definition_returns_none(self):
@@ -544,6 +544,6 @@ class TestResolutionBranches:
         mock_result.scalar_one_or_none.return_value = None
         mock_session.execute.return_value = mock_result
 
-        result = await apply_mute_policy(mock_session, "eval-123", "org-123")
+        result = await apply_mute_policy(mock_session, "check-123", "org-123")
 
         assert result is None

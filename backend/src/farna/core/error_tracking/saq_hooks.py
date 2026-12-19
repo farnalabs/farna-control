@@ -247,7 +247,9 @@ async def _mark_run_failed(
     # the only interpolated values here are code-owned constants (the
     # validated error_code marker + the fixed TERMINAL_STATUSES vocabulary) —
     # never caller data. Bind params (:rid/:oid/:detail/:tok) stay bound.
-    terminal_list = ", ".join("'" + status + "'" for status in sorted(TERMINAL_STATUSES))
+    from farna.vocab_compat import storage_status_sql_in_list
+
+    terminal_list = storage_status_sql_in_list(TERMINAL_STATUSES)
     statement = _MARK_RUN_FAILED_SQL_TEMPLATE.replace("__ERROR_CODE__", error_code)
     statement = statement.replace("__TERMINAL_LIST__", terminal_list)
     params: dict[str, Any] = {"rid": run_id, "oid": org_id}

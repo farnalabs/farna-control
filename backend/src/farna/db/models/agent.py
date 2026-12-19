@@ -71,7 +71,7 @@ class Agent(OrgScoped):
     model_backend_id: Mapped[uuid.UUID | None] = mapped_column(Uuid(), ForeignKey("model_backends.id", ondelete="RESTRICT"), nullable=True, index=True)
     connector_type_refs: Mapped[list[dict[str, Any]]] = mapped_column(JSONB_COL, nullable=False, default=list)
     required_environment_capabilities: Mapped[list[str]] = mapped_column(JSONB_COL, nullable=False, default=list)
-    evals: Mapped[list[dict[str, Any]] | None] = mapped_column(JSONB_COL, nullable=True, default=None)
+    checks: Mapped[list[dict[str, Any]] | None] = mapped_column(JSONB_COL, nullable=True, default=None)
     retry_policy: Mapped[dict[str, Any]] = mapped_column(JSONB_COL, nullable=False, default=dict)
     max_input_length: Mapped[int | None] = mapped_column(Integer)
     token_budget: Mapped[int | None] = mapped_column(Integer)

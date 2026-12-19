@@ -12,7 +12,7 @@ Advancement semantics per ref entry:
   into existence (the INSERT arm of ``ON CONFLICT``), so a run that is the
   first to touch a work item still records its evidence.
 * ``run_count`` increments by 1 for TERMINAL advancing statuses
-  (``complete`` / ``failed`` / ``eval_failed``). ``awaiting_human`` updates
+  (``complete`` / ``failed`` / ``check_failed``). ``awaiting_human`` updates
   the latest evidence but does NOT count (the run is not terminal yet — it may
   later complete and would otherwise be counted twice for one journey cycle).
 * Latest evidence (``latest_terminal_run_id``, ``latest_status``,
@@ -120,7 +120,7 @@ _ADVANCING_TERMINAL_STATUSES: frozenset[str] = frozenset(
     {
         "complete",
         "failed",
-        "eval_failed",
+        "check_failed",
         "compensation_failed",
         "router_no_match",
     }
@@ -558,7 +558,7 @@ async def advance_journeys(
             cannot attribute a pipeline still update latest evidence).
         refs: Raw work-item ref entries ``{kind, ref, source?, status?}``.
         status: The run's status — terminal advancing (``complete`` /
-            ``failed`` / ``eval_failed``) advances evidence + ``run_count``;
+            ``failed`` / ``check_failed``) advances evidence + ``run_count``;
             ``awaiting_human`` advances evidence only; ``cancelled`` /
             ``stalled`` (and any replay/variant run) never advance.
         completed_at: The run's ``completed_at``; ``None`` for non-terminal

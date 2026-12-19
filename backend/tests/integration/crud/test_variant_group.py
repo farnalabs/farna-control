@@ -39,14 +39,14 @@ def _make_variants() -> list[dict[str, Any]]:
             "name": "control",
             "weight": 1.0,
             "run_context_overrides": {},
-            "eval_definition_ids": [],
+            "check_definition_ids": [],
         },
         {
             "snapshot_id": str(uuid.uuid4()),
             "name": "variant_a",
             "weight": 0.5,
             "run_context_overrides": {"model": "gpt-4"},
-            "eval_definition_ids": [],
+            "check_definition_ids": [],
         },
     ]
 
@@ -320,24 +320,24 @@ async def test_check_pipeline_run_quota_allows_within_limit(
     assert await check_pipeline_run_quota(rls_session, group) is True
 
 
-async def test_coverage_gaps_detects_missing_evals(
+async def test_coverage_gaps_detects_missing_checks(
     rls_session: AsyncSession,
     test_org: uuid.UUID,
     test_user: uuid.UUID,
     db_engine: AsyncEngine,
 ) -> None:
     pipeline_id = await _create_test_pipeline(db_engine, test_org, test_user)
-    eval_id = uuid.uuid4()
+    check_id = uuid.uuid4()
     async with db_engine.connect() as conn, conn.begin():
         await conn.execute(
             text(
-                "INSERT INTO evals (id, organisation_id, pipeline_id, name, eval_type, config_json, account_id) VALUES (:id, :org_id, :pipeline_id, :name, 'model_judge', '{}'::json, :uid)",
+                "INSERT INTO checks (id, organisation_id, pipeline_id, name, check_type, config_json, account_id) VALUES (:id, :org_id, :pipeline_id, :name, 'model_judge', '{}'::json, :uid)",
             ),
             {
-                "id": str(eval_id),
+                "id": str(check_id),
                 "org_id": str(test_org),
                 "pipeline_id": str(pipeline_id),
-                "name": "test-eval",
+                "name": "test-check",
                 "uid": str(test_user),
             },
         )
@@ -345,9 +345,9 @@ async def test_coverage_gaps_detects_missing_evals(
     variants_with_gap = [
         {
             "snapshot_id": str(uuid.uuid4()),
-            "name": "no-evals",
+            "name": "no-checks",
             "weight": 1.0,
-            "eval_definition_ids": [],
+            "check_definition_ids": [],
         },
     ]
     group = await create_variant_group(
@@ -360,28 +360,28 @@ async def test_coverage_gaps_detects_missing_evals(
 
     gaps = await get_coverage_gaps(rls_session, group)
     assert len(gaps) == 1
-    assert gaps[0]["variant"]["name"] == "no-evals"
-    assert gaps[0]["missing_evals"]
+    assert gaps[0]["variant"]["name"] == "no-checks"
+    assert gaps[0]["missing_checks"]
 
 
-async def test_no_coverage_gaps_when_all_evals_present(
+async def test_no_coverage_gaps_when_all_checks_present(
     rls_session: AsyncSession,
     test_org: uuid.UUID,
     test_user: uuid.UUID,
     db_engine: AsyncEngine,
 ) -> None:
     pipeline_id = await _create_test_pipeline(db_engine, test_org, test_user)
-    eval_id = uuid.uuid4()
+    check_id = uuid.uuid4()
     async with db_engine.connect() as conn, conn.begin():
         await conn.execute(
             text(
-                "INSERT INTO evals (id, organisation_id, pipeline_id, name, eval_type, config_json, account_id) VALUES (:id, :org_id, :pipeline_id, :name, 'model_judge', '{}'::json, :uid)",
+                "INSERT INTO checks (id, organisation_id, pipeline_id, name, check_type, config_json, account_id) VALUES (:id, :org_id, :pipeline_id, :name, 'model_judge', '{}'::json, :uid)",
             ),
             {
-                "id": str(eval_id),
+                "id": str(check_id),
                 "org_id": str(test_org),
                 "pipeline_id": str(pipeline_id),
-                "name": "test-eval",
+                "name": "test-check",
                 "uid": str(test_user),
             },
         )
@@ -391,7 +391,7 @@ async def test_no_coverage_gaps_when_all_evals_present(
             "snapshot_id": str(uuid.uuid4()),
             "name": "covered",
             "weight": 1.0,
-            "eval_definition_ids": [str(eval_id)],
+            "check_definition_ids": [str(check_id)],
         },
     ]
     group = await create_variant_group(
@@ -644,7 +644,7 @@ async def test_create_group_persists_minted_variant_ids(
             "name": "control",
             "weight": 1.0,
             "run_context_overrides": {},
-            "eval_definition_ids": [],
+            "check_definition_ids": [],
         },
         {
             # No id -> route mints one before persisting.
@@ -652,7 +652,7 @@ async def test_create_group_persists_minted_variant_ids(
             "name": "variant_a",
             "weight": 0.5,
             "run_context_overrides": {"model": "gpt-4"},
-            "eval_definition_ids": [],
+            "check_definition_ids": [],
         },
     ]
 

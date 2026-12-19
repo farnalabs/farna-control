@@ -1,4 +1,4 @@
-"""Weekly quality report for Slack — run volume, eval pass rate, cost summary, week-over-week deltas.
+"""Weekly quality report for Slack — run volume, check pass rate, cost summary, week-over-week deltas.
 
 All functions assume an active transaction with RLS org context set by the caller.
 """
@@ -17,10 +17,10 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from farna.core.reports.scheduler import _deliver_to_urls
+from farna.db.crud.check_run import non_guardrail_check_results_clause
 from farna.db.crud.daily_run_count import org_level_predicate
-from farna.db.crud.eval_run import non_guardrail_eval_results_clause
+from farna.db.models.check_result import CheckResult
 from farna.db.models.daily_run_count import OrgDailyRunCount
-from farna.db.models.eval_result import EvalResult
 
 _log = logging.getLogger(__name__)
 
@@ -37,7 +37,7 @@ async def generate_quality_report(
 
     Queries the last 7 days of run data and computes:
       - Total runs (current week)
-      - Average eval pass rate (current week)
+      - Average check pass rate (current week)
       - Total cost (current week)
       - Week-over-week deltas for each metric
 
@@ -52,8 +52,8 @@ async def generate_quality_report(
         current_weekly = await _query_weekly_agg(session, org_id, current_start, today)
         previous_weekly = await _query_weekly_agg(session, org_id, previous_start, previous_end)
 
-        current_eval = await _query_eval_summary(session, org_id, current_start, today)
-        previous_eval = await _query_eval_summary(session, org_id, previous_start, previous_end)
+        current_check = await _query_check_summary(session, org_id, current_start, today)
+        previous_check = await _query_check_summary(session, org_id, previous_start, previous_end)
 
         daily_query = (
             select(
@@ -81,8 +81,8 @@ async def generate_quality_report(
                 float(row.total_spend) if row.total_spend else 0.0,
             )
 
-        daily_eval = await _query_daily_eval_rates(session, org_id, current_start, today)
-        daily_eval_map = {d: round(passed / total * 100, 1) if total > 0 else None for d, total, passed in daily_eval}
+        daily_check = await _query_daily_check_rates(session, org_id, current_start, today)
+        daily_check_map = {d: round(passed / total * 100, 1) if total > 0 else None for d, total, passed in daily_check}
 
         trend: list[dict[str, Any]] = []
         for i in range(_REPORT_PERIOD_DAYS):
@@ -92,7 +92,7 @@ async def generate_quality_report(
                 {
                     "date": d.isoformat(),
                     "run_count": rc,
-                    "eval_pass_rate": daily_eval_map.get(d),
+                    "check_pass_rate": daily_check_map.get(d),
                     "token_spend_usd": sp,
                 }
             )
@@ -102,8 +102,8 @@ async def generate_quality_report(
         current_cost = current_weekly["total_spend"]
         previous_cost = previous_weekly["total_spend"]
 
-        current_avg_rate = current_eval["pass_rate"]
-        previous_avg_rate = previous_eval["pass_rate"]
+        current_avg_rate = current_check["pass_rate"]
+        previous_avg_rate = previous_check["pass_rate"]
     except SQLAlchemyError:
         _log.exception("Failed to query report data for org %s", org_id)
         raise
@@ -122,27 +122,27 @@ async def generate_quality_report(
         },
         "summary": {
             "total_runs": current_runs,
-            "avg_eval_pass_rate": current_avg_rate,
+            "avg_check_pass_rate": current_avg_rate,
             "total_cost_usd": current_cost,
         },
         "week_over_week": {
             "runs_delta_pct": _pct_delta(float(current_runs), float(previous_runs)),
-            "eval_pass_rate_delta_pct": (_pct_delta(current_avg_rate, previous_avg_rate) if current_avg_rate is not None and previous_avg_rate is not None else None),
+            "check_pass_rate_delta_pct": (_pct_delta(current_avg_rate, previous_avg_rate) if current_avg_rate is not None and previous_avg_rate is not None else None),
             "cost_delta_pct": _pct_delta(current_cost, previous_cost),
             "previous_week_runs": previous_runs,
             "previous_week_avg_pass_rate": previous_avg_rate,
             "previous_week_cost_usd": previous_cost,
         },
         "trend": trend,
-        "eval_breakdown": {
+        "check_breakdown": {
             "current_week": {
-                "total_evals": current_eval["total_evals"],
-                "passed_evals": current_eval["passed_evals"],
+                "total_checks": current_check["total_checks"],
+                "passed_checks": current_check["passed_checks"],
                 "pass_rate": current_avg_rate,
             },
             "previous_week": {
-                "total_evals": previous_eval["total_evals"],
-                "passed_evals": previous_eval["passed_evals"],
+                "total_checks": previous_check["total_checks"],
+                "passed_checks": previous_check["passed_checks"],
                 "pass_rate": previous_avg_rate,
             },
         },
@@ -175,7 +175,7 @@ def _date_to_dt(d: date) -> datetime:
     return datetime(d.year, d.month, d.day, tzinfo=UTC)
 
 
-async def _query_eval_summary(
+async def _query_check_summary(
     session: AsyncSession,
     org_id: uuid.UUID,
     start: date,
@@ -184,26 +184,26 @@ async def _query_eval_summary(
     start_dt = _date_to_dt(start)
     end_dt = _date_to_dt(end) + timedelta(days=1)
     q = select(
-        func.count().label("total_evals"),
-        func.sum(case((EvalResult.passed.is_(True), 1), else_=0)).label("passed_evals"),
+        func.count().label("total_checks"),
+        func.sum(case((CheckResult.passed.is_(True), 1), else_=0)).label("passed_checks"),
     ).where(
-        EvalResult.organisation_id == org_id,
-        EvalResult.evaluated_at >= start_dt,
-        EvalResult.evaluated_at < end_dt,
-        non_guardrail_eval_results_clause(),
+        CheckResult.organisation_id == org_id,
+        CheckResult.evaluated_at >= start_dt,
+        CheckResult.evaluated_at < end_dt,
+        non_guardrail_check_results_clause(),
     )
     result = await session.execute(q)
     row = result.one()
-    total = int(row.total_evals)
-    passed = int(row.passed_evals) if row.passed_evals else 0
+    total = int(row.total_checks)
+    passed = int(row.passed_checks) if row.passed_checks else 0
     return {
-        "total_evals": total,
-        "passed_evals": passed,
+        "total_checks": total,
+        "passed_checks": passed,
         "pass_rate": round(passed / total * 100, 1) if total > 0 else None,
     }
 
 
-async def _query_daily_eval_rates(
+async def _query_daily_check_rates(
     session: AsyncSession,
     org_id: uuid.UUID,
     start: date,
@@ -211,24 +211,24 @@ async def _query_daily_eval_rates(
 ) -> list[tuple[date, int, int]]:
     start_dt = _date_to_dt(start)
     end_dt = _date_to_dt(end) + timedelta(days=1)
-    eval_date = func.date(EvalResult.evaluated_at)
+    check_date = func.date(CheckResult.evaluated_at)
     q = (
         select(
-            eval_date.label("eval_date"),
+            check_date.label("check_date"),
             func.count().label("total"),
-            func.sum(case((EvalResult.passed.is_(True), 1), else_=0)).label("passed"),
+            func.sum(case((CheckResult.passed.is_(True), 1), else_=0)).label("passed"),
         )
         .where(
-            EvalResult.organisation_id == org_id,
-            EvalResult.evaluated_at >= start_dt,
-            EvalResult.evaluated_at < end_dt,
-            non_guardrail_eval_results_clause(),
+            CheckResult.organisation_id == org_id,
+            CheckResult.evaluated_at >= start_dt,
+            CheckResult.evaluated_at < end_dt,
+            non_guardrail_check_results_clause(),
         )
-        .group_by(eval_date)
-        .order_by(eval_date)
+        .group_by(check_date)
+        .order_by(check_date)
     )
     result = await session.execute(q)
-    return [(row.eval_date, int(row.total), int(row.passed)) for row in result.all()]
+    return [(row.check_date, int(row.total), int(row.passed)) for row in result.all()]
 
 
 def _fmt_pct(value: float | None) -> str:
@@ -262,26 +262,26 @@ def _trend_symbol(delta_pct: float | None, *, invert: bool = False) -> str:
 
 
 def _format_summary_block(summary: dict[str, Any]) -> dict[str, Any]:
-    rate_str = _fmt_pct(summary["avg_eval_pass_rate"])
+    rate_str = _fmt_pct(summary["avg_check_pass_rate"])
     return {
         "type": "section",
         "fields": [
             {"type": "mrkdwn", "text": f"*Total Runs*\n{summary['total_runs']}"},
-            {"type": "mrkdwn", "text": f"*Avg Eval Pass Rate*\n{rate_str}"},
+            {"type": "mrkdwn", "text": f"*Avg Check Pass Rate*\n{rate_str}"},
             {"type": "mrkdwn", "text": f"*Total Cost*\n${summary['total_cost_usd']:.2f}"},
         ],
     }
 
 
 def _format_trend_section(wow: dict[str, Any], summary: dict[str, Any]) -> dict[str, Any]:
-    rate_str = _fmt_pct(summary["avg_eval_pass_rate"])
+    rate_str = _fmt_pct(summary["avg_check_pass_rate"])
     prev_rate = wow["previous_week_avg_pass_rate"]
     prev_rate_str = _fmt_pct(prev_rate)
 
     runs_line = f"{_trend_symbol(wow['runs_delta_pct'])} *Runs*: {summary['total_runs']} (prev: {wow['previous_week_runs']}, \u0394 {_fmt_delta(wow['runs_delta_pct'])})"
-    eval_line = f"{_trend_symbol(wow['eval_pass_rate_delta_pct'])} *Eval Pass Rate*: {rate_str} (prev: {prev_rate_str}, \u0394 {_fmt_delta(wow['eval_pass_rate_delta_pct'])})"
+    check_line = f"{_trend_symbol(wow['check_pass_rate_delta_pct'])} *Check Pass Rate*: {rate_str} (prev: {prev_rate_str}, \u0394 {_fmt_delta(wow['check_pass_rate_delta_pct'])})"
     cost_line = f"{_trend_symbol(wow['cost_delta_pct'], invert=True)} *Cost*: ${summary['total_cost_usd']:.2f} (prev: ${wow['previous_week_cost_usd']:.2f}, \u0394 {_fmt_delta(wow['cost_delta_pct'])})"
-    lines = [runs_line, eval_line, cost_line]
+    lines = [runs_line, check_line, cost_line]
     return {
         "type": "section",
         "text": {"type": "mrkdwn", "text": "*Week-over-Week Deltas*\n" + "\n".join(lines)},
@@ -294,16 +294,16 @@ def _fmt_delta(delta_pct: float | None) -> str:
     return f"{delta_pct:+.1f}%"
 
 
-def _format_eval_breakdown(eval_bd: dict[str, Any]) -> dict[str, Any]:
-    cw = eval_bd["current_week"]
-    pw = eval_bd["previous_week"]
+def _format_check_breakdown(check_bd: dict[str, Any]) -> dict[str, Any]:
+    cw = check_bd["current_week"]
+    pw = check_bd["previous_week"]
     cw_rate = _fmt_pct(cw["pass_rate"])
     pw_rate = _fmt_pct(pw["pass_rate"])
     return {
         "type": "section",
         "text": {
             "type": "mrkdwn",
-            "text": (f"*Eval Breakdown*\n\u2022 This week: {cw['passed_evals']}/{cw['total_evals']} passed ({cw_rate})\n\u2022 Last week: {pw['passed_evals']}/{pw['total_evals']} passed ({pw_rate})"),
+            "text": (f"*Check Breakdown*\n\u2022 This week: {cw['passed_checks']}/{cw['total_checks']} passed ({cw_rate})\n\u2022 Last week: {pw['passed_checks']}/{pw['total_checks']} passed ({pw_rate})"),
         },
     }
 
@@ -311,7 +311,7 @@ def _format_eval_breakdown(eval_bd: dict[str, Any]) -> dict[str, Any]:
 def _format_trend_block(trend: list[dict[str, Any]]) -> dict[str, Any]:
     lines = ["*Daily Trend (last 7 days)*"]
     for entry in trend:
-        rate_str = _fmt_pct(entry["eval_pass_rate"])
+        rate_str = _fmt_pct(entry["check_pass_rate"])
         lines.append(f"\u2022 {entry['date']}: {entry['run_count']} runs, {rate_str} pass, ${entry['token_spend_usd']:.2f}")
     return {
         "type": "section",
@@ -339,7 +339,7 @@ def format_slack_message(report: dict[str, Any]) -> str:
         {"type": "divider"},
         _format_trend_section(report["week_over_week"], report["summary"]),
         {"type": "divider"},
-        _format_eval_breakdown(report["eval_breakdown"]),
+        _format_check_breakdown(report["check_breakdown"]),
         {"type": "divider"},
         _format_trend_block(report["trend"]),
         {
