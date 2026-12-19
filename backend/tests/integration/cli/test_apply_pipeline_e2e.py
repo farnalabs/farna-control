@@ -4,13 +4,13 @@ Real Postgres (testcontainers) + real migrations + the real FastAPI routes.
 
 The declarative source of truth for a pipeline's policy gates is its graph's
 ``policy_gate`` blocks. The runtime engine, however, resolves gating ONLY from
-``policy_gates`` rows joined to evals (``PipelineExecutor._load_eval_defs_for_pipeline``)
+``policy_gates`` rows joined to checks (``PipelineExecutor._load_check_defs_for_pipeline``)
 — a block stored in ``graph_nodes_json`` governs nothing on its own. This module
 proves the SERVER graph-write normalisation translates each declared block into
 the gate-row lifecycle:
 
 * a YAML-declared gate creates a live ``PolicyGate`` row and the executor's own
-  eval-def build resolves ``failure_behaviour="block"`` — the run is ENFORCED;
+  check-def build resolves ``failure_behaviour="block"`` — the run is ENFORCED;
 * re-applying the identical declaration is idempotent (same row, same version);
 * removing the block SOFT-deletes the row (never hard-deletes) and the executor
   no longer resolves a governing gate — the run stops being blocked;
@@ -139,12 +139,12 @@ def _config_yaml(
     pipeline_name: str,
     node_id: uuid.UUID,
     schema_id: uuid.UUID,
-    eval_id: uuid.UUID | None,
+    check_id: uuid.UUID | None,
     gate_action: str | None = None,
 ) -> str:
     gate = ""
-    if eval_id is not None and gate_action is not None:
-        gate = f'\n            policy_gate:\n              action: {gate_action}\n              eval_id: "{eval_id}"'
+    if check_id is not None and gate_action is not None:
+        gate = f'\n            policy_gate:\n              action: {gate_action}\n              check_id: "{check_id}"'
     return (
         "\n"
         "api_version: farna.dev/v1\n"
@@ -179,7 +179,7 @@ async def _resolve_runtime_gate(
     pipeline_id: uuid.UUID,
     node_id: uuid.UUID,
 ) -> tuple[object, object]:
-    """Return the ``(EvalDefDTO, node_key)`` the run's build path resolves.
+    """Return the ``(CheckDefDTO, node_key)`` the run's build path resolves.
 
     Uses the executor's own loader + build (the ONE authoritative gate read),
     so the assertion is about what a run would actually enforce, not a
@@ -187,24 +187,24 @@ async def _resolve_runtime_gate(
     """
     factory = async_sessionmaker(db_engine, expire_on_commit=False)
     async with factory() as session:
-        rows = await PipelineExecutor._load_eval_defs_for_pipeline(None, session, pipeline_id)  # type: ignore[arg-type]
-        by_node = PipelineExecutor._build_eval_defs_by_node(rows, org_id, pipeline_id, None)
+        rows = await PipelineExecutor._load_check_defs_for_pipeline(None, session, pipeline_id)  # type: ignore[arg-type]
+        by_node = PipelineExecutor._build_check_defs_by_node(rows, org_id, pipeline_id, None)
     key = str(node_id)
-    assert by_node.get(key), f"runtime resolved no eval for node {key}"
+    assert by_node.get(key), f"runtime resolved no check for node {key}"
     return by_node[key][0], key
 
 
-async def _gate_rows(db_engine: AsyncEngine, eval_id: uuid.UUID) -> list:
+async def _gate_rows(db_engine: AsyncEngine, check_id: uuid.UUID) -> list:
     async with db_engine.connect() as conn:
         result = await conn.execute(
-            text("SELECT id, action, version, deleted_at IS NOT NULL AS is_deleted FROM policy_gates WHERE eval_id = :e ORDER BY created_at"),
-            {"e": str(eval_id)},
+            text("SELECT id, action, version, deleted_at IS NOT NULL AS is_deleted FROM policy_gates WHERE check_id = :e ORDER BY created_at"),
+            {"e": str(check_id)},
         )
         return result.all()
 
 
 async def _scenario(integration_client: AsyncClient, db_engine: AsyncEngine) -> dict:
-    """Seed org/admin/schema, create the pipeline + eval via the API."""
+    """Seed org/admin/schema, create the pipeline + check via the API."""
     org_id = await _seed_org(db_engine, f"far1109-{uuid.uuid4().hex[:8]}")
     admin_id = await _seed_admin(db_engine, org_id)
     headers = _auth_headers(org_id, admin_id)
@@ -215,24 +215,24 @@ async def _scenario(integration_client: AsyncClient, db_engine: AsyncEngine) -> 
     assert created.status_code == 201, created.text
     pipeline_id = uuid.UUID(created.json()["id"])
 
-    # POST /evals persists an eval bound to the node. It also creates a
+    # POST /checks persists an check bound to the node. It also creates a
     # default `warn` gate, which the test removes so the first apply is proven
     # to CREATE the gate row (not merely inherit one).
-    eval_resp = await integration_client.post(
-        "/api/v1/evals",
+    check_resp = await integration_client.post(
+        "/api/v1/checks",
         json={
             "pipeline_id": str(pipeline_id),
             "node_id": str(_NODE_ID),
-            "name": f"far1109-eval-{uuid.uuid4().hex[:6]}",
-            "eval_type": "regex",
+            "name": f"far1109-check-{uuid.uuid4().hex[:6]}",
+            "check_type": "regex",
             "config_json": {"field": "output", "pattern": ".*"},
         },
         headers=headers,
     )
-    assert eval_resp.status_code == 201, eval_resp.text
-    eval_id = uuid.UUID(eval_resp.json()["id"])
+    assert check_resp.status_code == 201, check_resp.text
+    check_id = uuid.UUID(check_resp.json()["id"])
 
-    removed = await integration_client.delete(f"/api/v1/evals/{eval_id}/policy-gate", headers=headers)
+    removed = await integration_client.delete(f"/api/v1/checks/{check_id}/policy-gate", headers=headers)
     assert removed.status_code == 204, removed.text
 
     return {
@@ -242,7 +242,7 @@ async def _scenario(integration_client: AsyncClient, db_engine: AsyncEngine) -> 
         "schema_id": schema_id,
         "pipeline_name": pipeline_name,
         "pipeline_id": pipeline_id,
-        "eval_id": eval_id,
+        "check_id": check_id,
     }
 
 
@@ -279,11 +279,11 @@ async def test_declared_gate_governs_run_then_removal_stops_governing(integratio
     """A YAML-declared gate creates a live row that ENFORCES; removing it
     soft-deletes the row and the run stops being governed."""
     scenario = await _scenario(integration_client, db_engine)
-    eval_id = scenario["eval_id"]
+    check_id = scenario["check_id"]
     pipeline_id = scenario["pipeline_id"]
 
     # --- baseline: no live gate governs the run ---------------------------
-    assert all(row.is_deleted for row in await _gate_rows(db_engine, eval_id))
+    assert all(row.is_deleted for row in await _gate_rows(db_engine, check_id))
     baseline_dto, _ = await _resolve_runtime_gate(db_engine, scenario["org_id"], pipeline_id, _NODE_ID)
     assert baseline_dto.failure_behaviour == "warn"
     assert baseline_dto.policy_gate_id is None
@@ -293,12 +293,12 @@ async def test_declared_gate_governs_run_then_removal_stops_governing(integratio
         pipeline_name=scenario["pipeline_name"],
         node_id=_NODE_ID,
         schema_id=scenario["schema_id"],
-        eval_id=eval_id,
+        check_id=check_id,
         gate_action="block",
     )
     await _write_graph(integration_client, scenario, declared)
 
-    live = [row for row in await _gate_rows(db_engine, eval_id) if not row.is_deleted]
+    live = [row for row in await _gate_rows(db_engine, check_id) if not row.is_deleted]
     assert len(live) == 1, f"declared gate must create exactly one live row: {live}"
     assert live[0].action == "block"
     block_gate_id = live[0].id
@@ -309,7 +309,7 @@ async def test_declared_gate_governs_run_then_removal_stops_governing(integratio
 
     # --- re-apply the identical declaration -> idempotent -----------------
     await _write_graph(integration_client, scenario, declared)
-    after = await _gate_rows(db_engine, eval_id)
+    after = await _gate_rows(db_engine, check_id)
     live_after = [row for row in after if not row.is_deleted]
     assert len(live_after) == 1, after
     assert live_after[0].id == live[0].id, "re-apply must not recreate the row"
@@ -320,11 +320,11 @@ async def test_declared_gate_governs_run_then_removal_stops_governing(integratio
         pipeline_name=scenario["pipeline_name"],
         node_id=_NODE_ID,
         schema_id=scenario["schema_id"],
-        eval_id=None,
+        check_id=None,
     )
     await _write_graph(integration_client, scenario, removed_yaml)
 
-    rows = await _gate_rows(db_engine, eval_id)
+    rows = await _gate_rows(db_engine, check_id)
     by_id = {row.id: row for row in rows}
     assert block_gate_id in by_id, "removal must SOFT-delete, never hard-delete, the gate row"
     assert by_id[block_gate_id].is_deleted, "the removed gate row must be soft-deleted"
@@ -336,7 +336,7 @@ async def test_declared_gate_governs_run_then_removal_stops_governing(integratio
 
     # --- re-add -> exactly one live gate, old row still soft-deleted ------
     await _write_graph(integration_client, scenario, declared)
-    final_rows = await _gate_rows(db_engine, eval_id)
+    final_rows = await _gate_rows(db_engine, check_id)
     final_live = [row for row in final_rows if not row.is_deleted]
     assert len(final_live) == 1, f"re-add must leave exactly one live gate: {final_rows}"
     assert final_live[0].action == "block"
@@ -353,7 +353,7 @@ async def test_declared_gate_governs_run_then_removal_stops_governing(integratio
 # ---------------------------------------------------------------------------
 
 
-def _mcp_node(schema_id: uuid.UUID, *, eval_id: uuid.UUID | None = None, action: str | None = None) -> dict:
+def _mcp_node(schema_id: uuid.UUID, *, check_id: uuid.UUID | None = None, action: str | None = None) -> dict:
     """A valid MCP node payload, optionally carrying a declared gate block."""
     node: dict = {
         "id": str(_NODE_ID),
@@ -362,8 +362,8 @@ def _mcp_node(schema_id: uuid.UUID, *, eval_id: uuid.UUID | None = None, action:
         "position": {"x": 0, "y": 0},
         "output_schema_id": str(schema_id),
     }
-    if eval_id is not None and action is not None:
-        node["policy_gate"] = {"action": action, "eval_id": str(eval_id)}
+    if check_id is not None and action is not None:
+        node["policy_gate"] = {"action": action, "check_id": str(check_id)}
     return node
 
 
@@ -416,21 +416,21 @@ async def test_mcp_declared_gate_creates_row_and_enforces_then_removal_soft_dele
     """A gate declared through the MCP graph tool CREATES a live row that
     ENFORCES; an MCP removal SOFT-deletes it and the run stops being governed."""
     scenario = await _scenario(integration_client, db_engine)
-    eval_id = scenario["eval_id"]
+    check_id = scenario["check_id"]
     pipeline_id = scenario["pipeline_id"]
 
     # --- baseline: no live gate governs the run ---------------------------
-    assert all(row.is_deleted for row in await _gate_rows(db_engine, eval_id))
+    assert all(row.is_deleted for row in await _gate_rows(db_engine, check_id))
     baseline_dto, _ = await _resolve_runtime_gate(db_engine, scenario["org_id"], pipeline_id, _NODE_ID)
     assert baseline_dto.failure_behaviour == "warn"
     assert baseline_dto.policy_gate_id is None
 
     # --- MCP declares a gate -> live row + enforcement --------------------
-    declared = _mcp_node(scenario["schema_id"], eval_id=eval_id, action="block")
+    declared = _mcp_node(scenario["schema_id"], check_id=check_id, action="block")
     result = await _mcp_write_graph(db_engine, scenario, nodes=[declared])
     assert "error" not in result, result
 
-    live = [row for row in await _gate_rows(db_engine, eval_id) if not row.is_deleted]
+    live = [row for row in await _gate_rows(db_engine, check_id) if not row.is_deleted]
     assert len(live) == 1, f"MCP-declared gate must create exactly one live row: {live}"
     assert live[0].action == "block"
     mcp_gate_id = live[0].id
@@ -444,7 +444,7 @@ async def test_mcp_declared_gate_creates_row_and_enforces_then_removal_soft_dele
     result = await _mcp_write_graph(db_engine, scenario, nodes=[removed])
     assert "error" not in result, result
 
-    rows = await _gate_rows(db_engine, eval_id)
+    rows = await _gate_rows(db_engine, check_id)
     by_id = {row.id: row for row in rows}
     assert mcp_gate_id in by_id, "MCP removal must SOFT-delete, never hard-delete, the gate row"
     assert by_id[mcp_gate_id].is_deleted, "the removed gate row must be soft-deleted"

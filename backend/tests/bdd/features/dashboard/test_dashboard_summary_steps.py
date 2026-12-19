@@ -4,7 +4,7 @@ Wires the scenarios in ``dashboard_summary.feature`` to the real
 ``GET /api/v1/dashboard/summary`` route (``farna/api/routes/dashboard.py``)
 through the shared TestClient + mock-session pattern used by
 ``test_hitl_trends_steps.py``. The session dispatches the route's org
-aggregation queries (active pipelines, status counts, teams, eval stats,
+aggregation queries (active pipelines, status counts, teams, check stats,
 daily trend, recent runs, config warnings, and the optional ``days`` period
 block) on SQL text, so the scenarios assert the actual API contract — widget
 shape, idle folding of queued/parked work into ``idle``, single-counted
@@ -93,8 +93,8 @@ def _make_summary_session(
     *,
     status_counts: dict[str, int] | None = None,
     teams: list[_Row] | None = None,
-    eval_total: int = 100,
-    eval_passed: int = 75,
+    check_total: int = 100,
+    check_passed: int = 75,
     active_pipelines: int = 2,
     daily: list[_Row] | None = None,
     current_facts: dict[str, object] | None = None,
@@ -103,10 +103,10 @@ def _make_summary_session(
     """AsyncSession double dispatching the summary route's queries on SQL text.
 
     Mirrors the database shapes the route loads: the raw ``runs.status``
-    group-by (folded into ``idle`` by the endpoint), the team list, the eval
+    group-by (folded into ``idle`` by the endpoint), the team list, the check
     totals plus per-team-pipeline breakdown, the org-daily-run-count ledger
     trend, recent runs, model-backend count (→ config warnings), and — for the
-    ``days`` path — the ``run_daily_facts`` windows / ledger spend / eval-rate
+    ``days`` path — the ``run_daily_facts`` windows / ledger spend / check-rate
     windows. Returns the empty/zero shape by default so un-seeded queries are
     deterministic rather than erroring the strict mock.
     """
@@ -162,12 +162,12 @@ def _make_summary_session(
             return _Result(rows=status_rows)
         if "from pipelines" in text and "archived_at" in text:
             return _Result(scalar_one_val=active_pipelines)
-        if "eval_results" in text:
+        if "check_results" in text:
             if "join runs" in text or "group by" in text or "cast(" in text:
                 return _Result()
             if "evaluated_at" in text:
-                return _Result(rows=[_Row(total=eval_total, passed=eval_passed)])
-            return _Result(rows=[_Row(total=eval_total, passed=eval_passed)])
+                return _Result(rows=[_Row(total=check_total, passed=check_passed)])
+            return _Result(rows=[_Row(total=check_total, passed=check_passed)])
         return _Result()
 
     session.execute = AsyncMock(side_effect=_execute_side_effect)
@@ -291,11 +291,11 @@ def _then_team_metrics(request: Any) -> None:
         assert "run_counts_by_status" in team, f"team metric missing 'run_counts_by_status': {team}"
 
 
-@then("the summary contains an eval pass rate with per-pipeline detail")
-def _then_eval_pass_rate(request: Any) -> None:
-    er = _body(request)["eval_pass_rate"]
-    for field in ("overall_pass_rate", "total_evals", "passed_evals", "per_pipeline"):
-        assert field in er, f"eval_pass_rate missing '{field}'"
+@then("the summary contains an check pass rate with per-pipeline detail")
+def _then_check_pass_rate(request: Any) -> None:
+    er = _body(request)["check_pass_rate"]
+    for field in ("overall_pass_rate", "total_checks", "passed_checks", "per_pipeline"):
+        assert field in er, f"check_pass_rate missing '{field}'"
 
 
 @then("the summary contains a 7-day trend with run counts and spend")
@@ -304,7 +304,7 @@ def _then_trend(request: Any) -> None:
     assert isinstance(trend, list)
     assert len(trend) == 7
     for point in trend:
-        for field in ("date", "run_count", "eval_pass_rate", "token_spend_usd"):
+        for field in ("date", "run_count", "check_pass_rate", "token_spend_usd"):
             assert field in point, f"trend point missing '{field}': {point}"
 
 

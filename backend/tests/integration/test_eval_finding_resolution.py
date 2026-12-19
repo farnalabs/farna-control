@@ -1,4 +1,4 @@
-"""Integration tests for eval finding resolution (FAR-2028)."""
+"""Integration tests for check finding resolution (FAR-2028)."""
 
 import uuid
 from uuid import uuid4
@@ -6,21 +6,21 @@ from uuid import uuid4
 import pytest
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from farna.core.eval.finding_resolver import (
+from farna.core.checks.finding_resolver import (
     apply_mute_policy,
     compute_acceptance_rate,
     evaluate_mute_policy,
     resolve_finding,
     unmute_definition,
 )
-from farna.db.models.eval import Eval
-from farna.db.models.eval_result import EvalResult
+from farna.db.models.check import Check
+from farna.db.models.check_result import CheckResult
 
 pytestmark = pytest.mark.integration
 
 
-class TestEvalFindingResolutionIntegration:
-    """Integration tests for eval finding resolution with real database."""
+class TestCheckFindingResolutionIntegration:
+    """Integration tests for check finding resolution with real database."""
 
     @pytest.mark.asyncio
     async def test_resolve_finding_flow(
@@ -32,25 +32,25 @@ class TestEvalFindingResolutionIntegration:
         test_suite_run: uuid.UUID,
     ):
         """Test the full finding resolution flow."""
-        # Create an eval definition
-        eval_def = Eval(
+        # Create an check definition
+        check_def = Check(
             id=uuid4(),
             organisation_id=test_org,
             pipeline_id=test_pipeline,
-            name="Test Eval",
-            eval_type="model_judge",
+            name="Test Check",
+            check_type="model_judge",
             config_json={},
             account_id=str(test_user),
         )
-        db_session.add(eval_def)
+        db_session.add(check_def)
 
-        # Create an eval result (finding)
-        finding = EvalResult(
+        # Create an check result (finding)
+        finding = CheckResult(
             id=uuid4(),
             organisation_id=test_org,
-            eval_id=eval_def.id,
+            check_id=check_def.id,
             suite_run_id=test_suite_run,
-            eval_definition_version=1,
+            check_definition_version=1,
             passed=False,
             outcome="fail",
             score=0.3,
@@ -85,27 +85,27 @@ class TestEvalFindingResolutionIntegration:
         test_suite_run: uuid.UUID,
     ):
         """Test acceptance rate computation with real data."""
-        # Create an eval definition
-        eval_def = Eval(
+        # Create an check definition
+        check_def = Check(
             id=uuid4(),
             organisation_id=test_org,
             pipeline_id=test_pipeline,
-            name="Test Eval",
-            eval_type="model_judge",
+            name="Test Check",
+            check_type="model_judge",
             config_json={},
             account_id=str(test_user),
         )
-        db_session.add(eval_def)
+        db_session.add(check_def)
 
-        # Create multiple eval results with different resolutions
+        # Create multiple check results with different resolutions
         for i in range(10):
             resolution = "accepted" if i < 7 else "dismissed"
-            finding = EvalResult(
+            finding = CheckResult(
                 id=uuid4(),
                 organisation_id=test_org,
-                eval_id=eval_def.id,
+                check_id=check_def.id,
                 suite_run_id=test_suite_run,
-                eval_definition_version=1,
+                check_definition_version=1,
                 passed=(i < 7),
                 outcome="pass" if i < 7 else "fail",
                 score=0.8 if i < 7 else 0.2,
@@ -119,7 +119,7 @@ class TestEvalFindingResolutionIntegration:
         # Compute acceptance rate
         rate, total = await compute_acceptance_rate(
             db_session,
-            str(eval_def.id),
+            str(check_def.id),
             test_org,
         )
 
@@ -136,29 +136,29 @@ class TestEvalFindingResolutionIntegration:
         test_suite_run: uuid.UUID,
     ):
         """Test mute policy evaluation with real data."""
-        # Create an eval definition with mute policy
-        eval_def = Eval(
+        # Create an check definition with mute policy
+        check_def = Check(
             id=uuid4(),
             organisation_id=test_org,
             pipeline_id=test_pipeline,
             name="Test Guardrail",
-            eval_type="guardrail",
+            check_type="guardrail",
             config_json={"action": "block"},
             account_id=str(test_user),
             mute_threshold=0.5,
             mute_min_outcomes=5,
         )
-        db_session.add(eval_def)
+        db_session.add(check_def)
 
-        # Create eval results - low acceptance rate
+        # Create check results - low acceptance rate
         for i in range(10):
             resolution = "accepted" if i < 2 else "dismissed"  # 20% acceptance
-            finding = EvalResult(
+            finding = CheckResult(
                 id=uuid4(),
                 organisation_id=test_org,
-                eval_id=eval_def.id,
+                check_id=check_def.id,
                 suite_run_id=test_suite_run,
-                eval_definition_version=1,
+                check_definition_version=1,
                 passed=(i < 2),
                 outcome="pass" if i < 2 else "fail",
                 score=0.9 if i < 2 else 0.1,
@@ -169,17 +169,17 @@ class TestEvalFindingResolutionIntegration:
         await db_session.flush()
 
         # Evaluate mute policy
-        mute_eval = await evaluate_mute_policy(
+        mute_check = await evaluate_mute_policy(
             db_session,
-            str(eval_def.id),
+            str(check_def.id),
             test_org,
         )
 
-        assert mute_eval["should_mute"] is True
-        assert mute_eval["acceptance_rate"] == pytest.approx(0.2)
-        assert mute_eval["total_outcomes"] == 10
-        assert mute_eval["threshold"] == 0.5
-        assert mute_eval["min_outcomes"] == 5
+        assert mute_check["should_mute"] is True
+        assert mute_check["acceptance_rate"] == pytest.approx(0.2)
+        assert mute_check["total_outcomes"] == 10
+        assert mute_check["threshold"] == 0.5
+        assert mute_check["min_outcomes"] == 5
 
     @pytest.mark.asyncio
     async def test_apply_mute_policy_integration(
@@ -191,30 +191,30 @@ class TestEvalFindingResolutionIntegration:
         test_suite_run: uuid.UUID,
     ):
         """Test applying mute policy."""
-        # Create an eval definition with mute policy
-        eval_def = Eval(
+        # Create an check definition with mute policy
+        check_def = Check(
             id=uuid4(),
             organisation_id=test_org,
             pipeline_id=test_pipeline,
             name="Test Guardrail",
-            eval_type="guardrail",
+            check_type="guardrail",
             config_json={"action": "block"},
             account_id=str(test_user),
             mute_threshold=0.5,
             mute_min_outcomes=5,
             is_muted=False,
         )
-        db_session.add(eval_def)
+        db_session.add(check_def)
 
-        # Create eval results - low acceptance rate
+        # Create check results - low acceptance rate
         for i in range(10):
             resolution = "accepted" if i < 2 else "dismissed"
-            finding = EvalResult(
+            finding = CheckResult(
                 id=uuid4(),
                 organisation_id=test_org,
-                eval_id=eval_def.id,
+                check_id=check_def.id,
                 suite_run_id=test_suite_run,
-                eval_definition_version=1,
+                check_definition_version=1,
                 passed=(i < 2),
                 outcome="pass" if i < 2 else "fail",
                 score=0.9 if i < 2 else 0.1,
@@ -227,16 +227,16 @@ class TestEvalFindingResolutionIntegration:
         # Apply mute policy
         result = await apply_mute_policy(
             db_session,
-            str(eval_def.id),
+            str(check_def.id),
             test_org,
             muted_by=str(test_user),
         )
 
         assert result is not None
-        assert eval_def.is_muted is True
-        assert eval_def.muted_by == test_user
-        assert eval_def.muted_at is not None
-        assert eval_def.acceptance_rate == pytest.approx(0.2)
+        assert check_def.is_muted is True
+        assert check_def.muted_by == test_user
+        assert check_def.muted_at is not None
+        assert check_def.acceptance_rate == pytest.approx(0.2)
 
     @pytest.mark.asyncio
     async def test_apply_mute_policy_insufficient_outcomes(
@@ -248,28 +248,28 @@ class TestEvalFindingResolutionIntegration:
         test_suite_run: uuid.UUID,
     ):
         """Test mute policy not applied when insufficient outcomes."""
-        eval_def = Eval(
+        check_def = Check(
             id=uuid4(),
             organisation_id=test_org,
             pipeline_id=test_pipeline,
             name="Test Guardrail",
-            eval_type="guardrail",
+            check_type="guardrail",
             config_json={"action": "block"},
             account_id=str(test_user),
             mute_threshold=0.5,
             mute_min_outcomes=20,  # Requires 20 outcomes
             is_muted=False,
         )
-        db_session.add(eval_def)
+        db_session.add(check_def)
 
         # Create only 5 findings
         for i in range(5):
-            finding = EvalResult(
+            finding = CheckResult(
                 id=uuid4(),
                 organisation_id=test_org,
-                eval_id=eval_def.id,
+                check_id=check_def.id,
                 suite_run_id=test_suite_run,
-                eval_definition_version=1,
+                check_definition_version=1,
                 passed=False,
                 outcome="fail",
                 score=0.1,
@@ -281,12 +281,12 @@ class TestEvalFindingResolutionIntegration:
 
         result = await apply_mute_policy(
             db_session,
-            str(eval_def.id),
+            str(check_def.id),
             test_org,
         )
 
         assert result is None  # Not muted
-        assert eval_def.is_muted is False
+        assert check_def.is_muted is False
 
     @pytest.mark.asyncio
     async def test_unmute_definition_integration(
@@ -298,12 +298,12 @@ class TestEvalFindingResolutionIntegration:
         test_suite_run: uuid.UUID,
     ):
         """Test manually unmuting a definition."""
-        eval_def = Eval(
+        check_def = Check(
             id=uuid4(),
             organisation_id=test_org,
             pipeline_id=test_pipeline,
             name="Test Guardrail",
-            eval_type="guardrail",
+            check_type="guardrail",
             config_json={"action": "block"},
             account_id=str(test_user),
             mute_threshold=0.5,
@@ -313,16 +313,16 @@ class TestEvalFindingResolutionIntegration:
             muted_by=str(test_user),
             acceptance_rate=0.2,
         )
-        db_session.add(eval_def)
+        db_session.add(check_def)
 
         # Create some new accepted findings
         for i in range(5):
-            finding = EvalResult(
+            finding = CheckResult(
                 id=uuid4(),
                 organisation_id=test_org,
-                eval_id=eval_def.id,
+                check_id=check_def.id,
                 suite_run_id=test_suite_run,
-                eval_definition_version=1,
+                check_definition_version=1,
                 passed=True,
                 outcome="pass",
                 score=0.9,
@@ -333,17 +333,17 @@ class TestEvalFindingResolutionIntegration:
         await db_session.flush()
 
         # Unmute
-        result = await unmute_definition(db_session, str(eval_def.id), test_org)
+        result = await unmute_definition(db_session, str(check_def.id), test_org)
 
         assert result is not None
-        assert eval_def.is_muted is False
-        assert eval_def.muted_at is None
-        assert eval_def.muted_by is None
-        assert eval_def.acceptance_rate > 0.5  # New acceptance rate
+        assert check_def.is_muted is False
+        assert check_def.muted_at is None
+        assert check_def.muted_by is None
+        assert check_def.acceptance_rate > 0.5  # New acceptance rate
 
 
 class TestGuardrailFindingResolutionIntegration:
-    """Integration tests for guardrail finding resolution (same as eval)."""
+    """Integration tests for guardrail finding resolution (same as check)."""
 
     @pytest.mark.asyncio
     async def test_guardrail_finding_resolution(
@@ -355,28 +355,28 @@ class TestGuardrailFindingResolutionIntegration:
         test_suite_run: uuid.UUID,
     ):
         """Test guardrail finding resolution flow."""
-        # Create a guardrail eval definition
-        eval_def = Eval(
+        # Create a guardrail check definition
+        check_def = Check(
             id=uuid4(),
             organisation_id=test_org,
             pipeline_id=test_pipeline,
             name="SSN Guardrail",
-            eval_type="guardrail",
+            check_type="guardrail",
             config_json={
                 "action": "block",
                 "detection": {"type": "regex", "pattern": "\\d{3}-\\d{2}-\\d{4}", "field": "ssn"},
             },
             account_id=str(test_user),
         )
-        db_session.add(eval_def)
+        db_session.add(check_def)
 
         # Create a guardrail finding (blocked run)
-        finding = EvalResult(
+        finding = CheckResult(
             id=uuid4(),
             organisation_id=test_org,
-            eval_id=eval_def.id,
+            check_id=check_def.id,
             suite_run_id=test_suite_run,
-            eval_definition_version=1,
+            check_definition_version=1,
             passed=True,  # For guardrail regex, passed=True means pattern matched
             outcome="fail",
             score=1.0,
@@ -409,26 +409,26 @@ class TestGuardrailFindingResolutionIntegration:
         test_suite_run: uuid.UUID,
     ):
         """Test guardrail finding dismissed as false positive."""
-        eval_def = Eval(
+        check_def = Check(
             id=uuid4(),
             organisation_id=test_org,
             pipeline_id=test_pipeline,
             name="API Key Guardrail",
-            eval_type="guardrail",
+            check_type="guardrail",
             config_json={
                 "action": "block",
                 "detection": {"type": "regex", "pattern": "sk_live_[a-zA-Z0-9]{24}", "field": "api_key"},
             },
             account_id=str(test_user),
         )
-        db_session.add(eval_def)
+        db_session.add(check_def)
 
-        finding = EvalResult(
+        finding = CheckResult(
             id=uuid4(),
             organisation_id=test_org,
-            eval_id=eval_def.id,
+            check_id=check_def.id,
             suite_run_id=test_suite_run,
-            eval_definition_version=1,
+            check_definition_version=1,
             passed=True,
             outcome="fail",
             score=1.0,
@@ -461,27 +461,27 @@ class TestGuardrailFindingResolutionIntegration:
         test_suite_run: uuid.UUID,
     ):
         """Test guardrail auto-mute when acceptance rate is low."""
-        eval_def = Eval(
+        check_def = Check(
             id=uuid4(),
             organisation_id=test_org,
             pipeline_id=test_pipeline,
             name="Noisy Guardrail",
-            eval_type="guardrail",
+            check_type="guardrail",
             config_json={"action": "warn"},
             account_id=str(test_user),
             mute_threshold=0.3,
             mute_min_outcomes=10,
         )
-        db_session.add(eval_def)
+        db_session.add(check_def)
 
         # Create many dismissed findings (low acceptance)
         for i in range(20):
-            finding = EvalResult(
+            finding = CheckResult(
                 id=uuid4(),
                 organisation_id=test_org,
-                eval_id=eval_def.id,
+                check_id=check_def.id,
                 suite_run_id=test_suite_run,
-                eval_definition_version=1,
+                check_definition_version=1,
                 passed=False,
                 outcome="fail",
                 score=0.1,
@@ -491,12 +491,12 @@ class TestGuardrailFindingResolutionIntegration:
             db_session.add(finding)
         # Add a few accepted
         for i in range(2):
-            finding = EvalResult(
+            finding = CheckResult(
                 id=uuid4(),
                 organisation_id=test_org,
-                eval_id=eval_def.id,
+                check_id=check_def.id,
                 suite_run_id=test_suite_run,
-                eval_definition_version=1,
+                check_definition_version=1,
                 passed=True,
                 outcome="pass",
                 score=0.9,
@@ -509,11 +509,11 @@ class TestGuardrailFindingResolutionIntegration:
         # Apply mute policy
         result = await apply_mute_policy(
             db_session,
-            str(eval_def.id),
+            str(check_def.id),
             test_org,
             muted_by=str(test_user),
         )
 
         assert result is not None
-        assert eval_def.is_muted is True
-        assert eval_def.acceptance_rate == 2 / 22  # ~0.09
+        assert check_def.is_muted is True
+        assert check_def.acceptance_rate == 2 / 22  # ~0.09

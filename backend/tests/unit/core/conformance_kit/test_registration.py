@@ -170,12 +170,56 @@ def test_old_kit_contract_version_result_is_not_current() -> None:
     assert "no stored conformance kit result" in exc_info.value.reason
 
 
-def test_registration_blocks_non_current_contract_version(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_registration_accepts_minor_version_adapter_with_passing_kit_result() -> None:
+    manifest = _manifest(contract_version="1.1")
+    result = _kit_result(manifest)
+    registry = ConformanceKitRegistry()
+    record_kit_result(registry, result)
+    assert has_current_passing_result(registry, manifest) is True
+    registration = register_adapter(registry, manifest)
+    assert registration.contract_version == "1.1"
+    assert registration.adapter_digest == manifest.adapter.digest
+    assert registration.kit_result_digest == result.kit_result_digest
+    assert registration.kit_passed is True
+    assert registration.kit_components == KIT_COMPONENTS
+
+
+def test_registration_blocks_incompatible_major_contract_version(monkeypatch: pytest.MonkeyPatch) -> None:
     manifest = _manifest()
-    monkeypatch.setattr("farna.core.conformance_kit.registration.CURRENT_CONTRACT_VERSION", "1.1")
+    monkeypatch.setattr("farna.core.conformance_kit.registration.CURRENT_CONTRACT_VERSION", "2.0")
     registry = ConformanceKitRegistry()
     record_kit_result(registry, _kit_result(manifest))
     assert has_current_passing_result(registry, manifest) is False
     with pytest.raises(AdapterRegistrationBlockedError) as exc_info:
         register_adapter(registry, manifest)
-    assert "is not the current contract version" in exc_info.value.reason
+    error = exc_info.value
+    assert error.error_code == "conformance_kit.registration_blocked"
+    assert error.port == "tracker"
+    assert error.contract_version == "1.0"
+    assert error.adapter == "test-adapter"
+    assert "incompatible with the supported contract version" in error.reason
+    assert "2.0" in error.reason
+
+
+@pytest.mark.parametrize(
+    ("passed", "diagnostics"),
+    [
+        (False, ("failed",)),
+        (True, ("unexpected diagnostic",)),
+    ],
+    ids=["failed-component", "diagnostics-without-failure-flag"],
+)
+def test_registration_rejects_inconsistent_component_results(
+    passed: bool,
+    diagnostics: tuple[str, ...],
+) -> None:
+    manifest = _manifest()
+    result = _kit_result(manifest)
+    broken_first = replace(result.components[0], passed=passed, diagnostics=diagnostics)
+    broken = replace(result, components=(broken_first, *result.components[1:]))
+    registry = ConformanceKitRegistry()
+    record_kit_result(registry, broken)
+    assert has_current_passing_result(registry, manifest) is False
+    with pytest.raises(AdapterRegistrationBlockedError) as exc_info:
+        register_adapter(registry, manifest)
+    assert exc_info.value.reason == "stored conformance kit result contains failing component results: capability_probe"

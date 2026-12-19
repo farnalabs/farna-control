@@ -42,7 +42,7 @@ export interface DiscoverySelection {
 export type DiscoveryMode = 'deterministic' | 'ai_assisted'
 export interface DiscoveryOptions {
   backends: Array<components['schemas']['ModelBackendResponse']>
-  evals: Array<components['schemas']['EvalDefinitionResponse']>
+  checks: Array<components['schemas']['CheckDefinitionResponse']>
 }
 
 // These vocabularies MUST mirror the backend CHECK constraints in
@@ -540,7 +540,7 @@ export const useSystemMapsStore = defineStore('systemMaps', () => {
       }))
   }
 
-  async function saveDraft(mapId: string, nodes: Array<{ node_key: string; node_type: string; display_name: string; config_json?: Record<string, unknown>; pipeline_id?: string | null; connector_instance_id?: string | null; owner_team_id?: string | null; eval_id?: string | null; position_x: string | number; position_y: string | number }>, relationships: Array<{ source_node_key: string; target_node_key: string; relationship_type: string; config_json?: Record<string, unknown> }>, notes: string): Promise<SystemMapRevision> {
+  async function saveDraft(mapId: string, nodes: Array<{ node_key: string; node_type: string; display_name: string; config_json?: Record<string, unknown>; pipeline_id?: string | null; connector_instance_id?: string | null; owner_team_id?: string | null; check_id?: string | null; position_x: string | number; position_y: string | number }>, relationships: Array<{ source_node_key: string; target_node_key: string; relationship_type: string; config_json?: Record<string, unknown> }>, notes: string): Promise<SystemMapRevision> {
     const response = await api.POST('/api/v1/system-maps/{map_id}/revisions', { params: { path: { map_id: mapId } }, body: { nodes, relationships, loop_configs: carriedLoopConfigs(nodes), notes } })
     if (response.error || !response.data) throw new Error(tr('systemMaps.errors.save_draft_revision'))
     activeRevision.value = response.data
@@ -607,11 +607,11 @@ export const useSystemMapsStore = defineStore('systemMaps', () => {
     attributionBindings.value = attributionBindings.value.filter((binding) => binding.id !== bindingId)
   }
 
-  async function discover(name = 'Discovered System Map', description?: string, options?: { modelBackendId?: string; evalDefinitionId?: string }): Promise<DiscoveryReport> {
+  async function discover(name = 'Discovered System Map', description?: string, options?: { modelBackendId?: string; checkDefinitionId?: string }): Promise<DiscoveryReport> {
     const body: components['schemas']['SystemMapDiscoveryRequest'] = { name, description }
-    if (options?.modelBackendId && options.evalDefinitionId) {
+    if (options?.modelBackendId && options.checkDefinitionId) {
       body.model_backend_id = options.modelBackendId
-      body.eval_definition_id = options.evalDefinitionId
+      body.check_definition_id = options.checkDefinitionId
     }
     const response = await api.POST('/api/v1/system-maps/discover', { body })
     if (response.error || !response.data) throw new Error(tr('systemMaps.errors.discover_map'))

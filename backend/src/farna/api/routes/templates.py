@@ -192,7 +192,7 @@ def _resolve_template_nodes(
     freshly allocated agent id; anything else becomes a manual step.
 
     FAR-1666: a template is not a pipeline, so it cannot carry declared policy
-    gates (evals/gates are not cloned on create-from-template). Strip any
+    gates (checks/gates are not cloned on create-from-template). Strip any
     ``policy_gate`` block from the source nodes through the shared helper so
     the persisted graph can never hold an INERT declaration, and record what
     was dropped.
@@ -352,7 +352,7 @@ async def create_pipeline_from_template_endpoint(
         graph_nodes: list[dict[str, Any]] = content.get("graph_nodes", [])
         edges: list[dict[str, Any]] = content.get("edges", [])
         # FAR-1666: this writer persists ``graph_nodes_json`` directly and cannot
-        # carry the template's declared policy gates (evals/gates are not cloned),
+        # carry the template's declared policy gates (checks/gates are not cloned),
         # so ``_resolve_template_nodes`` strips any ``policy_gate`` block through
         # the shared helper and records a warning rather than failing or storing
         # an INERT declaration.

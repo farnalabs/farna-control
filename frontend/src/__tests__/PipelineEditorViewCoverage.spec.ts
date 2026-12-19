@@ -274,7 +274,7 @@ describe('PipelineEditorView — coverage: script logic branches', () => {
   })
 
   // -- populateEdgeForm: all condition branches --
-  it('populateEdgeForm handles jmespath, eval, and none condition types', async () => {
+  it('populateEdgeForm handles jmespath, check, and none condition types', async () => {
     router.push('/pipelines/test-pipeline-id/editor')
     await router.isReady()
     const wrapper = mountEditor()
@@ -293,27 +293,37 @@ describe('PipelineEditorView — coverage: script logic branches', () => {
     expect(vm.edgeForm.edge_type).toBe('loop')
     expect(vm.edgeForm.max_iterations).toBe(5)
 
-    // eval condition
+    // check condition
     vm.populateEdgeForm({
       edge_type: 'llm', routing_label: 'go',
-      hitl_review_config: { label: 'Gate', description: 'Approve the deploy only after a human reviews the plan.', claim_expiry_minutes: 15, eval_condition: { eval_name: 'quality', threshold: 0.9, operator: 'gte' } },
+      hitl_review_config: { label: 'Gate', description: 'Approve the deploy only after a human reviews the plan.', claim_expiry_minutes: 15, check_condition: { check_name: 'quality', threshold: 0.9, operator: 'gte' } },
     })
-    expect(vm.edgeForm.condition_type).toBe('eval')
-    expect(vm.edgeForm.eval_name).toBe('quality')
-    expect(vm.edgeForm.eval_threshold).toBe(0.9)
-    expect(vm.edgeForm.eval_operator).toBe('gte')
+    expect(vm.edgeForm.condition_type).toBe('check')
+    expect(vm.edgeForm.check_name).toBe('quality')
+    expect(vm.edgeForm.check_threshold).toBe(0.9)
+    expect(vm.edgeForm.check_operator).toBe('gte')
     expect(vm.edgeForm.condition).toBe('')
     expect(vm.edgeForm.edge_type).toBe('llm')
     expect(vm.edgeForm.routing_label).toBe('go')
 
-    // none condition (no condition or eval_condition in the config)
+    // check condition without check_name falls back to an empty name
+    vm.populateEdgeForm({
+      edge_type: 'llm', routing_label: 'go',
+      hitl_review_config: { label: 'Gate', description: 'Approve the deploy only after a human reviews the plan.', claim_expiry_minutes: 15, check_condition: { threshold: 0.4, operator: 'lt' } },
+    })
+    expect(vm.edgeForm.condition_type).toBe('check')
+    expect(vm.edgeForm.check_name).toBe('')
+    expect(vm.edgeForm.check_threshold).toBe(0.4)
+    expect(vm.edgeForm.check_operator).toBe('lt')
+
+    // none condition (no condition or check_condition in the config)
     vm.populateEdgeForm({
       edge_type: 'reject',
       hitl_review_config: { label: 'Gate', description: 'Approve the deploy only after a human reviews the plan.' },
     })
     expect(vm.edgeForm.condition_type).toBe('none')
     expect(vm.edgeForm.condition).toBe('')
-    expect(vm.edgeForm.eval_name).toBe('')
+    expect(vm.edgeForm.check_name).toBe('')
     expect(vm.edgeForm.edge_type).toBe('reject')
 
     // no hitl_review_config (gate-less edge)
@@ -348,25 +358,25 @@ describe('PipelineEditorView — coverage: script logic branches', () => {
     vm.selectedEdgeData = { hitl_review_config: { reject_target: 'node-x', required_team_id: 'team-1' } }
     const config = vm.buildHitlReviewConfig()
     expect(config.condition).toBe('status == "ok"')
-    expect(config.eval_condition).toBeUndefined()
+    expect(config.check_condition).toBeUndefined()
     expect(config.reject_target).toBe('node-x')
     expect(config.required_team_id).toBe('team-1')
 
-    // eval condition
-    vm.edgeForm.condition_type = 'eval'
-    vm.edgeForm.eval_name = 'quality'
-    vm.edgeForm.eval_threshold = 0.9
-    vm.edgeForm.eval_operator = 'gte'
+    // check condition
+    vm.edgeForm.condition_type = 'check'
+    vm.edgeForm.check_name = 'quality'
+    vm.edgeForm.check_threshold = 0.9
+    vm.edgeForm.check_operator = 'gte'
     vm.edgeForm.condition = ''
-    const evalConfig = vm.buildHitlReviewConfig()
-    expect(evalConfig.eval_condition).toEqual({ eval_name: 'quality', threshold: 0.9, operator: 'gte' })
-    expect(evalConfig.condition).toBeUndefined()
+    const checkConfig = vm.buildHitlReviewConfig()
+    expect(checkConfig.check_condition).toEqual({ check_name: 'quality', threshold: 0.9, operator: 'gte' })
+    expect(checkConfig.condition).toBeUndefined()
 
     // none condition
     vm.edgeForm.condition_type = 'none'
     const noneConfig = vm.buildHitlReviewConfig()
     expect(noneConfig.condition).toBeUndefined()
-    expect(noneConfig.eval_condition).toBeUndefined()
+    expect(noneConfig.check_condition).toBeUndefined()
 
     wrapper.unmount()
   })
@@ -1739,9 +1749,9 @@ describe('PipelineEditorView — coverage: edge slot + non-selected edge mapping
     wrapper.unmount()
   })
 
-  it('renders the human-only and eval-condition edge badges from the gate config', async () => {
+  it('renders the human-only and check-condition edge badges from the gate config', async () => {
     // FAR-2462: the edge card states the gate's real mode. Both the
-    // human-only marker and the eval-condition badge are additive, so each
+    // human-only marker and the check-condition badge are additive, so each
     // needs a config that actually declares it.
     const pinia = createPinia()
     setActivePinia(pinia)
@@ -1764,7 +1774,7 @@ describe('PipelineEditorView — coverage: edge slot + non-selected edge mapping
                     hitl_review_config: {
                       label: 'Gate',
                       human_only: true,
-                      eval_condition: { eval_name: 'quality', threshold: 0.8, operator: 'gte' },
+                      check_condition: { check_name: 'quality', threshold: 0.8, operator: 'gte' },
                     },
                     edge_type: 'normal',
                   },
@@ -1781,7 +1791,7 @@ describe('PipelineEditorView — coverage: edge slot + non-selected edge mapping
     await nextTick()
 
     expect(wrapper.find('[data-testid="pipeline-edge-semantic-hitl"]').text()).toContain('human-only')
-    expect(wrapper.find('[data-testid="pipeline-edge-semantic-eval"]').text()).toContain('quality')
+    expect(wrapper.find('[data-testid="pipeline-edge-semantic-check"]').text()).toContain('quality')
     wrapper.unmount()
   })
 

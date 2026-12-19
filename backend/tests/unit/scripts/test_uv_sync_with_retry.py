@@ -185,7 +185,7 @@ def test_ci_workflow_routes_every_uv_sync_through_the_wrapper() -> None:
 
 def test_merge_validate_workflow_routes_every_uv_sync_through_the_wrapper() -> None:
     validate = _assert_no_raw_uv_sync("merge-validate.yml")
-    assert validate.count("uv_sync_with_retry.sh") == 6
+    assert validate.count("uv_sync_with_retry.sh") == 7
 
 
 def test_bdd_workflow_routes_every_uv_sync_through_the_wrapper() -> None:

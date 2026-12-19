@@ -55,7 +55,7 @@ def _make_agent(history: list | None = None) -> MagicMock:
     a.prompt_template = "current prompt v3"
     a.model_backend_id = _BACKEND_ID
     a.connector_type_refs = []
-    a.evals = []
+    a.checks = []
     a.retry_policy = {}
     a.token_budget = None
     a.library_id = None
@@ -76,7 +76,7 @@ def _make_agent(history: list | None = None) -> MagicMock:
                 "created_at": _NOW.isoformat(),
                 "notes": "Initial version",
                 "optimized_from": None,
-                "eval_result_ids": [],
+                "check_result_ids": [],
             },
             {
                 "version": "v2",
@@ -84,7 +84,7 @@ def _make_agent(history: list | None = None) -> MagicMock:
                 "created_at": _NOW.isoformat(),
                 "notes": "Optimized for clarity",
                 "optimized_from": "v1",
-                "eval_result_ids": ["eval-1"],
+                "check_result_ids": ["check-1"],
             },
         ]
     )
@@ -201,7 +201,7 @@ class TestGetPromptVersion:
             "created_at": _NOW.isoformat(),
             "notes": "Current active prompt",
             "optimized_from": None,
-            "eval_result_ids": [],
+            "check_result_ids": [],
         }
         with (
             patch("farna.api.routes.agents.get_agent", return_value=agent),
@@ -230,7 +230,7 @@ class TestRollback:
         agent_after.prompt_template = "original prompt v1"
         agent_after.model_backend_id = _BACKEND_ID
         agent_after.connector_type_refs = []
-        agent_after.evals = []
+        agent_after.checks = []
         agent_after.retry_policy = {}
         agent_after.token_budget = None
         agent_after.library_id = None
@@ -249,7 +249,7 @@ class TestRollback:
                 "created_at": _NOW.isoformat(),
                 "notes": "Initial version",
                 "optimized_from": None,
-                "eval_result_ids": [],
+                "check_result_ids": [],
             },
             {
                 "version": "v2",
@@ -257,7 +257,7 @@ class TestRollback:
                 "created_at": _NOW.isoformat(),
                 "notes": "Optimized for clarity",
                 "optimized_from": "v1",
-                "eval_result_ids": ["eval-1"],
+                "check_result_ids": ["check-1"],
             },
             {
                 "version": "v3",
@@ -265,7 +265,7 @@ class TestRollback:
                 "created_at": _NOW.isoformat(),
                 "notes": "Rolled back from v3 to v1",
                 "optimized_from": None,
-                "eval_result_ids": [],
+                "check_result_ids": [],
             },
         ]
 

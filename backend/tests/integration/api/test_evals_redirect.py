@@ -2,26 +2,26 @@
 
 Criterion 1-6 (real numbering; supporting tests unnumbered).
 
-Every eval-definition write endpoint persists to ``evals`` (+ a ``PolicyGate``
+Every check-definition write endpoint persists to ``checks`` (+ a ``PolicyGate``
 where the shared helper says so). These tests drive the REAL endpoints over a
 real Postgres (testcontainers) and assert the persisted shape against the live
 tables:
 
- * criterion 1     W1: POST /evals (node-scoped) -> Eval row + PolicyGate row
- * criterion 2     W2: POST /evals/from-run -> Eval row via the shared helper
- * criterion 3     W3: POST /feedback/proposals/{id}/publish -> Eval row
- * criterion 4     W4: PUT /evals/{id} -> version bump + pre_version_raw + gate update
- * criterion 5     W1 create + standalone_evaluate proves eval actually evaluates
- * criterion 6     W2 from-run create + standalone_evaluate proves eval actually evaluates
- * supporting     W1 guardrail-typed: POST /evals guardrail-typed -> Eval row, NO PolicyGate
- * supporting     W3 guardrail-typed feedback publish: PUT /evals/{id} guardrail variant -> still no PolicyGate
+ * criterion 1     W1: POST /checks (node-scoped) -> Check row + PolicyGate row
+ * criterion 2     W2: POST /checks/from-run -> Check row via the shared helper
+ * criterion 3     W3: POST /feedback/proposals/{id}/publish -> Check row
+ * criterion 4     W4: PUT /checks/{id} -> version bump + pre_version_raw + gate update
+ * criterion 5     W1 create + standalone_evaluate proves check actually evaluates
+ * criterion 6     W2 from-run create + standalone_evaluate proves check actually evaluates
+ * supporting     W1 guardrail-typed: POST /checks guardrail-typed -> Check row, NO PolicyGate
+ * supporting     W3 guardrail-typed feedback publish: PUT /checks/{id} guardrail variant -> still no PolicyGate
 
 Shared invariant for every test: after the write, the executor's live read
-(``_load_eval_defs_for_pipeline``) surfaces the persisted eval.
+(``_load_check_defs_for_pipeline``) surfaces the persisted check.
 
-The second half of that invariant — "the legacy ``eval_definitions`` table
+The second half of that invariant — "the legacy ``check_definitions`` table
 stays EMPTY for the org" — was retired with the table itself: migration
-``0324_purge_eval_definitions`` (FAR-1962) drops it, so a legacy write is no
+``0324_purge_check_definitions`` (FAR-1962) drops it, so a legacy write is no
 longer expressible.
 
 Criteria text lives in the internal chunk-3b spec (not in this public repo).
@@ -143,7 +143,7 @@ async def _seed_feedback_record(
     record_id = uuid.uuid4()
     async with engine.begin() as conn:
         await conn.execute(
-            text("INSERT INTO feedback_records (id, organisation_id, run_id, review_id, account_id, rejection_reason, rejected_output, producing_node_id, feedback_status, eval_gap) VALUES (:id, :oid, :rid, 'gate', :aid, 'not right', '{}'::json, :nid, 'pending', true)"),
+            text("INSERT INTO feedback_records (id, organisation_id, run_id, review_id, account_id, rejection_reason, rejected_output, producing_node_id, feedback_status, check_gap) VALUES (:id, :oid, :rid, 'gate', :aid, 'not right', '{}'::json, :nid, 'pending', true)"),
             {
                 "id": str(record_id),
                 "oid": str(org_id),
@@ -241,18 +241,18 @@ async def env(db_engine: AsyncEngine, client: AsyncClient) -> AsyncGenerator[Chu
 # ---------------------------------------------------------------------------
 
 
-async def _load_eval_rows(env: Chunk3bEnv, name: str) -> list:
-    from farna.db.models.eval import Eval
+async def _load_check_rows(env: Chunk3bEnv, name: str) -> list:
+    from farna.db.models.check import Check
 
     factory = async_sessionmaker(env.engine, expire_on_commit=False)
     async with factory() as session:
         return (
             (
                 await session.execute(
-                    select(Eval).where(
-                        Eval.organisation_id == env.org_id,
-                        Eval.pipeline_id == env.pipeline_id,
-                        Eval.name == name,
+                    select(Check).where(
+                        Check.organisation_id == env.org_id,
+                        Check.pipeline_id == env.pipeline_id,
+                        Check.name == name,
                     )
                 )
             )
@@ -265,7 +265,7 @@ async def _assert_cutover_shape(
     env: Chunk3bEnv,
     name: str,
     *,
-    eval_type: str = "regex",
+    check_type: str = "regex",
     node_id: uuid.UUID | None = None,
     wants_gate: bool,
     wants_version: int = 1,
@@ -273,15 +273,15 @@ async def _assert_cutover_shape(
     """Persisted-shape + executor-read assertions.
 
     A former third half — "nothing landed in the legacy table" — was retired
-    with ``eval_definitions``: migration ``0324_purge_eval_definitions``
+    with ``check_definitions``: migration ``0324_purge_check_definitions``
     (FAR-1962) drops it, so that assertion has no table to read.
     """
     from farna.core.pipeline_engine.executor import PipelineExecutor
 
-    rows = await _load_eval_rows(env, name)
-    assert len(rows) == 1, f"expected exactly 1 Eval row for {name}, got {len(rows)}"
+    rows = await _load_check_rows(env, name)
+    assert len(rows) == 1, f"expected exactly 1 Check row for {name}, got {len(rows)}"
     row = rows[0]
-    assert row.eval_type == eval_type
+    assert row.check_type == check_type
     assert row.node_id == node_id
     assert row.deleted_at is None
     assert row.version == wants_version  # create path persists 1; update path bumps
@@ -289,9 +289,9 @@ async def _assert_cutover_shape(
     factory = async_sessionmaker(env.engine, expire_on_commit=False)
     async with factory() as session:
         # The executor's live read resolves ONLY the new tables.
-        loaded = await PipelineExecutor._load_eval_defs_for_pipeline(None, session, env.pipeline_id)  # type: ignore[arg-type]
+        loaded = await PipelineExecutor._load_check_defs_for_pipeline(None, session, env.pipeline_id)  # type: ignore[arg-type]
         matching = [e for e, _gate in loaded if e.name == name]
-        assert len(matching) == 1, "the executor read must surface the persisted eval"
+        assert len(matching) == 1, "the executor read must surface the persisted check"
 
         from farna.db.models.policy_gate import PolicyGate
 
@@ -299,7 +299,7 @@ async def _assert_cutover_shape(
             (
                 await session.execute(
                     select(PolicyGate).where(
-                        PolicyGate.eval_id == row.id,
+                        PolicyGate.check_id == row.id,
                         PolicyGate.organisation_id == env.org_id,
                     )
                 )
@@ -313,7 +313,7 @@ async def _assert_cutover_shape(
             assert gates[0].action == "warn"
             assert gates[0].deleted_at is None
         else:
-            assert not gates, f"guardrail eval must have NO PolicyGate, found {len(gates)}"
+            assert not gates, f"guardrail check must have NO PolicyGate, found {len(gates)}"
 
 
 # ---------------------------------------------------------------------------
@@ -321,26 +321,26 @@ async def _assert_cutover_shape(
 # ---------------------------------------------------------------------------
 
 
-async def test_w1_rest_create_persists_eval_and_gate(env: Chunk3bEnv, client: AsyncClient) -> None:
-    """Criterion 1     POST /evals writes Eval + PolicyGate."""
+async def test_w1_rest_create_persists_check_and_gate(env: Chunk3bEnv, client: AsyncClient) -> None:
+    """Criterion 1     POST /checks writes Check + PolicyGate."""
     payload = {
         "pipeline_id": str(env.pipeline_id),
         "node_id": str(_NODE_ID_1),
-        "name": f"w1-node-eval-{env.org_id.hex[:6]}",
-        "eval_type": "regex",
+        "name": f"w1-node-check-{env.org_id.hex[:6]}",
+        "check_type": "regex",
         "config_json": {"field": "output", "pattern": "ok"},
     }
-    resp = await client.post("/api/v1/evals", json=payload, headers=env.headers)
+    resp = await client.post("/api/v1/checks", json=payload, headers=env.headers)
     assert resp.status_code == 201, resp.text
     body = resp.json()
-    assert body["name"] == f"w1-node-eval-{env.org_id.hex[:6]}"
+    assert body["name"] == f"w1-node-check-{env.org_id.hex[:6]}"
     assert body["version"] == 1
 
-    await _assert_cutover_shape(env, f"w1-node-eval-{env.org_id.hex[:6]}", node_id=_NODE_ID_1, wants_gate=True)
+    await _assert_cutover_shape(env, f"w1-node-check-{env.org_id.hex[:6]}", node_id=_NODE_ID_1, wants_gate=True)
 
 
-async def test_w2_eval_from_run_persists_via_helper(env: Chunk3bEnv, client: AsyncClient) -> None:
-    """Criterion 2     POST /evals/from-run persists via create_or_update_eval."""
+async def test_w2_check_from_run_persists_via_helper(env: Chunk3bEnv, client: AsyncClient) -> None:
+    """Criterion 2     POST /checks/from-run persists via create_or_update_check."""
     snapshot_id = await _seed_snapshot(env.engine, env.org_id, env.pipeline_id)
     run_id = await _seed_run(env.engine, env.org_id, env.pipeline_id, snapshot_id)
 
@@ -348,9 +348,9 @@ async def test_w2_eval_from_run_persists_via_helper(env: Chunk3bEnv, client: Asy
         "run_id": str(run_id),
         "node_id": str(_NODE_ID_1),
         "name": f"w2-from-run-{env.org_id.hex[:6]}",
-        "eval_type": "regex",
+        "check_type": "regex",
     }
-    resp = await client.post("/api/v1/evals/from-run", json=payload, headers=env.headers)
+    resp = await client.post("/api/v1/checks/from-run", json=payload, headers=env.headers)
     assert resp.status_code == 201, resp.text
     body = resp.json()
     assert body["name"] == f"w2-from-run-{env.org_id.hex[:6]}"
@@ -361,7 +361,7 @@ async def test_w2_eval_from_run_persists_via_helper(env: Chunk3bEnv, client: Asy
     await _assert_cutover_shape(env, f"w2-from-run-{env.org_id.hex[:6]}", node_id=_NODE_ID_1, wants_gate=True)
 
 
-async def test_w3_feedback_publish_persists_eval(env: Chunk3bEnv, client: AsyncClient) -> None:
+async def test_w3_feedback_publish_persists_check(env: Chunk3bEnv, client: AsyncClient) -> None:
     """Criterion 3     POST /feedback/proposals/{id}/publish persists via the helper."""
     snapshot_id = await _seed_snapshot(env.engine, env.org_id, env.pipeline_id)
     run_id = await _seed_run(env.engine, env.org_id, env.pipeline_id, snapshot_id)
@@ -369,7 +369,7 @@ async def test_w3_feedback_publish_persists_eval(env: Chunk3bEnv, client: AsyncC
 
     payload = {
         "name": f"w3-published-{env.org_id.hex[:6]}",
-        "eval_type": "regex",
+        "check_type": "regex",
         "config": {"field": "output", "pattern": "done"},
     }
     resp = await client.post(f"/api/v1/feedback/proposals/{record_id}/publish", json=payload, headers=env.headers)
@@ -390,24 +390,24 @@ async def test_w3_feedback_publish_persists_eval(env: Chunk3bEnv, client: AsyncC
 
 
 async def test_w4_rest_update_bumps_version_and_updates_gate(env: Chunk3bEnv, client: AsyncClient) -> None:
-    """Criterion 4     PUT /evals/{id}: version bump, pre_version_raw, gate node swap."""
+    """Criterion 4     PUT /checks/{id}: version bump, pre_version_raw, gate node swap."""
     create_resp = await client.post(
-        "/api/v1/evals",
+        "/api/v1/checks",
         json={
             "pipeline_id": str(env.pipeline_id),
             "node_id": str(_NODE_ID_1),
             "name": f"w4-updatable-{env.org_id.hex[:6]}",
-            "eval_type": "regex",
+            "check_type": "regex",
             "config_json": {"field": "output", "pattern": "v1"},
         },
         headers=env.headers,
     )
     assert create_resp.status_code == 201, create_resp.text
-    eval_id = create_resp.json()["id"]
+    check_id = create_resp.json()["id"]
 
     # Update 1: move node A -> B. Version bumps to 2; gate re-points to B.
     put1 = await client.put(
-        f"/api/v1/evals/{eval_id}",
+        f"/api/v1/checks/{check_id}",
         json={"node_id": str(_NODE_ID_2)},
         headers=env.headers,
     )
@@ -417,62 +417,62 @@ async def test_w4_rest_update_bumps_version_and_updates_gate(env: Chunk3bEnv, cl
     # Update 2: move back B -> A. Version bumps to 3; the ORIGINAL gate row is
     # updated in place (still exactly one live gate).
     put2 = await client.put(
-        f"/api/v1/evals/{eval_id}",
+        f"/api/v1/checks/{check_id}",
         json={"node_id": str(_NODE_ID_1)},
         headers=env.headers,
     )
     assert put2.status_code == 200, put2.text
     assert put2.json()["version"] == 3
 
-    from farna.db.models.eval import Eval
+    from farna.db.models.check import Check
     from farna.db.models.policy_gate import PolicyGate
 
     factory = async_sessionmaker(env.engine, expire_on_commit=False)
     async with factory() as session:
-        stub = (await session.execute(select(Eval).where(Eval.id == uuid.UUID(eval_id)))).scalar_one()
+        stub = (await session.execute(select(Check).where(Check.id == uuid.UUID(check_id)))).scalar_one()
         assert stub.version == 3
         assert stub.node_id == _NODE_ID_1
         assert stub.pre_version_raw is not None
 
-        gates = (await session.execute(select(PolicyGate).where(PolicyGate.eval_id == stub.id))).scalars().all()
+        gates = (await session.execute(select(PolicyGate).where(PolicyGate.check_id == stub.id))).scalars().all()
         assert len(gates) == 1, f"node swap must UPDATE the gate in place, found {len(gates)}"
         assert gates[0].node_id == _NODE_ID_1
         assert gates[0].action == "warn"
         assert gates[0].deleted_at is None
 
-    """Supporting (guardrail variant of criterion 1): POST /evals guardrail-typed persists Eval only."""
+    """Supporting (guardrail variant of criterion 1): POST /checks guardrail-typed persists Check only."""
     payload = {
         "pipeline_id": str(env.pipeline_id),
         "node_id": str(_NODE_ID_1),
         "name": f"w5-guardrail-{env.org_id.hex[:6]}",
-        "eval_type": "guardrail",
+        "check_type": "guardrail",
         "config_json": {"action": "block", "type": "regex"},
     }
-    resp = await client.post("/api/v1/evals", json=payload, headers=env.headers)
+    resp = await client.post("/api/v1/checks", json=payload, headers=env.headers)
     assert resp.status_code == 201, resp.text
     assert resp.json()["version"] == 1
 
-    await _assert_cutover_shape(env, f"w5-guardrail-{env.org_id.hex[:6]}", eval_type="guardrail", node_id=_NODE_ID_1, wants_gate=False)
+    await _assert_cutover_shape(env, f"w5-guardrail-{env.org_id.hex[:6]}", check_type="guardrail", node_id=_NODE_ID_1, wants_gate=False)
 
 
 async def test_w6_guardrail_update_still_has_no_gate(env: Chunk3bEnv, client: AsyncClient) -> None:
-    """Supporting (guardrail variant of criterion 4): PUT /evals/{id} on a guardrail keeps gate-free persistence."""
+    """Supporting (guardrail variant of criterion 4): PUT /checks/{id} on a guardrail keeps gate-free persistence."""
     create_resp = await client.post(
-        "/api/v1/evals",
+        "/api/v1/checks",
         json={
             "pipeline_id": str(env.pipeline_id),
             "node_id": str(_NODE_ID_1),
             "name": f"w6-guardrail-{env.org_id.hex[:6]}",
-            "eval_type": "guardrail",
+            "check_type": "guardrail",
             "config_json": {"action": "observe", "type": "regex"},
         },
         headers=env.headers,
     )
     assert create_resp.status_code == 201, create_resp.text
-    eval_id = create_resp.json()["id"]
+    check_id = create_resp.json()["id"]
 
     put = await client.put(
-        f"/api/v1/evals/{eval_id}",
+        f"/api/v1/checks/{check_id}",
         json={"config_json": {"action": "block", "type": "json_schema"}},
         headers=env.headers,
     )
@@ -481,7 +481,7 @@ async def test_w6_guardrail_update_still_has_no_gate(env: Chunk3bEnv, client: As
     await _assert_cutover_shape(
         env,
         f"w6-guardrail-{env.org_id.hex[:6]}",
-        eval_type="guardrail",
+        check_type="guardrail",
         node_id=_NODE_ID_1,
         wants_gate=False,
         wants_version=2,
@@ -489,65 +489,65 @@ async def test_w6_guardrail_update_still_has_no_gate(env: Chunk3bEnv, client: As
 
 
 # ---------------------------------------------------------------------------
-# Criterion 5 - W1 create: evaluate proves eval actually evaluates
+# Criterion 5 - W1 create: evaluate proves check actually evaluates
 # ---------------------------------------------------------------------------
-async def test_w1_create_eval_actually_evaluates(env: Chunk3bEnv, client: AsyncClient) -> None:
-    """Criterion 5 - create an eval via W1, then drive EvalEngine.evaluate
-    to prove the persisted config produces an EvalResult with the expected outcome."""
-    from farna.core.eval_engine import EvalEngine, EvalType
+async def test_w1_create_check_actually_evaluates(env: Chunk3bEnv, client: AsyncClient) -> None:
+    """Criterion 5 - create an check via W1, then drive CheckEngine.evaluate
+    to prove the persisted config produces an CheckResult with the expected outcome."""
+    from farna.core.check_engine import CheckEngine, CheckType
 
     name = f"c5-evaluate-{env.org_id.hex[:6]}"
     payload = {
         "pipeline_id": str(env.pipeline_id),
         "node_id": str(_NODE_ID_1),
         "name": name,
-        "eval_type": "regex",
+        "check_type": "regex",
         "config_json": {"field": "output", "pattern": "hello"},
     }
-    resp = await client.post("/api/v1/evals", json=payload, headers=env.headers)
+    resp = await client.post("/api/v1/checks", json=payload, headers=env.headers)
     assert resp.status_code == 201, resp.text
 
-    # Load the persisted eval row and build the engine DTO.
-    rows = await _load_eval_rows(env, name)
+    # Load the persisted check row and build the engine DTO.
+    rows = await _load_check_rows(env, name)
     assert len(rows) == 1
     row = rows[0]
 
     from farna.core.guardrails import to_engine_definition
 
     engine_def = to_engine_definition(row)
-    assert engine_def.eval_type == EvalType("regex")
+    assert engine_def.check_type == CheckType("regex")
     assert engine_def.config.get("pattern") == "hello"
 
     # Drive the real evaluation path against sample data.
-    engine = EvalEngine()
+    engine = CheckEngine()
     result = engine.evaluate({"output": "hello world"}, engine_def)
     # The regex pattern "hello" matches "hello world" -> pass outcome.
-    assert result.passed is True, f"expected eval to pass, got {result}"
+    assert result.passed is True, f"expected check to pass, got {result}"
 
 
 # ---------------------------------------------------------------------------
-# Criterion 6 - W2 from-run create: evaluate proves eval actually evaluates
+# Criterion 6 - W2 from-run create: evaluate proves check actually evaluates
 # ---------------------------------------------------------------------------
-async def test_w2_from_run_eval_actually_evaluates(env: Chunk3bEnv, client: AsyncClient) -> None:
-    """Criterion 6 - create an eval via W2 (from-run), then drive EvalEngine.evaluate
-    to prove the persisted config produces an EvalResult."""
-    from farna.core.eval_engine import EvalEngine
+async def test_w2_from_run_check_actually_evaluates(env: Chunk3bEnv, client: AsyncClient) -> None:
+    """Criterion 6 - create an check via W2 (from-run), then drive CheckEngine.evaluate
+    to prove the persisted config produces an CheckResult."""
+    from farna.core.check_engine import CheckEngine
 
     snapshot_id = await _seed_snapshot(env.engine, env.org_id, env.pipeline_id)
     run_id = await _seed_run(env.engine, env.org_id, env.pipeline_id, snapshot_id)
 
-    name = f"c6-from-run-eval-{env.org_id.hex[:6]}"
+    name = f"c6-from-run-check-{env.org_id.hex[:6]}"
     payload = {
         "run_id": str(run_id),
         "node_id": str(_NODE_ID_1),
         "name": name,
-        "eval_type": "regex",
+        "check_type": "regex",
     }
-    resp = await client.post("/api/v1/evals/from-run", json=payload, headers=env.headers)
+    resp = await client.post("/api/v1/checks/from-run", json=payload, headers=env.headers)
     assert resp.status_code == 201, resp.text
 
-    # Load the persisted eval row and build the engine DTO.
-    rows = await _load_eval_rows(env, name)
+    # Load the persisted check row and build the engine DTO.
+    rows = await _load_check_rows(env, name)
     assert len(rows) == 1
     row = rows[0]
 
@@ -556,7 +556,7 @@ async def test_w2_from_run_eval_actually_evaluates(env: Chunk3bEnv, client: Asyn
     engine_def = to_engine_definition(row)
 
     # Drive the real evaluation path against sample data.
-    engine = EvalEngine()
+    engine = CheckEngine()
     result = engine.evaluate({"output": "test output"}, engine_def)
     assert result is not None
     assert hasattr(result, "passed")

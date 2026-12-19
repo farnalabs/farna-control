@@ -29,7 +29,7 @@ from typing import Any
 
 import pytest
 
-from farna.core.eval_engine import EvalDefinition, EvalEngine, EvalType
+from farna.core.check_engine import CheckDefinition, CheckEngine, CheckType
 from farna.core.guardrails import GuardrailAction, run_interception_pass_async
 
 # The fixed marker the detectable canary matches. Deterministic and immutable —
@@ -53,14 +53,14 @@ _ITERATIONS = 100
 _SEAM_TIMEOUT_SECONDS = 30.0
 
 
-def _canary_definition(*, action: str, is_muted: bool = False) -> EvalDefinition:
+def _canary_definition(*, action: str, is_muted: bool = False) -> CheckDefinition:
     """A deterministic canary guardrail row (org-level, block/observe action)."""
-    return EvalDefinition(
+    return CheckDefinition(
         id=uuid.uuid4(),
         org_id=uuid.uuid4(),
         node_id=None,
         name="canary-detectable",
-        eval_type=EvalType.GUARDRAIL,
+        check_type=CheckType.GUARDRAIL,
         config={
             "action": action,
             "interception_point": "input",
@@ -82,7 +82,7 @@ async def _pass_once(action: str, payload: dict[str, Any]) -> bool:
     (``run_interception_pass_async``) which is what create_run calls.
     """
     outcome = await run_interception_pass_async(
-        EvalEngine(),
+        CheckEngine(),
         [_canary_definition(action=action)],
         payload,
         timeout_seconds=_SEAM_TIMEOUT_SECONDS,
@@ -97,7 +97,7 @@ async def _pass_once(action: str, payload: dict[str, Any]) -> bool:
 async def test_muted_guardrail_records_detection_without_blocking():
     """Muted guardrails retain finding evidence while suppressing interruption."""
     outcome = await run_interception_pass_async(
-        EvalEngine(),
+        CheckEngine(),
         [_canary_definition(action=GuardrailAction.BLOCK.value, is_muted=True)],
         {"body": f"leak {_CANARY_MARKER} here"},
         timeout_seconds=_SEAM_TIMEOUT_SECONDS,
@@ -124,12 +124,12 @@ async def test_detectable_canary_block_outcome_is_deterministic():
     """The block canary reports a TERMINAL block outcome through the seam."""
     payload = {"body": f"leak {_CANARY_MARKER} here"}
     outcome = await run_interception_pass_async(
-        EvalEngine(),
+        CheckEngine(),
         [_canary_definition(action=GuardrailAction.BLOCK.value)],
         payload,
     )
     assert outcome.blocked is True
-    assert "canary-detectable" in outcome.blocking_eval_name
+    assert "canary-detectable" in outcome.blocking_check_name
     assert _CANARY_MARKER not in outcome.block_message  # no raw payload in detail
 
 
