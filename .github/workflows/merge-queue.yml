@@ -1763,6 +1763,69 @@ jobs:
             echo "::warning::No Branch Fixer repair dispatched (conclusive=${ATTRIBUTION_CONCLUSIVE}, fingerprint_blocked=${BLOCKED}, reason=${UNKNOWN_REASON:-unchanged failure fingerprint}); the durable PR comments above remain the signal."
           fi
 
+      # FAR-3476: when the batch fails again after its bounded repair attempt
+      # (the triage sets halved=true on the repeat failure), request bounded
+      # targeted failure isolation. The dedicated workflow splits the
+      # unresolved batch with targeted failing tests only, parks broken /
+      # unresolved revisions, releases healthy sources for fresh recomposition
+      # and records the partition in the durable batch state. Advisory dispatch
+      # here: a dispatch failure leaves the durable triage signal in place.
+      - name: Request bounded failure isolation after repair did not succeed
+        id: isolation_request
+        if: >-
+          always()
+          && needs.build.result == 'success'
+          && needs.validate.result == 'failure'
+          && needs.build.outputs.revalidation_blocked != 'true'
+          && steps.triage_failure.outputs.halved == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TRAIN_BRANCH: ${{ needs.build.outputs.branch_ref }}
+          FINGERPRINT_INPUTS: ${{ needs.build.outputs.inputs_fingerprint }}
+          BATCH_ID: ${{ env.MERGE_BATCH_ID }}
+          MAX_SPLIT_RUNS: ${{ vars.ISOLATION_MAX_SPLIT_RUNS || '8' }}
+          SOURCE_RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          FILES=$(python3 -c 'import glob, json, os
+          files = set()
+          for path in glob.glob("/tmp/train-evidence/**/*.json", recursive=True):
+              try:
+                  payload = json.load(open(path, encoding="utf-8"))
+              except Exception:
+                  continue
+              if not isinstance(payload, dict) or "tests" not in payload:
+                  continue
+              for entry in payload.get("tests") or []:
+                  if isinstance(entry, dict) and entry.get("outcome") in ("failed", "error") and entry.get("file"):
+                      files.add(str(entry["file"]))
+          cap = int(os.environ.get("MAX_TESTS", "20") or "20")
+          print("\n".join(sorted(files)[:max(1, min(cap, 50))]))')
+          if [ -z "$FILES" ]; then
+            echo "::warning::No failing test files in the sanitized evidence - bounded failure isolation not requested."
+            exit 0
+          fi
+          BASE_SHA=$(jq -r '.base_sha // ""' /tmp/train_state.json 2>/dev/null || echo "")
+          BATCH_HEAD=$(git ls-remote origin "refs/heads/$TRAIN_BRANCH" 2>/dev/null | awk '{print $1}' | head -1 || true)
+          if [ -z "$BASE_SHA" ] || [ -z "$BATCH_HEAD" ] || [ -z "$FINGERPRINT_INPUTS" ]; then
+            echo "::warning::Could not resolve the failed batch base/head/fingerprint for isolation (base=${BASE_SHA:-missing}, head=${BATCH_HEAD:-missing}, fingerprint=${FINGERPRINT_INPUTS:-missing}); bounded failure isolation not requested."
+            exit 0
+          fi
+          echo "Requesting bounded failure isolation for batch ${BATCH_ID} (base ${BASE_SHA}, head ${BATCH_HEAD}, $(printf '%s\n' "$FILES" | wc -l | xargs) failing test file(s))."
+          if gh workflow run batch-isolation.yml --ref main \
+              -f batch_id="$BATCH_ID" \
+              -f branch_ref="$TRAIN_BRANCH" \
+              -f base_sha="$BASE_SHA" \
+              -f batch_head="$BATCH_HEAD" \
+              -f composition_fingerprint="$FINGERPRINT_INPUTS" \
+              -f failing_tests="$FILES" \
+              -f max_split_runs="$MAX_SPLIT_RUNS"; then
+            echo "Requested bounded failure isolation (source run: ${SOURCE_RUN_URL})."
+          else
+            echo "::warning::Could not dispatch batch-isolation.yml; the durable PR triage comments remain the signal."
+          fi
+
       - name: Request bounded diagnostic reproduction of failing tests
         # Advisory, fire-and-forget: a separate read-only workflow reproduces
         # ONLY the failing test subset against base and candidate. It never

@@ -107,9 +107,10 @@ BATCH_PR_AUTHOR_LOGIN = "github-actions[bot]"
 BATCH_ACTIVE = "active"
 BATCH_UNCERTAIN = "uncertain"
 BATCH_PARKED = "parked"
+BATCH_PARTITIONED = "partitioned"
 BATCH_LANDED = "landed"
 BATCH_ABORTED = "aborted"
-BATCH_STATUSES = frozenset({BATCH_ACTIVE, BATCH_UNCERTAIN, BATCH_PARKED, BATCH_LANDED, BATCH_ABORTED})
+BATCH_STATUSES = frozenset({BATCH_ACTIVE, BATCH_UNCERTAIN, BATCH_PARKED, BATCH_PARTITIONED, BATCH_LANDED, BATCH_ABORTED})
 UNRESOLVED_BATCH_STATUSES = frozenset({BATCH_ACTIVE, BATCH_UNCERTAIN, BATCH_PARKED})
 
 SOURCE_RESERVED = "reserved"
@@ -156,7 +157,27 @@ BATCH_KEYS = frozenset(
 #: Additive optional batch fields (FAR-3472). A manifest written before the
 #: authority-transfer/late-event schema existed validates without them and they
 #: are materialised when their transitions run.
-BATCH_OPTIONAL_KEYS = frozenset({"authority_transfer", "late_events", "repair_proof", "reviewer_decision", "repair_validation"})
+BATCH_OPTIONAL_KEYS = frozenset({"authority_transfer", "late_events", "repair_proof", "reviewer_decision", "repair_validation", "isolation"})
+ISOLATION_ATTEMPT_OUTCOMES = frozenset({"passed", "failed", "indeterminate"})
+ISOLATION_CLASSIFICATIONS = frozenset({"isolated_broken", "interaction", "budget_exhausted", "inconclusive"})
+ISOLATION_MEMBER_OUTCOMES = frozenset({"broken", "healthy", "interaction", "unresolved"})
+ISOLATION_PARKED_OUTCOMES = frozenset({"broken", "interaction", "unresolved"})
+ISOLATION_KEYS = frozenset(
+    {
+        "session_id",
+        "base_sha",
+        "batch_head",
+        "composition_fingerprint",
+        "failing_files",
+        "attempts",
+        "classification",
+        "member_outcomes",
+        "reason",
+    }
+)
+ISOLATION_ATTEMPT_KEYS = frozenset({"attempt_key", "subset", "outcome", "tests", "detail"})
+MAX_ISOLATION_FILES = 64
+MAX_ISOLATION_ATTEMPTS = 256
 REPAIR_PROOF_KEYS = frozenset(
     {
         "batch_id",
@@ -603,6 +624,118 @@ def _validate_repair_validation(value: object, field: str) -> dict[str, Any]:
     }
 
 
+def _validate_isolation_attempt(value: object, field: str) -> dict[str, Any]:
+    attempt = _require_dict(value, field)
+    _require_exact_keys(attempt, ISOLATION_ATTEMPT_KEYS, field)
+    attempt_key = _require_str(attempt["attempt_key"], f"{field}.attempt_key", max_length=MAX_ATTEMPT_KEY_LENGTH)
+    subset_raw = attempt["subset"]
+    if not isinstance(subset_raw, list) or not subset_raw or len(subset_raw) > MAX_SOURCES:
+        raise ManifestInvalidError(f"{field}.subset must list 1..{MAX_SOURCES} PR numbers")
+    subset = [_validate_pr_number(item, f"{field}.subset[{index}]") for index, item in enumerate(subset_raw)]
+    if len(set(subset)) != len(subset):
+        raise ManifestInvalidError(f"{field}.subset contains duplicate PR numbers")
+    outcome = attempt["outcome"]
+    if not isinstance(outcome, str) or outcome not in ISOLATION_ATTEMPT_OUTCOMES:
+        raise ManifestInvalidError(f"{field}.outcome is not a recognised isolation outcome: {outcome!r}")
+    tests_raw = attempt["tests"]
+    if not isinstance(tests_raw, list) or len(tests_raw) > MAX_ISOLATION_FILES or any(not isinstance(name, str) or not name for name in tests_raw):
+        raise ManifestInvalidError(f"{field}.tests must be a bounded list of targeted test names")
+    detail = _require_str(attempt["detail"], f"{field}.detail", max_length=MAX_REASON_LENGTH, allow_empty=True)
+    return {"attempt_key": attempt_key, "subset": subset, "outcome": outcome, "tests": list(tests_raw), "detail": detail}
+
+
+def _validate_isolation(
+    value: object,
+    field: str,
+    *,
+    base_sha: str,
+    batch_head: str | None,
+    sources: Sequence[Mapping[str, Any]],
+    status: str,
+    source_states: set[str],
+) -> dict[str, Any]:
+    isolation = _require_dict(value, field)
+    _require_exact_keys(isolation, ISOLATION_KEYS, field)
+    session_id = _require_str(isolation["session_id"], f"{field}.session_id", max_length=MAX_BATCH_ID_LENGTH)
+    if not _BATCH_ID_RE.match(session_id):
+        raise ManifestInvalidError(f"{field}.session_id must match {_BATCH_ID_RE.pattern}")
+    recorded_base = _require_sha(isolation["base_sha"], f"{field}.base_sha")
+    if recorded_base != base_sha:
+        raise ManifestInvalidError(f"{field}.base_sha must match the recorded batch base_sha")
+    recorded_head = _require_sha(isolation["batch_head"], f"{field}.batch_head")
+    if batch_head is None or recorded_head != batch_head:
+        raise ManifestInvalidError(f"{field}.batch_head must bind the exact recorded batch_head")
+    composition = isolation["composition_fingerprint"]
+    if not isinstance(composition, str) or not re.fullmatch(r"[0-9a-f]{64}", composition):
+        raise ManifestInvalidError(f"{field}.composition_fingerprint must be a 64-character SHA-256 fingerprint")
+    files_raw = isolation["failing_files"]
+    if not isinstance(files_raw, list) or not files_raw or len(files_raw) > MAX_ISOLATION_FILES:
+        raise ManifestInvalidError(f"{field}.failing_files must list 1..{MAX_ISOLATION_FILES} failing test files")
+    files: list[str] = []
+    for index, name in enumerate(files_raw):
+        text = _require_str(name, f"{field}.failing_files[{index}]", max_length=MAX_EVENT_FIELD_LENGTH)
+        if text.startswith("/") or ".." in text.replace("\\", "/").split("/"):
+            raise ManifestInvalidError(f"{field}.failing_files[{index}] is not repo-relative")
+        files.append(text)
+    if len(set(files)) != len(files):
+        raise ManifestInvalidError(f"{field}.failing_files contains duplicate entries")
+    attempts_raw = isolation["attempts"]
+    if not isinstance(attempts_raw, list) or len(attempts_raw) > MAX_ISOLATION_ATTEMPTS:
+        raise ManifestInvalidError(f"{field}.attempts must be a list of at most {MAX_ISOLATION_ATTEMPTS} split attempts")
+    attempts = [_validate_isolation_attempt(item, f"{field}.attempts[{index}]") for index, item in enumerate(attempts_raw)]
+    attempt_keys = [attempt["attempt_key"] for attempt in attempts]
+    if len(set(attempt_keys)) != len(attempt_keys):
+        raise ManifestInvalidError(f"{field}.attempts contains duplicate attempt keys")
+    classification = isolation["classification"]
+    if not isinstance(classification, str) or classification not in ISOLATION_CLASSIFICATIONS:
+        raise ManifestInvalidError(f"{field}.classification is not a recognised isolation classification: {classification!r}")
+    outcomes_raw = _require_dict(isolation["member_outcomes"], f"{field}.member_outcomes")
+    expected_keys = {str(source["number"]) for source in sources}
+    if set(outcomes_raw.keys()) != expected_keys:
+        raise ManifestInvalidError(f"{field}.member_outcomes must cover exactly the batch source PRs {sorted(int(key) for key in expected_keys)}")
+    member_outcomes: dict[str, str] = {}
+    for key, raw_outcome in outcomes_raw.items():
+        if not isinstance(key, str) or not key.isdigit():
+            raise ManifestInvalidError(f"{field}.member_outcomes key {key!r} is not a PR number string")
+        if not isinstance(raw_outcome, str) or raw_outcome not in ISOLATION_MEMBER_OUTCOMES:
+            raise ManifestInvalidError(f"{field}.member_outcomes[{key!r}] is not a recognised member outcome: {raw_outcome!r}")
+        member_outcomes[key] = raw_outcome
+    reason = _require_str(isolation["reason"], f"{field}.reason", max_length=MAX_REASON_LENGTH)
+    healthy_members = [key for key, outcome in member_outcomes.items() if outcome == "healthy"]
+    parked_members = [key for key, outcome in member_outcomes.items() if outcome in ISOLATION_PARKED_OUTCOMES]
+    if status == BATCH_PARTITIONED:
+        if not healthy_members or not parked_members:
+            raise ManifestInvalidError(f"{field}: a partitioned batch must have both healthy released and parked members")
+        if source_states != {SOURCE_RELEASED, SOURCE_PARKED}:
+            raise ManifestInvalidError(f"{field}: a partitioned batch must hold released and parked source states")
+    elif status == BATCH_PARKED:
+        if healthy_members or not parked_members:
+            raise ManifestInvalidError(f"{field}: a parked batch cannot release healthy members")
+        if source_states != {SOURCE_PARKED}:
+            raise ManifestInvalidError(f"{field}: a parked batch must have every source parked")
+    elif status == BATCH_ABORTED:
+        pass
+    else:
+        raise ManifestInvalidError(f"{field}: isolation may only be recorded on a parked, partitioned or aborted batch")
+    if batch_head is not None:
+        for source in sources:
+            outcome = member_outcomes[str(source["number"])]
+            expected_state = SOURCE_RELEASED if outcome == "healthy" else SOURCE_PARKED
+            if status in {BATCH_PARTITIONED, BATCH_PARKED} and source["state"] != expected_state:
+                raise ManifestInvalidError(f"{field}.member_outcomes[{source['number']}] conflicts with source state {source['state']!r}")
+    return {
+        "session_id": session_id,
+        "base_sha": recorded_base,
+        "batch_head": recorded_head,
+        "composition_fingerprint": composition,
+        "failing_files": files,
+        "attempts": attempts,
+        "classification": classification,
+        "member_outcomes": member_outcomes,
+        "reason": reason,
+    }
+
+
 def _validate_batch(batch_id_key: str, input_value: object) -> dict[str, Any]:
     field = f"batches[{batch_id_key!r}]"
     batch = _require_dict(input_value, field)
@@ -712,6 +845,11 @@ def _validate_batch(batch_id_key: str, input_value: object) -> dict[str, Any]:
             raise ManifestInvalidError(f"{field}: an aborted batch must not carry a landing_commit")
         if source_states != {SOURCE_RELEASED}:
             raise ManifestInvalidError(f"{field}: an aborted batch must have every source released")
+    elif status == BATCH_PARTITIONED:
+        if landing_commit is not None:
+            raise ManifestInvalidError(f"{field}: a partitioned batch must not carry a landing_commit")
+        if source_states != {SOURCE_RELEASED, SOURCE_PARKED}:
+            raise ManifestInvalidError(f"{field}: a partitioned batch must hold both parked and released source states")
     else:
         if landing_commit is not None:
             raise ManifestInvalidError(f"{field}: an unresolved batch must not carry a landing_commit")
@@ -721,6 +859,24 @@ def _validate_batch(batch_id_key: str, input_value: object) -> dict[str, Any]:
             raise ManifestInvalidError(f"{field}: a parked batch must have every source parked")
         if status == BATCH_ACTIVE and SOURCE_PARKED in source_states:
             raise ManifestInvalidError(f"{field}: an active batch cannot hold parked sources")
+    isolation_raw = batch.get("isolation")
+    isolation = (
+        None
+        if isolation_raw is None
+        else _validate_isolation(
+            isolation_raw,
+            f"{field}.isolation",
+            base_sha=base_sha,
+            batch_head=batch_head,
+            sources=sources,
+            status=status,
+            source_states=source_states,
+        )
+    )
+    if status == BATCH_PARTITIONED and isolation is None:
+        raise ManifestInvalidError(f"{field}: a partitioned batch requires a recorded isolation result")
+    if status in {BATCH_ACTIVE, BATCH_UNCERTAIN, BATCH_LANDED} and isolation is not None:
+        raise ManifestInvalidError(f"{field}: isolation cannot be recorded on a batch in status {status!r}")
     return {
         "batch_id": batch_id,
         "status": status,
@@ -737,6 +893,7 @@ def _validate_batch(batch_id_key: str, input_value: object) -> dict[str, Any]:
         "repair_proof": repair_proof,
         "reviewer_decision": reviewer_decision,
         "repair_validation": repair_validation,
+        "isolation": isolation,
     }
 
 
@@ -755,6 +912,22 @@ def _validate_artefact(key: str, input_value: object) -> tuple[dict[str, Any], s
         raise ManifestInvalidError(f"{field}.status is not a recognised artefact status: {status!r}")
     reason = _require_str(artefact["reason"], f"{field}.reason", max_length=MAX_REASON_LENGTH, allow_empty=True)
     return {"number": number, "head_sha": head_sha, "batch_id": batch_id, "status": status, "reason": reason}, str(number)
+
+
+def _holds_source_reservation(batch: Mapping[str, Any]) -> bool:
+    """True when a batch still holds PR-number reservations for its sources.
+
+    Active/uncertain batches and a generic parked batch hold reservations until
+    a confirmed abort. A batch parked by failure isolation instead parks only
+    the exact unresolved revisions: its source PR numbers are not locked, so a
+    newer head SHA on the same PR is new work while the parked revision remains
+    excluded by ``parked_revision_reason``.
+    """
+    if batch["status"] in {BATCH_ACTIVE, BATCH_UNCERTAIN}:
+        return True
+    if batch["status"] == BATCH_PARKED:
+        return batch.get("isolation") is None
+    return False
 
 
 def validate_manifest(manifest: object) -> dict[str, Any]:
@@ -784,24 +957,29 @@ def validate_manifest(manifest: object) -> dict[str, Any]:
         artefact, canonical_key = _validate_artefact(key, artefact_value)
         artefacts[canonical_key] = artefact
 
-    # Cross-batch invariants: a revision may only exist in one batch ever; an
-    # unresolved batch owns its source PR numbers exclusively; artefact PRs are
-    # never source PRs; landed revisions can never be re-reserved.
-    seen_heads: dict[str, str] = {}
+    # Cross-batch invariants: an unreleased source revision may exist in only
+    # one batch; a released revision (partitioned healthy source or confirmed
+    # abort) may be freshly reserved in a new batch; an unresolved batch owns
+    # its source PR numbers exclusively; artefact PRs are never source PRs;
+    # landed revisions can never be re-reserved.
+    seen_heads: dict[str, list[tuple[str, str]]] = {}
     unresolved_owner: dict[int, str] = {}
     source_numbers: set[int] = set()
     for batch_id, batch in batches.items():
         for source in batch["sources"]:
             head_sha = source["head_sha"]
-            if head_sha in seen_heads:
-                raise ManifestInvalidError(f"source revision {head_sha} appears in both batch {seen_heads[head_sha]!r} and {batch_id!r}")
-            seen_heads[head_sha] = batch_id
+            seen_heads.setdefault(head_sha, []).append((batch_id, source["state"]))
             source_numbers.add(source["number"])
-            if batch["status"] in UNRESOLVED_BATCH_STATUSES:
+            if _holds_source_reservation(batch):
                 owner = unresolved_owner.get(source["number"])
                 if owner is not None:
                     raise ManifestInvalidError(f"PR #{source['number']} is reserved by two unresolved batches ({owner!r}, {batch_id!r})")
                 unresolved_owner[source["number"]] = batch_id
+    for head_sha, occurrences in seen_heads.items():
+        blocking = [batch_id for batch_id, state in occurrences if state != SOURCE_RELEASED]
+        if len(blocking) > 1:
+            owners = ", ".join(repr(batch_id) for batch_id in blocking)
+            raise ManifestInvalidError(f"source revision {head_sha} appears in more than one batch as an active/parked/landed revision ({owners})")
     for key, artefact in artefacts.items():
         batch_id = artefact["batch_id"]
         if batch_id is not None and batch_id not in batches:
@@ -1055,16 +1233,20 @@ def _reserve_impl(working: dict[str, Any], batch_id: str, base_sha: str, sources
         raise BatchStateError(f"batch {batch_id!r} already exists with a different composition; refusing a second reservation")
 
     landed_revisions: dict[str, str] = {}
+    parked_revisions: dict[str, str] = {}
     unresolved_numbers: dict[int, str] = {}
     unresolved_revisions: dict[str, str] = {}
     for other_id, other in working["batches"].items():
         if other["status"] == BATCH_LANDED:
             for source in other["sources"]:
                 landed_revisions[source["head_sha"]] = other_id
-        if other["status"] in UNRESOLVED_BATCH_STATUSES:
+        if _holds_source_reservation(other):
             for source in other["sources"]:
                 unresolved_numbers[source["number"]] = other_id
                 unresolved_revisions[source["head_sha"]] = other_id
+        for source in other["sources"]:
+            if source["state"] == SOURCE_PARKED:
+                parked_revisions[source["head_sha"]] = other_id
 
     artefact_numbers = {int(number) for number in working["artefacts"]}
     artefact_heads = {entry["head_sha"] for entry in working["artefacts"].values() if entry["head_sha"] is not None}
@@ -1074,6 +1256,8 @@ def _reserve_impl(working: dict[str, Any], batch_id: str, base_sha: str, sources
         head_sha = source["head_sha"]
         if head_sha in landed_revisions:
             raise BatchStateError(f"source revision {head_sha} already landed in batch {landed_revisions[head_sha]!r}; a landed revision is never re-admitted")
+        if head_sha in parked_revisions:
+            raise BatchStateError(f"source revision {head_sha} is parked in batch {parked_revisions[head_sha]!r}; an unresolved parked revision is never re-admitted unchanged")
         if number in unresolved_numbers:
             raise BatchStateError(f"PR #{number} is already reserved by batch {unresolved_numbers[number]!r}; refusing double admission")
         if head_sha in unresolved_revisions:
@@ -1097,6 +1281,7 @@ def _reserve_impl(working: dict[str, Any], batch_id: str, base_sha: str, sources
         "repair_proof": None,
         "reviewer_decision": None,
         "repair_validation": None,
+        "isolation": None,
     }
     working["batches"][batch_id] = batch
     return {"changed": True, "batch_id": batch_id, "reserved_count": len(sources), "status": BATCH_ACTIVE}
@@ -1585,6 +1770,8 @@ def _record_landing_impl(working: dict[str, Any], batch_id: str, landing_commit:
         raise BatchStateError(f"cannot land batch {batch_id!r}: it is aborted and its reservations were released")
     if batch["status"] == BATCH_PARKED:
         raise BatchStateError(f"cannot land batch {batch_id!r}: it is parked (confirm an abort to release it)")
+    if batch["status"] == BATCH_PARTITIONED:
+        raise BatchStateError(f"cannot land batch {batch_id!r}: it was partitioned by failure isolation and its healthy sources must be freshly re-composed and validated")
     batch_head = batch["batch_head"]
     if batch_head is None:
         raise BatchStateError(f"cannot land batch {batch_id!r}: no combined batch head was recorded")
@@ -1620,8 +1807,8 @@ def _mark_parked_impl(working: dict[str, Any], batch_id: str, reason: str) -> di
     reason = _require_str(reason, "reason", max_length=MAX_REASON_LENGTH)
     if batch["status"] == BATCH_PARKED:
         return {"changed": False, "batch_id": batch_id, "status": BATCH_PARKED, "reason": batch["reason"]}
-    if batch["status"] in {BATCH_LANDED, BATCH_ABORTED}:
-        raise BatchStateError(f"cannot park batch {batch_id!r} in terminal status {batch['status']!r}")
+    if batch["status"] in {BATCH_LANDED, BATCH_ABORTED, BATCH_PARTITIONED}:
+        raise BatchStateError(f"cannot park batch {batch_id!r} in status {batch['status']!r}")
     batch["status"] = BATCH_PARKED
     batch["reason"] = reason
     for source in batch["sources"]:
@@ -1632,6 +1819,94 @@ def _mark_parked_impl(working: dict[str, Any], batch_id: str, reason: str) -> di
 def mark_parked(state: dict[str, Any], batch_id: str, *, reason: str) -> dict[str, Any]:
     """Park a batch, holding its reservations until a confirmed abort."""
     return _apply_transition(state, lambda working: _mark_parked_impl(working, batch_id, reason))
+
+
+def _record_batch_isolation_impl(working: dict[str, Any], batch_id: str, isolation: Mapping[str, Any]) -> dict[str, Any]:
+    batch = _get_batch(working, batch_id)
+    if batch["status"] in {BATCH_PARKED, BATCH_PARTITIONED}:
+        validated = _validate_isolation(
+            isolation,
+            "isolation",
+            base_sha=batch["base_sha"],
+            batch_head=batch["batch_head"],
+            sources=batch["sources"],
+            status=batch["status"],
+            source_states={source["state"] for source in batch["sources"]},
+        )
+        if batch.get("isolation") == validated:
+            return {
+                "changed": False,
+                "batch_id": batch_id,
+                "status": batch["status"],
+                "partitioned": batch["status"] == BATCH_PARTITIONED,
+                "parked_count": sum(1 for outcome in validated["member_outcomes"].values() if outcome != "healthy"),
+                "released_count": sum(1 for outcome in validated["member_outcomes"].values() if outcome == "healthy"),
+            }
+        raise BatchStateError(f"batch {batch_id!r} already carries a different isolation result; refusing to rewrite it")
+    if batch["status"] != BATCH_ACTIVE:
+        raise BatchStateError(f"cannot record failure isolation for batch {batch_id!r} in status {batch['status']!r}")
+    if batch.get("authority_transfer") is not None:
+        raise BatchStateError(f"cannot isolate batch {batch_id!r}: authority has already transferred to the batch")
+    if batch["batch_head"] is None:
+        raise BatchStateError(f"cannot isolate batch {batch_id!r}: no recorded combined batch head")
+    normalised = copy.deepcopy(dict(isolation))
+    outcomes_raw = normalised.get("member_outcomes")
+    if isinstance(outcomes_raw, dict):
+        normalised_outcomes: dict[str, Any] = {}
+        for key, value in outcomes_raw.items():
+            normalised_key = str(key) if isinstance(key, int) and not isinstance(key, bool) else key
+            normalised_outcomes[normalised_key] = value
+        normalised["member_outcomes"] = normalised_outcomes
+    outcomes = normalised.get("member_outcomes")
+    if not isinstance(outcomes, dict):
+        raise ManifestInvalidError("isolation.member_outcomes must be a JSON object")
+    expected_numbers = {source["number"] for source in batch["sources"]}
+    actual_keys = set(outcomes.keys())
+    if not all(isinstance(key, str) and key.isdigit() for key in actual_keys) or {int(key) for key in actual_keys} != expected_numbers:
+        raise ManifestInvalidError(f"isolation.member_outcomes must cover exactly the batch source PRs {sorted(expected_numbers)}")
+    # Set the source states that the status validator will require.
+    any_healthy = any(value == "healthy" for value in outcomes.values())
+    for source in batch["sources"]:
+        outcome = outcomes[str(source["number"])]
+        source["state"] = SOURCE_RELEASED if outcome == "healthy" else SOURCE_PARKED
+    status = BATCH_PARTITIONED if any_healthy else BATCH_PARKED
+    validated = _validate_isolation(
+        normalised,
+        "isolation",
+        base_sha=batch["base_sha"],
+        batch_head=batch["batch_head"],
+        sources=batch["sources"],
+        status=status,
+        source_states={source["state"] for source in batch["sources"]},
+    )
+    batch["status"] = status
+    batch["reason"] = validated["reason"]
+    batch["isolation"] = validated
+    for artefact in working["artefacts"].values():
+        if artefact["batch_id"] == batch_id and artefact["status"] == ARTEFACT_ACTIVE:
+            artefact["status"] = ARTEFACT_ABANDONED
+            if not artefact["reason"]:
+                artefact["reason"] = f"batch {batch_id} {status} after failure isolation: {validated['reason']}"[:MAX_REASON_LENGTH]
+    return {
+        "changed": True,
+        "batch_id": batch_id,
+        "status": status,
+        "partitioned": status == BATCH_PARTITIONED,
+        "parked_count": sum(1 for outcome in validated["member_outcomes"].values() if outcome != "healthy"),
+        "released_count": sum(1 for outcome in validated["member_outcomes"].values() if outcome == "healthy"),
+    }
+
+
+def record_batch_isolation(state: dict[str, Any], batch_id: str, *, isolation: Mapping[str, Any]) -> dict[str, Any]:
+    """Apply a concluded isolation: park broken/unresolved revisions, release healthy ones.
+
+    Broken, interaction and unresolved revisions become ``parked`` (excluded
+    from re-admission at the same revision); healthy revisions become
+    ``released`` and are eligible for a freshly composed and fully validated
+    batch. An all-parked conclusion produces a parked batch; any healthy
+    release produces a partitioned batch. The original batch can never land.
+    """
+    return _apply_transition(state, lambda working: _record_batch_isolation_impl(working, batch_id, isolation))
 
 
 def _abort_batch_impl(working: dict[str, Any], batch_id: str, confirmed: bool, reason: str) -> dict[str, Any]:
@@ -1734,6 +2009,7 @@ def _reconcile_impl(
     uncertain: list[str] = []
     active: list[str] = []
     parked: list[str] = []
+    partitioned: list[str] = []
     aborted: list[str] = []
     for batch_id in sorted(working["batches"]):
         batch = working["batches"][batch_id]
@@ -1743,6 +2019,9 @@ def _reconcile_impl(
             continue
         if status == BATCH_ABORTED:
             aborted.append(batch_id)
+            continue
+        if status == BATCH_PARTITIONED:
+            partitioned.append(batch_id)
             continue
         observed_landing: str | None = None
         observed_candidate: str | None = None
@@ -1782,6 +2061,7 @@ def _reconcile_impl(
         "uncertain": uncertain,
         "active": active,
         "parked": parked,
+        "partitioned": partitioned,
         "aborted": aborted,
     }
 
@@ -1853,13 +2133,35 @@ def reserved_source_reason(manifest: Mapping[str, Any], *, number: int | None = 
     if head_sha is not None:
         _require_sha(head_sha, "head_sha")
     for batch_id, batch in manifest["batches"].items():
-        if batch["status"] not in UNRESOLVED_BATCH_STATUSES:
+        if not _holds_source_reservation(batch):
             continue
         for source in batch["sources"]:
             if number is not None and source["number"] == number:
                 return f"PR #{number} is reserved by batch {batch_id!r} ({batch['status']})"
             if head_sha is not None and source["head_sha"] == head_sha:
                 return f"revision {head_sha} is reserved by batch {batch_id!r} ({batch['status']})"
+    return None
+
+
+def parked_revision_reason(manifest: Mapping[str, Any], *, number: int | None = None, head_sha: str | None = None) -> str | None:
+    """Return why this revision is parked by failure isolation, or None.
+
+    A parked revision is never re-admitted unchanged. A newer head SHA on the
+    same source PR is new work: when ``head_sha`` is supplied only the exact
+    revision matches. When the revision is unknown (no ``head_sha`` supplied)
+    the source PR number fails closed.
+    """
+    validate_manifest(dict(manifest))
+    if head_sha is not None:
+        _require_sha(head_sha, "head_sha")
+    for batch_id, batch in manifest["batches"].items():
+        for source in batch["sources"]:
+            if source["state"] != SOURCE_PARKED:
+                continue
+            if head_sha is not None and source["head_sha"] == head_sha:
+                return f"revision {head_sha} is parked by batch {batch_id!r}; only a new revision is eligible for re-admission"
+            if head_sha is None and number is not None and source["number"] == number:
+                return f"PR #{number} carries a parked revision in batch {batch_id!r}; a new head SHA is required for re-admission"
     return None
 
 
@@ -1893,7 +2195,10 @@ def exclusion_reason(
     landed = landed_revision_reason(state, number=number, head_sha=head_sha or None)
     if landed is not None:
         return landed
-    return reserved_source_reason(state, number=number, head_sha=head_sha or None)
+    reserved = reserved_source_reason(state, number=number, head_sha=head_sha or None)
+    if reserved is not None:
+        return reserved
+    return parked_revision_reason(state, number=number, head_sha=head_sha or None)
 
 
 # ---------------------------------------------------------------------------
@@ -2634,6 +2939,19 @@ def _cmd_abort(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_record_isolation(args: argparse.Namespace) -> int:
+    isolation = parse_bounded_json(args.isolation, label="isolation result")
+    if not isinstance(isolation, dict):
+        raise ManifestInvalidError("isolation result must be a JSON object")
+    result = _run_simple_transition(
+        args,
+        lambda manifest: record_batch_isolation(manifest, args.batch_id, isolation=isolation),
+        message=f"batch_state: record failure isolation for {args.batch_id}",
+    )
+    print(f"batch_state: isolation batch={args.batch_id} status={result.get('status')} parked={result.get('parked_count', 0)} released={result.get('released_count', 0)} changed={bool(result.get('changed'))}")
+    return 0
+
+
 def _add_state_args(parser: argparse.ArgumentParser, *, require_git: bool = True) -> None:
     parser.add_argument("--state", required=True, help="local durable state file path")
     parser.add_argument("--ref-file", required=True, help="sidecar file holding the observed state-branch ref SHA")
@@ -2702,6 +3020,12 @@ def build_parser() -> argparse.ArgumentParser:
     abort_parser.add_argument("--reason", required=True)
     abort_parser.add_argument("--confirmed", action="store_true")
     abort_parser.set_defaults(func=_cmd_abort)
+
+    isolation_parser = sub.add_parser("record-isolation", help="Record a failure-isolation outcome: park broken/unresolved revisions, release healthy ones")
+    _add_state_args(isolation_parser)
+    isolation_parser.add_argument("--batch-id", required=True)
+    isolation_parser.add_argument("--isolation", required=True, help="concluded isolation result JSON file")
+    isolation_parser.set_defaults(func=_cmd_record_isolation)
     return parser
 
 
