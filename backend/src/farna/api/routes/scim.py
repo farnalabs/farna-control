@@ -44,7 +44,7 @@ from farna.api.constants import MSG_RESOURCE_ALREADY_EXISTS
 from farna.api.db_error_handling import raise_session_contract_error
 from farna.api.dependencies import get_db_session
 from farna.api.routes.admin import _raise_bg_pgcode
-from farna.api.scim.errors import SCIM_TYPE_INVALID_FILTER, ScimJSONResponse, scim_error_body
+from farna.api.scim.errors import SCIM_TYPE_INVALID_FILTER, SCIM_TYPE_NO_TARGET, ScimJSONResponse, scim_error_body
 from farna.api.scim.filter import (
     ScimFilterError,
     parse_group_filter,
@@ -64,7 +64,7 @@ from farna.core.audit_coverage import (
     bind_audit_resource,
 )
 from farna.core.principals import KIND_MACHINE, is_service_account
-from farna.core.runtime_config.key_bridge import get_public_url
+from farna.core.runtime_config.key_bridge import get_public_url, public_url_is_configured
 from farna.db.crud.account import get_account_by_email, get_account_by_id
 from farna.db.crud.last_admin_guard import (
     LastAdminLockoutError,
@@ -102,6 +102,11 @@ from farna.scim.schema import (
     EXTERNAL_ID_MAX_LENGTH,
     GROUP_SCHEMA,
     LIST_RESPONSE_SCHEMA_URN,
+    RESOURCE_TYPE_SCHEMA_URN,
+    RESOURCE_TYPES_ENDPOINT,
+    SCHEMAS,
+    SCIM_PATH_PREFIX,
+    SERVICE_PROVIDER_CONFIG_ENDPOINT,
     SERVICE_PROVIDER_CONFIG_SCHEMA_URN,
     USER_SCHEMA,
     ScimSchema,
@@ -139,6 +144,8 @@ _SCIM_CLIENT_KIND = "scim"
 _SCIM_MACHINE_ACCOUNT_ID = uuid.UUID(int=0)
 #: FAR-3232: recorded on a refused event so the trail says WHY it was refused.
 _REASON_BREAK_GLASS_PROTECTED = "break_glass_protected"
+#: Human-consumable SCIM help documentation advertised by ServiceProviderConfig.
+_SCIM_DOCUMENTATION_URI = "https://farna.dev/docs/scim-provisioning"
 
 
 # Every SCIM route renders success and failure as ``application/scim+json``;
@@ -147,7 +154,7 @@ _REASON_BREAK_GLASS_PROTECTED = "break_glass_protected"
 # the handler or any dependency (auth, plan gate, request validation) becomes
 # the one SCIM error document.
 router = APIRouter(
-    prefix="/scim/v2",
+    prefix=SCIM_PATH_PREFIX,
     tags=["scim"],
     default_response_class=ScimJSONResponse,
 )
@@ -590,14 +597,93 @@ class ScimListResponse(BaseModel):
     Resources: list[dict[str, object]]
 
 
+# ── Discovery helpers ────────────────────────────────────────────────
+
+
+def _discovery_base_url(settings: Settings) -> str:
+    """Return the public base URL for discovery locations (may be empty).
+
+    Discovery must stay reachable even when ``FARNA_CONTROL_PUBLIC_URL`` is not
+    configured (ServiceProviderConfig is the capability probe an IdP reads
+    first), so an unconfigured install - including one still carrying the
+    placeholder ``http://localhost:8000`` default - publishes a relative
+    ``meta.location`` rather than failing the whole discovery document.
+    """
+    if not public_url_is_configured(settings):
+        return ""
+    return get_public_url(settings).rstrip("/")
+
+
+def _discovery_location(base_url: str, path: str) -> str:
+    """Join the configured base URL with a discovery path, allowing a relative path."""
+    return f"{base_url}{path}" if base_url else path
+
+
+def _schema_list_response(resources: list[dict[str, object]]) -> ScimListResponse:
+    """Wrap discovery resources in the RFC 7644 ListResponse envelope."""
+    return ScimListResponse(
+        schemas=[LIST_RESPONSE_SCHEMA_URN],
+        totalResults=len(resources),
+        itemsPerPage=len(resources),
+        startIndex=1,
+        Resources=resources,
+    )
+
+
+def _find_schema(schema_id: str) -> ScimSchema | None:
+    """Resolve a schema id (its URN) case-insensitively; None when unknown."""
+    lowered = schema_id.lower()
+    return next((schema for schema in SCHEMAS if schema.urn.lower() == lowered), None)
+
+
+def _resource_type_schemas() -> tuple[ScimSchema, ...]:
+    """The registry schemas that describe a resource type (extensions excluded)."""
+    return tuple(schema for schema in SCHEMAS if schema.resource_type)
+
+
+def _relative_resource_endpoint(endpoint: str) -> str:
+    """Render a resource collection path relative to the SCIM root (RFC 7643 section 6)."""
+    prefix = f"{SCIM_PATH_PREFIX}/"
+    if not endpoint.startswith(prefix):
+        raise ValueError(f"SCIM resource endpoint {endpoint!r} is not under {SCIM_PATH_PREFIX}")
+    return endpoint[len(SCIM_PATH_PREFIX) :]
+
+
+def _resource_type_document(schema: ScimSchema, base_url: str) -> dict[str, object]:
+    """Render the RFC 7643 section 6 ResourceType document for one schema."""
+    document: dict[str, object] = {
+        "schemas": [RESOURCE_TYPE_SCHEMA_URN],
+        "id": schema.resource_type,
+        "name": schema.resource_type,
+        "endpoint": _relative_resource_endpoint(schema.endpoint),
+        "description": schema.description,
+        "schema": schema.urn,
+        "meta": {
+            "resourceType": "ResourceType",
+            "location": _discovery_location(base_url, f"{RESOURCE_TYPES_ENDPOINT}/{schema.resource_type}"),
+        },
+    }
+    extensions = [{"schema": extension.urn, "required": False} for extension in SCHEMAS if extension.extension and extension.schema_extension_for == schema.resource_type]
+    if extensions:
+        document["schemaExtensions"] = extensions
+    return document
+
+
+def _find_resource_type(resource_type_id: str) -> ScimSchema | None:
+    """Resolve a resource type id/name case-insensitively; None when unknown."""
+    lowered = resource_type_id.lower()
+    return next((schema for schema in _resource_type_schemas() if schema.resource_type.lower() == lowered), None)
+
+
 # ── ServiceProviderConfig ────────────────────────────────────────────
 
 
 @router.get("/ServiceProviderConfig", dependencies=[Depends(require_scim_feature)])
 async def get_service_provider_config(
-    _settings: Settings = Depends(get_settings),
+    settings: Settings = Depends(get_settings),
     _principal: ScimPrincipal = Depends(get_scim_principal),
 ) -> dict[str, object]:
+    base_url = _discovery_base_url(settings)
     return {
         "schemas": [SERVICE_PROVIDER_CONFIG_SCHEMA_URN],
         "patch": {"supported": True},
@@ -615,7 +701,66 @@ async def get_service_provider_config(
                 "primary": True,
             }
         ],
+        "documentationUri": _SCIM_DOCUMENTATION_URI,
+        "meta": {
+            "resourceType": "ServiceProviderConfig",
+            "location": _discovery_location(base_url, SERVICE_PROVIDER_CONFIG_ENDPOINT),
+        },
     }
+
+
+# ── Schema discovery (RFC 7643 section 7) ────────────────────────────
+
+
+@router.get("/Schemas", dependencies=[Depends(require_scim_feature)])
+async def list_schemas(
+    settings: Settings = Depends(get_settings),
+    _principal: ScimPrincipal = Depends(get_scim_principal),
+) -> ScimListResponse:
+    base_url = _discovery_base_url(settings)
+    resources = [schema.to_dict(base_url=base_url) for schema in SCHEMAS]
+    return _schema_list_response(resources)
+
+
+@router.get("/Schemas/{schema_id}", dependencies=[Depends(require_scim_feature)])
+async def get_schema(
+    schema_id: str,
+    settings: Settings = Depends(get_settings),
+    _principal: ScimPrincipal = Depends(get_scim_principal),
+) -> dict[str, object]:
+    schema = _find_schema(schema_id)
+    if schema is None:
+        raise _scim_error(status.HTTP_404_NOT_FOUND, f"Schema {schema_id} not found", SCIM_TYPE_NO_TARGET)
+    return schema.to_dict(base_url=_discovery_base_url(settings))
+
+
+# ── ResourceType discovery (RFC 7643 section 6) ──────────────────────
+
+
+@router.get("/ResourceTypes", dependencies=[Depends(require_scim_feature)])
+async def list_resource_types(
+    settings: Settings = Depends(get_settings),
+    _principal: ScimPrincipal = Depends(get_scim_principal),
+) -> ScimListResponse:
+    base_url = _discovery_base_url(settings)
+    resources = [_resource_type_document(schema, base_url) for schema in _resource_type_schemas()]
+    return _schema_list_response(resources)
+
+
+@router.get("/ResourceTypes/{resource_type_id}", dependencies=[Depends(require_scim_feature)])
+async def get_resource_type(
+    resource_type_id: str,
+    settings: Settings = Depends(get_settings),
+    _principal: ScimPrincipal = Depends(get_scim_principal),
+) -> dict[str, object]:
+    schema = _find_resource_type(resource_type_id)
+    if schema is None:
+        raise _scim_error(
+            status.HTTP_404_NOT_FOUND,
+            f"ResourceType {resource_type_id} not found",
+            SCIM_TYPE_NO_TARGET,
+        )
+    return _resource_type_document(schema, _discovery_base_url(settings))
 
 
 # ── Users ────────────────────────────────────────────────────────────

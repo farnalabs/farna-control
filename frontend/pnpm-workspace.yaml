@@ -554,3 +554,8 @@ minimumReleaseAgeExclude:
   - '@antithesishq/bombadil@0.9.0'
   - '@grafana/faro-core@2.18.0'
   - '@grafana/faro-web-sdk@2.18.0'
+  - '@stryker-mutator/api@10.2.0'
+  - '@stryker-mutator/core@10.2.0'
+  - '@stryker-mutator/instrumenter@10.2.0'
+  - '@stryker-mutator/util@10.2.0'
+  - '@stryker-mutator/vitest-runner@10.2.0'
