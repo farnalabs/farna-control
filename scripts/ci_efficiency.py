@@ -539,6 +539,10 @@ _KNOWN_INTENTIONAL_REPEATS: dict[tuple[str, str], str] = {
         TRAIN_WORKFLOW,
         "script:batch_reconcile.py",
     ): "the eligibility gate reconciles any landed batch whose delivery bookkeeping was interrupted before deciding the train's eligibility; the merge job reconciles the batch it just landed in the same locked run - each runs on a separate runner, so the idempotent delivery reconciler is invoked once per stage",
+    (
+        TRAIN_WORKFLOW,
+        "script:merge_cost_ledger.py",
+    ): "the rolling single-writer cost ledger is invoked once per distinct critical section across jobs: admitting reconciles stale reservations, the build job reserves worst-case validation spend before validation, and the merge job reserves before repair/diagnostic dispatch then settles the run's reservations from GitHub records - each job runs on a separate runner, so the ledger client must be called once per stage",
     (VALIDATE_WORKFLOW, "frontend-build"): "the frontend job builds for coverage; the bdd job builds the app the live BDD suite serves",
     (VALIDATE_WORKFLOW, "frontend-unit-tests"): "the frontend job runs vitest with coverage (--coverage, maxWorkers=2); the frontend-unit-parity job re-runs the exact merge-queue invocation without coverage to guard parity between PR and train runs",
     (VALIDATE_WORKFLOW, "script:train_evidence.py"): "each validation job emits its own per-job sanitized evidence artifact (distinct --shard and --out) for merge-train triage; the jobs run on independent runners, so one collector per shard is required",

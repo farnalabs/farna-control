@@ -139,6 +139,13 @@ env:
   MERGE_BOT_GIT_EMAIL: bot@farna.dev
   # Stable per-run batch identity for the durable batch manifest (FAR-3470).
   MERGE_BATCH_ID: merge-train-${{ github.run_id }}-${{ github.run_attempt }}
+  # FAR-3478: rolling internal merge-queue cost ledger. Reservations are made
+  # atomically under the workflow lock BEFORE validation, repair or diagnostic
+  # work is dispatched; over-budget or unknown accounting state fails closed.
+  MERGE_COST_LEDGER_CONFIG: .github/scripts/merge_cost_ledger_config.json
+  MERGE_COST_VALIDATION_RESERVATION: cost-validation-${{ github.run_id }}-${{ github.run_attempt }}
+  MERGE_COST_REPAIR_RESERVATION: cost-repair-${{ github.run_id }}-${{ github.run_attempt }}
+  MERGE_COST_DIAGNOSTIC_RESERVATION: cost-diagnostic-${{ github.run_id }}-${{ github.run_attempt }}
 
 
 permissions:
@@ -573,6 +580,27 @@ jobs:
             --branch merge-train-state \
             --main-ref origin/main
 
+      # FAR-3478: reconcile the rolling cost ledger BEFORE admitting any new
+      # work. A malformed ledger, invalid config or unmatched observed record is
+      # an accounting unknown and fails this job closed so nothing new is
+      # dispatched until it is resolved. Stale unobserved reservations become
+      # orphan holds (worst-case kept, nothing released).
+      - name: Reconcile the merge-cost ledger before admitting
+        id: cost_reconcile
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 .github/scripts/merge_cost_ledger.py reconcile \
+            --state /tmp/merge_cost_ledger.json \
+            --ref-file /tmp/merge_cost_ledger.ref \
+            --repo-root . \
+            --remote origin \
+            --branch merge-cost-ledger \
+            --config "$MERGE_COST_LEDGER_CONFIG" \
+            --github-output "$GITHUB_OUTPUT"
+
       - name: Admit a batch of PRs onto the train manifest
         id: collect
         # One sizing knob: TRAIN_BATCH_SIZE (repository variable, default 4).
@@ -679,6 +707,7 @@ jobs:
       inputs_fingerprint: ${{ steps.fingerprint.outputs.inputs_fingerprint }}
       revalidation_blocked: ${{ steps.fingerprint_guard.outputs.blocked }}
       revalidation_reason: ${{ steps.fingerprint_guard.outputs.reason }}
+      cost_validation_reserved: ${{ steps.cost_reserve.outputs.reserved }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -845,6 +874,31 @@ jobs:
           else
             echo "Revalidation allowed: ${REASON}"
           fi
+
+      # FAR-3478: reserve the worst-case full-validation runner spend atomically
+      # BEFORE the validate job can be dispatched. Over-budget or unknown
+      # accounting state fails this build job closed so the validate job never
+      # runs; a reservation left behind by a later failure stays held and is
+      # reconciled/orphaned, never silently released.
+      - name: Reserve worst-case validation spend in the merge-cost ledger
+        id: cost_reserve
+        if: always() && steps.build.outputs.should_validate == 'true' && steps.fingerprint_guard.outputs.blocked != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 .github/scripts/merge_cost_ledger.py reserve \
+            --state /tmp/merge_cost_ledger.json \
+            --ref-file /tmp/merge_cost_ledger.ref \
+            --repo-root . \
+            --remote origin \
+            --branch merge-cost-ledger \
+            --config "$MERGE_COST_LEDGER_CONFIG" \
+            --reservation-id "$MERGE_COST_VALIDATION_RESERVATION" \
+            --kind validation \
+            --dispatch-ref "merge-queue:${{ github.run_id }}:${{ github.run_attempt }}" \
+            --github-output "$GITHUB_OUTPUT"
 
       - name: Push the train branch
         # Only a build that produced at least one merged PR is worth validating.
@@ -1818,7 +1872,27 @@ jobs:
             exit 1
           fi
 
+          REPAIR_RESERVED="no"
+          REPAIR_DELIVERED="no"
           if [ -n "$DISPATCH_URL" ] && [ "$ATTRIBUTION_CONCLUSIVE" = "true" ] && [ "$BLOCKED" != "true" ]; then
+            # FAR-3478: atomically reserve the worst-case repair (runner +
+            # sandbox + model) BEFORE dispatching the repair agent. Over-budget
+            # or unknown accounting state refuses the dispatch (fail CLOSED).
+            if ! python3 .github/scripts/merge_cost_ledger.py reserve \
+                 --state /tmp/merge_cost_ledger.json \
+                 --ref-file /tmp/merge_cost_ledger.ref \
+                 --repo-root . \
+                 --remote origin \
+                 --branch merge-cost-ledger \
+                 --config "$MERGE_COST_LEDGER_CONFIG" \
+                 --reservation-id "$MERGE_COST_REPAIR_RESERVATION" \
+                 --kind repair \
+                 --dispatch-ref "branch-fixer:$MERGE_BATCH_ID" \
+                 --github-output /tmp/merge_cost_repair_reserve.out; then
+              echo "::error::The merge-cost ledger refused the repair spend reservation (over budget or unknown accounting state) - refusing to dispatch the Branch Fixer (fail CLOSED)."
+              exit 1
+            fi
+            REPAIR_RESERVED="yes"
             BODY_PAYLOAD=$(jq -n \
               --arg repo "$REPO" \
               --arg phase "ci-failure" \
@@ -1833,14 +1907,18 @@ jobs:
             rm -f "${DISPATCH_RESULT_FILE}"
             if DISPATCH_RESULT_FILE="${DISPATCH_RESULT_FILE}" DISPATCH_BODY="${BODY_PAYLOAD}" bash scripts/dispatch_with_retry.sh; then
               echo "Branch Fixer notified to repair the same batch (implicated: ${IMPLICATED})."
+              REPAIR_DELIVERED="yes"
             else
               echo "::warning::Branch Fixer dispatch for the train failure failed; the durable PR comments above remain the signal."
             fi
           else
             echo "::warning::No Branch Fixer repair dispatched (conclusive=${ATTRIBUTION_CONCLUSIVE}, fingerprint_blocked=${BLOCKED}, reason=${UNKNOWN_REASON:-unchanged failure fingerprint}); the durable PR comments above remain the signal."
           fi
+          echo "repair_reserved=${REPAIR_RESERVED}" >> "$GITHUB_OUTPUT"
+          echo "repair_delivered=${REPAIR_DELIVERED}" >> "$GITHUB_OUTPUT"
 
       - name: Request bounded diagnostic reproduction of failing tests
+        id: cost_diagnostic
         # Advisory, fire-and-forget: a separate read-only workflow reproduces
         # ONLY the failing test subset against base and candidate. It never
         # gates validation and its result can never pass or fail the train.
@@ -1855,6 +1933,8 @@ jobs:
           MAX_TESTS: "20"
         shell: bash
         run: |
+          DIAG_RESERVED="false"
+          DIAG_DELIVERED="false"
           FILES=$(python3 -c 'import glob, json, os
           files = set()
           for path in glob.glob("/tmp/train-evidence/**/*.json", recursive=True):
@@ -1886,11 +1966,34 @@ jobs:
             DIAG_ARGS+=(-f candidate_sha="$CANDIDATE_SHA")
           fi
           echo "Diagnostic candidate: ref=${TRAIN_BRANCH} sha=${CANDIDATE_SHA:-unresolved} base=${BASE_SHA} files=$(printf '%s' "$FILES" | wc -l | xargs)"
+          # FAR-3478: reserve worst-case diagnostic spend atomically BEFORE
+          # dispatching the advisory diagnostic workflow. A refusal blocks the
+          # optional dispatch (never the train) and is reported loudly.
+          if ! python3 .github/scripts/merge_cost_ledger.py reserve \
+               --state /tmp/merge_cost_ledger.json \
+               --ref-file /tmp/merge_cost_ledger.ref \
+               --repo-root . \
+               --remote origin \
+               --branch merge-cost-ledger \
+               --config "$MERGE_COST_LEDGER_CONFIG" \
+               --reservation-id "$MERGE_COST_DIAGNOSTIC_RESERVATION" \
+               --kind diagnostic \
+               --dispatch-ref "merge-diagnose:${{ github.run_id }}" \
+               --github-output /tmp/merge_cost_diagnostic_reserve.out; then
+            echo "::warning::The merge-cost ledger refused the diagnostic spend reservation (over budget or unknown accounting state); skipping the advisory diagnostic dispatch."
+            echo "diag_reserved=${DIAG_RESERVED}" >> "$GITHUB_OUTPUT"
+            echo "diag_delivered=${DIAG_DELIVERED}" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          DIAG_RESERVED="true"
           if gh workflow run merge-diagnose.yml --ref main "${DIAG_ARGS[@]}"; then
             echo "Requested bounded diagnostic reproduction (diagnostic evidence only; never gates validation)."
+            DIAG_DELIVERED="true"
           else
             echo "::warning::Could not dispatch the bounded diagnostic workflow; diagnostic evidence is skipped (never a gate)."
           fi
+          echo "diag_reserved=${DIAG_RESERVED}" >> "$GITHUB_OUTPUT"
+          echo "diag_delivered=${DIAG_DELIVERED}" >> "$GITHUB_OUTPUT"
 
       # --- Success path: merge the validated train to main -------------------
       # Refuse a train whose base moved. The train branch was cut from
@@ -2355,6 +2458,61 @@ jobs:
             --report-file /tmp/batch_delivery_report.json \
             --github-output "$GITHUB_OUTPUT"
 
+      # FAR-3478: settle this run's merge-cost reservations from GitHub records
+      # (validation runner minutes + confirmed-undelivered repair/diagnostic
+      # dispatches). A provider/GitHub read failure is an accounting unknown and
+      # fails closed rather than silently releasing or guessing spend.
+      - name: Settle merge-cost ledger reservations from GitHub records
+        id: cost_settle
+        if: always() && needs.admit.outputs.admitted != '' && needs.admit.outputs.admitted != '0'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.run_id }}
+          RUN_ATTEMPT: ${{ github.run_attempt }}
+          VALIDATE_RESULT: ${{ needs.validate.result }}
+          VALIDATION_RESERVED: ${{ needs.build.outputs.cost_validation_reserved }}
+          REPAIR_RESERVED: ${{ steps.triage_failure.outputs.repair_reserved }}
+          REPAIR_DELIVERED: ${{ steps.triage_failure.outputs.repair_delivered }}
+          DIAGNOSTIC_RESERVED: ${{ steps.cost_diagnostic.outputs.diag_reserved }}
+          DIAGNOSTIC_DELIVERED: ${{ steps.cost_diagnostic.outputs.diag_delivered }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          JOBS_FILE=/tmp/merge_cost_jobs.json
+          if [ "${VALIDATION_RESERVED:-false}" = "true" ]; then
+            if ! gh api --paginate --slurp "repos/$REPO/actions/runs/$RUN_ID/attempts/$RUN_ATTEMPT/jobs?per_page=100" > "$JOBS_FILE" 2> /tmp/merge_cost_jobs.err; then
+              echo "::error::Could not read GitHub jobs for run $RUN_ID attempt $RUN_ATTEMPT; merge-cost accounting state is unknown - failing CLOSED."
+              cat /tmp/merge_cost_jobs.err 2>/dev/null || true
+              exit 1
+            fi
+          else
+            printf '%s\n' '{"jobs": []}' > "$JOBS_FILE"
+          fi
+          python3 .github/scripts/merge_cost_ledger.py build-records \
+            --jobs-file "$JOBS_FILE" \
+            --out /tmp/merge_cost_observations.json \
+            --run-id "$RUN_ID" \
+            --run-attempt "$RUN_ATTEMPT" \
+            --validation-reserved "${VALIDATION_RESERVED:-false}" \
+            --validation-reservation-id "$MERGE_COST_VALIDATION_RESERVATION" \
+            --validation-result "${VALIDATE_RESULT:-}" \
+            --repair-reserved "${REPAIR_RESERVED:-false}" \
+            --repair-reservation-id "$MERGE_COST_REPAIR_RESERVATION" \
+            --repair-delivered "${REPAIR_DELIVERED:-false}" \
+            --diagnostic-reserved "${DIAGNOSTIC_RESERVED:-false}" \
+            --diagnostic-reservation-id "$MERGE_COST_DIAGNOSTIC_RESERVATION" \
+            --diagnostic-delivered "${DIAGNOSTIC_DELIVERED:-false}"
+          python3 .github/scripts/merge_cost_ledger.py reconcile \
+            --state /tmp/merge_cost_ledger.json \
+            --ref-file /tmp/merge_cost_ledger.ref \
+            --repo-root . \
+            --remote origin \
+            --branch merge-cost-ledger \
+            --config "$MERGE_COST_LEDGER_CONFIG" \
+            --records /tmp/merge_cost_observations.json \
+            --github-output "$GITHUB_OUTPUT"
+
       # FAR-3471: clean up the temporary batch PR and branch. Idempotent on a
       # landed or confirmed-aborted batch; unknown/active/partial state fails
       # closed without deleting anything. No merge happens here (FAR-3472 owns
@@ -2546,6 +2704,59 @@ jobs:
             echo "${LIST} passed validation but was not merged because a merge-time guard changed."
             echo "It stays open with NO hold label; the next run re-validates it."
           } >> "$GITHUB_STEP_SUMMARY"
+
+      # FAR-3478: queue performance and cost reporting (advisory, never a gate).
+      # Metrics compare against the measured 15-17 Dec baseline; the monetary
+      # no-net-increase claim stays unclaimed until actual provider billing is
+      # supplied. A collection/render failure is loud and marks the report
+      # partial without changing the merge result.
+      - name: Collect merge-queue records for the cost report
+        id: cost_report_collect
+        if: always() && needs.admit.outputs.admitted != '' && needs.admit.outputs.admitted != '0'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if python3 .github/scripts/merge_cost_report.py collect --repo "$REPO" --days 7 --out /tmp/merge_cost_records.json; then
+            echo "collected=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::warning::Could not collect GitHub records for the merge-queue cost report; the report will mark queue metrics partial."
+            echo "collected=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Report merge-queue cost ledger and queue metrics
+        id: cost_report
+        if: always() && needs.admit.outputs.admitted != '' && needs.admit.outputs.admitted != '0'
+        env:
+          COLLECTED: ${{ steps.cost_report_collect.outputs.collected }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          REPORT_ARGS=(
+            --config "$MERGE_COST_LEDGER_CONFIG"
+            --out /tmp/merge_cost_report.json
+            --step-summary "$GITHUB_STEP_SUMMARY"
+          )
+          if [ -f /tmp/merge_cost_ledger.json ]; then
+            REPORT_ARGS+=(--ledger /tmp/merge_cost_ledger.json)
+          fi
+          if [ "${COLLECTED:-false}" = "true" ] && [ -f /tmp/merge_cost_records.json ]; then
+            REPORT_ARGS+=(--records /tmp/merge_cost_records.json)
+          fi
+          if ! python3 .github/scripts/merge_cost_report.py report "${REPORT_ARGS[@]}"; then
+            echo "::warning::Could not render the merge-queue cost report; the queue result is unaffected."
+          fi
+
+      - name: Upload merge-queue cost report
+        if: always() && needs.admit.outputs.admitted != '' && needs.admit.outputs.admitted != '0'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: merge-cost-report
+          path: /tmp/merge_cost_report.json
+          if-no-files-found: ignore
+          retention-days: 30
 
       - name: Fail the run when a PR was left unmerged
         if: always() && steps.ghmerge.outputs.failed_gh_merge != ''
