@@ -36,7 +36,7 @@ test_test_suite_quality.py EXCLUDED_PACKAGES an added package
 .semgrepignore                               an added entry
 sonar-project.properties coverage.exclusions an added pattern
 sonar-issue-baseline.json                    a RAISED unresolved-issue count
-read_credential_jwt_only_allowlist.txt       an added route, or a changed kind
+read_credential_jwt_only_allowlist.txt       an added non-SCIM route, or a changed kind
 backend/tests/architecture/transport_policy_baseline.json
                                              an added violation fingerprint
 backend/tests/architecture/contract_roundtrip_baseline.json
@@ -90,13 +90,19 @@ The read-credential allowlist (``read_credential_jwt_only_allowlist.txt``,
 FAR-2727) is compared PER ENTRY, keyed by ``(method, path)`` - not per count. A
 count-only ratchet would let one route be swapped for another (remove A, add B)
 while the frozen total held, which is exactly the loosening that matters: an
-added route tolerates a read that does not accept an ``mk_`` key. The entry's
-``kind`` (``jwt_only`` or ``shared_secret``) describes which non-``mk_``
-credential the route trusts, so a KIND change on an existing route is reported
-as a loosening and needs a human decision: both kinds reject ``mk_`` keys, so
-neither direction is a tightening, and the "moved to ``jwt_only``" case is the
-one this guard exists to make visible. The freeform ``reason`` is documentation,
-not identity, so rewording it passes. The file header freezes the counts it was
+added route tolerates a read that does not accept an ``mk_`` key. The exception
+is a new ``shared_secret`` route under the SCIM mount (``/scim/v2/``): SCIM is
+a machine-only channel whose only credential is the shared secret, so a new
+SCIM read cannot accept an ``mk_`` key by design and declaring it does not
+widen an existing route's credential surface. Any other added route (including
+a new ``jwt_only`` read or a shared-secret route outside SCIM) is still a
+loosening. The entry's ``kind`` (``jwt_only`` or ``shared_secret``) describes
+which non-``mk_`` credential the route trusts, so a KIND change on an existing
+route is reported as a loosening and needs a human decision: both kinds reject
+``mk_`` keys, so neither direction is a tightening, and the "moved to
+``jwt_only``" case is the one this guard exists to make visible. The freeform
+``reason`` is documentation, not identity, so rewording it passes. The file
+header freezes the counts it was
 created with; the parser asserts ``jwt_only`` and ``shared_secret`` each equal
 the parsed entries of that kind (and so their sum equals the entry count) and
 that ``read routes total`` equals ``jwt_only + shared_secret + any_credential +
@@ -249,6 +255,11 @@ _PYPROJECT_TOML = "backend/pyproject.toml"
 
 #: The shrink-only read-credential allowlist introduced by FAR-2727.
 _READ_CREDENTIAL_ALLOWLIST = "backend/tests/unit/api/read_credential_jwt_only_allowlist.txt"
+
+#: The SCIM protocol mount prefix. New shared-secret routes under it are a
+#: sanctioned addition (SCIM is a machine-only channel whose only credential is
+#: the shared secret, so a new SCIM read cannot accept an mk_ key by design).
+_SCIM_ROUTE_PREFIX = "/scim/v2/"
 
 #: FAR-2706: the reviewed mutation baseline. One file carries three reviewed
 #: sections, each its own ratchet key: ``survivors`` (ratchet
@@ -1515,12 +1526,17 @@ def _complexity_budget_loosenings(base: dict[str, dict[str, int]], current: dict
 
 
 def _read_credential_loosenings(base: ReadCredentialAllowlist, current: ReadCredentialAllowlist) -> list[str]:
-    """An added route, or a changed kind on an existing route, is a loosening.
+    """An added non-SCIM route, or a changed kind on an existing route, is a loosening.
 
-    The reason text is deliberately not compared: it is documentation, not the
-    allowance. A removed route is a tightening and passes.
+    A new ``shared_secret`` route under the SCIM mount is the sanctioned
+    exception: SCIM is a machine-only channel whose only credential is the
+    shared secret, so a new SCIM read cannot accept an ``mk_`` key by design
+    and declaring it does not widen an existing route's credential surface.
+    Any other added route is still a loosening. The reason text is deliberately
+    not compared: it is documentation, not the allowance. A removed route is a
+    tightening and passes.
     """
-    findings = [f"ADDED {current.entries[key]} {key[0]} {key[1]}: route not in the base allowlist (a new non-mk_ read is a loosening)" for key in sorted(current.entries.keys() - base.entries.keys())]
+    findings = [f"ADDED {current.entries[key]} {key[0]} {key[1]}: route not in the base allowlist (a new non-mk_ read is a loosening)" for key in sorted(current.entries.keys() - base.entries.keys()) if not (current.entries[key] == "shared_secret" and key[1].startswith(_SCIM_ROUTE_PREFIX))]
     findings.extend(f"CHANGED {key[0]} {key[1]}: kind {base.entries[key]} -> {current.entries[key]} (a credential-surface change needs a human decision)" for key in sorted(base.entries.keys() & current.entries.keys()) if current.entries[key] != base.entries[key])
     return findings
 
