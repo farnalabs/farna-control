@@ -49,6 +49,7 @@ from farna.db.models.base import Base
 from farna.db.models.organisation import Organisation
 from farna.db.models.run import TERMINAL_STATUSES, Run
 from farna.db.models.run_node_outputs import RunNodeOutput
+from farna.vocab_compat import from_storage_status, to_storage_status
 
 _ORG = uuid.uuid4()
 _PIPELINE = uuid.uuid4()
@@ -348,7 +349,7 @@ async def _seed_run(
                 "oid": org_id_text or organisation_id.hex,
                 "pid": _PIPELINE.hex,
                 "sid": _SNAPSHOT.hex,
-                "status": status,
+                "status": to_storage_status(status),
                 "thread": f"mark-run-failed-{run_id}",
                 "tok": claim_token,
             },
@@ -446,7 +447,8 @@ class TestMarkRunFailedGuard:
                 )
             assert rowcount == 0
             row = await _read_run(sqlite_sessionmaker, run_id)
-            assert row["status"] == status
+            assert row["status"] == to_storage_status(status)
+            assert from_storage_status(row["status"]) == status
 
     @pytest.mark.asyncio
     async def test_invalid_error_code_marker_is_rejected(self, sqlite_sessionmaker: Any) -> None:
