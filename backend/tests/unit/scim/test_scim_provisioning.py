@@ -20,6 +20,7 @@ from farna.auth.scim_auth import ScimPrincipal, get_scim_plan_context
 from farna.core.feature_flags import CommunityTier, DbPlanContext, FeatureFlagRegistry
 from farna.core.principals import KIND_MACHINE
 from farna.db.crud.last_admin_guard import LastAdminLockoutError, LastAdminLockoutUnavailableError
+from farna.scim.schema import SCIM_STRING_MAX_LENGTH
 from farna.settings import get_settings
 from tests.unit.scim.helpers import (
     AUTH_HEADERS,
@@ -494,6 +495,18 @@ class TestPatchValidation:
         ):
             resp = client.patch(f"/scim/v2/Users/{USER_ID}", json=body, headers=AUTH_HEADERS)
         assert_scim_error(resp, 400, scim_type="mutability")
+
+    def test_patch_user_overlong_display_name_returns_400_invalid_value(self, client: TestClient) -> None:
+        body = {
+            "schemas": ["urn:ietf:params:scim:api:messages:2.0:PatchOp"],
+            "Operations": [{"op": "replace", "path": "displayName", "value": "x" * (SCIM_STRING_MAX_LENGTH + 1)}],
+        }
+        with (
+            patch("farna.api.routes.scim.scim_get_user", return_value=make_user()),
+            patch("farna.api.routes.scim.set_rls_org"),
+        ):
+            resp = client.patch(f"/scim/v2/Users/{USER_ID}", json=body, headers=AUTH_HEADERS)
+        assert_scim_error(resp, 400, scim_type="invalidValue")
 
 
 class TestPatchEdgeCases:
@@ -1275,6 +1288,11 @@ class TestCreateUser:
 
     def test_rejects_external_id_longer_than_the_column_bound(self, client: TestClient) -> None:
         body = {**USER_CREATE_BODY, "externalId": "x" * 256}
+        resp = client.post("/scim/v2/Users", json=body, headers=AUTH_HEADERS)
+        assert_scim_error(resp, 400, scim_type="invalidValue")
+
+    def test_rejects_display_name_longer_than_the_column_bound(self, client: TestClient) -> None:
+        body = {**USER_CREATE_BODY, "displayName": "x" * (SCIM_STRING_MAX_LENGTH + 1)}
         resp = client.post("/scim/v2/Users", json=body, headers=AUTH_HEADERS)
         assert_scim_error(resp, 400, scim_type="invalidValue")
 

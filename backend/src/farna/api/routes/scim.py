@@ -96,6 +96,7 @@ from farna.db.crud.scim import (
     scim_list_groups,
     scim_list_users,
     scim_load_user_profile,
+    scim_refresh_user_timestamps,
     scim_remove_group_member,
     scim_revive_user,
     scim_set_user_attributes,
@@ -1655,6 +1656,16 @@ async def patch_user(
                     attributes=pending_attributes,
                 )
                 scim_stamp_user_timestamps(account, membership)
+            else:
+                # externalId/active/userName-only mutations still persist on the
+                # membership (or reviving it changes updated_at), so refresh the
+                # timestamps or the response meta.lastModified goes stale and
+                # disagrees with the next GET.
+                await scim_refresh_user_timestamps(
+                    session,
+                    org_id=principal.organisation_id,
+                    account=account,
+                )
             user_attributes = pending_attributes
             groups, manager_display_name = await _load_user_projection(
                 session,

@@ -170,6 +170,32 @@ def scim_stamp_user_timestamps(account: Any, membership: Any) -> None:
         _set_transient(account, "scim_updated_at", updated)
 
 
+async def scim_refresh_user_timestamps(session: AsyncSession, *, org_id: uuid.UUID, account: Any) -> None:
+    """Re-read the membership timestamps and stamp them on *account*.
+
+    A SCIM PATCH that changes only externalId, active or userName may update
+    the membership outside ``scim_set_user_attributes``, so the transient
+    timestamps stamped on the account at load are stale. The read uses
+    ``populate_existing`` so the identity-mapped membership is repopulated from
+    the database (a Core ``UPDATE`` or raw SQL does not refresh it), keeping
+    the response ``meta.lastModified`` equal to what a following GET reports.
+    """
+    account_id = getattr(account, "id", None)
+    if not isinstance(account_id, uuid.UUID):
+        return
+    stmt = (
+        select(OrgMembership)
+        .where(
+            OrgMembership.account_id == account_id,
+            OrgMembership.organisation_id == org_id,
+        )
+        .execution_options(populate_existing=True)
+    )
+    membership = (await session.execute(stmt)).scalar_one_or_none()
+    if membership is not None:
+        scim_stamp_user_timestamps(account, membership)
+
+
 async def scim_set_user_attributes(
     session: AsyncSession,
     *,

@@ -29,8 +29,11 @@ from farna.api.scim.patch import (
 from farna.auth.scim_auth import get_scim_plan_context
 from farna.core.feature_flags import DbPlanContext, FeatureFlagRegistry
 from farna.scim.schema import (
+    ENTERPRISE_USER_SCHEMA,
+    ENTERPRISE_USER_SCHEMA_URN,
     GROUP_SCHEMA,
     READ_ONLY,
+    SCIM_STRING_MAX_LENGTH,
     TYPE_COMPLEX,
     TYPE_STRING,
     USER_SCHEMA,
@@ -493,6 +496,64 @@ def test_user_external_id_at_the_length_bound_is_accepted() -> None:
         [ScimPatchOperation(op="replace", path="externalId", value=value)],
     )
     assert outcome.external_id == value
+
+
+@pytest.mark.parametrize(
+    "operation",
+    [
+        pytest.param({"op": "replace", "path": "displayName", "value": "x" * (SCIM_STRING_MAX_LENGTH + 1)}, id="display-name"),
+        pytest.param({"op": "replace", "path": "name.givenName", "value": "x" * (SCIM_STRING_MAX_LENGTH + 1)}, id="name-part"),
+        pytest.param(
+            {"op": "replace", "path": "emails", "value": [{"value": "x" * (SCIM_STRING_MAX_LENGTH + 1)}]},
+            id="email-value",
+        ),
+        pytest.param(
+            {"op": "replace", "path": f"{ENTERPRISE_USER_SCHEMA_URN}:department", "value": "x" * (SCIM_STRING_MAX_LENGTH + 1)},
+            id="enterprise-field",
+        ),
+        pytest.param(
+            {"op": "replace", "path": "manager", "value": {"value": "x" * (SCIM_STRING_MAX_LENGTH + 1)}},
+            id="manager-value",
+        ),
+    ],
+)
+def test_user_overlong_string_attribute_is_invalid_value(operation: dict[str, object]) -> None:
+    account = _Account(email="user@example.com", display_name="User Name")
+    with pytest.raises(HTTPException) as exc_info:
+        apply_user_patch_operations(
+            account,
+            USER_SCHEMA,
+            [ScimPatchOperation(**operation)],
+            extensions=(ENTERPRISE_USER_SCHEMA,),
+        )
+    assert exc_info.value.status_code == 400
+    detail = exc_info.value.detail
+    assert isinstance(detail, dict)
+    assert detail["scimType"] == SCIM_TYPE_INVALID_VALUE
+
+
+def test_user_string_attribute_at_the_length_bound_is_accepted() -> None:
+    account = _Account(email="user@example.com", display_name="User Name")
+    value = "x" * SCIM_STRING_MAX_LENGTH
+    apply_user_patch_operations(
+        account,
+        USER_SCHEMA,
+        [
+            ScimPatchOperation(op="replace", path="displayName", value=value),
+            ScimPatchOperation(op="replace", path="name.givenName", value=value),
+        ],
+    )
+    assert account.display_name == value
+
+
+def test_group_display_name_too_long_is_invalid_value() -> None:
+    group = _FakeGroup([])
+    detail = _apply_group_error(
+        group,
+        GROUP_SCHEMA,
+        [ScimPatchOperation(op="replace", path="displayName", value="x" * (SCIM_STRING_MAX_LENGTH + 1))],
+    )
+    assert detail["scimType"] == SCIM_TYPE_INVALID_VALUE
 
 
 def test_user_external_id_absent_leaves_outcome_unset() -> None:

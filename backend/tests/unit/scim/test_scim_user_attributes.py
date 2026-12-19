@@ -19,7 +19,13 @@ from fastapi.testclient import TestClient
 
 from farna.api.main import app
 from farna.api.routes import scim as scim_routes
-from farna.api.routes.scim import _account_display_name, _attributes_from_payload, _manager_display_from_map, _user_to_scim
+from farna.api.routes.scim import (
+    ScimUserRequest,
+    _account_display_name,
+    _attributes_from_payload,
+    _manager_display_from_map,
+    _user_to_scim,
+)
 from farna.api.scim.errors import (
     SCIM_TYPE_INVALID_PATH,
     SCIM_TYPE_INVALID_VALUE,
@@ -38,6 +44,7 @@ from farna.db.crud.scim import (
     ScimGroupRef,
     ScimUserAttributes,
     scim_load_user_profile,
+    scim_refresh_user_timestamps,
     scim_set_user_attributes,
     scim_stamp_user_timestamps,
     scim_user_attributes_from_account,
@@ -236,6 +243,24 @@ def test_attributes_from_payload_tolerates_absent_and_malformed_sections() -> No
 def test_attributes_from_payload_skips_manager_without_value_and_non_mapping_manager() -> None:
     assert _attributes_from_payload({ENTERPRISE_USER_SCHEMA_URN: {"manager": {"displayName": "x"}}}).manager_value is None
     assert _attributes_from_payload({ENTERPRISE_USER_SCHEMA_URN: {"manager": "x"}}).manager_value is None
+
+
+def test_attributes_from_payload_prefers_differently_cased_extra_over_canonical_empty_defaults() -> None:
+    """A dumped model carries canonical ``None``/``[]`` beside the client's folded extra."""
+    request = ScimUserRequest(
+        schemas=[USER_SCHEMA_URN],
+        userName="jane@example.com",
+        displayName=None,
+        name=None,
+        emails=[],
+        displayname="Folded Display",
+        NAME={"givenName": "Folded"},
+        EMAILS=[{"value": "folded@example.com", "type": "work", "primary": True}],
+    )
+    attributes = _attributes_from_payload(request.model_dump())
+    assert attributes.display_name == "Folded Display"
+    assert attributes.name_given == "Folded"
+    assert attributes.emails == [{"value": "folded@example.com", "type": "work", "primary": True}]
 
 
 @pytest.mark.parametrize(
@@ -895,6 +920,32 @@ def test_stamp_timestamps_ignores_non_datetime_values() -> None:
     assert account.scim_updated_at == NOW
 
 
+async def test_refresh_user_timestamps_stamps_and_handles_absent_rows() -> None:
+    updated = datetime(2025, 1, 2, tzinfo=UTC)
+    session = make_mock_session()
+    membership = make_membership()
+    membership.created_at = NOW
+    membership.updated_at = updated
+    result = MagicMock()
+    result.scalar_one_or_none.return_value = membership
+    session.execute = AsyncMock(return_value=result)
+    account = make_user(scim_created_at=None, scim_updated_at=None)
+
+    await scim_refresh_user_timestamps(session, org_id=ORG_ID, account=account)
+    assert account.scim_created_at == NOW
+    assert account.scim_updated_at == updated
+
+    invalid = MagicMock()
+    invalid.id = "not-a-uuid"
+    await scim_refresh_user_timestamps(session, org_id=ORG_ID, account=invalid)
+    assert session.execute.await_count == 1
+
+    result.scalar_one_or_none.return_value = None
+    await scim_refresh_user_timestamps(session, org_id=ORG_ID, account=account)
+    assert session.execute.await_count == 2
+    assert account.scim_updated_at == updated
+
+
 async def test_user_groups_map_returns_empty_without_ids() -> None:
     session = make_mock_session()
     result = await scim_user_groups_map(session, ORG_ID, [])
@@ -1195,6 +1246,38 @@ def test_patch_user_without_attribute_ops_does_not_write_attributes(scim_client:
     assert resp.status_code == 200, resp.text
     set_attrs.assert_not_awaited()
     assert resp.json()["userName"] == "renamed@example.com"
+
+
+def test_patch_user_external_id_only_refreshes_meta_timestamp(scim_client: Callable[..., TestClient]) -> None:
+    updated = datetime(2025, 1, 2, tzinfo=UTC)
+    existing = make_user(scim_created_at=NOW, scim_updated_at=NOW)
+    client = scim_client()
+    body = {
+        "schemas": [PATCH_SCHEMA],
+        "Operations": [{"op": "replace", "path": "externalId", "value": "idp-ext-1"}],
+    }
+
+    async def _refresh(_session: object, *, org_id: object, account: object) -> None:
+        assert org_id == ORG_ID
+        account.scim_updated_at = updated  # type: ignore[attr-defined]
+
+    with (
+        patch("farna.api.routes.scim.scim_get_user", new=AsyncMock(return_value=existing)),
+        patch("farna.api.routes.scim.scim_set_user_external_id", new=AsyncMock()) as set_external_id,
+        patch("farna.api.routes.scim.scim_set_user_attributes", new=AsyncMock()) as set_attrs,
+        patch("farna.api.routes.scim.scim_refresh_user_timestamps", new=AsyncMock(side_effect=_refresh)) as refresh,
+        patch("farna.api.routes.scim.scim_user_active", new=AsyncMock(return_value=True)),
+        patch("farna.api.routes.scim.scim_user_groups_map", new=AsyncMock(return_value={})),
+        patch("farna.api.routes.scim.scim_user_manager_display_map", new=AsyncMock(return_value={})),
+        patch("farna.api.routes.scim.set_rls_org", new=AsyncMock()),
+    ):
+        resp = client.patch(f"/scim/v2/Users/{USER_ID}", json=body, headers=AUTH_HEADERS)
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["meta"]["lastModified"] == updated.isoformat()
+    assert resp.json()["externalId"] == "idp-ext-1"
+    set_external_id.assert_awaited_once()
+    set_attrs.assert_not_awaited()
+    refresh.assert_awaited_once()
 
 
 def test_patch_user_groups_is_mutability_400(scim_client: Callable[..., TestClient]) -> None:
