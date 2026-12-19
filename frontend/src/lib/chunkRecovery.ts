@@ -25,7 +25,7 @@ export function isChunkLoadError(err: unknown): boolean {
 }
 
 /** One-shot reload marker: a timestamp, honoured for a short window. */
-export const CHUNK_RELOAD_GUARD_KEY = 'modulo.chunk-reload-once'
+export const CHUNK_RELOAD_GUARD_KEY = 'farna-control.chunk-reload-once'
 export const CHUNK_RELOAD_TTL_MS = 60_000
 
 /**

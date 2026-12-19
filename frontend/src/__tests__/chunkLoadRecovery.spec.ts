@@ -87,7 +87,7 @@ describe('window-level chunk recovery (FAR-3337)', () => {
       expect(assign).toHaveBeenCalledTimes(1)
       expect(assign).toHaveBeenCalledWith(LOCATION_TARGET)
       expect(event.defaultPrevented).toBe(true)
-      expect(sessionStorage.getItem('modulo.chunk-reload-once')).toBe('1000')
+      expect(sessionStorage.getItem('farna-control.chunk-reload-once')).toBe('1000')
     } finally {
       dispose()
     }
@@ -267,6 +267,33 @@ describe('window-level chunk recovery (FAR-3337)', () => {
     }
   })
 
+  it('defers when the router claims the error before the deferred recovery runs', async () => {
+    const recovery = await loadRecovery()
+    const assign = vi.fn<(target: string) => void>()
+    const onReloadSpent = vi.fn()
+    const scheduled: Array<() => void> = []
+    const dispose = recovery.installChunkLoadRecovery({
+      assign,
+      now: () => 9_500,
+      schedule: (run) => {
+        scheduled.push(run)
+      },
+      onReloadSpent,
+    })
+    try {
+      dispatchPreloadError(window, CHUNK_ERROR())
+      expect(scheduled).toHaveLength(1)
+
+      recovery.noteRouterChunkHandling(9_500)
+      scheduled[0]?.()
+
+      expect(assign).not.toHaveBeenCalled()
+      expect(onReloadSpent).not.toHaveBeenCalled()
+    } finally {
+      dispose()
+    }
+  })
+
   it('still reloads when the guard storage is unavailable', async () => {
     const { installChunkLoadRecovery } = await loadRecovery()
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
@@ -345,9 +372,9 @@ describe('window-level chunk recovery (FAR-3337)', () => {
 
   it('ignores a guard timestamp that is not numeric or lies in the future', async () => {
     const { consumeChunkReloadGuard } = await loadRecovery()
-    sessionStorage.setItem('modulo.chunk-reload-once', 'not-a-number')
+    sessionStorage.setItem('farna-control.chunk-reload-once', 'not-a-number')
     expect(consumeChunkReloadGuard(12_000)).toBe(true)
-    sessionStorage.setItem('modulo.chunk-reload-once', '13000')
+    sessionStorage.setItem('farna-control.chunk-reload-once', '13000')
     expect(consumeChunkReloadGuard(12_000)).toBe(true)
   })
 
