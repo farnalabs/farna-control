@@ -40,7 +40,7 @@ class LibraryPrimitive(SoftDeleteMixin, OrgScoped):
     __table_args__ = (
         CheckConstraint("source IN ('local', 'registry', 'farna_control', 'community')", name="ck_library_primitives_source"),
         CheckConstraint(
-            # R1 expand-only storage vocabulary: migration 0385 leaves the legacy
+            # R1 expand-only storage vocabulary: migration 0386 leaves the legacy
             # CHECK in place (``eval``), and vocab_compat translates the logical
             # Check token (``check``) at the ORM boundary.
             "primitive_type IN ('schema', 'workflow', 'agent', 'integration', 'test_fixture', 'pipeline_template', 'composite', 'lifecycle_map', 'library_collection', 'eval')",

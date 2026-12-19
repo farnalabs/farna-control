@@ -1228,7 +1228,7 @@ LEGACY_ALIASES: dict[str, str] = {
     "APIConnectionError": "provider.connection",
     # Check block. ``check_blocked`` is the raw spelling the current code
     # writes to ``runs.error_code``; ``eval_blocked`` / ``eval_suite_blocked``
-    # are the R1 legacy stored spellings (migration 0385 is expand-only and
+    # are the R1 legacy stored spellings (migration 0386 is expand-only and
     # never rewrites ``error_code``). Every spelling must canonicalize to
     # ``check.blocked`` so new and historical blocked runs share the analytics
     # slice and never fall back to ``harness.unknown``.
@@ -1279,7 +1279,7 @@ LEGACY_ALIASES: dict[str, str] = {
 #: Raw ``runs.error_code`` spellings that mean a guardrail/check block.
 #: ``check_blocked`` is the current raw spelling; ``eval_blocked`` and
 #: ``eval_suite_blocked`` are the R1 legacy stored spellings (expand-only
-#: migration 0385 does not rewrite ``error_code``). Guards that compare the
+#: migration 0386 does not rewrite ``error_code``). Guards that compare the
 #: raw column must accept every spelling.
 CHECK_BLOCKED_RAW_CODES: frozenset[str] = frozenset({"check_blocked", "eval_blocked", "eval_suite_blocked"})
 

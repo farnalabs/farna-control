@@ -6,7 +6,7 @@ the ORM model declares the new value. (The ORM is pinned separately; a model
 change with no migration would keep the constraint rejecting the value.)
 
 Note: migration 0375 is a SHIPPED, immutable revision. It admits the historical
-``eval`` primitive type. The Eval->Check rename (ADR 075, migration 0385) moves
+``eval`` primitive type. The Eval->Check rename (ADR 075, migration 0386) moves
 the *current* value to ``check`` via a data update plus a CHECK swap on top of
 this one; 0375 itself is never edited. The final test therefore pins the
 CURRENT model vocabulary (``check``) rather than 0375's historical predicate.

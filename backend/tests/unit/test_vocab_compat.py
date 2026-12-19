@@ -1,6 +1,6 @@
 """R1 Eval -> Check vocabulary compatibility boundary (ADR 075).
 
-Migration 0385 is expand-only, so the legacy CHECK constraints and stored
+Migration 0386 is expand-only, so the legacy CHECK constraints and stored
 spellings remain in R1. These tests pin the central translation helper and the
 ORM TypeDecorators that keep the logical Check vocabulary at the application
 boundary while storing the legacy vocabulary.

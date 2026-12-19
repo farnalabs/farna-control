@@ -1,6 +1,6 @@
 """R1 Eval -> Check storage-vocabulary compatibility (ADR 075).
 
-Migration ``0385_eval_to_check_rename`` is expand-only. The legacy CHECK
+Migration ``0386_eval_to_check_rename`` is expand-only. The legacy CHECK
 constraints therefore remain in force on three shared columns for the R1
 release, and legacy rows / legacy app instances continue to use the legacy
 spellings:

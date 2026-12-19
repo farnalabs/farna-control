@@ -1,4 +1,4 @@
-"""PostgreSQL proof for migration 0385's bidirectional column-pair trigger.
+"""PostgreSQL proof for migration 0386's bidirectional column-pair trigger.
 
 Review regression: ``r1_sync_column_pair()`` evaluated ``to_jsonb(OLD)`` in its
 DECLARE block, which PostgreSQL evaluates on BEFORE INSERT too - so every

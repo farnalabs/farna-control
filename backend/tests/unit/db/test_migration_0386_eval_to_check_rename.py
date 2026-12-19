@@ -1,4 +1,4 @@
-"""Focused unit coverage for migration 0385 (Eval -> Check R1 expand-only).
+"""Focused unit coverage for migration 0386 (Eval -> Check R1 expand-only).
 
 The Postgres DDL cannot run in the unit tier. These tests exercise the
 migration module against the migration gate's recording stand-in and assert the
@@ -26,11 +26,11 @@ import pytest
 from farna.migration_gate import classify_file, classify_stop
 from farna.migration_gate.classifier import _find_contraction, _run_upgrade
 
-_MIGRATION_PATH = Path(__file__).parents[3] / "src" / "farna" / "db" / "migrations" / "versions" / "0385_eval_to_check_rename.py"
+_MIGRATION_PATH = Path(__file__).parents[3] / "src" / "farna" / "db" / "migrations" / "versions" / "0386_eval_to_check_rename.py"
 
 
 def _load_migration() -> ModuleType:
-    spec = importlib.util.spec_from_file_location("migration_0385_eval_to_check_rename", _MIGRATION_PATH)
+    spec = importlib.util.spec_from_file_location("migration_0386_eval_to_check_rename", _MIGRATION_PATH)
     assert spec is not None
     assert spec.loader is not None
     module = importlib.util.module_from_spec(spec)
@@ -74,8 +74,8 @@ class _DowngradeOp:
 def test_revision_and_down_revision_continue_the_single_head() -> None:
     module = _load_migration()
 
-    assert module.revision == "0385_eval_to_check_rename"
-    assert module.down_revision == "0384_scim_external_id"
+    assert module.revision == "0386_eval_to_check_rename"
+    assert module.down_revision == "0385_run_binding_snapshots"
     assert ("evals", "checks") in module._TABLE_RENAMES
     assert ("checks", "eval_suite_id", "check_suite_id") in module._COLUMN_RENAMES
 

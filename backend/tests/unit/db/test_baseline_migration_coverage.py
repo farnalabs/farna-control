@@ -30,10 +30,10 @@ _BASELINE_PRIVILEGES = (_VERSIONS / "0352_baseline_privileges.py").read_text(enc
 #: coverage check asserting that the baseline protects the table.
 _BASELINE_TABLE_NAMES: dict[str, str] = {
     "farna_journey_facts": "modulo_journey_facts",
-    # Eval->Check rename (ADR 075, migration 0385). R1 is expand-only: the
-    # frozen baseline creates and RLS-protects the legacy names, while 0385
+    # Eval->Check rename (ADR 075, migration 0386). R1 is expand-only: the
+    # frozen baseline creates and RLS-protects the legacy names, while 0386
     # ADDITIVELY creates the new Check tables with their own RLS policies
-    # (verified in test_migration_0385_eval_to_check_rename.py). Mapping back
+    # (verified in test_migration_0386_eval_to_check_rename.py). Mapping back
     # keeps this baseline gate asserting the legacy table's baseline posture;
     # the legacy table is intentionally retained until the R2 contract release.
     "checks": "evals",
@@ -61,8 +61,8 @@ def _load_version_module(filename: str) -> ModuleType:
 _RENAME_MIGRATION = _load_version_module("0362_rename_legacy_db_objects.py")
 #: The Eval->Check R1 migration (ADR 075). It creates the Check tables
 #: additively (no rename); the guard below proves each additive mapping names a
-#: table 0385 actually creates while the baseline protects its legacy shape.
-_EVAL_TO_CHECK_MIGRATION = _load_version_module("0385_eval_to_check_rename.py")
+#: table 0386 actually creates while the baseline protects its legacy shape.
+_EVAL_TO_CHECK_MIGRATION = _load_version_module("0386_eval_to_check_rename.py")
 
 
 def _org_scoped_tables() -> set[str]:
@@ -104,9 +104,9 @@ def test_rename_map_covers_post_baseline_renamed_and_r1_additive_tables() -> Non
 
     A post-rename ORM table is absent from the shipped baseline, so it is
     asserted under its post-baseline name: for 0362 that is a real rename; for
-    the 0385 Eval->Check R1 migration it is an additive new table whose legacy
+    the 0386 Eval->Check R1 migration it is an additive new table whose legacy
     counterpart is still created and RLS-protected by the baseline (and the new
-    table's own RLS is pinned by the 0385 tests). Anything else would be a table
+    table's own RLS is pinned by the 0386 tests). Anything else would be a table
     whose RLS the gate silently stopped checking.
     """
     eval_renames = set(_EVAL_TO_CHECK_MIGRATION._TABLE_RENAMES)
@@ -116,7 +116,7 @@ def test_rename_map_covers_post_baseline_renamed_and_r1_additive_tables() -> Non
         assert f"ALTER TABLE public.{old_name} ENABLE ROW LEVEL SECURITY;" in _BASELINE_RLS
         # Prove the map is needed: the baseline does not name the new table.
         assert f"ALTER TABLE public.{new_name} ENABLE ROW LEVEL SECURITY;" not in _BASELINE_RLS
-        # Prove the map is bound either to 0362's real rename or to a table 0385
+        # Prove the map is bound either to 0362's real rename or to a table 0386
         # additively creates while the baseline protects the legacy table.
         is_legacy_rename = old_name == _RENAME_MIGRATION._OLD_TABLE and new_name == _RENAME_MIGRATION._NEW_TABLE
         is_eval_additive = (old_name, new_name) in eval_renames and new_name in eval_additive_tables

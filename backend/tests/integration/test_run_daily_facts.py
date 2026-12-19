@@ -1136,7 +1136,7 @@ class TestTerminalStatusesInvariant:
             definition = result.scalar_one()
         check_values = set(re.findall(r"'([^']+)'", definition))
         for status in TERMINAL_STATUSES:
-            # Migration 0385 is expand-only, so R1 stores the legacy spelling
+            # Migration 0386 is expand-only, so R1 stores the legacy spelling
             # (eval_failed) while the ORM surfaces the logical Check value.
             stored_status = to_storage_status(status)
             assert stored_status in check_values, f"TERMINAL_STATUSES {status!r} (stored as {stored_status!r}) not in runs.status CHECK constraint"

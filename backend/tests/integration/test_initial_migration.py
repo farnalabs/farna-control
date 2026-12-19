@@ -204,7 +204,7 @@ _NO_ORM_MODEL_TABLES: frozenset[str] = frozenset(
         # DB-vs-ORM diff is a benign remove_table.
         # permanent (documented repo divergence)
         "saved_views",
-        # ADR 075 / migration 0385 (R1 expand-only Eval->Check): the legacy
+        # ADR 075 / migration 0386 (R1 expand-only Eval->Check): the legacy
         # Eval tables stay in the database until the later R2 contract
         # release, while the ORM has already moved to the Check names.
         # permanent until R2 contract (documented R1 divergence)
@@ -218,7 +218,7 @@ _NO_ORM_MODEL_TABLES: frozenset[str] = frozenset(
     }
 )
 
-# 0385 R1 legacy columns kept on shared referencing tables until R2 contract —
+# 0386 R1 legacy columns kept on shared referencing tables until R2 contract —
 # the new Check columns are nullable additive columns and are synchronised by
 # compatibility triggers while both releases serve the database.
 _R1_LEGACY_COLUMNS: dict[str, frozenset[str]] = {
@@ -232,7 +232,7 @@ _R1_LEGACY_COLUMNS: dict[str, frozenset[str]] = {
     "variant_groups": frozenset({"degraded_evals"}),
 }
 
-# 0385 R1 new Check columns are added NULLABLE on existing tables (expand-only
+# 0386 R1 new Check columns are added NULLABLE on existing tables (expand-only
 # forbids SET NOT NULL) while the ORM declares the final non-null contract;
 # the compatibility triggers populate them and a later R2 migration contracts.
 _R1_NULLABLE_COLUMNS: dict[str, frozenset[str]] = {
@@ -242,7 +242,7 @@ _R1_NULLABLE_COLUMNS: dict[str, frozenset[str]] = {
     "variant_groups": frozenset({"degraded_checks"}),
 }
 
-# 0385 R1 legacy constraints and FKs retained on shared tables until R2.
+# 0386 R1 legacy constraints and FKs retained on shared tables until R2.
 _R1_LEGACY_FKS: dict[str, frozenset[str]] = {
     "policy_gate_decisions": frozenset({"fk_policy_gate_decisions_eval_org"}),
     "policy_gates": frozenset({"fk_policy_gates_eval_org"}),
@@ -329,17 +329,17 @@ def _is_benign_migration_managed(diff: tuple[Any, ...]) -> bool:
         # migration 0349; any remaining remove_column diff is real drift.
         if inner[2] in _AUDIT_CHAIN_COLUMNS and inner[3].name in _AUDIT_CHAIN_COLUMNS[inner[2]]:
             return True
-        # 0385 R1 legacy Eval columns retained alongside the new Check columns.
+        # 0386 R1 legacy Eval columns retained alongside the new Check columns.
         return inner[3].name in _R1_LEGACY_COLUMNS.get(inner[2], frozenset())
     if kind == "modify_nullable":
-        # 0385 R1 adds the new Check columns nullable on existing tables; the
+        # 0386 R1 adds the new Check columns nullable on existing tables; the
         # ORM declares their final NOT NULL contract (R2 contraction later).
         return inner[3] in _R1_NULLABLE_COLUMNS.get(inner[2], frozenset())
     if kind == "remove_fk":
         # The audit-chain FKs on the trigger-maintained columns — per-table.
         if inner[1].table.name in _AUDIT_CHAIN_FK_COLUMNS and bool({col.name for col in inner[1].columns} <= _AUDIT_CHAIN_FK_COLUMNS[inner[1].table.name]):
             return True
-        # 0385 R1 legacy Eval FKs retained until R2 contract.
+        # 0386 R1 legacy Eval FKs retained until R2 contract.
         if inner[1].name in _R1_LEGACY_FKS.get(inner[1].table.name, frozenset()):
             return True
         # Migration-owned FKs the ORM must not declare — per-(table, constraint).
@@ -360,7 +360,7 @@ def _is_benign_migration_managed(diff: tuple[Any, ...]) -> bool:
         table_checks = _MIGRATION_OWNED_CHECKS.get(constraint.table.name, frozenset())
         if constraint.name in table_checks:
             return True
-        # 0385 R1 legacy unique constraint on the old Eval column until R2.
+        # 0386 R1 legacy unique constraint on the old Eval column until R2.
         return constraint.name in _R1_LEGACY_CONSTRAINTS.get(constraint.table.name, frozenset())
     if kind == "add_constraint":
         # ORM CHECKs whose DB counterpart is the strict dialect twin (or a

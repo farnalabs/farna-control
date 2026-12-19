@@ -55,7 +55,7 @@ _log = logging.getLogger(__name__)
 #   - "check_failed": run terminalized "check_failed" / error_code "check_blocked"
 #                 / "check.blocked" — safe to re-dispatch because the FAR-228
 #                 idempotency gate (guard A) skips an already-delivered node.
-#                 "eval_failed" is the legacy stored event spelling (0385 is
+#                 "eval_failed" is the legacy stored event spelling (0386 is
 #                 expand-only and does not rewrite retry_policy.on), accepted
 #                 read-both.
 _RETRY_POLICY_EVENTS = frozenset({"stall", "timeout", "failure", "check_failed", "eval_failed"})

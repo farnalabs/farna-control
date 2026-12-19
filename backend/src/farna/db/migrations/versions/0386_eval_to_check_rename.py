@@ -71,8 +71,8 @@ import sqlalchemy as sa
 from alembic import op
 from sqlalchemy.dialects import postgresql
 
-revision: str = "0385_eval_to_check_rename"
-down_revision: str | None = "0384_scim_external_id"
+revision: str = "0386_eval_to_check_rename"
+down_revision: str | None = "0385_run_binding_snapshots"
 branch_labels: tuple[str, ...] | None = None
 depends_on: tuple[str, ...] | None = None
 
