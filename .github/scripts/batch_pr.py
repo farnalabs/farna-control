@@ -7,7 +7,7 @@ deliberately standard-library only so the workflow can call it directly and its
 state machine is unit-testable without GitHub, git or a network.
 
 Identity and isolation
-======================
+----------------------
 
 A batch PR is recognised by a machine-controlled identity, never by an editable
 label: the GitHub Actions bot login (``github-actions[bot]``) on a reserved
@@ -17,7 +17,7 @@ call the verification helpers here; the merge train and cleanup use the same
 predicate so a human-authored PR cannot claim the reserved namespace.
 
 Creation is tied to the durable batch reservation
-=================================================
+-------------------------------------------------
 
 ``ensure`` reads the durable manifest, requires an active reserved batch with a
 valid branch name, and verifies the batch branch holds exactly one source squash
@@ -27,7 +27,7 @@ registered on the next run. Generated title/body contain only machine metadata
 and never closing-keyword syntax or copied source-PR prose.
 
 Cleanup
-=======
+-------
 
 ``cleanup`` closes the batch PR and deletes its branch only for a landed batch or
 a confirmed (recorded) abort, and only after the whole state and remote identity
