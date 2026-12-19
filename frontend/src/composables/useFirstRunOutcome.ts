@@ -5,7 +5,7 @@ import { formatDateLogTimestamp, toDate } from '../lib/formatDate'
 type RunRecord = components['schemas']['RunResponse']
 type RunIo = components['schemas']['RunIOResponse']
 type RunAuditEntry = components['schemas']['RunLogEntryModel']
-type RunEvalResult = components['schemas']['RunEvalResultResponse']
+type RunCheckResult = components['schemas']['RunCheckResultResponse']
 
 function textFromValue(value: unknown): string {
   if (typeof value === 'string') return value.trim()
@@ -39,7 +39,7 @@ export function useFirstRunOutcome(
   runRecord: () => RunRecord | null,
   runIo: () => RunIo | null,
   runAudit: () => RunAuditEntry[] | null,
-  runEvals: () => RunEvalResult[] | null,
+  runChecks: () => RunCheckResult[] | null,
 ) {
   const costUsd = computed<number | null>(() => {
     const record = runRecord()
@@ -83,7 +83,7 @@ export function useFirstRunOutcome(
   })
 
   const auditEntries = computed<RunAuditEntry[]>(() => runAudit() ?? [])
-  const evalResults = computed<RunEvalResult[]>(() => runEvals() ?? [])
+  const checkResults = computed<RunCheckResult[]>(() => runChecks() ?? [])
 
   return {
     costUsd,
@@ -93,6 +93,6 @@ export function useFirstRunOutcome(
     resultPreview,
     guardrailEntries,
     auditEntries,
-    evalResults,
+    checkResults,
   }
 }

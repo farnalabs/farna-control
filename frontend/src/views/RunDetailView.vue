@@ -492,7 +492,7 @@
         </div>
       </BaseCard>
 
-      <!-- Guardrail-blocked override (terminal eval_failed / eval_blocked) -->
+      <!-- Guardrail-blocked override (terminal check_failed / check_blocked) -->
       <Notice
         v-if="isGuardrailBlocked"
         id="run-detail-guardrail-override"
@@ -928,7 +928,7 @@
                 <tr v-for="entry in breakdownEntries" :key="entry.component">
                   <td class="table-cell font-medium">
                     {{ entry.display_name || entry.component }}
-                    <span v-if="entry.error" class="ml-1 inline-flex items-center rounded-full bg-warning/10 px-1.5 py-0.5 text-xs text-warning-text">{{ $t('views.RunDetailView.eval_error_badge') }}</span>
+                    <span v-if="entry.error" class="ml-1 inline-flex items-center rounded-full bg-warning/10 px-1.5 py-0.5 text-xs text-warning-text">{{ $t('views.RunDetailView.check_error_badge') }}</span>
                   </td>
                   <td class="table-cell tabular-nums">
                     <template v-if="!entry.missing_self_report">
@@ -1232,7 +1232,7 @@ const stripAnsiLogs = ref(false)
 const { isOperator: isOrgOperator } = useCurrentUser()
 
 const isGuardrailBlocked = computed(() =>
-  run.value?.status === 'eval_failed' && run.value?.error_code === 'eval_blocked',
+  run.value?.status === 'check_failed' && run.value?.error_code === 'check_blocked',
 )
 
 const guardrailSummary = computed<Record<string, number>>(() => {
@@ -1868,7 +1868,7 @@ const breakdownEntries = computed(() =>
     .filter((e) => e.total_clamped !== true)
     .filter((e) => {
       const amount = parseBreakdownAmount(e.amount_usd)
-      // Zero-amount rows are omitted — except self-report / eval-error rows
+      // Zero-amount rows are omitted — except self-report / check-error rows
       // that carry a chip or badge (a dead report_key must stay visible).
       if (amount !== 0) return true
       return Boolean(e.error) || e.missing_self_report === true

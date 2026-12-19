@@ -1,6 +1,6 @@
 """FAR-1728: the guardrail-override resume flip gets a reconcile self-heal.
 
-FAR-1711 flips a node-started ``eval_blocked`` run to ``running`` (keeping the
+FAR-1711 flips a node-started ``check_blocked`` run to ``running`` (keeping the
 durable ``dispatch_phase='first_node_dispatched'``, setting the DEDICATED
 ``guardrail_override_resume_pending`` marker column (migration 0307) and
 stamping ``heartbeat_at`` one claim-stale window into the past) and

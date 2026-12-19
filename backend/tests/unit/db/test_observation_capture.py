@@ -21,8 +21,8 @@ from farna.db.crud.observation_capture import capture_record, configuration_snap
 from farna.db.crud.run import create_run
 from farna.db.models.account import Account
 from farna.db.models.base import Base
+from farna.db.models.check import Check
 from farna.db.models.environment_profile import EnvironmentProfile
-from farna.db.models.eval import Eval
 from farna.db.models.journey import Journey
 from farna.db.models.observation_capture import ObservationCapture
 from farna.db.models.organisation import Organisation
@@ -49,7 +49,7 @@ _TABLES: list[Table] = cast(
         PipelineSnapshot.__table__,
         EnvironmentProfile.__table__,
         Journey.__table__,
-        Eval.__table__,
+        Check.__table__,
         SystemConfig.__table__,
         ObservationCapture.__table__,
     ],

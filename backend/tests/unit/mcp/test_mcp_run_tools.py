@@ -1,4 +1,4 @@
-"""Unit tests for the run/evals MCP tools (get_run_status, cancel_run, get_run_evals, list_eval_definitions)."""
+"""Unit tests for the run/checks MCP tools (get_run_status, cancel_run, get_run_checks, list_check_definitions)."""
 
 import json
 import uuid
@@ -9,7 +9,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 from sqlalchemy.exc import OperationalError, ProgrammingError
 
-from farna.api.mcp_server import cancel_run, get_run_evals, get_run_status, list_eval_definitions
+from farna.api.mcp_server import cancel_run, get_run_checks, get_run_status, list_check_definitions
 from farna.core.mcp.scope_validator import MCPAuthorizationError
 from tests.unit.api.mock_session import make_session_scope
 
@@ -88,7 +88,7 @@ def _make_mock_run(
 _UNSET = object()
 
 
-def _make_mock_eval(
+def _make_mock_check(
     *,
     node_id: uuid.UUID | None = None,
     passed: bool = True,
@@ -96,15 +96,15 @@ def _make_mock_eval(
     detail: str | None = None,
     evaluated_at: datetime | object | None = _UNSET,
 ) -> MagicMock:
-    eval_result = MagicMock()
-    eval_result.id = uuid.uuid4()
-    eval_result.eval_id = uuid.uuid4()
-    eval_result.node_id = node_id
-    eval_result.passed = passed
-    eval_result.score = score
-    eval_result.detail = detail
-    eval_result.evaluated_at = evaluated_at if evaluated_at is not _UNSET else datetime(2026, 1, 1, 13, 0, tzinfo=UTC)
-    return eval_result
+    check_result = MagicMock()
+    check_result.id = uuid.uuid4()
+    check_result.check_id = uuid.uuid4()
+    check_result.node_id = node_id
+    check_result.passed = passed
+    check_result.score = score
+    check_result.detail = detail
+    check_result.evaluated_at = evaluated_at if evaluated_at is not _UNSET else datetime(2026, 1, 1, 13, 0, tzinfo=UTC)
+    return check_result
 
 
 def _make_page_result(items: list, *, total: int | None = None, next_cursor=None, has_more: bool = False) -> MagicMock:
@@ -684,14 +684,14 @@ class TestCancelRunLockBound(_AuthContext):
 
 
 # ---------------------------------------------------------------------------
-# get_run_evals
+# get_run_checks
 # ---------------------------------------------------------------------------
 
 
-class TestGetRunEvals(_AuthContext):
+class TestGetRunChecks(_AuthContext):
     @patch("farna.api.mcp_server.validate_current_auth", return_value=False)
     async def test_returns_auth_error_on_revoked_token(self, mock_validate_auth: AsyncMock) -> None:
-        result = await get_run_evals(run_id=str(uuid.uuid4()))
+        result = await get_run_checks(run_id=str(uuid.uuid4()))
         assert result["error"] == "auth_expired"
 
     @patch("farna.api.mcp_server.validate_current_auth", return_value=True)
@@ -706,7 +706,7 @@ class TestGetRunEvals(_AuthContext):
             "farna.api.mcp_server.check_tool_scope",
             side_effect=MCPAuthorizationError("Insufficient scope"),
         ):
-            result = await get_run_evals(run_id=str(uuid.uuid4()))
+            result = await get_run_checks(run_id=str(uuid.uuid4()))
         assert result["error"] == "insufficient_scope"
 
     @patch("farna.api.mcp_server.validate_current_auth", return_value=True)
@@ -716,7 +716,7 @@ class TestGetRunEvals(_AuthContext):
         mock_session: AsyncMock,
         mock_validate_auth: AsyncMock,
     ) -> None:
-        result = await get_run_evals(run_id="not-a-uuid")
+        result = await get_run_checks(run_id="not-a-uuid")
 
         assert result["error"] == "invalid_id"
         assert result["field"] == "run_id"
@@ -736,76 +736,76 @@ class TestGetRunEvals(_AuthContext):
         mock_get_run.return_value = None
 
         run_id = str(uuid.uuid4())
-        result = await get_run_evals(run_id=run_id)
+        result = await get_run_checks(run_id=run_id)
 
         assert result == {"error": "run_not_found", "run_id": run_id}
 
     @patch("farna.api.mcp_server.validate_current_auth", return_value=True)
     @patch("farna.api.mcp_server.get_run")
-    @patch("farna.db.crud.eval_run.get_run_evals")
+    @patch("farna.db.crud.check_run.get_run_checks")
     @patch("farna.api.mcp_server._session")
-    async def test_returns_evals_shape(
+    async def test_returns_checks_shape(
         self,
         mock_session: AsyncMock,
-        mock_db_get_run_evals: AsyncMock,
+        mock_db_get_run_checks: AsyncMock,
         mock_get_run: AsyncMock,
         mock_validate_auth: AsyncMock,
     ) -> None:
         run = _make_mock_run(status="complete")
-        evals = [
-            _make_mock_eval(node_id=None, passed=True, score=0.95, detail="good"),
-            _make_mock_eval(node_id=uuid.uuid4(), passed=False, score=0.4, detail="bad", evaluated_at=None),
+        checks = [
+            _make_mock_check(node_id=None, passed=True, score=0.95, detail="good"),
+            _make_mock_check(node_id=uuid.uuid4(), passed=False, score=0.4, detail="bad", evaluated_at=None),
         ]
         mock_sesh = AsyncMock()
         mock_session.return_value = _make_session_context(mock_sesh)
         mock_get_run.return_value = run
-        mock_db_get_run_evals.return_value = evals
+        mock_db_get_run_checks.return_value = checks
 
-        result = await get_run_evals(run_id=str(run.id))
+        result = await get_run_checks(run_id=str(run.id))
 
         assert result["run_id"] == str(run.id)
         assert result["status"] == "complete"
-        assert result["eval_count"] == 2
-        assert result["evals"][0]["id"] == str(evals[0].id)
-        assert result["evals"][0]["eval_id"] == str(evals[0].eval_id)
-        assert result["evals"][0]["node_id"] is None
-        assert result["evals"][0]["passed"] is True
-        assert result["evals"][0]["score"] == pytest.approx(0.95)
-        assert result["evals"][0]["evaluated_at"] == evals[0].evaluated_at.isoformat()
-        assert result["evals"][1]["node_id"] == str(evals[1].node_id)
-        assert result["evals"][1]["evaluated_at"] is None
-        mock_db_get_run_evals.assert_awaited_once()
+        assert result["check_count"] == 2
+        assert result["checks"][0]["id"] == str(checks[0].id)
+        assert result["checks"][0]["check_id"] == str(checks[0].check_id)
+        assert result["checks"][0]["node_id"] is None
+        assert result["checks"][0]["passed"] is True
+        assert result["checks"][0]["score"] == pytest.approx(0.95)
+        assert result["checks"][0]["evaluated_at"] == checks[0].evaluated_at.isoformat()
+        assert result["checks"][1]["node_id"] == str(checks[1].node_id)
+        assert result["checks"][1]["evaluated_at"] is None
+        mock_db_get_run_checks.assert_awaited_once()
 
     @patch("farna.api.mcp_server.validate_current_auth", return_value=True)
     @patch("farna.api.mcp_server.get_run")
-    @patch("farna.db.crud.eval_run.get_run_evals")
+    @patch("farna.db.crud.check_run.get_run_checks")
     @patch("farna.api.mcp_server._session")
     async def test_migration_required_when_programming_error(
         self,
         mock_session: AsyncMock,
-        mock_db_get_run_evals: AsyncMock,
+        mock_db_get_run_checks: AsyncMock,
         mock_get_run: AsyncMock,
         mock_validate_auth: AsyncMock,
     ) -> None:
         mock_sesh = AsyncMock()
         mock_session.return_value = _make_session_context(mock_sesh)
         mock_get_run.return_value = _make_mock_run(status="complete")
-        mock_db_get_run_evals.side_effect = ProgrammingError("stmt", {}, Exception("boom"))
+        mock_db_get_run_checks.side_effect = ProgrammingError("stmt", {}, Exception("boom"))
 
-        result = await get_run_evals(run_id=str(uuid.uuid4()))
+        result = await get_run_checks(run_id=str(uuid.uuid4()))
 
         assert result["error"] == "migration_required"
 
 
 # ---------------------------------------------------------------------------
-# list_eval_definitions
+# list_check_definitions
 # ---------------------------------------------------------------------------
 
 
-class TestListEvalDefinitions(_AuthContext):
+class TestListCheckDefinitions(_AuthContext):
     @patch("farna.api.mcp_server.validate_current_auth", return_value=False)
     async def test_returns_auth_error_on_revoked_token(self, mock_validate_auth: AsyncMock) -> None:
-        result = await list_eval_definitions()
+        result = await list_check_definitions()
         assert result["error"] == "auth_expired"
 
     @patch("farna.api.mcp_server.validate_current_auth", return_value=True)
@@ -820,7 +820,7 @@ class TestListEvalDefinitions(_AuthContext):
             "farna.api.mcp_server.check_tool_scope",
             side_effect=MCPAuthorizationError("Insufficient scope"),
         ):
-            result = await list_eval_definitions()
+            result = await list_check_definitions()
         assert result["error"] == "insufficient_scope"
 
     @patch("farna.api.mcp_server.validate_current_auth", return_value=True)
@@ -834,14 +834,14 @@ class TestListEvalDefinitions(_AuthContext):
     ) -> None:
         definition = MagicMock()
         definition.id = uuid.uuid4()
-        definition.name = "quality-eval"
-        definition.eval_type = "json_schema"
+        definition.name = "quality-check"
+        definition.check_type = "json_schema"
         definition.pipeline_id = uuid.uuid4()
         definition.pass_threshold = None
         definition.suite_id = None
 
         gate = MagicMock()
-        gate.eval_id = definition.id
+        gate.check_id = definition.id
         gate.action = "block"
         gate_result = MagicMock()
         gate_result.scalars.return_value.all.return_value = [gate]
@@ -851,10 +851,10 @@ class TestListEvalDefinitions(_AuthContext):
         mock_session.return_value = _make_session_context(mock_sesh)
         mock_paginate.return_value = _make_page_result([definition], total=1)
 
-        result = await list_eval_definitions()
+        result = await list_check_definitions()
 
         assert result["data"][0]["id"] == str(definition.id)
-        assert result["data"][0]["name"] == "quality-eval"
+        assert result["data"][0]["name"] == "quality-check"
         assert result["data"][0]["type"] == "json_schema"
         assert result["data"][0]["pipeline_id"] == str(definition.pipeline_id)
         assert result["data"][0]["pass_threshold"] is None
@@ -876,7 +876,7 @@ class TestListEvalDefinitions(_AuthContext):
         mock_paginate.return_value = _make_page_result([])
 
         pid = uuid.uuid4()
-        await list_eval_definitions(pipeline_id=str(pid))
+        await list_check_definitions(pipeline_id=str(pid))
 
         mock_paginate.assert_awaited_once()
         stmt = mock_paginate.await_args.args[1]
@@ -895,7 +895,7 @@ class TestListEvalDefinitions(_AuthContext):
         mock_session.return_value = _make_session_context(mock_sesh)
         mock_paginate.side_effect = ProgrammingError("stmt", {}, Exception("boom"))
 
-        result = await list_eval_definitions()
+        result = await list_check_definitions()
 
         assert result["error"] == "migration_required"
 
@@ -912,7 +912,7 @@ class TestListEvalDefinitions(_AuthContext):
         back as ``internal_error``; no DB session is opened for it."""
         mock_session.return_value = _make_session_context(make_session_scope())
 
-        result = await list_eval_definitions(pipeline_id="not-a-uuid")
+        result = await list_check_definitions(pipeline_id="not-a-uuid")
 
         assert result["error"] == "invalid_id"
         assert result["field"] == "pipeline_id"

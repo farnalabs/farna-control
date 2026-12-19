@@ -1,7 +1,7 @@
-"""Changed-lines coverage for the eval dataset/suite CRUD routes (FAR-947).
+"""Changed-lines coverage for the check dataset/suite CRUD routes (FAR-947).
 
-FAR-947 adds the ``/eval-datasets`` and ``/eval-suites`` CRUD handlers plus
-their team-scope gates.  ``test_eval_team_scope.py`` exercises the 403/404
+FAR-947 adds the ``/check-datasets`` and ``/check-suites`` CRUD handlers plus
+their team-scope gates.  ``test_check_team_scope.py`` exercises the 403/404
 team-gate matrix; this module covers the happy paths, the admin-only 403s, the
 404s, and the route error convention (IntegrityError->409, SQLAlchemyError->503)
 for every new handler so the new-code coverage gate sees the whole surface.
@@ -106,7 +106,7 @@ def _make_suite_obj(**overrides: Any) -> MagicMock:
     s.visibility = overrides.get("visibility", "team")
     s.owner_team_id = overrides.get("owner_team_id", _TEAM_ID)
     s.version = 1
-    s.eval_definition_ids = []
+    s.check_definition_ids = []
     s.deleted_at = None
     s.created_at = _NOW
     s.updated_at = _NOW
@@ -189,34 +189,34 @@ def _client(session: AsyncMock, principal: TenantPrincipal) -> TestClient:
 
 
 # ---------------------------------------------------------------------------
-# Eval dataset CRUD
+# Check dataset CRUD
 # ---------------------------------------------------------------------------
-class TestEvalDatasetCrud:
+class TestCheckDatasetCrud:
     def test_create_dataset_happy_path_201(self) -> None:
         def _add(obj: Any) -> None:
             obj.id = _DATASET_ID
 
-        session = _make_session(table="eval_datasets", add_side_effect=_add)
+        session = _make_session(table="check_datasets", add_side_effect=_add)
         try:
-            resp = _client(session, _principal(org_role="admin")).post("/api/v1/eval-datasets", json={"name": "New Dataset"})
+            resp = _client(session, _principal(org_role="admin")).post("/api/v1/check-datasets", json={"name": "New Dataset"})
             assert resp.status_code == 201, resp.text
             assert resp.json()["name"] == "New Dataset"
         finally:
             app.dependency_overrides.clear()
 
     def test_create_dataset_non_admin_403(self) -> None:
-        session = _make_session(table="eval_datasets")
+        session = _make_session(table="check_datasets")
         try:
-            resp = _client(session, _principal(org_role="operator")).post("/api/v1/eval-datasets", json={"name": "New Dataset"})
+            resp = _client(session, _principal(org_role="operator")).post("/api/v1/check-datasets", json={"name": "New Dataset"})
             assert resp.status_code == 403, resp.text
         finally:
             app.dependency_overrides.clear()
 
     def test_create_dataset_foreign_team_404(self) -> None:
-        session = _make_session(table="eval_datasets", scope=(None, None))
+        session = _make_session(table="check_datasets", scope=(None, None))
         try:
             resp = _client(session, _principal(org_role="admin")).post(
-                "/api/v1/eval-datasets",
+                "/api/v1/check-datasets",
                 json={"name": "New Dataset", "owner_team_id": str(_TEAM_ID)},
             )
             assert resp.status_code == 404, resp.text
@@ -226,7 +226,7 @@ class TestEvalDatasetCrud:
     def test_create_dataset_integrity_error_409(self) -> None:
         session = _make_session(begin_exc=_INTEGRITY)
         try:
-            resp = _client(session, _principal(org_role="admin")).post("/api/v1/eval-datasets", json={"name": "Dup"})
+            resp = _client(session, _principal(org_role="admin")).post("/api/v1/check-datasets", json={"name": "Dup"})
             assert resp.status_code == 409, resp.text
         finally:
             app.dependency_overrides.clear()
@@ -234,19 +234,19 @@ class TestEvalDatasetCrud:
     def test_create_dataset_sqlalchemy_error_503(self) -> None:
         session = _make_session(begin_exc=_SQL)
         try:
-            resp = _client(session, _principal(org_role="admin")).post("/api/v1/eval-datasets", json={"name": "Boom"})
+            resp = _client(session, _principal(org_role="admin")).post("/api/v1/check-datasets", json={"name": "Boom"})
             assert resp.status_code == 503, resp.text
         finally:
             app.dependency_overrides.clear()
 
     def test_list_datasets_happy_path_200(self) -> None:
         session = _make_session(
-            table="eval_datasets",
+            table="check_datasets",
             count=2,
             rows=[_make_dataset_obj()],
         )
         try:
-            resp = _client(session, _principal(org_role="admin")).get("/api/v1/eval-datasets?page=1&page_size=20")
+            resp = _client(session, _principal(org_role="admin")).get("/api/v1/check-datasets?page=1&page_size=20")
             assert resp.status_code == 200, resp.text
             body = resp.json()
             assert body["total"] == 2
@@ -257,15 +257,15 @@ class TestEvalDatasetCrud:
     def test_list_datasets_sqlalchemy_error_503(self) -> None:
         session = _make_session(begin_exc=_SQL)
         try:
-            resp = _client(session, _principal(org_role="admin")).get("/api/v1/eval-datasets")
+            resp = _client(session, _principal(org_role="admin")).get("/api/v1/check-datasets")
             assert resp.status_code == 503, resp.text
         finally:
             app.dependency_overrides.clear()
 
     def test_get_dataset_not_found_404(self) -> None:
-        session = _make_session(table="eval_datasets", obj=None)
+        session = _make_session(table="check_datasets", obj=None)
         try:
-            resp = _client(session, _principal(org_role="admin")).get(f"/api/v1/eval-datasets/{_DATASET_ID}")
+            resp = _client(session, _principal(org_role="admin")).get(f"/api/v1/check-datasets/{_DATASET_ID}")
             assert resp.status_code == 404, resp.text
         finally:
             app.dependency_overrides.clear()
@@ -273,31 +273,31 @@ class TestEvalDatasetCrud:
     def test_get_dataset_sqlalchemy_error_503(self) -> None:
         session = _make_session(begin_exc=_SQL)
         try:
-            resp = _client(session, _principal(org_role="admin")).get(f"/api/v1/eval-datasets/{_DATASET_ID}")
+            resp = _client(session, _principal(org_role="admin")).get(f"/api/v1/check-datasets/{_DATASET_ID}")
             assert resp.status_code == 503, resp.text
         finally:
             app.dependency_overrides.clear()
 
     def test_update_dataset_happy_path_200(self) -> None:
-        session = _make_session(table="eval_datasets", obj=_make_dataset_obj(), scope=(None, "org"))
+        session = _make_session(table="check_datasets", obj=_make_dataset_obj(), scope=(None, "org"))
         try:
-            resp = _client(session, _principal(org_role="admin")).patch(f"/api/v1/eval-datasets/{_DATASET_ID}", json={"name": "Renamed"})
+            resp = _client(session, _principal(org_role="admin")).patch(f"/api/v1/check-datasets/{_DATASET_ID}", json={"name": "Renamed"})
             assert resp.status_code == 200, resp.text
         finally:
             app.dependency_overrides.clear()
 
     def test_update_dataset_non_admin_403(self) -> None:
-        session = _make_session(table="eval_datasets", obj=_make_dataset_obj(), scope=(None, "org"))
+        session = _make_session(table="check_datasets", obj=_make_dataset_obj(), scope=(None, "org"))
         try:
-            resp = _client(session, _principal(org_role="operator")).patch(f"/api/v1/eval-datasets/{_DATASET_ID}", json={"name": "Renamed"})
+            resp = _client(session, _principal(org_role="operator")).patch(f"/api/v1/check-datasets/{_DATASET_ID}", json={"name": "Renamed"})
             assert resp.status_code == 403, resp.text
         finally:
             app.dependency_overrides.clear()
 
     def test_update_dataset_not_found_404(self) -> None:
-        session = _make_session(table="eval_datasets", obj=None, scope=(None, "org"))
+        session = _make_session(table="check_datasets", obj=None, scope=(None, "org"))
         try:
-            resp = _client(session, _principal(org_role="admin")).patch(f"/api/v1/eval-datasets/{_DATASET_ID}", json={"name": "Renamed"})
+            resp = _client(session, _principal(org_role="admin")).patch(f"/api/v1/check-datasets/{_DATASET_ID}", json={"name": "Renamed"})
             assert resp.status_code == 404, resp.text
         finally:
             app.dependency_overrides.clear()
@@ -305,7 +305,7 @@ class TestEvalDatasetCrud:
     def test_update_dataset_integrity_error_409(self) -> None:
         session = _make_session(begin_exc=_INTEGRITY)
         try:
-            resp = _client(session, _principal(org_role="admin")).patch(f"/api/v1/eval-datasets/{_DATASET_ID}", json={"name": "Renamed"})
+            resp = _client(session, _principal(org_role="admin")).patch(f"/api/v1/check-datasets/{_DATASET_ID}", json={"name": "Renamed"})
             assert resp.status_code == 409, resp.text
         finally:
             app.dependency_overrides.clear()
@@ -313,31 +313,31 @@ class TestEvalDatasetCrud:
     def test_update_dataset_sqlalchemy_error_503(self) -> None:
         session = _make_session(begin_exc=_SQL)
         try:
-            resp = _client(session, _principal(org_role="admin")).patch(f"/api/v1/eval-datasets/{_DATASET_ID}", json={"name": "Renamed"})
+            resp = _client(session, _principal(org_role="admin")).patch(f"/api/v1/check-datasets/{_DATASET_ID}", json={"name": "Renamed"})
             assert resp.status_code == 503, resp.text
         finally:
             app.dependency_overrides.clear()
 
     def test_delete_dataset_happy_path_204(self) -> None:
-        session = _make_session(table="eval_datasets", obj=_make_dataset_obj(), scope=(None, "org"))
+        session = _make_session(table="check_datasets", obj=_make_dataset_obj(), scope=(None, "org"))
         try:
-            resp = _client(session, _principal(org_role="admin")).delete(f"/api/v1/eval-datasets/{_DATASET_ID}")
+            resp = _client(session, _principal(org_role="admin")).delete(f"/api/v1/check-datasets/{_DATASET_ID}")
             assert resp.status_code == 204, resp.text
         finally:
             app.dependency_overrides.clear()
 
     def test_delete_dataset_non_admin_403(self) -> None:
-        session = _make_session(table="eval_datasets", obj=_make_dataset_obj(), scope=(None, "org"))
+        session = _make_session(table="check_datasets", obj=_make_dataset_obj(), scope=(None, "org"))
         try:
-            resp = _client(session, _principal(org_role="operator")).delete(f"/api/v1/eval-datasets/{_DATASET_ID}")
+            resp = _client(session, _principal(org_role="operator")).delete(f"/api/v1/check-datasets/{_DATASET_ID}")
             assert resp.status_code == 403, resp.text
         finally:
             app.dependency_overrides.clear()
 
     def test_delete_dataset_not_found_404(self) -> None:
-        session = _make_session(table="eval_datasets", obj=None, scope=(None, "org"))
+        session = _make_session(table="check_datasets", obj=None, scope=(None, "org"))
         try:
-            resp = _client(session, _principal(org_role="admin")).delete(f"/api/v1/eval-datasets/{_DATASET_ID}")
+            resp = _client(session, _principal(org_role="admin")).delete(f"/api/v1/check-datasets/{_DATASET_ID}")
             assert resp.status_code == 404, resp.text
         finally:
             app.dependency_overrides.clear()
@@ -345,41 +345,41 @@ class TestEvalDatasetCrud:
     def test_delete_dataset_sqlalchemy_error_503(self) -> None:
         session = _make_session(begin_exc=_SQL)
         try:
-            resp = _client(session, _principal(org_role="admin")).delete(f"/api/v1/eval-datasets/{_DATASET_ID}")
+            resp = _client(session, _principal(org_role="admin")).delete(f"/api/v1/check-datasets/{_DATASET_ID}")
             assert resp.status_code == 503, resp.text
         finally:
             app.dependency_overrides.clear()
 
 
 # ---------------------------------------------------------------------------
-# Eval suite CRUD
+# Check suite CRUD
 # ---------------------------------------------------------------------------
-class TestEvalSuiteCrud:
+class TestCheckSuiteCrud:
     def test_create_suite_happy_path_201(self) -> None:
         def _add(obj: Any) -> None:
             obj.id = _SUITE_ID
 
-        session = _make_session(table="eval_suites", add_side_effect=_add)
+        session = _make_session(table="check_suites", add_side_effect=_add)
         try:
-            resp = _client(session, _principal(org_role="admin")).post("/api/v1/eval-suites", json={"name": "New Suite", "description": "d"})
+            resp = _client(session, _principal(org_role="admin")).post("/api/v1/check-suites", json={"name": "New Suite", "description": "d"})
             assert resp.status_code == 201, resp.text
             assert resp.json()["name"] == "New Suite"
         finally:
             app.dependency_overrides.clear()
 
     def test_create_suite_non_admin_403(self) -> None:
-        session = _make_session(table="eval_suites")
+        session = _make_session(table="check_suites")
         try:
-            resp = _client(session, _principal(org_role="operator")).post("/api/v1/eval-suites", json={"name": "New Suite"})
+            resp = _client(session, _principal(org_role="operator")).post("/api/v1/check-suites", json={"name": "New Suite"})
             assert resp.status_code == 403, resp.text
         finally:
             app.dependency_overrides.clear()
 
     def test_create_suite_foreign_team_404(self) -> None:
-        session = _make_session(table="eval_suites", scope=(None, None))
+        session = _make_session(table="check_suites", scope=(None, None))
         try:
             resp = _client(session, _principal(org_role="admin")).post(
-                "/api/v1/eval-suites",
+                "/api/v1/check-suites",
                 json={"name": "New Suite", "owner_team_id": str(_TEAM_ID)},
             )
             assert resp.status_code == 404, resp.text
@@ -389,7 +389,7 @@ class TestEvalSuiteCrud:
     def test_create_suite_integrity_error_409(self) -> None:
         session = _make_session(begin_exc=_INTEGRITY)
         try:
-            resp = _client(session, _principal(org_role="admin")).post("/api/v1/eval-suites", json={"name": "Dup"})
+            resp = _client(session, _principal(org_role="admin")).post("/api/v1/check-suites", json={"name": "Dup"})
             assert resp.status_code == 409, resp.text
         finally:
             app.dependency_overrides.clear()
@@ -397,15 +397,15 @@ class TestEvalSuiteCrud:
     def test_create_suite_sqlalchemy_error_503(self) -> None:
         session = _make_session(begin_exc=_SQL)
         try:
-            resp = _client(session, _principal(org_role="admin")).post("/api/v1/eval-suites", json={"name": "Boom"})
+            resp = _client(session, _principal(org_role="admin")).post("/api/v1/check-suites", json={"name": "Boom"})
             assert resp.status_code == 503, resp.text
         finally:
             app.dependency_overrides.clear()
 
     def test_list_suites_happy_path_200(self) -> None:
-        session = _make_session(table="eval_suites", count=1, rows=[_make_suite_obj()])
+        session = _make_session(table="check_suites", count=1, rows=[_make_suite_obj()])
         try:
-            resp = _client(session, _principal(org_role="admin")).get("/api/v1/eval-suites")
+            resp = _client(session, _principal(org_role="admin")).get("/api/v1/check-suites")
             assert resp.status_code == 200, resp.text
             body = resp.json()
             assert body["total"] == 1
@@ -416,15 +416,15 @@ class TestEvalSuiteCrud:
     def test_list_suites_sqlalchemy_error_503(self) -> None:
         session = _make_session(begin_exc=_SQL)
         try:
-            resp = _client(session, _principal(org_role="admin")).get("/api/v1/eval-suites")
+            resp = _client(session, _principal(org_role="admin")).get("/api/v1/check-suites")
             assert resp.status_code == 503, resp.text
         finally:
             app.dependency_overrides.clear()
 
     def test_get_suite_not_found_404(self) -> None:
-        session = _make_session(table="eval_suites", obj=None)
+        session = _make_session(table="check_suites", obj=None)
         try:
-            resp = _client(session, _principal(org_role="admin")).get(f"/api/v1/eval-suites/{_SUITE_ID}")
+            resp = _client(session, _principal(org_role="admin")).get(f"/api/v1/check-suites/{_SUITE_ID}")
             assert resp.status_code == 404, resp.text
         finally:
             app.dependency_overrides.clear()
@@ -432,31 +432,31 @@ class TestEvalSuiteCrud:
     def test_get_suite_sqlalchemy_error_503(self) -> None:
         session = _make_session(begin_exc=_SQL)
         try:
-            resp = _client(session, _principal(org_role="admin")).get(f"/api/v1/eval-suites/{_SUITE_ID}")
+            resp = _client(session, _principal(org_role="admin")).get(f"/api/v1/check-suites/{_SUITE_ID}")
             assert resp.status_code == 503, resp.text
         finally:
             app.dependency_overrides.clear()
 
     def test_update_suite_happy_path_200(self) -> None:
-        session = _make_session(table="eval_suites", obj=_make_suite_obj(), scope=(None, "org"))
+        session = _make_session(table="check_suites", obj=_make_suite_obj(), scope=(None, "org"))
         try:
-            resp = _client(session, _principal(org_role="admin")).patch(f"/api/v1/eval-suites/{_SUITE_ID}", json={"name": "Renamed"})
+            resp = _client(session, _principal(org_role="admin")).patch(f"/api/v1/check-suites/{_SUITE_ID}", json={"name": "Renamed"})
             assert resp.status_code == 200, resp.text
         finally:
             app.dependency_overrides.clear()
 
     def test_update_suite_non_admin_403(self) -> None:
-        session = _make_session(table="eval_suites", obj=_make_suite_obj(), scope=(None, "org"))
+        session = _make_session(table="check_suites", obj=_make_suite_obj(), scope=(None, "org"))
         try:
-            resp = _client(session, _principal(org_role="operator")).patch(f"/api/v1/eval-suites/{_SUITE_ID}", json={"name": "Renamed"})
+            resp = _client(session, _principal(org_role="operator")).patch(f"/api/v1/check-suites/{_SUITE_ID}", json={"name": "Renamed"})
             assert resp.status_code == 403, resp.text
         finally:
             app.dependency_overrides.clear()
 
     def test_update_suite_not_found_404(self) -> None:
-        session = _make_session(table="eval_suites", obj=None, scope=(None, "org"))
+        session = _make_session(table="check_suites", obj=None, scope=(None, "org"))
         try:
-            resp = _client(session, _principal(org_role="admin")).patch(f"/api/v1/eval-suites/{_SUITE_ID}", json={"name": "Renamed"})
+            resp = _client(session, _principal(org_role="admin")).patch(f"/api/v1/check-suites/{_SUITE_ID}", json={"name": "Renamed"})
             assert resp.status_code == 404, resp.text
         finally:
             app.dependency_overrides.clear()
@@ -464,7 +464,7 @@ class TestEvalSuiteCrud:
     def test_update_suite_integrity_error_409(self) -> None:
         session = _make_session(begin_exc=_INTEGRITY)
         try:
-            resp = _client(session, _principal(org_role="admin")).patch(f"/api/v1/eval-suites/{_SUITE_ID}", json={"name": "Renamed"})
+            resp = _client(session, _principal(org_role="admin")).patch(f"/api/v1/check-suites/{_SUITE_ID}", json={"name": "Renamed"})
             assert resp.status_code == 409, resp.text
         finally:
             app.dependency_overrides.clear()
@@ -472,31 +472,31 @@ class TestEvalSuiteCrud:
     def test_update_suite_sqlalchemy_error_503(self) -> None:
         session = _make_session(begin_exc=_SQL)
         try:
-            resp = _client(session, _principal(org_role="admin")).patch(f"/api/v1/eval-suites/{_SUITE_ID}", json={"name": "Renamed"})
+            resp = _client(session, _principal(org_role="admin")).patch(f"/api/v1/check-suites/{_SUITE_ID}", json={"name": "Renamed"})
             assert resp.status_code == 503, resp.text
         finally:
             app.dependency_overrides.clear()
 
     def test_delete_suite_happy_path_204(self) -> None:
-        session = _make_session(table="eval_suites", obj=_make_suite_obj(), scope=(None, "org"))
+        session = _make_session(table="check_suites", obj=_make_suite_obj(), scope=(None, "org"))
         try:
-            resp = _client(session, _principal(org_role="admin")).delete(f"/api/v1/eval-suites/{_SUITE_ID}")
+            resp = _client(session, _principal(org_role="admin")).delete(f"/api/v1/check-suites/{_SUITE_ID}")
             assert resp.status_code == 204, resp.text
         finally:
             app.dependency_overrides.clear()
 
     def test_delete_suite_non_admin_403(self) -> None:
-        session = _make_session(table="eval_suites", obj=_make_suite_obj(), scope=(None, "org"))
+        session = _make_session(table="check_suites", obj=_make_suite_obj(), scope=(None, "org"))
         try:
-            resp = _client(session, _principal(org_role="operator")).delete(f"/api/v1/eval-suites/{_SUITE_ID}")
+            resp = _client(session, _principal(org_role="operator")).delete(f"/api/v1/check-suites/{_SUITE_ID}")
             assert resp.status_code == 403, resp.text
         finally:
             app.dependency_overrides.clear()
 
     def test_delete_suite_not_found_404(self) -> None:
-        session = _make_session(table="eval_suites", obj=None, scope=(None, "org"))
+        session = _make_session(table="check_suites", obj=None, scope=(None, "org"))
         try:
-            resp = _client(session, _principal(org_role="admin")).delete(f"/api/v1/eval-suites/{_SUITE_ID}")
+            resp = _client(session, _principal(org_role="admin")).delete(f"/api/v1/check-suites/{_SUITE_ID}")
             assert resp.status_code == 404, resp.text
         finally:
             app.dependency_overrides.clear()
@@ -504,7 +504,7 @@ class TestEvalSuiteCrud:
     def test_delete_suite_integrity_error_409(self) -> None:
         session = _make_session(begin_exc=_INTEGRITY)
         try:
-            resp = _client(session, _principal(org_role="admin")).delete(f"/api/v1/eval-suites/{_SUITE_ID}")
+            resp = _client(session, _principal(org_role="admin")).delete(f"/api/v1/check-suites/{_SUITE_ID}")
             assert resp.status_code == 409, resp.text
         finally:
             app.dependency_overrides.clear()
@@ -512,7 +512,7 @@ class TestEvalSuiteCrud:
     def test_delete_suite_sqlalchemy_error_503(self) -> None:
         session = _make_session(begin_exc=_SQL)
         try:
-            resp = _client(session, _principal(org_role="admin")).delete(f"/api/v1/eval-suites/{_SUITE_ID}")
+            resp = _client(session, _principal(org_role="admin")).delete(f"/api/v1/check-suites/{_SUITE_ID}")
             assert resp.status_code == 503, resp.text
         finally:
             app.dependency_overrides.clear()

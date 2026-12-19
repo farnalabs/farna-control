@@ -1,5 +1,5 @@
-"""Unit tests for POST /api/v1/evals/compare, GET /api/v1/evals/coverage,
-POST /api/v1/evals/from-run."""
+"""Unit tests for POST /api/v1/checks/compare, GET /api/v1/checks/coverage,
+POST /api/v1/checks/from-run."""
 
 import json
 import uuid
@@ -25,8 +25,8 @@ _USER_ID = uuid.UUID("00000000-0000-0000-0000-000000000002")
 _PIPELINE_ID = uuid.UUID("00000000-0000-0000-0000-000000000010")
 _NODE_1 = uuid.UUID("00000000-0000-0000-0000-000000000020")
 _NODE_2 = uuid.UUID("00000000-0000-0000-0000-000000000021")
-_EVAL_DEF_1 = uuid.UUID("00000000-0000-0000-0000-000000000030")
-_EVAL_DEF_2 = uuid.UUID("00000000-0000-0000-0000-000000000031")
+_CHECK_DEF_1 = uuid.UUID("00000000-0000-0000-0000-000000000030")
+_CHECK_DEF_2 = uuid.UUID("00000000-0000-0000-0000-000000000031")
 _RUN_A = uuid.UUID("00000000-0000-0000-0000-000000000040")
 _RUN_B = uuid.UUID("00000000-0000-0000-0000-000000000041")
 _RESULT_A1 = uuid.UUID("00000000-0000-0000-0000-000000000050")
@@ -181,22 +181,22 @@ def runner_client() -> Generator[TestClient, None, None]:
     app.dependency_overrides.clear()
 
 
-# ── POST /api/v1/evals/compare ───────────────────────────────────────────
+# ── POST /api/v1/checks/compare ───────────────────────────────────────────
 
 
-class TestEvalCompare:
-    URL = "/api/v1/evals/compare"
+class TestCheckCompare:
+    URL = "/api/v1/checks/compare"
 
     def test_compare_returns_200(self, admin_client: TestClient) -> None:
         mock_session = _make_mock_session()
 
         run_a = _make_row(id=_RUN_A, created_at=_DT)
         run_b = _make_row(id=_RUN_B, created_at=_DT)
-        eval_def = _make_row(id=_EVAL_DEF_1, name="Test Eval", node_id=_NODE_1)
+        check_def = _make_row(id=_CHECK_DEF_1, name="Test Check", node_id=_NODE_1)
         result_a = _make_row(
             id=_RESULT_A1,
             run_id=_RUN_A,
-            eval_id=_EVAL_DEF_1,
+            check_id=_CHECK_DEF_1,
             node_id=_NODE_1,
             passed=True,
             score=0.95,
@@ -205,7 +205,7 @@ class TestEvalCompare:
         result_b = _make_row(
             id=_RESULT_B1,
             run_id=_RUN_B,
-            eval_id=_EVAL_DEF_1,
+            check_id=_CHECK_DEF_1,
             node_id=_NODE_1,
             passed=False,
             score=0.45,
@@ -224,7 +224,7 @@ class TestEvalCompare:
             _make_result(scalar_one_value=None),  # set_rls_org (second block)
             _make_result(scalar_value=None),  # set_rls_user_context (user_id, second block)
             _make_result(scalar_value=None),  # set_rls_user_context (org_role, second block)
-            _make_result(all_value=[eval_def]),
+            _make_result(all_value=[check_def]),
         ]
 
         async def override_session() -> AsyncGenerator[AsyncMock, None]:
@@ -244,7 +244,7 @@ class TestEvalCompare:
         assert data["run_b"]["id"] == str(_RUN_B)
         assert len(data["results"]) == 1
         r = data["results"][0]
-        assert r["eval_name"] == "Test Eval"
+        assert r["check_name"] == "Test Check"
         assert r["result_a"]["passed"] is True
         assert r["result_b"]["passed"] is False
         assert r["delta"] == 0.5
@@ -306,11 +306,11 @@ class TestEvalCompare:
         assert not resp.json()["results"]
 
 
-# ── GET /api/v1/evals/coverage ────────────────────────────────────────────
+# ── GET /api/v1/checks/coverage ────────────────────────────────────────────
 
 
-class TestEvalCoverage:
-    URL = "/api/v1/evals/coverage"
+class TestCheckCoverage:
+    URL = "/api/v1/checks/coverage"
 
     def test_coverage_returns_200(self, admin_client: TestClient) -> None:
         mock_session = _make_mock_session()
@@ -323,7 +323,7 @@ class TestEvalCoverage:
                 {"id": str(_NODE_2), "name": "Node 2"},
             ],
         )
-        eval_def = _make_row(id=_EVAL_DEF_1, node_id=_NODE_1)
+        check_def = _make_row(id=_CHECK_DEF_1, node_id=_NODE_1)
 
         mock_session.execute.side_effect = [
             _make_result(),  # require_permission authz_enforce (kill-switch) read
@@ -331,7 +331,7 @@ class TestEvalCoverage:
             _make_result(scalar_value=None),  # set_rls_user_context (user_id)
             _make_result(scalar_value=None),  # set_rls_user_context (org_role)
             _make_result(scalar_one_value=pipeline),
-            _make_result(all_value=[eval_def]),
+            _make_result(all_value=[check_def]),
         ]
 
         async def override_session() -> AsyncGenerator[AsyncMock, None]:
@@ -342,8 +342,8 @@ class TestEvalCoverage:
         assert resp.status_code == 200
         data = resp.json()
         assert len(data["nodes"]) == 2
-        assert data["nodes"][0]["has_evals"] is True
-        assert data["nodes"][1]["has_evals"] is False
+        assert data["nodes"][0]["has_checks"] is True
+        assert data["nodes"][1]["has_checks"] is False
         assert data["summary"]["covered_nodes"] == 1
         assert data["summary"]["uncovered_nodes"] == 1
         assert data["summary"]["coverage_pct"] == 50.0
@@ -396,11 +396,11 @@ class TestEvalCoverage:
         assert data["summary"]["coverage_pct"] == 0.0
 
 
-# ── POST /api/v1/evals/from-run ───────────────────────────────────────────
+# ── POST /api/v1/checks/from-run ───────────────────────────────────────────
 
 
-class TestEvalFromRun:
-    URL = "/api/v1/evals/from-run"
+class TestCheckFromRun:
+    URL = "/api/v1/checks/from-run"
 
     def test_from_run_returns_201(self, admin_client: TestClient) -> None:
         mock_session = _make_mock_session()
@@ -440,14 +440,14 @@ class TestEvalFromRun:
             json={
                 "run_id": str(_RUN_A),
                 "node_id": str(_NODE_1),
-                "eval_type": "regex",
-                "name": "My Regex Eval",
+                "check_type": "regex",
+                "name": "My Regex Check",
             },
         )
         assert resp.status_code == 201
         data = resp.json()
-        assert data["name"] == "My Regex Eval"
-        assert data["eval_type"] == "regex"
+        assert data["name"] == "My Regex Check"
+        assert data["check_type"] == "regex"
         assert data["sample_output"] == {"result": "hello world"}
         assert "sample_output" in data
 
@@ -496,8 +496,8 @@ class TestEvalFromRun:
             json={
                 "run_id": str(_RUN_A),
                 "node_id": str(_NODE_1),
-                "eval_type": "regex",
-                "name": "Pure Return Eval",
+                "check_type": "regex",
+                "name": "Pure Return Check",
             },
         )
         assert resp.status_code == 201
@@ -545,8 +545,8 @@ class TestEvalFromRun:
             json={
                 "run_id": str(_RUN_A),
                 "node_id": str(_NODE_1),
-                "eval_type": "regex",
-                "name": "Empty Eval",
+                "check_type": "regex",
+                "name": "Empty Check",
             },
         )
         assert resp.status_code == 201
@@ -564,8 +564,8 @@ class TestEvalFromRun:
             json={
                 "run_id": str(_RUN_A),
                 "node_id": str(_NODE_1),
-                "eval_type": "regex",
-                "name": "My Eval",
+                "check_type": "regex",
+                "name": "My Check",
             },
         )
         assert resp.status_code == 403
@@ -590,14 +590,14 @@ class TestEvalFromRun:
             json={
                 "run_id": str(uuid.uuid4()),
                 "node_id": str(_NODE_1),
-                "eval_type": "json_schema",
-                "name": "Schema Eval",
+                "check_type": "json_schema",
+                "name": "Schema Check",
             },
         )
         assert resp.status_code == 404
 
     def test_from_run_prepopulates_config_by_type(self, admin_client: TestClient) -> None:
-        for eval_type in ("regex", "json_schema", "model_judge", "custom_function"):
+        for check_type in ("regex", "json_schema", "model_judge", "custom_function"):
             mock_session = _make_mock_session()
 
             run = _make_row(
@@ -636,15 +636,15 @@ class TestEvalFromRun:
                 json={
                     "run_id": str(_RUN_A),
                     "node_id": str(_NODE_1),
-                    "eval_type": eval_type,
-                    "name": f"{eval_type} Eval",
+                    "check_type": check_type,
+                    "name": f"{check_type} Check",
                 },
             )
-            assert resp.status_code == 201, f"Failed for {eval_type}"
+            assert resp.status_code == 201, f"Failed for {check_type}"
             data = resp.json()
-            assert data["eval_type"] == eval_type
+            assert data["check_type"] == check_type
             assert "field" in data["config_json"]
-            if eval_type == "model_judge":
+            if check_type == "model_judge":
                 # ADR 066 D8: the from-run STUB must carry the typed dialect,
                 # not the old `{field, instructions}` blob.
                 assert data["config_json"]["answer_contract"] == "typed_questions"
@@ -667,8 +667,8 @@ class TestEvalFromRun:
             json={
                 "run_id": str(_RUN_A),
                 "node_id": str(_NODE_1),
-                "eval_type": "guardrail",
-                "name": "Guardrail Eval",
+                "check_type": "guardrail",
+                "name": "Guardrail Check",
             },
         )
         assert resp.status_code == 422

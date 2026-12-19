@@ -159,38 +159,38 @@ def resolve_owner_ids(
     return resolved[0], resolved[1]
 
 
-def resolve_policy_gate_evals(
+def resolve_policy_gate_checks(
     entity: PipelineEntity,
     current_entities: dict[str, Any],
 ) -> str | None:
-    """Validate declared node policy gates against the fetched eval map (FAR-1109).
+    """Validate declared node policy gates against the fetched check map (FAR-1109).
 
-    Returns ``None`` when every declared ``policy_gate.eval_id`` resolves to an
-    eval in the target org, else a block reason. Apply never auto-creates evals,
-    so a missing ``eval_id`` is a hard block. A gate whose eval belongs to a
+    Returns ``None`` when every declared ``policy_gate.check_id`` resolves to an
+    check in the target org, else a block reason. Apply never auto-creates checks,
+    so a missing ``check_id`` is a hard block. A gate whose check belongs to a
     DIFFERENT existing pipeline is a plan-time fast-fail (the server binding
     validator remains the authority; this is an early, actionable signal).
-    A soft-deleted eval is absent from the map (the ``/evals`` list route
+    A soft-deleted check is absent from the map (the ``/checks`` list route
     filters them), so it blocks the same way as a missing one.
     """
     nodes = entity.graph.nodes if entity.graph is not None else []
     gates = [(node, node.policy_gate) for node in nodes if node.policy_gate is not None]
     if not gates:
         return None
-    evals_error = current_entities.get("evals_error")
-    if evals_error:
-        return f"cannot resolve policy_gate eval references: {evals_error}"
-    evals = current_entities.get("evals") or {}
+    checks_error = current_entities.get("checks_error")
+    if checks_error:
+        return f"cannot resolve policy_gate check references: {checks_error}"
+    checks = current_entities.get("checks") or {}
     current = (current_entities.get(KIND_PIPELINE) or {}).get(entity.name) or {}
     current_pipeline_id = current.get("id")
     for node, gate in gates:
-        eval_row = evals.get(str(gate.eval_id))
-        if eval_row is None:
-            return f"policy_gate on node {node.id!s} references eval {gate.eval_id!s} which does not exist in this organisation (apply never creates evals)"
+        check_row = checks.get(str(gate.check_id))
+        if check_row is None:
+            return f"policy_gate on node {node.id!s} references check {gate.check_id!s} which does not exist in this organisation (apply never creates checks)"
         if current_pipeline_id is not None:
-            eval_pipeline_id = eval_row.get("pipeline_id")
-            if eval_pipeline_id is not None and str(eval_pipeline_id) != str(current_pipeline_id):
-                return f"policy_gate on node {node.id!s} references eval {gate.eval_id!s} which belongs to a different pipeline ({eval_pipeline_id!s})"
+            check_pipeline_id = check_row.get("pipeline_id")
+            if check_pipeline_id is not None and str(check_pipeline_id) != str(current_pipeline_id):
+                return f"policy_gate on node {node.id!s} references check {gate.check_id!s} which belongs to a different pipeline ({check_pipeline_id!s})"
     return None
 
 
@@ -279,7 +279,7 @@ def _plan_pipeline_view(
     graph, graph_error = _resolve_entity_graph(entity, agents, git_resolver)
     if graph_error is not None:
         return graph_error
-    gate_error = resolve_policy_gate_evals(entity, current_entities)
+    gate_error = resolve_policy_gate_checks(entity, current_entities)
     if gate_error is not None:
         return gate_error
     try:
@@ -673,5 +673,5 @@ __all__ = [
     "normalize_current_graph",
     "resolve_graph",
     "resolve_owner_ids",
-    "resolve_policy_gate_evals",
+    "resolve_policy_gate_checks",
 ]

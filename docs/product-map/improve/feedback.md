@@ -10,10 +10,10 @@ unit-tests:
   - backend/tests/unit/core/feedback_manager/test_feedback_manager.py
   - backend/tests/integration/feedback_manager/test_feedback_flow.py
 bdd:
-  - backend/tests/bdd/features/eval/feedback_system.feature
-  - backend/tests/bdd/features/eval/feedback_inbox.feature
+  - backend/tests/bdd/features/check/feedback_system.feature
+  - backend/tests/bdd/features/check/feedback_inbox.feature
 depends-on:
-  - feat-evals
+  - feat-checks
   - feat-runs
 status: covered
 ---
@@ -54,16 +54,16 @@ also reachable), feed a review inbox and an eval
 - [x] `POST /feedback/{record_id}/detect-gap` runs eval-gap detection over the feedback
       record, producing an eval proposal (`FeedbackManager.detect_eval_gap`), and
       round-trips ORM eval definitions through the endpoint
-      <!-- behaviour: feedback-05 | tests: backend/tests/unit/api/test_feedback_endpoint.py::test_detects_eval_gap, backend/tests/unit/api/test_feedback_endpoint.py::test_round_trips_orm_eval_definitions_through_endpoint, backend/tests/unit/api/test_feedback_endpoint.py::test_returns_empty_when_no_run_id -->
+      <!-- behaviour: feedback-05 | tests: backend/tests/unit/api/test_feedback_endpoint.py::test_detects_check_gap, backend/tests/unit/api/test_feedback_endpoint.py::test_round_trips_orm_check_definitions_through_endpoint, backend/tests/unit/api/test_feedback_endpoint.py::test_returns_empty_when_no_run_id -->
 - [x] Proposals: `GET /feedback/proposals` lists the eval proposals queue and
       `POST /feedback/proposals/{record_id}/publish` promotes a proposal to a live eval
       definition (PRD §8.20 "Eval suite growth #3")
-      <!-- behaviour: feedback-06 | tests: backend/tests/unit/api/test_feedback_endpoint.py::test_returns_proposals, backend/tests/unit/api/test_feedback_endpoint.py::test_returns_empty_when_no_proposals, backend/tests/unit/api/test_feedback_endpoint.py::test_publishes_proposal_with_explicit_node_id, backend/tests/unit/api/test_feedback_endpoint.py::test_publish_transitions_record_to_resolved, backend/tests/unit/api/test_feedback_endpoint.py::test_publish_requires_eval_gap_record, backend/tests/unit/api/test_feedback_endpoint.py::test_publish_rejects_non_pending_status -->
+      <!-- behaviour: feedback-06 | tests: backend/tests/unit/api/test_feedback_endpoint.py::test_returns_proposals, backend/tests/unit/api/test_feedback_endpoint.py::test_returns_empty_when_no_proposals, backend/tests/unit/api/test_feedback_endpoint.py::test_publishes_proposal_with_explicit_node_id, backend/tests/unit/api/test_feedback_endpoint.py::test_publish_transitions_record_to_resolved, backend/tests/unit/api/test_feedback_endpoint.py::test_publish_requires_check_gap_record, backend/tests/unit/api/test_feedback_endpoint.py::test_publish_rejects_non_pending_status -->
 - [x] Feedback records are org-scoped (every route sets the RLS context and the
       manager's queries carry an explicit `organisation_id` predicate), validators
       reject malformed inputs, and the state machine rejects out-of-order
       transitions (`feedback_system.feature`, `test_feedback_flow.py`)
-      <!-- behaviour: feedback-07 | tests: backend/tests/bdd/features/eval/feedback_system.feature, backend/tests/integration/feedback_manager/test_feedback_flow.py -->
+      <!-- behaviour: feedback-07 | tests: backend/tests/bdd/features/check/feedback_system.feature, backend/tests/integration/feedback_manager/test_feedback_flow.py -->
 
 ## Known Gaps
 

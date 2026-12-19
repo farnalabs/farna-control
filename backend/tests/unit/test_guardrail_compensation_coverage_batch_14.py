@@ -75,7 +75,7 @@ async def test_summary_audit_cancellation_propagates():
             MagicMock(),
             org_id=uuid.uuid4(),
             run_id=uuid.uuid4(),
-            blocking_eval_name="eval",
+            blocking_check_name="check",
             executed={"node": {}},
         )
 

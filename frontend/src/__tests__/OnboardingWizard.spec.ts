@@ -97,7 +97,7 @@ function mockApis(over: {
   run?: unknown
   runIo?: unknown
   runLogs?: unknown
-  runEvals?: unknown
+  runChecks?: unknown
 } = {}) {
   ;(api.GET as Mock).mockImplementation(async (url: string) => {
     if (url === '/api/v1/connectors') {
@@ -121,8 +121,8 @@ function mockApis(over: {
     if (url === '/api/v1/runs/{run_id}/logs') {
       return { data: over.runLogs ?? { run_id: 'run-1', entries: [] }, error: undefined }
     }
-    if (url === '/api/v1/runs/{run_id}/evals') {
-      return { data: over.runEvals ?? { items: [], total: 0, page: 1, page_size: 20 }, error: undefined }
+    if (url === '/api/v1/runs/{run_id}/checks') {
+      return { data: over.runChecks ?? { items: [], total: 0, page: 1, page_size: 20 }, error: undefined }
     }
     return { data: { items: [] }, error: undefined }
   })
@@ -1466,15 +1466,15 @@ describe('OnboardingWizard - first run with one credential and no connector (FAR
     expect(wrapper.find('[data-testid="onboarding-wizard-first-run-audit"]').text()).toContain(
       'No audit event recorded for this run.',
     )
-    expect(wrapper.find('[data-testid="onboarding-wizard-first-run-eval"]').text()).toContain(
-      'No eval attached to this run.',
+    expect(wrapper.find('[data-testid="onboarding-wizard-first-run-check"]').text()).toContain(
+      'No check attached to this run.',
     )
     expect(wrapper.find('[data-testid="onboarding-wizard-first-run-walkthrough"]').attributes('href')).toBe(
       'https://farna.dev/control/docs/first-governed-run',
     )
   })
 
-  it('shows the run audit event and a passing eval result when the run carries them', async () => {
+  it('shows the run audit event and a passing check result when the run carries them', async () => {
     mockApis({
       modelBackends: 1,
       library: [simplestWorkflowItem],
@@ -1490,13 +1490,13 @@ describe('OnboardingWizard - first run with one credential and no connector (FAR
           },
         ],
       },
-      runEvals: {
+      runChecks: {
         items: [
           {
-            id: 'eval-result-1',
+            id: 'check-result-1',
             run_id: 'run-1',
             node_id: null,
-            eval_id: 'eval-def-1',
+            check_id: 'check-def-1',
             outcome: 'pass',
             passed: true,
             score: 1,
@@ -1527,16 +1527,16 @@ describe('OnboardingWizard - first run with one credential and no connector (FAR
     expect(api.GET).toHaveBeenCalledWith('/api/v1/runs/{run_id}/logs', {
       params: { path: { run_id: 'run-1' } },
     })
-    expect(api.GET).toHaveBeenCalledWith('/api/v1/runs/{run_id}/evals', {
+    expect(api.GET).toHaveBeenCalledWith('/api/v1/runs/{run_id}/checks', {
       params: { path: { run_id: 'run-1' }, query: { page_size: 20 } },
     })
     expect(wrapper.find('[data-testid="onboarding-wizard-first-run-audit"]').text()).toContain('run_started')
-    const evalText = wrapper.find('[data-testid="onboarding-wizard-first-run-eval"]').text()
-    expect(evalText).toContain('Passed')
-    expect(evalText).toContain('meets the spec')
+    const checkText = wrapper.find('[data-testid="onboarding-wizard-first-run-check"]').text()
+    expect(checkText).toContain('Passed')
+    expect(checkText).toContain('meets the spec')
   })
 
-  it('re-reads the audit and eval evidence when the fast path asks to retry', async () => {
+  it('re-reads the audit and check evidence when the fast path asks to retry', async () => {
     mockApis({ modelBackends: 1, library: [simplestWorkflowItem] })
     const wrapper = mountWizard()
     await nextTick()
@@ -1546,15 +1546,15 @@ describe('OnboardingWizard - first run with one credential and no connector (FAR
 
     const logsCalls = () =>
       (api.GET as Mock).mock.calls.filter(([url]) => url === '/api/v1/runs/{run_id}/logs').length
-    const evalCalls = () =>
-      (api.GET as Mock).mock.calls.filter(([url]) => url === '/api/v1/runs/{run_id}/evals').length
+    const checkCalls = () =>
+      (api.GET as Mock).mock.calls.filter(([url]) => url === '/api/v1/runs/{run_id}/checks').length
 
     // Before a run exists there is no run id, so the retry handlers are no-ops.
     wrapper.findComponent(FirstRunFastPath).vm.$emit('retry-audit')
-    wrapper.findComponent(FirstRunFastPath).vm.$emit('retry-evals')
+    wrapper.findComponent(FirstRunFastPath).vm.$emit('retry-checks')
     await nextTick()
     expect(logsCalls()).toBe(0)
-    expect(evalCalls()).toBe(0)
+    expect(checkCalls()).toBe(0)
 
     // Reach a terminal run so a run id exists, then retry both reads.
     await wrapper.find('[data-testid="onboarding-wizard-first-run-spec"]').setValue('Add a greet function')
@@ -1562,13 +1562,13 @@ describe('OnboardingWizard - first run with one credential and no connector (FAR
     await nextTick()
 
     const logsBefore = logsCalls()
-    const evalsBefore = evalCalls()
+    const checksBefore = checkCalls()
     wrapper.findComponent(FirstRunFastPath).vm.$emit('retry-audit')
-    wrapper.findComponent(FirstRunFastPath).vm.$emit('retry-evals')
+    wrapper.findComponent(FirstRunFastPath).vm.$emit('retry-checks')
     await nextTick()
 
     expect(logsCalls()).toBe(logsBefore + 1)
-    expect(evalCalls()).toBe(evalsBefore + 1)
+    expect(checkCalls()).toBe(checksBefore + 1)
   })
 
   it('trims a whole-dollar cost to no trailing dot or zeros', async () => {

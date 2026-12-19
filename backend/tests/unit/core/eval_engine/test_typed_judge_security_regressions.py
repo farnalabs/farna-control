@@ -14,8 +14,8 @@ from typing import Any
 import pytest
 from langchain_core.messages import AIMessage
 
-from farna.core.eval_engine import EvalDefinition, EvalEngine, EvalType
-from farna.core.eval_engine.typed_judge import JudgeErrorCode, JudgeOutcome
+from farna.core.check_engine import CheckDefinition, CheckEngine, CheckType
+from farna.core.check_engine.typed_judge import JudgeErrorCode, JudgeOutcome
 from farna.core.pipeline_engine import llm_judge
 
 _BACKEND_ID = uuid.uuid4()
@@ -39,12 +39,12 @@ class _FakeHub:
         return self._backend
 
 
-def _eval_def(question: dict[str, Any], **config: Any) -> EvalDefinition:
-    return EvalDefinition(
+def _check_def(question: dict[str, Any], **config: Any) -> CheckDefinition:
+    return CheckDefinition(
         id=uuid.uuid4(),
         org_id=uuid.uuid4(),
         name="typed-judge",
-        eval_type=EvalType.MODEL_JUDGE,
+        check_type=CheckType.MODEL_JUDGE,
         config={
             "answer_contract": "typed_questions",
             "field": "output",
@@ -83,12 +83,12 @@ def _choice() -> dict[str, Any]:
 class TestWholeOutputBoundRegression:
     def test_an_over_bound_whole_output_is_an_error_and_is_never_sent(self) -> None:
         judge, backend = _judge("unused")
-        eval_def = _eval_def(_noul(), judge_whole_output=True)
-        eval_def.config.pop("field", None)
+        check_def = _check_def(_noul(), judge_whole_output=True)
+        check_def.config.pop("field", None)
 
-        result = EvalEngine().evaluate_result(
+        result = CheckEngine().evaluate_result(
             {"payload": "x" * 100_001},
-            eval_def,
+            check_def,
             model_judge_callable=judge,
         )
 
@@ -102,7 +102,7 @@ class TestNumericCoercionRegression:
     def test_a_boolean_score_answer_cannot_clear_the_pass_level(self) -> None:
         judge, _ = _judge(json.dumps({"answer": True}))
 
-        result = EvalEngine().evaluate_result({"output": "x"}, _eval_def(_score()), model_judge_callable=judge)
+        result = CheckEngine().evaluate_result({"output": "x"}, _check_def(_score()), model_judge_callable=judge)
 
         assert result.outcome is JudgeOutcome.ERROR
         assert result.judge_verdict is not None
@@ -111,7 +111,7 @@ class TestNumericCoercionRegression:
     def test_a_boolean_probability_cannot_clear_a_veto(self) -> None:
         judge, _ = _judge(json.dumps({"answer": True, "probabilities": {"yes": True, "no": 0.0}}))
 
-        result = EvalEngine().evaluate_result({"output": "x"}, _eval_def(_noul()), model_judge_callable=judge)
+        result = CheckEngine().evaluate_result({"output": "x"}, _check_def(_noul()), model_judge_callable=judge)
 
         assert result.outcome is JudgeOutcome.ERROR
         assert result.judge_verdict is not None
@@ -134,7 +134,7 @@ class TestPartialDistributionRegression:
     def test_a_partial_distribution_errors_rather_than_renormalising(self, question: dict[str, Any], payload: dict[str, Any]) -> None:
         judge, _ = _judge(json.dumps(payload))
 
-        result = EvalEngine().evaluate_result({"output": "x"}, _eval_def(question), model_judge_callable=judge)
+        result = CheckEngine().evaluate_result({"output": "x"}, _check_def(question), model_judge_callable=judge)
 
         assert result.outcome is JudgeOutcome.ERROR
         assert result.judge_verdict is not None
@@ -145,7 +145,7 @@ class TestAnswerVocabularyRegression:
     def test_an_out_of_vocabulary_choice_answer_errors_rather_than_failing(self) -> None:
         judge, _ = _judge(json.dumps({"answer": "c"}))
 
-        result = EvalEngine().evaluate_result({"output": "x"}, _eval_def(_choice()), model_judge_callable=judge)
+        result = CheckEngine().evaluate_result({"output": "x"}, _check_def(_choice()), model_judge_callable=judge)
 
         assert result.outcome is JudgeOutcome.ERROR
         assert result.judge_verdict is not None

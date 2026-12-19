@@ -11,7 +11,7 @@ paths, which surfaced the rule this module now pins:
   enqueue, with no rollback and no missed-report scan), so the helper takes
   ``repairable=False`` for them and the hash stays unbounded while queued.
 * ``core.saq_worker._enqueue_suite_run_execution`` - nothing reconciles a
-  stranded ``pending`` ``SuiteRun``, so its execution hash is deliberately NOT
+  stranded ``pending`` ``CheckSuiteRun``, so its execution hash is deliberately NOT
   TTL'd either.
 
 The TTL stays status-gated: the Lua script only expires a hash whose stored
@@ -479,7 +479,7 @@ def _patch_suite_enqueue(monkeypatch: pytest.MonkeyPatch, queue: _SuiteQueue, re
 
 @pytest.mark.parametrize("status", ["queued", "active"])
 async def test_suite_enqueue_never_applies_the_queued_ttl(monkeypatch: pytest.MonkeyPatch, status: str) -> None:
-    """No stranded-``pending`` ``SuiteRun`` is ever reconciled, so no TTL here.
+    """No stranded-``pending`` ``CheckSuiteRun`` is ever reconciled, so no TTL here.
 
     The hash keeps whatever SAQ wrote (no expiry) in BOTH the queued and the
     already-picked-up case: the deliberate trade-off is an unbounded queue hash

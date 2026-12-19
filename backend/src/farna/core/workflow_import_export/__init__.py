@@ -706,7 +706,7 @@ def _agent_export_dict(a: Agent) -> dict[str, Any]:
         "prompt_template": a.prompt_template,
         "model_backend_id": str(a.model_backend_id) if a.model_backend_id else None,
         "connector_type_refs": list(a.connector_type_refs or []),
-        "evals": list(a.evals or []),
+        "checks": list(a.checks or []),
         "retry_policy": dict(a.retry_policy or {}),
         "token_budget": a.token_budget,
     }
@@ -918,7 +918,7 @@ async def _build_v2_agents_list(
             "template_id": a.template_id,
             "agent_commands": a.agent_commands,
             "connector_type_refs": list(a.connector_type_refs or []),
-            "evals": list(a.evals or []),
+            "checks": list(a.checks or []),
             "retry_policy": dict(a.retry_policy or {}),
             "token_budget": a.token_budget,
         }
@@ -1590,13 +1590,13 @@ async def _materialize_pipeline_and_edges(
     )
 
     # FAR-1666: an imported pipeline cannot carry gate rows — the bundle
-    # exports no ``policy_gates`` section and evals are not imported, so a
+    # exports no ``policy_gates`` section and checks are not imported, so a
     # declared block would persist INERT (governing nothing) or reference a
-    # foreign eval. Strip the blocks through the shared helper, consistent with
+    # foreign check. Strip the blocks through the shared helper, consistent with
     # the module's credential-stripping, and disclose it in the import warnings.
     graph_nodes, dropped_policy_gates = strip_declared_policy_gates(graph_nodes)
     if dropped_policy_gates:
-        warning = f"{len(dropped_policy_gates)} policy_gate declaration(s) were removed on import (evals and gates are not part of a bundle): {'; '.join(dropped_policy_gates)}."
+        warning = f"{len(dropped_policy_gates)} policy_gate declaration(s) were removed on import (checks and gates are not part of a bundle): {'; '.join(dropped_policy_gates)}."
         ctx.warnings.append(warning)
         logger.warning("Import stripped declared policy gates: %s", "; ".join(dropped_policy_gates))
 
@@ -2208,7 +2208,7 @@ def _base_agent_args(
         "prompt_template": ad.get("prompt_template", ""),
         "description": ad.get("description"),
         "connector_type_refs": ad.get("connector_type_refs"),
-        "evals": ad.get("evals"),
+        "checks": ad.get("checks"),
         "retry_policy": ad.get("retry_policy"),
         "token_budget": ad.get("token_budget"),
         "agent_commands": resolved_commands,
