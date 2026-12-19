@@ -358,7 +358,7 @@ async def _run_conformance_gate(
         trusted to skip the check): ``approved`` (or ``deliver_manual``) is
         the documented human override -> the markers are cleared and the node
         continues; ``rejected`` -> the node is DENIED and the run FAILS CLOSED
-        (raises ``GuardrailBlockedError`` -> terminal ``eval_failed``), never a
+        (raises ``GuardrailBlockedError`` -> terminal ``check_failed``), never a
         fail-open continuation. A foreign/mismatched decision leaves the block
         standing and re-interrupts. ``_hitl_decision`` persists in state for
         the whole run after ANY HITL resume, so a foreign decision must not
@@ -379,6 +379,7 @@ async def _run_conformance_gate(
     session_factory, org_id_raw, environment_profile_id, pipeline_id_raw, *rest = ctx
     claimed_guardrails: list[Any] | None = rest[0] if rest else None
     claims_load_failed: bool = bool(rest[1]) if len(rest) > 1 else False
+    run_id_raw: Any = rest[2] if len(rest) > 2 else None
     if session_factory is None or not pipeline_id_raw:
         return False
     if state.get("_conformance_blocked_node") == node_id:
@@ -405,6 +406,7 @@ async def _run_conformance_gate(
         node_def=node_def,
         claimed_guardrails=claimed_guardrails,
         claims_load_failed=claims_load_failed,
+        run_id=_parse_uuid_opt(run_id_raw) if run_id_raw is not None else None,
     )
     if result.blocked:
         return await _handle_conformance_block(session_factory, state, node_id, org_uuid, result)
@@ -441,7 +443,7 @@ def _handle_conformance_resume(state: dict[str, Any], node_id: str) -> bool:
     On a STAMPED ``rejected`` the run FAILS CLOSED: the capability the block
     protected is still unavailable, so the node must NOT execute.
     ``GuardrailBlockedError`` is mapped by the executor to terminal
-    ``eval_failed``/``eval_blocked`` (never a resume).
+    ``check_failed``/``check_blocked`` (never a resume).
 
     The override action is restricted to a recognized allowlist (see FAR-541
     iteration 3, fail-closed on garbage):

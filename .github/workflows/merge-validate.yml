@@ -1347,8 +1347,13 @@ jobs:
           # SonarScanner 8.1's default heap is too small for the Python security
           # taint analysis once the tree exceeds ~44k UCFGs (java.lang.OutOfMemory:
           # Java heap space on this 8 GB runner, failing the train). Scanner 6.0+
-          # reads JVM options from SONAR_SCANNER_JAVA_OPTS, not SONAR_SCANNER_OPTS;
-          # 4 GB matches the PR tier and leaves room for the rest of the runner.
+          # reads JVM options from SONAR_SCANNER_JAVA_OPTS (not
+          # SONAR_SCANNER_OPTS): the CLI launcher forks a separate analysis
+          # engine JVM; bin/sonar-scanner passes SONAR_SCANNER_OPTS only to the
+          # launcher, while the engine's JVM options come from the scanner
+          # property sonar.scanner.javaOpts, which EnvironmentConfig maps from
+          # SONAR_SCANNER_JAVA_OPTS (SONAR_SCANNER_ + camelCase suffix). 4 GB
+          # matches the PR tier and leaves room for the rest of the runner.
           SONAR_SCANNER_JAVA_OPTS: "-Xmx4g"
           # MAIN-branch analysis. ci.yml lost its push trigger in the fast-tier
           # cut, and nothing dispatches this workflow with `ref: main`
@@ -1889,7 +1894,7 @@ jobs:
           else
             echo "::warning::Could not plan the targeted preflight selection; no targeted tests will run and the full validation proceeds."
             {
-              echo "plan_ok=false"
+              echo "plan_ok=false" >> "$GITHUB_OUTPUT"
               echo "backend_count=0"
               echo "frontend_count=0"
               echo "total_count=0"

@@ -512,7 +512,7 @@ def test_notification_without_resolvable_run_reports_null_metadata(client: tuple
     missing key — the wire contract must always carry all four fields."""
     http, harness = client
     row = _notification_row()
-    row.action_url = "/evals"
+    row.action_url = "/checks"
     harness.stub("get_notifications_for_user", AsyncMock(return_value=[row]))
     harness.stub("count_notifications_for_user", AsyncMock(return_value=1))
     harness.stub("get_linked_run_states", AsyncMock(return_value={}))

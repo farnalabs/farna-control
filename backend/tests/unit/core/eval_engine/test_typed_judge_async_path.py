@@ -13,18 +13,18 @@ from typing import Any
 
 import pytest
 
-from farna.core.eval_engine import EvalDefinition, EvalEngine, EvalType
-from farna.core.eval_engine.execute_suite_run import _case_results_async
-from farna.core.pipeline_engine.eval_persist_order import EvalDefDTO, run_evals_persist_before_decide
+from farna.core.check_engine import CheckDefinition, CheckEngine, CheckType
+from farna.core.check_engine.execute_suite_run import _case_results_async
+from farna.core.pipeline_engine.check_persist_order import CheckDefDTO, run_checks_persist_before_decide
 
 
-def _eval_def(*, eval_type: EvalType = EvalType.MODEL_JUDGE) -> EvalDefinition:
-    return EvalDefinition(
+def _check_def(*, check_type: CheckType = CheckType.MODEL_JUDGE) -> CheckDefinition:
+    return CheckDefinition(
         id=uuid.uuid4(),
         org_id=uuid.uuid4(),
         node_id="node-1",
         name="judge",
-        eval_type=eval_type,
+        check_type=check_type,
         config={
             "answer_contract": "typed_questions",
             "field": "output",
@@ -40,11 +40,11 @@ class _AsyncJudge:
     def __init__(self) -> None:
         self.calls = 0
 
-    async def ajudge(self, output: dict[str, Any], eval_def: EvalDefinition) -> dict[str, Any]:
+    async def ajudge(self, output: dict[str, Any], check_def: CheckDefinition) -> dict[str, Any]:
         self.calls += 1
         return {"outcome": "pass", "score": 1.0, "detail": "async verdict"}
 
-    def __call__(self, output: dict[str, Any], eval_def: EvalDefinition) -> dict[str, Any]:
+    def __call__(self, output: dict[str, Any], check_def: CheckDefinition) -> dict[str, Any]:
         raise AssertionError("the async path must not call the sync judge")
 
 
@@ -52,9 +52,9 @@ class TestEvaluateResultAsync:
     async def test_the_engine_awaits_the_async_judge(self) -> None:
         judge = _AsyncJudge()
 
-        result = await EvalEngine().evaluate_result_async(
+        result = await CheckEngine().evaluate_result_async(
             {"output": "agent output"},
-            _eval_def(),
+            _check_def(),
             model_judge_callable=judge,
         )
 
@@ -62,29 +62,29 @@ class TestEvaluateResultAsync:
         assert result.passed is True
         assert result.detail == "async verdict"
 
-    async def test_a_non_judge_eval_delegates_to_the_sync_path(self) -> None:
-        eval_def = EvalDefinition(
+    async def test_a_non_judge_check_delegates_to_the_sync_path(self) -> None:
+        check_def = CheckDefinition(
             id=uuid.uuid4(),
             org_id=uuid.uuid4(),
             name="regex",
-            eval_type=EvalType.REGEX,
+            check_type=CheckType.REGEX,
             config={"pattern": "ok", "field": "output"},
             failure_behaviour="warn",
         )
 
-        result = await EvalEngine().evaluate_result_async({"output": "ok"}, eval_def)
+        result = await CheckEngine().evaluate_result_async({"output": "ok"}, check_def)
 
         assert result.passed is True
 
 
 class TestPersistOrderUsesTheAsyncPath:
     async def test_an_async_capable_judge_is_awaited_not_bridged(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        eval_def = EvalDefDTO(
+        check_def = CheckDefDTO(
             id=uuid.uuid4(),
             org_id=uuid.uuid4(),
             name="judge",
-            eval_type="model_judge",
-            config=_eval_def().config,
+            check_type="model_judge",
+            config=_check_def().config,
             failure_behaviour="warn",
             node_id="node-1",
         )
@@ -93,11 +93,11 @@ class TestPersistOrderUsesTheAsyncPath:
         def _sync_should_not_run(*args: Any, **kwargs: Any) -> Any:
             raise AssertionError("the sync compute path must not run for an async judge")
 
-        monkeypatch.setattr(EvalEngine, "evaluate_result", _sync_should_not_run)
+        monkeypatch.setattr(CheckEngine, "evaluate_result", _sync_should_not_run)
 
-        results = await run_evals_persist_before_decide(
-            eval_defs=[eval_def],
-            resolve_eval_target=lambda _def: {"output": "agent output"},
+        results = await run_checks_persist_before_decide(
+            check_defs=[check_def],
+            resolve_check_target=lambda _def: {"output": "agent output"},
             resolve_model_judge=lambda _def: judge,
         )
 
@@ -105,7 +105,7 @@ class TestPersistOrderUsesTheAsyncPath:
         assert results["judge"].passed is True
 
 
-class TestSuiteRunUsesTheAsyncPath:
+class TestCheckSuiteRunUsesTheAsyncPath:
     async def test_the_case_runner_awaits_the_async_judge(self, monkeypatch: pytest.MonkeyPatch) -> None:
         judge = _AsyncJudge()
         run = SimpleNamespace(id=uuid.uuid4(), organisation_id=uuid.uuid4())
@@ -114,16 +114,16 @@ class TestSuiteRunUsesTheAsyncPath:
         def _sync_should_not_run(*args: Any, **kwargs: Any) -> Any:
             raise AssertionError("the sync compute path must not run for an async judge")
 
-        monkeypatch.setattr(EvalEngine, "evaluate_result", _sync_should_not_run)
+        monkeypatch.setattr(CheckEngine, "evaluate_result", _sync_should_not_run)
 
         results, errored = await _case_results_async(
             run,  # type: ignore[arg-type]
             case,  # type: ignore[arg-type]
-            [_eval_def()],
-            EvalEngine(),
+            [_check_def()],
+            CheckEngine(),
             judge,
             None,
-            eval_definition_version=1,
+            check_definition_version=1,
         )
 
         assert judge.calls == 1

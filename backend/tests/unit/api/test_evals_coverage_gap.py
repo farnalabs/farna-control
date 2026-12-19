@@ -1,4 +1,4 @@
-"""Unit tests for GET /api/v1/eval-coverage-gap (FAR-381).
+"""Unit tests for GET /api/v1/check-coverage-gap (FAR-381).
 
 The endpoint is a thin org-scoped adapter over ``compute_coverage_gap``. These
 tests exercise the routing contract, the parameter pass-through, the 422 guard
@@ -15,8 +15,8 @@ import pytest
 from fastapi import HTTPException
 from sqlalchemy.exc import IntegrityError, ProgrammingError, SQLAlchemyError
 
-from farna.api.routes.evals import eval_coverage_gap
-from farna.core.eval_engine.coverage_gap import CoverageGapSummary
+from farna.api.routes.checks import check_coverage_gap
+from farna.core.check_engine.coverage_gap import CoverageGapSummary
 from tests.unit.api.mock_session import configure_mock_session
 
 
@@ -49,23 +49,23 @@ def _summary(status: str = "complete") -> CoverageGapSummary:
         variant_divergence=0.0,
         divergence_threshold=0.15,
         differentiation_threshold=0.05,
-        evals=[],
+        checks=[],
     )
 
 
 @pytest.mark.asyncio
-class TestEvalCoverageGap:
+class TestCheckCoverageGap:
     async def test_returns_summary_dict(self) -> None:
         principal = make_mock_principal()
         mock_session = make_session_mock()
 
         summary = _summary()
         with patch(
-            "farna.api.routes.evals.compute_coverage_gap",
+            "farna.api.routes.checks.compute_coverage_gap",
             new_callable=AsyncMock,
             return_value=summary,
         ) as mock_compute:
-            result = await eval_coverage_gap(
+            result = await check_coverage_gap(
                 variant_group_id=None,
                 batch_id=summary.batch_id,
                 min_runs=3,
@@ -91,11 +91,11 @@ class TestEvalCoverageGap:
         batch_id = uuid.uuid4()
 
         with patch(
-            "farna.api.routes.evals.compute_coverage_gap",
+            "farna.api.routes.checks.compute_coverage_gap",
             new_callable=AsyncMock,
             return_value=_summary(),
         ) as mock_compute:
-            await eval_coverage_gap(
+            await check_coverage_gap(
                 variant_group_id=None,
                 batch_id=batch_id,
                 min_runs=3,
@@ -114,11 +114,11 @@ class TestEvalCoverageGap:
         mock_session = make_session_mock()
 
         with patch(
-            "farna.api.routes.evals.compute_coverage_gap",
+            "farna.api.routes.checks.compute_coverage_gap",
             new_callable=AsyncMock,
             return_value=_summary(),
         ) as mock_compute:
-            await eval_coverage_gap(
+            await check_coverage_gap(
                 variant_group_id=None,
                 batch_id=uuid.uuid4(),
                 min_runs=5,
@@ -136,11 +136,11 @@ class TestEvalCoverageGap:
         mock_session = make_session_mock()
 
         with patch(
-            "farna.api.routes.evals.compute_coverage_gap",
+            "farna.api.routes.checks.compute_coverage_gap",
             new_callable=AsyncMock,
         ) as mock_compute:
             with pytest.raises(HTTPException) as exc:
-                await eval_coverage_gap(
+                await check_coverage_gap(
                     variant_group_id=None,
                     batch_id=None,
                     min_runs=3,
@@ -156,12 +156,12 @@ class TestEvalCoverageGap:
         mock_session = make_session_mock()
 
         with patch(
-            "farna.api.routes.evals.compute_coverage_gap",
+            "farna.api.routes.checks.compute_coverage_gap",
             new_callable=AsyncMock,
             side_effect=SQLAlchemyError("mock", "mock", "mock"),
         ):
             with pytest.raises(HTTPException) as exc:
-                await eval_coverage_gap(
+                await check_coverage_gap(
                     variant_group_id=None,
                     batch_id=uuid.uuid4(),
                     min_runs=3,
@@ -176,12 +176,12 @@ class TestEvalCoverageGap:
         mock_session = make_session_mock()
 
         with patch(
-            "farna.api.routes.evals.compute_coverage_gap",
+            "farna.api.routes.checks.compute_coverage_gap",
             new_callable=AsyncMock,
             side_effect=ValueError("unexpected"),
         ):
             with pytest.raises(HTTPException) as exc:
-                await eval_coverage_gap(
+                await check_coverage_gap(
                     variant_group_id=None,
                     batch_id=uuid.uuid4(),
                     min_runs=3,
@@ -196,12 +196,12 @@ class TestEvalCoverageGap:
         mock_session = make_session_mock()
 
         with patch(
-            "farna.api.routes.evals.compute_coverage_gap",
+            "farna.api.routes.checks.compute_coverage_gap",
             new_callable=AsyncMock,
             side_effect=ProgrammingError("mock", "mock", "mock"),
         ):
             with pytest.raises(HTTPException) as exc:
-                await eval_coverage_gap(
+                await check_coverage_gap(
                     variant_group_id=None,
                     batch_id=uuid.uuid4(),
                     min_runs=3,
@@ -216,12 +216,12 @@ class TestEvalCoverageGap:
         mock_session = make_session_mock()
 
         with patch(
-            "farna.api.routes.evals.compute_coverage_gap",
+            "farna.api.routes.checks.compute_coverage_gap",
             new_callable=AsyncMock,
             side_effect=IntegrityError("mock", "mock", "mock"),
         ):
             with pytest.raises(HTTPException) as exc:
-                await eval_coverage_gap(
+                await check_coverage_gap(
                     variant_group_id=None,
                     batch_id=uuid.uuid4(),
                     min_runs=3,
@@ -241,7 +241,7 @@ class TestComputeCoverageGapOrgIsolation:
         isolation control; asserting it is present in the emitted SQL proves a
         cross-org variant group can never be read.
         """
-        from farna.core.eval_engine.coverage_gap import _load_runs
+        from farna.core.check_engine.coverage_gap import _load_runs
 
         mock_session = make_session_mock()
         org_id = uuid.uuid4()

@@ -19,7 +19,7 @@ const mockPlanResponse = {
   // `resolveFeatureFlag` block below.
   flags: [
     { name: 'parallel_branches', description: 'Parallel branches', tier: 'team', currently_active: true, depends_on: null, source: 'default' },
-    { name: 'eval_system', description: 'Eval system', tier: 'team', currently_active: false, depends_on: null, source: 'instance' },
+    { name: 'eval_system', description: 'Check system', tier: 'team', currently_active: false, depends_on: null, source: 'instance' },
     { name: 'hitl_reviews', description: 'HITL gates', tier: 'community', currently_active: true, depends_on: null, source: 'default' },
   ],
 }

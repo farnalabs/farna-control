@@ -26,8 +26,8 @@ function mountScreen(over: Record<string, unknown> = {}) {
       runIo: null,
       runAudit: null,
       runAuditError: false,
-      runEvals: null,
-      runEvalsError: false,
+      runChecks: null,
+      runChecksError: false,
       readinessRunnable: true,
       readinessUnmet: [],
       pipelineId: null,
@@ -88,7 +88,7 @@ const attestedAudit = [
   },
 ]
 
-const evalItems = [
+const checkItems = [
   {
     id: 'eval-result-1',
     run_id: 'run-1',
@@ -167,7 +167,7 @@ describe('FirstRunWizardResultScreen - terminal result', () => {
       runRecord: completedRun,
       runIo,
       runAudit: attestedAudit.filter(entry => entry.provenance === 'attested'),
-      runEvals: evalItems,
+      runChecks: checkItems,
       pipelineId: 'pipe-1',
       pipelineName: 'Simplest Workflow',
       modelBackendName: 'My Model Backend',
@@ -190,8 +190,8 @@ describe('FirstRunWizardResultScreen - terminal result', () => {
     expect(wrapper.find('[data-testid="first-run-wizard-receipt-pipeline-id"]').text()).toBe('pipe-1')
     expect(wrapper.find('[data-testid="first-run-wizard-audit"]').text()).toContain('run_started')
     expect(wrapper.find('[data-testid="first-run-wizard-audit"]').text()).toContain('Attested')
-    expect(wrapper.find('[data-testid="first-run-wizard-eval"]').text()).toContain('Passed')
-    expect(wrapper.find('[data-testid="first-run-wizard-eval"]').text()).toContain('looks good')
+    expect(wrapper.find('[data-testid="first-run-wizard-check"]').text()).toContain('Passed')
+    expect(wrapper.find('[data-testid="first-run-wizard-check"]').text()).toContain('looks good')
 
     const exportStub = wrapper.findComponent({ name: 'RunEvidencePackExport' })
     expect(exportStub.props('runId')).toBe('run-1')
@@ -406,14 +406,14 @@ describe('FirstRunWizardResultScreen - receipt errors and retries', () => {
       runId: 'run-1',
       runRecord: completedRun,
       runAuditError: true,
-      runEvalsError: true,
+      runChecksError: true,
     })
     expect(wrapper.find('[data-testid="first-run-wizard-audit"]').text()).toContain('could not be loaded')
-    expect(wrapper.find('[data-testid="first-run-wizard-eval"]').text()).toContain('could not be loaded')
+    expect(wrapper.find('[data-testid="first-run-wizard-check"]').text()).toContain('could not be loaded')
     await wrapper.find('[data-testid="first-run-wizard-audit-retry"]').trigger('click')
-    await wrapper.find('[data-testid="first-run-wizard-eval-retry"]').trigger('click')
+    await wrapper.find('[data-testid="first-run-wizard-check-retry"]').trigger('click')
     expect(wrapper.emitted('retry-audit')).toHaveLength(1)
-    expect(wrapper.emitted('retry-evals')).toHaveLength(1)
+    expect(wrapper.emitted('retry-checks')).toHaveLength(1)
   })
 
   it('renders empty audit and eval lists as explicit none states', () => {
@@ -422,10 +422,10 @@ describe('FirstRunWizardResultScreen - receipt errors and retries', () => {
       runId: 'run-1',
       runRecord: completedRun,
       runAudit: [],
-      runEvals: [],
+      runChecks: [],
     })
     expect(wrapper.find('[data-testid="first-run-wizard-audit"]').text()).toContain('No audit event recorded')
-    expect(wrapper.find('[data-testid="first-run-wizard-eval"]').text()).toContain('No eval attached')
+    expect(wrapper.find('[data-testid="first-run-wizard-check"]').text()).toContain('No check attached')
   })
 
   it('renders a failed eval and its outcome, score and detail', () => {
@@ -434,9 +434,9 @@ describe('FirstRunWizardResultScreen - receipt errors and retries', () => {
       runId: 'run-1',
       runRecord: completedRun,
       runAudit: [],
-      runEvals: [{ ...evalItems[0], passed: false, outcome: 'fail', score: 0.1, detail: 'bad answer' }],
+      runChecks: [{ ...checkItems[0], passed: false, outcome: 'fail', score: 0.1, detail: 'bad answer' }],
     })
-    const evalText = wrapper.find('[data-testid="first-run-wizard-eval"]').text()
+    const evalText = wrapper.find('[data-testid="first-run-wizard-check"]').text()
     expect(evalText).toContain('Failed')
     expect(evalText).toContain('fail')
     expect(evalText).toContain('Score 0.1')

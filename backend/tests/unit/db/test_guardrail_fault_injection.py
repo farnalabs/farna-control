@@ -12,7 +12,7 @@ Proves two things through the REAL create_run seam:
        * no node budget consumed (``node_attempt_count`` / ``claim_count``
          untouched — the pass runs BEFORE the first node and does not burn the
          node timeout budget);
-       * no extra eval results for clean input beyond the single guardrail
+       * no extra check results for clean input beyond the single guardrail
          detection row (the pass is observable but not additive);
        * ``guardrail_summary`` shows the guardrail evaluated with zero
          violations (``violated == 0``) when a summary is present.
@@ -34,9 +34,9 @@ from farna.db.crud.run import create_run
 from farna.db.models.account import Account
 from farna.db.models.audit_event import AuditChainHead, AuditEvent
 from farna.db.models.base import Base
+from farna.db.models.check import Check
+from farna.db.models.check_result import CheckResult
 from farna.db.models.environment_profile import EnvironmentProfile
-from farna.db.models.eval import Eval
-from farna.db.models.eval_result import EvalResult
 from farna.db.models.evidence import Evidence
 from farna.db.models.journey import Journey
 from farna.db.models.observation_capture import ObservationCapture
@@ -44,6 +44,7 @@ from farna.db.models.organisation import Organisation
 from farna.db.models.pipeline import Pipeline
 from farna.db.models.pipeline_snapshot import PipelineSnapshot
 from farna.db.models.run import Run
+from farna.db.models.run_binding_snapshot import RunBindingSnapshot
 from farna.db.models.run_node_outputs import RunNodeOutput
 from farna.db.models.system_config import SystemConfig
 from farna.db.models.team import Team
@@ -67,15 +68,16 @@ _TABLES: list[Table] = cast(
         Run.__table__,
         PipelineSnapshot.__table__,
         Journey.__table__,
-        EvalResult.__table__,
+        CheckResult.__table__,
         Evidence.__table__,
-        Eval.__table__,
+        Check.__table__,
         AuditEvent.__table__,
         AuditChainHead.__table__,
         EnvironmentProfile.__table__,
         RunNodeOutput.__table__,
         SystemConfig.__table__,
         ObservationCapture.__table__,
+        RunBindingSnapshot.__table__,
     ],
 )
 
@@ -138,13 +140,13 @@ async def _seed(session: AsyncSession) -> None:
 
 async def _seed_guardrail(session: AsyncSession, *, name: str, action: str, pipeline_id: uuid.UUID) -> None:
     guardrail_id = uuid.uuid4()
-    eval_row = Eval(
+    check_row = Check(
         id=guardrail_id,
         organisation_id=_ORG,
         pipeline_id=pipeline_id,
         node_id=None,
         name=name,
-        eval_type="guardrail",
+        check_type="guardrail",
         config_json={
             "action": action,
             "interception_point": "input",
@@ -154,7 +156,7 @@ async def _seed_guardrail(session: AsyncSession, *, name: str, action: str, pipe
         },
         account_id=_ACCOUNT,
     )
-    session.add(eval_row)
+    session.add(check_row)
     await session.flush()
 
 
@@ -169,8 +171,8 @@ async def _create(session: AsyncSession, *, pipeline_id: uuid.UUID, snapshot_id:
     )
 
 
-async def _eval_rows(session: AsyncSession, run_id: uuid.UUID) -> list[EvalResult]:
-    return (await session.execute(select(EvalResult).where(EvalResult.run_id == run_id))).scalars().all()
+async def _check_rows(session: AsyncSession, run_id: uuid.UUID) -> list[CheckResult]:
+    return (await session.execute(select(CheckResult).where(CheckResult.run_id == run_id))).scalars().all()
 
 
 # ---------------------------------------------------------------------------
@@ -228,13 +230,13 @@ async def test_clean_run_guardrail_budget_untouched(session: AsyncSession):
 
 
 async def test_clean_run_guardrail_detection_is_observable_but_not_additive(session: AsyncSession):
-    """On a clean guarded run there is exactly ONE eval result (the guardrail's
+    """On a clean guarded run there is exactly ONE check result (the guardrail's
     clean detection) — no extra block evidence, no additive side effects. The
     pass is observable (the detection row exists) but not additive."""
     await _seed(session)
     await _seed_guardrail(session, name="no-secrets", action="block", pipeline_id=_PIPELINE)
     run = await _create(session, pipeline_id=_PIPELINE, snapshot_id=_SNAPSHOT)
-    rows = await _eval_rows(session, run.id)
+    rows = await _check_rows(session, run.id)
     assert len(rows) == 1
     assert rows[0].passed is False  # clean regex = no match = no violation
 

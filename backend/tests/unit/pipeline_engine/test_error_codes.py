@@ -17,6 +17,7 @@ from farna.core.pipeline_engine.error_codes import (
     class_for,
     error_code_map_conflicts,
     expand_code_variants,
+    is_check_blocked_code,
     is_retryable,
     known_error_codes,
     map_legacy_code,
@@ -99,12 +100,14 @@ def test_map_legacy_code_legacy_aliases():
     assert map_legacy_code("runaway") == "node.runaway"
     assert map_legacy_code("runaway.tokens_exceeded") == "node.runaway"
     assert map_legacy_code("node_cancelled") == "node.cancelled"
-    assert map_legacy_code("eval_blocked") == "eval.blocked"
-    # Chunk 5c (FAR-1105) retired the suite-aggregate blocking mechanism, so
-    # ``eval_suite_blocked`` is no longer WRITTEN — but runs persisted before
-    # the retirement still carry the raw spelling in ``runs.error_code``, and
-    # this alias is how those historical rows canonicalize to ``eval.blocked``.
-    assert map_legacy_code("eval_suite_blocked") == "eval.blocked"
+    # check-rename (ADR 075): the legacy snake-case spellings ``eval_blocked`` /
+    # ``eval_suite_blocked`` are KEPT as inbound aliases because historical
+    # ``runs.error_code`` rows carry them (append-only, never rewritten); they
+    # canonicalize to the new dotted ``check.blocked``. The current raw spelling
+    # ``check_blocked`` must canonicalize the same way.
+    assert map_legacy_code("check_blocked") == "check.blocked"
+    assert map_legacy_code("eval_blocked") == "check.blocked"
+    assert map_legacy_code("eval_suite_blocked") == "check.blocked"
     assert map_legacy_code("configuration_error") == "config.error"
     assert map_legacy_code("OperationalError") == "harness.db.connection_lost"
     assert map_legacy_code("TypeError") == "harness.state_serialization"
@@ -119,6 +122,16 @@ def test_map_legacy_code_dotted_passthrough():
     assert map_legacy_code("agent.failed") == "agent.failed"
     assert map_legacy_code("node.timeout") == "node.timeout"
     assert map_legacy_code("harness.unknown") == "harness.unknown"
+
+
+def test_check_blocked_variants_and_guard_accept_current_and_legacy_spellings():
+    assert {"check.blocked", "check_blocked", "eval_blocked", "eval_suite_blocked"} <= expand_code_variants("check.blocked")
+    assert is_check_blocked_code("check_blocked") is True
+    assert is_check_blocked_code("eval_blocked") is True
+    assert is_check_blocked_code("eval_suite_blocked") is True
+    assert is_check_blocked_code("check.blocked") is False
+    assert is_check_blocked_code("check_failed") is False
+    assert is_check_blocked_code(None) is False
 
 
 def test_hitl_review_terminalizer_codes_map_to_their_own_hitl_entries():
@@ -207,7 +220,7 @@ def test_class_for_known_and_legacy_codes():
     assert class_for("node.timeout") == "node"
     assert class_for("output_rejected") == "contract"
     assert class_for("connector.invalid_key") == "connector"
-    assert class_for("eval_blocked") == "eval"
+    assert class_for("eval_blocked") == "check"
     assert class_for("configuration_error") == "config"
 
 
@@ -1052,7 +1065,7 @@ def test_every_judge_error_code_is_registered():
     "Unknown error", so every JudgeErrorCode value must have an entry (the
     ``provider.*`` values already do and are asserted too).
     """
-    from farna.core.eval_engine.typed_judge import JudgeErrorCode
+    from farna.core.check_engine.typed_judge import JudgeErrorCode
 
     missing = [code.value for code in JudgeErrorCode if code.value not in ERROR_CODE_REGISTRY]
     assert not missing, missing

@@ -223,7 +223,7 @@ describe('lifecycle journey components', () => {
     const statuses = [
       ['failed', 'badge-context-rose'],
       ['stalled', 'badge-context-rose'],
-      ['eval_failed', 'badge-context-rose'],
+      ['check_failed', 'badge-context-rose'],
       ['awaiting_human', 'badge-context-amber'],
       ['claimed', 'badge-context-amber'],
       ['complete', 'badge-context-green'],

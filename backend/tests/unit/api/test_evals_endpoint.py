@@ -1,7 +1,7 @@
-"""Unit tests for eval definition CRUD endpoints.
+"""Unit tests for check definition CRUD endpoints.
 
-Tests: POST /api/v1/evals, GET /api/v1/evals, GET /api/v1/evals/{eval_id},
-       PUT /api/v1/evals/{eval_id}, DELETE /api/v1/evals/{eval_id}
+Tests: POST /api/v1/checks, GET /api/v1/checks, GET /api/v1/checks/{check_id},
+       PUT /api/v1/checks/{check_id}, DELETE /api/v1/checks/{check_id}
 """
 
 import uuid
@@ -12,12 +12,12 @@ import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import Select
 
-import farna.api.routes.evals as evals_routes
+import farna.api.routes.checks as checks_routes
 from farna.api.dependencies import _get_engine, get_db_session, get_plan_context
 from farna.api.main import app
 from farna.auth.dependencies import get_current_user
 from farna.auth.jwt import AuthenticatedPrincipal
-from farna.core.eval_engine.policy_gate import PolicyGateBindingViolationError
+from farna.core.check_engine.policy_gate import PolicyGateBindingViolationError
 from farna.settings import Settings, get_settings
 from tests.unit.api.mock_session import configure_mock_session, make_empty_execute_result
 
@@ -25,7 +25,7 @@ _VALID_32 = "a" * 32
 _ORG_ID = uuid.UUID("00000000-0000-0000-0000-000000000001")
 _USER_ID = uuid.UUID("00000000-0000-0000-0000-000000000002")
 _PIPELINE_ID = uuid.UUID("00000000-0000-0000-0000-000000000010")
-_EVAL_DEF_ID = uuid.UUID("00000000-0000-0000-0000-000000000030")
+_CHECK_DEF_ID = uuid.UUID("00000000-0000-0000-0000-000000000030")
 
 
 def _make_settings() -> Settings:
@@ -66,12 +66,12 @@ def _make_result(scalar_one_value=None, scalar_value=None, all_value=None) -> Ma
     return m
 
 
-class TestEvalDefinitionJudgeDisplay:
+class TestCheckDefinitionJudgeDisplay:
     def test_typed_judge_exposes_the_composed_display(self) -> None:
-        from farna.api.routes.evals import _eval_def_to_dict
+        from farna.api.routes.checks import _check_def_to_dict
 
-        row = _make_eval_def(
-            eval_type="model_judge",
+        row = _make_check_def(
+            check_type="model_judge",
             config_json={
                 "answer_contract": "typed_questions",
                 "field": "output",
@@ -82,56 +82,56 @@ class TestEvalDefinitionJudgeDisplay:
             },
         )
 
-        body = _eval_def_to_dict(row)
+        body = _check_def_to_dict(row)
 
         assert body["judge"]["display"].startswith("Typed questions")
         assert "System One" not in body["judge"]["display"]
 
     def test_legacy_judge_exposes_the_legacy_display(self) -> None:
-        from farna.api.routes.evals import _eval_def_to_dict
+        from farna.api.routes.checks import _check_def_to_dict
 
-        row = _make_eval_def(
-            eval_type="model_judge",
+        row = _make_check_def(
+            check_type="model_judge",
             config_json={"field": "output", "model_backend_id": str(uuid.uuid4())},
         )
 
-        body = _eval_def_to_dict(row)
+        body = _check_def_to_dict(row)
 
         assert "legacy" in body["judge"]["display"]
 
 
-class TestEvalDefinitionGuardrailMasking:
+class TestCheckDefinitionGuardrailMasking:
     def test_pre_version_raw_without_config_json_is_untouched(self) -> None:
-        from farna.api.routes.evals import _eval_def_to_dict
+        from farna.api.routes.checks import _check_def_to_dict
 
-        row = _make_eval_def(
-            eval_type="guardrail",
+        row = _make_check_def(
+            check_type="guardrail",
             config_json={"type": "regex", "pattern": r"AKIA[0-9A-Z]{16}"},
             pre_version_raw={"other": "value"},
         )
 
-        body = _eval_def_to_dict(row, mask_guardrail_internals=True)
+        body = _check_def_to_dict(row, mask_guardrail_internals=True)
 
         assert body["config_json"]["pattern"] == "********"
         assert body["pre_version_raw"] == {"other": "value"}
 
     def test_non_guardrail_row_is_not_masked(self) -> None:
-        from farna.api.routes.evals import _eval_def_to_dict
+        from farna.api.routes.checks import _check_def_to_dict
 
-        row = _make_eval_def(eval_type="regex", config_json={"pattern": r"\d+"})
+        row = _make_check_def(check_type="regex", config_json={"pattern": r"\d+"})
 
-        body = _eval_def_to_dict(row, mask_guardrail_internals=True)
+        body = _check_def_to_dict(row, mask_guardrail_internals=True)
 
         assert body["config_json"] == {"pattern": r"\d+"}
 
 
-def _make_eval_def(**overrides) -> MagicMock:
+def _make_check_def(**overrides) -> MagicMock:
     m = MagicMock()
-    m.id = overrides.get("id", _EVAL_DEF_ID)
+    m.id = overrides.get("id", _CHECK_DEF_ID)
     m.pipeline_id = overrides.get("pipeline_id", _PIPELINE_ID)
     m.node_id = overrides.get("node_id")
-    m.name = overrides.get("name", "Test Eval")
-    m.eval_type = overrides.get("eval_type", "regex")
+    m.name = overrides.get("name", "Test Check")
+    m.check_type = overrides.get("check_type", "regex")
     m.config_json = overrides.get("config_json", {"pattern": r"\d+"})
     m.pass_threshold = overrides.get("pass_threshold")
     m.suite_id = overrides.get("suite_id")
@@ -167,7 +167,7 @@ def admin_client() -> Generator[TestClient, None, None]:
 
 @pytest.fixture
 def operator_client() -> Generator[TestClient, None, None]:
-    """FAR-735: operators may create/update eval definitions."""
+    """FAR-735: operators may create/update check definitions."""
     app.dependency_overrides[get_settings] = _make_settings
     app.dependency_overrides[_get_engine] = lambda: MagicMock()
     app.dependency_overrides[get_current_user] = lambda: AuthenticatedPrincipal(
@@ -214,7 +214,7 @@ def runner_client() -> Generator[TestClient, None, None]:
 
 @pytest.fixture
 def viewer_client() -> Generator[TestClient, None, None]:
-    """Lowest role — ``eval.list`` is viewer-scoped so reads must mask guardrails."""
+    """Lowest role — ``check.list`` is viewer-scoped so reads must mask guardrails."""
     app.dependency_overrides[get_settings] = _make_settings
     app.dependency_overrides[_get_engine] = lambda: MagicMock()
     app.dependency_overrides[get_current_user] = lambda: AuthenticatedPrincipal(
@@ -246,11 +246,11 @@ def unauth_client() -> Generator[TestClient, None, None]:
     app.dependency_overrides.clear()
 
 
-# ── POST /api/v1/evals ─────────────────────────────────────────────────────
+# ── POST /api/v1/checks ─────────────────────────────────────────────────────
 
 
-class TestCreateEvalDefinition:
-    URL = "/api/v1/evals"
+class TestCreateCheckDefinition:
+    URL = "/api/v1/checks"
 
     def test_create_returns_201(self, admin_client: TestClient) -> None:
         mock_pipeline = MagicMock()
@@ -274,8 +274,8 @@ class TestCreateEvalDefinition:
             self.URL,
             json={
                 "pipeline_id": str(_PIPELINE_ID),
-                "name": "Test Eval",
-                "eval_type": "regex",
+                "name": "Test Check",
+                "check_type": "regex",
                 "config_json": {"pattern": r"\d+"},
                 "pass_threshold": 0.8,
                 "suite_id": "suite-1",
@@ -283,8 +283,8 @@ class TestCreateEvalDefinition:
         )
         assert resp.status_code == 201
         data = resp.json()
-        assert data["name"] == "Test Eval"
-        assert data["eval_type"] == "regex"
+        assert data["name"] == "Test Check"
+        assert data["check_type"] == "regex"
         assert data["pass_threshold"] == pytest.approx(0.8)
         assert data["suite_id"] == "suite-1"
         assert data["config_json"] == {"pattern": r"\d+"}
@@ -307,8 +307,8 @@ class TestCreateEvalDefinition:
 
         app.dependency_overrides[get_db_session] = override_session
         with patch.object(
-            evals_routes,
-            "create_or_update_eval",
+            checks_routes,
+            "create_or_update_check",
             new=AsyncMock(side_effect=PolicyGateBindingViolationError([{"exclusion": "node_id_mismatch"}])),
         ):
             resp = admin_client.post(
@@ -316,7 +316,7 @@ class TestCreateEvalDefinition:
                 json={
                     "pipeline_id": str(_PIPELINE_ID),
                     "name": "Bad Binding",
-                    "eval_type": "regex",
+                    "check_type": "regex",
                     "config_json": {"pattern": r"\d+"},
                 },
             )
@@ -345,8 +345,8 @@ class TestCreateEvalDefinition:
             self.URL,
             json={
                 "pipeline_id": str(_PIPELINE_ID),
-                "name": "Minimal Eval",
-                "eval_type": "regex",
+                "name": "Minimal Check",
+                "check_type": "regex",
             },
         )
         assert resp.status_code == 201
@@ -355,7 +355,7 @@ class TestCreateEvalDefinition:
         assert data["suite_id"] is None
 
     def test_create_operator_succeeds(self, operator_client: TestClient) -> None:
-        """FAR-735: operators may create eval definitions (admin no longer required)."""
+        """FAR-735: operators may create check definitions (admin no longer required)."""
         mock_pipeline = MagicMock()
         mock_pipeline.id = _PIPELINE_ID
         mock_session = _make_mock_session()
@@ -377,23 +377,23 @@ class TestCreateEvalDefinition:
             self.URL,
             json={
                 "pipeline_id": str(_PIPELINE_ID),
-                "name": "Op Eval",
-                "eval_type": "regex",
+                "name": "Op Check",
+                "check_type": "regex",
                 "config_json": {"pattern": r"\d+"},
             },
         )
         assert resp.status_code == 201
         data = resp.json()
-        assert data["name"] == "Op Eval"
-        assert data["eval_type"] == "regex"
+        assert data["name"] == "Op Check"
+        assert data["check_type"] == "regex"
 
     def test_create_runner_denied(self, runner_client: TestClient) -> None:
         resp = runner_client.post(
             self.URL,
             json={
                 "pipeline_id": str(_PIPELINE_ID),
-                "name": "Test Eval",
-                "eval_type": "regex",
+                "name": "Test Check",
+                "check_type": "regex",
             },
         )
         assert resp.status_code == 403
@@ -403,19 +403,19 @@ class TestCreateEvalDefinition:
             self.URL,
             json={
                 "pipeline_id": str(_PIPELINE_ID),
-                "name": "Test Eval",
-                "eval_type": "regex",
+                "name": "Test Check",
+                "check_type": "regex",
             },
         )
         assert resp.status_code in (401, 403)
 
-    def test_create_invalid_eval_type(self, admin_client: TestClient) -> None:
+    def test_create_invalid_check_type(self, admin_client: TestClient) -> None:
         resp = admin_client.post(
             self.URL,
             json={
                 "pipeline_id": str(_PIPELINE_ID),
-                "name": "Bad Eval",
-                "eval_type": "invalid_type",
+                "name": "Bad Check",
+                "check_type": "invalid_type",
             },
         )
         assert resp.status_code == 422
@@ -428,8 +428,8 @@ class TestCreateEvalDefinition:
             self.URL,
             json={
                 "pipeline_id": str(_PIPELINE_ID),
-                "name": "Envelope Eval",
-                "eval_type": "guardrail",
+                "name": "Envelope Check",
+                "check_type": "guardrail",
                 "config_json": {"detection": {"type": "model_judge"}},
             },
         )
@@ -457,20 +457,20 @@ class TestCreateEvalDefinition:
             self.URL,
             json={
                 "pipeline_id": str(_PIPELINE_ID),
-                "name": "Envelope Regex Eval",
-                "eval_type": "guardrail",
+                "name": "Envelope Regex Check",
+                "check_type": "guardrail",
                 "config_json": {"detection": {"type": "regex", "field": "body", "pattern": r"SECRET_[A-Z0-9]{8}"}},
             },
         )
         assert resp.status_code == 201
-        assert resp.json()["eval_type"] == "guardrail"
+        assert resp.json()["check_type"] == "guardrail"
 
 
-# ── GET /api/v1/evals ──────────────────────────────────────────────────────
+# ── GET /api/v1/checks ──────────────────────────────────────────────────────
 
 
-class TestListEvalDefinitions:
-    URL = "/api/v1/evals"
+class TestListCheckDefinitions:
+    URL = "/api/v1/checks"
 
     def test_list_returns_200(self, admin_client: TestClient) -> None:
         mock_session = _make_mock_session()
@@ -482,8 +482,8 @@ class TestListEvalDefinitions:
             _make_result(scalar_value=2),
             _make_result(
                 all_value=[
-                    _make_eval_def(id=uuid.uuid4(), name="Eval 1"),
-                    _make_eval_def(id=uuid.uuid4(), name="Eval 2"),
+                    _make_check_def(id=uuid.uuid4(), name="Check 1"),
+                    _make_check_def(id=uuid.uuid4(), name="Check 2"),
                 ]
             ),
             _make_result(all_value=[]),  # PolicyGate batch query (chunk 3b)
@@ -498,16 +498,16 @@ class TestListEvalDefinitions:
         data = resp.json()
         assert data["total"] == 2
         assert len(data["items"]) == 2
-        assert data["items"][0]["name"] == "Eval 1"
+        assert data["items"][0]["name"] == "Check 1"
         assert data["page"] == 1
         assert data["page_size"] == 20
 
     def test_list_masks_guardrail_internals_for_viewer(self, viewer_client: TestClient) -> None:
-        """A viewer can list eval definitions but must never see a guardrail's
+        """A viewer can list check definitions but must never see a guardrail's
         deny-rule internals — the regex ``pattern`` and ``redaction[].path`` are
         masked, while the topology stays readable."""
-        guardrail = _make_eval_def(
-            eval_type="guardrail",
+        guardrail = _make_check_def(
+            check_type="guardrail",
             name="block_aws_keys",
             config_json={
                 "type": "regex",
@@ -539,7 +539,7 @@ class TestListEvalDefinitions:
             yield mock_session
 
         app.dependency_overrides[get_db_session] = override_session
-        resp = viewer_client.get(f"{self.URL}?eval_type=guardrail")
+        resp = viewer_client.get(f"{self.URL}?check_type=guardrail")
         assert resp.status_code == 200
         config = resp.json()["items"][0]["config_json"]
         assert config["pattern"] == "********"
@@ -554,8 +554,8 @@ class TestListEvalDefinitions:
 
     def test_list_keeps_guardrail_internals_for_admin(self, admin_client: TestClient) -> None:
         """Admins are the elevated guardrail readers — the list stays unmasked."""
-        guardrail = _make_eval_def(
-            eval_type="guardrail",
+        guardrail = _make_check_def(
+            check_type="guardrail",
             name="block_aws_keys",
             config_json={"type": "regex", "action": "block", "pattern": r"AKIA[0-9A-Z]{16}"},
         )
@@ -573,7 +573,7 @@ class TestListEvalDefinitions:
             yield mock_session
 
         app.dependency_overrides[get_db_session] = override_session
-        resp = admin_client.get(f"{self.URL}?eval_type=guardrail")
+        resp = admin_client.get(f"{self.URL}?check_type=guardrail")
         assert resp.status_code == 200
         assert resp.json()["items"][0]["config_json"]["pattern"] == r"AKIA[0-9A-Z]{16}"
 
@@ -599,8 +599,8 @@ class TestListEvalDefinitions:
         assert not data["items"]
 
     def test_list_queries_are_org_scoped(self, admin_client: TestClient) -> None:
-        """The eval definitions list query must filter by organisation_id — an
-        org can never list another org's eval definitions."""
+        """The check definitions list query must filter by organisation_id — an
+        org can never list another org's check definitions."""
         mock_session = _make_mock_session()
         captured_stmts: list[MagicMock] = []
 
@@ -611,7 +611,7 @@ class TestListEvalDefinitions:
                 return _make_result() if idx == 1 else _make_result(scalar_value=None)
             if idx == 5:
                 return _make_result(scalar_value=1)
-            return _make_result(all_value=[_make_eval_def(id=uuid.uuid4(), name="Eval 1")])
+            return _make_result(all_value=[_make_check_def(id=uuid.uuid4(), name="Check 1")])
 
         mock_session.execute = _capturing_execute
 
@@ -623,15 +623,15 @@ class TestListEvalDefinitions:
         assert resp.status_code == 200
 
         # The two real queries (count + select) both carry the org filter. We
-        # restrict the scan to the count/list Selects on Eval: the RLS
+        # restrict the scan to the count/list Selects on Check: the RLS
         # setup (`set_config('app.organisation_id', ...)`) is also executed on
         # this session and always contains the literal "organisation_id", so a
         # blanket substring scan could never fail even if the filter regressed.
-        eval_selects = [stmt for stmt in captured_stmts if isinstance(stmt, Select) and "evals" in str(stmt.compile())]
-        assert len(eval_selects) == 2, f"expected count + list queries, got {len(eval_selects)}"
-        for stmt in eval_selects:
+        check_selects = [stmt for stmt in captured_stmts if isinstance(stmt, Select) and "checks" in str(stmt.compile())]
+        assert len(check_selects) == 2, f"expected count + list queries, got {len(check_selects)}"
+        for stmt in check_selects:
             where_sql = str(stmt.whereclause) if stmt.whereclause is not None else ""
-            assert "organisation_id" in where_sql, "eval list query is not org-scoped"
+            assert "organisation_id" in where_sql, "check list query is not org-scoped"
 
     def test_list_filter_by_pipeline(self, admin_client: TestClient) -> None:
         mock_session = _make_mock_session()
@@ -643,7 +643,7 @@ class TestListEvalDefinitions:
             _make_result(scalar_value=1),
             _make_result(
                 all_value=[
-                    _make_eval_def(name="Filtered Eval"),
+                    _make_check_def(name="Filtered Check"),
                 ]
             ),
             _make_result(all_value=[]),  # PolicyGate batch query (chunk 3b)
@@ -657,9 +657,9 @@ class TestListEvalDefinitions:
         assert resp.status_code == 200
         assert resp.json()["total"] == 1
 
-    def test_list_filter_by_eval_type(self, admin_client: TestClient) -> None:
+    def test_list_filter_by_check_type(self, admin_client: TestClient) -> None:
         """The guardrail management view lists bound guardrails by filtering the
-        eval-definitions list on eval_type='guardrail' (FAR-223 PR D)."""
+        check-definitions list on check_type='guardrail' (FAR-223 PR D)."""
         mock_session = _make_mock_session()
         captured_stmts: list[MagicMock] = []
 
@@ -670,7 +670,7 @@ class TestListEvalDefinitions:
                 return _make_result() if idx == 1 else _make_result(scalar_value=None)
             if idx == 5:
                 return _make_result(scalar_value=1)
-            return _make_result(all_value=[_make_eval_def(name="Guardrail 1")])
+            return _make_result(all_value=[_make_check_def(name="Guardrail 1")])
 
         mock_session.execute = _capturing_execute
 
@@ -678,19 +678,19 @@ class TestListEvalDefinitions:
             yield mock_session
 
         app.dependency_overrides[get_db_session] = override_session
-        resp = admin_client.get(f"{self.URL}?eval_type=guardrail")
+        resp = admin_client.get(f"{self.URL}?check_type=guardrail")
         assert resp.status_code == 200
         assert resp.json()["total"] == 1
 
-        # The count + list queries must both carry the eval_type filter.
-        eval_selects = [stmt for stmt in captured_stmts if isinstance(stmt, Select) and "evals" in str(stmt.compile())]
-        assert len(eval_selects) == 2, f"expected count + list queries, got {len(eval_selects)}"
-        for stmt in eval_selects:
+        # The count + list queries must both carry the check_type filter.
+        check_selects = [stmt for stmt in captured_stmts if isinstance(stmt, Select) and "checks" in str(stmt.compile())]
+        assert len(check_selects) == 2, f"expected count + list queries, got {len(check_selects)}"
+        for stmt in check_selects:
             where_sql = str(stmt.whereclause) if stmt.whereclause is not None else ""
-            assert "eval_type" in where_sql, "eval list query is not filtered by eval_type"
+            assert "check_type" in where_sql, "check list query is not filtered by check_type"
 
     def test_list_excludes_soft_deleted(self, admin_client: TestClient) -> None:
-        """FAR-1009: the list endpoint must exclude soft-deleted eval definitions."""
+        """FAR-1009: the list endpoint must exclude soft-deleted check definitions."""
         mock_session = _make_mock_session()
         captured_stmts: list[MagicMock] = []
 
@@ -713,14 +713,14 @@ class TestListEvalDefinitions:
         assert resp.status_code == 200
 
         # The count + list queries must both carry the deleted_at IS NULL filter.
-        eval_selects = [stmt for stmt in captured_stmts if isinstance(stmt, Select) and "evals" in str(stmt.compile())]
-        assert len(eval_selects) == 2, f"expected count + list queries, got {len(eval_selects)}"
-        for stmt in eval_selects:
+        check_selects = [stmt for stmt in captured_stmts if isinstance(stmt, Select) and "checks" in str(stmt.compile())]
+        assert len(check_selects) == 2, f"expected count + list queries, got {len(check_selects)}"
+        for stmt in check_selects:
             where_sql = str(stmt.whereclause) if stmt.whereclause is not None else ""
-            assert "deleted_at" in where_sql, "eval list query does not filter soft-deleted rows"
+            assert "deleted_at" in where_sql, "check list query does not filter soft-deleted rows"
 
-    def test_list_rejects_invalid_eval_type(self, admin_client: TestClient) -> None:
-        resp = admin_client.get(f"{self.URL}?eval_type=not_a_real_type")
+    def test_list_rejects_invalid_check_type(self, admin_client: TestClient) -> None:
+        resp = admin_client.get(f"{self.URL}?check_type=not_a_real_type")
         assert resp.status_code == 422
 
     def test_list_unauthorized(self, unauth_client: TestClient) -> None:
@@ -728,11 +728,11 @@ class TestListEvalDefinitions:
         assert resp.status_code in (401, 403)
 
 
-# ── GET /api/v1/evals/{eval_id} ────────────────────────────────────────────
+# ── GET /api/v1/checks/{check_id} ────────────────────────────────────────────
 
 
-class TestGetEvalDefinition:
-    URL = "/api/v1/evals"
+class TestGetCheckDefinition:
+    URL = "/api/v1/checks"
 
     def test_get_returns_200(self, admin_client: TestClient) -> None:
         mock_session = _make_mock_session()
@@ -741,7 +741,7 @@ class TestGetEvalDefinition:
             _make_result(scalar_value=None),  # set_rls_org
             _make_result(scalar_value=None),  # set_rls_user_context (user_id)
             _make_result(scalar_value=None),  # set_rls_user_context (org_role)
-            _make_result(scalar_one_value=_make_eval_def(name="My Eval")),
+            _make_result(scalar_one_value=_make_check_def(name="My Check")),
             _make_result(scalar_one_value=None),  # PolicyGate query (chunk 3b, no gate)
         ]
 
@@ -749,13 +749,13 @@ class TestGetEvalDefinition:
             yield mock_session
 
         app.dependency_overrides[get_db_session] = override_session
-        resp = admin_client.get(f"{self.URL}/{_EVAL_DEF_ID}")
+        resp = admin_client.get(f"{self.URL}/{_CHECK_DEF_ID}")
         assert resp.status_code == 200
-        assert resp.json()["name"] == "My Eval"
+        assert resp.json()["name"] == "My Check"
 
     def test_get_masks_guardrail_internals_for_viewer(self, viewer_client: TestClient) -> None:
-        guardrail = _make_eval_def(
-            eval_type="guardrail",
+        guardrail = _make_check_def(
+            check_type="guardrail",
             name="block_aws_keys",
             config_json={
                 "type": "json_schema",
@@ -776,7 +776,7 @@ class TestGetEvalDefinition:
             yield mock_session
 
         app.dependency_overrides[get_db_session] = override_session
-        resp = viewer_client.get(f"{self.URL}/{_EVAL_DEF_ID}")
+        resp = viewer_client.get(f"{self.URL}/{_CHECK_DEF_ID}")
         assert resp.status_code == 200
         config = resp.json()["config_json"]
         assert config["schema"] == {"redacted": True}
@@ -801,29 +801,29 @@ class TestGetEvalDefinition:
         assert resp.status_code == 404
 
     def test_get_unauthorized(self, unauth_client: TestClient) -> None:
-        resp = unauth_client.get(f"{self.URL}/{_EVAL_DEF_ID}")
+        resp = unauth_client.get(f"{self.URL}/{_CHECK_DEF_ID}")
         assert resp.status_code in (401, 403)
 
 
-# ── PUT /api/v1/evals/{eval_id} ────────────────────────────────────────────
+# ── PUT /api/v1/checks/{check_id} ────────────────────────────────────────────
 
 
-class TestUpdateEvalDefinition:
-    URL = "/api/v1/evals"
+class TestUpdateCheckDefinition:
+    URL = "/api/v1/checks"
 
     def test_update_returns_200(self, admin_client: TestClient) -> None:
         mock_session = _make_mock_session()
-        eval_def = _make_eval_def(name="Original", pass_threshold=None, suite_id=None)
+        check_def = _make_check_def(name="Original", pass_threshold=None, suite_id=None)
         mock_session.execute.side_effect = [
             _make_result(),  # require_permission authz_enforce (kill-switch) read
             _make_result(scalar_value=None),  # set_rls_org
             _make_result(scalar_value=None),  # set_rls_user_context (user_id)
             _make_result(scalar_value=None),  # set_rls_user_context (org_role)
-            _make_result(scalar_one_value=eval_def),  # Eval lookup (chunk 3b: reads from evals)
+            _make_result(scalar_one_value=check_def),  # Check lookup (chunk 3b: reads from checks)
             _make_result(scalar_one_value=None),  # PolicyGate lookup for current failure_behaviour
-            _make_result(scalar_one_value=eval_def),  # judge chokepoint: stored row (reused as the update row)
-            _make_result(scalar_one_value=None),  # create_or_update_eval: PolicyGate lookup
-            _make_result(scalar_one_value=None),  # create_or_update_eval: flush
+            _make_result(scalar_one_value=check_def),  # judge chokepoint: stored row (reused as the update row)
+            _make_result(scalar_one_value=None),  # create_or_update_check: PolicyGate lookup
+            _make_result(scalar_one_value=None),  # create_or_update_check: flush
             _make_result(scalar_one_value=None),  # PolicyGate reload for response mapping
         ]
 
@@ -832,16 +832,16 @@ class TestUpdateEvalDefinition:
 
         app.dependency_overrides[get_db_session] = override_session
         resp = admin_client.put(
-            f"{self.URL}/{_EVAL_DEF_ID}",
+            f"{self.URL}/{_CHECK_DEF_ID}",
             json={
-                "name": "Updated Eval",
+                "name": "Updated Check",
                 "pass_threshold": 0.9,
                 "suite_id": "suite-2",
             },
         )
         assert resp.status_code == 200
         data = resp.json()
-        assert data["name"] == "Updated Eval"
+        assert data["name"] == "Updated Check"
         assert data["pass_threshold"] == pytest.approx(0.9)
         assert data["suite_id"] == "suite-2"
         # FAR-382: an update bumps the version and snapshots the pre-edit config
@@ -852,16 +852,16 @@ class TestUpdateEvalDefinition:
     def test_update_legacy_judge_config_is_a_typed_422(self, admin_client: TestClient) -> None:
         """Editing a frozen legacy judge config is a coded 422 at the REST edge."""
         legacy_config = {"field": "output", "model_backend_id": str(uuid.uuid4())}
-        eval_def = _make_eval_def(eval_type="model_judge", config_json=legacy_config)
+        check_def = _make_check_def(check_type="model_judge", config_json=legacy_config)
         mock_session = _make_mock_session()
         mock_session.execute.side_effect = [
             _make_result(),  # require_permission authz_enforce (kill-switch) read
             _make_result(scalar_value=None),  # set_rls_org
             _make_result(scalar_value=None),  # set_rls_user_context (user_id)
             _make_result(scalar_value=None),  # set_rls_user_context (org_role)
-            _make_result(scalar_one_value=eval_def),  # Eval lookup
+            _make_result(scalar_one_value=check_def),  # Check lookup
             _make_result(scalar_one_value=None),  # PolicyGate lookup
-            _make_result(scalar_one_value=eval_def),  # judge chokepoint: stored row
+            _make_result(scalar_one_value=check_def),  # judge chokepoint: stored row
         ]
 
         async def override_session() -> AsyncGenerator[AsyncMock, None]:
@@ -869,7 +869,7 @@ class TestUpdateEvalDefinition:
 
         app.dependency_overrides[get_db_session] = override_session
         resp = admin_client.put(
-            f"{self.URL}/{_EVAL_DEF_ID}",
+            f"{self.URL}/{_CHECK_DEF_ID}",
             json={"config_json": {**legacy_config, "instructions": "changed"}},
         )
 
@@ -897,13 +897,13 @@ class TestUpdateEvalDefinition:
 
     def test_update_policy_gate_binding_violation_returns_400(self, admin_client: TestClient) -> None:
         mock_session = _make_mock_session()
-        eval_def = _make_eval_def(name="Original", pass_threshold=None, suite_id=None)
+        check_def = _make_check_def(name="Original", pass_threshold=None, suite_id=None)
         mock_session.execute.side_effect = [
             _make_result(),  # require_permission authz_enforce (kill-switch) read
             _make_result(scalar_value=None),  # set_rls_org
             _make_result(scalar_value=None),  # set_rls_user_context (user_id)
             _make_result(scalar_value=None),  # set_rls_user_context (org_role)
-            _make_result(scalar_one_value=eval_def),  # Eval lookup
+            _make_result(scalar_one_value=check_def),  # Check lookup
             _make_result(scalar_one_value=None),  # PolicyGate lookup for current failure_behaviour
         ]
 
@@ -912,28 +912,28 @@ class TestUpdateEvalDefinition:
 
         app.dependency_overrides[get_db_session] = override_session
         with patch.object(
-            evals_routes,
-            "create_or_update_eval",
+            checks_routes,
+            "create_or_update_check",
             new=AsyncMock(side_effect=PolicyGateBindingViolationError([{"exclusion": "node_id_mismatch"}])),
         ):
-            resp = admin_client.put(f"{self.URL}/{_EVAL_DEF_ID}", json={"name": "Updated"})
+            resp = admin_client.put(f"{self.URL}/{_CHECK_DEF_ID}", json={"name": "Updated"})
         assert resp.status_code == 400
         assert "PolicyGate binding violation" in resp.json()["detail"]
 
     def test_update_operator_succeeds(self, operator_client: TestClient) -> None:
-        """FAR-735: operators may update eval definitions."""
+        """FAR-735: operators may update check definitions."""
         mock_session = _make_mock_session()
-        eval_def = _make_eval_def(name="Original", pass_threshold=None, suite_id=None)
+        check_def = _make_check_def(name="Original", pass_threshold=None, suite_id=None)
         mock_session.execute.side_effect = [
             _make_result(),  # require_permission authz_enforce (kill-switch) read
             _make_result(scalar_value=None),  # set_rls_org
             _make_result(scalar_value=None),  # set_rls_user_context (user_id)
             _make_result(scalar_value=None),  # set_rls_user_context (org_role)
-            _make_result(scalar_one_value=eval_def),  # Eval lookup (chunk 3b: reads from evals)
+            _make_result(scalar_one_value=check_def),  # Check lookup (chunk 3b: reads from checks)
             _make_result(scalar_one_value=None),  # PolicyGate lookup for current failure_behaviour
-            _make_result(scalar_one_value=eval_def),  # judge chokepoint: stored row (reused as the update row)
-            _make_result(scalar_one_value=None),  # create_or_update_eval: PolicyGate lookup
-            _make_result(scalar_one_value=None),  # create_or_update_eval: flush
+            _make_result(scalar_one_value=check_def),  # judge chokepoint: stored row (reused as the update row)
+            _make_result(scalar_one_value=None),  # create_or_update_check: PolicyGate lookup
+            _make_result(scalar_one_value=None),  # create_or_update_check: flush
             _make_result(scalar_one_value=None),  # PolicyGate reload for response mapping
         ]
 
@@ -942,26 +942,26 @@ class TestUpdateEvalDefinition:
 
         app.dependency_overrides[get_db_session] = override_session
         resp = operator_client.put(
-            f"{self.URL}/{_EVAL_DEF_ID}",
+            f"{self.URL}/{_CHECK_DEF_ID}",
             json={"name": "Op Update"},
         )
         assert resp.status_code == 200
         assert resp.json()["name"] == "Op Update"
 
     def test_update_runner_denied(self, runner_client: TestClient) -> None:
-        resp = runner_client.put(f"{self.URL}/{_EVAL_DEF_ID}", json={"name": "Should Fail"})
+        resp = runner_client.put(f"{self.URL}/{_CHECK_DEF_ID}", json={"name": "Should Fail"})
         assert resp.status_code == 403
 
     def test_update_unauthorized(self, unauth_client: TestClient) -> None:
-        resp = unauth_client.put(f"{self.URL}/{_EVAL_DEF_ID}", json={"name": "Should Fail"})
+        resp = unauth_client.put(f"{self.URL}/{_CHECK_DEF_ID}", json={"name": "Should Fail"})
         assert resp.status_code in (401, 403)
 
 
-# ── DELETE /api/v1/evals/{eval_id} ─────────────────────────────────────────
+# ── DELETE /api/v1/checks/{check_id} ─────────────────────────────────────────
 
 
-class TestDeleteEvalDefinition:
-    URL = "/api/v1/evals"
+class TestDeleteCheckDefinition:
+    URL = "/api/v1/checks"
 
     def test_delete_returns_204(self, admin_client: TestClient) -> None:
         mock_session = _make_mock_session()
@@ -970,7 +970,7 @@ class TestDeleteEvalDefinition:
             _make_result(scalar_value=None),  # set_rls_org
             _make_result(scalar_value=None),  # set_rls_user_context (user_id)
             _make_result(scalar_value=None),  # set_rls_user_context (org_role)
-            _make_result(scalar_one_value=_make_eval_def()),
+            _make_result(scalar_one_value=_make_check_def()),
         ]
         mock_session.delete = AsyncMock()
 
@@ -978,7 +978,7 @@ class TestDeleteEvalDefinition:
             yield mock_session
 
         app.dependency_overrides[get_db_session] = override_session
-        resp = admin_client.delete(f"{self.URL}/{_EVAL_DEF_ID}")
+        resp = admin_client.delete(f"{self.URL}/{_CHECK_DEF_ID}")
         assert resp.status_code == 204
 
     def test_delete_not_found(self, admin_client: TestClient) -> None:
@@ -1000,39 +1000,39 @@ class TestDeleteEvalDefinition:
 
     def test_delete_operator_denied(self, operator_client: TestClient) -> None:
         """FAR-735: DELETE is stricter than its registry floor — admins only."""
-        resp = operator_client.delete(f"{self.URL}/{_EVAL_DEF_ID}")
+        resp = operator_client.delete(f"{self.URL}/{_CHECK_DEF_ID}")
         assert resp.status_code == 403
 
     def test_delete_runner_denied(self, runner_client: TestClient) -> None:
-        resp = runner_client.delete(f"{self.URL}/{_EVAL_DEF_ID}")
+        resp = runner_client.delete(f"{self.URL}/{_CHECK_DEF_ID}")
         assert resp.status_code == 403
 
     def test_delete_unauthorized(self, unauth_client: TestClient) -> None:
-        resp = unauth_client.delete(f"{self.URL}/{_EVAL_DEF_ID}")
+        resp = unauth_client.delete(f"{self.URL}/{_CHECK_DEF_ID}")
         assert resp.status_code in (401, 403)
 
 
-class TestDeleteEvalDefinitionTwoStep:
-    """FAR-309 PR B two-step soft-delete for GUARDRAIL eval definitions.
+class TestDeleteCheckDefinitionTwoStep:
+    """FAR-309 PR B two-step soft-delete for GUARDRAIL check definitions.
 
     Step 1 — soft-delete: ``DELETE`` stamps ``deleted_at``/``deleted_by`` on a
-    guardrail eval definition (the row is retained so snapshot pins referencing
+    guardrail check definition (the row is retained so snapshot pins referencing
     it take the skipped-with-audit path). Step 2 — purge: ``DELETE ?purge=true``
-    hard-removes soft-deleted rows. Non-guardrail evals keep their existing
+    hard-removes soft-deleted rows. Non-guardrail checks keep their existing
     hard delete.
     """
 
-    URL = "/api/v1/evals"
+    URL = "/api/v1/checks"
 
-    def test_delete_guardrail_eval_soft_deletes(self, admin_client: TestClient) -> None:
+    def test_delete_guardrail_check_soft_deletes(self, admin_client: TestClient) -> None:
         mock_session = _make_mock_session()
-        eval_def = _make_eval_def(eval_type="guardrail")
+        check_def = _make_check_def(check_type="guardrail")
         mock_session.execute.side_effect = [
             _make_result(),  # require_permission authz_enforce (kill-switch) read
             _make_result(scalar_value=None),  # set_rls_org
             _make_result(scalar_value=None),  # set_rls_user_context (user_id)
             _make_result(scalar_value=None),  # set_rls_user_context (org_role)
-            _make_result(scalar_one_value=eval_def),  # select(Eval)
+            _make_result(scalar_one_value=check_def),  # select(Check)
             _make_result(scalar_one_value=None),  # select(PolicyGate) — no live gate
         ]
         mock_session.delete = AsyncMock()
@@ -1041,21 +1041,21 @@ class TestDeleteEvalDefinitionTwoStep:
             yield mock_session
 
         app.dependency_overrides[get_db_session] = override_session
-        resp = admin_client.delete(f"{self.URL}/{_EVAL_DEF_ID}")
+        resp = admin_client.delete(f"{self.URL}/{_CHECK_DEF_ID}")
         assert resp.status_code == 204
         # Step 1: soft-delete stamps deleted_at/deleted_by; the row is NOT
         # hard-deleted.
-        assert eval_def.deleted_at is not None
-        assert eval_def.deleted_by == _USER_ID
+        assert check_def.deleted_at is not None
+        assert check_def.deleted_by == _USER_ID
         mock_session.delete.assert_not_called()
 
-    def test_delete_guardrail_eval_soft_deletes_live_gate(self, admin_client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
+    def test_delete_guardrail_check_soft_deletes_live_gate(self, admin_client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
         """When a live PolicyGate exists for the guardrail, the soft-delete
         stamps deleted_at/deleted_by on the gate too — no orphaned gate."""
         audit = AsyncMock()
-        monkeypatch.setattr(evals_routes, "append_audit_event", audit)
+        monkeypatch.setattr(checks_routes, "append_audit_event", audit)
         mock_session = _make_mock_session()
-        eval_def = _make_eval_def(eval_type="guardrail", name="gatekeeper")
+        check_def = _make_check_def(check_type="guardrail", name="gatekeeper")
         live_gate = MagicMock()
         live_gate.deleted_at = None
         live_gate.deleted_by = None
@@ -1064,7 +1064,7 @@ class TestDeleteEvalDefinitionTwoStep:
             _make_result(scalar_value=None),  # set_rls_org
             _make_result(scalar_value=None),  # set_rls_user_context (user_id)
             _make_result(scalar_value=None),  # set_rls_user_context (org_role)
-            _make_result(scalar_one_value=eval_def),  # select(Eval)
+            _make_result(scalar_one_value=check_def),  # select(Check)
             _make_result(scalar_one_value=live_gate),  # select(PolicyGate) — live gate
         ]
 
@@ -1072,21 +1072,21 @@ class TestDeleteEvalDefinitionTwoStep:
             yield mock_session
 
         app.dependency_overrides[get_db_session] = override_session
-        resp = admin_client.delete(f"{self.URL}/{_EVAL_DEF_ID}")
+        resp = admin_client.delete(f"{self.URL}/{_CHECK_DEF_ID}")
         assert resp.status_code == 204
-        assert eval_def.deleted_at is not None
+        assert check_def.deleted_at is not None
         assert live_gate.deleted_at is not None, "the live PolicyGate must be soft-deleted too"
         assert live_gate.deleted_by == _USER_ID
         mock_session.delete.assert_not_called()
 
-    def test_delete_guardrail_eval_purge_hard_deletes(self, admin_client: TestClient) -> None:
+    def test_delete_guardrail_check_purge_hard_deletes(self, admin_client: TestClient) -> None:
         mock_session = _make_mock_session()
         mock_session.execute.side_effect = [
             _make_result(),  # require_permission authz_enforce (kill-switch) read
             _make_result(scalar_value=None),  # set_rls_org
             _make_result(scalar_value=None),  # set_rls_user_context (user_id)
             _make_result(scalar_value=None),  # set_rls_user_context (org_role)
-            _make_result(scalar_one_value=_make_eval_def(eval_type="guardrail")),
+            _make_result(scalar_one_value=_make_check_def(check_type="guardrail")),
         ]
         mock_session.delete = AsyncMock()
 
@@ -1094,24 +1094,24 @@ class TestDeleteEvalDefinitionTwoStep:
             yield mock_session
 
         app.dependency_overrides[get_db_session] = override_session
-        resp = admin_client.delete(f"{self.URL}/{_EVAL_DEF_ID}?purge=true")
+        resp = admin_client.delete(f"{self.URL}/{_CHECK_DEF_ID}?purge=true")
         assert resp.status_code == 204
         # Step 2: purge hard-removes the soft-deleted row.
         mock_session.delete.assert_called_once()
 
-    def test_delete_guardrail_eval_soft_delete_writes_audit(self, admin_client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
+    def test_delete_guardrail_check_soft_delete_writes_audit(self, admin_client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
         """The two-step soft-delete writes an org-scoped audit event
-        (``eval_definition.soft_deleted``) carrying the eval identity + name."""
+        (``check_definition.soft_deleted``) carrying the check identity + name."""
         audit = AsyncMock()
-        monkeypatch.setattr(evals_routes, "append_audit_event", audit)
+        monkeypatch.setattr(checks_routes, "append_audit_event", audit)
         mock_session = _make_mock_session()
-        eval_def = _make_eval_def(eval_type="guardrail", name="no-secrets")
+        check_def = _make_check_def(check_type="guardrail", name="no-secrets")
         mock_session.execute.side_effect = [
             _make_result(),  # require_permission authz_enforce (kill-switch) read
             _make_result(scalar_value=None),  # set_rls_org
             _make_result(scalar_value=None),  # set_rls_user_context (user_id)
             _make_result(scalar_value=None),  # set_rls_user_context (org_role)
-            _make_result(scalar_one_value=eval_def),  # select(Eval)
+            _make_result(scalar_one_value=check_def),  # select(Check)
             _make_result(scalar_one_value=None),  # select(PolicyGate) — no live gate
         ]
         mock_session.delete = AsyncMock()
@@ -1120,30 +1120,30 @@ class TestDeleteEvalDefinitionTwoStep:
             yield mock_session
 
         app.dependency_overrides[get_db_session] = override_session
-        resp = admin_client.delete(f"{self.URL}/{_EVAL_DEF_ID}")
+        resp = admin_client.delete(f"{self.URL}/{_CHECK_DEF_ID}")
         assert resp.status_code == 204
         audit.assert_awaited_once()
         _, kwargs = audit.call_args
-        assert kwargs["event_type"] == "eval_definition.soft_deleted"
+        assert kwargs["event_type"] == "check_definition.soft_deleted"
         assert kwargs["org_id"] == _ORG_ID
-        assert kwargs["resource_type"] == "eval_definition"
-        assert kwargs["resource_id"] == _EVAL_DEF_ID
-        assert kwargs["payload_json"]["eval_id"] == str(_EVAL_DEF_ID)
+        assert kwargs["resource_type"] == "check_definition"
+        assert kwargs["resource_id"] == _CHECK_DEF_ID
+        assert kwargs["payload_json"]["check_id"] == str(_CHECK_DEF_ID)
         assert kwargs["payload_json"]["name"] == "no-secrets"
         assert kwargs["payload_json"]["purge"] is False
 
-    def test_delete_guardrail_eval_purge_writes_audit(self, admin_client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
+    def test_delete_guardrail_check_purge_writes_audit(self, admin_client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
         """The purge step writes its own audit event
-        (``eval_definition.purged``) before the row is removed."""
+        (``check_definition.purged``) before the row is removed."""
         audit = AsyncMock()
-        monkeypatch.setattr(evals_routes, "append_audit_event", audit)
+        monkeypatch.setattr(checks_routes, "append_audit_event", audit)
         mock_session = _make_mock_session()
         mock_session.execute.side_effect = [
             _make_result(),  # require_permission authz_enforce (kill-switch) read
             _make_result(scalar_value=None),  # set_rls_org
             _make_result(scalar_value=None),  # set_rls_user_context (user_id)
             _make_result(scalar_value=None),  # set_rls_user_context (org_role)
-            _make_result(scalar_one_value=_make_eval_def(eval_type="guardrail")),
+            _make_result(scalar_one_value=_make_check_def(check_type="guardrail")),
         ]
         mock_session.delete = AsyncMock()
 
@@ -1151,15 +1151,15 @@ class TestDeleteEvalDefinitionTwoStep:
             yield mock_session
 
         app.dependency_overrides[get_db_session] = override_session
-        resp = admin_client.delete(f"{self.URL}/{_EVAL_DEF_ID}?purge=true")
+        resp = admin_client.delete(f"{self.URL}/{_CHECK_DEF_ID}?purge=true")
         assert resp.status_code == 204
         audit.assert_awaited_once()
         _, kwargs = audit.call_args
-        assert kwargs["event_type"] == "eval_definition.purged"
+        assert kwargs["event_type"] == "check_definition.purged"
         assert kwargs["payload_json"]["purge"] is True
 
-    def test_delete_non_guardrail_eval_keeps_hard_delete(self, admin_client: TestClient) -> None:
-        """Non-guardrail eval definitions keep their existing HARD delete —
+    def test_delete_non_guardrail_check_keeps_hard_delete(self, admin_client: TestClient) -> None:
+        """Non-guardrail check definitions keep their existing HARD delete —
         the row is removed, never soft-stamped."""
         mock_session = _make_mock_session()
         mock_session.execute.side_effect = [
@@ -1167,7 +1167,7 @@ class TestDeleteEvalDefinitionTwoStep:
             _make_result(scalar_value=None),  # set_rls_org
             _make_result(scalar_value=None),  # set_rls_user_context (user_id)
             _make_result(scalar_value=None),  # set_rls_user_context (org_role)
-            _make_result(scalar_one_value=_make_eval_def(eval_type="regex")),
+            _make_result(scalar_one_value=_make_check_def(check_type="regex")),
         ]
         mock_session.delete = AsyncMock()
 
@@ -1175,24 +1175,24 @@ class TestDeleteEvalDefinitionTwoStep:
             yield mock_session
 
         app.dependency_overrides[get_db_session] = override_session
-        resp = admin_client.delete(f"{self.URL}/{_EVAL_DEF_ID}")
+        resp = admin_client.delete(f"{self.URL}/{_CHECK_DEF_ID}")
         assert resp.status_code == 204
         mock_session.delete.assert_called_once()
 
-    def test_delete_non_guardrail_eval_writes_no_audit_event(self, admin_client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
+    def test_delete_non_guardrail_check_writes_no_audit_event(self, admin_client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
         """The two-step soft-delete audit applies to GUARDRAIL rows only — a
-        non-guardrail eval keeps its pre-PR-B hard delete WITHOUT an audit
-        event (``eval_definition.soft_deleted``/``eval_definition.purged`` are
+        non-guardrail check keeps its pre-PR-B hard delete WITHOUT an audit
+        event (``check_definition.soft_deleted``/``check_definition.purged`` are
         guardrail-row events)."""
         audit = AsyncMock()
-        monkeypatch.setattr(evals_routes, "append_audit_event", audit)
+        monkeypatch.setattr(checks_routes, "append_audit_event", audit)
         mock_session = _make_mock_session()
         mock_session.execute.side_effect = [
             _make_result(),  # require_permission authz_enforce (kill-switch) read
             _make_result(scalar_value=None),  # set_rls_org
             _make_result(scalar_value=None),  # set_rls_user_context (user_id)
             _make_result(scalar_value=None),  # set_rls_user_context (org_role)
-            _make_result(scalar_one_value=_make_eval_def(eval_type="regex")),
+            _make_result(scalar_one_value=_make_check_def(check_type="regex")),
         ]
         mock_session.delete = AsyncMock()
 
@@ -1200,23 +1200,23 @@ class TestDeleteEvalDefinitionTwoStep:
             yield mock_session
 
         app.dependency_overrides[get_db_session] = override_session
-        resp = admin_client.delete(f"{self.URL}/{_EVAL_DEF_ID}")
+        resp = admin_client.delete(f"{self.URL}/{_CHECK_DEF_ID}")
         assert resp.status_code == 204
         mock_session.delete.assert_called_once()
         audit.assert_not_awaited()
 
 
-# ── POST /api/v1/evals/from-run — redirected insert binding violation ────────
+# ── POST /api/v1/checks/from-run — redirected insert binding violation ────────
 
 
-class TestInsertEvalDefinitionBindingViolation:
-    """The from-run insert redirects through ``create_or_update_eval``; a
+class TestInsertCheckDefinitionBindingViolation:
+    """The from-run insert redirects through ``create_or_update_check``; a
     binding violation surfaces as a 400 (chunk 3b write-cutover)."""
 
     async def test_insert_binding_violation_returns_400(self) -> None:
         from fastapi import HTTPException
 
-        from farna.api.routes.evals import _insert_eval_definition
+        from farna.api.routes.checks import _insert_check_definition
 
         session = _make_mock_session()
         principal = MagicMock()
@@ -1229,37 +1229,37 @@ class TestInsertEvalDefinitionBindingViolation:
         req = MagicMock()
         req.node_id = uuid.uuid4()
         req.name = "from-run"
-        req.eval_type = "regex"
+        req.check_type = "regex"
 
         with (
             patch.object(
-                evals_routes,
-                "create_or_update_eval",
+                checks_routes,
+                "create_or_update_check",
                 new=AsyncMock(side_effect=PolicyGateBindingViolationError([{"exclusion": "node_id_mismatch"}])),
             ),
             pytest.raises(HTTPException) as excinfo,
         ):
-            await _insert_eval_definition(session, principal, req, run, {"pattern": "x"})
+            await _insert_check_definition(session, principal, req, run, {"pattern": "x"})
 
         assert excinfo.value.status_code == 400
         assert "PolicyGate binding violation" in excinfo.value.detail
 
 
 # --------------------------------------------------------------------------- #
-# FAR-1729: source-table pins — the evals routes read ``evals``              #
+# FAR-1729: source-table pins — the checks routes read ``checks``              #
 # --------------------------------------------------------------------------- #
-class TestFar1729EvalSourcePins:
-    """These routes must look definitions up in ``evals``, not the frozen table.
+class TestFar1729CheckSourcePins:
+    """These routes must look definitions up in ``checks``, not the frozen table.
 
-    ``eval_definitions`` was frozen by the 0254 cutover (no production write
+    ``check_definitions`` was frozen by the 0254 cutover (no production write
     path post-cutover): coverage would silently report every post-cutover
-    node uncovered, ``/evals/{id}/timeseries`` would 404 post-cutover evals,
-    and ``/evals/compare`` would label their results ``eval_name: "unknown"``.
+    node uncovered, ``/checks/{id}/timeseries`` would 404 post-cutover checks,
+    and ``/checks/compare`` would label their results ``check_name: "unknown"``.
     Each pin fails if the source is reverted.
     """
 
     @staticmethod
-    def _install_capture(session: AsyncMock, *, eval_scalar: object = None, eval_rows: list | None = None) -> list[str]:
+    def _install_capture(session: AsyncMock, *, check_scalar: object = None, check_rows: list | None = None) -> list[str]:
         """Route ``session.execute`` on the compiled statement, capturing SQL text."""
         captured: list[str] = []
 
@@ -1279,9 +1279,9 @@ class TestFar1729EvalSourcePins:
                 pipeline.graph_nodes_json = [{"id": str(node_id)}]
                 result.scalar_one_or_none = MagicMock(return_value=pipeline)
                 return result
-            if "FROM evals" in s:
-                result.scalar_one_or_none = MagicMock(return_value=eval_scalar)
-                result.all = MagicMock(return_value=eval_rows or [])
+            if "FROM checks" in s:
+                result.scalar_one_or_none = MagicMock(return_value=check_scalar)
+                result.all = MagicMock(return_value=check_rows or [])
                 return result
             return result
 
@@ -1296,45 +1296,45 @@ class TestFar1729EvalSourcePins:
         principal.org_role = "admin"
         return principal
 
-    async def test_eval_coverage_reads_evals_table(self) -> None:
+    async def test_check_coverage_reads_checks_table(self) -> None:
         session = _make_mock_session()
         captured = self._install_capture(session)
         principal = self._principal()
 
-        response = await evals_routes.eval_coverage(pipeline_id=_PIPELINE_ID, session=session, principal=principal)
+        response = await checks_routes.check_coverage(pipeline_id=_PIPELINE_ID, session=session, principal=principal)
 
         assert response["summary"]["total_nodes"] == 1
-        stale = [s for s in captured if "eval_definitions" in s]
-        assert not stale, f"eval_coverage must not read the frozen table: {stale}"
-        assert any("FROM evals" in s for s in captured), f"no evals read captured: {captured}"
+        stale = [s for s in captured if "check_definitions" in s]
+        assert not stale, f"check_coverage must not read the frozen table: {stale}"
+        assert any("FROM checks" in s for s in captured), f"no checks read captured: {captured}"
 
-    async def test_eval_timeseries_exists_lookup_reads_evals_table(self) -> None:
+    async def test_check_timeseries_exists_lookup_reads_checks_table(self) -> None:
         """The exists/name lookup (not the FAR-1725-owned raw aggregates)."""
         session = _make_mock_session()
-        eval_row = MagicMock()
-        eval_row.name = "post-cutover-eval"
-        captured = self._install_capture(session, eval_scalar=eval_row)
+        check_row = MagicMock()
+        check_row.name = "post-cutover-check"
+        captured = self._install_capture(session, check_scalar=check_row)
         principal = self._principal()
 
-        response = await evals_routes.eval_timeseries(eval_id=_EVAL_DEF_ID, days=7, session=session, principal=principal)
+        response = await checks_routes.check_timeseries(check_id=_CHECK_DEF_ID, days=7, session=session, principal=principal)
 
-        assert response["eval_name"] == "post-cutover-eval"
-        # The definition lookup is the ORM select against ``evals`` (the raw
-        # aggregate queries — FAR-1725-owned — join ``evals`` as ``ed`` and
-        # never emit a ``FROM evals`` clause).
-        lookups = [s for s in captured if "FROM evals" in s]
+        assert response["check_name"] == "post-cutover-check"
+        # The definition lookup is the ORM select against ``checks`` (the raw
+        # aggregate queries — FAR-1725-owned — join ``checks`` as ``ed`` and
+        # never emit a ``FROM checks`` clause).
+        lookups = [s for s in captured if "FROM checks" in s]
         assert lookups, f"no definition lookup captured: {captured}"
-        stale = [s for s in lookups if "eval_definitions" in s]
+        stale = [s for s in lookups if "check_definitions" in s]
         assert not stale, f"timeseries lookup must not read the frozen table: {stale}"
 
-    async def test_fetch_eval_definitions_reads_evals_table(self) -> None:
+    async def test_fetch_check_definitions_reads_checks_table(self) -> None:
         session = _make_mock_session()
-        captured = self._install_capture(session, eval_rows=[])
+        captured = self._install_capture(session, check_rows=[])
         principal = self._principal()
 
-        defs = await evals_routes._fetch_eval_definitions({_EVAL_DEF_ID}, session, principal)
+        defs = await checks_routes._fetch_check_definitions({_CHECK_DEF_ID}, session, principal)
 
         assert defs == {}
-        stale = [s for s in captured if "eval_definitions" in s]
-        assert not stale, f"_fetch_eval_definitions must not read the frozen table: {stale}"
-        assert any("FROM evals" in s for s in captured), f"no evals read captured: {captured}"
+        stale = [s for s in captured if "check_definitions" in s]
+        assert not stale, f"_fetch_check_definitions must not read the frozen table: {stale}"
+        assert any("FROM checks" in s for s in captured), f"no checks read captured: {captured}"

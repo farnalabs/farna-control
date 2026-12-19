@@ -1,4 +1,4 @@
-"""FAR-2971 — an entry can pin an eval, and install/update apply it.
+"""FAR-2971 — an entry can pin an check, and install/update apply it.
 
 Covers the whole capability at the service layer (no DB): the primitive-type
 vocabulary, pin resolution, bundle acceptance, materialisation onto the
@@ -21,20 +21,20 @@ from farna.core.library_service.install import (
     CollectionInstallError,
     _build_bundle_from_pins,
     _map_pin_entity_ids,
-    _materialise_eval_pins,
+    _materialise_check_pins,
     _materialise_install,
     _resolve_pin,
+    check_entity_fingerprint,
+    check_pin_definition,
+    check_pin_name,
     compute_entity_fingerprint,
-    create_eval_from_pin,
-    eval_entity_fingerprint,
-    eval_pin_definition,
-    eval_pin_name,
+    create_check_from_pin,
     snapshot_entity_fingerprints,
 )
 from farna.core.library_service.primitive_types import COLLECTION_PIN_TYPES, NON_ENTRY_PRIMITIVE_TYPES, PRIMITIVE_TYPES
 from farna.core.library_service.uninstall import _check_unmodified, _delete_entity, uninstall_collection
-from farna.core.library_service.upgrade import EvalPinDriftError, _action_for_change, _assert_eval_pins_healthy, _classify_entity, _entity_exists
-from farna.db.models.eval import Eval
+from farna.core.library_service.upgrade import CheckPinDriftError, _action_for_change, _assert_check_pins_healthy, _classify_entity, _entity_exists
+from farna.db.models.check import Check
 from farna.db.models.library_primitive import LibraryPrimitive
 
 _ORG_ID = uuid.UUID("00000000-0000-0000-0000-0000000000c1")
@@ -43,7 +43,7 @@ _ACCOUNT_ID = uuid.UUID("00000000-0000-0000-0000-0000000000c2")
 
 def _pin(
     *,
-    primitive_type: str = "eval",
+    primitive_type: str = "check",
     slug: str = "quality-gate",
     name: str = "Quality Gate",
     version: str = "1.0",
@@ -59,7 +59,7 @@ def _pin(
         slug=slug,
         author="Farna Control",
         version=version,
-        content_json=content_json if content_json is not None else {"eval_type": "model_judge", "config_json": {"rubric": "quality"}, "pass_threshold": 0.7},
+        content_json=content_json if content_json is not None else {"check_type": "model_judge", "config_json": {"rubric": "quality"}, "pass_threshold": 0.7},
         deleted_at=deleted_at,
     )
 
@@ -67,7 +67,7 @@ def _pin(
 def _collection(manifest_pins: list[dict[str, str]]) -> SimpleNamespace:
     return SimpleNamespace(
         id=uuid.uuid4(),
-        name="Eval Entry",
+        name="Check Entry",
         version="1.0",
         source="farna_control",
         primitive_type="library_collection",
@@ -82,14 +82,14 @@ def _collection(manifest_pins: list[dict[str, str]]) -> SimpleNamespace:
 # ---------------------------------------------------------------------------
 
 
-def test_eval_is_a_primitive_type_and_a_pinnable_non_entry() -> None:
-    assert "eval" in PRIMITIVE_TYPES
-    assert "eval" in COLLECTION_PIN_TYPES
-    assert "eval" in NON_ENTRY_PRIMITIVE_TYPES
+def test_check_is_a_primitive_type_and_a_pinnable_non_entry() -> None:
+    assert "check" in PRIMITIVE_TYPES
+    assert "check" in COLLECTION_PIN_TYPES
+    assert "check" in NON_ENTRY_PRIMITIVE_TYPES
 
 
-def test_non_eval_pin_types_are_unchanged() -> None:
-    assert frozenset({"schema", "agent", "workflow", "pipeline_template", "eval"}) == COLLECTION_PIN_TYPES
+def test_non_check_pin_types_are_unchanged() -> None:
+    assert frozenset({"schema", "agent", "workflow", "pipeline_template", "check"}) == COLLECTION_PIN_TYPES
 
 
 # ---------------------------------------------------------------------------
@@ -97,7 +97,7 @@ def test_non_eval_pin_types_are_unchanged() -> None:
 # ---------------------------------------------------------------------------
 
 
-async def test_resolve_pin_finds_an_eval_primitive() -> None:
+async def test_resolve_pin_finds_an_check_primitive() -> None:
     pin = _pin()
     session = MagicMock()
     with patch.object(install_mod, "get_primitive_by_slug", new=AsyncMock(side_effect=[None, None, None, None, pin])):
@@ -105,67 +105,67 @@ async def test_resolve_pin_finds_an_eval_primitive() -> None:
     assert resolved is pin
 
 
-def test_eval_pin_definition_normalises_and_rejects_bad_input() -> None:
-    definition = eval_pin_definition(_pin())
-    assert definition["eval_type"] == "model_judge"
+def test_check_pin_definition_normalises_and_rejects_bad_input() -> None:
+    definition = check_pin_definition(_pin())
+    assert definition["check_type"] == "model_judge"
     assert definition["config_json"] == {"rubric": "quality"}
     assert definition["pass_threshold"] == pytest.approx(0.7)
 
-    with pytest.raises(CollectionInstallError, match="unsupported eval_type"):
-        eval_pin_definition(_pin(content_json={"eval_type": "telepathy", "config_json": {}}))
+    with pytest.raises(CollectionInstallError, match="unsupported check_type"):
+        check_pin_definition(_pin(content_json={"check_type": "telepathy", "config_json": {}}))
     with pytest.raises(CollectionInstallError, match="non-object config_json"):
-        eval_pin_definition(_pin(content_json={"eval_type": "regex", "config_json": "nope"}))
+        check_pin_definition(_pin(content_json={"check_type": "regex", "config_json": "nope"}))
     with pytest.raises(CollectionInstallError, match="pass_threshold"):
-        eval_pin_definition(_pin(content_json={"eval_type": "regex", "config_json": {}, "pass_threshold": 1.5}))
+        check_pin_definition(_pin(content_json={"check_type": "regex", "config_json": {}, "pass_threshold": 1.5}))
 
 
-def test_eval_pin_definition_accepts_an_absent_config_and_threshold() -> None:
-    definition = eval_pin_definition(_pin(content_json={"eval_type": "regex", "config_json": None}))
+def test_check_pin_definition_accepts_an_absent_config_and_threshold() -> None:
+    definition = check_pin_definition(_pin(content_json={"check_type": "regex", "config_json": None}))
     assert not definition["config_json"]
     assert definition["pass_threshold"] is None
 
 
-def test_eval_pin_definition_rejects_a_boolean_threshold() -> None:
+def test_check_pin_definition_rejects_a_boolean_threshold() -> None:
     with pytest.raises(CollectionInstallError, match="pass_threshold must be a number"):
-        eval_pin_definition(_pin(content_json={"eval_type": "regex", "config_json": {}, "pass_threshold": True}))
+        check_pin_definition(_pin(content_json={"check_type": "regex", "config_json": {}, "pass_threshold": True}))
     with pytest.raises(CollectionInstallError, match="pass_threshold must be a number"):
-        eval_pin_definition(_pin(content_json={"eval_type": "regex", "config_json": {}, "pass_threshold": "0.5"}))
+        check_pin_definition(_pin(content_json={"check_type": "regex", "config_json": {}, "pass_threshold": "0.5"}))
 
 
-def test_eval_name_carries_the_full_installed_id_and_truncates_the_title() -> None:
-    eval_id = uuid.uuid4()
-    name = eval_pin_name("x" * 400, eval_id)
+def test_check_name_carries_the_full_installed_id_and_truncates_the_title() -> None:
+    check_id = uuid.uuid4()
+    name = check_pin_name("x" * 400, check_id)
     assert len(name) <= 255
-    assert name.endswith(f" [{eval_id}]")
+    assert name.endswith(f" [{check_id}]")
     # Two pins with the same display name still get unique names.
-    other = eval_pin_name("x" * 400, uuid.uuid4())
+    other = check_pin_name("x" * 400, uuid.uuid4())
     assert name != other
 
 
-def test_create_eval_from_pin_binds_the_installed_pipeline() -> None:
+def test_create_check_from_pin_binds_the_installed_pipeline() -> None:
     session = MagicMock()
     added: list[Any] = []
     session.add.side_effect = added.append
     pipeline_id = uuid.uuid4()
     pin = _pin()
 
-    row = create_eval_from_pin(session, org_id=_ORG_ID, account_id=_ACCOUNT_ID, pipeline_id=pipeline_id, pin=pin)
+    row = create_check_from_pin(session, org_id=_ORG_ID, account_id=_ACCOUNT_ID, pipeline_id=pipeline_id, pin=pin)
 
     assert row in added
     assert row.pipeline_id == pipeline_id
     assert row.organisation_id == _ORG_ID
     assert row.account_id == _ACCOUNT_ID
-    assert row.eval_type == "model_judge"
+    assert row.check_type == "model_judge"
     assert str(row.id) in (row.name or "")
     assert row.node_id is None
 
 
 # ---------------------------------------------------------------------------
-# Bundle acceptance: an eval contributes no bundle entity, but is accepted
+# Bundle acceptance: an check contributes no bundle entity, but is accepted
 # ---------------------------------------------------------------------------
 
 
-def test_build_bundle_from_pins_accepts_an_eval_without_emitting_one() -> None:
+def test_build_bundle_from_pins_accepts_an_check_without_emitting_one() -> None:
     bundle = _build_bundle_from_pins([_pin()])
     assert not bundle["agents"]
     assert not bundle["schemas"]
@@ -178,7 +178,7 @@ def test_build_bundle_from_pins_still_refuses_an_unknown_type() -> None:
 
 
 # ---------------------------------------------------------------------------
-# Install: materialise the eval and record it on the pin→entity map
+# Install: materialise the check and record it on the pin→entity map
 # ---------------------------------------------------------------------------
 
 
@@ -190,11 +190,11 @@ def _fake_session() -> tuple[MagicMock, list[Any]]:
     return session, added
 
 
-async def test_materialise_install_creates_a_pipeline_scoped_eval() -> None:
+async def test_materialise_install_creates_a_pipeline_scoped_check() -> None:
     session, added = _fake_session()
     pipeline_id = uuid.uuid4()
-    eval_pin = _pin()
-    collection = _collection([{"slug": eval_pin.slug, "version": eval_pin.version}])
+    check_pin = _pin()
+    collection = _collection([{"slug": check_pin.slug, "version": check_pin.version}])
 
     with (
         patch.object(install_mod, "materialize_import", new=AsyncMock(return_value={"schemas": {}, "agents": {}, "pipeline_id": str(pipeline_id)})),
@@ -208,30 +208,30 @@ async def test_materialise_install_creates_a_pipeline_scoped_eval() -> None:
             created_by=_ACCOUNT_ID,
             primitive=collection,
             collection_row_id=collection.id,
-            resolved_pins=[eval_pin],
+            resolved_pins=[check_pin],
             bundle={"triggers": []},
-            pipeline_name_override="Eval Entry",
+            pipeline_name_override="Check Entry",
         )
 
-    evals = [obj for obj in added if isinstance(obj, Eval)]
-    assert len(evals) == 1
-    row = evals[0]
+    checks = [obj for obj in added if isinstance(obj, Check)]
+    assert len(checks) == 1
+    row = checks[0]
     assert row.pipeline_id == pipeline_id
     manifest = install.resolved_manifest
     assert manifest is not None
-    assert manifest["pins"] == [{"slug": eval_pin.slug, "version": eval_pin.version, "primitive_type": "eval"}]
-    assert manifest["pin_entity_ids"][eval_pin.slug]["eval"] == [str(row.id)]
-    assert manifest["evals"][eval_pin.slug] == str(row.id)
+    assert manifest["pins"] == [{"slug": check_pin.slug, "version": check_pin.version, "primitive_type": "check"}]
+    assert manifest["pin_entity_ids"][check_pin.slug]["check"] == [str(row.id)]
+    assert manifest["checks"][check_pin.slug] == str(row.id)
 
 
-def test_materialise_eval_pins_refuses_a_bundle_with_no_pipeline() -> None:
+def test_materialise_check_pins_refuses_a_bundle_with_no_pipeline() -> None:
     session = MagicMock()
     with pytest.raises(CollectionInstallError, match="no pipeline"):
-        _materialise_eval_pins(session, org_id=_ORG_ID, account_id=_ACCOUNT_ID, pipeline_id=None, resolved_pins=[_pin()])
+        _materialise_check_pins(session, org_id=_ORG_ID, account_id=_ACCOUNT_ID, pipeline_id=None, resolved_pins=[_pin()])
 
 
-async def test_materialise_install_without_eval_pins_is_unchanged() -> None:
-    """An existing non-eval bundle materialises exactly as before."""
+async def test_materialise_install_without_check_pins_is_unchanged() -> None:
+    """An existing non-check bundle materialises exactly as before."""
     session, added = _fake_session()
     pipeline_id = uuid.uuid4()
     collection = _collection([{"slug": "my-schema", "version": "1.0"}])
@@ -254,14 +254,14 @@ async def test_materialise_install_without_eval_pins_is_unchanged() -> None:
             pipeline_name_override="Schema Entry",
         )
 
-    assert not [obj for obj in added if isinstance(obj, Eval)]
+    assert not [obj for obj in added if isinstance(obj, Check)]
     manifest = install.resolved_manifest
     assert manifest is not None
-    assert not manifest["evals"]
+    assert not manifest["checks"]
 
 
 # ---------------------------------------------------------------------------
-# Upgrade: apply an eval pin, update it in place, preserve an edited one
+# Upgrade: apply an check pin, update it in place, preserve an edited one
 # ---------------------------------------------------------------------------
 
 
@@ -279,15 +279,15 @@ def _reconciler(session: MagicMock, pin_entity_ids: dict[str, dict[str, list[str
     )
 
 
-async def test_upgrade_applies_an_added_eval_pin() -> None:
+async def test_upgrade_applies_an_added_check_pin() -> None:
     session, added = _fake_session()
     pin = _pin()
     reconciler = _reconciler(session, {}, pin)
     delta = {
-        "evals": [
+        "checks": [
             {
                 "slug": pin.slug,
-                "entity_type": "eval",
+                "entity_type": "check",
                 "change": "added",
                 "entities": [],
                 "from_version": None,
@@ -299,34 +299,34 @@ async def test_upgrade_applies_an_added_eval_pin() -> None:
 
     await reconciler.reconcile_delta(delta)
 
-    evals = [obj for obj in added if isinstance(obj, Eval)]
-    assert len(evals) == 1
-    assert reconciler.reconciled == [{"slug": pin.slug, "entity_type": "eval", "entity_id": str(evals[0].id)}]
-    assert reconciler._pin_entity_ids[pin.slug]["eval"] == [str(evals[0].id)]
+    checks = [obj for obj in added if isinstance(obj, Check)]
+    assert len(checks) == 1
+    assert reconciler.reconciled == [{"slug": pin.slug, "entity_type": "check", "entity_id": str(checks[0].id)}]
+    assert reconciler._pin_entity_ids[pin.slug]["check"] == [str(checks[0].id)]
 
 
-async def test_upgrade_rewrites_an_unmodified_eval_in_place() -> None:
+async def test_upgrade_rewrites_an_unmodified_check_in_place() -> None:
     session, _ = _fake_session()
-    eval_id = uuid.uuid4()
-    existing = Eval(
-        id=eval_id,
+    check_id = uuid.uuid4()
+    existing = Check(
+        id=check_id,
         organisation_id=_ORG_ID,
         pipeline_id=uuid.uuid4(),
         name="Old name",
         account_id=_ACCOUNT_ID,
-        eval_type="regex",
+        check_type="regex",
         config_json={"pattern": "old"},
     )
     session.get = AsyncMock(return_value=existing)
-    pin = _pin(content_json={"eval_type": "json_schema", "config_json": {"schema": {}}, "pass_threshold": 0.5})
-    reconciler = _reconciler(session, {pin.slug: {"eval": [str(eval_id)]}}, pin)
+    pin = _pin(content_json={"check_type": "json_schema", "config_json": {"schema": {}}, "pass_threshold": 0.5})
+    reconciler = _reconciler(session, {pin.slug: {"check": [str(check_id)]}}, pin)
     delta = {
-        "evals": [
+        "checks": [
             {
                 "slug": pin.slug,
-                "entity_type": "eval",
+                "entity_type": "check",
                 "change": "changed",
-                "entities": [{"entity_type": "eval", "entity_id": str(eval_id), "modified": False}],
+                "entities": [{"entity_type": "check", "entity_id": str(check_id), "modified": False}],
                 "from_version": "1.0",
                 "to_version": "1.1",
                 "action": "report",
@@ -336,30 +336,30 @@ async def test_upgrade_rewrites_an_unmodified_eval_in_place() -> None:
 
     await reconciler.reconcile_delta(delta)
 
-    assert existing.eval_type == "json_schema"
+    assert existing.check_type == "json_schema"
     assert existing.config_json == {"schema": {}}
     assert existing.pass_threshold == pytest.approx(0.5)
-    assert str(eval_id) in (existing.name or "")
+    assert str(check_id) in (existing.name or "")
     # FAR-2971 finding 3: the shared update path stamps the definition version
-    # and records the pre-edit content, so eval_results.eval_definition_version
+    # and records the pre-edit content, so check_results.check_definition_version
     # still identifies what scored a historical result.
     assert existing.version == 2
     assert existing.pre_version_raw == {"config_json": {"pattern": "old"}}
-    assert reconciler.reconciled == [{"slug": pin.slug, "entity_type": "eval", "entity_id": str(eval_id)}]
+    assert reconciler.reconciled == [{"slug": pin.slug, "entity_type": "check", "entity_id": str(check_id)}]
 
 
-async def test_upgrade_preserves_an_operator_modified_eval() -> None:
+async def test_upgrade_preserves_an_operator_modified_check() -> None:
     session, _ = _fake_session()
-    eval_id = uuid.uuid4()
+    check_id = uuid.uuid4()
     pin = _pin()
-    reconciler = _reconciler(session, {pin.slug: {"eval": [str(eval_id)]}}, pin)
+    reconciler = _reconciler(session, {pin.slug: {"check": [str(check_id)]}}, pin)
     delta = {
-        "evals": [
+        "checks": [
             {
                 "slug": pin.slug,
-                "entity_type": "eval",
+                "entity_type": "check",
                 "change": "changed",
-                "entities": [{"entity_type": "eval", "entity_id": str(eval_id), "modified": True}],
+                "entities": [{"entity_type": "check", "entity_id": str(check_id), "modified": True}],
                 "from_version": "1.0",
                 "to_version": "1.1",
                 "action": "report",
@@ -369,7 +369,7 @@ async def test_upgrade_preserves_an_operator_modified_eval() -> None:
 
     await reconciler.reconcile_delta(delta)
 
-    assert reconciler.preserved == [{"slug": pin.slug, "entity_type": "eval", "entity_id": str(eval_id)}]
+    assert reconciler.preserved == [{"slug": pin.slug, "entity_type": "check", "entity_id": str(check_id)}]
     assert not reconciler.reconciled
 
 
@@ -378,24 +378,24 @@ async def test_upgrade_preserves_an_operator_modified_eval() -> None:
 # ---------------------------------------------------------------------------
 
 
-def test_drift_refuses_when_no_installed_eval_is_recorded() -> None:
-    with pytest.raises(EvalPinDriftError, match="no installed eval recorded"):
-        _assert_eval_pins_healthy(
-            [{"slug": "q", "version": "1.0", "primitive_type": "eval"}],
-            [{"slug": "q", "version": "1.0", "primitive_type": "eval"}],
+def test_drift_refuses_when_no_installed_check_is_recorded() -> None:
+    with pytest.raises(CheckPinDriftError, match="no installed check recorded"):
+        _assert_check_pins_healthy(
+            [{"slug": "q", "version": "1.0", "primitive_type": "check"}],
+            [{"slug": "q", "version": "1.0", "primitive_type": "check"}],
             {},
             {},
             {"q": _pin()},
         )
 
 
-def test_drift_refuses_when_the_installed_eval_is_missing() -> None:
+def test_drift_refuses_when_the_installed_check_is_missing() -> None:
     eid = str(uuid.uuid4())
-    with pytest.raises(EvalPinDriftError, match="no longer exists"):
-        _assert_eval_pins_healthy(
-            [{"slug": "q", "version": "1.0", "primitive_type": "eval"}],
-            [{"slug": "q", "version": "1.0", "primitive_type": "eval"}],
-            {"q": {"eval": [eid]}},
+    with pytest.raises(CheckPinDriftError, match="no longer exists"):
+        _assert_check_pins_healthy(
+            [{"slug": "q", "version": "1.0", "primitive_type": "check"}],
+            [{"slug": "q", "version": "1.0", "primitive_type": "check"}],
+            {"q": {"check": [eid]}},
             {eid: "missing"},
             {"q": _pin()},
         )
@@ -403,11 +403,11 @@ def test_drift_refuses_when_the_installed_eval_is_missing() -> None:
 
 def test_drift_refuses_when_a_changed_pin_no_longer_resolves() -> None:
     eid = str(uuid.uuid4())
-    with pytest.raises(EvalPinDriftError, match="no longer resolves"):
-        _assert_eval_pins_healthy(
-            [{"slug": "q", "version": "1.0", "primitive_type": "eval"}],
-            [{"slug": "q", "version": "2.0", "primitive_type": "eval"}],
-            {"q": {"eval": [eid]}},
+    with pytest.raises(CheckPinDriftError, match="no longer resolves"):
+        _assert_check_pins_healthy(
+            [{"slug": "q", "version": "1.0", "primitive_type": "check"}],
+            [{"slug": "q", "version": "2.0", "primitive_type": "check"}],
+            {"q": {"check": [eid]}},
             {eid: "unmodified"},
             {},
         )
@@ -415,11 +415,11 @@ def test_drift_refuses_when_a_changed_pin_no_longer_resolves() -> None:
 
 def test_drift_refuses_when_a_pin_changes_type() -> None:
     eid = str(uuid.uuid4())
-    with pytest.raises(EvalPinDriftError, match="not an eval primitive"):
-        _assert_eval_pins_healthy(
-            [{"slug": "q", "version": "1.0", "primitive_type": "eval"}],
+    with pytest.raises(CheckPinDriftError, match="not an check primitive"):
+        _assert_check_pins_healthy(
+            [{"slug": "q", "version": "1.0", "primitive_type": "check"}],
             [{"slug": "q", "version": "2.0", "primitive_type": "schema"}],
-            {"q": {"eval": [eid]}},
+            {"q": {"check": [eid]}},
             {eid: "unmodified"},
             {"q": _pin(primitive_type="schema")},
         )
@@ -427,16 +427,16 @@ def test_drift_refuses_when_a_pin_changes_type() -> None:
 
 def test_healthy_pin_set_is_accepted() -> None:
     eid = str(uuid.uuid4())
-    _assert_eval_pins_healthy(
-        [{"slug": "q", "version": "1.0", "primitive_type": "eval"}],
-        [{"slug": "q", "version": "1.0", "primitive_type": "eval"}],
-        {"q": {"eval": [eid]}},
+    _assert_check_pins_healthy(
+        [{"slug": "q", "version": "1.0", "primitive_type": "check"}],
+        [{"slug": "q", "version": "1.0", "primitive_type": "check"}],
+        {"q": {"check": [eid]}},
         {eid: "unmodified"},
         {"q": _pin()},
     )
 
 
-async def test_upgrade_collection_refuses_a_drifted_eval_pin_before_any_write() -> None:
+async def test_upgrade_collection_refuses_a_drifted_check_pin_before_any_write() -> None:
     """The update entry point raises the typed refusal, it does not no-op."""
     session = MagicMock()
     session.flush = AsyncMock()
@@ -451,17 +451,17 @@ async def test_upgrade_collection_refuses_a_drifted_eval_pin_before_any_write() 
     )
     session.get = AsyncMock(return_value=collection)
     eid = str(uuid.uuid4())
-    old_pin = {"slug": "q", "version": "1.0", "primitive_type": "eval"}
+    old_pin = {"slug": "q", "version": "1.0", "primitive_type": "check"}
 
     with (
         patch.object(upgrade_mod, "_load_install", new=AsyncMock(return_value=install)),
         patch.object(upgrade_mod, "find_newer_version", new=AsyncMock(return_value=collection)),
         patch.object(upgrade_mod, "_load_old_pins", new=AsyncMock(return_value=[old_pin])),
         patch.object(upgrade_mod, "_load_new_pins", new=AsyncMock(return_value=([old_pin], {"q": _pin()}))),
-        patch.object(upgrade_mod, "_load_pin_entity_ids", new=AsyncMock(return_value={"q": {"eval": [eid]}})),
+        patch.object(upgrade_mod, "_load_pin_entity_ids", new=AsyncMock(return_value={"q": {"check": [eid]}})),
         patch.object(upgrade_mod, "_classify_entities", new=AsyncMock(return_value={eid: "missing"})),
         patch.object(upgrade_mod, "_pipeline_state", new=AsyncMock(return_value=(str(uuid.uuid4()), False))),
-        pytest.raises(EvalPinDriftError, match="no longer exists"),
+        pytest.raises(CheckPinDriftError, match="no longer exists"),
     ):
         await upgrade_mod.upgrade_collection(session, _ORG_ID, _ACCOUNT_ID, install.install_id, collection.id)
 
@@ -473,89 +473,89 @@ async def test_upgrade_collection_refuses_a_drifted_eval_pin_before_any_write() 
 # ---------------------------------------------------------------------------
 
 
-async def test_entity_exists_reads_an_eval_row() -> None:
+async def test_entity_exists_reads_an_check_row() -> None:
     session = MagicMock()
     session.get = AsyncMock(return_value=SimpleNamespace(id=uuid.uuid4()))
-    assert await _entity_exists(session, "eval", uuid.uuid4()) is not None
+    assert await _entity_exists(session, "check", uuid.uuid4()) is not None
 
 
-async def test_classify_eval_is_unmodified_when_bound_to_the_install_pipeline() -> None:
+async def test_classify_check_is_unmodified_when_bound_to_the_install_pipeline() -> None:
     pipeline_id = uuid.uuid4()
     install = SimpleNamespace(install_id=uuid.uuid4(), resolved_manifest={"pipeline_id": str(pipeline_id)})
     session = MagicMock()
     session.get = AsyncMock(return_value=SimpleNamespace(pipeline_id=pipeline_id))
     states: dict[str, str] = {}
 
-    await _classify_entity(session, _ORG_ID, install, {}, "eval", str(uuid.uuid4()), states)
+    await _classify_entity(session, _ORG_ID, install, {}, "check", str(uuid.uuid4()), states)
 
     assert list(states.values()) == ["unmodified"]
 
 
-async def test_classify_eval_is_modified_when_bound_to_another_pipeline() -> None:
+async def test_classify_check_is_modified_when_bound_to_another_pipeline() -> None:
     install = SimpleNamespace(install_id=uuid.uuid4(), resolved_manifest={"pipeline_id": str(uuid.uuid4())})
     session = MagicMock()
     session.get = AsyncMock(return_value=SimpleNamespace(pipeline_id=uuid.uuid4()))
     states: dict[str, str] = {}
 
-    await _classify_entity(session, _ORG_ID, install, {}, "eval", str(uuid.uuid4()), states)
+    await _classify_entity(session, _ORG_ID, install, {}, "check", str(uuid.uuid4()), states)
 
     assert list(states.values()) == ["modified"]
 
 
-def test_drift_accepts_a_removed_eval_pin() -> None:
+def test_drift_accepts_a_removed_check_pin() -> None:
     eid = str(uuid.uuid4())
-    _assert_eval_pins_healthy(
-        [{"slug": "q", "version": "1.0", "primitive_type": "eval"}],
+    _assert_check_pins_healthy(
+        [{"slug": "q", "version": "1.0", "primitive_type": "check"}],
         [],
-        {"q": {"eval": [eid]}},
+        {"q": {"check": [eid]}},
         {eid: "unmodified"},
         {},
     )
 
 
-def test_drift_refuses_an_unresolvable_added_eval_pin() -> None:
-    with pytest.raises(EvalPinDriftError, match="does not resolve"):
-        _assert_eval_pins_healthy(
+def test_drift_refuses_an_unresolvable_added_check_pin() -> None:
+    with pytest.raises(CheckPinDriftError, match="does not resolve"):
+        _assert_check_pins_healthy(
             [],
-            [{"slug": "new-q", "version": "1.0", "primitive_type": "eval"}],
+            [{"slug": "new-q", "version": "1.0", "primitive_type": "check"}],
             {},
             {},
             {},
         )
 
 
-async def test_reconciler_reports_a_removed_eval_pin() -> None:
+async def test_reconciler_reports_a_removed_check_pin() -> None:
     session, _ = _fake_session()
     pin = _pin()
-    reconciler = _reconciler(session, {pin.slug: {"eval": [str(uuid.uuid4())]}}, pin)
-    delta = {"evals": [{"slug": pin.slug, "entity_type": "eval", "change": "removed", "entities": []}]}
+    reconciler = _reconciler(session, {pin.slug: {"check": [str(uuid.uuid4())]}}, pin)
+    delta = {"checks": [{"slug": pin.slug, "entity_type": "check", "change": "removed", "entities": []}]}
 
     await reconciler.reconcile_delta(delta)
 
-    assert reconciler.reported == [{"slug": pin.slug, "change": "removed", "entity_type": "eval"}]
+    assert reconciler.reported == [{"slug": pin.slug, "change": "removed", "entity_type": "check"}]
 
 
-async def test_reconciler_skips_an_unchanged_eval_pin() -> None:
+async def test_reconciler_skips_an_unchanged_check_pin() -> None:
     session, _ = _fake_session()
     pin = _pin()
-    reconciler = _reconciler(session, {pin.slug: {"eval": [str(uuid.uuid4())]}}, pin)
-    delta = {"evals": [{"slug": pin.slug, "entity_type": "eval", "change": "unchanged", "entities": []}]}
+    reconciler = _reconciler(session, {pin.slug: {"check": [str(uuid.uuid4())]}}, pin)
+    delta = {"checks": [{"slug": pin.slug, "entity_type": "check", "change": "unchanged", "entities": []}]}
 
     await reconciler.reconcile_delta(delta)
 
     assert not reconciler.reconciled
 
 
-async def test_reconciler_refuses_a_changed_eval_pin_that_did_not_resolve() -> None:
+async def test_reconciler_refuses_a_changed_check_pin_that_did_not_resolve() -> None:
     session, _ = _fake_session()
     reconciler = _reconciler(session, {}, None)
-    delta = {"evals": [{"slug": "q", "entity_type": "eval", "change": "changed", "entities": [], "to_version": "2.0"}]}
+    delta = {"checks": [{"slug": "q", "entity_type": "check", "change": "changed", "entities": [], "to_version": "2.0"}]}
 
-    with pytest.raises(EvalPinDriftError, match="could not be resolved"):
+    with pytest.raises(CheckPinDriftError, match="could not be resolved"):
         await reconciler.reconcile_delta(delta)
 
 
-async def test_reconciler_refuses_an_eval_pin_with_no_install_pipeline() -> None:
+async def test_reconciler_refuses_an_check_pin_with_no_install_pipeline() -> None:
     session, _ = _fake_session()
     pin = _pin()
     reconciler = upgrade_mod._CollectionReconciler(
@@ -568,37 +568,37 @@ async def test_reconciler_refuses_an_eval_pin_with_no_install_pipeline() -> None
         created_by=_ACCOUNT_ID,
         pipeline_id=None,
     )
-    delta = {"evals": [{"slug": pin.slug, "entity_type": "eval", "change": "added", "entities": []}]}
+    delta = {"checks": [{"slug": pin.slug, "entity_type": "check", "change": "added", "entities": []}]}
 
-    with pytest.raises(EvalPinDriftError, match="records no pipeline"):
+    with pytest.raises(CheckPinDriftError, match="records no pipeline"):
         await reconciler.reconcile_delta(delta)
 
 
-async def test_reconciler_skips_non_eval_entity_entries() -> None:
+async def test_reconciler_skips_non_check_entity_entries() -> None:
     """A defensive mixed-entity entry does not crash or update the wrong row."""
     session, _ = _fake_session()
     pin = _pin()
     eid = uuid.uuid4()
-    existing = Eval(
+    existing = Check(
         id=eid,
         organisation_id=_ORG_ID,
         pipeline_id=uuid.uuid4(),
         name="Gate",
         account_id=_ACCOUNT_ID,
-        eval_type="regex",
+        check_type="regex",
         config_json={"pattern": "old"},
     )
     session.get = AsyncMock(return_value=existing)
-    reconciler = _reconciler(session, {pin.slug: {"eval": [str(eid)]}}, pin)
+    reconciler = _reconciler(session, {pin.slug: {"check": [str(eid)]}}, pin)
     delta = {
-        "evals": [
+        "checks": [
             {
                 "slug": pin.slug,
-                "entity_type": "eval",
+                "entity_type": "check",
                 "change": "changed",
                 "entities": [
                     {"entity_type": "schema", "entity_id": str(uuid.uuid4()), "modified": False},
-                    {"entity_type": "eval", "entity_id": str(eid), "modified": False},
+                    {"entity_type": "check", "entity_id": str(eid), "modified": False},
                 ],
                 "from_version": "1.0",
                 "to_version": "1.1",
@@ -608,34 +608,34 @@ async def test_reconciler_skips_non_eval_entity_entries() -> None:
 
     await reconciler.reconcile_delta(delta)
 
-    assert reconciler.reconciled == [{"slug": pin.slug, "entity_type": "eval", "entity_id": str(eid)}]
+    assert reconciler.reconciled == [{"slug": pin.slug, "entity_type": "check", "entity_id": str(eid)}]
 
 
-async def test_reconciler_refuses_a_vanished_eval_row() -> None:
+async def test_reconciler_refuses_a_vanished_check_row() -> None:
     session, _ = _fake_session()
     pin = _pin()
     eid = uuid.uuid4()
     session.get = AsyncMock(return_value=None)
-    reconciler = _reconciler(session, {pin.slug: {"eval": [str(eid)]}}, pin)
+    reconciler = _reconciler(session, {pin.slug: {"check": [str(eid)]}}, pin)
     delta = {
-        "evals": [
+        "checks": [
             {
                 "slug": pin.slug,
-                "entity_type": "eval",
+                "entity_type": "check",
                 "change": "changed",
-                "entities": [{"entity_type": "eval", "entity_id": str(eid), "modified": False}],
+                "entities": [{"entity_type": "check", "entity_id": str(eid), "modified": False}],
                 "from_version": "1.0",
                 "to_version": "1.1",
             }
         ]
     }
 
-    with pytest.raises(EvalPinDriftError, match="no longer exists"):
+    with pytest.raises(CheckPinDriftError, match="no longer exists"):
         await reconciler.reconcile_delta(delta)
 
 
 # ---------------------------------------------------------------------------
-# Uninstall symmetry: a pinned eval is retired with its entry (FAR-2971)
+# Uninstall symmetry: a pinned check is retired with its entry (FAR-2971)
 # ---------------------------------------------------------------------------
 
 
@@ -655,22 +655,22 @@ class _FakeScalarRows:
         return iter(self._rows)
 
 
-async def test_check_unmodified_eval_tracks_the_installed_pipeline() -> None:
+async def test_check_unmodified_check_tracks_the_installed_pipeline() -> None:
     pipeline_id = uuid.uuid4()
     session = MagicMock()
     session.scalar = AsyncMock(return_value=SimpleNamespace(pipeline_id=pipeline_id))
 
-    assert await _check_unmodified(session, "eval", uuid.uuid4(), uuid.uuid4(), pipeline_id=str(pipeline_id)) is True
-    assert await _check_unmodified(session, "eval", uuid.uuid4(), uuid.uuid4(), pipeline_id=str(uuid.uuid4())) is False
-    assert await _check_unmodified(session, "eval", uuid.uuid4(), uuid.uuid4()) is False
+    assert await _check_unmodified(session, "check", uuid.uuid4(), uuid.uuid4(), pipeline_id=str(pipeline_id)) is True
+    assert await _check_unmodified(session, "check", uuid.uuid4(), uuid.uuid4(), pipeline_id=str(uuid.uuid4())) is False
+    assert await _check_unmodified(session, "check", uuid.uuid4(), uuid.uuid4()) is False
     session.scalar = AsyncMock(return_value=None)
-    assert await _check_unmodified(session, "eval", uuid.uuid4(), uuid.uuid4(), pipeline_id=str(pipeline_id)) is False
+    assert await _check_unmodified(session, "check", uuid.uuid4(), uuid.uuid4(), pipeline_id=str(pipeline_id)) is False
 
 
-async def test_uninstall_retires_the_pinned_eval_and_leaves_other_entities_unchanged() -> None:
-    """A pinned eval is soft-deleted; a schema on the same install is still hard-deleted."""
+async def test_uninstall_retires_the_pinned_check_and_leaves_other_entities_unchanged() -> None:
+    """A pinned check is soft-deleted; a schema on the same install is still hard-deleted."""
     pipeline_id = uuid.uuid4()
-    eval_id = uuid.uuid4()
+    check_id = uuid.uuid4()
     schema_id = uuid.uuid4()
     install = SimpleNamespace(
         install_id=uuid.uuid4(),
@@ -679,16 +679,16 @@ async def test_uninstall_retires_the_pinned_eval_and_leaves_other_entities_uncha
         deleted_at=None,
         resolved_manifest={"pipeline_id": str(pipeline_id)},
     )
-    eval_obj = Eval(
-        id=eval_id,
+    check_obj = Check(
+        id=check_id,
         organisation_id=_ORG_ID,
         pipeline_id=pipeline_id,
         name="Quality Gate",
         account_id=_ACCOUNT_ID,
-        eval_type="model_judge",
+        check_type="model_judge",
         config_json={},
     )
-    assert eval_obj.deleted_at is None
+    assert check_obj.deleted_at is None
     schema_obj = SimpleNamespace(id=schema_id, collection_install_id=install.install_id)
 
     session = MagicMock()
@@ -698,15 +698,15 @@ async def test_uninstall_retires_the_pinned_eval_and_leaves_other_entities_uncha
             scalars=MagicMock(
                 return_value=_FakeScalarRows(
                     [
-                        SimpleNamespace(entity_type="eval", entity_id=eval_id),
+                        SimpleNamespace(entity_type="check", entity_id=check_id),
                         SimpleNamespace(entity_type="schema", entity_id=schema_id),
                     ]
                 )
             )
         )
     )
-    # Deletion order (eval before schema): one lookup per entity in _delete_entity.
-    session.scalar = AsyncMock(side_effect=[eval_obj, schema_obj])
+    # Deletion order (check before schema): one lookup per entity in _delete_entity.
+    session.scalar = AsyncMock(side_effect=[check_obj, schema_obj])
     session.delete = AsyncMock()
     session.flush = AsyncMock()
     session.begin_nested = MagicMock(return_value=_FakeSavepoint())
@@ -717,11 +717,11 @@ async def test_uninstall_retires_the_pinned_eval_and_leaves_other_entities_uncha
     ):
         report = await uninstall_collection(session, _ORG_ID, install.install_id)
 
-    # The eval row is gone per the model's delete semantics (soft-deleted, not skipped).
-    assert eval_obj.deleted_at is not None
+    # The check row is gone per the model's delete semantics (soft-deleted, not skipped).
+    assert check_obj.deleted_at is not None
     session.delete.assert_awaited_once_with(schema_obj)
     assert report["deleted"] == [
-        {"entity_type": "eval", "entity_id": str(eval_id)},
+        {"entity_type": "check", "entity_id": str(check_id)},
         {"entity_type": "schema", "entity_id": str(schema_id)},
     ]
     # The rest of the uninstall is unchanged: the install provenance row is retired.
@@ -729,17 +729,17 @@ async def test_uninstall_retires_the_pinned_eval_and_leaves_other_entities_uncha
     session.flush.assert_awaited()
 
 
-async def test_uninstall_entity_exists_reads_a_live_eval() -> None:
+async def test_uninstall_entity_exists_reads_a_live_check() -> None:
     session = MagicMock()
     session.scalar = AsyncMock(return_value=SimpleNamespace(id=uuid.uuid4()))
-    assert await uninstall_mod._entity_exists(session, "eval", uuid.uuid4()) is True
+    assert await uninstall_mod._entity_exists(session, "check", uuid.uuid4()) is True
     session.scalar = AsyncMock(return_value=None)
-    assert await uninstall_mod._entity_exists(session, "eval", uuid.uuid4()) is False
+    assert await uninstall_mod._entity_exists(session, "check", uuid.uuid4()) is False
 
 
-async def test_uninstall_preserves_an_eval_bound_to_another_pipeline() -> None:
-    """A re-bound eval belongs to other work: preserve it and report detachment."""
-    eval_id = uuid.uuid4()
+async def test_uninstall_preserves_an_check_bound_to_another_pipeline() -> None:
+    """A re-bound check belongs to other work: preserve it and report detachment."""
+    check_id = uuid.uuid4()
     install = SimpleNamespace(
         install_id=uuid.uuid4(),
         organisation_id=_ORG_ID,
@@ -747,19 +747,19 @@ async def test_uninstall_preserves_an_eval_bound_to_another_pipeline() -> None:
         deleted_at=None,
         resolved_manifest={"pipeline_id": str(uuid.uuid4())},
     )
-    eval_obj = Eval(
-        id=eval_id,
+    check_obj = Check(
+        id=check_id,
         organisation_id=_ORG_ID,
         pipeline_id=uuid.uuid4(),
         name="Other Pipeline Gate",
         account_id=_ACCOUNT_ID,
-        eval_type="regex",
+        check_type="regex",
         config_json={},
     )
 
     session = MagicMock()
     session.get = AsyncMock(return_value=install)
-    session.execute = AsyncMock(return_value=SimpleNamespace(scalars=MagicMock(return_value=_FakeScalarRows([SimpleNamespace(entity_type="eval", entity_id=eval_id)]))))
+    session.execute = AsyncMock(return_value=SimpleNamespace(scalars=MagicMock(return_value=_FakeScalarRows([SimpleNamespace(entity_type="check", entity_id=check_id)]))))
     session.flush = AsyncMock()
 
     with (
@@ -768,89 +768,89 @@ async def test_uninstall_preserves_an_eval_bound_to_another_pipeline() -> None:
     ):
         report = await uninstall_collection(session, _ORG_ID, install.install_id)
 
-    assert eval_obj.deleted_at is None
-    assert report["detached"] == [{"entity_type": "eval", "entity_id": str(eval_id)}]
+    assert check_obj.deleted_at is None
+    assert report["detached"] == [{"entity_type": "check", "entity_id": str(check_id)}]
     assert not report["deleted"]
 
 
 # ---------------------------------------------------------------------------
-# Finding 2: eval content fingerprints detect operator edits
+# Finding 2: check content fingerprints detect operator edits
 # ---------------------------------------------------------------------------
 
 
-def _eval_row(**overrides: Any) -> Eval:
+def _check_row(**overrides: Any) -> Check:
     fields: dict[str, Any] = {
         "id": uuid.uuid4(),
         "organisation_id": _ORG_ID,
         "pipeline_id": uuid.uuid4(),
         "name": "Quality Gate",
         "account_id": _ACCOUNT_ID,
-        "eval_type": "regex",
+        "check_type": "regex",
         "config_json": {"pattern": "ok"},
         "pass_threshold": 0.5,
         "version": 1,
     }
     fields.update(overrides)
-    return Eval(**fields)
+    return Check(**fields)
 
 
-def test_eval_fingerprint_changes_for_every_operator_editable_field() -> None:
-    baseline = eval_entity_fingerprint(_eval_row())
+def test_check_fingerprint_changes_for_every_operator_editable_field() -> None:
+    baseline = check_entity_fingerprint(_check_row())
     mutations = [
         {"name": "Operator Renamed"},
-        {"eval_type": "json_schema"},
+        {"check_type": "json_schema"},
         {"config_json": {"pattern": "different"}},
         {"pass_threshold": 0.9},
         {"node_id": uuid.uuid4()},
     ]
     for mutation in mutations:
-        assert eval_entity_fingerprint(_eval_row(**mutation)) != baseline, mutation
+        assert check_entity_fingerprint(_check_row(**mutation)) != baseline, mutation
 
 
-async def test_snapshot_entity_fingerprints_includes_an_eval() -> None:
-    row = _eval_row()
+async def test_snapshot_entity_fingerprints_includes_an_check() -> None:
+    row = _check_row()
     session = MagicMock()
     session.get = AsyncMock(return_value=row)
 
     fingerprints = await snapshot_entity_fingerprints(
         session,
         _ORG_ID,
-        [{"entity_type": "eval", "entity_id": str(row.id)}],
+        [{"entity_type": "check", "entity_id": str(row.id)}],
     )
 
-    assert fingerprints == {str(row.id): eval_entity_fingerprint(row)}
+    assert fingerprints == {str(row.id): check_entity_fingerprint(row)}
 
 
-async def test_upgrade_classifies_an_operator_edited_eval_as_modified() -> None:
-    row = _eval_row()
-    stored = eval_entity_fingerprint(row)
+async def test_upgrade_classifies_an_operator_edited_check_as_modified() -> None:
+    row = _check_row()
+    stored = check_entity_fingerprint(row)
     row.config_json = {"pattern": "operator edited"}
     install = SimpleNamespace(install_id=uuid.uuid4(), resolved_manifest={"pipeline_id": str(row.pipeline_id)})
     session = MagicMock()
     session.get = AsyncMock(return_value=row)
     states: dict[str, str] = {}
 
-    await _classify_entity(session, _ORG_ID, install, {str(row.id): stored}, "eval", str(row.id), states)
+    await _classify_entity(session, _ORG_ID, install, {str(row.id): stored}, "check", str(row.id), states)
 
     assert states[str(row.id)] == "modified"
 
 
-async def test_upgrade_classifies_an_unedited_eval_as_unmodified() -> None:
-    row = _eval_row()
-    stored = eval_entity_fingerprint(row)
+async def test_upgrade_classifies_an_unedited_check_as_unmodified() -> None:
+    row = _check_row()
+    stored = check_entity_fingerprint(row)
     install = SimpleNamespace(install_id=uuid.uuid4(), resolved_manifest={"pipeline_id": str(row.pipeline_id)})
     session = MagicMock()
     session.get = AsyncMock(return_value=row)
     states: dict[str, str] = {}
 
-    await _classify_entity(session, _ORG_ID, install, {str(row.id): stored}, "eval", str(row.id), states)
+    await _classify_entity(session, _ORG_ID, install, {str(row.id): stored}, "check", str(row.id), states)
 
     assert states[str(row.id)] == "unmodified"
 
 
-async def test_uninstall_check_unmodified_preserves_an_operator_edited_eval() -> None:
-    row = _eval_row()
-    stored = eval_entity_fingerprint(row)
+async def test_uninstall_check_unmodified_preserves_an_operator_edited_check() -> None:
+    row = _check_row()
+    stored = check_entity_fingerprint(row)
     row.config_json = {"pattern": "operator edited"}
     session = MagicMock()
     session.scalar = AsyncMock(return_value=row)
@@ -859,7 +859,7 @@ async def test_uninstall_check_unmodified_preserves_an_operator_edited_eval() ->
     assert (
         await _check_unmodified(
             session,
-            "eval",
+            "check",
             row.id,
             uuid.uuid4(),
             pipeline_id=str(row.pipeline_id),
@@ -871,11 +871,11 @@ async def test_uninstall_check_unmodified_preserves_an_operator_edited_eval() ->
 
 
 # ---------------------------------------------------------------------------
-# Finding 1 (unit half): an eval-bearing uninstall retires the pipeline
+# Finding 1 (unit half): an check-bearing uninstall retires the pipeline
 # ---------------------------------------------------------------------------
 
 
-async def test_delete_entity_retires_an_eval_bearing_pipeline() -> None:
+async def test_delete_entity_retires_an_check_bearing_pipeline() -> None:
     session = MagicMock()
     session.delete = AsyncMock()
     pipeline = SimpleNamespace(id=uuid.uuid4(), deleted_at=None)
@@ -887,7 +887,7 @@ async def test_delete_entity_retires_an_eval_bearing_pipeline() -> None:
     session.delete.assert_not_awaited()
 
 
-async def test_delete_entity_still_hard_deletes_a_non_eval_pipeline() -> None:
+async def test_delete_entity_still_hard_deletes_a_non_check_pipeline() -> None:
     session = MagicMock()
     session.delete = AsyncMock()
     pipeline = SimpleNamespace(id=uuid.uuid4(), deleted_at=None)
@@ -900,31 +900,31 @@ async def test_delete_entity_still_hard_deletes_a_non_eval_pipeline() -> None:
 
 
 # ---------------------------------------------------------------------------
-# Finding 4: the update-preview dto must carry the evals bucket
+# Finding 4: the update-preview dto must carry the checks bucket
 # ---------------------------------------------------------------------------
 
 
-def test_update_preview_delta_keeps_the_evals_bucket() -> None:
+def test_update_preview_delta_keeps_the_checks_bucket() -> None:
     from farna.api.routes.library import CollectionUpdateDelta
 
     entry = {
-        "entity_type": "eval",
+        "entity_type": "check",
         "slug": "quality-gate",
         "from_version": "1.0",
         "to_version": "1.1",
         "change": "changed",
         "action": "upgrade",
-        "entities": [{"entity_type": "eval", "entity_id": str(uuid.uuid4()), "modified": False}],
+        "entities": [{"entity_type": "check", "entity_id": str(uuid.uuid4()), "modified": False}],
     }
-    delta = CollectionUpdateDelta(schemas=[], agents=[], evals=[entry], pipelines=[])
+    delta = CollectionUpdateDelta(schemas=[], agents=[], checks=[entry], pipelines=[])
 
-    assert len(delta.evals) == 1
-    assert delta.evals[0].action == "upgrade"
+    assert len(delta.checks) == 1
+    assert delta.checks[0].action == "upgrade"
 
 
-def test_changed_unmodified_eval_action_is_applied_not_reported() -> None:
-    assert _action_for_change("changed", [{"entity_type": "eval", "modified": False}]) == "upgrade"
-    assert _action_for_change("changed", [{"entity_type": "eval", "modified": True}]) == "report"
+def test_changed_unmodified_check_action_is_applied_not_reported() -> None:
+    assert _action_for_change("changed", [{"entity_type": "check", "modified": False}]) == "upgrade"
+    assert _action_for_change("changed", [{"entity_type": "check", "modified": True}]) == "report"
 
 
 # ---------------------------------------------------------------------------
@@ -932,8 +932,8 @@ def test_changed_unmodified_eval_action_is_applied_not_reported() -> None:
 # ---------------------------------------------------------------------------
 
 
-async def test_uninstall_check_unmodified_accepts_a_matching_eval_fingerprint() -> None:
-    row = _eval_row()
+async def test_uninstall_check_unmodified_accepts_a_matching_check_fingerprint() -> None:
+    row = _check_row()
     session = MagicMock()
     session.scalar = AsyncMock(return_value=row)
     session.get = AsyncMock(return_value=row)
@@ -941,19 +941,19 @@ async def test_uninstall_check_unmodified_accepts_a_matching_eval_fingerprint() 
     assert (
         await _check_unmodified(
             session,
-            "eval",
+            "check",
             row.id,
             uuid.uuid4(),
             pipeline_id=str(row.pipeline_id),
             org_id=_ORG_ID,
-            fingerprints={str(row.id): eval_entity_fingerprint(row)},
+            fingerprints={str(row.id): check_entity_fingerprint(row)},
         )
         is True
     )
 
 
 async def test_uninstall_check_unmodified_accepts_when_the_entity_vanished_mid_check() -> None:
-    row = _eval_row()
+    row = _check_row()
     session = MagicMock()
     session.scalar = AsyncMock(return_value=row)
     session.get = AsyncMock(return_value=None)
@@ -961,7 +961,7 @@ async def test_uninstall_check_unmodified_accepts_when_the_entity_vanished_mid_c
     assert (
         await _check_unmodified(
             session,
-            "eval",
+            "check",
             row.id,
             uuid.uuid4(),
             pipeline_id=str(row.pipeline_id),
@@ -972,26 +972,26 @@ async def test_uninstall_check_unmodified_accepts_when_the_entity_vanished_mid_c
     )
 
 
-async def test_delete_entity_eval_missing_is_a_noop() -> None:
+async def test_delete_entity_check_missing_is_a_noop() -> None:
     session = MagicMock()
     session.delete = AsyncMock()
     session.scalar = AsyncMock(return_value=None)
 
-    await _delete_entity(session, "eval", uuid.uuid4())
+    await _delete_entity(session, "check", uuid.uuid4())
 
     session.delete.assert_not_awaited()
 
 
-async def test_compute_entity_fingerprint_eval_missing_or_wrong_org() -> None:
+async def test_compute_entity_fingerprint_check_missing_or_wrong_org() -> None:
     session = MagicMock()
     session.get = AsyncMock(return_value=None)
-    assert await compute_entity_fingerprint(session, _ORG_ID, "eval", uuid.uuid4()) is None
+    assert await compute_entity_fingerprint(session, _ORG_ID, "check", uuid.uuid4()) is None
 
-    session.get = AsyncMock(return_value=_eval_row(organisation_id=uuid.uuid4()))
-    assert await compute_entity_fingerprint(session, _ORG_ID, "eval", uuid.uuid4()) is None
+    session.get = AsyncMock(return_value=_check_row(organisation_id=uuid.uuid4()))
+    assert await compute_entity_fingerprint(session, _ORG_ID, "check", uuid.uuid4()) is None
 
 
-def test_map_pin_entity_ids_records_eval_only_when_the_pin_was_materialised() -> None:
+def test_map_pin_entity_ids_records_check_only_when_the_pin_was_materialised() -> None:
     pin = _pin()
-    assert not _map_pin_entity_ids([pin], {"evals": {}})
-    assert _map_pin_entity_ids([pin], {"evals": {pin.slug: "eval-id"}}) == {pin.slug: {"eval": ["eval-id"]}}
+    assert not _map_pin_entity_ids([pin], {"checks": {}})
+    assert _map_pin_entity_ids([pin], {"checks": {pin.slug: "check-id"}}) == {pin.slug: {"check": ["check-id"]}}

@@ -7,7 +7,7 @@
  * `eslint.config.mjs` configures no `complexity`, `max-lines`,
  * `max-lines-per-function` or `max-depth` rule, so nothing stopped a view from
  * growing without bound: `views/PipelineEditorView.vue` reached 6,887 lines,
- * `views/RunDetailView.vue` 2,877 and `views/EvalEditorView.vue` 2,228 (all by
+ * `views/RunDetailView.vue` 2,877 and `views/CheckEditorView.vue` 2,228 (all by
  * this spec's whole-file count). This spec is the stop.
  *
  * What it measures (per file, over `src/**`)
