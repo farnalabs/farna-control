@@ -140,7 +140,7 @@ def test_the_floors_are_just_under_their_measured_values():
     """
     floors = {module: entry["min_rate"] for module, entry in json.loads(BASELINE.read_text(encoding="utf-8"))["kill_rate"].items()}
 
-    measured = {"farna.core.graph_validator": 0.796, "farna.db.rls": 0.685, "farna.core.runtime_config.key_bridge": 0.732, "farna.auth.jwt": 0.767, "farna.core.ssrf": 0.511, "farna.core.evidence_pack.verify": 0.799}
+    measured = {"farna.core.graph_validator": 0.796, "farna.db.rls": 0.685, "farna.core.runtime_config.key_bridge": 0.732, "farna.auth.jwt": 0.813, "farna.core.ssrf": 0.511, "farna.core.evidence_pack.verify": 0.799}
     for module, value in measured.items():
         assert floors[module] <= value, f"{module}: floor {floors[module]} is above the measured {value}"
         assert value - floors[module] <= 0.05, f"{module}: floor {floors[module]} is more than 5 points below the measured {value}"
