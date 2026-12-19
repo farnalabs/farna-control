@@ -40,6 +40,9 @@ from farna.util.uuid import coerce_uuid as _optional_uuid
 MODEL_REQUESTED_CLASSES_PROVENANCE_METHOD = "run_snapshot.graph_json.nodes.model_class"
 MODEL_REQUESTED_IDENTITIES_PROVENANCE_METHOD = "run_snapshot.graph_json_model_backend_pins_and_rows"
 MODEL_IDENTITY_ORIGINS_PROVENANCE_METHOD = "run_snapshot.node_model_origin_or_pin_source"
+MODEL_IDENTITY_ORIGIN_GRAPH_RESOLVED = "graph_resolved_model"
+MODEL_IDENTITY_ORIGIN_PIN = "model_backend_pin"
+MODEL_IDENTITY_ORIGIN_EXTRA_MODEL_BACKEND = "extra_model_backend_id"
 MODEL_SERVED_IDENTITY_UNAVAILABLE_REASON = "served model identity is observed only from a model call; none has occurred at mint"
 MODEL_REQUESTED_CLASSES_UNAVAILABLE_REASON = "no graph node declares a model_class for this run"
 MODEL_REQUESTED_IDENTITIES_UNAVAILABLE_REASON = "no model identity is pinned or resolved for this run"
@@ -398,6 +401,9 @@ def _model_fields(  # NOSONAR S3776 - one snapshot field-assembly pass over the 
     origins: set[str] = set()
     backend_ids: set[str] = set()
     resolved_models: set[str] = set()
+    extra_backend_ids: set[str] = set()
+    identity_backends: set[str] = set()
+    identity_origin_labels: set[str] = set()
     if isinstance(graph_json, Mapping):
         nodes = graph_json.get("nodes")
         if isinstance(nodes, list):
@@ -413,12 +419,14 @@ def _model_fields(  # NOSONAR S3776 - one snapshot field-assembly pass over the 
                 raw_resolved = node.get("_resolved_model")
                 if isinstance(raw_resolved, str) and raw_resolved.strip():
                     resolved_models.add(raw_resolved.strip())
+                    identity_origin_labels.add(MODEL_IDENTITY_ORIGIN_GRAPH_RESOLVED)
                 raw_backend = node.get("model_backend_id")
                 if isinstance(raw_backend, str) and raw_backend.strip():
                     backend_ids.add(raw_backend.strip())
     for raw_backend in extra_model_backend_ids:
         if isinstance(raw_backend, str) and raw_backend.strip():
             backend_ids.add(raw_backend.strip())
+            extra_backend_ids.add(raw_backend.strip())
     requested_backend_ids = set(backend_ids)
     model_ids: set[str] = set()
     pins_by_backend: dict[str, dict[str, Any]] = {}
@@ -432,6 +440,7 @@ def _model_fields(  # NOSONAR S3776 - one snapshot field-assembly pass over the 
             model_id = pin.get("model_id")
             if isinstance(model_id, str) and model_id.strip():
                 model_ids.add(model_id.strip())
+                identity_origin_labels.add(MODEL_IDENTITY_ORIGIN_PIN)
             if isinstance(backend_id, str) and backend_id.strip():
                 pin_entry = pins_by_backend.setdefault(backend_id.strip(), {})
                 if isinstance(model_id, str) and model_id.strip():
@@ -450,6 +459,7 @@ def _model_fields(  # NOSONAR S3776 - one snapshot field-assembly pass over the 
             pin_model_id = pin.get("model_id")
             if backend_id in requested_backend_ids and isinstance(pin_model_id, str) and pin_model_id.strip():
                 model_ids.add(pin_model_id.strip())
+                identity_backends.add(backend_id)
             continue
         fallback_ids = [str(value) for value in (lookup.get("fallback_backend_ids") or []) if str(value).strip()]
         entry: dict[str, Any] = {
@@ -460,6 +470,7 @@ def _model_fields(  # NOSONAR S3776 - one snapshot field-assembly pass over the 
         }
         if backend_id in requested_backend_ids:
             model_ids.add(resolved_model_id.strip())
+            identity_backends.add(backend_id)
         if isinstance(lookup.get("name"), str) and lookup["name"].strip():
             entry["name"] = lookup["name"].strip()
         if isinstance(lookup.get("default_params"), Mapping):
@@ -475,9 +486,13 @@ def _model_fields(  # NOSONAR S3776 - one snapshot field-assembly pass over the 
     if origins:
         origins_tuple = tuple(sorted(origins))
     elif pins_by_backend:
-        origins_tuple = ("model_backend_pin",)
+        origins_tuple = (MODEL_IDENTITY_ORIGIN_PIN,)
     elif requested_identities_tuple:
-        origins_tuple = ("graph_resolved_model",)
+        if identity_backends - extra_backend_ids:
+            identity_origin_labels.add(MODEL_IDENTITY_ORIGIN_GRAPH_RESOLVED)
+        if identity_backends & extra_backend_ids:
+            identity_origin_labels.add(MODEL_IDENTITY_ORIGIN_EXTRA_MODEL_BACKEND)
+        origins_tuple = tuple(sorted(identity_origin_labels))
     else:
         origins_tuple = ()
     provenance: dict[str, SnapshotProvenance] = {

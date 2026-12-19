@@ -14,7 +14,6 @@ from farna.port_contracts import (
     CURRENT_CONTRACT_VERSION,
     CURRENT_KIT_CONTRACT_VERSION,
     CURRENT_MAJOR,
-    CURRENT_MINOR,
     PORT_CONTRACTS,
     Port,
     PortContract,
@@ -33,8 +32,35 @@ class ContractVersion:
     minor: int
 
 
+def _major_component(raw_version: object) -> int | None:
+    match = _VERSION_PATTERN.fullmatch(str(raw_version))
+    if match is None:
+        return None
+    return int(match.group(1))
+
+
+def contract_versions_compatible(left: object, right: object) -> bool:
+    """Whether two contract versions are compatible under the additive-major policy.
+
+    Contract versions are additive within a major version: a minor version adds
+    capabilities or events without breaking the base contract, so every minor
+    under the supported major is compatible. Versions with different or malformed
+    major components are incompatible.
+    """
+    left_major = _major_component(left)
+    right_major = _major_component(right)
+    if left_major is None or right_major is None:
+        return False
+    return left_major == right_major
+
+
 def validate_contract_version(raw_version: object, *, port: str, adapter: str) -> ContractVersion:
-    """Validate a contract version against the supported major version and minor ceiling."""
+    """Validate a contract version under the major/minor compatibility policy.
+
+    Minor versions are additive within a major version and therefore compatible;
+    an incompatible major version or a malformed version fails closed with a
+    named error naming the port, contract version and adapter.
+    """
     text = str(raw_version)
     match = _VERSION_PATTERN.fullmatch(text)
     if match is None:
@@ -52,13 +78,6 @@ def validate_contract_version(raw_version: object, *, port: str, adapter: str) -
             adapter=adapter,
             supported_version=CURRENT_CONTRACT_VERSION,
         )
-    if parsed.minor > CURRENT_MINOR:
-        raise UnknownContractVersionError(
-            port=port,
-            contract_version=text,
-            adapter=adapter,
-            reason=f"minor version {parsed.minor} is newer than the supported minor {CURRENT_MINOR} for major version {CURRENT_MAJOR}",
-        )
     return parsed
 
 
@@ -70,6 +89,7 @@ __all__ = [
     "ContractVersion",
     "Port",
     "PortContract",
+    "contract_versions_compatible",
     "port_contract",
     "registered_ports",
     "validate_contract_version",
