@@ -49,6 +49,8 @@ RESOURCE_TYPE_SCHEMA_URN = "urn:ietf:params:scim:schemas:core:2.0:ResourceType"
 #: Protocol messages the routes already emit.
 LIST_RESPONSE_SCHEMA_URN = "urn:ietf:params:scim:api:messages:2.0:ListResponse"
 ERROR_SCHEMA_URN = "urn:ietf:params:scim:api:messages:2.0:Error"
+#: The protocol schema of a PATCH request body (RFC 7644 section 3.5.2).
+PATCH_OP_SCHEMA_URN = "urn:ietf:params:scim:api:messages:2.0:PatchOp"
 SERVICE_PROVIDER_CONFIG_SCHEMA_URN = "urn:ietf:params:scim:schemas:core:2.0:ServiceProviderConfig"
 
 #: The SCIM 2.0 protocol path prefix every SCIM route, error renderer and
