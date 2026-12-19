@@ -1172,6 +1172,10 @@ def _split_tokens(raw: str) -> list[str]:
     return [token for token in re.split(r"[\s,;]+", str(raw or "")) if token]
 
 
+_split_files = _split_tokens
+_split_jobs = _split_tokens
+
+
 def _cli_failure_record(args: argparse.Namespace) -> int:
     print(
         format_failure_record(
