@@ -156,8 +156,11 @@ def check_cap(
         return False, f"cap check denied (fail-closed): invalid repo {repo!r}"
 
     since = int(time.time()) - (window_hours * 3600)
-    # Find merged PRs in the window that carry fast-lane:test-infra and the
-    # [auto-merge: test-infra] marker in the squash title.
+    # FAR-3473: fast-lane PRs may land as reviewed sources in a merge-train
+    # batch (closed with the landed-via-batch label instead of merged), so
+    # count both directly merged PRs and batch-delivered source PRs. Each
+    # counts at its merge time or, for a batch-delivered source, its close
+    # time.
     cmd = [
         "gh",
         "pr",
@@ -165,11 +168,11 @@ def check_cap(
         "--repo",
         safe_repo,
         "--state",
-        "merged",
+        "closed",
         "--limit",
         "100",
         "--json",
-        "number,title,mergedAt",
+        "number,title,mergedAt,closedAt,labels",
     ]
     try:
         result = subprocess.run(
@@ -188,8 +191,20 @@ def check_cap(
 
     count = 0
     for pr in prs:
+        raw_labels = pr.get("labels") or []
+        label_names = {
+            str(entry.get("name") or "").lower()
+            for entry in raw_labels
+            if isinstance(entry, dict)
+        }
+        batch_delivered = "landed-via-batch" in label_names
         merged_at = pr.get("mergedAt")
+        if not merged_at and batch_delivered:
+            merged_at = pr.get("closedAt")
         if not merged_at:
+            continue
+        if not pr.get("mergedAt") and not batch_delivered:
+            # A manually closed PR was not landed; it never consumes a slot.
             continue
         # Parse ISO-8601 timestamp to epoch
         try:
