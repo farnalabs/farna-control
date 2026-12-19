@@ -1,4 +1,4 @@
-"""Unit tests for eval regression detection (direct).
+"""Unit tests for check regression detection (direct).
 
 Tests ``detect_regressions()`` with mocked session — no DB, no FastAPI.
 """
@@ -14,14 +14,14 @@ from farna.api.dependencies import _get_engine, get_db_session
 from farna.api.main import app
 from farna.auth.dependencies import get_current_user
 from farna.auth.jwt import AuthenticatedPrincipal
-from farna.core.eval_engine.regression import detect_regressions
+from farna.core.check_engine.regression import detect_regressions
 from farna.settings import Settings, get_settings
 from tests.unit.api.mock_session import configure_mock_session
 
-_EVAL_ID_1 = uuid.UUID("00000000-0000-0000-0000-000000000001")
-_EVAL_ID_2 = uuid.UUID("00000000-0000-0000-0000-000000000002")
-_EVAL_ID_3 = uuid.UUID("00000000-0000-0000-0000-000000000003")
-_EVAL_ID_4 = uuid.UUID("00000000-0000-0000-0000-000000000004")
+_CHECK_ID_1 = uuid.UUID("00000000-0000-0000-0000-000000000001")
+_CHECK_ID_2 = uuid.UUID("00000000-0000-0000-0000-000000000002")
+_CHECK_ID_3 = uuid.UUID("00000000-0000-0000-0000-000000000003")
+_CHECK_ID_4 = uuid.UUID("00000000-0000-0000-0000-000000000004")
 _ORG_ID = uuid.UUID("00000000-0000-0000-0000-000000000010")
 _USER_ID = uuid.UUID("00000000-0000-0000-0000-000000000011")
 _RUN_ID_1 = uuid.UUID("00000000-0000-0000-0000-000000000020")
@@ -88,8 +88,8 @@ class TestDetectRegressionsDirect:
 
         # Baseline: 10/10 passed (100%).  Recent: 3/10 passed (30%).
         row = _make_row(
-            eval_id=_EVAL_ID_1,
-            eval_name="accuracy-check",
+            check_id=_CHECK_ID_1,
+            check_name="accuracy-check",
             recent_total=10,
             recent_passed=3,
             baseline_total=10,
@@ -102,8 +102,8 @@ class TestDetectRegressionsDirect:
 
         assert len(alerts) == 1
         a = alerts[0]
-        assert a.eval_id == _EVAL_ID_1
-        assert a.eval_name == "accuracy-check"
+        assert a.check_id == _CHECK_ID_1
+        assert a.check_name == "accuracy-check"
         assert a.prev_pass_rate == 1.0
         assert a.current_pass_rate == pytest.approx(0.3)
         assert a.drop_pct == pytest.approx(0.7)
@@ -114,8 +114,8 @@ class TestDetectRegressionsDirect:
         session = _make_mock_session()
 
         row = _make_row(
-            eval_id=_EVAL_ID_1,
-            eval_name="quality-gate",
+            check_id=_CHECK_ID_1,
+            check_name="quality-gate",
             recent_total=10,
             recent_passed=10,
             baseline_total=10,
@@ -135,8 +135,8 @@ class TestDetectRegressionsDirect:
         session = _make_mock_session()
 
         row = _make_row(
-            eval_id=_EVAL_ID_1,
-            eval_name="stable-check",
+            check_id=_CHECK_ID_1,
+            check_name="stable-check",
             recent_total=10,
             recent_passed=8,
             baseline_total=10,
@@ -155,8 +155,8 @@ class TestDetectRegressionsDirect:
         session = _make_mock_session()
 
         row = _make_row(
-            eval_id=_EVAL_ID_1,
-            eval_name="narrow-drop",
+            check_id=_CHECK_ID_1,
+            check_name="narrow-drop",
             recent_total=100,
             recent_passed=80,
             baseline_total=100,
@@ -175,8 +175,8 @@ class TestDetectRegressionsDirect:
         session = _make_mock_session()
 
         row = _make_row(
-            eval_id=_EVAL_ID_1,
-            eval_name="new-eval",
+            check_id=_CHECK_ID_1,
+            check_name="new-check",
             recent_total=5,
             recent_passed=4,
             baseline_total=0,
@@ -192,8 +192,8 @@ class TestDetectRegressionsDirect:
         session = _make_mock_session()
 
         row = _make_row(
-            eval_id=_EVAL_ID_1,
-            eval_name="stale-eval",
+            check_id=_CHECK_ID_1,
+            check_name="stale-check",
             recent_total=0,
             recent_passed=0,
             baseline_total=5,
@@ -205,13 +205,13 @@ class TestDetectRegressionsDirect:
         alerts = await detect_regressions(session, _ORG_ID, days=7, threshold=0.15)
         assert alerts == []
 
-    async def test_multiple_evals_mixed(self) -> None:
+    async def test_multiple_checks_mixed(self) -> None:
         session = _make_mock_session()
 
         rows = [
             _make_row(
-                eval_id=_EVAL_ID_1,
-                eval_name="declining-eval",
+                check_id=_CHECK_ID_1,
+                check_name="declining-check",
                 recent_total=10,
                 recent_passed=3,
                 baseline_total=10,
@@ -219,8 +219,8 @@ class TestDetectRegressionsDirect:
                 affected_run_ids=[_RUN_ID_1],
             ),
             _make_row(
-                eval_id=_EVAL_ID_2,
-                eval_name="stable-eval",
+                check_id=_CHECK_ID_2,
+                check_name="stable-check",
                 recent_total=10,
                 recent_passed=8,
                 baseline_total=10,
@@ -228,8 +228,8 @@ class TestDetectRegressionsDirect:
                 affected_run_ids=[],
             ),
             _make_row(
-                eval_id=_EVAL_ID_3,
-                eval_name="improving-eval",
+                check_id=_CHECK_ID_3,
+                check_name="improving-check",
                 recent_total=10,
                 recent_passed=9,
                 baseline_total=10,
@@ -241,17 +241,17 @@ class TestDetectRegressionsDirect:
 
         alerts = await detect_regressions(session, _ORG_ID, days=7, threshold=0.20)
 
-        trends = {a.eval_id: a.trend for a in alerts}
-        assert trends[_EVAL_ID_1] == "declining"
-        assert trends[_EVAL_ID_2] == "stable"
-        assert trends[_EVAL_ID_3] == "improving"
+        trends = {a.check_id: a.trend for a in alerts}
+        assert trends[_CHECK_ID_1] == "declining"
+        assert trends[_CHECK_ID_2] == "stable"
+        assert trends[_CHECK_ID_3] == "improving"
 
     async def test_affected_run_ids_empty_when_none_failed(self) -> None:
         session = _make_mock_session()
 
         row = _make_row(
-            eval_id=_EVAL_ID_1,
-            eval_name="perfect-recent",
+            check_id=_CHECK_ID_1,
+            check_name="perfect-recent",
             recent_total=10,
             recent_passed=10,
             baseline_total=10,
@@ -338,7 +338,7 @@ class TestDetectRegressionsDirect:
         asyncpg could not infer the type of the parameter
         (``AmbiguousParameterError``), which SQLAlchemy surfaced as a
         ``ProgrammingError`` and the route answered as a 501 after a ~20s
-        prepare/retry — the authenticated fuzz's ``/admin/evals/regressions``
+        prepare/retry — the authenticated fuzz's ``/admin/checks/regressions``
         timeout, and the stalled worker behind the other admin timeouts. The
         explicit cast is what makes the None binding preparable.
         """
@@ -357,8 +357,8 @@ class TestDetectRegressionsDirect:
         session = _make_mock_session()
         rows = [
             _make_row(
-                eval_id=_EVAL_ID_1,
-                eval_name="declining-eval",
+                check_id=_CHECK_ID_1,
+                check_name="declining-check",
                 recent_total=10,
                 recent_passed=3,
                 baseline_total=10,
@@ -366,8 +366,8 @@ class TestDetectRegressionsDirect:
                 affected_run_ids=[_RUN_ID_1],
             ),
             _make_row(
-                eval_id=_EVAL_ID_2,
-                eval_name="stable-eval",
+                check_id=_CHECK_ID_2,
+                check_name="stable-check",
                 recent_total=10,
                 recent_passed=8,
                 baseline_total=10,
@@ -375,8 +375,8 @@ class TestDetectRegressionsDirect:
                 affected_run_ids=[],
             ),
             _make_row(
-                eval_id=_EVAL_ID_3,
-                eval_name="improving-eval",
+                check_id=_CHECK_ID_3,
+                check_name="improving-check",
                 recent_total=10,
                 recent_passed=9,
                 baseline_total=10,
@@ -388,15 +388,15 @@ class TestDetectRegressionsDirect:
 
         alerts = await detect_regressions(session, _ORG_ID, days=7, threshold=0.15, trend="declining")
 
-        assert [a.eval_id for a in alerts] == [_EVAL_ID_1]
+        assert [a.check_id for a in alerts] == [_CHECK_ID_1]
         assert all(a.trend == "declining" for a in alerts)
 
     async def test_trend_filter_stable(self) -> None:
         session = _make_mock_session()
         rows = [
             _make_row(
-                eval_id=_EVAL_ID_1,
-                eval_name="declining-eval",
+                check_id=_CHECK_ID_1,
+                check_name="declining-check",
                 recent_total=10,
                 recent_passed=3,
                 baseline_total=10,
@@ -404,8 +404,8 @@ class TestDetectRegressionsDirect:
                 affected_run_ids=[],
             ),
             _make_row(
-                eval_id=_EVAL_ID_2,
-                eval_name="stable-eval",
+                check_id=_CHECK_ID_2,
+                check_name="stable-check",
                 recent_total=10,
                 recent_passed=8,
                 baseline_total=10,
@@ -417,14 +417,14 @@ class TestDetectRegressionsDirect:
 
         alerts = await detect_regressions(session, _ORG_ID, days=7, threshold=0.15, trend="stable")
 
-        assert [a.eval_id for a in alerts] == [_EVAL_ID_2]
+        assert [a.check_id for a in alerts] == [_CHECK_ID_2]
 
     async def test_trend_filter_improving(self) -> None:
         session = _make_mock_session()
         rows = [
             _make_row(
-                eval_id=_EVAL_ID_1,
-                eval_name="declining-eval",
+                check_id=_CHECK_ID_1,
+                check_name="declining-check",
                 recent_total=10,
                 recent_passed=3,
                 baseline_total=10,
@@ -432,8 +432,8 @@ class TestDetectRegressionsDirect:
                 affected_run_ids=[],
             ),
             _make_row(
-                eval_id=_EVAL_ID_3,
-                eval_name="improving-eval",
+                check_id=_CHECK_ID_3,
+                check_name="improving-check",
                 recent_total=10,
                 recent_passed=9,
                 baseline_total=10,
@@ -445,7 +445,7 @@ class TestDetectRegressionsDirect:
 
         alerts = await detect_regressions(session, _ORG_ID, days=7, threshold=0.15, trend="improving")
 
-        assert [a.eval_id for a in alerts] == [_EVAL_ID_3]
+        assert [a.check_id for a in alerts] == [_CHECK_ID_3]
 
     @pytest.mark.parametrize("trend", ["declining", "stable", "improving"])
     async def test_trend_filter_returns_none_for_no_match(self, trend: str) -> None:
@@ -473,14 +473,14 @@ class TestDetectRegressionsDirect:
 
 
 class TestRegressionAlertsEndpoint:
-    URL = "/api/v1/admin/evals/regressions"
+    URL = "/api/v1/admin/checks/regressions"
 
     @pytest.fixture
     def _regression_rows(self) -> list[MagicMock]:
         return [
             _make_row(
-                eval_id=_EVAL_ID_1,
-                eval_name="accuracy-check",
+                check_id=_CHECK_ID_1,
+                check_name="accuracy-check",
                 recent_total=10,
                 recent_passed=3,
                 baseline_total=10,
@@ -589,16 +589,16 @@ class TestRegressionAlertsEndpoint:
         resp = client.get(self.URL)
         a = resp.json()["alerts"][0]
         assert set(a.keys()) == {
-            "eval_id",
-            "eval_name",
+            "check_id",
+            "check_name",
             "prev_pass_rate",
             "current_pass_rate",
             "drop_pct",
             "trend",
             "affected_run_ids",
         }
-        assert a["eval_id"] == str(_EVAL_ID_1)
-        assert a["eval_name"] == "accuracy-check"
+        assert a["check_id"] == str(_CHECK_ID_1)
+        assert a["check_name"] == "accuracy-check"
         assert a["prev_pass_rate"] == pytest.approx(0.9)
         assert a["current_pass_rate"] == pytest.approx(0.3)
         assert a["drop_pct"] == pytest.approx(0.6)
@@ -611,8 +611,8 @@ class TestRegressionAlertsEndpoint:
         mock_session = _make_mock_session()
 
         row = _make_row(
-            eval_id=_EVAL_ID_1,
-            eval_name="custom-eval",
+            check_id=_CHECK_ID_1,
+            check_name="custom-check",
             recent_total=20,
             recent_passed=10,
             baseline_total=20,

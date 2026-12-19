@@ -16,7 +16,7 @@ from unittest.mock import AsyncMock
 import pytest
 
 from farna.binding_snapshot import build_slot_snapshots, clear_run_binding_snapshot, set_run_binding_snapshot
-from farna.core.eval_engine import EvalDefinition, EvalType
+from farna.core.check_engine import CheckDefinition, CheckType
 from farna.core.guardrails.conformance import (
     _frozen_surface_entry,
     build_frozen_manifest,
@@ -26,16 +26,16 @@ from farna.core.guardrails.conformance import (
 _ORG_ID = uuid.uuid4()
 
 
-def _gr(name: str, action: str, required: list[str] | None = None) -> EvalDefinition:
+def _gr(name: str, action: str, required: list[str] | None = None) -> CheckDefinition:
     config: dict[str, Any] = {"action": action, "interception_point": "input"}
     if required is not None:
         config["required_capabilities"] = required
-    return EvalDefinition(
+    return CheckDefinition(
         id=uuid.uuid4(),
         org_id=_ORG_ID,
         pipeline_id=uuid.uuid4(),
         name=name,
-        eval_type=EvalType.GUARDRAIL,
+        check_type=CheckType.GUARDRAIL,
         config=config,
         failure_behaviour="block" if action == "block" else "warn",
     )

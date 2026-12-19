@@ -19,10 +19,10 @@ from farna.binding_snapshot.schema import (
 from farna.db.background import background_session
 from farna.db.models.agent import Agent
 from farna.db.models.agent_runner_binding import AgentRunnerBinding
+from farna.db.models.check import Check
 from farna.db.models.collection_install import CollectionInstall
 from farna.db.models.connector_instance import ConnectorInstance
 from farna.db.models.environment_profile import EnvironmentProfile
-from farna.db.models.eval import Eval
 from farna.db.models.model_backend import ModelBackend
 from farna.db.models.pipeline_snapshot import PipelineSnapshot
 from farna.db.models.run import Run
@@ -142,7 +142,7 @@ def _collect_model_backend_ids(value: Any, found: set[str]) -> None:
             _collect_model_backend_ids(item, found)
 
 
-async def _load_eval_model_backend_ids(
+async def _load_check_model_backend_ids(
     session: AsyncSession,
     *,
     org_id: uuid.UUID,
@@ -153,10 +153,10 @@ async def _load_eval_model_backend_ids(
     rows = (
         (
             await session.execute(
-                select(Eval.config_json).where(
-                    Eval.pipeline_id == pipeline_id,
-                    Eval.organisation_id == org_id,
-                    Eval.deleted_at.is_(None),
+                select(Check.config_json).where(
+                    Check.pipeline_id == pipeline_id,
+                    Check.organisation_id == org_id,
+                    Check.deleted_at.is_(None),
                 )
             )
         )
@@ -435,7 +435,7 @@ async def mint_run_binding_snapshot_in_session(
         sorted(
             {
                 *_variant_model_backend_ids(variant_config_snapshot),
-                *await _load_eval_model_backend_ids(session, org_id=org_id, pipeline_id=pipeline_id),
+                *await _load_check_model_backend_ids(session, org_id=org_id, pipeline_id=pipeline_id),
             }
         )
     )

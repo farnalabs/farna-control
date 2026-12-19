@@ -358,7 +358,7 @@ async def _run_conformance_gate(
         trusted to skip the check): ``approved`` (or ``deliver_manual``) is
         the documented human override -> the markers are cleared and the node
         continues; ``rejected`` -> the node is DENIED and the run FAILS CLOSED
-        (raises ``GuardrailBlockedError`` -> terminal ``eval_failed``), never a
+        (raises ``GuardrailBlockedError`` -> terminal ``check_failed``), never a
         fail-open continuation. A foreign/mismatched decision leaves the block
         standing and re-interrupts. ``_hitl_decision`` persists in state for
         the whole run after ANY HITL resume, so a foreign decision must not
@@ -443,7 +443,7 @@ def _handle_conformance_resume(state: dict[str, Any], node_id: str) -> bool:
     On a STAMPED ``rejected`` the run FAILS CLOSED: the capability the block
     protected is still unavailable, so the node must NOT execute.
     ``GuardrailBlockedError`` is mapped by the executor to terminal
-    ``eval_failed``/``eval_blocked`` (never a resume).
+    ``check_failed``/``check_blocked`` (never a resume).
 
     The override action is restricted to a recognized allowlist (see FAR-541
     iteration 3, fail-closed on garbage):

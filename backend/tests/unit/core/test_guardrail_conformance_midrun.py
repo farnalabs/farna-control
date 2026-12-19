@@ -21,7 +21,7 @@ from farna.connectors.base import (
     ConnectorType,
     canonical_capability_set,
 )
-from farna.core.eval_engine import EvalDefinition, EvalType
+from farna.core.check_engine import CheckDefinition, CheckType
 from farna.core.guardrails.conformance import (
     ConformanceRecheckResult,
     _capabilities_for_agent,
@@ -42,16 +42,16 @@ from tests.unit.api.mock_session import configure_rls_preamble
 _ORG_ID = uuid.uuid4()
 
 
-def _gr(name: str, action: str, required: list[str] | None = None) -> EvalDefinition:
+def _gr(name: str, action: str, required: list[str] | None = None) -> CheckDefinition:
     config: dict[str, Any] = {"action": action, "interception_point": "input"}
     if required is not None:
         config["required_capabilities"] = required
-    return EvalDefinition(
+    return CheckDefinition(
         id=uuid.uuid4(),
         org_id=_ORG_ID,
         pipeline_id=uuid.uuid4(),
         name=name,
-        eval_type=EvalType.GUARDRAIL,
+        check_type=CheckType.GUARDRAIL,
         config=config,
         failure_behaviour="block" if action == "block" else "warn",
     )
@@ -852,7 +852,7 @@ def _guardrail_row(name: str, action: str, required: list[str] | None, node_id: 
     row.pipeline_id = uuid.uuid4()
     row.node_id = node_id
     row.name = name
-    row.eval_type = "guardrail"
+    row.check_type = "guardrail"
     config: dict[str, Any] = {"action": action, "interception_point": "input"}
     if required is not None:
         config["required_capabilities"] = required

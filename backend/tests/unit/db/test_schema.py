@@ -118,11 +118,11 @@ def test_initial_schema_contains_required_tables() -> None:
         "error_forwarder_configs",
         "error_groups",
         "error_notification_rules",
-        "eval_cases",
-        "eval_datasets",
-        "eval_results",
-        "eval_suites",
-        "evals",
+        "check_cases",
+        "check_datasets",
+        "check_results",
+        "check_suites",
+        "checks",
         "evidence",
         "evidence_redaction_rules",
         "external_agents",
@@ -191,7 +191,7 @@ def test_initial_schema_contains_required_tables() -> None:
         "secrets",
         "spend_anomalies",
         "sso_providers",
-        "suite_runs",
+        "check_suite_runs",
         "system_audit_events",
         "system_config",
         "system_maps",
@@ -236,7 +236,7 @@ def test_initial_schema_includes_forward_compatible_fields() -> None:
     ):
         assert {"owner_team_id", "visibility"} <= set(tables[name].c.keys())
 
-    assert tables["agents"].c.evals.nullable
+    assert tables["agents"].c.checks.nullable
     assert {
         "id",
         "pipeline_id",

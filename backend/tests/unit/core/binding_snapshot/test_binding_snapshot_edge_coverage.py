@@ -33,10 +33,10 @@ from farna.binding_snapshot.mint import (
     _collect_model_backend_ids,
     _graph_connector_instance_uuids,
     _graph_node_uuids,
+    _load_check_model_backend_ids,
     _load_conformance_agent_surfaces,
     _load_conformance_connector_surfaces,
     _load_environment_profile,
-    _load_eval_model_backend_ids,
     _load_model_backend_lookup,
     _load_runner_binding_backend_surfaces,
     _select_run_slot_rows,
@@ -596,12 +596,12 @@ def test_collect_model_backend_ids_recurses_through_mappings_and_lists() -> None
 
 
 async def test_mint_helpers_ignore_non_uuid_pipeline_and_profile_ids() -> None:
-    eval_ids = await _load_eval_model_backend_ids(
+    check_ids = await _load_check_model_backend_ids(
         cast(Any, None),
         org_id=uuid.uuid4(),
         pipeline_id="not-a-uuid",
     )
-    assert not eval_ids
+    assert not check_ids
     profile = await _load_environment_profile(
         cast(Any, None),
         org_id=uuid.uuid4(),

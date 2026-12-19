@@ -156,7 +156,7 @@ def _compile_gate(config: dict[str, Any], reject_targets: dict[str, str] | None 
         target_ids=set(),
         gate_node_ids=set(),
         reject_targets_by_source=reject_targets or {},
-        eval_definitions_by_node=None,
+        check_definitions_by_node=None,
         session_factory=None,
         org_id=None,
         node_type_map={},

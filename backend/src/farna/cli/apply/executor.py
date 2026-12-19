@@ -60,9 +60,9 @@ _ENDPOINT_UNSUPPORTED_REASON = "cannot manage base_url: the API did not report a
 # Repeated API paths (S1192).
 _PATH_MODEL_BACKENDS = "/model-backends"
 _PATH_SCHEMAS = "/schemas"
-# FAR-1109: node policy-gate eval_id references resolve against the org's
-# evals (list route filters soft-deleted rows).
-_PATH_EVALS = "/evals"
+# FAR-1109: node policy-gate check_id references resolve against the org's
+# checks (list route filters soft-deleted rows).
+_PATH_CHECKS = "/checks"
 
 # The MCP StreamableHTTP endpoint (stateless JSON-RPC) — the org-vault key
 # listing surface (FAR-1216). The server exposes no REST route that reads the
@@ -231,8 +231,8 @@ class _PipelineBundle(NamedTuple):
     unreadable_graph_pipelines: dict[str, str]
     users: dict[str, str]
     users_error: str | None
-    evals: dict[str, dict[str, Any]]
-    evals_error: str | None
+    checks: dict[str, dict[str, Any]]
+    checks_error: str | None
 
 
 class ApplyExecutor:
@@ -579,7 +579,7 @@ class ApplyExecutor:
         wants_system_maps = bool(config.entities.system_maps)
         needs_agents = any(entity.graph is not None and any(node.agent is not None for node in entity.graph.nodes) for entity in config.entities.pipelines)
         needs_users = any(entity.business_owner_email or entity.reliability_owner_email for entity in config.entities.pipelines)
-        needs_evals = any(entity.graph is not None and any(node.policy_gate is not None for node in entity.graph.nodes) for entity in config.entities.pipelines)
+        needs_checks = any(entity.graph is not None and any(node.policy_gate is not None for node in entity.graph.nodes) for entity in config.entities.pipelines)
         # /pipelines is fetched once here: BOTH helpers need it (graph
         # normalisation reads pipeline ids, the trigger identity map reads
         # pipeline id -> name).
@@ -600,7 +600,7 @@ class ApplyExecutor:
             wants_pipelines=wants_pipelines,
             needs_agents=needs_agents,
             needs_users=needs_users,
-            needs_evals=needs_evals,
+            needs_checks=needs_checks,
         )
         triggers, duplicate_trigger_keys = self._fetch_trigger_lists(
             wants_triggers=wants_triggers,
@@ -616,8 +616,8 @@ class ApplyExecutor:
             "agents": bundle.agents,
             "users": bundle.users,
             "users_error": bundle.users_error,
-            "evals": bundle.evals,
-            "evals_error": bundle.evals_error,
+            "checks": bundle.checks,
+            "checks_error": bundle.checks_error,
             "ambiguous_agent_names": bundle.ambiguous_agent_names,
             "ambiguous_pipeline_names": bundle.ambiguous_pipeline_names,
             "ambiguous_system_map_names": ambiguous_system_map_names,
@@ -633,7 +633,7 @@ class ApplyExecutor:
         wants_pipelines: bool,
         needs_agents: bool,
         needs_users: bool,
-        needs_evals: bool,
+        needs_checks: bool,
     ) -> _PipelineBundle:
         """Fetch the pipeline-family lookups and normalise pipeline state.
 
@@ -654,14 +654,14 @@ class ApplyExecutor:
         unreadable_graph_pipelines). Network errors propagate like every
         other fetch.
 
-        FAR-1109: a declared node policy gate references an eval by UUID.
-        The eval map resolves that reference at plan time (a missing eval
+        FAR-1109: a declared node policy gate references an check by UUID.
+        The check map resolves that reference at plan time (a missing check
         blocks the entity). Fetched LAZILY — only when some declared
         pipeline node carries a ``policy_gate`` — and a fetch failure is
         STORED, not raised: only the gate-declaring pipelines block
         (per-entity containment, mirroring ``users_error`` /
-        ``unreadable_graph_pipelines``). The /evals list route already
-        filters soft-deleted evals (a soft-deleted eval cannot receive new
+        ``unreadable_graph_pipelines``). The /checks list route already
+        filters soft-deleted checks (a soft-deleted check cannot receive new
         results, so its gate would always resolve 'undefined').
         """
         agents_list: list[dict[str, Any]] = []
@@ -676,15 +676,15 @@ class ApplyExecutor:
             except ApplyHttpError as exc:
                 users_error = str(exc)
                 _log.warning("apply.fetch_users_failed: %s", users_error)
-        evals: dict[str, dict[str, Any]] = {}
-        evals_error: str | None = None
-        if needs_evals:
+        checks: dict[str, dict[str, Any]] = {}
+        checks_error: str | None = None
+        if needs_checks:
             try:
-                evals_list = self._get_paginated(_PATH_EVALS)
-                evals = {str(item["id"]): item for item in evals_list if item.get("id") is not None and item.get("deleted_at") is None}
+                checks_list = self._get_paginated(_PATH_CHECKS)
+                checks = {str(item["id"]): item for item in checks_list if item.get("id") is not None and item.get("deleted_at") is None}
             except ApplyHttpError as exc:
-                evals_error = str(exc)
-                _log.warning("apply.fetch_evals_failed: %s", evals_error)
+                checks_error = str(exc)
+                _log.warning("apply.fetch_checks_failed: %s", checks_error)
 
         ambiguous_agent_names = _duplicate_name_counts(agents_list)
         agents = {item["name"]: item["id"] for item in agents_list if item.get("name") is not None and item["name"] not in ambiguous_agent_names}
@@ -703,8 +703,8 @@ class ApplyExecutor:
             unreadable_graph_pipelines=unreadable_graph_pipelines,
             users=users,
             users_error=users_error,
-            evals=evals,
-            evals_error=evals_error,
+            checks=checks,
+            checks_error=checks_error,
         )
 
     def _normalize_pipeline_graphs(
@@ -1125,8 +1125,8 @@ def _empty_current() -> dict[str, Any]:
         "agents": {},
         "users": {},
         "users_error": None,
-        "evals": {},
-        "evals_error": None,
+        "checks": {},
+        "checks_error": None,
         "ambiguous_agent_names": {},
         "ambiguous_pipeline_names": {},
         "ambiguous_system_map_names": {},

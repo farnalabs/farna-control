@@ -19,8 +19,8 @@ import pytest
 from langchain_core.messages import AIMessage
 
 import farna.core.pipeline_engine.llm_judge as llm_judge
-from farna.core.eval_engine import EvalDefinition, EvalType
-from farna.core.eval_engine.typed_judge import (
+from farna.core.check_engine import CheckDefinition, CheckType
+from farna.core.check_engine.typed_judge import (
     JudgeConfidenceKind,
     JudgeErrorCode,
     JudgeExecutionError,
@@ -28,8 +28,8 @@ from farna.core.eval_engine.typed_judge import (
     JudgeOutcome,
     transport,
 )
-from farna.core.eval_engine.typed_judge import bridge as judge_bridge
-from farna.core.eval_engine.typed_judge.transport import (
+from farna.core.check_engine.typed_judge import bridge as judge_bridge
+from farna.core.check_engine.typed_judge.transport import (
     MAX_CORRECTIVE_RETRIES,
     JudgeBackendHandle,
     judge_questions,
@@ -284,7 +284,7 @@ class TestCorrectiveRetries:
         assert exc_info.value.code is JudgeErrorCode.JUDGE_MALFORMED_RESPONSE
         assert len(backend.calls) == MAX_CORRECTIVE_RETRIES + 1
 
-    async def test_one_broken_question_errors_the_whole_eval(self) -> None:
+    async def test_one_broken_question_errors_the_whole_check(self) -> None:
         def _respond(index: int) -> str:
             if index == 0:
                 return json.dumps({"grounded": {"answer": True}})
@@ -426,12 +426,12 @@ class _FakeHub:
         return self._backend
 
 
-def _typed_eval_def() -> EvalDefinition:
-    return EvalDefinition(
+def _typed_check_def() -> CheckDefinition:
+    return CheckDefinition(
         id=uuid.uuid4(),
         org_id=uuid.uuid4(),
         name="typed-judge",
-        eval_type=EvalType.MODEL_JUDGE,
+        check_type=CheckType.MODEL_JUDGE,
         config={
             "answer_contract": "typed_questions",
             "field": "output",
@@ -454,14 +454,14 @@ def test_an_uncancellable_judge_cannot_wedge_later_calls(monkeypatch: pytest.Mon
     """
     monkeypatch.setattr(llm_judge, "BACKEND_INVOKE_TIMEOUT_SECONDS", 0.1)
     monkeypatch.setattr(llm_judge, "SYNC_BRIDGE_TIMEOUT_SECONDS", 0.2)
-    eval_def = _typed_eval_def()
+    check_def = _typed_check_def()
     blocked = llm_judge.build_model_judge_callable(_FakeHub(_BlockingBackend(blocked=True)), str(uuid.uuid4()))
 
     with pytest.raises(JudgeExecutionError) as exc_info:
-        blocked({"output": "agent output"}, eval_def)
+        blocked({"output": "agent output"}, check_def)
 
     healthy = llm_judge.build_model_judge_callable(_FakeHub(_BlockingBackend(blocked=False)), str(uuid.uuid4()))
-    second = healthy({"output": "agent output"}, eval_def)
+    second = healthy({"output": "agent output"}, check_def)
 
     assert exc_info.value.code is JudgeErrorCode.JUDGE_TIMEOUT
     assert second["outcome"] == "pass"
@@ -469,7 +469,7 @@ def test_an_uncancellable_judge_cannot_wedge_later_calls(monkeypatch: pytest.Mon
 
 def test_the_async_judge_runs_without_the_bridge(monkeypatch: pytest.MonkeyPatch) -> None:
     """Both high-volume call sites use ``ajudge`` — never ``run_coroutine_sync``."""
-    eval_def = _typed_eval_def()
+    check_def = _typed_check_def()
     judge = llm_judge.build_model_judge_callable(_FakeHub(_BlockingBackend(blocked=False)), str(uuid.uuid4()))
     monkeypatch.setattr(
         llm_judge,
@@ -477,6 +477,6 @@ def test_the_async_judge_runs_without_the_bridge(monkeypatch: pytest.MonkeyPatch
         lambda *_: pytest.fail("the async judge path must not use the sync bridge"),
     )
 
-    result = asyncio.run(judge.ajudge({"output": "agent output"}, eval_def))
+    result = asyncio.run(judge.ajudge({"output": "agent output"}, check_def))
 
     assert result["outcome"] == "pass"

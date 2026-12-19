@@ -1,17 +1,17 @@
-"""Unit tests for the eval leaderboard / timeseries read-model (FAR-378).
+"""Unit tests for the check leaderboard / timeseries read-model (FAR-378).
 
 Two layers are exercised separately:
 
 * the PURE aggregation + query builders over mocked result rows — this is where
-  the "pass-rate only, never raw score, mixed-eval_type partition" discipline is
+  the "pass-rate only, never raw score, mixed-check_type partition" discipline is
   asserted, along with the org-scoped predicate (the ONLY isolation control);
-* the API endpoints (`/api/v1/evals/leaderboard` and
-  `/api/v1/evals/{eval_id}/timeseries`) via the TestClient + a mocked session,
-  asserting the response shape, auth, and the 404-on-missing-eval path.
+* the API endpoints (`/api/v1/checks/leaderboard` and
+  `/api/v1/checks/{check_id}/timeseries`) via the TestClient + a mocked session,
+  asserting the response shape, auth, and the 404-on-missing-check path.
 
 No real database is used — aggregation queries are inspected as SQL strings and
 the Python roll-up is tested against hand-built row shapes, exactly like the
-existing ``test_evals_dashboard.py`` and ``test_suite_run_regression.py``.
+existing ``test_checks_dashboard.py`` and ``test_suite_run_regression.py``.
 """
 
 import uuid
@@ -28,14 +28,14 @@ from farna.api.dependencies import _get_engine, get_db_session, get_plan_context
 from farna.api.main import app
 from farna.auth.dependencies import get_current_user
 from farna.auth.jwt import AuthenticatedPrincipal
-from farna.core.eval_engine.okr import _INFO_QUERY, _TREND_QUERY
-from farna.core.eval_engine.suite_run import (
-    aggregate_eval_leaderboard,
-    bucket_eval_timeseries,
-    build_eval_leaderboard_query,
-    build_eval_pipelines_query,
-    build_eval_timeseries_query,
-    summarise_eval_timeseries,
+from farna.core.check_engine.okr import _INFO_QUERY, _TREND_QUERY
+from farna.core.check_engine.suite_run import (
+    aggregate_check_leaderboard,
+    bucket_check_timeseries,
+    build_check_leaderboard_query,
+    build_check_pipelines_query,
+    build_check_timeseries_query,
+    summarise_check_timeseries,
 )
 from farna.settings import Settings, get_settings
 from tests.unit.api.mock_session import configure_mock_session
@@ -59,8 +59,8 @@ _USER_ID = uuid.UUID("00000000-0000-0000-0000-000000000003")
 _PIPELINE_1 = uuid.UUID("00000000-0000-0000-0000-000000000010")
 _PIPELINE_2 = uuid.UUID("00000000-0000-0000-0000-000000000011")
 _NODE_1 = uuid.UUID("00000000-0000-0000-0000-000000000020")
-_EVAL_1 = uuid.UUID("00000000-0000-0000-0000-000000000030")
-_EVAL_2 = uuid.UUID("00000000-0000-0000-0000-000000000031")
+_CHECK_1 = uuid.UUID("00000000-0000-0000-0000-000000000030")
+_CHECK_2 = uuid.UUID("00000000-0000-0000-0000-000000000031")
 
 
 # --------------------------------------------------------------------------- #
@@ -98,21 +98,21 @@ def _make_mock_session() -> AsyncMock:
     return session
 
 
-def _lb_row(*, key: Any, label: Any = None, eval_type="regex", passed=0, total=0, run_count=0) -> SimpleNamespace:
+def _lb_row(*, key: Any, label: Any = None, check_type="regex", passed=0, total=0, run_count=0) -> SimpleNamespace:
     """Build a mock-leaderboard row (the SELECT row shape from the aggregation SQL)."""
     return SimpleNamespace(
         axis_key=key,
         axis_label=label if label is not None else key,
-        eval_type=eval_type,
+        check_type=check_type,
         passed_count=passed,
         total_count=total,
         run_count=run_count,
     )
 
 
-def _ts_row(*, bucket: Any, eval_type="regex", passed=0, total=0, run_count=0) -> SimpleNamespace:
+def _ts_row(*, bucket: Any, check_type="regex", passed=0, total=0, run_count=0) -> SimpleNamespace:
     """Build a mock-timeseries row (the SELECT row shape from the timeseries SQL)."""
-    return SimpleNamespace(bucket=bucket, eval_type=eval_type, passed_count=passed, total_count=total, run_count=run_count)
+    return SimpleNamespace(bucket=bucket, check_type=check_type, passed_count=passed, total_count=total, run_count=run_count)
 
 
 def _pip_row(pipeline_id: uuid.UUID, name: str | None) -> SimpleNamespace:
@@ -125,13 +125,13 @@ def _install_execute(
     leaderboard_rows: list | None = None,
     ts_rows: list | None = None,
     pipeline_rows: list | None = None,
-    eval_def: Any | None = None,
+    check_def: Any | None = None,
 ) -> AsyncMock:
     """Install a statement-aware ``execute`` so RLS/permission reads never starve.
 
     The route performs several session calls the test does not need to count
     precisely (RLS ``set_config`` calls, the ``require_permission`` authz
-    kill-switch read, the eval-def lookup). Routing on the statement text keeps
+    kill-switch read, the check-def lookup). Routing on the statement text keeps
     the mock robust to those ordering/count details and lets each test inject
     only the rows its query returns.
     """
@@ -142,15 +142,15 @@ def _install_execute(
             return _make_result(scalar=None)
         if "authz_enforce" in s:
             return _make_result(scalar_one_or_none=None)
-        if "DATE_TRUNC('day'" in s and "eval_type" in s:
+        if "DATE_TRUNC('day'" in s and "check_type" in s:
             return _make_result(all_rows=ts_rows or [])
         if "pipeline_name" in s and "GROUP BY ed.pipeline_id" in s:
             return _make_result(all_rows=pipeline_rows or [])
         if "COUNT(*) FILTER" in s:
             return _make_result(all_rows=leaderboard_rows or [])
-        # FAR-1729: the exists/name lookup reads the live ``evals`` table.
-        if "FROM evals" in s:
-            return _make_result(scalar_one_or_none=eval_def)
+        # FAR-1729: the exists/name lookup reads the live ``checks`` table.
+        if "FROM checks" in s:
+            return _make_result(scalar_one_or_none=check_def)
         return _make_result(all_rows=[])
 
     session.execute.side_effect = _execute
@@ -161,8 +161,8 @@ def _install_execute(
 # Pure aggregation — pass-rate only, never raw score, mixed-type partition     #
 # --------------------------------------------------------------------------- #
 class TestAggregateLeaderboard:
-    def test_mixed_eval_type_partition_never_ranks_by_score(self) -> None:
-        """A mixed eval_type axis must partition and rank on pass-rate (booleans).
+    def test_mixed_check_type_partition_never_ranks_by_score(self) -> None:
+        """A mixed check_type axis must partition and rank on pass-rate (booleans).
 
         The trap the read-model must avoid: ranking by raw ``score``. Here the
         ``model_judge`` wins on any raw-score comparison but has ZERO passes while
@@ -172,13 +172,13 @@ class TestAggregateLeaderboard:
         """
         rows = [
             # Pip A model_judge: high raw score oracle but 0/10 pass.
-            _lb_row(key=_PIPELINE_1, label="Pip A", eval_type="model_judge", passed=0, total=10, run_count=2),
+            _lb_row(key=_PIPELINE_1, label="Pip A", check_type="model_judge", passed=0, total=10, run_count=2),
             # Pip A regex: 10/10.
-            _lb_row(key=_PIPELINE_1, label="Pip A", eval_type="regex", passed=10, total=10, run_count=3),
+            _lb_row(key=_PIPELINE_1, label="Pip A", check_type="regex", passed=10, total=10, run_count=3),
             # Pip B model_judge: 9/10.
-            _lb_row(key=_PIPELINE_2, label="Pip B", eval_type="model_judge", passed=9, total=10, run_count=1),
+            _lb_row(key=_PIPELINE_2, label="Pip B", check_type="model_judge", passed=9, total=10, run_count=1),
         ]
-        entries = aggregate_eval_leaderboard(rows, group_by="pipeline")
+        entries = aggregate_check_leaderboard(rows, group_by="pipeline")
 
         # Ranked by aggregate pass-rate (boolean passes), descending.
         assert entries[0]["key"] == str(_PIPELINE_2)
@@ -201,26 +201,26 @@ class TestAggregateLeaderboard:
     def test_rollup_counts_passes_across_types_not_scores(self) -> None:
         """The axis rollup is passed/total across partitions, not a score mean."""
         rows = [
-            _lb_row(key=_PIPELINE_1, label="Pip A", eval_type="model_judge", passed=8, total=20, run_count=1),
-            _lb_row(key=_PIPELINE_1, label="Pip A", eval_type="regex", passed=2, total=5, run_count=1),
+            _lb_row(key=_PIPELINE_1, label="Pip A", check_type="model_judge", passed=8, total=20, run_count=1),
+            _lb_row(key=_PIPELINE_1, label="Pip A", check_type="regex", passed=2, total=5, run_count=1),
         ]
-        entries = aggregate_eval_leaderboard(rows, group_by="pipeline")
+        entries = aggregate_check_leaderboard(rows, group_by="pipeline")
         assert entries[0]["passed"] == 10
         assert entries[0]["total"] == 25
         assert entries[0]["pass_rate"] == pytest.approx(0.4)
 
     def test_stability_optimal_for_single_type(self) -> None:
-        entries = aggregate_eval_leaderboard(
-            [_lb_row(key=_PIPELINE_1, label="Pip A", eval_type="regex", passed=8, total=10)],
+        entries = aggregate_check_leaderboard(
+            [_lb_row(key=_PIPELINE_1, label="Pip A", check_type="regex", passed=8, total=10)],
             group_by="pipeline",
         )
         assert entries[0]["stability"] == 1.0
 
     def test_null_axis_key_is_dropped(self) -> None:
-        entries = aggregate_eval_leaderboard(
+        entries = aggregate_check_leaderboard(
             [
-                _lb_row(key=None, label=None, eval_type="regex", passed=1, total=1),
-                _lb_row(key=_PIPELINE_1, label="Pip A", eval_type="regex", passed=1, total=1),
+                _lb_row(key=None, label=None, check_type="regex", passed=1, total=1),
+                _lb_row(key=_PIPELINE_1, label="Pip A", check_type="regex", passed=1, total=1),
             ],
             group_by="pipeline",
         )
@@ -228,10 +228,10 @@ class TestAggregateLeaderboard:
         assert entries[0]["key"] == str(_PIPELINE_1)
 
     def test_no_data_entry_sinks_to_bottom_with_null_pass_rate(self) -> None:
-        entries = aggregate_eval_leaderboard(
+        entries = aggregate_check_leaderboard(
             [
-                _lb_row(key=_PIPELINE_1, label="Pip A", eval_type="regex", passed=9, total=10),
-                _lb_row(key=_PIPELINE_2, label="Pip B", eval_type="regex", passed=0, total=0),
+                _lb_row(key=_PIPELINE_1, label="Pip A", check_type="regex", passed=9, total=10),
+                _lb_row(key=_PIPELINE_2, label="Pip B", check_type="regex", passed=0, total=0),
             ],
             group_by="pipeline",
         )
@@ -241,7 +241,7 @@ class TestAggregateLeaderboard:
 
     def test_invalid_axis_raises_value_error(self) -> None:
         with pytest.raises(ValueError, match="group_by"):
-            aggregate_eval_leaderboard([], group_by="bogus")
+            aggregate_check_leaderboard([], group_by="bogus")
 
 
 def _serialise(obj: Any) -> Any:
@@ -256,22 +256,22 @@ def _serialise(obj: Any) -> Any:
 # --------------------------------------------------------------------------- #
 class TestBuildLeaderboardQuery:
     def test_query_is_org_scoped_and_pass_rate_only(self) -> None:
-        statement, params = build_eval_leaderboard_query(org_id=_ORG_ID, group_by="pipeline")
+        statement, params = build_check_leaderboard_query(org_id=_ORG_ID, group_by="pipeline")
         assert "er.organisation_id = :org_id" in statement
         assert "ed.organisation_id = :org_id" in statement
-        assert "ed.eval_type != 'guardrail'" in statement
+        assert "ed.check_type != 'guardrail'" in statement
         assert "COUNT(*) FILTER (WHERE er.passed)" in statement
         # raw score is never aggregated — the oracle score column must not appear.
         assert "er.score" not in statement
         assert params["org_id"] == _ORG_ID
         assert "since" in params
 
-    def test_query_mixed_type_partition_grouped_by_axis_and_eval_type(self) -> None:
-        statement, _ = build_eval_leaderboard_query(org_id=_ORG_ID, group_by="pipeline")
-        assert "GROUP BY ed.pipeline_id, ed.eval_type" in statement
+    def test_query_mixed_type_partition_grouped_by_axis_and_check_type(self) -> None:
+        statement, _ = build_check_leaderboard_query(org_id=_ORG_ID, group_by="pipeline")
+        assert "GROUP BY ed.pipeline_id, ed.check_type" in statement
 
     def test_query_agent_axis_requires_suite_run_and_joins_model_backend(self) -> None:
-        statement, _ = build_eval_leaderboard_query(org_id=_ORG_ID, group_by="agent")
+        statement, _ = build_check_leaderboard_query(org_id=_ORG_ID, group_by="agent")
         assert "sr.model_backend_id" in statement
         assert "sr.model_backend_id IS NOT NULL" in statement
         assert "mb.name" in statement
@@ -281,93 +281,93 @@ class TestBuildLeaderboardQuery:
         """A join's ON clause may only reference relations already joined.
 
         The agent axis joins ``model_backends`` on ``sr.model_backend_id``, so
-        ``suite_runs sr`` must be introduced FIRST. With the order reversed,
+        ``check_suite_runs sr`` must be introduced FIRST. With the order reversed,
         Postgres answered ``missing FROM-clause entry for table "sr"`` and the
         endpoint returned 501 on every ``group_by=agent`` call (FAR-2800,
         measured on v0.3.333-rc1 by the RC fuzz leg).
         """
-        statement, _ = build_eval_leaderboard_query(org_id=_ORG_ID, group_by=group_by)
+        statement, _ = build_check_leaderboard_query(org_id=_ORG_ID, group_by=group_by)
 
-        suite_runs_join = "LEFT JOIN suite_runs sr ON sr.id = er.suite_run_id"
+        suite_runs_join = "LEFT JOIN check_suite_runs sr ON sr.id = er.suite_run_id"
         agent_join = "LEFT JOIN model_backends mb ON mb.id = sr.model_backend_id"
         assert suite_runs_join in statement
         if agent_join in statement:
             assert statement.index(suite_runs_join) < statement.index(agent_join), "sr must be joined before the agent join references it"
 
     def test_query_node_axis_filters_null_node(self) -> None:
-        statement, _ = build_eval_leaderboard_query(org_id=_ORG_ID, group_by="node")
+        statement, _ = build_check_leaderboard_query(org_id=_ORG_ID, group_by="node")
         assert "ed.node_id IS NOT NULL" in statement
 
     def test_query_binds_filters_when_provided(self) -> None:
-        statement, params = build_eval_leaderboard_query(
+        statement, params = build_check_leaderboard_query(
             org_id=_ORG_ID,
             group_by="pipeline",
-            eval_id=_EVAL_1,
+            check_id=_CHECK_1,
             pipeline_id=_PIPELINE_1,
             node_id=_NODE_1,
         )
-        assert "er.eval_id = :eval_id" in statement
+        assert "er.check_id = :check_id" in statement
         assert "ed.pipeline_id = :pipeline_id" in statement
         assert "ed.node_id = :node_id" in statement
-        assert params["eval_id"] == _EVAL_1
+        assert params["check_id"] == _CHECK_1
         assert params["pipeline_id"] == _PIPELINE_1
         assert params["node_id"] == _NODE_1
 
     def test_invalid_axis_raises_value_error(self) -> None:
         with pytest.raises(ValueError, match="group_by"):
-            build_eval_leaderboard_query(org_id=_ORG_ID, group_by="bogus")
+            build_check_leaderboard_query(org_id=_ORG_ID, group_by="bogus")
 
 
 class TestBuildTimeseriesQuery:
-    def test_timeseries_buckets_by_day_and_partitions_by_eval_type(self) -> None:
-        statement, params = build_eval_timeseries_query(org_id=_ORG_ID, eval_id=_EVAL_1)
+    def test_timeseries_buckets_by_day_and_partitions_by_check_type(self) -> None:
+        statement, params = build_check_timeseries_query(org_id=_ORG_ID, check_id=_CHECK_1)
         assert "DATE_TRUNC('day', er.evaluated_at)" in statement
-        assert "GROUP BY bucket, ed.eval_type" in statement
-        assert "er.eval_id = :eval_id" in statement
+        assert "GROUP BY bucket, ed.check_type" in statement
+        assert "er.check_id = :check_id" in statement
         assert "COUNT(*) FILTER (WHERE er.passed)" in statement
-        assert params["eval_id"] == _EVAL_1
+        assert params["check_id"] == _CHECK_1
         assert params["org_id"] == _ORG_ID
 
     def test_cross_org_predicate_always_present_in_pipeline_rollup(self) -> None:
-        statement, params = build_eval_pipelines_query(org_id=_ORG_ID_2, eval_id=_EVAL_1)
+        statement, params = build_check_pipelines_query(org_id=_ORG_ID_2, check_id=_CHECK_1)
         assert "er.organisation_id = :org_id" in statement
         assert params["org_id"] == _ORG_ID_2
 
 
 # --------------------------------------------------------------------------- #
-# FAR-1725 — table-source pins: every read-model query reads ``evals``         #
+# FAR-1725 — table-source pins: every read-model query reads ``checks``         #
 # --------------------------------------------------------------------------- #
-class TestEvalSourceTablePins:
-    """Each query must read ``evals``, never the frozen ``eval_definitions`` snapshot.
+class TestCheckSourceTablePins:
+    """Each query must read ``checks``, never the frozen ``check_definitions`` snapshot.
 
-    ``eval_definitions`` is a pre-cutover snapshot no write path touches, so a
-    revert silently drops every post-cutover eval — the guardrail exclusion
+    ``check_definitions`` is a pre-cutover snapshot no write path touches, so a
+    revert silently drops every post-cutover check — the guardrail exclusion
     above matches nothing and the whole read-model reports zeros. Each pin
-    fails if the query it guards names ``eval_definitions`` again.
+    fails if the query it guards names ``check_definitions`` again.
     """
 
-    def test_leaderboard_query_joins_evals_not_eval_definitions(self) -> None:
-        statement, _ = build_eval_leaderboard_query(org_id=_ORG_ID, group_by="pipeline")
-        assert "JOIN evals ed ON ed.id = er.eval_id" in statement
-        assert "eval_definitions" not in statement
+    def test_leaderboard_query_joins_checks_not_check_definitions(self) -> None:
+        statement, _ = build_check_leaderboard_query(org_id=_ORG_ID, group_by="pipeline")
+        assert "JOIN checks ed ON ed.id = er.check_id" in statement
+        assert "check_definitions" not in statement
 
-    def test_timeseries_query_joins_evals_not_eval_definitions(self) -> None:
-        statement, _ = build_eval_timeseries_query(org_id=_ORG_ID, eval_id=_EVAL_1)
-        assert "JOIN evals ed ON ed.id = er.eval_id" in statement
-        assert "eval_definitions" not in statement
+    def test_timeseries_query_joins_checks_not_check_definitions(self) -> None:
+        statement, _ = build_check_timeseries_query(org_id=_ORG_ID, check_id=_CHECK_1)
+        assert "JOIN checks ed ON ed.id = er.check_id" in statement
+        assert "check_definitions" not in statement
 
-    def test_pipelines_query_joins_evals_not_eval_definitions(self) -> None:
-        statement, _ = build_eval_pipelines_query(org_id=_ORG_ID, eval_id=_EVAL_1)
-        assert "JOIN evals ed ON ed.id = er.eval_id" in statement
-        assert "eval_definitions" not in statement
+    def test_pipelines_query_joins_checks_not_check_definitions(self) -> None:
+        statement, _ = build_check_pipelines_query(org_id=_ORG_ID, check_id=_CHECK_1)
+        assert "JOIN checks ed ON ed.id = er.check_id" in statement
+        assert "check_definitions" not in statement
 
-    def test_okr_info_query_reads_evals_not_eval_definitions(self) -> None:
-        assert "FROM evals" in _INFO_QUERY.text
-        assert "eval_definitions" not in _INFO_QUERY.text
+    def test_okr_info_query_reads_checks_not_check_definitions(self) -> None:
+        assert "FROM checks" in _INFO_QUERY.text
+        assert "check_definitions" not in _INFO_QUERY.text
 
-    def test_okr_trend_query_reads_evals_not_eval_definitions(self) -> None:
-        assert "SELECT id FROM evals" in _TREND_QUERY.text
-        assert "eval_definitions" not in _TREND_QUERY.text
+    def test_okr_trend_query_reads_checks_not_check_definitions(self) -> None:
+        assert "SELECT id FROM checks" in _TREND_QUERY.text
+        assert "check_definitions" not in _TREND_QUERY.text
 
 
 # --------------------------------------------------------------------------- #
@@ -378,7 +378,7 @@ class TestBucketTimeseries:
         since = datetime.now(UTC) - timedelta(days=2)
         day_mid = (since + timedelta(days=1)).date()
         rows = [_ts_row(bucket=day_mid, passed=9, total=10, run_count=3)]
-        buckets = bucket_eval_timeseries(rows, since=since)
+        buckets = bucket_check_timeseries(rows, since=since)
         assert len(buckets) >= 3  # zero-filled to today
         # the populated day carries its pass-rate.
         populated = [b for b in buckets if b["total"] > 0]
@@ -395,7 +395,7 @@ class TestBucketTimeseries:
             {"date": "2026-01-02", "passed": 0, "total": 0, "pass_rate": None, "run_count": 0},
             {"date": "2026-01-03", "passed": 1, "total": 5, "pass_rate": 0.2, "run_count": 1},
         ]
-        summary = summarise_eval_timeseries(buckets)
+        summary = summarise_check_timeseries(buckets)
         assert summary["passed"] == 5
         assert summary["total"] == 10
         assert summary["pass_rate"] == pytest.approx(0.5)
@@ -403,10 +403,10 @@ class TestBucketTimeseries:
 
 
 # --------------------------------------------------------------------------- #
-# API — /api/v1/evals/leaderboard                                             #
+# API — /api/v1/checks/leaderboard                                             #
 # --------------------------------------------------------------------------- #
 class TestLeaderboardEndpoint:
-    URL = "/api/v1/evals/leaderboard"
+    URL = "/api/v1/checks/leaderboard"
 
     def _client(self, mock_session: AsyncMock, *, org_role: str = "admin") -> TestClient:
         async def override_session() -> AsyncGenerator[AsyncMock, None]:
@@ -429,8 +429,8 @@ class TestLeaderboardEndpoint:
     def test_leaderboard_returns_ranked_entries(self) -> None:
         session = _make_mock_session()
         rows = [
-            _lb_row(key=_PIPELINE_1, label="Pip A", eval_type="regex", passed=10, total=10, run_count=2),
-            _lb_row(key=_PIPELINE_2, label="Pip B", eval_type="regex", passed=5, total=10, run_count=1),
+            _lb_row(key=_PIPELINE_1, label="Pip A", check_type="regex", passed=10, total=10, run_count=2),
+            _lb_row(key=_PIPELINE_2, label="Pip B", check_type="regex", passed=5, total=10, run_count=1),
         ]
         _install_execute(session, leaderboard_rows=rows)
         client = self._client(session)
@@ -459,10 +459,10 @@ class TestLeaderboardEndpoint:
 
 
 # --------------------------------------------------------------------------- #
-# API — /api/v1/evals/{eval_id}/timeseries                                    #
+# API — /api/v1/checks/{check_id}/timeseries                                    #
 # --------------------------------------------------------------------------- #
 class TestTimeseriesEndpoint:
-    URL = "/api/v1/evals/{}/timeseries"
+    URL = "/api/v1/checks/{}/timeseries"
 
     def _client(self, mock_session: AsyncMock) -> TestClient:
         async def override_session() -> AsyncGenerator[AsyncMock, None]:
@@ -491,23 +491,23 @@ class TestTimeseriesEndpoint:
             session,
             ts_rows=ts_rows,
             pipeline_rows=pipeline_rows,
-            eval_def=SimpleNamespace(name="accuracy", id=_EVAL_1),
+            check_def=SimpleNamespace(name="accuracy", id=_CHECK_1),
         )
         client = self._client(session)
-        resp = client.get(self.URL.format(_EVAL_1))
+        resp = client.get(self.URL.format(_CHECK_1))
         assert resp.status_code == 200
         data = resp.json()
-        assert data["eval_id"] == str(_EVAL_1)
-        assert data["eval_name"] == "accuracy"
+        assert data["check_id"] == str(_CHECK_1)
+        assert data["check_name"] == "accuracy"
         assert data["buckets"][-1]["total"] == 8
         assert data["buckets"][-1]["pass_rate"] == pytest.approx(5 / 8)
         assert data["summary"]["passed"] == 5
         assert data["summary"]["total"] == 8
         assert data["pipelines"] == [{"pipeline_id": str(_PIPELINE_1), "pipeline_name": "Data Pipeline"}]
 
-    def test_timeseries_404_when_eval_not_found(self) -> None:
+    def test_timeseries_404_when_check_not_found(self) -> None:
         session = _make_mock_session()
-        _install_execute(session, eval_def=None)
+        _install_execute(session, check_def=None)
         client = self._client(session)
-        resp = client.get(self.URL.format(_EVAL_2))
+        resp = client.get(self.URL.format(_CHECK_2))
         assert resp.status_code == 404

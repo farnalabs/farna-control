@@ -302,7 +302,7 @@ def test_no_data_test_id_typo_in_frontend():
     is silently invisible to the product map and to the e2e suite — the guard
     that is supposed to catch an unregistered testid never sees it. Fail closed
     on the typo so a shipped control cannot regress into the blind spot (the
-    2026-10-05 walk normalised the ``EvalEditorView`` policy-gate surface and
+    2026-10-05 walk normalised the ``CheckEditorView`` policy-gate surface and
     three ``PageHeader`` titles back to ``data-testid``).
     """
     src = REPO_ROOT / "frontend" / "src"
@@ -777,18 +777,18 @@ OWNED_PAGES = {
         "frontend/src/components/pipelines/FolderListError.vue",
     ),
     "/analytics": "frontend/src/views/AnalyticsView.vue",
-    "/evals": (
-        "frontend/src/views/EvalsListView.vue",
+    "/checks": (
+        "frontend/src/views/ChecksListView.vue",
         "frontend/src/components/FeatureGate.vue",
         "frontend/src/components/LockIcon.vue",
     ),
-    "/evals/editor": (
-        "frontend/src/views/EvalEditorView.vue",
+    "/checks/editor": (
+        "frontend/src/views/CheckEditorView.vue",
         "frontend/src/components/FeatureGate.vue",
         "frontend/src/components/LockIcon.vue",
     ),
-    "/evals/proposals": (
-        "frontend/src/views/EvalProposalsQueueView.vue",
+    "/checks/proposals": (
+        "frontend/src/views/CheckProposalsQueueView.vue",
         "frontend/src/components/FeatureGate.vue",
         "frontend/src/components/LockIcon.vue",
     ),

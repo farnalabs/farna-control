@@ -40,8 +40,8 @@ from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
 from farna.core.exceptions import PipelineNotRunnableError
 from farna.db.crud.run import _enforce_pipeline_state_gate, _pipeline_not_runnable_state, create_run
 from farna.db.models.base import Base
+from farna.db.models.check import Check
 from farna.db.models.environment_profile import EnvironmentProfile
-from farna.db.models.eval import Eval
 from farna.db.models.journey import Journey
 from farna.db.models.observation_capture import ObservationCapture
 from farna.db.models.organisation import Organisation
@@ -70,7 +70,7 @@ _TABLES: list[Table] = cast(
         EnvironmentProfile.__table__,
         Journey.__table__,
         VariantGroup.__table__,
-        Eval.__table__,
+        Check.__table__,
         SystemConfig.__table__,
         ObservationCapture.__table__,
         RunBindingSnapshot.__table__,

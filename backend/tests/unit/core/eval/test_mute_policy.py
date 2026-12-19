@@ -1,10 +1,10 @@
-"""Unit tests for eval/guardrail mute policy (FAR-2028)."""
+"""Unit tests for check/guardrail mute policy (FAR-2028)."""
 
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-from farna.core.eval.mute_policy import (
+from farna.core.checks.mute_policy import (
     DEFAULT_MUTE_WINDOW_DAYS,
     evaluate_mute_policy_for_definition,
     get_definitions_near_mute_threshold,
@@ -21,32 +21,32 @@ class TestEvaluateMutePolicyForDefinition:
         """Test evaluation uses default window when not specified."""
         mock_session = AsyncMock()
 
-        with patch("farna.core.eval.mute_policy.evaluate_mute_policy") as mock_eval:
-            mock_eval.return_value = {
+        with patch("farna.core.checks.mute_policy.evaluate_mute_policy") as mock_check:
+            mock_check.return_value = {
                 "should_mute": False,
                 "acceptance_rate": 0.5,
                 "total_outcomes": 10,
             }
 
-            await evaluate_mute_policy_for_definition(mock_session, "eval-123", "org-123")
+            await evaluate_mute_policy_for_definition(mock_session, "check-123", "org-123")
 
-            mock_eval.assert_called_once_with(mock_session, "eval-123", "org-123", DEFAULT_MUTE_WINDOW_DAYS)
+            mock_check.assert_called_once_with(mock_session, "check-123", "org-123", DEFAULT_MUTE_WINDOW_DAYS)
 
     @pytest.mark.asyncio
     async def test_evaluate_with_custom_window(self):
         """Test evaluation with custom window."""
         mock_session = AsyncMock()
 
-        with patch("farna.core.eval.mute_policy.evaluate_mute_policy") as mock_eval:
-            mock_eval.return_value = {
+        with patch("farna.core.checks.mute_policy.evaluate_mute_policy") as mock_check:
+            mock_check.return_value = {
                 "should_mute": False,
                 "acceptance_rate": 0.5,
                 "total_outcomes": 10,
             }
 
-            await evaluate_mute_policy_for_definition(mock_session, "eval-123", "org-123", window_days=7)
+            await evaluate_mute_policy_for_definition(mock_session, "check-123", "org-123", window_days=7)
 
-            mock_eval.assert_called_once_with(mock_session, "eval-123", "org-123", 7)
+            mock_check.assert_called_once_with(mock_session, "check-123", "org-123", 7)
 
 
 class TestGetMutedDefinitions:
@@ -56,12 +56,12 @@ class TestGetMutedDefinitions:
     async def test_get_muted_definitions(self):
         """Test getting all muted definitions."""
         mock_session = AsyncMock()
-        mock_eval1 = MagicMock()
-        mock_eval1.is_muted = True
-        mock_eval1.deleted_at = None
+        mock_check1 = MagicMock()
+        mock_check1.is_muted = True
+        mock_check1.deleted_at = None
 
         mock_result = MagicMock()
-        mock_result.scalars.return_value.all.return_value = [mock_eval1]
+        mock_result.scalars.return_value.all.return_value = [mock_check1]
         mock_session.execute.return_value = mock_result
 
         result = await get_muted_definitions(mock_session, "org-123")
@@ -89,21 +89,21 @@ class TestGetDefinitionsNearMuteThreshold:
     async def test_get_near_threshold(self):
         """Test getting definitions near mute threshold."""
         mock_session = AsyncMock()
-        mock_eval = MagicMock()
-        mock_eval.id = "eval-123"
-        mock_eval.name = "Test Eval"
-        mock_eval.eval_type = "guardrail"
-        mock_eval.is_muted = False
-        mock_eval.deleted_at = None
-        mock_eval.mute_threshold = 0.5
-        mock_eval.mute_min_outcomes = 10
+        mock_check = MagicMock()
+        mock_check.id = "check-123"
+        mock_check.name = "Test Check"
+        mock_check.check_type = "guardrail"
+        mock_check.is_muted = False
+        mock_check.deleted_at = None
+        mock_check.mute_threshold = 0.5
+        mock_check.mute_min_outcomes = 10
 
         mock_result = MagicMock()
-        mock_result.scalars.return_value.all.return_value = [mock_eval]
+        mock_result.scalars.return_value.all.return_value = [mock_check]
         mock_session.execute.return_value = mock_result
 
-        with patch("farna.core.eval.mute_policy.evaluate_mute_policy") as mock_eval_policy:
-            mock_eval_policy.return_value = {
+        with patch("farna.core.checks.mute_policy.evaluate_mute_policy") as mock_check_policy:
+            mock_check_policy.return_value = {
                 "should_mute": False,
                 "acceptance_rate": 0.47,
                 "total_outcomes": 15,
@@ -114,7 +114,7 @@ class TestGetDefinitionsNearMuteThreshold:
             result = await get_definitions_near_mute_threshold(mock_session, "org-123", margin=0.1)
 
         assert len(result) == 1
-        assert result[0]["eval_id"] == "eval-123"
+        assert result[0]["check_id"] == "check-123"
         assert result[0]["acceptance_rate"] == pytest.approx(0.47)
         assert result[0]["threshold"] == 0.5
         assert result[0]["distance_from_threshold"] == pytest.approx(0.03)
@@ -123,21 +123,21 @@ class TestGetDefinitionsNearMuteThreshold:
     async def test_get_near_threshold_excludes_far(self):
         """Test that definitions far from threshold are excluded."""
         mock_session = AsyncMock()
-        mock_eval = MagicMock()
-        mock_eval.id = "eval-123"
-        mock_eval.name = "Test Eval"
-        mock_eval.eval_type = "guardrail"
-        mock_eval.is_muted = False
-        mock_eval.deleted_at = None
-        mock_eval.mute_threshold = 0.5
-        mock_eval.mute_min_outcomes = 10
+        mock_check = MagicMock()
+        mock_check.id = "check-123"
+        mock_check.name = "Test Check"
+        mock_check.check_type = "guardrail"
+        mock_check.is_muted = False
+        mock_check.deleted_at = None
+        mock_check.mute_threshold = 0.5
+        mock_check.mute_min_outcomes = 10
 
         mock_result = MagicMock()
-        mock_result.scalars.return_value.all.return_value = [mock_eval]
+        mock_result.scalars.return_value.all.return_value = [mock_check]
         mock_session.execute.return_value = mock_result
 
-        with patch("farna.core.eval.mute_policy.evaluate_mute_policy") as mock_eval_policy:
-            mock_eval_policy.return_value = {
+        with patch("farna.core.checks.mute_policy.evaluate_mute_policy") as mock_check_policy:
+            mock_check_policy.return_value = {
                 "should_mute": False,
                 "acceptance_rate": 0.9,
                 "total_outcomes": 15,
@@ -154,10 +154,10 @@ class TestGetDefinitionsNearMuteThreshold:
     async def test_get_near_threshold_excludes_no_policy(self):
         """Test that definitions without mute policy are excluded."""
         mock_session = AsyncMock()
-        mock_eval = MagicMock()
-        mock_eval.id = "eval-123"
-        mock_eval.mute_threshold = None
-        mock_eval.mute_min_outcomes = None
+        mock_check = MagicMock()
+        mock_check.id = "check-123"
+        mock_check.mute_threshold = None
+        mock_check.mute_min_outcomes = None
 
         mock_result = MagicMock()
         mock_result.scalars.return_value.all.return_value = []  # Query filters out None thresholds
@@ -190,8 +190,8 @@ class TestRecordMuteAuditEvent:
 
             mock_append.assert_called_once()
             call_args = mock_append.call_args
-            assert call_args.kwargs["event_type"] == "eval_definition_muted"
-            assert call_args.kwargs["resource_type"] == "eval_definition"
+            assert call_args.kwargs["event_type"] == "check_definition_muted"
+            assert call_args.kwargs["resource_type"] == "check_definition"
             assert str(call_args.kwargs["resource_id"]) == "550e8400-e29b-41d4-a716-446655440000"
             assert str(call_args.kwargs["org_id"]) == "550e8400-e29b-41d4-a716-446655440001"
             assert str(call_args.kwargs["actor_user_id"]) == "550e8400-e29b-41d4-a716-446655440002"
@@ -220,7 +220,7 @@ class TestRecordMuteAuditEvent:
             )
 
             call_args = mock_append.call_args
-            assert call_args.kwargs["event_type"] == "eval_definition_unmuted"
+            assert call_args.kwargs["event_type"] == "check_definition_unmuted"
             assert call_args.kwargs["payload_json"]["action"] == "unmuted"
             assert call_args.kwargs["payload_json"]["actor_source"] == "user"
 
@@ -228,20 +228,20 @@ class TestRecordMuteAuditEvent:
     async def test_get_near_threshold_skips_zero_outcomes(self):
         """A definition with no resolved outcomes is never "near" the threshold."""
         mock_session = AsyncMock()
-        mock_eval = MagicMock()
-        mock_eval.id = "eval-123"
-        mock_eval.name = "Test Eval"
-        mock_eval.eval_type = "guardrail"
-        mock_eval.is_muted = False
-        mock_eval.mute_threshold = 0.5
-        mock_eval.mute_min_outcomes = 10
+        mock_check = MagicMock()
+        mock_check.id = "check-123"
+        mock_check.name = "Test Check"
+        mock_check.check_type = "guardrail"
+        mock_check.is_muted = False
+        mock_check.mute_threshold = 0.5
+        mock_check.mute_min_outcomes = 10
 
         mock_result = MagicMock()
-        mock_result.scalars.return_value.all.return_value = [mock_eval]
+        mock_result.scalars.return_value.all.return_value = [mock_check]
         mock_session.execute.return_value = mock_result
 
-        with patch("farna.core.eval.mute_policy.evaluate_mute_policy") as mock_eval_policy:
-            mock_eval_policy.return_value = {
+        with patch("farna.core.checks.mute_policy.evaluate_mute_policy") as mock_check_policy:
+            mock_check_policy.return_value = {
                 "should_mute": False,
                 "acceptance_rate": 0.5,
                 "total_outcomes": 0,

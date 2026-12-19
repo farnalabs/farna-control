@@ -55,10 +55,10 @@ from farna.db.crud.run_node_outputs import read_run_node_outputs_raw, replace_ru
 from farna.db.models.account import Account
 from farna.db.models.agent import Agent
 from farna.db.models.base import Base
+from farna.db.models.check import Check
+from farna.db.models.check_result import CheckResult
 from farna.db.models.connector_instance import ConnectorInstance
 from farna.db.models.environment_profile import EnvironmentProfile
-from farna.db.models.eval import Eval
-from farna.db.models.eval_result import EvalResult
 from farna.db.models.evidence import Evidence
 from farna.db.models.feedback_record import FeedbackRecord
 from farna.db.models.hitl_claim import HitlClaim
@@ -89,7 +89,7 @@ from farna.db.models.trigger import Trigger
 from farna.db.models.trigger_event import TriggerEvent
 from farna.db.models.variant_group import VariantGroup
 from farna.db.rls import set_rls_org
-from farna.db.seed_demo import _demo_eval_result_cutoff, seed_demo, seed_demo_runtime
+from farna.db.seed_demo import _demo_check_result_cutoff, seed_demo, seed_demo_runtime
 from farna.db.soft_delete import include_soft_deleted
 from farna.settings import Settings
 
@@ -119,8 +119,8 @@ _SEED_TABLES = {
     "trigger_events",
     "triggers",
     "run_daily_facts",
-    "evals",
-    "eval_results",
+    "checks",
+    "check_results",
     # System Maps demo seeding
     "system_maps",
     "system_map_revisions",
@@ -266,8 +266,8 @@ async def test_seed_creates_demo_entities(session: AsyncSession, monkeypatch: py
     # Demo showcase: three team-owned breakdown rows and memberships.
     assert await _count(session, Team) == 3
     assert await _count(session, TeamMembership) == 3
-    assert await _count(session, Eval) == 2
-    assert await _count(session, EvalResult) == 5
+    assert await _count(session, Check) == 2
+    assert await _count(session, CheckResult) == 5
     # FAR-977: 2 agents; FAR-1248: + Implementer, PR Risk Scorer, PR Opener,
     # Docs Maintainer (every seeded agent node binds an agent).
     assert await _count(session, Agent) == 6
@@ -460,58 +460,58 @@ async def test_seed_demo_runner_profile_is_idempotent(session: AsyncSession, mon
     assert await _count(session, EnvironmentProfile) == 1
 
 
-def test_demo_eval_result_cutoff_matches_dashboard_rolling_window() -> None:
+def test_demo_check_result_cutoff_matches_dashboard_rolling_window() -> None:
     now = datetime(2026, 11, 6, 15, 30, tzinfo=UTC)
 
-    assert _demo_eval_result_cutoff(now) == now - timedelta(days=3)
+    assert _demo_check_result_cutoff(now) == now - timedelta(days=3)
     midnight_cutoff = now.replace(hour=0, minute=0, second=0, microsecond=0) - timedelta(days=3)
-    assert _demo_eval_result_cutoff(now) > midnight_cutoff
+    assert _demo_check_result_cutoff(now) > midnight_cutoff
 
 
-async def test_seed_demo_eval_results_anchor_to_most_recent_runs(session: AsyncSession, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Synthetic eval results must land on each pipeline's most-recent runs.
+async def test_seed_demo_check_results_anchor_to_most_recent_runs(session: AsyncSession, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Synthetic check results must land on each pipeline's most-recent runs.
 
-    The dashboard eval rate is a rolling window on ``evaluated_at``, so results
+    The dashboard check rate is a rolling window on ``evaluated_at``, so results
     anchored to the oldest runs age out of the cards immediately.  Pinning the
-    exact run-number sets below fails if ``_seed_demo_evals`` reverts to an
-    ascending slice — the ``EvalResult == 11`` count alone stays invariant under
+    exact run-number sets below fails if ``_seed_demo_checks`` reverts to an
+    ascending slice — the ``CheckResult == 11`` count alone stays invariant under
     that regression.
     """
     await _run_seed(session, monkeypatch, _demo_settings())
 
-    async def eval_run_numbers(eval_name: str) -> set[int]:
-        result = await session.execute(select(Run.run_number).join(EvalResult, EvalResult.run_id == Run.id).join(Eval, Eval.id == EvalResult.eval_id).where(Eval.name == eval_name))
+    async def check_run_numbers(check_name: str) -> set[int]:
+        result = await session.execute(select(Run.run_number).join(CheckResult, CheckResult.run_id == Run.id).join(Check, Check.id == CheckResult.check_id).where(Check.name == check_name))
         return set(result.scalars())
 
     # Results are selected by the current three-day fixture window, not by run
     # number: PR Review has the day-1 samples, while governance has today's two
     # samples plus the day-2 run waiting at its review gate. Older historical runs stay available as run history but do not
-    # make the dashboard's rolling eval card appear current.
-    assert await eval_run_numbers("Review completeness") == {3, 4}
-    assert await eval_run_numbers("PR risk quality") == {1, 2, 6}
+    # make the dashboard's rolling check card appear current.
+    assert await check_run_numbers("Review completeness") == {3, 4}
+    assert await check_run_numbers("PR risk quality") == {1, 2, 6}
 
 
-async def test_seed_converges_demo_eval_results_to_current_fixture_time(session: AsyncSession, monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_seed_converges_demo_check_results_to_current_fixture_time(session: AsyncSession, monkeypatch: pytest.MonkeyPatch) -> None:
     """Refreshing an existing demo result keeps it inside the live rolling window."""
     await _run_seed(session, monkeypatch, _demo_settings())
-    result = (await session.execute(select(EvalResult).order_by(EvalResult.id))).scalars().first()
+    result = (await session.execute(select(CheckResult).order_by(CheckResult.id))).scalars().first()
     assert result is not None
     result.evaluated_at = _DEMO_FIXTURE_NOW - timedelta(days=30)
     await session.commit()
 
     await _run_seed(session, monkeypatch, _demo_settings())
 
-    refreshed = (await session.execute(select(EvalResult).where(EvalResult.id == result.id))).scalar_one()
+    refreshed = (await session.execute(select(CheckResult).where(CheckResult.id == result.id))).scalar_one()
     run = (await session.execute(select(Run).where(Run.id == refreshed.run_id))).scalar_one()
     expected = run.completed_at or run.started_at
     assert expected is not None
     assert refreshed.evaluated_at == expected
 
 
-async def test_seed_preserves_non_demo_eval_result_provenance(session: AsyncSession, monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_seed_preserves_non_demo_check_result_provenance(session: AsyncSession, monkeypatch: pytest.MonkeyPatch) -> None:
     """Refreshing a non-seed result must not rewrite its timestamp or provenance."""
     await _run_seed(session, monkeypatch, _demo_settings())
-    result = (await session.execute(select(EvalResult).order_by(EvalResult.id))).scalars().first()
+    result = (await session.execute(select(CheckResult).order_by(CheckResult.id))).scalars().first()
     assert result is not None
     original_time = _DEMO_FIXTURE_NOW - timedelta(days=30)
     result.evaluated_at = original_time
@@ -520,7 +520,7 @@ async def test_seed_preserves_non_demo_eval_result_provenance(session: AsyncSess
 
     await _run_seed(session, monkeypatch, _demo_settings())
 
-    preserved = (await session.execute(select(EvalResult).where(EvalResult.id == result.id))).scalar_one()
+    preserved = (await session.execute(select(CheckResult).where(CheckResult.id == result.id))).scalar_one()
     assert preserved.evaluated_at == original_time
     assert preserved.judge_result_json == {"source": "provider", "sample": False}
 
@@ -1158,8 +1158,8 @@ async def test_seed_handles_multiple_soft_deleted_demo_slug_orgs(session: AsyncS
         pytest.param(Trigger, Trigger, id="trigger"),
         pytest.param(Team, Team, id="team"),
         pytest.param(TeamMembership, TeamMembership, id="team-membership"),
-        pytest.param(Eval, Eval, id="eval"),
-        pytest.param(EvalResult, EvalResult, id="eval-result"),
+        pytest.param(Check, Check, id="check"),
+        pytest.param(CheckResult, CheckResult, id="check-result"),
         pytest.param(ModelBackend, ModelBackend, id="model-backend"),
         pytest.param(ConnectorInstance, ConnectorInstance, id="connector-instance"),
         pytest.param(Notification, Notification, id="notification"),
@@ -1253,8 +1253,8 @@ async def test_readonly_surface_fixture_adoption_runs_for_its_side_effect(
         pytest.param(Run, id="run"),
         pytest.param(Agent, id="agent"),
         pytest.param(Team, id="team"),
-        pytest.param(Eval, id="eval"),
-        pytest.param(EvalResult, id="eval-result"),
+        pytest.param(Check, id="check"),
+        pytest.param(CheckResult, id="check-result"),
         pytest.param(ModelBackend, id="model-backend"),
         pytest.param(ConnectorInstance, id="connector-instance"),
         pytest.param(Notification, id="notification"),
@@ -2619,15 +2619,15 @@ async def test_reseed_corrects_awaiting_run_seeded_on_a_gateless_pipeline(sessio
     claim_id = claim.id
     review_id = claim.review_id
     assert claim.pipeline_id == run.pipeline_id
-    legacy_result = (await session.execute(select(EvalResult).where(EvalResult.run_id == run_id))).scalar_one()
+    legacy_result = (await session.execute(select(CheckResult).where(CheckResult.run_id == run_id))).scalar_one()
     legacy_result_id = legacy_result.id
-    # A result the seed did not write, on the same eval and run, must survive.
-    foreign_result = EvalResult(
+    # A result the seed did not write, on the same check and run, must survive.
+    foreign_result = CheckResult(
         organisation_id=legacy_result.organisation_id,
-        eval_id=legacy_result.eval_id,
+        check_id=legacy_result.check_id,
         run_id=run_id,
         node_id=None,
-        eval_definition_version=legacy_result.eval_definition_version,
+        check_definition_version=legacy_result.check_definition_version,
         passed=True,
         outcome="pass",
         score=1.0,
@@ -2664,10 +2664,10 @@ async def test_reseed_corrects_awaiting_run_seeded_on_a_gateless_pipeline(sessio
     assert set(blobs.outputs or {}) <= node_ids
     assert set(corrected.node_token_usage or {}) <= node_ids
 
-    # The old eval's synthetic result is gone; the only cross-pipeline row left is the one the seed did not write.
-    mismatch_query = select(EvalResult.id).join(Eval, Eval.id == EvalResult.eval_id).where(EvalResult.run_id == run_id, Eval.pipeline_id != governance.id)
+    # The old check's synthetic result is gone; the only cross-pipeline row left is the one the seed did not write.
+    mismatch_query = select(CheckResult.id).join(Check, Check.id == CheckResult.check_id).where(CheckResult.run_id == run_id, Check.pipeline_id != governance.id)
     assert list((await session.execute(mismatch_query)).scalars()) == [foreign_result_id]
-    all_results_query = select(EvalResult.id).where(EvalResult.run_id == run_id)
+    all_results_query = select(CheckResult.id).where(CheckResult.run_id == run_id)
     remaining_ids = set((await session.execute(all_results_query)).scalars())
     assert legacy_result_id not in remaining_ids
 
@@ -2677,7 +2677,7 @@ async def test_reseed_corrects_awaiting_run_seeded_on_a_gateless_pipeline(sessio
         await _run_seed(session, monkeypatch, _demo_settings())
     messages = {record.getMessage() for record in caplog.records}
     assert "demo_seed.hitl_claim_pipeline_converged" not in messages
-    assert "demo_seed.eval_result_retired" not in messages
+    assert "demo_seed.check_result_retired" not in messages
     assert set((await session.execute(all_results_query)).scalars()) == remaining_ids
 
 

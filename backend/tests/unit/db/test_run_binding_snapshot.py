@@ -27,8 +27,8 @@ from farna.db.models.account import Account
 from farna.db.models.agent import Agent
 from farna.db.models.agent_runner_binding import AgentRunnerBinding
 from farna.db.models.base import Base
+from farna.db.models.check import Check
 from farna.db.models.environment_profile import EnvironmentProfile
-from farna.db.models.eval import Eval
 from farna.db.models.journey import Journey
 from farna.db.models.model_backend import ModelBackend
 from farna.db.models.observation_capture import ObservationCapture
@@ -71,7 +71,7 @@ _TABLES: list[Table] = cast(
         ModelBackend.__table__,
         Run.__table__,
         Journey.__table__,
-        Eval.__table__,
+        Check.__table__,
         SystemConfig.__table__,
         ObservationCapture.__table__,
         RunBindingSnapshot.__table__,
@@ -362,12 +362,12 @@ async def test_mint_freezes_model_judge_eval_backend(session: AsyncSession) -> N
     await _seed(session)
     judge_id = await _seed_extra_backend(session, model_id="judge-model", provider="openai")
     session.add(
-        Eval(
+        Check(
             id=uuid.uuid4(),
             organisation_id=_ORG,
             pipeline_id=_PIPELINE,
             account_id=_ACCOUNT,
-            eval_type="model_judge",
+            check_type="model_judge",
             name="judge",
             config_json={"backing": {"kind": "model_backend", "model_backend_id": str(judge_id)}},
         )

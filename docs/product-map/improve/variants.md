@@ -10,7 +10,7 @@ bdd:
   - backend/tests/bdd/steps/test_variant_groups.py
 depends-on:
   - feat-runs
-  - feat-evals
+  - feat-checks
 status: partial
 ---
 
@@ -116,7 +116,7 @@ batch-compare view directly; it is a community-tier page with no feature flag
       (`VariantGroupBuilder.vue`, `VariantCompareView.vue`,
       `locales/en-US.js`, `VariantGroupBuilder.spec.ts`,
       `VariantCompareView.spec.ts`)
-      <!-- behaviour: variants-13 | tests: backend/tests/unit/db/crud/test_variant_group.py::test_injects_degraded_evals_flag_into_each_run, frontend/src/__tests__/VariantGroupBuilder.spec.ts::sends degraded_evals false unless the operator enables it, frontend/src/__tests__/VariantGroupBuilder.spec.ts::sends degraded_evals true when the operator enables the control, frontend/src/__tests__/VariantGroupBuilder.spec.ts::describes the degraded evals flag truthfully and links the help text -->
+      <!-- behaviour: variants-13 | tests: backend/tests/unit/db/crud/test_variant_group.py::test_injects_degraded_checks_flag_into_each_run, frontend/src/__tests__/VariantGroupBuilder.spec.ts::sends degraded_checks false unless the operator enables it, frontend/src/__tests__/VariantGroupBuilder.spec.ts::sends degraded_checks true when the operator enables the control, frontend/src/__tests__/VariantGroupBuilder.spec.ts::describes the degraded checks flag truthfully and links the help text -->
 
 ## Known Gaps
 

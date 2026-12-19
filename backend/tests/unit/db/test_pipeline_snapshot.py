@@ -172,7 +172,7 @@ async def test_live_graph_becomes_executable_snapshot_with_dependency_pins() -> 
     guardrail_row.pipeline_id = pipeline_id
     guardrail_row.node_id = None
     guardrail_row.name = "no-secrets"
-    guardrail_row.eval_type = "guardrail"
+    guardrail_row.check_type = "guardrail"
     guardrail_row.config_json = {
         "action": "block",
         "type": "regex",
@@ -257,7 +257,7 @@ async def test_live_graph_becomes_executable_snapshot_with_dependency_pins() -> 
             "pipeline_id": str(pipeline_id),
             "node_id": None,
             "name": "no-secrets",
-            "eval_type": "guardrail",
+            "check_type": "guardrail",
             "config_json": guardrail_row.config_json,
             "failure_behaviour": "warn",
             "pass_threshold": None,
@@ -1150,7 +1150,7 @@ async def test_programming_error_after_the_version_read_propagates() -> None:
         _scalars_result([edge]),
         _allocation_lock_result(),  # FAR-1625 allocation row lock (result ignored)
         _scalar_result(0),  # the version read completes ...
-        ProgrammingError("SELECT evals", {}, Exception("relation does not exist")),  # ... then a later read fails
+        ProgrammingError("SELECT checks", {}, Exception("relation does not exist")),  # ... then a later read fails
     ]
 
     with _bind_lock_connection(session, _lock_attempt_result(True)), pytest.raises(ProgrammingError):

@@ -567,7 +567,7 @@ async def test_paused_run_conformance_uses_frozen_snapshot_after_live_profile_ch
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Live environment-profile changes after mint do not alter conformance decisions."""
-    from farna.core.eval_engine import EvalDefinition, EvalType
+    from farna.core.check_engine import CheckDefinition, CheckType
     from farna.core.guardrails.conformance import check_node_start
 
     org_id, account_id = await _seed_org_account(db_engine)
@@ -597,13 +597,13 @@ async def test_paused_run_conformance_uses_frozen_snapshot_after_live_profile_ch
         provider_type="e2b",
     )
 
-    def _guardrail(name: str, capabilities: list[str]) -> EvalDefinition:
-        return EvalDefinition(
+    def _guardrail(name: str, capabilities: list[str]) -> CheckDefinition:
+        return CheckDefinition(
             id=uuid.uuid4(),
             org_id=org_id,
             pipeline_id=pipeline_id,
             name=name,
-            eval_type=EvalType.GUARDRAIL,
+            check_type=CheckType.GUARDRAIL,
             config={"action": "block", "interception_point": "input", "required_capabilities": capabilities},
             failure_behaviour="block",
         )

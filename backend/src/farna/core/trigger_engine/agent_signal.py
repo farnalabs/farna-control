@@ -99,7 +99,7 @@ def _resolve_child_node_output(
     # Legacy format: use split_node_output to extract pure return
     pure_return, _telemetry = split_node_output(node_output, resolved_type, None)
     if pure_return is None:
-        # Mirror ``_resolve_post_node_eval_target``: a splittable type with no
+        # Mirror ``_resolve_post_node_check_target``: a splittable type with no
         # contract output is surfaced, never passed through silently.
         _log.debug(
             "agent_signal.missing_contract_output",
@@ -239,7 +239,7 @@ async def _process_trigger(
         ]
 
     # FAR-213 dependent-trigger suppression: a guardrail-blocked source run
-    # (terminal ``eval_failed`` / ``eval_blocked``) must NEVER fire this
+    # (terminal ``check_failed`` / ``check_blocked``) must NEVER fire this
     # dependent trigger — its external side effects are being compensated,
     # not published. Checked at fire time (defense-in-depth: the executor
     # only reaches this call for completing runs, but the guard is the

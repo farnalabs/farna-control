@@ -24,7 +24,7 @@ export const defaultEdgeForm = {
   human_only: true,
   condition_type: 'none',
   condition: '',
-  eval_name: '',
-  eval_threshold: 0.8,
-  eval_operator: 'lt',
+  check_name: '',
+  check_threshold: 0.8,
+  check_operator: 'lt',
 }
