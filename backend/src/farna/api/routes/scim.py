@@ -56,6 +56,7 @@ from farna.api.scim.patch import (
     apply_user_patch_operations,
 )
 from farna.api.scim.validation import (
+    find_attribute_value,
     validate_patch_schemas,
     validate_resource_request,
 )
@@ -1045,7 +1046,7 @@ async def create_user(
 ) -> dict[str, object]:
     payload = req.model_dump()
     validate_resource_request(USER_SCHEMA, payload)
-    user_name = str(payload["userName"])
+    user_name = str(find_attribute_value(payload, "userName"))
     try:
         async with session.begin():
             await set_rls_org(session, principal.organisation_id)
@@ -1176,7 +1177,7 @@ async def replace_user(
 ) -> dict[str, object]:
     payload = req.model_dump()
     validate_resource_request(USER_SCHEMA, payload)
-    user_name = str(payload["userName"])
+    user_name = str(find_attribute_value(payload, "userName"))
     active: bool | None = None
     try:
         async with session.begin():
@@ -1704,7 +1705,7 @@ async def create_group(
 ) -> dict[str, object]:
     payload = req.model_dump()
     validate_resource_request(GROUP_SCHEMA, payload)
-    display_name = str(payload["displayName"])
+    display_name = str(find_attribute_value(payload, "displayName"))
     try:
         async with session.begin():
             await set_rls_org(session, principal.organisation_id)
@@ -1824,7 +1825,7 @@ async def replace_group(
 ) -> dict[str, object]:
     payload = req.model_dump()
     validate_resource_request(GROUP_SCHEMA, payload)
-    display_name = str(payload["displayName"])
+    display_name = str(find_attribute_value(payload, "displayName"))
     try:
         async with session.begin():
             await set_rls_org(session, principal.organisation_id)

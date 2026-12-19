@@ -316,15 +316,28 @@ class TestInputValidation:
             pytest.param("meta", {"resourceType": "User"}, id="meta"),
         ],
     )
-    def test_create_user_read_only_attribute_returns_400_mutability(
+    def test_create_user_read_only_attribute_is_ignored(
         self,
         client: TestClient,
         attribute: str,
         value: object,
     ) -> None:
         body = {**USER_CREATE_BODY, attribute: value}
-        resp = client.post("/scim/v2/Users", json=body, headers=AUTH_HEADERS)
-        assert_scim_error(resp, 400, scim_type="mutability")
+        resp = self._create_user(client, body)
+        assert resp.status_code == 201
+
+    def test_create_user_case_insensitive_username_is_accepted(self, client: TestClient) -> None:
+        body = {key: value for key, value in USER_CREATE_BODY.items() if key != "userName"}
+        body["USERNAME"] = "jane@example.com"
+        with (
+            patch("farna.api.routes.scim.get_account_by_email", new_callable=AsyncMock, return_value=None),
+            patch("farna.api.routes.scim.set_rls_org"),
+            patch("farna.api.routes.scim.scim_create_user", new_callable=AsyncMock, return_value=_MOCK_USER) as create,
+            patch("farna.api.routes.scim.scim_user_active", new_callable=AsyncMock, return_value=True),
+        ):
+            resp = client.post("/scim/v2/Users", json=body, headers=AUTH_HEADERS)
+        assert resp.status_code == 201
+        assert create.await_args.kwargs["email"] == "jane@example.com"
 
     def test_create_user_unknown_or_unimplemented_attribute_is_ignored(self, client: TestClient) -> None:
         body = {**USER_CREATE_BODY, "nickName": "janie", "unknownAttribute": "value"}
@@ -351,13 +364,26 @@ class TestInputValidation:
         resp = client.post("/scim/v2/Groups", json=body, headers=AUTH_HEADERS)
         assert_scim_error(resp, 400, scim_type="invalidValue")
 
-    def test_create_group_read_only_member_display_returns_400_mutability(self, client: TestClient) -> None:
+    def test_create_group_read_only_member_display_is_ignored(self, client: TestClient) -> None:
         body = {
             **GROUP_CREATE_BODY,
             "members": [{"value": str(USER_ID), "display": "Jane"}],
         }
+        with (
+            patch("farna.api.routes.scim.get_team_by_name", return_value=None),
+            patch("farna.api.routes.scim.list_memberships_for_org", return_value=[]),
+            patch("farna.api.routes.scim.scim_create_group", return_value=_MOCK_TEAM),
+            patch("farna.api.routes.scim.scim_get_user", return_value=_MOCK_USER),
+            patch("farna.api.routes.scim.scim_add_group_member", return_value=None),
+            patch("farna.api.routes.scim.set_rls_org"),
+        ):
+            resp = client.post("/scim/v2/Groups", json=body, headers=AUTH_HEADERS)
+        assert resp.status_code == 201
+
+    def test_create_group_blank_member_value_returns_400_invalid_value(self, client: TestClient) -> None:
+        body = {**GROUP_CREATE_BODY, "members": [{"value": "   ", "type": "User"}]}
         resp = client.post("/scim/v2/Groups", json=body, headers=AUTH_HEADERS)
-        assert_scim_error(resp, 400, scim_type="mutability")
+        assert_scim_error(resp, 400, scim_type="invalidValue")
 
     def test_create_group_invalid_member_ref_is_skipped(self, client: TestClient) -> None:
         body = {**GROUP_CREATE_BODY, "members": [{"value": "not-a-uuid", "type": "User"}]}
@@ -389,10 +415,16 @@ class TestReplaceValidation:
         resp = client.put(f"/scim/v2/Users/{USER_ID}", json=body, headers=AUTH_HEADERS)
         assert_scim_error(resp, 400, scim_type="invalidValue")
 
-    def test_replace_user_read_only_attribute_returns_400_mutability(self, client: TestClient) -> None:
+    def test_replace_user_read_only_attribute_is_ignored(self, client: TestClient) -> None:
         body = {**USER_CREATE_BODY, "groups": [{"value": str(USER_ID)}]}
-        resp = client.put(f"/scim/v2/Users/{USER_ID}", json=body, headers=AUTH_HEADERS)
-        assert_scim_error(resp, 400, scim_type="mutability")
+        with (
+            patch("farna.api.routes.scim.scim_get_user", return_value=_MOCK_USER),
+            patch("farna.api.routes.scim.scim_update_user", return_value=_MOCK_USER),
+            patch("farna.api.routes.scim.scim_user_active", new_callable=AsyncMock, return_value=True),
+            patch("farna.api.routes.scim.set_rls_org"),
+        ):
+            resp = client.put(f"/scim/v2/Users/{USER_ID}", json=body, headers=AUTH_HEADERS)
+        assert resp.status_code == 200
 
     def test_replace_group_user_schema_returns_400_invalid_value(self, client: TestClient) -> None:
         body = {**GROUP_CREATE_BODY, "schemas": [self.USER_SCHEMA]}
@@ -404,10 +436,23 @@ class TestReplaceValidation:
         resp = client.put(f"/scim/v2/Groups/{TEAM_ID}", json=body, headers=AUTH_HEADERS)
         assert_scim_error(resp, 400, scim_type="invalidValue")
 
-    def test_replace_group_read_only_attribute_returns_400_mutability(self, client: TestClient) -> None:
-        body = {**GROUP_CREATE_BODY, "id": str(TEAM_ID)}
+    def test_replace_group_blank_member_value_returns_400_invalid_value(self, client: TestClient) -> None:
+        body = {**GROUP_CREATE_BODY, "members": [{"value": "", "type": "User"}]}
         resp = client.put(f"/scim/v2/Groups/{TEAM_ID}", json=body, headers=AUTH_HEADERS)
-        assert_scim_error(resp, 400, scim_type="mutability")
+        assert_scim_error(resp, 400, scim_type="invalidValue")
+
+    def test_replace_group_read_only_attribute_is_ignored(self, client: TestClient) -> None:
+        body = {**GROUP_CREATE_BODY, "id": str(TEAM_ID), "meta": {"resourceType": "Group"}}
+        with (
+            patch("farna.api.routes.scim.scim_get_group", return_value=_MOCK_TEAM),
+            patch("farna.api.routes.scim.scim_update_group", return_value=_MOCK_TEAM),
+            patch("farna.api.routes.scim.scim_list_group_members", return_value=[]),
+            patch("farna.api.routes.scim.scim_get_user", return_value=_MOCK_USER),
+            patch("farna.api.routes.scim.scim_add_group_member", return_value=None),
+            patch("farna.api.routes.scim.set_rls_org"),
+        ):
+            resp = client.put(f"/scim/v2/Groups/{TEAM_ID}", json=body, headers=AUTH_HEADERS)
+        assert resp.status_code == 200
 
 
 # ── PATCH Edge Cases ─────────────────────────────────────────────────
