@@ -394,6 +394,9 @@ _JS_CONTROL_KEYWORDS = frozenset({"if", "while", "for", "with", "switch", "catch
 #: literal) may start.
 _JS_REGEX_PREFIX_CHARS = frozenset("=([{,;:?+-*%!~&|^<>")
 
+#: JavaScript line terminators, after which ASI may end a statement.
+_JS_LINE_TERMINATORS = "\n\r\u2028\u2029"
+
 
 def _copy_quoted(source: str, index: int, output: list[str]) -> int:
     """Copy a quoted string starting at *index* and return the next index."""
@@ -537,15 +540,31 @@ class _JavaScriptScanner:
             return _SCAN_FINISHED
         if char.isspace():
             self.output.append(char)
+            if char in _JS_LINE_TERMINATORS:
+                self._fail_closed_after_line_break()
             self.index += 1
             return _SCAN_CONTINUE
         comment_end = _comment_end(self.source, self.index)
         if comment_end is not None:
             comment = self.source[self.index : comment_end]
             self.output.append(" " + "\n" * comment.count("\n"))
+            if any(terminator in comment for terminator in _JS_LINE_TERMINATORS):
+                self._fail_closed_after_line_break()
             self.index = comment_end
             return _SCAN_CONTINUE
         return self._consume_token(char)
+
+    def _fail_closed_after_line_break(self) -> None:
+        """Make a slash after a line break ambiguous instead of assuming division.
+
+        Automatic semicolon insertion can end a statement at a line break (for
+        example after ``var x``, ``import x from 'y'`` or ``break outer``), so a
+        slash on the next line may start a regex statement rather than continue
+        division. A value-ending token cannot tell the two apart, so leave the
+        state ambiguous and fail closed if a slash appears.
+        """
+        if self.state is False:
+            self.state = None
 
     def _consume_token(self, char: str) -> int:
         if char in "'\"":
@@ -581,13 +600,13 @@ class _JavaScriptScanner:
         return self._consume_punctuation(char)
 
     def _consume_slash(self) -> int:
+        if self.state is None:
+            return _SCAN_FAILED
         regex_end = _regex_end(self.source, self.index) if self.state is not False else None
         if self.state is False or regex_end is None:
             self.output.append("/")
             self.index += 1
             self.state = True
-        elif self.state is None:
-            return _SCAN_FAILED
         else:
             self.output.append(self.source[self.index : regex_end])
             self.index = regex_end
