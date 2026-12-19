@@ -31,11 +31,12 @@ no table rewrite). No existing row is rewritten and no data is moved.
 
 Downgrade
 ---------
-Drops every column added here, restoring the exact pre-0385 shape.
+Drops every column added here, restoring the exact pre-0387 shape.
 **DATA LOSS** for every SCIM User attribute written after this migration.
 
-Revision ID: 0385_scim_user_attributes
-Revises: 0384_scim_external_id
+Revision ID: 0387_scim_user_attributes
+Revises: 0384_scim_external_id (main head; 0385 and 0386 are held by the
+train-batch migrations, so this follows main as 0387)
 Create Date: 2026-12-18
 """
 
@@ -45,7 +46,7 @@ import sqlalchemy as sa
 from alembic import op
 from sqlalchemy.dialects import postgresql
 
-revision: str = "0385_scim_user_attributes"
+revision: str = "0387_scim_user_attributes"
 down_revision: str | None = "0384_scim_external_id"
 branch_labels = None
 depends_on = None

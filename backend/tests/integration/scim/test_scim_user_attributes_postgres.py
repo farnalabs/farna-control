@@ -1,7 +1,7 @@
 """Real-Postgres coverage for SCIM User attribute coverage (FAR-3227).
 
 Runs the REAL SCIM routes against the REAL migrated Postgres schema (RLS,
-the 0385 migration columns, team memberships) to prove displayName, the name
+the 0387 migration columns, team memberships) to prove displayName, the name
 sub-attributes, multi-valued emails, the enterprise User extension, the
 computed read-only groups projection and the meta block round-trip.
 """
