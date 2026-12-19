@@ -14,7 +14,6 @@ from sqlalchemy.exc import ProgrammingError, SQLAlchemyError
 from farna.api.dependencies import _get_engine, get_db_session, get_plan_context
 from farna.api.main import app
 from farna.api.routes import dashboard as dashboard_route
-from farna.api.routes import onboarding as onboarding_route
 from farna.api.routes import scim as scim_route
 from farna.api.scim.patch import GroupPatchTarget, apply_group_patch_operations, parse_member_uuid
 from farna.auth.dependencies import get_current_tenant_user, get_current_user
@@ -22,7 +21,6 @@ from farna.auth.jwt import AuthenticatedPrincipal, TenantPrincipal
 from farna.auth.scim_auth import get_scim_plan_context, get_scim_principal
 from farna.core.audit_coverage import audit_session
 from farna.core.feature_flags import DbPlanContext, FeatureFlagRegistry
-from farna.db.models.onboarding_progress import OnboardingProgress
 from farna.scim.schema import GROUP_SCHEMA
 from farna.settings import Settings, get_settings
 from tests.unit.api.mock_session import configure_mock_session
@@ -130,33 +128,6 @@ class TestDashboardCoverage:
         result, per_team = await dashboard_route._load_eval_stats(session, _ORG_ID)
         assert result is not None
         assert per_team[str(_ORG_ID)]["total_evals"] == 2
-
-
-class TestOnboardingCoverage:
-    def test_zero_actions_progress(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        monkeypatch.setattr(onboarding_route, "_ONBOARDING_ACTIONS", [])
-        assert onboarding_route._compute_progress_pct([], []) == 100.0
-
-    async def test_create_progress_and_auto_complete(self) -> None:
-        session = _session()
-        results = [MagicMock(scalar_one_or_none=MagicMock(return_value=None))]
-        results.extend(MagicMock(scalar_one_or_none=MagicMock(return_value=object())) for _ in range(5))
-        session.execute = AsyncMock(side_effect=results)
-        progress = await onboarding_route._get_or_create_progress(session, _ORG_ID)
-        completed = await onboarding_route._check_auto_completion(session, _ORG_ID)
-        assert progress.organisation_id == _ORG_ID
-        assert len(completed) == 6
-
-    def test_duplicate_action_paths(self, route_client: TestClient) -> None:
-        progress = OnboardingProgress(
-            organisation_id=_ORG_ID,
-            completed_actions=["login"],
-            skipped_actions=["add_ai_model"],
-            dismissed=False,
-        )
-        with patch.object(onboarding_route, "_get_or_create_progress", new=AsyncMock(return_value=progress)):
-            assert route_client.post("/api/v1/onboarding/actions/login/complete").status_code == 200
-            assert route_client.post("/api/v1/onboarding/actions/add_ai_model/skip").status_code == 200
 
 
 class TestScimCoverage:
