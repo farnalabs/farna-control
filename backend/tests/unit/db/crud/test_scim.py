@@ -240,6 +240,47 @@ class TestScimGetUser:
             result = await scim_get_user(mock_session, _ORG_ID, _ACCOUNT_ID)
         assert result is None
 
+    async def test_tombstoned_membership_is_absent_by_default(self, mock_session: AsyncMock) -> None:
+        """FAR-3228: a tombstoned membership is not an external SCIM resource."""
+        with (
+            patch("farna.db.crud.scim.get_account_by_id", AsyncMock(return_value=_make_account())),
+            patch(
+                "farna.db.crud.scim.get_membership_by_account_and_org",
+                AsyncMock(return_value=_make_membership(deactivated_at=object())),
+            ),
+        ):
+            from farna.db.crud.scim import scim_get_user
+
+            result = await scim_get_user(mock_session, _ORG_ID, _ACCOUNT_ID)
+        assert result is None
+
+    async def test_include_deactivated_finds_the_tombstoned_membership(self, mock_session: AsyncMock) -> None:
+        """FAR-3228: internal mutation lookups still resolve a tombstoned row."""
+        account = _make_account()
+        membership = _make_membership(deactivated_at=object(), scim_external_id="idp-tombstoned")
+        with (
+            patch("farna.db.crud.scim.get_account_by_id", AsyncMock(return_value=account)),
+            patch("farna.db.crud.scim.get_membership_by_account_and_org", AsyncMock(return_value=membership)),
+        ):
+            from farna.db.crud.scim import scim_get_user
+
+            result = await scim_get_user(mock_session, _ORG_ID, _ACCOUNT_ID, include_deactivated=True)
+        assert result is account
+        assert account.scim_external_id == "idp-tombstoned"
+        assert account.scim_membership_deactivated is True
+
+    async def test_live_membership_marks_the_resource_not_deactivated(self, mock_session: AsyncMock) -> None:
+        account = _make_account()
+        with (
+            patch("farna.db.crud.scim.get_account_by_id", AsyncMock(return_value=account)),
+            patch("farna.db.crud.scim.get_membership_by_account_and_org", AsyncMock(return_value=_make_membership())),
+        ):
+            from farna.db.crud.scim import scim_get_user
+
+            result = await scim_get_user(mock_session, _ORG_ID, _ACCOUNT_ID)
+        assert result is account
+        assert account.scim_membership_deactivated is False
+
 
 def _membership_result(membership: MagicMock | None) -> MagicMock:
     result = MagicMock()
@@ -398,7 +439,7 @@ class TestScimDeactivateDelete:
                 _ACCOUNT_ID,
                 caller_account_id=_ACCOUNT_ID,
             )
-        get_user.assert_awaited_once_with(mock_session, _ORG_ID, _ACCOUNT_ID)
+        get_user.assert_awaited_once_with(mock_session, _ORG_ID, _ACCOUNT_ID, include_deactivated=True)
         executed_stmt, params = mock_session.execute.call_args.args
         assert params == {"caller": _ACCOUNT_ID, "target": _ACCOUNT_ID}
         assert str(executed_stmt) == "SELECT public.deactivate_break_glass(:caller, :target, false)"
@@ -453,6 +494,27 @@ class TestScimListUsers:
         count_stmt, page_stmt = (call.args[0] for call in mock_session.execute.call_args_list)
         assert "accounts.email" in str(count_stmt)
         assert "accounts.email" in str(page_stmt)
+
+    async def test_exclusions_apply_to_both_count_and_page(self, mock_session: AsyncMock) -> None:
+        """FAR-3228: tombstone/service/break-glass exclusions are in the SQL predicate.
+
+        Both the count query and the page query must carry the same live-set
+        exclusions BEFORE OFFSET/LIMIT, so totals are exact and paging cannot be
+        underfilled by post-paging filtering.
+        """
+        mock_session.execute = AsyncMock(side_effect=[_count_result(0), _row_listing_result([])])
+        from farna.db.crud.scim import scim_list_users
+
+        await scim_list_users(mock_session, _ORG_ID, start_index=1, count=2)
+        count_stmt, page_stmt = (call.args[0] for call in mock_session.execute.call_args_list)
+        for stmt in (count_stmt, page_stmt):
+            sql = str(stmt)
+            assert "org_memberships.deactivated_at IS NULL" in sql
+            assert "accounts.kind" in sql
+            assert "accounts.is_break_glass" in sql
+        page_sql = str(page_stmt)
+        assert "ORDER BY accounts.created_at, accounts.id" in page_sql
+        assert "LIMIT" in page_sql
 
     async def test_programming_error_propagates(self, mock_session: AsyncMock, caplog: pytest.LogCaptureFixture) -> None:
         """FAR-3244: a missing migration must NOT look like an empty collection."""
