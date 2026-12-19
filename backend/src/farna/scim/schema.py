@@ -84,6 +84,19 @@ SCIM_STRING_MAX_LENGTH = 255
 #: ``accounts.email`` ``String(320)`` column.
 USERNAME_MAX_LENGTH = 320
 
+
+def bound_display_name(value: str) -> str:
+    """Clamp a derived account display name to the ``String(255)`` column.
+
+    ``givenName`` and ``familyName`` are each bounded by
+    :data:`SCIM_STRING_MAX_LENGTH` and ``userName`` maps to the wider
+    ``String(320)`` email column, so a display name derived by joining the name
+    parts or falling back to the user name can exceed the account column.
+    Clamping keeps an otherwise-valid SCIM request from failing at the database.
+    """
+    return value[:SCIM_STRING_MAX_LENGTH]
+
+
 #: Attribute types (RFC 7643 section 2.2).
 TYPE_STRING = "string"
 TYPE_BOOLEAN = "boolean"

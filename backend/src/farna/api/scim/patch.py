@@ -45,6 +45,7 @@ from farna.scim.schema import (
     TYPE_COMPLEX,
     ScimAttribute,
     ScimSchema,
+    bound_display_name,
 )
 
 #: RFC 7644 PATCH verbs, matched case-insensitively.
@@ -637,11 +638,11 @@ def _derived_display_name(target: Any) -> str:
     """
     formatted = _target_str(target, "scim_name_formatted")
     if formatted:
-        return formatted
-    joined = _join_name(_target_str(target, "scim_name_given") or "", _target_str(target, "scim_name_family") or "")
-    if joined:
-        return joined
-    return _target_str(target, "email") or ""
+        candidate = formatted
+    else:
+        joined = _join_name(_target_str(target, "scim_name_given") or "", _target_str(target, "scim_name_family") or "")
+        candidate = joined or _target_str(target, "email") or ""
+    return bound_display_name(candidate)
 
 
 def _split_name(display_name: str | None) -> tuple[str, str]:
@@ -707,7 +708,8 @@ def _apply_name_sub_attribute(target: Any, operation: ParsedOperation, name: str
             family,
         )
     _write_name_state(target, given, middle, family, formatted)
-    target.display_name = formatted if formatted_changed and formatted is not None else _join_name(given, family)
+    derived = formatted if formatted_changed and formatted is not None else _join_name(given, family)
+    target.display_name = bound_display_name(derived)
 
 
 def _remove_name_sub_attribute(
@@ -760,7 +762,7 @@ def _apply_name_object(target: Any, operation: ParsedOperation) -> None:
         formatted = str(value["formatted"])
         target.display_name = formatted
     else:
-        target.display_name = _join_name(given, family)
+        target.display_name = bound_display_name(_join_name(given, family))
     _write_name_state(target, given, middle, family, formatted)
 
 

@@ -55,8 +55,10 @@ from farna.scim.schema import (
     ENTERPRISE_USER_SCHEMA,
     ENTERPRISE_USER_SCHEMA_URN,
     GROUP_SCHEMA,
+    SCIM_STRING_MAX_LENGTH,
     USER_SCHEMA,
     USER_SCHEMA_URN,
+    USERNAME_MAX_LENGTH,
 )
 from tests.unit.scim.helpers import (
     AUTH_HEADERS,
@@ -287,6 +289,18 @@ def test_attributes_from_payload_prefers_differently_cased_extra_over_canonical_
 )
 def test_account_display_name_precedence(attributes: ScimUserAttributes, expected: str) -> None:
     assert _account_display_name(attributes, "jane@example.com") == expected
+
+
+def test_account_display_name_bounds_combined_overlength_name_parts() -> None:
+    given = "g" * SCIM_STRING_MAX_LENGTH
+    family = "f" * SCIM_STRING_MAX_LENGTH
+    attributes = ScimUserAttributes(name_given=given, name_family=family)
+    assert _account_display_name(attributes, "jane@example.com") == given
+
+
+def test_account_display_name_bounds_the_overlength_user_name_fallback() -> None:
+    user_name = "u" * USERNAME_MAX_LENGTH
+    assert _account_display_name(ScimUserAttributes(), user_name) == user_name[:SCIM_STRING_MAX_LENGTH]
 
 
 def test_manager_display_from_map_parses_uuid_and_rejects_invalid() -> None:
@@ -622,6 +636,52 @@ def test_patch_remove_display_name_rederives_account_display_name(
     _apply(account, [type("Op", (), {"op": "remove", "path": "displayName"})()])
     assert account.scim_display_name is None  # type: ignore[attr-defined]
     assert account.display_name == expected
+
+
+def test_patch_name_parts_bound_the_derived_account_display_name() -> None:
+    given = "g" * SCIM_STRING_MAX_LENGTH
+    family = "f" * SCIM_STRING_MAX_LENGTH
+    account = _Account()
+    _apply(
+        account,
+        [
+            type("Op", (), {"op": "replace", "path": "name.givenName", "value": given})(),
+            type("Op", (), {"op": "replace", "path": "name.familyName", "value": family})(),
+        ],
+    )
+    assert account.scim_name_given == given  # type: ignore[attr-defined]
+    assert account.scim_name_family == family  # type: ignore[attr-defined]
+    assert account.display_name == given
+
+
+def test_patch_name_object_bounds_the_derived_account_display_name() -> None:
+    given = "g" * SCIM_STRING_MAX_LENGTH
+    family = "f" * SCIM_STRING_MAX_LENGTH
+    account = _Account()
+    _apply(
+        account,
+        [type("Op", (), {"op": "replace", "path": "name", "value": {"givenName": given, "familyName": family}})()],
+    )
+    assert account.display_name == given
+
+
+def test_patch_remove_display_name_bounds_the_rederived_account_display_name() -> None:
+    given = "g" * SCIM_STRING_MAX_LENGTH
+    family = "f" * SCIM_STRING_MAX_LENGTH
+    account = _Account()
+    account.scim_display_name = "Stale Name"  # type: ignore[attr-defined]
+    account.scim_name_given = given  # type: ignore[attr-defined]
+    account.scim_name_family = family  # type: ignore[attr-defined]
+    _apply(account, [type("Op", (), {"op": "remove", "path": "displayName"})()])
+    assert account.display_name == given
+
+
+def test_patch_remove_display_name_bounds_the_email_fallback() -> None:
+    email = "e" * USERNAME_MAX_LENGTH
+    account = _Account(email=email)
+    account.scim_display_name = "Stale Name"  # type: ignore[attr-defined]
+    _apply(account, [type("Op", (), {"op": "remove", "path": "displayName"})()])
+    assert account.display_name == email[:SCIM_STRING_MAX_LENGTH]
 
 
 def test_patch_removes_display_name_and_name_parts() -> None:
@@ -1194,6 +1254,57 @@ def test_create_user_persists_and_echoes_attributes(scim_client: Callable[..., T
     assert written.manager_value == str(USER_ID)
     assert written.name_middle == "Q"
     assert len(written.emails or []) == 2
+
+
+def test_create_user_bounds_derived_display_name_for_combined_overlength_name_parts(
+    scim_client: Callable[..., TestClient],
+) -> None:
+    created = make_user()
+    membership = make_membership()
+    given = "g" * SCIM_STRING_MAX_LENGTH
+    family = "f" * SCIM_STRING_MAX_LENGTH
+    client = scim_client()
+    with (
+        patch("farna.api.routes.scim.scim_create_user", new=AsyncMock(return_value=created)) as create_mock,
+        patch("farna.api.routes.scim.scim_set_user_attributes", new=AsyncMock(return_value=membership)),
+        patch("farna.api.routes.scim.scim_user_active", new=AsyncMock(return_value=True)),
+        patch("farna.api.routes.scim.scim_user_groups_map", new=AsyncMock(return_value={})),
+        patch("farna.api.routes.scim.scim_user_manager_display_map", new=AsyncMock(return_value={})),
+        patch("farna.api.routes.scim.get_account_by_email", new=AsyncMock(return_value=None)),
+        patch("farna.api.routes.scim.set_rls_org", new=AsyncMock()),
+    ):
+        resp = client.post(
+            "/scim/v2/Users",
+            json=_user_body(displayName=None, name={"givenName": given, "familyName": family}),
+            headers=AUTH_HEADERS,
+        )
+    assert resp.status_code == 201, resp.text
+    assert create_mock.await_args.kwargs["display_name"] == given
+
+
+def test_create_user_bounds_derived_display_name_for_overlength_user_name_fallback(
+    scim_client: Callable[..., TestClient],
+) -> None:
+    created = make_user()
+    membership = make_membership()
+    user_name = "u" * USERNAME_MAX_LENGTH
+    client = scim_client()
+    with (
+        patch("farna.api.routes.scim.scim_create_user", new=AsyncMock(return_value=created)) as create_mock,
+        patch("farna.api.routes.scim.scim_set_user_attributes", new=AsyncMock(return_value=membership)),
+        patch("farna.api.routes.scim.scim_user_active", new=AsyncMock(return_value=True)),
+        patch("farna.api.routes.scim.scim_user_groups_map", new=AsyncMock(return_value={})),
+        patch("farna.api.routes.scim.scim_user_manager_display_map", new=AsyncMock(return_value={})),
+        patch("farna.api.routes.scim.get_account_by_email", new=AsyncMock(return_value=None)),
+        patch("farna.api.routes.scim.set_rls_org", new=AsyncMock()),
+    ):
+        resp = client.post(
+            "/scim/v2/Users",
+            json=_user_body(userName=user_name, displayName=None, name=None),
+            headers=AUTH_HEADERS,
+        )
+    assert resp.status_code == 201, resp.text
+    assert create_mock.await_args.kwargs["display_name"] == user_name[:SCIM_STRING_MAX_LENGTH]
 
 
 def test_create_user_idempotent_echoes_existing_attributes(scim_client: Callable[..., TestClient]) -> None:
