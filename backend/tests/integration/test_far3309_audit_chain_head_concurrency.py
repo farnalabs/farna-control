@@ -51,7 +51,13 @@ async def _cleanup_org(engine: AsyncEngine, org_id: uuid.UUID) -> None:
 
 
 async def _wait_for_blocked_head_insert(engine: AsyncEngine, blocker_pid: int) -> None:
-    """Wait until a backend is blocked writing ``audit_chain_heads`` by ``blocker_pid``."""
+    """Wait until another backend in this database is blocked by ``blocker_pid``
+    on an ``audit_chain_heads`` write.
+
+    Scoped to the specific blocker backend (and this database) so a parallel
+    integration run blocked on its own ``audit_chain_heads`` insert can never
+    satisfy the wait condition.
+    """
     loop = asyncio.get_running_loop()
     deadline = loop.time() + _WAIT_TIMEOUT_SECONDS
     while loop.time() < deadline:
@@ -61,7 +67,9 @@ async def _wait_for_blocked_head_insert(engine: AsyncEngine, blocker_pid: int) -
                     """
                     SELECT count(*)
                     FROM pg_stat_activity
-                    WHERE state = 'active'
+                    WHERE datname = current_database()
+                      AND pid <> :blocker_pid
+                      AND state = 'active'
                       AND wait_event IS NOT NULL
                       AND query ILIKE '%audit_chain_heads%'
                       AND query NOT ILIKE '%pg_stat_activity%'
@@ -91,7 +99,7 @@ async def test_concurrent_first_appends_do_not_race_chain_head(
     try:
         with caplog.at_level(logging.WARNING, logger="farna.core.audit_logger"):
             async with factory() as session_a, session_a.begin():
-                blocker_pid = await session_a.scalar(text("SELECT pg_backend_pid()"))
+                blocker_pid = int(await session_a.scalar(text("SELECT pg_backend_pid()")))
                 await append_audit_event(session_a, org_id=org_id, event_type="far3309.first")
                 task_b = asyncio.create_task(_append_second(factory, org_id))
                 await _wait_for_blocked_head_insert(db_engine, blocker_pid)
