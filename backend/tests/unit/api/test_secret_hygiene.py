@@ -398,9 +398,10 @@ class TestHealthCheckNoExceptionLeak:
         assert result.detail == "redis unreachable"
 
     @pytest.mark.asyncio
-    async def test_checkpointer_check_detail_hides_exception(self) -> None:
+    async def test_checkpointer_check_detail_hides_exception(self, monkeypatch: pytest.MonkeyPatch) -> None:
         from farna.api.routes import health as health_mod
 
+        monkeypatch.setattr(health_mod, "_checkpointer_boot_state", dict(health_mod._checkpointer_boot_state))
         engine = AsyncMock()
         conn = AsyncMock()
         conn.__aenter__ = AsyncMock(return_value=conn)

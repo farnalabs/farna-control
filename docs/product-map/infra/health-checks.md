@@ -57,11 +57,11 @@ unavailable. The AI agent can also be redirected to this infra-health surface vi
       <!-- behaviour: health-checks-02 | tests: backend/tests/unit/api/test_health.py::test_database_check_ok_reports_latency, backend/tests/unit/api/test_health.py::test_database_check_times_out -->
 - [x] Redis connectivity check (degraded when not configured)
       <!-- behaviour: health-checks-03 | tests: backend/tests/unit/api/test_secret_hygiene.py::test_redis_check_preserves_degraded_semantics, backend/tests/integration/test_far1128_cap_infra_health.py::test_unreachable_redis_dependency_reports_degraded -->
-- [x] Checkpointer schema check — reports database-vs-image migration version skew
-      (direction and distance) as `degraded`, never `unavailable` (ADR 072), and a
-      failed or never-run boot initialisation as `degraded` rather than only in the
-      startup log
-      <!-- behaviour: health-checks-04 | tests: backend/tests/unit/api/test_health.py::test_checkpointer_check_times_out, backend/tests/unit/api/test_health.py::test_checkpointer_check_uses_engine_pool_not_fresh_connection, backend/tests/unit/api/test_health.py::test_checkpointer_skew_ahead_is_degraded_with_distance_and_logged, backend/tests/unit/api/test_health.py::test_checkpointer_skew_behind_is_degraded_with_distance, backend/tests/unit/api/test_health.py::test_checkpointer_missing_recorded_version_is_degraded, backend/tests/unit/api/test_health.py::test_checkpointer_boot_failure_is_degraded_without_probing, backend/tests/unit/api/test_health.py::test_checkpointer_boot_not_run_is_degraded -->
+- [x] Checkpointer schema check — always probes the database regardless of the
+      process-local boot state, reporting database-vs-image migration version skew
+      (direction and distance) or an inaccessible table as `degraded`, never
+      `unavailable` (ADR 072); boot state only enriches the detail
+      <!-- behaviour: health-checks-04 | tests: backend/tests/unit/api/test_health.py::test_checkpointer_check_times_out, backend/tests/unit/api/test_health.py::test_checkpointer_check_uses_engine_pool_not_fresh_connection, backend/tests/unit/api/test_health.py::test_checkpointer_skew_ahead_is_degraded_with_distance_and_logged, backend/tests/unit/api/test_health.py::test_checkpointer_skew_behind_is_degraded_with_distance, backend/tests/unit/api/test_health.py::test_checkpointer_missing_recorded_version_is_degraded, backend/tests/unit/api/test_health.py::test_checkpointer_boot_failure_still_probes_and_enriches_detail, backend/tests/unit/api/test_health.py::test_checkpointer_boot_not_run_still_probes_db, backend/tests/unit/api/test_health.py::test_fresh_process_default_boot_state_readiness_is_not_degraded -->
 - [x] Alembic migration status check (degraded when migrations are pending)
       <!-- behaviour: health-checks-05 | tests: backend/tests/unit/api/test_health.py::test_migrations_report_pending_and_divergence, backend/tests/unit/api/test_health.py::test_migrations_check_times_out -->
 - [x] Database-hygiene sub-check (FAR-1445) – worst-table dead-tuple ratio

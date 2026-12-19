@@ -955,9 +955,11 @@ async def _init_checkpointer(conn_string: str, fernet_key: str, fernet_key_old: 
 
     Fail-open at boot (a checkpointer problem must never stop the API from
     starting) but NOT invisible: the outcome is published to the readiness
-    ``checkpointer`` sub-check via ``set_checkpointer_boot_state``, so a
-    failed or missing initialisation reports ``degraded`` in
-    ``/healthz/ready`` rather than only in the startup log.
+    ``checkpointer`` sub-check via ``set_checkpointer_boot_state``, which
+    enriches the readiness detail. Readiness always probes the checkpointer
+    schema itself (other processes, such as the SAQ system worker, never run
+    this lifespan), so a failed or missing schema reports ``degraded`` from
+    that probe rather than only in the startup log.
     """
     import uuid
 

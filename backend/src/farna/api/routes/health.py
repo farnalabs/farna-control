@@ -225,8 +225,10 @@ _CRON_STALE_SECONDS = 2 * _FIRE_DUE_CRON_CADENCE_SECONDS
 _break_glass_watchdog: dict[str, str] = {"status": "ok", "detail": "break-glass watchdog not run at boot"}
 
 # Checkpointer initialisation state, published at boot by the lifespan
-# (``main._init_checkpointer``). A missing or failed initialisation must show
-# in readiness as ``degraded``, not only in the startup log.
+# (``main._init_checkpointer``). Process-local: only the API process runs the
+# lifespan, so readiness still probes the database in every process (e.g. the
+# SAQ system worker's readiness-alert cron) and uses this only to enrich the
+# detail. The probe's version skew/failure verdict is authoritative.
 _CHECKPOINTER_BOOT_NOT_RUN = "not_run"
 _CHECKPOINTER_BOOT_OK = "ok"
 _CHECKPOINTER_BOOT_FAILED = "failed"
@@ -747,21 +749,27 @@ async def _check_checkpointer() -> CheckResult:
     The probe reads the database's recorded migration version
     (``MAX(checkpoint_migrations.v)``) and compares it with this image's
     :data:`CHECKPOINTER_MIGRATION_VERSION`, reporting direction and distance
-    as ``degraded`` (never ``unavailable``). A boot-time initialisation that
-    failed or never ran is also reported ``degraded`` here, not only in the
-    startup log.
+    as ``degraded`` (never ``unavailable``).
+
+    The probe always runs, independently of the process-local boot state:
+    the SAQ system worker's readiness-alert cron evaluates readiness without
+    ever running the API lifespan or ``_init_checkpointer``, so a boot-state
+    gate would permanently degrade readiness there. The boot state only
+    enriches the detail text and never decides the status.
     """
     settings = get_settings()
     timeout = _per_check_timeout(settings, "health_checkpointer_timeout_seconds")
     start = time.monotonic()
 
     boot_status = _checkpointer_boot_state.get("status", _CHECKPOINTER_BOOT_NOT_RUN)
-    if boot_status != _CHECKPOINTER_BOOT_OK:
-        detail = _checkpointer_boot_state.get("detail") or "checkpointer initialisation did not complete at boot"
+    boot_detail = _checkpointer_boot_state.get("detail") or "checkpointer initialisation did not complete at boot"
+
+    def _with_boot_context(detail: str) -> str:
+        if boot_status == _CHECKPOINTER_BOOT_OK:
+            return detail
         if boot_status == _CHECKPOINTER_BOOT_FAILED:
-            detail = f"{detail}; checkpointer schema may be missing or partial"
-        _log.warning("%s %s", _CODE_HEALTH_CHECK_CHECKPOINTER, detail)
-        return CheckResult(status="degraded", latency_ms=round((time.monotonic() - start) * 1000, 1), detail=detail)
+            return f"{detail}; boot-time checkpointer initialisation failed: {boot_detail}"
+        return f"{detail}; boot-time checkpointer initialisation did not run in this process"
 
     async def _probe() -> tuple[int | None, int]:
         engine = get_or_create_engine(settings)
@@ -781,10 +789,11 @@ async def _check_checkpointer() -> CheckResult:
         return CheckResult(
             status="degraded",
             latency_ms=round((time.monotonic() - start) * 1000, 1),
-            detail="checkpoint_migrations table not accessible",
+            detail=_with_boot_context("checkpoint_migrations table not accessible"),
         )
 
     status, detail = _grade_checkpointer_version(recorded, expected)
+    detail = _with_boot_context(detail)
     latency_ms = (time.monotonic() - start) * 1000
     if status != "ok":
         _log.warning("%s %s", _CODE_HEALTH_CHECK_CHECKPOINTER, detail)

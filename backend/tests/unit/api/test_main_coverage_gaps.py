@@ -345,6 +345,7 @@ def _checkpointer_mock() -> MagicMock:
 async def test_init_checkpointer_success(monkeypatch: pytest.MonkeyPatch) -> None:
     from farna.api.routes import health as health_mod
 
+    monkeypatch.setattr(health_mod, "_checkpointer_boot_state", dict(health_mod._checkpointer_boot_state))
     cls = _checkpointer_mock()
     monkeypatch.setattr("farna.core.pipeline_engine.modulo_saver.ModuloPostgresSaver", cls)
     await main._init_checkpointer("postgresql://u:p@h/db", _FERNET_KEY, "")
@@ -356,6 +357,7 @@ async def test_init_checkpointer_success(monkeypatch: pytest.MonkeyPatch) -> Non
 async def test_init_checkpointer_failure_is_non_fatal(monkeypatch: pytest.MonkeyPatch) -> None:
     from farna.api.routes import health as health_mod
 
+    monkeypatch.setattr(health_mod, "_checkpointer_boot_state", dict(health_mod._checkpointer_boot_state))
     cls = MagicMock()
     cls.from_conn_string = MagicMock(side_effect=RuntimeError("conn refused"))
     monkeypatch.setattr("farna.core.pipeline_engine.modulo_saver.ModuloPostgresSaver", cls)
