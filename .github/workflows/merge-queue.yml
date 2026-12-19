@@ -250,8 +250,10 @@ jobs:
         run: |
           # Alpha release process: while the 'release-freeze' BRANCH exists,
           # main is frozen and the merge queue must not merge anything.
-          # Manual escape: delete the 'release-freeze' branch. Do NOT use Release ->
-          # release as an escape - that promotes GA prematurely.
+          # Manual escape: use the authorised release-coordination service
+          # (explicit cancel transaction under the durable lock); never a raw
+          # ref delete. Do NOT use Release -> release as an escape - that
+          # promotes GA prematurely.
           # The retry/backoff/fail-closed policy lives in the shared helper
           # (.github/scripts/release-freeze-check.py) so it cannot diverge from
           # the pre-merge TOCTOU re-verify step below. A transient gh/API blip
@@ -306,7 +308,7 @@ jobs:
                   echo "| Stale | ${MARKER_STALE:-unknown} |"
                   echo ""
                   echo "Manual escape (only when the freeze is genuinely abandoned):"
-                  echo "\`git push origin --delete refs/heads/release-freeze\`"
+                  echo "\`python3 .github/scripts/release_coordination.py cancel --repo-root . --owner release-operator --reason abandoned\`"
                 } >> "$GITHUB_STEP_SUMMARY"
               fi
               if [ "$MARKER_STALE" = "true" ]; then
@@ -314,7 +316,7 @@ jobs:
                 # fails the tick. It is here so a stranded marker is visible at
                 # the run level; the operator alert is raised by
                 # merge-queue-watchdog.yml (FAR-2326).
-                echo "::warning::Release freeze has been active for ${AGE_H}h (threshold ${MARKER_MAX_H:-4}h) at marker commit ${SHORT_SHA} - the merge queue is halted. If no release is in flight, delete refs/heads/release-freeze; a failed cut/recut usually leaves it behind."
+                echo "::warning::Release freeze has been active for ${AGE_H}h (threshold ${MARKER_MAX_H:-4}h) at marker commit ${SHORT_SHA} - the merge queue is halted. If no release is in flight, run the authorised release-coordination cancel service; a failed cut/recut usually leaves it behind."
               fi ;;
             open)
               echo "frozen=false" >> "$GITHUB_OUTPUT" ;;
@@ -478,6 +480,30 @@ jobs:
         with:
           python-version: "3.12"
           enable-cache: true
+
+      # FAR-3477: startup reconciliation under the durable coordination lock.
+      # It restores/alert only (never authorises, resumes, publishes or thaws);
+      # stale/interrupted/unknown state blocks admission fail-closed.
+      - name: Reconcile durable release coordination state (startup)
+        id: release_reconcile
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_MARKER_TOKEN: ${{ secrets.RELEASE_MARKER_TOKEN }}
+          RELEASE_COORDINATION_AUTHORIZED: "1"
+        shell: bash
+        run: |
+          set -euo pipefail
+          freeze_rc=0
+          git ls-remote --exit-code origin refs/heads/release-freeze >/dev/null 2>/tmp/startup-reconcile-freeze.err || freeze_rc=$?
+          case "$freeze_rc" in
+            0) OBSERVED_FREEZE=present ;;
+            2) OBSERVED_FREEZE=absent ;;
+            *) OBSERVED_FREEZE=unknown ;;
+          esac
+          python3 .github/scripts/release_coordination.py reconcile \
+            --repo-root . --remote origin --mode startup \
+            --observed-freeze "$OBSERVED_FREEZE" --restore-marker \
+            --github-output "$GITHUB_OUTPUT"
 
       # FAR-3470: reconcile active/uncertain/landed batches under the workflow
       # lock BEFORE admitting; malformed or uncertain state fails closed.
@@ -1871,6 +1897,30 @@ jobs:
           echo "Train base matches origin/main ($BASE_SHA) - proceeding."
           echo "stale=false" >> "$GITHUB_OUTPUT"
 
+      # FAR-3477: acquire the short exclusive durable release-coordination lock
+      # before the freeze re-check and hold it through the protected landing.
+      # A freeze mutation (release-unified) takes the same lock, so a freeze
+      # cannot move between the TOCTOU re-check and the merge. The lock is
+      # released immediately after the landing attempt (never across a wait).
+      - name: Acquire release coordination lock for merge
+        id: release_lock
+        if: >-
+          success() && needs.build.result == 'success' && needs.validate.result == 'success'
+          && steps.stale_train.outputs.stale != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_COORDINATION_OWNER: merge-${{ github.run_id }}-${{ github.run_attempt }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 .github/scripts/release_coordination.py lock acquire \
+            --repo-root . \
+            --remote origin \
+            --owner "$RELEASE_COORDINATION_OWNER" \
+            --operation merge \
+            --token-file /tmp/release_coordination.token \
+            --github-output "$GITHUB_OUTPUT"
+
       - name: Re-verify freeze before merging (TOCTOU guard)
         id: toctou
         if: >-
@@ -1993,6 +2043,37 @@ jobs:
             --repo "${{ github.repository }}" \
             --github-output "$GITHUB_OUTPUT"
 
+      # FAR-3477: only the exact pinned release promote PR (recorded under the
+      # durable publication intent) may land standalone through this merger;
+      # other standalone PRs, or a promote PR mixed into a multi-PR batch, are
+      # refused before the protected promotion call.
+      - name: Validate promote-only landing authority
+        id: promote_gate
+        if: >-
+          success() && needs.build.result == 'success' && needs.validate.result == 'success'
+          && steps.stale_train.outputs.stale != 'true'
+          && steps.toctou.outputs.aborted != 'true'
+          && steps.tree_gate.outputs.equal == 'true'
+          && steps.batch_transfer.outputs.authority_transfer == 'present'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          PR_NUMS_CSV=$(jq -r '(.merged_prs // []) | map(tostring) | join(",")' /tmp/train_state.json 2>/dev/null || echo "")
+          SOURCE_HEADS=$(jq -r '(.validated_heads // {}) | to_entries | map("\(.key):\(.value)") | join(",")' /tmp/train_state.json 2>/dev/null || echo "")
+          if [ -z "$PR_NUMS_CSV" ]; then
+            echo "::error::train-state records no merged PRs for the promote-only landing gate (fail CLOSED)."
+            exit 1
+          fi
+          python3 .github/scripts/release_coordination.py validate-merge \
+            --repo-root . \
+            --remote origin \
+            --token-file /tmp/release_coordination.token \
+            --pr-numbers "$PR_NUMS_CSV" \
+            --source-heads "$SOURCE_HEADS" \
+            --github-output "$GITHUB_OUTPUT"
+
       # THE SINGLE LANDING PATH (FAR-3472, ADR 074). The reserved batch PR is
       # promoted through .github/scripts/batch_promotion.py: fresh independent
       # approval binding the exact combined batch head, both required checks
@@ -2041,6 +2122,45 @@ jobs:
             --batch-id "$MERGE_BATCH_ID" \
             --repo "${{ github.repository }}" \
             --github-output "$GITHUB_OUTPUT"
+
+      # FAR-3477: record a pinned promote landing (if this batch was the
+      # standalone promote PR) and release the short merge lock with an explicit
+      # outcome. A release/record failure leaves the lock held (and marks the
+      # transaction ambiguous) so reconciliation restores/alerts; never silently
+      # unlock an unproven outcome.
+      - name: Record release coordination outcome and release merge lock
+        id: release_lock_end
+        if: always() && steps.release_lock.outputs.locked == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GHMERGE_OUTCOME: ${{ steps.ghmerge.outcome }}
+          GH_MERGED_PRS: ${{ steps.ghmerge.outputs.gh_merged_pr_nums }}
+          LANDING_COMMIT: ${{ steps.ghmerge.outputs.landing_commit }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ "$GHMERGE_OUTCOME" = "success" ] && [ -n "$GH_MERGED_PRS" ]; then
+            PR_NUMS_CSV=$(printf '%s' "$GH_MERGED_PRS" | tr ' ' ',' | sed 's/^,//;s/,$//')
+            if ! python3 .github/scripts/release_coordination.py merge-complete \
+              --repo-root . --remote origin \
+              --token-file /tmp/release_coordination.token \
+              --pr-numbers "$PR_NUMS_CSV" --landing-commit "$LANDING_COMMIT"; then
+              python3 .github/scripts/release_coordination.py lock ambiguous \
+                --repo-root . --remote origin \
+                --token-file /tmp/release_coordination.token \
+                --reason "merge completion could not be recorded" || true
+              exit 1
+            fi
+            python3 .github/scripts/release_coordination.py lock release \
+              --repo-root . --remote origin \
+              --token-file /tmp/release_coordination.token \
+              --outcome success
+          else
+            python3 .github/scripts/release_coordination.py lock release \
+              --repo-root . --remote origin \
+              --token-file /tmp/release_coordination.token \
+              --outcome failure
+          fi
 
       - name: Verify the landed tree matches the validated train tree
         id: tree_proof
