@@ -703,11 +703,11 @@ def _remove_name_sub_attribute(
     formatted: str | None,
 ) -> tuple[str, str | None, str, str | None]:
     if name == "givenName":
-        return "", middle, family, formatted
+        return "", middle, family, None
     if name == "middleName":
-        return given, None, family, formatted
+        return given, None, family, None
     if name == "familyName":
-        return given, middle, "", formatted
+        return given, middle, "", None
     return given, middle, family, None
 
 
@@ -720,11 +720,11 @@ def _set_name_sub_attribute(
     formatted: str | None,
 ) -> tuple[str, str | None, str, str | None, bool]:
     if name == "givenName":
-        return value, middle, family, formatted, False
+        return value, middle, family, None, False
     if name == "middleName":
-        return given, value, family, formatted, False
+        return given, value, family, None, False
     if name == "familyName":
-        return given, middle, value, formatted, False
+        return given, middle, value, None, False
     return given, middle, family, value, True
 
 

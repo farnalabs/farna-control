@@ -173,6 +173,36 @@ def test_attributes_from_payload_extracts_every_supported_attribute() -> None:
     )
 
 
+def test_attributes_from_payload_prefers_populated_case_variants_over_default_empty_fields() -> None:
+    payload = {
+        "userName": None,
+        "displayName": None,
+        "name": None,
+        "emails": [],
+        "USERNAME": "case@example.com",
+        "displayname": "Case Name",
+        "NAME": {"GIVENNAME": "Case", "FAMILYNAME": "Name"},
+        "EMAILS": [{"value": "case@example.com", "type": "work", "primary": True}],
+    }
+    attributes = _attributes_from_payload(payload)
+    assert attributes.display_name == "Case Name"
+    assert attributes.name_given == "Case"
+    assert attributes.name_family == "Name"
+    assert attributes.emails == [{"value": "case@example.com", "type": "work", "primary": True}]
+
+
+def test_attributes_from_payload_skips_empty_container_case_variants() -> None:
+    payload = {
+        "name": {},
+        "emails": [],
+        "NAME": {"GIVENNAME": "Empty"},
+        "EMAILS": [{"value": "empty@example.com"}],
+    }
+    attributes = _attributes_from_payload(payload)
+    assert attributes.name_given == "Empty"
+    assert attributes.emails == [{"value": "empty@example.com", "type": "work", "primary": True}]
+
+
 def test_attributes_from_payload_tolerates_absent_and_malformed_sections() -> None:
     attributes = _attributes_from_payload(
         {
@@ -482,7 +512,21 @@ def test_patch_sets_display_name_and_all_name_parts() -> None:
     assert account.scim_name_given == "Jane"  # type: ignore[attr-defined]
     assert account.scim_name_middle == "Q"  # type: ignore[attr-defined]
     assert account.scim_name_family == "Doe"  # type: ignore[attr-defined]
-    assert account.scim_name_formatted == "Formatted"  # type: ignore[attr-defined]
+    assert account.scim_name_formatted is None  # type: ignore[attr-defined]
+    assert account.display_name == "Jane Doe"
+
+
+def test_patch_name_part_change_clears_stale_formatted_name() -> None:
+    account = _Account(display_name="Patched Name")
+    account.scim_display_name = "Patched Name"  # type: ignore[attr-defined]
+    account.scim_name_given = "Jane"  # type: ignore[attr-defined]
+    account.scim_name_middle = "Q"  # type: ignore[attr-defined]
+    account.scim_name_family = "Doe"  # type: ignore[attr-defined]
+    account.scim_name_formatted = "Jane Q. Doe"  # type: ignore[attr-defined]
+    _apply(account, [type("Op", (), {"op": "replace", "path": "name.givenName", "value": "Janet"})()])
+    assert account.scim_name_given == "Janet"  # type: ignore[attr-defined]
+    assert account.scim_name_formatted is None  # type: ignore[attr-defined]
+    assert account.display_name == "Janet Doe"
 
 
 @pytest.mark.parametrize(

@@ -706,12 +706,20 @@ def _get_base_url(settings: Settings) -> str:
 
 
 def _ci_get(mapping: Mapping[str, Any], name: str) -> Any:
-    """Case-insensitive mapping lookup (SCIM attribute names are case-insensitive)."""
+    """Case-insensitive lookup preferring a populated value over a default-empty field.
+
+    A dumped request model emits the declared canonical field first (for example
+    ``displayName=None``, ``name=None`` or ``emails=[]``) beside a differently
+    cased client attribute, so the first non-empty case-insensitive match wins.
+    """
     lowered = name.lower()
+    found: Any = None
     for key, value in mapping.items():
         if isinstance(key, str) and key.lower() == lowered:
-            return value
-    return None
+            if value is not None and not (isinstance(value, (list, dict)) and not value):
+                return value
+            found = value
+    return found
 
 
 def _str_or_none(value: Any) -> str | None:

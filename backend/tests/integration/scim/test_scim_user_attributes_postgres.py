@@ -302,6 +302,43 @@ async def test_patch_round_trips_attributes_and_extension_paths(
     assert fetched.json()["displayName"] == "Janet Q. Doe"
 
 
+async def test_case_varied_attribute_names_round_trip_on_create_and_replace(
+    scim_client: AsyncClient,
+    scim_seed: ScimSeed,
+) -> None:
+    user_name = _unique_email("case-varied")
+    create_body = {
+        "schemas": [_USER_SCHEMA],
+        "USERNAME": user_name,
+        "displayname": "Case Created",
+        "NAME": {"GIVENNAME": "Case", "FAMILYNAME": "Created"},
+        "EMAILS": [{"value": user_name, "type": "work", "primary": True}],
+    }
+    created_resp = await scim_client.post("/scim/v2/Users", json=create_body, headers=scim_headers())
+    assert created_resp.status_code == 201, created_resp.text
+    created = created_resp.json()
+    assert created["displayName"] == "Case Created"
+    assert created["name"]["givenName"] == "Case"
+    assert created["name"]["familyName"] == "Created"
+    assert created["emails"] == [{"value": user_name, "type": "work", "primary": True}]
+
+    replace_body = {
+        "schemas": [_USER_SCHEMA],
+        "USERNAME": user_name,
+        "displayname": "Case Replaced",
+        "NAME": {"GIVENNAME": "Case", "FAMILYNAME": "Replaced"},
+        "EMAILS": [{"value": user_name, "type": "work", "primary": True}],
+        "active": True,
+    }
+    replaced_resp = await scim_client.put(f"/scim/v2/Users/{created['id']}", json=replace_body, headers=scim_headers())
+    assert replaced_resp.status_code == 200, replaced_resp.text
+    replaced = replaced_resp.json()
+    assert replaced["displayName"] == "Case Replaced"
+    assert replaced["name"]["givenName"] == "Case"
+    assert replaced["name"]["familyName"] == "Replaced"
+    assert replaced["emails"] == [{"value": user_name, "type": "work", "primary": True}]
+
+
 async def test_groups_are_computed_from_team_memberships_and_read_only(
     scim_client: AsyncClient,
     scim_seed: ScimSeed,
