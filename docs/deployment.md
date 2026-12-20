@@ -809,7 +809,7 @@ The compose also constructs one URL the system worker needs:
 `FARNA_CONTROL_SYSTEM_DATABASE_URL` (`farna_control_system` + `FARNA_CONTROL_DB_PASSWORD` @ the
 bundled Postgres). `dispatcher_reconcile` and the other cross-org system
 crons fail closed without it, and `dispatcher_reconcile` gates
-`/healthz/ready` after the first-boot warm-up grace - so leaving it out gives an API
+`/healthz/ready` after the post-start warm-up grace - so leaving it out gives an API
 that can report ready briefly during warm-up, then remains non-ready.
 
 **Upgrading a database that already ran:** the `farna_control_system` role is
