@@ -1,20 +1,23 @@
 # PR readiness
 
 `scripts/pr_ready.py` checks what can be decided before a PR exists. The default
-mode is static: it reads git and the working tree only. It runs no tests, makes
-no network calls and triggers no git hooks. The default text output and `--json`
-both include an explicit `static_checks` list with clear status names and a
-`reason` field when a check is deferred or skipped.
+mode is static: it reads git and the working tree only. It runs no application
+test suites (unit, integration, BDD, E2E, mutation or Docker), makes no network
+calls and triggers no git hooks. The one pytest-backed static check is the
+changed-test AST/style scanner, which runs serially on the changed test files
+only with a bounded timeout. The default text output and `--json` both include
+an explicit `checks` list with clear status names and a `reason` field when a
+check is deferred or skipped.
 
 The static preflight runs these cheap checks whenever their inputs changed:
 migration chain/head/cycle integrity using `scripts/run_check_migration_heads.py`
 and expand-only migration classification using the real
 `scripts/migration_gate.py` / `farna.migration_gate` core; the shrink-only ratchet
-guard (`scripts/run_check_ratchet_baseline.py --base <base>`); changed workflow
+guard (`scripts/run_check_ratchet_baseline.py --base <merge-base>`); changed workflow
 YAML/action/script contracts; cheap architecture-contract scripts for nav
 config, translations, graph schema, workflow characters and ticket-id comments;
 and the changed-test AST/style scanner via
-`scripts/run_test_suite_quality.py --changed-files <base>`.
+`scripts/run_test_suite_quality.py --changed-files <merge-base> --jobs 1`.
 
 Coverage measurement and the slow backend/frontend suites are deliberately
 **not** run locally by this tool. They are always reported as deferred with a
@@ -78,7 +81,9 @@ Useful flags: `--base REF` (default `origin/main`), `--repo PATH`,
   classification delegates to the shipped `farna.migration_gate` core
   (`scripts/migration_gate.py` / `classify_file`) on changed migrations that
   define `upgrade()`; unavailable backend dependencies are reported as deferred
-  with a reason, never as a pass.
+  with a reason, never as a pass. If the classifier fails on one migration,
+  that file is deferred while violations already collected from other migrations
+  are still reported as blockers.
 - **workflow**: changed workflows must parse, declare jobs, and declare steps for
   each job that is not a reusable-workflow call, and only reference local scripts
   and local actions/workflows that exist. A step cannot declare both `uses` and
@@ -86,7 +91,8 @@ Useful flags: `--base REF` (default `origin/main`), `--repo PATH`,
   anchored at a path boundary, shell comment lines are ignored, and relative
   paths resolve against the workflow/job/step `working-directory`.
 - **ratchet-baselines**: the real shrink-only ratchet guard runs against the
-  selected `--base` (`scripts/run_check_ratchet_baseline.py --base <base>`). Only
+  resolved merge-base of `--base` and HEAD
+  (`scripts/run_check_ratchet_baseline.py --base <merge-base>`). Only
   actionable loosening/fail-closed lines are reported as blockers; benign
   per-ratchet OK/skip warnings are not surfaced. A missing script, unavailable
   interpreter dependency or bounded timeout is deferred with its reason.
@@ -94,7 +100,8 @@ Useful flags: `--base REF` (default `origin/main`), `--repo PATH`,
   cheap existing scripts run as separate static checks: `nav-config`
   (`run_validate_nav_config.py`), `translations`
   (`run_validate_translations.py`), `graph-schema`
-  (`run_validate_graph_schema.py` on changed frontend files), `workflow-ascii`
+  (`run_validate_graph_schema.py` on existing changed frontend files; deleted
+  paths are filtered out), `workflow-ascii`
   (`run_check_c1_chars.py`), `ticket-id-comments`
   (`run_check_ticket_id_comments.py`), `semgrep-rules`
   (`run_validate_semgrep_rules.py`) and `e2e-route-methods`
@@ -102,9 +109,13 @@ Useful flags: `--base REF` (default `origin/main`), `--repo PATH`,
   are reported as skipped; unavailable scripts or dependencies are deferred.
 - **test-style**: changed backend test files are scanned by the existing
   changed-test AST/style scanner (`scripts/run_test_suite_quality.py
-  --changed-files <base>`), bounded by timeout. Untracked test files (which that
-  scanner's git diff cannot see) are explicitly deferred rather than reported
-  clean. A missing scanner, missing pytest or timeout is deferred, never a pass.
+  --changed-files <merge-base> --jobs 1`), run serially in its own process group
+  and bounded by timeout so no pytest-xdist workers survive a timeout. Untracked
+  test files (which that scanner's git diff cannot see) are explicitly deferred
+  rather than reported clean, deleted test files are excluded from the reported
+  scanned count, and a deletion-only change reports `0 changed test file(s)
+  scanned`. A missing scanner, missing pytest plugin/usage error or timeout is
+  deferred, never a pass.
 - **shared-state**: `os.environ` writes or `os.chdir` calls at module scope
   (including inside nested top-level `if`/`try`/`with`/`for` blocks) in changed
   unit tests (including `conftest.py`) are blockers; later tests in the same

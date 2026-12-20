@@ -1523,7 +1523,7 @@ def test_migration_additive_classifier_blocks_contraction(tmp_path, monkeypatch)
     mod.check_migration(tmp_path, [rel], report)
 
     assert any(entry["check"] == "migration-gate" for entry in report.blockers)
-    assert any(entry["name"] == "migration-gate" and entry["status"] == "blocker" for entry in report.static_checks)
+    assert any(entry["name"] == "migration-gate" and entry["status"] == "blocker" for entry in report.checks)
 
 
 def test_migration_additive_classifier_passes_clean_migration(tmp_path, monkeypatch):
@@ -1535,7 +1535,7 @@ def test_migration_additive_classifier_passes_clean_migration(tmp_path, monkeypa
     mod.check_migration(tmp_path, [rel], report)
 
     assert not report.blockers
-    assert any(entry["name"] == "migration-gate" and entry["status"] == "pass" for entry in report.static_checks)
+    assert any(entry["name"] == "migration-gate" and entry["status"] == "pass" for entry in report.checks)
 
 
 def test_migration_additive_classifier_defers_without_backend_dependencies(tmp_path, monkeypatch):
@@ -1546,7 +1546,7 @@ def test_migration_additive_classifier_defers_without_backend_dependencies(tmp_p
     mod.check_migration(tmp_path, [rel], report)
 
     assert not report.blockers
-    assert any(entry["name"] == "migration-gate" and entry["status"] == "deferred" for entry in report.static_checks)
+    assert any(entry["name"] == "migration-gate" and entry["status"] == "deferred" for entry in report.checks)
     assert any(entry["check"] == "migration-gate" and entry.get("reason") for entry in report.deferred)
 
 
@@ -1558,7 +1558,60 @@ def test_migration_additive_classifier_defers_when_no_upgrade_function(tmp_path)
     mod.check_migration(tmp_path, [child], report)
 
     assert not report.blockers
-    assert any(entry["name"] == "migration-gate" and entry["status"] == "deferred" for entry in report.static_checks)
+    assert any(entry["name"] == "migration-gate" and entry["status"] == "deferred" for entry in report.checks)
+
+
+def test_migration_classifier_exception_defers_only_failing_file_and_keeps_blockers(tmp_path, monkeypatch):
+    _write_migration(tmp_path, "0001_base.py", "0001", None)
+    good = f"{mod.MIGRATIONS_PREFIX}0002_good.py"
+    _write(
+        tmp_path,
+        good,
+        'from alembic import op\n\nrevision: str = "0002"\ndown_revision = "0001"\n\n\ndef upgrade() -> None:\n    op.execute("SELECT 1")\n',
+    )
+    boom = f"{mod.MIGRATIONS_PREFIX}0003_boom.py"
+    _write(
+        tmp_path,
+        boom,
+        'from alembic import op\n\nrevision: str = "0003"\ndown_revision = "0002"\n\n\ndef upgrade() -> None:\n    op.execute("SELECT 1")\n',
+    )
+
+    class _MixedGate:
+        def classify_file(self, path: Path) -> list[_FakeViolation]:
+            if path.name == "0003_boom.py":
+                raise RuntimeError("classifier exploded")
+            return [_FakeViolation()]
+
+    monkeypatch.setattr(mod, "_migration_gate_dependencies_available", lambda: True)
+    monkeypatch.setattr(mod, "_load_migration_gate", lambda _repo: _MixedGate())
+    report = _report(tmp_path)
+
+    mod.check_migration(tmp_path, [good, boom], report)
+
+    assert any(entry["check"] == "migration-gate" and entry.get("files") == [good] for entry in report.blockers)
+    assert any(entry["check"] == "migration-gate" and entry.get("files") == [boom] for entry in report.deferred)
+    check = next(entry for entry in report.checks if entry["name"] == "migration-gate")
+    assert check["status"] == "blocker"
+    assert "1 migration(s) deferred" in check["detail"]
+
+
+def test_migration_classifier_exception_without_violations_is_deferred(tmp_path, monkeypatch):
+    rel = _write_changed_migration_with_upgrade(tmp_path)
+
+    class _RaisingGate:
+        def classify_file(self, _path: Path) -> list[_FakeViolation]:
+            raise RuntimeError("classifier exploded")
+
+    monkeypatch.setattr(mod, "_migration_gate_dependencies_available", lambda: True)
+    monkeypatch.setattr(mod, "_load_migration_gate", lambda _repo: _RaisingGate())
+    report = _report(tmp_path)
+
+    mod.check_migration(tmp_path, [rel], report)
+
+    assert not report.blockers
+    check = next(entry for entry in report.checks if entry["name"] == "migration-gate")
+    assert check["status"] == "deferred"
+    assert check.get("reason")
 
 
 def test_ratchet_guard_passes_against_selected_base(tmp_path):
@@ -1572,7 +1625,7 @@ def test_ratchet_guard_passes_against_selected_base(tmp_path):
     mod.check_ratchet_baselines(tmp_path, "origin/main", report)
 
     assert not report.blockers
-    assert any(entry["name"] == "ratchet-baselines" and entry["status"] == "pass" for entry in report.static_checks)
+    assert any(entry["name"] == "ratchet-baselines" and entry["status"] == "pass" for entry in report.checks)
 
 
 def test_ratchet_guard_blocker_reports_only_actionable_failure_lines(tmp_path):
@@ -1603,7 +1656,7 @@ def test_ratchet_guard_missing_script_is_deferred(tmp_path):
     mod.check_ratchet_baselines(tmp_path, "origin/main", report)
 
     assert not report.blockers
-    assert any(entry["name"] == "ratchet-baselines" and entry["status"] == "deferred" for entry in report.static_checks)
+    assert any(entry["name"] == "ratchet-baselines" and entry["status"] == "deferred" for entry in report.checks)
     assert any(entry["check"] == "ratchet-baselines" and entry.get("reason") for entry in report.deferred)
 
 
@@ -1618,7 +1671,22 @@ def test_ratchet_guard_dependency_error_is_deferred_not_a_blocker(tmp_path):
     mod.check_ratchet_baselines(tmp_path, "origin/main", report)
 
     assert not report.blockers
-    assert any(entry["name"] == "ratchet-baselines" and entry["status"] == "deferred" for entry in report.static_checks)
+    assert any(entry["name"] == "ratchet-baselines" and entry["status"] == "deferred" for entry in report.checks)
+
+
+def test_build_report_passes_merge_base_to_ratchet_and_test_style(tmp_path, monkeypatch):
+    _init_repo(tmp_path)
+    _write(tmp_path, "docs/changed.md", "changed\n")
+    captured: dict[str, str] = {}
+    monkeypatch.setattr(mod, "check_ratchet_baselines", lambda _repo, base, _report: captured.__setitem__("ratchet", base))
+    monkeypatch.setattr(mod, "check_test_style", lambda _repo, _changed, base, _report: captured.__setitem__("test-style", base))
+
+    mod.build_report(tmp_path, "HEAD", None, None, False, True, 40, 600.0, 120)
+
+    expected = mod._run_git(tmp_path, "rev-parse", "HEAD")
+    assert expected is not None
+    assert captured["ratchet"] == expected
+    assert captured["test-style"] == expected
 
 
 def test_architecture_contract_script_runs_for_triggering_change(tmp_path):
@@ -1632,9 +1700,9 @@ def test_architecture_contract_script_runs_for_triggering_change(tmp_path):
 
     mod.check_architecture_contracts(tmp_path, [mod.MANIFEST], report)
 
-    assert any(entry["name"] == "nav-config" and entry["status"] == "pass" for entry in report.static_checks)
-    assert any(entry["name"] == "translations" and entry["status"] == "deferred" for entry in report.static_checks)
-    assert any(entry["name"] == "graph-schema" and entry["status"] == "skipped" for entry in report.static_checks)
+    assert any(entry["name"] == "nav-config" and entry["status"] == "pass" for entry in report.checks)
+    assert any(entry["name"] == "translations" and entry["status"] == "deferred" for entry in report.checks)
+    assert any(entry["name"] == "graph-schema" and entry["status"] == "skipped" for entry in report.checks)
 
 
 def test_architecture_contract_script_failure_is_a_blocker(tmp_path):
@@ -1649,21 +1717,44 @@ def test_architecture_contract_script_failure_is_a_blocker(tmp_path):
     mod.check_architecture_contracts(tmp_path, [mod.MANIFEST], report)
 
     assert any(entry["check"] == "nav-config" for entry in report.blockers)
-    assert any(entry["name"] == "nav-config" and entry["status"] == "blocker" for entry in report.static_checks)
+    assert any(entry["name"] == "nav-config" and entry["status"] == "blocker" for entry in report.checks)
 
 
 def test_architecture_contract_graph_schema_receives_changed_files(tmp_path):
+    _write(tmp_path, "frontend/src/views/Foo.vue", "<template />\n")
     _write(
         tmp_path,
         "scripts/run_validate_graph_schema.py",
-        "import sys\nargs = sys.argv[1:]\nif '--' not in args or 'frontend/src/views/Foo.vue' not in args:\n    print('bad args: ' + repr(args), file=sys.stderr)\n    sys.exit(1)\nprint('Graph schema validation passed', file=sys.stderr)\nsys.exit(0)\n",
+        "import sys\nargs = sys.argv[1:]\n"
+        "if '--' not in args or 'frontend/src/views/Foo.vue' not in args:\n"
+        "    print('bad args: ' + repr(args), file=sys.stderr)\n"
+        "    sys.exit(1)\n"
+        "if 'frontend/src/views/Deleted.vue' in args:\n"
+        "    print('deleted path was passed: ' + repr(args), file=sys.stderr)\n"
+        "    sys.exit(1)\n"
+        "print('Graph schema validation passed', file=sys.stderr)\n"
+        "sys.exit(0)\n",
     )
     report = _report(tmp_path)
 
-    mod.check_architecture_contracts(tmp_path, ["frontend/src/views/Foo.vue"], report)
+    mod.check_architecture_contracts(tmp_path, ["frontend/src/views/Foo.vue", "frontend/src/views/Deleted.vue"], report)
 
     assert not report.blockers
-    assert any(entry["name"] == "graph-schema" and entry["status"] == "pass" for entry in report.static_checks)
+    assert any(entry["name"] == "graph-schema" and entry["status"] == "pass" for entry in report.checks)
+
+
+def test_architecture_contract_graph_schema_skips_deleted_frontend_files(tmp_path):
+    _write(
+        tmp_path,
+        "scripts/run_validate_graph_schema.py",
+        "import sys\nprint('deleted-only change should not run the graph-schema script', file=sys.stderr)\nsys.exit(1)\n",
+    )
+    report = _report(tmp_path)
+
+    mod.check_architecture_contracts(tmp_path, ["frontend/src/views/Deleted.vue"], report)
+
+    assert not report.blockers
+    assert any(entry["name"] == "graph-schema" and entry["status"] == "skipped" for entry in report.checks)
 
 
 def test_architecture_contract_missing_script_is_deferred_with_reason(tmp_path):
@@ -1672,7 +1763,7 @@ def test_architecture_contract_missing_script_is_deferred_with_reason(tmp_path):
     mod.check_architecture_contracts(tmp_path, [".github/workflows/ci.yml"], report)
 
     assert not report.blockers
-    assert any(entry["name"] == "workflow-ascii" and entry["status"] == "deferred" for entry in report.static_checks)
+    assert any(entry["name"] == "workflow-ascii" and entry["status"] == "deferred" for entry in report.checks)
     deferred = [entry for entry in report.deferred if entry["check"] == "workflow-ascii"]
     assert deferred
     assert deferred[0].get("reason")
@@ -1688,14 +1779,94 @@ def test_test_style_scanner_runs_for_changed_test_file(tmp_path):
     _write(
         tmp_path,
         "scripts/run_test_suite_quality.py",
-        "import sys\nprint('Scoped to 1 changed test file(s)', file=sys.stderr)\nsys.exit(0)\n",
+        "import sys\nargs = sys.argv[1:]\nif '--jobs' not in args or '1' not in args:\n    print('missing serial jobs flag: ' + repr(args), file=sys.stderr)\n    sys.exit(1)\nprint('Scoped to 1 changed test file(s)', file=sys.stderr)\nsys.exit(0)\n",
     )
     report = _report(tmp_path)
 
     mod.check_test_style(tmp_path, [rel], "HEAD", report)
 
     assert not report.blockers
-    assert any(entry["name"] == "test-style" and entry["status"] == "pass" for entry in report.static_checks)
+    check = next(entry for entry in report.checks if entry["name"] == "test-style")
+    assert check["status"] == "pass"
+    assert check["detail"] == "1 changed test file(s) scanned"
+
+
+def test_test_style_scanner_deletion_only_reports_zero_scanned(tmp_path):
+    _init_repo(tmp_path)
+    rel = "backend/tests/unit/test_widget.py"
+    _write(tmp_path, rel, "def test_widget():\n    assert 1 == 1\n")
+    _git(tmp_path, "add", "-A")
+    _git(tmp_path, "commit", "-q", "-m", "add test")
+    _git(tmp_path, "rm", "-q", rel)
+    _git(tmp_path, "commit", "-q", "-m", "delete test")
+    _write(
+        tmp_path,
+        "scripts/run_test_suite_quality.py",
+        "import sys\nprint('scanner should not run for a deletion-only change', file=sys.stderr)\nsys.exit(1)\n",
+    )
+    report = _report(tmp_path)
+
+    mod.check_test_style(tmp_path, [rel], "HEAD~1", report)
+
+    assert not report.blockers
+    check = next(entry for entry in report.checks if entry["name"] == "test-style")
+    assert check["status"] == "pass"
+    assert check["detail"] == "0 changed test file(s) scanned"
+
+
+def test_test_style_scanner_unrecognized_plugin_arguments_are_deferred(tmp_path):
+    _init_repo(tmp_path)
+    rel = "backend/tests/unit/test_widget.py"
+    _write(tmp_path, rel, "def test_widget():\n    assert True\n")
+    _git(tmp_path, "add", "-A")
+    _git(tmp_path, "commit", "-q", "-m", "add test")
+    _write(tmp_path, rel, "def test_widget():\n    assert 1 == 1\n")
+    _write(
+        tmp_path,
+        "scripts/run_test_suite_quality.py",
+        "import sys\nprint('pytest: error: unrecognized arguments: --timeout=120 -n 1', file=sys.stderr)\nsys.exit(4)\n",
+    )
+    report = _report(tmp_path)
+
+    mod.check_test_style(tmp_path, [rel], "HEAD", report)
+
+    assert not report.blockers
+    check = next(entry for entry in report.checks if entry["name"] == "test-style")
+    assert check["status"] == "deferred"
+    assert "unrecognized arguments" in check["detail"]
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX process-group killpg semantics")
+def test_run_static_command_timeout_kills_the_whole_child_process_group(tmp_path):
+    script = tmp_path / "spawn.py"
+    pid_file = tmp_path / "pids.json"
+    script.write_text(
+        f"#!{sys.executable}\n"
+        "import json, os, subprocess, sys, time\n"
+        "grandchild = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'])\n"
+        f"with open({str(pid_file)!r}, 'w', encoding='utf-8') as handle:\n"
+        "    json.dump({'child': os.getpid(), 'grandchild': grandchild.pid}, handle)\n"
+        "    handle.flush()\n"
+        "time.sleep(60)\n",
+        encoding="utf-8",
+    )
+    script.chmod(0o755)
+
+    code, output = mod._run_static_command(tmp_path, [sys.executable, str(script)], timeout=2)
+    pids = json.loads(pid_file.read_text(encoding="utf-8"))
+    try:
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline and (_pid_alive(pids["child"]) or _pid_alive(pids["grandchild"])):
+            time.sleep(0.05)
+        assert code is None
+        assert "timed out after 2s" in output
+        assert not _pid_alive(pids["child"])
+        assert not _pid_alive(pids["grandchild"])
+    finally:
+        for pid in pids.values():
+            if _pid_alive(pid):
+                with contextlib.suppress(OSError):
+                    os.kill(pid, 9)
 
 
 def test_test_style_scanner_failure_is_a_blocker(tmp_path):
@@ -1715,7 +1886,7 @@ def test_test_style_scanner_failure_is_a_blocker(tmp_path):
     mod.check_test_style(tmp_path, [rel], "HEAD", report)
 
     assert any(entry["check"] == "test-style" for entry in report.blockers)
-    assert any(entry["name"] == "test-style" and entry["status"] == "blocker" for entry in report.static_checks)
+    assert any(entry["name"] == "test-style" and entry["status"] == "blocker" for entry in report.checks)
 
 
 def test_test_style_scanner_dependency_error_is_deferred(tmp_path):
@@ -1735,7 +1906,7 @@ def test_test_style_scanner_dependency_error_is_deferred(tmp_path):
     mod.check_test_style(tmp_path, [rel], "HEAD", report)
 
     assert not report.blockers
-    assert any(entry["name"] == "test-style" and entry["status"] == "deferred" for entry in report.static_checks)
+    assert any(entry["name"] == "test-style" and entry["status"] == "deferred" for entry in report.checks)
 
 
 def test_test_style_scanner_defers_untracked_test_files(tmp_path):
@@ -1752,22 +1923,23 @@ def test_test_style_scanner_defers_untracked_test_files(tmp_path):
     mod.check_test_style(tmp_path, [rel], "HEAD", report)
 
     assert not report.blockers
-    assert any(entry["name"] == "test-style" and entry["status"] == "deferred" for entry in report.static_checks)
+    assert any(entry["name"] == "test-style" and entry["status"] == "deferred" for entry in report.checks)
     assert any(entry["check"] == "test-style" and entry.get("reason") for entry in report.deferred)
 
 
-def test_static_checks_and_suite_deferrals_render_in_text_and_json(tmp_path, capsys):
+def test_checks_and_suite_deferrals_render_in_text_and_json(tmp_path, capsys):
     _init_repo(tmp_path)
 
     code = mod.main(["--repo", str(tmp_path), "--base", "HEAD", "--json"])
     output = json.loads(capsys.readouterr().out)
 
     assert code == 0
-    names = {entry["name"] for entry in output["static_checks"]}
+    assert "static_checks" not in output
+    names = {entry["name"] for entry in output["checks"]}
     assert "coverage" in names
     assert "slow-suites" in names
-    coverage = next(entry for entry in output["static_checks"] if entry["name"] == "coverage")
-    slow = next(entry for entry in output["static_checks"] if entry["name"] == "slow-suites")
+    coverage = next(entry for entry in output["checks"] if entry["name"] == "coverage")
+    slow = next(entry for entry in output["checks"] if entry["name"] == "slow-suites")
     assert coverage["status"] == "deferred"
     assert slow["status"] == "deferred"
     assert coverage.get("reason")
@@ -1795,10 +1967,10 @@ def test_architecture_contract_semgrep_rule_shape_runs_for_changed_rule(tmp_path
 
     mod.check_architecture_contracts(tmp_path, [".semgrep/test-rule.yml"], report)
 
-    assert any(entry["name"] == "semgrep-rules" and entry["status"] == "pass" for entry in report.static_checks)
+    assert any(entry["name"] == "semgrep-rules" and entry["status"] == "pass" for entry in report.checks)
 
 
-def test_build_report_exposes_new_static_checks_in_json(tmp_path, capsys):
+def test_build_report_exposes_new_checks_in_json(tmp_path, capsys):
     _init_repo(tmp_path)
     _write(tmp_path, "docs/changed.md", "changed\n")
 
@@ -1806,11 +1978,11 @@ def test_build_report_exposes_new_static_checks_in_json(tmp_path, capsys):
     output = json.loads(capsys.readouterr().out)
 
     assert code == 0
-    names = {entry["name"] for entry in output["static_checks"]}
+    names = {entry["name"] for entry in output["checks"]}
     assert "ratchet-baselines" in names
     assert "test-style" in names
     assert "nav-config" in names
     assert "workflow-ascii" in names
-    ratchet = next(entry for entry in output["static_checks"] if entry["name"] == "ratchet-baselines")
+    ratchet = next(entry for entry in output["checks"] if entry["name"] == "ratchet-baselines")
     assert ratchet["status"] == "deferred"
     assert ratchet.get("reason")
