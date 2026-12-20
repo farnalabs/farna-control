@@ -473,10 +473,11 @@ local runner limit both applying inside it:
 - **Org cap 2, two local MXC profiles, four concurrent `sandbox_agent` nodes:**
   the live dispatch-marker population peaked at 2 and never exceeded 2, at most
   2 real bundled MXC executor processes overlapped, all four runs completed once
-  each in their own workspace, both profiles were used, the two capacity-denied
-  attempts reset (`capacity.org`) and were recovered by the shipped
-  `dispatcher_reconcile` sweep, and no dispatch marker leaked after terminal or
-  after the reconciliation sweep.
+  each in their own workspace, both profiles were used, the two over-cap claims
+  were demoted to `pending` with `error_code='org_capacity_limited'` and
+  re-claimed once capacity freed (the shipped `dispatcher_reconcile` sweep
+  re-dispatched them once the finished job record expired), and no dispatch
+  marker leaked after terminal or after the reconciliation sweep.
 - **Org cap absent (explicit `null`, flag off):** the org gate is OFF - all four
   runs held live dispatch markers at once (peak 4). Real execution is still
   bounded by the local provider's process-wide semaphore:
@@ -695,7 +696,7 @@ via the admin API. Unknown/absent keys default to safe values.
 
 | Key | Type | Default | Description |
 |-----|------|---------|-------------|
-| `sandbox_concurrency_limit` | `int` (0–100) or `null` | absent (no gate) while `RUNNER_CAPACITY_GATE_ENABLED=false`; `4` when the key is absent and the flag is on | Max concurrently `running` sandbox-agent runs for the org across all pipelines. An explicit integer gates every provider tier (`runner_docker`, `local`, `kubernetes`, `e2b`) whether the flag is on or off; `0` is meaningful (deny-all), so the clamp range is `[0, 100]`. An explicit `null` means no gate. With the default flag OFF an ABSENT key also means NO gate; with the flag ON an absent key resolves to the Docker-tier default of `4` (host-resource providers only). Dispatches over the cap are denied at the dispatch gate with the retryable `capacity.org` failure, the run resets to `pending` and the shipped `dispatcher_reconcile` sweep re-dispatches it when a slot frees. Managed via `GET`/`PUT /api/v1/admin/org/sandbox-concurrency`. |
+| `sandbox_concurrency_limit` | `int` (0–100) or `null` | absent (no gate) while `RUNNER_CAPACITY_GATE_ENABLED=false`; `4` when the key is absent and the flag is on | Max concurrently `running` sandbox-agent runs for the org across all pipelines. An explicit integer gates every provider tier (`runner_docker`, `local`, `kubernetes`, `e2b`) whether the flag is on or off; `0` is meaningful (deny-all), so the clamp range is `[0, 100]`. An explicit `null` means no gate. With the default flag OFF an ABSENT key also means NO gate; with the flag ON an absent key resolves to the Docker-tier default of `4` (host-resource providers only). A run claimed while the org is over the cap is demoted to `pending` with `error_code='org_capacity_limited'` and re-dispatched by the shipped `dispatcher_reconcile` sweep when capacity frees; the node-dispatch gate independently denies any sandbox dispatch that still exceeds the cap with the retryable `capacity.org` failure. Managed via `GET`/`PUT /api/v1/admin/org/sandbox-concurrency`. |
 | `run_concurrency_limit` | `int` (1–100) or `null` | `null` (unlimited) | Max concurrently executing/claimed runs for the org across ALL pipelines (sandbox-agent and otherwise). Runs dispatched while the org is at this cap are deferred back to `pending` with `error_code='org_capacity_limited'` and retried by the background accelerator. Independent of `sandbox_concurrency_limit` – both are org-wide caps, and both produce the same `org_capacity_limited` marker on deferred runs. Managed via `GET`/`PUT /api/v1/admin/org/run-concurrency`. |
 | `work_item_agent_minting_enabled` | `bool` | `false` (fail-closed) | Allow agent-sourced work-item refs to mint journey rows at run finalize. When off, agent refs are only confirmed against existing journey rows and never mint; a missing row is counted as a suppressed mint. When on, a missing row mints with `provenance='agent'` while the per-org budget (`FARNA_CONTROL_AGENT_MINT_BUDGET_LIMIT` / `FARNA_CONTROL_AGENT_MINT_BUDGET_WINDOW_MINUTES`) allows it. Any read error resolves to off. Managed via `GET`/`PUT /api/v1/admin/org/work-item-agent-minting`. |
 | `hitl_review_window_seconds` | `int` (60–604800) or `null` | `null` (instance default) | Org default HITL review window: how long a fired review may sit unclaimed/undecided before the run is terminalized `cancelled` / `hitl_review_expired`. A pipeline-level `hitl_review_window_seconds` wins over this; `null` clears the key and inherits the instance default. The terminalizer itself has no per-org opt-out and no "0 = disabled". Managed via `GET`/`PUT /api/v1/admin/org/hitl-review-window`, where an omitted field is a 422 and only an explicit `null` clears the org default |
