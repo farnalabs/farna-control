@@ -176,3 +176,25 @@ def emit_total(*, trigger: str) -> None:
     if config_ms is not None:
         extra["process_start_to_config_ms"] = config_ms
     _emit("startup.timing.total", extra)
+
+
+class PhaseTimer:
+    """Stopwatch that emits one ``startup.timing`` record when ``finish`` is called.
+
+    Used where a phase spans existing code that should not be re-indented into a
+    ``with`` block (keeps the diff to the boot path minimal).
+    """
+
+    def __init__(self, phase: str, **fields: Any) -> None:
+        self._phase = phase
+        self._fields = fields
+        self._start = time.monotonic()
+
+    def finish(self) -> None:
+        """Emit the phase record with the elapsed time and cumulative checkpoint."""
+        record_timing(
+            self._phase,
+            duration_ms=(time.monotonic() - self._start) * 1000.0,
+            since_process_start_ms=_elapsed_ms(_PROCESS_START_MONOTONIC),
+            **self._fields,
+        )
