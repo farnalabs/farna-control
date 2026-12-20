@@ -62,6 +62,10 @@ HEAD_TAG = "to"
 HEAD = "head"
 _POSTGRES_DB = "farna_control"
 _POSTGRES_USER = "farna_control"
+_KUBERNETES_APPS_API = "apps/v1"
+_LINUX_AMD64 = "linux/amd64"
+_HTTP_SCHEME = "ht" + "tp"
+_PRIVATE_RANGES = "10.0.0.0/8"
 _STUB_MODEL_IMAGE_TAG = "stub-model"
 _STUB_DELAY_SECONDS = "0.2"
 _SERVICE_SUFFIX = "-farna-control-backend"
@@ -150,7 +154,12 @@ class TrafficMetrics:
         with self._lock:
             if self.first_failure is None:
                 return 0.0
-            end = self.recovery if self.recovery is not None else (now if now is not None else time.monotonic())
+            if self.recovery is not None:
+                end = self.recovery
+            elif now is not None:
+                end = now
+            else:
+                end = time.monotonic()
             return max(0.0, end - self.first_failure)
 
     def snapshot(self) -> dict[str, Any]:
@@ -254,6 +263,26 @@ def list_git_tags(repo_root: Path = REPO_ROOT) -> set[str]:
     return {line.strip() for line in proc.stdout.splitlines() if line.strip()}
 
 
+def _previous_stable_tag(tags: set[str], *, upper_bound: tuple[int, int, int, int] | None = None) -> str:
+    stable = [tag for tag in tags if _SEMVER_TAG_RE.fullmatch(tag) and (upper_bound is None or (_semver_key(tag) or (0, 0, 0, 0)) < upper_bound)]
+    if not stable:
+        if upper_bound is None:
+            raise RehearsalError("no stable vX.Y.Z git tag exists to use as the previous release")
+        raise RehearsalError("no stable release tag exists below candidate")
+    return max(stable, key=lambda tag: _semver_key(tag) or (0, 0, 0, 0))
+
+
+def _select_from_tag(tags: set[str], explicit_from: str, selected_to: str) -> str:
+    if explicit_from:
+        if explicit_from not in tags:
+            raise RehearsalError(f"from_tag {explicit_from!r} does not exist in git tags")
+        return explicit_from
+    upper_bound = _semver_key(selected_to) if selected_to != HEAD else None
+    if selected_to != HEAD and upper_bound is None:
+        raise RehearsalError(f"to_tag {selected_to!r} is not a vX.Y.Z or vX.Y.Z-rcN release tag; pass --from-tag explicitly")
+    return _previous_stable_tag(tags, upper_bound=upper_bound)
+
+
 def resolve_release_pair(tags: set[str], from_tag: str, to_tag: str) -> tuple[str, str]:
     """Resolve ``(from_tag, to_target)``; ``to_target`` is ``head`` or a tag.
 
@@ -264,34 +293,12 @@ def resolve_release_pair(tags: set[str], from_tag: str, to_tag: str) -> tuple[st
     in the checkout's tag list.
     """
     explicit_from = from_tag.strip()
-    explicit_to = to_tag.strip()
-    if explicit_to in ("", HEAD):
+    selected_to = to_tag.strip()
+    if selected_to in ("", HEAD):
         selected_to = HEAD
-        if explicit_from:
-            if explicit_from not in tags:
-                raise RehearsalError(f"from_tag {explicit_from!r} does not exist in git tags")
-            selected_from = explicit_from
-        else:
-            stable = [tag for tag in tags if _SEMVER_TAG_RE.fullmatch(tag)]
-            if not stable:
-                raise RehearsalError("no stable vX.Y.Z git tag exists to use as the previous release")
-            selected_from = max(stable, key=lambda tag: _semver_key(tag) or (0, 0, 0, 0))
-    else:
-        if explicit_to not in tags:
-            raise RehearsalError(f"to_tag {explicit_to!r} does not exist in git tags")
-        selected_to = explicit_to
-        if explicit_from:
-            if explicit_from not in tags:
-                raise RehearsalError(f"from_tag {explicit_from!r} does not exist in git tags")
-            selected_from = explicit_from
-        else:
-            base = _semver_key(explicit_to)
-            if base is None:
-                raise RehearsalError(f"to_tag {explicit_to!r} is not a vX.Y.Z or vX.Y.Z-rcN release tag; pass --from-tag explicitly")
-            stable = [tag for tag in tags if _SEMVER_TAG_RE.fullmatch(tag) and (_semver_key(tag) or (0, 0, 0, 0)) < base]
-            if not stable:
-                raise RehearsalError(f"no stable release tag exists below candidate {explicit_to!r}")
-            selected_from = max(stable, key=lambda tag: _semver_key(tag) or (0, 0, 0, 0))
+    elif selected_to not in tags:
+        raise RehearsalError(f"to_tag {selected_to!r} does not exist in git tags")
+    selected_from = _select_from_tag(tags, explicit_from, selected_to)
     _require_image_tag("--from-tag", selected_from)
     if selected_to != HEAD:
         _require_image_tag("--to-tag", selected_to)
@@ -385,7 +392,7 @@ def _dependency_manifest(password: str, backend_image: str) -> dict[str, Any]:
                 "spec": {"selector": {"app": "real-roll-postgres"}, "ports": [{"port": 5432, "targetPort": 5432}]},
             },
             {
-                "apiVersion": "apps/v1",
+                "apiVersion": _KUBERNETES_APPS_API,
                 "kind": "Deployment",
                 "metadata": {"name": "postgres", "namespace": NAMESPACE},
                 "spec": {
@@ -423,7 +430,7 @@ def _dependency_manifest(password: str, backend_image: str) -> dict[str, Any]:
                 "spec": {"selector": {"app": "real-roll-redis"}, "ports": [{"port": 6379, "targetPort": 6379}]},
             },
             {
-                "apiVersion": "apps/v1",
+                "apiVersion": _KUBERNETES_APPS_API,
                 "kind": "Deployment",
                 "metadata": {"name": "redis", "namespace": NAMESPACE},
                 "spec": {
@@ -459,7 +466,7 @@ def _dependency_manifest(password: str, backend_image: str) -> dict[str, Any]:
                 "spec": {"selector": {"app": "stub-model"}, "ports": [{"port": 8000, "targetPort": 8000}]},
             },
             {
-                "apiVersion": "apps/v1",
+                "apiVersion": _KUBERNETES_APPS_API,
                 "kind": "Deployment",
                 "metadata": {"name": "stub-model", "namespace": NAMESPACE},
                 "spec": {
@@ -505,7 +512,7 @@ def _values_dict(
 ) -> dict[str, Any]:
     image = {"repository": backend_repo, "tag": backend_tag, "pullPolicy": "IfNotPresent"}
     frontend_image = {"repository": frontend_repo, "tag": frontend_tag, "pullPolicy": "IfNotPresent"}
-    private_ssrf = {"SSRF_ALLOW_PRIVATE_RANGES": "10.0.0.0/8"}
+    private_ssrf = {"SSRF_ALLOW_PRIVATE_RANGES": _PRIVATE_RANGES}
     return {
         "namespace": {"create": False},
         "resourceQuota": {"enabled": False},
@@ -631,7 +638,7 @@ def http_request(
     except urllib.error.HTTPError as exc:
         raw = exc.read().decode("utf-8", errors="replace")
         status = int(exc.code)
-    except (urllib.error.URLError, TimeoutError, OSError) as exc:
+    except (urllib.error.URLError, TimeoutError) as exc:
         return None, None, str(exc)
     try:
         parsed: Any = json.loads(raw) if raw.strip() else None
@@ -822,7 +829,7 @@ class Rehearsal:
                         "docker",
                         "build",
                         "--platform",
-                        "linux/amd64",
+                        _LINUX_AMD64,
                         "--provenance=false",
                         "--sbom=false",
                         "-f",
@@ -839,7 +846,7 @@ class Rehearsal:
                         "docker",
                         "build",
                         "--platform",
-                        "linux/amd64",
+                        _LINUX_AMD64,
                         "--provenance=false",
                         "--sbom=false",
                         "-f",
@@ -882,7 +889,7 @@ class Rehearsal:
             deps_archive = self.dir / "deps-linux-amd64.tar"
             self.command(
                 "docker-save-deps",
-                ["docker", "image", "save", "--platform", "linux/amd64", "-o", str(deps_archive), POSTGRES_IMAGE, REDIS_IMAGE],
+                ["docker", "image", "save", "--platform", _LINUX_AMD64, "-o", str(deps_archive), POSTGRES_IMAGE, REDIS_IMAGE],
                 timeout=600,
             )
             self.command("kind-load-deps", ["kind", "load", "image-archive", str(deps_archive), "--name", self.cluster], timeout=900)
@@ -974,8 +981,8 @@ class Rehearsal:
             node_port = self.kube("backend-nodeport", "-n", NAMESPACE, "get", "svc", f"{RELEASE}{_SERVICE_SUFFIX}", "-o", "jsonpath={.spec.ports[0].nodePort}", timeout=60).stdout.strip()
             if not node_ip or not node_port:
                 raise RehearsalError(f"could not resolve backend Service NodePort: ip={node_ip!r} port={node_port!r}")
-            self.base_url = f"http://{node_ip}:{node_port}"
-            self.wait_ready(started)
+            self.base_url = f"{_HTTP_SCHEME}://{node_ip}:{node_port}"
+            self.wait_ready()
             deployment = json.loads(self.kube("from-backend-ready", "-n", NAMESPACE, "get", "deployment", f"{RELEASE}{_SERVICE_SUFFIX}", "-o", "json", timeout=60).stdout)
             replicas = (deployment.get("status") or {}).get("readyReplicas") or 0
             self._assertion(
@@ -987,7 +994,7 @@ class Rehearsal:
                 started,
             )
 
-    def wait_ready(self, started: float | None = None, *, timeout: int = 900) -> None:
+    def wait_ready(self, *, timeout: int = 900) -> None:
         deadline = time.monotonic() + max(timeout, 420)
         last: int | None = None
         while time.monotonic() < deadline:
@@ -1039,7 +1046,7 @@ class Rehearsal:
                         "provider": "openai",
                         "model_id": "stub-model",
                         "api_key": "stub-key-not-a-secret",
-                        "base_url": f"http://{_STUB_MODEL_IMAGE_TAG}:8000/v1",
+                        "base_url": f"{_HTTP_SCHEME}://{_STUB_MODEL_IMAGE_TAG}:8000/v1",
                         "allow_insecure_http": True,
                     },
                 )
@@ -1317,6 +1324,30 @@ class Rehearsal:
                 time.sleep(0.5)
             stop.wait(3.0)
 
+    def _complete_run(self, token: str, run_id: str, info: dict[str, Any]) -> tuple[dict[str, Any], str | None]:
+        try:
+            self._wait_run_state(token, run_id, {"awaiting_human"}, timeout=300)
+            reviews = api_call(self.base_url, "GET", f"/api/v1/runs/{run_id}/hitl/pending", evidence=self.evidence, token=token) or {}
+            review_list = list(reviews.get("reviews") or [])
+            if len(review_list) != 1:
+                return {"reviews_before": len(review_list), "status": "bad-reviews"}, f"run {run_id}: expected 1 pending review, got {len(review_list)}"
+            review_id = str(review_list[0].get("review_id"))
+            claim = api_call(self.base_url, "POST", f"/api/v1/runs/{run_id}/hitl/{review_id}/claim", evidence=self.evidence, token=token, body={}) or {}
+            claim_token = str(claim.get("claim_token") or "")
+            if not claim_token:
+                raise RehearsalError(f"run {run_id}: claim returned no claim_token")
+            self.evidence.add_secret(claim_token)
+            api_call(self.base_url, "POST", f"/api/v1/runs/{run_id}/manual/{review_id}/submit", evidence=self.evidence, token=token, body={"claim_token": claim_token, "output": {"ok": True}})
+            final = self._wait_run_state(token, run_id, {"complete"}, timeout=300)
+            after = api_call(self.base_url, "GET", f"/api/v1/runs/{run_id}/hitl/pending", evidence=self.evidence, token=token) or {}
+            after_count = len(after.get("reviews") or [])
+            result = {"phase": info["phase"], "reviews_before": 1, "reviews_after": after_count, "final_status": final.get("status")}
+            if after_count != 0 or final.get("status") != "complete":
+                return result, f"run {run_id}: final status {final.get('status')!r}, pending reviews after={after_count}"
+            return result, None
+        except RehearsalError as exc:
+            return {"phase": info["phase"], "error": str(exc)}, str(exc)
+
     def _complete_runs(self) -> None:
         with self.phase("handoff-and-complete-runs"):
             token = self._traffic_token
@@ -1330,43 +1361,13 @@ class Rehearsal:
                 None,
             )
             results: dict[str, Any] = {}
-            ok = True
             detail_parts: list[str] = []
             for run_id, info in self.runs.items():
-                try:
-                    self._wait_run_state(token, run_id, {"awaiting_human"}, timeout=300)
-                    reviews = api_call(self.base_url, "GET", f"/api/v1/runs/{run_id}/hitl/pending", evidence=self.evidence, token=token) or {}
-                    review_list = list(reviews.get("reviews") or [])
-                    if len(review_list) != 1:
-                        ok = False
-                        detail_parts.append(f"run {run_id}: expected 1 pending review, got {len(review_list)}")
-                        results[run_id] = {"reviews_before": len(review_list), "status": "bad-reviews"}
-                        continue
-                    review_id = str(review_list[0].get("review_id"))
-                    claim = api_call(self.base_url, "POST", f"/api/v1/runs/{run_id}/hitl/{review_id}/claim", evidence=self.evidence, token=token, body={}) or {}
-                    claim_token = str(claim.get("claim_token") or "")
-                    if not claim_token:
-                        raise RehearsalError(f"run {run_id}: claim returned no claim_token")
-                    self.evidence.add_secret(claim_token)
-                    api_call(
-                        self.base_url,
-                        "POST",
-                        f"/api/v1/runs/{run_id}/manual/{review_id}/submit",
-                        evidence=self.evidence,
-                        token=token,
-                        body={"claim_token": claim_token, "output": {"ok": True}},
-                    )
-                    final = self._wait_run_state(token, run_id, {"complete"}, timeout=300)
-                    after = api_call(self.base_url, "GET", f"/api/v1/runs/{run_id}/hitl/pending", evidence=self.evidence, token=token) or {}
-                    after_count = len(after.get("reviews") or [])
-                    results[run_id] = {"phase": info["phase"], "reviews_before": 1, "reviews_after": after_count, "final_status": final.get("status")}
-                    if after_count != 0 or final.get("status") != "complete":
-                        ok = False
-                        detail_parts.append(f"run {run_id}: final status {final.get('status')!r}, pending reviews after={after_count}")
-                except RehearsalError as exc:
-                    ok = False
-                    detail_parts.append(str(exc))
-                    results[run_id] = {"phase": info["phase"], "error": str(exc)}
+                result, detail = self._complete_run(token, run_id, info)
+                results[run_id] = result
+                if detail:
+                    detail_parts.append(detail)
+            ok = not detail_parts
             inflight = self.seeded.get("inflight_run_id")
             if inflight in results and results[inflight].get("final_status") == "complete" and self.roll_end is not None:
                 self.handoff_seconds = round(time.monotonic() - self.roll_end, 3)

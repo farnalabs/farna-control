@@ -46,13 +46,14 @@ jobs:
         timeout-minutes: 5
         run: |
           set -euo pipefail
-          curl -fsSL --proto '=https' --proto-redir '=https' -o helm.tgz "https://get.helm.sh/helm-${HELM_VERSION}-linux-amd64.tar.gz"
+          readonly HTTPS_PROTO="=https"
+          curl -fsSL --proto "$HTTPS_PROTO" --proto-redir "$HTTPS_PROTO" -o helm.tgz "https://get.helm.sh/helm-${HELM_VERSION}-linux-amd64.tar.gz"
           tar -xzf helm.tgz
           sudo mv linux-amd64/helm /usr/local/bin/helm
           rm -rf helm.tgz linux-amd64
-          curl -fsSL --proto '=https' --proto-redir '=https' -o ./kind "https://kind.sigs.k8s.io/dl/${KIND_VERSION}/kind-linux-amd64"
+          curl -fsSL --proto "$HTTPS_PROTO" --proto-redir "$HTTPS_PROTO" -o ./kind "https://kind.sigs.k8s.io/dl/${KIND_VERSION}/kind-linux-amd64"
           chmod +x ./kind && sudo mv ./kind /usr/local/bin/kind
-          curl -fsSL --proto '=https' --proto-redir '=https' -o ./kubectl "https://dl.k8s.io/release/${KUBECTL_VERSION}/bin/linux/amd64/kubectl"
+          curl -fsSL --proto "$HTTPS_PROTO" --proto-redir "$HTTPS_PROTO" -o ./kubectl "https://dl.k8s.io/release/${KUBECTL_VERSION}/bin/linux/amd64/kubectl"
           chmod +x ./kubectl && sudo mv ./kubectl /usr/local/bin/kubectl
           helm version
           kind version
