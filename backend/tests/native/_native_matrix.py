@@ -158,6 +158,12 @@ def _require_ok(response: httpx.Response, what: str) -> Any:
 class NativeMatrixApi:
     """Minimal client for the installed app's public API."""
 
+    #: Re-authenticate well inside the access token's lifetime. The matrix runs
+    #: for many minutes (a capacity park waits the ~300s re-dispatch TTL), so a
+    #: single login can expire mid-test and turn a legitimate API call into
+    #: HTTP 401 (observed: the token expired at ~900s during the cap=1 test).
+    _TOKEN_REFRESH_SECONDS = 300.0
+
     def __init__(self, config: NativeMatrixConfig) -> None:
         self._config = config
         self._client = httpx.AsyncClient(
@@ -165,6 +171,7 @@ class NativeMatrixApi:
             timeout=httpx.Timeout(120.0, connect=15.0),
             trust_env=False,
         )
+        self._token_issued_at = 0.0
 
     async def close(self) -> None:
         await self._client.aclose()
@@ -179,8 +186,15 @@ class NativeMatrixApi:
         if not token:
             raise NativeMatrixError(f"login returned no access_token: {payload}")
         self._client.headers["Authorization"] = f"Bearer {token}"
+        self._token_issued_at = time.monotonic()
+
+    async def _ensure_fresh_token(self) -> None:
+        """Refresh the login before the access token can expire mid-run."""
+        if time.monotonic() - self._token_issued_at >= self._TOKEN_REFRESH_SECONDS:
+            await self.login()
 
     async def set_concurrency(self, limit: int | None) -> dict[str, Any]:
+        await self._ensure_fresh_token()
         response = await self._client.put(
             "/api/v1/admin/org/sandbox-concurrency",
             json={"sandbox_concurrency_limit": limit},
@@ -188,19 +202,23 @@ class NativeMatrixApi:
         return _require_ok(response, "PUT /api/v1/admin/org/sandbox-concurrency")
 
     async def get_concurrency(self) -> dict[str, Any]:
+        await self._ensure_fresh_token()
         response = await self._client.get("/api/v1/admin/org/sandbox-concurrency")
         return _require_ok(response, "GET /api/v1/admin/org/sandbox-concurrency")
 
     async def runners_status(self) -> dict[str, Any]:
+        await self._ensure_fresh_token()
         response = await self._client.get("/api/v1/runners/status")
         return _require_ok(response, "GET /api/v1/runners/status")
 
     async def list_profiles(self) -> list[dict[str, Any]]:
+        await self._ensure_fresh_token()
         response = await self._client.get("/api/v1/environment-profiles", params={"page": 1, "page_size": 100})
         payload = _require_ok(response, "GET /api/v1/environment-profiles")
         return list(payload.get("items", []))
 
     async def create_local_profile(self, name: str) -> str:
+        await self._ensure_fresh_token()
         response = await self._client.post(
             "/api/v1/environment-profiles",
             json={
@@ -216,11 +234,13 @@ class NativeMatrixApi:
         return str(payload["id"])
 
     async def create_pipeline(self, name: str) -> str:
+        await self._ensure_fresh_token()
         response = await self._client.post("/api/v1/pipelines", json={"name": name, "max_concurrent_runs": 10})
         payload = _require_ok(response, f"POST /api/v1/pipelines ({name})")
         return str(payload["id"])
 
     async def replace_graph(self, pipeline_id: str, node: dict[str, Any]) -> None:
+        await self._ensure_fresh_token()
         response = await self._client.put(
             f"/api/v1/pipelines/{pipeline_id}/graph",
             json={"nodes": [node], "edges": []},
@@ -228,6 +248,7 @@ class NativeMatrixApi:
         _require_ok(response, f"PUT /api/v1/pipelines/{pipeline_id}/graph")
 
     async def bind_environment_profile(self, pipeline_id: str, profile_id: str) -> None:
+        await self._ensure_fresh_token()
         response = await self._client.patch(
             f"/api/v1/pipelines/{pipeline_id}",
             json={"environment_profile_id": profile_id},
@@ -235,6 +256,7 @@ class NativeMatrixApi:
         _require_ok(response, f"PATCH /api/v1/pipelines/{pipeline_id} (bind profile)")
 
     async def trigger_run(self, pipeline_id: str, *, matrix_token: str) -> str:
+        await self._ensure_fresh_token()
         response = await self._client.post(
             "/api/v1/runs",
             json={"pipeline_id": pipeline_id, "input_payload": {"matrix_token": matrix_token}},
@@ -243,6 +265,7 @@ class NativeMatrixApi:
         return str(payload["run_id"])
 
     async def node_output(self, run_id: uuid.UUID, node_id: str) -> dict[str, Any]:
+        await self._ensure_fresh_token()
         response = await self._client.get(f"/api/v1/runs/{run_id}/nodes/{node_id}/output")
         return _require_ok(response, f"GET /api/v1/runs/{run_id}/nodes/{node_id}/output")
 

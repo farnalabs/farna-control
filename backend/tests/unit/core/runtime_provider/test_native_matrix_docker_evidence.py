@@ -8,12 +8,20 @@ broken engine.
 from __future__ import annotations
 
 import asyncio
+import time
 import uuid
+from pathlib import Path
 
 import pytest
 from aiodocker.exceptions import DockerError
 
-from tests.native._native_matrix import DockerEngineObserver, DockerEventRecord, container_absent
+from tests.native._native_matrix import (
+    DockerEngineObserver,
+    DockerEventRecord,
+    NativeMatrixApi,
+    NativeMatrixConfig,
+    container_absent,
+)
 
 
 class _FailingContainers:
@@ -91,3 +99,33 @@ def test_docker_observer_never_fabricates_an_interval_end() -> None:
     assert observer.activity_interval(run_id) is None, "an unobserved die/destroy must not be fabricated from the clock"
     observer.events.append(DockerEventRecord(action="destroy", container_id="cid", run_id=str(run_id), ts=130.75))
     assert observer.activity_interval(run_id) == (100.25, 130.75)
+
+
+async def test_api_reauthenticates_before_the_access_token_expires(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The matrix outlives one access token (a park waits ~300s): refresh it."""
+    config = NativeMatrixConfig(
+        base_url="http://127.0.0.1:1",
+        data_dir=tmp_path / "data",
+        install_root=tmp_path / "root",
+        admin_email="matrix@example.test",
+        admin_password="secret",
+    )
+    api = NativeMatrixApi(config)
+    logins = 0
+
+    async def _fake_login() -> None:
+        nonlocal logins
+        logins += 1
+        api._token_issued_at = time.monotonic()
+
+    monkeypatch.setattr(api, "login", _fake_login)
+    try:
+        await api._ensure_fresh_token()
+        assert logins == 1
+        await api._ensure_fresh_token()
+        assert logins == 1, "a fresh token must not trigger another login"
+        api._token_issued_at = time.monotonic() - (api._TOKEN_REFRESH_SECONDS + 1.0)
+        await api._ensure_fresh_token()
+        assert logins == 2, "a token past the refresh window must be renewed"
+    finally:
+        await api.close()
